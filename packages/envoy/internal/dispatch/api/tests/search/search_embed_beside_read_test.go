@@ -129,14 +129,14 @@ func requireEmbeddingBesideRead(t *testing.T, record testserver.StoredSearchReco
 	t.Helper()
 	names := searchStepNames(record.Steps)
 	embedAt, readAt, waitAt, statementAt := slices.Index(names, searchkit.SearchStepEmbedForTest), slices.Index(names, searchkit.SearchStepBM25ReadForTest),
-		slices.Index(names, searchkit.SearchStepEmbedWaitForTest), slices.Index(names, searchkit.SearchStepStatementForTest)
+		slices.Index(names, searchkit.SearchStepEmbedWait), slices.Index(names, searchkit.SearchStepStatementForTest)
 	if embedAt < 0 || readAt < embedAt || waitAt < readAt || statementAt < waitAt {
 		t.Fatalf("the record's steps are %v, want embed, then bm25_read, then embed_wait, then statement", names)
 	}
 	if got := record.Steps[embedAt]; got.Outcome != outcome || record.EmbedUS == nil || *record.EmbedUS != got.US {
 		t.Errorf("the embedding's step is %+v and embed_us %v, want outcome %s and embed_us its time", got, record.EmbedUS, outcome)
 	}
-	if got := record.Steps[waitAt]; got.Outcome != core.SearchOutcomeOKForTest || got.US < held.Microseconds() {
+	if got := record.Steps[waitAt]; got.Outcome != core.SearchOutcomeOK || got.US < held.Microseconds() {
 		t.Errorf("the wait for the embedding is %+v, want outcome ok and at least the %s the embedding was held once the search waited for it", got, held)
 	}
 	requireStepsWithinTotal(t, "a search whose embedding ran beside its read", record)
@@ -155,7 +155,7 @@ func TestAFullSearchReadsItsKeywordCandidatesWhileItsQueryIsEmbedded(t *testing.
 		t.Errorf("the record's shape is %q, fallback %v and vector set %v, want %q with no fallback and the embedder's set",
 			record.Shape, core.DerefForTest(record.FallbackReason), record.Embedder, searchkit.SearchShapeMeaningEveryForTest)
 	}
-	requireEmbeddingBesideRead(t, record, core.SearchOutcomeOKForTest, embeddingHeldPastTheRead)
+	requireEmbeddingBesideRead(t, record, core.SearchOutcomeOK, embeddingHeldPastTheRead)
 }
 
 func TestASearchAtACutRanksItsWordsWhileItsQueryIsEmbedded(t *testing.T) {
@@ -228,11 +228,11 @@ func TestAFullSearchWhoseEmbeddingFailsAfterItsReadAnswersByKeywordsFromThatRead
 		t.Fatalf("the search answered %d hits degraded %q, want its keyword hits marked %q",
 			len(answer.Results), answer.Degraded, contracts.SearchDegradedEmbedderUnavailable)
 	}
-	if record.Shape != searchkit.SearchShapeKeywordDegradedForTest || core.DerefForTest(record.FallbackReason) != searchkit.SearchFallbackEmbedFailedForTest || record.Embedder != nil {
+	if record.Shape != searchkit.SearchShapeKeywordDegradedForTest || core.DerefForTest(record.FallbackReason) != searchkit.SearchFallbackEmbedFailed || record.Embedder != nil {
 		t.Errorf("the record's shape is %q, fallback %q and vector set %v, want %q, %q and none",
-			record.Shape, core.DerefForTest(record.FallbackReason), record.Embedder, searchkit.SearchShapeKeywordDegradedForTest, searchkit.SearchFallbackEmbedFailedForTest)
+			record.Shape, core.DerefForTest(record.FallbackReason), record.Embedder, searchkit.SearchShapeKeywordDegradedForTest, searchkit.SearchFallbackEmbedFailed)
 	}
-	requireEmbeddingBesideRead(t, record, searchkit.SearchOutcomeFailedForTest, 0)
+	requireEmbeddingBesideRead(t, record, core.SearchOutcomeFailed, 0)
 }
 
 func bm25ReadWaits(t *testing.T, database *store.Store, trace *apitest.StatementTrace, mark int) uint32 {
@@ -329,9 +329,9 @@ func TestASearchWhoseBM25ReadTimedOutRecordsNoTimeOfItsEmbedding(t *testing.T) {
 		code         string
 		reason       string
 	}{
-		{"its embedding still runs", nil, apitest.PastTheRun, searchkit.SearchOutcomeCanceledForTest, http.StatusOK, contracts.SearchDegradedMeaningTimeout, "", searchkit.SearchFallbackMeaningTimeoutForTest},
-		{"its embedding failed", refused, apitest.PastTheRun, searchkit.SearchOutcomeFailedForTest, http.StatusOK, contracts.SearchDegradedMeaningTimeout, "", searchkit.SearchFallbackMeaningTimeoutForTest},
-		{"its embedding failed and no time is left for its keywords", refused, time.Nanosecond, searchkit.SearchOutcomeFailedForTest, http.StatusServiceUnavailable, "", apicode.SearchTimeout.V1Name(), searchkit.SearchFallbackEmbedFailedForTest},
+		{"its embedding still runs", nil, apitest.PastTheRun, core.SearchOutcomeCanceled, http.StatusOK, contracts.SearchDegradedMeaningTimeout, "", searchkit.SearchFallbackMeaningTimeout},
+		{"its embedding failed", refused, apitest.PastTheRun, core.SearchOutcomeFailed, http.StatusOK, contracts.SearchDegradedMeaningTimeout, "", searchkit.SearchFallbackMeaningTimeout},
+		{"its embedding failed and no time is left for its keywords", refused, time.Nanosecond, core.SearchOutcomeFailed, http.StatusServiceUnavailable, "", apicode.SearchTimeout.V1Name(), searchkit.SearchFallbackEmbedFailed},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -347,7 +347,7 @@ func TestASearchWhoseBM25ReadTimedOutRecordsNoTimeOfItsEmbedding(t *testing.T) {
 			record := oneSearchRecord(t, held.database, "words = $1", "sextant")
 			names := searchStepNames(record.Steps)
 			embedAt := slices.Index(names, searchkit.SearchStepEmbedForTest)
-			if embedAt < 0 || record.Steps[embedAt].Outcome != row.embedOutcome || slices.Contains(names, searchkit.SearchStepEmbedWaitForTest) {
+			if embedAt < 0 || record.Steps[embedAt].Outcome != row.embedOutcome || slices.Contains(names, searchkit.SearchStepEmbedWait) {
 				t.Fatalf("the record lists the steps %+v, want an embed step that ended %s and no embed_wait", record.Steps, row.embedOutcome)
 			}
 			if core.DerefForTest(record.FallbackReason) != row.reason || record.EmbedUS != nil {
@@ -367,8 +367,8 @@ func TestASearchItsClientLeavesDuringItsBM25ReadNamesItsShape(t *testing.T) {
 	held.release()
 	api.ServerDetachedForTest(held.served).Wait()
 	record := oneSearchRecord(t, held.database, "words = $1", "sextant")
-	if record.Shape != searchkit.SearchShapeMeaningEveryForTest || record.Status != searchkit.SearchOutcomeCanceledForTest {
+	if record.Shape != searchkit.SearchShapeMeaningEveryForTest || record.Status != core.SearchOutcomeCanceled {
 		t.Errorf("the search its client left records the shape %q and the status %s, want %q and %s",
-			record.Shape, record.Status, searchkit.SearchShapeMeaningEveryForTest, searchkit.SearchOutcomeCanceledForTest)
+			record.Shape, record.Status, searchkit.SearchShapeMeaningEveryForTest, core.SearchOutcomeCanceled)
 	}
 }

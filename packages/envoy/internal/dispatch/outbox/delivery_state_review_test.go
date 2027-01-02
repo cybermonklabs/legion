@@ -1,7 +1,6 @@
 package outbox
 
 import (
-	"encoding/json"
 	"io/fs"
 	"slices"
 	"strings"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -27,7 +25,6 @@ func TestDeliveryStateRollbackMetadataKeepsNewerCompletion(t *testing.T) {
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
 	id := seedUnpublishedEvents(t, database, broker, 1)[0]
-	activateStateOnly(t, database)
 	box := holding(t, Deps{Store: database})
 	if _, _, err := recordBatch(t.Context(), box.deps, []outcome{{id: id, state: published,
 		reached: []string{"notifications.agent.rollback"}, owedKnown: true, owed: []string{}, owedSeq: 1}},
@@ -54,186 +51,7 @@ func TestDeliveryStateRollbackMetadataKeepsNewerCompletion(t *testing.T) {
 	}
 }
 
-func TestDeliveryStateFallbackReadsMixedRowsInBothPlanModes(t *testing.T) {
-	t.Parallel()
-	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
-		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
-			database := storetest.Open(t)
-			database = storetest.Reopened(t, database, func(config *pgxpool.Config) {
-				config.ConnConfig.RuntimeParams["plan_cache_mode"] = mode
-			})
-			broker := events.NewBroker()
-			seedIssue(t, database, "T-1", nil)
-			seedSecondIssue(t, database, "T-2")
-			seeded := seedUnpublishedEvents(t, database, broker, 2)
-			first, second := seeded[0], seeded[1]
-			third := appendEvent(t, database, broker, model.Event{
-				IssueKey: new("T-2"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-				Payload: model.MessageEventPayload{Message: model.Message{ID: "fallback-third", IssueKey: new("T-2"), Body: "another owner"}},
-			})
-			publishedEvent := appendEvent(t, database, broker, model.Event{
-				IssueKey: new("T-2"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-				Payload: model.MessageEventPayload{Message: model.Message{ID: "fallback-published", IssueKey: new("T-2"), Body: "already delivered"}},
-			})
-			at := time.Now().Add(-10 * time.Minute).UTC().Truncate(time.Microsecond)
-			if _, err := database.Pool.Exec(t.Context(), `update events set created_at = $2 where id = $1`, first, at); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := database.Pool.Exec(t.Context(), `update events set next_attempt_at = now() + interval '1 hour',
-				published_destinations = array['notifications.agent.partial'] where id = $1`, first); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := database.Pool.Exec(t.Context(), `update events set published_at = now() - interval '2 minutes',
-				published_destinations = array['notifications.agent.legacy'] where id = $1`, publishedEvent.ID); err != nil {
-				t.Fatal(err)
-			}
-			missing := []int64{first, publishedEvent.ID}
-			leaveDeliveryRowsUnseeded(t, database, missing)
-			box := holding(t, Deps{Store: database})
-			pending, stopped, _, err := readBatch(t.Context(), box.deps, box.instance)
-			if err != nil || stopped || !slices.Equal(pendingIDs(pending), []int64{first, second, third.ID}) {
-				t.Fatalf("mixed claim = %v, stopped=%t, %v", pendingIDs(pending), stopped, err)
-			}
-			if pending[0].due || !pending[1].due || !pending[2].due {
-				t.Fatalf("mixed claim due = %t/%t/%t", pending[0].due, pending[1].due, pending[2].due)
-			}
-			if delay, waiting := box.nextRetry(t.Context(), false); !waiting || delay < 50*time.Minute || delay > time.Hour {
-				t.Fatalf("legacy retry = %v, waiting=%t", delay, waiting)
-			}
-			var oldest *time.Time
-			if err := database.Pool.QueryRow(t.Context(), readOldestUnsentSQL).Scan(&oldest); err != nil || oldest == nil || !oldest.Equal(at) {
-				t.Fatalf("legacy oldest = %v, want %v: %v", oldest, at, err)
-			}
-			var blocker int64
-			var failure *string
-			if err := database.Pool.QueryRow(t.Context(), model.MentionCopyHolderSQL, second, "notifications.agent.next").Scan(&blocker, &failure); err != nil || blocker != first {
-				t.Fatalf("legacy mention blocker = %d, want %d: %v", blocker, first, err)
-			}
-			position, err := sessionanswers.PositionAt(t.Context(), database.Pool, *model.ServerViewer, publishedEvent.ID, at.Add(-time.Hour))
-			if err != nil || !position.Unsettled.Equal(at) {
-				t.Fatalf("legacy answers unsettled = %v, want %v: %v", position.Unsettled, at, err)
-			}
-			if _, err := database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
-				t.Fatal(err)
-			}
-			var partial, complete int
-			if err := database.Pool.QueryRow(t.Context(), `select
-				(select count(*) from event_recipients where event_id = $1 and addressee = 'partial'),
-				(select count(*) from event_recipients where event_id = $2 and addressee = 'legacy')`,
-				first, publishedEvent.ID).Scan(&partial, &complete); err != nil || partial != 1 || complete != 1 {
-				t.Fatalf("legacy catch-up partial=%d published=%d: %v", partial, complete, err)
-			}
-			if _, err := database.Pool.Exec(t.Context(), `update events set published_at = now() - interval '1 minute'
-				where id = any($1::bigint[])`, []int64{first, second, third.ID}); err != nil {
-				t.Fatal(err)
-			}
-			leaveDeliveryRowsUnseeded(t, database, missing)
-			if _, err := database.Pool.Exec(t.Context(), `delete from event_recipients_catch_up`); err != nil {
-				t.Fatal(err)
-			}
-			position, err = sessionanswers.PositionAt(t.Context(), database.Pool, *model.ServerViewer, publishedEvent.ID, at.Add(-time.Hour))
-			if err != nil || !position.Unsettled.Equal(at) {
-				t.Fatalf("uncursored legacy publication = %v, want %v: %v", position.Unsettled, at, err)
-			}
-		})
-	}
-}
-
-func TestDeliveryStateUnfinishedRolloutExecutesLegacyClaimArm(t *testing.T) {
-	t.Parallel()
-	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
-		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
-			database := storetest.Open(t)
-			database = storetest.Reopened(t, database, func(config *pgxpool.Config) {
-				config.ConnConfig.RuntimeParams["plan_cache_mode"] = mode
-			})
-			seedIssue(t, database, "T-1", nil)
-			ids := seedUnpublishedEvents(t, database, events.NewBroker(), 2)
-			leaveDeliveryRowsUnseeded(t, database, ids[:1])
-			box := holding(t, Deps{Store: database})
-			for _, seeded := range []bool{false, true} {
-				if seeded {
-					if complete, err := events.SeedDeliveryState(t.Context(), database, events.NewHorizon(database.Pool), 32); err != nil || !complete {
-						t.Fatalf("finish the two-event rollout: complete=%t, %v", complete, err)
-					}
-				}
-				pending, stopped, err := readRows(t.Context(), box.deps, box.instance, []string{})
-				if err != nil || stopped || !slices.Equal(pendingIDs(pending), ids) {
-					t.Fatalf("seeded=%t: claimed %v, stopped=%t, %v; want %v", seeded, pendingIDs(pending), stopped, err, ids)
-				}
-				var body []byte
-				if err := database.Pool.QueryRow(t.Context(), `explain (analyze, buffers, format json)
-					select id from event_delivery_outstanding order by id`).Scan(&body); err != nil {
-					t.Fatal(err)
-				}
-				var plans []struct {
-					Plan planNode `json:"Plan"`
-				}
-				if err := json.Unmarshal(body, &plans); err != nil || len(plans) != 1 {
-					t.Fatalf("decode outstanding plan: %v\n%s", err, body)
-				}
-				legacyExecuted := false
-				plans[0].Plan.walk(func(node planNode) {
-					legacyExecuted = legacyExecuted || node.Relation == "events"
-				})
-				if legacyExecuted == seeded {
-					t.Fatalf("seeded=%t: legacy events arm executed=%t, want %t:\n%s", seeded, legacyExecuted, !seeded, body)
-				}
-			}
-		})
-	}
-}
-
-func leaveDeliveryRowsUnseeded(t *testing.T, database *store.Store, ids []int64) {
-	t.Helper()
-	for _, statement := range []string{
-		`delete from event_delivery_queue where id = any($1::bigint[])`,
-		`delete from event_delivery_publications where id = any($1::bigint[])`,
-		`delete from event_delivery_state where id = any($1::bigint[])`,
-	} {
-		if _, err := database.Pool.Exec(t.Context(), statement, ids); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := database.Pool.Exec(t.Context(), `update event_delivery_rollout set seeded = false,
-		cursor_id = 0, through_id = (select max(id) from events)`); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestDeliveryStateSettlesALegacyRowWithoutState(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	broker := events.NewBroker()
-	seedIssue(t, database, "T-1", nil)
-	id := seedUnpublishedEvents(t, database, broker, 1)[0]
-	if _, err := database.Pool.Exec(t.Context(), `update events set published_destinations = array['notifications.agent.earlier'],
-		owed_keys = '{}', owed_seq = 1 where id = $1`, id); err != nil {
-		t.Fatal(err)
-	}
-	leaveDeliveryRowsUnseeded(t, database, []int64{id})
-	box := holding(t, Deps{Store: database})
-	if holds, _, err := recordBatch(t.Context(), box.deps, []outcome{{id: id, state: published,
-		reached: []string{"notifications.agent.later"}}}, box.instance, graphWrite{}); err != nil || !holds {
-		t.Fatalf("legacy settlement holds=%t: %v", holds, err)
-	}
-	var equal, complete bool
-	var reached, owed []string
-	if err := database.Pool.QueryRow(t.Context(), `select
-		(e.published_at, e.published_destinations, e.owed_keys) is not distinct from
-		(s.published_at, s.published_destinations, s.owed_keys), s.published_at is not null,
-		s.published_destinations, s.owed_keys from events e join event_delivery_state s using (id) where e.id = $1`,
-		id).Scan(&equal, &complete, &reached, &owed); err != nil {
-		t.Fatal(err)
-	}
-	if !equal || !complete || !slices.Equal(reached, []string{"notifications.agent.earlier", "notifications.agent.later"}) || owed == nil || len(owed) != 0 {
-		t.Fatalf("legacy settlement equal=%t complete=%t reached=%v owed=%#v", equal, complete, reached, owed)
-	}
-}
-
-func TestDeliveryStateCompatibilityNoOpKeepsEventAndQueueVersions(t *testing.T) {
+func TestDeliveryStateNoOpKeepsEventAndQueueVersions(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
@@ -256,7 +74,7 @@ func TestDeliveryStateCompatibilityNoOpKeepsEventAndQueueVersions(t *testing.T) 
 		t.Fatal(err)
 	}
 	if committedEvent(t, database, id) != before || deliveryVersion(t, database, id) != state || after != queue {
-		t.Fatalf("compatibility no-op wrote an event, state or queue: queue %s -> %s", queue, after)
+		t.Fatalf("a no-op wrote an event, state or queue: queue %s -> %s", queue, after)
 	}
 	if _, _, err := recordBatch(t.Context(), box.deps, []outcome{{id: id, state: owedAgain,
 		owedKnown: true, owed: []string{"notifications.agent.changed"}, owedSeq: 1}}, box.instance, graphWrite{}); err != nil {
@@ -278,7 +96,6 @@ func TestDeliveryStateOnlyAdditionalOutcomes(t *testing.T) {
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
 	ids := seedUnpublishedEvents(t, database, broker, 5)
-	activateStateOnly(t, database)
 	box := holding(t, Deps{Store: database})
 	before := make([][3]string, len(ids))
 	for i, id := range ids {
@@ -349,7 +166,6 @@ func TestDeliveryStateOverlappingRecordsLockIDsInOrder(t *testing.T) {
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
 	ids := seedUnpublishedEvents(t, database, broker, 2)
-	activateStateOnly(t, database)
 	box := holding(t, Deps{Store: database})
 	lower := beginRecordHold(t, t.Context(), database, "lower delivery state")
 	upper := beginRecordHold(t, t.Context(), database, "upper delivery state")
@@ -407,7 +223,6 @@ func TestDeliveryStateReconciliationAllowsSchemaRollbackAndReapply(t *testing.T)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
 	id := seedUnpublishedEvents(t, database, broker, 1)[0]
-	activateStateOnly(t, database)
 	box := holding(t, Deps{Store: database})
 	delay := time.Hour
 	if _, _, err := recordBatch(t.Context(), box.deps, []outcome{{id: id, state: backedOff, attempts: 3,
@@ -443,7 +258,7 @@ func TestDeliveryStateReconciliationAllowsSchemaRollbackAndReapply(t *testing.T)
 	if columns := readerReads(); columns != 2 {
 		t.Fatalf("setup: the schema gives dispatch_reader %d of an event's xmin and ctid, want both", columns)
 	}
-	for _, file := range []string{"20270101120238_event_delivery_caused_by.down.sql", "20261230085001_delivery_trigger_owners.down.sql", "20261230085000_delivery_trigger_functions_closed.down.sql", "20261230035500_dispatch_reader_event_row_version.down.sql", "20261229085820_event_delivery_record.down.sql", "20261229085819_event_delivery_state.down.sql"} {
+	for _, file := range []string{deliveryStateOnlyDown, "20270101120238_event_delivery_caused_by.down.sql", "20261230085001_delivery_trigger_owners.down.sql", "20261230085000_delivery_trigger_functions_closed.down.sql", "20261230035500_dispatch_reader_event_row_version.down.sql", "20261229085820_event_delivery_record.down.sql", "20261229085819_event_delivery_state.down.sql"} {
 		body, err := fs.ReadFile(store.Migrations(), "migrations/"+file)
 		if err != nil {
 			t.Fatal(err)
@@ -454,26 +269,17 @@ func TestDeliveryStateReconciliationAllowsSchemaRollbackAndReapply(t *testing.T)
 	}
 	var versions int
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from schema_migrations
-		where version in (20261229085819, 20261229085820, 20261229191607, 20261230035500, 20261230085000, 20261230085001, 20270101120238)`).Scan(&versions); err != nil || versions != 0 {
-		t.Fatalf("rollback kept %d migration records, which would skip the insert-schedule repair, the reader's grant, the functions' rights or the view's last column on upgrade: %v", versions, err)
+		where version in (20261229085819, 20261229085820, 20261229191607, 20261230035500, 20261230085000, 20261230085001, 20270101120238, 20270101185000)`).Scan(&versions); err != nil || versions != 0 {
+		t.Fatalf("rollback kept %d migration records, which would skip the insert-schedule repair, the reader's grant, the functions' rights, the view's last column or the end of the mirror on upgrade: %v", versions, err)
 	}
 	if columns := readerReads(); columns != 0 {
 		t.Fatalf("rollback left dispatch_reader the read of %d of an event's xmin and ctid", columns)
 	}
-	for _, file := range []string{"20261229085819_event_delivery_state.up.sql", "20261229085820_event_delivery_record.up.sql", deliveryInsertScheduleMigration, "20261230035500_dispatch_reader_event_row_version.up.sql", "20261230085000_delivery_trigger_functions_closed.up.sql", "20261230085001_delivery_trigger_owners.up.sql", "20270101120238_event_delivery_caused_by.up.sql"} {
-		body, err := fs.ReadFile(store.Migrations(), "migrations/"+file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := storetest.RunScript(t.Context(), database.Pool, string(body)); err != nil {
-			t.Fatalf("reapply %s: %v", file, err)
-		}
+	if err := storetest.MigrateOlderEvents(t.Context(), database); err != nil {
+		t.Fatalf("migrate the rolled-back database again: %v", err)
 	}
 	if columns := readerReads(); columns != 2 {
 		t.Fatalf("the reapplied schema gives dispatch_reader %d of an event's xmin and ctid, want both", columns)
-	}
-	if _, err := events.SeedDeliveryState(t.Context(), database, events.NewHorizon(database.Pool), 32); err != nil {
-		t.Fatal(err)
 	}
 	if committedEvent(t, database, id) != before {
 		t.Fatal("schema rollback and reapply changed the event")
@@ -508,53 +314,20 @@ func TestDeliveryStateReconciliationAllowsSchemaRollbackAndReapply(t *testing.T)
 	}
 }
 
-func TestDeliveryStateModeChangeDuringMirrorRollsBackAndRetries(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	broker := events.NewBroker()
-	seedIssue(t, database, "T-1", nil)
-	id := seedUnpublishedEvents(t, database, broker, 1)[0]
-	box := holding(t, Deps{Store: database})
-	before, version := committedEvent(t, database, id), deliveryVersion(t, database, id)
-	if _, err := database.Pool.Exec(t.Context(), `create function change_delivery_mode() returns trigger language plpgsql as $$
-		begin update event_delivery_rollout set legacy_writes = false; return null; end $$;
-		create trigger change_delivery_mode after update on event_delivery_state
-		for each row execute function change_delivery_mode()`); err != nil {
-		t.Fatal(err)
-	}
-	result := outcome{id: id, state: published, reached: []string{"notifications.agent.mode-change"}}
-	if _, _, err := recordBatch(t.Context(), box.deps, []outcome{result}, box.instance, graphWrite{}); !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) {
-		t.Fatalf("mode changed inside mirror returned %v, want SQLSTATE 55000", err)
-	}
-	if committedEvent(t, database, id) != before || deliveryVersion(t, database, id) != version {
-		t.Fatal("refused mirroring record changed event or state")
-	}
-	var legacy bool
-	if err := database.Pool.QueryRow(t.Context(), `select legacy_writes from event_delivery_rollout`).Scan(&legacy); err != nil || !legacy {
-		t.Fatalf("failed record kept its mode change: legacy=%t %v", legacy, err)
-	}
-	if _, err := database.Pool.Exec(t.Context(), `drop trigger change_delivery_mode on event_delivery_state`); err != nil {
-		t.Fatal(err)
-	}
-	if holds, _, err := recordBatch(t.Context(), box.deps, []outcome{result}, box.instance, graphWrite{}); err != nil || !holds {
-		t.Fatalf("clean mirror retry holds=%t: %v", holds, err)
-	}
-	var equal bool
-	if err := database.Pool.QueryRow(t.Context(), `select e.published_at is not null and
-		(e.published_at, e.published_destinations) is not distinct from (s.published_at, s.published_destinations)
-		from events e join event_delivery_state s using (id) where e.id = $1`, id).Scan(&equal); err != nil || !equal {
-		t.Fatalf("clean mirror retry disagreed: equal=%t %v", equal, err)
-	}
-}
-
 func TestDeliveryStateControllerWakeLocksIDsBeforeUpdating(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
 	var ids []int64
-	rows, err := database.Pool.Query(t.Context(), `insert into events (project_key, seq, type, actor, payload, notify, next_attempt_at)
-		select 'TT', n, 'controller.feed', '{"kind":"system","id":"test"}', '{}', false, now() + interval '1 hour'
-		from generate_series(1, 2) n returning id`)
+	rows, err := database.Pool.Query(t.Context(), `with written as (
+			insert into events (project_key, seq, type, actor, payload, notify)
+			select 'TT', n, 'controller.feed', '{"kind":"system","id":"test"}', '{}', false
+			from generate_series(1, 2) n
+			returning id
+		), delivered as (
+			insert into event_delivery_state (id, next_attempt_at) select id, now() + interval '1 hour' from written
+		)
+		select id from written`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -563,7 +336,6 @@ func TestDeliveryStateControllerWakeLocksIDsBeforeUpdating(t *testing.T) {
 		t.Fatal(err)
 	}
 	slices.Sort(ids)
-	activateStateOnly(t, database)
 	if _, err := database.Pool.Exec(t.Context(), `update event_delivery_state
 		set next_attempt_at = now() + interval '2 hours' where id = $1`, ids[0]); err != nil {
 		t.Fatal(err)
@@ -604,142 +376,141 @@ func TestDeliveryStateControllerWakeLocksIDsBeforeUpdating(t *testing.T) {
 
 func TestDeliveryStateRollbackLocksBeforeComparingInWriterOrder(t *testing.T) {
 	t.Parallel()
-	for _, heldTable := range []string{"events", "event_delivery_rollout"} {
-		t.Run(heldTable, func(t *testing.T) {
-			t.Parallel()
-			database := storetest.Open(t)
-			seedIssue(t, database, "T-1", nil)
-			id := seedUnpublishedEvents(t, database, events.NewBroker(), 1)[0]
-			recordDown, err := fs.ReadFile(store.Migrations(), "migrations/20261229085820_event_delivery_record.down.sql")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := database.Pool.Exec(t.Context(), string(recordDown)); err != nil {
-				t.Fatal(err)
-			}
-			if heldTable == "event_delivery_rollout" {
-				if _, err := database.Pool.Exec(t.Context(), `update event_delivery_state set
-					published_destinations = array['notifications.agent.unreconciled'] where id = $1`, id); err != nil {
-					t.Fatal(err)
-				}
-			}
-			down, err := fs.ReadFile(store.Migrations(), "migrations/20261229085819_event_delivery_state.down.sql")
-			if err != nil {
-				t.Fatal(err)
-			}
-			held := beginRecordHold(t, t.Context(), database, heldTable)
-			if _, err := held.tx.Exec(t.Context(), "lock table "+heldTable+" in access share mode"); err != nil {
-				t.Fatal(err)
-			}
-			separate := storetest.Reopened(t, database, func(config *pgxpool.Config) {
-				config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
-			})
-			var pid uint32
-			if err := separate.Pool.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&pid); err != nil {
-				t.Fatal(err)
-			}
-			finished := make(chan error, 1)
-			go func() {
-				finished <- storetest.RunScript(poolguard.ForConcurrentWorker(t.Context()), separate.Pool, string(down))
-			}()
-			if result, early := storetest.WaitForQueuedBehind(t, held.tx, pid, finished); early {
-				t.Fatalf("rollback compared or removed schema before its lock: %v", result)
-			}
-			if heldTable == "events" {
-				if _, err := held.tx.Exec(t.Context(), `lock table event_delivery_rollout in access share mode nowait`); err != nil {
-					t.Fatalf("rollback locked rollout before waiting for the event writer: %v", err)
-				}
-			} else {
-				var locked int
-				if err := held.tx.QueryRow(t.Context(), `select count(*) from pg_locks where pid = $1 and granted
-					and mode = 'AccessExclusiveLock' and relation in ('events'::regclass, 'event_delivery_state'::regclass)`, pid).Scan(&locked); err != nil || locked != 2 {
-					t.Fatalf("rollback held %d of event/state locks before its comparison, want 2: %v", locked, err)
-				}
-			}
-			held.release()
-			err = testwait.Receive(t, "rollback after the writer's lock ends", finished)
-			if heldTable == "event_delivery_rollout" {
-				if !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) {
-					t.Fatalf("unreconciled rollback returned %v, want SQLSTATE 55000", err)
-				}
-			} else if err != nil {
-				t.Fatal(err)
-			}
-		})
-	}
-}
-
-const deliveryInsertScheduleMigration = "20261229191607_event_delivery_insert_schedule.up.sql"
-
-func TestDeliveryStateInsertScheduleWorksWithEveryTriggerPair(t *testing.T) {
-	t.Parallel()
-	for _, bridge := range []string{"old", "new"} {
-		for _, changed := range []string{"old", "new"} {
-			t.Run(bridge+" bridge "+changed+" state", func(t *testing.T) {
+	for _, rollback := range []struct {
+		file  string
+		first []string
+	}{
+		{file: deliveryStateOnlyDown},
+		{file: "20261229085819_event_delivery_state.down.sql", first: []string{deliveryStateOnlyDown, "20261229085820_event_delivery_record.down.sql"}},
+	} {
+		for _, heldTable := range []string{"events", "event_delivery_rollout"} {
+			t.Run(rollback.file+" behind "+heldTable, func(t *testing.T) {
 				t.Parallel()
 				database := storetest.Open(t)
 				seedIssue(t, database, "T-1", nil)
-				for _, function := range []struct {
-					name string
-					body string
-				}{
-					{"event_delivery_from_legacy", bridge},
-					{"event_delivery_changed", changed},
-				} {
-					file := "20261229085819_event_delivery_state.up.sql"
-					if function.body == "new" {
-						file = deliveryInsertScheduleMigration
+				id := seedUnpublishedEvents(t, database, events.NewBroker(), 1)[0]
+				for _, file := range rollback.first {
+					body, err := fs.ReadFile(store.Migrations(), "migrations/"+file)
+					if err != nil {
+						t.Fatal(err)
 					}
-					if _, err := database.Pool.Exec(t.Context(), deliveryTriggerDefinition(t, file, function.name)); err != nil {
-						t.Fatalf("install %s %s: %v", function.body, function.name, err)
+					if err := storetest.RunScript(t.Context(), database.Pool, string(body)); err != nil {
+						t.Fatalf("rollback %s: %v", file, err)
 					}
 				}
-				for seq, row := range []struct {
-					name        string
-					kind        string
-					actor       string
-					payload     string
-					retry       bool
-					published   bool
-					queued      int
-					publication int
-				}{
-					{name: "ordinary", kind: "issue.updated", actor: "system", payload: "{}", queued: 1},
-					{name: "future retry", kind: "issue.updated", actor: "system", payload: "{}", retry: true, queued: 1},
-					{name: "controller feed", kind: "controller.feed", actor: "system", payload: "{}", queued: 1},
-					{name: "pending", kind: "message.created", actor: "system", payload: `{"pending":true}`},
-					{name: "published user", kind: "comment.created", actor: "user", payload: "{}", published: true, publication: 1},
-					{name: "published system", kind: "comment.created", actor: "system", payload: "{}", published: true},
-				} {
-					t.Run(row.name, func(t *testing.T) {
-						issue := new("T-1")
-						var project *string
-						if row.kind == "controller.feed" {
-							issue, project = nil, new("TT")
-						}
-						var id int64
-						if err := database.Pool.QueryRow(t.Context(), `insert into events
-							(issue_key, project_key, seq, type, actor, payload, notify, published_at, next_attempt_at)
-							values ($1, $2, $3, $4, jsonb_build_object('kind', $5::text, 'id', 'test'), $6::jsonb, false,
-								case when $7::boolean then now() end, case when $8::boolean then now() + interval '1 hour' end)
-							returning id`, issue, project, seq+1, row.kind, row.actor, row.payload, row.published, row.retry).Scan(&id); err != nil {
-							t.Fatal(err)
-						}
-						assertInsertedDeliverySchedule(t, database, id, row.queued, row.publication)
-						before := deliveryScheduleVersion(t, database.Pool, id)
-						if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-							_, err := tx.Exec(t.Context(), `select event_delivery_schedule($1)`, id)
-							return err
-						}); err != nil {
-							t.Fatal(err)
-						}
-						if after := deliveryScheduleVersion(t, database.Pool, id); after != before {
-							t.Fatalf("queue-expression drift or redundant scheduling rewrote queue/publication rows: before=%v after=%v", before, after)
-						}
-					})
+				if heldTable == "event_delivery_rollout" {
+					if _, err := database.Pool.Exec(t.Context(), `update event_delivery_state set
+						published_destinations = array['notifications.agent.unreconciled'] where id = $1`, id); err != nil {
+						t.Fatal(err)
+					}
+				}
+				down, err := fs.ReadFile(store.Migrations(), "migrations/"+rollback.file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				held := beginRecordHold(t, t.Context(), database, heldTable)
+				if _, err := held.tx.Exec(t.Context(), "lock table "+heldTable+" in access share mode"); err != nil {
+					t.Fatal(err)
+				}
+				separate := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+					config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+				})
+				var pid uint32
+				if err := separate.Pool.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&pid); err != nil {
+					t.Fatal(err)
+				}
+				finished := make(chan error, 1)
+				go func() {
+					finished <- storetest.RunScript(poolguard.ForConcurrentWorker(t.Context()), separate.Pool, string(down))
+				}()
+				if result, early := storetest.WaitForQueuedBehind(t, held.tx, pid, finished); early {
+					t.Fatalf("rollback compared or removed schema before its lock: %v", result)
+				}
+				if heldTable == "events" {
+					if _, err := held.tx.Exec(t.Context(), `lock table event_delivery_rollout in access share mode nowait`); err != nil {
+						t.Fatalf("rollback locked rollout before waiting for the event writer: %v", err)
+					}
+				} else {
+					var locked int
+					if err := held.tx.QueryRow(t.Context(), `select count(*) from pg_locks where pid = $1 and granted
+						and mode = 'AccessExclusiveLock' and relation in ('events'::regclass, 'event_delivery_state'::regclass)`, pid).Scan(&locked); err != nil || locked != 2 {
+						t.Fatalf("rollback held %d of event/state locks before its comparison, want 2: %v", locked, err)
+					}
+				}
+				held.release()
+				err = testwait.Receive(t, "rollback after the writer's lock ends", finished)
+				if heldTable == "event_delivery_rollout" {
+					if !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) {
+						t.Fatalf("unreconciled rollback returned %v, want SQLSTATE 55000", err)
+					}
+				} else if err != nil {
+					t.Fatal(err)
 				}
 			})
 		}
+	}
+}
+
+const deliveryStateOnlyDown = "20270101185000_event_delivery_state_only.down.sql"
+
+func TestDeliveryStateInsertSchedulesEachStateShape(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	for seq, row := range []struct {
+		name        string
+		kind        string
+		actor       string
+		payload     string
+		retry       bool
+		published   bool
+		queued      int
+		publication int
+	}{
+		{name: "ordinary", kind: "issue.updated", actor: "system", payload: "{}", queued: 1},
+		{name: "future retry", kind: "issue.updated", actor: "system", payload: "{}", retry: true, queued: 1},
+		{name: "controller feed", kind: "controller.feed", actor: "system", payload: "{}", queued: 1},
+		{name: "pending", kind: "message.created", actor: "system", payload: `{"pending":true}`},
+		{name: "published user", kind: "comment.created", actor: "user", payload: "{}", published: true, publication: 1},
+		{name: "published system", kind: "comment.created", actor: "system", payload: "{}", published: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			issue := new("T-1")
+			var project *string
+			if row.kind == "controller.feed" {
+				issue, project = nil, new("TT")
+			}
+			var id int64
+			if err := database.Pool.QueryRow(t.Context(), `
+				with written as (
+					insert into events (issue_key, project_key, seq, type, actor, payload, notify)
+					values ($1, $2, $3, $4, jsonb_build_object('kind', $5::text, 'id', 'test'), $6::jsonb, false)
+					returning id
+				), delivered as (
+					insert into event_delivery_state (id, published_at, next_attempt_at)
+					select id, case when $7::boolean then now() end, case when $8::boolean then now() + interval '1 hour' end
+					from written
+				)
+				select id from written`, issue, project, seq+1, row.kind, row.actor, row.payload, row.published, row.retry).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			assertInsertedDeliverySchedule(t, database, id, row.queued, row.publication)
+			var published, retry bool
+			if err := database.Pool.QueryRow(t.Context(), `select published_at is not null, next_attempt_at is not null
+				from event_delivery_state where id = $1`, id).Scan(&published, &retry); err != nil || published != row.published || retry != row.retry {
+				t.Fatalf("the event's state is published=%t with a retry=%t, %v; want the inserted %t and %t", published, retry, err, row.published, row.retry)
+			}
+			before := deliveryScheduleVersion(t, database.Pool, id)
+			if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+				_, err := tx.Exec(t.Context(), `select event_delivery_schedule($1)`, id)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if after := deliveryScheduleVersion(t, database.Pool, id); after != before {
+				t.Fatalf("queue-expression drift or redundant scheduling rewrote queue/publication rows: before=%v after=%v", before, after)
+			}
+		})
 	}
 }
 
@@ -764,13 +535,9 @@ func deliveryTriggerDefinition(t *testing.T, file, name string) string {
 
 func assertInsertedDeliverySchedule(t *testing.T, database *store.Store, id int64, wantQueue, wantPublication int) {
 	t.Helper()
-	var equal, queueEqual, publicationEqual bool
+	var queueEqual, publicationEqual bool
 	var queued, publications int
 	if err := database.Pool.QueryRow(t.Context(), `select
-		(e.published_at, e.attempt_count, e.next_attempt_at, e.published_destinations, e.publish_error,
-		 e.refused_destinations, e.owed_keys, e.owed_seq) is not distinct from
-		(s.published_at, s.attempt_count, s.next_attempt_at, s.published_destinations, s.publish_error,
-		 s.refused_destinations, s.owed_keys, s.owed_seq),
 		(select count(*) from event_delivery_queue where id = e.id),
 		coalesce((select (q.owner, q.feed, q.created_at, q.next_attempt_at) is not distinct from
 			(coalesce(e.issue_key, e.artifact_id::text, e.project_key), e.type = 'controller.feed', e.created_at, s.next_attempt_at)
@@ -779,12 +546,12 @@ func assertInsertedDeliverySchedule(t *testing.T, database *store.Store, id int6
 		coalesce((select (p.published_at, p.created_at) is not distinct from (s.published_at, e.created_at)
 			from event_delivery_publications p where p.id = e.id), true)
 		from events e join event_delivery_state s using (id) where e.id = $1`, id).Scan(
-		&equal, &queued, &queueEqual, &publications, &publicationEqual); err != nil {
+		&queued, &queueEqual, &publications, &publicationEqual); err != nil {
 		t.Fatalf("insert shortcut lost the state or schedule of event %d: %v", id, err)
 	}
-	if !equal || queued != wantQueue || !queueEqual || publications != wantPublication || !publicationEqual {
-		t.Fatalf("insert shortcut or copied queue expressions changed event %d: state=%t queue=%d/%d equal=%t publications=%d/%d equal=%t",
-			id, equal, queued, wantQueue, queueEqual, publications, wantPublication, publicationEqual)
+	if queued != wantQueue || !queueEqual || publications != wantPublication || !publicationEqual {
+		t.Fatalf("insert shortcut or copied queue expressions changed event %d: queue=%d/%d equal=%t publications=%d/%d equal=%t",
+			id, queued, wantQueue, queueEqual, publications, wantPublication, publicationEqual)
 	}
 }
 
@@ -855,9 +622,7 @@ func TestDeliveryStateAppendSchedulesItsEventOnce(t *testing.T) {
 	}{
 		{name: "an append", appended: []model.Event{comment}, calls: new(0), queued: 1},
 		{name: "a run of appends in one statement", appended: []model.Event{comment, comment, comment}, calls: new(0), queued: 1},
-		{name: "an append once legacy writes are off", before: []string{`update event_delivery_rollout set legacy_writes = false`},
-			appended: []model.Event{comment}, calls: new(0), queued: 1},
-		{name: "an older build's append", calls: new(0), queued: 1},
+		{name: "an insert that names no delivery state", calls: new(0), queued: 1},
 		{name: "an append over a state row with another retry time", before: []string{
 			`insert into event_delivery_state (id, next_attempt_at) select last_value + 1, now() + interval '1 hour' from events_id_seq`,
 		}, appended: []model.Event{comment}, calls: new(1), queued: 1},
@@ -927,129 +692,31 @@ func TestDeliveryStateAppendSchedulesItsEventOnce(t *testing.T) {
 	}
 }
 
-func TestDeliveryStateNestedReleasedRecordSchedulesMissingState(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	seedIssue(t, database, "T-1", nil)
-	if _, err := database.Pool.Exec(t.Context(), `alter table events disable trigger event_delivery_insert`); err != nil {
-		t.Fatal(err)
-	}
-	var id int64
-	if err := database.Pool.QueryRow(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify)
-		values ('T-1', 1, 'issue.updated', '{"kind":"system","id":"test"}', '{}', false) returning id`).Scan(&id); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.Pool.Exec(t.Context(), `alter table events enable trigger event_delivery_insert;
-		create table delivery_record_probe (event_id bigint);
-		create function delivery_record_nested_probe() returns trigger language plpgsql as $$
-		begin
-			perform * from public.event_delivery_record(new.event_id, 'released', 0, 0, null, null, null, null,
-				false, null, null, false, true, false, 'invalid');
-			return null;
-		end
-		$$;
-		create trigger delivery_record_nested_probe after insert on delivery_record_probe
-			for each row execute function delivery_record_nested_probe()`); err != nil {
-		t.Fatal(err)
-	}
-	var missing bool
-	if err := database.Pool.QueryRow(t.Context(), `select not exists (select from event_delivery_state where id = $1)
-		and not exists (select from event_delivery_queue where id = $1)`, id).Scan(&missing); err != nil || !missing {
-		t.Fatalf("nested-record fixture already has state or a queue: missing=%t %v", missing, err)
-	}
-	if _, err := database.Pool.Exec(t.Context(), `insert into delivery_record_probe values ($1)`, id); err != nil {
-		t.Fatal(err)
-	}
-	var scheduled bool
-	if err := database.Pool.QueryRow(t.Context(), `select exists (select from event_delivery_state where id = $1)
-		and exists (select from event_delivery_queue where id = $1)`, id).Scan(&scheduled); err != nil || !scheduled {
-		t.Fatalf("trigger-depth skip lost the nested released record's only scheduling call: scheduled=%t %v", scheduled, err)
-	}
-	assertInsertedDeliverySchedule(t, database, id, 1, 0)
-}
-
 func TestDeliveryStateInsertShortcutKeepsPayloadUpdatesScheduled(t *testing.T) {
 	t.Parallel()
-	for _, phase := range []string{"legacy writes", "state only"} {
-		t.Run(phase, func(t *testing.T) {
-			t.Parallel()
-			database := storetest.Open(t)
-			seedIssue(t, database, "T-1", nil)
-			if phase == "state only" {
-				activateStateOnly(t, database)
-			}
-			var id int64
-			if err := database.Pool.QueryRow(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify)
-				values ('T-1', 1, 'issue.updated', '{"kind":"system","id":"test"}', '{"pending":true}', false) returning id`).Scan(&id); err != nil {
-				t.Fatal(err)
-			}
-			version := deliveryVersion(t, database, id)
-			for _, pending := range []bool{true, false, true} {
-				if _, err := database.Pool.Exec(t.Context(), `update events set payload = jsonb_build_object('pending', $2::boolean) where id = $1`, id, pending); err != nil {
-					t.Fatal(err)
-				}
-				var queue int
-				if err := database.Pool.QueryRow(t.Context(), `select count(*) from event_delivery_queue where id = $1`, id).Scan(&queue); err != nil {
-					t.Fatal(err)
-				}
-				wantQueue := 1
-				if pending {
-					wantQueue = 0
-				}
-				if queue != wantQueue || deliveryVersion(t, database, id) != version {
-					t.Fatalf("insert shortcut escaped into payload updates: pending=%t queue=%d/%d", pending, queue, wantQueue)
-				}
-			}
-		})
-	}
-}
-
-func TestDeliveryStateSeedSchedulesEveryMissingStateShape(t *testing.T) {
-	t.Parallel()
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
-	if _, err := database.Pool.Exec(t.Context(), `alter table events disable trigger event_delivery_insert`); err != nil {
+	var id int64
+	if err := database.Pool.QueryRow(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify)
+		values ('T-1', 1, 'issue.updated', '{"kind":"system","id":"test"}', '{"pending":true}', false) returning id`).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
-	var ids []int64
-	for index, row := range []struct {
-		kind      string
-		actor     string
-		pending   bool
-		published bool
-	}{
-		{kind: "issue.updated", actor: "system"},
-		{kind: "issue.updated", actor: "system", pending: true},
-		{kind: "comment.created", actor: "user", published: true},
-	} {
-		var id int64
-		if err := database.Pool.QueryRow(t.Context(), `insert into events
-			(issue_key, seq, type, actor, payload, notify, published_at, attempt_count, next_attempt_at,
-			 published_destinations, publish_error, refused_destinations, owed_keys, owed_seq)
-			values ('T-1', $1, $2, jsonb_build_object('kind', $3::text, 'id', 'test'),
-				jsonb_build_object('pending', $4::boolean), false, case when $5::boolean then now() end,
-				2, now() + interval '1 hour', array['notifications.agent.seed'], 'seed', '{"refused":"invalid"}', '{}', 1)
-			returning id`, index+1, row.kind, row.actor, row.pending, row.published).Scan(&id); err != nil {
+	version := deliveryVersion(t, database, id)
+	for _, pending := range []bool{true, false, true} {
+		if _, err := database.Pool.Exec(t.Context(), `update events set payload = jsonb_build_object('pending', $2::boolean) where id = $1`, id, pending); err != nil {
 			t.Fatal(err)
 		}
-		ids = append(ids, id)
-	}
-	if _, err := database.Pool.Exec(t.Context(), `alter table events enable trigger event_delivery_insert;
-		update event_delivery_rollout set seeded = false, cursor_id = 0, through_id = (select max(id) from events)`); err != nil {
-		t.Fatal(err)
-	}
-	if done, err := database.SeedDeliveryState(t.Context(), ids[len(ids)-1], 32); err != nil || !done {
-		t.Fatalf("seed skipped missing rows: done=%t %v", done, err)
-	}
-	for index, id := range ids {
-		wantQueue, wantPublication := 0, 0
-		if index == 0 {
-			wantQueue = 1
+		var queue int
+		if err := database.Pool.QueryRow(t.Context(), `select count(*) from event_delivery_queue where id = $1`, id).Scan(&queue); err != nil {
+			t.Fatal(err)
 		}
-		if index == 2 {
-			wantPublication = 1
+		wantQueue := 1
+		if pending {
+			wantQueue = 0
 		}
-		assertInsertedDeliverySchedule(t, database, id, wantQueue, wantPublication)
+		if queue != wantQueue || deliveryVersion(t, database, id) != version {
+			t.Fatalf("insert shortcut escaped into payload updates: pending=%t queue=%d/%d", pending, queue, wantQueue)
+		}
 	}
 }
 

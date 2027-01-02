@@ -5,6 +5,7 @@ go_test(
     size = "small",
     srcs = ["faultcases_test.go"],
     data = [
+        "//dispatch/internal:go_import_tree",
         "//packages/envoy:go_import_tree",
         "//packages/envoy/scripts:lastseqfault.bzl",
     ],  # keep

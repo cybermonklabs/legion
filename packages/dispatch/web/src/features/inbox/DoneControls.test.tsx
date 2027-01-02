@@ -16,7 +16,7 @@ import { DispatchQueryClient } from "../../api/query-client";
 import { namesValues } from "../refs/agent-registry";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import {
   DoneActLine,
   DoneActWords,

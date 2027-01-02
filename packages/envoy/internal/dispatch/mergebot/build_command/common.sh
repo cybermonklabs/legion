@@ -13,7 +13,7 @@ mb_put() {
 	local name=$1 file=$2 object answer generation digest token size
 	object=$MB_PREFIX$MB_JOB/$name
 	token=$(mb_token)
-	answer=$(curl -fsS --max-time 300 -X POST -H "Authorization: Bearer $token" \
+	answer=$(curl -fsS --max-time 300 -X POST -H @<(printf 'Authorization: Bearer %s' "$token") \
 		-H 'Content-Type: application/octet-stream' --data-binary "@$file" \
 		"https://storage.googleapis.com/upload/storage/v1/b/$MB_BUCKET/o?uploadType=media&ifGenerationMatch=0&name=$(jq -rn --arg o "$object" '$o|@uri')")
 	generation=$(jq -er --arg o "$object" 'select(.name == $o) | .generation' <<<"$answer")
@@ -25,15 +25,9 @@ mb_put() {
 
 mb_manifest() {
 	local manifest="$out/run-manifest.json"
-	if [[ -z ${PROOF_POD_NAME:-} || -z ${PROOF_POD_UID:-} || -z ${PROOF_JOB_UID:-} ]]; then
-		echo "merge-bot: the command has incomplete pod identity" >&2
-		exit 2
-	fi
 	jq -n --arg commit "$MB_COMMIT" --arg targets "$(cat "$out/targets.sha256")" --slurpfile objects "$out/objects.jsonl" \
-		--arg pod "$PROOF_POD_NAME" --arg pod_uid "$PROOF_POD_UID" --arg job_uid "$PROOF_JOB_UID" \
-		'{commit: $commit, targets_sha256: $targets, pod: $pod, pod_uid: $pod_uid, job_uid: $job_uid, objects: $objects}' >"$manifest"
+		'{commit: $commit, targets_sha256: $targets, objects: $objects}' >"$manifest"
 	mb_put run-manifest.json "$manifest"
-	sha256sum "$manifest" | cut -d' ' -f1 >"$RUNNER_TEMP/legion-remote-test-manifest.sha256"
 }
 
 mb_check_checkout() {

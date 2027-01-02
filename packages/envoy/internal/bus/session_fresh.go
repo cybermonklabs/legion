@@ -40,12 +40,6 @@ func (r clientRequester) Request(ctx context.Context, msg *nats.Msg) (*nats.Msg,
 	return r.client.requestConfirmedMsg(ctx, msg)
 }
 
-type ConnRequester struct{ Conn *nats.Conn }
-
-func (r ConnRequester) Request(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
-	return RequestConfirmedMsgOnConn(ctx, r.Conn, msg)
-}
-
 type sessionNamesServer struct{ s *SessionConsumers }
 
 func (v sessionNamesServer) Info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {

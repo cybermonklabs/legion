@@ -1,0 +1,37 @@
+{
+  "id": "20270101214500-dispatch-router-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/routes/router.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/routes/api_v1_ended.go",
+    "packages/envoy/internal/dispatch/routes/app_context.go",
+    "packages/envoy/internal/dispatch/routes/cookie_origin.go",
+    "packages/envoy/internal/dispatch/routes/dashboard_files.go",
+    "packages/envoy/internal/dispatch/routes/github_proxy.go",
+    "packages/envoy/internal/dispatch/routes/signin.go"
+  ],
+  "splitter": ["go", "run", "split.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/routes/router.go"],
+  "joiner": ["go", "run", "join.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/routes/router.go"],
+  "reads": [
+    "packages/envoy/internal/dispatch/routes/router.go",
+    "packages/envoy/internal/dispatch/routes/BUILD.bazel",
+    "docs/site/src/content/docs/dispatch/server/api-errors.md",
+    "packages/envoy/internal/dispatch/dashboard/two_builds_test.go",
+    "packages/envoy/internal/dispatch/routes/assets_test.go"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/routes/router.go",
+    "packages/envoy/internal/dispatch/routes/api_v1_ended.go",
+    "packages/envoy/internal/dispatch/routes/app_context.go",
+    "packages/envoy/internal/dispatch/routes/cookie_origin.go",
+    "packages/envoy/internal/dispatch/routes/dashboard_files.go",
+    "packages/envoy/internal/dispatch/routes/github_proxy.go",
+    "packages/envoy/internal/dispatch/routes/signin.go",
+    "packages/envoy/internal/dispatch/routes/BUILD.bazel",
+    "docs/site/src/content/docs/dispatch/server/api-errors.md",
+    "packages/envoy/internal/dispatch/dashboard/two_builds_test.go",
+    "packages/envoy/internal/dispatch/routes/assets_test.go"
+  ],
+  "patches": ["diffs/build.diff", "diffs/references.diff"],
+  "patches_base": "4a467c99e3a57d7807ba7f40ddc7edff681b444f"
+}

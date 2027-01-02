@@ -637,7 +637,7 @@ Dispatch read them, delete the files, then install every App from
   is on the issue's disk, so it outlives the pod only where that disk does.
   The daemon keeps admitted issues' pods between turns.
   Ordinary issue teardown deletes the pod without reading its workspace.
-  So does the separate cleanup pass for a departed child's pod still standing while its tree runs on, subject to the close's pod and turn checks.
+  So does the separate cleanup pass for a pod that still stands after its issue's close, once no role of it works.
   The daemon saves and restores no workspace.
   The daemon-launched controller's pod has a volume of its own, which its Sandbox owns and which does outlive its pods.
   A non-virtual microVM issue pod under `runtime.kubernetes.sandbox.microvm.keep_volume: true` is the
@@ -2484,7 +2484,9 @@ Closing the terminal leaves the project without one, and the daemon logs
 - **The controller's terminal** is where the controller says what it did each turn. You can type to
   it at any time; a message from you is always handled first.
 - **The cluster** shows each issue as a Sandbox and a pod labelled with its tree and issue, with one
-  container, `roles`, whose log prefixes every line with its role:
+  container, `roles`, whose log prefixes every line with its role. When an issue's Sandbox moves to
+  another tree and its pod stays, the pod keeps the old `legion.dev/tree`: list that pod by
+  `legion.dev/issue`.
 
   ```sh
   kubectl -n legion get sandboxes,pods -l legion.dev/tree=WIDGETS-12

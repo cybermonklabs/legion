@@ -55,41 +55,55 @@ type storedConsumer struct {
 
 func AwaitConsumerStored(t testing.TB, conn *natsgo.Conn, stream, consumer string) {
 	t.Helper()
-	path := consumerStatePath(t, conn, stream, consumer)
+	if err := ConsumerStored(t, conn, stream, consumer); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// ConsumerStored is AwaitConsumerStored for a goroutine that must not end the test.
+func ConsumerStored(t testing.TB, conn *natsgo.Conn, stream, consumer string) error {
+	path, err := consumerStatePath(conn, stream, consumer)
+	if err != nil {
+		return err
+	}
 	js, err := conn.JetStream()
 	if err != nil {
-		t.Fatalf("testnats: open JetStream to read consumer %s on stream %s: %v", consumer, stream, err)
+		return fmt.Errorf("testnats: open JetStream to read consumer %s on stream %s: %w", consumer, stream, err)
 	}
 	end := boundOf(t)
 	last := "no read of the consumer answered"
-	until(t, end, fmt.Sprintf("%s to hold the position the server reports for consumer %s", path, consumer), func() (string, bool) {
+	var reading string
+	var failed error
+	if !testwait.Holds(end.left(), testwait.Poll, func() bool {
 		info, err := js.ConsumerInfo(stream, consumer, natsgo.MaxWait(end.left()))
 		if errors.Is(err, natsgo.ErrConsumerNotFound) || errors.Is(err, natsgo.ErrStreamNotFound) {
-			return "the server holds no such consumer", true
+			return true
 		}
 		if err != nil {
 			if end.bounded && !time.Now().Before(end.end) {
-				return fmt.Sprintf("%s; the next read of the consumer had no answer by the end of the wait: %v", last, err), false
+				reading = fmt.Sprintf("%s; the next read of the consumer had no answer by the end of the wait: %v", last, err)
+				return false
 			}
-			t.Fatalf("testnats: read the info of consumer %s on stream %s: %v", consumer, stream, err)
+			failed = fmt.Errorf("testnats: read the info of consumer %s on stream %s: %w", consumer, stream, err)
+			return true
 		}
 		want := positionOf(info.AckFloor.Consumer, info.AckFloor.Stream, info.Delivered.Consumer, info.Delivered.Stream, info.NumAckPending)
-		found, holds := stateFileHolds(t, path, stream, consumer, want)
-		last = found
-		return found, holds
-	})
-}
-
-func stateFileHolds(t testing.TB, path, stream, consumer string, want storedConsumer) (string, bool) {
-	t.Helper()
-	stored, err := readStoredConsumer(path)
-	if errors.Is(err, errStateFileCut) {
-		return err.Error(), false
+		stored, err := readStoredConsumer(path)
+		if err != nil && !errors.Is(err, errStateFileCut) {
+			failed = fmt.Errorf("testnats: the state file of consumer %s on stream %s: %w", consumer, stream, err)
+			return true
+		}
+		if err != nil {
+			last = err.Error()
+		} else {
+			last = fmt.Sprintf("the file held %+v, the server reports %+v", stored, want)
+		}
+		reading = last
+		return err == nil && stored == want
+	}) {
+		return errors.New(end.announceGiveUp(t, fmt.Sprintf("%s to hold the position the server reports for consumer %s", path, consumer), reading))
 	}
-	if err != nil {
-		t.Fatalf("testnats: the state file of consumer %s on stream %s: %v", consumer, stream, err)
-	}
-	return fmt.Sprintf("the file held %+v, the server reports %+v", stored, want), stored == want
+	return failed
 }
 
 func positionOf(ackFloorConsumer, ackFloorStream, deliveredConsumer, deliveredStream uint64, pending int) storedConsumer {
@@ -152,10 +166,12 @@ func (s *Server) consumersNotStored(srv *natsserver.Server, stream string) ([]st
 	return behind, nil
 }
 
-func consumerStatePath(t testing.TB, conn *natsgo.Conn, stream, consumer string) string {
-	t.Helper()
-	server, _, account := connectedServer(t, conn)
-	return filepath.Join(server.store, "jetstream", account, "streams", stream, "obs", consumer, "o.dat")
+func consumerStatePath(conn *natsgo.Conn, stream, consumer string) (string, error) {
+	server, _, account, err := serverOf(conn)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(server.store, "jetstream", account, "streams", stream, "obs", consumer, "o.dat"), nil
 }
 
 func ConnAccount(t testing.TB, conn *natsgo.Conn) string {
@@ -194,37 +210,45 @@ func listSubscriptions(t testing.TB, srv *natsserver.Server, account, subject st
 
 func connectedServer(t testing.TB, conn *natsgo.Conn) (*Server, *natsserver.Server, string) {
 	t.Helper()
+	server, srv, account, err := serverOf(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return server, srv, account
+}
+
+func serverOf(conn *natsgo.Conn) (*Server, *natsserver.Server, string, error) {
 	connected := conn.ConnectedUrlRedacted()
 	parsed, err := url.Parse(connected)
 	if err != nil || parsed.Host == "" {
-		t.Fatalf("testnats: the connection is connected to %q, which names no server", connected)
+		return nil, nil, "", fmt.Errorf("testnats: the connection is connected to %q, which names no server", connected)
 	}
 	serversMu.Lock()
 	server := servers[parsed.Host]
 	serversMu.Unlock()
 	if server == nil {
-		t.Fatalf("testnats: no server this package started is at %s, the address the connection is connected to", parsed.Host)
+		return nil, nil, "", fmt.Errorf("testnats: no server this package started is at %s, the address the connection is connected to", parsed.Host)
 	}
 	srv := server.natsServer()
 	if srv == nil {
-		t.Fatalf("testnats: the server at %s is stopped", parsed.Host)
+		return nil, nil, "", fmt.Errorf("testnats: the server at %s is stopped", parsed.Host)
 	}
 	cid, err := conn.GetClientID()
 	if err != nil {
-		t.Fatalf("testnats: read the connection's client id: %v", err)
+		return nil, nil, "", fmt.Errorf("testnats: read the connection's client id: %w", err)
 	}
 	connz, err := srv.Connz(&natsserver.ConnzOptions{CID: cid, Username: true})
 	if err != nil {
-		t.Fatalf("testnats: read connection %d from the server at %s: %v", cid, parsed.Host, err)
+		return nil, nil, "", fmt.Errorf("testnats: read connection %d from the server at %s: %w", cid, parsed.Host, err)
 	}
 	if len(connz.Conns) != 1 {
-		t.Fatalf("testnats: the server at %s holds %d open connections with client id %d, want the connection's one", parsed.Host, len(connz.Conns), cid)
+		return nil, nil, "", fmt.Errorf("testnats: the server at %s holds %d open connections with client id %d, want the connection's one", parsed.Host, len(connz.Conns), cid)
 	}
 	account := connz.Conns[0].Account
 	if account == "" {
 		account = "$G"
 	}
-	return server, srv, account
+	return server, srv, account, nil
 }
 
 var errStateFileCut = errors.New("the file is not whole yet")

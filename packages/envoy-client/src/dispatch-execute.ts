@@ -49,6 +49,8 @@ export { checkDispatchCall, dispatchServerUrls, dryRunAsksDispatch };
 export async function executeDispatchTool(
   input: ExecuteDispatchToolInput
 ): Promise<DispatchToolResult> {
+  const now = input.now ?? Date.now;
+  const began = now();
   let identity: Promise<WhoamiResponse> | undefined;
   const whoami = (): Promise<WhoamiResponse> => {
     identity ??= dispatchClientFor(input)
@@ -70,7 +72,7 @@ export async function executeDispatchTool(
   }
   const command: DispatchCommand | undefined = dispatchCommands[input.tool as DispatchToolName];
   if (command === undefined) throw new Error(`Unknown Dispatch tool: ${input.tool}`);
-  const session = sessionContext(input, checked);
+  const session = sessionContext(input, checked, () => now() - began);
   if (!command.reads) {
     return command.origin === "none"
       ? command.run(session)

@@ -26,6 +26,7 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 
 - A Legion session's skills are its row of `packages/pi-shared/src/role-skills.json`, with no profile selection, and pi-shared's model-invocation policy applied.
   A custom role of the issue's plan takes the row of Legion's role of its step's type, which the daemon tells it in `LEGION_ROLE_TYPE`.
+  The daemon marks a retrospective it generated so that the plugin adds `legion-retro` to its skill collection without adding it to other review workers.
 
 - The controller works no checkout, so the daemon sends its default repository's skills with its registration, and the entry serves them beside its row.
 
@@ -67,6 +68,13 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 
 - The phase reminder runs for every claim the entry boots, an architect's as well as a phase worker's, and the entry wires its task read to the daemon (`POST /legion/v1/claims/task`).
   Sending its task again to an agent idle between turns is the plugin's job and not the daemon's, which keeps the record each answer comes from, so an architect that owes an open acceptance's owner step is asked from its own timer, as a phase worker is.
+
+- The first main-loop request after a compaction, a restart or a hand-off reads the open goal of the root architect.
+  If Oh My Pi compacts between tool calls, the next request in that same run gets the context.
+  A retry reads the goal again because Oh My Pi rebuilds the request before the provider has answered.
+  An ordinary wake does not get the context.
+  The context links the selected plans and lists each open plan task with its state, worker activity and last movement.
+  The context gives the architect the `read_goal_context` operation for any task or requirement lines that do not fit.
 
 ## Build and deploy
 

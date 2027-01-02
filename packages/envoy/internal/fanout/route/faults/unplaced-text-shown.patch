@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/visible/visible.go b/packages/envoy/internal/visible/visible.go
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -452,7 +452,7 @@
+@@ -481,7 +481,7 @@
  	for _, project := range named {
  		worst = max(worst, r.sees(project, private))
  	}

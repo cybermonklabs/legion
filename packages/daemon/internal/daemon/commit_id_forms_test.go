@@ -113,6 +113,41 @@ func TestCommitIDFormsTaskLaunchBriefNamesTheWholeRevisionAndBase(t *testing.T) 
 	}
 }
 
+func TestAttestingImplementerUsesTheSharedCheckerReport(t *testing.T) {
+	const head = "0123456789abcdef0123456789abcdef01234567"
+	snapshot := dispatch.WorkflowSnapshot{Issue: "WORK-1", Attempts: []dispatch.WorkflowAttempt{
+		{ID: "build-a", Task: "a"}, {ID: "build-b", Task: "b"},
+	}}
+	attempt := dispatch.WorkflowAttempt{ID: "a1", TaskKey: "default/check",
+		Definition: dispatch.WorkflowTask{Role: "implementer", Type: "implementation", Attests: []string{"a", "b"}},
+		Inputs:     []dispatch.WorkflowInput{{Attempt: "build-a", Attests: true}, {Attempt: "build-b", Attests: true}},
+	}
+	launch := store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: snapshot.Issue, Task: "check", Attempt: attempt.ID, Launch: 1}}
+	confirmed := report.Confirmation{Placement: &report.Placement{Repository: "acme/widgets", Revision: head, PullRequest: 17}}
+	brief, err := renderTaskLaunchBrief(snapshot, attempt, launch, confirmed, taskTextOptions{TaskByCommand: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, example, found := strings.Cut(brief, "\n{\n")
+	body, _, ended := strings.Cut(example, "\n}\nREPORT")
+	if !found || !ended || strings.Count(brief, "dispatch report --body") != 1 {
+		t.Fatalf("the brief does not show exactly one report command with a JSON example:\n%s", brief)
+	}
+	var facts report.Facts
+	if err := json.Unmarshal([]byte("{"+body+"}"), &facts); err != nil {
+		t.Fatal(err)
+	}
+	if facts.Commit != head || facts.Verdict != "pass" || facts.Body == "" || facts.PullRequest != nil ||
+		strings.Contains(brief, "Push first") || !strings.Contains(brief, "`failed_tasks`") ||
+		!strings.Contains(brief, "`a`, `b`") {
+		t.Fatalf("the report does not ask for a check at the assigned revision:\n%s", brief)
+	}
+	ordinary, err := renderTaskLaunchBrief(snapshot, attempt, launch, confirmed, taskTextOptions{})
+	if err != nil || !strings.Contains(ordinary, `"phase":"reviewing"`) {
+		t.Fatalf("ordinary task loses its reviewing handoff: %s (%v)", ordinary, err)
+	}
+}
+
 func TestTaskLaunchBriefBindsTheGitHubReviewActionToItsPullAndHead(t *testing.T) {
 	t.Parallel()
 	const head = "0123456789abcdef0123456789abcdef01234567"

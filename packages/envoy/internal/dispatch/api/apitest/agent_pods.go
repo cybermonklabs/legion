@@ -21,10 +21,24 @@ type FakePodReader struct {
 	BindingsField map[string]podview.Binding
 	BindingErr    error
 	Err           error
+	// BindingsInMemory and SeriesInMemory make the two answers ones that the reader has stored.
+	BindingsInMemory, SeriesInMemory bool
 }
 
 func (f *FakePodReader) Bindings(context.Context) (map[string]podview.Binding, error) {
 	return f.BindingsField, f.BindingErr
+}
+
+func (f *FakePodReader) StoredBindings() (map[string]podview.Binding, bool) {
+	return f.BindingsField, f.BindingsInMemory
+}
+
+func (f *FakePodReader) StoredReadings(sessions []podview.Session) ([]podview.Reading, bool) {
+	if !f.SeriesInMemory {
+		return nil, false
+	}
+	readings, err := f.Read(context.Background(), sessions)
+	return readings, err == nil
 }
 
 func (f *FakePodReader) Read(_ context.Context, sessions []podview.Session) ([]podview.Reading, error) {

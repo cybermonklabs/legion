@@ -69,18 +69,20 @@ func TestUploadTooLargeSaysWhatToDo(t *testing.T) {
 					t.Fatalf("a file of exactly 25 MiB: status=%d body=%.300s, want 201", stored.Code, stored.Body.String())
 				}
 			}
-			limitSet := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/limit-set", nil, "alice")
+			schema := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/schema", nil, "alice")
 			set := apitest.DecodeBody[struct {
-				FileBytes    *int64  `json:"file_bytes"`
-				FileTooLarge *string `json:"file_too_large"`
-			}](t, limitSet)
-			if limitSet.Code != http.StatusOK || set.FileBytes == nil || *set.FileBytes != core.MaxArtifactBlobSizeForTest || set.FileTooLarge == nil || *set.FileTooLarge != setting.want {
-				t.Errorf("GET /api/v2/limit-set: status=%d body=%s, want 200 with file_bytes %d and file_too_large %q", limitSet.Code, limitSet.Body.String(), core.MaxArtifactBlobSizeForTest, setting.want)
+				Limits struct {
+					FileBytes    *int64  `json:"file_bytes"`
+					FileTooLarge *string `json:"file_too_large"`
+				} `json:"limits"`
+			}](t, schema).Limits
+			if schema.Code != http.StatusOK || set.FileBytes == nil || *set.FileBytes != core.MaxArtifactBlobSizeForTest || set.FileTooLarge == nil || *set.FileTooLarge != setting.want {
+				t.Errorf("GET /api/v2/schema: status=%d body=%s, want 200 with limits of file_bytes %d and file_too_large %q", schema.Code, schema.Body.String(), core.MaxArtifactBlobSizeForTest, setting.want)
 			}
 			limits := apitest.DecodeBody[map[string]json.RawMessage](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/limits", nil, "alice"))
 			for _, member := range []string{"file_bytes", "file_too_large"} {
 				if _, named := limits[member]; named {
-					t.Errorf("GET /api/v1/limits answers %s, which the limit set alone names", member)
+					t.Errorf("GET /api/v1/limits answers %s, which the limits of /api/v2 alone name", member)
 				}
 			}
 		})

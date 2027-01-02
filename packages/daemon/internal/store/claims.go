@@ -945,6 +945,9 @@ func firstClaim(claims []supervise.Claim, err error) (supervise.Claim, bool, err
 	return claims[0], true, nil
 }
 
+// GrantClaim reads the claim that session holds on the issue in the tree. A process sends the tree that its
+// registration answered, so the issue's own key also names the claim: a claim can move from that key to its
+// issue's tree while its process runs.
 func (s *Store) GrantClaim(ctx context.Context, project, issue, tree, session string) (supervise.Claim, bool, error) {
 	if storetext.Changes(issue) || storetext.Changes(tree) || session == "" {
 		return supervise.Claim{}, false, nil
@@ -953,7 +956,7 @@ func (s *Store) GrantClaim(ctx context.Context, project, issue, tree, session st
 		return queryClaims(ctx, tx, `with issue_claims as materialized (
 			select * from claims where issue = $1 and project = $2
 		) `+claimColumns+` from issue_claims c left join pending_task_deliveries d on d.claim_token = c.token
-			where c.tree = $3 and c.session = $4 and c.session <> '' order by c.token`, issue, project, tree, session)
+			where $3 in (c.tree, c.issue) and c.session = $4 and c.session <> '' order by c.token`, issue, project, tree, session)
 	})
 	return firstClaim(claims, err)
 }
@@ -1111,11 +1114,13 @@ func claimStateNames(states []supervise.ClaimState) []string {
 	return names
 }
 
+const issueRunsElsewhere = `select token || ':' || state from claims where project = $1 and issue = $2 and tree <> $3
+	and ` + claimMayRun + ` order by token limit 1`
+
 func (s *Store) IssueRunsElsewhere(ctx context.Context, project, issue, tree string) (string, error) {
 	var running string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `select token || ':' || state from claims where project = $1 and issue = $2 and tree <> $3
-			and not (state = any($4) and locator is null) order by token limit 1`, project, issue, tree, runsNothingStates()).Scan(&running)
+		return tx.QueryRow(ctx, issueRunsElsewhere, project, issue, tree).Scan(&running)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
@@ -1240,6 +1245,18 @@ func ClaimStopHolds(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, er
 // KeepClaimStop answers as ClaimStopHolds does, and no write lifts the stop before tx ends.
 func KeepClaimStop(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, error) {
 	return readClaimStopHolds(ctx, tx, token, claimStopHolds+" for share")
+}
+
+const claimStopKeepsWait = claimStopHolds + ` and not exists (select 1 from outbox o
+	where o.issue = claims.issue and o.id > greatest(claims.stopped_start_row, 0) and o.kind = 'supervise' and o.payload->>'op' = 'start'
+		and coalesce(o.payload->>'waitId', '') = '' and coalesce(o.payload->>'news', '') <> 'true'
+		and coalesce(nullif(o.payload->>'claim', ''), 'legion-' || claims.project || '-' || lower(o.issue) || '-' || (o.payload->>'role')) = claims.token)`
+
+// ClaimStopKeepsWait says whether a stop of the claim holds and the outbox has no start of it after that stop. Such a start
+// ends the stop once it runs, and it can need the admission slot that the issue gave up for the wait. The start that brings
+// the word of a wait ends no stop, and one that brings only news can end without an act.
+func ClaimStopKeepsWait(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, error) {
+	return readClaimStopHolds(ctx, tx, token, claimStopKeepsWait)
 }
 
 // ClaimWasGivenRow says whether the claim took a task or a message from that row of the outbox.

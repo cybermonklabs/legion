@@ -22,6 +22,7 @@ go_library(
         "module_posts.go",
         "module_projects.go",
         "route_callers_capture.go",
+        "route_callers_cases.go",
         "route_callers_db.go",
         "route_callers_requests.go",
         "route_callers_shared.go",

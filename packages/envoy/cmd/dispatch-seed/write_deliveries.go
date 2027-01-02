@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/answerswindow"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asks/askstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -478,7 +479,7 @@ func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) 
 	}
 	settle := func(change asks.Change) error {
 		change.Who, change.At, change.Event = seedAuthor, planned.at, planned.id
-		settled, err := asks.SettleAtOnce(ctx, tx, id, change)
+		settled, err := askstest.SettleAtOnce(ctx, tx, id, change)
 		if err != nil {
 			return err
 		}

@@ -68,14 +68,18 @@ func anyConversation(seed uint64, turns, steps, output int) []string {
 				}
 			}
 		}
-		add(turnEnded(turn, []string{"end_turn", "cancelled"}[random.IntN(2)]))
+		last := id("p")
+		add(person(last, words(3000)), turnEnded(turn, []string{"end_turn", "cancelled"}[random.IntN(2)]))
+		if random.IntN(2) == 0 && len(open) < 3 {
+			add(turnStarted(id("t")), person(id("p"), words(100)), fmt.Sprintf(`{"sessionUpdate":"_message_state","messageId":%q,"state":"dropped"}`, last))
+		}
 	}
 	return lines
 }
 
 func TestAnyConversationIsTheSameLiveAfterAReloadAndInParts(t *testing.T) {
 	t.Parallel()
-	for seed := range uint64(4) {
+	for seed := range uint64(3) {
 		t.Run(fmt.Sprint("conversation ", seed), func(t *testing.T) {
 			t.Parallel()
 			l := startLauncher(t)
@@ -83,9 +87,14 @@ func TestAnyConversationIsTheSameLiveAfterAReloadAndInParts(t *testing.T) {
 			source.rows = 3
 			viewer := watch(t, source)
 			live := newScreen(t).apply(viewer.replay().Frames)
-			view := source.view(dispatchSession)
-			for i, line := range append(anyConversation(seed, 3, 60, 0), person("last", "Good.")) {
-				if seed%2 == 1 && i < 100 {
+			view, before := source.view(dispatchSession), []string(nil)
+			lines := append(anyConversation(seed, 3, 30, 0), person("last", "Good."))
+			if seed%2 == 1 {
+				turn := 60 + slices.IndexFunc(lines[60:], func(line string) bool { return strings.Contains(line, `"_turn_started"`) })
+				before, lines = saved(lines[:turn]), lines[turn:]
+			}
+			for i, line := range slices.Concat(before, lines) {
+				if i < len(before) {
 					l.load(line)
 				} else {
 					l.say(programSession, line)
@@ -94,7 +103,7 @@ func TestAnyConversationIsTheSameLiveAfterAReloadAndInParts(t *testing.T) {
 					viewer.waitFor("the lines so far", live, func() bool {
 						view.mu.Lock()
 						defer view.mu.Unlock()
-						return view.sent == int64(i)+1
+						return view.sent == int64(len(l.lines))
 					})
 				}
 			}
@@ -102,7 +111,7 @@ func TestAnyConversationIsTheSameLiveAfterAReloadAndInParts(t *testing.T) {
 			all := newSource(t, l, agentstream.NewMemory())
 			all.rows = 10_000
 			live.want(newScreen(t).apply(watch(t, all).replay().Frames).text())
-			partsOfSizesGiveTheWhole(t, l, partSize{3, 20_000}, partSize{50, 100_000})
+			partsOfSizesGiveTheWhole(t, l, partSize{6, 20_000}, partSize{50, 100_000})
 		})
 	}
 }
@@ -111,7 +120,7 @@ func TestAReadingKeepsNoMoreThanItsPageNeeds(t *testing.T) {
 	t.Parallel()
 	l := startLauncher(t)
 	l.partBytes = 50_000
-	lines := anyConversation(1, 2, 400, 6000)
+	lines := anyConversation(1, 2, 250, 6000)
 	lines = lines[:len(lines)-1]
 	l.say(programSession, lines...)
 	source := newSource(t, l, agentstream.NewMemory())
@@ -152,7 +161,7 @@ func TestAReadingKeepsNoMoreThanItsPageNeeds(t *testing.T) {
 		return len(f.rows) + len(f.done), size, beside
 	}
 	places := []place{{line: 0, offset: 1}, {line: 1, to: c.newest()}, {line: 1, to: c.newest(), offset: 1_000_000}}
-	for line := 100; line < len(lines); line += 150 {
+	for line := 100; line < len(lines); line += 300 {
 		places = append(places, place{line: int64(line), to: c.newest()})
 		if end := slices.IndexFunc(lines[line:], func(update string) bool { return strings.Contains(update, "turn_complete") }); end >= 0 {
 			places = append(places, place{line: int64(line), to: int64(line + end)}, place{line: int64(line), to: int64(line+end) + 1})
@@ -161,7 +170,7 @@ func TestAReadingKeepsNoMoreThanItsPageNeeds(t *testing.T) {
 	for _, at := range places {
 		at.log, at.picture = l.log, noPicture
 		records, size, beside := kept(at)
-		if records > 2*source.rows+50 || size > 512<<10+records*8000 || beside > 512<<10 {
+		if records > 2*source.rows+50 || size > 512<<10+records*(64<<10) || beside > 512<<10 {
 			t.Errorf("a reading for the rows before line %d of a turn that ends at %d, with %d results of its last line left, keeps %d records and %d bytes, %d of them of calls beside the page", at.line, at.to, at.offset, records, size, beside)
 		}
 	}

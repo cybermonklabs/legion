@@ -554,7 +554,7 @@ func TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived(t *testing.T) {
 			close(first.running)
 			<-first.release
 			if first.fails {
-				core.WriteJSON(w, http.StatusServiceUnavailable, core.ErrorBodyForTest{Code: "BROKEN", Error: "the first run failed"})
+				core.WriteJSON(w, http.StatusServiceUnavailable, apitest.RefusalAnswer{Code: "BROKEN", Error: "the first run failed"})
 				return
 			}
 		}

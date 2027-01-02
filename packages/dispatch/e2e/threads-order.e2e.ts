@@ -5,7 +5,7 @@ import { INBOX_THREAD_KINDS } from "@legion/contracts";
 import { openAgents } from "./agents";
 import { listMyReplies } from "./api";
 import { drawer } from "./inbox-drawer";
-import { inboxPane, selectRow } from "./inbox-pane";
+import { inboxPane, openFootConversation, selectRow } from "./inbox-pane";
 import { holdReadMarks, replyRowId } from "./inbox-threads";
 import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { expect, type Locator, type Page, test } from "./test";
@@ -120,19 +120,30 @@ test("a margin thread and the Conversation show every reply in the chosen order"
   }
 });
 
+function footReplies(page: Page): Locator {
+  return inboxPane(page).locator("[data-held-foot] [data-foot-replies]");
+}
+
 async function expectOrderAndHeldBox(
   page: Page,
   body: Locator,
   expected: readonly string[],
   what: string
 ): Promise<void> {
-  const { box: inThread, ...parts } = collapsedParts(
-    body,
+  await openFootConversation(inboxPane(page).locator("[data-held-foot]"));
+  const replies = footReplies(page);
+  const { box: inReplies, ...atFoot } = collapsedParts(
+    replies,
     4,
-    body.getByRole("textbox", { name: "Reply" })
+    replies.getByRole("textbox", { name: "Reply" })
   );
+  const parts = { ...atFoot, root: body.getByText(ROOT).first() };
   expect(await verticalOrder(parts), what).toEqual(expected);
-  await expect(inThread, `${what}: a Reply box among the thread's turns`).toHaveCount(0);
+  await expect(
+    body.getByRole("textbox", { name: "Reply" }),
+    `${what}: a Reply box among the thread's turns`
+  ).toHaveCount(0);
+  await expect(inReplies, `${what}: a Reply box among the replies at the foot`).toHaveCount(0);
   const boxes = inboxPane(page).getByRole("textbox", { name: "Reply" });
   await expect(boxes, `${what}: the column's Reply boxes`).toHaveCount(1);
   await expect(boxes, what).toBeVisible();
@@ -163,20 +174,12 @@ test("the Inbox's pane, its reading view and the drawer's card read a thread in 
       "the pane, oldest first"
     );
     expect(
-      await inboxPane(page).evaluate((pane, text) => {
-        let scroller = pane;
-        for (const candidate of pane.querySelectorAll<HTMLElement>("*")) {
-          const overflow = window.getComputedStyle(candidate).overflowY;
-          if (overflow === "auto" || overflow === "scroll") {
-            scroller = candidate;
-            break;
-          }
-        }
-        const fifth = [...pane.querySelectorAll<HTMLElement>("[data-inbox-thread-turn]")].find(
+      await footReplies(page).evaluate((replies, text) => {
+        const fifth = [...replies.querySelectorAll<HTMLElement>("[data-inbox-thread-turn]")].find(
           (turn) => (turn.textContent ?? "").includes(text)
         );
         if (fifth === undefined) return false;
-        const box = scroller.getBoundingClientRect();
+        const box = replies.getBoundingClientRect();
         const rect = fifth.getBoundingClientRect();
         return rect.bottom > box.top && rect.top < box.bottom;
       }, REPLIES[4] ?? "")
@@ -223,12 +226,17 @@ test("an unread reply is never folded: with 3 to 6 unread the fold holds only 1 
     await page.goto("/");
     await setThreadOrder(page, "oldest");
     const body = await openInPane(page, replyRowId(scene.comment));
-    await expect(body.getByRole("button", { name: "Show 2 earlier replies" })).toBeVisible();
-    await expect(body.locator("[data-inbox-thread-turn]")).toHaveCount(5);
+    await openFootConversation(inboxPane(page).locator("[data-held-foot]"));
+    const replies = footReplies(page);
+    await expect(replies.getByRole("button", { name: "Show 2 earlier replies" })).toBeVisible();
+    await expect(body.locator("[data-inbox-thread-turn]")).toHaveCount(1);
+    await expect(body.locator("[data-inbox-thread-turn]")).toContainText(ROOT);
+    await expect(replies.locator("[data-inbox-thread-turn]")).toHaveCount(4);
     for (const reply of REPLIES.slice(2)) {
-      await expect(body.getByText(reply)).toBeVisible();
+      await expect(replies.getByText(reply)).toBeVisible();
     }
     await expect(body.getByText(REPLIES[1] ?? "")).toHaveCount(0);
+    await expect(replies.getByText(REPLIES[1] ?? "")).toHaveCount(0);
   } finally {
     await alice.close();
   }

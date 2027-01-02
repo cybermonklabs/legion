@@ -9,14 +9,6 @@ type ProjectArtifactsQuery struct {
 	AsOf           string `query:"as_of"`
 }
 
-type RelatedQuery struct {
-	Title         string   `query:"title"`
-	Text          string   `query:"text"`
-	ExcludeIssue  string   `query:"exclude_issue"`
-	ExcludeIssues []string `query:"exclude_issues"`
-	KeywordsOnly  bool     `query:"keywords_only"`
-}
-
 type ProjectPlansQuery struct {
 	Since          string `query:"since"`
 	Until          string `query:"until"`

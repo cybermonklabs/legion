@@ -100,10 +100,11 @@ function stubDispatch(reads: boolean, writes = reads) {
       }
       if (pathname === "/api/v2/projects/ACME/architecture-sources")
         return Response.json({ items: [], total: 0, limit: 200, offset: 0 });
-      if (pathname === "/api/v1/references") {
-        return Response.json({ node: { kind: "issue", id: "ACME-1" }, edges: [], members: [] });
+      if (pathname === "/api/v2/references") {
+        return Response.json({ node: { kind: "issue", id: "ACME-1" }, items: [], total: 0 });
       }
-      const [, key, part] = pathname.match(/^\/api\/v[12]\/issues\/(ACME-\d+)(\/[a-z]+)?$/) ?? [];
+      const [, version, key, part] =
+        pathname.match(/^\/api\/(v[12])\/issues\/(ACME-\d+)(\/[a-z]+)?$/) ?? [];
       const issue = key === undefined ? undefined : issues.get(key);
       if (issue === undefined) {
         return Response.json(
@@ -111,10 +112,10 @@ function stubDispatch(reads: boolean, writes = reads) {
           { status: 500 }
         );
       }
-      if (part === undefined && request.method === "GET") {
+      if (version === "v2" && part === undefined && request.method === "GET") {
         return Response.json({ ...answered(reads, issue), artifacts: [], open_asks: [] });
       }
-      if (part === undefined && request.method === "PATCH") {
+      if (version === "v2" && part === undefined && request.method === "PATCH") {
         const refusal = refused(body);
         if (refusal !== undefined) return refusal;
         const stored = {
@@ -130,9 +131,6 @@ function stubDispatch(reads: boolean, writes = reads) {
       }
       if (part === "/events") return Response.json([]);
       if (part === "/coverage") return Response.json({ gaps: [] });
-      if (part === "/references") {
-        return Response.json({ node: { kind: "issue", id: key }, edges: [], members: [] });
-      }
       return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
     }),
   });
@@ -220,7 +218,7 @@ describe("dispatch issue and dispatch issue-update write the due date", () => {
     current.reset();
     const updated = await run(current, ["issue-update", "--issue", "ACME-2", "--due-date", DUE]);
     expect(updated.code, `${updated.stderr}${updated.stdout}`).toBe(0);
-    expect(current.calls()).toEqual(["GET /api/v1/issues/ACME-2", "PATCH /api/v2/issues/ACME-2"]);
+    expect(current.calls()).toEqual(["GET /api/v2/issues/ACME-2", "PATCH /api/v2/issues/ACME-2"]);
     const patched = current.sent("PATCH");
     expect(Object.keys(patched).sort()).toEqual(["actor", "due_date"]);
     expect(sentDueDate(patched)).toBe(DUE);
@@ -310,7 +308,7 @@ describe("against a Dispatch that predates due dates", () => {
       expect(stdout, what).toBe(
         "Dispatch read ACME-1 without its due date: this Dispatch server predates due dates, so nothing was sent; upgrade the server\n"
       );
-      expect(older.calls(), what).toEqual(["GET /api/v1/issues/ACME-1"]);
+      expect(older.calls(), what).toEqual(["GET /api/v2/issues/ACME-1"]);
     }
   });
 
@@ -324,7 +322,7 @@ describe("against a Dispatch that predates due dates", () => {
     ]);
 
     expect(code, `${stderr}${stdout}`).toBe(0);
-    expect(older.calls()).toEqual(["GET /api/v1/issues/ACME-1", "PATCH /api/v2/issues/ACME-1"]);
+    expect(older.calls()).toEqual(["GET /api/v2/issues/ACME-1", "PATCH /api/v2/issues/ACME-1"]);
     expect(stdout.split("\n")[0]).toBe('ACME-1: title "Renamed"');
   });
 
@@ -345,7 +343,7 @@ describe("against a Dispatch that predates due dates", () => {
         `Dispatch updated ${key} without its due date: this Dispatch server predates due dates, so ${lost}; upgrade the server\n`
       );
       expect(rolling.calls(), what).toEqual([
-        `GET /api/v1/issues/${key}`,
+        `GET /api/v2/issues/${key}`,
         `PATCH /api/v2/issues/${key}`,
       ]);
     }

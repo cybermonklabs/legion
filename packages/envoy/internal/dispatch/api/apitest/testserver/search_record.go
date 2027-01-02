@@ -29,7 +29,7 @@ type StoredSearchRecord struct {
 	Client          string
 	Words           string
 	WordsCut        bool
-	Filters         searchkit.SearchRecordFiltersForTest
+	Filters         searchkit.SearchRecordFilters
 	KeywordsOnly    bool
 	Limit           int
 	Offset          int
@@ -41,7 +41,7 @@ type StoredSearchRecord struct {
 	FallbackReason  *string
 	Embedder        *string
 	TextVersion     *int
-	Steps           []searchkit.SearchStepForTest
+	Steps           []searchkit.SearchStep
 	TotalUS         int64
 	EmbedUS         *int64
 	Status          string
@@ -115,9 +115,9 @@ func (a *ScriptedAnswerer) Run(ctx context.Context, request going.Request, emit 
 
 func (a *ScriptedAnswerer) WantRecord(login, agent, project, words string) StoredSearchRecord {
 	want := StoredSearchRecord{Source: searchorigin.AnswererSource, CallerKind: accesslog.KindUser, CallerID: login, Client: agent,
-		Words: words, Limit: searchkit.SearchDefaultLimitForTest}
+		Words: words, Limit: searchkit.SearchDefaultLimit}
 	if project != "" {
-		want.Filters = searchkit.SearchRecordFiltersForTest{Projects: []string{project}, ProjectCount: 1}
+		want.Filters = searchkit.SearchRecordFilters{Projects: []string{project}, ProjectCount: 1}
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()

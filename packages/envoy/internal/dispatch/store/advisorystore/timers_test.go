@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package advisorystore
 
 import (
@@ -342,7 +344,7 @@ func TestTheHoldTable(t *testing.T) {
 			tx := r.tx()
 			var batch pgx.Batch
 			var locks Batch
-			locks.Queue(&batch, LockDeliveryChangeLog())
+			locks.Queue(&batch, TakeOf(&DeliveryChangeLog, Exclusive, Transaction))
 			batch.Queue(`insert into delivery_session_groups (name,created_by,updated_by) values ('go take', '{}', '{}')`)
 			must(r.t, locks.Send(r.ctx, tx, &batch).Close())
 			r.counts(&DeliveryChangeLog, 1, 0)

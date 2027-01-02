@@ -40,6 +40,7 @@ import {
   putIssueState,
 } from "./api";
 import { clicksDelivered } from "./board-drag";
+import { lowestContrast } from "./contrast";
 import { setDefaultFont } from "./default-font";
 import { connectedDot, documentEditor } from "./editor";
 import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
@@ -2040,6 +2041,54 @@ test("c6 the phone sheet reorders by touch and omits pane commands @phone @phone
   }
 });
 
+test("after a press on its title the keys still work in the Open agents sheet, below xl", async ({
+  page,
+}) => {
+  const [first] = await seedWorkspaceAgents(1);
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.goto(liveAddress(first));
+  await page.getByRole("button", { name: "Open agents", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "Open agents", exact: true });
+  const close = (name: string) => sheet.getByRole("button", { exact: true, name: `Close ${name}` });
+  await expect(close("open agents")).toBeFocused();
+  for (const [key, control] of [
+    ["Tab", close("open agents")],
+    ["Shift+Tab", close(first.name)],
+    ["j", openRow(sheet, first)],
+  ] as const) {
+    await sheet.getByRole("heading", { name: "Open agents", exact: true }).click();
+    await page.keyboard.press(key);
+    await expect.soft(control, `${key} after a press on the sheet's title`).toBeFocused();
+  }
+});
+
+test("the names of the open agents are readable in the column and in the sheet, in both themes, also under the pointer", async ({
+  page,
+}) => {
+  const [first] = await seedWorkspaceAgents(1);
+  await page.goto(liveAddress(first));
+  await page.addStyleTag({ content: "* { transition: none !important; }" });
+  const expectReadable = async (list: Locator, place: string) => {
+    const name = agentLink(list, first);
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      for (const [at, pointed] of [
+        ["at rest", list.getByRole("heading", { name: "Open agents" })],
+        ["under the pointer", name],
+      ] as const) {
+        await pointed.hover();
+        const { least, read } = await lowestContrast(list, "a");
+        expect(read, `the names in ${place}`).toBe(1);
+        expect.soft(least, `${place}, ${colorScheme}, ${at}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  };
+  await expectReadable(openColumn(page), "the column");
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.getByRole("button", { name: "Open agents", exact: true }).click();
+  await expectReadable(page.getByRole("dialog", { name: "Open agents", exact: true }), "the sheet");
+});
+
 // SLOW(>=2s): a change refused on the issues table, then the live view at two sizes.
 test("the Open agents sheet and its backdrop lie over the status corner below xl", async ({
   page,
@@ -2112,6 +2161,46 @@ test("the list of slash commands an agent's box holds open lies under the Open a
   await expect(box).toHaveValue("/");
 });
 
+const isOnTop = (inHand: Locator) =>
+  inHand.evaluate((element) => {
+    if (!(element instanceof HTMLElement)) throw new Error("the row in hand is no element");
+    const { bottom, left, right, top } = element.getBoundingClientRect();
+    element.style.pointerEvents = "auto";
+    const drawn = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+    element.style.pointerEvents = "";
+    return element.contains(drawn);
+  });
+
+test("Search, opened while a row of the Open agents column is in hand, stands over that row", async ({
+  page,
+}) => {
+  const [first, second] = await seedWorkspaceAgents(2);
+  await putAgentState(second.id, { pinned: true });
+  await page.goto(liveAddress(first));
+  await openAgentFromRail(page, second.id);
+  await expectPane(pane(page, "left"), second);
+  const column = openColumn(page);
+  await expectOrder(column, [first, second]);
+  const inHand = page.getByTestId("open-agent-drag-overlay");
+  const start = await centerOf(rowHandle(column, second));
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  try {
+    await page.mouse.move(start.x, start.y - 40, { steps: 8 });
+    await expect(inHand).toBeVisible();
+    expect(await settledValue("the row in hand over the column", () => isOnTop(inHand))).toBe(true);
+    await page.keyboard.press("Control+k");
+    const search = page.getByRole("dialog", { name: "Search", exact: true });
+    await expect(search).toBeVisible();
+    const middle = await centerOf(search);
+    await page.mouse.move(middle.x, middle.y, { steps: 8 });
+    await expect(inHand).toBeVisible();
+    expect(await settledValue("the row in hand over Search", () => isOnTop(inHand))).toBe(false);
+  } finally {
+    await page.mouse.up();
+  }
+});
+
 // SLOW(>=2s): two agents opened through the live route and the rail, then two held drags.
 test("the row in hand stands above the Open agents sheet it is dragged in, below xl", async ({
   page,
@@ -2140,22 +2229,11 @@ test("the row in hand stands above the Open agents sheet it is dragged in, below
     try {
       await page.mouse.move(start.x, start.y - 40, { steps: 8 });
       await expect(inHand).toBeVisible();
-      const drawn = await settledValue(`what stands over the row in hand at ${size.width}px`, () =>
-        inHand.evaluate((element) => {
-          if (!(element instanceof HTMLElement)) return "the row in hand is no element";
-          const box = element.getBoundingClientRect();
-          element.style.pointerEvents = "auto";
-          const top = document.elementFromPoint(
-            (box.left + box.right) / 2,
-            (box.top + box.bottom) / 2
-          );
-          element.style.pointerEvents = "";
-          return top !== null && element.contains(top)
-            ? null
-            : "the sheet is drawn over the row in hand";
-        })
+      const onTop = await settledValue(`what stands over the row in hand at ${size.width}px`, () =>
+        isOnTop(inHand)
       );
-      if (drawn !== null) problems.push(`${size.width}x${size.height}: ${drawn}`);
+      if (!onTop)
+        problems.push(`${size.width}x${size.height}: the sheet is drawn over the row in hand`);
       await page.mouse.move(start.x, start.y, { steps: 8 });
     } finally {
       await page.mouse.up();

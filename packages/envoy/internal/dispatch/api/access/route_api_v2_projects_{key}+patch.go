@@ -63,6 +63,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ProjectMissingRefusal, core.ProjectInputRefusal, core.AssigneeNotSignedInRefusal,
 			{Condition: apicode.DeploymentMemberScoped, Code: apicode.ProjectScopeDeployment},
 		},
-		RefusalForm: routing.RefusalProblem,
 	}
 })

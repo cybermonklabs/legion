@@ -293,9 +293,13 @@ type fakeStore struct {
 	closed          map[string]bool
 	running         map[string]runningClaim
 	homes           map[string]string
+	waiting         map[string]bool
+	homeRead        func()
 	live            map[claim.Token]bool
 	claims          []supervise.Claim
 	over            map[claim.Token]bool
+	openRetros      []claim.Token
+	retrosErr       error
 	claimsRead      func(context.Context) error
 	shownTrees      map[string]bool
 	agents          map[string]map[claim.Agent]claim.Role
@@ -427,6 +431,15 @@ func (*fakeStore) RunningTaskBranches(context.Context, string, string) ([]string
 	return nil, nil
 }
 
+func (s *fakeStore) OpenRetroClaims(context.Context, string) ([]claim.Token, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.retrosErr != nil {
+		return nil, s.retrosErr
+	}
+	return slices.Clone(s.openRetros), nil
+}
+
 func (s *fakeStore) planReadCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -520,8 +533,40 @@ func (s *fakeStore) forget(token claim.Token) {
 
 func (s *fakeStore) IssueSandboxHome(_ context.Context, _, issue string) (string, error) {
 	s.mu.Lock()
+	home := s.homes[issue]
+	read := s.takeHomeRead()
+	s.mu.Unlock()
+	if read != nil {
+		read()
+	}
+	return home, nil
+}
+
+func (s *fakeStore) ReadIssueHome(_ context.Context, _, issue string) (runtime.IssueHome, error) {
+	s.mu.Lock()
+	tree := s.homes[issue]
+	home := runtime.IssueHome{Tree: tree, TreeLive: tree != "" && !s.closed[tree], OwnTreeLive: !s.closed[issue], TreeWaits: tree != "" && s.waiting[tree]}
+	if c, ok := s.running[issue]; ok && c.tree != tree {
+		home.RunsElsewhere = c.claim
+	}
+	read := s.takeHomeRead()
+	s.mu.Unlock()
+	if read != nil {
+		read()
+	}
+	return home, nil
+}
+
+func (s *fakeStore) takeHomeRead() func() {
+	read := s.homeRead
+	s.homeRead = nil
+	return read
+}
+
+func (s *fakeStore) afterHomeRead(read func()) {
+	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.homes[issue], nil
+	s.homeRead = read
 }
 
 func (s *fakeStore) TreeLive(_ context.Context, _, tree string) (bool, error) {
@@ -543,6 +588,17 @@ func (s *fakeStore) close(tree string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.closed[tree] = true
+}
+
+// rootWaits sets whether the root of tree waits for its slot: its tree is not live, and it opens again when the
+// root is admitted.
+func (s *fakeStore) rootWaits(tree string, waits bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.waiting == nil {
+		s.waiting = map[string]bool{}
+	}
+	s.waiting[tree] = waits
 }
 
 func testSpec(t *testing.T, token claim.Token, role claim.Role, issue string) runtime.SpawnSpec {
@@ -671,11 +727,15 @@ type rig struct {
 	silentLeakCheck       bool
 	causelessLeakCheck    bool
 	deafLauncher          bool
+	wrapLauncherConn      func(claim.Token, net.Conn) net.Conn
 	resumesBySession      bool
 	readsWorkspace        bool
 	taskWorktrees         bool
 	agentPrograms         []string
+	givesReports          bool
+	lacksTaskStart        bool
 	refuseTaskCheckout    bool
+	checkoutDisposition   shimwire.StartDisposition
 	nestedFiles           bool
 	workspaceAnswer       func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
 	heldStops             <-chan struct{}
@@ -1796,13 +1856,17 @@ func (g *rig) connect(token claim.Token) { g.connectRunning(token, 0) }
 
 func (g *rig) connectRunning(token claim.Token, running uint64) {
 	server, client := net.Pipe()
+	if g.wrapLauncherConn != nil {
+		server = g.wrapLauncherConn(token, server)
+	}
 	pod := g.pod(g.r.sandboxOf(token))
 	session := g.r.launchers.Accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
 		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
 		ReadsWorkspace: g.readsWorkspace, NestedFiles: g.nestedFiles,
-		TaskWorktrees: g.taskWorktrees, AgentPrograms: g.agentPrograms,
-		CredentialWait: !g.legacyCredentialHello,
+		TaskWorktrees: g.taskWorktrees, AgentPrograms: g.agentPrograms, SendsReports: !g.givesReports,
+		DispatchTaskStart: !g.lacksTaskStart,
+		CredentialWait:    !g.legacyCredentialHello,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
 	served := make(chan struct{})
@@ -1853,7 +1917,8 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 				}
 				if start, ok := frame.(shimwire.LauncherStart); ok && g.refuseTaskCheckout &&
 					shimwire.EnvValue(start.Env, workspace.TaskWorktreeNameVariable) != "" {
-					_ = writer.WriteFrame(shimwire.LauncherStartResult{ID: start.ID, Error: "assigned checkout unavailable", CheckoutUnavailable: true})
+					_ = writer.WriteFrame(shimwire.LauncherStartResult{ID: start.ID, Error: "assigned checkout unavailable",
+						CheckoutUnavailable: true, Disposition: g.checkoutDisposition})
 					continue
 				}
 				answers, _ := answerGeneration(frame, &running)

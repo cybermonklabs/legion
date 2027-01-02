@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/visible"
 )
 
@@ -182,6 +183,9 @@ func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliv
 		decideStoppedAgentMessage(cfg, message, item, sessionID, attempt)
 		return
 	}
+	if decidedOnNewPath(cfg, message, item, sessionID, session.SessionEntry{}, false, attempt) {
+		return
+	}
 	heard, err := probeRelaySubject(context.Background(), cfg.clk(), cfg.client, cfg.probeRequest, sessionID)
 	switch verdict := judgeSession(sessionReading{heard: heard}); {
 	case verdict.runs():
@@ -197,6 +201,27 @@ func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliv
 	}
 }
 
+func decidedOnNewPath(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, entry session.SessionEntry, registered bool, attempt dedupe.Attempt) bool {
+	recipient := cfg.recipients.look(context.Background(), sessionID, entry, registered)
+	if recipient.path == onNewPath {
+		recipient = cfg.recipients.present(context.Background(), sessionID, recipient)
+	}
+	woken, agent := recipient.woken(sessionID, legionEntryRead{})
+	switch {
+	case recipient.path == onOldPath:
+		return false
+	case recipient.err != nil && !errors.Is(recipient.err, errRecipientAbsenceUnknown) && sendBackBeforeLast(cfg, message, item, sessionID, attempt):
+		return true
+	case recipient.runs:
+		acknowledgeConsumerCopy(cfg, message, item, sessionID, nil, attempt)
+	case registered:
+		reportConsumerCopyWake(cfg, message, item, sessionID, woken)
+	default:
+		reportNoRecordWake(cfg, message, item, sessionID, woken, agent, attempt)
+	}
+	return true
+}
+
 func decideStoppedAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, attempt dedupe.Attempt) {
 	scope, verdict := message.scope(sessionID), framePasses()
 	asksLogin := scope.copied.Login != "" || errors.Is(scope.text.EventErr, frameprojects.ErrProtectedProjectsUnread)
@@ -207,14 +232,14 @@ func decideStoppedAgentMessage(cfg listenerDeliveryHandlerConfig, message delive
 		return
 	}
 	if verdict.action != framePass {
-		reportNoRecordWake(cfg, message, item, sessionID, legionEntryRead{}, attempt)
+		reportNoRecordWake(cfg, message, item, sessionID, sessionID, legionEntryRead{}, attempt)
 		return
 	}
 	offered, read := offerAgentDeliveryToLegion(cfg, message, item, sessionID, attempt)
 	if offered {
 		return
 	}
-	reportNoRecordWake(cfg, message, item, sessionID, read, attempt)
+	reportNoRecordWake(cfg, message, item, sessionID, sessionID, read, attempt)
 }
 
 func heldForRunningSession(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, attempt dedupe.Attempt) {
@@ -251,7 +276,7 @@ func (message deliveryMessage) scope(reader string) copyScope {
 	return checkedCopyScope(reader, bus.KeepOf(message.subject, header).Origin, message.frame)
 }
 
-func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, read legionEntryRead, attempt dedupe.Attempt) {
+func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID, woken string, read legionEntryRead, attempt dedupe.Attempt) {
 	if cfg.edge != nil {
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,
@@ -265,9 +290,9 @@ func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 		message.finalize(false)
 		return
 	}
-	project := agentWakeProject(context.Background(), cfg.clk(), cfg.handoff, sessionID, read)
+	project := agentWakeProject(context.Background(), cfg.clk(), cfg.handoff, woken, read)
 	project.count(cfg.wakesWithoutProject, wakeKindAgent)
-	err := cfg.wakeStore.storeAgentWake(cfg.clk(), cfg.client, cfg.logger, sessionID, bus.MsgIDKey(item), project)
+	err := cfg.wakeStore.storeAgentWake(cfg.clk(), cfg.client, cfg.logger, woken, bus.MsgIDKey(item), project)
 	if err == nil {
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,

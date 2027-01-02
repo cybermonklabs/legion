@@ -284,50 +284,85 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	if err := readPullRequests(merged); err != nil {
 		return err
 	}
-	readDispatchDays := func(first, last time.Time) error {
-		for day := first; !day.After(last); day = day.AddDate(0, 0, 1) {
+	var boundary struct {
+		FirstGroupAt   time.Time     `json:"first_group_at"`
+		Group          *groupRecord  `json:"group_at"`
+		ActiveStagings []stagingRead `json:"active_stagings"`
+	}
+	if err := c.dispatchInternalRead(ctx, "merge-bot/state", url.Values{
+		"repo": {o.repo}, "at": {r.From.Format(time.RFC3339Nano)},
+	}, &boundary); err != nil {
+		return err
+	}
+	r.FirstGroupAt = boundary.FirstGroupAt
+	if boundary.Group != nil {
+		r.Groups = append(r.Groups, *boundary.Group)
+	}
+	utcDay := func(at time.Time) time.Time { return at.UTC().Truncate(24 * time.Hour) }
+	first := utcDay(r.From)
+	seenStaging := make(map[string]bool)
+	for day := first.AddDate(0, 0, -1); !day.After(utcDay(end)); day = day.AddDate(0, 0, 1) {
+		if !day.Before(first) {
 			var groups struct {
 				Groups []groupRecord `json:"groups"`
 			}
 			if err := c.dispatchGet(ctx, "groups", o.repo, day.Format(time.DateOnly), &groups); err != nil {
 				return err
 			}
-			r.Groups = append(r.Groups, groups.Groups...)
-			var staging stagingDay
-			if err := c.dispatchGet(ctx, "staging", o.repo, day.Format(time.DateOnly), &staging); err != nil {
-				return err
+			for _, group := range groups.Groups {
+				if group.PassAt.After(r.From) {
+					r.Groups = append(r.Groups, group)
+				}
 			}
-			r.Stagings = append(r.Stagings, staging.Stagings...)
-			var journal goalJournalDay
-			if err := c.dispatchGet(ctx, "journal", o.repo, day.Format(time.DateOnly), &journal); err != nil {
-				return err
-			}
-			goalAddJournal(r, journal.Rows)
 		}
-		return nil
+		var staging stagingDay
+		if err := c.dispatchGet(ctx, "staging", o.repo, day.Format(time.DateOnly), &staging); err != nil {
+			return err
+		}
+		r.Stagings = append(r.Stagings, staging.Stagings...)
+		for _, row := range staging.Stagings {
+			seenStaging[row.ID] = true
+		}
+		var journal goalJournalDay
+		if err := c.dispatchGet(ctx, "journal", o.repo, day.Format(time.DateOnly), &journal); err != nil {
+			return err
+		}
+		goalAddJournal(r, journal.Rows)
 	}
-	utcDay := func(at time.Time) time.Time { return at.UTC().Truncate(24 * time.Hour) }
-	first := utcDay(r.From).AddDate(0, 0, -1)
-	if err := readDispatchDays(first, utcDay(end)); err != nil {
+	for _, staging := range boundary.ActiveStagings {
+		if !seenStaging[staging.ID] {
+			r.Stagings = append(r.Stagings, staging)
+		}
+	}
+	candidates := newGoalReadiness(r.Groups, r.Stagings).candidates(r.From, end)
+	if err := readPullRequests(candidates); err != nil {
 		return err
 	}
-	for {
-		if err := readPullRequests(newGoalReadiness(r.Groups, r.Stagings).candidates(r.From, end)); err != nil {
+	r.FirstReadiness = make(map[int]goalFirstReadiness)
+	for batch := range slices.Chunk(candidates, 100) {
+		numbers := make([]string, len(batch))
+		for i, number := range batch {
+			numbers[i] = strconv.Itoa(number)
+		}
+		var answer struct {
+			Items []struct {
+				Number int `json:"number"`
+				goalFirstReadiness
+			} `json:"items"`
+			Total int     `json:"total"`
+			Next  *string `json:"next"`
+		}
+		if err := c.dispatchInternalRead(ctx, "merge-bot/first-readiness", url.Values{
+			"repo": {o.repo}, "numbers": {strings.Join(numbers, ",")},
+		}, &answer); err != nil {
 			return err
 		}
-		earliest := first
-		for _, pr := range r.PullRequests {
-			if day := utcDay(pr.CreatedAt).AddDate(0, 0, -1); !pr.CreatedAt.IsZero() && day.Before(earliest) {
-				earliest = day
-			}
+		if answer.Next != nil || answer.Total != len(answer.Items) {
+			return fmt.Errorf("first readiness of %d pull requests is not one whole page: %d items, total %d, next %t", len(batch), len(answer.Items), answer.Total, answer.Next != nil)
 		}
-		if !earliest.Before(first) {
-			break
+		for _, row := range answer.Items {
+			r.FirstReadiness[row.Number] = row.goalFirstReadiness
 		}
-		if err := readDispatchDays(earliest, first.AddDate(0, 0, -1)); err != nil {
-			return err
-		}
-		first = earliest
 	}
 	slices.SortFunc(r.PullRequests, func(a, b pullRequest) int { return cmp.Compare(a.Number, b.Number) })
 	onMain := goalOnMain(r)
@@ -344,11 +379,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	}
 	slices.SortStableFunc(r.Groups, goalJudgementOrder)
 	slices.SortStableFunc(r.Stagings, func(a, b stagingRead) int { return a.StartedAt.Compare(b.StartedAt) })
-	for _, g := range r.Groups {
-		if !g.PassAt.IsZero() && (r.FirstGroupAt.IsZero() || g.PassAt.Before(r.FirstGroupAt)) {
-			r.FirstGroupAt = g.PassAt
-		}
-	}
+
 	if r.Actions != nil {
 		r.Runs, err = c.goalRuns(ctx, o.repo, r.Actions.Workflow, r.From, end)
 		if err != nil {

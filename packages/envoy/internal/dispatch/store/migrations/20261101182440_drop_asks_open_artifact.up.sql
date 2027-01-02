@@ -1,5 +1,0 @@
--- replaces: 20261101182440_drop_asks_open_artifact.up.sql sha256:c3caa3ad8bf8ad4d8843d9dfde17579fc66d6b584763e39bdd22172518494873
--- replaces: 20261101182440_drop_asks_open_artifact.up.sql sha256:92fc5e14af8620e929bda77c5dd8c01b4fe163733650b7619a3f7dc2b92552cc
--- replaces: 20261101182440_drop_asks_open_artifact.up.sql sha256:d6e9688015b527e84ff9ff7f7048816c36cd5a9072f49364f0cb89f8f390a82e
--- replaces: 20261101182440_drop_asks_open_artifact.up.sql sha256:4b029a72e1874c43cc915d5d8e3f5517c4a952887688e4caf86609b658b5a5bc
-drop index asks_open_artifact;

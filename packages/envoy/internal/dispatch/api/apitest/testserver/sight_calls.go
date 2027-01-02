@@ -232,8 +232,6 @@ func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.Project
 	case strings.HasSuffix(pattern, "/projects/{key}/results"), strings.HasSuffix(pattern, "/spec-check-run-reads"),
 		strings.HasSuffix(pattern, "/spec-check-results") && route.Method == http.MethodGet:
 		return []string{"commit=" + apitest.HeadCommit}
-	case strings.HasSuffix(pattern, "/projects/{key}/related"):
-		return []string{url.Values{"title": {sightProjectNames[of.Key] + " work"}, "text": {"A passage."}}.Encode()}
 	case strings.HasSuffix(pattern, "/legion/observations"), strings.HasSuffix(pattern, "/search-records"):
 		return []string{window}
 	case strings.HasSuffix(pattern, "/search"), strings.HasSuffix(pattern, "/search/results"):
@@ -256,10 +254,15 @@ func (f *SightFixture) serveWith(route core.ApiRouteForTest, call apitest.SightC
 	var request *http.Request
 	key := ""
 	if route.Method == http.MethodGet {
-		request = httptest.NewRequest(route.Method, call.Target, nil)
+		request = httptest.NewRequest(route.Method, f.At(route, call.Target, nil).Target, nil)
 	} else {
 		key = uuid.NewString()
-		request = httptest.NewRequest(route.Method, call.Target, strings.NewReader(RouteProbeBody(route)))
+		method, target, body := route.Method, call.Target, RouteProbeBody(route)
+		if route.Ref.Entry {
+			asked := f.At(route, call.Target, RouteProbeBodyValue(route))
+			method, target, body = asked.Method, asked.Target, apitest.AsJSON(f.t, asked.Body)
+		}
+		request = httptest.NewRequest(method, target, strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
 		request.Header.Set("Prefer", core.RecipientPreference)

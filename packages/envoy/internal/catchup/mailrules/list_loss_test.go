@@ -1,6 +1,7 @@
 package mailrules
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 )
@@ -100,6 +101,27 @@ func TestAnAgedOutListKeepsItsRunningCount(t *testing.T) {
 	write := BeginListWrite(NewListWriteFacts{LastCount: got.LastCount, LogID: "l", WriteID: "new"})
 	if write.Entry.Count != 11 {
 		t.Fatalf("count restarted: %+v", write)
+	}
+}
+
+func TestAnAgedOutListSaysNothingOfTheEntryAfterIt(t *testing.T) {
+	t.Parallel()
+	before := ListEntry{LogID: "l", Number: 10, WriteID: "P", Count: 5, Kind: "list"}
+	for _, kind := range []string{"handover", "list"} {
+		for _, aged := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, aged=%t", kind, aged), func(t *testing.T) {
+				t.Parallel()
+				lost := ListEntry{LogID: "l", Number: 90, WriteID: "Q", Count: 6, Kind: kind}
+				f := ReconcileFacts{LogID: "l", RecordLogID: "l", LogLast: 99, Finished: &lost, Before: &before, NewestRead: true, Row: LogPosition{"l", 10}, RowID: "P", RowExpired: aged, Fanout: LogPosition{"l", 95}, Copied: true, RecordsCurrent: true, RowKnown: true, AllSlicesPlaced: true, Now: 900000000}
+				if !aged {
+					f.Newest, f.AtRow = &before, &before
+				}
+				got := ReconcileList(f)
+				if got.Status != "repair" || got.Entry == nil || got.Entry.WriteID != "Q" || !got.Gap || got.GapSince != 640800000 {
+					t.Fatalf("the log has lost the entry after the list of the row: %+v", got)
+				}
+			})
+		}
 	}
 }
 

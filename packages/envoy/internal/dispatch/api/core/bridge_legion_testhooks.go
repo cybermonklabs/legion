@@ -18,8 +18,6 @@ type CheckStateCIFieldsForTest struct {
 	Result *displaymodel.CheckResult
 }
 
-var CurrentTaskArchitectForTest = CurrentTaskArchitect
-
 func DeliveryHubNoteChannelForTest(v *deliveryHubNote) string { return v.channel }
 
 func DeliveryHubNotePayloadForTest(v *deliveryHubNote) string { return v.payload }
@@ -31,8 +29,6 @@ func DeliverySubscriptionReaderEpochForTest(v *DeliverySubscription) *<-chan str
 }
 
 type GoingMutationKeyForTest = GoingMutationKey
-
-var ReadTaskPlanHolderForTest = ReadTaskPlanHolder
 
 const ReportSessionRefusalForTest = reportSessionRefusal
 

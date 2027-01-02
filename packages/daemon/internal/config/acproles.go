@@ -46,8 +46,15 @@ func checkACPRoles(cfg Config) error {
 		case !claim.ByCommand(role):
 			return fmt.Errorf("%s names %s, and the launcher runs only these roles this way so far: %s. Take %s out of %s",
 				acpRolesKey, role, runtime.JoinRoles(claim.RolesByCommand), role, acpRolesKey)
-		case cfg.BackendFor(role) != runtime.BackendClaude:
-			return fmt.Errorf("%s names %s, which needs worker_backends.%s to be claude (it is %s)", acpRolesKey, role, role, cfg.BackendFor(role))
+		case runtime.Backends[cfg.BackendFor(role)].AgentProgram == "":
+			return fmt.Errorf("%s names %s, which needs worker_backends.%s to be %s or %s (it is %s)",
+				acpRolesKey, role, role, runtime.BackendClaude, runtime.BackendOmp, cfg.BackendFor(role))
+		case role == claim.RoleImplementer && len(cfg.CodexIssues) > 0:
+			return fmt.Errorf("%s names %s, and %s gives some issues a %s on Codex, which the launcher does not run so far: take one of the two settings out",
+				acpRolesKey, role, codexIssuesKey, role)
+		case cfg.BackendFor(role) == runtime.BackendOmp && cfg.Runtime.Kubernetes == nil:
+			return fmt.Errorf("%s names %s on Oh My Pi, which needs runtime.kubernetes: under %s the launcher runs Claude Code only. Name claude in worker_backends.%s, or take %s out of %s",
+				acpRolesKey, role, cfg.Runtime.Name, role, role, acpRolesKey)
 		case cfg.Runtime.Kubernetes != nil && cfg.Runtime.Kubernetes.Sandbox.selectsVirtual():
 			return fmt.Errorf("%s names %s, and %s selects issues or repositories: the launcher runs no agent program in a virtual workspace so far. Empty %s or the selection",
 				acpRolesKey, role, virtualKey, acpRolesKey)

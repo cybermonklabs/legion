@@ -218,9 +218,24 @@ func SchemaName(t reflect.Type) string {
 // StatusResponse is the response object of one status as JSON, from its entry, the schema of
 // each of its bodies and errorBody's schema (plain): the shape it answers, or one of the shapes it
 // answers, beside every content type its bytes are served as, with the headers its success sets.
-// A status answers each shape once, since two of its bodies can name one shape (two rows of Also,
-// a refusal beside errorBody), and errorBody comes at its place among the bodies (PlainAt).
+// The server's document adds the header of every answer itself, so only the entry's own are here.
 func StatusResponse(entry ResponseEntry, bodies []map[string]any, plain map[string]any) (map[string]any, error) {
+	response, err := statusResponse(entry, bodies, plain)
+	if err != nil {
+		return nil, err
+	}
+	delete(response, "headers")
+	if len(entry.Headers) != 0 {
+		headers := map[string]any{}
+		for name, description := range entry.Headers {
+			headers[name] = map[string]any{"description": description, "schema": map[string]any{"type": "string"}}
+		}
+		response["headers"] = headers
+	}
+	return response, nil
+}
+
+func statusResponse(entry ResponseEntry, bodies []map[string]any, plain map[string]any) (map[string]any, error) {
 	var schemas []map[string]any
 	hold := func(schema map[string]any) error {
 		held, err := json.Marshal(schema)
@@ -288,14 +303,18 @@ func StatusResponse(entry ResponseEntry, bodies []map[string]any, plain map[stri
 	if len(content) > 0 {
 		response["content"] = content
 	}
-	if len(entry.Headers) != 0 {
-		headers := map[string]any{}
-		for name, description := range entry.Headers {
-			headers[name] = map[string]any{"description": description, "schema": map[string]any{"type": "string"}}
-		}
-		response["headers"] = headers
-	}
+	response["headers"] = answerHeaders(entry.Headers)
 	return response, nil
+}
+
+func answerHeaders(own map[string]string) map[string]any {
+	described := map[string]string{CallerHeader: CallerHeaderDescription}
+	maps.Copy(described, own)
+	headers := make(map[string]any, len(described))
+	for name, description := range described {
+		headers[name] = map[string]any{"description": description, "style": "simple", "schema": map[string]any{"type": "string"}}
+	}
+	return headers
 }
 
 func UnionSchema(arms []UnionArm, mapping map[string]any, key string, keyInPath bool) map[string]any {
@@ -321,6 +340,13 @@ func openAPIQualifier() *regexp.Regexp {
 
 const DefaultRefusalDescription = "A refusal: its code and its message, which every refusal this route does " +
 	"not give a richer body writes (writeError)."
+
+// CallerHeader is the header in which each answer names the caller its request's credential resolved to.
+const CallerHeader = "Dispatch-Caller"
+
+// CallerHeaderDescription is what the published documents say of CallerHeader.
+const CallerHeaderDescription = "The identity and cut GET /api/v2/me answers for the request's credential, every " +
+	"member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved."
 
 const SchemaPrefix = "#/components/schemas/"
 

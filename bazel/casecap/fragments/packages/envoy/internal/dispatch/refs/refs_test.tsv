@@ -135,7 +135,6 @@
 ["TestInnermostBlocksPicksTheTightestRangeHoldingEachStart"]	900
 ["TestIssueBacklinkCountReadsInProportionToItsSources"]	900
 ["TestIssueCountReadsCommentBlockVisibilityAsASet"]	900
-["TestIssueCountReadsCommentBlocksAsASet"]	900
 ["TestIssueDescendantsAnswerANodeReservedForItsAuthorToThatAuthorAlone"]	900
 ["TestIssueInheritingDescendantRowsStopBelowAnOwnPriority"]	900
 ["TestIssuePriorityTermsReadNonePastTheDepthCap"]	900
@@ -202,7 +201,6 @@
 ["TestScopeOfAndScopeSourcesAgree"]	900
 ["TestScopeOfAnswersANodeReservedForItsAuthorToThatAuthorAlone"]	900
 ["TestScopeSourcesSeedArmsAnswerTheOneSeed"]	900
-["TestScopeSourcesSeedReadsCommentsThroughItsIndexes"]	900
 ["TestSharedRepositoryNameTable"]	900
 ["TestStoredExcerptsAnswerANodeReservedForItsAuthorToThatAuthorAlone"]	900
 ["TestTargetOfStoresRecordsAndNeitherURLsNorParties"]	900

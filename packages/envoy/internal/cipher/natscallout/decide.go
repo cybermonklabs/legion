@@ -70,6 +70,10 @@ type Deps struct {
 	// streams keeps the calls its start sends.
 	StreamsOperatorMade bool
 	ClickHouseIssuer    string
+	// wakeReaders are the readers the wake-advisories subscriber's grant enrolls
+	// (BROKER_NATS_WAKE_READERS, Settings.WakeReaders, natsgrant.WakeAdvisories). start and
+	// answerSizes set them from the settings (hubDeps).
+	wakeReaders []string
 	// LetsIn are the paths on which a session gets in at these servers, and nil lets each path in. It is
 	// compared with the path that the session's token was told, and a refused session leaves nothing stored.
 	LetsIn []sessionpath.Path
@@ -245,6 +249,11 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.Topology()
 	case config.NATSConsumerAge:
 		return natsgrant.ConsumerAge()
+	case config.NATSWakeAdvisories:
+		// The grant that the service issues enrolls the hub's wake readers (entryGrant); this one
+		// enrolls none.
+		grant, _ := natsgrant.WakeAdvisories(natslayout.AccountWord(natslayout.JetStreamAccount), nil)
+		return grant
 	case config.NATSConsumerDrill:
 		return natsgrant.ConsumerDrill()
 	case config.NATSCatchupStore:
@@ -842,6 +851,13 @@ func serviceDecision(entry config.NATSService, user string, grant natsgrant.Perm
 }
 
 func entryGrant(deps Deps, entry config.NATSService, issuer string) (natsgrant.Permissions, error) {
+	if entry.Kind == config.NATSWakeAdvisories {
+		grant, err := natsgrant.WakeAdvisories(natslayout.AccountWord(natslayout.JetStreamAccount), deps.wakeReaders)
+		if err != nil {
+			return natsgrant.Permissions{}, refuse(labelHeldToProjects, "the hub's wake readers cannot build the wake-advisories grant").because(err)
+		}
+		return scopeGrant(entry, grant)
+	}
 	if entry.Kind != config.NATSDaemon || entry.AllProjects || deps.DaemonProjects == nil {
 		return scopeGrant(entry, serviceGrant(entry))
 	}

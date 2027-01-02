@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -163,7 +164,7 @@ func newDeltaRig(t *testing.T) *deltaRig {
 	database := storetest.Open(t)
 	apitest.AddVersionFormTable(t, database)
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, TestHooks: true})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, TestHooks: true, Register: apptest.RegisterModules})
 	return &deltaRig{handler: handler, database: database, served: served}
 }
 
@@ -477,9 +478,6 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 		add(chain.row, "/api/v1/search/results?"+keywords, false, "")
 		add(chain.row, "/api/v2/search-results?"+url.Values{"q": {word}}.Encode(), false, "")
 	}
-	add("the related terms", project+"/related?"+url.Values{
-		"title": {"Keep the " + deltaEarlierWord}, "text": {"The " + deltaEarlierWord + " and the " + deltaLaterWord + " of the chain."},
-	}.Encode(), false, "")
 
 	later := map[string]bool{}
 	for _, a := range w.artifacts {
@@ -487,13 +485,16 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 			later[a.id+"/"+strconv.Itoa(version.number)] = version.created.After(w.cut.Time())
 		}
 	}
-	answers := testserver.DeclaredReads(core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()))
+	answersAsOf := map[string]bool{}
+	for _, route := range apptest.Table(true) {
+		answersAsOf[apptest.RouteName(route)] = testserver.RowAnswersAsOf(route)
+	}
 	refused := map[string]bool{}
 	reads := slices.Clone(present)
 	for _, read := range present {
 		route := deltaRouteOf(mux, read.target)
 		switch {
-		case answers[route].AsOf == core.AsOfAnswersForTest:
+		case answersAsOf[route]:
 			atCut := read
 			atCut.atCut = true
 			switch {

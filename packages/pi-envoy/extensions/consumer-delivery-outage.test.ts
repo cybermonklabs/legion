@@ -599,6 +599,16 @@ describe("consumer delivery", () => {
           60_000,
           100
         );
+        for (let attempt = 0; attempt < 5; attempt++) {
+          logBefore = logged.length;
+          await session.tick(clock);
+          await clock.steppingUntil(
+            "the repeated refusal logged",
+            () => logged.length > logBefore,
+            60_000,
+            100
+          );
+        }
         const first = session.cards("Envoy GitHub topics withheld");
         expect(first).toHaveLength(1);
         expect(first[0]?.content).toContain("Check GitHub");

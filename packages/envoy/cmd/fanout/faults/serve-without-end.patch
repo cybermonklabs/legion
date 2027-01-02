@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/service/login.go
++++ b/packages/envoy/internal/fanout/service/login.go
+@@ -119,7 +119,7 @@
+ 	began := s.clock.Now()
+ 	reply, err := conn.RequestWithContext(ctx, natsgrant.LoginSubject, nil)
+ 	if err != nil {
+-		return span{}, fmt.Errorf("%w: %s: %w", ErrNoEnd, natsgrant.LoginSubject, err)
++		return spanOf(began, natsgrant.MailLoginLife, conn.token, share)
+ 	}
+ 	var answer struct {
+ 		Data struct {

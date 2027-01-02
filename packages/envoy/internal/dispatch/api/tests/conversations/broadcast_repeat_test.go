@@ -28,10 +28,12 @@ import (
 
 func broadcastCount(t *testing.T, handler http.Handler) int {
 	t.Helper()
-	return len(apitest.DecodeBody[[]json.RawMessage](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/broadcasts", nil, "alice")))
+	listed := apitest.WantStatus(t, "list the broadcasts",
+		apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/broadcasts", nil, "alice"), http.StatusOK)
+	return apitest.DecodeBody[core.PageForTest[json.RawMessage]](t, listed).Total
 }
 
-// LEGION-446, INFRA-258. A repeat of one send under its Idempotency-Key - a double press, a
+// A repeat of one send under its Idempotency-Key - a double press, a
 // proxy's retry or the Sends strip's Retry - is answered the broadcast the first request made,
 // with the first answer's exclusions, so every recipient is handed the message once rather than
 // twice.
@@ -218,8 +220,8 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 	input := map[string]any{"body": body, "delivery": "btw", "session_ids": requested}
 	created := http.StatusCreated
 	testserver.HoldRequestKey(t, database, apitest.HeldKey{
-		Login: "alice", Key: "press-1", Pattern: "/api/v1/broadcasts",
-		Request: apitest.JsonRequest(t, http.MethodPost, "/api/v1/broadcasts", input, nil),
+		Login: "alice", Key: "press-1", Pattern: "/api/v2/broadcasts",
+		Request: apitest.JsonRequest(t, http.MethodPost, "/api/v2/broadcasts", input, nil),
 		Status:  &created, Recovery: core.BroadcastRecoveryForTest{BroadcastID: written.ID, Excluded: []core.BroadcastExclusionForTest{}},
 	})
 	recipient := func(sessionID string) model.Message {

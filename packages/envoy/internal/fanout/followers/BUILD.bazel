@@ -16,6 +16,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/catchup/mailrules",
+        "//packages/envoy/internal/visible",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -47,6 +48,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/fanout/route",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/visible",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",
         "//packages/envoy/topology",
@@ -76,6 +78,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/fanout/route",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/visible",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",
         "//packages/envoy/topology",
@@ -101,7 +104,7 @@ _CONTROLS = [
     ),
     (
         "answer-without-requester-visibility",
-        "TestTheRequesterSeesNoHiddenSession",
+        "TestTheRequesterSeesNoHiddenSession/an_open_member",
         ["the followers are"],
     ),
     (
@@ -110,8 +113,8 @@ _CONTROLS = [
         ["notifications.role.reviewer: the followers are"],
     ),
     (
-        "followers-on-stale-list",
-        "TestAPrivateListThatDoesNotCountWithholdsWhatRestsOnIt",
+        "followers-on-unread-list",
+        "TestAPrivateListThatDoesNotCountWithholdsWhatRestsOnIt/unreadable",
         ["on a private list that does not count the followers are"],
     ),
 ]

@@ -1,0 +1,11 @@
+first agent-report.sh --program claude-code --case through --spec-file agent-report-texts/work.md
+first agent-report.sh --program claude-code --case other --spec-file agent-report-texts/work.md
+agent-report.sh --program claude-code --case lost-answer --spec-file agent-report-texts/work.md
+agent-report.sh --program claude-code --case killed --spec-file agent-report-texts/work.md
+agent-report.sh --program claude-code --case refused --spec-file agent-report-texts/refused.md
+agent-report.sh --program claude-code --case replaced --spec-file agent-report-texts/replaced.md
+agent-report.sh --program claude-code --case lost-disk-counted --spec-file agent-report-texts/work.md
+agent-report.sh --program claude-code --case lost-disk --spec-file agent-report-texts/work.md
+agent-report.sh --program claude-code --case lost-disk-unread --spec-file agent-report-texts/work.md
+alone agent-report.sh --program claude-code --case no-answer --spec-file agent-report-texts/work.md
+alone agent-report.sh --program claude-code --case no-answer-pull --spec-file agent-report-texts/no-answer.md

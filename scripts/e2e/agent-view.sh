@@ -43,6 +43,10 @@ esac
 case $proof in
 own-turns)
   case $program in
+  claude)
+    test=TestOwnTurnsOnClaudeCode
+    needs=(LEGION_TEST_CLAUDE_ACP LEGION_TEST_MODEL_URL LEGION_TEST_MODEL_TOKEN_FILE)
+    ;;
   codex)
     test=TestOwnTurnsOnCodex
     needs=(LEGION_TEST_CODEX_ACP LEGION_TEST_MODEL_URL LEGION_TEST_MODEL_TOKEN_FILE)

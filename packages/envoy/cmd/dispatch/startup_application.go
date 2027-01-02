@@ -65,13 +65,13 @@ func (startup *startupState) buildAppContext() bool {
 		}
 		if err != nil {
 			slog.Error("dispatch: run the parent status repair", "error", err)
-			startup.exit(1)
+			startup.exitBoot()
 		}
 		releaseEnv.ProjectOwnerFallback = boot.ProjectOwnerFallback
 		releaseEnv.Events = startup.broker
 		if err := releasePasses[projectOwnersReleasePass].run(ctx, releaseEnv); err != nil {
 			slog.Error("dispatch: give every project an owner", "error", err)
-			startup.exit(1)
+			startup.exitBoot()
 		}
 	}
 	startup.appCtx = appCtx

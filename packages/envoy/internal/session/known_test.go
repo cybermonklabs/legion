@@ -167,7 +167,7 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 	newer = storeNewer("written by a newer build again")
 	storedAt := clock.Now().UnixMilli()
 	clock.set(clock.Now().Add(time.Second))
-	if err := known.ReconcileTopicsWithin(testwait.Context(t), sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return nil, true, nil }, nil); err != nil {
+	if err := known.ReconcileTopicsWithin(testwait.Context(t), sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return nil, true, nil }, nil, nil); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	requireKept("ReconcileTopicsWithin", newer, storedAt)
@@ -280,7 +280,7 @@ func TestAnInterestChangeOverADamagedRecordKeepsTheNewerBuildsKeysTheStoreHoldsF
 					t.Fatalf("control: the copy took the other generation's row as %v; the case needs it applied at the head's revision", outcome)
 				}
 			}
-			if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return topics[:len(topics)-1], true, nil }, nil); err != nil {
+			if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return topics[:len(topics)-1], true, nil }, nil, nil); err != nil {
 				t.Fatalf("record the interest change: %v", err)
 			}
 			handle, _ := known.watch().Handle()
@@ -430,7 +430,7 @@ func TestNilKnownSessionsAnswersNothingAndPanicsNowhere(t *testing.T) {
 	known.MatchEach("notifications.team.deploy-squad", func(record KnownSession) {
 		t.Errorf("MatchEach on a nil store visited %#v", record)
 	})
-	if err := known.ReconcileTopicsWithin(context.Background(), "ses_any", SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return nil, true, nil }, nil); err != nil {
+	if err := known.ReconcileTopicsWithin(context.Background(), "ses_any", SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return nil, true, nil }, nil, nil); err != nil {
 		t.Errorf("ReconcileTopicsWithin on a nil store = %v, want nil", err)
 	}
 	if err := known.TouchWithin(context.Background(), "ses_any", registrationNaming(), nil); err != nil {

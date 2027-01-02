@@ -1,23 +1,22 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { hashKey, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { act, renderHook, waitFor } from "@testing-library/react";
-import type { ReactNode } from "react";
-
-import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
-import { answerIssuePatches } from "../../__tests__/send-answers";
-import { api } from "../../api/client";
-import { issueCoverageQuery, issueQuery } from "../../api/queries";
-import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type {
-  ArchitectureTree,
   DispatchEvent,
   Issue,
   IssueComponents,
   IssueCoverage,
   IssueDetails,
-} from "../../api/types";
+} from "@legion/contracts";
+import type { ArchitectureTree } from "@legion/contracts/dispatch-api-v2";
+import { hashKey, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
+import { answerIssuePatches } from "../../__tests__/send-answers";
+import { api } from "../../api/client";
+import { issueCoverageQuery, issueQuery } from "../../api/queries";
+import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
+import type { IssueStatus } from "../../lib/issue-status";
 import { issue } from "../margin/margin-fixture";
-import type { IssueStatus } from "../project/board-model";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { useIssueComponents } from "./useIssueComponents";

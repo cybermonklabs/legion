@@ -4,7 +4,9 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
+import { installResizeObserver } from "../__tests__/scroll-box";
 import { FieldChoices } from "./FieldChoices";
+import { PeopleReads } from "./people-read";
 
 afterEach(cleanup);
 
@@ -121,11 +123,21 @@ test("the mark stays on its row when another comes in above it", () => {
   expect(marked()).toEqual(["BRAVO"]);
 });
 
+test("a choice called as a part of the list is called shares no id with that part", async () => {
+  const user = userEvent.setup();
+  render(<Projects options={["search", "options", "error"]} />);
+  const ids = [...document.querySelectorAll("[id]")].map(({ id }) => id);
+  expect(new Set(ids).size).toBe(ids.length);
+  for (const words of ["search", "options", "error"]) {
+    const named = screen.getByRole("combobox").getAttribute("aria-activedescendant") ?? "";
+    expect(document.getElementById(named)).toBe(screen.getByRole("option", { name: words }));
+    await user.keyboard("{ArrowDown}");
+  }
+});
+
 function Machines({ searchable }: { readonly searchable: boolean }): ReactNode {
   const [client] = useState(() => new QueryClient());
   const [selected, setSelected] = useState<readonly string[]>(["ghost-box"]);
-  const reported = ["alpha", "bravo", "charlie"];
-  const ghosts = selected.filter((value) => !reported.includes(value));
   return (
     <QueryClientProvider client={client}>
       <FieldChoices
@@ -136,7 +148,7 @@ function Machines({ searchable }: { readonly searchable: boolean }): ReactNode {
           kind: "many",
           label: "Machine",
           onChange: setSelected,
-          options: ["alpha", ...ghosts, "bravo", "charlie"],
+          options: ["alpha", "bravo", "charlie"],
           searchLabel: searchable ? "Search machines" : undefined,
           selected,
         }}
@@ -145,6 +157,128 @@ function Machines({ searchable }: { readonly searchable: boolean }): ReactNode {
     </QueryClientProvider>
   );
 }
+
+type Read = "failed" | "loading" | "read";
+
+function Labels({ read }: { readonly read: Read }): ReactNode {
+  const [client] = useState(() => new QueryClient());
+  const [selected, setSelected] = useState<readonly string[]>(["archived", "Docs"]);
+  return (
+    <QueryClientProvider client={client}>
+      <output aria-label="Picked">{selected.join()}</output>
+      <FieldChoices
+        close={() => undefined}
+        field={{
+          emptyMessage: "No labels yet.",
+          error: read === "failed" ? "Could not load the labels." : null,
+          id: "labels",
+          kind: "many",
+          label: "Labels",
+          loadingMessage: read === "loading" ? "Loading labels…" : undefined,
+          onChange: setSelected,
+          options: read === "read" ? ["bug", "docs"] : [],
+          searchLabel: "Search labels",
+          selected,
+        }}
+        listId="labels"
+      />
+    </QueryClientProvider>
+  );
+}
+
+const drawn = () =>
+  screen.queryAllByRole("option").map((row) => ({
+    name: row.textContent,
+    ticked: row.getAttribute("aria-selected") === "true",
+  }));
+
+test.each([
+  [
+    "read",
+    [
+      { name: "bug", ticked: false },
+      { name: "docs", ticked: true },
+      { name: "archived", ticked: true },
+    ],
+  ],
+  [
+    "loading",
+    [
+      { name: "archived", ticked: true },
+      { name: "Docs", ticked: true },
+    ],
+  ],
+  [
+    "failed",
+    [
+      { name: "archived", ticked: true },
+      { name: "Docs", ticked: true },
+    ],
+  ],
+] as const)(
+  "with the options %s, each picked value they lack is a ticked row after them, drawn once by the field's own fold, and a press takes it off at once with the focus kept",
+  async (read, rows) => {
+    const user = userEvent.setup();
+    render(<Labels read={read} />);
+    const before = drawn();
+    const archived = screen.queryByRole("option", { name: "archived" });
+    if (archived !== null) await user.click(archived);
+    expect({
+      before,
+      focus: document.activeElement === screen.getByRole("combobox", { name: "Search labels" }),
+      left: drawn().map(({ name }) => name),
+      picked: picked(),
+    }).toEqual({
+      before: [...rows],
+      focus: true,
+      left: rows.map(({ name }) => name).filter((name) => name !== "archived"),
+      picked: "Docs",
+    });
+  }
+);
+
+test.each([
+  ["failed", { failed: true, logins: undefined }],
+  ["loading", { failed: false, logins: undefined }],
+  ["read", { failed: false, logins: ["ANA@example.com", "bo@example.com"] }],
+] as const)(
+  "with the people list %s, Everyone stays the first row and the only picked person it lacks is drawn once after it",
+  (_read, people) => {
+    const client = new QueryClient();
+    render(
+      <QueryClientProvider client={client}>
+        <PeopleReads.Provider value={() => ({ ...people, retry: () => undefined })}>
+          <FieldChoices
+            close={() => undefined}
+            field={{
+              emptyMessage: "No matching person.",
+              id: "assignee",
+              kind: "many",
+              label: "Assignee",
+              onChange: () => undefined,
+              optionLabel: (value) => (value === "everyone" ? "Everyone" : value),
+              options: [],
+              people: (logins) => ["everyone", ...logins],
+              searchLabel: "Search people",
+              selected: ["ana@example.com"],
+            }}
+            listId="assignee"
+          />
+        </PeopleReads.Provider>
+      </QueryClientProvider>
+    );
+    const listed = people.logins ?? [];
+    expect(drawn()).toEqual([
+      { name: "Everyone", ticked: false },
+      ...(listed.length === 0
+        ? [{ name: "ana@example.com", ticked: true }]
+        : [
+            { name: "ANA@example.com", ticked: true },
+            { name: "bo@example.com", ticked: false },
+          ]),
+    ]);
+  }
+);
 
 test.each([
   [true, "the search box"],
@@ -185,5 +319,77 @@ test.each([
       picked: ["alpha"],
       rows: ["alpha", "bravo", "charlie"],
     });
+  }
+);
+
+function Grouping({ onClose }: { readonly onClose: () => void }): ReactNode {
+  return (
+    <div aria-label="Filter" role="dialog" style={{ maxHeight: 120, overflowY: "auto" }}>
+      <FieldChoices
+        close={onClose}
+        field={{
+          id: "group",
+          kind: "one",
+          label: "Group by",
+          onChange: () => undefined,
+          options: ["none", "status", "owner", "project", "label", "created", "updated"].map(
+            (value) => ({
+              label: value,
+              value,
+            })
+          ),
+          value: "updated",
+        }}
+        listId="group"
+      />
+    </div>
+  );
+}
+
+const readerMoves: readonly (readonly [
+  string,
+  (user: UserEvent, list: HTMLElement, box: HTMLElement) => Promise<void>,
+])[] = [
+  [
+    "turns the wheel",
+    async (_user, list) => {
+      act(() => {
+        list.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 120 }));
+      });
+    },
+  ],
+  ["touches the list", (user, list) => user.pointer({ keys: "[TouchA]", target: list })],
+  [
+    "takes the scroll bar",
+    (user, _list, box) => user.pointer({ keys: "[MouseLeft>]", target: box }),
+  ],
+  ["types", (user) => user.keyboard("{ArrowUp}")],
+];
+
+test.each(readerMoves)(
+  "the choices show the active one again when the box that scrolls them changes size, and once the reader %s a later change leaves the list alone",
+  async (_name, move) => {
+    const user = userEvent.setup();
+    const resizes = installResizeObserver();
+    const own = Element.prototype.scrollIntoView;
+    const shown: string[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      shown.push(this.textContent ?? "");
+    };
+    try {
+      render(<Grouping onClose={() => undefined} />);
+      const list = screen.getByRole("listbox", { name: "Group by options" });
+      const box = screen.getByRole("dialog", { name: "Filter" });
+      shown.length = 0;
+      resizes.resize(box);
+      const placed = [...shown];
+      await move(user, list, box);
+      shown.length = 0;
+      resizes.resize(box);
+      expect({ placed, placedAgain: shown }).toEqual({ placed: ["updated"], placedAgain: [] });
+    } finally {
+      Element.prototype.scrollIntoView = own;
+      resizes.restore();
+    }
   }
 );

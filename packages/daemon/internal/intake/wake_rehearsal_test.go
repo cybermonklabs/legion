@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -888,9 +890,23 @@ func TestAHeldWakeRedeliveredPastTheRetryLimitIsLeftAlone(t *testing.T) {
 
 func startBrokerHold(t *testing.T, js jetstream.JetStream, spec ConsumerSpec, file string) (*Consumers, func(), *pgxpool.Pool) {
 	t.Helper()
+	return startHoldWithAckWait(t, js, spec, file, holdAckWait)
+}
+
+// cueAckWait is the acknowledgement window of the cue tests. It is shorter than holdAckWait so
+// that the tests of the tagged build keep within the deadline of their Bazel target.
+const cueAckWait = 2 * time.Second
+
+func startCueHold(t *testing.T, js jetstream.JetStream, file string) {
+	t.Helper()
+	startHoldWithAckWait(t, js, consumerSpec(&lockedBuffer{}), file, cueAckWait)
+}
+
+func startHoldWithAckWait(t *testing.T, js jetstream.JetStream, spec ConsumerSpec, file string, ackWait time.Duration) (*Consumers, func(), *pgxpool.Pool) {
+	t.Helper()
 	pool := migratedPool(t)
 	createWrites(t, pool)
-	spec.AckWait = holdAckWait
+	spec.AckWait = ackWait
 	spec.OwnerFaultsFile = file
 	consumers, err := OpenConsumers(testwait.Context(t), js, testpg.ForProject(pool), spec)
 	if err != nil {
@@ -911,4 +927,308 @@ func requireBrokerHold(t *testing.T, stream jetstream.Stream, wake string, held 
 		t.Fatalf("first wake %d was not held on %s: delivered %+v, ack floor %+v, %d pending, %d redelivered",
 			held.Sequence, wake, info.Delivered, info.AckFloor, info.NumAckPending, info.NumRedelivered)
 	}
+}
+
+// wakeAnswer is one answer that the test's NATS server received on a reader's acknowledgement subject.
+type wakeAnswer struct {
+	delivered uint64
+	streamSeq uint64
+	payload   string
+}
+
+func inProgress(seq uint64) wakeAnswer {
+	return wakeAnswer{delivered: 1, streamSeq: seq, payload: "+WPI"}
+}
+
+func watchAnswers(t *testing.T, js jetstream.JetStream, reader string) *nats.Subscription {
+	t.Helper()
+	sub, err := js.Conn().SubscribeSync("$JS.ACK." + notificationStream + "." + reader + ".>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	if err := js.Conn().FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	return sub
+}
+
+// readAnswer requires the hub's subject form
+// $JS.ACK.<stream>.<reader>.<delivery count>.<stream sequence>.<consumer sequence>.<time>.<pending>.
+func readAnswer(t *testing.T, message *nats.Msg, reader string) wakeAnswer {
+	t.Helper()
+	tokens := strings.Split(message.Subject, ".")
+	if len(tokens) != 9 || tokens[0] != "$JS" || tokens[1] != "ACK" || tokens[2] != notificationStream || tokens[3] != reader {
+		t.Fatalf("an answer on %s, want $JS.ACK.%s.%s and five numbers", message.Subject, notificationStream, reader)
+	}
+	var numbers [5]uint64
+	for i, token := range tokens[4:] {
+		n, err := strconv.ParseUint(token, 10, 64)
+		if err != nil {
+			t.Fatalf("an answer on %s: token %q is not a number", message.Subject, token)
+		}
+		numbers[i] = n
+	}
+	return wakeAnswer{delivered: numbers[0], streamSeq: numbers[1], payload: string(message.Data)}
+}
+
+// awaitAnswer reads the answers that the server receives until want, within 15 s, and fails on
+// an answer that is neither want nor one of also.
+func awaitAnswer(t *testing.T, sub *nats.Subscription, reader string, want wakeAnswer, also ...wakeAnswer) {
+	t.Helper()
+	for end := time.Now().Add(15 * time.Second); ; {
+		message, err := sub.NextMsg(time.Until(end))
+		if err != nil {
+			t.Fatalf("the server did not receive %+v on the acknowledgement subject of %s in 15 s: %v", want, reader, err)
+		}
+		seen := readAnswer(t, message, reader)
+		if seen == want {
+			return
+		}
+		if !slices.Contains(also, seen) {
+			t.Fatalf("before %+v the server received %+v, want only %+v", want, seen, also)
+		}
+	}
+}
+
+// answersSoFar are the answers the server received before now. The daemon answers on the test's own
+// connection, and the server echoes each publish of a connection before it answers the connection's
+// next PING, so a flush brings every earlier answer.
+func answersSoFar(t *testing.T, js jetstream.JetStream, sub *nats.Subscription, reader string) []wakeAnswer {
+	t.Helper()
+	if err := js.Conn().FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	var seen []wakeAnswer
+	for {
+		pending, _, err := sub.Pending()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pending == 0 {
+			return seen
+		}
+		message, err := sub.NextMsgWithContext(testwait.Context(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen = append(seen, readAnswer(t, message, reader))
+	}
+}
+
+// replaceFaults changes the fault file in one step, as a ConfigMap update does, so that no read
+// sees it half written.
+func replaceFaults(t *testing.T, file, faults string) {
+	t.Helper()
+	next := file + ".next"
+	writeFaults(t, next, faults)
+	if err := os.Rename(next, file); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// heldFor requires, for more than one acknowledgement window of the cue tests, pending
+// unacknowledged wakes of reader, an ack floor below floorBelow, and, where again is false, no wake
+// delivered again.
+func heldFor(t *testing.T, stream jetstream.Stream, reader, what string, pending int, floorBelow uint64, again bool) {
+	t.Helper()
+	for end := time.Now().Add(cueAckWait + cueAckWait/4); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		info := consumerInfo(t, stream, reader)
+		if info.NumAckPending != pending || info.AckFloor.Stream >= floorBelow || !again && info.NumRedelivered != 0 {
+			t.Fatalf("%s: %d pending acknowledgement, %d redelivered, ack floor %+v; want %d pending, the floor below %d, and none delivered again: %t",
+				what, info.NumAckPending, info.NumRedelivered, info.AckFloor, pending, floorBelow, !again)
+		}
+	}
+}
+
+// holdTwoWakes stores two wakes of reader while a hold-all-wakes line of it is in the fault file,
+// and requires both held apart for more than one acknowledgement window, with only +WPI for each.
+func holdTwoWakes(t *testing.T, js jetstream.JetStream, stream jetstream.Stream, answers *nats.Subscription, reader string) (first, second *jetstream.PubAck) {
+	t.Helper()
+	first = publish(t, js, legionWakeSubject, nativeWakeEnvelope(t, "first-held-wake"))
+	second = publish(t, js, legionWakeSubject, nativeWakeEnvelope(t, "second-held-wake"))
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "both wakes to be delivered and the reader to pull again", func() bool {
+		info := consumerInfo(t, stream, reader)
+		return info.Delivered.Stream == second.Sequence && info.NumWaiting > 0
+	})
+	heldFor(t, stream, reader, "while hold-all-wakes holds two wakes", 2, first.Sequence, false)
+	reported := map[uint64]bool{}
+	for _, seen := range answersSoFar(t, js, answers, reader) {
+		if seen != inProgress(first.Sequence) && seen != inProgress(second.Sequence) {
+			t.Fatalf("while hold-all-wakes holds two wakes the server received %+v, want only +WPI for wakes %d and %d", seen, first.Sequence, second.Sequence)
+		}
+		reported[seen.streamSeq] = true
+	}
+	if !reported[first.Sequence] || !reported[second.Sequence] {
+		t.Fatalf("while hold-all-wakes holds two wakes, the wakes reported in progress are %v, want %d and %d", reported, first.Sequence, second.Sequence)
+	}
+	return first, second
+}
+
+// Cases (a2) and (a3) of v-wake-lag-alert: a hold-all-wakes line holds every wake of its reader,
+// and a cue line gives its answer to the one held wake that it names, by stream sequence or as
+// first, while the reader's other wake stays held until no line holds it. Each answer is tested
+// with first, and +ACK and -NAK with a stream sequence too.
+func TestACueLineAnswersTheOneHeldWakeItNames(t *testing.T) {
+	t.Parallel()
+	wake := brokerWakeReader
+	type cueCase struct{ answer, named string }
+	var cases []cueCase
+	for _, answer := range cueAnswers {
+		cases = append(cases, cueCase{answer, firstHeldWake})
+	}
+	cases = append(cases, cueCase{"+ACK", "sequence"}, cueCase{"-NAK", "sequence"})
+	for _, c := range cases {
+		answer, named := c.answer, c.named
+		t.Run(answer+"/"+named, func(t *testing.T) {
+			t.Parallel()
+			js, stream := ownWakeStream(t)
+			answers := watchAnswers(t, js, wake)
+			hold := holdAllWakesFault + " " + wake + "\n"
+			file := faultsFile(t, hold)
+			startCueHold(t, js, file)
+			first, second := holdTwoWakes(t, js, stream, answers, wake)
+
+			// first names the older wake. The cue by stream sequence names the newer wake, so that it
+			// cannot pass by naming the oldest.
+			cued, other, selector := first, second, firstHeldWake
+			if named == "sequence" {
+				cued, other, selector = second, first, strconv.FormatUint(second.Sequence, 10)
+			}
+			cue := fmt.Sprintf("%s %s %s %s\n", answerWakeFault, wake, selector, answer)
+			payload := answer
+			if answer == "empty" {
+				payload = ""
+			}
+			given := wakeAnswer{delivered: 1, streamSeq: cued.Sequence, payload: payload}
+			settles := answer != "-NAK" && answer != "+WPI"
+			floorBelow := first.Sequence
+			if named == firstHeldWake && settles {
+				floorBelow = second.Sequence
+			}
+			pending := 2
+			if settles {
+				pending = 1
+			}
+			var cuedAgain []wakeAnswer
+			if answer == "+WPI" {
+				cuedAgain = []wakeAnswer{inProgress(cued.Sequence)}
+			}
+			onlyThese := func(what string, allowed []wakeAnswer) {
+				t.Helper()
+				for _, seen := range answersSoFar(t, js, answers, wake) {
+					if !slices.Contains(allowed, seen) {
+						t.Fatalf("%s the server received %+v, want only %+v", what, seen, allowed)
+					}
+				}
+			}
+
+			replaceFaults(t, file, hold+cue)
+			awaitAnswer(t, answers, wake, given, inProgress(first.Sequence), inProgress(second.Sequence))
+			heldFor(t, stream, wake, "after "+strings.TrimSpace(cue)+" while hold-all-wakes stays", pending, floorBelow, answer == "-NAK")
+			onlyThese(fmt.Sprintf("after %+v while hold-all-wakes stays,", given), append([]wakeAnswer{inProgress(other.Sequence)}, cuedAgain...))
+
+			replaceFaults(t, file, cue)
+			awaitAnswer(t, answers, wake, wakeAnswer{delivered: 1, streamSeq: other.Sequence, payload: "+ACK"}, append([]wakeAnswer{inProgress(other.Sequence)}, cuedAgain...)...)
+			if settles {
+				assertAcknowledgedThrough(t, stream, wake, second)
+				onlyThese("after hold-all-wakes went", nil)
+				return
+			}
+			heldFor(t, stream, wake, "after hold-all-wakes went while "+strings.TrimSpace(cue)+" stays", 1, cued.Sequence, answer == "-NAK")
+			onlyThese("after hold-all-wakes went while the cue stays", cuedAgain)
+			writeFaults(t, file, "")
+			assertAcknowledgedThrough(t, stream, wake, second)
+		})
+	}
+}
+
+// Case (a3) of v-wake-lag-alert at a delivery limit of 1: a -NAK cue, with a max-deliver-one line
+// of the reader in the file, sets the limit to 1 and sends -NAK for the first held wake. JetStream
+// gives that wake up, while the second stays in progress. The limit goes when the line goes.
+func TestANakCueUnderMaxDeliverOneGivesUpOnlyTheWakeItNames(t *testing.T) {
+	t.Parallel()
+	wake := brokerWakeReader
+	js, stream := ownWakeStream(t)
+	advisories := watchAdvisories(t, js)
+	answers := watchAnswers(t, js, wake)
+	hold := holdAllWakesFault + " " + wake + "\n"
+	file := faultsFile(t, hold)
+	startCueHold(t, js, file)
+	first, second := holdTwoWakes(t, js, stream, answers, wake)
+	if limit := consumerInfo(t, stream, wake).Config.MaxDeliver; limit != unlimitedDeliveries {
+		t.Fatalf("before the cue the delivery limit of %s is %d, want %d (no limit)", wake, limit, unlimitedDeliveries)
+	}
+
+	replaceFaults(t, file, hold+maxDeliverOneFault+" "+wake+"\n"+answerWakeFault+" "+wake+" "+firstHeldWake+" -NAK\n")
+	awaitAnswer(t, answers, wake, wakeAnswer{delivered: 1, streamSeq: first.Sequence, payload: "-NAK"}, inProgress(first.Sequence), inProgress(second.Sequence))
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the server to give up the first wake at its limit", func() bool {
+		return consumerInfo(t, stream, wake).NumAckPending < 2
+	})
+	for end := time.Now().Add(cueAckWait + cueAckWait/4); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		if info := consumerInfo(t, stream, wake); info.Config.MaxDeliver != 1 || info.NumAckPending != 1 || info.NumPending != 0 ||
+			info.Delivered.Stream != second.Sequence || info.AckFloor.Stream >= second.Sequence {
+			t.Fatalf("after the first wake's -NAK: limit %d, %d pending acknowledgement, %d not delivered, delivered %+v, ack floor %+v; want the first given up and the second open at a limit of 1",
+				info.Config.MaxDeliver, info.NumAckPending, info.NumPending, info.Delivered, info.AckFloor)
+		}
+	}
+	later := answersSoFar(t, js, answers, wake)
+	for _, seen := range later {
+		if seen != inProgress(second.Sequence) {
+			t.Fatalf("after the first wake's -NAK the server received %+v, want only +WPI for wake %d", seen, second.Sequence)
+		}
+	}
+	if len(later) == 0 {
+		t.Fatalf("after the first wake's -NAK wake %d was not reported in progress", second.Sequence)
+	}
+	want := []advisory{{kind: maxDeliveries, consumer: wake, streamSeq: first.Sequence, deliveries: 1}}
+	if seen := advisoriesUntilFence(t, stream, advisories); !slices.Equal(seen, want) {
+		t.Fatalf("JetStream advised %v, want %v: the first wake given up at its limit, and the second still open", seen, want)
+	}
+
+	writeFaults(t, file, "")
+	assertAcknowledgedThrough(t, stream, wake, second)
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the max-deliver-one line's departure to lift the delivery limit", func() bool {
+		return consumerInfo(t, stream, wake).Config.MaxDeliver == unlimitedDeliveries
+	})
+}
+
+// Case (a2) of v-wake-lag-alert: a cue with a time names no wake before that time, so the staging
+// test can write the cue before the kubelet brings the file to the pod, and the answer still comes
+// at the time the case needs.
+func TestACueWithATimeAnswersItsWakeOnlyAtOrAfterThatTime(t *testing.T) {
+	t.Parallel()
+	wake := brokerWakeReader
+	js, stream := ownWakeStream(t)
+	answers := watchAnswers(t, js, wake)
+	hold := holdAllWakesFault + " " + wake + "\n"
+	file := faultsFile(t, hold)
+	startCueHold(t, js, file)
+	first, second := holdTwoWakes(t, js, stream, answers, wake)
+
+	at := time.Now().Add(2 * cueAckWait).Truncate(time.Second)
+	cue := fmt.Sprintf("%s %s %s +ACK %s\n", answerWakeFault, wake, firstHeldWake, at.UTC().Format(time.RFC3339))
+	replaceFaults(t, file, hold+cue)
+	for time.Now().Before(at.Add(-time.Second)) {
+		if info := consumerInfo(t, stream, wake); info.NumAckPending != 2 || info.AckFloor.Stream >= first.Sequence {
+			t.Fatalf("%s before %s: %d pending acknowledgement, ack floor %+v; want both wakes held until the cue's time",
+				time.Now().UTC().Format(time.RFC3339Nano), at.Format(time.RFC3339), info.NumAckPending, info.AckFloor)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	for _, seen := range answersSoFar(t, js, answers, wake) {
+		if seen != inProgress(first.Sequence) && seen != inProgress(second.Sequence) {
+			t.Fatalf("before the cue's time %s the server received %+v, want only +WPI for wakes %d and %d", at.Format(time.RFC3339), seen, first.Sequence, second.Sequence)
+		}
+	}
+
+	awaitAnswer(t, answers, wake, wakeAnswer{delivered: 1, streamSeq: first.Sequence, payload: "+ACK"}, inProgress(first.Sequence), inProgress(second.Sequence))
+	heldFor(t, stream, wake, "after the cue's time", 1, second.Sequence, false)
+	for _, seen := range answersSoFar(t, js, answers, wake) {
+		if seen != inProgress(second.Sequence) {
+			t.Fatalf("after the first wake's +ACK the server received %+v, want only +WPI for wake %d", seen, second.Sequence)
+		}
+	}
+	writeFaults(t, file, "")
+	assertAcknowledgedThrough(t, stream, wake, second)
 }

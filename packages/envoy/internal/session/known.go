@@ -601,8 +601,9 @@ func (s *KnownSessions) Lookup(sessionID string) (KnownSession, bool, error) {
 // KnownLook is one look at whether the store's copy can be served. A request that reads several sessions
 // takes one, so that each of them gets the same answer also where the copy turns under the request.
 type KnownLook struct {
-	store *KnownSessions
-	err   error
+	store  *KnownSessions
+	err    error
+	unread []string
 }
 
 // Look looks at the copy. A missing bucket holds no record, which can be served.
@@ -614,6 +615,8 @@ func (s *KnownSessions) Look() KnownLook {
 		}
 	} else if err := watcher.Servable(); err != nil {
 		look.err = fmt.Errorf("%w: %w", ErrKnownSessionsUnavailable, err)
+	} else {
+		look.unread = watcher.Unread()
 	}
 	return look
 }
@@ -631,6 +634,10 @@ func (l KnownLook) Lookup(sessionID string) (KnownSession, bool, error) {
 	row, held := l.store.cached(sessionID)
 	return row.session(), held, nil
 }
+
+// Unread says that the stream's leader lists the session's record and cannot read it, so a row that the copy
+// holds for the session may be older than that record.
+func (l KnownLook) Unread(sessionID string) bool { return slices.Contains(l.unread, sessionID) }
 
 func (s *KnownSessions) cached(sessionID string) (knownRow, bool) {
 	row, _, _, ok := s.cachedAt(sessionID, 0)
@@ -674,16 +681,25 @@ func (s *KnownSessions) eachMatch(topic string, visit func(KnownSession)) {
 	})
 }
 
+// RestoredTopics is the topics that a caller took out of a session's interest row and stored there
+// again. Allowed answers which of them a record may name. Before is the record that named them before
+// they were taken out: a topic that comes back keeps the start that it had there, unless the session
+// has come back from the native path since, which begins the account of its topics anew.
+type RestoredTopics struct {
+	Allowed func(record KnownSession) []string
+	Before  KnownSession
+}
+
 // ReconcileTopicsWithin intersects a known record's full topic evidence with row's leader topics,
 // reading the record first and both again after a conditional-write conflict.
 // rowChanged forces a record write even when the intersection is unchanged, including a named
 // removal whose topic is already absent. A false judgment means the session is gone; an
 // unjudgeable row must return an error. No absent or undecodable record is created or replaced.
 //
-// restored names topics that the caller took out of the row and stored there again. Another write of
-// the record can have left them out in between, so a full record whose scope is that of registration
-// takes back those the row holds.
-func (s *KnownSessions) ReconcileTopicsWithin(ctx context.Context, sessionID string, registration SessionEntry, rowChanged bool, row func(context.Context) ([]string, bool, error), sent kvchunk.Sent, restored ...string) error {
+// restored is nil where the caller stored no topic again. Another write of the record can have left
+// those topics out in between, so a full record takes back those that Allowed answers and the row holds.
+// Allowed is called for each record that is read, again after a conflict, and never for a damaged one.
+func (s *KnownSessions) ReconcileTopicsWithin(ctx context.Context, sessionID string, registration SessionEntry, rowChanged bool, row func(context.Context) ([]string, bool, error), sent kvchunk.Sent, restored *RestoredTopics) error {
 	watcher := s.watch()
 	if sessionID == "" || watcher == nil {
 		return nil
@@ -706,7 +722,7 @@ func (s *KnownSessions) recordRegistration(ctx context.Context, admission Admiss
 	if !admission.wroteRow && !confirms && held.full && !held.damaged &&
 		storedWithinRefresh(held.record, merged, held.unknown, now) &&
 		admission.Holds(record.tokenProjects(), brokerToken, record.KeyThumbprint) &&
-		s.leaderAt(ctx, watcher, record.SessionID, admission.revision) {
+		s.leaderAt(ctx, watcher, record.SessionID, admission.revision) == nil {
 		return nil
 	}
 	for attempt := 1; ; attempt++ {
@@ -745,10 +761,12 @@ func (s *KnownSessions) recordRegistration(ctx context.Context, admission Admiss
 // entry is gone it writes nothing: the stop that deleted the entry copied the scope the entry then had
 // (RecordStopScopeWithin). A claim and a stop write the record also where it names their scope
 // already, so that a claim which looked at the entry before them loses its write and looks again. A
-// registration leaves such a record unwritten (recordRegistration). So a claim that wrote reads the entry once
-// more, and where a registration or a later claim has written its own projects there, copies those,
-// onto the record that the claim's write replaced where nothing has written it since, so the topics
-// that the registration found recorded stay.
+// registration without a key leaves such a record unwritten (recordRegistration), and the write of one with a
+// key can still be under way. So a claim that wrote reads the entry once
+// more, and where a registration or a later claim has written its own projects there, copies those.
+// Where nothing but an expiry write has written the record since, that write first takes back what the
+// claim's write changed on it, so the topics that the registration found recorded stay. Every other field
+// stays as the record then has it.
 // Neither write touches a record of another person or key than the claim's check read: the registration
 // that made it so records itself. The second one also leaves a record that names no person: a
 // registration has cleared it and records itself too, and until then the record names the entry that it
@@ -781,10 +799,10 @@ func (s *KnownSessions) RecordClaimScopeWithin(ctx context.Context, sessionID st
 		if !held.record.PrincipalRecorded || !checked(held.record) {
 			return knownWrite{}, false
 		}
-		if held.revision == claimed {
-			lastSeen := held.record.LastSeen
-			held.record = replaced
-			held.record.LastSeen = lastSeen
+		if held.origin == claimed {
+			held.record.Scope, held.record.Title, held.record.Capabilities = replaced.Scope, replaced.Title, replaced.Capabilities
+			held.record.Topics = replaced.Topics
+			held.record.takeStartsBack(replaced, replaced.Topics)
 		}
 		return entryScopeWrite(entry, found)
 	}, sent)
@@ -811,11 +829,26 @@ func (s *KnownSessions) RecordStopScopeWithin(ctx context.Context, sessionID str
 	return err
 }
 
+type scopeUnanswered struct {
+	replaced, stored KnownSession
+	over             uint64
+}
+
+func (u *scopeUnanswered) stands(held KnownSession) bool {
+	return u != nil && u.stored.Scope != nil && held.Scope != nil && held.Scope.registration == u.stored.Scope.registration &&
+		held.tokenProjects().Same(u.stored.tokenProjects())
+}
+
+func (u *scopeUnanswered) last(held knownHeld) bool {
+	return u.stands(held.record) && held.over == u.over && slices.Equal(held.record.Topics, u.stored.Topics)
+}
+
 func (s *KnownSessions) rewriteScopeWithin(ctx context.Context, sessionID, what string, live func(context.Context) (SessionEntry, bool, error), build func(held *knownHeld, entry SessionEntry, found bool) (knownWrite, bool), sent kvchunk.Sent) (replaced KnownSession, written uint64, err error) {
 	watcher := s.watch()
 	if watcher == nil {
 		return KnownSession{}, 0, nil
 	}
+	var unanswered *scopeUnanswered
 	for attempt := 1; ; attempt++ {
 		held, err := s.readHeld(ctx, watcher, sessionID)
 		switch {
@@ -834,8 +867,14 @@ func (s *KnownSessions) rewriteScopeWithin(ctx context.Context, sessionID, what 
 		if err != nil {
 			return KnownSession{}, 0, fmt.Errorf("session: record %s on the known-session record of %s: read the live entry: %w", what, sessionID, err)
 		}
+		stands, last := unanswered.stands(held.record), unanswered.last(held)
 		w, ok := build(&held, entry, found)
-		if !ok {
+		switch {
+		case last && (!ok || unanswered.stands(w.rescoped(held.record, 0))):
+			return unanswered.replaced, held.origin, nil
+		case !ok && stands:
+			return held.record, held.revision, nil
+		case !ok:
 			return KnownSession{}, 0, nil
 		}
 		stored, attempted, err := s.write(ctx, watcher, sessionID, held, w, sent)
@@ -843,7 +882,7 @@ func (s *KnownSessions) rewriteScopeWithin(ctx context.Context, sessionID, what 
 		case errors.Is(err, ErrKnownSessionsUnavailable):
 			return KnownSession{}, 0, nil
 		case err != nil && attempt < knownKeepAttempts && ctx.Err() == nil && !errors.Is(err, bus.ErrRefused):
-			continue
+			unanswered = &scopeUnanswered{replaced: held.record, stored: w.rescoped(held.record, 0), over: held.revision}
 		case err != nil:
 			return KnownSession{}, 0, err
 		case !attempted:
@@ -1125,7 +1164,7 @@ func (s *KnownSessions) rewriteLastSeen(ctx context.Context, watcher *kvwatch.Wa
 
 // ReadKnownSession reads a session's whole known-session record from the leader of kv's stream, for a reader
 // that keeps no KnownSessions and so opens no watch. It answers nats.ErrKeyNotFound for a session
-// without one.
+// without one, and refuses a record that names another session, whose times say nothing about this one's mail.
 func ReadKnownSession(ctx context.Context, kv bus.KeyValue, sessionID string) (KnownSession, error) {
 	stored, err := kv.ReadFromLeader(ctx, sessionID)
 	switch {
@@ -1140,11 +1179,10 @@ func ReadKnownSession(ctx context.Context, kv bus.KeyValue, sessionID string) (K
 	if err != nil {
 		return KnownSession{}, fmt.Errorf("read it whole: %w", err)
 	}
-	var record KnownSession
-	if _, err := store.DecodeKeeping(value, &record, knownSessionKeys); err != nil {
-		return KnownSession{}, fmt.Errorf("%w: %w", errKnownUndecodable, err)
+	record, _, err := decodeKnown(value, head)
+	if err != nil {
+		return KnownSession{}, err
 	}
-	record.keepUnknownHolder(head)
 	if record.SessionID != sessionID {
 		return KnownSession{}, fmt.Errorf("%w: it names another session", errKnownUndecodable)
 	}

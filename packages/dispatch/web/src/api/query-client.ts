@@ -1,4 +1,4 @@
-import type { DispatchEvent } from "@legion/contracts";
+import type { AuthenticatedUser, DispatchEvent } from "@legion/contracts";
 import {
   IDEMPOTENCY_KEY_TTL_MS,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
@@ -574,6 +574,10 @@ export async function readAfresh(client: QueryClient, queryKey: QueryKey): Promi
 
 export function invalidateWaitingForPaused(client: QueryClient, queryKey: QueryKey): Promise<void> {
   return waitingForPausedReads(client, () => client.invalidateQueries({ queryKey }));
+}
+
+export function signedInLogin(client: QueryClient): string | undefined {
+  return client.getQueryData<AuthenticatedUser>(["whoami"])?.login;
 }
 
 export async function askSignInAgain(client: QueryClient): Promise<void> {

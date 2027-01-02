@@ -68,7 +68,7 @@ func callerWorldReadsTarget(w *callerfixture.CallerWorld, t *testing.T, mount ca
 
 func callerWorldCallOf(w *callerfixture.CallerWorld, t *testing.T, mount callerfixture.CallerMount, kind callerfixture.CapturedCaller, send callerfixture.CallerSend, target callerfixture.CallerTarget) (callerCall, bool) {
 	t.Helper()
-	presented := kind.Present(t, w, callerSendRekeyed(send), target)
+	presented := kind.Present(t, w, callerSendRekeyed(send.AtEntry()), target)
 	var (
 		actor model.Actor
 		human bool

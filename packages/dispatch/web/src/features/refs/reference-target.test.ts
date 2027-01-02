@@ -21,6 +21,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
+import { issueSummary, pictureDocument } from "../../__tests__/document-rows";
 import { graphNode, graphNodeFields } from "../../__tests__/graph-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { seedChunk } from "../../__tests__/registry-states";
@@ -1010,6 +1011,31 @@ test("watchPicturePath reports an image's latest version and follows its summary
   stop();
   expect(query?.getObserversCount()).toBe(0);
 });
+
+test.each(["image", "file", "doc"] as const)(
+  "a picture keeps the version that it names where the file is now a %s, and a link has a thumbnail of an image alone",
+  async (kind) => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const reported: (string | undefined)[] = [];
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
+      issueSummary([{ ...pictureDocument("shot-png"), kind, latest_version: 3 }])
+    );
+    const route = { key: "CORE-1", kind: "artifact", slug: "shot-png", version: 1 } as const;
+    const address = "/api/v2/artifacts/artifact-shot-png/versions/1";
+    const stop = watchPicturePath(queryClient, route, (path) => reported.push(path));
+    const link = renderTarget(queryClient, route);
+    try {
+      expect(reported).toEqual([undefined]);
+      await waitFor(() => expect(link.result.current.title).toBe("shot-png"));
+      expect(reported.at(-1)).toBe(address);
+      expect(link.result.current.picture).toBe(kind === "image" ? address : undefined);
+    } finally {
+      link.unmount();
+      stop();
+      getIssueSummary.mockRestore();
+    }
+  }
+);
 
 test("watchPicturePath answers undefined at once for a reference to no artifact", () => {
   const reported: (string | undefined)[] = [];

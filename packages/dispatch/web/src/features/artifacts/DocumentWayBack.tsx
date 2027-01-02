@@ -129,7 +129,6 @@ export function CorrectTitle({
           data-acts-at-once=""
           onClick={heldPress(false, () => onDraftChange(artifact.name)).onClick}
           refused={refusal ?? undefined}
-          variant="secondary-compact"
         >
           Correct title
         </Button>
@@ -197,7 +196,6 @@ export function RemoveDocument({
         onClick={heldPress(remove.isPending, () => setConfirming(true)).onClick}
         pending={remove.isPending}
         refused={refusal ?? undefined}
-        variant="secondary-compact"
       >
         {busy ?? "Delete"}
       </Button>

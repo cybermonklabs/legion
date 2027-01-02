@@ -21,7 +21,7 @@ func DocumentSearchSeen() []any {
 		[]any{refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(apitest.EveryProjectViewer)}, false)
 }
 
-func RelatedMatchesOver(t testing.TB, database *store.Store, project string, viewer model.Viewer, picked searchkit.RelatedTermsForTest) searchkit.RelatedMatchesForTest {
+func RelatedMatchesOver(t testing.TB, database *store.Store, project string, viewer model.Viewer, picked searchkit.RelatedTerms) searchkit.RelatedMatches {
 	t.Helper()
 	matches, err := searchkit.RelatedMatchKeywordsForTest(context.Background(), database.Pool, project, viewer, picked)
 	if err != nil {

@@ -16,11 +16,13 @@ from unittest.mock import patch
 
 from dispatch_read import SEARCH_QUALITY_VERSION, SEARCH_USER_AGENT
 from measure_test import FakeClock
-from quality_run import PairedHeader, RunRefused, parse_time, read_saved_run, run_paired_set, run_set
+from quality_run import (PairedHeader, RunRefused, parse_time, read_saved_run, run_paired_set, run_set,
+                         write_saved_run)
 from quality_score import score_runs
-from quality_set import Query, QuerySet, SetRefused, format_diagnostic
-from quality_set_test import agent as agent_row, context, data, header, json_lines, sourced
-from stand_in_dispatch import QuietHandler, refusal, serving
+from quality_score_test import answer, run_main
+from quality_set import Query, QuerySet, SetRefused, format_diagnostic, held_out
+from quality_set_test import ISSUE, ITEM, agent as agent_row, context, data, header, json_lines, sourced
+from stand_in_dispatch import QuietHandler, V2Reads, refusal, serving
 
 DOC = "00000000-0000-0000-0000-000000000001"
 ARMS = "Dispatch-Meaning-Vector-Arms"
@@ -91,6 +93,13 @@ class RunnerTest(unittest.TestCase):
         """Write rows as a canonical set of version that is not frozen, so a few queries make a whole set."""
         rows = [sourced(row) for row in rows] if version >= 3 else rows
         self.set_path.write_bytes(data(*rows, meta=header(version, frozen=False)))
+
+    def write_halves(self):
+        """Write a set of one tuning and one held-out query, and return their IDs in that order."""
+        ids = [f"A{number:03d}" for number in range(1, 99)]
+        tuning, held = (next(qid for qid in ids if held_out(qid) is half) for half in (False, True))
+        self.write_set(self.row(tuning, "a box", {}), self.row(held, "held out parcel", {}))
+        return tuning, held
 
     def test_retry_pace_saved_shape_and_scores(self):
         self.write_set(self.a, self.b)
@@ -224,6 +233,15 @@ class RunnerTest(unittest.TestCase):
                 self.assertEqual(receipt["degraded"], True if field == "degraded" else "meaning_timeout")
                 self.assertEqual(receipt["rerank_fallback"], True if field == "rerank_fallback" else "timed_out")
 
+    def test_v3_run_saves_each_reason_the_server_gives_for_a_degraded_answer_by_name(self):
+        self.write_set(self.a, version=3)
+        for reason in ("embedder_unavailable", "meaning_timeout", "meaning_partial", "indexes_building"):
+            with self.subTest(reason=reason):
+                self.server.answers = [(200, {"items": [{"id": "ACME-1", "kind": "issue"}], "degraded": reason})]
+                path = self.directory / f"{reason}.gz"
+                run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", path)
+                self.assertEqual(read_saved_run(path).lines[0]["requests"][0]["degraded"], reason)
+
     def test_a_set_of_bare_queries_is_refused_before_any_search(self):
         bare = {"id": "Q1", "text": "find a parcel", "filters": {"project": "ACME"}}
         write_rows(self.set_path, {"meta": {"version": 2}}, bare)
@@ -249,6 +267,52 @@ class RunnerTest(unittest.TestCase):
         run = run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out, retry_wait_s=0)
         self.assertEqual([route for _, route, *_ in self.server.requests], ["/api/v2/search-results"] * 2)
         self.assertEqual([row["status"] for row in run.lines[0]["requests"]], [302, 200])
+
+    def test_a_200_without_a_list_of_items_is_refused_and_writes_no_file(self):
+        self.write_set(self.a)
+        for body in ({}, {"items": None}, {"items": {}}):
+            with self.subTest(body=body):
+                self.server.answers = [(200, body)]
+                with self.assertRaisesRegex(RunRefused, "search answered 200 without a list of items"):
+                    run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out)
+                self.assertFalse(self.out.exists())
+
+    def test_a_tuning_run_asks_no_held_out_query_and_its_header_names_the_half(self):
+        tuning, _ = self.write_halves()
+        self.server.answers = [(200, {"items": []}) for _ in range(2)]
+        run = run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out, half="tuning")
+        self.assertEqual([query["q"] for _, _, query, *_ in self.server.requests], [["a box"]])
+        self.assertEqual([line["id"] for line in run.lines], [tuning])
+        self.assertEqual(run.header["half"], "tuning")
+        self.assertEqual(read_saved_run(self.out), run)
+
+    def test_the_run_command_passes_its_half_to_the_run(self):
+        tuning, _ = self.write_halves()
+        self.server.answers = [(200, {"items": []}) for _ in range(2)]
+        run_main(self, ["run", "--set", str(self.set_path), "--url", self.url, "--bearer-file", str(self.bearer),
+                        "--mode", "full", "--pace", "0", "--label", "trial", "--out", str(self.out),
+                        "--half", "tuning"])
+        self.assertEqual([query["q"] for _, _, query, *_ in self.server.requests], [["a box"]])
+        saved = read_saved_run(self.out)
+        self.assertEqual(([line["id"] for line in saved.lines], saved.header["half"]), ([tuning], "tuning"))
+
+    def test_the_score_command_leaves_the_held_out_rows_of_a_run_and_a_sample_out_of_a_tuning_score(self):
+        tuning, held = self.write_halves()
+        write_saved_run(self.out, {"mode": "full", "set_version": 2},
+                        [answer(tuning, ITEM), answer(held, "issue:ACME-99")])
+        sample = self.directory / "sample.jsonl"
+        sample.write_bytes(json_lines(*({"pair": f"{qid}|{ITEM}", "model": "openai/gpt-6.2-sol", "score": 3}
+                                        for qid in (tuning, held))))
+        client = V2Reads({"/api/v2/issues/INFRA-4896": {"children": []}})
+        with patch("score_set.ReadOnlyDispatch", return_value=client):
+            out, _ = run_main(self, ["score", "--set-issue", ISSUE, "--set-file", str(self.set_path),
+                                     "--sample", str(sample), "--run", f"trial={self.out}", "--half", "tuning",
+                                     "--no-judge", "--no-save", "--model-under-test", "none",
+                                     "--cache", str(self.directory / "cache")])
+        self.assertIn("Part (a) tuning: success@1 1.000 [1.000, 1.000] (n=1)", out)
+        self.assertIn("over 1 pairs", out)
+        self.assertNotIn("held-out", out)
+        self.assertNotIn(held, out)
 
     def test_a_blank_project_filter_is_left_out_of_the_search(self):
         blanks = ("", "  ", None)

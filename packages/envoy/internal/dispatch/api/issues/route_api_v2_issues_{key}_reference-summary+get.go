@@ -36,6 +36,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, {Condition: apicode.ReferencesBudgetSpent, Code: apicode.ReferencesTimeout},
 		},
-		RefusalForm: routing.RefusalProblem,
 	}
 })

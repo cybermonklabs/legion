@@ -106,6 +106,14 @@ async function drawnPane(withinIssue?: string): Promise<HTMLElement> {
     spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails)
   );
   const container = drawn(<ThreadPane thread={THREAD} withinIssue={withinIssue} />);
+  const line = await waitFor(() => {
+    const drawnLine = container.querySelector<HTMLElement>(
+      '[data-foot-conversation="line"] [data-foot-line]'
+    );
+    if (drawnLine === null) throw new Error("the pane draws no closed conversation line");
+    return drawnLine;
+  });
+  await userEvent.setup().click(line);
   await screen.findByText("Agreed.", { selector: "[data-inbox-thread-turn] *" });
   return container;
 }
@@ -160,7 +168,7 @@ for (const [withinIssue, named] of [
     const read = Promise.withResolvers<Awaited<ReturnType<typeof api.getAsk>>>();
     restores.push(
       spyOn(api, "getAsk").mockReturnValue(read.promise),
-      spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+      spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
       spyOn(api, "getIssue").mockResolvedValue({
         closed_at: null,
         status: "todo",

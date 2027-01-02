@@ -27,8 +27,8 @@ import { inboxKey, inboxQuery, myInboxCountQuery, whoAmIQuery } from "../../api/
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { writesOf } from "../writes/useWrites";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
-import { writesOf } from "../writes/write-store";
 import { sameKeyRetryNote } from "../writes/write-words";
 import { SnoozeWrites } from "./ask-snooze-fixture";
 import { issueAsk } from "./inbox-fixture";

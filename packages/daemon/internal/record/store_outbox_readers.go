@@ -291,8 +291,8 @@ func (s *Postgres) UnfinishedLanes(ctx context.Context, tx pgx.Tx, project strin
 	return lanes, nil
 }
 
-// state shows held is exactly what the lanes hold back. A start fenced behind an issue release
-// is listed while the teardown runs, but not while it waits for its retry. Board rows are never held by
+// HeldRows lists due lifecycle rows waiting for a live lifecycle lease or an older task-finished
+// notice, in due order. A notice holds a close even while the notice waits for a retry.
 func (s *Postgres) HeldRows(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]HeldRow, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
@@ -463,26 +463,36 @@ func waitingNotices(ctx context.Context, tx pgx.Tx, of, project string, now time
 	return waiting, nil
 }
 
-func (s *Postgres) EarlierNotices(ctx context.Context, tx pgx.Tx, tree string, id int64) ([]OutboxRow, error) {
-	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
+// EarlierNotices reads the notice rows of tree before row id, in id order, and which of them carry
+// the mark that they fail for what they send next (MarkNoticeFailsForItself): a row with an attempt
+// behind it whose mark is the event id noticeSendState gives for the row as the same statement reads
+// it.
+func (s *Postgres) EarlierNotices(ctx context.Context, tx pgx.Tx, tree string, id int64) ([]OutboxRow, map[int64]bool, error) {
+	rows, err := tx.Query(ctx, `select `+outboxColumns+`, o.attempts > 0 and exists (select 1 from processed_events p
+			where p.source = $4 and p.event_id = `+noticeSendState+`)
+		from outbox o
 		where kind = $1 and id < $2 and issue in (select key from issues where tree = $3)
-		order by id`, string(OutboxKindNotice), id, tree)
+		order by id`, string(OutboxKindNotice), id, tree, noticeFailsForItselfSource)
 	if err != nil {
-		return nil, fmt.Errorf("read the notices of %s before row %d: %w", tree, id, err)
+		return nil, nil, fmt.Errorf("read the notices of %s before row %d: %w", tree, id, err)
 	}
 	defer rows.Close()
-	earlier := []OutboxRow{}
+	earlier, marked := []OutboxRow{}, map[int64]bool{}
 	for rows.Next() {
-		row, err := scanOutbox(rows)
+		var carries bool
+		row, err := scanOutbox(rows, &carries)
 		if err != nil {
-			return nil, fmt.Errorf("read the notices of %s before row %d: %w", tree, id, err)
+			return nil, nil, fmt.Errorf("read the notices of %s before row %d: %w", tree, id, err)
 		}
 		earlier = append(earlier, row)
+		if carries {
+			marked[row.ID] = true
+		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the notices of %s before row %d: %w", tree, id, err)
+		return nil, nil, fmt.Errorf("read the notices of %s before row %d: %w", tree, id, err)
 	}
-	return earlier, nil
+	return earlier, marked, nil
 }
 
 func (s *Postgres) TreeCloses(ctx context.Context, tx pgx.Tx, tree string) ([]OutboxRow, error) {
@@ -561,7 +571,8 @@ func scanOutbox(row scanner, extra ...any) (OutboxRow, error) {
 	var stateSeq, stateTx *int64
 	var stateAt *time.Time
 	if err := row.Scan(append([]any{&out.ID, &kind, &out.Issue, &payload, &out.Attempts, &out.NextAt, &out.LastError,
-		&out.CreatedAt, &out.LeaseToken, &out.LeaseUntil, &out.HeldByPause, &out.AwaitsPodSince, &out.Refusals, &stateSeq, &stateAt, &stateTx, &first, &checkFailure}, extra...)...); err != nil {
+		&out.CreatedAt, &out.LeaseToken, &out.LeaseUntil, &out.HeldByPause, &out.AwaitsPodSince, &out.Refusals, &stateSeq, &stateAt, &stateTx, &first, &checkFailure,
+		&out.FirstAttemptAt}, extra...)...); err != nil {
 		return OutboxRow{}, err
 	}
 	out.Kind = OutboxKind(kind)
@@ -576,9 +587,11 @@ func scanOutbox(row scanner, extra ...any) (OutboxRow, error) {
 		out.StateTx = *stateTx
 	}
 	if first != nil {
-		out.FirstPublish = new(FirstPublish)
-		if err := json.Unmarshal(first, out.FirstPublish); err != nil {
-			return OutboxRow{}, fmt.Errorf("read the first publish of outbox row %d: %w", out.ID, err)
+		saved := new(FirstPublish)
+		if err := json.Unmarshal(first, saved); err != nil {
+			out.FirstPublishErr = firstPublishShapeError(err)
+		} else {
+			out.FirstPublish = saved
 		}
 	}
 	if checkFailure != nil {
@@ -587,6 +600,21 @@ func scanOutbox(row scanner, extra ...any) (OutboxRow, error) {
 		}
 	}
 	return out, nil
+}
+
+// firstPublishShapeError names the field of a first_publish that does not fit FirstPublish and the
+// JSON kind it holds, and no value: a person may have repaired the column by hand, and the payload it
+// carries is the notice's text.
+func firstPublishShapeError(err error) error {
+	var typed *json.UnmarshalTypeError
+	if !errors.As(err, &typed) {
+		return fmt.Errorf("first_publish does not read as a saved publication: %w", err)
+	}
+	kind, _, _ := strings.Cut(typed.Value, " ")
+	if typed.Field == "" {
+		return fmt.Errorf("first_publish is a JSON %s, not an object of a saved publication", kind)
+	}
+	return fmt.Errorf("first_publish has a JSON %s as its %s, not a %s", kind, typed.Field, typed.Type)
 }
 
 // StatePublication is how far the state lane has published a project.

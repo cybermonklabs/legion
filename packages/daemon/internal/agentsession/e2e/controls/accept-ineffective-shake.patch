@@ -1,11 +1,11 @@
 --- a/packages/daemon/internal/agentsession/driver/model.go
 +++ b/packages/daemon/internal/agentsession/driver/model.go
-@@ -243,7 +243,7 @@ func (s *session) compact(e core.Compact) error {
+@@ -520,7 +520,7 @@ func (c *compaction) choose(ctx context.Context, run func(context.Context, event
+ 			continue
  		}
- 		size := base + sizing.itemTokens(items)
- 		current := candidate{method, items, usage, size, len(attempts)}
--		if at <= 0 || size <= at {
-+		if true || at <= 0 || size <= at {
- 			best, haveCheckpoint = current, true
+ 		current := candidate{method, items, usage, after, len(c.attempts)}
+-		if at <= 0 || after <= at*4/5 {
++		if true || at <= 0 || after <= at*4/5 {
+ 			c.best, c.have = current, true
  			break
  		}

@@ -53,7 +53,10 @@ func RequireLegacyLocks(t *testing.T, database *store.Store, locks []LegacyLock)
 					if err := hold(ctx, holder); err != nil {
 						t.Fatal(err)
 					}
-					pid := store.BackendPID(waiter)
+					var pid uint32
+					if err := waiter.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+						t.Fatal(err)
+					}
 					done := make(chan error, 1)
 					exited := make(chan struct{})
 					go func() {

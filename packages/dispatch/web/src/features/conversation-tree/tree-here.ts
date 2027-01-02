@@ -15,11 +15,24 @@ import {
   threadsTabOn,
   unknownToShell,
 } from "../refs/page-routes";
+import { rowIdOf } from "./row-id";
 import { holdsUnsavedLine } from "./unsaved-line";
 import { type ConversationPages, conversationTreeQuery } from "./useConversationTree";
 
 export function holdsNodes(read: ConversationPages): boolean {
   return read.pages.some((page) => page.nodes.length > 0);
+}
+
+export function treeRowHolding(
+  read: ConversationPages,
+  kind: string | undefined,
+  id: string | undefined
+): string | undefined {
+  if (kind === undefined || id === undefined) return undefined;
+  const held = read.pages.some(({ nodes }) =>
+    nodes.some((node) => node.kind === kind && node.id === id)
+  );
+  return held ? rowIdOf(kind, id) : undefined;
 }
 
 export function treeDrawn(

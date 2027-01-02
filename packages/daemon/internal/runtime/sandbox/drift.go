@@ -21,6 +21,7 @@ import (
 
 var (
 	_ runtime.IssuePodReplacer = (*Runtime)(nil)
+	_ runtime.IssuePodDeleter  = (*Runtime)(nil)
 	_ runtime.ActReader        = (*Runtime)(nil)
 	_ runtime.PlanSlotsDrift   = (*Runtime)(nil)
 )

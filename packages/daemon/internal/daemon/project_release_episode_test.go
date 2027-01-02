@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -253,4 +255,92 @@ func TestAMissedReleaseFinishIsSeenAfterAStreamGapAndAfterARestart(t *testing.T)
 			t.Fatalf("a second read after the restart left %d processes spawned, want the one", spawned)
 		}
 	})
+}
+
+type lateReleaseRoster struct {
+	*pacedLaunchDispatch
+	issue string
+}
+
+func (r lateReleaseRoster) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
+	return []dispatch.IssueSummary{{Key: r.issue, Status: "in_progress", HandedOver: true, LastSeq: pacedLaunchRevision}}, nil
+}
+
+type releaseAtTaskPreparation struct {
+	pacedPodSpecs
+	before func(context.Context) error
+	held   chan error
+}
+
+func (s releaseAtTaskPreparation) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
+	spec, err := s.pacedPodSpecs.SpawnSpec(ctx, c)
+	prepare := spec.PrepareTaskPodStart
+	spec.PrepareTaskPodStart = func(ctx context.Context, loc runtime.Locator) error {
+		if err := s.before(ctx); err != nil {
+			return err
+		}
+		err := prepare(ctx, loc)
+		if errors.Is(err, runtime.ErrProjectReleased) {
+			s.held <- err
+		}
+		return err
+	}
+	return spec, err
+}
+
+func TestAReleaseAtTaskPreparationStartsTheSameTaskWhenItEnds(t *testing.T) {
+	t.Parallel()
+	task := dispatch.WorkflowTask{ID: "check", Role: "reviewer", Type: "review", Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull}
+	p := newPacedLaunchRig(t, task, func(s *dispatch.WorkflowSnapshot) { s.PullRequests = openPullAt(pacedLaunchHead) })
+	mark := &projectRelease{}
+	p.w.releaseMark, p.w.dispatch = mark, lateReleaseRoster{pacedLaunchDispatch: p.dispatch, issue: p.issue}
+	held := make(chan error, 1)
+	var release store.ProjectRelease
+	p.sup.deps.Runtime = &productionPodRuntime{Runtime: p.rt, startPod: newProductionPod}
+	p.sup.deps.Specs = releaseAtTaskPreparation{
+		held: held,
+		before: func(ctx context.Context) error {
+			if release.ID != 0 {
+				return nil
+			}
+			var err error
+			release, _, err = p.st.StartProjectRelease(ctx, "LEGION", time.Now, time.Minute)
+			return err
+		},
+	}
+	if err := p.deliver(); err != nil && !errors.Is(err, runtime.ErrProjectReleased) {
+		t.Fatalf("the late launch check during the release returned %v", err)
+	}
+	if err := testwait.Receive(t, "the real task check to refuse preparation during the release", held); !errors.Is(err, errTaskLaunchHeld) ||
+		!strings.Contains(err.Error(), string(taskWorkReleased)) {
+		t.Fatalf("the late launch check returned %v, want the running project release", err)
+	}
+	before := p.launch()
+	c, found, err := p.st.ReadClaim(t.Context(), before.Claim)
+	if err != nil || !found || c.State != supervise.StateQueued || c.Budgets != (supervise.Budgets{}) ||
+		before.BindingID == "" || before.ProcessGeneration != 0 || before.PreparedPod != nil || len(p.rt.CallsOf("Spawn")) != 0 {
+		t.Fatalf("the held launch = %+v, claim = %+v, found %t, %v, want a queued reservation with no process or charge", before, c, found, err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		p.w.taskIssues.runRoster(ctx)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	mark.mark()
+	mark.recorded(release.ID)
+	releaser := &projectReleaser{mark: mark, store: releasingStore{p.st}, taskWorkflow: p.w, retry: time.Millisecond, log: quietLogger()}
+	releaser.writeFinish(ctx, &releaseRun{id: release.ID}, finishedRelease, time.Now())
+	testwait.Receive(t, "the release finish alone to reconcile the held task", p.applied)
+	p.started(pacedLaunchHead)
+	after := p.launch()
+	c, found, err = p.st.ReadClaim(t.Context(), after.Claim)
+	if err != nil || !found || after.BindingID != before.BindingID || after.Launch != before.Launch ||
+		after.ProcessLocator == nil || after.ProcessGeneration != c.Generation || c.Budgets != (supervise.Budgets{}) {
+		t.Fatalf("after the release launch = %+v, claim = %+v, found %t, %v, want reservation %+v started once without a charge", after, c, found, err, before)
+	}
+	t.Logf("release %d finished and launch %d binding %s started once at generation %d without a new issue event or budget charge",
+		release.ID, after.Launch, after.BindingID, after.ProcessGeneration)
 }

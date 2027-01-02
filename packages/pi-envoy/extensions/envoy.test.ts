@@ -2601,6 +2601,9 @@ function sessionSignedAs(
   return (token === undefined ? undefined : minted.get(token)) ?? `unminted: ${authorization}`;
 }
 
+const heldRelayToken = (session: string) =>
+  heldTokenFor(process.env, session, { paths: ["legacy"] });
+
 function stubBroker(label: string) {
   const secrets = mkdtempSync(join(tmpdir(), `envoy-${label}-broker-`));
   const identityFile = join(secrets, "projected-token");
@@ -4219,11 +4222,13 @@ describe("envoy OMP extension", () => {
         append.mockRestore();
         await clock.stepping("the host to resume", switchTo("ses_delivery", "resume"), 60_000, 10);
         if (!shutsDown) {
-          await clock.steps(5_000, 250);
-          expect({ stored: stored.get("ses_delivery"), isLastAnswered: last.answered }).toEqual({
-            stored: 0,
-            isLastAnswered: false,
-          });
+          await clock.steppingUntil(
+            "Dispatch to store the resumed session's 0",
+            () => stored.get("ses_delivery") === 0,
+            30_000,
+            250
+          );
+          expect(last.answered).toBe(false);
         }
       });
       if (shutsDown) {
@@ -7189,7 +7194,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       const body = init?.body == null ? undefined : JSON.parse(init.body.toString());
-      requests.push({ path: url.pathname, body });
+      if (url.pathname.startsWith("/v1/")) requests.push({ path: url.pathname, body });
       if (url.pathname === "/v1/roles/set") {
         const role = typeof body?.role === "string" ? body.role : "";
         return response({
@@ -8635,7 +8640,8 @@ describe("envoy OMP extension", () => {
 
       const moved = sessionContext(fresh);
       await fixture.handlers.get("session_switch")?.({ reason: "new" }, moved);
-      expect(unregistered.flat()).toContain(alerts);
+      const ofFresh = registrations.filter((call) => call.session === fresh);
+      expect(ofFresh.flatMap(({ topics }) => topics)).not.toContain(alerts);
       expect(await followedTopics(fixture.tools, moved)).not.toContain(alerts);
       expect(registrations.some((call) => call.session === fresh)).toBe(true);
       await fixture.handlers.get("session_shutdown")?.({}, moved);
@@ -13193,13 +13199,14 @@ describe("envoy OMP extension", () => {
     expect(holders.get(role)).toBe("ses_ab");
   });
 
-  test("an abandoned hold whose session another process heartbeats again is the newer holder: refused once seen, never taken back", async () => {
+  test("an abandoned hold whose session another process claims again is the newer holder: refused once seen, never taken back", async () => {
     const role = "legion-controller";
     const {
       fixture,
       live,
       context,
       holders,
+      holderInstances,
       lastSeen,
       claimSessions,
       refuseRegistrations,
@@ -13229,6 +13236,7 @@ describe("envoy OMP extension", () => {
     const waiting = claimSessions.filter((claim) => claim === `${role}@ses_ah_c`).length;
     expect(waiting).toBe(2);
     lastSeen.set("ses_ah", (lastSeen.get("ses_ah") ?? 1) + 1);
+    holderInstances.set(role, "another-process");
     await ticks(3);
     expect(claimSessions.filter((claim) => claim === `${role}@ses_ah_c`).length).toBe(waiting + 1);
     holders.delete(role);
@@ -13338,7 +13346,7 @@ describe("envoy OMP extension", () => {
         context,
         handedBack,
         holders,
-        lastSeen,
+        holderInstances,
         roleTool,
         failHandBacks,
         gateRoleRead,
@@ -13358,7 +13366,7 @@ describe("envoy OMP extension", () => {
       fixture.pi.appendEntry("envoy-role-claim", { role });
       await fixture.handlers.get("session_switch")?.({ reason: "resume" }, resumed);
       expect(holders.get(role)).toBe("ses_nr");
-      lastSeen.set("ses_nr", (lastSeen.get("ses_nr") ?? 1) + 1);
+      holderInstances.set(role, "another-process");
 
       const stallLogged = Promise.withResolvers<void>();
       const stopStallSink = logger.registerLogSink((entry) => {
@@ -20394,7 +20402,7 @@ describe("envoy OMP extension", () => {
           agent.push(directDispatchEnvelope("steer", "shell-command-broker-left-while-running"));
           await loopRunning(started);
           await moveHost(fixture, other);
-          expect(heldTokenFor(process.env, "ses_delivery")?.session).toBe("ses_delivery");
+          expect(heldRelayToken("ses_delivery")?.session).toBe("ses_delivery");
           writeFileSync(go, "");
           await settled("the reply to the command", replied(1));
 
@@ -20413,7 +20421,7 @@ describe("envoy OMP extension", () => {
             { reason: "new" },
             { ...sessionContext("ses_later"), cwd: other }
           );
-          expect(heldTokenFor(process.env, "ses_delivery")).toBeUndefined();
+          expect(heldRelayToken("ses_delivery")).toBeUndefined();
         } finally {
           broker.stop();
         }
@@ -20431,7 +20439,7 @@ describe("envoy OMP extension", () => {
               accept: async (count) => {
                 if (count > 1) return { accepted: true, body: "!printf hi" };
                 await move.fire?.();
-                heldInAccept.push(heldTokenFor(process.env, "ses_delivery")?.session);
+                heldInAccept.push(heldRelayToken("ses_delivery")?.session);
                 return { status: 503 };
               },
               dispatch: broker.trade,
@@ -20882,7 +20890,7 @@ describe("envoy OMP extension", () => {
             {
               accept: async () => {
                 await move.fire?.();
-                heldInAccept.push(heldTokenFor(process.env, "ses_delivery")?.session);
+                heldInAccept.push(heldRelayToken("ses_delivery")?.session);
                 return { accepted: true };
               },
               dispatch: broker.trade,
@@ -22454,6 +22462,136 @@ describe("envoy OMP extension", () => {
         [102, "Oh My Pi shell execution:"],
       ]);
       await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
+    describe("a tool call whose turn ended with no result", () => {
+      const calls = (timestamp: number, ids: readonly string[], stopReason = "toolUse") => ({
+        content: ids.map((id) => ({
+          arguments: { command: "sleep 100" },
+          id,
+          name: "bash",
+          type: "toolCall",
+        })),
+        role: "assistant",
+        stopReason,
+        timestamp,
+      });
+      const answer = (timestamp: number, toolCallId: string) => ({
+        content: [{ text: "done", type: "text" }],
+        isError: false,
+        role: "toolResult",
+        timestamp,
+        toolCallId,
+        toolName: "bash",
+      });
+      const statuses = (frames: readonly AgentStreamFrame[]) =>
+        Object.fromEntries(
+          frames.flatMap((frame) =>
+            frame.kind === "message"
+              ? frame.message.parts.flatMap((part) =>
+                  part.type === "tool-call" ? [[part.toolCallId, part.status ?? "none"]] : []
+                )
+              : []
+          )
+        );
+      const livePart = (id: string) =>
+        natsState.published
+          .filter((each) => each.subject === "agentstream.ses_delivery.frames")
+          .map((each) => JSON.parse(new TextDecoder().decode(each.data)) as AgentStreamFrame)
+          .flatMap((frame) =>
+            frame.kind === "message"
+              ? frame.message.parts.filter(
+                  (part) => part.type === "tool-call" && part.toolCallId === id
+                )
+              : []
+          )
+          .at(-1);
+
+      test("reads incomplete after a restart when the process that ran it left no result", async () => {
+        const timestamp = (at: number) => new Date(at).toISOString();
+        const branch = [
+          { id: "u", message: { content: "go", role: "user", timestamp: 1 }, type: "message" },
+          { id: "a1", message: calls(2, ["call-killed", "call-done"]), type: "message" },
+          { id: "r1", message: answer(3, "call-done"), type: "message" },
+        ].map((entry, index) => ({ ...entry, timestamp: timestamp(index + 1) }));
+        const { context, fixture } = await bootDirectSession("killed-call", {
+          branch,
+          entries: branch,
+          idle: () => true,
+        });
+        await attachViewer();
+        const replay = await replayedFrames("inbox-killed-call");
+        expect(statuses(replay)).toEqual({ "call-done": "none", "call-killed": "incomplete" });
+        await fixture.handlers.get("session_shutdown")?.({}, context);
+      });
+
+      test("runs on after a reload in the middle of its turn, and reads incomplete once that turn ends with no result", async () => {
+        const timestamp = (at: number) => new Date(at).toISOString();
+        const branch = [
+          { id: "u", message: { content: "go", role: "user", timestamp: 1 }, type: "message" },
+          { id: "a1", message: calls(2, ["call-running", "call-done"]), type: "message" },
+          { id: "r1", message: answer(3, "call-done"), type: "message" },
+        ].map((entry, index) => ({ ...entry, timestamp: timestamp(index + 1) }));
+        let idle = false;
+        const { context, fixture } = await bootDirectSession("reloaded-mid-turn", {
+          branch,
+          entries: branch,
+          idle: () => idle,
+        });
+        await attachViewer();
+        expect(statuses(await replayedFrames("inbox-reloaded-mid-turn"))).toEqual({
+          "call-done": "none",
+          "call-running": "none",
+        });
+        idle = true;
+        await fixture.handlers.get("agent_end")?.({ messages: [] }, context);
+        await until("the running call sent again as incomplete once its turn ended", () => {
+          const part = livePart("call-running");
+          return part?.type === "tool-call" && part.status === "incomplete";
+        });
+        expect(statuses(await replayedFrames("inbox-reloaded-turn-ended"))).toEqual({
+          "call-done": "none",
+          "call-running": "incomplete",
+        });
+        await fixture.handlers.get("session_shutdown")?.({}, context);
+      });
+
+      test("reads incomplete once its turn ends, live and in a replay, while a call of the next turn runs on", async () => {
+        const { context, fixture } = await bootDirectSession("cut-call");
+        await attachViewer();
+        const send = async (message: unknown) => {
+          await fixture.handlers.get("message_start")?.({ message }, context);
+          await fixture.handlers.get("message_end")?.({ message }, context);
+        };
+        await fixture.handlers.get("agent_start")?.({}, context);
+        await send(calls(10, ["call-cut"], "aborted"));
+        await fixture.handlers.get("agent_end")?.({ messages: [] }, context);
+        await until("the cut call sent again as incomplete", () => {
+          const part = livePart("call-cut");
+          return part?.type === "tool-call" && part.status === "incomplete";
+        });
+
+        await fixture.handlers.get("agent_start")?.({}, context);
+        await send(calls(20, ["call-long", "call-quick"]));
+        for (const toolCallId of ["call-long", "call-quick"]) {
+          await fixture.handlers.get("tool_execution_start")?.(
+            { args: { command: "sleep 100" }, toolCallId, toolName: "bash" },
+            context
+          );
+        }
+        await send(answer(21, "call-quick"));
+        await until("the long call sent again as running", () => {
+          const part = livePart("call-long");
+          return part?.type === "tool-call" && part.status === "in_progress";
+        });
+        const replay = await replayedFrames("inbox-cut-call");
+        expect(statuses(replay)).toEqual({
+          "call-cut": "incomplete",
+          "call-long": "in_progress",
+          "call-quick": "none",
+        });
+        await fixture.handlers.get("session_shutdown")?.({}, context);
+      });
     });
 
     test("selecting another branch replaces the watched and replayed conversation", async () => {

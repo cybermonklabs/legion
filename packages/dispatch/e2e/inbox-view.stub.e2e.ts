@@ -145,7 +145,7 @@ test("each of the five fields filters, bands and orders the list", async ({ page
     const options = await openField(page, field);
     const offeredOptions = options.getByRole("option");
     // Beside the people, the assignee list offers Unassigned, and Everyone while nobody is chosen.
-    const offered = values.length + (field === "assignee" ? 2 : 0);
+    const offered = values.length + (field === "assignee" ? 2 : field === "type" ? 1 : 0);
     await expect(offeredOptions).toHaveCount(offered);
     for (const value of values) {
       const name = valueLabel(field, value);
@@ -164,6 +164,8 @@ test("each of the five fields filters, bands and orders the list", async ({ page
         options.getByRole("option", { name: /^Unassigned,/ }),
         "assignee:unassigned"
       ).toHaveAttribute("aria-label", /\b0 rows$/);
+    } else if (field === "type") {
+      await expect(options.getByRole("option", { exact: true, name: "Check-ins" })).toBeVisible();
     }
     const chosen = values[0] ?? "";
     const chosenName = valueLabel(field, chosen);

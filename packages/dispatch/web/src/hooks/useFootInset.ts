@@ -1,14 +1,16 @@
+import { innermostModal, watchModals } from "@legion/design/ui";
 import { type RefObject, useLayoutEffect } from "react";
 
 import { putTheBoxAt } from "../features/doc/readers-place";
 import { remPixels } from "../lib/rem-pixels";
 
 const FOOT_LAYERS = [
-  { name: "page", room: true },
-  { name: "banner", room: true },
-  { name: "status", room: true },
-  { name: "top", room: true },
-  { name: "chord", room: false },
+  { name: "page", overDialogs: false, room: true },
+  { name: "banner", overDialogs: true, room: true },
+  { name: "failure", overDialogs: true, room: true },
+  { name: "status", overDialogs: false, room: true },
+  { name: "top", overDialogs: false, room: true },
+  { name: "chord", overDialogs: false, room: false },
 ] as const;
 
 export type FootLayer = (typeof FOOT_LAYERS)[number]["name"];
@@ -33,6 +35,7 @@ interface PlacedFloat {
   readonly band: Band;
   readonly element: Element;
   readonly left: number;
+  readonly overDialogs: boolean;
   readonly right: number;
   readonly room: boolean;
 }
@@ -54,6 +57,10 @@ const marks = new Map<HTMLElement, Mark>();
 export const MARK_ATTRIBUTE = "data-foot-clearance";
 
 export const CLEARANCE_PROPERTY = "--foot-clearance";
+
+export const DIALOG_FOOT_PROPERTY = "--dialog-foot";
+
+export const DIALOG_FOOT_ATTRIBUTE = "data-dialog-foot";
 
 export const FOOT_TOP_EVENT = "foot-top-change";
 
@@ -84,6 +91,8 @@ let mutations: MutationObserver | undefined;
 
 let listening = false;
 
+let unwatchModals: (() => void) | undefined;
+
 let scrollFrame = 0;
 
 export const SCROLL_SETTLE_MS = 200;
@@ -95,6 +104,12 @@ let layoutSizes: ResizeObserver | undefined;
 const watchedWidths = new Map<Element, number>();
 
 let layoutTimer: ReturnType<typeof setTimeout> | undefined;
+
+export const TYPING_SETTLE_MS = 500;
+
+let typedAt = Number.NEGATIVE_INFINITY;
+
+let typingTimer: ReturnType<typeof setTimeout> | undefined;
 
 function floatsOf(layer: FootLayer): Map<HTMLElement, Float> {
   const floats = layerFloats.get(layer) ?? new Map<HTMLElement, Float>();
@@ -500,6 +515,8 @@ function clearScrollers(): void {
   settleTimer = undefined;
   clearTimeout(layoutTimer);
   layoutTimer = undefined;
+  clearTimeout(typingTimer);
+  typingTimer = undefined;
   const forScroll = scrollAskedPass;
   scrollAskedPass = false;
   measureHeldFloats();
@@ -567,12 +584,33 @@ function followScrollNextFrame(): void {
 function passWhenScrollSettles(): void {
   settleTimer = undefined;
   scrollAskedPass = true;
-  clearNextFrame();
+  passUnlessTyping();
 }
 
 function passWhenLayoutSettles(): void {
   layoutTimer = undefined;
   clearNextFrame();
+}
+
+function passWhenTypingPauses(): void {
+  typingTimer = undefined;
+  clearNextFrame();
+}
+
+function holdForTyping(): void {
+  clearTimeout(typingTimer);
+  typingTimer = setTimeout(passWhenTypingPauses, TYPING_SETTLE_MS);
+}
+
+function passUnlessTyping(): void {
+  if (performance.now() - typedAt < TYPING_SETTLE_MS) holdForTyping();
+  else clearNextFrame();
+}
+
+function noteTyping(event: Event): void {
+  if (!(event instanceof InputEvent)) return;
+  typedAt = performance.now();
+  if (typingTimer !== undefined) holdForTyping();
 }
 
 function followLayoutResize(entries: readonly ResizeObserverEntry[]): void {
@@ -633,7 +671,7 @@ function followScrollEvent(event: Event): void {
   if (target instanceof Element && !lastChecked.has(target) && !askedChecks.has(target)) {
     askedChecks.add(target);
     scrollAskedPass = true;
-    clearNextFrame();
+    passUnlessTyping();
   }
   clearTimeout(settleTimer);
   settleTimer = setTimeout(passWhenScrollSettles, SCROLL_SETTLE_MS);
@@ -651,7 +689,7 @@ function addsOrRemovesAnElement({ addedNodes, removedNodes }: MutationRecord): b
 }
 
 function clearAfterElementsJoinOrLeave(records: readonly MutationRecord[]): void {
-  if (records.some(addsOrRemovesAnElement)) clearNextFrame();
+  if (records.some(addsOrRemovesAnElement)) passUnlessTyping();
 }
 
 function listenWhileNeeded(): void {
@@ -660,13 +698,17 @@ function listenWhileNeeded(): void {
   listening = wanted;
   if (wanted) {
     window.addEventListener("scroll", followScrollEvent, { capture: true, passive: true });
+    window.addEventListener("input", noteTyping, { capture: true, passive: true });
     window.addEventListener("resize", clearAfterResize);
+    unwatchModals = watchModals(() => publish());
     mutations ??= new MutationObserver(clearAfterElementsJoinOrLeave);
     mutations.observe(document.body, { childList: true, subtree: true });
     return;
   }
   window.removeEventListener("scroll", followScrollEvent, { capture: true });
+  window.removeEventListener("input", noteTyping, { capture: true });
   window.removeEventListener("resize", clearAfterResize);
+  unwatchModals?.();
   mutations?.disconnect();
   if (scrollFrame !== 0) cancelAnimationFrame(scrollFrame);
   scrollFrame = 0;
@@ -677,6 +719,8 @@ function listenWhileNeeded(): void {
   watchedWidths.clear();
   clearTimeout(layoutTimer);
   layoutTimer = undefined;
+  clearTimeout(typingTimer);
+  typingTimer = undefined;
   scrolledBoxes.clear();
   askedChecks.clear();
 }
@@ -711,12 +755,37 @@ function followFloats(placed: readonly PlacedFloat[], moved: boolean): void {
   passNow();
 }
 
+function bandsBesideTheFloats(modal: HTMLElement | null): Band[] {
+  const bands: Band[] = [];
+  for (const [element, band] of pageBands) {
+    if (modal === null || modal.contains(element)) bands.push(band);
+  }
+  return bands;
+}
+
+function footOverDialog(
+  modal: HTMLElement | null,
+  placed: readonly PlacedFloat[],
+  gap: number
+): number {
+  if (modal === null) return 0;
+  const { left, right } = modal.getBoundingClientRect();
+  let foot = 0;
+  for (const float of placed) {
+    if (float.overDialogs && float.left < right && float.right > left) {
+      foot = Math.max(foot, float.band.hi + gap);
+    }
+  }
+  return foot;
+}
+
 function publishFloats(): PlacedFloat[] {
   const gap = remPixels();
   const screen = window.innerHeight;
-  const obstacles: Band[] = [...pageBands.values()];
+  const modal = innermostModal();
+  const obstacles = bandsBesideTheFloats(modal);
   const placed: PlacedFloat[] = [];
-  for (const { name, room } of FOOT_LAYERS) {
+  for (const { name, overDialogs, room } of FOOT_LAYERS) {
     if (name === "page") continue;
     const floats = floatsOf(name);
     const inset = freeInset([...floats.values()], obstacles, gap, screen);
@@ -724,9 +793,13 @@ function publishFloats(): PlacedFloat[] {
       writePixels(element.style, LAYER_INSET, inset);
       const band = floatBand(float, inset, gap);
       obstacles.push(band);
-      placed.push({ band, element, left: float.left, right: float.right, room });
+      placed.push({ band, element, left: float.left, overDialogs, right: float.right, room });
     }
   }
+  const foot = footOverDialog(modal, placed, gap);
+  const root = document.documentElement;
+  writePixels(root.style, DIALOG_FOOT_PROPERTY, foot);
+  root.toggleAttribute(DIALOG_FOOT_ATTRIBUTE, foot > 0);
   return placed;
 }
 

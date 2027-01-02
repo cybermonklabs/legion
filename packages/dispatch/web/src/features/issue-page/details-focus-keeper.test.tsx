@@ -12,6 +12,7 @@ import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import { userOnFakeClock } from "../../__tests__/user";
 import { api } from "../../api/client";
 import { ACTION_BOUND_MS, ARM_ON_PRESS } from "../../components/focus-place";
+import { useRetryHandOff } from "../../hooks/useFocusHandOff";
 import { runningAgent } from "../credentials/agent-fixture";
 import { AskRecipients } from "../inbox/AskRecipients";
 import { subscriber } from "../inbox/ask-recipients-fixture";
@@ -24,7 +25,7 @@ import { SendStoppedError } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { DetailsDrawerShell, detailsDrawerClient } from "./details-drawer-fixture";
-import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
+import { DetailsErrorLine, retryRead } from "./details-error";
 import { Row } from "./details-leaves";
 import {
   DETAILS_ATTRIBUTE,
@@ -885,7 +886,7 @@ function drawRecipients(first: Reached, afterWrite: Reached = first) {
         )
       )
     ),
-    spyOn(api, "getIssueSubscribers").mockImplementation(async () => [...subscribers]),
+    spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({ rows: [...subscribers] })),
     spyOn(api, "unsubscribeIssueSession").mockImplementation(async () => {
       subscribers = afterWrite.subscribers ?? [];
     }),

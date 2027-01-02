@@ -1,11 +1,16 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, type Mock, mock, spyOn, test } from "bun:test";
 import type { Ask, AskRead, TextRewrite } from "@legion/contracts";
+import { useQuery } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+
+import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { draftFrame, END_FRAME, holdStreams } from "../../__tests__/held-streams";
-import { api } from "../../api/client";
+import { userOnFakeClock } from "../../__tests__/user";
+import { ApiError, api } from "../../api/client";
 import { useModelDraft } from "../../api/model-draft";
+import { inboxKey } from "../../api/queries";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { AskCard } from "./AskCard";
@@ -641,4 +646,170 @@ test("a second accepted run keeps its draft while the first stream finishes on t
     view.unmount();
     streams.readStream.mockRestore();
   }
+});
+
+function ReadCard({ ask, readList }: { ask: Ask; readList: () => Promise<AskRead> }) {
+  const read = useQuery({
+    initialData: thread(ask),
+    queryFn: readList,
+    queryKey: inboxKey,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  return keyedCard(read.data.ask);
+}
+
+async function onABrokenRewrite(
+  body: (held: {
+    ask: Ask;
+    getAsk: Mock<typeof api.getAsk>;
+    readList: Mock<() => Promise<AskRead>>;
+    rewriteAsk: Mock<typeof api.rewriteAsk>;
+    streams: ReturnType<typeof holdStreams>;
+    unmount: () => void;
+    user: UserEvent;
+  }) => Promise<void>
+): Promise<void> {
+  const ask = openAsk();
+  const running: TextRewrite = {
+    at: rewrittenAt,
+    by: "person",
+    original: agentWording,
+    state: "rewriting",
+  };
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread({ ...ask, rewrite: running }));
+  const rewriteAsk = spyOn(api, "rewriteAsk").mockResolvedValue({
+    ask_id: ask.id,
+    rewrite: running,
+    started: true,
+  });
+  const readList = mock(() => api.getAsk(ask.id));
+  const streams = holdStreams();
+  try {
+    await onFakeClock(async () => {
+      const user = userOnFakeClock();
+      const { view } = renderCard(<ReadCard ask={ask} readList={readList} />);
+      try {
+        await card().findByRole("radio", { name: /^Ship/ });
+        await user.click(screen.getByRole("button", { name: "More actions" }));
+        await user.click(await screen.findByRole("menuitem", { name: "Rewrite" }));
+        await waitFor(() => expect(streams.reads).toHaveLength(1));
+        act(() => streams.reads[0]?.give(draftFrame({ body: "Ship the rel" })));
+        expect(await card().findByText("Ship the rel")).toBeTruthy();
+        await body({ ask, getAsk, readList, rewriteAsk, streams, unmount: view.unmount, user });
+      } finally {
+        view.unmount();
+      }
+    });
+  } finally {
+    streams.readStream.mockRestore();
+    rewriteAsk.mockRestore();
+    getAsk.mockRestore();
+  }
+}
+
+test('a rewrite whose stream breaks and then meets a route that is gone leaves "Rewriting…" once the server counts the run as stopped', async () => {
+  await onABrokenRewrite(async ({ ask, getAsk, rewriteAsk, streams, user }) => {
+    streams.readStream.mockRejectedValue(
+      new ApiError(410, { code: "GONE", error: "Reload the page." })
+    );
+    act(() => streams.reads[0]?.drop());
+    await tick(14_000);
+    expect(card().getByRole("status").textContent).toBe("Rewriting…");
+
+    getAsk.mockResolvedValue(
+      thread({
+        ...ask,
+        rewrite: {
+          at: "2026-10-08T00:05:20Z",
+          by: "person",
+          original: agentWording,
+          reason: "the rewrite did not finish",
+          state: "failed",
+        },
+      })
+    );
+    await tick(5_000);
+    await user.click(card().getByRole("button", { name: "Rewrite failed" }));
+    await waitFor(() => expect(rewriteAsk).toHaveBeenCalledTimes(2));
+  });
+});
+
+test('a rewrite whose stream opens again and then says nothing leaves "Rewriting…" once the server counts the run as stopped', async () => {
+  await onABrokenRewrite(async ({ ask, getAsk, streams }) => {
+    act(() => streams.reads[0]?.drop());
+    await tick(5_000);
+    expect(streams.reads).toHaveLength(2);
+    getAsk.mockResolvedValue(
+      thread({
+        ...ask,
+        rewrite: {
+          at: "2026-10-08T00:05:20Z",
+          by: "person",
+          original: agentWording,
+          reason: "the rewrite did not finish",
+          state: "failed",
+        },
+      })
+    );
+    await tick(15_000);
+    expect(card().getByRole("button", { name: "Rewrite failed" })).toBeTruthy();
+  });
+});
+
+test("a broken or silent stream reads the question alone while its run goes on, and the card's list once the question has changed", async () => {
+  await onABrokenRewrite(async ({ ask, getAsk, readList, streams }) => {
+    const [asked, listed] = [getAsk.mock.calls.length, readList.mock.calls.length];
+    act(() => streams.reads[0]?.drop());
+    await tick(5_000);
+    expect(streams.reads).toHaveLength(2);
+    expect(getAsk).toHaveBeenCalledTimes(asked + 1);
+    await tick(15_000);
+    expect(getAsk).toHaveBeenCalledTimes(asked + 2);
+    expect(readList).toHaveBeenCalledTimes(listed);
+
+    getAsk.mockResolvedValue(thread({ ...ask, state: "answered" }));
+    await tick(15_000);
+    expect(readList).toHaveBeenCalledTimes(listed + 1);
+  });
+});
+
+test("a rewrite whose stream breaks while the run goes on draws the draft again, then the words", async () => {
+  await onABrokenRewrite(async ({ ask, getAsk, streams }) => {
+    act(() => streams.reads[0]?.drop());
+    expect(await card().findByText(ask.question)).toBeTruthy();
+    await tick(5_000);
+    expect(streams.reads).toHaveLength(2);
+    act(() => streams.reads[1]?.give(draftFrame({ body: "Ship the release" })));
+    expect(await card().findByText("Ship the release")).toBeTruthy();
+    expect(card().getByRole("status").textContent).toBe("Rewriting…");
+
+    const rewritten = "Ship it today, or hold it a week?";
+    getAsk.mockResolvedValue(
+      thread({
+        ...ask,
+        question: rewritten,
+        rewrite: {
+          at: "2026-10-08T00:06:00Z",
+          by: "person",
+          original: agentWording,
+          state: "rewritten",
+        },
+      })
+    );
+    act(() => streams.reads[1]?.give(END_FRAME));
+    expect(await card().findByText(rewritten)).toBeTruthy();
+    expect(card().getByRole("button", { name: "Rewritten" })).toBeTruthy();
+  });
+});
+
+test("a card that leaves the page after its rewrite's stream broke sends nothing more", async () => {
+  await onABrokenRewrite(async ({ ask, getAsk, streams, unmount }) => {
+    act(() => streams.reads[0]?.drop());
+    expect(await card().findByText(ask.question)).toBeTruthy();
+    unmount();
+    const [opened, asked] = [streams.readStream.mock.calls.length, getAsk.mock.calls.length];
+    await tick(60_000);
+    expect(streams.readStream).toHaveBeenCalledTimes(opened);
+    expect(getAsk).toHaveBeenCalledTimes(asked);
+  });
 });

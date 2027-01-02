@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -193,6 +195,85 @@ func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 				if strings.Contains(report, absent) {
 					t.Errorf("the report gives %q:\n%s", absent, report)
 				}
+			}
+		})
+	}
+}
+
+func TestGoalUsesFirstReadinessAfterItsProposalIsPruned(t *testing.T) {
+	t.Parallel()
+	const oneDay = 24 * time.Hour
+	firstAt := goalAt(-32 * oneDay)
+	unknownAt := goalAt(-33 * oneDay)
+	for _, c := range []struct {
+		name       string
+		hasUnknown bool
+		reopened   bool
+	}{
+		{name: "first ready survives"},
+		{name: "earlier unknown still refuses", hasUnknown: true},
+		{name: "reopened after expiry stays unknown", reopened: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			builder := newGoalBuild().pr(1, 1, goalAt(-34*oneDay), goalAt(time.Hour)).
+				group("coverage", goalAt(-35*oneDay))
+			if c.hasUnknown {
+				builder.group("old-unread", unknownAt, goalOut(1, "fact_not_read"))
+			}
+			record := builder.group("first", firstAt, goalIn(1)).
+				group("retained", goalWeekStart, goalIn(1)).record()
+			var before result
+			oldPopulation, _, _ := goalPopulation(record, newGoalReadiness(record.Groups, record.Stagings), nil, &before)
+			if c.hasUnknown {
+				if len(oldPopulation) != 0 || len(before.unknown) != 1 || !strings.Contains(before.unknown[0], "#1's first ready record is unknown") {
+					t.Fatalf("unpruned control: population=%+v unknown=%v", oldPopulation, before.unknown)
+				}
+			} else if len(oldPopulation) != 1 || !oldPopulation[0].first.Equal(firstAt) {
+				t.Fatalf("unpruned first ready = %+v, want %s", oldPopulation, firstAt)
+			}
+
+			record.Groups = record.Groups[len(record.Groups)-1:]
+			body, err := json.Marshal(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var document map[string]json.RawMessage
+			if err := json.Unmarshal(body, &document); err != nil {
+				t.Fatal(err)
+			}
+			saved := map[string]any{"first_ready_at": firstAt, "first_ready_group": "first", "rank": goalPriorityRank(1, 1)}
+			if c.hasUnknown {
+				saved["first_unknown_at"] = unknownAt
+				saved["first_unknown_group"] = "old-unread"
+				saved["first_unknown_reason"] = "fact_not_read"
+			}
+			if c.reopened {
+				saved = map[string]any{"history_incomplete": true, "first_ready_at": goalWeekStart, "rank": goalPriorityRank(1, 1)}
+			}
+			document["first_readiness"], err = json.Marshal(map[int]any{1: saved})
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err = json.Marshal(document)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var pruned goalRecord
+			if err := json.Unmarshal(body, &pruned); err != nil {
+				t.Fatal(err)
+			}
+			var after result
+			got, _, _ := goalPopulation(&pruned, newGoalReadiness(pruned.Groups, pruned.Stagings), nil, &after)
+			if c.reopened {
+				if len(got) != 0 || len(after.unknown) != 1 || !strings.Contains(after.unknown[0], "first readiness history expired") {
+					t.Errorf("reopened population=%+v unknown=%v, want expired history", got, after.unknown)
+				}
+			} else if c.hasUnknown {
+				if len(got) != 0 || !slices.Equal(after.unknown, before.unknown) {
+					t.Errorf("pruned population=%+v unknown=%v, want no measured wait and %v", got, after.unknown, before.unknown)
+				}
+			} else if len(got) != 1 || !got[0].first.Equal(firstAt) || got[0].wait != 32*oneDay+time.Hour {
+				t.Errorf("pruned first ready and wait = %+v, want %s and 769 hours", got, firstAt)
 			}
 		})
 	}

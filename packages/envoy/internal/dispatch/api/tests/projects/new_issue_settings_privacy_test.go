@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -55,17 +56,22 @@ func TestNewIssueSettingsNameASessionOnlyToWhoeverSeesIt(t *testing.T) {
 		name            string
 		read            func(path string) *httptest.ResponseRecorder
 		private, public core.NewIssueSettings
+		closed          string
 	}{
-		{"a person on the project", asPerson(apitest.SightControl), named, named},
-		{"a person off the project", asPerson(apitest.SightOutsider), withheld, named},
-		{"an administrator off the project", asPerson(administrator), withheld, named},
-		{"a limited member of another project", asPerson(apitest.SightRestricted), withheld, withheld},
-		{"an agent whose token does not list the project", asAgentOf(apitest.SightControl), withheld, named},
+		{"a person on the project", asPerson(apitest.SightControl), named, named, ""},
+		{"a person off the project", asPerson(apitest.SightOutsider), withheld, named, ""},
+		{"an administrator off the project", asPerson(administrator), withheld, named, ""},
+		{"a limited member of another project", asPerson(apitest.SightRestricted), withheld, withheld, "/api/v1/settings/new-issue"},
+		{"an agent whose token does not list the project", asAgentOf(apitest.SightControl), withheld, named, ""},
 	}
 	paths := []string{"/api/v1/settings/new-issue", "/api/v2/settings/new-issue"}
 	for _, reader := range readers {
 		for _, path := range paths {
 			answer := reader.read(path)
+			if path == reader.closed {
+				apitest.WantAccess(t, reader.name+" reads "+path, answer, http.StatusForbidden, apicode.RestrictedMember)
+				continue
+			}
 			apitest.RequireTaken(t, reader.name+" reads "+path, answer, http.StatusOK)
 			if got := apitest.DecodeBody[core.NewIssueSettings](t, answer); got != reader.private {
 				t.Errorf("beside a private project %s reads %+v at %s, want %+v", reader.name, got, path, reader.private)
@@ -85,6 +91,10 @@ func TestNewIssueSettingsNameASessionOnlyToWhoeverSeesIt(t *testing.T) {
 		}
 		for _, path := range paths {
 			answer := reader.read(path)
+			if path == reader.closed {
+				apitest.WantAccess(t, "with every project public "+reader.name+" reads "+path, answer, http.StatusForbidden, apicode.RestrictedMember)
+				continue
+			}
 			if answer.Code != http.StatusOK || answer.Body.String() != string(want)+"\n" {
 				t.Errorf("with every project public %s reads %d %q at %s, want %q", reader.name, answer.Code, answer.Body, path, want)
 			}

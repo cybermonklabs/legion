@@ -207,9 +207,22 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 		protected[init.PID] = true
 		session[init.PID] = true
 		if ri.program {
-			if children := t.Children(init.PID); len(children) > 0 {
-				protectAdapter(t, children[0], protected, session)
+			children := t.Children(init.PID)
+			if len(children) == 0 {
+				continue
 			}
+			if ri.agent == "" {
+				protectAdapter(t, children[0], protected, session)
+				continue
+			}
+			agent := roleAgent(t, init, ri.agent)
+			if agent != nil {
+				agents[agent.PID] = true
+			} else {
+				agent = children[0]
+			}
+			session[agent.PID] = true
+			protectAgent(t, agent, protected)
 			continue
 		}
 		shim := roleShim(t, init, c.exe)
@@ -453,11 +466,13 @@ func roleShim(t *memoryguard.Table, init *memoryguard.Process, exe string) *memo
 	return nil
 }
 
-func roleAgent(t *memoryguard.Table, shim *memoryguard.Process, exe string) *memoryguard.Process {
+// roleAgent gives the oldest direct child of parent that runs exe. The parent is the shim, or role-init where the
+// launcher speaks to the agent itself; an orphan that role-init took over is younger than the agent.
+func roleAgent(t *memoryguard.Table, parent *memoryguard.Process, exe string) *memoryguard.Process {
 	if exe == "" {
 		return nil
 	}
-	for _, p := range t.Children(shim.PID) {
+	for _, p := range t.Children(parent.PID) {
 		if p.Exe == exe {
 			return p
 		}

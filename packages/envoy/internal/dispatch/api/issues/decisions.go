@@ -213,7 +213,7 @@ func (s *Server) issueDecisionOf(ctx context.Context, who model.Actor, key, bloc
 	}
 	var deleted *model.Artifact
 	for index, document := range documents {
-		decision, err := issuekit.Of(s.Server).KeptDecision(ctx, who, document, blockID)
+		decision, err := issuekit.Of(s.Server).KeptDecision(ctx, s.Deps.Store.Pool, who, document, blockID)
 		if refused, ok := errors.AsType[*apicode.Refused](err); ok && refused.Code == apicode.BlockNotFound {
 			continue
 		}

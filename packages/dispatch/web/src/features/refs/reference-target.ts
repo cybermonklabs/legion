@@ -687,7 +687,10 @@ export function useReferenceTarget(
       title: issueOrDocumentTitle(route, issue, artifact),
       description: text ?? (artifact === undefined ? issue?.status : undefined),
       descriptionTree: text === undefined ? undefined : markdownTree,
-      picture: named === undefined ? undefined : picturePath(named, artifact),
+      picture:
+        named === undefined || artifact?.kind !== "image"
+          ? undefined
+          : picturePath(named, artifact),
     };
   }
   return {
@@ -787,10 +790,15 @@ function picturePath(
   named: ReferencedArtifact,
   artifact: Pick<ReferenceArtifact, "id" | "kind" | "latest_version"> | undefined
 ): string | undefined {
-  const version = named.version ?? artifact?.latest_version;
-  return artifact?.kind !== "image" || !version
-    ? undefined
-    : artifactVersionUrl(artifact.id, version);
+  const version =
+    named.version ?? (artifact?.kind === "image" ? artifact.latest_version : undefined);
+  return artifact === undefined || !version ? undefined : artifactVersionUrl(artifact.id, version);
+}
+
+export function usePicturePath(route: DispatchReferenceRoute): string | undefined {
+  const named = referencedArtifact(route);
+  const { artifact } = useReferenceData(named === undefined ? undefined : route, { text: false });
+  return named === undefined ? undefined : picturePath(named, artifact);
 }
 
 function observePicturePath<TData, TKey extends QueryKey>(

@@ -9,6 +9,7 @@
       "tree": "3333333333333333333333333333333333333333",
       "started_at": "2026-12-24T10:00:00Z",
       "ended_at": "2026-12-24T10:40:00Z",
+      "tested_at": "2026-12-24T10:39:00Z",
       "verdict": "passed",
       "tester": "build",
       "members": [
@@ -50,10 +51,17 @@
           "reason": "first",
           "intended_at": "2026-12-24T10:01:00Z",
           "sent_at": "2026-12-24T10:01:02Z",
+          "completed_at": "2026-12-24T10:38:00Z",
           "run": 0,
           "run_url": "",
           "retry": [],
           "base_runs": [{ "run": 900, "attempt": 1 }],
+          "timed_out": ["test (slow)"],
+          "cancel": {
+            "reason": "outside_cancel",
+            "named": [101],
+            "works": [{ "work": "plan", "run": 0, "observed_at": "2026-12-24T10:20:00Z" }]
+          },
           "build": {
             "jobs": [
               {

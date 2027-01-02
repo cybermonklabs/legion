@@ -34,6 +34,9 @@ type Source interface {
 
 var ErrNoResponder = errors.New("agent stream: no responder on the session's control subject")
 
+// ErrConnecting: the request ended while the session was still being connected to.
+var ErrConnecting = errors.New("agent stream: still connecting to the session")
+
 var ErrNoAnswer = errors.New("agent stream: no interrupt answer before the deadline")
 
 func ValidTurnID(turnID string) bool {

@@ -96,15 +96,32 @@ func (s *Service) LimitChanges(room ListRoom) {
 	s.changes = newChanges(room.AtOnce, room.Calls, room.Bytes)
 }
 
-// FillSignIns takes each place of the sign-ins until release.
-func (s *Service) FillSignIns() (release func()) { return fill(s.signIns.places) }
-
 // FillChanges takes each place of the changes and the ends until release.
 func (s *Service) FillChanges() (release func()) { return fill(s.changes.places) }
 
 // ListPlaces is how many places of the sign-ins and of the changes and ends are taken.
 func (s *Service) ListPlaces() (signIns, changes int) {
-	return len(s.signIns.places), len(s.changes.places)
+	newest := s.signIns.newest
+	newest.mu.Lock()
+	defer newest.mu.Unlock()
+	return newest.taken, len(s.changes.places)
+}
+
+// SignInPlaces are places of sign-ins apart from a replica.
+type SignInPlaces struct{ newestFirst }
+
+// NewSignInPlaces has so many places.
+func NewSignInPlaces(atOnce int) *SignInPlaces { return &SignInPlaces{newestFirst{atOnce: atOnce}} }
+
+// Take waits for a place until waiting ends, and reports whether it has one.
+func (p *SignInPlaces) Take(waiting context.Context) bool { return p.take(waiting) }
+
+// ReleaseAfter gives a place back right after giveUp, before anybody who waits can have seen what giveUp did.
+func (p *SignInPlaces) ReleaseAfter(giveUp func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	giveUp()
+	p.handOver()
 }
 
 // ListsHeld is how many calls of list the replica holds, those that wait among them, and their bytes.
@@ -257,7 +274,7 @@ func (s *Service) BreakNow() {
 	s.apartUntil = s.clock.Now().Add(ApartFor)
 }
 
-func (s *Service) Stopping() bool { return s.stopping.Load() }
+func (s *Service) Stopping() bool { return s.running.Err() != nil }
 
 func (s *Service) Attending() bool {
 	s.attendance.mu.Lock()

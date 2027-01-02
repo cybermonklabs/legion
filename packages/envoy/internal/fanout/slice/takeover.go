@@ -48,19 +48,21 @@ type Look interface {
 }
 
 // Entries gives the stored list entries that a slice starts from, as the session records keep them: for each
-// session of the slice, and for each name whose replacement chain can lead into it, the newest entry at or
-// below place, and every one above it that the records name. An error with an Unread() []string method names
-// the sessions for which an entry could not be read, beside the entries that could.
+// session of the slice, for each name whose replacement chain can lead into it, and for each name to which a
+// handover of such a session leads, the newest entry at or below place, and every one above it that the records
+// name. An error with an Unread() []string method names the sessions for which an entry could not be read,
+// beside the entries that could.
 type Entries interface {
 	Entries(ctx context.Context, slice int, logID string, place uint64) ([]StoredList, error)
 }
 
 // Takeover is what Take reads from. Claim gives the slice's claim once its write has been answered. Look
 // gives the look at the log under the identity that Take found. History is asked for a session whose row
-// names only lists above the place; its error can name unread sessions as that of Entries does. Lists reads the
-// entry that a row names and Entries lacks. Waits, which can be nil, hears what the slice owes as far as it is known
-// before a Runner can answer, each time that Take comes further or tries again: with the cause in Stopped while
-// Take waits for one.
+// names only lists above the place, and for one whose row names a handover that Entries lacks; its error can
+// name unread sessions as that of Entries does. Lists reads the entry that a row names and Entries lacks.
+// Waits, which can be nil, hears what the slice owes as far as it is known before a Runner can answer, each time
+// that Take comes further or tries again: with the cause in Stopped while Take waits for one. Finds, which can
+// be nil too, hears each fault that Take meets, since no Runner counts it.
 type Takeover struct {
 	Claim          func(ctx context.Context, slice int) (state.Owner, error)
 	Kept           Kept
@@ -71,6 +73,23 @@ type Takeover struct {
 	Lists          ListDecoder
 	Log, Mailboxes jetstream.JetStream
 	Waits          func(Owing)
+	Finds          func(Fault)
+}
+
+// Fault is a fault of fan-out's own state that a takeover meets.
+type Fault int
+
+const (
+	// FormRefused is a stored row, mark or place that its own form refuses.
+	FormRefused Fault = iota + 1
+	// PlaceLost is a slice without a place that is no new slice.
+	PlaceLost
+)
+
+func (d Takeover) finds(fault Fault) {
+	if d.Finds != nil {
+		d.Finds(fault)
+	}
 }
 
 // Take claims a slice and reads what Run starts from. It reads nothing before the claim is answered: what a
@@ -120,10 +139,14 @@ func Take(ctx context.Context, cfg Config, d Takeover) (Start, error) {
 }
 
 func (s *Start) readPlace(ctx context.Context, cfg Config, d Takeover) error {
-	place, _, err := d.Kept.ReadPlace(ctx, cfg.Slice)
+	place, revision, err := d.Kept.ReadPlace(ctx, cfg.Slice)
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound):
 		return nil
+	case err != nil && revision != 0:
+		slog.ErrorContext(ctx, "fanout: a slice's place is not readable, so the slice waits", "slice", cfg.Slice, "revision", revision, "error", err)
+		d.finds(FormRefused)
+		return err
 	case err != nil:
 		return err
 	}
@@ -154,6 +177,9 @@ func (s *Start) readRows(ctx context.Context, cfg Config, d Takeover) error {
 		case err != nil:
 			return err
 		case entry.Kind == state.BehindEntry && entry.Err != nil:
+			slog.ErrorContext(ctx, "fanout: a mark is not readable, so its slice waits",
+				"slice", cfg.Slice, "session", entry.Session, "revision", entry.Revision, "error", entry.Err)
+			d.finds(FormRefused)
 			return fmt.Errorf("slice: the mark of %s on revision %d: %w", entry.Session, entry.Revision, entry.Err)
 		case entry.Kind == state.BehindEntry && entry.Ended:
 			delete(s.Behind, entry.Session)
@@ -162,6 +188,7 @@ func (s *Start) readRows(ctx context.Context, cfg Config, d Takeover) error {
 		case entry.Err != nil:
 			slog.ErrorContext(ctx, "fanout: a row is not readable and counts as missing",
 				"slice", cfg.Slice, "session", entry.Session, "revision", entry.Revision, "error", entry.Err)
+			d.finds(FormRefused)
 			s.Rows[entry.Session] = Row{Revision: entry.Revision}
 		default:
 			s.Rows[entry.Session] = Row{Row: entry.Row, Revision: entry.Revision}

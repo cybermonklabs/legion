@@ -911,33 +911,7 @@ func TestTheSeedLeavesNoTaskProgressForTheBootToWrite(t *testing.T) {
 	}
 }
 
-// The load harness seeds with the head's seed beside a server built at the base, whose schema can
-// predate issue_task_progress_rules (20261209152803), as c-v2-tenfold's control at aefc0ed5 does.
-// There the seed writes no stamp, and the issues land as on the schema that holds the table. Such a
-// schema has none of what reads the table either: task_progress_owe (20261222175306) and its
-// deferred triggers on artifact_versions and issues (20261222175307, 20261222175308), which the
-// test drops with it, as those migrations' down files do, since an insert of an issue runs the
-// trigger at commit.
-func TestTheSeedWritesNoStampWhereTheSchemaHasNoStampTable(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(context.Background(), `
-		drop trigger task_progress_owe_issues on issues;
-		drop trigger task_progress_owe_versions on artifact_versions;
-		drop function task_progress_owe();
-		drop table issue_task_progress_rules`); err != nil {
-		t.Fatalf("drop the stamp table and what reads it: %v", err)
-	}
-	corpus, err := Seed(context.Background(), database.Pool, AccessTree)
-	if err != nil {
-		t.Fatalf("seed AccessTree on a schema without issue_task_progress_rules: %v", err)
-	}
-	if issues := number(t, database, "the corpus's issues", `select count(*) from issues`); issues == 0 || issues != corpus.Issues {
-		t.Errorf("the database holds %d issues, the corpus says %d", issues, corpus.Issues)
-	}
-}
-
-// The same harness seeds beside a server whose schema can predate the triggers of a controller's
+// The load harness seeds with the head's seed beside a server whose schema can predate the triggers of a controller's
 // feeds (20261231044551). A seed in batches turns off the triggers that such a schema has.
 func TestASeedInBatchesLandsOnASchemaWithoutTheFeedTriggers(t *testing.T) {
 	t.Parallel()
@@ -953,34 +927,5 @@ func TestASeedInBatchesLandsOnASchemaWithoutTheFeedTriggers(t *testing.T) {
 	}
 	if resolved := number(t, database, "the resolved issues", `select count(*) from issue_resolved`); resolved == 0 || resolved != corpus.Issues {
 		t.Errorf("%d issues are resolved, the corpus says %d", resolved, corpus.Issues)
-	}
-}
-
-// A schema from before issue_resolved_recompute (20261205103100) has no function that fills
-// issue_resolved. A seed fills none of the three derived tables in batches there and leaves every
-// trigger on, so those that the schema has write priority_members and session_titles.
-func TestASeedInBatchesKeepsTheTriggersOnWithoutIssueResolvedRecompute(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(t.Context(), `
-		drop function issues_issue_resolved() cascade;
-		drop function issue_components_issue_resolved() cascade;
-		drop function issue_resolved_recompute(text[], boolean)`); err != nil {
-		t.Fatalf("drop issue_resolved_recompute and the triggers that call it: %v", err)
-	}
-	corpus, err := Seed(t.Context(), database.Pool, Scale(120))
-	if err != nil {
-		t.Fatalf("seed Scale(120) on a schema without issue_resolved_recompute: %v", err)
-	}
-	if issues := number(t, database, "the corpus's issues", `select count(*) from issues`); issues == 0 || issues != corpus.Issues {
-		t.Errorf("the database holds %d issues, the corpus says %d", issues, corpus.Issues)
-	}
-	for _, table := range []string{"priority_members", "session_titles"} {
-		if number(t, database, table, `select count(*) from `+table) == 0 {
-			t.Errorf("no trigger wrote a row of %s", table)
-		}
-	}
-	if off := number(t, database, "the triggers off", `select count(*) from pg_trigger where not tgisinternal and tgenabled = 'D'`); off != 0 {
-		t.Errorf("the seed left %d triggers off", off)
 	}
 }

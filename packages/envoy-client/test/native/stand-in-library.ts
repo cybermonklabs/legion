@@ -11,7 +11,9 @@ import type {
 
 type Host = SessionMailOpening["host"];
 type GivenMessage = Extract<Parameters<Host["give"]>[0], { readonly kind: "message" }>;
-type GivenItem = Partial<Pick<GivenMessage, "ciWithoutText" | "from">> & {
+export type GivenItem = Partial<
+  Pick<GivenMessage, "ciWithoutText" | "from" | "givenAgain" | "givenAt">
+> & {
   readonly mail?: Partial<GivenMessage["mail"]>;
 };
 export type RoleAnswer = Parameters<Host["tell"]>[1];
@@ -26,6 +28,7 @@ export class StandInLibrary implements SessionMail {
   readonly released: string[] = [];
   isClosed = false;
   hasEnded = false;
+  endedFor: "replaced" | undefined;
   isConnected = true;
   endsAfter: Promise<void> | undefined;
   order: TakeOrder = () => undefined;
@@ -35,6 +38,7 @@ export class StandInLibrary implements SessionMail {
   protected readonly life = new AbortController();
   protected readonly signedIn: Promise<void>;
   readonly #connections: { readonly close: () => Promise<void> }[] = [];
+  readonly #handled = new Set<string>();
 
   constructor(
     readonly options: SessionMailOpening,
@@ -107,16 +111,18 @@ export class StandInLibrary implements SessionMail {
     await Promise.all(this.#connections.splice(0).map((connection) => connection.close()));
   }
 
-  async end(_withinMs?: number): ReturnType<SessionMail["end"]> {
+  async end(_withinMs?: number, why?: "replaced"): ReturnType<SessionMail["end"]> {
     this.hasEnded = true;
+    this.endedFor = why;
     await this.endsAfter;
     await this.close();
-    return { handled: [] };
+    return { handled: [...this.#handled] };
   }
 
   give(id: string, raw: string, { mail, ...item }: GivenItem = {}): Promise<HostWord> {
     const answered = Promise.withResolvers<HostWord>();
     const envelope = JSON.parse(raw);
+    const handledId = item.givenAt === undefined ? id : `${id} ${item.givenAt}`;
     void this.options.host.give({
       ...item,
       kind: "message",
@@ -139,7 +145,10 @@ export class StandInLibrary implements SessionMail {
         ...mail,
       },
       envelope,
-      answer: answered.resolve,
+      answer: (word) => {
+        if (word === "handled" || word === "handled-before") this.#handled.add(handledId);
+        answered.resolve(word);
+      },
     } satisfies GivenMessage);
     return answered.promise;
   }

@@ -50,6 +50,9 @@ func baseIssuesPlans(ctx context.Context, q store.Queryer, keys []string) (map[s
 		if err != nil {
 			return nil, err
 		}
+		if plan.Document != nil && plan.Document.Version == 0 {
+			plan.Document = nil
+		}
 		held := plans[issue]
 		held.Versions = append(held.Versions, MadePlan{Plan: plan, Made: made.UTC()})
 		plans[issue] = held

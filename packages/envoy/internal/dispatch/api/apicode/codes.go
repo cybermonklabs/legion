@@ -70,7 +70,7 @@ var (
 	PreconditionFailed    = both("PRECONDITION_FAILED", http.StatusConflict, "A write's precondition no longer holds: for example the comment body's ETag changed after the caller read it, or a document edit names blocks or a version that changed. Nothing is written; read again and retry.")
 	RequestBodyUnreadable = both("REQUEST_BODY_UNREADABLE", http.StatusBadRequest, "The request body could not be read to its end.")
 	RequestTooLarge       = both("REQUEST_TOO_LARGE", http.StatusRequestEntityTooLarge, "The request body is larger than the route's limit.")
-	ShuttingDown          = both("SHUTTING_DOWN", http.StatusServiceUnavailable, "The server process is shutting down, so it starts no new work and takes no new subscription to Dispatch's event stream.")
+	ShuttingDown          = both("SHUTTING_DOWN", http.StatusServiceUnavailable, "The server process is shutting down, so it starts no new work, takes no new subscription to Dispatch's event stream and ends the comparison of a question without a result.")
 	StateStale            = both("STATE_STALE", http.StatusConflict, "The write conflicts with the state it needs: for example a mark or state moved after the caller read it. A stale-mark answer carries the current state.")
 	ThreadIDInput         = both("THREAD_ID_INPUT", http.StatusBadRequest, "The thread id in the path is not a whole UUID.")
 	// TransactionOutcomeUnknown is a write whose bound of one server transaction ended while its

@@ -4,11 +4,13 @@ fails done.e2e.ts "done items at 1440x900", "done items at 1024x900, the reading
 approve-token answer: after a save the list keeps its place, its scroll position and its row
 order".
 
+diff --git a/packages/dispatch/web/src/features/inbox/Inbox.tsx b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+index e4151def07432..ebd99242113f5 100644
 --- a/packages/dispatch/web/src/features/inbox/Inbox.tsx
 +++ b/packages/dispatch/web/src/features/inbox/Inbox.tsx
-@@ -1790,7 +1790,7 @@
+@@ -1224,7 +1224,7 @@ function InboxBody({
        true,
-       (into) => fromRow?.contains(into) === true || paneRef.current?.contains(into) === true
+       (into) => fromRow?.contains(into) === true || paneRef?.current?.contains(into) === true
      );
 -    keepPlace(answered);
 +    if ((window.event as MouseEvent | undefined)?.detail !== 0) keepPlace(answered);

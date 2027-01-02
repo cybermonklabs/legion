@@ -253,7 +253,6 @@ const (
 	roomDecl = "// Room is one room.\ntype Room struct {\n\tName string\n}\n"
 )
 
-// The branch changes the build constraint, and the part of the declaration that main adds keeps the old one.
 func constraintBranch(t *testing.T, afterMove map[string]string) string {
 	t.Helper()
 	const src = "//go:build !plan9\n\npackage model\n\n" + askDecl + "\n" + taskDecl
@@ -274,7 +273,10 @@ func constraintBranch(t *testing.T, afterMove map[string]string) string {
 func TestCarryGivesEachPartTheBuildConstraintOfTheBranch(t *testing.T) {
 	t.Parallel()
 	dir := constraintBranch(t, nil)
-	testrepo.Contains(t, "the carry's report", carryClean(t, dir), "legion-carry: MERGED WHOLE [clean]: map "+moveID+": "+modelFile+": base lines 1-13\n")
+	stdout := carryClean(t, dir)
+	testrepo.Contains(t, "the carry's report", stdout, "legion-carry: PARTS APART: map "+moveID+": the joiner of map "+moveID)
+	testrepo.Contains(t, "the carry's report", stdout, "part pkg/model/model_rooms.go: line 1 is not")
+	testrepo.Contains(t, "the carry's report", stdout, "legion-carry: MERGED WHOLE [clean]: map "+moveID+": "+modelFile+": base lines 1-13\n")
 	const header = "//go:build !plan9 && !js\n\npackage model\n\n"
 	carried(t, dir, map[string]string{
 		modelFile:                  header + "//carry:part model_asks.go\n\n//carry:part model_tasks.go\n\n//carry:part model_rooms.go\n",
@@ -300,5 +302,8 @@ func TestCarryRefusesPartsThatDoNotJoinWhereTheWholeFileCannotBeMerged(t *testin
 	}
 	if now := testrepo.Git(t, dir, "rev-parse", "HEAD"); now != head {
 		t.Fatalf("the refused carry moved the branch from %s to %s", head, now)
+	}
+	if status := testrepo.Git(t, dir, "status", "--porcelain", "--untracked-files=all"); status != "" {
+		t.Fatalf("the refused carry changed the tree:\n%s", status)
 	}
 }

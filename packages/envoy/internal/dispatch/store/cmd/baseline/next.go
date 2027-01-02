@@ -188,14 +188,25 @@ func (c *nextCut) printf(format string, args ...any) {
 	_, _ = fmt.Fprintf(c.stdout, format, args...)
 }
 
+func loadMigrations(fsys fs.FS) ([]pgmigrate.Migration, error) {
+	set, err := pgmigrate.LoadBuilt(fsys, ".")
+	if err != nil {
+		return nil, err
+	}
+	if err := pgmigrate.RecordEarlierTexts(set, pgmigrate.EarlierTexts{FirstText: true}); err != nil {
+		return nil, err
+	}
+	return set, nil
+}
+
 func directoryHead(dir string) (headSet, error) {
 	files := os.DirFS(dir)
-	migrations, err := store.LoadMigrations(files)
+	migrations, err := loadMigrations(files)
 	if err != nil {
 		return headSet{}, err
 	}
 	return headSet{migrations: migrations, migrate: func(ctx context.Context, opened *store.Store) error {
-		_, err := opened.MigrateLoaded(ctx, func() ([]pgmigrate.Migration, error) { return store.LoadMigrations(files) }, pgmigrate.Through(math.MaxInt))
+		_, err := opened.MigrateLoaded(ctx, func() ([]pgmigrate.Migration, error) { return loadMigrations(files) }, pgmigrate.Through(math.MaxInt))
 		return err
 	}}, nil
 }

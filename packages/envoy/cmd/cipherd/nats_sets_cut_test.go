@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -61,15 +62,20 @@ func TestTodaysServersAloneFinishNothing(t *testing.T) {
 					return
 				}
 				tried = time.Now()
-				if in = listed.tryOther(t) != nil; in && tried.Before(over) {
-					t.Errorf("the other list is let in %s before the login with the first one is over", over.Sub(tried))
+				// The broker judges a call at a time before its answer comes back, so each answer is held
+				// to the time after it came. tried is from before the call, and an answer judged just after
+				// an end would seem to come before it.
+				in = listed.tryOther(t) != nil
+				if letIn := time.Now(); in && letIn.Before(over) {
+					t.Errorf("the other list is let in %s before the login with the first one is over", over.Sub(letIn))
 				}
 				status, answer := s.askOf(t, s.brokers[0], moving.name, asked)
+				answered := time.Now()
 				if status != http.StatusOK {
 					t.Fatalf("the same change again = %d %v, want 200", status, answer)
 				}
-				if answer["from_path_ended"] == true && tried.Before(moved.Add(frozenLoginAndSpare)) {
-					t.Errorf("the change says %s after it was asked for that the old path has ended, want %s", tried.Sub(moved), frozenLoginAndSpare)
+				if answer["from_path_ended"] == true && answered.Before(moved.Add(frozenLoginAndSpare)) {
+					t.Errorf("the change says %s after it was asked for that the old path has ended, want %s", answered.Sub(moved), frozenLoginAndSpare)
 				}
 			}
 			for restartAt := moved.Add(rowOverdue + lookEvery); time.Now().Before(restartAt); testwait.Pause(pathAskEvery) {
@@ -109,6 +115,7 @@ func TestTodaysServersAloneFinishNothing(t *testing.T) {
 				t.Error("the look for the other list is finished by the answers of today's servers")
 			}
 			s.requireNoneOverdue(t, "once each end is finished")
+			s.brokers[0].AwaitRecord(t, cutAsksTodaysAlone, map[string]any{"unset": config.NativeNATSServerNamesVariable})
 		})
 	}
 }

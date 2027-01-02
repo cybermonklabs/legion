@@ -2,8 +2,10 @@ ADVANCES_INPUT advances invalid
 ADVANCES_REVISION advances revision moved
 ASSIGNEE_NOT_ALLOWED assignee nobody signed in as
 BLOCKED_BY_INPUT blocked_by invalid
+CHECK_IN_NOT_OWNER a change of another person's check-in
 COMPONENTS_INPUT components invalid
 DUE_DATE_INPUT due_date invalid
+INVALID_BODY a part of an issue written beside another member
 INVALID_ISSUE issue input invalid
 INVALID_MARKDOWN document's block pointer breaks a rule
 INVALID_MARKDOWN the selected plan version is no valid document

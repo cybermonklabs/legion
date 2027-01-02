@@ -692,7 +692,7 @@ func apiBroadcastRefusalRows(t *testing.T, rows apiRefusalRows, database *store.
 		return true
 	})
 	broadcast, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: recipients.URL, Relay: true, Store: database})
-	rows.RecordChanged(t, upstreamTextReplaced, "v1/broadcast-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable, apitest.PostBroadcast(t, broadcast, map[string]any{
+	rows.RecordChanged(t, upstreamTextReplaced, "v2/broadcast-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable, apitest.PostBroadcast(t, broadcast, map[string]any{
 		"body": "Status?", "delivery": "steer", "session_ids": []string{"planner", "tester"},
 	}, "alice"))
 }

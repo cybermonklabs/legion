@@ -54,6 +54,8 @@ export const ASK_APPROVAL_WORDS = Object.freeze({
   request_changes: "Request changes",
   requested: "Approval requested",
   send_changes: "Send request for changes",
+  send_changes_short: "Send",
+  send_changes_rest: " request for changes",
   show_diff: "Show diff",
   version: "version",
 } as const);

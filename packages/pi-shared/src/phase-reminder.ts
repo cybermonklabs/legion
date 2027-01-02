@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { roleToken, roleTopic } from "@legion/contracts";
 import type { LegionClaimTask, LegionOwed, LegionWaitNews } from "@legion/contracts/legion-api";
+import { cutText } from "@legion/contracts/text-cut";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   type KeyTakenResult,
@@ -648,7 +649,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       return undefined;
     }
     const text = turn.lastAssistantText;
-    lastMessage = text.slice(0, LAST_MESSAGE_LIMIT);
+    lastMessage = cutText(text, LAST_MESSAGE_LIMIT);
     const before = stall.count;
     let remind = advance(turn);
 

@@ -120,8 +120,9 @@ func TestSideBySideList(t *testing.T) {
 	requests := callerfixture.CallerRequests(t, mounts)
 	list := sidebyside.List{Form: sidebyside.Form}
 	for _, mount := range mounts {
+		method, pattern, caseName := mount.Address()
 		list.Mounts = append(list.Mounts, sidebyside.Mount{
-			Method: mount.Method, Pattern: mount.Pattern, Hook: mount.Hook, Writes: mount.Writes(), Socket: mount.Socket,
+			Method: method, Pattern: pattern, Case: caseName, Hook: mount.Hook, Writes: mount.Writes(), Socket: mount.Socket,
 			Driven: requests[mount.Name()] != nil, Refusals: sideBySideRefusals(mount), Optional: sideBySideOptional(mount),
 		})
 	}
@@ -314,6 +315,11 @@ func serveSideBySideWorld(t *testing.T, database *store.Store, of sidebyside.Wor
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the database of %s: %v", of.Name, err)
 	}
+	filled, err := store.FillPersonNodes(ctx, database.Pool)
+	if err != nil {
+		t.Fatalf("fill the person nodes of %s: %v", of.Name, err)
+	}
+	t.Logf("person_nodes fill completed: world=%s rows=%d", of.Name, filled)
 	if _, err := database.BuildSearchIndexes(ctx); err != nil {
 		t.Fatalf("build the search indexes of %s: %v", of.Name, err)
 	}

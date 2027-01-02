@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -161,8 +160,8 @@ func TestSuggestionsOfferNoAnsweredAskBehindTheTopThree(t *testing.T) {
 		open = append(open, apitest.CreateSearchIssue(t, handler, "NOOFFER", title, ""))
 	}
 
-	withoutTheThree := apitest.GetRelated(t, handler, "NOOFFER", url.Values{
-		"title": {question}, "exclude_issues": open,
+	withoutTheThree := apitest.RelatedSearch(t, handler, "NOOFFER", map[string]any{
+		"title": question, "exclude_issues": open,
 	})
 	if apitest.RelatedAsk(t, withoutTheThree, settled).ID != settled {
 		t.Fatalf("related = %+v, want the ask %s, which the search does find", withoutTheThree.Related, settled)
@@ -195,7 +194,7 @@ func TestSuggestionsOfferNoAnsweredAskBehindTheTopThree(t *testing.T) {
 var lockedCheckStart = time.Date(2026, time.November, 14, 12, 0, 0, 0, time.UTC)
 
 func suggestionsBehindLock(
-	t *testing.T, deps core.Deps, table, project, text string, source searchkit.SuggestionSourceForTest,
+	t *testing.T, deps core.Deps, table, project, text string, source searchkit.SuggestionSource,
 ) *displaymodel.Suggestions {
 	t.Helper()
 	config := deps.Store.Pool.Config()

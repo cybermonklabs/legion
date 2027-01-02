@@ -36,8 +36,9 @@ func NewHeldFinding(t *testing.T) HeldFinding {
 	tester := f.Worker(t, "session-finding-tester")
 	testBinding := f.ConfirmAt(t, test, tester, apitest.TaskWorkflowHead)
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, FailedBuild())
+	legacyFix := f.TakeLegacyCIFix(t, "work", work)
 	view := f.Workflow(t)
-	if len(view.CIFailures) != 1 || view.CIFailures[0].Source != work {
+	if len(view.CIFailures) != 1 || view.CIFailures[0].Source != work || view.CIFailures[0].Fix != legacyFix {
 		t.Fatalf("the failed build started the fixes %+v, want one of %s", view.CIFailures, work)
 	}
 	fix, fixer := view.CIFailures[0].Fix, f.Worker(t, apitest.TourRecipient)

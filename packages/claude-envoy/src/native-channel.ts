@@ -3,8 +3,9 @@ import { parseRoleClaimKey, ROLE_TOPIC_PREFIX } from "@legion/contracts"
 import type { EnvoyPresence } from "@legion/contracts/envoy-native"
 import type { DispatchDelivery } from "@legion/envoy-client/delivery"
 import type { PathServers } from "@legion/envoy-client/envoy-settings"
-import { LoggableError, messageFor } from "@legion/envoy-client/errors"
+import { type LoggableError, messageFor } from "@legion/envoy-client/errors"
 import type { HandledIdentity, PersonIdentity } from "@legion/envoy-client/host/identity"
+import type { NativeBuild } from "@legion/envoy-client/host/native-build"
 import {
   createNativeRegistry,
   type NativeRegistry,
@@ -26,14 +27,14 @@ import {
 import { createToldSilences } from "@legion/envoy-client/host/session-outage"
 import type { SessionRegistry } from "@legion/envoy-client/host/session-registry"
 import type {
-  NativePath,
+  NativeRemovalHost,
   NativeSession,
   RelayStart,
   Replacement,
   SessionTransportSetup,
   TopicChange,
 } from "@legion/envoy-client/host/session-transport"
-import type { DeliveryModes } from "@legion/envoy-client/host/transport-path"
+import { type DeliveryModes, noPathYet } from "@legion/envoy-client/host/transport-path"
 import type { NativeClock } from "@legion/envoy-client/native/clock"
 import type { NatsServers } from "@legion/envoy-client/nats-connection"
 import type { NatsTokenFunctions } from "@legion/envoy-client/nats-credential"
@@ -48,16 +49,10 @@ import type { StopQueueMark } from "./claude-stop"
 import { nativeStreamConnection } from "./native-stream"
 import type { MailHarness, MailHarnessHost } from "./session-mail-harness"
 
-export const NO_PATH_YET = "this session has no path to Envoy yet"
-
 export interface NativeRelay {
   readonly connection: ChannelConnection
   readonly reopen: ReopenConnection
   readonly stop: () => void
-}
-
-export interface NativeBuild extends NativePath {
-  readonly removalRequestsAndReports: boolean
 }
 
 export interface NativeSessionOptions extends NativeBuild {
@@ -72,7 +67,6 @@ export interface NativeSessionOptions extends NativeBuild {
   readonly harness: MailHarness
   readonly recordOf?: (session: string) => Promise<OpenRecord | undefined>
   readonly startsNew?: (previous: string, next: string) => Promise<boolean>
-  readonly takesBackQueued: boolean
   readonly deliveryModes: () => DeliveryModes
   readonly clock: NativeClock
 }
@@ -95,6 +89,7 @@ export interface NativeChannelHost {
     runtime: ClaudeRecordRuntime,
     stopEnds: MailHarnessHost["stopEnds"],
   ) => SessionMailHarness
+  readonly removals: () => NativeRemovalHost
   readonly recordOf: (session: string) => Promise<OpenRecord | undefined>
   readonly openRelay: (runtime: ClaudeRecordRuntime, link: NativeRelayLink) => Promise<void>
   readonly closeRelay: (link: NativeRelayLink) => Promise<void>
@@ -145,8 +140,6 @@ const followedIn = (view: RecordView): readonly string[] =>
 const agrees = (followed: readonly string[], { topic, kind }: FollowChange): boolean =>
   followed.includes(topic) === (kind === "follow")
 
-type StopOutcome = { readonly outcome: "stopped"; readonly withdrawn: readonly string[] }
-
 export interface NativeChannel {
   settled(session: string): Promise<void>
   isOpen(session: string): boolean
@@ -156,6 +149,7 @@ export interface NativeChannel {
   wasUnnamed(person: Pick<PersonIdentity, "id" | "attempt">): boolean
   untilEnded(identity: HandledIdentity): Promise<void> | undefined
   registry(): SessionRegistry | undefined
+  noPathYet(): LoggableError
   relay(): NativeRelayLink | undefined
   relayIsUp(connection: ChannelConnection, isUp: boolean): void
   relayReopened(connection: ChannelConnection): void
@@ -166,10 +160,11 @@ export interface NativeChannel {
   saveFollows(runtime: ClaudeRecordRuntime): Promise<void>
   deliveryModesChanged(): void
   leave(cleared: { readonly role: string | undefined } | undefined, left: () => void): void
-  markStop(): StopQueueMark | undefined
-  stopped<Outcome extends { readonly outcome: string }>(
-    outcome: Outcome,
-  ): Promise<Outcome | StopOutcome | undefined>
+  markStop(relayed: () => StopQueueMark): StopQueueMark
+  stopped(
+    outcome: { readonly outcome: string },
+    newestOf: (withdrawn: readonly DispatchDelivery[]) => Promise<readonly string[]>,
+  ): Promise<readonly string[]>
   close(): Promise<void>
 }
 
@@ -330,11 +325,12 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
           confirmsDurableWrites: runtime.records.capability === "confirmed",
           removalRequestsAndReports: native.removalRequestsAndReports,
           listenerSocket: false,
-          takesBackQueued: native.takesBackQueued,
+          takesBackQueued: true,
         },
         servers: native.servers,
         deliveryModes: native.deliveryModes(),
         harness: host.harness(runtime, stopEnds),
+        removals: host.removals(),
         told: toldIn(sessionId),
         clock,
         clockOffset: host.clockOffset,
@@ -361,6 +357,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
     wasUnnamed: ({ id, attempt }) => unnamedStops.has(handledAttemptKey(id, attempt)),
     untilEnded: (identity) => way?.transport.untilEnded(identity),
     registry: () => standing()?.registry,
+    noPathYet: () => noPathYet(way?.transport.status()),
     relay: () => relay,
     relayIsUp(connection, isUp) {
       if (relay?.connection === connection) relay.given.connection(isUp)
@@ -464,34 +461,38 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       const roles = role === undefined ? [] : [parseRoleClaimKey(listenerRoleKey(role))]
       replaced = { way: leaving, roles, left }
     },
-    markStop() {
+    markStop(relayed) {
       const current = standing()
-      if (current === undefined) return undefined
-      const marked: NativeStop = { runtime: current.way.runtime, named: Promise.withResolvers() }
+      const own = current === undefined ? relayed() : undefined
+      const ending = current?.way ?? way
+      if (ending === undefined) return own ?? relayed()
+      const marked: NativeStop = { runtime: ending.runtime, named: Promise.withResolvers() }
       stop = marked
       return {
         async ids() {
-          const ends = current.session.stop()
-          ends.catch(() => undefined)
+          const ends = current?.session.stop() ?? ending.transport.stopUnfinished()
+          ends?.catch(() => undefined)
           marked.ends = ends
-          return []
+          return (await own?.ids?.()) ?? []
         },
-        finish(withdrawn) {
+        noteRefused: () => own?.noteRefused?.(),
+        finish(withdrawn, withdrawnInputs) {
           marked.named.resolve(withdrawn)
-          return []
+          return own?.finish(withdrawn, withdrawnInputs) ?? []
         },
       }
     },
-    async stopped(outcome) {
+    async stopped(outcome, newestOf) {
       const marked = stop
-      if (marked?.ends === undefined) return undefined
+      if (marked?.ends === undefined) return []
       const { ends, runtime } = marked
       marked.ends = undefined
-      const late = Promise.withResolvers<readonly StoppedMessage[]>()
+      const late = Promise.withResolvers<readonly string[]>()
       const cancel = clock.setTimer(WITHDRAWAL_SAVE_MS, () => late.resolve([]))
-      const known = await Promise.race([ends, late.promise]).catch(() => [])
+      const newest = ends.then((known) => newestOf(withdrawnNatively(known).attempts))
+      const inTime = await Promise.race([newest, late.promise]).catch(() => [])
       cancel()
-      const named = outcome.outcome === "stopped" ? withdrawnNatively(known).names : []
+      const named = outcome.outcome === "stopped" ? inTime : []
       void ends
         .then(async (all) => {
           const unsure = all.filter(({ end }) => end === "not-known")
@@ -510,7 +511,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
           )
         })
         .catch(failed("the Stop did not end"))
-      return outcome.outcome === "stopped" ? { outcome: "stopped", withdrawn: named } : outcome
+      return named
     },
     async close() {
       const ways = [
@@ -525,10 +526,11 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
   }
 }
 
-export function noPathRegistry({
-  getRole,
-}: Pick<NativeChannelHost["listener"], "getRole">): SessionRegistry {
-  const refuse = (): Promise<never> => Promise.reject(new LoggableError(NO_PATH_YET))
+export function noPathRegistry(
+  { getRole }: Pick<NativeChannelHost["listener"], "getRole">,
+  why: () => LoggableError,
+): SessionRegistry {
+  const refuse = (): Promise<never> => Promise.reject(why())
   return {
     getRole,
     getInterest: refuse,

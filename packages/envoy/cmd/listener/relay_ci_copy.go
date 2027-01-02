@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cicopy"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/roleframe"
@@ -20,33 +21,25 @@ import (
 
 func (m *sessionRelays) resolveCICopy(ctx context.Context, run *relayRun, streamID string, msg bus.SessionMessage) (bus.SessionMessage, frameVerdict, error) {
 	absent := frameDrops("ci_copy_absent")
-	canonical := m.cfg.repositoryRenames.CanonicalTopic(msg.Subject)
-	subject := contracts.GitHubCICopyReferenceStreamSubject(canonical)
-	if subject == "" {
+	reference, found := cicopy.ReferenceIn(m.cfg.repositoryRenames, msg.Subject, msg.Data)
+	switch found {
+	case cicopy.Good:
+	case cicopy.None:
 		return msg, framePasses(), nil
-	}
-	envelope, err := roleframe.DecodeEnvelope(msg.Data)
-	if err != nil || envelope.Source != "envoy" {
-		return msg, framePasses(), nil
-	}
-	if envelope.Topic != msg.Subject {
+	default:
 		return msg, absent, nil
 	}
-	envelope.Topic = canonical
-	reference, ok := contracts.DecodeGitHubCICopyReference(canonical, envelope)
-	if !ok {
-		return msg, absent, nil
-	}
+	subject := contracts.GitHubCICopyReferenceStreamSubject(reference.Subject)
 	call, cancel := context.WithTimeout(ctx, relayRestartCallBudget())
 	defer cancel()
-	body, err := m.storedCICopy(call, subject, reference, msg.StoredAt)
+	body, err := m.storedCICopy(call, subject, reference.GitHubCIReceipt, msg.StoredAt)
 	if err != nil {
 		return msg, absent, err
 	}
 	var copied contracts.Envelope
 	stored := body != nil
 	if stored {
-		if judged := judgeSource(m.cfg, canonical, canonical, body); judged.reason != "" {
+		if judged := judgeSource(m.cfg, reference.Subject, reference.Subject, body); judged.reason != "" {
 			return msg, frameFailsSourceRule(judged), nil
 		}
 		copied, err = roleframe.DecodeEnvelope(body)
@@ -54,11 +47,11 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, run *relayRun, stream
 			copied.SourceEventID == reference.DeliveryGUID && copied.DedupeKey == contracts.GithubCICopyDedupeKey(reference.DeliveryGUID)
 	}
 	if !stored {
-		comes, err := m.receiptComes(call, run, streamID, ciReceiptOf(canonical, reference, msg.StreamSeq))
+		comes, err := m.receiptComes(call, run, streamID, ciReceiptOf(reference.Subject, reference.GitHubCIReceipt, msg.StreamSeq))
 		if comes || err != nil {
 			return msg, absent, err
 		}
-		copied = contracts.GitHubCICopyWithoutBody(envelope, reference)
+		copied = contracts.GitHubCICopyWithoutBody(reference.Envelope, reference.GitHubCIReceipt)
 	}
 	repo, named, err := copyrules.CIRepository([]byte(copied.Payload))
 	if err != nil || !named || !strings.EqualFold(repo, reference.Repository.FullName) {

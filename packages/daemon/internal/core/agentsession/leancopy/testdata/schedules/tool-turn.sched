@@ -2,7 +2,7 @@
 # model sees the input at its next call, and the turn's end lists both inputs.
 input 1 wake
 turn_started 2 1
-reply 3 1 1 more none "call-1" executor "call-2" driver
+reply 3 1 1 2 more none "call-1" executor "call-2" driver
 tool_planned 4 "call-1"
 tool_planned 5 "call-2"
 tool_started 6 "call-1"
@@ -11,5 +11,5 @@ input 8 quiet
 tool_result 9 "call-2" ok
 tool_started 10 "call-1"
 tool_result 11 "call-1" error
-reply 12 1 2 final none
+reply 12 1 2 11 final none
 turn_ended 13 1 done

@@ -494,11 +494,16 @@ async function ghostListFocus(page: Page, list: GhostList): Promise<void> {
     listOf(trigger).getByRole("option"),
     say(`the list holds ${list.rows.join(", ")}`)
   ).toHaveText(list.rows.map((value) => new RegExp(`^✓?${value}$`)));
-  const [first = ""] = list.rows;
   await expect
-    .poll(() => highlightedBy(search), { message: say("the list opens on its first row") })
-    .toBe(first);
-  await arrowTo(page, search, list.rows, [first, list.live], say(`the arrows reach ${list.live}`));
+    .poll(() => highlightedBy(search), { message: say("the list opens on the picked row") })
+    .toBe(list.ghost);
+  await arrowTo(
+    page,
+    search,
+    list.rows,
+    [list.ghost, list.live],
+    say(`the arrows reach ${list.live}`)
+  );
   await page.keyboard.press("Enter");
   await expect(row(list.live), say(`Enter picks ${list.live}`)).toHaveAttribute(
     "aria-selected",
@@ -541,7 +546,7 @@ test("k-list-focus: on the Agents page's Filter, Enter on a role the arrows reac
     field: "role",
     ghost: "ghost-role",
     live: "planner",
-    rows: ["ghost-role", "planner"],
+    rows: ["planner", "ghost-role"],
     search: "Search roles",
     what: "the Agents Role list",
   });
@@ -555,7 +560,7 @@ test("k-list-focus: on the Agents page's Filter, Enter on a machine the arrows r
     field: "machine",
     ghost: "ghost-box",
     live: MACHINES[0],
-    rows: ["ghost-box", ...MACHINES],
+    rows: [...MACHINES, "ghost-box"],
     search: "Search machines",
     what: "the Agents Machine list",
   });

@@ -62,6 +62,7 @@ import {
   stepLayouts,
 } from "./issue-page-k";
 import { withIssuePage } from "./issue-page-option";
+import { pressChord } from "./keyboard";
 import { expect, test } from "./test";
 import { expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
 import { assertPageFits } from "./unclipped";
@@ -232,8 +233,7 @@ async function expectRetryAfterAFailedFirstRead(page: Page, seeded: WholeIssueSe
       })
       .toBe(question);
     await focusThePage(page);
-    await page.keyboard.press("t");
-    await page.keyboard.press("p");
+    await pressChord(page, "t", "p");
     await expect(page).toHaveURL(new RegExp(`${planPath(seeded.key)}$`));
     const line = issuePage(page).locator('[data-plan-unreadable="plan"]');
     await expect(
@@ -263,8 +263,7 @@ async function expectRetryAfterAFailedFirstRead(page: Page, seeded: WholeIssueSe
       presetToggle(page, "spec"),
       "Enter on the Spec control leaves the focus off it"
     ).toBeFocused();
-    await page.keyboard.press("t");
-    await page.keyboard.press("p");
+    await pressChord(page, "t", "p");
     await expect(page).toHaveURL(new RegExp(`${planPath(seeded.key)}$`));
     await expect(
       retry,
@@ -619,8 +618,7 @@ test("the Plan view's chart is reached in order with the keyboard @phone", async
     await expectIssuePageDrawn(page);
     await expectOpeningLanded(page);
     await focusThePage(page);
-    await page.keyboard.press("t");
-    await page.keyboard.press("p");
+    await pressChord(page, "t", "p");
     await expect(planView(page, "chart"), "t p does not open Plan on the chart").toHaveAttribute(
       "aria-pressed",
       "true"

@@ -478,7 +478,7 @@ test.each([
   }
 );
 
-test("the open-decision link names its block as encodeBlockId writes it, in its href and in the hash it sets", async () => {
+test("the open-decision link names its block as encodeBlockId writes it, in its href and in the hash it sets, and each press marks the block once", async () => {
   const user = userEvent.setup();
   const decision: Ask = { ...blockAsk, block_id: "ship_it" };
   const queryClient = createQueryClient();
@@ -494,10 +494,12 @@ test("the open-decision link names its block as encodeBlockId writes it, in its 
     await waitFor(() => expect(editors).toHaveLength(1));
     const nav = await within(view.container).findByRole("navigation", { name: "Open decisions" });
     const link = within(nav).getByRole("link", { name: "Should we ship?" });
-    expect(link).toHaveAttribute("href", "#b-ship%5Fit");
+    expect(link).toHaveAttribute("href", "/#b-ship%5Fit");
     await user.click(link);
     expect(window.location.hash).toBe("#b-ship%5Fit");
-    expect(editors[0]?.focusedBlocks).toContain("ship_it");
+    expect(editors[0]?.focusedBlocks).toEqual(["ship_it"]);
+    await user.click(link);
+    expect(editors[0]?.focusedBlocks).toEqual(["ship_it", "ship_it"]);
   } finally {
     window.history.replaceState(null, "", originalHash || "/");
     listIssueAsks.mockRestore();

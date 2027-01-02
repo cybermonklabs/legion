@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -84,11 +85,14 @@ func lastExpiry(t *testing.T, database *store.Store, eventID int64, role string)
 
 type endsRecorder struct {
 	rolesend.UndeliveredWriter
+	mu   sync.Mutex
 	ends []rolesend.End
 }
 
 func (r *endsRecorder) Queue(ctx context.Context, tx pgx.Tx, end rolesend.End) (model.CommitComment, error) {
+	r.mu.Lock()
 	r.ends = append(r.ends, end)
+	r.mu.Unlock()
 	return r.UndeliveredWriter.Queue(ctx, tx, end)
 }
 
@@ -178,7 +182,7 @@ func TestARoleNobodyTakesGetsOneCommentAfterThreeKeeps(t *testing.T) {
 		t.Fatalf("event %d's last expiry is settled %q, want %s", event.ID, outcome, expiryUndelivered)
 	}
 	const messageID = "8f14e45f-ceea-467a-9c1e-000000000001"
-	if linked := text.Extract(comment.body, text.Origins{}); len(linked) != 1 || linked[0].Kind != "message" || linked[0].ID != messageID {
+	if linked := text.Refs(text.ExtractAt(comment.body, text.Origins{})); len(linked) != 1 || linked[0].Kind != "message" || linked[0].ID != messageID {
 		t.Fatalf("the comment links %+v, want the event's message %s alone", linked, messageID)
 	}
 	if comment.notify {

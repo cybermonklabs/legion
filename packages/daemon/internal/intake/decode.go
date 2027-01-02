@@ -564,7 +564,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			labelSetter = issue.StatusRole
 		}
 		// Dispatch names the controller as the status writer only where it granted the controller's
-		// status right on an actual status move (issue_patch.go), so that move carries the controller's
+		// status right on an actual status move (issuekit's queueChange), so that move carries the controller's
 		// authority as the daemon's own write for the controller does.
 		controllerMove := actorSession != "" && moved && issue.StatusRole == string(claim.RoleController)
 		// Dispatch names the managing parent only on the park it verified for that parent's proven

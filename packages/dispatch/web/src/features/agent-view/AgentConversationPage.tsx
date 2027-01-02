@@ -4,7 +4,6 @@ import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-ap
 import {
   Button,
   CONTROL_GAP,
-  Icon,
   Select,
   SelectItem,
   SelectPopup,
@@ -652,7 +651,6 @@ export function AgentConversationPage({
                 sizing="content"
               >
                 <SelectValue />
-                <Icon name="chevron-down" />
               </SelectTrigger>
               <SelectPopup align="start" aria-label="Delivery modes">
                 {modes.map((candidate) => (

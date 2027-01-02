@@ -239,9 +239,14 @@ func TestADeathBeforeReadyIsALaunchFailureNotADeath(t *testing.T) {
 	h.must(StreamTurnStart{Claim: testToken})
 	h.observe(runtime.Gone)
 	h.wantState(StateLaunching)
+	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: 1})
+	h.restart()
+	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: 1})
 
 	h.observe(runtime.Gone)
 
+	h.wantBudgets(Budgets{LaunchFailures: 2, Deaths: 1})
+	h.restart()
 	h.wantBudgets(Budgets{LaunchFailures: 2, Deaths: 1})
 }
 
@@ -419,7 +424,7 @@ func TestExactTaskCheckoutSetupFailuresExhaustTheLaunchBudget(t *testing.T) {
 
 	limit := h.deps.Limits.LaunchFailures
 	for n := 1; n <= limit; n++ {
-		if err := h.m.StartTaskProcess(h.ctx, "", nil); err != nil {
+		if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); err != nil {
 			t.Fatalf("start task for checkout failure %d: %v", n, err)
 		}
 		loc := h.locator()
@@ -434,7 +439,7 @@ func TestExactTaskCheckoutSetupFailuresExhaustTheLaunchBudget(t *testing.T) {
 	}
 	h.wantState(StateExhausted)
 	h.wantCalls("Spawn", limit)
-	if err := h.m.StartTaskProcess(h.ctx, "", nil); err == nil {
+	if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); err == nil {
 		t.Fatal("task start was accepted after the checkout failure budget was exhausted")
 	}
 	h.wantCalls("Spawn", limit)
@@ -454,7 +459,7 @@ func taskProcessHarness(t *testing.T) (h *harness, dies func(), told *[]RoleFail
 	h.start(c)
 	dies = func() {
 		t.Helper()
-		if err := h.m.StartTaskProcess(h.ctx, "", nil); err != nil {
+		if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); err != nil {
 			t.Fatalf("start the task's process: %v", err)
 		}
 		h.wantState(StateLaunching)
@@ -479,7 +484,7 @@ func TestATaskProcessThatDiesBeforeItsAgentIsReadyIsAFailedStart(t *testing.T) {
 	if c := h.claim(); c.FailureCause != CauseDied {
 		t.Errorf("the claim failed for %q, want %q", c.FailureCause, CauseDied)
 	}
-	if err := h.m.StartTaskProcess(h.ctx, "", nil); err == nil {
+	if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); err == nil {
 		t.Error("the task's process starts again after its starts ran out")
 	}
 	h.wantCalls("Spawn", limit)
@@ -509,7 +514,7 @@ func TestATaskProcessThatDiesAtOnceStartsThreeTimesInAMinuteAndNotFourTimesASeco
 	h, _, _ := taskProcessHarness(t)
 	starts := 0
 	for passed := time.Duration(0); passed < time.Minute; passed += 250 * time.Millisecond {
-		if h.m.StartTaskProcess(h.ctx, "", nil) == nil {
+		if h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil) == nil {
 			starts++
 			h.observe(runtime.Gone)
 		}
@@ -526,7 +531,7 @@ func TestAFinishedTurnStartsTheFailedStartsOfATaskProcessOver(t *testing.T) {
 	for range limit - 1 {
 		dies()
 	}
-	if err := h.m.StartTaskProcess(h.ctx, "", nil); err != nil {
+	if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); err != nil {
 		t.Fatal(err)
 	}
 	h.reach(StateIdle)
@@ -654,7 +659,7 @@ func TestATaskStartThatItsPodFailedChargesNoAgentAndStaysQueued(t *testing.T) {
 	h.rt.OnSpawn = func(context.Context) error { return fmt.Errorf("wait for its role launcher: %w", runtime.ErrPodFailed) }
 
 	for n := 0; n <= h.deps.Limits.LaunchFailures; n++ {
-		if err := h.m.StartTaskProcess(h.ctx, "", nil); !errors.Is(err, runtime.ErrPodFailed) {
+		if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); !errors.Is(err, runtime.ErrPodFailed) {
 			t.Fatalf("start %d answered %v, want the failure of the pod", n, err)
 		}
 		h.wantState(StateQueued)
@@ -664,7 +669,7 @@ func TestATaskStartThatItsPodFailedChargesNoAgentAndStaysQueued(t *testing.T) {
 		t.Errorf("the claim records %q as its last start failure, want the pod's", c.LastStartFailure)
 	}
 	h.rt.OnSpawn = nil
-	if err := h.m.StartTaskProcess(h.ctx, "", nil); err != nil || h.claim().Locator == nil {
+	if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); err != nil || h.claim().Locator == nil {
 		t.Errorf("the start in the pod that came back answered %v with the process %+v, want it to run", err, h.claim().Locator)
 	}
 }
@@ -673,7 +678,7 @@ func TestATaskProcessThatEndsWithItsFrozenPodBeforeItsAgentIsReadyIsChargedNothi
 	t.Parallel()
 	h, dies, told := taskProcessHarness(t)
 	for n := 0; n <= h.deps.Limits.LaunchFailures; n++ {
-		if err := h.m.StartTaskProcess(h.ctx, "", nil); err != nil {
+		if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); err != nil {
 			t.Fatalf("start the task's process: %v", err)
 		}
 		h.wantState(StateLaunching)
@@ -693,10 +698,16 @@ func TestTheAgentsOfAFrozenPodAreChargedNothingAndGoOn(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: testToken, Task: "the unfinished task"})
+	h.must(StreamTurnStart{Claim: testToken})
+	h.observe(runtime.Gone)
+	h.relaunched()
+	want := Budgets{Deaths: 1}
+	h.wantBudgets(want)
 	for n := 1; n <= 2*h.deps.Limits.LaunchFailures; n++ {
 		h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
 			Cause: runtime.DeathCause{Kind: runtime.DeathPodFroze}}})
-		h.wantBudgets(Budgets{})
+		h.wantBudgets(want)
 		if h.claim().Locator == nil {
 			t.Fatalf("after frozen pod %d the claim stands %s with no process, want it relaunched", n, h.claim().State)
 		}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -67,7 +68,7 @@ func TestEveryMountOutsideTheTableSaysWhatItAnswersWithoutACredential(t *testing
 			t.Fatalf("GET %s answered %d %s (%v), want the table's index", index, response.Code, response.Body.String(), err)
 		}
 		for _, entry := range append(read.Routes, read.Items...) {
-			if entry.Auth == "public" {
+			if slices.Contains(strings.Split(entry.Auth, " or "), "public") {
 				asked[entry.Method+" "+entry.Path] = true
 			}
 		}

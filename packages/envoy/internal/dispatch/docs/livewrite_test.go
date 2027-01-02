@@ -343,10 +343,11 @@ func TestASettlementWhoseCommitPostgresRefusesKeepsTheBrowserUpdateOwed(t *testi
 	t.Parallel()
 	for _, row := range []struct {
 		name, code string
+		next       settleNext
 		refuse     func(*testing.T, *commitFailure)
 	}{
-		{"a deferred trigger raises", pgerrcode.RaiseException, func(t *testing.T, failure *commitFailure) { failure.failTheWaitingCommit(t) }},
-		{"a cancel arrives while the COMMIT runs", pgerrcode.QueryCanceled, func(t *testing.T, failure *commitFailure) {
+		{"a deferred trigger raises", pgerrcode.RaiseException, settleRetry, func(t *testing.T, failure *commitFailure) { failure.failTheWaitingCommit(t) }},
+		{"a cancel arrives while the COMMIT runs", pgerrcode.QueryCanceled, settleStopped, func(t *testing.T, failure *commitFailure) {
 			if _, err := failure.database.Pool.Exec(context.Background(), `select pg_cancel_backend($1)`, failure.awaitWaitingCommit(t)); err != nil {
 				t.Fatalf("cancel the waiting commit: %v", err)
 			}
@@ -381,8 +382,8 @@ func TestASettlementWhoseCommitPostgresRefusesKeepsTheBrowserUpdateOwed(t *testi
 			failure.freeLock(t)
 			failure.disarm(t)
 
-			if !store.ReadSQLState(outcome.err).Is(row.code) || outcome.next != settleRetry {
-				t.Errorf("the settlement ended as %d (%v), want another try after SQLSTATE %s", outcome.next, outcome.err, row.code)
+			if !store.ReadSQLState(outcome.err).Is(row.code) || outcome.next != row.next {
+				t.Errorf("the settlement ended as %d (%v), want %d after SQLSTATE %s", outcome.next, outcome.err, row.next, row.code)
 			}
 			state = service.lockState(artifactID)
 			failed := state.failed
@@ -398,7 +399,12 @@ func TestASettlementWhoseCommitPostgresRefusesKeepsTheBrowserUpdateOwed(t *testi
 			if owed := pendingAuthorRows(t, database, artifactID); !reflect.DeepEqual(owed, []model.Actor{alice}) {
 				t.Errorf("pending authors = %+v, want the browser still owed", owed)
 			}
-			settleCurrentGeneration(t, service, artifactID)
+			state = service.lockState(artifactID)
+			generation = state.roomGeneration
+			service.unlockState(artifactID, state)
+			if outcome := service.settleRoomWithin(withSettlementNow(context.Background()), artifactID, generation, false); outcome.err != nil {
+				t.Errorf("the next try ended as %d: %v", outcome.next, outcome.err)
+			}
 			if stored := storedHead(t, database, artifactID); stored != head+1 {
 				t.Errorf("the stored history stands at %d, want %d: the browser's update once", stored, head+1)
 			}

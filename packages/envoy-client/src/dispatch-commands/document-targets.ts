@@ -5,6 +5,7 @@ import {
   type DispatchClient,
   type DocumentArtifact,
   type DocumentRead,
+  type IssuePart,
   ProjectDocumentsMovedError,
 } from "../dispatch-http";
 import { dispatchDocumentRef, type Owner } from "../dispatch-owner";
@@ -145,7 +146,7 @@ async function documentByWholeId(
 async function issueDocumentToRead(
   client: DispatchClient,
   issueKey: string,
-  listed: readonly Artifact[],
+  listed: readonly DocumentArtifact[],
   reference: string,
   canonical: boolean,
   read: AsOfRead
@@ -184,11 +185,11 @@ async function issueDocumentToRead(
   }
 }
 
-function resolvedDocument(
+function resolvedDocument<Part extends IssuePart>(
   owner: Owner,
   found: FoundDocument,
-  issue?: ResolvedArtifact["issue"]
-): ResolvedArtifact {
+  issue?: ResolvedArtifact<Part>["issue"]
+): ResolvedArtifact<Part> {
   return {
     owner,
     ...(issue === undefined ? {} : { issue }),
@@ -206,7 +207,7 @@ function routeSettlesBareReference(
   );
 }
 
-export async function resolveArtifact(
+export async function resolveArtifact<Part extends IssuePart = never>(
   client: DispatchClient,
   owner: Owner,
   artifactReference: string | undefined,
@@ -215,13 +216,15 @@ export async function resolveArtifact(
     read = {},
     deleted = false,
     retired = false,
+    parts = [],
   }: {
     readonly canonical?: boolean;
     readonly read?: AsOfRead;
     readonly deleted?: boolean;
     readonly retired?: boolean;
+    readonly parts?: readonly Part[];
   } = {}
-): Promise<ResolvedArtifact> {
+): Promise<ResolvedArtifact<Part>> {
   if (owner.kind === "project") {
     if (artifactReference === undefined) {
       throw new Error("artifact is required for a project document");
@@ -292,7 +295,7 @@ export async function resolveArtifact(
       listedDocument(artifact);
     return resolvedDocument(owner, found);
   }
-  const issue = await client.getIssue(owner.issue, read);
+  const issue = await client.getIssue(owner.issue, ["artifacts", ...parts], read);
   const issueArtifacts = issue.artifacts ?? [];
   if (artifactReference === undefined || artifactReference === "spec") {
     const artifact = issueArtifacts.find(
@@ -343,7 +346,11 @@ export async function resolveArtifact(
 export interface DocumentTargets {
   readonly owner: Owner | null;
   documentOwner(): Owner;
-  resolveDocument(owner: Owner, reference: string | undefined): Promise<ResolvedArtifact>;
+  resolveDocument<Part extends IssuePart = never>(
+    owner: Owner,
+    reference: string | undefined,
+    parts?: readonly Part[]
+  ): Promise<ResolvedArtifact<Part>>;
 }
 
 export async function documentTargets(
@@ -364,11 +371,12 @@ export async function documentTargets(
       if (owner === null) throw new Error("issue or project is required");
       return owner;
     },
-    resolveDocument: (documentOwner, reference) =>
+    resolveDocument: (documentOwner, reference, parts = []) =>
       resolveArtifact(client, documentOwner, reference, {
         canonical: reference !== undefined && reference === refDocument,
         read,
         retired: reading !== undefined,
+        parts,
       }),
   };
 }
@@ -725,5 +733,6 @@ export function readRefOwner(
   readDocument: () => Promise<unknown>,
   read: AsOfRead = {}
 ): () => Promise<unknown> {
-  return async () => (owner.kind === "issue" ? client.getIssue(owner.issue, read) : readDocument());
+  return async () =>
+    owner.kind === "issue" ? client.getIssue(owner.issue, [], read) : readDocument();
 }

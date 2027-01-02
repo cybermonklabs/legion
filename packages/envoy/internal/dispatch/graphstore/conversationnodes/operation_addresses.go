@@ -11,6 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
+// Address is the address of the requirement, check or supersession kind/id.
+func Address(kind, id string) string { return "dispatch://" + kind + "/" + id }
+
+// PostAddress is the address of the ask or comment kind/id of issue.
+func PostAddress(issue, kind, id string) string { return "dispatch://" + issue + "/" + kind + "/" + id }
+
 func parseNodeAddress(address string) (nodeKey, bool) {
 	rest, ok := strings.CutPrefix(address, "dispatch://")
 	if !ok {

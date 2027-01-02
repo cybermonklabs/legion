@@ -18,6 +18,8 @@ import {
   userHeaders,
 } from "./api";
 import { openBearerContext } from "./bearer-browser";
+import { expectView } from "./issue-views";
+import { pressChord } from "./keyboard";
 import { sessionIds } from "./session-ids";
 import { openSignOut } from "./shell";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
@@ -1413,6 +1415,32 @@ test("tree-reply-key: r on a post writes a new row one level under it, whose fie
     })
     .toBe(postId.replace(/^comment\//, ""));
   await expect(line).toHaveCount(0);
+});
+
+// SLOW(>=2s): a seeded post and two loads of its page, each with a chord pressed on its row.
+test("tree-row-chords: on a focused row, the page's t s opens the Spec tab, and the application's g i goes to the Inbox", async ({
+  page,
+}) => {
+  await page.setViewportSize(DESK);
+  await createProject({ key: PROJECT, name: "Ordered log" });
+  const issue = await createIssue({ project: PROJECT, title: "Chords from a row" });
+  const postId = await postAtTop(issue.key, "A post to press chords on.");
+  const address = `/issues/${issue.key}/conversation?conversation=tree`;
+  const post = rowOf(page, postId);
+  const path = () => new URL(page.url()).pathname;
+
+  await page.goto(address);
+  await post.focus();
+  await expect(post).toBeFocused();
+  await pressChord(page, "t", "s");
+  await expectView(page, "Spec");
+  await expect.poll(path).toBe(`/issues/${issue.key}/spec`);
+
+  await page.goto(address);
+  await post.focus();
+  await expect(post).toBeFocused();
+  await pressChord(page, "g", "i");
+  await expect.poll(path).toBe("/");
 });
 interface ReadAnswer {
   readonly selected: readonly string[];

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -174,6 +175,36 @@ func TestAStartWhoseDirectoriesAreNotMadeInTimeIsRefused(t *testing.T) {
 		t.Errorf("the start was refused after %s", took)
 	}
 	<-active.runEnded
+}
+
+func TestOnlyOhMyPiFindsItsStateDirectoryInTheStateHome(t *testing.T) {
+	t.Parallel()
+	for program, want := range map[string]bool{shimwire.AgentProgramOhMyPi: true, shimwire.AgentProgramClaudeCode: false} {
+		t.Run(program, func(t *testing.T) {
+			t.Parallel()
+			m, command, env, dir, active := agentOrder(t)
+			command.Agent.Program = program
+			env = append(env, "HOME="+t.TempDir(), "OMP_PROFILE=legion", "PI_CODING_AGENT_DIR=",
+				ompsessions.StorageVariable+"="+ompsessions.SQLStorage)
+			active.sessions = "postgres://unused"
+			state := filepath.Join(shimwire.EnvValue(env, "XDG_STATE_HOME"), "omp", "profiles", "legion")
+			found := make(chan error, 1)
+			m.cfg.runAgent = func(context.Context, agentrun.Settings, agentrun.Program, agentrun.Host, agentrun.Daemon, agentrun.Dispatch) error {
+				_, err := os.Stat(state)
+				found <- err
+				return nil
+			}
+			err := m.startAgentRun(t.Context(), command, env, dir, active, startMark{stopped: make(chan struct{})})
+			select {
+			case missing := <-found:
+				if want != (missing == nil) || missing != nil && !errors.Is(missing, os.ErrNotExist) {
+					t.Errorf("at the start of the program, %s: %v, want it there: %v", state, missing, want)
+				}
+			default:
+				t.Fatalf("the run never came to the program: %v", err)
+			}
+		})
+	}
 }
 
 // A launcher in a tmux pane makes no directory that the role's environment names: under a pane user that
@@ -540,7 +571,7 @@ func TestNoEnvoySessionReachesTheProgramOfARun(t *testing.T) {
 	const told = envoySessionVariable + "=a-session-of-the-old-way"
 	const kept = "ENVOY_SESSION_ROLE=tester"
 	env = append(env, told, kept)
-	settings, program, err := m.agentSettings(command, env, dir)
+	settings, program, err := m.agentSettings(command, env, dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}

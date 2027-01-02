@@ -171,11 +171,9 @@ var searchRerankTexts = strings.Replace(searchPresentTexts, "\n    end as text\n
 
 const searchRerankPlanTaskOpening = `'(:::plan_task)[ \t]*\{[^\r\n]*', '\1', 'g'`
 
-const searchRerankFirstAsk = `':{3,}ask.*$', ''`
-
-func searchRerankCut(text string) string {
-	return fmt.Sprintf("case when length(left(%[1]s, %[2]d)) > %[3]d then regexp_replace(left(%[1]s, %[3]d), %[4]s) else %[1]s end",
-		text, searchHitRankChars+1, searchHitRankChars, searchRerankFirstAsk)
+func searchRerankDocumentText(text string) string {
+	return fmt.Sprintf("search_document_text(regexp_replace(left(%[1]s, %[2]d), %[3]s), length(left(%[1]s, %[2]d + 1)) > %[2]d)",
+		text, searchHitRankChars, searchRerankPlanTaskOpening)
 }
 
 func searchPresentPageAndTail(seen int, rerank bool) string {
@@ -193,16 +191,16 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
     -- content and not read from search_items, whose row can be older than the item. Posts use the
     -- caller-visible text. A plan task's opening keeps its name and loses its attribute set: ids
     -- and references say nothing of what the text is about, and a reference can name an item the
-    -- caller cannot read. Each text is cut to its first %[3]d characters, the bound a block's rank
-    -- reads. A longer document body, uploaded file text or issue specification is also cut before its
-    -- first ask opening, wherever it stands, so that no part of an ask that the cut leaves open reaches
-    -- the reranker, which reads an opening and at most one later passage. Its length is read on the
-    -- characters up to one past the bound, and the key and title or the name and slug before it do
-    -- not count toward the bound.
+    -- caller cannot read. Each text is cut to its first %[2]d characters, the bound a block's rank
+    -- reads. search_document_text reads a longer document body, uploaded file text or issue
+    -- specification as cut, so it takes out an ask the cut leaves open to the end of the cut, as it
+    -- takes out every other one, and no part of it reaches the reranker, which reads an opening and
+    -- at most one later passage. Its length is read on the characters up to one past the bound, and
+    -- the key and title or the name and slug before it do not count toward the bound.
   left join lateral (
     select case r.kind
       when 'issue' then (select search_text(r.id) || ' ' || search_text(txt.text) || E'\n' ||
-                                search_document_text(regexp_replace(%[4]s, %[2]s))
+                                %[3]s
                            from (select coalesce((select v.markdown from artifacts a
                                                     join artifact_versions v on v.artifact_id = a.id
                                                    where a.issue_key = r.id and a.is_primary
@@ -210,12 +208,12 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
                                                                       where ad.artifact_id = a.id and ad.deleted_at is not null)
                                                    order by v.number desc limit 1), '') || '' as markdown offset 0) s)
       when 'document' then search_text(ar.name) || ' ' || search_text(ar.slug) || E'\n' ||
-                           search_document_text(regexp_replace(%[5]s, %[2]s))
-      else search_text(left(txt.text, %[3]d))
+                           %[4]s
+      else search_text(left(txt.text, %[2]d))
     end as rerank_text
     where r.position <= %[1]d
   ) indexed on true
-`, SearchRerankDepth, searchRerankPlanTaskOpening, searchHitRankChars, searchRerankCut("s.markdown"), searchRerankCut("coalesce(txt.text, '')"))
+`, SearchRerankDepth, searchHitRankChars, searchRerankDocumentText("s.markdown"), searchRerankDocumentText("coalesce(txt.text, '')"))
 	}
 	statement := fmt.Sprintf(`page as (
   %[6]sselect * from (select l.*, f.score, f.own_lead, f.passage_id, f.passage_score

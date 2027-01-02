@@ -46,6 +46,10 @@ func (*testHooks) parkAfterFirstAppend(*slog.Logger, string) {}
 
 func (*testHooks) parkAfterCommit(*slog.Logger, string) {}
 
+func (*testHooks) loseAnswer(_ []string, commit func(context.Context) error) func(context.Context) error {
+	return commit
+}
+
 type answerVerdict struct{}
 
 func (*testHooks) offerAnswer(string, *schemaAdmission) *answerVerdict { return nil }

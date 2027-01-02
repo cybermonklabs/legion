@@ -14,6 +14,7 @@ go_library(
     srcs = [
         "facts.go",
         "item_facts.go",
+        "older_deliveries.go",
     ],
     embedsrcs = ["hand_written_rows.sql"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts",

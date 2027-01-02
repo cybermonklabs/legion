@@ -41,6 +41,8 @@ const deadlineMargin = 5 * time.Second
 
 const DeadlineMargin = deadlineMargin
 
+const LateAnswerPrefix = "the worker had not answered this "
+
 type Verdict string
 
 const (

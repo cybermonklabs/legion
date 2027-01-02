@@ -4,12 +4,12 @@
 # must fail: TestANativeSessionIsBoundToItsSessionAndItsContext
 --- a/packages/envoy/natsgrant/native_session.go
 +++ b/packages/envoy/natsgrant/native_session.go
-@@ -3,7 +3,7 @@
- import "github.com/sjawhar/envoy/listenerwire/native"
- 
- var sessionServiceVerbs = []string{
--	native.HeartbeatVerb, native.SessionCallVerbList, native.SessionCallVerbMail,
-+	native.SessionCallVerbList, native.SessionCallVerbMail,
- 	native.SessionCallVerbReceipt, native.SessionCallVerbRefuse, "read",
- }
- 
+@@ -21,7 +21,7 @@
+ 	if err != nil {
+ 		return Permissions{}, err
+ 	}
+-	for _, verb := range slices.Concat([]string{native.HeartbeatVerb}, sessionCallVerbs) {
++	for _, verb := range slices.Concat(sessionCallVerbs) {
+ 		call, err := native.SessionServiceSubject(verb, sessionID, contextID)
+ 		if err != nil {
+ 			return Permissions{}, err

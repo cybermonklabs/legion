@@ -35,21 +35,16 @@ const RESERVED_LOGINS: readonly string[] = [UNASSIGNED_FILTER_VALUE, EVERYONE_FI
 export function fieldOptions(
   field: InboxFilterField,
   rows: readonly InboxListRow[],
-  viewer: string,
-  chosen: readonly string[]
-): string[] {
+  viewer: string
+): readonly string[] {
   const vocabulary = INBOX_FILTER_VOCABULARY[field];
-  let listed: readonly string[];
-  if (vocabulary !== undefined) listed = vocabulary;
-  else {
-    const keys = new Set<string>();
-    for (const row of rows) {
-      const value = dimensionValue(row, field, viewer);
-      if (value !== NO_FILTER_VALUE) keys.add(value);
-    }
-    listed = [...keys].sort((left, right) => left.localeCompare(right)).concat(NO_FILTER_VALUE);
+  if (vocabulary !== undefined) return vocabulary;
+  const keys = new Set<string>();
+  for (const row of rows) {
+    const value = dimensionValue(row, field, viewer);
+    if (value !== NO_FILTER_VALUE) keys.add(value);
   }
-  return [...listed, ...chosen.filter((value) => !listed.includes(value))];
+  return [...keys].sort((left, right) => left.localeCompare(right)).concat(NO_FILTER_VALUE);
 }
 
 function assigneeWords(selection: readonly string[], viewer: string): string {
@@ -147,6 +142,8 @@ export function inboxFilterFields({
   for (const field of INBOX_FILTER_FIELDS) {
     const chosen = filters[field] ?? [];
     const counts = filterCounts(candidates, field, (row) => matchesOtherFields(row, field), viewer);
+    const countsOption = (value: string): boolean =>
+      counted && (field !== "type" || value !== "check-in" || chosen.includes(value));
     const label = DIMENSION_LABELS[field];
     const noun = label.toLowerCase();
     const read = INBOX_FILTER_VOCABULARY[field] === undefined ? rowsRead : EVERY_ROW_READ;
@@ -163,10 +160,11 @@ export function inboxFilterFields({
           : undefined,
       name: `Filter by ${noun}`,
       onChange: (next) => chooseField(field, next),
-      optionDetail: (value) => (counted ? `${counts.get(value) ?? 0}` : undefined),
-      optionDetailLabel: (value) => (counted ? `${counts.get(value) ?? 0} rows` : undefined),
+      optionDetail: (value) => (countsOption(value) ? `${counts.get(value) ?? 0}` : undefined),
+      optionDetailLabel: (value) =>
+        countsOption(value) ? `${counts.get(value) ?? 0} rows` : undefined,
       optionLabel: (value) => dimensionValueLabel(field, value),
-      options: fieldOptions(field, candidates, viewer, chosen),
+      options: fieldOptions(field, candidates, viewer),
       searchLabel: field === "project" ? `Search ${noun}` : undefined,
       selected: chosen,
     });
@@ -212,17 +210,11 @@ export function inboxFilterFields({
           ? "Everyone"
           : value,
     options: [],
-    people: (logins) => {
-      const listed = [
-        UNASSIGNED_FILTER_VALUE,
-        ...logins.filter((login) => !RESERVED_LOGINS.includes(login)),
-      ];
-      return [
-        EVERYONE_FILTER_VALUE,
-        ...listed,
-        ...selection.filter((value) => !listed.includes(value)),
-      ];
-    },
+    people: (logins) => [
+      EVERYONE_FILTER_VALUE,
+      UNASSIGNED_FILTER_VALUE,
+      ...logins.filter((login) => !RESERVED_LOGINS.includes(login)),
+    ],
     searchLabel: "Search people",
     selected: everyone ? [EVERYONE_FILTER_VALUE] : selection,
     value: assigneeWords(selection, viewer),

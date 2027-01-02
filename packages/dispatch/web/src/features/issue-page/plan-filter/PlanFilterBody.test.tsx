@@ -1,7 +1,8 @@
 import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
 import type { Artifact, ArtifactBlock, IssueDetails, IssueSteps } from "@legion/contracts";
+import { SegmentedControl } from "@legion/design/ui";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, type RenderResult, render, waitFor } from "@testing-library/react";
+import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, type RefObject, Suspense } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
@@ -9,7 +10,7 @@ import { displayTree } from "../../../__tests__/display-trees";
 import { jump, onFakeClock, tick } from "../../../__tests__/fake-clock";
 import { nextFrame } from "../../../__tests__/frames";
 import { ApiError, api } from "../../../api/client";
-import { accessSensitiveReads } from "../../../api/event-refresh";
+import { lostConnectionReads } from "../../../api/event-refresh";
 import {
   artifactBlocksQuery,
   issueAsksQuery,
@@ -45,6 +46,7 @@ import {
   type NodeType,
   nodeFactLabel,
   PLAN_WORDS,
+  PRESET_NAMES,
   STATE_LINES,
 } from "../page-words";
 import {
@@ -560,6 +562,40 @@ test("the plan opens on the chart: one bar per step, each after every step it ne
     ).toEqual([cut("t2"), "Task t3"]);
   } finally {
     cutView.unmount();
+  }
+});
+
+test("Chart or Tasks is the package's SegmentedControl, named Plan, in the page's colours", () => {
+  setViewport(1440);
+  const probe = render(
+    <SegmentedControl
+      label="Probe"
+      onChange={() => {}}
+      parts={[
+        { label: "Chart", value: "chart" },
+        { label: "Tasks", value: "steps" },
+      ]}
+      size="page"
+      value="chart"
+    />
+  );
+  const look = [probe.getByRole("group"), ...probe.getAllByRole("button")].map(
+    (part) => part.className
+  );
+  probe.unmount();
+  const view = renderBody(issue([task("t1", { parentLine: serves("r1", "The page draws") })]));
+  try {
+    const plan = view.getByRole("group", { name: PRESET_NAMES.plan });
+    expect(
+      [plan, ...within(plan).getAllByRole("button")].map((part) => part.className),
+      "the switch and its two parts draw as the package's SegmentedControl"
+    ).toEqual(look);
+    expect(
+      [plan, ...within(plan).getAllByRole("button")].map((part) => part.dataset.palette),
+      "the switch and its two parts draw in the page's palette"
+    ).toEqual(["page", "page", "page"]);
+  } finally {
+    view.unmount();
   }
 });
 
@@ -2673,7 +2709,7 @@ test.each(["chart", "tasks"] as const)(
       act(() => rowOf(view, "t2").focus());
       expect(focusedRow()).toBe(D("t2"));
 
-      act(() => refreshQueries(client, accessSensitiveReads));
+      act(() => refreshQueries(client, lostConnectionReads));
       await waitFor(() => expect(listSteps).toHaveBeenCalledTimes(1));
       await settled();
       expect(rowIds(view.container)).toEqual([D("t1"), D("t2")]);
@@ -2717,7 +2753,7 @@ test("after the connection is lost, a steps read that is refused says so with it
     expect(runsDrawn(view)).toBeGreaterThan(0);
     act(() => rowOf(view, "t2").focus());
 
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     const line = await waitFor(() => {
       const found = view.container.querySelector('[data-plan-unreadable="steps"]');
       if (found === null) throw new Error("the view says nothing of the refused steps read");

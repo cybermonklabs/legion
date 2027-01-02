@@ -28,7 +28,7 @@ const (
 
 type logReads struct {
 	flights singleflight.Group
-	groups  chan struct{}
+	turns   *groupTurns
 	last    chan struct{}
 	read    *readGroups
 }
@@ -41,7 +41,7 @@ type readGroups struct {
 func newReadGroups() *readGroups { return &readGroups{at: make(map[uint64]time.Time)} }
 
 func newLogReads(groups int, read *readGroups) *logReads {
-	return &logReads{groups: make(chan struct{}, groups), last: make(chan struct{}, 1), read: read}
+	return &logReads{turns: newGroupTurns(groups), last: make(chan struct{}, 1), read: read}
 }
 
 func (k *Keeper) logReadsOf(c *call) *logReads {
@@ -57,6 +57,8 @@ func (k *Keeper) logReadsOf(c *call) *logReads {
 // wait: a sign-in has SignInWait from its arrival for its place and its group together.
 //
 // At most four groups are read at one time, three for sign-ins and one for all others, which wait behind no sign-in.
+// Those that wait are read in the order of the log, and behind the highest again from the lowest, so that one block of
+// the log serves all of its groups with one load.
 func (k *Keeper) AwaitGroup(ctx context.Context, store *stores.Store, seq uint64) error {
 	return k.awaitGroup(ctx, k.signIns, store, seq)
 }
@@ -100,8 +102,8 @@ func (r *logReads) awaitGroup(ctx context.Context, c clock.Clock, seq uint64, lo
 }
 
 func (r *logReads) loadGroup(ctx context.Context, c clock.Clock, group uint64, load func(context.Context, uint64) error) error {
-	r.groups <- struct{}{}
-	defer func() { <-r.groups }()
+	r.turns.take(group)
+	defer r.turns.release()
 	if r.read.fresh(c, group) {
 		return nil
 	}

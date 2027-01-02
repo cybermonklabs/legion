@@ -237,7 +237,7 @@ export async function bootConsumer(
     }
     const read = await options.dispatch?.(url, init);
     if (read !== undefined) return read;
-    return noCheckIns(url.pathname) ?? response({});
+    return noCheckIns(url) ?? response({});
   }) as typeof fetch;
   const listenerClock = options.listenerClock;
   globalThis.fetch =

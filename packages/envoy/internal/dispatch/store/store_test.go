@@ -169,6 +169,14 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 	if len(unapplied) != 0 {
 		t.Errorf("after the first migrate the database owes the versions %v, want none", unapplied)
 	}
+	migrations, err := embeddedMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	covered := pgmigrate.CoveredWithoutFile(migrations)[0]
+	if _, err := read.Exec(ctx, `delete from schema_migrations where version = $1`, covered); err != nil {
+		t.Fatalf("take a covered version out of the record: %v", err)
+	}
 	var newest int
 	if err := read.QueryRow(ctx, `delete from schema_migrations where version = (select max(version) from schema_migrations) returning version`).Scan(&newest); err != nil {
 		t.Fatalf("take the newest version out of the record: %v", err)
@@ -176,10 +184,10 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 	unapplied, err = UnappliedMigrations(ctx, read)
 	_ = read.Rollback(ctx)
 	if err != nil {
-		t.Fatalf("read the unapplied migrations without the newest version: %v", err)
+		t.Fatalf("read the unapplied migrations without the two versions: %v", err)
 	}
-	if !slices.Equal(unapplied, []int{newest}) {
-		t.Errorf("without the record of version %d the database owes the versions %v, want that one alone", newest, unapplied)
+	if !slices.Equal(unapplied, []int{covered, newest}) {
+		t.Errorf("without the records of the covered version %d and of version %d the database owes the versions %v, want those two alone", covered, newest, unapplied)
 	}
 	check, err := CheckVersions(ctx, store.Pool.Config().ConnString())
 	if err != nil {
@@ -294,6 +302,11 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 	})
 
 	expectedIndexes := []string{
+		"issues_status_list_order",
+		"issues_project_status_list_order",
+		"issues_created_order",
+		"issues_project_created_order",
+		"pull_request_heads_merged_repository_merge_commit",
 		"issue_external_links_url",
 		"artifacts_one_primary",
 		"asks_open",
@@ -302,6 +315,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"refs_to_on_purpose",
 		"refs_from_on_purpose",
 		"comment_block_refs_to_on_purpose",
+		"meaning_vectors_owner_repairs_owner_idx",
 		"graph_tuples_placed_in",
 		"refs_excerpt_drift",
 		"events_outbox_fresh",
@@ -385,6 +399,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"events_person_words_destinations",
 		"events_person_words_published",
 		"person_answers_page",
+		"person_nodes_page",
+		"person_nodes_uncounted",
 		"events_delivery_receipts",
 		"events_backlog_moves",
 		"doc_room_state_removed_at",
@@ -398,7 +414,10 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"user_threads_login_thread_project",
 		"user_threads_login_thread_part",
 		"artifact_versions_without_words",
+		"artifact_versions_session_lists",
 		"comments_artifact_created",
+		"refs_to_source",
+		"comment_block_refs_to_source",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select indexname
@@ -583,6 +602,9 @@ func TestMigrationSetTakesNumbersThenTimestamps(t *testing.T) {
 	for _, migration := range migrations {
 		versions[migration.Version] = migration.Name
 	}
+	for _, covered := range newestBaseline(t, migrations).Baseline.Covers {
+		versions[covered.Version] = covered.Identity.Name
+	}
 	if err := migrationid.Check(versions); err != nil {
 		t.Fatal(err)
 	}
@@ -598,22 +620,15 @@ func TestEveryMigrationFileIsEmbedded(t *testing.T) {
 }
 
 // The runner's textual reading of which tables a migration touches is held to the real set: every
-// name it finds is a table the set itself creates, or one of handMadeTables.
+// name it finds is a table the set itself creates.
 func TestTouchedTablesOfEveryMigrationAreTablesTheSetCreates(t *testing.T) {
 	t.Parallel()
-	if err := pgmigratetest.CheckTouchedTablesAreKnown(migrationFiles, "migrations", handMadeTables...); err != nil {
+	if err := pgmigratetest.CheckTouchedTablesAreKnown(migrationFiles, "migrations"); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// handMadeTables are the tables a deployment's database held that a person made by hand and no
-// migration made, each named by the migration that drops it.
-var handMadeTables = []string{
-	// 20261217054951_drop_user_threads_readthrough_bak: a copy of three columns of user_threads.
-	"user_threads_readthrough_bak_20261105",
-}
-
-// The runner's first lock of every real migration, applied in order to an empty database, takes
+// The runner's first lock of every real migration, applied in order after the newest baseline, takes
 // each existing table the migration locks in a mode an autovacuum blocks
 // (pgmigratetest.CheckFirstLocksAgainstLocks): a statement form the patterns miss fails here,
 // which no reading of names alone can catch.
@@ -626,9 +641,8 @@ func TestTheFirstLockOfEveryMigrationTakesEachTableItLocksInAModeAnAutovacuumBlo
 	}
 }
 
-// The first-lock check runs no baseline: it applies each file of a set on an empty database in
-// version order, and a baseline, which builds again what the files it covers built, runs only on a
-// version table that records nothing. Over failingBaselineSet, whose baseline fails where it runs,
+// The first-lock check runs no baseline where the set holds the files that it covers: it applies
+// each file of a set on an empty database in version order. Over failingBaselineSet, whose baseline fails where it runs,
 // the check passes.
 func TestTheFirstLockCheckRunsNoBaseline(t *testing.T) {
 	t.Parallel()
@@ -1131,12 +1145,13 @@ func assertRecordsEveryVersion(t *testing.T, store *Store) {
 		t.Fatalf("load migrations: %v", err)
 	}
 	recorded := recordedVersions(t, store)
-	want := make([]int, len(migrations))
-	for i, migration := range migrations {
-		want[i] = migration.Version
+	want := pgmigrate.CoveredWithoutFile(migrations)
+	for _, migration := range migrations {
+		want = append(want, migration.Version)
 	}
-	if !reflect.DeepEqual(recorded, want) {
-		t.Errorf("recorded versions = %v, want every embedded version %v", recorded, want)
+	slices.Sort(want)
+	if !slices.Equal(recorded, want) {
+		t.Errorf("recorded versions = %v, want every embedded version and every version that the baseline covers, %v", recorded, want)
 	}
 }
 
@@ -1249,6 +1264,11 @@ func applyAboveWith(ctx context.Context, store *Store, migrations []pgmigrate.Mi
 		}
 		if migration.Version > maxVersion {
 			break
+		}
+		if migration.Version == facts.DeliveryStateOnlyVersion {
+			if err := facts.CopyDeliveryState(ctx, store.Pool); err != nil {
+				return fmt.Errorf("copy the delivery state of the older events: %w", err)
+			}
 		}
 		if err := apply(store, ctx, migrations, migration); err != nil {
 			return fmt.Errorf("apply %s: %w", migration.Name, err)
@@ -1401,9 +1421,8 @@ func requireNoOwableIndexStands(t *testing.T, database *Store, template string) 
 }
 
 // openMigratedTestStore returns a store on a database of the test's own, dropped when the test
-// ends, carrying exactly the shipped migrations numbered up to version: what an empty database
-// and migrateThrough(t, store, version) would give it, as a clone of a template rather than by
-// applying the history again.
+// ends, carrying the newest baseline and the other shipped migrations numbered up to version, as a
+// clone of a template rather than by applying them again.
 func openMigratedTestStore(t *testing.T, version int) *Store {
 	t.Helper()
 	admin := adminDatabaseURL(t)
@@ -1457,12 +1476,13 @@ func (l *templateLadder) template(t *testing.T, admin url.URL, version int) stri
 	if version == latestVersion && l.head != nil {
 		return l.head(t)
 	}
-	baseline := 0
+	baseline, fromBaseline := 0, false
 	if l.useBaseline && version != latestVersion {
-		for _, migration := range slices.Backward(l.migrations(t)) {
-			if migration.Version <= version && migration.Baseline != nil {
-				baseline = migration.Version
-				break
+		migrations := l.migrations(t)
+		fromBaseline = len(pgmigrate.CoveredWithoutFile(migrations)) > 0
+		for _, migration := range slices.Backward(migrations) {
+			if !fromBaseline && migration.Version <= version && migration.Baseline != nil {
+				baseline, fromBaseline = migration.Version, true
 			}
 		}
 	}
@@ -1485,7 +1505,7 @@ func (l *templateLadder) template(t *testing.T, admin url.URL, version int) stri
 		}
 	}
 	l.mu.Unlock()
-	if err := l.build(t, admin, rung, base, baseline != 0); err != nil {
+	if err := l.build(t, admin, rung, base, fromBaseline); err != nil {
 		t.Fatal(err)
 	}
 	return name
@@ -1542,7 +1562,7 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 		}
 	} else if base == nil && useBaseline {
 		migrations := l.migrations(t)
-		if _, err := database.applyPending(migrationCtx, migrations, pgmigrate.Through(rung.version)); err != nil {
+		if _, err := database.applyPending(migrationCtx, migrations, pgmigratetest.Through(migrations, rung.version)); err != nil {
 			return fmt.Errorf("migrate the template through version %d from the baseline: %w", rung.version, err)
 		}
 		versions := make([]int64, 0, len(migrations))
@@ -1836,7 +1856,7 @@ func (s *Store) MigrateSetWithAppliedTexts(ctx context.Context, set fs.FS, appli
 func (s *Store) MigrateVersions(ctx context.Context, fsys fs.FS, versions []int) ([]int, error) {
 	load := embeddedMigrations
 	if fsys != nil {
-		load = func() ([]pgmigrate.Migration, error) { return LoadMigrations(fsys) }
+		load = func() ([]pgmigrate.Migration, error) { return directoryMigrations(fsys) }
 	}
 	migrations, err := s.loadSet(load)
 	if err != nil {
@@ -1870,6 +1890,14 @@ func (s *Store) MigrateVersions(ctx context.Context, fsys fs.FS, versions []int)
 	return s.applyPending(ctx, migrations, func(version int) bool { return requested[version] })
 }
 
+func directoryMigrations(fsys fs.FS) ([]pgmigrate.Migration, error) {
+	set, err := pgmigrate.LoadBuilt(fsys, ".")
+	if err != nil {
+		return nil, err
+	}
+	return set, pgmigrate.RecordEarlierTexts(set, pgmigrate.EarlierTexts{FirstText: true})
+}
+
 func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
 	return s.migrateThrough(ctx, fsys, math.MaxInt)
 }
@@ -1888,7 +1916,7 @@ func (s *Store) migrateSet(ctx context.Context, load func() ([]pgmigrate.Migrati
 	if version != math.MaxInt && !slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version == version }) {
 		return fmt.Errorf("migrate through %d: no embedded migration carries that version, none applied", version)
 	}
-	_, err = s.applyPending(ctx, migrations, pgmigrate.Through(version))
+	_, err = s.applyPending(ctx, migrations, pgmigratetest.Through(migrations, version))
 	return err
 }
 

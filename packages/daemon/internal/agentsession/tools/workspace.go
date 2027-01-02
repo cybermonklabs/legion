@@ -66,8 +66,8 @@ func (r *Registry) Resolver() executor.Resolver {
 }
 
 // ExecutorRun is the executor command that runs a planned workspace call under the driver's lease
-// epoch, with the session's environment.
-func ExecutorRun(session uuid.UUID, epoch int64, p event.ToolPlanned, env map[string]string) executor.Run {
+// epoch, with the session's directory and environment.
+func ExecutorRun(session uuid.UUID, epoch int64, p event.ToolPlanned, dir string, env map[string]string) executor.Run {
 	return executor.Run{Session: session, Call: p.CallID, Epoch: epoch, Name: p.Name, Args: p.Args,
-		Deadline: time.Duration(p.DeadlineMS) * time.Millisecond, Env: env}
+		Dir: dir, Deadline: time.Duration(p.DeadlineMS) * time.Millisecond, Env: env}
 }

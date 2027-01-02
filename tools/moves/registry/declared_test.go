@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/sealedbazel"
-	"github.com/sjawhar/legion/tools/moves/internal/transform"
 	"github.com/sjawhar/legion/tools/moves/internal/tsbridge"
 )
 
@@ -144,20 +143,6 @@ func withDeclaredTypeScript(t *testing.T) context.Context {
 	ctx, stopBridge := tsbridge.With(tsbridge.WithTypeScript(t.Context(), runfile(t, "LEGION_REGISTRY_TYPESCRIPT")))
 	t.Cleanup(func() {
 		if err := stopBridge(); err != nil {
-			t.Error(err)
-		}
-	})
-	return ctx
-}
-
-func withGoPrograms(t *testing.T, ctx context.Context) context.Context {
-	t.Helper()
-	ctx, remove, err := transform.WithGoPrograms(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := remove(); err != nil {
 			t.Error(err)
 		}
 	})

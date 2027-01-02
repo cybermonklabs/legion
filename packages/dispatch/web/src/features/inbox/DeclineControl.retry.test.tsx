@@ -16,7 +16,7 @@ import { declineSubject } from "../ask-body/decline-write";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { AskCard } from "./AskCard";
 import { installInboxApiMocks, mockAskReads } from "./inbox-fixture";
 import {

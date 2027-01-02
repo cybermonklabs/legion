@@ -826,6 +826,8 @@ func (c *followsEachChange) theReconcile() {
 func (c *followsEachChange) theSchedule() {
 	t, f, store := c.t, c.f, c.store
 	c.ran("the scheduled refresh")
+	store.StopReader(t)
+	store.StartShippedReader(t)
 	f.publish = nil
 	f.comment("TL-5", day("12", "21:30"), farm, "Stage started: reviewer tl-5-reviewer\nSession: ses_r5\nModel: model-c")
 	written := time.Now()

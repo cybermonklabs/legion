@@ -33,19 +33,17 @@ type Broker struct {
 
 const brokerBuffer = 64
 
-// NewBroker returns a broker whose appends write no static recipient and no mark, unless
-// RecordRecipients says so: an outbox of a build that does not know the mark can still take the
-// publisher hold during a roll, and would send a marked event by its own lookups. The outbox looks
-// up the recipients of an event with no mark.
+// NewBroker returns a broker whose appends write each event's static recipients and its mark, unless
+// LeaveRecipients says otherwise. The two go together: a row of an event with no mark would list the
+// event for a session that the outbox's lookups may not choose.
 func NewBroker() *Broker {
-	return &Broker{stream: NewStream[model.Event]()}
+	return &Broker{stream: NewStream[model.Event](), recordsRecipients: true}
 }
 
-// RecordRecipients has b's appends write each event's static recipients and its mark, which go
-// together: a row of an event with no mark would list the event for a session that the outbox's
-// lookups may not choose. Call it before b's first append. It returns b.
-func (b *Broker) RecordRecipients() *Broker {
-	b.recordsRecipients = true
+// LeaveRecipients has b's appends write no static recipient and no mark, so that the outbox looks
+// the recipients up when it sends the event. Call it before b's first append. It returns b.
+func (b *Broker) LeaveRecipients() *Broker {
+	b.recordsRecipients = false
 	return b
 }
 
@@ -299,12 +297,12 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 	args = append(args, e.Actor.CausedBy)
 	batch.Queue("", `
 		with appended as (
-			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at, caused_by)
+			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, caused_by)
 			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
-				case when $8::boolean then now() end, string_to_array(nullif($`+strconv.Itoa(len(args))+`::text, ''), ','))
-			returning id, seq, created_at, published_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
+				string_to_array(nullif($`+strconv.Itoa(len(args))+`::text, ''), ','))
+			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
 				`+storedRankRevision+` as rank_revision, `+storedUnmet+` as unmet_blockers, `+storedOpenedEventID+` as opened_event_id
-		)`+b.deliverySQL()+moveEventOwner(e, "appended")+`
+		)`+b.deliverySQL(`$8::boolean`)+moveEventOwner(e, "appended")+`
 		select id, seq, created_at, thread_logins, closed_at, rank_revision, unmet_blockers, opened_event_id from appended
 	`, args...).QueryRow(func(row pgx.Row) error {
 		var threadLogins []string
@@ -365,10 +363,11 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 }
 
 // deliverySQL is the part of an append's statement that writes, for each row of appended, the event's
-// delivery state and, while the broker records recipients (RecordRecipients), the event's mark.
-func (b *Broker) deliverySQL() string {
+// delivery state and, while the broker records recipients, the event's mark. An event of which the
+// SQL expression reachesNobody holds is stored as published.
+func (b *Broker) deliverySQL(reachesNobody string) string {
 	written := `, delivery as (
-			insert into event_delivery_state (id, published_at) select id, published_at from appended
+			insert into event_delivery_state (id, published_at) select id, case when ` + reachesNobody + ` then now() end from appended
 			on conflict (id) do nothing
 		)`
 	if b.recordsRecipients {
@@ -508,16 +507,16 @@ func (a *OwnerAppender) queueRun(run []model.Event, appended func(model.Event)) 
 	}
 	a.batch.Queue("", `
 		with appended as (
-			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at, caused_by)
+			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, caused_by)
 			select $1::text, $2::uuid, $3::text, `+nextOwnerSeq+` - 1 + run.ord, run.type, run.actor, run.payload, run.notify,
-				case when run.reaches_nobody then now() end, string_to_array(nullif(run.caused_by, ''), ',')
-			from unnest($4::text[], $5::jsonb[], $6::jsonb[], $7::boolean[], $8::boolean[], $9::text[])
-				with ordinality as run(type, actor, payload, notify, reaches_nobody, caused_by, ord)
+				string_to_array(nullif(run.caused_by, ''), ',')
+			from unnest($4::text[], $5::jsonb[], $6::jsonb[], $7::boolean[], $9::text[])
+				with ordinality as run(type, actor, payload, notify, caused_by, ord)
 			order by run.ord
-			returning id, seq, created_at, published_at
+			returning id, seq, created_at
 		), newest as (
 			select id, seq, created_at from appended order by seq desc limit 1
-		)`+a.broker.deliverySQL()+moveEventOwner(first, "newest")+`
+		)`+a.broker.deliverySQL(`($8::boolean[])[row_number() over (order by seq)]`)+moveEventOwner(first, "newest")+`
 		select id, seq, created_at from appended order by seq
 	`, first.IssueKey, first.ArtifactID, first.ProjectKey, types, actors, payloads, notify, reachesNobody, causedBy).Query(func(rows pgx.Rows) error {
 		index := 0
@@ -587,6 +586,8 @@ func eventOwnerKey(e model.Event) (string, error) {
 			return recordOwnerKey(e.Type, model.PlanRecordedEventType, payload.Issue)
 		case model.CheckInRemindedPayload:
 			return recordOwnerKey(e.Type, model.CheckInReminded, payload.Issue)
+		case model.MilestoneRecordedEventPayload:
+			return recordOwnerKey(e.Type, model.MilestoneRecordedEventType, payload.Issue)
 		}
 		sessionID, err := agentEventSessionID(e)
 		if err != nil {
@@ -724,7 +725,7 @@ func Quiet(e model.Event) bool {
 		model.UserThreadStateUpdatedEventType, "decision.kept", model.PriorityUpdatedEventType,
 		"project.access_changed", "access_group.changed", "issue.role_holders_changed", model.IssueRoleFailedEventType, "project.controller_changed",
 		"deploy.written", "merge_bot.group_recorded", "merge_window.stack_lending_changed", wireevents.GitHubRepositoryInvalidatedEvent,
-		model.StepRecordedEventType, model.PlanRecordedEventType, model.IssueEligibilityChangedEventType:
+		model.StepRecordedEventType, model.PlanRecordedEventType, model.MilestoneRecordedEventType, model.IssueEligibilityChangedEventType:
 		return true
 	case "ask.edited":
 		edit, err := model.AskEdited.Payload(e)

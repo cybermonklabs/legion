@@ -70,6 +70,7 @@ type RunLaunch struct {
 	Placement               *report.Placement
 	EndResult               string
 	ReadinessRevision       int64
+	DefaultHead             string
 }
 
 const launchColumns = `run_id::text, session, binding_id::text, launch, start_no, retired, coalesce(end_result, ''), coalesce(readiness_revision, 0), durable_reports`

@@ -2,8 +2,8 @@
  *  outcomes it draws are the server's own deliveries, its broadcast's exclusions and its
  *  recorder's queued envelope, which only a live server makes */
 import { setTimeout as sleep } from "node:timers/promises";
-
-import type { BroadcastCreated, Comment, Message, MessageRead } from "../web/src/api/types";
+import type { Comment, Message, MessageRead } from "@legion/contracts";
+import type { BroadcastCreated } from "@legion/contracts/dispatch-api-v2";
 import { KEYED_SEND_ATTEMPT_MS, SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import {
   agentRow,
@@ -36,6 +36,7 @@ import { drawer } from "./inbox-drawer";
 import { inboxList, inboxPane } from "./inbox-pane";
 import { agentRowId, seedAgentThread } from "./inbox-threads";
 import { answerTo, keptWrites, keyedWrite, pendingWrites } from "./keyed-writes";
+import { expectClearPresses } from "./press-areas";
 import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { refPicker } from "./ref-picker";
 import { expectRoomOfLateLine, holdPosts, navigateInApp } from "./sends";
@@ -1372,6 +1373,29 @@ test("Compose keeps a stopped issue comment through recipient changes until Disc
     expect(await listComments(issue.key)).toEqual([]);
   } finally {
     held.release();
+  }
+});
+
+test("by touch at 1280 px, Delivery mode and Issue of a broadcast take a 44 px press that meets neither each other nor the chosen agents", async ({
+  browser,
+}) => {
+  await setLiveSessions([builder, checker]);
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto("/");
+    await newMessage(page).tap();
+    await pickRecipients(page, [builder.title, checker.title]);
+    const lists = composeDialog(page).getByRole("button", {
+      name: /^(Delivery mode|Choose issue)/u,
+    });
+    await expect(lists).toHaveCount(2);
+    await expectClearPresses(lists, "in a broadcast at 1280 px");
+  } finally {
+    await context.close();
   }
 });
 

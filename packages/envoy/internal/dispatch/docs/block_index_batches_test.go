@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -613,9 +614,13 @@ func randomBatches(t *testing.T, database *store.Store, service *Service, run in
 	keepRows(t, database, d.id, "before", indexRows)
 
 	d.batches, service.blockBatchSize = 0, 1+random.IntN(6)
-	edits, kills, edited := random.IntN(5), random.IntN(4), false
+	edits, kills, edited, counted := random.IntN(5), random.IntN(4), false, false
 	d.between = func() error {
 		d.look(t)
+		if !counted {
+			counted = true
+			requireBlockCensus(t, database, what+", between two batches")
+		}
 		switch turn := random.IntN(3); {
 		case turn == 0 && kills > 0:
 			kills--
@@ -642,6 +647,20 @@ func randomBatches(t *testing.T, database *store.Store, service *Service, run in
 	d.requireIndexOfOnePass(t, what, edited)
 	t.Logf("%s: %d batches of at most %d writes, %d versions, edited between batches: %t", what, d.batches, service.blockBatchSize, len(d.versions), edited)
 	return d.batches > 1
+}
+
+func requireBlockCensus(t *testing.T, database *store.Store, what string) {
+	t.Helper()
+	report, err := graphcensus.StoreCensus(testwait.Context(t), database.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("%s: take the store census: %v", what, err)
+	}
+	for _, kind := range report.Kinds {
+		if kind.Kind == refs.BlockNodeKind && (kind.Rows == 0 || kind.RowDifferences+kind.NodeDifferences != 0) {
+			t.Errorf("%s: the census of %d block rows reads the differences %+v and %+v, want rows and no difference",
+				what, kind.Rows, kind.ReportedRows, kind.ReportedNodes)
+		}
+	}
 }
 
 func TestEachBatchPublishesItsOwnEventAfterItsCommit(t *testing.T) {

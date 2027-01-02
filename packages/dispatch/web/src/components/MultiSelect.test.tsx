@@ -926,7 +926,6 @@ test("a single pick's trigger is named for its list and then for what it shows",
         Issue: CORE-1
       </MultiSelect>
       <MultiSelect
-        chevron={false}
         emptyMessage="Nothing here."
         label="Repository"
         mode="single"
@@ -935,6 +934,7 @@ test("a single pick's trigger is named for its list and then for what it shows",
         open={false}
         options={["acme/widgets"]}
         searchLabel="Search repositories"
+        triggerLook="bare"
         value="acme/widgets"
       >
         <span aria-hidden="true">acme/widgets</span>
@@ -1488,16 +1488,18 @@ test.each([
 });
 
 test.each(["Alt", "Control", "Meta"])(
-  "an arrow with %s walks the rows of the open list as the arrow alone does",
+  "an arrow or Enter with %s is left to the text box of the open list",
   async (modifier) => {
     const user = userEvent.setup();
     const view = render(<SingleHost initial="docs" options={["api", "docs", "frontend"]} />);
     try {
       await user.click(screen.getByRole("button", { name: pickNamed("Epic") }));
-      await user.keyboard(`{${modifier}>}{ArrowDown}{/${modifier}}`);
+      for (const key of ["ArrowDown", "ArrowUp", "Enter"]) {
+        await user.keyboard(`{${modifier}>}{${key}}{/${modifier}}`);
+        openedAsClicked("docs");
+      }
+      await user.keyboard("{ArrowDown}");
       openedAsClicked("frontend");
-      await user.keyboard(`{${modifier}>}{ArrowUp}{/${modifier}}`);
-      openedAsClicked("docs");
     } finally {
       view.unmount();
     }
@@ -1938,9 +1940,9 @@ test("a single pick tells its host where a focus arriving on its trigger came fr
   }
 });
 
-test("on the new issue page an open list stands on that page's ground, and its ticks keep the app's colours", async () => {
+test("on the new issue page an open list and each of its parts take that page's colours", async () => {
   const user = userEvent.setup();
-  const seen: Record<string, (string | null | undefined)[]> = {};
+  const seen: Record<string, Record<string, boolean | string | null | undefined>> = {};
   for (const page of ["the issue page", "another page"]) {
     const view = render(
       page === "the issue page" ? (
@@ -1953,22 +1955,36 @@ test("on the new issue page an open list stands on that page's ground, and its t
     );
     try {
       await user.click(screen.getByRole("button", { name: /^Labels/ }));
+      const row = screen.getByRole("option", { name: "Bug" });
+      await user.click(row);
       const list = screen.getByRole("listbox");
+      const search = screen.getByRole("combobox");
+      const clear = screen.getByRole("button", { name: /^Clear/ });
       const panel = list.closest("[data-anchored-panel]");
-      seen[page] = [
-        panel?.getAttribute("data-palette"),
-        list.closest("[data-palette]") === panel ? "the panel alone" : "none",
-        String(panel?.querySelector("[data-palette]")),
-        [...(panel?.children ?? [])].includes(list) ? "in the panel itself" : "in a box of its own",
-      ];
+      const head = search.closest("label");
+      const foot = clear.parentElement;
+      const parts = { clear, foot, head, panel, row, search, tick: row.firstElementChild };
+      seen[page] = {
+        ...Object.fromEntries(
+          Object.entries(parts).map(([name, part]) => [name, part?.getAttribute("data-palette")])
+        ),
+        inThePanelItself: [head, list, foot].every((part) => part?.parentElement === panel),
+      };
     } finally {
       view.unmount();
     }
   }
-  expect(seen).toEqual({
-    "another page": [null, "none", "null", "in the panel itself"],
-    "the issue page": ["page", "the panel alone", "null", "in the panel itself"],
+  const allTake = (palette: string | null) => ({
+    clear: palette,
+    foot: palette,
+    head: palette,
+    inThePanelItself: true,
+    panel: palette,
+    row: palette,
+    search: palette,
+    tick: palette,
   });
+  expect(seen).toEqual({ "another page": allTake(null), "the issue page": allTake("page") });
 });
 
 const LEVEL_KEYS: Readonly<Record<string, string>> = { low: "2", mid: "1", top: "0" };

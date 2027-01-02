@@ -107,7 +107,7 @@ func targetReportMessagesWithCases(t *testing.T, s mergebot.Staging, push int, m
 
 func recordAcceptedTargetRun(t *testing.T, db *store.Store, s mergebot.Staging, push int, digest string) {
 	t.Helper()
-	event := mergebot.BuildEvent{Repo: s.Repo, Staging: s.ID, Push: push, Kind: mergebot.BuildResult, Result: "passed", Bound: true, TargetReportsDigest: digest}
+	event := mergebot.BuildEvent{Repo: s.Repo, Staging: s.ID, Push: push, Kind: mergebot.BuildResult, Result: "passed", TargetReportsDigest: digest}
 	if err := mergebotstore.New(db.Pool).AppendBuildEvent(t.Context(), event); err != nil {
 		t.Fatalf("record accepted build result: %v", err)
 	}
@@ -160,31 +160,6 @@ func TestMergeBotTargetReportsRouteServesAcceptedCIIntakeBatch(t *testing.T) {
 	unauthenticated := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/target-reports?"+query, nil, "")
 	if unauthenticated.Code != http.StatusUnauthorized {
 		t.Fatalf("anonymous reports response = %d; want 401", unauthenticated.Code)
-	}
-}
-
-func TestMergeBotLegacyTargetReportsAreReadableAndCannotProveACheck(t *testing.T) {
-	t.Parallel()
-	handler, db := testserver.NewTestHandlerWithStore(t)
-	s := stageForTargetReports(t, db)
-	digest, items := targetReportMessages(t, s, 1, false, false)
-	var seq atomic.Uint64
-	apitest.ApplyCIEnvelopes(t, db.Pool, 1, &seq, items...)
-	if err := mergebotstore.New(db.Pool).AppendBuildEvent(t.Context(), mergebot.BuildEvent{
-		Repo: s.Repo, Staging: s.ID, Push: 1, Kind: mergebot.BuildResult, Result: "passed", TargetReportsDigest: digest,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	query := "repo=acme/widgets&commit=" + s.SHA
-	if got := botDayJSON(t, handler, "target-reports", "alice", query)["batches"].([]any); len(got) != 1 {
-		t.Fatalf("historical reports = %v; want one batch", got)
-	}
-	if selected, passed := proveStagingTargetFixture(t, db, s, 1, targetReportFixtureLabel, ""); selected || passed {
-		t.Fatalf("the legacy batch gives selected=%t passed=%t; want neither", selected, passed)
-	}
-	recordAcceptedTargetRun(t, db, s, 1, digest)
-	if selected, passed := proveStagingTargetFixture(t, db, s, 1, targetReportFixtureLabel, ""); !selected || !passed {
-		t.Fatalf("the rebound batch gives selected=%t passed=%t; want both true", selected, passed)
 	}
 }
 

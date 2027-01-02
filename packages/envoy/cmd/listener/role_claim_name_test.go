@@ -40,7 +40,7 @@ func TestARoleClaimTakesANameThatEveryReplyPrefixReads(t *testing.T) {
 			if recorder := rig.claim(fmt.Sprintf(`{"session_id":%q,"role":%q}`, sessionID, row.role)); recorder.Code != http.StatusOK {
 				t.Fatalf("the claim of a name of %d bytes: status %d, body %s; want 200", longestName, recorder.Code, recorder.Body.String())
 			}
-			path, err := bus.DialReplyPath([]string{testnats.URL(t)}, natsgrant.DispatchOutboxInbox(machine), nil, bus.WithName(t.Name()))
+			path, err := bus.DialReplyPath([]string{testnats.URL(t)}, natsgrant.DispatchOutboxInbox(machine), bus.WithName(t.Name()))
 			if err != nil {
 				t.Fatalf("dial the reply path of the longest machine id: %v", err)
 			}

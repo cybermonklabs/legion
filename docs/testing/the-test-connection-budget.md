@@ -66,6 +66,8 @@ On smaller servers, down to `testlimits.MinServerConnections` plus reserve, it g
   A caller that holds a connection asks for no second one on the same context (`poolguard.ErrNestedAcquire`), except these.
   The files backfill holds one for its session lock and waits, until it is served, for another for each statement or transaction of its pass, in a command of its own that builds no graph.
   An index build's lock watch, and a holder's diagnosis after a timed-out wait, wait for theirs only within a bound, and a watch then keeps it until the statement ends.
+  A step of the search index compaction holds one while its process looks on another whether the step has to end (`lookAfterSearchIndexStep`).
+  The step waits for no such look: where the pool has none left for it, the step ends by itself, by another process's look or at its `statement_timeout`, and an index build that waits for the step waits until then or until its own bound.
   A search's helper waits a few milliseconds, and the inbox read gives its second connection up where its first half ends before it has one.
   The meaning graph builds of a worker process can hold theirs for hours: one for each build in flight, at most 2 × `DISPATCH_MEANING_GRAPH_BUILD_CPUS`, and one for each build's lock watch.
   Together they leave two connections of the pool to all other callers (`graphPassReserve`): in a pool too small for a watch beside each build the builds run without one, and in a smaller pool fewer of them are in flight.

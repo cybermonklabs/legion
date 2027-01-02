@@ -84,6 +84,7 @@ type Watcher struct {
 	epoch           uint64
 	bound           time.Duration
 	applied         uint64
+	missed          uint64
 	appliedChanged  chan struct{}
 	waitSince       time.Time
 	waitOwed        bool
@@ -322,7 +323,7 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 	if recreated {
 		w.epoch++
 	}
-	w.applied = 0
+	w.applied, w.missed = 0, 0
 	w.wakeApplied()
 	w.generation++
 	generation := w.generation

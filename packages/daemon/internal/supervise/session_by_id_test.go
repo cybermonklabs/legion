@@ -142,6 +142,28 @@ func TestAClaudeAgentRunResumesTheRegisteredConversationWithoutATranscript(t *te
 	}
 }
 
+type plansRoleSpecs struct{ agentClaudeSpecs }
+
+func (s plansRoleSpecs) SpawnSpec(ctx context.Context, c Claim) (runtime.SpawnSpec, error) {
+	spec, err := s.agentClaudeSpecs.SpawnSpec(ctx, c)
+	spec.ServesAs = claim.RoleReviewer
+	return spec, err
+}
+
+func TestAResumedStartRecordsTheRoleThatItsAgentServesAs(t *testing.T) {
+	t.Parallel()
+	r := newByIDRig(t, byIDClaim(StateQueued, 2), func(h *harness) {
+		h.deps.Specs = plansRoleSpecs{agentClaudeSpecs{claudeSpecs{h.specs}}}
+	})
+	r.must(RequestSpawn{Claim: testToken})
+	if starts := r.starts(0); len(starts) != 1 || starts[0].Method != "Resume" {
+		t.Fatalf("the starts are %s, want one Resume", startsText(starts))
+	}
+	if got := r.claim().SessionRun.ServesAs; got != claim.RoleReviewer {
+		t.Errorf("after a resumed start the claim serves as %q, want %q", got, claim.RoleReviewer)
+	}
+}
+
 func TestAFreshSessionOfAClaudeAgentRunOpensANewConversation(t *testing.T) {
 	t.Parallel()
 	r := newByIDRig(t, byIDClaim(StateQueued, 2), func(h *harness) {

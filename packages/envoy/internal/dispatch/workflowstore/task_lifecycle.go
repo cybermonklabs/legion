@@ -2,6 +2,7 @@ package workflowstore
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -35,8 +36,8 @@ type taskLifecyclePayload struct {
 	Notice            model.IssueStoppedEventPayload `json:"-"`
 }
 
-// ReadTaskLifecycle reads the stop boundary and current hold at the snapshot's revision.
-func ReadTaskLifecycle(ctx context.Context, q store.Queryer, issue string, seen func(string) bool) (*report.TaskLifecycle, error) {
+// ReadTaskLifecycle reads the stop boundary, current hold, and readmission evidence at the snapshot revision.
+func ReadTaskLifecycle(ctx context.Context, q store.Queryer, issue string, bound bool, seen func(string) bool) (*report.TaskLifecycle, error) {
 	rows, err := q.Query(ctx, `with lifecycle_input(issue, cancelled_after) as not materialized (values ($1::text, 0)),
 		lifecycle as (`+TaskLaunchLifecycleSQL+`), candidates as (
 			select id, seq, stops_work from lifecycle
@@ -44,6 +45,7 @@ func ReadTaskLifecycle(ctx context.Context, q store.Queryer, issue string, seen 
 			select id, seq, false from events
 			where issue_key = $1 and type in ('issue.updated', 'issue.closed')
 				and (type = 'issue.closed' or payload ? 'todo_after_stop'
+					or payload->'changed' @> '"parent"'::jsonb or payload ? 'legion_label_change'
 					or payload->'changed' @> '"status"'::jsonb and payload->>'status' in ('backlog', 'icebox', 'triage', 'todo')
 					or payload->>'status_rights' = 'true' and payload->>'status' = 'backlog')
 		), facts as (
@@ -56,6 +58,7 @@ func ReadTaskLifecycle(ctx context.Context, q store.Queryer, issue string, seen 
 	}
 	defer rows.Close()
 	var state report.TaskLifecycle
+	var parentChangeSeq, labelChangeSeq, ownStopSeq int64
 	for rows.Next() {
 		var event report.TaskLifecycleEvent
 		var kind string
@@ -76,7 +79,16 @@ func ReadTaskLifecycle(ctx context.Context, q store.Queryer, issue string, seen 
 		event.Actor = report.TaskLifecycleActor{Kind: actor.Kind, ID: actor.ID}
 		event.Status, event.Parent, event.WriterRole = payload.Status, payload.Parent, payload.WriterRole
 		event.Labeled = slices.ContainsFunc(payload.Labels, func(label string) bool { return strings.EqualFold(label, "legion") })
-		state = foldTaskLifecycle(state, issue, kind, &event, payload, stops)
+		state = foldTaskLifecycle(state, issue, kind, &event, payload, stops, payload.Parent != "")
+		if kind == "issue.updated" && slices.Contains(payload.Changed, "parent") {
+			parentChangeSeq = event.Seq
+		}
+		if payload.LegionLabelChange != "" {
+			labelChangeSeq = event.Seq
+		}
+		if event.By == issue && (event.Cause == "backlog" || event.Cause == "label_removed") {
+			ownStopSeq = event.Seq
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -95,10 +107,16 @@ func ReadTaskLifecycle(ctx context.Context, q store.Queryer, issue string, seen 
 			}
 		}
 	}
+	state.Readmission, err = readTaskReadmission(ctx, q, issue, max(ownStopSeq, state.CloseSeq), bound, parentChangeSeq)
+	if err != nil {
+		return nil, err
+	}
+	state.Readmission.ParentChangeSeq = parentChangeSeq
+	state.Readmission.RootStartFenceSeq = max(state.Readmission.RootStartFenceSeq, parentChangeSeq, labelChangeSeq)
 	return &state, nil
 }
 
-func foldTaskLifecycle(state report.TaskLifecycle, issue, kind string, event *report.TaskLifecycleEvent, payload taskLifecyclePayload, stops bool) report.TaskLifecycle {
+func foldTaskLifecycle(state report.TaskLifecycle, issue, kind string, event *report.TaskLifecycleEvent, payload taskLifecyclePayload, stops, child bool) report.TaskLifecycle {
 	moved := slices.Contains(payload.Changed, "status")
 	person := event.Actor.Kind == "user" && event.Actor.ID != ""
 	controller := event.WriterRole == "controller"
@@ -145,11 +163,16 @@ func foldTaskLifecycle(state report.TaskLifecycle, issue, kind string, event *re
 		}
 		return state
 	}
+	if kind == "issue.updated" && (slices.Contains(payload.Changed, "parent") || payload.LegionLabelChange != "") {
+		state.UnattributedTodo = nil
+	}
 	if kind != "issue.updated" || event.Status != "todo" || state.Holding == nil {
 		return state
 	}
+	if moved {
+		state.UnattributedTodo = nil
+	}
 	proof, _ := strconv.ParseInt(string(payload.TodoAfterStop), 10, 64)
-	child := payload.Parent != ""
 	if !child && moved && !controller && event.Actor.Kind == "session" {
 		project, ok := contracts.IssueProject(issue)
 		if ok && event.Actor.ID == contracts.LegionDaemonSessionPrefix+project {
@@ -171,3 +194,13 @@ func foldTaskLifecycle(state report.TaskLifecycle, issue, kind string, event *re
 func sessionOwnsLifecycleStop(event *report.TaskLifecycleEvent, issue string) bool {
 	return event.By == issue && event.Actor.Kind == "session" && event.Actor.ID != "" && event.WriterRole != "controller"
 }
+
+func readTaskReadmission(ctx context.Context, q store.Queryer, issue string, after int64, bound bool, parentChange int64) (*report.TaskReadmission, error) {
+	var fact report.TaskReadmission
+	daemon := contracts.LegionDaemonSessionPrefix + strings.SplitN(issue, "-", 2)[0]
+	err := q.QueryRow(ctx, taskReadmissionSQL, issue, daemon, after, bound, parentChange).Scan(&fact)
+	return &fact, err
+}
+
+//go:embed task_readmission.sql
+var taskReadmissionSQL string

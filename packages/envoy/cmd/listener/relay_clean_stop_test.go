@@ -26,7 +26,7 @@ func TestACleanStopSettlesAnAnsweredProbe(t *testing.T) {
 			rig := newOutcomeRig(t)
 			const sessionID = "ses_clean_stop_probe"
 			reading := make(chan struct{}, 1)
-			rig.relays.probeIncarnationRead = func(ctx context.Context, _ *relayRun, _ *relayFrame) (*jetstream.ConsumerInfo, *bus.StreamValue, probeIncarnation) {
+			rig.relays.probeIncarnationRead = func(ctx context.Context, _ *relayRun, _ *relayFrame) (*jetstream.ConsumerInfo, *bus.ExactReading, probeIncarnation) {
 				reading <- struct{}{}
 				for ctx.Err() == nil {
 					if slices.ContainsFunc(rig.fake.Armed(), rig.fake.Now().Add(handBackProbesWait).Equal) {

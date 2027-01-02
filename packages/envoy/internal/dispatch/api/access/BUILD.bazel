@@ -40,6 +40,7 @@ go_library(
         "live_agent.go",
         "live_events.go",
         "live_events_lost_project.go",
+        "live_events_replay.go",
         "live_frames.go",
         "live_socket.go",
         "live_socket_testhooks.go",

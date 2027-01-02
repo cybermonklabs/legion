@@ -217,7 +217,7 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
     lostOps === undefined || (lostOps !== null && lostOps.length === 0)
       ? ""
       : lostOps === null
-        ? "; could not confirm this edit survived, because the live document is being reloaded or holds a tree too deep to read — re-read it"
+        ? "; could not confirm this edit survived, because the live document is being reloaded or holds a tree too deep to read, or because Dispatch ran out of time to check — re-read it"
         : `; ${versionText} carries text the live document no longer has: a concurrent change removed what ${lostOps.length === 1 ? "operation" : "operations"} ${lostOps.join(", ")} wrote — re-read the document`;
   const applied = `${head}${unchangedText}${lostText}`;
   const editAskText =
@@ -296,9 +296,10 @@ export async function docReadCommand(
   const { args, client, ownerArguments, shown, documentOwner, resolveDocument, reading } = context;
   const { cut } = reading;
   const { agentArtifact } = ownerArguments;
+  const blocks = optionalBoolean(args, "blocks") === true;
   if (agentArtifact !== undefined) {
     const artifact = await client.getAgentArtifact(agentArtifact.session, agentArtifact.slug, cut);
-    if (optionalBoolean(args, "blocks") === true) {
+    if (blocks) {
       throw new Error(
         `${artifact.name} is an uploaded ${artifact.kind}, not a document, so it has no blocks. Read it with dispatch doc-read without --blocks.`
       );
@@ -318,10 +319,14 @@ export async function docReadCommand(
     (ownerArguments.ref?.kind === "spec" || ownerArguments.ref?.kind === "artifact"
       ? ownerArguments.ref.id
       : undefined);
-  const resolved = await resolveDocument(documentOwner(), artifactReference);
+  const resolved = await resolveDocument(
+    documentOwner(),
+    artifactReference,
+    blocks ? [] : ["open_asks"]
+  );
   const retired = resolved.retired === true ? [retiredLine(resolved)] : [];
   const version = optionalNumber(args, "version") ?? ownerArguments.ref?.version;
-  if (optionalBoolean(args, "blocks") === true) {
+  if (blocks) {
     if (resolved.artifact.kind === "file" || resolved.artifact.kind === "image") {
       throw new Error(
         `${resolved.artifact.name} is an uploaded ${resolved.artifact.kind}, not a document, so it has no blocks. Read it with dispatch doc-read without --blocks.`
@@ -346,7 +351,8 @@ export async function docReadCommand(
   }
   let artifact = resolved.artifact;
   const kind: Artifact["kind"] | undefined = artifact.kind;
-  if (version !== undefined && leavesOutVersion(artifact, version)) {
+  const kindUnread = versionsOf(artifact) === undefined && kind === undefined;
+  if (kindUnread || (version !== undefined && leavesOutVersion(artifact, version))) {
     artifact = await client.getArtifact(artifact.id, cut);
   }
   const versions = versionsOf(artifact) ?? [];
@@ -572,7 +578,9 @@ export async function requestApprovalCommand(context: CommandContext): Promise<D
     (ownerArguments.ref?.kind === "spec" || ownerArguments.ref?.kind === "artifact"
       ? ownerArguments.ref.id
       : undefined);
-  const resolved = await resolveDocument(documentOwner(), artifactReference);
+  const resolved = await resolveDocument(documentOwner(), artifactReference, [
+    "conversation_nodes",
+  ]);
   await refuseOpenDecisionBlocks(client, resolved, {
     call: `dispatch ${commandName(input.tool)}`,
     ...APPROVAL_REQUEST_OPEN_BLOCKS,
@@ -642,7 +650,7 @@ export async function planApproveCommand(context: CommandContext): Promise<Dispa
   const named = optionalString(args, "artifact");
   const byRole =
     named === undefined && planOwner.kind === "issue"
-      ? ((await client.getIssue(planOwner.issue)).plan_artifact_id ?? "")
+      ? ((await client.getIssue(planOwner.issue, [])).plan_artifact_id ?? "")
       : "";
   const resolved = await resolveDocument(planOwner, named ?? (byRole || "plan.md"));
   const version = numberArg(args, "version");
@@ -730,7 +738,7 @@ async function fileCapRefusal(
   }
   try {
     const { file_bytes: cap, file_too_large: words } = await client().limits();
-    if (typeof cap !== "number" || typeof words !== "string" || stats.size <= cap) return undefined;
+    if (stats.size <= cap) return undefined;
     return new DispatchServiceError("CAP_EXCEEDED", 413, words);
   } catch {
     return undefined;

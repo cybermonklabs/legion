@@ -15,10 +15,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/linequery"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/linequery"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -397,6 +397,14 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 				from: recordTime(t, firstRecords[at], "time"), to: restartStart.Add(time.Second)})
 		})
 	})
+}
+
+// A listener's last census record says how its stop went: whether Shutdown completed, whether it
+// serves relay sockets and how many were open. Only the records of what the stop still held come
+// after it, and the queries read the time after such a record as unproven.
+func TestACensusStoppingRecordSaysHowTheStopWent(t *testing.T) {
+	t.Parallel()
+	r := newRecordsRig(t)
 
 	t.Run("the known-session warning", func(t *testing.T) {
 		start := time.Now()
@@ -695,6 +703,13 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 			requireR10Counts(t, lines, caused)
 		})
 	})
+}
+
+// The queries over the census records and event lines of five listener lifetimes name, for one
+// window, the gaps, unproven spans and counts that the records taken out of it leave.
+func TestTheCensusQueriesReadAWindowOverFiveLifetimes(t *testing.T) {
+	t.Parallel()
+	r := newRecordsRig(t)
 
 	t.Run("the windowed run of five lifetimes", func(t *testing.T) {
 		type sent struct {

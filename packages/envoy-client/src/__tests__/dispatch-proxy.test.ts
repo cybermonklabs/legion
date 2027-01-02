@@ -18,7 +18,7 @@ import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import { spendsEachProof } from "../../test/spent-proofs";
 import { bearerCredential } from "../bearer";
 import { cliRefusals, runDispatchCli } from "../dispatch-cli";
-import { commandName, retiredCommand } from "../dispatch-command";
+import { commandName, commandNamePattern, retiredCommand } from "../dispatch-command";
 import { DispatchClient } from "../dispatch-http";
 import { brokerStandIns } from "./broker-stand-ins";
 import { CALLS, type ClientMethod, clientMethodNames } from "./dispatch-client-calls";
@@ -65,6 +65,12 @@ const AMBIGUOUS_401 = '{"code":"NO_IDENTITY","code":"BROKER_TOKEN_NOT_ACTIVE"}';
 const BROKER_REFUSAL = "no entry lists the account this token names";
 
 const COMMANDS = new Set(dispatchToolSpecs.map((spec) => commandName(spec.name)));
+const ISSUE_PATCH_COMMANDS = [
+  "issue-update",
+  "issue blocker add",
+  "issue blocker remove",
+  "milestone",
+];
 
 const COMMENTS = "/api/v2/issues/DSP-1/comments";
 const COMMENTS_V1 = "/api/v1/issues/DSP-1/comments";
@@ -449,7 +455,7 @@ function refusalOf(answer: Answer): { readonly code: string; readonly error: str
 }
 
 function namedCommands(text: string): string[] {
-  return [...text.matchAll(/\bdispatch ([a-z][a-z-]*)/g)]
+  return [...text.matchAll(new RegExp(`\\bdispatch (${commandNamePattern(" ")})`, "g"))]
     .map((match) => match[1] ?? "")
     .filter((word) => COMMANDS.has(word));
 }
@@ -2088,7 +2094,7 @@ test("answers 502 PROXY_DISPATCH_UNREACHABLE, and not a 401, for a GET whose kep
 interface RefusedRequest {
   readonly what: string;
   readonly send: (socket: string) => Promise<Answer>;
-  readonly names?: string;
+  readonly names?: string | readonly string[];
   readonly bodiless?: boolean;
   readonly says?: string;
 }
@@ -2184,9 +2190,19 @@ function refusedRequests(): readonly RefusedRequest[] {
       names: "issue-update",
     },
     {
-      what: "PATCH /api/v2/issues/DSP-1",
+      what: "PATCH /api/v2/issues/DSP-1 with a title",
       send: sent("PATCH", "/api/v2/issues/DSP-1", json, JSON.stringify({ title: "Renamed" })),
-      names: "issue-update",
+      names: ISSUE_PATCH_COMMANDS,
+    },
+    {
+      what: "PATCH /api/v2/issues/DSP-1 with a milestone",
+      send: sent(
+        "PATCH",
+        "/api/v2/issues/DSP-1",
+        keyed(),
+        JSON.stringify({ milestones: { "first-eval": { name: "First evaluation" } } })
+      ),
+      names: ISSUE_PATCH_COMMANDS,
     },
     {
       what: "DELETE /api/v1/issues/DSP-1",
@@ -2313,7 +2329,7 @@ test("refuses each other method and path with 405 PROXY_METHOD_REFUSED, names th
     expect({ what, error, commands: namedCommands(error) }).toEqual({
       what,
       error,
-      commands: names === undefined ? [] : [names],
+      commands: names === undefined ? [] : [names].flat(),
     });
   }
 
@@ -2366,12 +2382,15 @@ async function clientWrites(): Promise<ClientWrite[]> {
 
 const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   issue: "issue",
-  updateIssue: "issue-update",
+  updateIssue: ISSUE_PATCH_COMMANDS,
   closeIssue: "issue-update",
-  changeIssueStatus: "issue-update",
-  dryRunStatusChange: "issue-update",
+  changeIssueStatus: ISSUE_PATCH_COMMANDS,
+  dryRunStatusChange: ISSUE_PATCH_COMMANDS,
   claimIssue: "claim",
   releaseIssueClaim: "claim",
+  compareAsk: "ask",
+  putMilestone: ISSUE_PATCH_COMMANDS,
+  removeMilestone: ISSUE_PATCH_COMMANDS,
   ask: "ask",
   artifactAsk: "ask",
   editAsk: "edit-ask",

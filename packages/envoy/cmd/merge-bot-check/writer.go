@@ -322,7 +322,7 @@ func (c *apiClient) writerJournal(ctx context.Context, repo string, from, until 
 			return nil, fmt.Errorf("%s: %s %s", source, g[0].path, g[0].reason)
 		}
 		for _, entry := range entries {
-			if entry.ID <= 0 || entry.IntendedAt.IsZero() || !slices.Contains(mergebot.MergeActions, entry.Action) {
+			if entry.ID <= 0 || entry.IntendedAt.IsZero() || !mergebot.KnownMergeAction(entry.Action) {
 				return nil, fmt.Errorf("%s: row %d has no ID, write time, or known action", source, entry.ID)
 			}
 			row := writerJournalRow{
@@ -533,7 +533,7 @@ func checkWriter(r *writerRecord, _ options) result {
 	}
 	for _, row := range d.rows {
 		switch {
-		case !d.legacy && (row.ID <= 0 || row.IntendedAt.IsZero() || !slices.Contains(mergebot.MergeActions, row.Action)):
+		case !d.legacy && (row.ID <= 0 || row.IntendedAt.IsZero() || !mergebot.KnownMergeAction(row.Action)):
 			out.unread("journal row %d has no ID, write time, or known action", row.ID)
 		case row.RefusedKind == "" && row.RefusedReason != "":
 			out.unread("the journal row of %s records a refusal with no kind: %s", rowName(row), row.RefusedReason)

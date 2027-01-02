@@ -1,7 +1,6 @@
+import type { Actor, Agent, AgentPodRow, AgentStateRow, InboxRow } from "@legion/contracts";
 import type { IssueStatus } from "@legion/contracts/dispatch-tools-constants";
-
 import type { Result } from "../../web/src/api/paths";
-import type { Actor, Agent, AgentPodRow, AgentStateRow, InboxRow } from "../../web/src/api/types";
 
 export interface Person {
   readonly login: string;
@@ -66,10 +65,31 @@ export interface World {
   readonly at: string;
 }
 
+const writtenReplies = new WeakMap<World, Map<string, ThreadReply[]>>();
+
+export function replyStore(world: World): Map<string, ThreadReply[]> {
+  let replies = writtenReplies.get(world);
+  if (replies === undefined) {
+    replies = new Map();
+    writtenReplies.set(world, replies);
+  }
+  return replies;
+}
+
+export function shareReplyState(world: World, view: World): void {
+  writtenReplies.set(view, replyStore(world));
+}
+
 export type WorldInput = Partial<World>;
 
 export function person(login = "alice"): Person {
   return { login };
+}
+
+export function canonicalLogin(value: string): string {
+  return value
+    .replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "")
+    .replace(/[A-Z]/gu, (letter) => letter.toLowerCase());
 }
 
 export function project(given: { readonly key: string; readonly name?: string }): Project {

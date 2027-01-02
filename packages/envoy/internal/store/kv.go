@@ -125,7 +125,7 @@ type Registry struct {
 	serviceSince    func() time.Time
 	mu              sync.RWMutex
 	cache           kvwatch.Copy[storedRow]
-	unanswered      map[string]unansweredRemoval
+	unanswered      map[string]unansweredWrite
 	chunks          *kvchunk.Chunks
 	index           *subjectIndex
 	watcher         *kvwatch.Watcher

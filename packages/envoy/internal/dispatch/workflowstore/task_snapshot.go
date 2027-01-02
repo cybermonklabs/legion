@@ -1,6 +1,7 @@
 package workflowstore
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 
@@ -33,6 +34,7 @@ type taskAttemptState struct {
 	decision              report.TaskDecision
 	round                 string
 	protectedTestEvidence *protectedTestEvidence
+	testedFailure         *testedTaskFailure
 	// The GitHub IDs the attempt's accepted report recorded, and whether Dispatch checked them
 	// against its own observations when it accepted the report.
 	pullRepositoryID int64
@@ -156,16 +158,9 @@ func readTaskWorkflow(ctx context.Context, q store.Queryer, issue string, record
 				return nil, err
 			}
 		}
-		if err := w.readMergeInclusions(ctx, q); err != nil {
+		if err := w.deriveSelectedTaskStanding(ctx, q); err != nil {
 			return nil, err
 		}
-		if err := w.ResolveDependencies(ctx, q); err != nil {
-			return nil, err
-		}
-		if w.dependencies == nil {
-			w.dependencies = make(map[string]resolvedTaskDependencies)
-		}
-		w.derive()
 		if err := w.readSelectedDeliveryReadiness(ctx, q); err != nil {
 			return nil, err
 		}
@@ -177,6 +172,20 @@ func readTaskWorkflow(ctx context.Context, q store.Queryer, issue string, record
 	}
 	w.PlanCustody.Ready = w.Open && w.PlanCustody.ClosedAt == nil && !w.PlanCustody.Cancelled && w.PlanCustody.Attempt == ""
 	return w, nil
+}
+
+func (w *TaskWorkflow) deriveSelectedTaskStanding(ctx context.Context, q store.Queryer) error {
+	if err := w.readMergeInclusions(ctx, q); err != nil {
+		return err
+	}
+	if err := w.ResolveDependencies(ctx, q); err != nil {
+		return err
+	}
+	if w.dependencies == nil {
+		w.dependencies = make(map[string]resolvedTaskDependencies)
+	}
+	w.derive()
+	return nil
 }
 
 func readTaskWorkflowFacts(ctx context.Context, q store.Queryer, issue string) (*TaskWorkflow, error) {
@@ -357,6 +366,7 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		)
 		select s.task_id, s.task_key, s.readiness_revision, coalesce(s.attempt::text, ''), coalesce(s.result_attempt::text, ''),
 		       coalesce(s.release_id::text, ''), s.closed_at, s.cancelled, s.cancel_reason, coalesce(s.fixes_defect::text, ''), s.archive,
+		       s.cancellation_plan_id::text, s.cancellation_plan_version,
 		       case when not s.cancelled and (s.closed_at is not null or s.result_attempt is not null) then exists (
 		           select 1 from workflow_task_failure_rounds r
 		           where r.issue_key = s.issue_key and r.merged_into is null and coalesce(s.attempt, s.result_attempt) = any(r.failed)
@@ -367,10 +377,15 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		where s.issue_key = $1 order by s.task_id, s.task_key`, func(row pgx.Rows) error {
 		var slot TaskSlot
 		var state taskSlotState
+		var cancelPlan *string
+		var cancelVersion *int64
 		if err := row.Scan(&slot.ID, &slot.Key, &slot.ReadinessRevision, &slot.Attempt, &state.resultAttempt, &slot.ReleaseID,
-			&slot.ClosedAt, &slot.Cancelled, &slot.CancelReason, &state.fixesDefect, &slot.Archive, &state.failedWhenClosed,
-			&slot.CompletedWithoutCommit); err != nil {
+			&slot.ClosedAt, &slot.Cancelled, &slot.CancelReason, &state.fixesDefect, &slot.Archive, &cancelPlan, &cancelVersion,
+			&state.failedWhenClosed, &slot.CompletedWithoutCommit); err != nil {
 			return err
+		}
+		if cancelPlan != nil && cancelVersion != nil {
+			slot.Cancellation = &report.TaskCancellation{PlanID: *cancelPlan, Version: *cancelVersion}
 		}
 		if slot.Key == PlanningTaskKey {
 			slot.Role = w.PlanCustody.Role
@@ -389,7 +404,9 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 	if err := readTaskRows(ctx, q, issue, `
 		select a.id::text, a.task_id, a.task_key, a.team_run::text, a.team_project, a.plan_id, a.plan_version, a.task,
 		       coalesce(a.previous_attempt::text, ''), a.started_at, coalesce(a.fix_check, ''), coalesce(a.failure_round::text, ''),
-		       coalesce(round.reports::text[], '{}') || array(
+		       case when a.task ? 'return_findings'
+		            then array(select jsonb_array_elements_text(a.task->'return_findings'))
+		            else coalesce(round.reports::text[], '{}') end || array(
 		          select r.id::text from workflow_run_reports r
 		          where r.issue_key = a.issue_key and r.run_id = a.previous_attempt and r.state = 'historical'
 		          order by r.seq
@@ -415,8 +432,9 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 			&a.StartedAt, &a.FixCheck, &round, &a.Findings, &custodyReleased, &imported); err != nil {
 			return err
 		}
+		a.FailureRound = round
 		a.Definition, a.Authority, a.TeamIssue = report.AttemptPlanTask(stored.PlanTask), stored.TaskAuthority, stored.TeamIssue
-		w.byAttempt[a.ID] = taskAttemptState{round: round, launchRoleTypes: stored.LaunchRoleTypes,
+		w.byAttempt[a.ID] = taskAttemptState{round: round, testedFailure: stored.TestedFailure, launchRoleTypes: stored.LaunchRoleTypes,
 			custodyPrevious: stored.CustodyPrevious, custodyReleased: custodyReleased, revokedByFold: stored.RevokedByFold,
 			imported: imported && taskForm}
 		w.addAttempt(a)
@@ -459,11 +477,21 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		return err
 	}
 	if err := readTaskRows(ctx, q, issue, `
-		select f.source::text, f.fix::text, f.round::text, f.repo, f.head, f.check_id, f.serial, f.log_url, f.job_name
-		from workflow_task_ci_failures f where f.issue_key = $1 order by f.serial, f.check_id`, func(row pgx.Rows) error {
+		select source::text, fix, round::text, repo, head, check_id,
+		       serial, log_url, job_name, coalesce(event_cursor, 0), coalesce(ci_result_id, '')
+		from (
+			select source, fix::text, round, repo, head, check_id, serial, log_url, job_name, event_cursor, ci_result_id
+			from workflow_task_ci_failures where issue_key = $1
+			union all
+			select p.source, '', p.round, p.repo, p.head, p.check_id, p.serial, p.log_url, p.job_name, p.event_cursor, p.ci_result_id
+			from workflow_task_pending_ci_failures p where p.issue_key = $1 and not exists (
+				select from workflow_task_ci_failures a where a.issue_key = $1 and a.source = p.source
+				and lower(a.repo) = lower(p.repo) and a.head = p.head and a.check_id = p.check_id
+			)
+		) failures order by serial, check_id`, func(row pgx.Rows) error {
 		var failure TaskCIFailure
 		if err := row.Scan(&failure.Source, &failure.Fix, &failure.Round, &failure.Repository, &failure.Head,
-			&failure.Check, &failure.Serial, &failure.LogURL, &failure.JobName); err != nil {
+			&failure.Check, &failure.Serial, &failure.LogURL, &failure.JobName, &failure.EventCursor, &failure.ResultID); err != nil {
 			return err
 		}
 		w.CIFailures = append(w.CIFailures, failure)
@@ -596,6 +624,7 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 			a.Report, a.Decision, a.CheckSerial = &r, decision, serial
 			a.TestedCommit, a.ChecksNotPassed = tested, notPassed
 			state := w.byAttempt[a.ID]
+			a.RoleType = cmp.Or(state.launchRoleTypes[launch], a.Definition.Type)
 			state.decision, state.protectedTestEvidence = decision, protectedTest
 			state.pullRepositoryID, state.pullRequestID = repositoryID, pullID
 			state.identityChecked = identityChecked

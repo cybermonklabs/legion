@@ -19,7 +19,7 @@ import (
 // gives the next file its before, and it fails where dispatch_reader or every Dispatch column is gone.
 func TestAKeyColumnComesWithTheReadRolesRight(t *testing.T) {
 	t.Parallel()
-	const control = "20261229080024_repository_columns_pull_request_heads.up.sql"
+	const control = "20270101081501_task_bound_pull_base_refresh.up.sql"
 	list, err := os.ReadFile("testdata/lock_form_migrations.txt")
 	if err != nil {
 		t.Fatal(err)
