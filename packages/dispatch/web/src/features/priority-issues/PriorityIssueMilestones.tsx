@@ -7,7 +7,7 @@ import { Link } from "react-router-dom";
 import { drawsPinnedDivider } from "../../components/DataTable";
 import { StatusPill } from "../../components/list/status";
 import { statusText } from "../../lib/issue-status";
-import { textMutedOnCanvas } from "../../theme/classes";
+import { surfaceMutedHoverBg, textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
@@ -276,7 +276,7 @@ export function MilestoneRows({
   if (compact) {
     return drawn.map((line) => (
       <tr
-        className="align-top"
+        className={`align-top ${surfaceMutedHoverBg}`}
         data-priority-issue-milestone={line?.id ?? "none"}
         data-priority-issue-of={item.issue.key}
         key={line?.id ?? "none"}
@@ -295,7 +295,7 @@ export function MilestoneRows({
   }
   return drawn.map((line) => (
     <tr
-      className="align-top"
+      className={`align-top hover:*:data-pinned:bg-inherit ${surfaceMutedHoverBg}`}
       data-priority-issue-milestone={line?.id ?? "none"}
       data-priority-issue-of={item.issue.key}
       key={line?.id ?? "none"}
@@ -304,8 +304,9 @@ export function MilestoneRows({
         const pinned = cell.column.getIsPinned() === "left";
         return (
           <td
-            // biome-ignore lint/plugin/literal-style: as in DataTableCells, a pinned cell lies over the cells that scroll under it
+            // biome-ignore lint/plugin/literal-style: as in DataTableRow, a pinned cell lies over the cells that scroll under it
             className={`overflow-hidden border-b px-2 py-2 ${borderDefault} ${pinned ? `sticky z-10 ${surfaceBg}` : ""} ${drawsPinnedDivider(cell.column, false) ? "border-r" : ""}`}
+            data-pinned={pinned || undefined}
             key={cell.id}
             style={{
               left: pinned ? cell.column.getStart("left") : undefined,

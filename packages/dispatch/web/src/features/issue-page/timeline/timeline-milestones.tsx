@@ -2,7 +2,13 @@ import { DisclosureButton } from "@legion/design/ui";
 import { Fragment } from "react";
 import { Link } from "react-router-dom";
 import { statusText } from "../../../lib/issue-status";
-import { pageMarkBg, pageTimelineLate } from "../../../theme/classes";
+import {
+  pageMarkBg,
+  pageTimelineDocument,
+  pageTimelineExpected,
+  pageTimelineExpectedLate,
+  pageTimelineLate,
+} from "../../../theme/classes";
 import { focusVisibleRing } from "../../../theme/shell-classes";
 import { actorLabelText } from "../../refs/AgentName";
 import { buildIssuePath } from "../../refs/page-routes";
@@ -18,17 +24,14 @@ import { hoursWords, instant, type Span } from "./timeline-arithmetic";
 import type { MilestoneItem, MilestoneMember } from "./timeline-milestone-rows";
 import { TIMELINE_WORDS } from "./timeline-words";
 
-const FACTS = "block text-xs text-page-muted";
-const INK = "text-page-ink";
 const BAR = "absolute top-[13px] block h-3 rounded-xs max-[761px]:top-[3px]";
-export const MILESTONE_WORKED_LOOK = "bg-page-muted forced-colors:bg-[CanvasText]";
-export const MILESTONE_EXPECTED_LOOK =
-  "border-[1.5px] border-solid border-page-muted bg-page-paper forced-colors:border-[CanvasText]";
+export const MILESTONE_WORKED_LOOK = pageTimelineDocument;
+export const MILESTONE_EXPECTED_LOOK = pageTimelineExpected;
 export const MILESTONE_LATE_WORKED_LOOK = pageTimelineLate;
-export const MILESTONE_LATE_EXPECTED_LOOK =
-  "border-[1.5px] border-solid border-page-failed bg-page-paper forced-colors:border-[Highlight]";
-export const MILESTONE_DUE_LOOK =
-  "rotate-45 rounded-xs border-[1.5px] border-page-ink bg-page-paper";
+export const MILESTONE_LATE_EXPECTED_LOOK = pageTimelineExpectedLate;
+const DUE_SHAPE = "rotate-45 rounded-xs border-[1.5px]";
+export const MILESTONE_DUE_LOOK = `${DUE_SHAPE} border-page-ink bg-page-paper`;
+const MILESTONE_LATE_DUE_LOOK = `${DUE_SHAPE} border-page-failed ${pageTimelineLate}`;
 
 function dueDayOf(standing: MilestoneStanding, frame: Frame): string | undefined {
   return standing.due === undefined ? undefined : frame.day(standing.due - 1);
@@ -156,7 +159,11 @@ function Facts({ frame, item }: { frame: Frame; item: MilestoneItem }) {
   const ink = state.kind === "finished" || (state.kind === "done" && state.daysLate > 0);
   const asks = asksForReader(item.milestone, item.standing, useReader());
   return (
-    <span className={`${FACTS} ${ink ? INK : ""}`} data-timeline-milestone-facts="" {...pageChrome}>
+    <span
+      className={`block text-xs ${ink ? "text-page-ink" : "text-page-muted"}`}
+      data-timeline-milestone-facts=""
+      {...pageChrome}
+    >
       {asks.length === 0 ? null : (
         <>
           <NeedsYouLink asks={asks} to={askPath} />
@@ -244,7 +251,11 @@ function Details({
   const state = standing.state;
   const setAt = instant(milestone.due_date_set_at);
   return (
-    <div className={FACTS} data-timeline-milestone-details="" {...pageChrome}>
+    <div
+      className="block text-xs text-page-muted"
+      data-timeline-milestone-details=""
+      {...pageChrome}
+    >
       <span className="block">
         {TIMELINE_WORDS.milestone_tasks(standing.done, standing.found.length + standing.unseen)}
         {standing.unseen > 0 ? TIMELINE_WORDS.milestone_unseen(standing.unseen) : null}
@@ -429,8 +440,8 @@ function Diamond({ frame, item }: { frame: Frame; item: MilestoneItem }) {
     <>
       <span aria-hidden="true" className="absolute inset-y-0 block" style={{ left: `${place}%` }}>
         <span
-          className={`absolute top-[19px] block size-2.5 -translate-x-1/2 -translate-y-1/2 max-[761px]:top-[9px] ${MILESTONE_DUE_LOOK} ${
-            late ? "border-page-failed! bg-page-failed!" : ""
+          className={`absolute top-[19px] block size-2.5 -translate-x-1/2 -translate-y-1/2 max-[761px]:top-[9px] ${
+            late ? MILESTONE_LATE_DUE_LOOK : MILESTONE_DUE_LOOK
           }`}
           data-timeline-milestone-due=""
           title={TIMELINE_WORDS.milestone_diamond(milestone.name, day)}
