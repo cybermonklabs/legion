@@ -146,6 +146,8 @@ Five numbers bound what it sends GitHub for one installation:
   The second table counts whole minutes, so a use there leaves after 66 minutes.
   Where either holds 17 passes, the pass sends nothing, leaves every object and receipt owed, and logs that.
   Where the write fails, it sends nothing either.
+  The [CI verify loop](/legion/dispatch/server/ci-reconcile/) takes at most one of the 17 every 15 minutes for its GitHub reads of pull requests that opened after their CI began (`cievents.TakeOpeningPass`), so the repair can get 12 of them.
+  Such a pass counts in both tables too.
 
 - **6 MB of answers in a pass for lost objects** (`cievents.CIRepairAnswerBytesPerPass`) **and 4 MB for the objects that the record proves owed** (`cievents.CIRepairNeedAnswerBytesPerPass`).
   An answer counts once, with its subject, headers and body, as the notification stream counts its message.

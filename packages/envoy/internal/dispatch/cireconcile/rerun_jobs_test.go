@@ -180,7 +180,7 @@ func workflowListing(w listedWorkflow, earlier ...rerunAttempt) (runs []object, 
 		delete(suite, "conclusion")
 		suite["updated_at"] = a.started
 	}
-	listed = workflowRun(w.run, w.suite, "pull_request", w.path, a.number, a.started)
+	listed = workflowRun(w.run, w.suite, w.startedBy(), w.path, a.number, a.started)
 	listed["status"], listed["updated_at"] = status, suite["updated_at"]
 	return runs, listsPulls(suite, gitHubRepository, 7), listed, jobs
 }

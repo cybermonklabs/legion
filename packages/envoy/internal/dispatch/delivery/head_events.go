@@ -138,7 +138,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		AttributionComplete: attributed.complete, Title: payload["title"], URL: payload["url"],
 		EventAt: envelopeEventTime(payload["updated_at"], receivedAt(ctx)), CheckedAt: checkedAt,
 		MergeCommitSHA: payload["merge_commit_sha"], MergedAt: envelopeTime(payload["merged_at"]),
-		FromEvent: true, Before: before, Reopened: reopened, attributionCheck: check, keptForID: attributed.keptForID, creditableByID: attributed.creditableByID,
+		FromEvent: true, Before: before, Reopened: reopened, Opened: payload["action"] == "opened", attributionCheck: check, keptForID: attributed.keptForID, creditableByID: attributed.creditableByID,
 		eventOnly:      headEvent.eventOnly,
 		windowClaimKey: claim, windowClaimRead: claimRead, windowClaimInRepo: headInOwnRepository(repoFull, headRepo),
 		commitKeys: readCommitKeys(at, attributed.messages),

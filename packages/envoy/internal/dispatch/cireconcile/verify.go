@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -169,11 +170,11 @@ var errVerifyStartLate = errors.New("a limited request's budget would end after 
 
 func (r *Reconciler) every(def time.Duration) time.Duration { return cmp.Or(r.VerifyEvery, def) }
 
-// Verify runs one leased pass over verify and read requests and returns when the next is due. A
-// pass in which attempts failed, and at least as many as GitHub answered, leaves the lease free
-// for VerifyInterval after its end, so another process can take it. A nonzero VerifyEvery, which
-// only a test sets (the server's DISPATCH_TEST_LEASE_INTERVAL), replaces VerifyInterval, each wait
-// after a failed answer, and verifyRetry as the longest wait after a held one.
+// Verify runs one leased pass over verify requests, read requests and the pull requests that opened,
+// and returns when the next is due. A pass in which attempts failed, and at least as many as GitHub
+// answered, leaves the lease free for VerifyInterval after its end, so another process can take it. A
+// nonzero VerifyEvery, which only a test sets (the server's DISPATCH_TEST_LEASE_INTERVAL), replaces
+// VerifyInterval, each wait after a failed answer, and verifyRetry as the longest wait after a held one.
 //
 // A read request (cistore's read requests): the listener holds the head on a run or a suite that
 // has not finished, or for what a suite of it lacks, quiet long enough that the webhook of its end
@@ -228,6 +229,7 @@ func (r *Reconciler) Verify(ctx context.Context) time.Time {
 			r.Logger.Warn("ci verify did not read where each of its requests stands; it places those it did not read by what it knew of them",
 				"requests", len(requests), "error", placeErr)
 		}
+		reads = append(reads, r.listOpenings(ctx, writer)...)
 		if listed {
 			r.forgetReadFailures(reads)
 		}
@@ -341,7 +343,7 @@ func (r *Reconciler) queueRequests(places []verifyPlace, reads []contracts.CIRea
 		queue.waiting = append(queue.waiting, waiting)
 	}
 	for _, request := range reads {
-		waiting := waitingRequest{at: request.Created, head: request.Head, revision: request.Revision, read: true, readRequest: request}
+		waiting := waitingRequest{at: placeOf(request), head: request.Head, revision: request.Revision, read: true, readRequest: request}
 		if failed, held := r.heldReadFailure(request); held {
 			waiting.due, waiting.limited, waiting.tried = failed.due(request.Revision), failed.limited(), failed.at
 		}
@@ -671,6 +673,11 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 		}
 		return requestedRead{what: "GitHub's answer for the head was not read whole", err: err}
 	}
+	return r.land(ctx, writer, pull, answer, created, before, answered)
+}
+
+func (r *Reconciler) land(ctx context.Context, writer Writer, pull pullHead, answer headAnswer, created time.Time, before *headStanding, answered func(headAnswer)) requestedRead {
+	head := contracts.CIHead{Owner: pull.owner, Repo: pull.repo, Number: pull.number, SHA: pull.sha}
 	// The answer of a verify request is two writes in this order, never one: what GitHub answered
 	// (record, the runs in one compare-and-swap), and then V0 as the record's verified_rev
 	// (MarkVerified), written only once the first landed whole. Two ordered writes are as safe as
@@ -783,12 +790,18 @@ func (r *Reconciler) failAnswer(ctx context.Context, request contracts.CIVerifyR
 	return failure(&r.verifyFailed, verifyHeadKey(request.Head), failed, request.Episode, request.Revision, now, held, err, r.VerifyEvery)
 }
 
+// failReadAnswer remembers a failed answer and when it is tried again. An opening is never given up: no
+// later request would bring the runs that the listener's record lacks without a gap.
 func (r *Reconciler) failReadAnswer(ctx context.Context, request contracts.CIReadRequest, failed verifyFailure, now time.Time, err error) (verifyFailure, time.Duration) {
 	held := r.placeHeld(ctx)
 	r.verifyMu.Lock()
 	defer r.verifyMu.Unlock()
 	key := readFailureIdentity(request)
-	return failure(&r.readFailed, key, failed, 0, request.Revision, now, held, err, r.VerifyEvery)
+	retry := r.VerifyEvery
+	if isOpening(request) && permanentVerifyFailure(err) {
+		err, retry = nil, cmp.Or(retry, cievents.OpeningPassEvery)
+	}
+	return failure(&r.readFailed, key, failed, 0, request.Revision, now, held, err, retry)
 }
 
 func (r *Reconciler) heldCurrentness(key verifyCurrentnessKey) verifyCurrentness {
@@ -1255,7 +1268,7 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 	if held && now.Before(failed.due(request.Revision)) {
 		return true
 	}
-	fields := []any{"repository", head.Owner + "/" + head.Repo, "pr", head.Number, "sha", head.SHA, "request", request.Revision}
+	fields := []any{"repository", head.Owner + "/" + head.Repo, "pr", head.Number, "sha", head.SHA, "request", request.Revision, "opening", isOpening(request)}
 	var decided bool
 	fail := func(what string, err error) {
 		decided = true
@@ -1295,7 +1308,41 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 		r.doneReading(ctx, writer, request)
 		return true
 	}
-	var c counts
+	if isOpening(request) {
+		tells, told := r.tellFromRecord(ctx, writer, request, &standing)
+		if ctx.Err() != nil {
+			return false
+		}
+		if told.err != nil {
+			fail(told.what, told.err)
+			return true
+		}
+		if tells == tellsAll || told.changed {
+			decided = true
+			r.doneReading(ctx, writer, request)
+			resultOf(ctx).answered = !told.changed
+			r.Logger.Info("ci verify answered an opened pull request from Dispatch's own record", append(fields, "moved_on", told.changed)...)
+			return true
+		}
+		if tells == tellsPart && now.Before(request.Created.Add(openingWait)) {
+			return true
+		}
+		may, err := r.takeOpeningRead(ctx)
+		if err != nil {
+			fail("the pass it reads GitHub in was not taken", err)
+			return true
+		}
+		if !may {
+			r.lookedAt(head, now)
+			return true
+		}
+	}
+	c := counts{everyList: isOpening(request)}
+	defer func() {
+		if isOpening(request) {
+			r.countOpeningRead(c.restRequests)
+		}
+	}()
 	read := r.readRequested(ctx, writer, head, request.Created, &standing, failed.failures+1 >= rerunJobsTries, &c, nil)
 	if !read.stopped && read.err == nil {
 		decided = true
@@ -1397,7 +1444,7 @@ func (r *Reconciler) doneVerifying(ctx context.Context, writer Writer, request c
 
 func (r *Reconciler) doneReading(ctx context.Context, writer Writer, request contracts.CIReadRequest) {
 	head := request.Head
-	if err := writer.DoneReading(ctx, request); err != nil {
+	if err := r.endRead(ctx, writer, request); err != nil {
 		failedStorageOperation(ctx)
 		r.Logger.Warn("ci verify did not delete a read request",
 			"repository", head.Owner+"/"+head.Repo, "pr", head.Number, "sha", head.SHA, "request", request.Revision, "error", err)

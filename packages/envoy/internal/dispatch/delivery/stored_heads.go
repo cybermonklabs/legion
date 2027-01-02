@@ -53,6 +53,7 @@ type PullRequestHead struct {
 	FromEvent                bool
 	Before                   string
 	Reopened                 bool
+	Opened                   bool
 	headRepositoryDeleted    bool
 	attributionCheck         *headAttributionCheck
 	windowClaimKey           string
@@ -192,6 +193,11 @@ func pullRequestReadVia(ctx context.Context, db store.Queryer, repoFull string, 
 }
 
 func writeHeadLifetime(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
+	if head.Opened || head.Reopened {
+		if _, err := tx.Exec(ctx, oweOpeningRead, head.Repo, head.Number, head.HeadSHA); err != nil {
+			return fmt.Errorf("owe a read of the CI that %s#%d opened with: %w", head.Repo, head.Number, err)
+		}
+	}
 	if head.State != "open" || head.Reopened {
 		if _, err := tx.Exec(ctx, endHeadLifetime, head.Repo, head.Number, head.State, head.Reopened, head.EventAt); err != nil {
 			return fmt.Errorf("bound the open lifetime of %s#%d: %w", head.Repo, head.Number, err)
@@ -204,6 +210,10 @@ func writeHeadLifetime(ctx context.Context, tx pgx.Tx, head PullRequestHead) err
 	}
 	return nil
 }
+
+const oweOpeningRead = `
+	update pull_request_heads set ci_read_whole_sha = head_sha, ci_read_sha = null
+	where repo = $1 and number = $2 and head_sha = $3 and head_sha <> '' and state = 'open'`
 
 const endHeadLifetime = `
 	with bounds as (
@@ -549,6 +559,7 @@ var upsertHeadQuery = `
 			then coalesce(stored.ci_head_version, 0) + 1 else stored.ci_head_version end,
 		ci_read_sha = case when ` + upsertHeadPush + ` then null else stored.ci_read_sha end,
 		ci_read_version = case when ` + upsertHeadPush + ` then null else stored.ci_read_version end,
+		ci_read_whole_sha = case when ` + upsertHeadPush + ` then null else stored.ci_read_whole_sha end,
 		attribution_source = case when $13::boolean
 			then excluded.attribution_source when ` + upsertHeadOtherPull + ` then 'none' else stored.attribution_source end,
 		title = excluded.title,

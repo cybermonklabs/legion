@@ -16,9 +16,13 @@
 //     fewer runs known than GitHub counts, as one that keeps jobs of the attempt before does.
 //   - A head whose settlement the listener holds until a GitHub read (verify requests,
 //     ENVOY_CI_VERIFY on): the verify loop reads it whole and stamps the record's VerifiedRev.
+//   - The head of a pull request that opened or reopened (openings.go). The listener keeps nothing of
+//     the CI that ran before there was a pull request, so the record would lack those runs and show no
+//     gap. The loop writes them from Dispatch's own record (cievents.ReadOpened), and reads GitHub only
+//     where that record is not whole, in passes of the CI repair (cievents.TakeOpeningPass).
 //
-// No head is read that no request names. So a run GitHub never delivered, on a head other webhooks
-// recorded, can be absent from the record, unless the record shows the gap and the listener asks.
+// No other head is read. So a run GitHub never delivered, on a head other webhooks recorded, can be
+// absent from the record, unless the record shows the gap and the listener asks.
 //
 // A check run or check suite read from GitHub maps through githubCheckRunObservation or
 // githubCheckSuiteObservation (heads.go) into contracts.NormalizeCIObservation, the normalization
@@ -46,6 +50,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -93,6 +98,11 @@ type Reconciler struct {
 	hooks           passHooks
 	// headWriteLimit replaces headWriteTimeout in a test's Reconciler. Zero keeps headWriteTimeout.
 	headWriteLimit time.Duration
+
+	openingMu     sync.Mutex
+	openingLooked map[contracts.CIHead]time.Time
+	openingPassAt time.Time
+	openingRoom   int
 
 	verifyMu     sync.Mutex
 	verifyFailed map[string]verifyFailure

@@ -1082,6 +1082,9 @@ func (r HeadRecord) HoldsSuite(suiteID string) bool {
 	return r.state.HoldsSuite(suiteID)
 }
 
+// LastEvent is when the newest observation that changed the record arrived.
+func (r HeadRecord) LastEvent() time.Time { return time.UnixMilli(r.state.LastEventAt) }
+
 // ShortReruns names each check suite whose newest attempt, above the first, has completed short of
 // the runs GitHub counts in it (gapsOf), with the id of its workflow run, "" where the record does
 // not know it, whatever else the head waits for. A re-run that keeps jobs of the attempt before is

@@ -253,7 +253,7 @@ Keep it on at these listeners through the switch and after a return to legacy: t
 
 Three limits hold in both serving modes, because no Dispatch process polls GitHub for the CI of every open head:
 
-- A commit gets no result event from the listener if it stopped being its pull request's head while its CI ran (the pull request was closed, or a push moved it on), became the head again, and no new check arrives there.
+- A commit gets no result event from the listener if a push moved its pull request on while the commit's CI ran, a later push made it the head again, and no new check arrives there.
   A new CI run at the commit brings the event.
 
 - A commit of which no CI message arrived at all gets no event from the listener.

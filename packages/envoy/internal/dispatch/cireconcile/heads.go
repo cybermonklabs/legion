@@ -90,7 +90,12 @@ type headAnswer struct {
 	attempts     map[int64]int
 }
 
-type counts struct{ restRequests int }
+// counts.everyList ends a read at any list that GitHub refuses, so a run that only that list shows is never
+// taken for absent.
+type counts struct {
+	restRequests int
+	everyList    bool
+}
 
 func (r *Reconciler) readWhole(ctx context.Context, head pullHead, c *counts) (headAnswer, error) {
 	var answer headAnswer
@@ -109,7 +114,7 @@ func (r *Reconciler) readWhole(ctx context.Context, head pullHead, c *counts) (h
 	}
 	answer.statuses, err = r.GitHub.CommitStatuses(ctx, head.token, head.owner, head.repo, head.sha, maxPages, before)
 	if err != nil {
-		if r.stopAt(err, head.scope) != nil || ctx.Err() != nil {
+		if c.everyList || r.stopAt(err, head.scope) != nil || ctx.Err() != nil {
 			return headAnswer{}, err
 		}
 		r.Logger.Warn("ci verify read no commit status of a head",
@@ -132,7 +137,7 @@ func (r *Reconciler) readWorkflowRuns(ctx context.Context, head pullHead, held h
 	}
 	runs, err := r.GitHub.HeadWorkflowRuns(ctx, head.token, head.owner, head.repo, head.sha, maxWorkflowRunPages, func() { c.restRequests++ })
 	if err != nil {
-		if r.stopAt(err, head.scope) != nil || ctx.Err() != nil {
+		if c.everyList || r.stopAt(err, head.scope) != nil || ctx.Err() != nil {
 			return err
 		}
 		r.Logger.Warn("ci verify read no workflow run of a head",
