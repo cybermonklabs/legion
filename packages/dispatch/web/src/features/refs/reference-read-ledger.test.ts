@@ -7,7 +7,6 @@ import type {
   EventType,
   GraphReferences,
   IssueReferenceSummary,
-  MessageRead,
 } from "@legion/contracts";
 import {
   type QueryClient,
@@ -21,7 +20,6 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
@@ -219,25 +217,6 @@ function commentReadOf(id: string): CommentRead {
   } as unknown as CommentRead;
 }
 
-function messageReadOf(key: string, id: string): MessageRead {
-  return {
-    message: {
-      author: { id: "bob", kind: "user" },
-      body: "Ship on Friday.",
-      broadcast_id: null,
-      created_at: "2026-11-30T00:00:00Z",
-      deliveries: [],
-      id,
-      in_reply_to: null,
-      issue_key: key,
-      reply_block: null,
-      target: null,
-      ...messageCorrectionFields(),
-    },
-    replies: [],
-  };
-}
-
 function stubReads(): string[] {
   const sent: string[] = [];
   const spies = [
@@ -259,10 +238,6 @@ function stubReads(): string[] {
       return answer === undefined
         ? Promise.reject(new Error(`no graph read of ${reference} in this page`))
         : Promise.resolve(answer);
-    }),
-    spyOn(api, "getMessage").mockImplementation((key, id) => {
-      sent.push(`message ${id}`);
-      return Promise.resolve(messageReadOf(key, id));
     }),
     spyOn(api, "getArtifactText").mockImplementation((id) => {
       sent.push(`text ${id}`);
@@ -691,7 +666,7 @@ const LINKS = [
   ["a block's read", "dispatch://CORE-1/spec#b-intro", "references dispatch://CORE-1/spec#b-intro"],
   ["an ask's read", "dispatch://CORE-1/ask/ask-1", "ask ask-1"],
   ["a comment's read", "dispatch://CORE-1/comment/comment-1", "comment comment-1"],
-  ["a message's read", "dispatch://CORE-1/message/m-1", "message m-1"],
+  ["a message's read", "dispatch://CORE-1/message/m-1", "comment m-1"],
 ] as const;
 
 test.each(LINKS)(

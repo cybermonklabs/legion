@@ -152,12 +152,22 @@ func loadFixture(t testing.TB, pool *store.Pool, tables []copyTable, rows map[st
 			t.Fatalf("store the fixture artifacts' counts of versions: %v", err)
 		}
 	}
+	if slices.Contains(names, "messages") {
+		carryMessages(t, tx)
+	}
 	setUserTriggers(t, tx, true, names...)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the fixture: %v", err)
 	}
 	if err := testdb.ExecSetupMaintenance(ctx, pool, "analyze "+strings.Join(names, ", ")); err != nil {
 		t.Fatalf("analyze the fixture: %v", err)
+	}
+}
+
+func carryMessages(t testing.TB, tx pgx.Tx) {
+	t.Helper()
+	if _, err := tx.Exec(context.Background(), `select message_comments_make(array(select id from messages))`); err != nil {
+		t.Fatalf("make the comments of the fixture's messages: %v", err)
 	}
 }
 
