@@ -70,15 +70,24 @@ func addressProject(address string) string {
 	return ""
 }
 
+// DecidingItem is the item whose reader may see an entry that names no project: a question, or a document for the document itself
+// and for a block of it. It is "" twice where the entry gives none.
+func (reference DispatchReference) DecidingItem() (kind, id string) {
+	switch {
+	case reference.Kind == "ask", reference.Kind == "artifact":
+		return reference.Kind, reference.ID
+	case reference.Kind == "block" && reference.ArtifactID != nil:
+		return "artifact", *reference.ArtifactID
+	}
+	return "", ""
+}
+
 // Audience is the same for two entries only where whoever may see the one may see the other: it holds their kind and the projects
-// that they name, and, where an entry names no project, the item that tells who may see it.
+// that they name, and, where an entry names no project, its DecidingItem.
 func (reference DispatchReference) Audience() string {
 	projects := reference.NamedProjects()
 	if slices.Contains(projects, "") {
-		item := reference.ID
-		if reference.Kind == "block" && reference.ArtifactID != nil {
-			item = *reference.ArtifactID
-		}
+		_, item := reference.DecidingItem()
 		projects = append(projects, item)
 	}
 	slices.Sort(projects)
@@ -96,6 +105,13 @@ const (
 	referencesChangedTruncatedKinds    = "references_changed_truncated_kinds"
 	referencesChangedTruncatedProjects = "references_changed_truncated_projects"
 )
+
+// ReferenceListFields are the members that list the references a write changed, and that say which kinds of them were cut. The
+// answers of Dispatch carry them. A message to the hub does not: its size decides whether its text arrives, so it holds nothing
+// that grows with what a text names.
+func ReferenceListFields() []string {
+	return []string{referencesChanged, referencesChangedTruncated, referencesChangedTruncatedKinds}
+}
 
 // StoredOnlyFields are the members of an event's payload that Dispatch stores for itself alone. No answer of Dispatch and no
 // message that it publishes has one.

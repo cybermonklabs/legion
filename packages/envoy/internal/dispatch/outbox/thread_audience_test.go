@@ -37,11 +37,11 @@ func TestAgentTopicEnvelopeOmitsStoredThreadAudience(t *testing.T) {
 }
 
 // TestAPublishedEventHoldsNothingThatDispatchStoresForItself: whatever shape a writer gives the payload, its message leaves out
-// the counts past the cap and keeps the marks of the cut. It names no strategic priority of an issue and still says that they
+// the list of changed references with each word on its cut. It names no strategic priority of an issue and still says that they
 // changed. The writer's own value stays whole.
 func TestAPublishedEventHoldsNothingThatDispatchStoresForItself(t *testing.T) {
 	t.Parallel()
-	const stored = `{"id":"a","references_changed_truncated":true,"references_changed_truncated_kinds":["issue"],` +
+	const stored = `{"id":"a","references_changed":[{"kind":"ask","id":"b","project":"COVE"}],"references_changed_truncated":true,"references_changed_truncated_kinds":["issue"],` +
 		`"references_changed_truncated_projects":{"issue":{"COVE":101}},` +
 		`"changed":["advances"],"advances":[{"id":"goal"}],"advances_revision":7}`
 	var mapped map[string]any
@@ -64,7 +64,7 @@ func TestAPublishedEventHoldsNothingThatDispatchStoresForItself(t *testing.T) {
 		if err := json.Unmarshal([]byte(frame.Payload), &carried); err != nil {
 			t.Fatal(err)
 		}
-		if got, want := slices.Sorted(maps.Keys(carried.Payload)), []string{"changed", "id", "references_changed_truncated", "references_changed_truncated_kinds"}; !slices.Equal(got, want) {
+		if got, want := slices.Sorted(maps.Keys(carried.Payload)), []string{"changed", "id"}; !slices.Equal(got, want) {
 			t.Errorf("%s is published with the members %q, want %q", shape, got, want)
 		}
 		if after, err := json.Marshal(payload); err != nil || !bytes.Equal(after, before) {

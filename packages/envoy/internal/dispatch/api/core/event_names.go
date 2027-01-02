@@ -123,7 +123,7 @@ func (cut EventCut) apply(viewer model.Viewer, seesEveryProject func() bool, nam
 	kind := cut.event.Type
 	sees := func(project string) bool { return slices.Contains(viewer.Sees, project) }
 	seesCited := func(reference contracts.DispatchReference) bool {
-		id, _ := citedItem(reference)
+		_, id := reference.DecidingItem()
 		return names.Cited[id]
 	}
 	shown, err := contracts.ProjectableDispatchEvent(kind).Apply(cut.stored, cut.payload, sees, seesEveryProject, seesEveryProject, seesCited)
@@ -292,18 +292,6 @@ func (s *Server) readableAnsweredMessages(ctx context.Context, q Queryer, viewer
 	return readable, nil
 }
 
-func citedItem(reference contracts.DispatchReference) (id, table string) {
-	switch {
-	case reference.Kind == "ask":
-		return reference.ID, "asks"
-	case reference.Kind == "artifact":
-		return reference.ID, "artifacts"
-	case reference.Kind == "block" && reference.ArtifactID != nil:
-		return *reference.ArtifactID, "artifacts"
-	}
-	return "", ""
-}
-
 func (s *Server) readableCitedItems(ctx context.Context, q Queryer, viewer model.Viewer, cuts []EventCut) (map[string]bool, error) {
 	cited := map[string][]string{}
 	for _, cut := range cuts {
@@ -319,8 +307,8 @@ func (s *Server) readableCitedItems(ctx context.Context, q Queryer, viewer model
 			if !slices.Contains(reference.NamedProjects(), "") {
 				continue
 			}
-			if id, table := citedItem(reference); apiform.CanonicalUUID(id) {
-				cited[table] = append(cited[table], id)
+			if kind, id := reference.DecidingItem(); apiform.CanonicalUUID(id) {
+				cited[kind] = append(cited[kind], id)
 			}
 		}
 	}
@@ -330,7 +318,7 @@ func (s *Server) readableCitedItems(ctx context.Context, q Queryer, viewer model
 	readable, err := s.readableIDs(ctx, q, `select a.id::text from `+askrows.Seen("$3", askrows.ID)+` a where a.id = any($1::uuid[])
 		union all
 		select d.id::text from artifacts d where d.id = any($2::uuid[]) and `+access.DocumentClause("d", "$3"),
-		cited["asks"], cited["artifacts"], access.VisibilityArgument(viewer))
+		cited["ask"], cited["artifact"], access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("read the items that the events cite: %w", err)
 	}

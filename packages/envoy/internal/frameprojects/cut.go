@@ -232,8 +232,8 @@ func (r Reader) keepOwnMentionKey(data []byte) (kept map[string]string, hidden b
 }
 
 // WithoutListenerFields returns a message without what its Dispatch event holds for the servers alone,
-// and the message itself where there is none of it: the list of protecting projects beside the payload
-// (contracts.ProtectedProjectsField), and what contracts.WithoutReferenceProjects takes out of the payload.
+// and the message itself where there is none of it and no list of references to cut: the list of protecting projects beside the
+// payload (contracts.ProtectedProjectsField), and what contracts.WithoutReferenceProjects takes out of the payload.
 // sources are the projects that the shown text speaks of and no longer names (contracts.SourceProjects).
 //
 // On an error the message is not to be shown: it can hold what no session may read, or its list of

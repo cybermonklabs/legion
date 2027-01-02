@@ -45,7 +45,9 @@ func mentionFrameEvent(created model.Event, stored model.Comment) (model.Event, 
 				return model.Event{}, err
 			}
 		}
-		delete(members, "body_truncated")
+		for _, name := range append(contracts.ReferenceListFields(), "body_truncated") {
+			delete(members, name)
+		}
 		if truncated {
 			members["body_truncated"] = json.RawMessage("true")
 		}
