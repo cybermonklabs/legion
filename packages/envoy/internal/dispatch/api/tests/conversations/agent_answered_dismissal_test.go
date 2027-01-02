@@ -198,6 +198,10 @@ func (d *answeredDismissals) wantUnread(t *testing.T, when string, by dismissalR
 	}
 }
 
+func everyConversationThrough(at time.Time) map[string]any {
+	return map[string]any{"kind": []string{"agent"}, "dismiss_through": at.UTC().Format(time.RFC3339Nano)}
+}
+
 func (d *answeredDismissals) dismiss(t *testing.T, by dismissalReader, form string, root model.Message, unread ...string) string {
 	t.Helper()
 	row, newest := "agent:"+root.ID, ""
@@ -214,8 +218,7 @@ func (d *answeredDismissals) dismiss(t *testing.T, by dismissalReader, form stri
 				"kind": "message", "id": root.ID, "dismissed": true, "newest_reply": newest, "unread_replies": unread}}})
 		},
 		"every one": func() *httptest.ResponseRecorder {
-			return by.send(http.MethodPost, "/api/v1/me/inbox/dismiss", map[string]any{
-				"dismiss_through": time.Now().UTC().Format(time.RFC3339Nano), "kind": []string{"agent"}})
+			return by.send(http.MethodPost, "/api/v1/me/inbox/dismiss", everyConversationThrough(testserver.DatabaseNow(t, d.Rig.Database.Pool)))
 		},
 	}[form]
 	response := send()
@@ -303,7 +306,8 @@ func TestADismissalCoversTheAnswersThatItsReaderMayRead(t *testing.T) {
 }
 
 // TestADismissalThatLeavesAnAnswerOutEnds: a restore and an answer while no project is private end it as they end one that covers
-// every answer. A later dismissal takes from it the answers that it covers, and no dismissal takes from another what that one covers.
+// every answer. A later dismissal takes from it the answers that it covers, and no dismissal takes from another what that one covers,
+// or its later moment.
 func TestADismissalThatLeavesAnAnswerOutEnds(t *testing.T) {
 	t.Parallel()
 	d := newAnsweredDismissals(t)
@@ -364,6 +368,20 @@ func TestADismissalThatLeavesAnAnswerOutEnds(t *testing.T) {
 	d.wantUnread(t, "after their agent's last dismissal", d.narrow, shared, nil)
 	d.wantUnread(t, "after their agent's last dismissal", d.member, shared, []string{older, newer})
 
+	later := d.ask(t, d.member.name, "Which port is it?")
+	covered, left := d.answer(t, later, dismissalAgent), d.answer(t, later, d.HiddenSession)
+	earlier := testserver.DatabaseNow(t, d.Rig.Database.Pool)
+	d.dismiss(t, d.narrow, "v2", later, covered)
+	d.wantStored(t, "after their agent's dismissal beside a hidden answer", later, true, left)
+	moment := apitest.AgentThreadDismissal(t, d.Rig.Database, d.member.name, later.ID)
+	if response := d.member.send(http.MethodPost, "/api/v1/me/inbox/dismiss", everyConversationThrough(earlier)); response.Code != http.StatusOK {
+		t.Fatalf("dismiss every conversation through a moment before their agent's dismissal: %d %s, want 200", response.Code, response.Body.String())
+	}
+	d.wantStored(t, "after the person's dismissal through an earlier moment", later, true)
+	if kept := apitest.AgentThreadDismissal(t, d.Rig.Database, d.member.name, later.ID); moment == nil || kept == nil || !kept.Equal(*moment) {
+		t.Errorf("a dismissal through %s leaves the one of %v at %v, want its later moment kept", earlier, moment, kept)
+	}
+
 	dismissed := d.ask(t, d.outsider.name, "Which port is it?")
 	d.dismiss(t, d.outsider, "v2", dismissed, d.answer(t, dismissed, dismissalAgent))
 	hidden := d.wantStoredAfterHidden(t, dismissed)
@@ -405,7 +423,7 @@ func TestTwoDismissalsAtOnceCountOnce(t *testing.T) {
 		held := apitest.HoldGateRow(t, d.Rig.Database, "the conversation's first post", `select 1 from comments where id = $1 for update`, root.ID)
 		answered := make(chan *httptest.ResponseRecorder, 2)
 		for sent := range cap(answered) {
-			everyOne := map[string]any{"kind": []string{"agent"}, "dismiss_through": testserver.DatabaseNow(t, d.Rig.Database.Pool).UTC().Format(time.RFC3339Nano)}
+			everyOne := everyConversationThrough(testserver.DatabaseNow(t, d.Rig.Database.Pool))
 			go func() { answered <- d.outsider.send(http.MethodPost, "/api/v1/me/inbox/dismiss", everyOne) }()
 			apitest.AwaitWaitersBehind(t, held.Tx, sent+1, "each dismissal to find the conversation", "its first post", func() {
 				select {
