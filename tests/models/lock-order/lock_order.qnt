@@ -355,13 +355,15 @@ module lock_order {
     LEAVES.contains(l.class),
   })
 
-  /// Two facts of different trees are inside their work at the same time.
+  /// Two facts of different trees of one project are inside their work at the same time. A fact is known
+  /// by the scope that its work asks for, so that a run under another scope fails this by its locks alone.
   val twoTreesAtOnce = tuples(txns.keys(), txns.keys()).exists(((i, j)) => {
     val a = txns.get(i)
     val b = txns.get(j)
     and {
-      a.scope == TREES, b.scope == TREES,
+      a.work.scope == TREES, b.work.scope == TREES,
       a.trees.intersect(b.trees) == Set(),
+      tuples(a.trees, b.trees).exists(((r, s)) => PROJECT_OF.get(r) == PROJECT_OF.get(s)),
       complete(a), complete(b),
     }
   })

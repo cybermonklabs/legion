@@ -85,7 +85,7 @@ The issues i1, i2 and j1 begin in these trees.
 | `movesHoldBothTrees` | hold | A transaction that is about to commit a move holds the locks of the tree that the issue leaves and of the tree that it enters. |
 | `treesShareNoRow` | hold | Two transactions under the keys of different trees never wait for each other at a row. |
 | `projectsShareOnlyAdmission` | hold | Two transactions of different projects wait for each other only at the lock of admission or at the lock of one check. |
-| `twoTreesAtOnce` | witness | Two facts of different trees hold all that they need at the same time. |
+| `twoTreesAtOnce` | witness | Two facts of different trees of one project hold all that they need at the same time. |
 | `everyTransactionEnds` | hold, temporal | Each transaction commits at last, if each keeps taking the steps that it can take. |
 
 ## Planted faults
