@@ -37,7 +37,8 @@ type Decision struct {
 // last changed in; the three are absent where the store holds none. Stale says the decision's own
 // words changed after the tuple was written, and the node's text has not changed since the
 // decision's did. ChangedSinceTie is the other fact: the node's text changed after the tuple was
-// written. ToArtifactID is the document that holds the node, "" where none does.
+// written. ToArtifactID is the document that holds the node, "" where none does that the reader sees:
+// To then holds the address that the decision gives, and nothing else of the node.
 type DecisionLink struct {
 	FromBlock        string            `json:"from_block"`
 	To               GraphNodeWithTree `json:"to"`

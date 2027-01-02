@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A decision's link gives a block's text only to a reader who sees its document (`GET /api/v1/issues/{key}/decisions` and `GET /api/v2/issues/{key}/decisions`). To anyone else the link gives the block's address as the decision writes it, as it does for a block that no document holds.
+time: 2027-01-02T03:45:00Z
+custom:
+  Issue: INFRA-7284

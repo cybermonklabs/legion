@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agreements"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -274,6 +275,10 @@ func readFacts(ctx context.Context, q store.Queryer, kinds, ids []string) (map[i
 }
 
 func readLinks(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids []string) (map[int][]displaymodel.DecisionLink, error) {
+	viewer, err := refs.ViewerArg(who)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := q.Query(ctx, `
 		select w.n, s.to_id, s.at, s.source_event,
 		       coalesce(target.block_id, ''), coalesce(target.excerpt, ''), target.changed_version, target_version.created_at,
@@ -290,13 +295,15 @@ func readLinks(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids
 		`t.from_kind = w.kind and t.from_id = w.id and t.kind = '`+graphstore.TupleShaped+`' and t.to_kind <> '`+graphstore.KindValue+`'`)+`
 		) s
 		left join artifacts doc on doc.ref_key = split_part(s.to_id, '#', 1)
+			and `+access.DocumentClause("doc", "$4")+` and `+refs.VisibleKind(graphstore.KindArtifact, "doc.ref_key", "$3")+`
 		left join document_blocks target on target.node_kind = '`+refs.BlockNodeKind+`' and target.node_address = s.to_id
+			and target.artifact_id = doc.id
 		left join artifact_versions target_version on target_version.artifact_id = target.artifact_id
 			and target_version.number = target.changed_version
 		where s.asserted and s.to_kind = '`+refs.BlockNodeKind+`' and `+refs.VisibleKind(refs.BlockNodeKind, "s.to_id", "$3")+`
 		  and not exists (select 1 from artifact_deletions doc_deletion where doc_deletion.artifact_id = doc.id and doc_deletion.deleted_at is not null)
 		order by w.n, s.to_id
-	`, kinds, ids, refs.VisibilityArg(who))
+	`, kinds, ids, refs.VisibilityArg(who), viewer)
 	if err != nil {
 		return nil, fmt.Errorf("read the decision nodes' shaped links: %w", err)
 	}

@@ -82,6 +82,8 @@ func (s *Server) ReadDecisionNode(ctx context.Context, q core.Queryer, who model
 	if document.IssueKey == nil || document.Kind != "doc" {
 		return displaymodel.Decision{}, false, nil
 	}
+	// Its callers compare the decision's own text and answer none of its links, which are all that the viewer bounds.
+	who.Viewer = model.ServerViewer
 	decisions, err := decisionread.Decisions(ctx, q, who,
 		[]decisionread.Node{{Kind: refs.BlockNodeKind, ID: refs.BlockAddress(document.RefKey, blockID)}})
 	if err != nil || len(decisions) == 0 || decisions[0].Kind != "agent" {
