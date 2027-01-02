@@ -7,13 +7,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
-	Method:  http.MethodGet,
-	Pattern: "/api/v1/artifacts/{id}/spec-form",
-	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
-	Sight:   routing.SightPath,
+	Method:     http.MethodGet,
+	Pattern:    "/api/v1/artifacts/{id}/spec-form",
+	Caller:     routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:      routing.SightPath,
+	OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree},
 	Description: "Read the form of The Spec in one version of a document, with no side effect: ?version=N, or the latest settled version. " + specFormText +
 		"The version parameter must be an integer from 1 to " + strconv.FormatInt(maxApprovalVersion, 10) +
 		". An invalid version " +

@@ -6,12 +6,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/agents/{session_id}/artifacts", Caller: routing.Caller{Kind: routing.CallerOwnSession}, Versions: routing.OnlyV2, ProjectOf: routing.ProjectPathSession,
-		Sight: routing.SightPath,
+		Sight:      routing.SightPath,
+		OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree},
 		Description: "Upload a file or image to an agent's conversation: ref_key agent/<session_id>/<slug>, addressed " +
 			"dispatch://agent/<session_id>/artifact/<slug>. " + ArtifactUploadText + " A conversation holds files and " +
 			"images only. " + fileUploadPreconditionText + " " +

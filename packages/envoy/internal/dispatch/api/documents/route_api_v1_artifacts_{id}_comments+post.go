@@ -9,13 +9,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var RoutePostV1ArtifactsIdComments = core.DeclareRoute(core.RouteDecl{
-	Method:  http.MethodPost,
-	Pattern: "/api/v1/artifacts/{id}/comments",
-	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
-	Sight:   routing.SightPath,
+	Method:     http.MethodPost,
+	Pattern:    "/api/v1/artifacts/{id}/comments",
+	Caller:     routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:      routing.SightPath,
+	OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree},
 	Description: "Comment on a document or one of its quotes. An issue's document, its decisions document included, is 400 ARTIFACT_LINKED whether or not it is retired, naming its issue's routes: comment on it through POST /api/v1/issues/{key}/comments. A reply names the comment it answers in reply_to, and one block of it in reply_to_block. " + core.CommentQuoteDescription() + " A reply to a deleted comment is 409 POST_DELETED: a withdrawn post takes no new text. visibility is taken as POST /api/v1/issues/{key}/comments takes it, with the same refusals: project, the default, writes the comment as every comment is written; author is refused 400 VISIBILITY_NOT_ADMITTED, naming the kind comment, and 403 AUTHOR_NAMES_NOBODY on a credential that proves no author, the deployment's shared bearer; any other word is 400 INVALID_ATTRIBUTE_VALUE; and each refusal stores nothing. A comment on a quote of a retired document, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing. A reply to a thread on a quote of a retired document is taken, and writes nothing into the document. " + core.CommentPartiesDescription +
 		" " + issuekit.LimitedCommentMentionDescription + " " + core.BlockRangeAnchorDescription +
 		" This route creates comments and suggestions. The document must not belong to an issue or to an " +
