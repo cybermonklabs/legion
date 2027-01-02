@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -34,7 +36,7 @@ import (
 
 func TestTheConversationFileIsReadByWhoSeesItsSession(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewSightFixture(t)
+	f := routedrives.NewSightFixture(t)
 	path := "/api/v2/artifacts/" + f.HiddenFile
 	hidden := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, apitest.SightOutsider)
 	missing := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/artifacts/"+uuid.NewString(), nil, apitest.SightOutsider)
@@ -55,7 +57,7 @@ func TestTheConversationFileIsReadByWhoSeesItsSession(t *testing.T) {
 // are kept.
 func TestAHiddenDocumentsTextAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewSightFixture(t)
+	f := routedrives.NewSightFixture(t)
 	read := func(id, login string) *httptest.ResponseRecorder {
 		return apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v1/artifacts/"+id+"/text", nil, login)
 	}
@@ -75,7 +77,7 @@ func TestAHiddenDocumentsTextAnswersAsAMissingOne(t *testing.T) {
 
 func TestAHiddenCheckAWriteNamesAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewSightFixture(t)
+	f := routedrives.NewSightFixture(t)
 	verification := f.Lookup(`select ref_key from artifacts where issue_key = $1 and name = 'verification.md'`, f.Hidden.Issue)
 	block := f.Lookup(`select d.block_id from document_blocks d join artifacts a on a.id = d.artifact_id
 		where a.ref_key = $1 and d.block_id like '%k1' order by d.block_id limit 1`, verification)
@@ -88,7 +90,7 @@ func TestAHiddenCheckAWriteNamesAnswersAsAMissingOne(t *testing.T) {
 			ctx = core.WithHeldViewerForTest(ctx, *viewer)
 			reader.Viewer = viewer
 		}
-		_, _, err := issues.PointerEndForTest(ctx, f.Rig.Database.Pool, reader, f.Seen.Issue, graphstore.TuplePreventedBy, address)
+		_, _, err := nodes.PointerEndForTest(ctx, f.Rig.Database.Pool, reader, f.Seen.Issue, graphstore.TuplePreventedBy, address)
 		return err
 	}
 	outsider := &model.Viewer{Open: true, AnyPrivate: true, Sees: []string{apitest.SightSeen}}
@@ -123,7 +125,7 @@ func TestAHiddenCheckAWriteNamesAnswersAsAMissingOne(t *testing.T) {
 
 func TestAReferencesReadOfASeenRowNamesNoHiddenRow(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewSightFixture(t)
+	f := routedrives.NewSightFixture(t)
 	handler := f.Rig.Handler
 	hiddenDocument := "dispatch://" + apitest.SightHidden + "/artifact/" + f.Lookup(`select slug from artifacts where id::text = $1`, f.Hidden.Document)
 	hiddenFile := "dispatch://agent/" + f.HiddenSession + "/artifact/" + f.Lookup(`select slug from artifacts where id::text = $1`, f.HiddenFile)
@@ -157,7 +159,7 @@ func TestAReferencesReadOfASeenRowNamesNoHiddenRow(t *testing.T) {
 
 func TestTheFormsOfTheDecisionsAndChecksReadsAreHeldToWhoSeesTheIssue(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewSightFixture(t)
+	f := routedrives.NewSightFixture(t)
 	caller := testserver.NewBrokerCaller(t)
 	f.Rig.Broker.Says("reader", apitest.ReadOnlyToken(caller.Jkt))
 	const missing = apitest.SightHidden + "-404"
@@ -193,7 +195,7 @@ func TestTheFormsOfTheDecisionsAndChecksReadsAreHeldToWhoSeesTheIssue(t *testing
 
 func TestTheLegionReadOfASeenIssueNamesNoHiddenIssue(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewSightFixture(t)
+	f := routedrives.NewSightFixture(t)
 	handler := f.Rig.Handler
 	unheld, foreign := apitest.SightHidden+"-404", "NOPROJECT-7"
 	daemon := apitest.NewFakeLegionDaemon(t, handler, apitest.SightSeen)
@@ -270,7 +272,7 @@ func TestTheLegionReadOfASeenIssueNamesNoHiddenIssue(t *testing.T) {
 
 func TestTheSpecFormNamesNoRootItsReaderMayNotRead(t *testing.T) {
 	t.Parallel()
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, SpecRoots: apitest.SightHidden + "-1"}), nil)
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, SpecRoots: apitest.SightHidden + "-1"}), nil)
 	handler := f.Rig.Handler
 	if f.Hidden.Issue != apitest.SightHidden+"-1" {
 		t.Fatalf("HIDDEN's issue is %s, and the server's spec root is %s-1", f.Hidden.Issue, apitest.SightHidden)
@@ -283,7 +285,7 @@ func TestTheSpecFormNamesNoRootItsReaderMayNotRead(t *testing.T) {
 		t.Fatalf("%s holds no spec document", under)
 	}
 	rootOf := func(login string) string {
-		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document+"/spec-form", nil, login)
+		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document+"/spec-form", nil, login)
 		if read.Code != http.StatusOK {
 			t.Fatalf("GET the spec form of %s as %s: %d %s", document, login, read.Code, read.Body.String())
 		}
@@ -305,7 +307,7 @@ func TestTheSpecFormNamesNoRootItsReaderMayNotRead(t *testing.T) {
 func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 	t.Parallel()
 	root := apitest.SightHidden + "-1"
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, SpecRoots: root}), func(f *testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, SpecRoots: root}), func(f *routedrives.SightFixture) {
 		terms := testserver.UploadFormDocument(t, f.Rig.Handler, f.Hidden.Issue, "terms.md", apitest.TermsMd(apitest.TermLine("gale", "A strong wind.")))
 		apitest.ApproveFormDocument(t, f.Rig.Handler, terms.ID)
 	})
@@ -322,7 +324,7 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 	}
 	testserver.AwaitSettled(t, f.Rig.Database, document)
 	read := func(login string) (documents.SpecFormReadForTest, string) {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document+"/spec-form", nil, login)
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document+"/spec-form", nil, login)
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET the spec form of %s as %s: %d %s", document, login, response.Code, response.Body.String())
 		}
@@ -456,10 +458,10 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 	}
 }
 
-func galeUnderHiddensRoot(t *testing.T) (f *testserver.SightFixture, root string) {
+func galeUnderHiddensRoot(t *testing.T) (f *routedrives.SightFixture, root string) {
 	t.Helper()
 	root = apitest.SightHidden + "-1"
-	f = testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, SpecRoots: root}), func(f *testserver.SightFixture) {
+	f = routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, SpecRoots: root}), func(f *routedrives.SightFixture) {
 		terms := testserver.UploadFormDocument(t, f.Rig.Handler, f.Hidden.Issue, "terms.md", apitest.TermsMd(apitest.TermLine("gale", "A strong wind.")))
 		apitest.ApproveFormDocument(t, f.Rig.Handler, terms.ID)
 	})
@@ -469,7 +471,7 @@ func galeUnderHiddensRoot(t *testing.T) (f *testserver.SightFixture, root string
 	return f, root
 }
 
-func seenSpecUnder(t *testing.T, f *testserver.SightFixture, root, title, spec string) string {
+func seenSpecUnder(t *testing.T, f *routedrives.SightFixture, root, title, spec string) string {
 	t.Helper()
 	issue := apitest.CreatedIssue(t, "file a SEEN issue under HIDDEN's root", apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": apitest.SightSeen, "title": title, "parent": root, "force": true, "spec": spec}, "alice"))
@@ -477,7 +479,7 @@ func seenSpecUnder(t *testing.T, f *testserver.SightFixture, root, title, spec s
 	return issue.PrimaryArtifactID
 }
 
-func approvalRequester(t *testing.T, f *testserver.SightFixture) func(path, key, project string) *httptest.ResponseRecorder {
+func approvalRequester(t *testing.T, f *routedrives.SightFixture) func(path, key, project string) *httptest.ResponseRecorder {
 	t.Helper()
 	caller := testserver.NewBrokerCaller(t)
 	return func(path, key, project string) *httptest.ResponseRecorder {
@@ -526,7 +528,7 @@ func TestARestoredRequestsReasonNamesNoHiddenIssue(t *testing.T) {
 	t.Parallel()
 	root := apitest.SightHidden + "-1"
 	var terms model.Artifact
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, SpecRoots: root}), func(f *testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, SpecRoots: root}), func(f *routedrives.SightFixture) {
 		terms = testserver.UploadFormDocument(t, f.Rig.Handler, f.Hidden.Issue, "terms.md", apitest.TermsMd(apitest.TermLine("gale", "A strong wind.")))
 	})
 	if f.Hidden.Issue != root {
@@ -557,7 +559,7 @@ func TestAScopedReopenStoresAReasonNamingNothingOfItsTokensProject(t *testing.T)
 	t.Parallel()
 	root := apitest.SightHidden + "-1"
 	var terms model.Artifact
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, SpecRoots: root}), func(f *testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, SpecRoots: root}), func(f *routedrives.SightFixture) {
 		terms = testserver.UploadFormDocument(t, f.Rig.Handler, f.Hidden.Issue, "terms.md", apitest.TermsMd(apitest.TermLine("gale", "A strong wind.")))
 	})
 	if f.Hidden.Issue != root {
@@ -598,7 +600,7 @@ func TestAHiddenUnreadVersionIsNamedNowhere(t *testing.T) {
 	root := apitest.SightHidden + "-1"
 	const name = "hidden-hearth-ledger.md"
 	var terms model.Artifact
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, SpecRoots: root}), func(f *testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, SpecRoots: root}), func(f *routedrives.SightFixture) {
 		terms = testserver.UploadFormDocument(t, f.Rig.Handler, f.Hidden.Issue, "terms.md", apitest.TermsMd(apitest.TermLine("gale", "A strong wind.")))
 		apitest.ApproveFormDocument(t, f.Rig.Handler, terms.ID)
 	})
@@ -622,7 +624,7 @@ func TestAHiddenUnreadVersionIsNamedNowhere(t *testing.T) {
 		login string
 		sees  bool
 	}{{apitest.SightControl, true}, {apitest.SightOutsider, false}} {
-		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+requested.PrimaryArtifactID+"/spec-form", nil, asked.login)
+		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+requested.PrimaryArtifactID+"/spec-form", nil, asked.login)
 		refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+requested.PrimaryArtifactID+"/approval-requests", map[string]any{}, asked.login)
 		for _, answer := range []struct {
 			what     string
@@ -655,7 +657,7 @@ func TestAHiddenUnreadVersionIsNamedNowhere(t *testing.T) {
 func TestAHiddenTermLineDefinitionIsNamedNowhere(t *testing.T) {
 	t.Parallel()
 	root := apitest.SightHidden + "-1"
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, SpecRoots: root}), func(f *testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, SpecRoots: root}), func(f *routedrives.SightFixture) {
 		terms := testserver.UploadFormDocument(t, f.Rig.Handler, f.Hidden.Issue, "terms.md", apitest.TermsMd(apitest.TermLine("gale", "A strong wind.")))
 		apitest.ApproveFormDocument(t, f.Rig.Handler, terms.ID)
 	})
@@ -672,7 +674,7 @@ func TestAHiddenTermLineDefinitionIsNamedNowhere(t *testing.T) {
 		login string
 		sees  bool
 	}{{apitest.SightControl, true}, {apitest.SightOutsider, false}} {
-		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+glossary.PrimaryArtifactID+"/spec-form", nil, asked.login)
+		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+glossary.PrimaryArtifactID+"/spec-form", nil, asked.login)
 		refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+glossary.PrimaryArtifactID+"/approval-requests", map[string]any{}, asked.login)
 		for _, answer := range []struct {
 			what     string
@@ -691,7 +693,7 @@ func TestAHiddenTermLineDefinitionIsNamedNowhere(t *testing.T) {
 
 func TestTheIssueWalkStopsBelowAHiddenIssue(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewSightFixture(t)
+	f := routedrives.NewSightFixture(t)
 	file := func(project, title, parent string) string {
 		return apitest.CreatedIssue(t, "file "+title, apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPost, "/api/v1/issues",
 			map[string]any{"project": project, "title": title, "parent": parent, "force": true}, "alice")).Key
@@ -732,7 +734,7 @@ func TestTheIssueWalkStopsBelowAHiddenIssue(t *testing.T) {
 
 func TestCoverageCountsNoCheckOfAHiddenChild(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewSightFixture(t)
+	f := routedrives.NewSightFixture(t)
 	handler := f.Rig.Handler
 	root := apitest.CreatedIssue(t, "file SEEN's covered issue", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": apitest.SightSeen, "title": "Covered", "spec": apitest.TwoRequirements}, "alice"))
@@ -766,7 +768,7 @@ func TestCoverageCountsNoCheckOfAHiddenChild(t *testing.T) {
 
 func TestAKeyCheckTellsNoHiddenIssueFromAMissingOne(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewSightFixture(t)
+	f := routedrives.NewSightFixture(t)
 	handler := f.Rig.Handler
 	missingKey := apitest.SightHidden + "-1999999999"
 	rank := func(neighbour, login string) *httptest.ResponseRecorder {
@@ -796,7 +798,7 @@ func TestAKeyCheckTellsNoHiddenIssueFromAMissingOne(t *testing.T) {
 
 func TestACascadeOfASeenIssueLeavesItsHiddenChildAlone(t *testing.T) {
 	t.Parallel()
-	fixture := testserver.NewSightFixture(t)
+	fixture := routedrives.NewSightFixture(t)
 	handler, path := fixture.Rig.Handler, "/api/v1/issues/"+fixture.Seen.Issue+"/status-change"
 	status := func(key string) string { return fixture.Lookup(`select status from issues where key = $1`, key) }
 	dryRun := map[string]any{"status": "todo", "include_children": true, "dry_run": true}
@@ -823,7 +825,7 @@ func TestACascadeOfASeenIssueLeavesItsHiddenChildAlone(t *testing.T) {
 
 func TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck(t *testing.T) {
 	t.Parallel()
-	fixture := testserver.NewSightFixture(t)
+	fixture := routedrives.NewSightFixture(t)
 	handler := fixture.Rig.Handler
 	child := apitest.CreatedIssue(t, "file SEEN's child of HIDDEN's issue", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": apitest.SightSeen, "title": "Under a hidden parent", "parent": fixture.Hidden.Issue}, "alice")).Key
@@ -850,7 +852,7 @@ func TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads(t *testing.
 	t.Parallel()
 	root := apitest.SightHidden + "-1"
 	var open, two apitest.ProjectFixture
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, SpecRoots: root}), func(f *testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, SpecRoots: root}), func(f *routedrives.SightFixture) {
 		terms := testserver.UploadFormDocument(t, f.Rig.Handler, f.Hidden.Issue, "terms.md", apitest.TermsMd(apitest.TermLine("gale", "A strong wind.")))
 		apitest.ApproveFormDocument(t, f.Rig.Handler, terms.ID)
 		open = testserver.SeedProject(t, f.Rig, "OPEN", "Open")
@@ -911,16 +913,23 @@ func TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads(t *testing.
 		}
 	})
 
-	t.Run("a restricted member's token creates nothing", func(t *testing.T) {
+	t.Run("a restricted member's token creates in the projects it lists alone", func(t *testing.T) {
 		const title = "Filed by SEEN's restricted token"
-		for _, project := range []string{two.Key, apitest.SightSeen} {
-			created := send(restricted, http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "title": title, "force": true})
-			if code, _ := testserver.RefusalOf(t, created); created.Code != http.StatusForbidden || code != apicode.RestrictedMember.Name() {
-				t.Errorf("%s creates in %s: %d %s, want 403 %s", restricted, project, created.Code, created.Body.String(), apicode.RestrictedMember.Name())
+		create := func(project string) *httptest.ResponseRecorder {
+			return send(restricted, http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "title": title, "force": true})
+		}
+		missing := create("NOBODY")
+		for _, project := range []string{two.Key, open.Key} {
+			if refused := create(project); refused.Code != http.StatusNotFound || refused.Code != missing.Code || refused.Body.String() != missing.Body.String() {
+				t.Errorf("%s creates in %s, which it does not list: %d %s, want what a project nobody holds answers, %d %s",
+					restricted, project, refused.Code, refused.Body.String(), missing.Code, missing.Body.String())
 			}
 		}
-		if made := f.Lookup(`select count(*)::text from issues where title = $1`, title); made != "0" {
-			t.Errorf("%s's refused creates left %s issues titled %q, want none", restricted, made, title)
+		if own := create(apitest.SightSeen); own.Code != http.StatusCreated {
+			t.Errorf("%s creates in SEEN, the project it lists: %d %s, want it created", restricted, own.Code, own.Body.String())
+		}
+		if made := f.Lookup(`select string_agg(project_key, ' ') from issues where title = $1`, title); made != apitest.SightSeen {
+			t.Errorf("%s's creates left issues in %q, want one in SEEN", restricted, made)
 		}
 	})
 

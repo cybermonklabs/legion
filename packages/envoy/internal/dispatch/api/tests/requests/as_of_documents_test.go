@@ -3,7 +3,6 @@
 package requests_test
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -59,6 +58,8 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 		{name: "the document's blocks under its issue", route: "GET /api/v1/issues/{key}/artifacts/{slug}/blocks", target: "/api/v1/issues/" + issue.Key + "/artifacts/" + notes.Slug + "/blocks"},
 		{name: "the document itself", route: "GET /api/v1/artifacts/{id}", target: "/api/v1/artifacts/" + notes.ID},
 		{name: "the document's first version", route: "GET /api/v1/artifacts/{id}/versions/{number}", target: "/api/v1/artifacts/" + notes.ID + "/versions/1"},
+		{name: "the document's first version at /api/v2", route: "GET /api/v2/artifacts/{id}/versions/{number}", target: "/api/v2/artifacts/" + notes.ID + "/versions/1"},
+		{name: "the document's first version at /api/v2 with its blocks", route: "GET /api/v2/artifacts/{id}/versions/{number}", target: "/api/v2/artifacts/" + notes.ID + "/versions/1?include=blocks"},
 		{name: "the /api/v2 document", route: "GET /api/v2/artifacts/{id}", target: "/api/v2/artifacts/" + notes.ID},
 		{name: "the /api/v2 document with its text", route: "GET /api/v2/artifacts/{id}", target: "/api/v2/artifacts/" + notes.ID + "?include=text"},
 		{name: "the /api/v2 document with its blocks", route: "GET /api/v2/artifacts/{id}", target: "/api/v2/artifacts/" + notes.ID + "?include=blocks", blocks: "/blocks"},
@@ -184,7 +185,7 @@ func TestAListWhoseMarkerChangedGivesItsIDAtACut(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "ASDL", "Lists read at a cut", "# Spec\n\nThe spec.\n")
 	notes := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", "Intro.\n\n- One.\n- Two.\n\n* Three.\n").Artifact
 	testserver.EditIssueDocument(t, handler, issue.Key, notes.Slug, []map[string]any{{"op": "insert", "after": "Intro.", "markdown": "- Added."}})
-	text := "/api/v1/artifacts/" + notes.ID + "/text?blocks=true"
+	text := "/api/v2/artifacts/" + notes.ID + "?include=text,blocks"
 	idsOf := func(what string, answer apitest.AsOfAnswer) map[string]string {
 		t.Helper()
 		var read documentkit.ArtifactTextForTest
@@ -446,7 +447,10 @@ func TestAPrivateProjectsDocumentsAreMissingAtEveryCutToAPersonItDoesNotList(t *
 	whilePrivate := apitest.DatabaseCut(t, rig.Database)
 	apitest.AwaitDatabasePast(t, rig.Database, whilePrivate.Time())
 	for when, cut := range map[string]asof.Cut{"while the project was public": whilePublic, "while the project was private": whilePrivate} {
-		for _, pattern := range []string{"/api/v2/artifacts/{id}", "/api/v2/issues/{key}/artifacts", "/api/v2/projects/{key}/artifacts"} {
+		for _, pattern := range []string{
+			"/api/v2/artifacts/{id}", "/api/v2/issues/{key}/artifacts", "/api/v2/projects/{key}/artifacts",
+			"/api/v2/artifacts/{id}/versions", "/api/v2/artifacts/{id}/versions/{number}",
+		} {
 			target := testserver.WithAsOf(t, rig.Private.Path(pattern), cut)
 			for person, want := range map[string]int{apitest.BrokerTestPerson: http.StatusOK, apitest.UnlistedPerson: http.StatusNotFound} {
 				answer := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, person)
@@ -480,7 +484,7 @@ func TestACopiedAskAtACutNamesItsSource(t *testing.T) {
 		apitest.AnswerDecisionBlock(t, handler, wave, "alice", []string{"Two"}, "", nil)
 		apitest.AwaitTextShows(t, handler, copied, "its answered source", apitest.Contains(`state="answered"`, `copied_from="`+wave+`"`), nil)
 		for document, want := range map[string]string{source: `#wave state="open"`, copied: `#wave state="open" copied_from="` + wave + `"`} {
-			then := apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v1/artifacts/"+document+"/text", cut), true)
+			then := apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v2/artifacts/"+document+"?include=text", cut), true)
 			asks := apitest.AskLines(apitest.DecodeBody[struct {
 				Asks []model.TextAsk `json:"asks"`
 			}](t, then).Asks)
@@ -515,7 +519,7 @@ func TestAMovedAskBlockStandsAtACutWhereItStoodThen(t *testing.T) {
 	}
 	shows := func(document, want string) {
 		t.Helper()
-		then := apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v1/artifacts/"+document+"/text", cut), true)
+		then := apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v2/artifacts/"+document+"?include=text", cut), true)
 		asks := apitest.AskLines(apitest.DecodeBody[struct {
 			Asks []model.TextAsk `json:"asks"`
 		}](t, then).Asks)
@@ -555,8 +559,8 @@ func TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue(t *testing.T) {
 	cut := apitest.DatabaseCut(t, database)
 	apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
 	want := map[string]string{
-		"/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text?blocks=true": `"asks":[{"block_id":"wave","state":"open"}]`,
-		"/api/v1/artifacts/" + copied + "/text?blocks=true":                  `"asks":[{"block_id":"wave","state":"open","copied_from":"` + wave + `"`,
+		"/api/v2/artifacts/" + issue.PrimaryArtifactID + "?include=text,blocks": `"asks":[{"block_id":"wave","state":"open"}]`,
+		"/api/v2/artifacts/" + copied + "?include=text,blocks":                  `"asks":[{"block_id":"wave","state":"open","copied_from":"` + wave + `"`,
 	}
 	read := func(target string) apitest.RowsRead {
 		t.Helper()
@@ -583,7 +587,7 @@ func TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue(t *testing.T) {
 				[]apitest.CutBulkStatement{
 					{Text: `alter table artifacts enable always trigger artifacts_scope_marks`, Arguments: nil},
 					{Text: `select issue_resolved_recompute(` + keys + `, false)`, Arguments: nil},
-					{Text: askedOnEachIssue, Arguments: []any{"OTHER", from}},
+					{Text: askedOnEachIssueOf, Arguments: []any{"OTHER", from, first, last}},
 				}))
 		}
 		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
@@ -591,6 +595,24 @@ func TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue(t *testing.T) {
 		}
 	})
 }
+
+// askedOnEachIssueOf is askedOnEachIssue on the issues numbered $3 to $4 alone: each batch asks on its own
+// issues, so the asks grow by a batch at a time, not by every issue written so far.
+const askedOnEachIssueOf = `
+	with ask as (
+		select gen_random_uuid() as id, i.key, $2::timestamptz + i.number * interval '1 microsecond' as at, '{"kind":"session","id":"another-agent"}'::jsonb as author
+		from issues i where i.project_key = $1 and i.number between $3 and $4
+	), opened as (
+		insert into asks (id, issue_key, author, question, created_at) select id, key, author, 'A question?', at from ask
+	), written as (
+		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		select key, (select coalesce(max(e.seq), 0) + 1 from events e where e.issue_key = key), 'ask.opened', author,
+			jsonb_build_object('id', id, 'issue_key', key, 'author', author, 'question', 'A question?', 'options', '[]'::jsonb, 'created_at', at, 'state', 'open'),
+			false, at
+		from ask
+		returning id, created_at
+	)
+	insert into event_delivery_state (id, published_at) select id, created_at from written`
 
 func TestARemovedDocumentIsAbsentAtACutBeforeItsRemoval(t *testing.T) {
 	t.Parallel()
@@ -608,6 +630,7 @@ func TestARemovedDocumentIsAbsentAtACutBeforeItsRemoval(t *testing.T) {
 		"/api/v1/issues/" + issue.Key + "/artifacts/" + scratch.Slug,
 		"/api/v1/issues/" + issue.Key + "/artifacts/" + scratch.Slug + "/blocks",
 		"/api/v2/artifacts/" + scratch.ID + "?include=text,blocks",
+		"/api/v2/artifacts/" + scratch.ID + "/versions/1",
 	}
 	testserver.SettleServed(t, served)
 	then := make([]apitest.AsOfAnswer, len(lists))
@@ -664,21 +687,26 @@ func TestAVersionMadeAfterTheCutIsNotFound(t *testing.T) {
 		return apitest.DecodeBody[apitest.UploadedArtifact](t, response).Artifact
 	}
 	data := uploadFile("The data as first sent.")
-	route := "GET /api/v1/artifacts/{id}/versions/{number}"
-	versions, files := "/api/v1/artifacts/"+notes.ID+"/versions/", "/api/v1/artifacts/"+data.ID+"/versions/"
 	type versionRead struct {
 		name    string
 		route   string
 		target  string
 		missing bool
 	}
-	reads := []versionRead{
-		{name: "the document's newest version", target: versions + "2"},
-		{name: "the document's newest version downloaded", target: versions + "2?download=true"},
-		{name: "the file's version", target: files + "1"},
-		{name: "a document version made after the cut", target: versions + "3", missing: true},
-		{name: "a document version made after the cut, downloaded", target: versions + "3?download=true", missing: true},
-		{name: "a file version made after the cut", target: files + "2", missing: true},
+	var reads []versionRead
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		route := "GET " + version + "/artifacts/{id}/versions/{number}"
+		versions, files := version+"/artifacts/"+notes.ID+"/versions/", version+"/artifacts/"+data.ID+"/versions/"
+		for _, read := range []versionRead{
+			{name: "the document's newest version", target: versions + "2"},
+			{name: "the document's newest version downloaded", target: versions + "2?download=true"},
+			{name: "the file's version", target: files + "1"},
+			{name: "a document version made after the cut", target: versions + "3", missing: true},
+			{name: "a document version made after the cut, downloaded", target: versions + "3?download=true", missing: true},
+			{name: "a file version made after the cut", target: files + "2", missing: true},
+		} {
+			reads = append(reads, versionRead{name: read.name + " at " + version, route: route, target: read.target, missing: read.missing})
+		}
 	}
 	for _, read := range []versionRead{
 		{name: "the document's newest version", target: notes.ID + "?version=2&include=text,blocks"},
@@ -714,7 +742,7 @@ func TestAVersionMadeAfterTheCutIsNotFound(t *testing.T) {
 				t.Fatalf("GET %s now: status=%d body=%s", read.target, now.Status, now.Body)
 			}
 			asOf := apitest.DocumentRead(t, handler, testserver.WithAsOf(t, read.target, cut))
-			comparison := testserver.AsOfComparison{Route: apptest.TableRoute(t, cmp.Or(read.route, route)), Cut: cut, World: &testserver.AsOfWorld{}}
+			comparison := testserver.AsOfComparison{Route: apptest.TableRoute(t, read.route), Cut: cut, World: &testserver.AsOfWorld{}}
 			for _, problem := range comparison.Problems(then[index], asOf) {
 				t.Errorf("%s: %s", read.target, problem)
 			}

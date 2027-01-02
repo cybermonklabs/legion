@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 
@@ -22,6 +23,9 @@ import (
 const (
 	askLimit = 2 * time.Second
 	askPause = 250 * time.Millisecond
+	// noteAsks is how often a note is asked for before the command believes that there is none. Each time a server
+	// taken at random answers, and that can be a leader that cannot open the note's storage block.
+	noteAsks = 5
 	// leadAsks is how often a server is asked to take a lead that it does not take. A server that is away
 	// hands the lead to any other, so each more ask is one more turn of the lead for nothing.
 	leadAsks = 5
@@ -38,14 +42,14 @@ var (
 
 // side is one set of the hub's servers, its record, and the operator's login there. It calls only what the
 // operator may: that holds no information of the mailboxes or of fan-out's bucket, so no call may ask for
-// it first. mover is the login that moves a lead, which can be the operator's. needs is how many servers the
-// check has to ask, which is 1 for a server that stands alone.
+// it first. mover is the login that moves a lead, which can be the operator's. alone is for the one server of a
+// hub that has no cluster.
 type side struct {
 	conn    *nats.Conn
 	mover   *nats.Conn
 	js      nats.JetStreamContext
 	servers []string
-	needs   int
+	alone   bool
 	sets    []topology.ServerSet
 	record  record
 }
@@ -76,6 +80,14 @@ func (h hub) close() {
 			s.mover.Close()
 		}
 	}
+}
+
+// needs is how many servers the check has to ask.
+func (s *side) needs() int {
+	if s.alone {
+		return 1
+	}
+	return hubServers
 }
 
 func (s *side) mayHold(stream string) bool {
@@ -119,16 +131,11 @@ func (s *side) note(ctx context.Context, slice int) (n note, found bool, err err
 	if n.subject, err = signkey.Subject(slice); err != nil {
 		return note{}, false, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
-	defer cancel()
-	stored, err := s.js.GetLastMsg("KV_"+native.FanoutBucket, n.subject, nats.DirectGet(), nats.Context(ctx))
-	if errors.Is(err, nats.ErrMsgNotFound) {
-		return note{}, false, nil
-	}
+	stored, err := s.newest(ctx, n.subject)
 	if err != nil {
 		return note{}, false, fmt.Errorf("it is unknown whether %s holds a note: %w", n.key, s.refusal(err))
 	}
-	if stored.Header.Get("KV-Operation") != "" {
+	if stored == nil || stored.Header.Get("KV-Operation") != "" {
 		return note{}, false, nil
 	}
 	if n.sign, err = native.DecodeFanoutSign(stored.Data); err != nil {
@@ -136,6 +143,43 @@ func (s *side) note(ctx context.Context, slice int) (n note, found bool, err err
 	}
 	n.revision, n.notedAt, n.answers = stored.Sequence, stored.Time, map[string]signkey.Answer{}
 	return n, true, nil
+}
+
+// newest gives the newest message on subject in the bucket of the notes, and nil where there is none. The
+// operator's login may read there only by a direct get, which any server answers, also one that is behind. So the
+// leader has to name the same number, which it does as it refuses a write that it can never take. That write is
+// empty, so nobody could take it for a note. A leader that cannot open the message's storage block answers as if
+// there were none, so no answer takes back a number that a server has shown.
+func (s *side) newest(ctx context.Context, subject string) (*nats.RawStreamMsg, error) {
+	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
+	defer cancel()
+	var newest *nats.RawStreamMsg
+	var number uint64
+	var unconfirmed error
+	for {
+		for range noteAsks {
+			shown, err := s.js.GetLastMsg("KV_"+native.FanoutBucket, subject, nats.DirectGet(), nats.Context(ctx))
+			if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
+				return nil, cmp.Or(unconfirmed, err)
+			}
+			if shown != nil && shown.Sequence > number {
+				newest, number = shown, shown.Sequence
+			}
+			if number != 0 {
+				break
+			}
+		}
+		_, err := s.js.PublishMsg(nats.NewMsg(subject), nats.ExpectLastSequencePerSubject(math.MaxInt64), nats.Context(ctx))
+		if bus.NamedLastSequence(err) == number && (number != 0 || bus.WrongLastSequenceAtZero(err)) {
+			return newest, nil
+		}
+		if unconfirmed == nil || ctx.Err() == nil {
+			unconfirmed = fmt.Errorf("the highest number that a server shows is %d, and the leader does not confirm it: %w", number, err)
+		}
+		if clock.Real().Sleep(ctx, askPause) != nil {
+			return nil, unconfirmed
+		}
+	}
 }
 
 // end ends n on the revision at which it was read, so that a note written since stays. Where the answer
@@ -164,40 +208,53 @@ func (h hub) end(ctx context.Context, n note) error {
 	return bucket.refusal(err)
 }
 
-// identities gives what shows the present identities of the log and of the mailboxes, and the hub's time.
-func (h hub) identities(ctx context.Context) (signkey.Identities, hubClock, error) {
+// told is what the hub says of itself: what shows the present identities of the log and of the mailboxes, its
+// time, and the servers that hold the log. The operator may not ask which ones hold the mailboxes.
+type told struct {
+	present    signkey.Identities
+	clock      hubClock
+	logHolders []string
+}
+
+func (h hub) identities(ctx context.Context) (t told, err error) {
 	log, err := h.of(bus.Stream)
 	if err != nil {
-		return signkey.Identities{}, hubClock{}, err
+		return told{}, err
 	}
 	mail, err := h.of(native.MailboxStream)
 	if err != nil {
-		return signkey.Identities{}, hubClock{}, err
+		return told{}, err
 	}
 	var info jetstream.StreamInfo
 	if err := log.ask(ctx, "STREAM.INFO."+bus.Stream, nil, &info); err != nil {
-		return signkey.Identities{}, hubClock{}, fmt.Errorf("read the log's identity: %w", err)
+		return told{}, fmt.Errorf("read the log's identity: %w", err)
 	}
-	told := hubClock{told: info.TimeStamp, heard: time.Now()}
+	t.clock = hubClock{told: info.TimeStamp, heard: time.Now()}
 	if err := bus.AnsweredByLeader(info.Cluster, info.Config.Replicas); err != nil {
-		return signkey.Identities{}, hubClock{}, fmt.Errorf("read the log's identity: %w", err)
+		return told{}, fmt.Errorf("read the log's identity: %w", err)
 	}
-	present := signkey.Identities{LogStream: info.Config.Metadata[bus.StreamIDMetadataKey]}
-	if present.LogStream == "" || told.told.IsZero() {
-		return signkey.Identities{}, hubClock{}, errors.New("read the log's identity: the log's leader names no identity or no time")
+	if info.Cluster != nil {
+		t.logHolders = append(t.logHolders, info.Cluster.Leader)
+		for _, peer := range info.Cluster.Replicas {
+			t.logHolders = append(t.logHolders, peer.Name)
+		}
+	}
+	t.present.LogStream = info.Config.Metadata[bus.StreamIDMetadataKey]
+	if t.present.LogStream == "" || t.clock.told.IsZero() {
+		return told{}, errors.New("read the log's identity: the log's leader names no identity or no time")
 	}
 	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
 	defer cancel()
 	newest, err := mail.js.GetLastMsg(native.MailboxStream, native.SessionMailboxPrefix+">", nats.Context(ctx))
 	if errors.Is(err, nats.ErrMsgNotFound) {
-		return present, told, nil
+		return t, nil
 	}
 	if err != nil {
-		return signkey.Identities{}, hubClock{}, fmt.Errorf("read the newest session copy: %w", mail.refusal(err))
+		return told{}, fmt.Errorf("read the newest session copy: %w", mail.refusal(err))
 	}
-	present.LogID, present.MailboxID = newest.Header.Get(native.HeaderLogID), newest.Header.Get(native.HeaderMailboxID)
-	present.CopiedAt = newest.Time
-	return present, told, nil
+	t.present.LogID, t.present.MailboxID = newest.Header.Get(native.HeaderLogID), newest.Header.Get(native.HeaderMailboxID)
+	t.present.CopiedAt = newest.Time
+	return t, nil
 }
 
 // term is the time for which a server provably leads a stream.
@@ -243,7 +300,7 @@ func (s *side) lead(ctx context.Context, stream, server string) (*term, error) {
 // alone refuses every hand-over and is the only one that answers on its connections, so there the name of the
 // connection's server says it.
 func (s *side) leads(ctx context.Context, stream, server string) (bool, error) {
-	if s.needs == 1 {
+	if s.alone {
 		if connected := s.conn.ConnectedServerName(); connected != server {
 			return false, fmt.Errorf("%w, but to %s", errElsewhere, cmp.Or(connected, "none"))
 		}

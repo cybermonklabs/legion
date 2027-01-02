@@ -14,13 +14,13 @@ go_test(
     data = glob(
         ["testdata/**"],
         allow_empty = True,
-    ) + API_DATA + ["//packages/daemon/internal/dispatch:api_calls_test.go"],  # keep
+    ) + API_DATA + ["//packages/daemon/internal/dispatch:testdata/call-routes.json"],  # keep
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
     glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 2,  # keep
+    shards = 4,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "git",
@@ -28,15 +28,15 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
+        "//packages/envoy/cipherfake",
         "//packages/envoy/cipheroauth",
-        "//packages/envoy/ciphertest",
         "//packages/envoy/ciphertoken",
-        "//packages/envoy/ciphertoken/ciphertokentest",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/envoybus/envoybustest",
+        "//packages/envoy/frameprojects",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
@@ -46,6 +46,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/access",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/apitest/routedrives",
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/conversations",
         "//packages/envoy/internal/dispatch/api/core",
@@ -82,7 +83,6 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest",
         "//packages/envoy/internal/dispatch/graphstore",
-        "//packages/envoy/internal/dispatch/httpanswer",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/legiontest",
         "//packages/envoy/internal/dispatch/mergewindow",
@@ -111,13 +111,14 @@ go_test(
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
         "//packages/envoy/internal/dispatch/workflowstore",
-        "//packages/envoy/internal/frameprojects",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerservertest",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/roundtrip",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/webhooktest",

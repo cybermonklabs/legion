@@ -16,6 +16,11 @@ func OperatorHeldShared() []string {
 // caller's, so a test can give a phase a row it does not hold.
 var OperatorGrant = operatorGrant
 
+// NewDispatchRightsBetween is newDispatchRights, so a test can compare two grants that no release has.
+func (r *ProgramRecords) NewDispatchRightsBetween(older, newer Permissions) []DispatchRight {
+	return r.newDispatchRights(older, newer)
+}
+
 // KeepsSourceDenies is keepsSourceDenies, so a test can hand it a scoped grant that carries a
 // deny WithinProjects never adds itself.
 var KeepsSourceDenies = keepsSourceDenies

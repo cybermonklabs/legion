@@ -39,6 +39,10 @@ var questionMapAccessOnlyTables = []string{
 	"projects",
 }
 
+var questionMapBaseOnlyTables = []string{
+	"messages",
+}
+
 type revQueryer interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
@@ -154,7 +158,7 @@ func seedGraphNode(t *testing.T, ctx context.Context, q revQueryer, kind, id, vi
 	t.Helper()
 	execSQL(t, ctx, q, "insert graph_nodes "+kind+"/"+id, `
 		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		values ($1, $2, $1, $3, 'live', now(), $4::jsonb, 0)
+		values ($1, $2, case $1 when 'artifact' then 'document' else $1 end, $3, 'live', now(), $4::jsonb, 0)
 	`, kind, id, visibility, madeBy)
 }
 
@@ -1092,6 +1096,10 @@ func TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch(t *testing.T) 
 	for _, name := range questionMapAccessOnlyTables {
 		accessOnly[name] = true
 	}
+	baseOnly := map[string]bool{}
+	for _, name := range questionMapBaseOnlyTables {
+		baseOnly[name] = true
+	}
 
 	for _, tbl := range slices.Sorted(maps.Keys(readTables)) {
 		if revSet[tbl] {
@@ -1102,13 +1110,18 @@ func TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch(t *testing.T) 
 		}
 	}
 	for _, tbl := range slices.Sorted(maps.Keys(watchedTables)) {
-		if !readTables[tbl] && !accessOnly[tbl] {
-			t.Errorf("a trigger that moves a question-map revision watches %q, which no map/scope statement reads and is not in %v", tbl, questionMapAccessOnlyTables)
+		if !readTables[tbl] && !accessOnly[tbl] && !baseOnly[tbl] {
+			t.Errorf("a trigger that moves a question-map revision watches %q, which no map/scope statement reads and is not in %v or %v", tbl, questionMapAccessOnlyTables, questionMapBaseOnlyTables)
 		}
 	}
 	for _, tbl := range questionMapAccessOnlyTables {
 		if !watchedTables[tbl] {
 			t.Errorf("access-rule table %q carries no trigger that moves a question-map revision", tbl)
+		}
+	}
+	for _, tbl := range questionMapBaseOnlyTables {
+		if !watchedTables[tbl] {
+			t.Errorf("table %q, which a base build's map statements read, carries no trigger that moves a question-map revision", tbl)
 		}
 	}
 }

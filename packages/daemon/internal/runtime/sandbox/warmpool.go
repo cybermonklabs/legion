@@ -230,15 +230,17 @@ func (r *Runtime) warmPoolSize(repo ghrepo.Repository) int {
 }
 
 // guestLaunch is the launch a warm pod of repo named name is built from (launch.pool): an issue
-// pod's kind in the microVM with the virtual block, for repo and no issue, with every issue role
-// and no plan's slot.
+// pod's kind in the microVM with the virtual block, for repo and no issue, with every issue role,
+// the free places and no plan's slot.
 func (r *Runtime) guestLaunch(repo ghrepo.Repository, name string) launch {
 	v := r.sandboxConfig.Virtual
-	return launch{
+	l := launch{
 		spec: runtime.SpawnSpec{Repository: repo}, name: name, kind: issuePod{},
-		microVM: r.sandboxConfig.MicroVM, virtual: v, roles: issuePod{}.roles(r.issueRoles),
+		microVM: r.sandboxConfig.MicroVM, virtual: v, roles: slices.Clone(issuePod{}.roles(r.issueRoles)), agentRoles: map[claim.Agent]claim.Role{},
 		gitCacheURL: gitCacheRepository(v.GitCache, repo), gh: r.tools.GH, pool: true,
 	}
+	r.addFreePlaces(&l, nil)
+	return l
 }
 
 // guestManifest is the Sandbox of the warm pod of repo named name, Suspended until its pool Secret
@@ -454,7 +456,7 @@ func (r *Runtime) adopts(l launch) bool {
 	_, issue := l.kind.(issuePod)
 	return issue && l.virtual != nil && l.microVM != nil && !l.spec.KeepIssueVolume && r.warmPoolSize(l.spec.Repository) > 0 &&
 		len(l.spec.Issue) <= maxNameLength && l.name == SandboxName(l.spec.Claim) &&
-		slices.Equal(l.roles, issuePod{}.roles(r.issueRoles))
+		slices.Equal(l.roles, r.guestLaunch(l.spec.Repository, l.name).roles)
 }
 
 // readyGuests are the warm pods of repo an issue may adopt now, in name order: no issue has
@@ -752,7 +754,7 @@ func (r *Runtime) completeAdoption(ctx context.Context, l *launch, s *sandbox, p
 		if err := r.writeLauncherSecrets(ctx, s, l); err != nil {
 			return fmt.Errorf("write its launcher secrets: %w", err)
 		}
-		if err := r.bindLauncherSecrets(ctx, s, l.roles, string(pod.UID)); err != nil {
+		if err := r.bindLauncherSecrets(ctx, s, l.roles, l.launcherSecrets, string(pod.UID)); err != nil {
 			return fmt.Errorf("bind its role launchers to the warm pod: %w", err)
 		}
 	}

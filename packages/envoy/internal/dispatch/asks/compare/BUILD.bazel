@@ -10,7 +10,10 @@ go_library(
         "tie.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/asks/compare",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/contracts",
@@ -18,6 +21,7 @@ go_library(
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/credentialtext",
+        "//packages/envoy/internal/dispatch/issues",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",

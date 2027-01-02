@@ -45,6 +45,26 @@ describe("the broker's refusals as it writes them", () => {
     }
   );
 
+  const googleTimes = corpus.filter((text) =>
+    text.includes("The subject token was refused: the Google token")
+  );
+  test("the corpus holds refusals of a Google token's times", () => {
+    expect(googleTimes.length).toBeGreaterThan(0);
+  });
+  test.each(googleTimes)("%p prints whole for an actor token too", (description) => {
+    const actor = description.replace("The subject token", "The actor token");
+    expect(isKnownBrokerRefusal(actor, sent)).toBe(true);
+  });
+
+  test("a token in place of a Google token's lifetime is withheld", () => {
+    const lived = sentAs("from its issue, and Google issues tokens for 1h0m0s at most.");
+    const token = randomBytes(20).toString("hex");
+    for (const echoed of [lived.replace("1h35m0s", token), lived.replace("1h0m0s", token)]) {
+      expect(echoed).toContain(token);
+      expect(isKnownBrokerRefusal(echoed, sent)).toBe(false);
+    }
+  });
+
   test("an earlier broker's held-name refusal prints whole", () => {
     const current = sentAs(
       "belongs to another identity: the one the broker's configuration fixes it for. Ask under a name of your own."
@@ -58,6 +78,14 @@ describe("the broker's refusals as it writes them", () => {
     expect(new BrokerRefusedError(400, "invalid_grant", earlier, "probe", sent).said).toBe(earlier);
     const token = randomBytes(20).toString("hex");
     expect(isKnownBrokerRefusal(earlier.replaceAll(sent.session, token), sent)).toBe(false);
+  });
+
+  test("a private project's refusal with a token in its slot is withheld", () => {
+    const refusal = sentAs("set AGENT_SECRETS_PROJECTS to a public project this session works on.");
+    const token = `A${randomBytes(20).toString("hex").toUpperCase()}`;
+    const echoed = refusal.replace("the private project DSP,", `the private project ${token},`);
+    expect(echoed).not.toBe(refusal);
+    expect(isKnownBrokerRefusal(echoed, sent)).toBe(false);
   });
 
   const LIBRARY =

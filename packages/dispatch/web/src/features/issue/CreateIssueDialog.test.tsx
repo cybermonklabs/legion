@@ -1,4 +1,5 @@
 import { beforeAll, expect, jest, mock, spyOn, test } from "bun:test";
+import type { CreateIssueInput, Issue, Project } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the dialog form's own submit, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -6,7 +7,6 @@ import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-
 import { disarm } from "../../__tests__/armed-press";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { pressHeld } from "../../__tests__/held-press";
@@ -15,10 +15,9 @@ import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, type WriteBounds } from "../../api/client";
-import type { CreateIssueInput, Issue, Project } from "../../api/types";
 import { pressIsArmedOwn } from "../../components/focus-place";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { CreateIssueDialog } from "./CreateIssueDialog";
 
@@ -704,7 +703,7 @@ test("Create anyway refused by a cleared title keeps focus, sends nothing and sa
 test("a create the reader stopped says Retry asks again under its key, not that it failed", async () => {
   jest.useFakeTimers();
   const view = renderDialog(userOnFakeClock(), () =>
-    Promise.reject(new NetworkError("/api/v1/issues", new TypeError("Failed to fetch")))
+    Promise.reject(new NetworkError("/api/v2/issues", new TypeError("Failed to fetch")))
   );
   try {
     await projectPicked();
@@ -728,12 +727,12 @@ test("a create the reader stopped says Retry asks again under its key, not that 
 test("a create in doubt gives Dispatch's last answer, and offers no Retry once Dispatch has refused it for good", async () => {
   jest.useFakeTimers();
   const endings = [
-    new NetworkError("/api/v1/issues", new TypeError("Failed to fetch")),
+    new NetworkError("/api/v2/issues", new TypeError("Failed to fetch")),
     refusedBeforeKey(),
     new ApiError(413, { code: "CAP_EXCEEDED", error: "the spec is too large" }),
   ];
   const view = renderDialog(userOnFakeClock(), async (_input, bounds) => {
-    bounds.sent?.({ method: "POST", path: "/api/v1/issues" });
+    bounds.sent?.({ method: "POST", path: "/api/v2/issues" });
     throw endings.shift();
   });
   const unsure = "Dispatch has not confirmed the new issue: it may have been made.";
@@ -765,7 +764,7 @@ test("a possible duplicate after a doubt says both, also while Create anyway is 
   const duplicate = "This looks like CORE-7 Flaky create.";
   const forced = Promise.withResolvers<Issue>();
   const answers = [
-    () => Promise.reject(new NetworkError("/api/v1/issues", new TypeError("Failed to fetch"))),
+    () => Promise.reject(new NetworkError("/api/v2/issues", new TypeError("Failed to fetch"))),
     () => Promise.reject(refusedBeforeKey()),
     () => Promise.reject(new ApiError(409, { code: "POSSIBLE_DUPLICATE", error: duplicate })),
     () => forced.promise,
@@ -773,7 +772,7 @@ test("a possible duplicate after a doubt says both, also while Create anyway is 
   const sent: CreateIssueInput[] = [];
   const view = renderDialog(userOnFakeClock(), (input, bounds) => {
     sent.push(input);
-    bounds.sent?.({ method: "POST", path: "/api/v1/issues" });
+    bounds.sent?.({ method: "POST", path: "/api/v2/issues" });
     return answers.shift()?.() ?? Promise.reject(new Error("one create too many"));
   });
   const unsure = "Dispatch has not confirmed the new issue: it may have been made.";

@@ -119,7 +119,10 @@ export interface LegionDaemonClient {
     readonly signal?: AbortSignal;
   }) => Promise<number | undefined>;
   readonly register: (input: RegisterInput, signal?: AbortSignal) => Promise<LegionRegistration>;
-  readonly registerController: (input: RegisterInput) => Promise<LegionControllerRegistration>;
+  readonly registerController: (
+    input: RegisterInput,
+    signal?: AbortSignal
+  ) => Promise<LegionControllerRegistration>;
   readonly ready: (input: ReadyInput, options?: { readonly signal?: AbortSignal }) => Promise<void>;
   readonly readyForUpdate: (input: ReadyForUpdateInput) => Promise<void>;
   readonly declareWait: (
@@ -238,15 +241,6 @@ export class LegionDaemonApiError extends Error {
     );
     this.name = "LegionDaemonApiError";
   }
-}
-
-export function routeNotServed(error: unknown): boolean {
-  return (
-    error instanceof LegionDaemonApiError &&
-    error.status === 404 &&
-    error.code === undefined &&
-    error.refusalShape
-  );
 }
 
 function retiredClaimRefusal(error: unknown): boolean {
@@ -569,6 +563,9 @@ export function createLegionDaemonClient(
     const registering = path === "/legion/v1/claims/register";
     let response: Response;
     try {
+      // arch: sends id=agent-daemon-claims in="Agents (their plugins and worker shim)" to="Legion daemon" via="HTTP or HTTPS" crosses="Startup and readiness, activity, and turn outcomes" direction="two-way" when="LEGION_DAEMON_URL"
+      // arch: sends id=agent-daemon-tasks in="Agents (their plugins and worker shim)" to="Legion daemon" via="HTTP or HTTPS" crosses="Tasks owed to the claim and updates on what the agent is waiting for" direction="two-way" when="LEGION_DAEMON_URL"
+      // arch: sends id=agent-daemon-control in="Agents (their plugins and worker shim)" to="Legion daemon" via="HTTP or HTTPS" crosses="Issue state, scoped action grants, handoffs, sign-offs, and role control" direction="two-way" when="LEGION_DAEMON_URL"
       response = await fetchFn(`${endpoint}${path}${query}`, {
         method,
         headers: {
@@ -709,8 +706,8 @@ export function createLegionDaemonClient(
       (await call("GET", "/healthz", undefined, reading?.signal)).daemonContract,
     register: (input, signal) =>
       read("POST", "/legion/v1/claims/register", LegionRegisterResponse, input, signal),
-    registerController: (input) =>
-      read("POST", "/legion/v1/claims/register", LegionControllerRegisterResponse, input),
+    registerController: (input, signal) =>
+      read("POST", "/legion/v1/claims/register", LegionControllerRegisterResponse, input, signal),
     ready: (input, options) => acknowledge("/legion/v1/claims/ready", input, options?.signal),
     readyForUpdate: (input) => acknowledge("/legion/v1/claims/ready-for-update", input),
     exit: (input) => acknowledge("/legion/v1/claims/exit", input),

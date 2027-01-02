@@ -96,7 +96,7 @@ func writeProfileRefusal(w http.ResponseWriter, err error) bool {
 
 // projectAccessUnavailable is the one sentence a session reads for a 503
 // PROJECT_ACCESS_UNAVAILABLE. It names no project: what the K3 client answered names the tag's
-// project key ("dispatch answered /api/v2/projects/PRIV/membership 503"), and the broker names no
+// project key ("dispatch answered /api/internal/projects/PRIV/membership 503"), and the broker names no
 // project to a session, so that text goes to the broker's log alone
 // (writeProjectAccessUnavailable).
 const projectAccessUnavailable = "the broker could not ask Dispatch about the project of a requested secret, so nothing was decided or released; ask again once Dispatch answers"
@@ -298,6 +298,8 @@ type createRequestResponse struct {
 // counted cancelled, as a release is.
 func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal requests.SessionPrincipal) {
 	var body createRequestBody
+	// arch: receives id=agent-broker-access at="Secrets broker"
+	// arch: receives id=dispatch-broker-github at="Secrets broker"
 	if !readJSON(w, r, &body, "INVALID_REQUEST") {
 		return
 	}
@@ -793,7 +795,7 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, principal r
 		return
 	}
 	call := requests.ReleaseCall{Command: body.Command, Reason: body.Reason,
-		CheckedAt: answer.FromContext(r.Context()).Arrived(s.clock), Recheck: s.recheckHold}
+		Checked: &requests.CallerCheck{Began: answer.FromContext(r.Context()).Arrived(s.clock), Again: s.recheckHold}}
 	var release requests.Release
 	var err error
 	var held heldAgain

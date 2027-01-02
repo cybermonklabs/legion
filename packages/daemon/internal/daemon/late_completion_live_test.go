@@ -352,7 +352,6 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 		r.rt.daemonURL = r.countCompletionArrivals(r.cfg.DaemonURL)
 	}
 	r.rt.dispatchURL, r.rt.dispatchTokenFile = r.cfg.DispatchURL, ""
-	r.dispatch.acceptProofsAt(r.cfg.DispatchURL)
 	r.rt.environment = append(r.rt.environment, sharedScratchBroker().withDaemonIdentity([]string{"DISPATCH_TOKEN_BROKER=1"})...)
 	r.rt.overlays = func(token claim.Token) []string {
 		token = r.drivenToken(token)
@@ -417,11 +416,11 @@ func (r *lateCompletionLive) setUpDispatch() {
 	var created struct {
 		Key string `json:"key"`
 	}
-	r.dispatch.user(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": r.title}, http.StatusCreated, &created)
+	r.dispatch.user(http.MethodPost, "/api/v2/issues", map[string]any{"project": r.cfg.Project, "title": r.title, "force": true}, http.StatusCreated, &created)
 	if created.Key == "" {
 		t.Fatalf("Dispatch created the issue %q with no key", r.title)
 	}
-	r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, nil)
+	r.dispatch.user(http.MethodPatch, "/api/v2/issues/"+created.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, nil)
 	r.key = created.Key
 }
 

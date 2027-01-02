@@ -2,6 +2,7 @@ package projectrepos_test
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
+	"github.com/sjawhar/envoy/internal/cipher/dispatchread/dispatchreadtest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/projectrepos"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -49,6 +51,25 @@ func TestProjectRepositoriesClientReadsDispatchsList(t *testing.T) {
 	}
 }
 
+func TestTheBrokersProjectRepositoriesClientReadsThisRoute(t *testing.T) {
+	reader := projectrepos.New(dispatchreadtest.Recorded(t, "dispatch-answers.json"), projectaccesstest.StaticAccount("fixture-reader-token"), nil)
+
+	got, err := reader.Repositories(t.Context(), "PRIV")
+	if want := []string{"acme/gadgets", "acme/widgets", "other/thing"}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("the client read PRIV's repositories as %q, %v; want %q", got, err, want)
+	}
+	if got, err := reader.Repositories(t.Context(), "EMPTY"); err != nil || got == nil || len(got) != 0 {
+		t.Errorf("the client read EMPTY's repositories as %#v, %v; want an empty list that is not nil", got, err)
+	}
+	if got, err := reader.Repositories(t.Context(), "GONE"); err == nil || got != nil || !strings.Contains(err.Error(), fmt.Sprint(http.StatusNotFound)) {
+		t.Errorf("the client read a project Dispatch does not hold as %q, %v; want an error naming the 404", got, err)
+	}
+	unlisted := projectrepos.New(dispatchreadtest.Recorded(t, "unlisted-service-answer.json"), projectaccesstest.StaticAccount("fixture-unlisted-token"), nil)
+	if got, err := unlisted.Repositories(t.Context(), "PRIV"); !errors.Is(err, dispatchread.ErrBrokerRefused) || got != nil {
+		t.Errorf("an unlisted subject's client read PRIV's repositories as %q, %v; want dispatchread.ErrBrokerRefused", got, err)
+	}
+}
+
 func TestProjectRepositoriesClientAsksDispatchEveryTime(t *testing.T) {
 	server := standIn(t)
 	client := clientOf(server)
@@ -76,7 +97,10 @@ func TestProjectRepositoriesClientRefusesWhatIsNoWholeAnswer(t *testing.T) {
 	}{
 		{"Dispatch's 503", http.StatusServiceUnavailable, `{"code":"REPOSITORIES_UNRESOLVED","error":"too deep"}`},
 		{"a project Dispatch does not hold", http.StatusNotFound, `{"code":"PROJECT_NOT_FOUND","error":"no such project"}`},
-		{"a Dispatch that serves no such route", http.StatusNotFound, "404 page not found\n"},
+		{"a Dispatch that serves no such route", http.StatusNotFound, `{"code":"NO_ROUTE","error":"no route for GET /api/internal/projects/PRIV/repositories"}`},
+		{"an older Dispatch that serves no such route", http.StatusNotFound, `{"code":"NOT_FOUND","error":"no route for GET /api/internal/projects/PRIV/repositories"}`},
+		{"a router's 404 with no code", http.StatusNotFound, "404 page not found\n"},
+		{"a question Dispatch does not take", http.StatusBadRequest, `{"code":"INVALID_INPUT","input":"key","error":"no project key"}`},
 		{"Dispatch refusing the broker's token", http.StatusForbidden, `{"code":"FORBIDDEN","error":"not an access account"}`},
 		{"a body that is no JSON", http.StatusOK, `{"project":"PRIV","repositories":["acme/pub"`},
 		{"a body that is no object", http.StatusOK, `["acme/pub"]`},

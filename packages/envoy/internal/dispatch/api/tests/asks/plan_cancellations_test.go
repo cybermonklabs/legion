@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -452,7 +453,7 @@ func TestTaskPlanCancellationNotifiesOnlyTheCancelledLaunch(t *testing.T) {
 	countNotices := func() int {
 		t.Helper()
 		var count int
-		if err := f.Database.Pool.QueryRow(t.Context(), `select count(*) from messages where strpos(body, $1) <> 0`, reason).Scan(&count); err != nil {
+		if err := f.Database.Pool.QueryRow(t.Context(), `select count(*) from comments where strpos(body, $1) <> 0`, reason).Scan(&count); err != nil {
 			t.Fatal(err)
 		}
 		return count
@@ -510,18 +511,18 @@ func TestTaskPlanCancellationNotifiesOnlyTheCancelledLaunch(t *testing.T) {
 	var messageID, target string
 	var original, cause, noticeEvent int64
 	if err := f.Database.Pool.QueryRow(t.Context(), `
-		select m.id::text, m.target, g.source_event, e.id, a.event_id
-		from messages m
-		join graph_nodes g on g.kind = 'message' and g.id = m.id::text
-		join events e on e.type = 'message.created' and e.payload->>'id' = m.id::text
+		select c.id::text, 'session:' || c.direct_session_id, g.source_event, e.id, a.event_id
+		from comments c
+		join graph_nodes g on g.kind = 'comment' and g.id = c.id::text
+		join events e on e.type = 'comment.created' and e.payload->>'id' = c.id::text
 		cross join workflow_plan_cancellation_answers a
-		where a.plan_id = $1 and a.plan_version = 0 and m.issue_key is null and strpos(m.body, $2) <> 0
+		where a.plan_id = $1 and a.plan_version = 0 and c.issue_key is null and strpos(c.body, $2) <> 0
 	`, plan, reason).Scan(&messageID, &target, &cause, &noticeEvent, &original); err != nil || original <= 0 || cause != original ||
 		target != "session:"+reviewer.Token {
 		t.Fatalf("notice = %s to %s, caused by event %d, want reviewer %s and cancellation event %d: %v",
 			messageID, target, cause, reviewer.Token, original, err)
 	}
-	if parties, err := graphstore.History(t.Context(), f.Database.Pool, graphstore.KindMessage, messageID, graphstore.AttributeParties); err != nil ||
+	if parties, err := graphstore.History(t.Context(), f.Database.Pool, graphstore.KindComment, messageID, graphstore.AttributeParties); err != nil ||
 		len(parties) != 1 || parties[0].ToID != target || parties[0].SourceEvent != original {
 		t.Errorf("the notice's node states the parties %+v (%v), want %s once, caused by event %d", parties, err, target, original)
 	}
@@ -586,7 +587,7 @@ func TestRestoredTaskKeepsItsCancellationReason(t *testing.T) {
 				t.Helper()
 				var ids []string
 				if err := f.Database.Pool.QueryRow(t.Context(), `select array(
-					select id::text from messages where strpos(body, $1) > 0 or strpos(body, $2) > 0)`, reasonA, reasonB).Scan(&ids); err != nil {
+					select id::text from comments where strpos(body, $1) > 0 or strpos(body, $2) > 0)`, reasonA, reasonB).Scan(&ids); err != nil {
 					t.Fatal(err)
 				}
 				return ids
@@ -679,12 +680,12 @@ func TestRestoredTaskKeepsItsCancellationReason(t *testing.T) {
 // half of the stale write: an earlier version answers the newer empty selection unchanged, and the
 // daemon refuses that mismatch with 409 (TestRegisterPlanNamesTheTasksItsVersionAdds).
 func TestOnlyThePlanHolderCancelsTheLastTaskAndAnEarlierVersionKeepsTheEmptySelection(t *testing.T) {
-	t.Parallel()
+	t.Cleanup(pmdoc.CreateStagedForTest())
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.ServeRepositoryRead(apitest.DispositionRepo)
 	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), apitest.DispositionRepo)
 	doc := testserver.CreateIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md",
-		":::plan_task{#work}\nImplement the obsolete guard.\n:::\n")
+		":::plan_task{#work role=\"implementer\"}\nImplement the obsolete guard.\n:::\n")
 	testserver.UploadIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md", "No task is left.\n")
 	testserver.AwaitSettled(t, rig.Database, doc.ID)
 	origin := mergewindowtest.NewOrigin(t)
@@ -987,7 +988,8 @@ func TestAPlanVersionStartsItsAddedAndChangedTasksAndLeavesRunningAttemptsAlone(
 		}
 	}
 	var notices int
-	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from messages where target = any($1)`,
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		select count(*) from comments c join comment_mentions m on m.comment_id = c.id where m.target = any($1)`,
 		[]string{"session:" + running["a"].Token, "session:" + running["unrelated"].Token}).Scan(&notices); err != nil || notices != 0 {
 		t.Fatalf("the running workers received %d messages (%v), want none", notices, err)
 	}

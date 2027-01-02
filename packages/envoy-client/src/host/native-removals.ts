@@ -1,5 +1,6 @@
 import { topicForms } from "@legion/contracts";
 import { noLongerFollowed } from "./followed-topics";
+import { bound } from "./record-delivery";
 import type { Binding, RecordView } from "./records";
 import type { TopicChange } from "./records-native";
 import {
@@ -16,9 +17,10 @@ export type NativeRemovalHost = Pick<
   RemovalHost,
   | "dispatch"
   | "followed"
+  | "followsBack"
   | "inTurn"
   | "isFollowed"
-  | "isFollowedAfter"
+  | "lastAskAt"
   | "log"
   | "takeOut"
   | "turns"
@@ -55,6 +57,9 @@ export function createNativeRemovals(
   return createRemovals(
     {
       ...host,
+      get followsBack() {
+        return host.followsBack && bound(host.followsBack, signal);
+      },
       sessionID: binding.sessionId,
       now,
       pause,
@@ -65,25 +70,20 @@ export function createNativeRemovals(
       claim: (request, isKept = () => false) =>
         inOrder(async () => {
           const before = await view();
-          let made: readonly TopicChange[] = [];
           const removal = await claimIn(
             records,
             request,
             savedFollows(before).state,
             undefined,
             isKept,
-            (topics) => {
-              made = listedIn(before, topics).map((topic) => ({
-                id: newId(),
-                topic,
-                kind: "unfollow",
-              }));
-              return made;
-            }
+            (topics) =>
+              listedIn(before, topics).map((topic) => ({ id: newId(), topic, kind: "unfollow" }))
           );
           const { changes } = (await view()).native;
+          const newest = new Map([...changes.values()].map((change) => [change.topic, change]));
+          const waiting = removal.topics.flatMap((topic) => newest.get(topic) ?? []);
           for (const topic of removal.topics) asked.add(topic);
-          handOn(made.filter(({ id }) => changes.has(id)));
+          handOn(waiting.filter(({ kind }) => kind === "unfollow"));
           return removal;
         }),
       async unfollow(topics) {

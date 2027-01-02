@@ -1,3 +1,4 @@
+import type { CheckBasis, CheckBlock, CheckResult, ResultCommitStands } from "@legion/contracts";
 import {
   derivedResult,
   mergedPullRequestsWords,
@@ -5,22 +6,18 @@ import {
   subjectPlace,
   subjectStateWords,
 } from "@legion/contracts/check-results-words";
-import { Button } from "@legion/design/ui";
+import { Button, ChipText, type ChipTextProps } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
-
 import { checkHistoryQuery, standingResultsQuery } from "../../api/queries";
-import type { CheckBasis, CheckBlock, CheckResult, ResultCommitStands } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { Timestamp } from "../../components/list/age";
-import { pillClassName, pillShapeClassName } from "../../components/Pill";
-import { successText, textMutedOnCanvas } from "../../theme/classes";
+import { QueryError } from "../../components/QueryError";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   card,
   dangerText,
-  surfaceMutedBg,
   textMutedOnSurface,
-  textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
@@ -33,6 +30,7 @@ import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { AgentName } from "../refs/AgentName";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
+import { useReadFailure } from "../refs/reference-target";
 import type { ItemReference } from "../refs/routes";
 
 const PASS_STANDS_LABELS: Record<CheckBlock["pass_stands"]["answer"], string> = {
@@ -41,10 +39,10 @@ const PASS_STANDS_LABELS: Record<CheckBlock["pass_stands"]["answer"], string> = 
   yes: "A pass stands",
 };
 
-const PASS_STANDS_TEXT: Record<CheckBlock["pass_stands"]["answer"], string> = {
-  no: dangerText,
-  unknown: textMutedOnSurfaceMuted,
-  yes: successText,
+const PASS_STANDS_TONES: Record<CheckBlock["pass_stands"]["answer"], ChipTextProps["tone"]> = {
+  no: "refused",
+  unknown: "label",
+  yes: "success",
 };
 
 const REASON_WORDS: Record<
@@ -187,16 +185,17 @@ function Result({
   return (
     <li className="space-y-2" data-testid="verification-result">
       <div className={`flex flex-wrap items-center gap-x-2 gap-y-1 text-sm ${textMutedOnSurface}`}>
-        <span
-          className={`${pillShapeClassName} ${surfaceMutedBg} ${result.verdict === "pass" ? successText : dangerText}`}
-          data-testid="verification-result-verdict"
-        >
-          {result.verdict === "pass" ? "Pass" : "Fail"}
-        </span>
+        <ChipText
+          label={result.verdict === "pass" ? "Pass" : "Fail"}
+          marks={{ "data-testid": "verification-result-verdict" }}
+          tone={result.verdict === "pass" ? "success" : "refused"}
+        />
         {retracted === undefined ? null : (
-          <span className={pillClassName("label")} data-testid="verification-result-retracted">
-            Retracted
-          </span>
+          <ChipText
+            label="Retracted"
+            marks={{ "data-testid": "verification-result-retracted" }}
+            tone="label"
+          />
         )}
         <span data-testid="verification-result-role">{resultRoleWords(result)}</span>
         <span aria-hidden="true">·</span>
@@ -320,7 +319,6 @@ function Check({
 }): ReactNode {
   const stands = check.pass_stands.answer;
   const label = PASS_STANDS_LABELS[stands];
-  const tone = PASS_STANDS_TEXT[stands];
   const from = passFromWords(check.pass_stands);
   return (
     <li
@@ -330,12 +328,11 @@ function Check({
     >
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <span className="inline-flex flex-wrap items-baseline gap-x-2">
-          <span
-            className={`${pillShapeClassName} ${surfaceMutedBg} ${tone}`}
-            data-testid="verification-check-pass-stands"
-          >
-            {label}
-          </span>
+          <ChipText
+            label={label}
+            marks={{ "data-testid": "verification-check-pass-stands" }}
+            tone={PASS_STANDS_TONES[stands]}
+          />
           {from === "" ? null : (
             <span
               className={`text-sm ${textMutedOnSurface}`}
@@ -395,10 +392,9 @@ function CheckResults({
   const kept = check.results ?? [];
   const earlier = Math.max(0, (check.result_count ?? kept.length) - kept.length);
   const [open, setOpen] = useState(false);
-  const history = useQuery({
-    ...checkHistoryQuery(issueKey, check.block_id),
-    enabled: active && open,
-  });
+  const historyRead = checkHistoryQuery(issueKey, check.block_id);
+  const history = useQuery({ ...historyRead, enabled: active && open });
+  const historyFailure = useReadFailure(historyRead.queryKey, history);
   const opened = open
     ? history.data?.checks?.find((row) => row.block_id === check.block_id)
     : undefined;
@@ -431,21 +427,22 @@ function CheckResults({
         ))}
       </ul>
       {earlier > 0 ? (
-        <Button
-          aria-expanded={open}
-          onClick={() => {
-            if (open && history.isError) void history.refetch();
-            else setOpen(!open);
-          }}
-        >
-          {open && history.isPending
+        <Button aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open && history.isPending && historyFailure === undefined
             ? "Loading earlier results…"
-            : open && history.isError
-              ? "Retry earlier results"
-              : open
-                ? "Hide earlier results"
-                : `Show ${earlier} earlier ${earlier === 1 ? "result" : "results"}`}
+            : open
+              ? "Hide earlier results"
+              : `Show ${earlier} earlier ${earlier === 1 ? "result" : "results"}`}
         </Button>
+      ) : null}
+      {open && historyFailure !== undefined ? (
+        <QueryError
+          error={historyFailure.error}
+          message="Could not load the earlier results."
+          onRetry={() => history.refetch()}
+          retryName="Retry earlier results"
+          retrying={history.isFetching}
+        />
       ) : null}
     </>
   );

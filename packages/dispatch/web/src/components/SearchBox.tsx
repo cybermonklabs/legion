@@ -1,11 +1,9 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { PaletteScope, SearchField } from "@legion/design/ui";
+import { SearchField, type SearchFieldPlace } from "@legion/design/ui";
 import type { ChangeEvent, KeyboardEvent, ReactNode, Ref } from "react";
 
-import { bgTransparent, focusWithinBorder, hasFocusVisibleRing } from "../theme/classes";
-import { borderTransparent, inputClasses, kbdHint } from "../theme/shell-classes";
-import { CONTROL, type ControlSize, controlSidePadding } from "./control-names";
-import { useTooltips } from "./tooltips";
+import { CONTROL, type ControlSize } from "./control-names";
+import { PagePalette, useTooltips } from "./tooltips";
 
 export interface SearchBoxProps {
   readonly beside?: boolean;
@@ -28,20 +26,13 @@ export interface SearchBoxProps {
   readonly value: string;
 }
 
-type SearchBoxPlace =
-  | { readonly className?: string; readonly inBar: true }
-  | { readonly className?: never; readonly hint?: never; readonly inBar?: false };
-
-export const SEARCH_HINT_ROOM = "pr-8";
-
 export function SearchBox({
   beside = false,
-  className,
   combobox,
   "data-testid": testId,
   hidden,
   hint,
-  inBar = false,
+  inRow = false,
   label,
   maxLength = SEARCH_QUERY_MAX,
   onBlur,
@@ -51,7 +42,7 @@ export function SearchBox({
   ref,
   size = "comfortable",
   value,
-}: SearchBoxProps & SearchBoxPlace): ReactNode {
+}: SearchBoxProps & SearchFieldPlace): ReactNode {
   const tooltips = useTooltips();
   const drives =
     combobox === undefined
@@ -76,35 +67,16 @@ export function SearchBox({
     value,
     ...drives,
   };
-  if (!inBar) {
-    return (
-      <PaletteScope name={tooltips ? null : "page"}>
-        <SearchField {...field} beside={beside} hidden={hidden} label={label} size={size} />
-      </PaletteScope>
-    );
-  }
   return (
-    <span
-      className={`bar-control block self-center rounded-lg border has-focus-visible:ring-2 ${focusWithinBorder} ${inputClasses(true)} ${hasFocusVisibleRing}${className === undefined ? "" : ` ${className}`}`}
-      hidden={hidden}
-    >
-      {/* biome-ignore lint/plugin/native-control: the field of a control row takes the row's height, as the row's buttons do (.bar-control in styles.css): a frame of 28 px with a mouse and 36 px by touch, with a field of 44 px inside it to press; the shared SearchField draws its own frame */}
-      <input
+    <PagePalette>
+      <SearchField
         {...field}
-        aria-keyshortcuts={hint}
-        aria-label={label}
-        className={`bar-search-input block border ${borderTransparent} ${bgTransparent} text-sm text-ellipsis outline-none ${controlSidePadding[size]}${hint === undefined ? "" : ` ${SEARCH_HINT_ROOM}`}`}
-        type="search"
+        {...(inRow ? { hint, inRow: true as const } : { inRow: false as const })}
+        beside={beside}
+        hidden={hidden}
+        label={label}
+        size={size}
       />
-      {}
-      {hint === undefined ? null : (
-        <span
-          aria-hidden="true"
-          className={`pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded-md px-1 text-xs font-medium ${kbdHint}`}
-        >
-          <kbd className="font-sans">{hint}</kbd>
-        </span>
-      )}
-    </span>
+    </PagePalette>
   );
 }

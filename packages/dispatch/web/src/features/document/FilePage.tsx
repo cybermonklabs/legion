@@ -1,6 +1,5 @@
+import type { Artifact } from "@legion/contracts";
 import type { ReactNode } from "react";
-
-import type { Artifact } from "../../api/types";
 import { ArtifactBlobView, ArtifactHeader } from "../artifacts/ArtifactHeader";
 import { type Comparison, VersionComparison } from "../artifacts/VersionComparison";
 import type { DocumentToolbar } from "../doc/ProofDocument";
@@ -16,14 +15,20 @@ interface FileProps {
 export function FileContent({
   artifact,
   children,
-  comparison: { pair, pick, versions },
+  comparison: { older, pair, pick, versions },
   version,
 }: FileProps & { readonly children?: ReactNode }): ReactNode {
   const comparing = pair !== undefined;
   return (
     <>
       {comparing ? (
-        <VersionComparison artifact={artifact} pair={pair} pick={pick} versions={versions} />
+        <VersionComparison
+          artifact={artifact}
+          older={older}
+          pair={pair}
+          pick={pick}
+          versions={versions}
+        />
       ) : null}
       {children !== undefined ? (
         <div hidden={comparing}>{children}</div>

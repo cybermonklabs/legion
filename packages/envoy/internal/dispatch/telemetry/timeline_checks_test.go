@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
@@ -92,7 +93,7 @@ func stoppedTimelineCheckStore(t *testing.T) (*telemetrytest.Store, []timelineCh
 	admin := store.Client(telemetrytest.Admin)
 	started := time.Now()
 	for _, command := range []string{"STOP", "WAIT"} {
-		for _, view := range []string{timelineRefresh, timelineReconcile, ciRefresh, ciDue} {
+		for _, view := range []string{timelineRefresh, timelineReconcile, ciRefresh, ciPartsRefresh, ciDue} {
 			statement := "SYSTEM " + command + " VIEW events." + view
 			if err := admin.Exec(t.Context(), statement); err != nil {
 				t.Fatalf("%s: %v", statement, err)
@@ -107,8 +108,8 @@ func stoppedTimelineCheckStore(t *testing.T) (*telemetrytest.Store, []timelineCh
 func requireTimelineCheckViewsStopped(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	got := store.Query(t, telemetrytest.Admin, "SELECT view, status FROM system.view_refreshes WHERE database = 'events' "+
-		"AND view IN ('"+timelineRefresh+"', '"+timelineReconcile+"', '"+ciRefresh+"', '"+ciDue+"') ORDER BY view")
-	const want = "issue_ci_rows_refresh\tDisabled\nissue_timeline_rows_refresh\tDisabled\n" +
+		"AND view IN ('"+timelineRefresh+"', '"+timelineReconcile+"', '"+ciRefresh+"', '"+ciPartsRefresh+"', '"+ciDue+"') ORDER BY view")
+	const want = "issue_ci_parts_refresh\tDisabled\nissue_ci_rows_refresh\tDisabled\nissue_timeline_rows_refresh\tDisabled\n" +
 		"timeline_changes_ci_due\tDisabled\ntimeline_changes_reconcile\tDisabled"
 	t.Logf("the held timeline refresh inventory:\n%s", got)
 	if got != want {
@@ -609,7 +610,7 @@ func privateChecksResultReachesNoIssueInterval(t *testing.T, store *telemetrytes
 	const noStage = "1\twait\tno stage"
 	for _, read := range []struct {
 		view  string
-		login telemetry.Login
+		login eventstoreaccess.Login
 	}{
 		{"issue_intervals", telemetrytest.DispatchReader}, {"issue_intervals_public", telemetrytest.Reader}, {"issue_timeline_public", telemetrytest.Reader},
 	} {
@@ -809,7 +810,7 @@ func visitLinksTheNextComparableCheck(t *testing.T, store *telemetrytest.Store, 
 	}
 	defer exec("DROP DATABASE IF EXISTS control")
 	store.CreateControlDatabase(t)
-	readControl := func(view, name, from, to string, login telemetry.Login) string {
+	readControl := func(view, name, from, to string, login eventstoreaccess.Login) string {
 		t.Helper()
 		const header = "\nDEFINER = CURRENT_USER SQL SECURITY DEFINER AS\n"
 		original := timelineStatement(t, "CREATE OR REPLACE VIEW events."+view+"\n")

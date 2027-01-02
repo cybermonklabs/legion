@@ -14,20 +14,23 @@ import (
 type rosterSight struct {
 	viewer model.Viewer
 	told   map[string]bool
-	named  map[string]bool
 }
 
-type sightQuestion func(ids []string, viewer model.Viewer) (told, named map[string]bool, err error)
+type sightQuestion func(ids []string, viewer model.Viewer) (told map[string]bool, err error)
 
 func (s *Server) sightQuestion(ctx context.Context) sightQuestion {
-	return func(ids []string, viewer model.Viewer) (told, named map[string]bool, err error) {
+	return func(ids []string, viewer model.Viewer) (map[string]bool, error) {
 		return askListenerSessions(ctx, s.Database(), ids, viewer)
 	}
 }
 
 func (r RouteRoster) readBy(ctx context.Context) RouteRoster {
+	viewer, held := ViewerFrom(ctx)
+	if !held {
+		return r
+	}
 	r.sight = nil
-	if viewer, held := ViewerFrom(ctx); held && !access.SeesEveryRow(viewer) {
+	if !access.SeesEveryRow(viewer) {
 		r.sight = &rosterSight{viewer: viewer}
 	}
 	return r
@@ -35,10 +38,6 @@ func (r RouteRoster) readBy(ctx context.Context) RouteRoster {
 
 func (r RouteRoster) hides(sessionID string) bool {
 	return r.sight != nil && r.Lists(sessionID) && !r.sight.told[sessionID]
-}
-
-func (r RouteRoster) onlyNamed(sessionID string) bool {
-	return r.sight != nil && r.sight.named[sessionID]
 }
 
 // RouteAndClaim names the agents that an answer shows for one issue or ask: the holder of its route and the session
@@ -74,11 +73,11 @@ func (r RouteRoster) agentsOf(shown []RouteAndClaim) []string {
 }
 
 func (r RouteRoster) seeing(ids []string, ask sightQuestion) (RouteRoster, error) {
-	told, named, err := ask(ids, r.sight.viewer)
+	told, err := ask(ids, r.sight.viewer)
 	if err != nil {
 		return RouteRoster{}, err
 	}
-	r.sight = &rosterSight{viewer: r.sight.viewer, told: told, named: named}
+	r.sight = &rosterSight{viewer: r.sight.viewer, told: told}
 	return r, nil
 }
 
@@ -94,28 +93,25 @@ func (r RouteRoster) seeingAgentsOf(ctx context.Context, shown []RouteAndClaim, 
 }
 
 // SeeAgentsOf returns roster for an answer that shows those routes and claims and no others, to the caller whom ctx
-// names now. It reads which of their agents the caller is told of (ListenerVisibleSessions), in one statement, or two for a
-// limited member. They name the listed ones alone, and run for each answer with a route or a claim of a session, also
-// where it names none. A caller who sees every agent costs none. Before it a roster hides every agent from its caller, so an answer that leaves it out shows too little,
-// never too much.
+// names now, or where it names none, to the one whom roster was read for. Before it a roster hides every agent from its
+// caller, so an answer that leaves it out shows too little, never too much.
 func (s *Server) SeeAgentsOf(ctx context.Context, roster RouteRoster, shown []RouteAndClaim) (RouteRoster, error) {
 	return roster.seeingAgentsOf(ctx, shown, s.sightQuestion(ctx))
 }
 
 // SeeAgentsOfIn is SeeAgentsOf for a read that holds tx open, which stays usable where the statement fails.
 func (s *Server) SeeAgentsOfIn(ctx context.Context, tx pgx.Tx, roster RouteRoster, shown []RouteAndClaim) (RouteRoster, error) {
-	return roster.seeingAgentsOf(ctx, shown, func(ids []string, viewer model.Viewer) (told, named map[string]bool, err error) {
+	return roster.seeingAgentsOf(ctx, shown, func(ids []string, viewer model.Viewer) (told map[string]bool, err error) {
 		err = pgx.BeginFunc(ctx, tx, func(savepoint pgx.Tx) error {
-			told, named, err = askListenerSessions(ctx, savepoint, ids, viewer)
+			told, err = askListenerSessions(ctx, savepoint, ids, viewer)
 			return err
 		})
-		return told, named, err
+		return told, err
 	})
 }
 
-// SeeEveryAgent returns roster for a read that picks issues by who holds their routes, or for a limited member by who holds
-// their claims, so that it needs each agent before it knows the issues. What the roster shows stays as this read found it,
-// so a page agrees with its picks.
+// SeeEveryAgent returns roster for a read that picks issues by who holds their routes, so that it needs each agent before it
+// knows the issues. What the roster shows stays as this read found it, so a page agrees with its picks.
 func (s *Server) SeeEveryAgent(ctx context.Context, roster RouteRoster) (RouteRoster, error) {
 	if roster.sight != nil && len(roster.Sessions) != 0 {
 		var err error

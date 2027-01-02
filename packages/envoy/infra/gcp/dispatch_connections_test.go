@@ -12,8 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
-	"github.com/sjawhar/envoy/internal/dispatch/roles/rolestest"
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
+	"github.com/sjawhar/envoy/dispatchsettings/roles/rolestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -73,7 +73,7 @@ func TestTheREADMEsConnectionBaselineFitsCurrentAndRollback(t *testing.T) {
 	text := string(readme)
 	const replicas, pods = 2, 5
 	bridgeReleaseConnections := map[string]int{"64.4.0": 144, "65.7.0": 145, "65.8.0": 145, "65.9.0": 145, "66.1.0": 144}
-	const today = 800 - 165 - postgresReservedConnections
+	const today = 800 - 171 - postgresReservedConnections
 	perProcess := max(store.ConnectionsPerProcess, slices.Max(slices.Collect(maps.Values(bridgeReleaseConnections))))
 
 	block := regexp.MustCompile("(?s)```yaml\n(connectionBudget:\n.*?)```").FindStringSubmatch(text)

@@ -12,8 +12,9 @@ import {
   type AgentStreamPart,
   type AgentStreamToolResult,
   DELIVERY_CAPABILITIES,
+  type LiveClientFrame,
+  type LiveServerFrame,
 } from "@legion/contracts";
-import type { LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 
 import { type FakeSession, setLiveSessions } from "./agents";
 import { disconnectLiveSockets, publishAgentStreamFrame, publishAgentStreamHistory } from "./api";
@@ -694,7 +695,7 @@ test("a Codex call that failed while the live socket was down says failed once t
     const read = page.waitForResponse((response) => {
       const url = new URL(response.url());
       return (
-        url.pathname === `/api/v1/agents/${id}/stream/history` &&
+        url.pathname === `/api/v2/agents/${id}/stream/history` &&
         url.searchParams.get("before") === gapCursor
       );
     });

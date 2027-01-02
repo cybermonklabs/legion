@@ -215,17 +215,7 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 	if err := errors.Join(err, checks.Close()); err != nil {
 		return fmt.Errorf("write index checks for rollback replay: %w", err)
 	}
-	previousTree := filepath.Join(base, "previous")
-	if err := os.Mkdir(previousTree, 0o700); err != nil {
-		return err
-	}
-	if err := extractTree(previous, previousTree); err != nil {
-		return err
-	}
-	if err := writeReplayWaysBack(migrationsDir, filepath.Join(previousTree, migrationPath)); err != nil {
-		return err
-	}
-	overlay, err := prepareReplayOverlay(base, previousTree)
+	tree, overlay, err := prepareReplayPrevious(base, previous, migrationsDir)
 	if err != nil {
 		return err
 	}
@@ -233,7 +223,6 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 	if err != nil {
 		return err
 	}
-	tree := filepath.Join(previousTree, daemon)
 	build := []string{"test", "-c", "-o", base, "-overlay", overlay}
 	for _, pkg := range replayPackages {
 		build = append(build, "./"+strings.TrimPrefix(pkg, replayModule))
@@ -247,6 +236,30 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 
 	// Some previous-release tests observe sessions across the shared PostgreSQL server.
 	return replaySchemas(out, release, tree, base, binary, migrationsDir, pending, added)
+}
+
+// prepareReplayPrevious prepares below base what the replay needs before it compiles the previous
+// release's tests: their tree, extracted from the commit previous; the ways back of the candidate
+// migrations in migrationsDir; the overlay that the replay compiles them with; and the change base of
+// their store migrations. It returns the daemon directory of the tree and the path of the overlay.
+func prepareReplayPrevious(base, previous, migrationsDir string) (tree, overlay string, err error) {
+	previousTree := filepath.Join(base, "previous")
+	if err := os.Mkdir(previousTree, 0o700); err != nil {
+		return "", "", err
+	}
+	if err := extractTree(previous, previousTree); err != nil {
+		return "", "", err
+	}
+	if err := writeReplayWaysBack(migrationsDir, filepath.Join(previousTree, daemon+"/internal/store/migrations")); err != nil {
+		return "", "", err
+	}
+	if overlay, err = prepareReplayOverlay(base, previousTree); err != nil {
+		return "", "", err
+	}
+	if err := writeReplayMigrationBase(base, previous); err != nil {
+		return "", "", err
+	}
+	return filepath.Join(previousTree, daemon), overlay, nil
 }
 
 // replaySchemas runs the previous daemon's test binaries in buildDir on the untouched schema, then on
@@ -449,7 +462,8 @@ func runReplayPackage(out io.Writer, tree, buildDir, binary, migrationsDir, pkg 
 		"-test.v=test2json", "-test.paniconexit0", "-test.timeout="+timeout.String(), "-test.count=1", "-test.skip", pattern)
 	test.Dir = filepath.Join(tree, strings.TrimPrefix(pkg, replayModule))
 	test.Env = append(test.Environ(), "LEGION_ROLLBACK_APPLIER="+binary, "LEGION_ROLLBACK_MIGRATIONS="+migrationsDir,
-		"LEGION_ROLLBACK_EXPECTED="+strconv.Itoa(pending), replayDatabases+"="+databases.Name())
+		"LEGION_ROLLBACK_EXPECTED="+strconv.Itoa(pending), replayDatabases+"="+databases.Name(),
+		"RUNFILES_DIR="+filepath.Join(buildDir, replayRunfiles), "DAEMON_MIGRATION_BASE_STATE="+replayMigrationBase)
 	test.WaitDelay = waitDelay
 	var raw bytes.Buffer
 	test.Stdout, test.Stderr = &raw, &raw
@@ -535,6 +549,38 @@ func extractTree(ref, destination string, paths ...string) error {
 	extract.Stderr = os.Stderr
 	if err := extract.Run(); err != nil {
 		return fmt.Errorf("extract daemon source %s: %w", ref, err)
+	}
+	return nil
+}
+
+// replayRunfiles is the directory of the replay's build directory that stands for the runfiles that
+// Bazel gives the previous release's tests, and replayMigrationBase is the path in it of the state
+// file of the store migrations' change base, which the tests read through RUNFILES_DIR and
+// DAEMON_MIGRATION_BASE_STATE (migrationtest.LoadBase).
+const replayRunfiles = "runfiles"
+const replayMigrationBase = "daemon_migrations_base/state"
+
+// writeReplayMigrationBase writes below base the two files that migrationtest.LoadBase reads for the
+// previous release's tests, as the repository @daemon_migrations_base holds them for a Bazel test
+// (bazel/change_base.bzl): the state file, which says base, and files.tar beside it, which holds the
+// store migrations of the commit previous at their paths in the tree. previous is the commit that the
+// check was given as the previous release; for a release, it is a commit that main holds. The replay
+// builds the tests outside Bazel, which gives them no runfiles, so runReplayPackage points
+// RUNFILES_DIR at the runfiles directory below base and DAEMON_MIGRATION_BASE_STATE at the state file
+// in it. Without the two variables, LoadBase skips its test, and fails it where GITHUB_ACTIONS is
+// true; with the variables and without the files, it fails it.
+func writeReplayMigrationBase(base, previous string) error {
+	state := filepath.Join(base, replayRunfiles, filepath.FromSlash(replayMigrationBase))
+	if err := os.MkdirAll(filepath.Dir(state), 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(state, []byte("base\n"), 0o600); err != nil {
+		return err
+	}
+	archive := exec.Command("git", "archive", "--format=tar", "-o", filepath.Join(filepath.Dir(state), "files.tar"), previous, daemon+"/internal/store/migrations/")
+	archive.Stderr = os.Stderr
+	if err := archive.Run(); err != nil {
+		return fmt.Errorf("archive the store migrations of previous release %s as the change base of its tests: %w", previous, err)
 	}
 	return nil
 }
@@ -856,7 +902,7 @@ type replayCase struct {
 	elapsed   string
 	lines     []string
 	reports   []replayReport
-	records   []string
+	records   []replayStoreEntry
 	unplaced  []string
 	crashed   bool
 	clone     bool
@@ -919,7 +965,7 @@ var (
 	replayElapsed = regexp.MustCompile(`^[0-9]+\.[0-9]{3}s$`)
 )
 
-const replayNameDelimiters = " \t'(),.;:=/?[]"
+const replayNameDelimiters = " \t\n'(),.;:=/?[]"
 
 func (test *replayCase) read(output, kind string) {
 	for {
@@ -986,8 +1032,8 @@ func (test *replayCase) classify(line, kind string) {
 			test.clone = true
 			return
 		}
-		if replayStoreRecord(line) {
-			test.records = append(test.records, line)
+		if entry, ok := replayStoreRecord(line); ok {
+			test.records = append(test.records, entry)
 			return
 		}
 	}
@@ -1067,8 +1113,8 @@ func (test *replayCase) unpackaged() []error {
 		return nil
 	}
 	var problems []error
-	for _, record := range test.records {
-		problems = append(problems, fmt.Errorf("UNKNOWN: an output event with a store logger record has no Package: %q", record))
+	for _, entry := range test.records {
+		problems = append(problems, fmt.Errorf("UNKNOWN: an output event with a store logger record has no Package: %q", entry.line))
 	}
 	return problems
 }
@@ -1199,6 +1245,7 @@ func compareReplay(out io.Writer, release string, baseline, migrated replaySuite
 	slices.Sort(names)
 	var withClone, withoutClone int
 	covered := map[string]bool{}
+	var uncovered []string
 	for _, name := range names {
 		old, next := baseline.cases[name], migrated.cases[name]
 		switch {
@@ -1226,6 +1273,7 @@ func compareReplay(out io.Writer, release string, baseline, migrated replaySuite
 				problems = append(problems, fmt.Errorf("%s failure changed after the candidate migrations\nuntouched: %s\nmigrated: %s", name, untouched, candidate))
 			case len(old.unplaced)+len(next.unplaced) == 0:
 				fmt.Fprintf(out, "%s not covered: fails on the untouched %s schema\n%s\n", name, release, candidate)
+				uncovered = append(uncovered, name)
 			}
 		case old.result == "pass" && next.result == "pass" && next.clone:
 			covered[next.pkg] = true
@@ -1246,6 +1294,7 @@ func compareReplay(out io.Writer, release string, baseline, migrated replaySuite
 				problems = append(problems, fmt.Errorf("%s package failure changed after the candidate migrations\nuntouched: %s\nmigrated: %s", pkg, untouched, candidate))
 			case len(next.lines) > 0:
 				fmt.Fprintf(out, "%s package not covered: fails on the untouched %s schema\n%s\n", pkg, release, candidate)
+				uncovered = append(uncovered, pkg+" package")
 			}
 		}
 		untouchedRecords, migratedRecords := baseline.storeRecords(pkg), migrated.storeRecords(pkg)
@@ -1262,5 +1311,25 @@ func compareReplay(out io.Writer, release string, baseline, migrated replaySuite
 		fmt.Fprintln(out, unread)
 		problems = append(problems, errors.New(unread))
 	}
+	reportUncovered(out, uncovered)
 	return errors.Join(problems...)
+}
+
+// reportUncovered ends the replay's output with how many previous tests, subtests and package
+// outputs it leaves out because each fails the same way on both schemas, and their names. A parent
+// test and each of its subtests that fails count one each, as each has its own line in the long
+// output above; this line holds them all, even when there are none. On GitHub Actions the same
+// words are a warning annotation of the run.
+func reportUncovered(out io.Writer, names []string) {
+	line := fmt.Sprintf("%d previous daemon tests, subtests or package outputs fail the same way on both schemas, so the replay does not cover them", len(names))
+	if len(names) == 1 {
+		line = "1 previous daemon test, subtest or package output fails the same way on both schemas, so the replay does not cover it"
+	}
+	if len(names) > 0 {
+		line += ": " + strings.Join(names, ", ")
+	}
+	fmt.Fprintln(out, line)
+	if len(names) > 0 && os.Getenv("GITHUB_ACTIONS") == "true" {
+		fmt.Fprintf(out, "::warning title=Daemon rollback replay::%s\n", strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A").Replace(line))
+	}
 }

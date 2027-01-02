@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/copywrite"
@@ -43,7 +45,7 @@ func (s *Start) resumePlace(ctx context.Context, cfg Config, d Takeover) error {
 	if place.Began == nil {
 		place.Began = &native.FanoutBegan{LogID: place.LogID}
 	}
-	start := lookStart(s.Place)
+	start := look.StartOf(s.Place)
 	from := min(start.Seq, seq)
 	switch {
 	case from == through:
@@ -111,23 +113,31 @@ func (s *Start) readEarlierLists(ctx context.Context, cfg Config, d Takeover) er
 	if d.History == nil {
 		return nil
 	}
-	place := lookStart(s.Place).Seq
+	place := look.StartOf(s.Place).Seq
 	passed := newestPassed(s.Lists, place)
+	var mu sync.Mutex
+	gets, at := errgroup.WithContext(ctx)
+	gets.SetLimit(mailReads)
 	for session, row := range s.Rows {
 		if _, ok := passed[session]; ok || row.Row.List == nil || row.Row.List.LogID == s.Place.LogID && row.Row.List.LogSeq <= place {
 			continue
 		}
-		entries, err := d.History.At(ctx, session, native.FanoutBehind{LogID: s.Place.LogID, LogSeq: place + 1})
-		if err = s.withoutUnread(ctx, cfg, err); err != nil {
-			return fmt.Errorf("slice: the list of %s at message %d: %w", session, place, err)
-		}
-		for _, entry := range entries {
-			if _, ok := passed[entry.Session]; !ok {
-				s.Lists = append(s.Lists, StoredList{Entry: entry})
+		gets.Go(func() error {
+			entries, err := d.History.At(at, session, native.FanoutBehind{LogID: s.Place.LogID, LogSeq: place + 1})
+			mu.Lock()
+			defer mu.Unlock()
+			if err = s.withoutUnread(at, cfg, err); err != nil {
+				return fmt.Errorf("slice: the list of %s at message %d: %w", session, place, err)
 			}
-		}
+			for _, entry := range entries {
+				if _, ok := passed[entry.Session]; !ok {
+					s.Lists = append(s.Lists, StoredList{Entry: entry})
+				}
+			}
+			return nil
+		})
 	}
-	return nil
+	return gets.Wait()
 }
 
 func (c *core) underPresent(row native.FanoutRow) native.FanoutRow {
@@ -153,8 +163,9 @@ func (c *core) underPresent(row native.FanoutRow) native.FanoutRow {
 		}
 		row.Gap, row.LogSeq, row.LogTime, row.GapAt = true, through, 0, gapAt
 	}
-	row.RemovalSeq = min(row.RemovalSeq, through)
-	if row.FromListLogSeq > through {
+	again := min(through, c.stores.Resume)
+	row.RemovalSeq = min(row.RemovalSeq, again)
+	if row.FromListLogSeq > again {
 		row.FromChange, row.FromListLogSeq = 0, 0
 	}
 	row.LogID = c.logID

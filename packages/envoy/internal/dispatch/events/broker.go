@@ -33,19 +33,17 @@ type Broker struct {
 
 const brokerBuffer = 64
 
-// NewBroker returns a broker whose appends write no static recipient and no mark, unless
-// RecordRecipients says so: an outbox of a build that does not know the mark can still take the
-// publisher hold during a roll, and would send a marked event by its own lookups. The outbox looks
-// up the recipients of an event with no mark.
+// NewBroker returns a broker whose appends write each event's static recipients and its mark, unless
+// LeaveRecipients says otherwise. The two go together: a row of an event with no mark would list the
+// event for a session that the outbox's lookups may not choose.
 func NewBroker() *Broker {
-	return &Broker{stream: NewStream[model.Event]()}
+	return &Broker{stream: NewStream[model.Event](), recordsRecipients: true}
 }
 
-// RecordRecipients has b's appends write each event's static recipients and its mark, which go
-// together: a row of an event with no mark would list the event for a session that the outbox's
-// lookups may not choose. Call it before b's first append. It returns b.
-func (b *Broker) RecordRecipients() *Broker {
-	b.recordsRecipients = true
+// LeaveRecipients has b's appends write no static recipient and no mark, so that the outbox looks
+// the recipients up when it sends the event. Call it before b's first append. It returns b.
+func (b *Broker) LeaveRecipients() *Broker {
+	b.recordsRecipients = false
 	return b
 }
 
@@ -147,6 +145,10 @@ type ownerRankRevisionPayload interface {
 	WithRankRevision(revision *int64) any
 }
 
+type ownRankRevisionPayload interface {
+	OwnRankRevision() *int64
+}
+
 type ownerClosedAtPayload interface {
 	WithOwnerClosedAt(closedAt *time.Time) any
 }
@@ -199,10 +201,16 @@ func (b *Broker) QueueAppend(batch *store.WriteBatch, e model.Event, appended fu
 }
 
 func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, logins *Logins, appended func(model.Event)) error {
-	return b.queueAppend(batch, e, logins, appended, nil)
+	return b.queueAppend(batch, e, logins, appended, nil, false)
 }
 
-func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Logins, appended func(model.Event), locked *map[store.Owner]*string) error {
+// QueueAppendNamingOpening is QueueAppendWithLogins for an event whose payload names the opening of its ask, where the
+// same transaction appended that opening before it.
+func (b *Broker) QueueAppendNamingOpening(batch *store.WriteBatch, e model.Event, logins *Logins, appended func(model.Event)) error {
+	return b.queueAppend(batch, e, logins, appended, nil, true)
+}
+
+func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Logins, appended func(model.Event), locked *map[store.Owner]*string, namesOpening bool) error {
 	if b == nil {
 		return fmt.Errorf("event broker required")
 	}
@@ -225,7 +233,7 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 			return err
 		}
 	}
-	refreshed, takesOpenedEventID := refreshNamingNoOpenedEvent(e)
+	asked, takesOpenedEventID := takesOpening(e, namesOpening)
 	event := &e
 	var ownerProject *string
 	if owner, owned := eventOwnerLock(e); locked != nil && owned {
@@ -265,7 +273,7 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 	}
 	storedOpenedEventID := `null::bigint`
 	if takesOpenedEventID {
-		args = append(args, refreshed.ID)
+		args = append(args, asked.ID)
 		storedPayload = `jsonb_set_lax(` + storedPayload + `, '{opened_event_id}', to_jsonb((select min(o.id) from events o
 			where o.type in ` + openedEventTypes + ` and o.payload->>'id' = $` + strconv.Itoa(len(args)) + `)), true, 'return_target')`
 		storedOpenedEventID = `(payload->>'opened_event_id')::bigint`
@@ -275,6 +283,10 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 		ownerRevision := store.StoredProjectRankRevision("$3")
 		if e.IssueKey != nil {
 			ownerRevision = store.StoredIssueRankRevision("$1")
+		}
+		if carrier, ok := e.Payload.(ownRankRevisionPayload); ok && carrier.OwnRankRevision() != nil {
+			args = append(args, *carrier.OwnRankRevision())
+			ownerRevision = `$` + strconv.Itoa(len(args)) + `::bigint`
 		}
 		storedPayload = `jsonb_set(` + storedPayload + `, '{rank_revision}', to_jsonb(` + ownerRevision + `))`
 		storedRankRevision = `(payload->>'rank_revision')::bigint`
@@ -319,8 +331,16 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 			event.Project = *ownerProject
 		}
 		if takesOpenedEventID {
-			refreshed.OpenedEventID = openedEventID
-			event.Payload = refreshed
+			if namesOpening && openedEventID == nil {
+				return fmt.Errorf("name the opening of ask %s, whose event must be appended first", asked.ID)
+			}
+			if answered, ok := event.Payload.(model.AskAnsweredEventPayload); ok {
+				answered.OpenedEventID = openedEventID
+				event.Payload = answered
+			} else {
+				asked.OpenedEventID = openedEventID
+				event.Payload = asked
+			}
 		}
 		if logins != nil {
 			withLogins, err := withThreadLogins(event.Payload, threadLogins)
@@ -365,7 +385,7 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 }
 
 // deliverySQL is the part of an append's statement that writes, for each row of appended, the event's
-// delivery state and, while the broker records recipients (RecordRecipients), the event's mark. An event of which the
+// delivery state and, while the broker records recipients, the event's mark. An event of which the
 // SQL expression reachesNobody holds is stored as published.
 func (b *Broker) deliverySQL(reachesNobody string) string {
 	written := `, delivery as (
@@ -393,12 +413,13 @@ func encodeEvent(e model.Event) (actor, payload []byte, err error) {
 	return actor, payload, nil
 }
 
-func refreshNamingNoOpenedEvent(e model.Event) (model.AskEventPayload, bool) {
-	if e.Type != "ask.anchor_refreshed" {
-		return model.AskEventPayload{}, false
-	}
+// takesOpening answers the payload into which the insert of e writes the id of its ask's opening, and whether it writes one.
+func takesOpening(e model.Event, namesOpening bool) (model.AskEventPayload, bool) {
 	payload, ok := e.Payload.(model.AskEventPayload)
-	return payload, ok && payload.OpenedEventID == nil
+	if answered, isAnswer := e.Payload.(model.AskAnsweredEventPayload); isAnswer {
+		payload = answered.AskEventPayload
+	}
+	return payload, namesOpening || ok && e.Type == "ask.anchor_refreshed" && payload.OpenedEventID == nil
 }
 
 // OwnerAppender queues events onto one WriteBatch without repeating the advisory
@@ -422,7 +443,7 @@ func (a *OwnerAppender) Queue(event model.Event, appended func(model.Event)) err
 	if a == nil {
 		return fmt.Errorf("event broker required")
 	}
-	return a.broker.queueAppend(a.batch, event, nil, appended, &a.locked)
+	return a.broker.queueAppend(a.batch, event, nil, appended, &a.locked, false)
 }
 
 // QueueRun appends events in their order, as Queue does one at a time, and writes each run of two
@@ -460,7 +481,7 @@ func (a *OwnerAppender) QueueRun(events []model.Event, appended func(model.Event
 }
 
 func (a *OwnerAppender) runOwner(e model.Event) (store.Owner, bool) {
-	if _, takesOpenedEventID := refreshNamingNoOpenedEvent(e); takesOpenedEventID || e.Type == "ask.opened" {
+	if _, takesOpenedEventID := takesOpening(e, false); takesOpenedEventID || e.Type == "ask.opened" {
 		return store.Owner{}, false
 	}
 	switch e.Payload.(type) {
@@ -631,12 +652,27 @@ func agentEventSessionID(e model.Event) (string, error) {
 		target = payload.Target
 	case model.UserAgentStateEventPayload:
 		target = "session:" + payload.SessionID
+	case model.CommentEventPayload:
+		return directPostSession(payload.DirectSessionID)
+	case model.CommentDeliveryEventPayload:
+		return directPostSession(payload.DirectSessionID)
+	case model.CommentAcceptedEventPayload:
+		return directPostSession(&payload.DirectSessionID)
+	case model.CommentWithdrawnEventPayload:
+		return directPostSession(&payload.DirectSessionID)
 	}
 	route, err := model.ParseRoute(target)
 	if err != nil || route.Kind != "session" {
 		return "", fmt.Errorf("ownerless event requires session target")
 	}
 	return route.ID, nil
+}
+
+func directPostSession(session *string) (string, error) {
+	if session == nil || *session == "" {
+		return "", fmt.Errorf("ownerless comment event requires the session of a direct post")
+	}
+	return *session, nil
 }
 
 func eventOwnerLock(e model.Event) (store.Owner, bool) {
@@ -688,7 +724,7 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event, project *string) {
 // recipient.
 func ReachesNobody(e model.Event) bool {
 	switch e.Type {
-	case "message.withdrawn", model.CheckInReminded:
+	case "message.withdrawn", "comment.withdrawn", model.CheckInReminded:
 		return true
 	case "subscription.removed":
 		removal, err := model.SubscriptionRemoved.Payload(e)
@@ -698,11 +734,15 @@ func ReachesNobody(e model.Event) bool {
 }
 
 func Quiet(e model.Event) bool {
-	if e.Type == "message.delivery" || e.Type == "comment.delivery" || e.Type == "message.withdrawn" {
+	switch e.Type {
+	case "message.delivery", "comment.delivery", "message.withdrawn", "comment.withdrawn":
 		return true
-	}
-	if e.Type == "message.created" || e.Type == "message.answered" {
+	case "message.created", "message.answered":
 		if message, decoded := model.DecodedEventPayload(e).(model.MessageEventPayload); decoded && message.Target != nil {
+			return true
+		}
+	case "comment.created", "comment.answered":
+		if comment, decoded := model.DecodedEventPayload(e).(model.CommentEventPayload); decoded && comment.DirectSessionID != nil {
 			return true
 		}
 	}

@@ -1,6 +1,7 @@
 /** @stack real */
 
-import type { Ask, AskOption, AskRewriteAnswer } from "../web/src/api/types";
+import type { Ask, AskOption } from "@legion/contracts";
+import type { AskRewriteAnswer } from "@legion/contracts/dispatch-api-v2";
 import { createIssue, getArtifactText, latestVersion, resolveAsk } from "./api";
 import {
   askNow,
@@ -1834,7 +1835,7 @@ test("a mounted decision draws the later settled Rewrite while its room update i
     const threadReads = await holdRequests(
       page,
       "GET",
-      /\/api\/v1\/(?:asks\/[^/?]+|reference-reads)(?:\?|$)/,
+      /\/api\/(?:v1\/asks\/[^/?]+|v2\/reference-reads)(?:\?|$)/,
       (request) => {
         const url = new URL(request.url());
         return url.pathname === threadPath || url.searchParams.getAll("read").includes(threadPath);

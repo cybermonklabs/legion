@@ -11,9 +11,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	dispatchroles "github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
-	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/listenfd"
@@ -108,6 +108,7 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	boot = collectBootTextversionsCore(env, boot, problems)
 	boot = collectBootDocumentsCore(env, boot, problems)
 	boot = collectBootVersionsCore(env, boot, problems)
+	boot = collectBootTableCopies(env, boot, problems)
 	boot = collectBootTextversionsPause(env, boot, problems)
 	boot = collectBootSearchMeaning(env, boot, problems)
 	boot = collectBootIssuesStreamBound(env, boot, problems)

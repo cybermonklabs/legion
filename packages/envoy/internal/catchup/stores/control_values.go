@@ -68,10 +68,14 @@ type Duty struct {
 	// UncopiedFor names the stores for which each session without a copy was looked for in the log and at fan-out. One
 	// that has no copy there has no list, although DoneFor does not say yet that all lists were compared.
 	UncopiedFor json.RawMessage `json:"uncopied_for,omitempty"`
-	// Open names the sessions whose list could not be compared for the stores in DoneFor or UncopiedFor. They count as
-	// not compared.
-	Open   []string `json:"open,omitempty"`
-	Fields Fields   `json:"-"`
+	// Open names the sessions whose list could not be compared for the stores in DoneFor or UncopiedFor, and those whose
+	// name could not be given back to the session that replaced them. They count as not compared.
+	Open []string `json:"open,omitempty"`
+	// OpenFrom names the stores in which the sessions in Open were last compared: DoneFor as it stood before Open had its
+	// first name. It is missing where no comparison came before that, and where an older build named them. An older build
+	// can also leave an older one standing, so it can be too old, but never too new.
+	OpenFrom json.RawMessage `json:"open_from,omitempty"`
+	Fields   Fields          `json:"-"`
 }
 
 // Comparison is a session's request for the lists duty to run. Begun is when the run that answers it began, before it
@@ -192,11 +196,15 @@ func EncodeComparison(value Comparison) ([]byte, error) {
 
 // ReadReplaced reads the set of replaced names, including its conditional revision.
 func (s *Store) ReadReplaced(ctx context.Context, session string) (Record, Replaced, error) {
+	return replacedIn(session, func(key string) (Record, error) { return s.ReadRecord(ctx, key) })
+}
+
+func replacedIn(session string, read func(key string) (Record, error)) (Record, Replaced, error) {
 	key, err := recordKey("replaced", session)
 	if err != nil {
 		return Record{}, Replaced{}, err
 	}
-	record, err := s.ReadRecord(ctx, key)
+	record, err := read(key)
 	if err != nil || record.Value.Data == nil {
 		return record, Replaced{}, err
 	}

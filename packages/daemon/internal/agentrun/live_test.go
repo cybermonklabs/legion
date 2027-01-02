@@ -32,8 +32,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/claudecode"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/codex"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/ohmypi"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"golang.org/x/sys/unix"
 )
 
@@ -60,6 +63,7 @@ func TestOwnTurnsOnCodex(t *testing.T) {
 			}
 			return all
 		},
+		runs: anyProcess,
 	}
 	const task = "with exactly the message \"Run the shell command `%s`, wait until it ends, and answer with its output only.\" "
 	command := liveJob{"a command", "Call your tool exec_command once, with exactly the cmd `%s` and with yield_time_ms 1000. " +
@@ -106,6 +110,7 @@ func TestOwnTurnsOnClaudeCode(t *testing.T) {
 		writes:  "one shell command",
 		results: notifications,
 		asked:   claudeRows,
+		runs:    anyProcess,
 	}
 	command := liveJob{"a command", "Call your tool Bash once, with exactly the command `%s` and with run_in_background true. "}
 	subagent := liveJob{"a subagent", "Call your tool Agent once, with the subagent_type general-purpose, with run_in_background true and " +
@@ -209,13 +214,251 @@ func (r *liveRun) stopsBeforeTheFirstWord(t *testing.T, file string, before *int
 	return v.saw("agent_message_chunk")+v.saw("agent_thought_chunk") == 0
 }
 
+// TestOwnTurnsOnOhMyPi shows the same of Oh My Pi, which also starts the turn with the end of a background job
+// itself. After its death it says nothing of the jobs that ran, so the launcher does.
+//
+// Its shell runs sleep, tee and ls in Oh My Pi's own process, so its rows show which commands run, not the
+// process list. The result of a job that ends while the model writes goes into that turn. After a stop, the end of
+// a job starts no turn: Oh My Pi keeps the result for the next prompt.
+func TestOwnTurnsOnOhMyPi(t *testing.T) {
+	program, gateway, token := liveSettings(t, "LEGION_TEST_OMP_ACP")
+	command := liveJob{"a command", "Call your tool bash once, with exactly the command `%s` and with async true. "}
+	subagent := liveJob{"a subagent", "Call your tool task once, for one subagent, with exactly the task \"Call your tool bash, without async, " +
+		"with exactly the command `%s`, wait until it ends, and answer with its output only.\" "}
+	r, dsn := liveOhMyPi(t, program, gateway, token, "anthropic/claude-haiku-5-5")
+	omp := liveProgram{
+		waits:  "Call your tool bash, without async, with exactly the command `%s` and with the timeout 400. ",
+		writes: "one shell command",
+		results: func(t *testing.T, r *rig, _, output string) int {
+			rows := ohMyPiResults(ohMyPiEntries(t, dsn, r.opened), output)
+			for _, row := range rows {
+				t.Logf("the model got the result in %.600s", row)
+			}
+			return len(rows)
+		},
+		asked: func(t *testing.T, r *rig) []string {
+			return slices.DeleteFunc(ohMyPiRows(t, dsn, r.opened), func(row string) bool { return !strings.Contains(row, `"role":"user"`) })
+		},
+		runs:                 func(t *testing.T, text string) bool { return ohMyPiRuns(t, dsn, r.opened, text) },
+		resultJoinsTheTurn:   true,
+		resultWaitsAfterStop: true,
+	}
+	for _, job := range []liveJob{command, subagent} {
+		for _, ends := range []string{whileIdle, inLastAnswer, inLaterTurn, afterStop, afterLateStop} {
+			t.Run(job.name+" that ends "+ends, func(t *testing.T) { liveCase{job, ends}.run(t, omp, r.rig, r.seen) })
+		}
+	}
+	t.Run("the launcher dies while jobs run", func(t *testing.T) { r.diesWithTheLauncher(t, omp, command, subagent) })
+}
+
+func liveOhMyPi(t *testing.T, program, gateway, token, model string) (r *liveRun, dsn string) {
+	t.Helper()
+	dsn, file := testdb.DSNFile(t, "ownturns")
+	const models = `{"providers":{"live":{"baseUrl":%q,"api":"anthropic-messages","apiKey":"LEGION_TEST_MODEL_KEY","models":[{"id":%q,"name":"live","reasoning":false,` +
+		`"input":["text"],"contextWindow":200000,"maxTokens":16000,"cost":{"input":1,"output":5,"cacheRead":0.1,"cacheWrite":1.25}}]}}}`
+	rig := liveRig(t, map[string]string{
+		"home/.omp/agent/models.yml": fmt.Sprintf(models, gateway, model),
+		"home/.omp/agent/config.yml": fmt.Sprintf(`{"modelRoles":{"default":"live/%s","smol":"live/%[1]s","task":"live/%[1]s"}}`, model),
+	}, "LEGION_TEST_MODEL_KEY="+token, ompsessions.StorageVariable+"="+ompsessions.SQLStorage, ompsessions.DSNFileVariable+"="+file)
+	settings := ohmypi.Settings{
+		Program:     strings.Fields(program),
+		Environment: rig.settings.Environment,
+		Directory:   rig.settings.Directory,
+		Socket:      rig.settings.Socket,
+		RoleText:    filepath.Join(rig.dir, "role.md"),
+		Model:       "live/" + model,
+	}
+	return rig.live(t, func() (agentrun.Program, error) { return ohmypi.Prepare(settings) }), dsn
+}
+
+// ohMyPiRows are the rows of a conversation, as Oh My Pi keeps it.
+func ohMyPiRows(t *testing.T, dsn, id string) []string {
+	t.Helper()
+	conn, err := ompsessions.ConnectURL(t.Context(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	path, found, _, err := ompsessions.FindByID(t.Context(), conn, id)
+	if err != nil || !found {
+		t.Fatalf("Oh My Pi's conversation %s: %t, %v", id, found, err)
+	}
+	content, _, err := ompsessions.Read(t.Context(), conn, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(string(content), "\n")
+}
+
+type ohMyPiEntry struct {
+	line       string
+	Type       string          `json:"type"`
+	CustomType string          `json:"customType"`
+	Content    json.RawMessage `json:"content"`
+	Data       json.RawMessage `json:"data"`
+	Message    struct {
+		Role       string          `json:"role"`
+		Content    json.RawMessage `json:"content"`
+		ToolCallID string          `json:"toolCallId"`
+		Details    json.RawMessage `json:"details"`
+	} `json:"message"`
+}
+
+func ohMyPiEntries(t *testing.T, dsn, id string) []ohMyPiEntry {
+	t.Helper()
+	var entries []ohMyPiEntry
+	for _, row := range ohMyPiRows(t, dsn, id) {
+		if strings.TrimSpace(row) == "" {
+			continue
+		}
+		entry := ohMyPiEntry{line: row}
+		if err := json.Unmarshal([]byte(row), &entry); err != nil {
+			t.Fatalf("a row of Oh My Pi's conversation %s: %v: %.300s", id, err, row)
+		}
+		entries = append(entries, entry)
+	}
+	return entries
+}
+
+func (e ohMyPiEntry) shown() json.RawMessage {
+	switch {
+	case e.Type == "custom_message":
+		return e.Content
+	case e.Type == "message" && e.Message.Role != "assistant":
+		return e.Message.Content
+	}
+	return nil
+}
+
+func (e ohMyPiEntry) call() string {
+	var data struct {
+		ToolCallID string `json:"toolCallId"`
+	}
+	_ = json.Unmarshal(e.Data, &data)
+	return data.ToolCallID
+}
+
+func (e ohMyPiEntry) inBackground() bool {
+	var details struct {
+		Async struct {
+			State string `json:"state"`
+		} `json:"async"`
+	}
+	_ = json.Unmarshal(e.Message.Details, &details)
+	return details.Async.State == "running"
+}
+
+// ohMyPiCalls are the IDs of the tool calls whose arguments hold text.
+func ohMyPiCalls(entries []ohMyPiEntry, text string) (calls []string) {
+	for _, entry := range entries {
+		if entry.Type != "message" || entry.Message.Role != "assistant" {
+			continue
+		}
+		var blocks []struct {
+			Type      string          `json:"type"`
+			ID        string          `json:"id"`
+			Arguments json.RawMessage `json:"arguments"`
+		}
+		_ = json.Unmarshal(entry.Message.Content, &blocks)
+		for _, block := range blocks {
+			if block.Type == "toolCall" && block.ID != "" && textHolds(block.Arguments, text) {
+				calls = append(calls, block.ID)
+			}
+		}
+	}
+	return calls
+}
+
+// ohMyPiResults are the rows that bring output to the model. The result of a call that holds the output itself,
+// such as the one that writes it into the file and reads it back, brings nothing: the model had the output before.
+func ohMyPiResults(entries []ohMyPiEntry, output string) (rows []string) {
+	own := ohMyPiCalls(entries, output)
+	for _, entry := range entries {
+		if textHolds(entry.shown(), output) && !slices.Contains(own, entry.Message.ToolCallID) {
+			rows = append(rows, entry.line)
+		}
+	}
+	return rows
+}
+
+func ohMyPiRuns(t *testing.T, dsn, id, text string) bool {
+	entries := ohMyPiEntries(t, dsn, id)
+	started, ended := map[string]bool{}, map[string]bool{}
+	for _, entry := range entries {
+		switch {
+		case entry.Type == "custom" && entry.CustomType == "tool_execution_start":
+			started[entry.call()] = true
+		case entry.Type == "custom" && entry.CustomType == "job_result":
+			ended[entry.call()] = true
+		case entry.Type == "message" && entry.Message.Role == "toolResult" && !entry.inBackground():
+			ended[entry.Message.ToolCallID] = true
+		}
+	}
+	return slices.ContainsFunc(ohMyPiCalls(entries, text), func(call string) bool { return started[call] && !ended[call] })
+}
+
+// TestTheResultsOfOhMyPi counts the rows of Oh My Pi's conversation that bring a job's output to the model: each
+// delivery and each answer to a call that asked for it, but not the answer to the model's own write of it.
+func TestTheResultsOfOhMyPi(t *testing.T) {
+	const (
+		delivered = `{"type":"custom_message","customType":"async-result","content":"Background job sleep-1 has completed: 5c9e"}`
+		write     = `{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"w","arguments":{"command":"printf 5c9e > f && cat f"}}]}}`
+		written   = `{"type":"message","message":{"role":"toolResult","toolCallId":"w","content":[{"type":"text","text":"5c9e"}]}}`
+		poll      = `{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"p","arguments":{"job":"sleep-1"}}]}}`
+		polled    = `{"type":"message","message":{"role":"toolResult","toolCallId":"p","content":[{"type":"text","text":"5c9e"}]}}`
+		said      = `{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"5c9e"}]}}`
+		told      = `{"type":"message","message":{"role":"user","content":[{"type":"text","text":"The job said 5c9e."}]}}`
+	)
+	for _, tc := range []struct {
+		rows []string
+		want int
+	}{
+		{[]string{delivered, write, written, said}, 1},
+		{[]string{write, written}, 0},
+		{[]string{delivered, poll, polled}, 2},
+		{[]string{delivered, delivered}, 2},
+		{[]string{told, write, written}, 1},
+	} {
+		entries := make([]ohMyPiEntry, len(tc.rows))
+		for i, row := range tc.rows {
+			entries[i].line = row
+			if err := json.Unmarshal([]byte(row), &entries[i]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := ohMyPiResults(entries, "5c9e"); len(got) != tc.want {
+			t.Errorf("the rows %q bring the output %d times, want %d: %q", tc.rows, len(got), tc.want, got)
+		}
+	}
+}
+
+func textHolds(raw json.RawMessage, text string) bool {
+	var value any
+	if len(raw) == 0 || json.Unmarshal(raw, &value) != nil {
+		return false
+	}
+	var walk func(value any) bool
+	walk = func(value any) bool {
+		switch value := value.(type) {
+		case string:
+			return strings.Contains(value, text)
+		case []any:
+			return slices.ContainsFunc(value, walk)
+		case map[string]any:
+			return slices.ContainsFunc(slices.Collect(maps.Values(value)), walk)
+		}
+		return false
+	}
+	return walk(value)
+}
+
 func (r *liveRun) diesWithTheLauncher(t *testing.T, program liveProgram, command, subagent liveJob, named ...string) {
 	before := len(r.daemon.ends())
 	first, second := "sleep 300."+strconv.Itoa(os.Getpid()), "sleep 301."+strconv.Itoa(os.Getpid())
 	r.liveTurn(t, fmt.Sprintf(command.ask, first)+"Then: "+fmt.Sprintf(subagent.ask, second)+
 		"Do not wait for either of them, and never start them again. Then end your turn at once.")
 	eventually(t, 3*time.Minute, "the turn did not end", func() bool { return len(r.daemon.ends()) > before })
-	eventually(t, time.Minute, "the model did not leave both jobs running when its turn ended", func() bool { return runs(first) && runs(second) })
+	eventually(t, time.Minute, "the model did not leave both jobs running when its turn ended", func() bool { return program.runs(t, first) && program.runs(t, second) })
 	r.dies(t)
 	r.tellsOfTheDeath(t, program, before+2, append([]string{"These background jobs of yours still ran then."}, named...)...)
 }
@@ -239,12 +482,18 @@ func (r *liveRun) diesAfterAStop(t *testing.T, program liveProgram, command live
 		t.Errorf("a person stopped the work, and after the restart the agent was told %q, and the turn %q runs", told()[earlier:], turn)
 	}
 	const next = "Say what became of your background job, in one sentence."
-	ends := len(r.daemon.ends())
+	asked := func() int {
+		return len(slices.DeleteFunc(program.asked(t, r.rig), func(text string) bool { return !strings.Contains(text, asksStart) }))
+	}
+	ends, questions := len(r.daemon.ends()), asked()
 	r.liveTurn(t, next)
 	eventually(t, time.Minute, "the next message got no turn", func() bool { return len(r.daemon.ends()) > ends && r.daemon.last().Turn == "" })
 	time.Sleep(15 * time.Second)
-	if got := told()[earlier:]; len(got) != 1 || !strings.Contains(got[0], next) || len(r.daemon.ends()) != ends+1 {
-		t.Errorf("the agent was told %q in %d turns, want its jobs once, before the next message", got, len(r.daemon.ends())-ends)
+	eventually(t, time.Minute, "a turn still runs", func() bool { return r.daemon.last().Turn == "" })
+	turns := len(r.daemon.ends()) - ends - (asked() - questions)
+	if got := told()[earlier:]; len(got) != 1 || !strings.Contains(got[0], next) || turns != 1 {
+		t.Errorf("the agent was told %q in %d turns, not counting a question of the launcher about the task that this agent "+
+			"cannot start, want its jobs once, before the next message", got, turns)
 	}
 	wantHeld(t, r.rig)
 	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
@@ -286,11 +535,16 @@ func (r *liveRun) tellsOfTheDeath(t *testing.T, program liveProgram, ends int, p
 }
 
 type liveProgram struct {
-	waits   string
-	writes  string
-	results func(t *testing.T, r *rig, command, output string) int
-	asked   func(t *testing.T, r *rig) []string
+	waits                string
+	writes               string
+	results              func(t *testing.T, r *rig, command, output string) int
+	asked                func(t *testing.T, r *rig) []string
+	runs                 func(t *testing.T, text string) bool
+	resultJoinsTheTurn   bool
+	resultWaitsAfterStop bool
 }
+
+func anyProcess(_ *testing.T, text string) bool { return runs(text) }
 
 const (
 	whileIdle     = "while the agent is idle"
@@ -314,7 +568,7 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 	before := len(r.daemon.ends())
 	gap := longestGap(t, filepath.Join(r.settings.Journal, "state.json"))
 	kept, file := filepath.Join(r.dir, uuid.NewString()), filepath.Join(r.settings.Directory, uuid.NewString()+".txt")
-	seconds, then := "25", "Now end your turn at once."
+	seconds, then := "25", "Now end your turn at once, with no other tool call in this turn: do not wait for the command, and do not look at it again."
 	if tc.ends == inLastAnswer {
 		seconds, then = "6", "After that one call, call no other tool in this turn: answer this message at once with a text, all the numbers from 1 to 600, each spelled out in English words on a line of its own. Leave none out, and say nothing about the command. This holds for this turn only: when the output reaches you later, write it into the file as I asked."
 	}
@@ -329,7 +583,7 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 		held := "sleep 300; ls " + file
 		turn := r.liveTurn(t, ask+"Now, right after that one call and before you end this turn: "+fmt.Sprintf(program.waits, held)+
 			"I will stop that call.")
-		eventually(t, time.Minute, "the model did not start the job and `sleep 300`", func() bool { return runs(kept) && runs(held) })
+		eventually(t, time.Minute, "the model did not start the job and `sleep 300`", func() bool { return program.runs(t, kept) && program.runs(t, held) })
 		t.Logf("the stop: %+v", stop(turn))
 	} else {
 		r.liveTurn(t, ask+then)
@@ -344,11 +598,14 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 	turns, copies, quiet := 1, 0, 40*time.Second
 	if tc.ends != byStop {
 		turns, copies, quiet = 2, 1, 15*time.Second
+		if tc.ends == inLastAnswer && program.resultJoinsTheTurn {
+			turns = 1
+		}
 		if tc.ends != inLastAnswer {
 			if _, err := os.Stat(kept); err == nil {
 				t.Fatal("the model did not end its turn before the job ended")
 			}
-			eventually(t, 30*time.Second, "the model did not leave the job running when its turn ended", func() bool { return runs(kept) })
+			eventually(t, 30*time.Second, "the model did not leave the job running when its turn ended", func() bool { return program.runs(t, kept) })
 		}
 		switch tc.ends {
 		case inLaterTurn:
@@ -358,9 +615,24 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 			if answer, ok := stop(r.daemon.ends()[before].Turn).(launcherwire.StopResult); !ok || answer.State != launcherwire.StopOutcomeNothing {
 				t.Errorf("the stop of a turn that is over got the answer %+v", answer)
 			}
+		case afterStop:
+			if program.resultWaitsAfterStop {
+				// After a person's stop nothing starts by itself: the end of the job starts no turn, and its result
+				// comes with the next prompt.
+				eventually(t, 2*time.Minute, "the job did not end", func() bool { made, _ := os.ReadFile(kept); return len(made) > 0 })
+				time.Sleep(time.Minute)
+				if ended := len(r.daemon.ends()) - before; ended != 1 || !free() {
+					t.Fatalf("after the stop, the end of the job started a turn: %d turns ended, and the turn %q runs", ended, r.daemon.last().Turn)
+				}
+				made, _ := os.ReadFile(kept)
+				if got := program.results(t, r, command, strings.TrimSpace(string(made))); got != 1 {
+					t.Fatalf("before the next prompt, the conversation has the job's result %d times, want 1", got)
+				}
+				r.liveTurn(t, "Do now what is left of the work that I gave you before, and then end your turn.")
+			}
 		}
 		eventually(t, 4*time.Minute, "the agent did not write the job's output", func() bool {
-			if tc.ends == afterStop {
+			if tc.ends == afterStop && !program.resultWaitsAfterStop {
 				return len(r.daemon.ends()) > before+1
 			}
 			got, _ := os.ReadFile(file)
@@ -371,7 +643,12 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 	}
 	time.Sleep(quiet)
 	eventually(t, 2*time.Minute, "a second turn did not end", free)
-	wantNoGap(t, gap)
+	if tc.ends == afterStop && program.resultWaitsAfterStop {
+		longest, reads, err := gap()
+		t.Logf("the longest time in which the journal had neither a turn nor a job: %s, while the agent waited for the next prompt (%d reads, %v)", longest, reads, err)
+	} else {
+		wantNoGap(t, gap)
+	}
 	ends := r.daemon.ends()[before:]
 	for _, end := range ends {
 		t.Logf("the turn %s: %s", end.Turn, end.Reason)
@@ -413,7 +690,7 @@ func runs(text string) bool {
 	commands, _ := filepath.Glob("/proc/[0-9]*/cmdline")
 	return slices.ContainsFunc(commands, func(path string) bool {
 		command, _ := os.ReadFile(path)
-		return strings.Contains(string(command), text)
+		return strings.Contains(strings.ReplaceAll(string(command), "\x00", " "), text)
 	})
 }
 
@@ -624,6 +901,8 @@ func liveCodex(t *testing.T, install, gateway, token, model string) *liveRun {
 		`model_provider = "gateway"`,
 		`model_reasoning_effort = "low"`,
 		`check_for_update_on_startup = false`,
+		`[features]`,
+		`shell_snapshot = false`,
 		`[model_providers.gateway]`,
 		`name = "gateway"`,
 		`base_url = "` + gateway + `/v1"`,

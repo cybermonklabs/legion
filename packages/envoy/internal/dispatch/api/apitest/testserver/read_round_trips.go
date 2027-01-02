@@ -23,8 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/labelfold"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -52,18 +54,19 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	}
 	for name, sql := range map[string]string{
 		"inboxsql.AskReplyChains": inboxsql.AskReplyChains, "routeRosterQuery": core.RouteRosterQueryForTest,
-		"commentThreadRepliesQuery":     conversations.CommentThreadRepliesQueryForTest,
-		"commentRowQuery":               conversationkit.CommentRowQueryForTest,
-		"scopedCommentSideTablesQuery":  conversationkit.ScopedCommentSideTablesQueryForTest,
-		"failedAttemptTimesSQL(target)": conversationkit.FailedAttemptTimesSQLForTest("target"),
-		"inboxsql.GateReviews":          inboxsql.GateReviews, "inboxsql.GateVersions": inboxsql.GateVersions,
+		"commentThreadRepliesQuery":    conversations.CommentThreadRepliesQueryForTest,
+		"commentRowQuery":              conversationkit.CommentRowQueryForTest,
+		"scopedCommentSideTablesQuery": conversationkit.ScopedCommentSideTablesQueryForTest,
+		"failedAttemptTimesSQL":        conversationkit.FailedAttemptTimesSQLForTest,
+		"inboxsql.GateReviews":         inboxsql.GateReviews, "inboxsql.GateVersions": inboxsql.GateVersions,
 		"inboxsql.GateOpenAsks": inboxsql.GateOpenAsks, "inboxsql.GateOpenAsksAtCut": inboxsql.GateOpenAsksAtCut,
-		"itemBlockRowsQueries(comment)": conversations.ItemBlockRowsQueriesForTest[refs.ItemComment],
-		"asks.ThreadPageStatements":     asks.ThreadPageStatements[asks.StateAll],
-		"asks.SnapshotTime":             asks.SnapshotTime,
-		"myRepliesCountQuery":           inbox.MyRepliesCountQueryForTest, "myRepliesPageQuery": inbox.MyRepliesPageQueryForTest,
+		"itemBlockRowsQuery":        conversations.ItemBlockRowsQueryForTest,
+		"asks.ThreadPageStatements": asks.ThreadPageStatements[asks.StateAll],
+		"asks.SnapshotTime":         asks.SnapshotTime,
+		"myRepliesCountQuery":       inbox.MyRepliesCountQueryForTest, "myRepliesPageQuery": inbox.MyRepliesPageQueryForTest,
 		"myAgentPageQuery": inbox.MyAgentPageQueryForTest(inbox.MyRepliesStateUnreadForTest, nil, true), "inboxsql.MyReplyAnswers": inboxsql.MyReplyAnswers,
 		"inboxsql.PageCheckIns":                        inboxsql.PageCheckIns,
+		"labelfold.IssueLabelsQuery":                   labelfold.IssueLabelsQuery,
 		"artifactByIDStatement":                        core.ArtifactByIDStatementForTest,
 		"asof.AsksWordingUnknownStatement":             asof.AsksWordingUnknownStatement,
 		"asof.AskAnchorBlocksNotGivenStatement":        asof.AskAnchorBlocksNotGivenStatement,
@@ -79,11 +82,6 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	} {
 		add(name, sql)
 	}
-	add("server.ownerlessRefusal", `select `+model.OwnerlessCommentSQL("c")+` from public.comments c where c.id = $1`)
-	add("server.answerMessageIDAsMissing", `
-			select (select `+model.OwnerlessCommentSQL("c")+` from public.comments c where c.id = $1),
-			       exists (select 1 from public.messages m where m.id = $1)
-		`)
 	add(apitest.ClockRead, apiaccess.SelectNowQueryForTest)
 	for _, sql := range []string{apitest.BeginRead, apitest.BeginSnapshot, apitest.CommitRead, apitest.RollbackRead} {
 		add(sql, sql)
@@ -99,6 +97,10 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	kind := refs.ItemComment
 	refs.QueueBlockEmbeddingStates(&batch, kind.WindowKind(), kind.WindowOwnerKey(apitest.MissingReadID), nil)
 	add("refs.BlockEmbeddingStatesQuery", batch.QueuedQueries[batch.Len()-1].SQL)
+	if err := refs.QueueItemMovedTo(&batch, model.ServerReader, graphstore.KindComment, apitest.MissingReadID, new(string)); err != nil {
+		t.Fatal(err)
+	}
+	add("refs.QueueItemMovedTo", batch.QueuedQueries[batch.Len()-1].SQL)
 	ctxs := []context.Context{t.Context()}
 	if !cut.Time().IsZero() {
 		ctxs = append(ctxs, asof.WithCut(t.Context(), cut))

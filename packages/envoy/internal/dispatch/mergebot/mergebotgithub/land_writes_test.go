@@ -146,6 +146,45 @@ func TestLandReadsTheCommitsTreeParentsCommitterDateAndMessage(t *testing.T) {
 	}
 }
 
+// TestWorkflowsTreeReadsTheWorkflowsDirectoryAtACommit: the staging access compares the tree
+// object of .github/workflows at the staging's base with the one at the default branch's head, so
+// the read answers that object's id, read with one subtree read. A commit without the directory
+// answers no tree, and a read that GitHub fails is an error, not a tree.
+//
+// It fails where the read answers another object than the directory's, or takes a failed read for
+// a commit without the directory.
+func TestWorkflowsTreeReadsTheWorkflowsDirectoryAtACommit(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		status int
+		body   string
+		tree   string
+		failed bool
+	}{
+		{"a commit that holds the directory", http.StatusOK, fmt.Sprintf(`{"sha":%q,"tree":[{"path":"ci.yaml","mode":"100644","type":"blob","sha":%q}],"truncated":false}`, other, head), other, false},
+		{"a commit without the directory", http.StatusNotFound, `{"message":"Not Found"}`, "", false},
+		{"a read GitHub fails", http.StatusConflict, `{"message":"Git Repository is empty."}`, "", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/repos/acme/widgets/git/trees/"+head+":.github/workflows" {
+					t.Errorf("unexpected %s", r.URL)
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				w.WriteHeader(row.status)
+				_, _ = fmt.Fprint(w, row.body)
+			})
+			tree, err := mergebotgithub.New(client).WorkflowsTree(t.Context(), repo, head)
+			if tree != row.tree || (err != nil) != row.failed {
+				t.Fatalf("tree = %q, %v; want %q and failed %t", tree, err, row.tree, row.failed)
+			}
+		})
+	}
+}
+
 func TestMainFailureOwnerReadsThePackageAtTheLandedCommit(t *testing.T) {
 	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()
@@ -239,16 +278,22 @@ func TestLandWritesSquashMergesPinnedToTheTestedHead(t *testing.T) {
 	}
 }
 
+// TestLandWritesClassifyAnEndedGrantsProxyRefusalAsNotSent: an answer the secrets broker's proxy
+// wrote itself (Cipher-Proxy-Forwarded false or unknown) is never GitHub's refusal, at any status.
+// With false the call never left the proxy, so it was not sent; with unknown it may have reached
+// GitHub, so its outcome is unknown. Either way the proxy's words are in no refusal. Control: a 405
+// and a 403 that GitHub gave (no header, or true) are refusals that hold GitHub's message.
 func TestLandWritesClassifyAnEndedGrantsProxyRefusalAsNotSent(t *testing.T) {
+	const proxyWords = "airlock: the broker released no value for PROBE_NAME (answer 1)"
 	status := http.StatusProxyAuthRequired
 	forwarded := "false"
 	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if status == http.StatusProxyAuthRequired && forwarded != "" {
+		if forwarded != "" {
 			w.Header().Set("Cipher-Proxy-Forwarded", forwarded)
 		}
 		w.WriteHeader(status)
-		if status == http.StatusProxyAuthRequired {
-			_, _ = fmt.Fprint(w, `{"code":"GRANT_NOT_LIVE","message":"the grant this tunnel was opened with has ended"}`)
+		if forwarded == "false" || forwarded == "unknown" {
+			_, _ = fmt.Fprint(w, proxyWords)
 			return
 		}
 		_, _ = fmt.Fprint(w, `{"message":"Required status check \"merge-bot\" is expected."}`)
@@ -258,24 +303,46 @@ func TestLandWritesClassifyAnEndedGrantsProxyRefusalAsNotSent(t *testing.T) {
 		"squash merge": func() error { _, err := writes.SquashMerge(t.Context(), repo, 7, head, "", false); return err },
 		"stack merge":  func() error { _, err := writes.MergeStack(t.Context(), repo, 8, head, "", false); return err },
 	}
-	for name, merge := range merges {
-		var refusal *mergebot.MergeRefusal
-		var notSent *mergebot.MergeNotSent
-		status = http.StatusProxyAuthRequired
-		if err := merge(); !errors.As(err, &notSent) || errors.As(err, &refusal) {
-			t.Fatalf("%s answered 407 GRANT_NOT_LIVE = %v; want a request never sent", name, err)
-		}
-		status = http.StatusMethodNotAllowed
-		if err := merge(); !errors.As(err, &refusal) || errors.As(err, &notSent) {
-			t.Fatalf("%s answered 405 = %v; want a refusal", name, err)
-		}
+	const (
+		refused = "a refusal"
+		unsent  = "a request never sent"
+		unknown = "an unknown outcome"
+	)
+	rows := []struct {
+		status          int
+		forwarded, want string
+	}{
+		{http.StatusProxyAuthRequired, "false", unsent},
+		{http.StatusForbidden, "false", unsent},
+		{http.StatusConflict, "false", unsent},
+		{http.StatusForbidden, "unknown", unknown},
+		{http.StatusProxyAuthRequired, "unknown", unknown},
+		{http.StatusProxyAuthRequired, "true", unknown},
+		{http.StatusProxyAuthRequired, "", unknown},
+		{http.StatusMethodNotAllowed, "", refused},
+		{http.StatusForbidden, "true", refused},
 	}
-	status = http.StatusProxyAuthRequired
-	for _, forwarded = range []string{"unknown", "true", ""} {
-		var refusal *mergebot.MergeRefusal
-		var notSent *mergebot.MergeNotSent
-		if err := merges["squash merge"](); err == nil || errors.As(err, &notSent) || errors.As(err, &refusal) {
-			t.Errorf("direct 407 with Cipher-Proxy-Forwarded %q = %v; want unknown outcome", forwarded, err)
+	for name, merge := range merges {
+		for _, row := range rows {
+			status, forwarded = row.status, row.forwarded
+			err := merge()
+			var refusal *mergebot.MergeRefusal
+			var notSent *mergebot.MergeNotSent
+			got := unknown
+			switch {
+			case err == nil:
+				got = "no error"
+			case errors.As(err, &refusal):
+				got = refused
+			case errors.As(err, &notSent):
+				got = unsent
+			}
+			if got != row.want {
+				t.Errorf("%s answered %d with Cipher-Proxy-Forwarded %q = %v (%s); want %s", name, row.status, row.forwarded, err, got, row.want)
+			}
+			if refusal != nil && strings.Contains(refusal.Reason, "airlock") {
+				t.Errorf("%s answered %d with Cipher-Proxy-Forwarded %q: the refusal %q holds the proxy's words", name, row.status, row.forwarded, refusal.Reason)
+			}
 		}
 	}
 }
@@ -298,6 +365,9 @@ func (d dialRefused) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestLandWritesTakeAStackCallThatNeverReachedGitHubAsNotSent(t *testing.T) {
 	status := http.StatusProxyAuthRequired
 	handle := func(w http.ResponseWriter, r *http.Request) {
+		if status == http.StatusProxyAuthRequired {
+			w.Header().Set("Cipher-Proxy-Forwarded", "false")
+		}
 		w.WriteHeader(status)
 		if status == http.StatusProxyAuthRequired {
 			_, _ = fmt.Fprint(w, `{"code":"GRANT_NOT_LIVE","message":"the grant this tunnel was opened with has ended"}`)

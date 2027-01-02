@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -777,16 +776,6 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}
 			a.MergeWindowQueueCaps = map[string]int{"owner-a/" + lower: 6}
 		}},
-		{"a seed in a running-holder limit's repository", "mergeWindowRunningHolderLimits", func(a *gcp.DispatchArgs) {
-			a.MergeWindowImage = dispatchMergeWindowImage
-			a.MergeWindowRepos = []string{"owner-a/repo-a"}
-			a.MergeWindowRunningHolderLimits = map[string]string{"owner-a/" + lower: "90m"}
-		}},
-		{"a seed as a running-holder limit's value", "mergeWindowRunningHolderLimits", func(a *gcp.DispatchArgs) {
-			a.MergeWindowImage = dispatchMergeWindowImage
-			a.MergeWindowRepos = []string{"owner-a/repo-a"}
-			a.MergeWindowRunningHolderLimits = map[string]string{"owner-a/repo-a": lower}
-		}},
 		{"a seed in a merge bot mode's repository", "mergeBotModes", func(a *gcp.DispatchArgs) {
 			a.MergeWindowImage = dispatchMergeWindowImage
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}
@@ -821,9 +810,6 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.MergeWindowImage = dispatchMergeWindowImage
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}
 			a.MergeWindowCIGateRepos = []string{"owner-a/" + lower}
-		}},
-		{"a seed in a merge-group cancel entry", "mergeGroupCancels[1]", func(a *gcp.DispatchArgs) {
-			a.MergeGroupCancels = []string{"acme/widgets/ci.yaml", "acme/" + seed + "/ci.yaml"}
 		}},
 		{"a seed inside natsAudience", "natsAudience", func(a *gcp.DispatchArgs) { a.NatsAudience = "example-" + lower }},
 		{"a seed as the sign-in client ID", "signInClientId", func(a *gcp.DispatchArgs) { a.SignInClientId = seed }},
@@ -869,6 +855,7 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.BrokerServiceAccount = pulumi.StringRef(lower)
 		}},
 		{"a seed as the role delivery", "roleDelivery", func(a *gcp.DispatchArgs) { a.RoleDelivery = seed }},
+		{"a seed as the session delivery", "sessionDelivery", func(a *gcp.DispatchArgs) { a.SessionDelivery = seed }},
 		{"a seed as the OIDC audience", "oidcAudience", func(a *gcp.DispatchArgs) { a.OidcAudience = seed }},
 		{"a seed inside the OIDC issuer", "oidcIssuer", func(a *gcp.DispatchArgs) {
 			a.OidcAudience, a.OidcIssuer = dispatchOidcAudience, "https://"+lower+".internal.example"
@@ -892,10 +879,6 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.SigningKeys = []gcp.DispatchSigningKeyArgs{{Generation: pulumi.IntRef(0)}, {SecretName: lower, SecretKey: "value"}}
 		}},
 		{"a seed as the verdict App id", "verdictAppId", func(a *gcp.DispatchArgs) { setApp(a); a.VerdictAppId = pulumi.StringRef(seed) }},
-		{"a seed as the cancel app client ID", "cancelAppClientId", func(a *gcp.DispatchArgs) { a.CancelAppClientId = seed }},
-		{"a seed as the cancel app ID", "cancelAppId", func(a *gcp.DispatchArgs) { a.CancelAppId = seed }},
-		{"a seed as the cancel app private key secret name", "cancelAppPrivateKeySecretName", func(a *gcp.DispatchArgs) { a.CancelAppPrivateKeySecretName = lower }},
-		{"a seed as the cancel app private key secret key", "cancelAppPrivateKeySecretKey", func(a *gcp.DispatchArgs) { a.CancelAppPrivateKeySecretKey = seed }},
 		{"a seed in the consumer-name setting", "consumerNames", func(a *gcp.DispatchArgs) { a.ConsumerNames = "fresh-" + seed }},
 		{"a seed as an outage grant's project", "issueCreateOutageProjects[0]", func(a *gcp.DispatchArgs) { a.IssueCreateOutageProjects = []string{seed} }},
 		{"a seed as the meaning graph build memory", "meaningGraphBuildMemory", func(a *gcp.DispatchArgs) { a.MeaningGraphBuildMemory = pulumi.StringRef(seed) }},
@@ -944,6 +927,46 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.AdoptedNetwork = &gcp.DispatchAdoptedNetworkArgs{
 				Network: exampleExistingNetworkPath, Subnetwork: "projects/example-project/regions/us-central1/subnetworks/" + lower,
 			}
+		}},
+		{"a lowercase seed as the sign-in frontend's name", "signInFrontend.name", func(a *gcp.DispatchArgs) {
+			a.SignInFrontend = signInFrontendInput()
+			a.SignInFrontend.Name = lower
+		}},
+		{"a seed inside the sign-in frontend's issuer", "signInFrontend.issuer", func(a *gcp.DispatchArgs) {
+			a.SignInFrontend = signInFrontendInput()
+			a.SignInFrontend.Issuer = "https://" + lower + ".example.com/realms/dispatch-test"
+		}},
+		{"a seed as the sign-in frontend's client id", "signInFrontend.clientId", func(a *gcp.DispatchArgs) {
+			a.SignInFrontend = signInFrontendInput()
+			a.SignInFrontend.ClientId = seed
+		}},
+		{"a seed as the sign-in frontend's client secret name", "signInFrontend.clientSecretName", func(a *gcp.DispatchArgs) {
+			a.SignInFrontend = signInFrontendInput()
+			a.SignInFrontend.ClientSecretName = lower
+		}},
+		{"a seed as the sign-in frontend's client secret key", "signInFrontend.clientSecretKey", func(a *gcp.DispatchArgs) {
+			a.SignInFrontend = signInFrontendInput()
+			a.SignInFrontend.ClientSecretKey = seed
+		}},
+		{"a seed as the sign-in frontend's group", "signInFrontend.group", func(a *gcp.DispatchArgs) {
+			a.SignInFrontend = signInFrontendInput()
+			a.SignInFrontend.Group = seed
+		}},
+		{"a seed inside the sign-in frontend's origin", "signInFrontend.origin", func(a *gcp.DispatchArgs) {
+			a.SignInFrontend = signInFrontendInput()
+			a.SignInFrontend.Origin = "https://" + lower + ".example.com"
+		}},
+		{"a seed as the sign-in frontend's TLS Secret", "signInFrontend.tlsSecretName", func(a *gcp.DispatchArgs) {
+			a.SignInFrontend = signInFrontendInput()
+			a.SignInFrontend.TlsSecretName = lower
+		}},
+		{"a seed in the sign-in frontend's TLS image", "signInFrontend.tlsImage", func(a *gcp.DispatchArgs) {
+			a.SignInFrontend = signInFrontendInput()
+			a.SignInFrontend.TlsImage = "example.invalid/" + seed + digest
+		}},
+		{"a seed as a namespace the sign-in frontend admits", "signInFrontend.allowNamespaces[1]", func(a *gcp.DispatchArgs) {
+			a.SignInFrontend = signInFrontendInput()
+			a.SignInFrontend.AllowNamespaces = []string{"person-move", lower}
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -2949,9 +2972,6 @@ func TestDispatchMountsEachLegionStateTokenAsItsProjectsFile(t *testing.T) {
 	}
 	require.Equal(t, "/var/run/secrets/legion-state-tokens", appEnv(t, m)["DISPATCH_LEGION_STATE_TOKEN_DIR"])
 	require.Equal(t, "LEGION=http://legion-legion.legion.svc:13370,ACME=https://acme-legion.example", appEnv(t, m)["DISPATCH_LEGION_STATE_TOKEN_URLS"])
-	bound, err := statetoken.Parse(appEnv(t, m)["DISPATCH_LEGION_STATE_TOKEN_URLS"].(string))
-	require.NoError(t, err)
-	require.Equal(t, map[string]string{"LEGION": "http://legion-legion.legion.svc:13370", "ACME": "https://acme-legion.example"}, bound)
 	container := podContainer(t, deploymentPodTemplate(t, m, "example-dispatch"), "envoy-dispatch")
 	require.Contains(t, container["volumeMounts"], map[string]any{"name": "legion-state-tokens", "mountPath": "/var/run/secrets/legion-state-tokens", "readOnly": true})
 

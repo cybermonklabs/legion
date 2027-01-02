@@ -5,7 +5,6 @@ package store
 import (
 	"cmp"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -92,9 +91,12 @@ var contentPolicies = tableStage{
 // RowSecurityPolicyMigrations renders. A released file never changes, so a table that a later one closes is named here.
 var closedAfterContentPolicies = []string{
 	"agreements",
-	"podview_metric_cache", "push_deliveries", "push_subscriptions", "route_roster_session_projects", "search_term_stats",
-	"search_term_totals", "search_upkeep_counts", "search_upkeep_issues", "session_moves", "session_projects",
-	"session_reached_projects",
+	"artifact_version_pass_owed", "doc_compaction_owed", "doc_settlements_pending", "embedding_queue", "meaning_vectors",
+	"meaning_vectors_default", "meaning_vectors_fill", "reference_excerpt_backoff", "text_trees", "text_trees_legacy",
+	"podview_metric_cache", "push_deliveries", "push_subscriptions", "request_key_steps", "request_keys",
+	"route_roster_session_projects", "search_term_queue", "search_term_stats", "search_term_totals",
+	"search_upkeep_counts", "search_upkeep_issues", "search_upkeep_mark_texts", "search_upkeep_marks",
+	"search_upkeep_state", "search_upkeep_window_ages", "session_moves", "session_projects", "session_reached_projects",
 }
 
 // RowSecurityPolicyMigrations renders the policies of the content tables, but for those that ClosedLater leaves open and
@@ -103,7 +105,7 @@ func RowSecurityPolicyMigrations() ([]RowSecurityMigration, error) {
 	classes := contentFinalRegistry()
 	policies := map[string]string{}
 	for _, name := range contentSQLTables() {
-		if classes[name].ClosedLater != "" || slices.Contains(closedAfterContentPolicies, name) {
+		if classes[name].ClosedLater != "" || slices.Contains(closedAfterContentPolicies, name) || classes[name].Class == RowSecurityOpen {
 			continue
 		}
 		policy, err := rowSecurityPolicySQL(classes, name)
@@ -143,18 +145,6 @@ func rowSecurityPolicySQL(classes RowSecurityList, name string) (string, error) 
 		return fmt.Sprintf("do $retention$\nbegin\n  perform 'public.%s'::regclass;\n  if to_regclass('public.%s') is not null then\n    execute $policy$%s$policy$;\n  end if;\nend $retention$;\n", table.PartitionOf, name, sql.String()), nil
 	}
 	return sql.String(), nil
-}
-
-// RowSecuritySourcePredicate applies a server cache's stored source rule without exposing its identity rows.
-func RowSecuritySourcePredicate(classes RowSecurityList, name, alias string, viewer RowSecurityViewer) (string, error) {
-	table, found := classes[name]
-	if !found || !table.Source {
-		return "", fmt.Errorf("row security: %q has no stored source rule", name)
-	}
-	copy := maps.Clone(classes)
-	table.Class, table.Source = RowSecurityLink, false
-	copy[name] = table
-	return RowSecurityPredicate(copy, name, alias, viewer)
 }
 
 func searchRecordPolicies(table string) []RowSecurityPolicy {

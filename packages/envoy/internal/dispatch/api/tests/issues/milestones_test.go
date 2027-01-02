@@ -32,6 +32,7 @@ const (
 var milestonePerson = testserver.TourPerson("alice")
 
 type readMilestone struct {
+	milestoneIssueFields
 	ID           string       `json:"id"`
 	Name         string       `json:"name"`
 	Order        int          `json:"order"`
@@ -44,6 +45,10 @@ type readMilestone struct {
 	DueDateBy    *model.Actor `json:"due_date_by"`
 	UpdatedAt    time.Time    `json:"updated_at"`
 	UpdatedBy    model.Actor  `json:"updated_by"`
+	Status       *string      `json:"status"`
+	StatusNote   *string      `json:"status_note"`
+	StatusSetAt  *time.Time   `json:"status_set_at"`
+	StatusSetBy  *model.Actor `json:"status_set_by"`
 }
 
 type issueMilestonesAnswer struct {
@@ -310,10 +315,17 @@ func TestMilestoneLegionCustodyAndDueDateRights(t *testing.T) {
 	architect := testserver.PeopleSession(t, rig.RouteTour, rig.Issue, "session-architect")
 	team := testserver.ActivateTaskTeam(t, rig)
 	apitest.ApproveVersion(t, rig.Handler, plan.ID, "alice", 1)
+	member := rig.RouteTour.Issue(t)
+	waits := map[string]any{"milestones": []string{"last"}, "issues": []string{}}
+	const expected = "2030-04-05T12:00:00Z"
 	for _, tc := range []struct {
 		field string
 		value any
-	}{{"name", "Wrong writer"}, {"order", 3}, {"tasks", []string{}}, {"done", true}} {
+	}{
+		{"name", "Wrong writer"}, {"order", 3}, {"tasks", []string{}}, {"done", true},
+		{"issues", []string{member.Key}}, {"waits_for", waits}, {"expected_at", expected},
+		{"status", "under_way"},
+	} {
 		t.Run(tc.field, func(t *testing.T) {
 			for _, caller := range []testserver.TourCaller{worker, milestonePerson} {
 				response := rig.Call(t, http.MethodPatch, "", caller, milestonePatch(firstMilestone, map[string]any{tc.field: tc.value}))
@@ -332,11 +344,25 @@ func TestMilestoneLegionCustodyAndDueDateRights(t *testing.T) {
 	apitest.WantStatus(t, "a due date by itself cannot create a milestone", rig.Call(t, http.MethodPatch, "", worker,
 		milestonePatch(firstMilestone, map[string]any{"due_date": "2030-04-05"})), http.StatusNotFound)
 	original := milestoneChange(t, rig.Call(t, http.MethodPatch, "", architect, map[string]any{"milestones": map[string]any{
-		firstMilestone: map[string]any{"name": "First evaluation", "order": 1, "tasks": []string{"evaluate"}, "done": true, "due_date": "2030-04-04"},
-		"last":         map[string]any{"name": "Handoff"},
+		firstMilestone: map[string]any{
+			"name": "First evaluation", "order": 1, "tasks": []string{"evaluate"}, "done": true, "due_date": "2030-04-04",
+			"issues": []string{member.Key}, "waits_for": waits, "expected_at": expected,
+		},
+		"last": map[string]any{"name": "Handoff"},
 	}}), firstMilestone)
 	if original.Name != "First evaluation" || original.Order != 1 || !slices.Equal(original.Tasks, []string{"evaluate"}) || original.DoneAt == nil || original.DueDate == nil || *original.DueDate != "2030-04-04" {
 		t.Fatalf("architect's milestone = %+v", original)
+	}
+	if !slices.Equal(original.Issues, []string{member.Key}) || !slices.Equal(original.WaitsFor.Milestones, []string{"last"}) ||
+		original.ExpectedAt == nil || original.ExpectedAt.Format(time.RFC3339) != expected ||
+		original.ExpectedSetBy == nil || original.ExpectedSetBy.ID != "session-architect" {
+		t.Fatalf("architect's membership, waits and delivery estimate = %+v", original)
+	}
+	architectStatus := milestoneChange(t, rig.Call(t, http.MethodPatch, "", architect,
+		milestonePatch("last", map[string]any{"status": "under_way"})), "last")
+	if architectStatus.Status == nil || *architectStatus.Status != "under_way" ||
+		architectStatus.StatusSetBy == nil || architectStatus.StatusSetBy.ID != "session-architect" {
+		t.Fatalf("architect's milestone status = %+v", architectStatus)
 	}
 	reopen := rig.Call(t, http.MethodPatch, "", worker, milestonePatch(firstMilestone, map[string]any{"done": false}))
 	apitest.WantStatus(t, "refuse a worker's reopen", reopen, http.StatusForbidden)
@@ -512,7 +538,8 @@ func TestMilestoneTasksAreExclusiveAndMustBeInThePlan(t *testing.T) {
 		returned.Change["handoff"].Tasks == nil || len(returned.Change["handoff"].Tasks) != 0 {
 		t.Fatalf("transfer back to first-eval = %+v", returned)
 	}
-	apitest.EditToVersion(t, rig.Handler, uploaded.Artifact.ID, 2, map[string]any{"op": "delete", "block": "first"})
+	apitest.EditToVersionFrom(t, rig.Handler, uploaded.Artifact.ID, 2, apitest.UploadBase(t, rig.Handler, uploaded.Artifact.ID),
+		map[string]any{"op": "delete", "block": "first"})
 	stale := milestoneInIssue(t, rig.Call(t, http.MethodGet, milestoneInclude, milestonePerson, nil), firstMilestone)
 	if !slices.Equal(stale.Tasks, []string{"second", "first"}) || !slices.Equal(stale.MissingTasks, []string{"first"}) {
 		t.Fatalf("task removed from the plan disappeared from the milestone: %+v", stale)

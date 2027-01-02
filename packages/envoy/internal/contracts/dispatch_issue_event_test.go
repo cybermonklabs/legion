@@ -2,6 +2,7 @@ package contracts
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 )
 
@@ -17,6 +18,11 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 				"forced": {"reason": "kept", "past": ["PRIV-2", "PUB-2"], "by": "alice"}, "references_changed": [{"kind": "issue", "id": "PRIV-2"}], "ancestors": ["PRIV-1"]}`,
 			untouched: `{"key":"PUB-1","parent":null,"needs":["PUB-2"],"changed":["title"],"blocked_by":["PUB-2"],` +
 				`"forced":{"reason":"kept","past":["PUB-2"],"by":"alice"},"ancestors":[]}`,
+		},
+		{
+			name: "issue that takes its components from a hidden one", kind: "issue.updated",
+			hidden:    `{"key":"PUB-1","components":{"mode":"only","ids":["daemon"],"unknown":[],"reason":null,"inherited_from":"PRIV-1"},"title":"Work"}`,
+			untouched: `{"key":"PUB-1","components":{"mode":"only","ids":["daemon"],"unknown":[],"reason":null,"inherited_from":null},"title":"Work"}`,
 		},
 		{
 			name: "issue with hidden blockers", kind: "issue.eligibility_changed",
@@ -98,6 +104,32 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 			}
 			if got := apply(test.untouched); got != nil {
 				t.Errorf("the payload with nothing hidden became %s, want no replacement", got)
+			}
+		})
+	}
+}
+
+// TestAQuoteWithNoListOfItsProjectsIsKeptInADirectPostAlone: the frame of a direct post carries no list of the quote's projects, and
+// its reader may have the quote all the same. The quote of another comment without the list is cut for a reader who misses a project.
+func TestAQuoteWithNoListOfItsProjectsIsKeptInADirectPostAlone(t *testing.T) {
+	t.Parallel()
+	const quoting = `{"id":"1","direct_session_id":%s,"reply_block":{"node":"comment/2#b2","block_id":"b2","text":%q,"removed":false}}`
+	for name, row := range map[string]struct{ session, want string }{
+		"a direct post":                         {`"ses_a"`, ""},
+		"a comment of an issue":                 {`null`, fmt.Sprintf(quoting, `null`, "")},
+		"a comment whose session is empty text": {`""`, fmt.Sprintf(quoting, `""`, "")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			stored := fmt.Sprintf(quoting, row.session, "The quoted words")
+			var payload map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(stored), &payload); err != nil {
+				t.Fatal(err)
+			}
+			projected, err := ProjectableDispatchEvent("comment.created").Apply(json.RawMessage(stored), payload,
+				func(string) bool { return true }, func() bool { return false }, func() bool { return false }, nil)
+			if err != nil || string(projected) != row.want {
+				t.Errorf("the event is replaced by %q (%v), want %q", projected, err, row.want)
 			}
 		})
 	}

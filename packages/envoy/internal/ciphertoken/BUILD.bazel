@@ -20,7 +20,10 @@ go_library(
         "shape.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/ciphertoken",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/fileerr",
         "//packages/envoy/internal/cipher/exchange",
@@ -57,6 +60,7 @@ go_test(
         "deploystoken_test.go",
         "dpopproof_origin_test.go",
         "export_test.go",
+        "first_side_test.go",
         "googleaccount_test.go",
         "googleaccounts_test.go",
         "heldtoken_test.go",
@@ -140,6 +144,7 @@ with_tools_test(
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "revocation/quint",
     ],
+    command_case = True,
     data = [
         "//tests/models:revocation_model_reads",
         "//tools/models/cmd/models",

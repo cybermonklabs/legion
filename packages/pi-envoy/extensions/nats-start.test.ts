@@ -1,4 +1,4 @@
-import { describe, expect, setSystemTime, test } from "bun:test";
+import { describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +6,7 @@ import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { natsFailureReason } from "@legion/envoy-client/errors";
 import { INBOUND_FIRST_OPEN_BOUND_MS } from "@legion/envoy-client/inbound-outage";
 import { NATS_DIAL_PLAN } from "@legion/envoy-client/nats-connection";
+import { NATS_OUTAGE_TOLD_EVERY_MS } from "@legion/envoy-client/nats-outage";
 import { HANDLED_ATTEMPT_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import { until } from "@legion/test-fixtures/wait";
 import { type ConnectionOptions, errors, nkeys } from "@nats-io/nats-core";
@@ -34,6 +35,7 @@ import {
   inRow,
   natsStandIn,
   natsState,
+  pushNatsStatus,
   responseWithRegistration,
   rowCheck,
   standInFetch,
@@ -131,6 +133,66 @@ describe("envoy OMP extension", () => {
       await settle();
 
       expect(natsState.connectedNames.length).toBe(connectionsAfterRecovery);
+    })
+  );
+
+  test(
+    "a NATS connection that is gone is told in the log alone, and a session that ends in the gap tells no more",
+    inRow(async () => {
+      globalThis.fetch = standInFetch(async (input, init) =>
+        responseWithRegistration(input, init, {})
+      );
+      const notices: string[] = [];
+      const lines: string[] = [];
+      const stopSink = rowLogSink((entry) => {
+        if (entry.message.includes("NATS connection")) lines.push(entry.message);
+      });
+      const session = "ses_nats_gone";
+      const context: SessionContext = {
+        ...sessionContext(session),
+        ui: { ...sessionContext(session).ui, notify: (message) => notices.push(message) },
+      };
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?nats-gone");
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const shutdown = rowSessionShutdown(fixture, context);
+      try {
+        await onPassClock(async (clock) => {
+          await clock.run("the start", fixture.handlers.get("session_start")?.({}, context));
+          const shown = fixture.deliveries.length;
+          pushNatsStatus("disconnect");
+          await clock.turns(5, "the loss to be seen");
+          await clock.advance(59_000);
+          expect(lines).toEqual([]);
+          await clock.advance(1_000);
+          const gone = `envoy: the session ${session} has had no NATS connection for `;
+          expect(lines).toEqual([expect.stringContaining(gone)]);
+          await clock.advance(600_000);
+          expect(lines).toEqual([expect.stringContaining(gone), expect.stringContaining(gone)]);
+          pushNatsStatus("reconnect");
+          await clock.hold("the line of the end", () => lines.length === 3);
+          expect(lines[2]).toContain(`envoy: the session ${session} has a NATS connection again`);
+          expect(fixture.deliveries.slice(shown)).toEqual([]);
+          expect(notices).toEqual([]);
+          pushNatsStatus("disconnect");
+          await clock.turns(5, "the second loss to be seen");
+          await clock.advance(59_500);
+          natsState.drainHangs = true;
+          const arms = spyOn(globalThis, "setTimeout");
+          try {
+            const ending = shutdown();
+            await clock.advance(1_000);
+            await clock.run("the shutdown", ending);
+            await clock.advance(3_600_000);
+            expect(arms.mock.calls.map(([, ms]) => ms)).not.toContain(NATS_OUTAGE_TOLD_EVERY_MS);
+          } finally {
+            arms.mockRestore();
+          }
+          expect(lines).toHaveLength(3);
+        });
+      } finally {
+        stopSink();
+      }
     })
   );
 

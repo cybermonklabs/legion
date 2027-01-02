@@ -155,8 +155,65 @@ dependency-tree|exclusive|transaction|root=ACME-2|advisory|1414677829|4070100349
 dependency-tree|shared|transaction|root=ACME-2|advisory|1414677829|4070100349|2|ShareLock
 # captured at 75581d57f00 (internal/dispatch/store/workflow_task_attempt_keys_fill.go:40)
 workflow-task-attempt-keys-fill|tried|session||advisory|1096045643|1163478604|1|ExclusiveLock
+# captured at e54d6530 (internal/dispatch/api/opening_pull_request.go:60)
+issue-create-external|exclusive|transaction|reference=example/acme#7|advisory|800143646|404343879|1|ExclusiveLock
+# captured at e54d6530 (internal/dispatch/store/event_recipients_catch_up.go:266)
+recipients-catch-up|tried|transaction||advisory|2526024247|0|2|ExclusiveLock
+# captured at e54d6530 (internal/dispatch/api/workflow_tasks.go:1061)
+pull-request-link-read|tried shared|transaction|repo=example/acme;number=7|advisory|2161408850|1090505721|1|ShareLock
+# captured at 3925a28f (internal/dispatch/store/meaning_vectors_graph_build.go:39,46)
+meaning-graph-builds|shared|session||advisory|1296519745|1346912836|1|ShareLock
+# captured at 3925a28f (internal/dispatch/store/migrations/20261222230001_meaning_vectors_readable_copies.up.sql:91)
+meaning-vectors-owner|exclusive|transaction|kind=issue;id=ACME-1|advisory|4068206847|459406126|1|ExclusiveLock
+# captured at ac6d4737 (internal/dispatch/store/key_fill_turn.go:15,34)
+key-fill-batch-turn|tried|transaction||advisory|0|8150071|1|ExclusiveLock
+# captured at ac6d4737 (internal/dispatch/store/key_fill_turn.go:46)
+migration|tried shared|transaction||advisory|0|8150001|1|ShareLock
+# captured at a5f526c0 (internal/dispatch/store/session_use.go:16-18,27)
+session-first-use|exclusive|transaction|session=fixture-session|advisory|1397052243|2927171115|2|ExclusiveLock
+# captured at ac6d4737 (internal/dispatch/store/session_use.go:32-33)
+session-first-use|tried|transaction|session=fixture-session|advisory|1397052243|2927171115|2|ExclusiveLock
+# captured at 6a8d472f (internal/dispatch/store/migrations/20261230165500_node_changed_event_keys.up.sql:82)
+session-first-use|shared|transaction|session=fixture-session|advisory|1397052243|2927171115|2|ShareLock
+# captured at 969fb0aa (internal/dispatch/embedqueue/upkeep_recount.go:128)
+search-upkeep-recount|tried|transaction||advisory|4294967295|3583073589|1|ExclusiveLock
+# captured at 316a5f91 (internal/dispatch/legion/fence.go:54-55,280,339)
+legion-fence-activation|shared|transaction||advisory|1178947137|0|2|ShareLock
+# captured at 316a5f91 (internal/dispatch/store/migrations/20261202165325_legion_fences.up.sql:126)
+legion-fence-activation|exclusive|transaction||advisory|1178947137|0|2|ExclusiveLock
+# captured at 316a5f91 (internal/dispatch/legion/fence.go:42,281,352)
+legion-fence-gate|exclusive|transaction|project=ACME|advisory|1178947139|3154950384|2|ExclusiveLock
+# captured at 316a5f91 (internal/dispatch/legion/fence.go:42,159)
+legion-fence-gate|shared|transaction|project=ACME|advisory|1178947139|3154950384|2|ShareLock
+# captured at a2ce8e9a (internal/dispatch/store/turn.go:716-717,887-898)
+owner-lock/issue|tried shared|transaction|issue=ACME-1|advisory|1331121746|3020740853|2|ShareLock
+# captured at a2ce8e9a (internal/dispatch/store/turn.go:716-717,887-898)
+owner-lock/artifact|tried shared|transaction|artifact=00000000-0000-4000-8000-000000000001|advisory|1331121746|3711314759|2|ShareLock
+# captured at a2ce8e9a (internal/dispatch/store/turn.go:716-717,887-898)
+owner-lock/project|tried shared|transaction|project=ACME|advisory|1331121746|1885223476|2|ShareLock
+# captured at a2ce8e9a (internal/dispatch/store/turn.go:589-600,887-898; internal/dispatch/api/core/documentkit/agent_artifacts.go:16)
+agent-artifacts|tried|transaction|session=fixture-session|advisory|4294967295|3692894228|1|ExclusiveLock
+# captured at a2ce8e9a (internal/dispatch/store/turn.go:589-600,887-898; internal/dispatch/docs/new_document.go:91)
+project-artifacts|tried|transaction|project=ACME|advisory|4294967295|2976180339|1|ExclusiveLock
+# captured at a2ce8e9a (internal/dispatch/store/turn.go:589-600,887-898; internal/dispatch/api/going/going_plan_caller.go:52)
+going-plan-writes|tried|transaction|run=00000000-0000-4000-8000-000000000003|advisory|2820482358|4288364743|1|ExclusiveLock
+# captured at a2ce8e9a (internal/dispatch/store/turn.go:589-600,887-898; internal/dispatch/store/lock_sql.go:20)
+pull-request-link-read|tried|transaction|repo=example/acme;number=7|advisory|2161408850|1090505721|1|ExclusiveLock
+# captured at a2ce8e9a (internal/dispatch/store/turn.go:589-600,887-898; internal/dispatch/delivery/repository_branches.go:181,258)
+repository-default-branch|tried|transaction|repo=example/acme|advisory|589489424|3069378071|1|ExclusiveLock
+# captured at a2ce8e9a (internal/dispatch/store/turn.go:589-600,887-898; internal/dispatch/delivery/repository_branches.go:181,192)
+repository-default-branch|tried shared|transaction|repo=example/acme|advisory|589489424|3069378071|1|ShareLock
 # captured at 77b6bcfc3ada (standalone SQL capture on an isolated database)
 command-bar-item|exclusive|transaction|item=30000000-0000-4000-8000-000000000001|advisory|3560464359|1275709232|1|ExclusiveLock
+# captured at a5f526c0 (internal/dispatch/store/migrations/20261229080224_retained_search_maintenance.up.sql:7; standalone SQL capture on an isolated database)
+search-coverage-issue|exclusive|transaction|issue=ACME-1|advisory|2868926685|540868615|2|ExclusiveLock
+# captured at dfad8d55 (internal/dispatch/store/turn.go:614-617,909-913; internal/dispatch/api/access/project_proven_sessions.go:16-17)
+proven-sessions|tried|transaction|project=ACME|advisory|2159664430|3154950384|2|ExclusiveLock
+# captured at 072ce90e (internal/dispatch/githubsend/allowances.go:86-90)
+github-send-allowances|exclusive|transaction|share=commit-pulls:4711|advisory|4113170334|441462411|2|ExclusiveLock
 # captured at c67bbc91ab6a (standalone SQL capture on an isolated database)
 person-nodes-session|exclusive|transaction|value=fixture-session|advisory|2788006724|43|2|ExclusiveLock
 person-nodes-person|exclusive|transaction|value=alice|advisory|302767787|125|2|ExclusiveLock
+# captured at 27891442ab42 (standalone SQL capture on an isolated database)
+source-value|exclusive|transaction|issue=ACME-1|advisory|1397052244|3374959623|2|ExclusiveLock
+source-value|shared|transaction|issue=ACME-1|advisory|1397052244|3374959623|2|ShareLock

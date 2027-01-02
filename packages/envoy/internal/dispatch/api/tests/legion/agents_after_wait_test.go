@@ -4,7 +4,6 @@ package legion_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -18,10 +17,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -44,13 +43,13 @@ const fileOfSession = `insert into artifacts (session_id, slug, name, kind, crea
 
 // newAgainRig lists a session of SEEN, one of OTHER, one of SEEN that also worked in HIDDEN, and one that no project is
 // recorded for, which makes each read of them ask for the pod bindings. turn makes SEEN private.
-func newAgainRig(t *testing.T, reader *eventfulPodReader, database *store.Store) (f *testserver.SightFixture, read func(target string) string, turn func()) {
+func newAgainRig(t *testing.T, reader *eventfulPodReader, database *store.Store) (f *routedrives.SightFixture, read func(target string) string, turn func()) {
 	t.Helper()
 	reader.BindingsField = map[string]podview.Binding{againLeaves: {Pod: againLeavingPod}, againStays: {Pod: againStayingPod}, againTwice: {Pod: "example-pod-c"}}
 	return newAgainRigOn(t, reader, database)
 }
 
-func newAgainRigOn(t *testing.T, reader core.PodReader, database *store.Store) (f *testserver.SightFixture, read func(target string) string, turn func()) {
+func newAgainRigOn(t *testing.T, reader core.PodReader, database *store.Store) (f *routedrives.SightFixture, read func(target string) string, turn func()) {
 	t.Helper()
 	session := func(id, role string) string {
 		return fmt.Sprintf(`{"session_id":%q,"title":"title of %s","machine_id":"example-listener","roles":[%s],"capabilities":["btw"],"last_seen":200,"topics":["notifications.dispatch.issue.>","notifications.dispatch.document.>"]}`, id, id, role)
@@ -65,7 +64,7 @@ func newAgainRigOn(t *testing.T, reader core.PodReader, database *store.Store) (
 		_, _ = io.WriteString(w, `[`+strings.Join(listed, ",")+`]`)
 	}))
 	testcleanup.Add(t, listener.Close)
-	f = testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: database, EnvoyURL: listener.URL, PodView: reader}), nil)
+	f = routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: database, EnvoyURL: listener.URL, PodView: reader}), nil)
 	testserver.CreateTestIssue(t, f.Rig.Handler, "OTHER", "An issue of another project")
 	apitest.SeedExec(t, f.Rig.Database, "the second project of a session", `insert into agent_sessions (id, target_project_keys) values ($1, array[$2]::text[])`, againTwice, apitest.SightHidden)
 	for id, project := range map[string]string{againLeaves: apitest.SightSeen, againStays: "OTHER", againTwice: apitest.SightSeen} {
@@ -89,9 +88,19 @@ func newAgainRigOn(t *testing.T, reader core.PodReader, database *store.Store) (
 	}
 }
 
-// Each read names againUnplaced, so it asks for the bindings also where it brings no pod.
-func TestAReadOfAgentsDecidesAgainAfterEachWait(t *testing.T) {
+func TestAV1ReadOfAgentsDecidesAgainAfterEachWait(t *testing.T) {
 	t.Parallel()
+	requireReadsOfAgentsDecideAgain(t, "/api/v1")
+}
+
+func TestAV2ReadOfAgentsDecidesAgainAfterEachWait(t *testing.T) {
+	t.Parallel()
+	requireReadsOfAgentsDecideAgain(t, "/api/v2")
+}
+
+// Each read names againUnplaced, so it asks for the bindings also where it brings no pod.
+func requireReadsOfAgentsDecideAgain(t *testing.T, version string) {
+	t.Helper()
 	ids := "id=" + strings.Join([]string{againLeaves, againStays, againUnplaced}, "&id=")
 	byRole := "role=" + againRole
 	type read struct {
@@ -102,9 +111,6 @@ func TestAReadOfAgentsDecidesAgainAfterEachWait(t *testing.T) {
 	reads := []read{
 		{"/api/v1/agents", true},
 		{"/api/v2/agents", true},
-		{"/api/v2/agents?ids=" + strings.Join([]string{againLeaves, againStays, againUnplaced}, ","), true},
-		{"/api/v2/agents?ids=" + againUnplaced + "&" + byRole, false},
-		{"/api/v2/agents?include=pod&ids=" + strings.Join([]string{againLeaves, againStays, againUnplaced}, ","), true},
 		{"/api/v1/issues/" + againOtherIssue + "/subscribers", true},
 		{"/api/v2/issues/" + againOtherIssue + "/subscribers", true},
 		{"/api/v1/agents/known?" + ids, true},
@@ -137,12 +143,17 @@ func TestAReadOfAgentsDecidesAgainAfterEachWait(t *testing.T) {
 			t.Errorf("GET %s holds %s after the wait: %t, want %t: %s", target, againStays, stays, asked.stays, after)
 		}
 	}
-	t.Run("the bindings, whose read fails, "+reads[0].target, func(t *testing.T) {
-		check(t, reads[0], func(reader *eventfulPodReader, event func()) {
-			reader.BindingErr, reader.atBindings = errors.New("Monitoring failed"), event
-		})
-	})
 	for _, asked := range reads {
+		if !strings.HasPrefix(asked.target, version) {
+			continue
+		}
+		if asked == reads[0] {
+			t.Run("the bindings, whose read fails, "+asked.target, func(t *testing.T) {
+				check(t, asked, func(reader *eventfulPodReader, event func()) {
+					reader.BindingErr, reader.atBindings = errors.New("Monitoring failed"), event
+				})
+			})
+		}
 		t.Run("the bindings, "+asked.target, func(t *testing.T) {
 			check(t, asked, func(reader *eventfulPodReader, event func()) { reader.atBindings = event })
 		})
@@ -160,11 +171,10 @@ func TestAReadOfAgentsDecidesAgainAfterEachWait(t *testing.T) {
 // Each target asks for the bindings, and each that brings pods for their series too.
 func TestAnAnswerFromTheServersMemoryIsDecidedOnce(t *testing.T) {
 	t.Parallel()
-	all := []string{againLeaves, againStays, againUnplaced}
-	each, comma := "id="+strings.Join(all, "&id="), strings.Join(all, ",")
+	each := "id=" + strings.Join([]string{againLeaves, againStays, againUnplaced}, "&id=")
 	for _, target := range []string{
-		"/api/v1/agents", "/api/v2/agents", "/api/v2/agents?ids=" + comma, "/api/v2/agents/states?" + each, "/api/v2/known-sessions?" + each,
-		"/api/v1/agents/pods?" + each, "/api/v2/agents/pods?" + each, "/api/v2/agents?include=pod&ids=" + comma,
+		"/api/v1/agents", "/api/v2/agents", "/api/v2/agents/states?" + each, "/api/v2/known-sessions?" + each,
+		"/api/v1/agents/pods?" + each, "/api/v2/agents/pods?" + each,
 	} {
 		t.Run(target, func(t *testing.T) {
 			t.Parallel()
@@ -288,8 +298,8 @@ func (*viewerReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndD
 // These routes read their rows after the wait, so none of them answers by what it read of its caller before.
 func TestAReadOfAgentsIsAnErrorWhereItsCallerCannotBeReadAfterTheWait(t *testing.T) {
 	t.Parallel()
-	comma, each := strings.Join([]string{againStays, againUnplaced}, ","), "id="+againStays+"&id="+againUnplaced
-	bringsPods := []string{"/api/v2/agents?include=pod&ids=" + comma, "/api/v1/agents/pods?" + each, "/api/v2/agents/pods?" + each}
+	each := "id=" + againStays + "&id=" + againUnplaced
+	bringsPods := []string{"/api/v1/agents/pods?" + each, "/api/v2/agents/pods?" + each}
 	for name, world := range map[string]struct {
 		public, atSeries bool
 		targets          []string
@@ -337,12 +347,12 @@ func TestTheBindingsAreReadOnlyWhereAPodCanAddASession(t *testing.T) {
 	}
 	listener := agentPodTestServer(t, `[`+strings.Join(rows, ",")+`]`)
 	reader := &eventfulPodReader{FakePodReader: apitest.FakePodReader{BindingsField: bindings}}
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), nil)
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), nil)
 	apitest.SeedExec(t, f.Rig.Database, "a project that a session used", `insert into agent_sessions (id, target_project_keys) values ($1, '{HIDDEN}')`, used)
 	apitest.SeedExec(t, f.Rig.Database, "the project of the ended session", `insert into session_projects (session_id, project_key) values ($1, $2)`, ended, apitest.SightHidden)
 	apitest.SeedExec(t, f.Rig.Database, "a file of the ended session", fileOfSession, ended)
 	for _, read := range []string{
-		"/api/v1/agents/states?id=", "/api/v2/agents/states?id=", "/api/v2/agents?ids=", "/api/v2/agents?include=pod&ids=",
+		"/api/v1/agents/states?id=", "/api/v2/agents/states?id=",
 		"/api/v1/agents/pods?id=", "/api/v2/agents/pods?id=", "/api/v1/agents/known?id=", "/api/v2/known-sessions?id=",
 	} {
 		answer := func(id string) (body string, asked int) {
@@ -384,7 +394,7 @@ func TestAStoredOwnerSaysWhetherAPodCanAddASession(t *testing.T) {
 			t.Parallel()
 			listener := agentPodTestServer(t, `[{"session_id":"`+inPod+`","machine_id":"example-listener","last_seen":200,"topics":["notifications.dispatch.issue.>"]}]`)
 			reader := &eventfulPodReader{FakePodReader: apitest.FakePodReader{BindingsField: map[string]podview.Binding{inPod: {Pod: "a-pod", Owner: apitest.SightRestricted}}}}
-			f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), nil)
+			f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), nil)
 			if tc.storedOwner != "" {
 				apitest.SeedExec(t, f.Rig.Database, "the stored owner of the session", `insert into session_owners (session_id, login) values ($1, $2)`, inPod, tc.storedOwner)
 			}
@@ -403,78 +413,16 @@ func TestAStoredOwnerSaysWhetherAPodCanAddASession(t *testing.T) {
 	}
 }
 
-// A session that joins the list during the read of the pods was not asked for, and one that leaves it takes what could not
-// be read with it.
-func TestUnreadNamesPodWhereAListedSessionWasNotAskedFor(t *testing.T) {
+func TestAFailedReadOfThePodsIsNoRefusalOnceTheirSessionLeaves(t *testing.T) {
 	t.Parallel()
-	list := func(t *testing.T, read func(string) string) (answer agentsListAnswer) {
-		t.Helper()
-		body := read("/api/v2/agents?include=pod&ids=" + againLeaves + "," + againStays)
-		if err := json.Unmarshal([]byte(body), &answer); err != nil {
-			t.Fatalf("decode the list %s: %v", body, err)
-		}
-		return answer
+	reader := &eventfulPodReader{FakePodReader: apitest.FakePodReader{Err: errors.New("Monitoring failed"), BindingsInMemory: true}}
+	f, read, turn := newAgainRig(t, reader, nil)
+	target := "/api/v2/agents/pods?id=" + againLeaves
+	if before := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, target, nil, apitest.SightOutsider); before.Code != http.StatusServiceUnavailable {
+		t.Fatalf("UNKNOWN: before the session leaves, GET %s answers %d %s, want 503", target, before.Code, before.Body)
 	}
-	t.Run("a session joins the list", func(t *testing.T) {
-		t.Parallel()
-		reader := &eventfulPodReader{}
-		f, read, turn := newAgainRig(t, reader, nil)
-		turn()
-		if before := list(t, read); !slices.Equal(before.sessionIDs(), []string{againStays}) || before.Unread != nil {
-			t.Fatalf("UNKNOWN: before the session joins, the list is %+v, want %s alone and nothing unread", before, againStays)
-		}
-		reader.atSeries = func() {
-			apitest.SeedExec(t, f.Rig.Database, "make SEEN public again", `update projects set visibility = 'public' where key = $1`, apitest.SightSeen)
-		}
-		after := list(t, read)
-		joined, listed := after.item(againLeaves)
-		stays, _ := after.item(againStays)
-		if !listed || joined["pod"] != nil || stays["pod"] == nil || !slices.Equal(after.Unread, []string{"pod"}) {
-			t.Errorf("the list is %+v, want %s without its pod, %s with its pod, and pod unread", after, againLeaves, againStays)
-		}
-	})
-	t.Run("the one session with a pod leaves the list of a failed read", func(t *testing.T) {
-		t.Parallel()
-		reader := &eventfulPodReader{FakePodReader: apitest.FakePodReader{Err: errors.New("Monitoring failed")}}
-		_, read, turn := newAgainRig(t, reader, nil)
-		delete(reader.BindingsField, againStays)
-		if before := list(t, read); before.Total != 2 || !slices.Equal(before.Unread, []string{"pod"}) {
-			t.Fatalf("UNKNOWN: before the session leaves, the list is %+v, want both and pod unread", before)
-		}
-		reader.BindingsInMemory, reader.atSeries = true, turn
-		if after := list(t, read); !slices.Equal(after.sessionIDs(), []string{againStays}) || after.Unread != nil {
-			t.Errorf("the list is %+v, want %s, which runs in no pod, and nothing unread", after, againStays)
-		}
-	})
-}
-
-func TestTheAgentsListReadsThePodsOfItsPageAlone(t *testing.T) {
-	t.Parallel()
-	var sessions []map[string]any
-	var ids []string
-	bindings := map[string]podview.Binding{}
-	for index := range contracts.KnownSessionsMax {
-		id := fmt.Sprintf("ses-many-%03d", index)
-		ids, sessions = append(ids, id), append(sessions, apitest.StatesSession(id, apitest.StatesSeen))
-		bindings[id] = podview.Binding{Pod: "pod-of-" + id}
-	}
-	reader := &eventfulPodReader{FakePodReader: apitest.FakePodReader{BindingsField: bindings}}
-	rig := newAgentsListRig(t, testserver.TestServerOptions{PodView: reader}, sessions...)
-	for query, want := range map[string][]string{
-		"ids=" + strings.Join(ids, ","):                   ids[:core.DefaultListLimit],
-		"limit=7&offset=90&ids=" + strings.Join(ids, ","): ids[90:97],
-		"offset=1&ids=" + ids[0]:                          nil,
-	} {
-		before, bindingReads := len(reader.Asked), reader.bindingReads
-		answer := rig.list(t, "include=pod&"+query)
-		var asked []string
-		for _, sessions := range reader.Asked[before:] {
-			for _, session := range sessions {
-				asked = append(asked, session.ID)
-			}
-		}
-		if !slices.Equal(asked, want) || (reader.bindingReads > bindingReads) != (want != nil) || answer.Unread != nil {
-			t.Errorf("GET /api/v2/agents?include=pod&%.40s… reads the pods of %v and could not read %v, want those of its page: %v", query, asked, answer.Unread, want)
-		}
+	reader.atSeries = turn
+	if after := apitest.DecodeAnswer[statesAnswer](t, []byte(read(target))); len(after.Items) != 0 || after.Total != 0 {
+		t.Errorf("GET %s answers %+v after the session left during the read, want no pod", target, after)
 	}
 }

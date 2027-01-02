@@ -59,6 +59,8 @@ import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import { findsCredentialPaths, ownDispatchCommand } from "../src/codex/dispatch-command-env"
 import { readRecordedTakes, readRecordedTakesFile } from "../src/recorded-takes"
 import {
+  forgetNotesOf,
+  noteClearedSession,
   procStarted,
   type ServedBefore,
   sessionHandoffFile,
@@ -239,6 +241,14 @@ async function recordSession(input: z.infer<typeof OpenAsksInput>): Promise<void
   const handoff = sessionHandoffFile(pluginData, process.ppid)
   let previous: ServedBefore = { kind: "unknown" }
   try {
+    if (input.source === "clear") await noteClearedSession(pluginData, handoff, input.session_id)
+    if (input.source === "resume") await forgetNotesOf(pluginData, input.session_id)
+  } catch (error) {
+    process.stderr.write(
+      `envoy: could not record which session replaces which — ${messageFor(error)}\n`,
+    )
+  }
+  try {
     const isFork = input.source === "fork"
     previous = await takeSessionHandoff(handoff, process.ppid, input.session_id, isFork)
   } catch (error) {
@@ -391,7 +401,7 @@ async function nativeAskDispatch({
     try {
       await dispatch.credential.headers(
         "GET",
-        `${dispatch.url}/api/v1/whoami`,
+        `${dispatch.url}/api/v2/me`,
         session_id,
         AbortSignal.timeout(15_000),
       )

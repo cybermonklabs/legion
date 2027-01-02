@@ -61,6 +61,9 @@ var readOperation = Operation[readInput, struct{}]{
 	Policy: Policy{Versions: OnlyV2, List: ListBounds{Default: 50, Max: 200, Counts: true}},
 }
 
+// keyFreed is the header of an answer that a server of serveRead keeps under no key.
+const keyFreed = "X-Key-Freed"
+
 // serveRead serves bindings as a server does: a chain that refuses a request first, reads its body, and
 // answers each error with its code. Huma reads each operation, or the decoder where decoded is set.
 func serveRead(t *testing.T, decoded bool, bindings ...Binding) http.Handler {
@@ -94,6 +97,7 @@ func serveRead(t *testing.T, decoded bool, bindings ...Binding) http.Handler {
 			t.Error(err)
 		}
 		request := &Request{PathValue: r.PathValue, Headers: r.Header, Version: 2, Raw: raw, Problem: problemOf}
+		request.DropAnswer = func() { request.writer.Header().Set(keyFreed, "true") }
 		if decoded {
 			request.Query = decodedQuery(t, bindings[0].Facts(), r)
 			body := reflect.New(reflect.TypeOf(bindings[0].Facts().Body.Type))
@@ -127,6 +131,9 @@ func problemOf(_ context.Context, _ string, err error) *Problem {
 		Code  string `json:"code"`
 		Error string `json:"error"`
 		Input string `json:"input"`
+	}
+	if made, ok := errors.AsType[*Problem](err); ok {
+		return made
 	}
 	if unknown, ok := errors.AsType[*QueryKeyUnknownError](err); ok {
 		return NewProblem(http.StatusBadRequest, "QUERY_KEY_UNKNOWN", err.Error(), answer{Code: "QUERY_KEY_UNKNOWN", Error: err.Error(), Input: unknown.Key}, nil)
@@ -175,7 +182,11 @@ func TestAHandlerReadsTheSameInputWhoeverReadTheRequest(t *testing.T) {
 		}},
 		{"a key that is given with no value", "/api/v2/read/1?issue=", "", nil, func(in *readInput) { in.Issue.Set = true }},
 		{"a list given twice where its commas split it", "/api/v2/read/1?labels=a,b&labels=c", "", nil, func(in *readInput) { in.Labels = []string{"a", "b", "c"} }},
+		{"a list that ends in a comma", "/api/v2/read/1?labels=a,", "", nil, func(in *readInput) { in.Labels = []string{"a", ""} }},
+		{"that list as the address of a next page gives it", "/api/v2/read/1?labels=a&labels=", "", nil, func(in *readInput) { in.Labels = []string{"a", ""} }},
 		{"a key that is written with an escape", "/api/v2/read/1?lim%69t=7", "", nil, func(in *readInput) { in.Limit = 7 }},
+		{"half of a surrogate pair", "/api/v2/read/1", `{"title":"\ud800b"}`, nil, func(in *readInput) { in.Body = &readBody{Title: "\ufffdb"} }},
+		{"a byte that is not UTF-8", "/api/v2/read/1", "{\"title\":\"\xffb\"}", nil, func(in *readInput) { in.Body = &readBody{Title: "\ufffdb"} }},
 		{"a member that is null", "/api/v2/read/1", `{"title":"t","depth":null}`, nil, func(in *readInput) { in.Body = &readBody{Title: "t"} }},
 	}
 	for reader, decoded := range map[string]bool{"Huma": false, "the decoder": true} {
@@ -212,10 +223,20 @@ func TestHumasReadRefusesWhatItWouldPassOver(t *testing.T) {
 		Include []string `query:"include" enum:"body,links"`
 		Body    readBody
 	}
+	type pointedInput struct {
+		Body *readBody `required:"true"`
+	}
+	pointed := Operation[pointedInput, struct{}]{Huma: huma.Operation{Method: http.MethodPost, Path: "/pointed"}, Policy: Policy{Versions: OnlyV2}}
+	if pointed.Facts().Body.Optional {
+		t.Error("the document says that the body of /pointed may be left out")
+	}
 	handler := serveRead(t, false, Bind(readOperation, func(context.Context, *readInput) (*struct{}, error) {
 		handled++
 		return &struct{}{}, nil
 	}, Hooks{}), Bind(Operation[neededInput, struct{}]{Huma: huma.Operation{Method: http.MethodPost, Path: "/needed"}, Policy: Policy{Versions: OnlyV2}}, func(context.Context, *neededInput) (*struct{}, error) {
+		handled++
+		return &struct{}{}, nil
+	}, Hooks{}), Bind(pointed, func(context.Context, *pointedInput) (*struct{}, error) {
 		handled++
 		return &struct{}{}, nil
 	}, Hooks{}))
@@ -257,6 +278,7 @@ func TestHumasReadRefusesWhatItWouldPassOver(t *testing.T) {
 		{"no key that it needs", needed, `{"title":"t"}`, invalid, "issue"},
 		{"a list with a value that its enum does not list", needed + "?issue=A&include=body,text", `{"title":"t"}`, invalid, "include"},
 		{"no body where it needs one", needed + "?issue=A", "", invalid, ""},
+		{"no body where a pointer says that it needs one", "/api/v2/pointed", "", invalid, ""},
 		{"two faults, of which the query's is the first", at + "?limit=x", `{}`, invalid, "limit"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -303,6 +325,75 @@ func TestAHandlersOwnRefusalIsNoFaultOfTheRead(t *testing.T) {
 	}, Hooks{}))
 	if answer := sendRead(handler, "/api/v2/read/1", "", nil); !strings.Contains(answer.Body.String(), `"INVALID_KIND"`) {
 		t.Errorf("answered %d %s, want the handler's own code", answer.Code, answer.Body)
+	}
+}
+
+type RefusedKeys struct {
+	Near string `query:"near"`
+}
+
+func (keys *RefusedKeys) Resolve(huma.Context) []error {
+	if keys.Near != "" {
+		return []error{huma.Error400BadRequest("Huma made this")}
+	}
+	return nil
+}
+
+type refusedBody struct {
+	Title string `json:"title"`
+}
+
+func (refusedBody) ValidateJSONBody(body []byte) error {
+	if bytes.Contains(body, []byte("ready")) {
+		return NewProblem(http.StatusConflict, "HELD", "held", map[string]string{"code": "HELD"}, nil)
+	}
+	return huma.Error400BadRequest("Huma made this")
+}
+
+// TestARefusalBeforeTheHandlerFreesItsKey: no answer stays under the key of a request that is refused
+// before its handler, whoever made the refusal. One that Huma's constructor made has no code of the API,
+// so it is the server's fault.
+func TestARefusalBeforeTheHandlerFreesItsKey(t *testing.T) {
+	type input struct {
+		Chain
+		RefusedKeys
+		Body refusedBody
+	}
+	handler := serveRead(t, false, Bind(Operation[input, struct{}]{Huma: huma.Operation{Method: http.MethodPost, Path: "/refused"}, Policy: Policy{Versions: OnlyV2}},
+		func(context.Context, *input) (*struct{}, error) {
+			t.Error("the handler of a refused request ran")
+			return nil, nil
+		}, Hooks{}))
+	for _, refused := range []struct {
+		why, target, body, want string
+		status                  int
+	}{
+		{"its body's check refuses it with a ready refusal", "/api/v2/refused", `{"title":"ready"}`, `"HELD"`, http.StatusConflict},
+		{"its body's check refuses it with an error that Huma made", "/api/v2/refused", `{"title":"a"}`, `"INTERNAL"`, http.StatusInternalServerError},
+		{"a Resolve refuses it with an error that Huma made", "/api/v2/refused?near=1", `{"title":"a"}`, `"INTERNAL"`, http.StatusInternalServerError},
+	} {
+		answer := sendRead(handler, refused.target, refused.body, nil)
+		if answer.Code != refused.status || !strings.Contains(answer.Body.String(), refused.want) || answer.Header().Get(keyFreed) == "" {
+			t.Errorf("%s: answered %d %s, its key freed %t, want %d %s with the key freed", refused.why, answer.Code, answer.Body, answer.Header().Get(keyFreed) != "", refused.status, refused.want)
+		}
+	}
+}
+
+// TestAHandlerChecksTheBodyThatItsOperationLeavesToIt: a program that reads the code of a refusal gets the
+// handler's, where Huma's check would answer first with its own.
+func TestAHandlerChecksTheBodyThatItsOperationLeavesToIt(t *testing.T) {
+	for left, want := range map[bool]string{false: apicode.InvalidInput.Name(), true: apicode.InvalidKind.Name()} {
+		operation := readOperation
+		operation.Huma.SkipValidateBody = left
+		handler := serveRead(t, false, Bind(operation, func(_ context.Context, in *readInput) (*struct{}, error) {
+			if in.Body.Depth != nil && *in.Body.Depth < 0 {
+				return nil, apicode.Refuse(apicode.InvalidKind, "the handler refuses it")
+			}
+			return &struct{}{}, nil
+		}, Hooks{}))
+		if answer := sendRead(handler, "/api/v2/read/r1", `{"title":"a","depth":-1}`, nil); answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), `"`+want+`"`) {
+			t.Errorf("SkipValidateBody %t: a body whose depth is below its minimum answered %d %s, want 400 %s", left, answer.Code, answer.Body, want)
+		}
 	}
 }
 
@@ -406,6 +497,15 @@ func TestAnInputThatNoReaderCouldReadWholeIsRefused(t *testing.T) {
 		"a path value that can be absent": {refusal(declares[struct {
 			ID Optional[string] `path:"id"`
 		}]("/a/{id}")), "no routing.Optional"},
+		"a header with a default": {refusal(declares[struct {
+			Depth string `header:"Depth" default:"1"`
+		}]("/a")), "a key of the query alone"},
+		"a default of a key that can have no value": {refusal(declares[struct {
+			A string `query:"a" default:"b" allowEmptyValue:"true"`
+		}]("/a")), "allowEmptyValue"},
+		"a default of the body": {refusal(declares[struct {
+			Body *boundBody `default:"{}"`
+		}]("/a")), "is a pointer"},
 		"a member of the body with a default": {refusal(declares[struct {
 			Body *struct {
 				Rows []struct {
@@ -460,13 +560,14 @@ func TestABodyIsReadOneWay(t *testing.T) {
 	}
 	for sent, want := range map[string]string{
 		`{"title":"a \ud83d\ude00","other":1}`: "a 😀", `{"Title":"t"}`: "", `null`: "",
+		`{"title":"\ud800b"}`: "\ufffdb", "{\"title\":\"\xffb\"}": "\ufffdb",
 	} {
 		var into body
 		if err := ReadJSON([]byte(sent), &into); err != nil || into.Title != want {
 			t.Errorf("%s read as %q, %v, want %q", sent, into.Title, err, want)
 		}
 	}
-	for _, sent := range []string{``, `{`, `{} {}`, `{"title":1}`, `{"title":"a","title":"b"}`, `{"other":{"a":1,"a":2}}`, `{"other":"\u0000"}`, "{\"title\":\"\xff\"}"} {
+	for _, sent := range []string{``, `{`, `{} {}`, `{"title":1}`, `{"title":"a","title":"b"}`, `{"other":{"a":1,"a":2}}`, `{"other":"\u0000"}`} {
 		if err := ReadJSON([]byte(sent), new(body)); err == nil {
 			t.Errorf("%q is read, want it refused", sent)
 		}

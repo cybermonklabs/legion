@@ -17,12 +17,14 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -133,6 +135,7 @@ func newPathRig(t *testing.T, store *fakePaths, configure func(*api.Deps)) *path
 	first := []string{"first"}
 	tokens := natscallout.PlatformTokens{Verifiers: []identity.CallerVerifier{provider.CallerVerifier([]string{holdNATSAudience})}}
 	deps := api.Deps{
+		Enroll:   &enroll.Service{Store: storetest.Open(t)},
 		NATSHold: api.NATSHold{OperatorAccount: inCluster(holdOperatorAccount), OperatorIssuers: first},
 		SessionPaths: api.SessionPaths{
 			Store: store, Rules: sessionpath.Rules{Offer: sessionpath.Offered}, Token: tokens.Verify,
@@ -753,16 +756,36 @@ func TestNoOtherCallerReachesASessionsPath(t *testing.T) {
 	store.requireUntouched(t)
 }
 
+func TestTheRequestsForASessionsPathHaveALimitOfTheirOwn(t *testing.T) {
+	t.Parallel()
+	rig := newPathRig(t, servingPaths(), func(d *api.Deps) { d.AccountLimit = &ratelimit.Limit{Every: time.Hour, Burst: 2} })
+	operator := rig.token(t, holdOperatorAccount)
+	for round := range 100 {
+		for name, call := range pathCalls() {
+			if got := rig.call(t, call.method, call.path, operator, call.body); got.status != http.StatusOK {
+				t.Fatalf("%s in round %d = %d %s, want 200", name, round+1, got.status, got.body)
+			}
+		}
+	}
+	for request, limited := range []bool{false, false, true} {
+		if got := rig.call(t, http.MethodGet, "/v1/nats-hold", operator, ""); (got.status == http.StatusTooManyRequests) != limited {
+			t.Fatalf("request %d for the hold after them = %d %s; want 429 for the third alone", request+1, got.status, got.body)
+		}
+	}
+}
+
 func TestTheRateLimitOfASessionsPathAnswersInTheGeneralForm(t *testing.T) {
 	t.Parallel()
 	store := servingPaths()
-	rig := newPathRig(t, store, func(d *api.Deps) { d.AccountLimit = &ratelimit.Limit{Every: time.Hour, Burst: 1} })
+	rig := newPathRig(t, store, func(d *api.Deps) { d.SessionPathLimit = &ratelimit.Limit{Every: time.Hour, Burst: 1} })
 	if got := rig.call(t, http.MethodGet, pathRoute, rig.token(t, pathMoverAccount), ""); got.status != http.StatusOK {
 		t.Fatalf("the first request = %d %s, want 200", got.status, got.body)
 	}
 	for name, call := range pathCalls() {
 		answeredExactly(t, name, rig.call(t, call.method, call.path, rig.token(t, pathMoverAccount), call.body), http.StatusTooManyRequests, "3600",
 			`{"code":"RATE_LIMITED","error":"too many requests with a ServiceAccount token; try again later"}`)
+		answeredExactly(t, name+" with a token that is not admitted", rig.call(t, call.method, call.path, rig.token(t, holdListenerAccount), call.body),
+			http.StatusTooManyRequests, "3600", `{"code":"RATE_LIMITED","error":"too many requests with a ServiceAccount token; try again later"}`)
 	}
 	if len(store.reads) != 1 || len(store.changes)+len(store.lists) != 0 {
 		t.Fatalf("the store was asked reads %v, changes %v, lists %v; want the first request's read alone", store.reads, store.changes, store.lists)

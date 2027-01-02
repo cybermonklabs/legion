@@ -100,6 +100,19 @@ func (s *supervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
 	return s.supervisedMachine(token)
 }
 
+// KeyHolders are the claims whose present process holds the key with this thumbprint.
+func (s *supervisor) KeyHolders(thumbprint string) []claim.Token {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var holders []claim.Token
+	for token := range s.everyMember {
+		if m, ok := s.supervisedMachine(token); ok && thumbprint != "" && m.ProcessKey() == thumbprint {
+			holders = append(holders, token)
+		}
+	}
+	return holders
+}
+
 func (s *supervisor) sendHeldTasks() {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -713,7 +726,17 @@ func (s *supervisor) helloResolver(tokens *api.BootTokens, timeout time.Duration
 			return "", 0, false, false, err
 		}
 		if _, supervised := s.Machine(launch.Claim); !supervised {
-			return "", 0, false, false, nil
+			if !launch.Stale || s.store == nil {
+				return "", 0, false, false, nil
+			}
+			ctx, cancel := context.WithTimeout(pg.Worker(s.ctx, pg.ClassSupervise), timeout)
+			defer cancel()
+			if _, held, err := s.store.ClaimOfProject(ctx, s.project, launch.Claim); err != nil || !held {
+				return "", 0, false, false, err
+			}
+		}
+		if launch.Stale {
+			return launch.Claim, launch.Generation, true, true, nil
 		}
 		if checker, ok := s.deps.Runtime.(runtime.PaneUserHelloChecker); ok {
 			if err := checker.CheckPaneUserHello(launch.Claim); err != nil {
@@ -785,9 +808,19 @@ func superviseEvent(ev stream.Event) (supervise.Event, error) {
 		return supervise.StreamAnswered{Claim: ev.Claim, Model: shimwire.ModelName(ev.Provider, ev.Model),
 			Generation: ev.Generation, ConnSequence: ev.ConnSequence}, nil
 	case stream.Closed:
-		return supervise.StreamClosed{Claim: ev.Claim}, nil
+		return supervise.StreamClosed{Claim: ev.Claim, Generation: ev.Generation}, nil
 	}
 	return nil, fmt.Errorf("worker stream: no supervise event for a %T", ev)
+}
+
+func lockOutHold(out stream.LockOut, locked bool, generation uint64, now time.Time) (bool, time.Duration, bool) {
+	if locked {
+		return true, 0, false
+	}
+	if out.Ended.IsZero() || out.Newer != generation {
+		return false, 0, false
+	}
+	return false, now.Sub(out.Ended), true
 }
 
 func claimOf(ev supervise.Event) claim.Token {

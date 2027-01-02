@@ -25,9 +25,14 @@ import {
   type Row as TableRow,
   useReactTable,
 } from "@tanstack/react-table";
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
-import { putTheBoxAt } from "../features/doc/readers-place";
-import { ViewportAnchor } from "../features/shell/ViewportAnchor";
+import {
+  type ComponentPropsWithoutRef,
+  type ReactNode,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { putTheBoxAt } from "../lib/readers-place";
 import { tableResizeActive, tableResizeHover, textMutedOnCanvas } from "../theme/classes";
 import { borderDefault, surfaceBg, textSecondaryOnCanvas } from "../theme/shell-classes";
 import { ColumnFilter } from "./ColumnFilter";
@@ -40,10 +45,14 @@ import {
   useFrameWindow,
   WindowRows,
 } from "./list/ListFrame";
+import { listRow } from "./list/list-row";
 import { WINDOW_OVERSCAN } from "./list/overscan";
 import { Pager, type PagerOptions } from "./Pager";
 import { type FocusRow, type RowKeymap, useRowKeymap } from "./table-keys";
 import { reorder, type TableLayoutModel } from "./table-layout";
+import { ViewportAnchor } from "./ViewportAnchor";
+
+export { flexRender, getCoreRowModel, getFilteredRowModel, getSortedRowModel, useReactTable };
 
 const EMPTY_COUNTS: ReadonlyMap<string, number> = new Map();
 const NO_SELECTION: RowSelectionState = {};
@@ -91,6 +100,11 @@ export interface DataTableOptions<Row> {
   readonly search?: { readonly column: string; readonly filterFn: FilterFn<Row> };
   readonly groupOrder?: GroupOrder<Row>;
   readonly serverPage?: { readonly rowCount: number };
+  /**
+   * Draws every row of the page, not only those near the view. For a row whose renderer draws more
+   * than one `<tr>`: the window measures the first only, so its spacers would be too short.
+   */
+  readonly everyRow?: boolean;
 }
 
 export interface DisplayRow<Row> {
@@ -133,6 +147,7 @@ function sortedByGroup<Row>({ compare, heading }: GroupOrder<Row>) {
 export function useDataTable<Row>({
   columns,
   getRowId,
+  everyRow = false,
   groupOrder,
   layout,
   names,
@@ -230,7 +245,7 @@ export function useDataTable<Row>({
     estimateSize: (index) => (displayRows[index]?.row.getIsGrouped() ? 48 : rowHeight),
     getItemKey: (index) =>
       `${displayRows[index]?.continued ? "continued-" : ""}${displayRows[index]?.row.id}`,
-    overscan: WINDOW_OVERSCAN,
+    overscan: everyRow ? displayRows.length : WINDOW_OVERSCAN,
     scroller: layout.scrollRef,
   });
 
@@ -633,27 +648,40 @@ export function DataTable<Row>({
   );
 }
 
-export interface DataTableCellsProps<Row> {
+export interface DataTableRowProps<Row>
+  extends LineProps,
+    Omit<ComponentPropsWithoutRef<"tr">, "className" | "tabIndex"> {
   readonly row: TableRow<Row>;
   readonly cellClass?: (cell: Cell<Row, unknown>) => string;
-  readonly children?: ReactNode;
-  readonly highlight?: string;
+  readonly chosen?: boolean;
 }
 
-export function DataTableCells<Row>({
+export function DataTableRow<Row>({
   cellClass,
   children,
-  highlight,
+  chosen = false,
+  index,
+  measure,
   row,
-}: DataTableCellsProps<Row>): ReactNode {
+  ...props
+}: DataTableRowProps<Row>): ReactNode {
+  const look = listRow(chosen);
   return (
-    <>
+    <tr
+      {...props}
+      {...look}
+      className={`align-top hover:*:data-pinned:bg-inherit ${look.className}`}
+      data-index={index}
+      ref={measure}
+      tabIndex={-1}
+    >
       {row.getVisibleCells().map((cell) => {
         const pinned = cell.column.getIsPinned() === "left";
         return (
           <td
             // biome-ignore lint/plugin/literal-style: this layer orders the table's own parts: a pinned cell lies over the cells that scroll under it
-            className={`overflow-hidden border-b px-2 py-2 ${borderDefault} ${pinned ? `sticky z-10 ${highlight ?? surfaceBg}` : ""} ${drawsPinnedDivider(cell.column, children !== undefined) ? "border-r" : ""} ${cellClass?.(cell) ?? ""} ${touchPadding(cell.column)}`}
+            className={`overflow-hidden border-b px-2 py-2 ${borderDefault} ${pinned ? `sticky z-10 ${chosen ? "bg-inherit" : surfaceBg}` : ""} ${drawsPinnedDivider(cell.column, children !== undefined) ? "border-r" : ""} ${cellClass?.(cell) ?? ""} ${touchPadding(cell.column)}`}
+            data-pinned={pinned || undefined}
             key={cell.id}
             style={{
               width: cell.column.getSize(),
@@ -671,6 +699,6 @@ export function DataTableCells<Row>({
           {children}
         </td>
       )}
-    </>
+    </tr>
   );
 }

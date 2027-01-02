@@ -9,8 +9,13 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { type CredentialCapabilities, NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  type CredentialCapabilities,
+  type DispatchTokenScope,
+  NO_ROUTE_ROLLING_RELEASE_MESSAGE,
+} from "@legion/contracts";
+import type { AgentToken, CreatedAgentToken } from "@legion/contracts/dispatch-api-v2";
+import { dehydrate, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the submit site below is a form submitted with no control pressed, which user-event has no form for
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
@@ -29,7 +34,7 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import * as loader from "../../components/panel-parts-loader";
 import { loadPanelParts, resetPanelParts } from "../../components/panel-parts-store";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
@@ -38,7 +43,6 @@ import { textMutedOnSurface } from "../../theme/shell-classes";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { leftOpenBy, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { NewTokenDialog } from "./AgentTokenDialogs";
@@ -458,6 +462,35 @@ async function shownPanel(value: string): Promise<HTMLElement> {
   if (panel === null) throw new Error(`${value} stands in no status panel`);
   return panel;
 }
+
+test("a new token's value is in no query cache entry and no browser storage", async () => {
+  const user = userEvent.setup();
+  const plaintext = "dsp_abcdefghijklmnopqrstuvwxyz0123456789-ABCDEFG";
+  const reads = [
+    spyOn(api, "listAgentTokens").mockResolvedValue([token]),
+    spyOn(api, "createAgentToken").mockResolvedValue({ ...token, token: plaintext }),
+  ];
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <AgentTokensSection />
+    </QueryClientProvider>
+  );
+  try {
+    await screen.findByRole("cell", { name: "dsp_AbCdEf12" });
+    await openNewToken(user);
+    await writeLabel(user, "reviewer");
+    await user.click(screen.getByRole("button", { name: "Create token" }));
+    await screen.findByText(plaintext);
+    const cached = JSON.stringify(dehydrate(queryClient, { shouldDehydrateQuery: () => true }));
+    expect(cached).toContain(token.id);
+    expect(cached).not.toContain(plaintext);
+    expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain(plaintext);
+  } finally {
+    view.unmount();
+    for (const read of reads) read.mockRestore();
+  }
+});
 
 test("a new token's value stands under New token and above the token list, as a table and as cards", async () => {
   const user = userEvent.setup();
@@ -3084,6 +3117,71 @@ test("Enter in a scope box of a new token keeps the focus in the box while the t
     cleanup();
     queryClient.clear();
     listAgentTokens.mockRestore();
+    createAgentToken.mockRestore();
+  }
+});
+
+test("the list of projects for a new token stays shut while the token is made", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<CreatedAgentToken>();
+  const createAgentToken = spyOn(api, "createAgentToken").mockReturnValue(answer.promise);
+  const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([]);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AgentTokensSection />
+      </QueryClientProvider>
+    );
+    await screen.findByText("No agent tokens yet.");
+    const dialog = await openNewToken(user);
+    await writeLabel(user, "reviewer");
+    const projects = within(dialog).getByRole("button", { name: "Projects for private access" });
+    await user.click(projects);
+    expect(await screen.findByRole("combobox", { name: "Search projects" })).toBeVisible();
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(screen.queryByRole("combobox", { name: "Search projects" })).toBeNull()
+    );
+    await user.click(screen.getByRole("button", { name: "Create token" }));
+    await screen.findByRole("button", { name: "Creating token…" });
+    await user.click(projects);
+    expect(projects).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("combobox", { name: "Search projects" })).toBeNull();
+  } finally {
+    await act(async () => answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "no" })));
+    cleanup();
+    queryClient.clear();
+    listAgentTokens.mockRestore();
+    createAgentToken.mockRestore();
+  }
+});
+
+test("Create token pressed while the list of projects is open shuts the list, sends once and holds the focus until the value takes it", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<CreatedAgentToken>();
+  const createAgentToken = spyOn(api, "createAgentToken").mockReturnValue(answer.promise);
+  const restore = renderSection();
+  try {
+    await screen.findByText("No agent tokens yet.");
+    const dialog = await openNewToken(user);
+    await writeLabel(user, "reviewer");
+    await user.click(within(dialog).getByRole("button", { name: "Projects for private access" }));
+    expect(await screen.findByRole("combobox", { name: "Search projects" })).toHaveFocus();
+
+    await user.click(screen.getByRole("button", { name: "Create token" }));
+    const sending = await screen.findByRole("button", { name: "Creating token…" });
+    expect(screen.queryByRole("combobox", { name: "Search projects" })).toBeNull();
+    expect(createAgentToken).toHaveBeenCalledTimes(1);
+    expect(sending).toHaveFocus();
+
+    await act(async () => answer.resolve({ ...token, name: "reviewer", token: MINTED }));
+    const panel = await shownPanel(MINTED);
+    expect(
+      within(panel).getByText("Copy this token now. It will not be shown again.")
+    ).toHaveFocus();
+  } finally {
+    restore();
     createAgentToken.mockRestore();
   }
 });

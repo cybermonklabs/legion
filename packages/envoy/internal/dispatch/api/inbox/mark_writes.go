@@ -58,7 +58,26 @@ func markItemWrite(item MarkItemV2) (markWrite, error) {
 	if err := json.Unmarshal(item.members, value.Interface()); err != nil {
 		return markWrite{}, core.Errorf(apicode.InvalidJSON, "the %s mark on %s: %s", item.Kind, item.ID, core.JSONFaultText(err))
 	}
+	if err := refuseMutedOffThread(item.Kind, item.ID, item.members); err != nil {
+		return markWrite{}, err
+	}
 	return markWrite{kind: item.Kind, id: markTargetID(item.Kind, item.ID), arm: value.Elem().Interface()}, nil
+}
+
+func refuseMutedOffThread(kind, id string, members []byte) error {
+	if kind == "thread" {
+		return nil
+	}
+	var named map[string]json.RawMessage
+	if json.Unmarshal(members, &named) != nil {
+		return nil
+	}
+	for name := range named {
+		if strings.EqualFold(name, "muted") {
+			return core.Errorf(apicode.InvalidState, "muted is a member of a thread mark alone: the %s mark on %s takes none", kind, id)
+		}
+	}
+	return nil
 }
 
 type markStep func(ctx context.Context, tx pgx.Tx, held markHeld) (int, []model.Event, error)
@@ -73,9 +92,10 @@ func markEvents(event *model.Event) (int, []model.Event) {
 }
 
 type markDismissals struct {
-	dismiss, restore inboxDismissRows
-	read             []string
-	issues, asks     []string
+	dismiss, mute, restore inboxDismissRows
+	read, unmute           []string
+	issues, asks           []string
+	cutoffs                []*string
 }
 
 type markPass struct {
@@ -98,6 +118,7 @@ func (s *Server) requestedMarks(w http.ResponseWriter, r *http.Request) (*http.R
 	var err error
 	if kind := r.PathValue("kind"); kind != "" {
 		writes = []markWrite{{kind: kind, id: r.PathValue("id"), arm: core.V2BodyArm(r)}}
+		err = refuseMutedOffThread(kind, r.PathValue("id"), core.V2BodyBytes(r))
 	} else if writes, err = core.V2Body[marksPatchV2Input](r).itemWrites(); err == nil {
 		r, err = s.markHiddenMarkTargets(r, writes)
 	}
@@ -144,6 +165,7 @@ func (s *Server) SeesMarked(w http.ResponseWriter, r *http.Request) bool {
 func (s *Server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.Actor, writes []markWrite) (int, bool) {
 	dismissals := markDismissals{
 		dismiss: inboxDismissRows{seenVersions: map[string]int64{}, seenNewest: map[string]string{}},
+		mute:    inboxDismissRows{seenVersions: map[string]int64{}},
 	}
 	var steps []markStep
 	for _, write := range writes {
@@ -197,44 +219,46 @@ func (s *Server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*ht
 }
 
 func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []markStep, dismissals markDismissals) (int, []model.Event, time.Time, error) {
-	tx, err := s.Begin(ctx)
-	if err != nil {
-		return 0, nil, time.Time{}, err
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, s.boundInboxStatements()); err != nil {
-		return 0, nil, time.Time{}, fmt.Errorf("bound the marks' statements: %w", err)
-	}
 	login := model.CanonicalLogin(actor.ID)
-	if err := core.LockPersonMarks(ctx, tx, login, core.MarksAlone); err != nil {
-		return 0, nil, time.Time{}, err
-	}
-	for _, rows := range []*inboxDismissRows{&dismissals.dismiss, &dismissals.restore} {
+	for _, rows := range []*inboxDismissRows{&dismissals.dismiss, &dismissals.mute, &dismissals.restore} {
 		slices.Sort(rows.threads)
 		slices.Sort(rows.roots)
 		slices.Sort(rows.seenUnread)
 		rows.seenUnread = slices.Compact(rows.seenUnread)
 	}
-	asked := dismissals.dismiss.named() || dismissals.restore.named()
-	threads := slices.Concat(dismissals.read, dismissals.dismiss.threads, dismissals.restore.threads)
-	slices.Sort(threads)
-	threads = slices.Compact(threads)
-	owners := store.LockOwnersShared
-	if len(dismissals.read) > 0 {
-		owners = store.LockOwners
-	}
+	asked := dismissals.dismiss.named() || dismissals.mute.named() || dismissals.restore.named()
 	credential, err := core.CredentialArgumentIn(ctx)
 	if err != nil {
 		return 0, nil, time.Time{}, err
 	}
-	held, passes, err := lockMarkThreads(ctx, tx, actor, login, threads, dismissals, credential, owners)
+	var found *markTargets
+	tx, err := s.beginMarkInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, s.boundInboxStatements()); err != nil {
+			return fmt.Errorf("bound the marks' statements: %w", err)
+		}
+		if err := capCutoffs(ctx, tx, dismissals.cutoffs...); err != nil {
+			return err
+		}
+		if err := core.LockPersonMarks(ctx, tx, login, core.MarksAlone); err != nil {
+			return err
+		}
+		if found == nil {
+			read, err := readMarkTargets(ctx, tx, actor, login, dismissals, credential)
+			if err != nil {
+				return err
+			}
+			found = &read
+		}
+		return lockMarkTargets(ctx, tx, login, *found)
+	})
 	if err != nil {
 		return 0, nil, time.Time{}, err
 	}
+	defer tx.Rollback(ctx)
 	updated := 0
 	dismissed := 0
 	var events []model.Event
-	for _, pass := range passes {
+	for _, pass := range []markPass{found.dismiss, found.mute, found.restore} {
 		changed, newlyDismissed, announced, err := s.dismissInboxThreadsIn(ctx, tx, actor, pass.plan, pass.read, credential)
 		if err != nil {
 			return 0, nil, time.Time{}, err
@@ -244,7 +268,7 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 		events = append(events, announced...)
 	}
 	for _, step := range steps {
-		changed, announced, err := step(ctx, tx, held)
+		changed, announced, err := step(ctx, tx, found.threads.projects)
 		if err != nil {
 			return 0, nil, time.Time{}, err
 		}
@@ -269,43 +293,62 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	return updated, appended, committed, nil
 }
 
-func lockMarkThreads(
-	ctx context.Context, tx pgx.Tx, actor model.Actor, login string, threads []string, dismissals markDismissals, credential []byte,
-	owners func(context.Context, pgx.Tx, ...store.Owner) error,
-) (markHeld, []markPass, error) {
-	read := newInboxReadThreads()
-	if err := readInboxNamedThreads(ctx, tx, &read, login, threads); err != nil {
-		return nil, nil, err
+type markTargets struct {
+	threads                inboxReadThreads
+	projects               []string
+	dismiss, mute, restore markPass
+	ownersAlone            bool
+}
+
+func readMarkTargets(
+	ctx context.Context, tx pgx.Tx, actor model.Actor, login string, dismissals markDismissals, credential []byte,
+) (markTargets, error) {
+	named := slices.Concat(dismissals.read, dismissals.unmute, dismissals.dismiss.threads, dismissals.mute.threads, dismissals.restore.threads)
+	slices.Sort(named)
+	threads := newInboxReadThreads()
+	if err := readInboxNamedThreads(ctx, tx, &threads, login, slices.Compact(named)); err != nil {
+		return markTargets{}, err
 	}
-	dismiss := markPass{plan: inboxDismissPlanOf(inboxDismissRequest{}), read: read.only(dismissals.dismiss.threads)}
+	dismiss := markPass{plan: inboxDismissPlanOf(inboxDismissRequest{}), read: threads.only(dismissals.dismiss.threads)}
 	if err := readInboxNamedRoots(ctx, tx, actor, dismiss.plan, dismissals.dismiss, &dismiss.read, credential); err != nil {
-		return nil, nil, err
+		return markTargets{}, err
 	}
-	restore := markPass{plan: inboxDismissPlanOf(inboxDismissRequest{Restore: true}), read: read.only(dismissals.restore.threads)}
+	mute := markPass{plan: inboxMutePlan(), read: threads.only(dismissals.mute.threads)}
+	if err := readInboxNamedRoots(ctx, tx, actor, mute.plan, dismissals.mute, &mute.read, credential); err != nil {
+		return markTargets{}, err
+	}
+	restore := markPass{plan: inboxDismissPlanOf(inboxDismissRequest{Restore: true}), read: threads.only(dismissals.restore.threads)}
 	if err := readInboxNamedRoots(ctx, tx, actor, restore.plan, dismissals.restore, &restore.read, credential); err != nil {
-		return nil, nil, err
+		return markTargets{}, err
 	}
 	projects, err := readMarkProjects(ctx, tx, dismissals.issues, dismissals.asks)
 	if err != nil {
-		return nil, nil, err
+		return markTargets{}, err
 	}
-	if err := lockInboxReadOwners(ctx, tx, read, owners); err != nil {
-		return nil, nil, err
+	return markTargets{
+		threads: threads, projects: append(projects, threads.threadProjects()...),
+		dismiss: dismiss, mute: mute, restore: restore, ownersAlone: len(dismissals.read) > 0,
+	}, nil
+}
+
+func lockMarkTargets(ctx context.Context, tx pgx.Tx, login string, found markTargets) error {
+	owners := store.LockOwnersShared
+	if found.ownersAlone {
+		owners = store.LockOwners
 	}
-	if err := lockInboxProjects(ctx, tx, append(projects, read.threadProjects()...)); err != nil {
-		return nil, nil, err
+	if err := lockInboxReadOwners(ctx, tx, found.threads, owners); err != nil {
+		return err
 	}
-	if len(dismiss.read.agentRoots) > 0 {
-		if err := lockInboxAgentRoots(ctx, tx, dismiss.read.agentRoots); err != nil {
-			return nil, nil, err
-		}
+	if err := lockInboxProjects(ctx, tx, found.projects); err != nil {
+		return err
 	}
-	if len(read.threads) > 0 {
-		if err := lockInboxThreads(ctx, tx, login, read); err != nil {
-			return nil, nil, err
-		}
+	if err := lockInboxAgentRoots(ctx, tx, found.dismiss.read.agentRoots); err != nil {
+		return err
 	}
-	return read.projects, []markPass{dismiss, restore}, nil
+	if err := lockInboxThreads(ctx, tx, login, found.threads); err != nil {
+		return err
+	}
+	return lockInboxAgentThreads(ctx, tx, login, slices.Concat(found.dismiss.read.agentRoots, found.restore.read.agentRoots))
 }
 
 var markProjects = `

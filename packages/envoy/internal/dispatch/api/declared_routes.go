@@ -13,9 +13,15 @@ type MountedRoute struct {
 	Pattern string
 }
 
-func DeclaredRoutes() []MountedRoute {
+// DeclaredRoutes is the address of each of routes, the composed routes of a server, and of each route
+// that Dispatch mounts beside them, once, in the patterns' order.
+func DeclaredRoutes(routes []core.Route) []MountedRoute {
+	return mountedRoutes(composedRoutes(routes, nil))
+}
+
+func mountedRoutes(routes []core.ApiRoute) []MountedRoute {
 	var out []MountedRoute
-	for _, route := range (&server{Server: &core.Server{Deps: everyRouteDeps()}}).routes() {
+	for _, route := range routes {
 		out = append(out, MountedRoute{Method: route.Method, Pattern: route.Pattern})
 	}
 	for _, row := range routing.All() {
@@ -25,4 +31,18 @@ func DeclaredRoutes() []MountedRoute {
 		return cmp.Or(cmp.Compare(left.Pattern, right.Pattern), cmp.Compare(left.Method, right.Method))
 	})
 	return slices.Compact(out)
+}
+
+// DryRunRoutes is each of routes, the composed routes of a server, whose query takes dry_run, so that a
+// request can only try what the route does.
+func DryRunRoutes(routes []core.Route) []MountedRoute {
+	var out []MountedRoute
+	for _, route := range composedRoutes(routes, nil) {
+		if query, err := route.QuerySchema(); err == nil {
+			if _, takes := query.Field("dry_run"); takes {
+				out = append(out, MountedRoute{Method: route.Method, Pattern: route.Pattern})
+			}
+		}
+	}
+	return out
 }

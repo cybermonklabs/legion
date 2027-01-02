@@ -1,3 +1,4 @@
+import type { Artifact, ReferenceTarget, StepRecord } from "@legion/contracts";
 import { DisclosureButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -10,15 +11,13 @@ import {
   useState,
 } from "react";
 import { useLocation } from "react-router-dom";
-
 import { artifactBlocksQuery } from "../../api/queries";
-import type { Artifact, ReferenceTarget, StepRecord } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
+import { theReaderIsScrolling, watchTheReadersScroll } from "../../lib/readers-scroll";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
 import { ApprovalChip } from "../doc/ApprovalChip";
-import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { plainHeadlineText } from "../refs/markdown-engine";
 import { postDeletion } from "../refs/post-marks";
@@ -119,7 +118,7 @@ function RunDisclosure({
     addressPosition: RunAddress | undefined;
     readerMoved: boolean;
   } | null>(null);
-  const { expanded, openedBy, press } = useRunsFold(addressPosition, addressReplaced);
+  const { expanded, openedBy, press } = useRunsFold(addressPosition?.arrival, addressReplaced);
   useEffect(() => {
     if (expanded) onOpen();
   }, [expanded, onOpen]);

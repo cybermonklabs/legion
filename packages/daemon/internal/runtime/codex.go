@@ -37,9 +37,10 @@ const (
 	// CodexTagsCommandVariable is the operator's shell command whose output a Codex launch sends as the gateway's
 	// x-litellm-tags request header. The launch runs it once, in its own environment (LEGION_ISSUE, LEGION_ROLE,
 	// LEGION_TREE and OTEL_RESOURCE_ATTRIBUTES among it), before Codex starts, and Codex sends the header with every
-	// Responses request, a fresh launch's and a resume's alike. A command that prints nothing sends no header.
+	// Responses request, a fresh launch's and a resume's alike. A command that prints nothing sends no header. A
+	// launch with no command sends SpendTags of its LEGION_ISSUE, and no header where that is empty.
 	CodexTagsCommandVariable = "LEGION_CODEX_TAGS_COMMAND"
-	// CodexTagsVariable holds that output for Codex's env_http_headers; the launch sets it and nothing else may.
+	// CodexTagsVariable holds the header's value for Codex's env_http_headers; the launch sets it and nothing else may.
 	CodexTagsVariable = "LEGION_CODEX_TAGS"
 	CodexRoleEntry    = "legion/codex-role-server.js"
 )
@@ -60,8 +61,9 @@ func ReplacedByCodex(name string) bool {
 	return name == CodexHomeVariable || name == "AGENT_SESSION_OMP_ID"
 }
 
+// CodexModel is a model of the gateway, and how much it thinks, which is empty for the model's own choice.
 type CodexModel struct {
-	id, effort string
+	ID, Effort string
 }
 
 var codexModelID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
@@ -83,7 +85,7 @@ func ResolveCodexModel(base, selector string) (CodexModel, error) {
 			return CodexModel{}, fmt.Errorf("%s has an unsupported Codex reasoning effort", CodexModelVariable)
 		}
 	}
-	return CodexModel{id: model, effort: effort}, nil
+	return CodexModel{ID: model, Effort: effort}, nil
 }
 
 var codexID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -261,6 +263,17 @@ if [ -n "${` + CodexTagsCommandVariable + `:-}" ]; then
     *[[:cntrl:]]*) fail 'The gateway tag command ` + CodexTagsCommandVariable + ` printed a control character' ;;
   esac
   [ -z "$tags" ] || export ` + CodexTagsVariable + `="$tags"
+else
+  spend_issue=${LEGION_ISSUE:-}
+  spend_project=${spend_issue%%-*}
+  spend_number=${spend_issue#*-}
+  case "$spend_project" in
+    ''|[!ABCDEFGHIJKLMNOPQRSTUVWXYZ]*|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789]*) spend_issue= ;;
+  esac
+  case "$spend_number" in
+    ''|*[!0123456789]*) spend_issue= ;;
+  esac
+  [ -z "$spend_issue" ] || export ` + CodexTagsVariable + `="legion-project:$spend_project,legion-issue:$spend_issue"
 fi
 exec "$@"
 `
@@ -301,8 +314,8 @@ func (i CodexInstall) ArgvWith(legion, base string, model CodexModel, prompt str
 		fmt.Fprintf(&roots, "%s = true\n", codexTOMLString(root))
 	}
 	effort := ""
-	if model.effort != "" {
-		effort = "model_reasoning_effort = " + codexTOMLString(model.effort) + "\n"
+	if model.Effort != "" {
+		effort = "model_reasoning_effort = " + codexTOMLString(model.Effort) + "\n"
 	}
 	roleArgs := CodexRoleArgs(i.RoleEntry)
 	for index, arg := range roleArgs {
@@ -369,7 +382,7 @@ env_vars = [
   "PUBLIC_LEAK_CHECK", "LEGION_LEAK_CHECK_TAG", "LEGION_LEAK_CHECK_MANIFEST_SHA256", "LEGION_LEAK_CHECKER_MANIFEST_SHA256",
   "LEGION_LEAK_CHECKER_BYTECODE_SHA256",
   "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO",
-`, codexTOMLString(model.id), effort, codexTOMLString(prompt), roots.String(), codexTOMLString(base),
+`, codexTOMLString(model.ID), effort, codexTOMLString(prompt), roots.String(), codexTOMLString(base),
 		codexTOMLString(auth.Command), codexTOMLStrings(auth.Args), codexTOMLString(i.Bun), strings.Join(roleArgs, ", "))
 	startup := codexStartup
 	if auth.File == "" {

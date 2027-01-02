@@ -42,8 +42,8 @@ const STATES = [
 ] as const satisfies readonly (readonly [string, StatedTone])[];
 
 const KINDS = [
-  ["Question", "question"],
-  ["Blocking", "danger"],
+  ["Question", "question", "question"],
+  ["Blocking", "danger", undefined],
 ] as const;
 
 const LONG_NAME = "Nightly release pipeline on the shared build cluster";
@@ -66,13 +66,14 @@ function PageChips({ name, onPress }: { readonly name: string; readonly onPress:
         ))}
       </div>
       <div className={CONTROL_WRAP} data-row="kinds">
-        {KINDS.map(([label, tone]) =>
+        {KINDS.map(([label, tone, sign]) =>
           [false, true].map((selected) => (
             <Chip
               key={`${label} ${selected}`}
               label={label}
               onClick={onPress}
               selected={selected}
+              sign={sign}
               size="page"
               tone={tone}
             />
@@ -139,16 +140,35 @@ function PageChips({ name, onPress }: { readonly name: string; readonly onPress:
       <div className={CONTROL_WRAP} data-row="text">
         <ChipText label="Owner" size="page" value={{ value: "Ada" }} wrap />
         <ChipText label="Not requested" size="page" tone="draft" wrap />
+        <ChipText label="Rewriting…" size="page" tone="muted" />
       </div>
       <div className={CONTROL_WRAP} data-row="size">
         <Chip label="Rewritten" onClick={onPress} size="page" />
         <ChipSize label="Rewritten" />
+      </div>
+      <div className={CONTROL_WRAP} data-row="line size">
+        <ChipText label="1204" tone="label" />
+        <ChipSize label="1204" size="line" tone="label" />
+      </div>
+      <div className={CONTROL_WRAP} data-row="line size with an edge">
+        <ChipText label="1204" tone="waiting" />
+        <ChipSize label="1204" size="line" tone="waiting" />
+      </div>
+      <div className={CONTROL_WRAP} data-row="labels">
+        <ChipText label="api" tone="label" />
+        <ChipText label="2 unread replies" wrap />
+        <ChipText tone="status">In progress</ChipText>
+        <ChipText label="Read" tight tone="label" />
       </div>
       <div className="flex w-48 flex-col items-start gap-2" data-row="lines">
         <ChipText label="Approved v1" tone="success" />
         <ChipText label="Not requested" tone="draft" wrap />
         <ChipText label={LONG_NAME} tone="waiting" />
         <ChipText label={LONG_NAME} tone="waiting" wrap />
+      </div>
+      <div className="grid w-48 grid-flow-col justify-start gap-1" data-row="grid">
+        <ChipText label={LONG_NAME} tone="label" />
+        <ChipText label={LONG_NAME} tone="waiting" />
       </div>
       <table className="w-48 text-sm" data-row="cell">
         <tbody>
@@ -163,6 +183,8 @@ function PageChips({ name, onPress }: { readonly name: string; readonly onPress:
       <div className="flex w-48 flex-col items-start gap-6" data-row="narrow">
         <Chip label="Owner" onClick={onPress} size="page" value={{ value: LONG_NAME }} wrap />
         <Chip label={LONG_NAME} onClick={onPress} size="page" title={LONG_NAME} />
+        <Chip label={LONG_NAME} onClick={onPress} selected={false} size="page" wrap />
+        <Chip label="Failing" onClick={onPress} selected={false} size="page" wrap />
       </div>
     </section>
   );

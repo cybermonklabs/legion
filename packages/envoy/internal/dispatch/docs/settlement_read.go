@@ -2,7 +2,9 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -22,6 +24,32 @@ func (st *settlement) documentRemoved(ctx context.Context) bool {
 	return removed
 }
 
+func (st *settlement) lockCursor(ctx context.Context) (settleStep, settleOutcome) {
+	s, wait := st.service, settlementWaitOf(st.parent)
+	shuttingDown := s.shuttingDown(st.room)
+	var err error
+	switch {
+	case shuttingDown:
+		err = lockDocumentRoomWithin(ctx, st.tx, st.room, shutdownCursorWait)
+	case wait != nil:
+		waited := s.countWait(wait)
+		err = lockDocumentRoomWithin(ctx, st.tx, st.room, max(wait.left, time.Millisecond))
+		waited()
+	default:
+		err = lockDocumentRoom(ctx, st.tx, st.room)
+	}
+	switch {
+	case err == nil:
+		return settleOn, settleOutcome{}
+	case shuttingDown:
+		s.log().Warn("dispatch: skip shutdown document settlement while cursor lock is held", "room", st.room, "error", err)
+		return settleDone, settleOutcome{}
+	case errors.Is(err, errDocumentRoomHeld):
+		err = fmt.Errorf("%w: %w", store.ErrStepWaited, err)
+	}
+	return settleDone, st.stoppedShort(fmt.Errorf("lock document cursor: %w", err))
+}
+
 func (st *settlement) readLocked(ctx context.Context) (settleStep, settleOutcome) {
 	s, room, state, tx := st.service, st.room, st.state, st.tx
 	latest, err := latestVersion(ctx, tx, room)
@@ -29,12 +57,8 @@ func (st *settlement) readLocked(ctx context.Context) (settleStep, settleOutcome
 		return settleDone, st.stoppedShort(err)
 	}
 	st.latest = latest
-	if err := s.lockSettlementCursor(ctx, tx, room); err != nil {
-		if s.shuttingDown(room) {
-			s.log().Warn("dispatch: skip shutdown document settlement while cursor lock is held", "room", room, "error", err)
-			return settleDone, settleOutcome{}
-		}
-		return settleDone, st.stoppedShort(fmt.Errorf("lock document cursor: %w", err))
+	if step, outcome := st.lockCursor(ctx); step != settleOn {
+		return step, outcome
 	}
 	s.serviceSeams.runAfterSettleLock(room)
 	if err := st.cursor.resolved(ctx); err != nil {
@@ -61,7 +85,6 @@ func (st *settlement) readLocked(ctx context.Context) (settleStep, settleOutcome
 			return settleDone, st.stoppedShort(fmt.Errorf("catch the room up to the durable head: %w", errRoomReplaced))
 		case outcome == catchUpReplaced:
 			_ = tx.Rollback(ctx)
-			st.noteHold()
 			refusal := fmt.Errorf("%w: room %s holds the document through update %d of history generation %d, and the stored history was replaced under it (head %d, generation %d)",
 				ErrRoomBehindHead, room, st.cursor.heldThrough(), st.cursor.historyGeneration(), head, historyGeneration)
 			if st.parent.Err() != nil || onPeerReadLoop(st.parent) {
@@ -90,7 +113,7 @@ func (st *settlement) readLocked(ctx context.Context) (settleStep, settleOutcome
 	}
 	st.credit = credit
 
-	st.markdown, st.offsets, st.renderErr = renderTreeWithOffsets(st.read)
+	st.markdown, st.offsets, st.layout, st.renderErr = renderTreeWithLayout(st.read)
 	s.serviceSeams.runAfterSettleRead(room)
 	return settleOn, settleOutcome{}
 }

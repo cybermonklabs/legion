@@ -113,8 +113,8 @@ go_library(
         "listener_census.go",
         "listread.go",
         "live.go",
-        "lockprobe.go",
         "locksampler.go",
+        "locktimes.go",
         "loopseed.go",
         "loopseed_check.go",
         "loopseed_export.go",
@@ -220,6 +220,7 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/consumernames",
         "//packages/envoy/dispatchlog",
+        "//packages/envoy/dispatchsettings/roles",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/contracts/keyshape",
@@ -235,7 +236,6 @@ go_library(
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/processor",
         "//packages/envoy/internal/dispatch/refs",
-        "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/meaningwork",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
@@ -326,6 +326,8 @@ go_test(
     deps = [
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
     ],
 )
 
@@ -492,6 +494,8 @@ go_test(
         "listener_census_test.go",
         "listread_test.go",
         "lists_test.go",
+        "locktimes_p99_test.go",
+        "locktimes_test.go",
         "loopseed_check_test.go",
         "loopseed_export_test.go",
         "oidcmint_test.go",
@@ -529,7 +533,10 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(DISPATCH_DB + LISTSEED_DB + ["TestTheDurableProbeReadsTheRowsCommitFromPostgres"] + V2_FORMS_JUDGE + TENTH_CORPUS + CONTINUATION_COST + CONTINUATION_PAGES + CONTINUATION_WRONG_LISTS + CONTINUATION_REST + SEED_PROFILE + ASK_COMPARISON),
+        anchored(DISPATCH_DB + LISTSEED_DB + [
+            "TestPrepareReplayMetadataUsesTheCommandRoot",
+            "TestTheDurableProbeReadsTheRowsCommitFromPostgres",
+        ] + V2_FORMS_JUDGE + TENTH_CORPUS + CONTINUATION_COST + CONTINUATION_PAGES + CONTINUATION_WRONG_LISTS + CONTINUATION_REST + SEED_PROFILE + ASK_COMPARISON),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "asks-census-2026-12-03.json",  # keep
@@ -585,6 +592,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/api/issues",
+        "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docstest",
@@ -664,7 +672,10 @@ go_test_part(
     of = "loadtest_test",
     args = [
         "-test.run",
-        anchored(["TestTheDurableProbeReadsTheRowsCommitFromPostgres"]),
+        anchored([
+            "TestPrepareReplayMetadataUsesTheCommandRoot",
+            "TestTheDurableProbeReadsTheRowsCommitFromPostgres",
+        ]),
     ],
     env = LOADTEST_ENV | {"LOADTEST_PG_TESTS": "required"},
     services = ["postgres_commit_ts"],
@@ -1056,6 +1067,7 @@ _CLUSTER_DATA = glob(
     "open-docs-2026-11-30.json",
     "parser-flags.sh",
     ":common_scripts",
+    "//packages/envoy/infra/internal/natschart:nats-2.15.1.tgz",
     "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",
     "//scripts/e2e/lib:reads_envoy_loadtest",
     "//scripts/e2e/lib:target_go",

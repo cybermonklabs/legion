@@ -36,6 +36,7 @@ type WriteAdvice struct {
 	MovedApprovalRequest *MovedApprovalRequest `json:"moved_approval_request,omitempty"`
 	DeclinedAsks         []AdviceDeclinedAsk   `json:"declined_asks,omitempty"`
 	Suggestions          *Suggestions          `json:"suggestions,omitempty"`
+	CheckInReport        []string              `json:"check_in_report,omitempty" description:"What the check-in report could say better, one sentence for each point. The report stands as it was sent."`
 }
 
 type SuggestionsOnlyAdvice struct {
@@ -116,6 +117,16 @@ func (response advised) MarshalJSON() ([]byte, error) {
 		key = "," + key
 	}
 	return slices.Concat(payload[:len(payload)-1], []byte(key), advice, []byte("}")), nil
+}
+
+// Reshaped is value as reshape makes it, with the advice that WithAdvice or WithRawAdvice put beside
+// value, if any.
+func Reshaped(value any, reshape func(payload any) any) any {
+	if response, ok := value.(advised); ok {
+		response.payload = reshape(response.payload)
+		return response
+	}
+	return reshape(value)
 }
 
 func WithAdvice(payload any, advice *WriteAdvice) any {

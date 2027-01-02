@@ -48,14 +48,12 @@ var scopeSourcesOneSeedQuery = `
 		select 'ask', id from scoped_asks
 		union all
 		select 'comment', id from scoped_comments
-		union all
-		select 'message', m.id from messages m where m.issue_key in (select issue_key from spec)
 	) sources
 	order by kind, id`
 
 var scopeSourcesSeedArms = []struct{ name, index string }{
 	{"the comments anchored to the document", "comments_anchor_artifact"},
-	{"the comments the document owns", "comments_artifact_id"},
+	{"the comments the document owns", "comments_artifact_created"},
 	{"the replies to the document's asks", "comments_ask_id"},
 	{"the comments of the issue the document is the spec of", "comments_issue_created"},
 }
@@ -211,11 +209,11 @@ func TestScopeSourcesSeedArmsAnswerTheOneSeed(t *testing.T) {
 		returning id::text
 	`)
 	insertScopeRow(t, tx, "an issue message", `
-		insert into messages (issue_key, author, body) values ('ACME-1', '{"kind":"session","id":"s1"}', 'hello')
+		insert into comments (issue_key, author, body, moved) values ('ACME-1', '{"kind":"session","id":"s1"}', 'hello', true)
 		returning id::text
 	`)
 	insertScopeRow(t, tx, "a direct message", `
-		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'hello', 'session:s1')
+		insert into comments (author, body, direct_session_id, moved) values ('{"kind":"user","id":"alice"}', 'hello', 's1', true)
 		returning id::text
 	`)
 
@@ -304,7 +302,7 @@ func TestScopeSourcesReadAsksAndTheSeedsCommentsThroughTheirIndexes(t *testing.T
 func buildScopeSeedScale(t *testing.T, tx pgx.Tx) string {
 	t.Helper()
 	ctx := context.Background()
-	quiet := []string{"issues", "asks", "comments", "messages"}
+	quiet := []string{"issues", "asks", "comments"}
 	setUserTriggers(t, tx, false, quiet...)
 	createReferenceProject(t, tx, "ACME")
 	for number := 1; number <= scopeSeedScaleIssues; number++ {
@@ -373,14 +371,14 @@ func buildScopeSeedScale(t *testing.T, tx pgx.Tx) string {
 		`, parent)
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into messages (issue_key, author, body)
-		select 'ACME-' || (n % $1 + 1), '{"kind":"session","id":"s1"}', 'message ' || n
+		insert into comments (issue_key, author, body, moved)
+		select 'ACME-' || (n % $1 + 1), '{"kind":"session","id":"s1"}', 'message ' || n, true
 		from generate_series(1, $1) n
 	`, scopeSeedScaleIssues); err != nil {
 		t.Fatalf("create the messages: %v", err)
 	}
 	setUserTriggers(t, tx, true, quiet...)
-	if _, err := tx.Exec(ctx, `analyze comments, artifacts, asks, messages, issues`); err != nil {
+	if _, err := tx.Exec(ctx, `analyze comments, artifacts, asks, issues`); err != nil {
 		t.Fatalf("analyze the fixture: %v", err)
 	}
 	return spec

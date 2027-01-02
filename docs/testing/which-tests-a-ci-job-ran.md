@@ -20,8 +20,8 @@ Remove a label from `KNOWN_FAILURES` with its repair.
 To take one of the checks that the selector adds to every pull request out while it fails on `main`, follow `CONTRIBUTING.md`.
 The required check fails if a required test from the comparison base still exists under the same rule label but is no longer a small, non-manual test.
 Keep a small test at that label and add larger coverage under a new label, or first get an exception for that exact label reviewed and merged separately in `DEMOTION_EXCEPTIONS` on `main`.
-The check reports removed or renamed tests without blocking the change, except for the tests that `RELATED_TESTS` names and the Gazelle and architecture notes tests described below.
-`CONTRIBUTING.md` says how to remove or rename a test in `RELATED_TESTS`.
+The check reports removed or renamed tests without blocking the change, except for the tests that `RELATED_TESTS` and `DISTANT_TESTS` name and the Gazelle and architecture notes tests described below.
+`CONTRIBUTING.md` says how to remove or rename a test in either.
 When a change selects a test that `RELATED_TESTS` names (`CONTRIBUTING.md` says which changes select them), the check also fails if the change removes that test's package, unless `DEMOTION_EXCEPTIONS` names that test, or if Bazel does not list that test as a small, non-manual test.
 It also fails if a change selects the census part and the census package does not exist.
 Bazel need not list a label that `DEMOTION_EXCEPTIONS` names.
@@ -45,11 +45,22 @@ The `plan` job must pass, along with `static check`, `replay from the published 
 `ci` reads those job names and the run's title from the merge's copy of the workflow, the copy that the run uses.
 On any other pull request `ci` waits for nothing.
 The script `.github/scripts/ci-daemon-rollback.py` decides which jobs a merge needs.
-The separate `Full CI` workflow is not required for merging.
+The separate `Full CI` workflow is not required for merging: a red or missing `Full CI` result blocks no pull request.
 `Larger package tests` runs the non-manual medium, large and enormous tests of the changed packages without omissions for failures on `main`.
 For a changed package of Dispatch's API, `packages/envoy/internal/dispatch/api/<subject>` or one below it, it also runs those tests of `api/tests/<subject>`, and for a change in `api/core` or in the root of `api` those of `api/tests/requests` and `api/tests/routes`; `API_SUBJECT_TESTS` in `.github/scripts/ci-required.py` names the subjects with more than one test package.
-It leaves out the shards of the daemon test that `RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py` names, because one GitHub runner cannot finish them before its time limit.
-Its log warns that they are not judged and need the build service, and `not-judged.txt` in `bazel-bep-larger` lists them.
+It also runs those tests of each package that depends on the change by one step of Bazel's rule inputs, as `dependent_packages` in `.github/scripts/ci-required.py` reads them from Bazel's graph of the tested merge.
+A rule has changed when it reads a changed, added, or deleted file label, or reads a label in a removed package.
+Every rule in a new package or a package with a changed `BUILD` file counts, as does every rule in the package that still owns a deleted file’s path.
+When a surviving file moves to another package, a rule in its old package that read it at the comparison base also counts.
+A package depends on the change when one of its rules has changed or reads a changed rule.
+For example, a change to `packages/daemon/internal/procgroup` also runs the medium tests of each package with a rule that reads procgroup's library, such as `packages/daemon/internal/launcher` and `packages/daemon/internal/leakguard`.
+A test of such a package that is tagged `exclusive-if-local` stays out, since it runs alone where Bazel cannot run it remotely, and the selection step names it after `Runs alone, so left out:`; a changed package's test with that tag still runs.
+The walk follows rule inputs only: a `.bzl` file that a rule names as an input counts, and a `load()` of one does not, and a rule that names only an output file of a changed rule, and not the rule, is not found.
+A rule that loses a deleted file from its inputs when a new package appears around the file is outside this walk.
+The selection fails when Bazel's graph has no rule, no rule inputs, or no `BUILD` file of a package of the tested tree that `//...` covers; that check shows that each package was read, not that each rule's inputs are complete.
+The selection step runs the comparison base's `.github/scripts/ci-required.py`, so a change to this selection takes effect for the pull requests whose base holds it.
+Where it signs in to the build service, it also runs there the shards of the daemon test that `RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py` names, and its log says `Judged here`.
+Elsewhere, as on a fork's pull request, it leaves them out, because one GitHub runner cannot finish them before its time limit: its log warns that they are not judged and need the build service, and `not-judged.txt` in `bazel-bep-larger` lists them.
 It runs when a pull request is opened or marked ready for review, or when the `full-ci` label is added to a pull request that is not a draft; a later push alone starts no run, so to test a later head, add the `full-ci` label.
 On a draft, and when a label other than `full-ci` is added, no job of `Full CI` runs, even if the pull request has the label.
 On the events above, when the pull request carries that label, the first job, `Find an earlier Full CI run`, removes it (if it cannot, its log warns; remove the label and add it again) and skips `Larger package tests` when an earlier run of the same merge commit of the head and base is still running or has a result, and names that run; if it cannot read the earlier runs, the tests run.
@@ -72,11 +83,21 @@ For a benchmark part such as `pmdoc_bench_test`, `test.xml` can list benchmarks 
 ## Slow test cases
 
 After the tests, `ci` runs the comparison base's `bazel/slow_tests.py` on the collected reports.
-It refuses a test case over 60 seconds that the tested tree's `bazel/slow-tests.tsv` does not allow, also when the result came from the cache.
+A case's limit is its row in `bazel/slow-tests.tsv`, or 60 seconds when no row applies.
+The case cap that a Go or Bun test action selects can lower that limit, never raise it.
+A Playwright try's limit is the lower of its row and the effective timeout of that try.
 A command case, the one case of a command report (a `command` suite that holds one `command` case, as a command-result writer writes it), with no row may take up to the `legion.command-deadline` its report records, where that is over 60 seconds.
-If a target passed and its report is missing, is unreadable or holds no case, the step judges the time of the whole attempt.
-If Bazel failed the target, the step names such a report and does not judge it.
-This step fails the job on its own, and does not change the result of `Build and test`.
+A row decides a command case, whatever deadline its report records.
+These checks apply to cached reports too.
+The step reports a passing attempt as unreadable when its report is missing, malformed, or contains no runner cases.
+CI keeps native Go case files beside the corresponding XML.
+A Go case's time is its native case file's seconds, less the time it waited for a slot that other tests share.
+Without a case file for it, the step uses the Go XML time, or the longest case of its suite when `test.log` is missing or holds the Go runner's own framed `=== PAUSE` line for the test, and names a missing log.
+A missing or malformed case file gives a warning, and the XML time stays.
+Bazel's own placeholder report counts only when the attempt's complete `go-cases.jsonl` timed a case, or when the action declares the native Go case adapter and a native case file at the top of the attempt's `casecap` outputs timed a case; every such file of a passed attempt must be complete.
+The step also reads each native Go case file, `go-<n>.jsonl`, that Bazel lists among an attempt's outputs, in a Bun action as in a Go one.
+For an unreadable failed attempt in a failed target, it names the attempt and leaves its timing unjudged.
+The timing step can fail the job independently of `Build and test`.
 
 ## Failed targets and interruptions
 

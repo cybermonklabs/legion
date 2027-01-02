@@ -5,15 +5,38 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+const requestKeyRefusalDetail = "request key test refused its row"
+
+type requestKeyRefusalTrace struct{ seen atomic.Bool }
+
+func (*requestKeyRefusalTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (trace *requestKeyRefusalTrace) TraceQueryEnd(_ context.Context, _ *pgx.Conn, query pgx.TraceQueryEndData) {
+	if requestKeyRefused(query.Err) {
+		trace.seen.Store(true)
+	}
+}
+
+func requestKeyRefused(err error) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && pg.Code == pgerrcode.QueryCanceled && pg.Detail == requestKeyRefusalDetail
+}
 
 func TestOneBatchAtATimeLeavesARestAndNoneRunsBesideAMigration(t *testing.T) {
 	t.Parallel()
@@ -64,7 +87,7 @@ func TestOneBatchAtATimeLeavesARestAndNoneRunsBesideAMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer runner.Release()
-	if err := database.pollSessionKey(ctx, runner.Conn(), migrationLockKey, migrationLockName); err != nil {
+	if err := database.pollSessionKey(ctx, runner.Conn(), advisorystore.LockMigration(), migrationLockKey, migrationLockName); err != nil {
 		t.Fatal(err)
 	}
 	require("while a migration runs", "a worker", errMigrationRuns)
@@ -93,11 +116,11 @@ func TestTheKeyFillNamesARowThatItPassesOverUntilTheRowIsFilled(t *testing.T) {
 			stored:   []string{`insert into handoffs (id, issue_key, phase, version, author, body) values ('` + refused + `', 'KEYCASE-1', 'first', 1, '{"kind":"user","id":"carol"}', '{}')`},
 		},
 		{
-			name: "a reply that takes the keys of a row that is filled", table: "messages", row: refused, refuse: "old.id = '" + refused + "'",
-			unfilled: RowSecurityClasses.unfilledRow("messages", "t"),
+			name: "a reply that takes the keys of a row that is filled", table: "comments", row: refused, refuse: "old.id = '" + refused + "'",
+			unfilled: RowSecurityClasses.unfilledRow("comments", "t"),
 			stored: []string{
-				`insert into messages (id, target, author, body, in_reply_to) values ('` + refused + `', 'person:carol', '{"kind":"user","id":"erin"}', 'reply', '` + manySource + `')`,
-				`insert into messages (id, target, author, body) values ('` + manySource + `', 'person:dave', '{"kind":"user","id":"carol"}', 'words')`,
+				`insert into comments (id, direct_session_id, author, body, reply_to) values ('` + refused + `', 'reader', '{"kind":"user","id":"erin"}', 'reply', '` + manySource + `')`,
+				`insert into comments (id, direct_session_id, author, body) values ('` + manySource + `', 'reader', '{"kind":"user","id":"carol"}', 'words')`,
 			},
 		},
 		{
@@ -195,20 +218,28 @@ func TestTheKeyFillNamesNoReplayKeyOfARowThatItPassesOver(t *testing.T) {
 	} {
 		t.Run(passed.table, func(t *testing.T) {
 			t.Parallel()
-			database := openMigratedTestStore(t, latestVersion)
+			trace := &requestKeyRefusalTrace{}
+			database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+				config.ConnConfig.Tracer = trace
+			})
 			seedContentProjects(t, database)
 			clock := fillClock(t, database)
 			changeRow(t, database, `set session_replication_role = replica; `+passed.stored+`; reset session_replication_role`)
 			changeRow(t, database, `create function refuse_row() returns trigger language plpgsql as $$
 				begin
-					raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled';
+					raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled', detail = `+QuoteLiteral(requestKeyRefusalDetail)+`;
 				end $$;
 				create trigger refuse_row after update on `+passed.table+` for each row execute function refuse_row()`)
 			paced := database.inTurn(clock, database.pausedAndPaced(clock, func(float64, int64, time.Duration, int64) time.Duration { return 0 }))
 			fills := slices.DeleteFunc(rowSecurityKeyFills(), func(fill keyFill) bool { return fill.table != passed.table })
+			trace.seen.Store(false)
 			err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, inBackground(fills, database.keyFillTurn(), paced))
-			if !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
-				t.Fatalf("the fill answers %v, want the cancellation of the row that is refused", err)
+			if !trace.seen.Load() {
+				t.Fatalf("the fill answers %v without executing the row's refusal trigger", err)
+			}
+			var timeout *pgconn.PgError
+			if !requestKeyRefused(err) && !(errors.As(err, &timeout) && timeout.Code == TransactionTimeout && timeout.Severity == "FATAL") {
+				t.Fatalf("the fill answers %v, want the row's refusal or a transaction timeout after refusal", err)
 			}
 			var waitsFor string
 			if err := database.Pool.QueryRow(t.Context(), `select coalesce(waits_for, '') from key_fill_control`).Scan(&waitsFor); err != nil {
@@ -250,21 +281,41 @@ func TestTheKeyFillNamesNoRowOfATableThatItCannotReach(t *testing.T) {
 	contentWant(t, database, `select coalesce(waits_for, 'nothing') from key_fill_control`, "nothing")
 }
 
-func TestAPauseIsAtLeastAsLongAsItsBatch(t *testing.T) {
+func TestAPauseIsAtLeastAThirdOfItsBatch(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	changeRow(t, database, `update key_fill_control set duty = 1`)
 	start := time.Unix(0, 0)
 	clock := clocktest.New(start)
 	clock.MoveAtEachArm(t)
 	around := database.pausedAndPaced(clock, func(float64, int64, time.Duration, int64) time.Duration { return 0 })
 	if _, err := around(t.Context(), func() (bool, error) {
-		clock.Advance(2 * time.Second)
+		clock.Advance(3 * time.Second)
 		return true, nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if passed := clock.Now().Sub(start); passed != 4*time.Second {
-		t.Errorf("a batch of 2s and its pause take %s at full pace, want 4s", passed)
+		t.Errorf("a batch of 3s and its pause take %s at full pace, want 4s", passed)
+	}
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `select pg_sleep(0.3)`); err != nil {
+			return err
+		}
+		if err := endBatchTurn(t.Context(), tx, database.keyFillTurn(), walkedBlocks{}); err != nil {
+			return err
+		}
+		var third bool
+		if err := tx.QueryRow(t.Context(), `select rest_until between transaction_timestamp() + interval '0.4 seconds'
+			and clock_timestamp() + (clock_timestamp() - transaction_timestamp()) / 2 from key_fill_control`).Scan(&third); err != nil {
+			return err
+		}
+		if !third {
+			t.Error("at full pace a batch of 0.3s leaves a rest of less than a third or more than half of its time")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -278,7 +329,7 @@ func TestASessionTupleStepGivesWayToAMigrationOnlyInItsTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer runner.Release()
-	if err := database.pollSessionKey(ctx, runner.Conn(), migrationLockKey, migrationLockName); err != nil {
+	if err := database.pollSessionKey(ctx, runner.Conn(), advisorystore.LockMigration(), migrationLockKey, migrationLockName); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := database.stepSessionTuples(ctx, "turned", database.sessionTuplesTurn()); !errors.Is(err, errMigrationRuns) {

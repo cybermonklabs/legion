@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -18,9 +19,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/cipherfake"
+	"github.com/sjawhar/envoy/cipherfake/accountsession"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -34,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const brokerBotRepo = "cybermonklabs/legion"
@@ -46,7 +50,7 @@ func (censusGrants) Grant(_ context.Context, profile string) (brokertokens.Grant
 	return brokertokens.Grant{Profile: profile, Placeholder: "census-placeholder-" + profile}, nil
 }
 
-func brokerBoot(rig *ciphertest.AccountSessionRig, mode string) bootConfig {
+func brokerBoot(rig *accountsession.Rig, mode string) bootConfig {
 	return bootConfig{
 		GitHubAPIBase:      "https://" + brokerGitHubHost,
 		MergeBotModes:      mergebot.Modes{brokerBotRepo: mode},
@@ -73,14 +77,14 @@ func brokerApp(t *testing.T) *auth.AppConfig {
 }
 
 type brokerGitHub struct {
-	rig   *ciphertest.AccountSessionRig
+	rig   *accountsession.Rig
 	mu    sync.Mutex
 	calls []brokerCall
 }
 
 type brokerCall struct{ what, profile string }
 
-func newBrokerGitHub(rig *ciphertest.AccountSessionRig) *brokerGitHub {
+func newBrokerGitHub(rig *accountsession.Rig) *brokerGitHub {
 	g := &brokerGitHub{rig: rig}
 	rig.Upstream(brokerGitHubHost, g)
 	return g
@@ -122,7 +126,7 @@ func (g *brokerGitHub) last() brokerCall {
 }
 
 func TestMergeBotTokensComeFromTheBrokerProfiles(t *testing.T) {
-	rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
+	rig := accountsession.NewRig(t, accountsession.WriterAccount)
 	github := newBrokerGitHub(rig)
 	boot := brokerBoot(rig, mergebot.ModeLand)
 	writer, err := openMergeBotWriter(t.Context(), clock.Real(), boot, brokerApp(t), []string{brokerBotRepo}, brokerOf(t, boot), slog.New(slog.DiscardHandler))
@@ -190,8 +194,8 @@ func TestMergeBotTokensComeFromTheBrokerProfiles(t *testing.T) {
 	requests := rig.Requests()
 	asked := map[string]bool{}
 	for _, request := range requests {
-		if len(request.Profiles) != 1 || request.Service != ciphertest.AccountSessionWriterService || request.Enrollment != requests[0].Enrollment {
-			t.Fatalf("request %+v; want one profile from the one session of %s", request, ciphertest.AccountSessionWriterService)
+		if len(request.Profiles) != 1 || request.Service != accountsession.WriterService || request.Enrollment != requests[0].Enrollment {
+			t.Fatalf("request %+v; want one profile from the one session of %s", request, accountsession.WriterService)
 		}
 		asked[request.Profiles[0]] = true
 	}
@@ -381,11 +385,11 @@ func TestAStepOnServerThatRefusesItsMergeBotLeavesNoRegistryRow(t *testing.T) {
 
 func TestAMergeWindowWithABrokerRefusesToStartWithoutItsServiceAccount(t *testing.T) {
 	t.Parallel()
-	rig := ciphertest.NewProcessAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
+	rig := accountsession.NewProcessRig(t, accountsession.WriterAccount)
 	_, pem := githubtest.Key(t)
 	github := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(github.Close)
-	for _, account := range []string{"", ciphertest.AccountSessionWriterAccount} {
+	for _, account := range []string{"", accountsession.WriterAccount} {
 		t.Run("service account "+strconv.Quote(account), func(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
@@ -426,7 +430,7 @@ func TestMergeBotProbesEachRepositoryOnItsOwn(t *testing.T) {
 	const stageRepo, landRepo = "cybermonklabs/stage-only", brokerBotRepo
 	for _, deniedOn := range []string{stageRepo, landRepo} {
 		t.Run("denied on "+deniedOn, func(t *testing.T) {
-			rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
+			rig := accountsession.NewRig(t, accountsession.WriterAccount)
 			rig.Upstream(brokerGitHubHost, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 				repo, _ := strings.CutPrefix(r.URL.Path, "/repos/")
@@ -504,7 +508,7 @@ func (p *echoingProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestMergeBotWriteErrorsCarryNoGrantCredential(t *testing.T) {
-	rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
+	rig := accountsession.NewRig(t, accountsession.WriterAccount)
 	proxy := &echoingProxy{seen: map[string]bool{}}
 	server := httptest.NewServer(proxy)
 	t.Cleanup(server.Close)
@@ -581,7 +585,7 @@ func TestMergeBotRefusesAModeWhoseProfilesAreMissing(t *testing.T) {
 		}
 		for _, refused := range brokertokens.Profiles {
 			t.Run(mode+"/"+refused, func(t *testing.T) {
-				rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
+				rig := accountsession.NewRig(t, accountsession.WriterAccount)
 				rig.GitHub(brokerGitHubHost)
 				rig.Refuse(refused, "requester-not-listed")
 				var logged logtest.Buffer
@@ -617,7 +621,7 @@ func TestMergeBotRefusesAModeWhoseProfilesAreMissing(t *testing.T) {
 	})
 	for _, mode := range []string{mergebot.ModeOff, mergebot.ModePrint} {
 		t.Run(mode+" asks nothing", func(t *testing.T) {
-			rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
+			rig := accountsession.NewRig(t, accountsession.WriterAccount)
 			boot := brokerBoot(rig, mode)
 			writer, err := openMergeBotWriter(t.Context(), clock.Real(), boot, brokerApp(t), []string{brokerBotRepo}, brokerOf(t, boot), slog.New(slog.DiscardHandler))
 			if err != nil || writer != (mergeBotWriter{}) || rig.Trades() != 0 {
@@ -646,8 +650,8 @@ func TestMergeBotStartWaitsForABrokerThatDoesNotAnswer(t *testing.T) {
 	for outage, answer := range brokerOutages {
 		for _, refused := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, then refused=%t", outage, refused), func(t *testing.T) {
-				// Not parallel: ciphertest.NewAccountSessionRig points the metadata host at its stand with t.Setenv.
-				rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
+				// Not parallel: accountsession.NewRig points the metadata host at its stand with t.Setenv.
+				rig := accountsession.NewRig(t, accountsession.WriterAccount)
 				rig.GitHub(brokerGitHubHost)
 				if refused {
 					rig.Refuse(brokertokens.GITHUB_MERGE_BOT_STAGE, "requester-not-listed")
@@ -674,9 +678,757 @@ func TestMergeBotStartWaitsForABrokerThatDoesNotAnswer(t *testing.T) {
 	}
 }
 
+func TestMergeBotStartParksUnansweredProfiles(t *testing.T) {
+	withBrokerProbeStand(t, func(t *testing.T, stand *brokerProbeStand, boot bootConfig, app *auth.AppConfig) {
+		stand.grantStatus = func(int) int { return http.StatusServiceUnavailable }
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		broker := brokerOf(t, boot)
+		writer := awaitCappedWriter(t, ctx, boot, app, broker, brokerBotRepo)
+		if stand.grantCount() != 10 || len(stand.probeCalls()) != 0 {
+			t.Fatalf("startup sent %d grant requests and %d GitHub requests, want 10 and 0", stand.grantCount(), len(stand.probeCalls()))
+		}
+		appGitHub := &ownAppGitHub{}
+		readTransport := roundtrip.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/repos/"+brokerBotRepo+"/pulls/7" {
+				fmt.Fprint(w, `{"head":{"sha":"observed-head"},"base":{"ref":"main"},"state":"open"}`)
+				return
+			}
+			appGitHub.ServeHTTP(w, r)
+		}))
+		reader, err := githubapp.New(app, boot.GitHubAPIBase, githubapp.WithHTTPClient(&http.Client{Transport: readTransport}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		bot := newMergeBot(boot, nil, reader, core.Deps{}, nil, writer, nil)
+		if pull, err := bot.GitHub.PullRequest(ctx, brokerBotRepo, 7); err != nil || pull.Head != "observed-head" {
+			t.Fatalf("merge bot read while writes are parked = %+v, %v", pull, err)
+		}
+		if _, err := bot.Tokens.StagingAccess(ctx, brokerBotRepo, false); err == nil {
+			t.Fatal("parked staging access returned a grant")
+		}
+		_, post := bot.Writes.PostCheck(ctx, brokerBotRepo, githubapp.CheckRunPost{}, nil)
+		_, squash := bot.Writes.SquashMerge(ctx, brokerBotRepo, 7, "head", "", false)
+		_, stack := bot.Writes.MergeStack(ctx, brokerBotRepo, 7, "head", "", false)
+		_, status := bot.Writes.StackMerge(ctx, brokerBotRepo, 7, "request")
+		_, prepare := bot.Writes.PrepareMerge(ctx, brokerBotRepo, false)
+		var postNotSent *mergebot.CheckPostNotSent
+		if !errors.As(post, &postNotSent) {
+			t.Errorf("PostCheck returned %v, want CheckPostNotSent", post)
+		}
+		for _, call := range []struct {
+			name string
+			err  error
+		}{{"SquashMerge", squash}, {"MergeStack", stack}, {"PrepareMerge", prepare}} {
+			var mergeNotSent *mergebot.MergeNotSent
+			if !errors.As(call.err, &mergeNotSent) {
+				t.Errorf("%s returned %v, want MergeNotSent", call.name, call.err)
+			}
+		}
+		var gated *mergebot.MergeNotSent
+		if status == nil || errors.As(status, &gated) {
+			t.Errorf("StackMerge returned %v, want the read to ask the broker for its grant past the write gate", status)
+		}
+		if stand.grantCount() != 11 || len(stand.probeCalls()) != 0 {
+			t.Fatalf("parked writes sent %d grant requests and %d GitHub requests including startup, want 11, one for the merge read, and 0", stand.grantCount(), len(stand.probeCalls()))
+		}
+	})
+}
+
+func TestMergeBotNextWriteRecoversAllUnconfirmedProfiles(t *testing.T) {
+	withBrokerProbeStand(t, func(t *testing.T, stand *brokerProbeStand, boot bootConfig, app *auth.AppConfig) {
+		stand.grantStatus = func(call int) int {
+			if call <= 10 {
+				return http.StatusServiceUnavailable
+			}
+			return http.StatusOK
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		writer := awaitCappedWriter(t, ctx, boot, app, brokerOf(t, boot), brokerBotRepo)
+		if stand.grantCount() != 10 || len(stand.probeCalls()) != 0 {
+			t.Fatalf("start sent %d grants and %d probe GETs, want ten unanswered grants", stand.grantCount(), len(stand.probeCalls()))
+		}
+		bot := newMergeBot(boot, nil, nil, core.Deps{}, nil, writer, nil)
+		time.Sleep(2 * time.Minute)
+		access, err := bot.Tokens.StagingAccess(ctx, brokerBotRepo, true)
+		if err != nil || access.Token != brokertokens.GITHUB_MERGE_BOT_STAGE_WORKFLOWS || len(stand.probeCalls()) != 5 {
+			t.Fatalf("next staging write = %+v, %v after %d probe GETs, want the recovered grant after confirming all five profiles", access, err, len(stand.probeCalls()))
+		}
+	})
+}
+
+// TestMergeBotRecoversAParkedRepositoryUnderItsOwnProfiles parks a repository that
+// DISPATCH_MERGE_BOT_PROFILES maps to its own prefix, and checks that its next write confirms
+// the repository's own stage and land profiles and the shared checks profile, as main's start
+// asks them, and takes its grant under its own name. The default profiles cannot read it.
+func TestMergeBotRecoversAParkedRepositoryUnderItsOwnProfiles(t *testing.T) {
+	withBrokerProbeStand(t, func(t *testing.T, stand *brokerProbeStand, boot bootConfig, app *auth.AppConfig) {
+		boot.MergeBotProfiles = brokertokens.MergeBotProfiles{brokerBotRepo: brokerScratchPrefix}
+		want := []string{brokertokens.GITHUB_DISPATCH_CHECKS}
+		for _, profile := range brokertokens.Profiles {
+			if mapped := boot.MergeBotProfiles.Of(brokerBotRepo, profile); mapped != profile {
+				want = append(want, mapped)
+			}
+		}
+		stand.extra = want[1:]
+		stand.grantStatus = func(call int) int {
+			if call <= 10 {
+				return http.StatusServiceUnavailable
+			}
+			return http.StatusOK
+		}
+		stand.readStatus = func(_, profile string) int {
+			if strings.HasPrefix(profile, brokertokens.MergeBotPrefix+"_") && !strings.HasPrefix(profile, brokerScratchPrefix+"_") {
+				return http.StatusNotFound
+			}
+			return http.StatusOK
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		writer := awaitCappedWriter(t, ctx, boot, app, brokerOf(t, boot), brokerBotRepo)
+		if stand.grantCount() != 10 || len(stand.probeCalls()) != 0 {
+			t.Fatalf("start sent %d grants and %d probe GETs, want ten unanswered grants", stand.grantCount(), len(stand.probeCalls()))
+		}
+		bot := newMergeBot(boot, nil, nil, core.Deps{}, nil, writer, nil)
+		time.Sleep(2 * time.Minute)
+		access, err := bot.Tokens.StagingAccess(ctx, brokerBotRepo, true)
+		var asked []string
+		for _, call := range stand.probeCalls() {
+			asked = append(asked, call.profile)
+		}
+		slices.Sort(asked)
+		slices.Sort(want)
+		if err != nil || access.Token != scratchProfile(brokertokens.GITHUB_MERGE_BOT_STAGE_WORKFLOWS) || !slices.Equal(asked, want) {
+			t.Fatalf("next staging write = %+v, %v after probe GETs with %v, want the grant of %s after confirming %v",
+				access, err, asked, scratchProfile(brokertokens.GITHUB_MERGE_BOT_STAGE_WORKFLOWS), want)
+		}
+	})
+}
+
+func TestMergeBotHourlyProbesEndAfterTwentyFourHours(t *testing.T) {
+	withBrokerProbeStand(t, func(t *testing.T, stand *brokerProbeStand, boot bootConfig, app *auth.AppConfig) {
+		stand.grantStatus = func(int) int { return http.StatusServiceUnavailable }
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		began := time.Now()
+		writer := awaitCappedWriter(t, ctx, boot, app, brokerOf(t, boot), brokerBotRepo)
+		time.Sleep(time.Until(began.Add(24*time.Hour + 6*time.Minute)))
+		synctest.Wait()
+		if stand.grantCount() != 34 {
+			t.Fatalf("after the hourly window broker took %d requests, want 10 startup and 24 hourly requests", stand.grantCount())
+		}
+		time.Sleep(2 * time.Hour)
+		synctest.Wait()
+		if stand.grantCount() != 34 {
+			t.Fatalf("idle broker took %d requests after the hourly window, want 34", stand.grantCount())
+		}
+		tokens := newMergeBot(boot, nil, nil, core.Deps{}, nil, writer, nil).Tokens
+		for range 12 {
+			_, _ = tokens.StagingAccess(ctx, brokerBotRepo, false)
+			time.Sleep(5 * time.Second)
+		}
+		synctest.Wait()
+		if stand.grantCount() != 35 {
+			t.Fatalf("broker took %d requests after renewed demand, want a single new request", stand.grantCount())
+		}
+		time.Sleep(time.Hour - time.Minute - time.Second)
+		synctest.Wait()
+		if stand.grantCount() != 35 {
+			t.Fatalf("broker took %d requests within the hour after the demand, want 35: one try an hour", stand.grantCount())
+		}
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if stand.grantCount() != 36 {
+			t.Fatalf("broker took %d requests an hour after the demand, want 36: the demand the hour held is tried at its end", stand.grantCount())
+		}
+	})
+}
+
+func recoveryReads(stand *brokerProbeStand) []string {
+	var reads []string
+	for _, call := range stand.probeCalls() {
+		reads = append(reads, call.what+" "+call.profile)
+	}
+	return reads
+}
+
+func profileReads(repo string, profiles ...string) []string {
+	reads := make([]string, len(profiles))
+	for i, profile := range profiles {
+		reads[i] = "GET /repos/" + repo + " " + profile
+	}
+	return reads
+}
+
+// TestMergeBotRecoveryAsksTheParkedProfilesInTheStartsOrder checks that recovery asks the parked
+// profiles in the order main's start asks them, one repository after another, and that a try
+// stops at the first profile that fails. While the first repository's checks profile goes
+// unanswered, each try asks that profile alone, as main's start asks it again and never reaches
+// the repositories after it; the try after it answers confirms the rest.
+func TestMergeBotRecoveryAsksTheParkedProfilesInTheStartsOrder(t *testing.T) {
+	withBrokerProbeStand(t, func(t *testing.T, stand *brokerProbeStand, boot bootConfig, app *auth.AppConfig) {
+		const other, third = "acme/other", "acme/third"
+		boot.MergeBotModes[other] = mergebot.ModeLand
+		boot.MergeBotModes[third] = mergebot.ModeLand
+		stand.grantStatus = func(call int) int {
+			if call <= brokerStartupProbeCap {
+				return http.StatusServiceUnavailable
+			}
+			return http.StatusOK
+		}
+		var checksDown atomic.Bool
+		checksDown.Store(true)
+		stand.readStatus = func(_, profile string) int {
+			if profile == brokertokens.GITHUB_DISPATCH_CHECKS && checksDown.Load() {
+				return http.StatusBadGateway
+			}
+			return http.StatusOK
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		writer := awaitCappedWriter(t, ctx, boot, app, brokerOf(t, boot), brokerBotRepo, other, third)
+		tokens := newMergeBot(boot, nil, nil, core.Deps{}, nil, writer, nil).Tokens
+		parked := time.Now()
+		want := profileReads(brokerBotRepo, mergeBotLandProfiles...)
+		for try := 1; try <= 10; try++ {
+			time.Sleep(time.Until(parked.Add(time.Duration(try) * brokerRecoverySpacing)))
+			if _, err := tokens.StagingAccess(ctx, third, false); err == nil {
+				t.Fatal("a write took a grant while a parked profile goes unanswered")
+			}
+			synctest.Wait()
+			if try > 1 {
+				want = append(want, profileReads(brokerBotRepo, brokertokens.GITHUB_DISPATCH_CHECKS)...)
+			}
+			if got := recoveryReads(stand); !slices.Equal(got, want) {
+				t.Fatalf("after %d tries the recovery read %v, want %v: the first try stops at %s's checks profile and each later try asks it alone",
+					try, got, want, brokerBotRepo)
+			}
+		}
+		checksDown.Store(false)
+		time.Sleep(brokerRecoverySpacing)
+		if _, err := tokens.StagingAccess(ctx, third, false); err != nil {
+			t.Fatalf("the first write after the checks profile answers = %v, want its grant", err)
+		}
+		want = append(want, profileReads(brokerBotRepo, brokertokens.GITHUB_DISPATCH_CHECKS)...)
+		want = append(want, profileReads(other, mergeBotLandProfiles...)...)
+		want = append(want, profileReads(third, mergeBotLandProfiles...)...)
+		if got := recoveryReads(stand); !slices.Equal(got, want) {
+			t.Fatalf("the try after the checks profile answers read %v in all, want %v: the rest of the parked profiles in the start's order", got, want)
+		}
+	})
+}
+
+func TestMergeBotDemandSharesTheRecoverySpacing(t *testing.T) {
+	withBrokerProbeStand(t, func(t *testing.T, stand *brokerProbeStand, boot bootConfig, app *auth.AppConfig) {
+		stand.grantStatus = func(int) int { return http.StatusServiceUnavailable }
+		other := "acme/other"
+		boot.MergeBotModes[other] = mergebot.ModeLand
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		writer := awaitCappedWriter(t, ctx, boot, app, brokerOf(t, boot), brokerBotRepo, other)
+		tokens := newMergeBot(boot, nil, nil, core.Deps{}, nil, writer, nil).Tokens
+		parked := time.Now()
+		for _, step := range []struct {
+			demandUntil, at time.Duration
+			grants          int
+		}{
+			{brokerRecoverySpacing - 5*time.Second, brokerRecoverySpacing - time.Second, 10},
+			{0, brokerRecoverySpacing + time.Second, 11},
+			{2*brokerRecoverySpacing - 5*time.Second, 2*brokerRecoverySpacing - time.Second, 11},
+			{0, 2*brokerRecoverySpacing + time.Second, 12},
+		} {
+			for time.Since(parked) < step.demandUntil {
+				_, _ = tokens.StagingAccess(ctx, brokerBotRepo, false)
+				_, _ = tokens.StagingAccess(ctx, other, false)
+				time.Sleep(5 * time.Second)
+			}
+			time.Sleep(time.Until(parked.Add(step.at)))
+			synctest.Wait()
+			if stand.grantCount() != step.grants {
+				t.Fatalf("%s after the cap the broker took %d requests, want %d: writes during the spacing queue one shared try at its end",
+					step.at, stand.grantCount(), step.grants)
+			}
+		}
+	})
+}
+
+// TestMergeBotAnswerWakesOtherParkedRepositories checks service recovery: the try that gets the
+// first answer after an outage goes on to every parked repository in the start's order, as main's
+// start goes on once the broker answers, so the first write after the outage takes its grant.
+func TestMergeBotAnswerWakesOtherParkedRepositories(t *testing.T) {
+	withBrokerProbeStand(t, func(t *testing.T, stand *brokerProbeStand, boot bootConfig, app *auth.AppConfig) {
+		const other = "acme/other"
+		const third = "acme/third"
+		boot.MergeBotModes[brokerBotRepo] = mergebot.ModeStage
+		boot.MergeBotModes[other] = mergebot.ModeStage
+		boot.MergeBotModes[third] = mergebot.ModeStage
+		stand.readStatus = func(_, _ string) int {
+			if len(stand.probeCalls()) <= brokerStartupProbeCap {
+				return http.StatusBadGateway
+			}
+			return http.StatusOK
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		writer := awaitCappedWriter(t, ctx, boot, app, brokerOf(t, boot), brokerBotRepo, other, third)
+		tokens := newMergeBot(boot, nil, nil, core.Deps{}, nil, writer, nil).Tokens
+		time.Sleep(brokerRecoverySpacing)
+		if _, err := tokens.StagingAccess(ctx, brokerBotRepo, false); err != nil {
+			t.Fatalf("the first write after the outage = %v, want its grant after its try confirmed every parked repository", err)
+		}
+		var want []string
+		for _, repo := range []string{brokerBotRepo, other, third} {
+			want = append(want, profileReads(repo, mergeBotStageProfiles...)...)
+		}
+		if got := recoveryReads(stand)[brokerStartupProbeCap:]; !slices.Equal(got, want) {
+			t.Fatalf("the first try after the outage read %v, want every parked profile in the start's order: %v", got, want)
+		}
+	})
+}
+
+// TestMergeBotRecoveryRefusalLeavesTheRepositoryParked checks the named limit for a refusal after
+// the start: the profile stays parked and every write stays held, as main's start refuses to
+// run, and Dispatch asks it again at most once an hour. Writes within the hour after the refusal
+// ask the broker nothing, and the try at the hour's end confirms it.
+func TestMergeBotRecoveryRefusalLeavesTheRepositoryParked(t *testing.T) {
+	withBrokerProbeStand(t, func(t *testing.T, stand *brokerProbeStand, boot bootConfig, app *auth.AppConfig) {
+		stand.grantStatus = func(call int) int {
+			switch {
+			case call <= brokerStartupProbeCap:
+				return http.StatusServiceUnavailable
+			case call == brokerStartupProbeCap+1:
+				return http.StatusForbidden
+			default:
+				return http.StatusOK
+			}
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		writer := awaitCappedWriter(t, ctx, boot, app, brokerOf(t, boot), brokerBotRepo)
+		tokens := newMergeBot(boot, nil, nil, core.Deps{}, nil, writer, nil).Tokens
+		time.Sleep(brokerRecoverySpacing)
+		if _, err := tokens.StagingAccess(ctx, brokerBotRepo, false); err == nil || !strings.Contains(err.Error(), "requester-not-listed") {
+			t.Fatalf("staging after a recovery refusal = %v, want the repository still parked with the refusal", err)
+		}
+		refused := time.Now()
+		for time.Since(refused) < time.Hour-time.Minute {
+			if _, err := tokens.StagingAccess(ctx, brokerBotRepo, false); err == nil || !strings.Contains(err.Error(), "requester-not-listed") {
+				t.Fatalf("staging %s after the refusal = %v, want it held with the refusal", time.Since(refused), err)
+			}
+			time.Sleep(time.Minute)
+		}
+		time.Sleep(time.Until(refused.Add(time.Hour - time.Second)))
+		synctest.Wait()
+		if got, want := stand.grantCount(), brokerStartupProbeCap+1; got != want {
+			t.Fatalf("writes within the hour after the refusal left %d grant requests with the start's, want %d: a refused profile is asked at most once an hour", got, want)
+		}
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if got, want := stand.grantCount(), brokerStartupProbeCap+1+len(mergeBotLandProfiles); got != want {
+			t.Fatalf("the try at the hour's end left %d grant requests with the start's, want %d: the demand the hour held is tried at its end", got, want)
+		}
+		if _, err := tokens.StagingAccess(ctx, brokerBotRepo, false); err != nil {
+			t.Fatalf("staging after a later served recovery = %v", err)
+		}
+	})
+}
+
+// TestRecoveryAsksTheMergeBotsProfilesBeforeTheLabelProfile checks that recovery asks the merge
+// bot's parked profiles before the label profile, in the order of main's start, which opens the
+// merge bot's writer before the label writer. While a label read goes unanswered, the write stays
+// held; once it answers, the next try reads only the gated list.
+func TestRecoveryAsksTheMergeBotsProfilesBeforeTheLabelProfile(t *testing.T) {
+	withBrokerProbeStand(t, func(t *testing.T, stand *brokerProbeStand, boot bootConfig, app *auth.AppConfig) {
+		const labelOnly = "acme/label-only"
+		stand.grantStatus = func(call int) int {
+			if call <= brokerStartupProbeCap {
+				return http.StatusServiceUnavailable
+			}
+			return http.StatusOK
+		}
+		var labelDown atomic.Bool
+		labelDown.Store(true)
+		stand.readStatus = func(repo, _ string) int {
+			if repo == labelOnly && labelDown.Load() {
+				return http.StatusBadGateway
+			}
+			return http.StatusOK
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		probes := newMergeBrokerProbes(brokerOf(t, boot), boot.GitHubAPIBase, clock.Real(), slog.New(slog.DiscardHandler))
+		writer, err := openMergeBotWriterWith(ctx, probes, boot, app, []string{brokerBotRepo})
+		if err != nil {
+			t.Fatalf("merge bot writer blocked startup at the cap: %v", err)
+		}
+		if _, err := newMergeWindowLabelsWith(ctx, probes, app, []string{brokerBotRepo, labelOnly}); err != nil {
+			t.Fatalf("label writer blocked startup at the cap: %v", err)
+		}
+		probes.startRecovery(ctx)
+		tokens := newMergeBot(boot, nil, nil, core.Deps{}, nil, writer, nil).Tokens
+		time.Sleep(brokerRecoverySpacing)
+		if _, err := tokens.StagingAccess(ctx, brokerBotRepo, false); err == nil || !strings.Contains(err.Error(), labelOnly) {
+			t.Fatalf("a write while %s's label read goes unanswered = %v, want it parked with that read's failure", labelOnly, err)
+		}
+		labels := profileReads(brokerBotRepo, brokertokens.GITHUB_MERGE_WINDOW_LABEL)
+		labels = append(labels, profileReads(labelOnly, brokertokens.GITHUB_MERGE_WINDOW_LABEL)...)
+		want := append(profileReads(brokerBotRepo, mergeBotLandProfiles...), labels...)
+		if got := recoveryReads(stand); !slices.Equal(got, want) {
+			t.Fatalf("the first try read %v, want the merge bot's profiles and then the gated list: %v", got, want)
+		}
+		labelDown.Store(false)
+		time.Sleep(brokerRecoverySpacing)
+		if _, err := tokens.StagingAccess(ctx, brokerBotRepo, false); err != nil {
+			t.Fatalf("a write after %s answers = %v, want its grant", labelOnly, err)
+		}
+		want = append(want, labels...)
+		if got := recoveryReads(stand); !slices.Equal(got, want) {
+			t.Fatalf("the tries read %v, want the second to read only the gated list: %v", got, want)
+		}
+	})
+}
+
+// Main's start writes nothing until the broker serves every repository's profiles, so a
+// repository whose profiles the start confirmed writes nothing while another stays parked: its
+// write is held and asks the broker nothing, and its demand brings the parked one's try.
+func TestAConfirmedRepositoryWritesNothingWhileAnotherIsParked(t *testing.T) {
+	withBrokerProbeStand(t, func(t *testing.T, stand *brokerProbeStand, boot bootConfig, app *auth.AppConfig) {
+		const other = "acme/other"
+		boot.MergeBotModes[other] = mergebot.ModeStage
+		var otherDown atomic.Bool
+		otherDown.Store(true)
+		stand.readStatus = func(repo, _ string) int {
+			if repo == other && otherDown.Load() {
+				return http.StatusBadGateway
+			}
+			return http.StatusOK
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		writer := awaitCappedWriter(t, ctx, boot, app, brokerOf(t, boot), brokerBotRepo, other)
+		confirmed := func(repo string) bool {
+			writer.probes.mu.Lock()
+			defer writer.probes.mu.Unlock()
+			return writer.probes.parkedFor(repo) == nil
+		}
+		if !confirmed(brokerBotRepo) || confirmed(other) {
+			t.Fatalf("control: the start confirmed %s %t and %s %t, want the first confirmed and the second parked",
+				brokerBotRepo, confirmed(brokerBotRepo), other, confirmed(other))
+		}
+		tokens := newMergeBot(boot, nil, nil, core.Deps{}, nil, writer, nil).Tokens
+		synctest.Wait()
+		grants, reads := stand.grantCount(), len(stand.probeCalls())
+		if _, err := tokens.StagingAccess(ctx, brokerBotRepo, false); err == nil || !strings.Contains(err.Error(), other) {
+			t.Fatalf("a write of the confirmed %s while %s is parked = %v, want it held until %s is confirmed", brokerBotRepo, other, err, other)
+		}
+		synctest.Wait()
+		if stand.grantCount() != grants || len(stand.probeCalls()) != reads {
+			t.Fatalf("the held write sent %d grant requests and %d reads, want none", stand.grantCount()-grants, len(stand.probeCalls())-reads)
+		}
+		otherDown.Store(false)
+		time.Sleep(brokerRecoverySpacing + time.Second)
+		synctest.Wait()
+		if !confirmed(other) {
+			t.Fatalf("the held write's demand did not bring %s's try within %s", other, brokerRecoverySpacing)
+		}
+		if _, err := tokens.StagingAccess(ctx, brokerBotRepo, false); err != nil {
+			t.Fatalf("after %s was confirmed, the write of %s = %v, want its grant", other, brokerBotRepo, err)
+		}
+	})
+}
+
+// A write held while another repository is parked takes that repository's name and cause under
+// the lock, so a failed try of the parked repository, which writes its cause, runs beside held
+// writes with no race.
+func TestAHeldWriteRacesNoFailedTryOfTheParkedRepository(t *testing.T) {
+	withBrokerProbeStand(t, func(t *testing.T, stand *brokerProbeStand, boot bootConfig, app *auth.AppConfig) {
+		const other = "acme/other"
+		boot.MergeBotModes[other] = mergebot.ModeStage
+		var hold atomic.Bool
+		release := make(chan struct{})
+		stand.readStatus = func(repo, _ string) int {
+			if repo != other {
+				return http.StatusOK
+			}
+			if hold.Load() {
+				<-release
+			}
+			return http.StatusBadGateway
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		writer := awaitCappedWriter(t, ctx, boot, app, brokerOf(t, boot), brokerBotRepo, other)
+		tokens := newMergeBot(boot, nil, nil, core.Deps{}, nil, writer, nil).Tokens
+		time.Sleep(brokerRecoverySpacing + time.Second)
+		synctest.Wait()
+		reads := len(stand.probeCalls())
+		hold.Store(true)
+		tried := make(chan struct{})
+		go func() {
+			defer close(tried)
+			_, _ = tokens.StagingAccess(ctx, other, false)
+		}()
+		synctest.Wait()
+		if got := len(stand.probeCalls()) - reads; got != 1 {
+			t.Fatalf("control: %s's write sent %d reads before its reply, want its one try waiting for its reply", other, got)
+		}
+		close(release)
+		held := 0
+		for running := true; running; held++ {
+			select {
+			case <-tried:
+				running = false
+			default:
+			}
+			if _, err := tokens.StagingAccess(ctx, brokerBotRepo, false); err == nil || !strings.Contains(err.Error(), other) {
+				t.Fatalf("a write of the confirmed %s while %s is parked = %v, want it held", brokerBotRepo, other, err)
+			}
+		}
+		if got := len(stand.probeCalls()) - reads; got != 1 || held < 2 {
+			t.Fatalf("control: %s's write sent %d reads beside %d held writes, want its one failed try beside held writes", other, got, held)
+		}
+	})
+}
+
+type brokerProbeStand struct {
+	mu          sync.Mutex
+	grants      int
+	probes      []brokerCall
+	extra       []string
+	grantStatus func(int) int
+	readStatus  func(string, string) int
+}
+
+func (s *brokerProbeStand) served() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append(slices.Clone(brokertokens.Profiles), s.extra...)
+}
+
+func (s *brokerProbeStand) grantCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.grants
+}
+
+func (s *brokerProbeStand) probeCalls() []brokerCall {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.probes)
+}
+
+func (s *brokerProbeStand) serveBroker(w http.ResponseWriter, r *http.Request) {
+	if r.Body != nil {
+		defer r.Body.Close()
+	}
+	w.Header().Set("Content-Type", "application/json")
+	switch path := r.URL.Path; {
+	case r.Method == http.MethodGet && path == "/v1/settings":
+		fmt.Fprint(w, `{"google_exchange_audience":"probe-stand"}`)
+	case r.Method == http.MethodPost && strings.HasSuffix(path, ":generateIdToken"):
+		fmt.Fprint(w, `{"token":"fixture-id-token"}`)
+	case r.Method == http.MethodPost && path == "/v1/oauth/token":
+		fmt.Fprint(w, `{"access_token":"fixture-access-token","token_type":"DPoP","expires_in":900,"credential_id":"fixture-credential"}`)
+	case r.Method == http.MethodPost && (path == "/v1/enrollments" || path == "/v1/enrollments/fixture/renew"):
+		fmt.Fprintf(w, `{"enrollment_id":"fixture","lease_expires_at":%q}`, time.Now().Add(15*time.Minute).Format(time.RFC3339Nano))
+	case r.Method == http.MethodPost && path == "/v1/requests":
+		s.mu.Lock()
+		s.grants++
+		call, status := s.grants, s.grantStatus
+		s.mu.Unlock()
+		switch status(call) {
+		case http.StatusOK:
+			fmt.Fprint(w, `{"request_id":"fixture","state":"granted","grant_id":"fixture"}`)
+		case http.StatusForbidden:
+			fmt.Fprint(w, `{"request_id":"fixture","state":"denied","detail":"requester-not-listed"}`)
+		default:
+			http.Error(w, `{"code":"UNAVAILABLE"}`, http.StatusServiceUnavailable)
+		}
+	case r.Method == http.MethodPost && path == "/v1/grants/fixture/values":
+		names := make([]string, 0, len(brokertokens.Profiles))
+		for _, profile := range s.served() {
+			names = append(names, fmt.Sprintf(`%q:{"value":%q}`, profile, profile))
+		}
+		fmt.Fprintf(w, `{"airlock":{"proxy_password":"fixture-password","names":{%s}}}`, strings.Join(names, ","))
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func withBrokerProbeStand(t *testing.T, run func(*testing.T, *brokerProbeStand, bootConfig, *auth.AppConfig)) {
+	t.Helper()
+	rig := accountsession.NewRig(t, accountsession.WriterAccount)
+	boot, app := brokerBoot(rig, mergebot.ModeLand), brokerApp(t)
+	metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/computeMetadata/v1/instance/service-accounts/default/token" || r.Header.Get("Metadata-Flavor") != "Google" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Connection", "close")
+		w.Header().Set("Metadata-Flavor", "Google")
+		fmt.Fprint(w, `{"access_token":"fixture-metadata-token","expires_in":3600,"token_type":"Bearer"}`)
+	}))
+	t.Cleanup(metadata.Close)
+	t.Setenv("GCE_METADATA_HOST", metadata.Listener.Addr().String())
+	boot.GitHubAPIBase = "http://" + brokerGitHubHost
+	boot.MergeBotBroker.BrokerURL = "https://broker.example.test"
+	boot.MergeBotBroker.IAMCredentialsURL = "https://iam.example.test"
+	boot.MergeBotBroker.ProxyURL = "http://proxy.example.test"
+	synctest.Test(t, func(t *testing.T) {
+		stand := &brokerProbeStand{
+			grantStatus: func(int) int { return http.StatusOK },
+			readStatus:  func(string, string) int { return http.StatusOK },
+		}
+		boot.MergeBotBroker.HTTP = &http.Client{Transport: roundtrip.Handler(http.HandlerFunc(stand.serveBroker))}
+		original := http.DefaultTransport
+		transport := original.(*http.Transport).Clone()
+		defer func() { http.DefaultTransport = original }()
+		transport.DialContext = func(_ context.Context, _, addr string) (net.Conn, error) {
+			if addr != "proxy.example.test:80" {
+				return nil, fmt.Errorf("unexpected proxy address %q", addr)
+			}
+			client, server := net.Pipe()
+			go func() {
+				defer server.Close()
+				req, err := http.ReadRequest(bufio.NewReader(server))
+				if err != nil {
+					t.Errorf("proxy received an invalid request: %v", err)
+					return
+				}
+				profile, _ := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")
+				repo, ok := strings.CutPrefix(req.URL.Path, "/repos/")
+				recorder := httptest.NewRecorder()
+				stand.mu.Lock()
+				stand.probes = append(stand.probes, brokerCall{what: req.Method + " " + req.URL.Path, profile: profile})
+				stand.mu.Unlock()
+				if req.Method != http.MethodGet || !ok || !req.URL.IsAbs() || !slices.Contains(stand.served(), profile) {
+					t.Errorf("unexpected request through the proxy: %s %s, profile %q", req.Method, req.URL.Path, profile)
+					recorder.WriteHeader(http.StatusBadRequest)
+				} else {
+					recorder.WriteHeader(stand.readStatus(repo, profile))
+				}
+				response := recorder.Result()
+				response.Close = true
+				if err := response.Write(server); err != nil {
+					t.Errorf("proxy could not answer: %v", err)
+				}
+			}()
+			return client, nil
+		}
+		http.DefaultTransport = transport
+		run(t, stand, boot, app)
+	})
+}
+
+func awaitCappedWriter(t *testing.T, ctx context.Context, boot bootConfig, app *auth.AppConfig, broker *brokertokens.Client, repos ...string) mergeBotWriter {
+	t.Helper()
+	startCtx, stop := context.WithCancel(ctx)
+	t.Cleanup(stop)
+	type result struct {
+		writer mergeBotWriter
+		err    error
+	}
+	opened := make(chan result, 1)
+	go func() {
+		writer, err := openMergeBotWriter(startCtx, clock.Real(), boot, app, repos, broker, slog.New(slog.DiscardHandler))
+		opened <- result{writer, err}
+	}()
+	select {
+	case r := <-opened:
+		if r.err != nil {
+			t.Fatalf("opening the writer at the cap: %v", r.err)
+		}
+		return r.writer
+	case <-time.After(5 * time.Minute):
+		stop()
+		r := <-opened
+		t.Fatalf("the writer was still waiting after the cap: %v", r.err)
+		return mergeBotWriter{}
+	}
+}
+
+func TestMergeBotBrokerProbeRequests(t *testing.T) {
+	for _, row := range []struct {
+		name       string
+		window     time.Duration
+		grantDown  bool
+		mainGrants int
+		mainGitHub int
+	}{
+		{"broker-2h", 2 * time.Hour, true, 132, 0},
+		{"github-2h", 2 * time.Hour, false, 64, 125},
+		{"broker-25h", 25 * time.Hour, true, 1586, 0},
+		{"github-25h", 25 * time.Hour, false, 789, 1505},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			withBrokerProbeStand(t, func(t *testing.T, stand *brokerProbeStand, boot bootConfig, app *auth.AppConfig) {
+				if row.grantDown {
+					stand.grantStatus = func(int) int { return http.StatusServiceUnavailable }
+				} else {
+					stand.readStatus = func(_, _ string) int { return http.StatusBadGateway }
+				}
+				ctx, stop := context.WithCancel(t.Context())
+				defer stop()
+				type result struct {
+					writer mergeBotWriter
+					err    error
+				}
+				opened := make(chan result, 1)
+				broker := brokerOf(t, boot)
+				go func() {
+					writer, err := openMergeBotWriter(ctx, clock.Real(), boot, app, []string{brokerBotRepo}, broker, slog.New(slog.DiscardHandler))
+					opened <- result{writer, err}
+				}()
+				var bot *mergebot.Bot
+				writes := 0
+				for elapsed := time.Minute; elapsed < row.window; elapsed += 2 * time.Minute {
+					time.Sleep(time.Minute)
+					synctest.Wait()
+					if opened != nil {
+						select {
+						case r := <-opened:
+							if r.err != nil {
+								t.Fatalf("the writer ended before the outage window: %v", r.err)
+							}
+							if row.grantDown && stand.grantCount() != 10 || !row.grantDown && len(stand.probeCalls()) != 10 {
+								t.Errorf("startup sent %d grants and %d GitHub requests, want exactly ten unanswered probes", stand.grantCount(), len(stand.probeCalls()))
+							}
+							bot = newMergeBot(boot, nil, nil, core.Deps{}, nil, r.writer, nil)
+							opened = nil
+						default:
+						}
+					}
+					if bot != nil {
+						writes++
+						if _, err := bot.Tokens.StagingAccess(ctx, brokerBotRepo, false); err == nil {
+							t.Error("a write acquired a grant during the outage")
+						}
+					}
+					time.Sleep(time.Minute)
+				}
+				stop()
+				if opened != nil {
+					if r := <-opened; !errors.Is(r.err, context.Canceled) {
+						t.Errorf("writer at the end of the window = %v, want startup canceled", r.err)
+					}
+				}
+				synctest.Wait()
+				t.Logf("broker grants=%d GitHub total=%d write attempts=%d", stand.grantCount(), len(stand.probeCalls()), writes)
+				if writes == 0 {
+					t.Error("the writer stayed in startup throughout the outage")
+				}
+				if stand.grantCount() > row.mainGrants || len(stand.probeCalls()) > row.mainGitHub {
+					t.Errorf("requests exceeded main: grants %d > %d or GitHub %d > %d", stand.grantCount(), row.mainGrants, len(stand.probeCalls()), row.mainGitHub)
+				}
+			})
+		})
+	}
+}
+
 func TestMergeBotStartEndsOnARefusalDuringAnOutage(t *testing.T) {
-	// Not parallel: ciphertest.NewAccountSessionRig points the metadata host at its stand with t.Setenv.
-	rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
+	// Not parallel: accountsession.NewRig points the metadata host at its stand with t.Setenv.
+	rig := accountsession.NewRig(t, accountsession.WriterAccount)
 	rig.Upstream(brokerGitHubHost, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }))
 	rig.Refuse(brokertokens.GITHUB_MERGE_BOT_STAGE, "requester-not-listed")
 	boot, app := brokerBoot(rig, mergebot.ModeStage), brokerApp(t)
@@ -689,8 +1441,8 @@ func TestMergeBotStartEndsOnARefusalDuringAnOutage(t *testing.T) {
 }
 
 func TestMergeBotStartStopsWaitingForTheBrokerWithItsProcess(t *testing.T) {
-	// Not parallel: ciphertest.NewAccountSessionRig points the metadata host at its stand with t.Setenv.
-	rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
+	// Not parallel: accountsession.NewRig points the metadata host at its stand with t.Setenv.
+	rig := accountsession.NewRig(t, accountsession.WriterAccount)
 	rig.StopAnswering(brokerOutages["HTTP 503"])
 	boot, app := brokerBoot(rig, mergebot.ModeStage), brokerApp(t)
 	broker := brokerOf(t, boot)
@@ -750,7 +1502,7 @@ func TestAServerThatWaitsForTheBrokerIsNotReady(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
-	rig := ciphertest.NewProcessAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
+	rig := accountsession.NewProcessRig(t, accountsession.WriterAccount)
 	resume := rig.StopAnswering(brokerOutages["HTTP 503"])
 	github := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(github.Close)
@@ -783,7 +1535,7 @@ func TestAServerThatWaitsForTheBrokerIsNotReady(t *testing.T) {
 }
 
 func TestMergeBotStackCallRefusedAtTheConnectIsNeverSent(t *testing.T) {
-	rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
+	rig := accountsession.NewRig(t, accountsession.WriterAccount)
 	var connects atomic.Int64
 	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodConnect {
@@ -850,8 +1602,8 @@ func holdsRepository(profile, repo string) bool {
 }
 
 func TestMergeBotTakesEachRepositorysOwnProfiles(t *testing.T) {
-	open := func(t *testing.T, profiles brokertokens.MergeBotProfiles) (*ciphertest.AccountSessionRig, *brokerGitHubByRepo, bootConfig, mergeBotWriter, string, error) {
-		rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
+	open := func(t *testing.T, profiles brokertokens.MergeBotProfiles) (*accountsession.Rig, *brokerGitHubByRepo, bootConfig, mergeBotWriter, string, error) {
+		rig := accountsession.NewRig(t, accountsession.WriterAccount)
 		github := &brokerGitHubByRepo{rig: rig}
 		rig.Upstream(brokerGitHubHost, github)
 		boot := brokerBoot(rig, mergebot.ModeLand)
@@ -952,7 +1704,7 @@ func TestMergeBotTakesEachRepositorysOwnProfiles(t *testing.T) {
 }
 
 type brokerGitHubByRepo struct {
-	rig   *ciphertest.AccountSessionRig
+	rig   *accountsession.Rig
 	mu    sync.Mutex
 	calls []brokerCall
 }
@@ -1019,14 +1771,11 @@ func TestMergeBotProfilesSetting(t *testing.T) {
 		}
 	})
 	t.Run("a prefix passes where the broker holds the profile names it makes", func(t *testing.T) {
-		for _, prefix := range []string{
-			"A", "GITHUB_MERGE_BOT_SCRATCH", "X9_Y2", strings.Repeat("LONG_", 20) + "PREFIX",
-			"GITHUB__X", "GITHUB_", "_GITHUB", "9X", "github_merge_bot", "github.scratch", "GITHUB-X", "GITHUB X",
-		} {
-			refused := ciphertest.ProfileNameRefused(prefix + "_STAGE")
+		for name, held := range cipherfake.ProfileNames() {
+			prefix := strings.TrimSuffix(name, "_STAGE")
 			_, err := parseMergeBotProfiles("acme/widgets="+prefix, []string{"acme/widgets"}, true)
-			if (err == nil) != (refused == nil) {
-				t.Errorf("the setting answers %v for the prefix %q; the broker answers %v for its profile %s_STAGE", err, prefix, refused, prefix)
+			if (err == nil) != held {
+				t.Errorf("the setting answers %v for the prefix %q; the broker can hold its profile %s: %t", err, prefix, name, held)
 			}
 		}
 	})
@@ -1060,4 +1809,13 @@ func TestMergeBotProfilesSetting(t *testing.T) {
 			}
 		})
 	}
+}
+
+func openMergeBotWriter(ctx context.Context, c clock.Clock, boot bootConfig, app *auth.AppConfig, repos []string, broker *brokertokens.Client, log *slog.Logger, options ...githubapp.Option) (mergeBotWriter, error) {
+	probes := newMergeBrokerProbes(broker, boot.GitHubAPIBase, c, log)
+	writer, err := openMergeBotWriterWith(ctx, probes, boot, app, repos, options...)
+	if err == nil {
+		probes.startRecovery(ctx)
+	}
+	return writer, err
 }

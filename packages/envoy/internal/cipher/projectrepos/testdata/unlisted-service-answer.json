@@ -1,0 +1,10 @@
+[
+  {
+    "caller": "project-access",
+    "request": "GET /api/internal/projects/PRIV/repositories",
+    "status": 401,
+    "body": {
+      "code": "UNAUTHORIZED"
+    }
+  }
+]

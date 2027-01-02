@@ -51,6 +51,7 @@ type Admission struct {
 	taskWorkNeedsSlot func(context.Context, dispatch.WorkflowSnapshot) (bool, error)
 	taskWaitOwned     func(context.Context, dispatch.WorkflowSnapshot) (bool, error)
 	taskGrantCurrent  func(context.Context, record.SlotReservation) (int64, error)
+	capacityBegin     func() (func(), bool)
 	judgedTaskReads   atomic.Pointer[map[string]taskAdmissionRead]
 
 	mu                             sync.Mutex
@@ -63,10 +64,13 @@ type Admission struct {
 	catchingUp                     map[string]struct{}
 	catchUpReleases, catchUpPassed uint64
 
+	rereadsAsked, rereadsMade uint64
+
 	owed, paid   uint64
 	owedByWrite  uint64
 	owedByRepair uint64
 	lastPass     PassReport
+	capacityHeld []string
 	unsettled    PassReport
 	leftQueued   []string
 	owedTimer    OwedPassTimer
@@ -133,6 +137,35 @@ func (a *Admission) UseTaskGrantFence(check func(context.Context, record.SlotRes
 	a.taskGrantCurrent = check
 }
 
+// UseCapacityAdmission installs the project's gate for new admissions.
+func (a *Admission) UseCapacityAdmission(begin func() (func(), bool)) {
+	a.capacityBegin = begin
+}
+
+// BeginCapacityAdmission orders an external admission effect against the shared hold.
+// A nil Admission has no hold, so the effect may go on.
+func (a *Admission) BeginCapacityAdmission() (release func(), ok bool) {
+	if a == nil || a.capacityBegin == nil {
+		return func() {}, true
+	}
+	return a.capacityBegin()
+}
+
+func (a *Admission) beginLocalAdmission(ctx context.Context) bool {
+	return a.capacityBegin == nil || pg.HoldForCommit(ctx, a, a.capacityBegin)
+}
+
+func (a *Admission) capacityBlocksAdmission() bool {
+	if a.capacityBegin == nil {
+		return false
+	}
+	release, open := a.capacityBegin()
+	if open {
+		release()
+	}
+	return !open
+}
+
 func (a *Admission) readsTaskAdmission(candidate record.LineEntry) bool {
 	return a.taskAdmission != nil &&
 		(candidate.Kind == record.LineQueuedRoot || candidate.Kind == record.LineFirstPhase ||
@@ -155,6 +188,7 @@ type taskAdmissionRead struct {
 	approved         bool
 	entryPlan        *dispatch.WorkflowPlan
 	canResumeInSlot  bool
+	rereadsAsked     uint64
 	err              error
 }
 
@@ -170,6 +204,9 @@ func (a *Admission) ReadTaskAdmission(ctx context.Context, keys []string) contex
 	previous, _ := ctx.Value(taskAdmissionReadKey{}).(map[string]taskAdmissionRead)
 	readings := make(map[string]taskAdmissionRead, len(previous)+len(keys))
 	maps.Copy(readings, previous)
+	a.mu.Lock()
+	rereadsAsked := a.rereadsAsked
+	a.mu.Unlock()
 	for _, key := range keys {
 		snapshot, err := a.taskAdmission(ctx, key)
 		if err == nil && (snapshot.Issue != key || snapshot.Project != a.project) {
@@ -214,7 +251,7 @@ func (a *Admission) ReadTaskAdmission(ctx context.Context, keys []string) contex
 		readings[key] = taskAdmissionRead{facts: snapshot.Admission, visibleBlockers: visible, revision: snapshot.Revision, status: snapshot.Status,
 			parent: parent, boundParent: boundParent, readyTaskWork: readyTaskWork, positionalPlan: positional, entryPlan: entryPlan, err: err,
 			ownsStandingWait: ownsWait, waitKnown: waitKnown, approved: err == nil && snapshot.Approval.Required && snapshot.Approval.Approved,
-			canResumeInSlot: snapshot.Open && snapshot.Labeled && inFlightStatus(snapshot.Status)}
+			canResumeInSlot: snapshot.Open && snapshot.Labeled && inFlightStatus(snapshot.Status), rereadsAsked: rereadsAsked}
 	}
 	return context.WithValue(ctx, taskAdmissionReadKey{}, readings)
 }
@@ -335,6 +372,12 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 			return intake.Result{}, err
 		}
 		op.rankNeedsTaskRead = a.taskAdmission != nil
+	case intake.ProjectUpdated:
+		op.pendingRank = fact
+		if read.AsksReread && read.Project == a.project {
+			op.fact.owes = true
+			a.askReread()
+		}
 	case intake.RankDecisionRead:
 		if err := store.LockAdmission(ctx, tx); err != nil {
 			return intake.Result{}, err
@@ -2391,6 +2434,9 @@ func (a *Admission) restoreOwedSlots(ctx context.Context, tx pgx.Tx, issues []re
 		}
 		_, running := live[issue.Tree]
 		if !held[issue.Key] && facts.NeedsSlot(issue, byKey[issue.Tree], running) {
+			if !a.beginLocalAdmission(ctx) {
+				return restored, nil
+			}
 			slot, err := a.grantSlot(ctx, tx, issue, slots, now)
 			if err != nil {
 				return false, err
@@ -2536,8 +2582,11 @@ func (a *operation) keepVisibleBlockers(ctx context.Context, tx pgx.Tx) error {
 	}
 	seen := make(map[string]record.VisibleBlockers, len(kept)+len(readings))
 	maps.Copy(seen, kept)
+	a.mu.Lock()
+	rereadsMade := a.rereadsMade
+	a.mu.Unlock()
 	for key, read := range readings {
-		if read.err == nil && read.revision < seen[key].Revision {
+		if read.err == nil && (read.revision < seen[key].Revision || read.rereadsAsked < rereadsMade) {
 			continue
 		}
 		switch {
@@ -2605,11 +2654,14 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err := a.keepVisibleBlockers(ctx, tx); err != nil {
 		return 0, nil, err
 	}
-	run := a.beginPass(!store.InAdmission(ctx))
+	var unjudged []record.LineEntry
+	run := a.beginPass(ctx, !store.InAdmission(ctx))
 	defer func() {
 		if run != nil {
 			run.admitted += admitted
 			run.released += len(released)
+			run.capacityHeld = a.capacityHeldAfter(moves.passed, unjudged)
+			run.report.CapacityHeld = len(run.capacityHeld)
 		}
 	}()
 	paused, err := a.paused(ctx, tx)
@@ -2700,6 +2752,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		return 0, released, nil
 	}
 	defer func() {
+		if len(pending) == 0 || a.capacityBlocksAdmission() {
+			return
+		}
 		for _, reservation := range pending {
 			if reservation.Project == a.project {
 				a.fact.owes = true
@@ -2717,6 +2772,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		held := record.HoldersOf(issues, pending.withSlots(slots))
 		opened, resumed := false, false
 		moves.round()
+		unjudged = nil
 		for at, candidate := range line {
 			issue := candidate.Issue
 			place := at + 1
@@ -2773,11 +2829,11 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					}
 					moves.pass(candidate, place, record.PassedHeldKey)
 					waits.stop(line[at:])
-					stopped = true
+					unjudged, stopped = line[at:], true
 					break
 				}
 				current := read.facts
-				if read.err == nil || dispatch.Missing(read.err) {
+				if read.err == nil || dispatch.Missing(read.err) || dispatch.NoRouteAtV2(read.err) {
 					a.answeredReadServed(issue.Key)
 				}
 				switch {
@@ -2815,6 +2871,11 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					continue
 				}
 			}
+			if (candidate.Kind != record.LineAnswered || !candidate.Holds) && !a.beginLocalAdmission(ctx) {
+				moves.pass(candidate, place, record.PassedProviderCapacity)
+				waits.stop(line[at : at+1])
+				continue
+			}
 			if reserved {
 				read, known := knownTaskAdmission(ctx, issue)
 				if !takes || !canonical || !known || read.err != nil || checked[reservation.ID] <= 0 ||
@@ -2843,7 +2904,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					if !stands {
 						moves.pass(candidate, place, record.PassedHeldKey)
 						waits.stop(line[at:])
-						stopped = true
+						unjudged, stopped = line[at:], true
 						break
 					}
 					slot := record.Slot{Issue: issue.Key, Index: nextSlotIndex(pending.withSlots(slots)), AdmittedAt: a.now()}
@@ -2869,7 +2930,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 						a.fact.owes = true
 						moves.pass(candidate, place, record.PassedHeldKey)
 						waits.stop(line[at:])
-						stopped = true
+						unjudged, stopped = line[at:], true
 						break
 					}
 					if reserved && (errors.Is(err, treelifecycle.ErrCleanupReserved) || errors.Is(err, treelifecycle.ErrAuthorityHeld)) {
@@ -2901,7 +2962,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				if !stands {
 					moves.pass(candidate, place, record.PassedHeldKey)
 					waits.stop(line[at:])
-					stopped = true
+					unjudged, stopped = line[at:], true
 					break
 				}
 			}

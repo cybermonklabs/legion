@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/documents"
@@ -46,6 +47,8 @@ type HTTPClient struct {
 	contract     string
 	encode       func(any) ([]byte, error)
 	decode       func([]byte, any) error
+
+	durableCatalogue atomic.Pointer[string]
 }
 
 type Option func(*HTTPClient)
@@ -207,6 +210,11 @@ func (c *HTTPClient) ParkedLabelled(ctx context.Context, project string) ([]Issu
 	return slices.DeleteFunc(issues, func(issue IssueSummary) bool { return !issue.HandedOver }), nil
 }
 
+// internalProjectPath is where Dispatch serves the calls of project that only Legion's own programs make.
+func internalProjectPath(project string) string {
+	return "/api/internal/projects/" + url.PathEscape(project)
+}
+
 // IssueRowPath is the read of an issue without its documents.
 func IssueRowPath(key string) string {
 	return "/api/v2/issues/" + url.PathEscape(key) + "?exclude=artifacts"
@@ -223,7 +231,7 @@ func (c *HTTPClient) IssueRow(ctx context.Context, key string) (Issue, error) {
 func (c *HTTPClient) WebhookAppInstalled(ctx context.Context, repo string) (bool, error) {
 	owner, name, _ := strings.Cut(repo, "/")
 	var response githubwire.AppInstallationResponse
-	if err := c.request(ctx, http.MethodGet, "/api/v2/repositories/"+url.PathEscape(owner)+"/"+url.PathEscape(name)+"/app-installation", nil, &response); err != nil {
+	if err := c.request(ctx, http.MethodGet, "/api/internal/repositories/"+url.PathEscape(owner)+"/"+url.PathEscape(name), nil, &response); err != nil {
 		return false, err
 	}
 	return response.Installed, nil
@@ -364,7 +372,7 @@ func (c *HTTPClient) PutProjectController(ctx context.Context, project string, p
 		return legion.ProjectControllerRecord{}, err
 	}
 	var stored legion.ProjectControllerRecord
-	if err := c.request(ctx, http.MethodPut, "/api/v2/projects/"+url.PathEscape(project)+"/controller", struct {
+	if err := c.request(ctx, http.MethodPut, internalProjectPath(project)+"/controller", struct {
 		legion.ProjectControllerWrite
 		Actor actor `json:"actor"`
 	}{write, c.actor(project)}, &stored); err != nil {
@@ -377,7 +385,7 @@ func (c *HTTPClient) PutDesignGates(ctx context.Context, key string, gates []Des
 	if gates == nil {
 		gates = []DesignGateDocument{}
 	}
-	return c.request(ctx, http.MethodPut, "/api/v1/issues/"+url.PathEscape(key)+"/design-gates", designGatesWrite{
+	return c.request(ctx, http.MethodPatch, "/api/v2/issues/"+url.PathEscape(key), designGatesWrite{
 		Gates: gates,
 		Open:  open,
 		Actor: c.actor(key),
@@ -395,35 +403,26 @@ func (c *HTTPClient) PutRoleHolders(ctx context.Context, key string, holders []R
 }
 
 // IssueStepEnds reads the workflow records that can prove an already delivered step end.
-func (c *HTTPClient) IssueStepEnds(ctx context.Context, key string) ([]StepEnd, error) {
+func (c *HTTPClient) IssueStepEnds(ctx context.Context, key string) ([]report.StepRecord, error) {
 	var response struct {
-		Issue string `json:"issue"`
-		Tasks []struct {
-			Steps []StepEnd `json:"steps"`
-		} `json:"tasks"`
+		Issue string              `json:"issue"`
+		Runs  []report.StepRecord `json:"runs"`
 	}
-	if err := c.request(ctx, http.MethodGet, "/api/v1/issues/"+url.PathEscape(key)+"/steps", nil, &response); err != nil {
+	if err := c.request(ctx, http.MethodGet, workflowIssuePath(key)+"/runs", nil, &response); err != nil {
 		return nil, err
 	}
 	if response.Issue != key {
 		return nil, fmt.Errorf("read step ends of %s: Dispatch answered for %q", key, response.Issue)
 	}
-	if response.Tasks == nil {
-		return nil, fmt.Errorf("read step ends of %s: Dispatch returned no task list", key)
+	if response.Runs == nil {
+		return nil, fmt.Errorf("read step ends of %s: Dispatch returned no list of runs", key)
 	}
-	var ends []StepEnd
-	for i, task := range response.Tasks {
-		if task.Steps == nil {
-			return nil, fmt.Errorf("read step ends of %s: Dispatch returned no step list for task %d", key, i+1)
-		}
-		for j, step := range task.Steps {
-			if step.ID == "" {
-				return nil, fmt.Errorf("read step ends of %s: Dispatch returned step %d of task %d without an ID", key, j+1, i+1)
-			}
-			ends = append(ends, step)
+	for i, run := range response.Runs {
+		if run.ID == "" {
+			return nil, fmt.Errorf("read step ends of %s: Dispatch returned run %d without an ID", key, i+1)
 		}
 	}
-	return ends, nil
+	return response.Runs, nil
 }
 
 func stepPath(issue, id string) string {
@@ -813,7 +812,11 @@ func (c *HTTPClient) messageBody(ctx context.Context, key, id string) (noticePos
 		noticePost
 		Replies []noticePost `json:"replies"`
 	}
-	if err := c.request(ctx, http.MethodGet, "/api/v2/messages/"+url.PathEscape(id), nil, &thread); err != nil {
+	err := c.request(ctx, http.MethodGet, "/api/v2/messages/"+url.PathEscape(id), nil, &thread)
+	if routeEnded(err) {
+		return c.commentBody(ctx, key, id)
+	}
+	if err != nil {
 		return noticePost{}, fmt.Errorf("read Dispatch message %s of %s: %w", id, key, err)
 	}
 	for _, post := range append([]noticePost{thread.noticePost}, thread.Replies...) {
@@ -1183,6 +1186,9 @@ func (c *HTTPClient) open(ctx context.Context, client *http.Client, method, path
 	if key != "" {
 		request.Header.Set(IdempotencyKeyHeader, key)
 	}
+	// arch: sends id=daemon-dispatch-read in="Legion daemon" to="Dispatch server" via="HTTP or HTTPS" crosses="Issues, project priorities, repository installations, thread and artifact reads, and caller identity" direction="two-way" when="dispatch_url"
+	// arch: sends id=daemon-dispatch-write in="Legion daemon" to="Dispatch server" via="HTTP or HTTPS" crosses="Issue status and close, role holders, task launches, and run reports" direction="two-way" when="dispatch_url"
+	// arch: sends id=daemon-dispatch-replies in="Legion daemon" to="Dispatch server" via="HTTP or HTTPS" crosses="Issue notices and issue comments" direction="two-way" when="dispatch_url"
 	response, err := client.Do(request)
 	if err != nil {
 		return nil, fmt.Errorf("call Dispatch %s %s: %w", method, path, transportFailure(redact.RequestError(dispatchServer, route, err)))

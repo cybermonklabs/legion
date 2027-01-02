@@ -20,6 +20,8 @@ import (
 // prints a million in its count and twenty rows to start from.
 const reportedDifferences = 20
 
+const movedClass = `(c.node_kind is null and c.moved)`
+
 // projection is one kind of the store held against what projects it.
 //
 // rows is a select of (row_label, node_kind, node_address, digest): one row per projection row,
@@ -86,6 +88,10 @@ type projection struct {
 	// own, which the handoff's list for the root names as the test of the three old arms. Empty
 	// for a kind whose row names no node only by a defect.
 	unmarked string
+	// moved counts the rows of the kind's table that are in the class of moved rows (movedClass),
+	// which its row side leaves out: a full `select count(*)`, reported as a class of its own and
+	// no difference. Empty for a kind whose table holds no comment.
+	moved string
 	// owed is a predicate over node.id, a present node of the kind (for a kind held triple by
 	// triple, the node holding the tuple), that holds where the node's row is owed by a writer
 	// that has not run yet rather than missing: such a node is no node-side difference. Empty for
@@ -134,6 +140,10 @@ type KindReport struct {
 	// own, and Unmarked is how many there are, none of them a difference (projection.unmarked).
 	CountsUnmarked bool
 	Unmarked       int64
+	// CountsMoved says the kind holds its table's rows of the class of moved rows apart, and Moved
+	// is how many there are, none of them a difference (projection.moved).
+	CountsMoved bool
+	Moved       int64
 	// EmptyAgrees says a kind that read no row, no present node and no unmarked row is no refusal
 	// (projection.emptyAgrees).
 	EmptyAgrees bool
@@ -334,12 +344,8 @@ func StoreCensus(ctx context.Context, databaseURL string) (*StoreReport, error) 
 // a census taken there before the rollout migrates it would fail at the first statement that names
 // one. graph_nodes missing is said first, since then no store exists at all.
 func storeAbsence(ctx context.Context, tx pgx.Tx) (string, error) {
-	var missing bool
-	if err := tx.QueryRow(ctx, `select to_regclass('graph_nodes') is null`).Scan(&missing); err != nil {
-		return "", fmt.Errorf("look up the store: %w", err)
-	}
-	if missing {
-		return "graph_nodes does not exist", nil
+	if stands, err := store.TableStands(ctx, tx, "graph_nodes"); err != nil || !stands {
+		return "graph_nodes does not exist", err
 	}
 	unapplied, err := store.UnappliedMigrations(ctx, tx)
 	if err != nil {
@@ -358,18 +364,18 @@ func storeAbsence(ctx context.Context, tx pgx.Tx) (string, error) {
 // currentOutOfNodes is two items of a `with recursive` list: name, every relation of the tuple
 // kinds kinds out of a node of a kind of nearKinds that the store states now - the newest tuple of
 // each, kept while it asserts (graphstore.CurrentTupleRead) - as (from_kind, from_id, kind,
-// to_kind, to_id), and name_near, the nodes it reads them out of (relationNodes). It reads each
+// to_kind, to_id, at, seq), and name_near, the nodes it reads them out of (relationNodes). It reads each
 // such node's tuples of kinds through one probe of graph_tuples_current on (from_kind, from_id,
 // kind), stating that index's predicate, which every kind of kinds meets, since each is a relation
 // and none is delivered_to.
 func currentOutOfNodes(name string, nearKinds, kinds []string) string {
 	return relationNodes(name, nearKinds) + `,
 	` + name + ` as (
-		select held.from_kind, held.from_id, held.kind, held.to_kind, held.to_id
+		select held.from_kind, held.from_id, held.kind, held.to_kind, held.to_id, held.at, held.seq
 		from ` + name + `_near near
 		cross join lateral (
 			` + graphstore.CurrentTupleRead(`t.kind, t.to_kind, t.to_id`,
-		`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id, t.asserted`,
+		`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id, t.at, t.seq, t.asserted`,
 		`t.from_kind = near.from_kind and t.from_id = near.from_id
 			  and `+kindIn("t.kind", kinds)+` and t.to_kind <> '`+graphstore.KindValue+`'`) + `
 		) held
@@ -398,6 +404,17 @@ func relationNodes(name string, nearKinds []string) string {
 	)`
 }
 
+var movedItemKinds = []string{graphstore.KindAsk, graphstore.KindComment, graphstore.KindRequirement, graphstore.KindCheck}
+
+func newestSteps(name, narrow, order string) string {
+	return name + ` as (
+		select distinct on (s.from_kind, s.from_id) s.from_kind, s.from_id, s.to_kind, s.to_id
+		from stated s
+		where s.kind = '` + graphstore.TupleMovedTo + `' and ` + narrow + `
+		order by s.from_kind, s.from_id, ` + order + `
+	)`
+}
+
 // storeOnlyRead counts, in one statement, every relation of the three kinds no table projects
 // that the store states now - the newest tuple of each (near end, far end), kept while it asserts
 // - and those of them whose far end does not resolve: a copied_from (a copy's block to the ask it
@@ -407,7 +424,11 @@ func relationNodes(name string, nearKinds []string) string {
 // node that is not gone, as a copied_from does, which ends a chain (the heading of a section that
 // cites an answered ask a person removed from its spec); and a removed_by
 // (graphstore.TupleRemovedBy, an ask's node to the person who took its block out) to a person node
-// of the store. A far end is followed through one tuple fewer than graphstore.MovedToHops, since
+// of the store. Out of each block a chain follows one tuple alone, the newest by at and then seq of
+// the moved_to tuples into a block or an ask that the block states now (block_steps), as
+// moved_to_reach does: an older moved_to out of the same block leads no read anywhere, so a chain
+// whose newest step reaches no block that stands is unresolved whatever an older step reaches. A
+// far end is followed through one tuple fewer than graphstore.MovedToHops, since
 // the tuple that names it is the first of the chain a citation of its near end is read through
 // (graphstore.MovedTo), so a far end that resolves here is one every resolver reaches from that
 // near end. A moved_to from a document's address - the pre-mortem conversion's, from the document
@@ -424,23 +445,35 @@ func relationNodes(name string, nearKinds []string) string {
 // so the row its marks say it owes is no row an index is to write. A moved_to into it that
 // reaches no block that stands is unresolved, whatever its marks say.
 //
-// The read takes the three kinds' tuples out of every block, ask and document node the log holds
-// (currentOutOfNodes), the near ends their writers state them out of - a copied_from and a
-// moved_to out of a block, a moved_to out of a document's address, a removed_by out of an ask's
-// node - through graph_tuples_current, one probe per node, and a store that holds none of them
-// reads three zero counts. It states that index's to_kind predicate, which leaves out no tuple of
-// any of them, since none of their far ends is a value.
+// A moved_to out of an ask, a comment, a requirement or a check - a change of the item's kind,
+// from the old item to the one it became - resolves where its chain ends at an item the store holds
+// a node of, in any state: its far end, or the last item reached from there through more such
+// tuples, followed as far as a chain from a block is, which no further moved_to leaves. Out of each
+// item the chain follows one tuple alone, the newest of those the item states now (item_steps), as
+// item_moved_to does: an older moved_to out of the same item leads no read anywhere, so a chain
+// whose newest step reaches no node is unresolved whatever an older step reaches. A deleted
+// comment, a retracted ask and a gone requirement or check keep their nodes, and every read answers
+// them, so a person's later delete of the item a change made breaks nothing (item_moved_to reads
+// the same chain). A last item no node holds, a cycle and a chain past the bound are unresolved.
+//
+// The read takes the three kinds' tuples out of every block, ask, comment, requirement, check and
+// document node the log holds (currentOutOfNodes), the near ends their writers state them out of -
+// a copied_from and a moved_to out of a block, a moved_to out of a document's address or an item,
+// a removed_by out of an ask's node - through graph_tuples_current, one probe per node, and a store
+// that holds none of them reads three zero counts. It states that index's to_kind predicate, which
+// leaves out no tuple of any of them, since none of their far ends is a value.
 var storeOnlyRead = `
-	with recursive ` + currentOutOfNodes("stated", []string{refs.BlockNodeKind, graphstore.KindAsk, graphstore.KindArtifact},
+	with recursive ` + currentOutOfNodes("stated", append([]string{refs.BlockNodeKind, graphstore.KindArtifact}, movedItemKinds...),
 	[]string{graphstore.TupleCopiedFrom, graphstore.TupleMovedTo, graphstore.TupleRemovedBy}) + `,
+	` + newestSteps("block_steps", `s.from_kind = '`+refs.BlockNodeKind+`' and s.to_kind in ('`+refs.BlockNodeKind+`', '`+graphstore.KindAsk+`')`, `s.at desc, s.seq desc`) + `,
 	followed (start, kind, address, hops, path) as (
 		select far.to_id, far.to_kind, far.to_id, 0, array[far.to_id]
 		from (select distinct s.to_kind, s.to_id from stated s where s.kind = '` + graphstore.TupleMovedTo + `') far
 		union all
-		select f.start, m.to_kind, m.to_id, f.hops + 1, f.path || m.to_id
+		select f.start, step.to_kind, step.to_id, f.hops + 1, f.path || step.to_id
 		from followed f
-		join stated m on m.kind = '` + graphstore.TupleMovedTo + `' and m.from_kind = f.kind and m.from_id = f.address
-		where f.kind = '` + refs.BlockNodeKind + `' and f.hops < ` + strconv.Itoa(graphstore.MovedToHops-1) + ` and m.to_id <> all(f.path)
+		join block_steps step on step.from_kind = f.kind and step.from_id = f.address
+		where f.kind = '` + refs.BlockNodeKind + `' and f.hops < ` + strconv.Itoa(graphstore.MovedToHops-1) + ` and step.to_id <> all(f.path)
 		  and not exists (select 1 from document_blocks d where d.node_id = f.address)
 	),
 	standing as (
@@ -458,6 +491,22 @@ var storeOnlyRead = `
 			where a.ref_key = split_part(f.address, '#', 1) and owed.version is null
 			  and not ` + refs.DocumentRetired(`owed.artifact_id`) + `)
 	),
+	` + newestSteps("item_steps", kindIn("s.from_kind", movedItemKinds), `s.seq desc`) + `,
+	items (start_kind, start, kind, id, hops) as (
+		select far.to_kind, far.to_id, far.to_kind, far.to_id, 0
+		from (select distinct s.to_kind, s.to_id from stated s
+			where s.kind = '` + graphstore.TupleMovedTo + `' and ` + kindIn("s.from_kind", movedItemKinds) + `) far
+		union all
+		select i.start_kind, i.start, step.to_kind, step.to_id, i.hops + 1
+		from items i
+		join item_steps step on step.from_kind = i.kind and step.from_id = i.id
+		where i.hops < ` + strconv.Itoa(graphstore.MovedToHops-1) + `
+	),
+	item_ends as (
+		select distinct i.start_kind, i.start from items i
+		where not exists (select 1 from item_steps step where step.from_kind = i.kind and step.from_id = i.id)
+		  and exists (select 1 from graph_nodes n where n.kind = i.kind and n.id = i.id)
+	),
 	resolved as (
 		select s.kind, case s.kind
 			when '` + graphstore.TupleCopiedFrom + `' then s.to_kind = '` + graphstore.KindAsk + `' and exists (
@@ -465,11 +514,13 @@ var storeOnlyRead = `
 				  and ask.state <> '` + graphstore.StateGone + `')
 			when '` + graphstore.TupleRemovedBy + `' then s.to_kind = '` + graphstore.KindPerson + `' and exists (
 				select 1 from graph_nodes person where person.kind = '` + graphstore.KindPerson + `' and person.id = s.to_id)
-			else (s.to_kind in ('` + refs.BlockNodeKind + `', '` + graphstore.KindAsk + `')
+			else case when ` + kindIn("s.from_kind", movedItemKinds) + ` then exists (
+				select 1 from item_ends e where e.start_kind = s.to_kind and e.start = s.to_id)
+			  else (s.to_kind in ('` + refs.BlockNodeKind + `', '` + graphstore.KindAsk + `')
 			  and exists (select 1 from standing where standing.start = s.to_id))
 			  or (s.from_kind = '` + graphstore.KindArtifact + `' and s.to_kind = '` + graphstore.KindLens + `' and exists (
 				select 1 from graph_nodes lens where lens.kind = '` + graphstore.KindLens + `' and lens.id = s.to_id
-				  and lens.state <> '` + graphstore.StateGone + `'))
+				  and lens.state <> '` + graphstore.StateGone + `')) end
 		end as resolves,
 		s.kind = '` + graphstore.TupleMovedTo + `' and s.to_kind = '` + refs.BlockNodeKind + `'
 		  and exists (select 1 from owing where owing.start = s.to_id) as left_out
@@ -548,17 +599,18 @@ func censusOfKinds(ctx context.Context, tx pgx.Tx) ([]KindReport, error) {
 // own, so each is planned and streamed exactly as before.
 func censusOfKind(ctx context.Context, tx pgx.Tx, held projection, args []any) (KindReport, error) {
 	kind := KindReport{Kind: held.name, NodeKind: held.nodeKind, Table: held.table, Note: held.note,
-		Triples: held.tuples != "", CountsUnmarked: held.unmarked != "", EmptyAgrees: held.emptyAgrees,
-		MayBeEmpty: held.mayBeEmpty}
+		Triples: held.tuples != "", CountsUnmarked: held.unmarked != "", CountsMoved: held.moved != "",
+		EmptyAgrees: held.emptyAgrees, MayBeEmpty: held.mayBeEmpty}
 	read := sidesOf(held)
-	// pastBound and unmarked are each a scalar `select count(*)`, so each is read directly rather
-	// than wrapped in a count of its own row; a kind without the class reads zero.
-	pastBound, unmarked := held.pastBound, held.unmarked
+	pastBound, unmarked, moved := held.pastBound, held.unmarked, held.moved
 	if pastBound == "" {
 		pastBound = "select 0"
 	}
 	if unmarked == "" {
 		unmarked = "select 0"
+	}
+	if moved == "" {
+		moved = "select 0"
 	}
 	if err := tx.QueryRow(ctx, `select
 		(select count(*) from (`+held.rows+`) rows_read),
@@ -566,8 +618,9 @@ func censusOfKind(ctx context.Context, tx pgx.Tx, held projection, args []any) (
 		(select count(*) from (`+read.rowsFound+`) rows_found),
 		(select count(*) from (`+read.nodesFound+`) nodes_found),
 		(`+pastBound+`),
-		(`+unmarked+`)`, args...,
-	).Scan(&kind.Rows, &kind.Nodes, &kind.RowDifferences, &kind.NodeDifferences, &kind.PastBound, &kind.Unmarked); err != nil {
+		(`+unmarked+`),
+		(`+moved+`)`, args...,
+	).Scan(&kind.Rows, &kind.Nodes, &kind.RowDifferences, &kind.NodeDifferences, &kind.PastBound, &kind.Unmarked, &kind.Moved); err != nil {
 		return KindReport{}, fmt.Errorf("census of %s: %w", held.name, err)
 	}
 	if kind.Rows == 0 && held.leftOut != "" {
@@ -777,6 +830,10 @@ func (r *StoreReport) Write(w io.Writer) {
 		if kind.CountsUnmarked {
 			fmt.Fprintf(w, "census: store kind=%s unmarked_rows=%s (rows a writer of the release before wrote, which name no node yet and graph_edges' old arms answer)\n",
 				kind.Kind, pgmigrate.Thousands(kind.Unmarked))
+		}
+		if kind.CountsMoved {
+			fmt.Fprintf(w, "census: store kind=%s moved_rows=%s (moved posts' rows, which name no node until release 1's comment pass states it; no difference)\n",
+				kind.Kind, pgmigrate.Thousands(kind.Moved))
 		}
 		switch {
 		case kind.EmptyAgrees && kind.Empty():

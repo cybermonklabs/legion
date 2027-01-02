@@ -14,11 +14,17 @@ const OwnerClaimsSnippetRead ownerrule.Rule = "claim one read of a repository at
 const OwnerReadsSnippetCache ownerrule.Rule = "read one cached GitHub file"
 
 // OwnerPublishesSnippetRead stores what the holder of a live claim read at GitHub, and removes superseded and expired proofs and what is past the cache's bounds.
+// What a read learned of who may see the repository counts after its claim was lost too, and ends the repository's evidence where an overlapping read learned otherwise.
+// Where the name has passed to another repository, the files stored under it go.
 const OwnerPublishesSnippetRead ownerrule.Rule = "store one claimed read of GitHub"
 
 // OwnerReadsSnippetGenerations reads the generations of the repositories that a process holds files of, so that it drops each ended copy.
 // No route declares it.
 const OwnerReadsSnippetGenerations ownerrule.Rule = "find the cached GitHub files that an event ended"
+
+// OwnerEndsOwnConnection reads the sealed access token of one person's GitHub connection, so that GitHub can be asked to revoke it, and empties the connection.
+// Both statements name the verified principal of the person who disconnects it, and no answer holds the token.
+const OwnerEndsOwnConnection ownerrule.Rule = "end the GitHub connection of the person who disconnects it"
 
 // OwnerEndsReaderProofs deletes what one person's GitHub account proved, in the transaction that disconnects it.
 const OwnerEndsReaderProofs ownerrule.Rule = "delete the proofs of a GitHub account that its person disconnects"

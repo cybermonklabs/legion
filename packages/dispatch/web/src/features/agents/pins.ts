@@ -1,10 +1,9 @@
+import type { UserAgentState, UserAgentStates } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
-
 import { ApiError, agentStateRequest } from "../../api/client";
 import { userAgentStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type { UserAgentState, UserAgentStates } from "../../api/types";
 import { agentStateWritten } from "../../api/write-events";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import { registryTitlesNow } from "../refs/agent-registry";
@@ -57,7 +56,7 @@ function cannotBeMarked(refusal: unknown): boolean {
   return refusal instanceof ApiError && refusal.code === "INVALID_STATE";
 }
 
-const unaskedPinWrite = defineWriteKind<null>({
+export const unaskedPinWrite = defineWriteKind<null>({
   kept: (_value): _value is null => false,
   name: "unasked-pin",
 });

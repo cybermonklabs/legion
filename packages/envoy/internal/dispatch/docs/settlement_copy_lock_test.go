@@ -296,7 +296,7 @@ func TestASettlementThatReconcilesNoCopiedAskTakesNoCopyLock(t *testing.T) {
 						return err, true
 					default:
 					}
-					if waiting := lockWaits(t, ctx, service.store, copyLockWait); waiting > 0 {
+					if waiting := copyLockWaits(t, service.store); waiting > 0 {
 						t.Fatalf("%d statements wait for %s while the settlement of a document that reconciles no copied ask runs", waiting, hold.Name)
 					}
 					return nil, false
@@ -419,7 +419,7 @@ func TestASettlementRefusedTheCopyLockPutsDecidedWordsBackOnce(t *testing.T) {
 				settleNow(service, document)
 				settled <- nil
 			}()
-			waitForLockWait(t, ctx, service.store, copyLockWait, settled)
+			waitForCopyLockWait(t, service.store, settled)
 			if planned := plans.Load(); planned != 0 {
 				t.Errorf("the refused run finished %d plans, want none", planned)
 			}

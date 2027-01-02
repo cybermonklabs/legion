@@ -87,14 +87,18 @@ func (w LandWrites) SquashMerge(ctx context.Context, repo string, number int, he
 }
 
 // MergeStack asks GitHub to merge the stack with the land profile. A call that never reached
-// GitHub answers a *mergebot.MergeNotSent: its grant was not taken, or notSent reads its error so.
+// GitHub answers a *mergebot.MergeNotSent: its grant was not taken, or mergeNotSent reads its error so.
 func (w LandWrites) MergeStack(ctx context.Context, repo string, top int, head, message string, workflows bool) (string, error) {
 	call, err := w.mergeCall(ctx, repo, workflows)
 	if err != nil {
+		var blocked *mergebot.MergeNotSent
+		if errors.As(err, &blocked) {
+			return "", err
+		}
 		return "", &mergebot.MergeNotSent{Reason: err.Error()}
 	}
 	request, err := w.client.MergePullRequestAsync(call.ctx, call.grant.Placeholder, call.owner, call.name, top, head, message)
-	if notSent(err) {
+	if mergeNotSent(err) {
 		return "", &mergebot.MergeNotSent{Reason: call.grant.Redact(err.Error())}
 	}
 	return request, call.mergeFailure(err)
@@ -103,8 +107,12 @@ func (w LandWrites) MergeStack(ctx context.Context, repo string, top int, head, 
 func proxyRefusedBeforeForwarding(err error) bool {
 	var status *githubapp.StatusError
 	var tunnel *brokertokens.TunnelRefused
-	return errors.As(err, &tunnel) ||
-		errors.As(err, &status) && status.Status == http.StatusProxyAuthRequired && status.ProxyNotForwarded
+	return errors.As(err, &tunnel) || errors.As(err, &status) && status.ProxyNotForwarded
+}
+
+func mergeNotSent(err error) bool {
+	var op *net.OpError
+	return proxyRefusedBeforeForwarding(err) || errors.As(err, &op) && (op.Op == "dial" || op.Op == "proxyconnect")
 }
 
 func notSent(err error) bool {
@@ -120,9 +128,10 @@ func notSent(err error) bool {
 	return errors.As(err, &op) && (op.Op == "dial" || op.Op == "proxyconnect")
 }
 
-// StackMerge reads the request with the plain land profile: a read needs no workflows write.
+// StackMerge reads the request with the plain land profile: a read needs no workflows write, and
+// it goes on while the repository's writes wait for the secrets broker.
 func (w LandWrites) StackMerge(ctx context.Context, repo string, top int, request string) (mergebot.StackMerge, error) {
-	call, err := w.write(ctx, repo, w.landProfile(repo, false))
+	call, err := w.read(ctx, repo, w.landProfile(repo, false))
 	if err != nil {
 		return mergebot.StackMerge{}, err
 	}
@@ -159,8 +168,11 @@ func (w LandWrites) PrepareMerge(ctx context.Context, repo string, workflows boo
 func (w LandWrites) mergeCall(ctx context.Context, repo string, workflows bool) (grantCall, error) {
 	profile := w.landProfile(repo, workflows)
 	if prepared, ok := ctx.Value(preparedMergeKey{}).(preparedMerge); ok && prepared.repo == repo && prepared.profile == profile {
-		ctx, _, _, err := botRepo(ctx, repo)
+		ctx, owner, name, err := botRepo(ctx, repo)
 		if err != nil {
+			return grantCall{}, err
+		}
+		if err := w.beforeWrite(ctx, owner+"/"+name, profile); err != nil {
 			return grantCall{}, err
 		}
 		prepared.call.ctx = brokertokens.WithGrant(ctx, prepared.call.grant)
@@ -187,11 +199,40 @@ func (w LandWrites) write(ctx context.Context, repo, profile string) (grantCall,
 	if err != nil {
 		return grantCall{}, err
 	}
+	if err := w.beforeWrite(ctx, owner+"/"+name, profile); err != nil {
+		return grantCall{}, err
+	}
+	return w.grant(ctx, owner, name, profile)
+}
+
+func (w LandWrites) read(ctx context.Context, repo, profile string) (grantCall, error) {
+	ctx, owner, name, err := botRepo(ctx, repo)
+	if err != nil {
+		return grantCall{}, err
+	}
+	return w.grant(ctx, owner, name, profile)
+}
+
+func (w LandWrites) grant(ctx context.Context, owner, name, profile string) (grantCall, error) {
 	ctx, grant, err := brokertokens.Call(ctx, w.grants, w.client, owner, profile)
 	if err != nil {
 		return grantCall{}, err
 	}
 	return grantCall{ctx: ctx, owner: owner, name: name, grant: grant}, nil
+}
+
+func (w LandWrites) beforeWrite(ctx context.Context, repo, profile string) error {
+	gate, ok := w.grants.(interface {
+		BeforeRepositoryWrite(context.Context, string) error
+	})
+	if !ok {
+		return nil
+	}
+	err := gate.BeforeRepositoryWrite(ctx, repo)
+	if err != nil && profile != brokertokens.GITHUB_DISPATCH_CHECKS {
+		return &mergebot.MergeNotSent{Reason: err.Error()}
+	}
+	return err
 }
 
 func (c grantCall) failure(err error) error {
@@ -211,6 +252,7 @@ func (c grantCall) failure(err error) error {
 func (c grantCall) mergeFailure(err error) error {
 	var status *githubapp.StatusError
 	if _, limited := githubapp.AsRateLimit(err); err != nil && !limited && errors.As(err, &status) &&
+		!status.ProxyNotForwarded && !status.ProxyOutcomeUnknown &&
 		status.Status >= http.StatusBadRequest && status.Status < http.StatusInternalServerError &&
 		status.Status != http.StatusTooManyRequests && status.Status != http.StatusProxyAuthRequired {
 		return &mergebot.MergeRefusal{Reason: githubapp.StatusText(status.Status, c.grant.Redact(status.Body))}

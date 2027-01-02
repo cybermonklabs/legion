@@ -7,7 +7,7 @@ import "encoding/json"
 
 var _ = declareTool(9750, DispatchTool{
 	Name:        "dispatch_milestone",
-	Description: "A milestone is something a person can use or see. Give time estimates on its tasks. Never invent a date. Record a deadline with due only when a person gave it to you. Use list to read milestones, set to write a name, order or task list, done to mark one done, reopen to clear completion, and remove to delete one.",
+	Description: "Read or change the milestones of an issue. A milestone is something a person can use or see. Record your own honest delivery estimate with set and update it when facts change. Leave the estimate out when you have no basis. Use due only for a date a person gave you. Use list to read milestones, set to change one, done to mark one done, reopen to clear completion, and remove to delete one.",
 	Arguments: []ToolField{
 		{Name: "action", Kind: ToolFieldEnum, Required: true, Description: "What to do with the milestone.", Values: []string{"list", "set", "done", "reopen", "due", "remove"}},
 		{Name: "issue", Kind: ToolFieldString, Required: true, Description: "For issue, use a Dispatch key. The CLI also resolves owner/repo#n for a tracked GitHub issue or linked pull request. Use dispatch read --issue to find the key for a catalogue call. Import missing GitHub issues with dispatch issue --external. Link a pull request with dispatch issue-update --external-link."},
@@ -15,7 +15,17 @@ var _ = declareTool(9750, DispatchTool{
 		{Name: "name", Kind: ToolFieldString, Description: "The name for set, at most 200 characters. A new milestone needs a name."},
 		{Name: "order", Kind: ToolFieldNumber, Description: "The order for set. Lower values appear first."},
 		{Name: "tasks", Kind: ToolFieldArray, Description: "All task keys of the milestone, in order. The list replaces the previous tasks. Repeat --task to give several. Use --clear-tasks for none.", Item: &ToolField{Kind: ToolFieldString, Required: true}},
-		{Name: "due_date", Kind: ToolFieldString, Description: "The date for due (YYYY-MM-DD). Pass an empty string to clear it."},
+		{Name: "issues", Kind: ToolFieldArray, Description: "Ordered issue keys. Repeat --issue-member to replace the visible members. Use --clear-issues to clear the visible members.", Item: &ToolField{Kind: ToolFieldString, Required: true, Min: new(float64(1))}},
+		{Name: "wait_for_milestones", Kind: ToolFieldArray, Description: "Other milestone IDs of this issue to wait for. Give all visible waits to keep.", Min: new(float64(1)), Item: &ToolField{Kind: ToolFieldString, Required: true, Min: new(float64(1))}},
+		{Name: "wait_for_issues", Kind: ToolFieldArray, Description: "Other issue keys to wait for. Give all visible waits to keep.", Min: new(float64(1)), Item: &ToolField{Kind: ToolFieldString, Required: true, Min: new(float64(1))}},
+		{Name: "wait_for_asks", Kind: ToolFieldArray, Description: "Ask IDs to wait for. An answered or withdrawn ask fulfills the wait.", Min: new(float64(1)), Item: &ToolField{Kind: ToolFieldString, Required: true, Min: new(float64(1))}},
+		{Name: "clear_waits", Kind: ToolFieldBoolean, Description: "Clear visible milestone, issue and ask waits."},
+		{Name: "expected_at", Kind: ToolFieldString, Description: "Your honest delivery estimate in RFC 3339 format. Update it when facts change."},
+		{Name: "clear_expected", Kind: ToolFieldBoolean, Description: "Clear the expected delivery time for set."},
+		{Name: "status", Kind: ToolFieldEnum, Nullable: true, Description: "Your milestone status. Use done to mark the milestone complete.", Values: []string{"not_started", "under_way", "blocked"}},
+		{Name: "status_note", Kind: ToolFieldString, Description: "The reason required for blocked, at most 200 characters."},
+		{Name: "due_date", Kind: ToolFieldString, Description: "A date a person gave you (YYYY-MM-DD). Pass an empty string to clear it."},
 	},
-	Example: json.RawMessage("{\"action\":\"set\",\"issue\":\"DSP-1\",\"id\":\"first-eval\",\"name\":\"First evaluation available\"}"),
+	Example: json.RawMessage("{\"action\":\"set\",\"issue\":\"DSP-1\",\"id\":\"first-eval\",\"name\":\"First evaluation available\",\"expected_at\":\"2030-04-05T12:00:00Z\"}"),
+	Nearest: &ToolNearest{Name: "dispatch_issue_update", Why: "an issue has one title and one due date, and a milestone names one of several parts of its work, with its own tasks and deadline"},
 })

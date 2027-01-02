@@ -63,9 +63,11 @@ type ExchangeConfig struct {
 	MachineCredentials MachineCredentials
 	PersonSignIns      PersonSignIns
 	Projects           projectaccess.Access
-	Hold               *hold.Gate
-	Clock              clock.Clock
-	Introspectors      map[identity.Account][]identity.Account
+	// Logins tells Dispatch which projects an agent holds a login for. Nil tells it nothing.
+	Logins        *projectaccess.Logins
+	Hold          *hold.Gate
+	Clock         clock.Clock
+	Introspectors map[identity.Account][]identity.Account
 	// Member tells for the word member of a token's rights whether its person is a full or a limited member
 	// (projectaccess.Members). It is nil on a broker that has neither Dispatch to ask nor a Workspace domain,
 	// whose tokens of a person have no word.
@@ -399,7 +401,9 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	if held == nil {
 		asking = projectaccess.OrKeptPublic(ctx)
 	}
-	if err := p.projectAccess(asking, subjectTokenType, session.Principal, decided); err != nil {
+	if p.exchange.Projects != nil && sharedLogin(subjectTokenType, decided) {
+		decided.Projects = p.publicProjects(ctx, session.Principal, decided)
+	} else if err := p.projectAccess(asking, subjectTokenType, session.Principal, decided); err != nil {
 		p.writeError(ctx, w, request, err)
 		return
 	}
@@ -447,6 +451,10 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 			_ = p.store.Rollback(txCtx)
 		}
 	}()
+	if err := p.admitTrade(txCtx, subjectTokenType, session); err != nil {
+		p.writeError(ctx, w, request, err)
+		return
+	}
 	if err := p.holdAccess(txCtx, decided); err != nil {
 		p.writeError(ctx, w, request, err)
 		return
@@ -555,6 +563,9 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	logSessionClaim(decided.Session, session.Principal, session.Registrar, decided.SandboxUID, taken, fixed)
 	logNoWord(ctx, decided.Session, noWord)
 	if placeholderTrade {
+		if resultTrade(decided) {
+			p.tellLogin(ctx, decided)
+		}
 		writeOAuthJSON(w, http.StatusOK, placeholderAnswer)
 		return
 	}
@@ -573,11 +584,29 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		}
 		resp.SetExtra(oauthwire.ExtraApproveRequest, answer)
 	}
+	if asked := session.RequestedProjects; len(asked) > 0 && sharedLogin(subjectTokenType, decided) {
+		resp.SetExtra(oauthwire.ExtraIssuedProjects, asked)
+		resp.SetExtra(oauthwire.ExtraProjects, decided.Projects)
+	}
 	if err := p.tellPath(ctx, request, resp); err != nil {
 		p.writeError(ctx, w, request, err)
 		return
 	}
+	p.tellLogin(ctx, decided)
 	p.oauth.WriteAccessResponse(ctx, w, request, resp)
+}
+
+// tellLogin tells Dispatch of the login that decided gives, once the broker has committed it and right before
+// it hands it out: a trade that is refused is told to nobody, and no other holder can use the session's name.
+// A trade for the approve placeholder is not told either, since its grant names no project (grantApprove).
+func (p *Provider) tellLogin(ctx context.Context, decided oauthwire.Claims) {
+	login, names := oauthwire.IssuedLoginOf(decided)
+	if p.exchange.Logins == nil || !names {
+		return
+	}
+	telling, cancel := projectaccess.ReadContext(ctx, 0, exchangeReadReserve)
+	defer cancel()
+	p.exchange.Logins.Tell(telling, login)
 }
 
 func stateAuthority(response oauth2.AccessResponder, request oauth2.Requester, claims oauthwire.Claims) {
@@ -615,7 +644,8 @@ func (p *Provider) limitedSignIn(ctx context.Context, subjectTokenType string, d
 	return errors.Is(err, projectaccess.ErrListRequired) || errors.Is(err, projectaccess.ErrKeptLimited), nil
 }
 
-// holdAccess is the first statement of a trade's transaction (oauthstore.Store.HoldAccess).
+// holdAccess is the first statement of a trade's transaction after the lock of the ends
+// (oauthstore.Store.HoldAccess).
 func (p *Provider) holdAccess(tx context.Context, claims oauthwire.Claims) error {
 	err := p.store.HoldAccess(tx, claims)
 	if errors.Is(err, accesscount.ErrMoved) {
@@ -758,6 +788,7 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	if err != nil {
 		return "", oauth2.ErrInvalidRequest.WithHintf("The '%s' parameter was refused: %s.", oauthwire.FormProjects, err).WithWrap(err).WithDebugError(err)
 	}
+	session.RequestedProjects = projects
 	expectProjects(ctx, projects)
 	read := oauthstore.NarrowedRequest(request)
 	cut, err := readCut(form, read, request.GetRequestedAt())
@@ -773,6 +804,7 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 		if claims, refused = p.paneDecision(ctx, request, session.GetDPoPJWKThumbprint(), projects); refused != nil {
 			return "", refused
 		}
+		session.Origin = oauthstore.Origin{Own: oauthstore.OwnPane}
 	case tokenTypeAccessToken:
 		approver, _ := subjectToken["sub"].(string)
 		kind, refused := p.approverKind(ctx, approver)
@@ -792,6 +824,9 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 			if actorType, _, known := p.exchange.Registry.TokenType(tt.Actor); err == nil && actor != nil && known {
 				err = p.audience(actorType, actor)
 			}
+		}
+		if err == nil {
+			session.Origin, err = p.platformOrigin(subjectTokenType, subjectToken)
 		}
 		if err == nil {
 			claims, err = provider.Decide(identity.Trade{
@@ -861,6 +896,11 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 		return "", err
 	}
 	return claims.Principal, nil
+}
+
+func sharedLogin(subjectTokenType string, decided oauthwire.Claims) bool {
+	return (decided.PersonPod || subjectTokenType == tokenTypeAccessToken) &&
+		(decided.ProjectScope == oauthwire.ProjectScopePerson || decided.ProjectScope == oauthwire.ProjectScopeReadPerson)
 }
 
 const cutLayout = "2006-01-02T15:04:05.000000Z"
@@ -1118,19 +1158,37 @@ func (p *Provider) projectAccess(ctx context.Context, subjectTokenType, principa
 		return oauth2.ErrInvalidRequest.WithHintf("The token names projects, and this broker checks no project against Dispatch: its operator sets BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE to take a list of projects.")
 	}
 	read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
-	err := projectaccess.Visible(read, access, person, projects)
+	check := projectaccess.Visible
+	if scope == oauthwire.ProjectScopeNamed {
+		read, check = projectaccess.Fresh(read), projectaccess.VisiblePublic
+	}
+	err := check(read, access, person, projects)
 	cancel()
 	var unseen *projectaccess.NotVisibleError
+	var private *projectaccess.NotPublicError
 	switch {
 	case err == nil:
 		return nil
 	case errors.As(err, &unseen):
 		return oauth2.ErrInvalidRequest.WithHintf("The token names a project its person cannot see: %s.", unseen.Project).WithWrap(err).WithDebugError(err)
+	case errors.As(err, &private):
+		return oauth2.ErrInvalidRequest.WithHintf("The token names the private project %s, and a restricted member's machine login names a public one; set AGENT_SECRETS_PROJECTS to a public project this session works on.", private.Project).WithWrap(err).WithDebugError(err)
 	case errors.Is(err, dispatchread.ErrBrokerRefused):
 		return refusedByDispatch(err)
 	default:
 		return dispatchUnreachable(err)
 	}
+}
+
+func (p *Provider) publicProjects(ctx context.Context, principal string, decided oauthwire.Claims) []string {
+	read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
+	defer cancel()
+	public, err := projectaccess.PublicNow(read, p.exchange.Projects, decided.Person, decided.Projects)
+	if err != nil {
+		slog.WarnContext(ctx, "broker: the token exchange leaves each project out of an automatic login's token about which Dispatch gave no answer",
+			"principal", principal, "session", decided.Session, "person", decided.Person, "error", err)
+	}
+	return public
 }
 
 const admittedLifetime = 5 * time.Minute
@@ -1419,7 +1477,7 @@ func (p *Provider) machineCredential(ctx context.Context, r *http.Request, subje
 		if errors.Is(err, ErrMachineKeyBindsReadToken) {
 			return "", MachineCredential{}, refusedGrant(causeKeyBindsReadToken, oauth2.ErrInvalidGrant.WithHint(keyBindsReadTokenHint).WithWrap(err).WithDebugError(err))
 		}
-		return "", MachineCredential{}, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+		return "", MachineCredential{}, refusedByEnd(err)
 	}
 	decided.CredentialID = id
 	return id, cred, nil

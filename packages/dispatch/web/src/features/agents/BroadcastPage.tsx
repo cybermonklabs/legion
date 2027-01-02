@@ -1,24 +1,22 @@
-import { Button } from "@legion/design/ui";
+import type { Agent, MessageDeliveryMode } from "@legion/contracts";
+import type {
+  BroadcastExclusion,
+  BroadcastRead,
+  BroadcastRecipient,
+} from "@legion/contracts/dispatch-api-v2";
+import { Button, ChipText } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { useParams } from "react-router-dom";
 import { api } from "../../api/client";
 import { broadcastQuery } from "../../api/queries";
 import { useReadBound } from "../../api/read-bound";
-import type {
-  Agent,
-  BroadcastExclusion,
-  BroadcastRead,
-  BroadcastRecipient,
-  MessageDeliveryMode,
-} from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { PageHeader } from "../../components/PageHeader";
-import { LabelPill } from "../../components/Pill";
 import { useHoldUntilDrawn } from "../../components/useHoldUntilDrawn";
 import { useNavigationState } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -34,7 +32,7 @@ import {
   capabilityLabel,
   deliveryMode,
   MODE_LABELS,
-  strandedRetryGuidance,
+  retryGuidance,
 } from "../conversation/delivery";
 import {
   DeliveryRetry,
@@ -103,7 +101,13 @@ function BroadcastRecipientRow({
       return holdThrough(read, press);
     },
     method: "POST",
-    write: (mode, bounds) => api.createMessageDelivery(recipient.message.id, mode, bounds),
+    write: (mode, bounds) =>
+      api.createCommentDelivery(
+        recipient.message.id,
+        `session:${recipient.session_id}`,
+        mode,
+        bounds
+      ),
   });
   const retrying = retry.isPending || drawing;
   const replies = recipient.replies ?? [];
@@ -138,7 +142,7 @@ function BroadcastRecipientRow({
         <DeliveryStatus
           answeredBy={answeredBy}
           deliveries={attempts}
-          retryRow={answeredBy === undefined && latest.state === "failed" && !taken}
+          retryable={answeredBy === undefined && !taken}
           targetName={recipientAgent}
         />
       )}
@@ -165,7 +169,7 @@ function BroadcastRecipientRow({
             </Button>
           </div>
           <p className={`mt-1 text-xs ${textMutedOnCanvas}`}>
-            {strandedRetryGuidance(latest?.delivery ?? delivery, latest?.createdAt)}
+            {`Nobody is carrying this send. Retry uses ${MODE_LABELS[latest?.delivery ?? delivery]} again. ${retryGuidance}`}
           </p>
         </div>
       ) : null}
@@ -180,7 +184,7 @@ function BroadcastRecipientRow({
               taskComments={WHOLE_TEXT}
               markdown={reply.body}
               source={textSourceOf(
-                "message",
+                "comment",
                 reply.id,
                 reply.issue_key,
                 reply.question_document,
@@ -223,7 +227,7 @@ export function BroadcastPage(): ReactNode {
         title={`Broadcast to ${recipients.length} ${recipients.length === 1 ? "agent" : "agents"}`}
       >
         <p className={`mt-1 flex flex-wrap items-center gap-2 text-sm ${textMutedOnCanvas}`}>
-          <LabelPill>{capabilityLabel(sent.delivery)}</LabelPill>
+          <ChipText label={capabilityLabel(sent.delivery)} tone="label" />
           <AgentName actor={sent.author} inline />
           <Timestamp at={sent.created_at} />
           <span>

@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -38,7 +39,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -2685,7 +2685,7 @@ func TestStaticHandlerRUMOnlyInTheIndexAndInItsValidator(t *testing.T) {
 		"clientToken":   config.ClientToken,
 		"site":          config.Site,
 		"env":           config.Env,
-		"proxy":         "/api/v2/rum/forward",
+		"proxy":         "/api/internal/rum/forward",
 	}
 	if full.Code != http.StatusOK || etag == plain.Header().Get("ETag") || !opened || !closed ||
 		before+after != index || strings.ContainsAny(data, `<>&`+"\u2028\u2029") ||
@@ -2909,6 +2909,7 @@ func TestTheNoRouteAnswerClosesItsConnection(t *testing.T) {
 		status       int
 		code         string
 	}
+	const post = "5a660655-04ad-4ce0-8a9b-93dd03c412b7"
 	cases := []noRoute{
 		{http.MethodGet, "/api/v1/does-not-exist", http.StatusGone, "API_V1_ENDED"},
 		{http.MethodGet, "/api/v2/does-not-exist", http.StatusNotFound, "NO_ROUTE"},
@@ -2917,16 +2918,16 @@ func TestTheNoRouteAnswerClosesItsConnection(t *testing.T) {
 		{http.MethodGet, "/api/v1/..%2F..%2Fsource-maps%2Fno.map", http.StatusGone, "API_V1_ENDED"},
 		{http.MethodGet, "/api/v2/..%2F..%2Fsource-maps%2Fno.map", http.StatusNotFound, "NO_ROUTE"},
 		{http.MethodPost, "/api/v1/delivery/runs/7", http.StatusGone, "API_V1_ENDED"},
+		{http.MethodGet, "/api/v1/agents/s-alpha/comments", http.StatusGone, "API_V1_ENDED"},
+		{http.MethodPost, "/api/v1/agents/s-alpha/comments", http.StatusGone, "API_V1_ENDED"},
+		{http.MethodPut, "/api/v1/comments/" + post + "/deliveries/1/state", http.StatusGone, "API_V1_ENDED"},
 		{http.MethodGet, "/api/v1/projects/ACME/legion/fence", http.StatusGone, "API_V1_ENDED"},
 		{http.MethodPut, "/api/v1/projects/ACME/legion/fence", http.StatusGone, "API_V1_ENDED"},
 	}
-	const post = "5a660655-04ad-4ce0-8a9b-93dd03c412b7"
-	cases = append(cases,
-		noRoute{http.MethodGet, "/api/v1/comments/" + post + "/direct-replies", http.StatusGone, "API_V1_ENDED"},
-		noRoute{http.MethodPost, "/api/v1/comments/" + post + "/direct-replies", http.StatusNotFound, "NOT_FOUND"},
-	)
-	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
-		cases = append(cases, noRoute{method, "/api/v2/comments/" + post + "/direct-replies", http.StatusNotFound, "NO_ROUTE"})
+	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		cases = append(cases,
+			noRoute{method, "/api/v1/comments/" + post + "/direct-replies", http.StatusGone, "API_V1_ENDED"},
+			noRoute{method, "/api/v2/comments/" + post + "/direct-replies", http.StatusNotFound, "NO_ROUTE"})
 	}
 	for _, test := range cases {
 		response, body, _ := send(test.method, test.path)

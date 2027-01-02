@@ -169,8 +169,11 @@ type TopicRefusal struct {
 	Instead string
 }
 
-// TopicNotice is a topic that changed without the host. Reason is the service's word, "changed_elsewhere" where the
-// change shows only in a list that this session did not make, or in TakenOn "move".
+// ChangedElsewhere is the Reason of a TopicNotice whose change shows only in a list that this session did not make.
+const ChangedElsewhere = "changed_elsewhere"
+
+// TopicNotice is a topic that changed without the host. Reason is the service's word, ChangedElsewhere, or in TakenOn
+// "move".
 type TopicNotice struct {
 	Topic  string
 	Reason string
@@ -231,11 +234,13 @@ const (
 )
 
 // UnreadableSessionMessage is a copy that this release cannot read. NewerFormat says that a later one can, and Format is
-// the number that the text names, 0 if it names none.
+// the number that the text names, 0 if it names none. Mail is the copy as far as it could be read: a field that is
+// empty there says nothing.
 type UnreadableSessionMessage struct {
 	MessageID   string
 	NewerFormat bool
 	Format      float64
+	Mail        native.SessionMailCopy
 }
 
 // SessionGap is a gap as the service names it. FollowsSlept says that the topics that the host's agent follows

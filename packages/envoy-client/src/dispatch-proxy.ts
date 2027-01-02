@@ -11,8 +11,8 @@ import type { Duplex } from "node:stream";
 import {
   API_ROUTE_PATTERN,
   DISPATCH_API_METHODS,
-  isSessionMoveAPIPath,
   isSessionMoveRoute,
+  sessionMoveReservationMethod,
 } from "@legion/contracts/dispatch-tools";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { brokerTokenFor } from "./broker-credential";
@@ -311,8 +311,8 @@ function methodRefusal(method: string, path: string, key: string | undefined): s
         unwritten.length === 0 ? "" : `, which does not write ${unwritten.join(" or ")}`;
       return `${SENDS} ${method} ${quoted} is another write. Send it with ${commands}${except}.`;
     }
-    if (method === "POST" && isSessionMoveAPIPath(path)) {
-      return `${SENDS} Send this session move directly with dispatch api --method POST --path ${path} --body-file -.`;
+    if (method === sessionMoveReservationMethod(path)) {
+      return `${SENDS} Send this session move directly with dispatch api --method ${method} --path ${path} --body-file -.`;
     }
     if (!API_ROUTE_PATTERN.test(path) || isSessionMoveRoute(path)) {
       return `${SENDS} ${method} ${quoted} is another write, and no dispatch command sends it.`;

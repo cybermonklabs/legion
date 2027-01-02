@@ -91,15 +91,15 @@ func TestOnlyACopyForOneAgentOrOneRoleNamesTheHiddenProjects(t *testing.T) {
 			chooseThread(t, database, root, "follower", true)
 			reply := seedThreadComment(t, database, "T-1", "", alice, &root)
 			broker := events.NewBroker()
-			if test.recorded {
-				broker.RecordRecipients()
+			if !test.recorded {
+				broker.LeaveRecipients()
 			}
 			event := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{ID: reply, ReplyTo: &root})
 			setStoredEvent(t, database, event.ID, test.keys)
 			execAll(t, database, test.states...)
 
 			publisher := &recordingPublisher{}
-			deps := withHeldRoles(Deps{Store: database, Publisher: publisher})
+			deps := withHeldRoles(Deps{Store: database, Publisher: publisher, OwnSubjectEvents: wholeOwnSubjects})
 			if test.small {
 				deps.Publisher = smallCopyPublisher{publisher}
 			}
@@ -138,7 +138,7 @@ func TestAReferenceToAHiddenItemLeavesNoKeyInTheFrame(t *testing.T) {
 		payload = payload || '{"references_changed_truncated_projects": {"issue": {"OTHER": 101}}}'`)
 
 	publisher := &recordingPublisher{}
-	deps := Deps{Store: database, Publisher: publisher}
+	deps := Deps{Store: database, Publisher: publisher, OwnSubjectEvents: wholeOwnSubjects}
 	if _, err := scanBatch(t.Context(), deps, unfenced{}, holding(t, deps).instance); err != nil {
 		t.Fatalf("scan the batch: %v", err)
 	}

@@ -42,6 +42,17 @@ test("a value stands beside the label of a chip and is part of its name", () => 
   expect(chip.querySelector("[data-count]")?.textContent).toBe("0");
 });
 
+test("a choice can stand with a sign, which adds nothing to its name", () => {
+  render(<Chip label="Question" selected={false} sign="question" size="page" tone="question" />);
+  const chip = screen.getByRole("button", { name: "Question" });
+  expect(chip.firstElementChild?.getAttribute("data-sign")).toBe("question");
+  expect(chip.firstElementChild?.getAttribute("aria-hidden")).toBe("true");
+  expect(chip.textContent).toBe("Question");
+  // @ts-expect-error a chip that is no choice has no sign
+  const stated = <Chip label="Question" sign="question" size="page" />;
+  expect(stated.props.sign).toBe("question");
+});
+
 test("a chip that is no choice states its value, and one that wraps keeps its label whole", () => {
   render(
     <Chip
@@ -62,6 +73,23 @@ test("a chip that is no choice states its value, and one that wraps keeps its la
   ]);
 });
 
+test("a choice chip of a page may wrap its words, and keeps them whole", () => {
+  render(
+    <Chip
+      label="12 issues point at retired components"
+      onClick={() => {}}
+      selected={false}
+      size="page"
+      smallOnPhone
+      wrap
+    />
+  );
+  const chip = screen.getByRole("button", { name: "12 issues point at retired components" });
+  expect(chip.getAttribute("aria-pressed")).toBe("false");
+  expect(chip.className).toContain("wrap-anywhere");
+  expect(chip.querySelector(".truncate")).toBeNull();
+});
+
 test("a chip that nobody may press is text with the same words and the page's palette", () => {
   render(
     <PaletteScope name="page">
@@ -79,6 +107,38 @@ test("the size of a chip adds no words, name or control to the page", () => {
   expect(screen.queryByText("Rewritten")).toBeNull();
   expect(screen.queryByRole("button", { hidden: true })).toBeNull();
   expect(container.firstElementChild?.getAttribute("aria-hidden")).toBe("true");
+});
+
+test("a chip that is text carries its marks, and its title stands on the whole chip while tooltips are on", () => {
+  const chip = <ChipText label="api" marks={{ "data-list-part": "labels" }} title="api" />;
+  const { container, rerender } = render(chip);
+  const drawn = () => container.querySelector('[data-list-part="labels"]');
+  expect(drawn()?.textContent).toBe("api");
+  expect(drawn()?.getAttribute("title")).toBe("api");
+  rerender(<TooltipsOff>{chip}</TooltipsOff>);
+  expect(drawn()?.hasAttribute("title")).toBe(false);
+});
+
+test("a chip that is text takes parts of its caller's in place of a label", () => {
+  const wrong = (
+    // @ts-expect-error one chip has one source of words
+    <ChipText label="spec.md v4">spec.md v4</ChipText>
+  );
+  expect(wrong.props).toMatchObject({ label: "spec.md v4" });
+  render(
+    <ChipText>
+      spec.md v4<span className="sr-only"> awaits your answer</span>
+    </ChipText>
+  );
+  expect(screen.getByText("spec.md v4").textContent).toBe("spec.md v4 awaits your answer");
+});
+
+test("a chip that is text goes without its side padding only in a line of words", () => {
+  const wrong = (
+    // @ts-expect-error a chip that stands beside controls keeps their padding
+    <ChipText label="Owner" size="page" tight />
+  );
+  expect(wrong.props).toMatchObject({ size: "page", tight: true });
 });
 
 test("a chip that a press takes away has no value, which the cross would seem to clear", () => {

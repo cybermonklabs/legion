@@ -7,6 +7,7 @@ go_library(
         "batch_keys.go",
         "batch_keys_nohooks.go",
         "batch_keys_testhooks.go",
+        "families.go",
         "lockwait.go",
         "order.go",
         "order_testhooks.go",
@@ -15,6 +16,7 @@ go_library(
         "recorder_nohooks.go",
         "recorder_testhooks.go",
         "rows.go",
+        "statements.go",
         "take.go",
         "take_keys_testhooks.go",
         "test_hook_testhooks.go",
@@ -23,7 +25,10 @@ go_library(
         "writeclock_testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/advisorystore",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/store/sqlstate",
         "//packages/envoy/internal/metrics",
@@ -44,11 +49,11 @@ go_test(
         "batch_timers_test.go",
         "keys_test.go",
         "lockwait_test.go",
-        "order_note_test.go",
         "order_test.go",
         "recorder_test.go",
         "rows_contract_test.go",
         "rows_test.go",
+        "store_migrations_hooks_test.go",
         "store_migrations_test.go",
         "take_keys_answers_test.go",
         "take_keys_test.go",
@@ -60,9 +65,7 @@ go_test(
         "writeclock_arguments_test.go",
         "writeclock_test.go",
     ],
-    data = glob(["testdata/**"]) + [
-        "README.md",  # keep
-    ],
+    data = glob(["testdata/**"]),
     embed = [":advisorystore"],
     services = ["postgres_dispatch"],
     shards = 8,  # keep
@@ -70,6 +73,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/advisorystore/lockrecords",
+        "//packages/envoy/internal/dispatch/store/internal/functionlist",
         "//packages/envoy/internal/dispatch/store/sqlstate",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/argumentbytes",

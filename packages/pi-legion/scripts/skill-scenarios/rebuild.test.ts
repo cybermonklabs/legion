@@ -1088,7 +1088,9 @@ test("rebuild run refuses a merge-stacked bundle without its base record before 
   };
   const refused = path.join(dir, "refused");
   const run = runStagedCase(staged(stackedPull), refused, {}, launch, { checkout });
-  await expect(run).rejects.toThrow("merge-stacked needs the recorded pull request of another issue");
+  await expect(run).rejects.toThrow(
+    "merge-stacked needs the recorded pull request of another issue"
+  );
   expect(launched).toEqual([]);
   await expect(stat(refused)).rejects.toThrow();
   await runStagedCase(
@@ -4216,9 +4218,9 @@ test("rebuild answers and keeps a planning case's comments and issue update", as
   );
   const writes = await writeRows(run);
   expect(writes.map(({ method, path, answered }) => [method, path, answered])).toEqual([
-    ["POST", "/api/v1/issues/DEMO-21/comments", true],
-    ["POST", "/api/v1/issues/DEMO-21/comments", true],
-    ["POST", "/api/v1/issues/DEMO-21/comments", true],
+    ["POST", "/api/v2/issues/DEMO-21/comments", true],
+    ["POST", "/api/v2/issues/DEMO-21/comments", true],
+    ["POST", "/api/v2/issues/DEMO-21/comments", true],
     ["PATCH", "/api/v2/issues/DEMO-21", true],
   ]);
   expect(JSON.parse(writes[1]?.body ?? "")).toMatchObject({
@@ -4256,8 +4258,8 @@ test("rebuild answers a planning case's document edit and approval request", asy
   expect(runs[3]?.stdout).toContain("Spec approval: awaiting, waiting on human");
   const writes = await writeRows(run);
   expect(writes.map(({ method, path, answered }) => [method, path, answered])).toEqual([
-    ["POST", "/api/v1/artifacts/art-21/edits", true],
-    ["POST", "/api/v1/artifacts/art-21/approval-requests", true],
+    ["POST", "/api/v2/artifacts/art-21/edits", true],
+    ["POST", "/api/v2/artifacts/art-21/approval-requests", true],
   ]);
 });
 
@@ -4364,7 +4366,7 @@ test("rebuild answers each write 403 in a planning case whose writes are not ans
   expect(writes.map(({ method, path }) => [method, path])).toEqual([
     ["POST", "/api/v2/issues"],
     ["POST", "/api/v2/issues/DEMO-21/artifacts"],
-    ["POST", "/api/v1/issues/DEMO-21/comments"],
+    ["POST", "/api/v2/issues/DEMO-21/comments"],
     ["PATCH", "/api/v2/issues/DEMO-21"],
   ]);
   expect(writes.map((row) => Object.keys(row).sort())).toEqual(
@@ -4548,7 +4550,7 @@ test("rebuild answers the run's own session's reads of itself as Dispatch answer
       .map(({ path: read, status, captured, from }) => ({ read, status, captured, from }));
   const cliReads = (who: string) => [
     `/api/v1/asks/open?author_session=${who}&${atTheCut}`,
-    `/api/v1/agents/${who}/answers?command_outcomes=true&${atTheCut}`,
+    `/api/v1/agents/${who}/answers?command_outcomes=true&targeted_comments=true&${atTheCut}`,
   ];
   expect(of(session)).toEqual(
     [...reads(session), ...cliReads(session)].map((read) => ({

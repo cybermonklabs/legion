@@ -1,12 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
+import type { AskRewriteAnswer } from "@legion/contracts/dispatch-api-v2";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
 import { closePage, keptBeforeReload, keptWriteOf, reload } from "../../__tests__/reloaded-write";
 import { answerRoute } from "../../__tests__/send-answers";
 import { ApiError, type WriteBounds, type WriteRequest } from "../../api/client";
-import type { AskRewriteAnswer } from "../../api/types";
-import "../writes/kinds";
+import "../../writes.generated";
 
 type RewriteRoute = (
   id: string,

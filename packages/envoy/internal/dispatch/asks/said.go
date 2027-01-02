@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Said is an answer that a person gave to an ask, or a reply that they wrote in its thread, with
@@ -42,6 +43,8 @@ type Said struct {
 	// Root is the topmost issue over the ask's that the viewer reaches through issues that they read,
 	// which is the ask's own where they reach none. It is "" for an ask of no issue.
 	Root string
+	// Labels is what the issue of the ask, or of the ask's document, carries now; nil where it has none.
+	Labels []string
 }
 
 // SaidReply is a reply in the thread of an ask.
@@ -55,25 +58,79 @@ type SaidReply struct {
 // SaidIssue is the issue of an ask. Project is "" where the issue's row is gone.
 type SaidIssue struct{ Key, Title, Project string }
 
-func saidItem(topIssue func(issue string) string) string {
+func saidItem(root string) string {
 	return rows.OwnRoute + ` as ref,
 			       a.question, a.kind, a.row_state, a.row_answer, a.node_answer, a.edited_at,
 			       a.issue_key, a.issue_title, a.document_project, a.document_slug, a.document_name, a.person as waiting_on_person,
-			       a.project_key, ` + topIssue("coalesce(a.issue_key, a.document_issue)") + `,
+			       a.project_key, ` + root + `,
 			       ` + readerScope(`$4`) + `,
-			       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end`
+			       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end,
+			       labeled.labels`
 }
+
+// answerViewer is the visibility argument of a read for a viewer, which its ask_visibility holds.
+const answerViewer = `(select arg from ask_visibility)`
+
+// saidAsk is the ask of a row of person_answers mine, reached through the event or the reply that
+// the row keeps. person_answers_page holds event_id and reply_id and not ask_id, so the count and the
+// page still read that index alone. It is mine.ask_id for every row: the row is written from that
+// event's or that reply's ask, and the triggers of 20261229063001 and 20261229063002 take the row
+// away and write it again when the event or the reply changes or goes.
+const saidAsk = `case when mine.event_id is null
+			then (select said_reply.ask_id from comments said_reply where said_reply.id = mine.reply_id)
+			else (select (said_event.payload->>'id')::uuid from events said_event where said_event.id = mine.event_id) end`
 
 // SaidBy reads a page of what who said to asks that viewer reads, newest first, and how many there
 // are, also where the page is past the last. A token has the scopes that its act recorded, else those
 // that it holds now. One that is gone, or that is another person's, then has none.
 func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer, filters ownhistory.Filters, page Page) ([]Said, int, error) {
+	if access.SeesEveryRow(viewer) {
+		return r.saidBy(ctx, who, filters, page, "", nil)
+	}
+	return r.saidBy(ctx, who, filters, page, "$5::jsonb", access.VisibilityArgument(viewer))
+}
+
+// SaidAndMarked reads a page of what who said to asks that their credential reads, its total and
+// their marks on its answers in one snapshot. The credential (access.CredentialArgument) is resolved
+// to what it reads in that snapshot too.
+func (r *Reads) SaidAndMarked(ctx context.Context, who model.Actor, credential []byte, filters ownhistory.Filters, page Page) (said []Said, marks map[int64]model.MyAgreementRow, total int, err error) {
+	err = r.Snapshot(ctx, func(tx store.Tx) error {
+		reads := r.InRead(tx)
+		said, total, err = reads.saidBy(ctx, who, filters, page, access.ResolveArgumentSQL("$5"), credential)
+		if err != nil {
+			return err
+		}
+		var events []int64
+		for _, one := range said {
+			if one.Event != nil {
+				events = append(events, *one.Event)
+			}
+		}
+		marks, err = reads.agreementsOn(ctx, model.CanonicalLogin(who.ID), events, credential)
+		return err
+	})
+	return said, marks, total, err
+}
+
+// saidBy reads the page for the viewer that viewerSQL makes of the argument viewerArgument, bound as
+// $5, or for every row where viewerArgument is nil. Such a viewer reads an item only while it passes
+// both rules: the project of the item's row (access.ProjectClause) and the ask's owner
+// (access.ItemClause). The walks to an item's root and under root= stop at an issue that it does not read.
+func (r *Reads) saidBy(ctx context.Context, who model.Actor, filters ownhistory.Filters, page Page, viewerSQL string, viewerArgument []byte) ([]Said, int, error) {
 	args := []any{model.CanonicalLogin(who.ID), page.Limit, page.Offset, refs.VisibilityArg(who)}
-	seen := ""
-	topIssue, under := refs.IssueWalks(viewer, "$5")
-	if !access.SeesEveryRow(viewer) {
-		args = append(args, access.VisibilityArgument(viewer))
-		seen = " and " + access.ProjectClause("mine.project_key", "$5")
+	visibility, seen, topIssue, under := "", "", refs.TopIssueOf, refs.IssuesUnder
+	if viewerArgument != nil {
+		args = append(args, viewerArgument)
+		visibility = `ask_visibility as materialized (select ` + viewerSQL + ` as arg),`
+		// A viewer that sees every row (access.SeesEveryRow) passes the row's project rule also for an
+		// item of no project. The ask's rule reads the ask of each row that is counted.
+		seen = " and (" + access.ViewerFlag(answerViewer, "open") + " and not " + access.ViewerFlag(answerViewer, "private") +
+			" or " + access.ProjectClause("mine.project_key", answerViewer) + ")" +
+			` and exists (select from asks owner_ask where owner_ask.id = ` + saidAsk + `
+			and ` + access.ItemClause("owner_ask", answerViewer) + `)`
+		// The statement binds the viewer, so it need not see every row (model.Viewer{} does not): the
+		// walks stop at an issue that answerViewer does not read.
+		topIssue, under = refs.IssueWalks(model.Viewer{}, answerViewer)
 	}
 	mine := `
 			from person_answers mine
@@ -82,7 +139,7 @@ func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer
 		ActRecorded: "mine.act_recorded", TokenName: "mine.token_name", At: "mine.at",
 	}, under)
 	matched := ""
-	if filters.NamesRoot() {
+	if filters.ByIssue() {
 		matched = `matched as materialized (
 			select mine.at, mine.event_id, mine.reply_id` + mine + `
 		), `
@@ -90,7 +147,7 @@ func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer
 			from matched mine`
 	}
 	found, err := r.db.Query(ctx, `
-		with `+matched+`counted as (
+		with `+visibility+matched+` counted as (
 			select count(*) as total`+mine+`
 		), page as materialized (
 			select mine.at, mine.event_id, mine.reply_id`+mine+`
@@ -105,13 +162,14 @@ func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer
 			       c.deleted_at, c.deleted_by,
 			       case when m.event_id is null then c.author->'act'
 			            else coalesce(nullif(e.actor->'act', 'null'::jsonb), e.payload->'answer'->'act') end as act,
-			       `+saidItem(topIssue)+`
+			       `+saidItem(topIssue("coalesce(a.issue_key, a.document_issue)"))+`
 			from page m
 			left join events e on e.id = m.event_id
 			left join comments c on c.id = m.reply_id
 			join `+rows.Unchecked(rows.ID, rows.IssueKey, rows.Question, rows.Kind, rows.EditedAt,
 		rows.RowState, rows.RowAnswer, rows.NodeAnswer, rows.Person, rows.ProjectKey, rows.IssueTitle,
 		rows.DocumentProject, rows.DocumentSlug, rows.DocumentName, rows.DocumentIssue)+` a on a.id = coalesce(c.ask_id, (e.payload->>'id')::uuid)
+			left join issues labeled on labeled.key = coalesce(a.issue_key, a.document_issue)
 			limit $2
 		) item on true
 		order by item.at desc, item.event_id desc nulls last, item.reply_id desc nulls last
@@ -140,7 +198,7 @@ func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer
 		if err := found.Scan(
 			&total, &said.At, &said.Kind, &said.AskID, &answer, &replyID, &body, &said.Event, &reply.EditedAt, &deletedAt, &deletedBy, &act,
 			&said.Ref, &said.Question, &said.AskKind, &askState, &askAnswer, &nodeAnswer, &said.EditedAt,
-			&issueKey, &issueTitle, &project, &slug, &name, &person, &issueProject, &root, &scope, &replyScope,
+			&issueKey, &issueTitle, &project, &slug, &name, &person, &issueProject, &root, &scope, &replyScope, &said.Labels,
 		); err != nil {
 			return nil, 0, fmt.Errorf("scan what a person answered: %w", err)
 		}

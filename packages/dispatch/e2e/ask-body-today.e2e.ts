@@ -413,7 +413,7 @@ async function expectCardRow(
   for (const part of [head, kind, byline, asker, time, words, column]) {
     await expect(part).toBeVisible();
   }
-  await expect(head.locator("[data-ask-more-menu] [data-copy-ref]")).toHaveCount(1);
+  await expect(head.locator("[data-copy-ref]")).toHaveCount(1);
   await expect(body.locator("[data-ask-card-row], [data-ask-card-asked]")).toHaveCount(0);
   const {
     first,
@@ -1407,7 +1407,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const paths = getPaths(traffic);
   const issue = `/api/v1/issues/${data.key}`;
   const api = "/api/v1";
-  const referenceReads = `${api}/reference-reads`;
+  const referenceReads = "/api/v2/reference-reads";
   const specArtifact = `${api}/artifacts/${data.specArtifactId}`;
   const specDocument = `/api/v2/artifacts/${data.specArtifactId}`;
   const picture = versionPath({ id: data.pictureId });
@@ -1415,11 +1415,11 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const askRead = (id: string) => `${api}/asks/${id}`;
   const shell = new Set([
     `${api}/agents`,
-    `${api}/agents/states`,
     `${api}/credential-requests`,
     `${api}/issues`,
     `${api}/me/agents/state`,
     `${api}/projects`,
+    "/api/v2/agents/states",
     `/api/v2/issues/${data.key}/subscribers`,
     "/api/v2/me/inbox",
     "/api/v2/priorities",
@@ -1450,12 +1450,12 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       data.asks.approval.id,
     ].map(askRead)
   );
-  const replyPaneReads = new Set([askRead(data.records.thread), issueRead, `${issue}/messages`]);
+  const replyPaneReads = new Set([askRead(data.records.thread), issueRead]);
   const commentThreadRead = `${api}/comments/${data.threads.comment}`;
   const threadReads = new Set([
     commentThreadRead,
-    `${issue}/messages/${data.threads.message}`,
-    `${issue}/messages/${data.threads.daemon}`,
+    `${api}/comments/${data.threads.message}`,
+    `${api}/comments/${data.threads.daemon}`,
   ]);
   const inbox =
     surface.startsWith("Inbox") || surface.startsWith("reading pane") || surface === "ThreadBody";
@@ -1504,7 +1504,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
         return path === askRead(data.asks.byOption.id);
       }
       if (surface === "Inbox drawer") {
-        if (path === `${api}/me/asks/by-session`) return true;
+        if (path === "/api/v2/me/asks/by-session") return true;
         if (threadReads.has(path) || path === specArtifact) return true;
         return replyPaneReads.has(path) || askReads.has(path) || path === picture;
       }
@@ -1543,7 +1543,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       conversationTab &&
       (path === `${issue}/asks?state=all&thread=1` ||
         path === `${issue}/comments?limit=100&order=activity` ||
-        [`${issue}/messages`, `${issue}/handoffs`, picture].includes(path) ||
+        [`${issue}/handoffs`, picture].includes(path) ||
         (sent.pathname === `${issue}/events` && sent.searchParams.get("limit") === "1"))
     );
   };
@@ -1772,7 +1772,7 @@ async function collectInventory(page: Page, data: AskTodaySeed): Promise<Invento
   await measure("Conversation");
 
   await page.goto(DONE);
-  const answers = (await listMyAnswers()).rows ?? [];
+  const answers = (await listMyAnswers()).items ?? [];
   for (const [part, id] of all) {
     const count = answers.filter((answer) => answer.ask_id === id).length;
     if (count === 0) continue;

@@ -1,15 +1,14 @@
+import type { Artifact, ArtifactApproval } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
-
 import { type ApiError, isSpecFormRefusal } from "../../api/client";
-import type { Artifact, ArtifactApproval } from "../../api/types";
 import {
   focusOnHeldControlLanding,
   pressOfWrite,
   type WritePress,
 } from "../../components/focus-place";
 import { keyedListeners } from "../../lib/keyed-listeners";
-import { focusIsLoose, watchFocusLeaving } from "../shell/roving";
+import { focusIsLoose, watchFocusLeaving } from "../../lib/roving";
 import type { KeptSurfaceWrite } from "../writes/useKeyedWrite";
 import { useWriteSelection, writesOf } from "../writes/useWrites";
 

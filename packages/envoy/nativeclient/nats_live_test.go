@@ -296,6 +296,24 @@ func (c *liveCut) Read(p []byte) (int, error) {
 	return n, err
 }
 
+type liveExpiry struct {
+	net.Conn
+	isOver *atomic.Bool
+	isTold bool
+}
+
+func (c *liveExpiry) Read(p []byte) (int, error) {
+	if c.isTold {
+		return 0, io.EOF
+	}
+	n, err := c.Conn.Read(p)
+	if err == nil && c.isOver.Load() {
+		c.isTold = true
+		return copy(p, "-ERR 'User Authentication Expired'\r\n"), nil
+	}
+	return n, err
+}
+
 func liveWantNoURL(t *testing.T, err error, uri string) {
 	t.Helper()
 	server, parseErr := url.Parse(uri)
@@ -549,6 +567,23 @@ func TestNATSCloseDoesNotWaitForTheNetwork(t *testing.T) {
 	testwait.Until(t, "the end of nats.go's connection", func() (nats.Status, bool) { return conn.Status(), conn.IsClosed() })
 }
 
+func TestNATSTheEndOfASignInHasAnErrorOfItsOwn(t *testing.T) {
+	t.Parallel()
+	r := newLiveRig(t, "")
+	cfg, isOver := r.config(t), new(atomic.Bool)
+	cfg.Dialer = liveDialer(func(conn net.Conn) net.Conn { return &liveExpiry{Conn: conn, isOver: isOver} })
+	end := liveDial(t, cfg, rights("full"))
+	isOver.Store(true)
+	role, _ := liveSubjects(t, rights("full"))
+	liveSend(t, end, role, "the last request", liveID())
+	if err := testwait.Receive(t, "the word that the sign-in has ended", end.failed); !errors.Is(err, nats.ErrAuthExpired) {
+		t.Errorf("the end of the sign-in is told as %v", err)
+	}
+	if err := testwait.Receive(t, "the word that the connection is lost", end.lost); err == nil {
+		t.Error("the loss names no reason")
+	}
+}
+
 func TestNATSAForcedReconnectEndsTheConnection(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, "")
@@ -756,6 +791,40 @@ no_auth_user: "services"
 		t.Errorf("the connection is lost: %v", err)
 	default:
 	}
+}
+
+func TestNATSAHostWithoutRolesNeedsNoRightToThem(t *testing.T) {
+	t.Parallel()
+	under := rights("full")
+	role, heartbeat := liveSubjects(t, under)
+	own := mySession + "." + under.Context
+	r := newLiveRig(t, fmt.Sprintf(`authorization { users = [
+  { user: "services", password: "open" }
+  { user: "someone", password: "secret", permissions: { publish: "envoy.catchup.v1.>", subscribe: [%q, %q] } }
+] }
+no_auth_user: "services"
+`, "envoy.live.session."+own, "_INBOX_envoy.session."+own+".catchup.>"))
+	r.serve(t)
+	cfg := r.config(t)
+	cfg.Servers = []string{withLogin(r.url)}
+	if _, err := liveTry(t, cfg, under); err == nil || !strings.Contains(err.Error(), "subscriptions") {
+		t.Fatalf("with roles the dial ends with %v, want that NATS does not take the subscriptions", err)
+	}
+
+	cfg.NoRoles = true
+	end := liveDial(t, cfg, under)
+	r.publish(t, "envoy.live.session."+own, nil, "a push")
+	if got := testwait.Receive(t, "a push", end.pushes); got != "a push" {
+		t.Errorf("the session is pushed %q, want a push", got)
+	}
+	if _, err := end.Send(role, nil, []byte("refused"), liveID()); err == nil {
+		t.Error("a role call is taken, although its answer could not come")
+	}
+	id := liveID()
+	pending := liveSend(t, end, heartbeat, "asked", id)
+	testwait.Receive(t, "the heartbeat", r.asked)
+	r.publish(t, "_INBOX_envoy.session."+own+".catchup."+id, nil, "answered")
+	liveWant(t, "the answer of the read service", pending, "answered")
 }
 
 func TestNATSTheServerHasTheSubscriptionsWhenTheDialReturns(t *testing.T) {

@@ -2,6 +2,8 @@ import { isStepRole, type LegionStepRole } from "@legion/contracts";
 import { holdSecret } from "@legion/contracts/held-secrets";
 import { readSecretFile } from "@legion/envoy-client/secret-file";
 
+export { launcherRunsProcess } from "@legion/pi-shared/launcher-process";
+
 export type LegionSessionKind =
   | { kind: "controller" }
   | { kind: "root-architect"; tree: string }

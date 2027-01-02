@@ -1,3 +1,4 @@
+import type { Artifact, ArtifactApproval } from "@legion/contracts";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import {
   Button,
@@ -27,7 +28,6 @@ import {
 } from "../../api/client";
 import { artifactReviewsQuery } from "../../api/queries";
 import { readWithinBound } from "../../api/read-bound";
-import type { Artifact, ArtifactApproval } from "../../api/types";
 import { pressOfWrite, useFocusLossOwner, type WritePress } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
@@ -36,6 +36,7 @@ import { PagePalette, usePageWords, useTooltips } from "../../components/tooltip
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { focusIsLoose } from "../../lib/roving";
 import { pageFailedText, textPrimaryOnSurface } from "../../theme/classes";
 import {
   dangerText,
@@ -52,7 +53,6 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { documentSourceOf } from "../refs/text-references";
 import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
-import { focusIsLoose } from "../shell/roving";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { doubtedNote, endedWithoutVerdict, writeFailure } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
@@ -109,7 +109,11 @@ const ON_PAGE = {
   review: pageInkText,
 } as const;
 
-const TONES: Readonly<Record<string, StatedTone>> = {
+type RequestedApproval = ArtifactApproval & {
+  readonly state: Exclude<ArtifactApproval["state"], "draft">;
+};
+
+const TONES: Readonly<Record<RequestedApproval["state"], StatedTone>> = {
   approved: "success",
   awaiting: "waiting",
   changes_requested: "refused",
@@ -131,7 +135,7 @@ export const APPROVAL_NOT_REQUESTED_LABEL = "Not requested";
 
 export function approvalRequested(
   approval: ArtifactApproval | null | undefined
-): approval is ArtifactApproval {
+): approval is RequestedApproval {
   return approval != null && approval.state !== "draft";
 }
 
@@ -195,7 +199,7 @@ export function ApprovalText({
         <ChipText
           label={label ?? page?.CONTROL_LABELS.not_requested ?? APPROVAL_NOT_REQUESTED_LABEL}
           size={size}
-          tone={TONES[state] ?? "draft"}
+          tone={state === "draft" ? state : TONES[state]}
           wrap={wrap}
         />
       </PagePalette>

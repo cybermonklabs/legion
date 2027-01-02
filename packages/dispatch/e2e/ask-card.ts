@@ -1,6 +1,5 @@
+import type { Actor, Ask, AskOption, AskUrgency } from "@legion/contracts";
 import { expect, type Locator, type Page, test } from "@playwright/test";
-
-import type { Actor, Ask, AskOption } from "../web/src/api/types";
 import { type FakeSession, getSentMessages } from "./agents";
 import {
   createAsk,
@@ -111,7 +110,7 @@ export async function seedSurface(
     options?: readonly AskOption[];
     question?: string;
     title?: string;
-    urgency?: string;
+    urgency?: AskUrgency;
   } = {}
 ): Promise<Seeded> {
   const stamped =

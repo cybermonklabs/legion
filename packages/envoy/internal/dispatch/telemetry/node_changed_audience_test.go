@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -214,6 +215,7 @@ func refreshedTables(t *testing.T, store *telemetrytest.Store, refreshes []strin
 var unreachableStores = map[string]string{
 	"issue_blocker_wait_rows":    "it holds an issue's waits on the issues its blocked_by names, and NAPRIV-1's names none",
 	"issue_blocked_by_edge_rows": "it holds the edges of an issue's blocked_by and of its pull requests' waits, and NAPRIV-1 has neither",
+	"issue_ci_parts":             "it holds the parts of an issue whose CI rows pass the CI refresh's run budget of 1,500,000, and NAPRIV-1 has no CI row",
 }
 
 // The conversation tree's events of a private project's issue reach no view legion_reader reads,
@@ -333,7 +335,7 @@ func TestTheConversationTreesEventsOfAPrivateProjectReachNoViewLegionReaderReads
 		t.Fatalf("UNKNOWN: no table the refreshes alone write, of %v, holds a row of NAPRIV-1 after them, so the search cannot see a stored view show one", snapshots)
 	}
 	t.Logf("after the refreshes %s, the admin reads rows of NAPRIV-1 in %s", strings.Join(refreshes, " "), strings.Join(holding, " "))
-	matched := func(login telemetry.Login, table, id, where string) string {
+	matched := func(login eventstoreaccess.Login, table, id, where string) string {
 		t.Helper()
 		return store.Query(t, login, "SELECT arrayStringConcat(arraySort(groupUniqArray(toString(id))), ',') FROM (SELECT "+id+
 			" AS id, formatRowNoNewline('TSV', *) AS row FROM events."+table+") WHERE "+where)

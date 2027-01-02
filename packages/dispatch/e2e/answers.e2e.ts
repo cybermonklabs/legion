@@ -6,6 +6,7 @@ import {
   createIssue,
   createProject,
   editArtifact,
+  editAsk,
   getArtifactText,
   getAsk,
   getIssue,
@@ -32,6 +33,8 @@ import {
 import { drawnIds } from "./inbox-view";
 import { showLoadedRow } from "./inbox-window";
 import { onBody } from "./keyboard-issue";
+import { ONE_PIXEL_PNG } from "./one-pixel-png";
+import { expectClearPresses } from "./press-areas";
 import { answeredReplyPreview } from "./reference-surfaces";
 import { safariPress } from "./safari-press";
 import { navigateInApp } from "./sends";
@@ -157,6 +160,117 @@ test("a row Change answer puts the focus on the form it opens", async ({ page })
   const first = card.getByRole("radio", { name: "Ship", exact: true });
   await expect(card.getByRole("radio", { name: "Hold", exact: true })).toBeChecked();
   await expect.poll(() => focusLabel(first, "Ship")).toBe("Ship");
+});
+
+// SLOW(>=2s): Open the same answered card twice, once for each kind of press.
+test("the card's own Change answer puts the focus on the form it opens, by key and by mouse, and Cancel gives it back", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Changeable answer" });
+  const ask = await createAsk(issue.key, { options: shipOrHold, question: "Ship it?" }, session);
+  await answerAsk(ask.id, { expected_edited_at: null, selected: ["Hold"] });
+
+  await openAnswered(page, ask.id);
+  const card = answerCard(page, ask.id);
+  const change = card.locator("[data-ask-result] [data-ask-change-answer]");
+  const first = card.getByRole("radio", { name: "Ship", exact: true });
+  for (const press of ["key", "mouse"] as const) {
+    await expect(change, `${press}: the band's Change answer`).toBeVisible();
+    await expect(card.getByRole("button", { name: "Save answer" })).toHaveCount(0);
+    if (press === "key") {
+      await change.focus();
+      await expect(change).toBeFocused();
+      await page.keyboard.press("Enter");
+    } else {
+      await change.click();
+    }
+
+    await expect(card.getByRole("radio", { name: "Hold", exact: true })).toBeChecked();
+    await expect
+      .poll(() => focusLabel(first, "Ship"), { message: `${press}: the focus after the press` })
+      .toBe("Ship");
+    const cancel = card.getByRole("button", { exact: true, name: "Cancel" });
+    if (press === "key") {
+      await cancel.focus();
+      await page.keyboard.press("Enter");
+    } else {
+      await cancel.click();
+    }
+    await expect(change, `${press}: Cancel gives the focus back to Change answer`).toBeFocused();
+  }
+});
+
+for (const width of [1280, 390]) {
+  // SLOW(>=2s): Seed an answered ask, then walk its card by Tab.
+  test(`at ${width} px a link in the chosen label is one link and one Tab stop, in the headline`, async ({
+    page,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Linked choice" });
+    const label = "[Read rollout plan](https://example.com/rollout-plan)";
+    const ask = await createAsk(
+      issue.key,
+      {
+        options: [{ description: "Follow the plan.", label }, { label: "Wait" }],
+        question: "Which path?",
+      },
+      session
+    );
+    await answerAsk(ask.id, { expected_edited_at: null, selected: [label] });
+    await page.setViewportSize({ height: width === 390 ? 844 : 900, width });
+
+    await openAnswered(page, ask.id);
+    const card = answerCard(page, ask.id);
+    const headline = card.locator("[data-ask-result-headline]");
+    await expect(headline).toHaveText("You chose Read rollout plan");
+    const link = card.getByRole("link", { name: "Read rollout plan", exact: true });
+    await expect(link).toHaveCount(1);
+    await expect(
+      headline.getByRole("link", { name: "Read rollout plan", exact: true })
+    ).toHaveCount(1);
+    await expect(link).toHaveAttribute("href", "https://example.com/rollout-plan");
+
+    await link.focus();
+    await page.keyboard.press("Tab");
+    await expect(card.locator("[data-ask-result] [data-ask-change-answer]")).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(card.getByRole("button", { name: "Agree", exact: true })).toBeFocused();
+  });
+}
+
+// SLOW(>=2s): Seed an answered ask, then open its card in Done.
+test("a chosen label that is only a picture stands once, in the headline, which reads You chose and the picture's words", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Picture choice" });
+  const label = `![Deploy the canary](data:image/png;base64,${ONE_PIXEL_PNG})`;
+  const ask = await createAsk(
+    issue.key,
+    { options: [{ label }, { label: "Wait" }], question: "Which path?" },
+    session
+  );
+  await answerAsk(ask.id, { expected_edited_at: null, selected: [label] });
+
+  await openAnswered(page, ask.id);
+  const card = answerCard(page, ask.id);
+  const headline = card.locator("[data-ask-result-headline]");
+  await expect(headline.getByRole("img", { name: "Deploy the canary", exact: true })).toHaveCount(
+    1
+  );
+  await expect(card.getByRole("img", { name: "Deploy the canary", exact: true })).toHaveCount(1);
+  const read = await headline.evaluate((root) => {
+    const parts: string[] = [];
+    const walk = (node: Node) => {
+      if (node.nodeType === Node.TEXT_NODE) parts.push(node.textContent ?? "");
+      else if (node instanceof HTMLImageElement) parts.push(` ${node.alt} `);
+      else for (const child of node.childNodes) walk(child);
+    };
+    walk(root);
+    return parts.join("").replace(/\s+/g, " ").trim();
+  });
+  expect(read, "the headline's words with its picture named").toBe("You chose Deploy the canary");
 });
 
 // SLOW(>=2s): Hold the ask's thread read across a Safari-shaped press. In Done the row itself
@@ -327,7 +441,7 @@ test("Done lists a person's answers and replies, opens each ask, and changes an 
 
   const listed = await listMyAnswers();
   expect(listed.total).toBe(3);
-  expect((listed.rows ?? []).map((row) => [row.kind, row.ask_id, row.ref])).toEqual([
+  expect((listed.items ?? []).map((row) => [row.kind, row.ask_id, row.ref])).toEqual([
     ["answer", changed.id, `/issues/${changedIssue.key}/asks/${changed.id}`],
     ["answer", anchored.id, `/issues/${anchoredIssue.key}/asks/${anchored.id}`],
     ["reply", replied.id, `/issues/${repliedIssue.key}/asks/${replied.id}`],
@@ -357,7 +471,7 @@ test("Done lists a person's answers and replies, opens each ask, and changes an 
       );
       await selectRow(page, id);
       await expect(
-        inboxPane(page).locator("[data-ask-card-head] [data-ask-more-menu] [data-inbox-owner]")
+        inboxPane(page).locator("[data-ask-card-head] [data-inbox-owner]")
       ).toHaveAttribute("href", `/issues/${issue.key}/asks/${id}`);
       await expect(row).toContainText(issue.title);
       await expect(row).toContainText(question);
@@ -417,10 +531,13 @@ test("Done lists a person's answers and replies, opens each ask, and changes an 
     await expect(entries.nth(0)).toContainText("Hold");
     await expect(entries.nth(0)).not.toContainText("Changed since");
     await expect(entries.nth(1)).toContainText("Changed since");
-    await expect(card.locator('[data-ask-result="answered"]')).toContainText("You answered");
-    await expect(card.locator('ul[aria-label="Options"] li[data-selected="true"]')).toContainText(
-      "Hold"
-    );
+    await expect(card.locator('[data-ask-result="answered"]')).toContainText("You chose Hold");
+    await expect(
+      card.getByRole("list", { name: "Not chosen" }).locator("[data-ask-option-label]")
+    ).toHaveText(["Ship"]);
+    await expect(card.getByRole("list", { name: "Options" })).toHaveCount(0);
+    await expect(card.getByRole("img", { name: "Selected" })).toHaveCount(0);
+    await expect(card.locator("[data-ask-option-label]")).toHaveText(["Ship"]);
     await card.getByText("Show 1 earlier answer").click();
     await expect(card).toContainText("Freeze after the run.");
 
@@ -440,7 +557,7 @@ test("Done lists a person's answers and replies, opens each ask, and changes an 
     await alice.close();
   }
 
-  expect((await listMyAnswers({}, { login: "bob" })).rows).toEqual([]);
+  expect((await listMyAnswers({}, { login: "bob" })).items).toEqual([]);
   const bob = await asUser(browser, "bob");
   try {
     const page = await bob.newPage();
@@ -526,7 +643,9 @@ test("on a touch screen 1280 px wide, a tap on the lower edge of Show 1 earlier 
     if (above === null || below === null) throw new Error("a control of the record is not drawn");
     const x = below.x + below.width / 2;
     await page.touchscreen.tap(x, above.y + above.height - 1);
-    await expect(turn.locator("details[open]")).toContainText("Ship");
+    const history = turn.locator('[data-ask-history="answers"]');
+    await expect(history).toBeVisible();
+    await expect(history).toContainText("Ship");
     await expect(change).toBeVisible();
 
     const moved = await change.boundingBox();
@@ -537,6 +656,78 @@ test("on a touch screen 1280 px wide, a tap on the lower edge of Show 1 earlier 
     await context.close();
   }
 });
+
+for (const [width, height] of [
+  [1280, 28],
+  [820, 28],
+  [390, 36],
+] as const) {
+  // SLOW(>=2s): two questions reworded and one answered twice, then their folds on two pages.
+  test(`by touch at ${width} px the folds of a question's earlier wordings and answers are ${height} px high and take a press of 44 px over nothing`, async ({
+    browser,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Reworded questions" });
+    const ask = async (question: string) => {
+      const made = await createAsk(issue.key, { options: shipOrHold, question: "Ship?" }, session);
+      return editAsk(made.id, { question }, session);
+    };
+    const open = await ask("Ship it this week?");
+    await createComment(
+      issue.key,
+      { body: `See dispatch://${issue.key}/ask/${open.id}.` },
+      session
+    );
+    const changed = await ask("Ship it tonight?");
+    const first = await answerAsk(changed.id, {
+      expected_edited_at: changed.edited_at,
+      selected: ["Ship"],
+    });
+    if (first.answer === null) throw new Error("the first answer is not in its write's response");
+    await answerAsk(changed.id, {
+      expected_answer_at: first.answer.at,
+      expected_edited_at: changed.edited_at,
+      selected: ["Hold"],
+    });
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 900, width },
+    });
+    try {
+      const page = await context.newPage();
+      const wordings = "Show 1 previous version";
+      const readFolds = async (card: Locator, path: string, words: readonly string[]) => {
+        const folds = card.getByRole("button", {
+          name: /^Show 1 (previous version|earlier answer)$/,
+        });
+        for (const turned of ["none", "90deg"]) {
+          await expect(folds, `the folds of ${path}`).toHaveText([...words]);
+          const where = `on ${path} at ${width} px, turned ${turned}`;
+          for (const fold of await folds.all()) {
+            await expect(fold.locator("svg"), where).toHaveCSS("rotate", turned);
+            expect((await fold.boundingBox())?.height, where).toBeCloseTo(height, 1);
+          }
+          await expectClearPresses(folds, where);
+          await expect(card.locator("[data-ask-history]")).toHaveCount(
+            turned === "none" ? 0 : words.length
+          );
+          if (turned === "none") for (const fold of await folds.all()) await fold.tap();
+        }
+      };
+      await page.goto("/");
+      await selectRow(page, open.id);
+      const card = inboxPane(page).getByTestId(`ask-${open.id}`);
+      await expect(card.getByRole("button", { name: "Referenced by (1)" })).toBeVisible();
+      await readFolds(card, "the Inbox", [wordings]);
+      await page.goto(`/issues/${issue.key}/conversation`);
+      const turn = page.locator(`[data-turn="ask:${changed.id}"]`);
+      await expect(turn.getByRole("button", { exact: true, name: "Change answer" })).toBeVisible();
+      await readFolds(turn, "the Conversation", [wordings, "Show 1 earlier answer"]);
+    } finally {
+      await context.close();
+    }
+  });
+}
 
 test("changing a decision block's answer rewrites the block in the document", async ({
   browser,

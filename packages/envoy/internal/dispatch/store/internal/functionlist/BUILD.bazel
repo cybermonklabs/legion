@@ -2,9 +2,15 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "functionlist",
-    srcs = ["functions.go"],
+    srcs = [
+        "advisory_lockers_testhooks.go",
+        "functions.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/internal/functionlist",
-    visibility = ["//packages/envoy/internal/dispatch/store:__subpackages__"],
+    visibility = [
+        "//dispatch/internal/store:__subpackages__",
+        "//packages/envoy/internal/dispatch/store:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/store/internal/sqlclass",
         "//packages/envoy/internal/pgmigrate",

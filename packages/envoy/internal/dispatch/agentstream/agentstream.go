@@ -27,7 +27,7 @@ type Source interface {
 	Subscribe(sessionID string, deliver func(Frame)) (stop func(), err error)
 	Replay(ctx context.Context, sessionID string) (Frame, error)
 	History(ctx context.Context, sessionID, before string) (Frame, error)
-	Interrupt(send, reply context.Context, sessionID, turnID string) (Frame, error)
+	Interrupt(send, reply context.Context, sessionID, turnID, writer string) (Frame, error)
 	Watch(sessionID string) error
 	Disconnected(sessionID string) <-chan struct{}
 }
@@ -37,7 +37,7 @@ var ErrNoResponder = errors.New("agent stream: no responder on the session's con
 // ErrConnecting: the request ended while the session was still being connected to.
 var ErrConnecting = errors.New("agent stream: still connecting to the session")
 
-var ErrNoAnswer = errors.New("agent stream: no interrupt answer before the deadline")
+var ErrNoAnswer = errors.New("agent stream: no answer before the deadline")
 
 func ValidTurnID(turnID string) bool {
 	return turnID != "" && utf8.RuneCountInString(turnID) <= contracts.AgentStreamTurnIDChars
@@ -122,6 +122,7 @@ func (n *NATS) Disconnected(string) <-chan struct{} {
 }
 
 func (n *NATS) Subscribe(sessionID string, deliver func(Frame)) (func(), error) {
+	// arch: receives id=agent-dispatch-stream-frames at="Dispatch server"
 	subscription, err := n.conn.Subscribe(contracts.AgentStreamFramesSubject(sessionID), func(message *nats.Msg) {
 		frame := make(Frame, len(message.Data))
 		copy(frame, message.Data)
@@ -195,7 +196,7 @@ func (n *NATS) controlReply(ctx context.Context, sessionID string, body []byte, 
 	}
 }
 
-func (n *NATS) Interrupt(send, reply context.Context, sessionID, turnID string) (Frame, error) {
+func (n *NATS) Interrupt(send, reply context.Context, sessionID, turnID, _ string) (Frame, error) {
 	body, err := interruptOrder(turnID)
 	if err != nil {
 		return nil, err
@@ -253,6 +254,7 @@ func (n *NATS) sendOrder(send context.Context, sessionID, reply string, body []b
 		stop()
 		return nil, nil, err
 	}
+	// arch: sends id=dispatch-agent-stream-control in="Dispatch server" to="Agents (their plugins and worker shim)" via="NATS (Core)" crosses="Agent history requests, action controls, and replies" direction="two-way" when="ENVOY_NATS_URL or envoy.natsUrls on the agent"
 	if err := n.conn.PublishRequest(contracts.AgentStreamControlSubject(sessionID), reply, body); err != nil {
 		stop()
 		return nil, nil, err

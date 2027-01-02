@@ -84,7 +84,7 @@ const PICTURED = "11111111-1111-4111-8111-111111111111";
 const UPLOAD = "POST /api/v2/issues/{key}/artifacts";
 
 const ANSWERS: Readonly<Record<string, (body: string) => Response>> = {
-  "GET /api/v1/whoami": () => Response.json(WHOAMI_NO_CUT),
+  "GET /api/v2/me": () => Response.json(WHOAMI_NO_CUT),
   "GET /api/v2/issues/DSP-1": () =>
     Response.json(
       routeAnswer("GET /api/v2/issues/{key}", {
@@ -110,9 +110,9 @@ const ANSWERS: Readonly<Record<string, (body: string) => Response>> = {
       status: 201,
     });
   },
-  "POST /api/v1/artifacts/doc-spec/edits": () =>
+  "POST /api/v2/artifacts/doc-spec/edits": () =>
     Response.json(
-      routeAnswer("POST /api/v1/artifacts/{id}/edits", { applied: 1, version: { number: 2 } })
+      routeAnswer("POST /api/v2/artifacts/{id}/edits", { applied: 1, version: { number: 2 } })
     ),
   [`GET /api/v1/messages/${PICTURED}`]: () =>
     Response.json({
@@ -301,7 +301,7 @@ describe("with no host, on a device sign-in", () => {
 
   test.each([
     { name: "artifact", argv: UPLOAD_ARGV, write: "/api/v2/issues/DSP-1/artifacts" },
-    { name: "doc-edit", argv: EDIT_ARGV, write: "/api/v1/artifacts/doc-spec/edits" },
+    { name: "doc-edit", argv: EDIT_ARGV, write: "/api/v2/artifacts/doc-spec/edits" },
   ])("dispatch $name writes as the timer's session, naming no host", async ({ argv, write }) => {
     const actorOf = (ran: Ran): { id: string; origin: Record<string, unknown> } => {
       const sent = ran.sent.find(({ method, path }) => method === "POST" && path === write);

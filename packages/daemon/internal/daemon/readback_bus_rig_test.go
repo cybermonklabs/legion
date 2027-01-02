@@ -300,6 +300,33 @@ func dispatchHandled(t *testing.T, js jetstream.JetStream, project string, seq u
 	})
 }
 
+// dispatchAcknowledged waits until the Dispatch reader acknowledges the message that publish sends.
+// It does not wait for earlier messages: the reader returns an event of a busy issue with a growing delay.
+func dispatchAcknowledged(t *testing.T, js jetstream.JetStream, project string, publish func() uint64) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	reader := "legion-go-" + project + "-dispatch"
+	answers, err := js.Conn().SubscribeSync("$JS.ACK.ENVOY_NOTIFICATIONS." + reader + ".>")
+	if err != nil {
+		t.Fatalf("watch the acknowledgements of %s: %v", reader, err)
+	}
+	defer func() { _ = answers.Unsubscribe() }()
+	if err := js.Conn().FlushWithContext(ctx); err != nil {
+		t.Fatalf("watch the acknowledgements of %s: %v", reader, err)
+	}
+	seq := strconv.FormatUint(publish(), 10)
+	for {
+		answer, err := answers.NextMsgWithContext(ctx)
+		if err != nil {
+			t.Fatalf("%s did not acknowledge stream message %s: %v", reader, seq, err)
+		}
+		// $JS.ACK.<stream>.<reader>.<delivery count>.<stream sequence>.<consumer sequence>.<time>.<pending>
+		if tokens := strings.Split(answer.Subject, "."); len(tokens) == 9 && tokens[5] == seq && string(answer.Data) == "+ACK" {
+			return
+		}
+	}
+}
+
 func (r *busRig) processed(id int64) bool {
 	r.t.Helper()
 	return r.processedAs("dispatch", intake.DispatchEventID(id))
@@ -405,12 +432,16 @@ func (r *busRig) notStoredLines(subject string, id int64) []map[string]any {
 	return r.lines(intake.DispatchEventNotStoredLine, map[string]any{"subject": subject, "event_id": fmt.Sprintf("dispatch-%d", id)})
 }
 
-func (r *busRig) assertOneNotStoredWarning(subject string, id int64) {
+func (r *busRig) assertOneNotStoredWarning(subject string, id int64) map[string]any {
 	r.t.Helper()
 	got := r.notStoredLines(subject, id)
 	if len(got) != 1 || got[0]["level"] != "WARN" {
 		r.t.Fatalf("lines %q naming subject %s and event_id dispatch-%d = %v, want exactly one at WARN", intake.DispatchEventNotStoredLine, subject, id, got)
 	}
+	if _, named := got[0]["project"]; !named {
+		r.t.Fatalf("the line %q naming subject %s and event_id dispatch-%d = %v, want a project field, empty for an issue", intake.DispatchEventNotStoredLine, subject, id, got[0])
+	}
+	return got[0]
 }
 
 var (

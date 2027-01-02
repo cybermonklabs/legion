@@ -14,12 +14,8 @@ var _ = apitest.AddRows(sightBlindExempt, "sightBlindExempt", map[string]string{
 
 var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []string{
 	"DELETE /api/v2/me/push-subscriptions/{id}",
-	"GET /api/v2/dashboard-builds",
 	"GET /api/v2/events",
 	"GET /api/v2/events: a page above an id, newest first",
-	"GET /api/v2/limit-set",
-	"GET /api/v2/me/push",
 	"GET /api/v2/request-keys/{key}/received",
-	"GET /api/v2/server-processes",
 	"POST /api/v2/me/push-subscriptions",
 })

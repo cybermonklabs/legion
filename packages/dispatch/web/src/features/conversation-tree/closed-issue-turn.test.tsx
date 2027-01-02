@@ -566,6 +566,25 @@ test("a line that a person leaves in one tab is not sent by the other tab while 
   });
 });
 
+test("a line typed in one tab is sent by the other tab as soon as the first says that it left the line", async () => {
+  await onIssue([line()], async ({ grant, out }) => {
+    const first = openTab(true);
+    first.type(MORE);
+    openTab(true);
+    await grant();
+    await tick(20_000);
+    expect(out, "the line was sent in the pause of its last letter").toHaveLength(0);
+    const marked = readLines(READER, KEY).map((each) =>
+      each.typed === undefined ? each : { ...each, typed: { ...each.typed, left: true as const } }
+    );
+    first.close();
+    keepLines(READER, KEY, marked);
+    hearStorage();
+    await tick(AFTER_ANSWER_MS);
+    expect(out.map(({ words }) => words)).toEqual([MORE]);
+  });
+});
+
 test("a line that stands after another is sent in the same turn", async () => {
   const after = line({ after: bait.key });
   await onIssue([bait, after], async ({ answerAll, grant, isFree, out }) => {
@@ -643,7 +662,8 @@ test("a line that another tab sent before it went away is sent again under the s
   await onIssue([line({ text: "" })], async ({ answerAll, grant, out }) => {
     openTab(true);
     await grant();
-    keepLines(READER, KEY, [line({ create })]);
+    const typed = { at: Date.now() - NEW_POST_PAUSE_MS, by: "gone-tab" };
+    keepLines(READER, KEY, [line({ create, typed })]);
     hearStorage();
     await answerAll();
     await tick(AFTER_ANSWER_MS);
@@ -655,11 +675,12 @@ test("a page asks for one turn at a time, however much is typed while it waits",
   await onIssue([bait, line({ text: "" })], async ({ requested }) => {
     const tab = openTab(true);
     await tick(0);
-    const before = requested.length;
+    const turns = () => requested.filter((name) => name === LOCK);
+    const before = turns().length;
     for (let typed = 1; typed <= WORDS.length; typed += 1) tab.type(WORDS.slice(0, typed));
     await tick(0);
     expect(before, "the other tab's turn and this page's").toBe(2);
-    expect(requested).toHaveLength(before);
+    expect(turns()).toHaveLength(before);
   });
 });
 

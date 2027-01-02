@@ -6,14 +6,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
+	"github.com/sjawhar/envoy/dispatchsettings"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 const dispatchMergeWindowPort = 8780
@@ -35,7 +34,7 @@ func refuseDispatchMergeWindowRepos(repos []string, image string) error {
 		return core.InputErrorf("mergeWindowRepos", "mergeWindowRepos requires mergeWindowImage to run the merge window's conflict worker")
 	}
 	for i, repo := range repos {
-		if err := conflicts.CheckRepo(strings.ToLower(repo)); err != nil {
+		if err := dispatchsettings.CheckRepo(strings.ToLower(repo)); err != nil {
 			return core.InputErrorf("mergeWindowRepos", "mergeWindowRepos[%d] %q: %v", i, repo, err)
 		}
 	}
@@ -67,31 +66,6 @@ func dispatchMergeWindowQueueCaps(caps map[string]int) string {
 	return strings.Join(entries, ",")
 }
 
-func refuseDispatchMergeWindowRunningHolderLimits(limits map[string]string, repos []string) error {
-	named := map[string]bool{}
-	for _, repo := range slices.Sorted(maps.Keys(limits)) {
-		lower := strings.ToLower(repo)
-		limit, err := time.ParseDuration(strings.TrimSpace(limits[repo]))
-		switch {
-		case !slices.ContainsFunc(repos, func(r string) bool { return strings.ToLower(r) == lower }):
-			return core.InputErrorf("mergeWindowRunningHolderLimits", "mergeWindowRunningHolderLimits[%q]: %s is not a repository mergeWindowRepos names", repo, repo)
-		case err != nil || limit < time.Minute:
-			return core.InputErrorf("mergeWindowRunningHolderLimits", "mergeWindowRunningHolderLimits[%q] must be a Go duration of at least 1m", repo)
-		case named[lower]:
-			return core.InputErrorf("mergeWindowRunningHolderLimits", "mergeWindowRunningHolderLimits names %s twice", lower)
-		}
-		named[lower] = true
-	}
-	return nil
-}
-
-func dispatchMergeWindowRunningHolderLimits(limits map[string]string) string {
-	entries := make([]string, 0, len(limits))
-	for _, repo := range slices.Sorted(maps.Keys(limits)) {
-		entries = append(entries, repo+"="+strings.TrimSpace(limits[repo]))
-	}
-	return strings.Join(entries, ",")
-}
 func refuseDispatchMergeBotModes(modes map[string]string, repos []string) error {
 	named := map[string]bool{}
 	for _, repo := range slices.Sorted(maps.Keys(modes)) {

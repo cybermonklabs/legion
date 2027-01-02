@@ -1,25 +1,24 @@
-import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
-import { type QueryKey, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useMemo, useState } from "react";
-import { useLocation } from "react-router-dom";
-
-import { api } from "../../api/client";
-import { readAfterOwnEdit } from "../../api/corrected-post";
-import { issueAsksQuery, issueCommentsKey, userStateQuery } from "../../api/queries";
-import { useFailedRead } from "../../api/query-client";
-import { useReadAfterGap } from "../../api/read-after-gap";
-import { sameRead } from "../../api/read-purpose";
 import type {
   Actor,
   Anchor,
-  Artifact,
   Ask,
   Comment,
   CommentWithTrees,
   DecisionEntry,
   DispatchEvent,
   DisplayTree,
-} from "../../api/types";
+} from "@legion/contracts";
+import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
+import { type QueryKey, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useMemo, useState } from "react";
+import { useLocation } from "react-router-dom";
+import { api } from "../../api/client";
+import { readAfterOwnEdit } from "../../api/corrected-post";
+import { issueAsksQuery, issueCommentsKey, userStateQuery } from "../../api/queries";
+import { useFailedRead } from "../../api/query-client";
+import { useReadAfterGap } from "../../api/read-after-gap";
+import { sameRead } from "../../api/read-purpose";
+import type { ShownArtifact } from "../../api/read-shapes";
 import { commentWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
 import { shownEvents } from "../activity/activity-model";
@@ -41,7 +40,7 @@ import { useIssuePageChoice } from "../issue-page/choice";
 import { marginlessThreads, parseIssuePath, parseProjectPath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { usePageReadsPending } from "../refs/reference-reads-together";
-import { commentQuery, messageQuery, useNewIssuePageFreshness } from "../refs/reference-target";
+import { commentQuery, useNewIssuePageFreshness } from "../refs/reference-target";
 import { heldMarginReply } from "./margin-context";
 import { type MarginAsksRead, useAnsweredAsks } from "./useAnsweredAsks";
 import { type CommentAction, useCommentActionQueue } from "./useCommentActionQueue";
@@ -117,7 +116,7 @@ export interface MarkPlacement {
 }
 
 export type ThreadComment = Omit<CommentWithTrees, "mentions" | "deliveries"> &
-  Partial<Pick<CommentWithTrees, "mentions">>;
+  Partial<Pick<CommentWithTrees, "mentions" | "deliveries">>;
 
 export interface Thread {
   anchor: Anchor | null;
@@ -389,7 +388,7 @@ async function readIssueMarginComments(
 export function useMarginItems(
   owner: MarginOwner | undefined,
   tab: MarginTab,
-  visibleArtifact: Artifact | undefined,
+  visibleArtifact: ShownArtifact | undefined,
   markPlacements: ReadonlyMap<string, MarkPlacement>,
   blockPlacements: ReadonlyMap<string, MarkPlacement>,
   blockFilterId: string | undefined,
@@ -469,17 +468,6 @@ export function useMarginItems(
   );
   usePageReadsPending(owner !== undefined && answeredAsks.pending);
   const pinnedMarkers = useMemo(() => pinnedConversations(dismissed), [dismissed]);
-  const pinnedMessageIds = useMemo(
-    () => pinnedMarkers.filter((marker) => marker.kind === "message").map((marker) => marker.id),
-    [pinnedMarkers]
-  );
-  const pinnedMessageReads = useQueries({
-    queries:
-      issueKey !== undefined && tab === "pinned"
-        ? pinnedMessageIds.map((id) => messageQuery(issueKey, id))
-        : [],
-    combine: (reads) => reads.map(({ data }) => data),
-  });
   const scopedComments = useMemo(
     () => new Map((comments.data ?? []).map((comment) => [comment.id, comment])),
     [comments.data]
@@ -502,9 +490,7 @@ export function useMarginItems(
             ? [answeredAsks.allReadKey(id) ?? pinnedAsksKey]
             : kind === "comment"
               ? [scopedComments.has(id) ? commentsQueryKey : commentQuery(id).queryKey]
-              : kind === "message"
-                ? [messageQuery(issueKey, id).queryKey]
-                : []
+              : []
         )
       : []
   );
@@ -521,29 +507,19 @@ export function useMarginItems(
         pinnedComments.set(comment.id, comment);
       }
     }
-    const messages = new Map(
-      pinnedMessageReads.flatMap((read) =>
-        read === undefined ? [] : [[read.message.id, read] as const]
-      )
-    );
     return pinnedMarkers.flatMap<PinnedConversationCard>(({ id, kind }) => {
       const item = conversationItemId(kind, id);
-      const record =
-        kind === "ask"
-          ? asks.get(id)
-          : kind === "comment"
-            ? (scopedComments.get(id) ?? pinnedComments.get(id))
-            : messages.get(id);
+      const row =
+        kind === "ask" ? asks.get(id) : (scopedComments.get(id) ?? pinnedComments.get(id));
       const read = reads.get(item) ?? "answered";
       if (read !== "answered") {
-        return record === undefined
+        return row === undefined
           ? []
           : [{ id: item, kind, reading: read === "reading", recordId: id, words: undefined }];
       }
-      if (record === undefined) {
+      if (row === undefined) {
         return [];
       }
-      const row = "message" in record ? record.message : record;
       const post = "question" in row ? undefined : row;
       return [
         {
@@ -569,7 +545,6 @@ export function useMarginItems(
     issueKey,
     pinnedCommentReads,
     pinnedMarkers,
-    pinnedMessageReads,
     readsWords,
     scopedComments,
     sourceReads,

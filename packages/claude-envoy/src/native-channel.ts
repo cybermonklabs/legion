@@ -20,8 +20,9 @@ import type {
 } from "@legion/envoy-client/host/session-mail-host"
 import {
   answeredByListener,
-  changeOfNames,
-  stepOfWishes,
+  linesOfNames,
+  linesOfWishes,
+  type NativeLine,
   unlistedWishes,
 } from "@legion/envoy-client/host/session-mail-news"
 import { createToldSilences } from "@legion/envoy-client/host/session-outage"
@@ -91,6 +92,7 @@ export interface NativeChannelHost {
   ) => SessionMailHarness
   readonly removals: () => NativeRemovalHost
   readonly recordOf: (session: string) => Promise<OpenRecord | undefined>
+  readonly left: (session: string) => Promise<readonly string[]>
   readonly openRelay: (runtime: ClaudeRecordRuntime, link: NativeRelayLink) => Promise<void>
   readonly closeRelay: (link: NativeRelayLink) => Promise<void>
   readonly began: NativeRegistryOptions["began"]
@@ -137,6 +139,20 @@ type FollowChange = Pick<TopicChange, "topic" | "kind">
 const followedIn = (view: RecordView): readonly string[] =>
   savedFollows(view).state?.topics ?? unlistedWishes(view).follow
 
+const appendLines = async (
+  runtime: ClaudeRecordRuntime,
+  lines: readonly NativeLine[],
+): Promise<void> => {
+  if (lines.length === 0) return
+  await runtime.append(
+    lines.map((line) =>
+      line.kind === "follow-change"
+        ? runtime.record(line.kind, line.payload, line.at)
+        : runtime.record(line.kind, line.payload, line.at),
+    ),
+  )
+}
+
 const agrees = (followed: readonly string[], { topic, kind }: FollowChange): boolean =>
   followed.includes(topic) === (kind === "follow")
 
@@ -159,6 +175,7 @@ export interface NativeChannel {
   answeredByListener(topics: readonly string[]): void
   saveFollows(runtime: ClaudeRecordRuntime): Promise<void>
   deliveryModesChanged(): void
+  namesLeft(session: string): Promise<void>
   leave(cleared: { readonly role: string | undefined } | undefined, left: () => void): void
   markStop(relayed: () => StopQueueMark): StopQueueMark
   stopped(
@@ -178,6 +195,12 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
   const unsent = new Map<string, FollowChange>()
   const unsaved = new Map<string, FollowChange>()
   const savedHere = new WeakSet<FollowChange>()
+  const naming = new Map<string, PromiseWithResolvers<void>>()
+  const namingOf = (session: string): PromiseWithResolvers<void> => {
+    const known = naming.get(session) ?? Promise.withResolvers<void>()
+    naming.set(session, known)
+    return known
+  }
   let way: ClaudeSessionWay | undefined
   let mail: NativeMail | undefined
   let relay: NativeRelayLink | undefined
@@ -248,9 +271,9 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       listener: host.listener,
       wasNative: (other) => nativeSessions.has(other),
       clock,
-      began(topics, times) {
+      began(topics) {
         const came = topics.filter((topic) => !isWaiting(topic, "unfollow"))
-        if (came.length > 0) host.began(came, times)
+        if (came.length > 0) host.began(came)
       },
       ended(topics) {
         const left = topics.filter((topic) => !isWaiting(topic, "follow"))
@@ -277,6 +300,16 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
     native.useStream(nativeStreamConnection(sessionId, transport))
     host.tellUntold()
     host.pathMoved()
+  }
+
+  const replacedBefore = async (session: string): Promise<readonly string[]> => {
+    const replaced: string[] = []
+    for (const left of await host.left(session)) {
+      const isReplaced = await native.startsNew?.(left, replaced.at(-1) ?? session)
+      if (isReplaced === false) break
+      replaced.push(left)
+    }
+    return replaced
   }
 
   const startRelay = async (current: ClaudeSessionWay, given: RelayStart) => {
@@ -337,7 +370,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
         log: (_level, text) => log(text),
         recordOf: host.recordOf,
         ...(before === undefined
-          ? {}
+          ? { replacedBefore: () => replacedBefore(sessionId) }
           : { replaces: { session: before.way.transport, roles: before.roles } }),
         signIn: (tokens, servers) => native.signIn(sessionId, tokens, servers),
         presence: (takes) => host.presence(sessionId, takes),
@@ -349,6 +382,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
         startRelay: (given) => startRelay(current, given),
       })
       way = current
+      void current.transport.named.then(namingOf(sessionId).resolve)
       current.started.catch(failed(`session ${sessionId} has no path to Envoy`))
       if (before !== undefined) void current.transport.takenOver.then(before.left)
     },
@@ -388,7 +422,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       if (unsent.size > 0) {
         if ((await takeSaved(current)) === undefined) return
         const changes = [...unsent.values()]
-        if (changes.length > 0) await current.session.change(changes)
+        if (changes.length > 0) await current.session.change(changes, "unless-asked")
         settle(unsent, changes)
       }
       const marked = [...unsaved.values()]
@@ -415,21 +449,16 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
     },
     async saveFollows(runtime) {
       if (unsaved.size === 0) return
+      const asks = { names: host.asked(), askedAt: host.removals().lastAskAt }
       try {
         await runtime.savesSettled()
         const view = await runtime.read()
         const followed = followedIn(view)
         const wishes = [...unsaved.values()].filter((change) => !agrees(followed, change))
         if (wishes.length > 0) {
-          const { step } = stepOfWishes(view, wishes, randomUUID)
-          await runtime.append([
-            step.kind === "follow-change"
-              ? runtime.record(step.kind, step.payload)
-              : runtime.record(step.kind, step.payload),
-          ])
+          await appendLines(runtime, linesOfWishes(view, wishes, randomUUID, asks).lines)
         }
-        const names = changeOfNames(await runtime.read(), host.asked(), [])
-        if (names !== undefined) await runtime.append([runtime.record("follow-change", names)])
+        await appendLines(runtime, linesOfNames(await runtime.read(), asks, []))
       } catch (error) {
         failed("the last change of the followed topics was not saved before the stop")(error)
       }
@@ -439,6 +468,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
         .setDeliveryModes(native.deliveryModes())
         .catch(failed("the session's delivery modes were not told to Envoy"))
     },
+    namesLeft: (session) => namingOf(session).promise,
     leave(cleared, left) {
       const leaving = way
       void leaving?.transport.leave().catch(failed("the session's mail was not put off"))
@@ -462,10 +492,10 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       replaced = { way: leaving, roles, left }
     },
     markStop(relayed) {
+      const ending = way
+      if (ending === undefined) return relayed()
       const current = standing()
       const own = current === undefined ? relayed() : undefined
-      const ending = current?.way ?? way
-      if (ending === undefined) return own ?? relayed()
       const marked: NativeStop = { runtime: ending.runtime, named: Promise.withResolvers() }
       stop = marked
       return {

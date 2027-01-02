@@ -1,12 +1,11 @@
+import type { DecisionEntry } from "@legion/contracts";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
-
 import { referenceTargetsQuery } from "../../api/queries";
-import type { DecisionEntry } from "../../api/types";
 import type { QueryErrorProps } from "../../components/QueryError";
+import { blockStatement } from "../refs/block-reference";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import type { StatementWords } from "./adapters";
-import { blockWords } from "./block-words";
 
 const NO_WORDS: StatementWords = {};
 
@@ -37,11 +36,10 @@ export function useStatementExcerpts(
   const targets = read.data?.targets;
   const statementOf = useMemo(() => {
     const named = new Map((targets ?? []).map((target) => [target.ref, target]));
-    return (reference: string) => {
+    return (reference: string): StatementWords => {
       const target = named.get(reference);
-      return target === undefined || target.gone
-        ? NO_WORDS
-        : { text: blockWords(target.name), text_tree: target.text_tree };
+      if (target === undefined || target.gone) return NO_WORDS;
+      return blockStatement({ text: target.name, text_tree: target.text_tree });
     };
   }, [targets]);
   return {

@@ -22,7 +22,11 @@ const (
 	askLimit       = 2 * time.Second
 	silentLimit    = 200 * time.Millisecond
 	elsewhereLimit = 24 * time.Hour
+	lateHolds      = 5 * time.Minute
 )
+
+// LateAfter is how long after the end of a session's move to the new path its program may still ask for the old one.
+const LateAfter = 30 * time.Minute
 
 // Answer is what the listener goes by for one act. Moved says that the session's record is open or holds a
 // change, so a session that the record does not know, or whose move changed nothing, has it not set. Unread
@@ -32,8 +36,10 @@ const (
 // of the old consumer. HandedOver says that it permits that delete or that the last move ended on the new
 // side: no consumer then tells the listener what the session has read, and the move cannot go back. Word
 // says that the session's program has itself named another path, which the other listeners do not hear.
-// Lack says what is missing where Side is NotKnown. Unanswered is of Ask alone: the store did not answer this read,
-// so it says nothing of a session without a record either.
+// GoesBack says that an open move takes the session back to the old side, which then follows the topics that the
+// session had on the new side. Lack says what is missing where Side is NotKnown, or is NotOld from an earlier read.
+// Unanswered is of Ask alone: the store did not answer this read, so it says nothing of a session without a record
+// either.
 type Answer struct {
 	Side       Side
 	Moved      bool
@@ -43,6 +49,7 @@ type Answer struct {
 	Delete     bool
 	HandedOver bool
 	Word       bool
+	GoesBack   bool
 	Lack       Lack
 	Unanswered bool
 }
@@ -84,6 +91,7 @@ type known struct {
 	last        Side
 	elsewhere   bool
 	heard       time.Time
+	late        time.Time
 	learned, in uint64
 }
 
@@ -93,6 +101,7 @@ type found struct {
 	record          bool
 	seq             uint64
 	since, wentBack time.Time
+	ended           time.Time
 }
 
 // New makes a Records that has read nothing yet.
@@ -107,21 +116,33 @@ func New(o Options) *Records {
 // Ask reads the session's record at the leader of its stream. It waits for two seconds at most, so that an
 // act with a budget of five can go on by the rule for a record that cannot be read. Once a read got no
 // answer, it waits for 200 ms at most until the hub answers any read again, since restarts take turns and
-// each would hold its turn for the whole wait.
+// each would hold its turn for the whole wait. Where a look that reads every record anew begins during the
+// read, it reads again within the same time, so that the answer and the memory name one stay.
 func (r *Records) Ask(ctx context.Context, sessionID string, told *Told) Answer {
 	if _, err := native.TransferKey(sessionID); err != nil {
 		side, lack := Decide(Read{Found: NoRecord}, told, Seen{})
 		return Answer{Side: side, Lack: lack}
 	}
 	r.mu.Lock()
-	learned, pass, limit := r.learned, r.pass, askLimit
+	limit := askLimit
 	if r.silent {
 		limit = silentLimit
 	}
 	r.mu.Unlock()
-
 	read, cancel := clock.WithShownTimeout(r.clock, ctx, limit)
 	defer cancel()
+	for {
+		if answer, done := r.askOnce(ctx, read, sessionID, told); done {
+			return answer
+		}
+	}
+}
+
+func (r *Records) askOnce(ctx, read context.Context, sessionID string, told *Told) (answer Answer, done bool) {
+	r.mu.Lock()
+	learned, pass := r.learned, r.pass
+	r.mu.Unlock()
+
 	got, err := r.readOne(read, sessionID)
 
 	r.mu.Lock()
@@ -132,16 +153,17 @@ func (r *Records) Ask(ctx context.Context, sessionID string, told *Told) Answer 
 		answer := r.answer(sessionID, told, Read{Found: found})
 		nobodys, _ := Decide(Read{Found: found}, nil, Seen{Answered: r.answered})
 		answer.Unanswered = nobodys == NotKnown
-		return answer
+		return answer, true
 	}
 	r.answered, r.silent = true, false
 	if held := r.sessions[sessionID]; held != nil && held.learned > learned && (pass != r.pass || held.seq > got.seq) {
-		return r.answer(sessionID, told, held.read)
+		return r.answer(sessionID, told, held.read), true
 	}
-	if pass == r.pass {
-		r.take(sessionID, got)
+	if pass != r.pass {
+		return Answer{}, false
 	}
-	return r.answer(sessionID, told, got.read)
+	r.take(sessionID, got)
+	return r.answer(sessionID, told, got.read), true
 }
 
 // Last answers from memory and never waits. The last read of the session's record stands while the scan
@@ -223,6 +245,7 @@ func (r *Records) answer(sessionID string, told *Told, read Read) Answer {
 		Delete:     read.Delete,
 		HandedOver: read.Delete || read.Found == Recorded && !read.Open && read.Change == native.SideNative,
 		Word:       side == NotOld && held.elsewhere,
+		GoesBack:   read.Found == Recorded && read.GoesBack,
 	}
 }
 
@@ -251,6 +274,27 @@ func (r *Records) Hear(sessionID string, elsewhere bool) bool {
 		delete(r.sessions, sessionID)
 	}
 	return true
+}
+
+// Refused notes that a program of the session still asked for the old path and was refused. It counts only where
+// the record says that the session's move to the new path ended more than LateAfter ago. The end is the time at
+// which the hub stored the closed record, so a listener that starts anew counts from the same time. The record of
+// a way back that was refused replaced the move's own and lacks that time, so the time of the change counts there.
+func (r *Records) Refused(sessionID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	held, now := r.sessions[sessionID], r.clock.Now()
+	if held == nil || held.ended.IsZero() || now.Sub(held.ended) <= LateAfter {
+		return
+	}
+	if !held.asksLate(now) {
+		r.logger.Warn("a program of a session still asks for the old path, long after the session's move to the new path ended", "session", sessionID, "ended", held.ended)
+	}
+	held.late = now
+}
+
+func (k *known) asksLate(now time.Time) bool {
+	return !k.ended.IsZero() && k.late.After(k.ended) && now.Sub(k.late) < lateHolds
 }
 
 func (r *Records) take(sessionID string, got found) {
@@ -322,6 +366,7 @@ func foundIn(sessionID string, stored bus.StreamValue) found {
 		return got
 	}
 	got.read = Read{Found: Recorded, Open: record.State == native.TransferOpen, Delete: record.Delete, Kept: record.Kept}
+	got.read.GoesBack = got.read.Open && record.To == native.SideLegacy
 	unfinished := got.read.Open
 	if change := record.Change; change != nil {
 		got.read.Change, got.read.Place = change.Side, change.Place
@@ -332,6 +377,12 @@ func foundIn(sessionID string, stored bus.StreamValue) found {
 			got.read.Back = Return{Stay: change.Stay(), Start: start.Seq, Log: start.Log}
 			got.missing = &native.TransferStart{Lost: start.Lost, Back: start.Back}
 			unfinished = start.Back != nil && start.Back.EndOwed != nil
+		}
+		if change.Side == native.SideNative && !got.read.Open {
+			got.ended = stored.StoredAt
+			if record.To == native.SideLegacy {
+				got.ended = change.At
+			}
 		}
 	}
 	switch {

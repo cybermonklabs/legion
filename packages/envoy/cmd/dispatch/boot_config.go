@@ -6,8 +6,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	dispatchroles "github.com/sjawhar/envoy/dispatchsettings/roles"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
-	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
@@ -17,8 +17,9 @@ import (
 )
 
 type bootConfig struct {
-	RoleDelivery string
-	RoleCaller   dispatchenvoy.RoleCaller
+	RoleDelivery    string
+	RoleCaller      dispatchenvoy.RoleCaller
+	SessionDelivery string
 	bootTestSettings
 	DatabaseURL              string
 	Roles                    dispatchroles.Set
@@ -95,6 +96,7 @@ type bootConfig struct {
 	deploysBootConfig
 	documentsBootConfig
 	versionsBootConfig
+	tableCopiesBootConfig
 	githubBootConfig
 	checksBootConfig
 	redeliverBootConfig
@@ -113,7 +115,7 @@ type bootConfig struct {
 	pushBootConfig
 	ConversationTreeOff bool
 	SessionCopyForm     subjectnames.SessionCopyForm
-	RecipientsAtCommit  bool
+	RecipientsByLookup  bool
 }
 
 func resolveBootConfig(env settingValues) (bootConfig, error) {

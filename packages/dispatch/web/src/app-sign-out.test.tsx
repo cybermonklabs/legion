@@ -28,6 +28,7 @@ import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
 import { aliceWrite, type OtherTab, otherTab, renderApp } from "./app-sign-out-fixture";
+import { DRAFT_STORE_NAMES } from "./contributions/ids.generated";
 import { type LiveViews, liveViewsOf } from "./features/agent-view/live-views";
 import { unsentDraftsOf } from "./features/conversation/unsent-drafts";
 import { answerDraft, setAnswerDraft } from "./features/inbox/answer-drafts";
@@ -604,12 +605,41 @@ test("reloading as a different reader keeps the earlier drafts private and retur
   }
 });
 
+test("a sign-out leaves the tab no draft of any store", async () => {
+  const kept = DRAFT_STORE_NAMES.map((name) => `dispatch.draft:${name}:typed`).sort();
+  for (const entry of kept) {
+    const draft = { login: "alice", text: "Words Alice typed", version: 1 };
+    window.sessionStorage.setItem(entry, JSON.stringify(draft));
+  }
+  const user = userEvent.setup();
+  let signedIn = true;
+  const app = renderApp({
+    logout: async () => {
+      signedIn = false;
+      return { ok: true as const };
+    },
+    whoAmI: async () => {
+      if (!signedIn) throw new ApiError(401, { error: "unauthorized" });
+      return { event_head: "0", kind: "user", login: "alice" };
+    },
+  });
+  try {
+    await screen.findByText(wholeText("Signed in as alice"));
+    expect(keptDrafts()).toEqual(kept);
+    await user.click(await signOutItem(user));
+    await screen.findByRole("link", { name: "Sign in with Google" });
+    expect(keptDrafts()).toEqual([]);
+  } finally {
+    app.teardown();
+  }
+});
+
 test("the same person who signs back in after sign-out can keep a new live draft", async () => {
   const user = userEvent.setup();
   let signedIn = true;
   const agentReads = [
     spyOn(api, "listAgents").mockResolvedValue([planner]),
-    spyOn(api, "listAgentMessages").mockResolvedValue([]),
+    spyOn(api, "listAgentComments").mockResolvedValue([]),
     spyOn(api, "getMyAgentState").mockResolvedValue({}),
   ];
   answerAgentStates().mockResolvedValue({ unread_replies: 0 });
@@ -665,7 +695,7 @@ test("a composer's typed text is not shown to another person signed in from anot
   let login = "alice";
   const agentReads = [
     spyOn(api, "listAgents").mockResolvedValue([planner]),
-    spyOn(api, "listAgentMessages").mockResolvedValue([]),
+    spyOn(api, "listAgentComments").mockResolvedValue([]),
     spyOn(api, "getMyAgentState").mockResolvedValue({}),
   ];
   answerAgentStates().mockImplementation(async () => ({ unread_replies: 0 }));

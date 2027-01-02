@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 )
 
 var (
@@ -57,6 +58,8 @@ type ExchangeSession struct {
 
 	ActorPrincipal string `json:"-"`
 
+	RequestedProjects []string `json:"-"`
+
 	AdmittedUntil time.Time `json:"-"`
 
 	DelegatingSession string `json:"-"`
@@ -72,6 +75,10 @@ type ExchangeSession struct {
 	SubjectSignature string `json:"-"`
 
 	SubjectExpiresAt time.Time `json:"-"`
+
+	// Origin is the authority that the token comes from. The store keeps it beside the session's
+	// JSON, and a read answers what the row says of it.
+	Origin Origin `json:"-"`
 
 	// Decided holds the typed claims the exchange builds across its decision and issuance steps,
 	// avoiding repeated decoding of Extra between steps. It is written to Extra once before
@@ -190,6 +197,7 @@ func (s *ExchangeSession) Clone() oauth2.Session {
 		AccessDeadline:      s.AccessDeadline,
 		SubjectSignature:    s.SubjectSignature,
 		SubjectExpiresAt:    s.SubjectExpiresAt,
+		Origin:              s.Origin,
 		Decided:             s.Decided,
 		actorErr:            s.actorErr,
 	}
@@ -272,7 +280,9 @@ type PodEvidence struct {
 }
 
 // RegisterPodSession writes the registrar's registration of session for the instance podUID in one
-// read-committed transaction. It takes the name's row of pod_session_registrars first
+// read-committed transaction. from is the platform token of the registrar: the write is refused,
+// serviceends.ErrEnded, once the operator has ended its pod, its account or the instance. Then it
+// takes the name's row of pod_session_registrars
 // (bindPodSessionName), so every registration of one session and its release
 // (ReleasePodSessions) take turns, and then writes the instance's row.
 //
@@ -281,7 +291,10 @@ type PodEvidence struct {
 // PodSessionSupersededError, and it writes nothing, so a late write of the instance the session
 // left cannot move it back. Once applied, such a write fences the other instances
 // (fenceOtherInstances).
-func (s *Store) RegisterPodSession(ctx context.Context, registrar string, verified PodEvidence, podUID, session, jkt string, generation int64) (PodSessionRegistration, error) {
+//
+// As with a pane's (RegisterPaneSession), a stored key outlives who stored it, so the write asks
+// for the ends again right before it commits.
+func (s *Store) RegisterPodSession(ctx context.Context, registrar string, from serviceends.Origin, verified PodEvidence, podUID, session, jkt string, generation int64) (PodSessionRegistration, error) {
 	if registrar == "" {
 		return PodSessionRegistration{}, errors.New("register the pod's session name: the write names no registrar, and a registration naming none admits nothing")
 	}
@@ -294,7 +307,11 @@ func (s *Store) RegisterPodSession(ctx context.Context, registrar string, verifi
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	txCtx := WithTx(ctx, tx)
-	prior, err := s.bindPodSessionName(txCtx, registrar, session)
+	var prior string
+	err = serviceends.Admit(ctx, tx, from, serviceends.Origin{Pod: podUID})
+	if err == nil {
+		prior, err = s.bindPodSessionName(txCtx, registrar, session)
+	}
 	moves := movesSession(verified.Account, prior)
 	if err == nil && moves {
 		err = s.laterInstance(txCtx, registrar, podUID, session, generation)
@@ -313,6 +330,9 @@ func (s *Store) RegisterPodSession(ctx context.Context, registrar string, verifi
 	}
 	if err == nil && stored.Applied && moves {
 		err = s.fenceOtherInstances(txCtx, podUID, session, generation)
+	}
+	if err == nil {
+		err = serviceends.RefuseEnded(ctx, tx, from, serviceends.Origin{Pod: podUID})
 	}
 	if err == nil {
 		err = tx.Commit(ctx)

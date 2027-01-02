@@ -13,8 +13,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/fileerr"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -224,6 +224,7 @@ var testSettingNames = []string{
 	"DISPATCH_TEST_RECONCILE_AT_START",
 	"DISPATCH_TEST_MIGRATE_WAIT_ONCE",
 	"DISPATCH_TEST_VERSION_PASS_INTERVAL",
+	"DISPATCH_TEST_TABLE_COPY_INTERVAL",
 	"DISPATCH_TEST_MERGE_BOT_FAST",
 	"DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST",
 	"DISPATCH_TEST_CI_RECONCILE_INTERVAL",

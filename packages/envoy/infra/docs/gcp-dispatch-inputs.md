@@ -65,10 +65,6 @@ An empty map is the default: the component omits the variable and no repository 
 Each name must be one of `mergeWindowRepos`, compared without case as Dispatch compares them, and named once; the component refuses any other name, a cap below 1, and the map with `clusterOnly`.
 A change of a cap is a change of the app's environment, so the next update rolls the app, and the window judges by the new cap from its first pass after the restart.
 
-`mergeWindowRunningHolderLimits` maps each configured repository to a duration of at least `1m`, such as `90m`. The default is empty, which disables running holders.
-A higher-ranked pull request that waits only for its current head's CI can hold lower work that would conflict with it. The limit starts at the first required check's recorded start. The bot does not take the running holder until it is ready.
-The component sets `DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS` as comma-separated `owner/name=<limit>` entries in repository name order. It rejects duplicate or unconfigured repositories and rejects the map with `clusterOnly`.
-
 `mergeWindowCIGateRepos` lists the repositories where Dispatch writes the `merge-window:held` label to match its verdict. It defaults to empty, so Dispatch writes no labels.
 The component renders the names in input order as a comma-separated `DISPATCH_MERGE_WINDOW_CI_GATE` value. Each name must be a unique member of `mergeWindowRepos`, ignoring case. The component rejects this setting with `clusterOnly`.
 Dispatch needs the secrets broker's `GITHUB_MERGE_WINDOW_LABEL` profile for each listed repository at startup, and waits, not ready, while the broker does not answer. If an operator removes a repository from the list, Dispatch clears the labels it last added to its open pull requests.
@@ -255,6 +251,34 @@ Turn `ownReplyInbox` on first too. An image that knows the setting refuses to st
 without `ENVOY_MACHINE_ID`, and the component does not check that both inputs are set.
 Each change between `listener` and `service` replaces the app's pods once.
 
+`sessionDelivery` says how Dispatch reaches sessions: `listener`, the default, through the listener's
+routes, or `envoy`, through Envoy's public interfaces. At `envoy` the component sets
+`DISPATCH_SESSION_DELIVERY=envoy` on `envoy-dispatch` in the Deployment of every `roles` entry, and on
+the migrate Job with `migrateStep`. At `listener`, or unset, it leaves the variable unset. It refuses
+any other value.
+`dispatchEndpoints`, `false` by default, sets `ENVOY_DISPATCH_ENDPOINTS=on` on `<hostname>-listener`, which
+then answers what Dispatch asks at `envoy`. It needs `natsAudience`: only the login that `natsAudience`
+gives the listener may read the list of private projects, and the endpoints do not start without that
+list. `clusterOnly` refuses both inputs.
+Turn them on in this order, each in an update of its own:
+
+1. Images of this stack's listener and of Dispatch that know both settings, and `legion-envoy` 95.0.0 or
+   later on every other listener that serves the hub's sessions, so that each writes presence records.
+2. `ownReplyInbox`, as above, and `dispatchEndpoints`. Wait until `dispatch_endpoints` on the listener's
+   `/healthz` says that it serves them.
+3. `sessionDelivery: envoy`. The component does not check that the first two are done. An image that
+   knows the setting refuses to start at `envoy` without `ENVOY_MACHINE_ID`.
+
+The update is done once `/readyz` of each new Dispatch pod names nothing in `missing`, and one message to
+a running session has arrived once. Without `migrateStep` the pods' readiness probe reads `/healthz`, whose
+status does not change for a missing right, so read `/readyz` yourself, and alert on the ERROR
+`dispatch: NATS access is missing`. Turn them off in the other order.
+At `envoy`, Dispatch stores what it sends to one session on `notifications.dispatch.agent.<project>.<session>`,
+also while `DISPATCH_SESSION_COPY_FORM` is unset, so go back to no image of a listener that does not read that
+subject.
+Each change of `sessionDelivery` replaces the app's pods once, and each of `dispatchEndpoints` the
+listener's.
+
 `existingCluster`, `existingDatabaseInstance` and `existingNetwork` run the component in a cluster,
 on a Cloud SQL instance and on a VPC network that another program makes, and `regionalNetwork`
 controls the regional part of its network (A cluster and a database instance the component does
@@ -363,8 +387,9 @@ them, since this mode always makes its own cluster on its own network and uses n
 their own names. For example: `tailnetIdentity configures Dispatch, which clusterOnly does not
 build: unset it, or unset clusterOnly`. `clusterName`, `kubeconfig` and `serviceAccountIssuer` carry the
 cluster's own values; `url`, `databaseInstance`, `principal`, `agentToken`,
-`serviceAccountSubject`, `serviceAccountUid` and `listenerServiceAccountUid` are an explicit empty
-string, which is the same value in a preview and in an update. A stack already running Dispatch
+`serviceAccountSubject`, `serviceAccountUid`, `listenerServiceAccountUid`, `signInFrontendService`
+and `signInFrontendClusterIp` are an explicit empty string, and `signInFrontendPort` is 0,
+which is the same value in a preview and in an update. A stack already running Dispatch
 cannot turn it on: such a
 stack sets the inputs the mode refuses, so the update is refused before anything it would no
 longer build is deleted.
@@ -525,6 +550,132 @@ or more, each of at most 63 characters, at most 253 characters in all
 and refuses). The entries render trimmed. An empty entry, or any other, is refused naming its
 index. With it unset the component renders exactly what it rendered before it existed. An
 `envoyImage` whose `envoy-dispatch` predates the setting ignores it.
+
+### Sign-in frontend for staging test persons
+
+`signInFrontend`, unset by default, renders a second Deployment that signs people in through an
+OpenID Connect issuer of its own, for a staging deployment's test persons.
+It is for staging alone: every login the issuer issues in the group it names signs in to Dispatch
+as a person, with the same event store, the same people store and the same signing keys as the
+deployment's ordinary frontend.
+Never set it on a production deployment.
+
+`signInFrontend.stagingOnly` must be `true`, and the component refuses the input otherwise.
+The input also needs `roles` with an api entry, and it is refused beside `iapAudience`, where
+Identity-Aware Proxy already signs every person in, and under `clusterOnly`.
+
+The frontend's pod is the api entry's pod: the same image, command, resources, volumes, init
+containers, service account and probes, and the environment the component renders for the api
+entry, with these changes.
+A setting that a stack adds to the api entry's Deployment, for example with a transform, is not in
+the frontend's environment.
+`DISPATCH_SIGNIN_CLIENT_SECRET`, `DISPATCH_SIGNIN_ISSUER`, `DISPATCH_SIGNIN_CLIENT_ID` and
+`DISPATCH_SIGNIN_GROUP` take the place of the api entry's Google sign-in block, so
+`DISPATCH_SIGNIN_DOMAIN` and `DISPATCH_SIGNIN_WORKSPACE_DOMAINS` are not rendered.
+`DISPATCH_SERVED_ORIGINS` is the frontend's own origin alone.
+`DISPATCH_ROLES` is `api`.
+No `DISPATCH_COMMAND_BAR_MODEL_*` and no `DISPATCH_DECISION_MODEL*` setting is rendered, so the
+frontend runs no command bar and no change planner.
+The change planner claims the command-bar run of any person and confirms that person's sign-in
+with its own process's issuer.
+At the frontend that issuer is the frontend's, which refuses a Google refresh token, and the
+refusal ends every session of the person.
+A stack that adds those settings to the frontend's Deployment, for example with a transform,
+turns that path on again: keep them off the frontend.
+`DISPATCH_SERVER_URL` stays the deployment's canonical address, so a link the frontend writes
+points at the ordinary frontend.
+A browser write that carries a session cookie and whose `Origin` header is the canonical origin is
+refused at the frontend: for a request to the frontend's host, Dispatch compares the `Origin`
+header with the frontend's own origin, not with the canonical origin.
+
+A session cookie the frontend writes is host-only at the frontend's origin, so a browser sends it
+to the frontend alone.
+Dispatch accepts that cookie at the ordinary frontend too, while the session lives and the test
+person's membership was confirmed less than an hour before, by either frontend.
+The frontend confirms the membership again at its issuer when it finds it an hour old, so the
+ordinary frontend can accept the cookie for longer than an hour.
+When a process of the ordinary deployment finds the membership an hour old, it ends the test
+person's sign-in at both frontends, since that sign-in recorded no Google account to confirm.
+This harms test persons alone, who then sign in again at the frontend, as long as the issuer never
+gives a login in the group the email address of a real person of the deployment.
+
+If the issuer does give a login in the group a real person's email address, the frontend signs
+that login in as the real person.
+It stores the issuer's refresh token in place of the person's Google refresh token, marks the
+membership confirmed, and ends none of the person's sessions.
+Within an hour the ordinary frontend sends that token to Google, which refuses it, and every
+session of the person ends.
+No input of the component prevents this: the issuer's operator must keep self-registration off,
+put no new user in the group by default, and build `cognito:username` from an attribute that no
+user can change.
+
+A real person's session cookie presented at the frontend makes the frontend confirm that person's
+membership with the frontend's issuer once the confirmation is an hour old.
+The frontend then sends the person's Google refresh token to that issuer, which refuses it, and
+the refusal ends every session of the person.
+A browser never sends that cookie to the frontend, since the cookie is host-only at the ordinary
+frontend's origin.
+The NetworkPolicy admits only the namespaces in `signInFrontend.allowNamespaces`, so only a client
+in those namespaces that holds the cookie can do this.
+The frontend also serves the whole API, not only sign-in: it accepts every bearer credential the
+ordinary frontend accepts, from those namespaces, without the front door.
+Keep `signInFrontend.allowNamespaces` narrow.
+
+`signInFrontend.issuer` must be an https URL with a host and no user, query or fragment.
+The component refuses Google's issuer `accounts.google.com`, every host under `googleapis.com`,
+which are Google's workload issuers, and the host of any `oidcIssuer` entry, of `agentSecretsUrl`
+and of `brokerUrl`.
+Those issuers name agents, pods, service accounts and brokers, and none of them may sign in as a
+person.
+`signInFrontend.group` is the group the issuer's tokens must name; Dispatch's group rule accepts
+any email address in that group, so the issuer alone decides who can sign in.
+Dispatch reads the claims of Amazon Cognito's ID token, so the issuer's ID tokens must carry them:
+`cognito:groups`, a list of group names that holds the group; `identities`, a list of objects
+whose `providerName` names an identity provider; and `cognito:username`, one of those provider
+names, an underscore and the person's email address, which becomes the person's login.
+A refreshed ID token must carry them too: each confirmation reads them again, and ends the
+sign-in when they no longer name the same address in the group.
+The issuer must return an ID token with each refresh: without one, Dispatch keeps the sign-in but
+refuses each request of the person until the person signs in again.
+A Keycloak realm issues none of these claims by default, so its client needs a claim mapper for
+each, and every login is refused until it has them.
+The mapper of `cognito:username` decides which email address signs in: build it from an attribute
+that no user can change.
+
+Give the client's secret with `signInFrontend.clientSecret`, which the component writes to its own
+Secret `<hostname>-dispatch` under the key `DISPATCH_SIGNIN_FRONTEND_CLIENT_SECRET`, or name an
+existing Secret with `signInFrontend.clientSecretName` and `signInFrontend.clientSecretKey`.
+Exactly one of the two is required, and the named Secret may not be the component's own.
+
+`signInFrontend.origin` is the frontend's https origin, and the issuer's client takes
+`<origin>/auth/callback` as its redirect URI.
+Its host must be a host of no other address of Dispatch's: the front door's, `publicOrigin`'s, a
+`servedOrigins` entry's or a `formerOrigins` entry's.
+
+The Dispatch server serves plain HTTP, so a container named `tls` in each pod terminates TLS for
+the origin.
+It runs the image `signInFrontend.tlsImage`, a ghostunnel image pinned by digest, listens on port
+8443 and forwards to `127.0.0.1:8766`, the port Dispatch listens on in the same pod.
+It serves `tls.crt` and `tls.key` from the `kubernetes.io/tls` Secret
+`signInFrontend.tlsSecretName`, such as the Secret of a cert-manager Certificate, mounted read-only
+at `/var/run/secrets/signin-frontend-tls`, and reads both files again every five minutes, so a
+renewed certificate is served without a roll.
+Its status server answers on port 8444, which is its readiness probe.
+It runs as a non-root user with a read-only root filesystem, no privilege escalation and every
+capability dropped.
+
+A ClusterIP Service named `signInFrontend.name` maps port 443 to the container's 8443, and a
+NetworkPolicy admits port 8443 from the namespaces in `signInFrontend.allowNamespaces` alone.
+The frontend gets no Ingress, no Gateway route, no load balancer and no disruption budget, so it
+is reached from inside the cluster only.
+`signInFrontend.replicas` is 1 unless set.
+The outputs `signInFrontendService`, `signInFrontendPort` and `signInFrontendClusterIp` name the
+Service, its port and its cluster IP; they are the empty string and 0 when the input is unset.
+
+Where `connectionBudget` is set, it needs `connectionBudget.roles.<signInFrontend.name>`, as it
+needs a budget for each role entry, and `connectionBudget.previousReplicas` takes the frontend's
+name as a key.
+The frontend's demand is the api role's demand, and it runs no migrate Job.
 
 ### PostgreSQL version and extension
 
@@ -894,7 +1045,7 @@ Lower the budget only in a later apply, after the old pods have stopped.
 When splitting an all-role Deployment into separate API/rooms and worker Deployments, budget the old all-role pods at their old build's `dispatchConnectionsPerPod` and configured pool sizes until they stop, not at the new API pods' demand.
 
 An example deployment, whose instance has `max_connections` 800 with 3 reserved for a superuser, counts each process that connects at the most connections it is configured to open:
-the other databases keep 165, four Legion daemons at a pool of 32 each, the secrets broker's 33 during its roll (two replicas and a surge pod, each at 10 pooled connections and one `LISTEN`) and 1 for its lock watch, and 3 of `cloudsqladmin`.
+the other databases keep 171, four Legion daemons at a pool of 32 each, the secrets broker's 39 during its roll (two replicas and a surge pod, each at 10 pooled connections, two `LISTEN`s, one for the end of a pod or an account) and 1 for its lock watch, and 3 of `cloudsqladmin`.
 The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time.
 Budget each process at the larger of `dispatchConnectionsPerPod` and the most connections that a compatible bridge release opens, so both a roll and a rollback fit.
 The bridge releases 65.7.0 to 65.9.0 open 145 connections and no other opens more than 144, so 145 sets the larger bound in this example: five processes need `roles.server: 725`.
@@ -911,14 +1062,14 @@ Declare each concurrently running operator in `otherProcesses`, with its command
 `lens-kind-add` can open only the shared pool and the lanes and migrates nothing, so declare it with `connections: 50`, though it holds one connection for its one transaction.
 These operators are not included in the baseline below; declare them before running them and make the account fit, as for a backfill Job.
 
-The instance's budget is 800 less 165 less 3, 632.
-With no backfill Job or other operator declared the account holds `roles.server` + 11, or 736 at the bridge bound, above 632, so at that `max_connections` the component refuses the account until `maxConnections` covers it (below).
+The instance's budget is 800 less 171 less 3, 626.
+With no backfill Job or other operator declared the account holds `roles.server` + 11, or 736 at the bridge bound, above 626, so at that `max_connections` the component refuses the account until `maxConnections` covers it (below).
 The following block budgets for five processes at that larger bound and is accepted:
 
 ```yaml
 connectionBudget:
   maxConnections: 910
-  otherDatabases: 165
+  otherDatabases: 171
   roles:
     server: 725
   otherProcesses:
@@ -930,11 +1081,11 @@ connectionBudget:
 ```
 
 With one of the two Jobs declared, `- { kind: backfill-files, count: 1, connections: 53 }` or `- { kind: backfill-graph-store, count: 1, connections: 53 }` adds 53 to the account, and with both 106; the preview refuses each account that passes the instance's budget, naming each kind with its count and connections, the total and the budget.
-The other databases' backends also pass 165 while the daemons roll: over 24 hours the four daemon databases each reached 53 to 63 and all the other databases together 193, which at 800 leaves a budget of 604.
+The other databases' backends also pass 171 while the daemons roll: over 24 hours the four daemon databases each reached 53 to 63 and all the other databases together 193, which at 800 leaves a budget of 604.
 So the deployment either raises the instance's `max_connections` to cover the account beside the other databases' backends and PostgreSQL's 3, with each declared Job's 53 on top;
 or lowers the app's shared pool with `roles` and an entry's `poolSizes` (Dispatch role Deployments), setting `shared` to the `requests` pool's peak (the server's system pool) that a measurement under the deployment's own load reads, plus the 4 connections of the request pool (`store.requestPartSize`), or 2 in an entry that runs `worker` alone, and plus `store.IndexBuildConnections` in an entry whose roles include `worker`, while the `leases` pool stays at its entry's lease callers, its floor;
 or does both.
-Keeping the daemons' pools within the 165 keeps the other databases' backends within what `otherDatabases` declares; it does not change the account.
+Keeping the daemons' pools within the 171 keeps the other databases' backends within what `otherDatabases` declares; it does not change the account.
 
 Once the account fits, the app pods render `roles.server` as `DISPATCH_CONNECTION_BUDGET`, and `DISPATCH_CONNECTION_PROCESSES=5`.
 
@@ -1068,7 +1219,7 @@ The Web Push key has a fixed length and no inputs that cause Pulumi to replace i
 `deletionProtection` protects the key against deletion or replacement by default.
 Turning off that protection for a deliberate teardown allows Pulumi to delete the key.
 A new key invalidates every existing push subscription.
-If Dispatch rejects `DISPATCH_PUSH_VAPID_KEY` on the first rollout, before anyone turns on notifications, run `pulumi state unprotect <urn>` for the key resource and then `pulumi up --replace <urn>` to generate a new key.
+If Dispatch rejects `DISPATCH_PUSH_VAPID_KEY` on the first rollout, before anyone turns on notifications, run `pulumi state unprotect '<urn>'` for the key resource and then `pulumi up --replace '<urn>'` to generate a new key.
 With `migrateStep` off, an `envoyImage` whose `envoy-dispatch` predates the setting ignores it.
 
 `sharedAgentToken`, `true` by default, gives Dispatch the shared agent token: the `RandomPassword`
@@ -1551,21 +1702,6 @@ listener's verdict App ID from `aws:WebhookListener`'s `verdictAppId`, or `revie
 listener uses that setting for verdicts. Where Dispatch and the listener consume `tester` and
 `architect` checks as verdicts, they use this App identity to decide which checks to accept.
 
-`mergeGroupCancels`, `cancelAppClientId`, `cancelAppId` (the cancel App's numeric ID), `cancelAppPrivateKeySecretName` and `cancelAppPrivateKeySecretKey` (all plain) turn on Dispatch's merge-group cancel.
-Each entry of `mergeGroupCancels` is `<owner>/<repo>/<workflow file>`, such as `acme/widgets/ci.yaml`: a workflow whose runs of a replaced or removed merge group Dispatch cancels from GitHub's `merge_group` webhook.
-The component renders the list in `DISPATCH_MERGE_GROUP_CANCELS`, in order, as given and separated by commas.
-The cancel runs under a GitHub App of its own, never the App above: `DISPATCH_CANCEL_APP_CLIENT_ID` and `DISPATCH_CANCEL_APP_ID` are plain env vars, and `DISPATCH_CANCEL_APP_PEM_B64` is a `secretKeyRef` to the key `cancelAppPrivateKeySecretKey` of the existing Kubernetes Secret `cancelAppPrivateKeySecretName` in the component's namespace, which holds that App's PEM private key or the base64 of that PEM.
-As with the App's key, the component never creates that Secret, the Deployment does not wait on it, and the key never enters Pulumi config, an output or the state: the component holds the Secret's name and key alone.
-The component renders the three cancel App variables when it has the cancel App's inputs.
-The four cancel App inputs are set all four or none, and a list needs them.
-The cancel App renders without a list too, and Dispatch builds no cancel from it, so unsetting `mergeGroupCancels` alone turns the cancel off.
-The component holds the list, whether the cancel App is set and its ID to the rules Dispatch's boot reads them by: the boot trims each value, counts a blank one as unset and takes a repeated entry once.
-Two refusals of the list are the component's own, since each element of Pulumi's list is one entry: a lone blank element, which the boot reads as no list (it refuses a blank entry beside others), and an element holding a comma, which the boot splits at its commas.
-The cancel App's key is never parsed here; Dispatch parses it at boot whenever the cancel App's three variables are set, with or without a list.
-So after the cancel is turned off by unsetting only `mergeGroupCancels`, the Secret must still exist and its key must still parse, or Dispatch does not start.
-The component renders these inputs whether or not the App above is set, but the cancel runs only where the Dispatch process also has its primary GitHub App, from the App's inputs or the data dir's `app.json`: that App's delivery intake records the `merge_group` events the cancel acts on, and without it the process logs `dispatch: merge group cancel off` and starts no cancel.
-`clusterOnly` refuses each of the five.
-
 ### Azure embeddings and Legion state
 
 The Azure embedder's inputs are another optional group, which takes no secret value either, and
@@ -1689,8 +1825,8 @@ Changing any of the seven replaces the app's pods. `clusterOnly` refuses each of
 runs no Dispatch.
 
 Set `meaningVectorArms` to `true` only once the `meaning_vectors` fill is done and the graphs are
-built and recorded warm. Until its graph is warm, a project's document or comment slice of more
-than 10,000 copies is left out of searches, whose answers are marked
+built and recorded warm. Until the graph of a large project's issues or asks is warm, a search that
+runs out of its time for walks of such graphs leaves them out, and its answer is marked
 `degraded: "meaning_partial"`.
 
 ### Web search
@@ -1734,7 +1870,8 @@ already binds (above), a `replicas`,
 `frontDoorReplicas` or `listenerReplicas` below 1, a
 `natsReplicas` outside 1 to 5 or a `streamMaxBytes` below 1, a `senderMessagesPerMinute` outside
 1 to 60000, a `senderMessageBurst` below 1 or without `senderMessagesPerMinute`, a `consumerNames`
-other than `fixed` or `fresh`, a `roleDelivery` other than `listener` or `service`, a `priorityClassName` that is empty, not a DNS subdomain or a
+other than `fixed` or `fresh`, a `roleDelivery` other than `listener` or `service`, a `sessionDelivery` other than `listener` or
+`envoy`, `dispatchEndpoints` without `natsAudience`, a `priorityClassName` that is empty, not a DNS subdomain or a
 `system-` class, an
 `appPdbMinAvailable`, `frontDoorPdbMinAvailable` or `listenerPdbMinAvailable` outside 1 to its
 Deployment's replica count, a `databaseAvailabilityType` other than `ZONAL` or `REGIONAL`, a
@@ -1783,8 +1920,6 @@ Secret's key (as `seedSecretKey`'s rule above), a `githubLinkClientSecretName` o
 `githubLinkClientSecretName` that is not a DNS subdomain, a `githubLinkClientSecretKey` that is no
 Secret's key, a `verdictAppId` without a primary App or broker-backed GitHub reader, or a value
 outside 1 through 9223372036854775807, blank, nonnumeric or with a leading zero,
-a `mergeGroupCancels` entry (named by its index) that is blank, that is not `<owner>/<repo>/<workflow file>`, whose repository `mergeWindowRepos` would refuse, or whose workflow is no file name ending in `.yaml` or `.yml` (letters, digits, `_`, `.` and `-`, starting with neither `.` nor `-`, with at most 251 characters before that ending), each checked with the whitespace around it trimmed,
-a `mergeGroupCancels` without the cancel App, a cancel App set in part (each missing input named, a blank value counting as unset), a `cancelAppId` that Dispatch does not read as a decimal number from 1 to 9223372036854775807 (a signed 64-bit integer), a `cancelAppPrivateKeySecretName` that is not a DNS subdomain, a `cancelAppPrivateKeySecretKey` that is no Secret's key,
 and an `agentSecretsUrl` that is not an absolute http(s) URL with no path, which the inputs of
 "Broker-backed GitHub reads" narrow to https, or http on a loopback host, along with the other
 refusals that section lists; and,

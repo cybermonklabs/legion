@@ -32,76 +32,90 @@ import (
 )
 
 func (s *Server) lockedComment(ctx context.Context, tx pgx.Tx, id string) (model.Comment, error) {
-	_, open, err := s.lockOwnerOfComment(ctx, tx, id)
+	comment, _, open, err := s.lockOwnerOfComment(ctx, tx, id)
 	if err != nil {
 		return model.Comment{}, err
 	}
 	if err := core.RefuseClosed(open, core.RefusedWhenClosed); err != nil {
 		return model.Comment{}, err
 	}
-	comment, err := conversationkit.Of(s.Server).LoadComment(ctx, tx, id)
-	if err != nil {
-		return model.Comment{}, err
-	}
 	return comment, core.ClaimCommented(tx, comment)
 }
 
 func (s *Server) lockedCommentAllowingClosed(ctx context.Context, tx pgx.Tx, id string) (model.Comment, store.OwnerLock, error) {
-	lock, _, err := s.lockOwnerOfComment(ctx, tx, id)
-	if err != nil {
-		return model.Comment{}, store.OwnerLock{}, err
-	}
-	comment, err := conversationkit.Of(s.Server).LoadComment(ctx, tx, id)
+	comment, lock, _, err := s.lockOwnerOfComment(ctx, tx, id)
 	return comment, lock, err
+}
+
+// beginStoredCommentWrite opens a write of a stored comment, on a closed issue too, and answers the
+// comment as the write's locks hold it. A direct post has no owner to wait in turn for: its own row
+// is locked, and the post loaded again, once the opening is over, since an opening waits for no row.
+func (s *Server) beginStoredCommentWrite(
+	ctx context.Context, id string, alsoLock func(ctx context.Context, tx pgx.Tx, comment model.Comment) error,
+) (pgx.Tx, model.Comment, store.OwnerLock, error) {
+	var comment model.Comment
+	var lock store.OwnerLock
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		comment, lock, err = s.lockedCommentAllowingClosed(ctx, tx, id)
+		if err == nil && alsoLock != nil {
+			err = alsoLock(ctx, tx, comment)
+		}
+		return err
+	})
+	if err != nil {
+		return nil, model.Comment{}, store.OwnerLock{}, err
+	}
+	if !hasOwner(comment) {
+		if err = core.LockDirectPost(ctx, tx, id); err == nil {
+			comment, err = conversationkit.Of(s.Server).LoadComment(ctx, tx, id)
+		}
+		if err != nil {
+			_ = tx.Rollback(ctx)
+			return nil, model.Comment{}, store.OwnerLock{}, err
+		}
+	}
+	return tx, comment, lock, nil
+}
+
+func hasOwner(comment model.Comment) bool {
+	return comment.IssueKey != nil || comment.ArtifactID != nil
 }
 
 func (s *Server) requireCommentReads(w http.ResponseWriter, r *http.Request) bool {
 	return s.RequireCallerReads(w, r, pgx.ErrNoRows, routing.ProjectPathComment)
 }
 
-func (s *Server) beginCommentCorrection(
-	w http.ResponseWriter, r *http.Request, actor model.Actor, verb string,
-) (pgx.Tx, model.Comment, bool) {
-	var comment model.Comment
-	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
-		comment, _, err = s.lockedCommentAllowingClosed(ctx, tx, r.PathValue("id"))
-		if err == nil {
-			err = s.claimMarked(ctx, tx, comment)
+func (s *Server) beginCommentCorrection(ctx context.Context, id string, actor model.Actor, verb string) (pgx.Tx, model.Comment, error) {
+	tx, comment, _, err := s.beginStoredCommentWrite(ctx, id, func(ctx context.Context, tx pgx.Tx, comment model.Comment) error {
+		if err := s.claimMarked(ctx, tx, comment); err != nil || verb != "delete" {
+			return err
 		}
-		if err == nil && verb == "delete" {
-			err = LockSuggestionPlanHolder(ctx, tx, comment)
-		}
-		return err
+		return LockSuggestionPlanHolder(ctx, tx, comment)
 	})
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return nil, model.Comment{}, false
+		return nil, model.Comment{}, err
 	}
-	if err := CommentCorrectionRefusal(comment, actor, verb); err != nil {
-		_ = tx.Rollback(r.Context())
-		s.WriteHandlerError(w, r, err)
-		return nil, model.Comment{}, false
+	if err := CommentCorrectionRefusal(ctx, comment, actor, verb); err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, model.Comment{}, err
 	}
-	return tx, comment, true
+	return tx, comment, nil
 }
 
-func CommentCorrectionRefusal(comment model.Comment, writer model.Actor, verb string) error {
-	if err := notTheAuthorRefusal("comment", verb, comment.Author, writer); err != nil {
-		return err
+func CommentCorrectionRefusal(ctx context.Context, comment model.Comment, writer model.Actor, verb string) error {
+	if !comment.Author.SameAs(writer) {
+		kind := "comment"
+		if conversationkit.OnMessageRoute(ctx) {
+			kind = "message"
+		}
+		return core.Errorf(apicode.NotAuthor,
+			"only the %s author may %s it: Dispatch records %s as its author, and this request writes as %s",
+			kind, verb, writerNamed(comment.Author), writerNamed(writer))
 	}
 	if comment.DeletedAt != nil {
 		return core.DeletedPostError(refs.ItemComment)
 	}
 	return nil
-}
-
-func notTheAuthorRefusal(kind, verb string, author, writer model.Actor) error {
-	if author.SameAs(writer) {
-		return nil
-	}
-	return core.Errorf(apicode.NotAuthor,
-		"only the %s author may %s it: Dispatch records %s as its author, and this request writes as %s",
-		kind, verb, writerNamed(author), writerNamed(writer))
 }
 
 func writerNamed(actor model.Actor) string {
@@ -114,28 +128,47 @@ func writerNamed(actor model.Actor) string {
 	return actor.Kind + " " + actor.ID
 }
 
-func (s *Server) lockOwnerOfComment(ctx context.Context, tx pgx.Tx, id string) (store.OwnerLock, bool, error) {
-	unlockedComment, err := conversationkit.Of(s.Server).LoadComment(ctx, tx, id)
+func (s *Server) lockOwnerOfComment(ctx context.Context, tx pgx.Tx, id string) (model.Comment, store.OwnerLock, bool, error) {
+	comment, err := conversationkit.Of(s.Server).LoadComment(ctx, tx, id)
 	if err != nil {
-		return store.OwnerLock{}, false, err
+		return model.Comment{}, store.OwnerLock{}, false, err
 	}
-	lock, _, open, err := core.HoldOwner(ctx, tx, core.OwnerOf(unlockedComment.IssueKey, unlockedComment.ArtifactID), core.ReadsDeleted)
-	return lock, open, err
+	if !hasOwner(comment) {
+		return comment, store.OwnerLock{}, true, nil
+	}
+	lock, _, open, err := core.HoldOwner(ctx, tx, core.CommentOwner(comment), core.ReadsDeleted)
+	if err != nil {
+		return model.Comment{}, store.OwnerLock{}, false, err
+	}
+	comment, err = conversationkit.Of(s.Server).LoadComment(ctx, tx, id)
+	return comment, lock, open, err
 }
 
 func (s *Server) resolveComment(w http.ResponseWriter, r *http.Request) {
+	if s.RefusedDirectPostWrite(w, r) {
+		return
+	}
 	s.commentAction(w, r, "resolve")
 }
 
 func (s *Server) acceptComment(w http.ResponseWriter, r *http.Request) {
+	if s.RefusedDirectPostWrite(w, r) {
+		return
+	}
 	s.commentAction(w, r, "accept")
 }
 
 func (s *Server) rejectComment(w http.ResponseWriter, r *http.Request) {
+	if s.RefusedDirectPostWrite(w, r) {
+		return
+	}
 	s.commentAction(w, r, "reject")
 }
 
 func (s *Server) reopenComment(w http.ResponseWriter, r *http.Request) {
+	if s.RefusedDirectPostWrite(w, r) {
+		return
+	}
 	s.commentAction(w, r, "reopen")
 }
 
@@ -209,6 +242,9 @@ func ReopenRefusal(comment model.Comment) error {
 	return nil
 }
 
+const editedMentionRefusalText = "400 MENTION_INPUT for a new body that names an agent the comment does not mention yet " +
+	"by a session id over 1,024 bytes"
+
 type EditCommentInput struct {
 	Body          string               `json:"body" required:"true"`
 	Actor         *model.Actor         `json:"actor"`
@@ -225,6 +261,9 @@ func (input EditCommentInput) CarriedEdit() *refs.CarriedEdit {
 }
 
 func (s *Server) editComment(w http.ResponseWriter, r *http.Request) {
+	if s.RefusedDirectPostWrite(w, r) {
+		return
+	}
 	if !core.RequireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
@@ -252,12 +291,13 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 	var parties threads.Parties
-	threads.ReadParties(&parties, map[string]struct{}{}, pmdoc.ReadBodyPartyReferences(input.Body, s.Deps.Origins))
+	threads.ReadParties(&parties, map[string]struct{}{}, conversationkit.MentionedInBody(r.Context(), pmdoc.ReadBodyPartyReferences(input.Body, s.Deps.Origins)))
 	if !s.requireCommentReads(w, r) {
 		return
 	}
-	tx, comment, ok := s.beginCommentCorrection(w, r, actor, "edit")
-	if !ok {
+	tx, comment, err := s.beginCommentCorrection(r.Context(), r.PathValue("id"), actor, "edit")
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
@@ -289,7 +329,7 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	existingMentionsMap, err := s.loadCommentMentions(r.Context(), tx, []string{comment.ID})
+	existingMentionsMap, err := s.LoadCommentMentions(r.Context(), tx, []string{comment.ID})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -307,17 +347,24 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		if _, had := existingTargets[target]; had {
 			continue
 		}
+		if err := conversationkit.CheckMentionRoute(target); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 		addedMentions = append(addedMentions, conversationkit.MentionForTarget(target, "steer"))
 	}
-	allMentions := append(slices.Clone(existingMentions), addedMentions...)
-	slices.SortFunc(allMentions, func(a, b model.Mention) int {
-		return strings.Compare(a.Target, b.Target)
-	})
 	editedAt, err := ledger.Now(r.Context())
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	for index := range addedMentions {
+		addedMentions[index].AddedAt = &editedAt
+	}
+	allMentions := append(slices.Clone(existingMentions), addedMentions...)
+	slices.SortFunc(allMentions, func(a, b model.Mention) int {
+		return strings.Compare(a.Target, b.Target)
+	})
 	if err := core.QueueExec(ledger, `
 		update comments
 		set body = $2, edited_at = $3
@@ -339,7 +386,7 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if err := conversationkit.QueueMentionAttempt(ledger, comment.ID, mention, &addedAttempts[index]); err != nil {
+		if err := conversationkit.QueueMentionAttempt(ledger, comment.ID, mention, core.AttemptDelivery{}, &addedAttempts[index]); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -385,7 +432,7 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	var intentIDs []string
 	if len(addedMentions) > 0 {
-		err := conversationkit.QueueMentionIntents(ledger, comment, addedMentions, &intentIDs)
+		err := conversationkit.QueueMentionIntents(ledger, comment, addedMentions, core.AttemptDelivery{}, &intentIDs)
 		if err == nil {
 			err = s.Hooks.RunBeforeCommentCommit(r.Context(), ledger, tx, comment.ID, &intentIDs)
 		}
@@ -448,7 +495,7 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	s.PublishAt(r.Context(), ledger.CommittedAt(), *event)
 	conversationkit.Of(s.Server).StoreBodyDisplayTrees(r.Context(), comment.ID, input.Body)
 	edited.ShapedComment = texttrees.NewShapedComment(comment, texttrees.Wanted(r))
-	routing.WriteJSON(w, http.StatusOK, edited)
+	conversationkit.AnswerPost(w, r, http.StatusOK, edited)
 }
 
 func EditCommentRefusal(input EditCommentInput, preconditioned bool) error {
@@ -559,7 +606,7 @@ func (s *Server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 }
 
 func (s *Server) commentActionUnderSchema(w http.ResponseWriter, r *http.Request, actor model.Actor, action string) {
-	if action == "accept" {
+	if action != "resolve" {
 		var ok bool
 		if r, ok = documentkit.Of(s.Server).WithDocumentWriter(w, r); !ok {
 			return

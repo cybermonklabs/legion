@@ -19,6 +19,7 @@ import {
   sendNodeOperations,
 } from "./conversation-wire";
 import { refusalWords } from "./refused-by-closing";
+import { refusedOutright } from "./tree-line-store";
 import {
   type FrozenEdit,
   type LineKind,
@@ -51,6 +52,7 @@ export interface UndoStep {
   readonly addresses: readonly string[];
   readonly text?: string;
   readonly wrote?: string;
+  readonly opening?: Opening;
   readonly created?: StoredNode & { readonly line: string };
   readonly place?: NodePlace;
   readonly request?: WriteRequest;
@@ -70,13 +72,21 @@ interface Press {
 
 type PressAnswer = { readonly nodes: NodeOperationsAnswer } | { readonly made: unknown };
 
+export interface Opening {
+  readonly from: string;
+}
+
+export function openingBefore({ over }: FrozenEdit): Opening {
+  return { from: over[0]?.text ?? "" };
+}
+
 export interface NodeActs {
   readonly notes: ReadonlyMap<string, string>;
   readonly pending: ReadonlySet<string>;
   readonly undoSteps: readonly UndoStep[];
   accept(row: TreeRow): void;
   drop(row: TreeRow, gone: WriteRequest | undefined, again: WriteRequest | undefined): void;
-  edited(stored: StoredNode, edit: FrozenEdit, remember: boolean, answer: unknown): void;
+  edited(stored: StoredNode, edit: FrozenEdit, of: readonly Opening[], answer: unknown): void;
   move(row: TreeRow, address: string, to: NodePlace, back: NodePlace): void;
   reject(row: TreeRow): void;
   reopen(row: TreeRow): void;
@@ -122,17 +132,20 @@ function applyAnswer(
     new Map(
       results.map((result) => {
         const text = texts.get(result.address);
-        const patch: NodePatch = (node) => ({
-          ...node,
-          revision: result.revision,
-          state:
-            result.state === "gone"
-              ? isRemoved(node.state)
-                ? node.state
-                : "rejected"
-              : result.state,
-          ...(text === undefined ? {} : { text, text_tree: undefined }),
-        });
+        const patch: NodePatch = (node) =>
+          Number(node.revision) > Number(result.revision)
+            ? node
+            : {
+                ...node,
+                revision: result.revision,
+                state:
+                  result.state === "gone"
+                    ? isRemoved(node.state)
+                      ? node.state
+                      : "rejected"
+                    : result.state,
+                ...(text === undefined ? {} : { text, text_tree: undefined }),
+              };
         return [result.address, patch];
       })
     )
@@ -159,6 +172,8 @@ export function useNodeActs({
   login,
   treeNow,
   forget,
+  onTakeAway,
+  onTakeAwayRefused,
   onUndone,
   unsavedWords,
   writeBack,
@@ -167,6 +182,8 @@ export function useNodeActs({
   readonly login: string | undefined;
   readonly treeNow: RefObject<AssembledTree>;
   readonly forget: (line: string) => void;
+  readonly onTakeAway?: (rows: readonly string[]) => void;
+  readonly onTakeAwayRefused?: (rows: readonly string[]) => void;
   readonly onUndone?: (row: string) => void;
   readonly unsavedWords?: (row: string) => LineWords | undefined;
   readonly writeBack?: (row: string, text: string) => boolean;
@@ -231,6 +248,7 @@ export function useNodeActs({
     },
     onError: (error, press: Press) => {
       hold(press.rows, false);
+      if (refusedOutright(error) && !endedWithoutVerdict(error)) onTakeAwayRefused?.(press.rows);
       const acted = press.rows.slice(0, 1);
       const code = refusalCode(error);
       if (nodeChangedOf(error) !== undefined) {
@@ -256,10 +274,11 @@ export function useNodeActs({
 
   const send = useCallback(
     (press: Press) => {
+      if (press.act !== "accept" && press.act !== "reopen") onTakeAway?.(press.rows);
       hold(press.rows, true);
       mutate(press.step === undefined ? press : { ...press, step: stamp(press.step) });
     },
-    [hold, mutate, stamp]
+    [hold, mutate, onTakeAway, stamp]
   );
 
   const revisionOf = useCallback(
@@ -389,29 +408,36 @@ export function useNodeActs({
   );
 
   const edited = useCallback(
-    (stored: StoredNode, edit: FrozenEdit, remember: boolean, answer: unknown) => {
+    (stored: StoredNode, edit: FrozenEdit, of: readonly Opening[], answer: unknown) => {
       const rows = [storedRowId(stored)];
       const address = nodeAddress(stored);
       const text = edit.text.trim();
       const results = resultsOf(answer);
       if (results.length > 0) applyAnswer(client, issueKey, results, new Map([[address, text]]));
       else {
-        const written: NodePatch = (node) => ({ ...node, text, text_tree: undefined });
+        const replaced = new Set([...edit.over.map((words) => words.text.trim()), text]);
+        const written: NodePatch = (node) =>
+          replaced.has(node.text.trim()) ? { ...node, text, text_tree: undefined } : node;
         patchRead(client, issueKey, new Map([[address, written]]));
       }
       note(rows, undefined);
-      if (!remember) return;
-      const was = edit.over[0]?.text ?? "";
-      setUndoSteps((before) => [
-        stamp({
-          addresses: [storedAddress(issueKey, stored)],
-          kind: "text",
-          rows,
-          text: was,
-          wrote: text,
-        }),
-        ...before,
-      ]);
+      const addresses = [storedAddress(issueKey, stored)];
+      setUndoSteps((before) =>
+        of.reduce<readonly UndoStep[]>((steps, opening, at) => {
+          const wrote = (of[at + 1]?.from ?? text).trim();
+          const others = steps.filter((each) => each.opening !== opening);
+          if (opening.from.trim() === wrote) return others;
+          const step = {
+            addresses,
+            kind: "text",
+            opening,
+            rows,
+            text: opening.from,
+            wrote,
+          } as const;
+          return [stamp(step), ...others];
+        }, before)
+      );
     },
     [client, issueKey, note, stamp]
   );
@@ -434,19 +460,23 @@ export function useNodeActs({
               method: "POST",
               path: `/api/v1/asks/${id}/resolve`,
             };
+      onTakeAway?.(rows);
       hold(rows, true);
       api
         .send(request, { key: crypto.randomUUID(), login })
         .then(
           () => note(rows, undefined),
-          (error: unknown) => note(rows, refusalWords(error, TREE_WORDS.notes.refused))
+          (error: unknown) => {
+            if (refusedOutright(error)) onTakeAwayRefused?.(rows);
+            note(rows, refusalWords(error, TREE_WORDS.notes.refused));
+          }
         )
         .finally(() => {
           hold(rows, false);
           void readAgain();
         });
     },
-    [hold, login, note, readAgain]
+    [hold, login, note, onTakeAway, onTakeAwayRefused, readAgain]
   );
 
   const undo = useCallback(() => {

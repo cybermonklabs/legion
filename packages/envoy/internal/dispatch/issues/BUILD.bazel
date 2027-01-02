@@ -4,10 +4,14 @@ go_library(
     name = "issues",
     srcs = [
         "issue_reads.go",
+        "near_copy_checks.go",
         "projects_name_repository.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/issues",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/store",
         "@com_github_jackc_pgx_v5//:pgx",

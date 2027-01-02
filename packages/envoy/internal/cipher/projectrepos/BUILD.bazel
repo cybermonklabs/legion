@@ -4,7 +4,10 @@ go_library(
     name = "projectrepos",
     srcs = ["projectrepos.go"],
     importpath = "github.com/sjawhar/envoy/internal/cipher/projectrepos",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/cipher/dispatchread",
@@ -16,12 +19,23 @@ go_test(
     name = "projectrepos_test",
     size = "small",
     srcs = ["projectrepos_test.go"],
+    data = glob(["testdata/**"]),
     deps = [
         ":projectrepos",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/dispatchread",
+        "//packages/envoy/internal/cipher/dispatchread/dispatchreadtest",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/testwait",
     ],
+)
+
+# keep
+exports_files(
+    [
+        "testdata/dispatch-answers.json",
+        "testdata/unlisted-service-answer.json",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/api/tests/writes:__pkg__"],
 )

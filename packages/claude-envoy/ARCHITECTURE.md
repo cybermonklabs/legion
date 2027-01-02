@@ -65,6 +65,18 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 ## Invariants
 
+- In a terminal session, a person's direct `!` line runs in the session's working directory.
+  Claude Code supplies the parent process environment.
+  Codex supplies the environment of the recorded app server, including when a standby handles the thread.
+  If that environment is unavailable, the plugin refuses the command.
+  A managed worker leaves execution to its launcher.
+  Older workers receive the line as text.
+  The person gets the result when the command ends.
+  Claude Code offers the report as status.
+  Codex keeps it for the next prompt or tool call in the original thread, even if the person leaves and returns.
+  A model turn can stop while the command continues.
+  A timeout or session shutdown stops the command and its children.
+
 - A session run by the launcher registers and reports ready before its first message, without a transcript path, since that message creates the transcript.
   Its role claim keeps the first-turn wait and bound, giving the daemon time to send the first task before kept role messages.
 
@@ -125,15 +137,14 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   So the process asks for the role once more with the older id as its predecessor, and the listener decides by the registration of that id (`roleSupersessionVerdict` in `packages/envoy/cmd/listener/role_holder.go`).
   Where the listener grants that, the role moves to the present id and is free at no moment.
   Where another process has the older id registered, the listener refuses, and the claim, that registration and the role record of the older id stay as they are.
-  In Claude Code the role is then lost like any other.
-  On Codex only a role that the thread already had is lost there, since the server waits for one that is still to move from the thread before it.
+  The role is then lost like any other, except one that is still to move from a session that a note names as the one before, for which the server waits.
   Where the listener leaves one of these requests without an answer, nothing is decided, and the next heartbeat asks again.
   A heartbeat first moves a role that is still to move from the older session id, and only then checks the role that it holds.
 
 - On Codex each thread has a plugin server of its own, and only one of them serves the Codex process at a time.
   After a `/new` or `/resume` the server of the older thread can end before it has moved the role, or still be registered while the next server asks for it.
-  So the hook that records the move also notes which thread the process left (`leftSessionFile`), and a server that starts in the new thread moves the role from there (`leftSession`).
-  Where another process still has the older session registered, the role stays with it, and the server asks again at each heartbeat (`waitsForLeftRole`) until that registration ends or expires.
+  So the hook that records the move also notes at the new thread which one the process left (`leftSessionFile`), and a server that starts in the new thread moves the role from there (`leftSession`).
+  Where another process still has the older session registered, the role stays with it, and the server asks again at each heartbeat (`awaitsRole`) until that registration ends or expires.
   Until then the session counts as having no role, and the claim, the registration and the role record of the older session stay as they are.
   After `ROLE_CLAIM_WAIT_MS`, which is longer than a killed process keeps its registration or counts as live on the native path, the older session runs on elsewhere, so the agent is told once who has the role, and told again only if the role comes after all.
   Where the person moves on to a third thread while the role is still with the older session, the wait goes on there, and the time until the agent is told starts again.
@@ -145,7 +156,14 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The native path waits in the same way, since there too only the server's own claim moves the role after a `/resume` and to a server that starts in the new thread.
   There a refusal that names no holder decides nothing, and the wait goes on.
   While the server waits for a role (`awaitsRole`), the transport does not tell the agent that another session holds it, and the server itself tells how the wait ends.
-  Claude Code asks once, since there another process with the older session is another terminal.
+  In Claude Code another process with the older session is another terminal, so a session that a `/resume` opened asks once.
+
+- In Claude Code the hook notes the session before a `/clear`, and only there, before it names the new session to the plugin server.
+  A process can die between the two, and the next one can start in the new session, in the older one, or in another Claude Code.
+  Each finds the note at the new session, so it waits for the role as on Codex and takes along the cards that the agent is owed.
+  On the native path it also saves which sessions the new one replaces before it asks for a token, since Envoy moves the unread mail only for a session that is named there.
+  The note goes only after that record is saved, since until then nothing else says where the mail is.
+  Where the plugin hears that the person resumed a session, an older note at that session does not count, and the hook removes each note that names it (`forgetNotesOf`): the person is back in it, so its mail stays there.
 
 - A claim that the listener took up before the `/clear` can register the older id again after it.
   That registration carries no client instance id, so the listener also grants the role to the process that starts after a kill.
@@ -266,6 +284,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A pod's keeper pads the host-record file with bare newlines (`packages/daemon/ARCHITECTURE.md`), so each reader of that file skips an empty line.
   A record file that is missing, or holds no whole record, where a record was before is unavailable until an explicit whole-history recovery succeeds;
   a failed read is never evidence of absence.
+  Only a host with a record writes marks on a card.
+  So the takeover of a session without a record saves that the record was lost (`recordLostAt`) where its history has such a card of its own from the last 72 hours.
   A fork is a session of its own, and Claude Code writes what it inherits only with its first prompt, after the start read the history.
   So a card row that is older than the session's first record counts by the identity it prints, and a later one only by this session's marks.
   A person can paste or quote a card, so a row that Claude Code marks as a person's own words is no card:
@@ -532,7 +552,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - Nothing opens the journal's file beside SQLite once the file exists.
   On Linux, a close drops every lock that the process holds on the file, so another program could write inside an open transaction, whose commit then fails.
 
-- The session advertises the delivery modes `sessionCapabilities` computes from what it can take now, never a constant, so Dispatch refuses a message nothing can show rather than report it delivered.
+- The session advertises the delivery modes `sessionCapabilities` computes from what it can take now, never a constant, so Dispatch records a post nothing can show as a failed delivery rather than report it delivered.
 
 - Every message into a terminal session goes through the mod's `session.message`.
   A resumed session gets its mail before its mod connects, so a delivery waits for the mod rather than failing, since a third failure gives the message up.
@@ -564,12 +584,21 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   An unsubscribe does not read the list first, since one that waits can be overtaken by a stop, a move or a newer follow: it ends at once what the process holds, and the other process takes that over at its next read.
   So where the other process has followed a topic that this one has not read yet, an unsubscribe of it here leaves it in both, and the answer names it only where this one was following it too.
   Where the other process was asked by name for a topic that this one holds only through its wide form, and this one has not read that yet, an unsubscribe of the wide form here ends the topic in both.
+  The answer of that unsubscribe names the topic, so the agent can ask for it again; on the native path Envoy is asked to end it too.
   Each of the two can happen for at most one heartbeat while the list can be read, and while it cannot, until it answers again.
   A follow asked for after the other one's unsubscribe wins, whichever is saved first.
-  An unsubscribe that waits for an older save of its list counts from the end of that save.
+  An unsubscribe counts from its ask too, also where it waits for an older save of its list.
+  Where the other process ends a topic between a follow here and its answer, that answer refuses the topic and says why, so no agent reads that it follows a topic that is gone.
   A start and a heartbeat read the list once more after the listener's row, so a topic that the other process followed in between is not taken off.
-  A topic that is taken over has the follow time of the process that was asked for it first, or a message from between the two follows would be answered and not shown.
-  That process saves the topic before the time, so until the time is there, the other one judges by the time of the topic's saved line, and leaves the topic out of each position that it saves.
+
+- On the relay, a removal by Dispatch can reach one process after the agent asked the other one for the topic again.
+  That second follow saves no line there, so the process that carries the removal out cannot see it, and takes the topic off the listener's row until the other process's next heartbeat, at most 90 seconds later.
+  Where such a removal reaches the other process too, or the next start, the topic ends, and the agent reads of the removal there.
+  Where it reaches one process and both end before the next start, the topic ends as well, and only the process that the removal reached told the agent.
+
+- A topic that one process of a session takes over from another has the follow time of the process that was asked for it first, or a message from between the two follows would be answered and not shown.
+  Where this process was asked first and the other one saved its later follow before, this one counts from its own ask, but the saved time stays that of the other one, and the next start counts from it.
+  That process saves the topic before the time, so until the time is there, the other one counts its mail from the time of the topic's saved line, and leaves the topic out of each position that it saves.
   While the list cannot be read, a process that runs or starts registers what it has in memory, and takes off the row only what it still owes an unsubscribe for.
   A message on a topic that it does not follow then waits as each followed message does, and a stop or a move to another session gives it back to the listener.
   While the native path stands, the process makes none of these reads, since each registration reads the list there itself (`takeSaved` in `src/native-channel.ts`).
@@ -581,11 +610,13 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Both processes follow each topic, so the one that saves a message first shows it, and where both save it at the same moment it can show in both terminals.
   A message whose line the first process had written before it ended, with nothing after that line, shows in the other one only after its own next request.
   A session without host records has no such list: each process writes its whole replay file, so the last one to write decides what the next start follows.
-  Another loss is open: an unsubscribe of one process that is on its way while the other one follows the same topic takes the topic off the row until that one's next heartbeat, and a message from that gap is mostly lost.
+  Another loss is open: an unsubscribe of one process that is on its way while the other one is asked for the same topic takes the topic off the row until the next heartbeat of either process.
+  The messages of that time are lost without a word to the agent, for at most 90 s, and for longer only while heartbeats fail.
 
 - Each session of a process has its own outage of the records (`recordsOutage`), and hears of it only while it is the open one.
   A fork that cannot save its follows has no relay to show whether a message waits, so its refused save counts as a start that failed.
   Dispatch hears how many of a person's messages wait for the session's records, in calls to the records alone and in the queue behind such a wait, never in reads of the conversation (`heldMessages` in `packages/envoy-client/src/host/held-messages.ts`, `counts` and `waitsForRecords` in `src/claude-record-delivery.ts`).
+  On the native path the mail host counts them, with the session's one reporter (`openClaudeSessionWay`).
 
 - A session's stop waits for an answer that is being posted to Dispatch and for its record, because an answer without its record is a message that the session seems not to have taken.
   It waits at most 3 s from its start, because a post can take 60 s: the worker shim kills its program 12 s after SIGTERM, and in a Claude Code pane the bridge kills Claude Code 3 s after SIGTERM.
@@ -679,7 +710,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The mod writes one event once, so a card goes to it under the event ID of its identity, which is a new one where an operator gives the message again.
   A card that the relay kept as a debt (`owed`) still shows first at a start on either path.
   The records decide what a person hears of a Stop (`untoldStops` in pi-shared's `src/stop-told.ts`).
-  The answer to a Stop names what Claude Code gave back within 1.5 s (`WITHDRAWAL_SAVE_MS`), and a withdrawal that is known later is told to its person.
+  The answer to a Stop names each message whose newest attempt Claude Code gave back within 1.5 s (`WITHDRAWAL_SAVE_MS`), and a withdrawal that is known later is told to its person.
   The mod takes back one message by its event and never says `withdrawn` on a guess: a message that it cannot place ends as `stop-not-known`, and its person is told at once, or at a later heartbeat or start while Dispatch does not answer.
   The mod gives some messages up before it writes the Stop's note, so where Claude Code refuses that note, each of those still ends, as `withdrawn` or as `stop-not-known` (`giveUp` in `src/placed.ts`), and the others stay for the next request.
   A person's message that comes while the Stop runs ends the same way where the mod gives it up, and its person is told at once.

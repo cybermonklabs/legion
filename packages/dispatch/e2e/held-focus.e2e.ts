@@ -4,8 +4,7 @@
  */
 import { type AddressInfo, createServer, type Socket } from "node:net";
 
-import { INBOX_DISMISSED_PAGE } from "@legion/contracts";
-import type { RecordResponse } from "../web/src/api/types";
+import { INBOX_DISMISSED_PAGE, type RecordResponse } from "@legion/contracts";
 import { ANSWER_LINES } from "../web/src/features/issue-page/page-words";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { KEPT_SEND_RESUME_MS, type KeptWrite } from "../web/src/features/writes/write-storage";
@@ -17,7 +16,6 @@ import {
   createAsk,
   createComment,
   createIssue,
-  createMessage,
   createProject,
   editArtifact,
   getArtifact,
@@ -483,7 +481,7 @@ for (const label of ["Title box", "Spec box", "Create anyway"] as const) {
       `Create issue ${label}`,
       /Creating/,
       "POST",
-      /\/api\/v1\/issues$/,
+      /\/api\/v2\/issues$/,
       field !== undefined
         ? { busyIn: button(dialog, "Creating…"), key: label === "Spec box" ? modEnter : "Enter" }
         : {
@@ -708,7 +706,7 @@ for (const label of ["Unfollow", "Unsubscribe"] as const) {
       busy: follow ? /Unfollowing/ : /Requesting/,
       method: "DELETE",
       url: follow
-        ? new RegExp(`/api/v1/asks/${ask.id}/followers/${recipient}$`)
+        ? new RegExp(`/api/v2/asks/${ask.id}/followers/${recipient}$`)
         : new RegExp(`/api/v2/issues/${issue.key}/subscribers/${recipient}$`),
     });
   });
@@ -740,12 +738,12 @@ for (const [label, field] of [
   test(`Issue thread ${label} keeps keyboard focus while sending`, async ({ page }) => {
     await setLiveSessions([plannerSession]);
     const issue = await seedIssue("Message thread");
-    const root = await createMessage(
+    const root = await createComment(
       issue.key,
       {
         body: "Planner root message.",
         delivery: "aside",
-        target: `session:${plannerSession.session_id}`,
+        mentions: [{ target: `session:${plannerSession.session_id}` }],
       },
       agent
     );
@@ -759,7 +757,7 @@ for (const [label, field] of [
       label,
       /Sending/,
       "POST",
-      issueURL(issue.key, "/messages"),
+      issueURL(issue.key, "/comments"),
       field ? { busyIn: button(foot, "Sending…"), key: modEnter } : {}
     );
   });
