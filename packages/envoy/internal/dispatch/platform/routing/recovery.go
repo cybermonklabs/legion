@@ -5,15 +5,23 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"reflect"
 	"sync/atomic"
 )
 
 // Recovery answers the repeat of a write that was committed under the same Idempotency-Key, from the point
 // that the write kept with its rows. Recover makes one.
+//
+// Resumes is for a write of several commits that can stop between two of them: its repeat runs the handler
+// again, which reads from the point what stands. Refuse writes each refusal of the request's key and each
+// error of Answer, and the server's own form of a refusal goes out where it is nil. Its point is nil where
+// the server read none.
 type Recovery struct {
 	Replays Replays
 	Answer  func(ctx context.Context, request *Request, point []byte) (Recovered, error)
+	Resumes bool
+	Refuse  func(w http.ResponseWriter, r *http.Request, refusal error, point json.RawMessage)
 
 	output reflect.Type
 }
