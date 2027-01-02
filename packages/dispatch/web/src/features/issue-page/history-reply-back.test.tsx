@@ -14,9 +14,12 @@ import { TreeReplyProvider } from "../conversation-tree/tree-reply";
 import { conversationTreeQuery } from "../conversation-tree/useConversationTree";
 import { DESKTOP_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { DetailsHistory } from "./details-more";
 import { useHandoffFold } from "./HistoryHandoff";
 import { IssueHistory } from "./IssueHistory";
 import { type MarginDrawer, MarginSlotProvider } from "./margin-slot";
+import { CONTROL_LABELS } from "./page-words";
+import { FollowingReaderActsProvider } from "./reader-acts";
 
 const KEY = "CORE-1";
 const COMMENT = "c-agent";
@@ -58,23 +61,37 @@ afterEach(() => {
   for (const restore of restores) restore();
 });
 
-function History(): ReactNode {
-  const issue = { artifacts: [], key: KEY, last_seq: 100 } as unknown as IssueDetails;
-  return (
+function History({ details }: { readonly details: boolean }): ReactNode {
+  const fold = useHandoffFold(KEY);
+  const state = { [KEY]: { dismissed: [], last_read_seq: 99, pinned: false, seq: 0 } };
+  const issue = {
+    artifacts: [],
+    closed_at: null,
+    created_at: "2026-11-18T09:00:00Z",
+    key: KEY,
+    last_seq: 100,
+    status: "in_progress",
+    title: "Review the spec",
+  } as unknown as IssueDetails;
+  return details ? (
+    <FollowingReaderActsProvider>
+      <DetailsHistory issue={issue} state={state} />
+    </FollowingReaderActsProvider>
+  ) : (
     <IssueHistory
       activityFollowing={undefined}
       addressed={undefined}
-      fold={useHandoffFold(KEY)}
+      fold={fold}
       issue={issue}
       item={undefined}
       open
-      state={{ [KEY]: { dismissed: [], last_read_seq: 99, pinned: false, seq: 0 } }}
+      state={state}
       visitMark={99}
     />
   );
 }
 
-function Shell(): ReactNode {
+function Shell({ details }: { readonly details: boolean }): ReactNode {
   const navigate = useNavigate();
   const [open, setOpen] = useState(true);
   const drawer: MarginDrawer = {
@@ -98,7 +115,7 @@ function Shell(): ReactNode {
           element={
             <MarginSlotProvider drawer={drawer}>
               <TreeReplyProvider show={() => {}} threads writes>
-                <History />
+                <History details={details} />
               </TreeReplyProvider>
             </MarginSlotProvider>
           }
@@ -109,7 +126,7 @@ function Shell(): ReactNode {
   );
 }
 
-function drawPage(): () => void {
+function drawPage(details = false): () => void {
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["agents"], []);
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
@@ -123,7 +140,7 @@ function drawPage(): () => void {
       initialEntries={[`/issues/${KEY}/conversation`]}
     >
       <QueryClientProvider client={client}>
-        <Shell />
+        <Shell details={details} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -218,6 +235,27 @@ test("a box shut with Escape stays shut after Back, and Reply opens it with the 
     const reply = document.querySelector<HTMLElement>(`[data-history-reply="${COMMENT}"]`);
     if (reply === null) throw new Error("the comment offers no Reply after Back");
     await userEvent.click(reply);
+    expect(within(await replyBox()).getByRole("textbox")).toHaveValue(DRAFT);
+  } finally {
+    unmount();
+  }
+});
+
+test("Back from the Inbox shows the whole history again when the reply box was left open in it", async () => {
+  const unmount = drawPage(true);
+  try {
+    await userEvent.click(await screen.findByRole("button", { name: CONTROL_LABELS.show_history }));
+    await waitFor(() =>
+      expect(document.querySelector('[data-testid="issue-history"]')).not.toBeNull()
+    );
+    await writeDraft();
+
+    await goToTheInboxAndBack();
+
+    expect(
+      document.querySelector('[data-testid="issue-history"]'),
+      "Back drew the newest entries, not the whole history the box was left open in"
+    ).not.toBeNull();
     expect(within(await replyBox()).getByRole("textbox")).toHaveValue(DRAFT);
   } finally {
     unmount();
