@@ -1,0 +1,150 @@
+wip: work in progress of the task ask-forms (INFRA-10507)
+
+Omp-Session: 01a2d449-073a-732f-86fd-939d2c936588
+Legion-Role: implementer
+
+2027-01-02 07:10Z, the architect (message a4bf2cb1c4122aeddb2baba30c39199a): push and open the pull request as planned, but do NOT call handoff_complete before the architect writes again. The plan key `asks` is shared by my step, the test and the review, and is corrected after the pod change.
+Final head 8dcf69f6fe41de9431a69089ffd7a82fbf7fac77, control bd05a1a45b671ccd9b1ad1af356cd30773f9c9da.
+
+07:2xZ: new head 0a9bad14eac5eceae0ca6d065130f4d49ebeb085: two Go test helpers and packages/dispatch/e2e/legion-state-seed.ts announce a row number, not a project key. Next cluster run: see bin/run-more.sh. No time limits any more (architect, 07:14Z).
+07:26Z head db24d33f9e2c9d79e18bef598985100ef6349f08: migration_locks_test.go states the locks of the two drops
+control for db24d33f9e: ffababa2db42c86d63658a8d8b1f65f4ad3f5776
+
+== 2027-01-02 07:45Z: the pod is replaced (round pod:e016d862, ends 07:56:33Z) ==
+Head: db24d33f9e2c9d79e18bef598985100ef6349f08 on scratch/INFRA-10507-implementer-2, base 3ebb3a0cd4b1bbeca92ed38bd6216f2d10700a0f. The overlay held nothing newer.
+Negative control on that head: ffababa2db42c86d63658a8d8b1f65f4ad3f5776 (scratch/INFRA-10507-implementer-2-control).
+Restore: mkdir -p $TMPDIR/af60 and check out this notes branch's ask-forms/ there; chmod +x bin/*.sh; rebuild the overlay work/ from `git diff --name-only --diff-filter=d <base> <head>` with `git archive <head> -- <paths> | tar -x -C work`.
+First cluster run at 8dcf69f6fe: run 20270102T065155Z-8dcf69f6fe41-af63, 463 of 469 passed, in body.md.
+Second cluster run at db24d33f9e, 25 targets (bin/run-more.sh): run 20270102T073547Z-db24d33f9e2c-f60b, job legion-rt-lm7rt. It goes on without this pod: read it with `python3 -I bin/waitlog.py 20270102T073547Z-db24d33f9e2c-f60b legion-rt-lm7rt <out>`, then bin/fail.py <out> <target>.
+GitHub runs at 0a9bad14ea, in progress at 07:43Z: 53265388095 corrected tests, 53265392675 targets that ran out of time, 53265396189 browser file. Read each ONCE, after its completion event (github.cybermonklabs.legion.job.<run>.completed); do not poll (INFRA-3663).
+Then, one at a time: bin/run-control.sh ffababa2db42c86d63658a8d8b1f65f4ad3f5776 <log>; bin/registry-surface.sh with base 3ebb3a0cd4. Then the pull request, one line to the architect, and NO handoff_complete before the architect writes.
+main at b817336b24 merges cleanly; #20252 was not on main at 07:22Z.
+07:45Z: GitHub runs 53265388095 and 53265396189 passed; 53265392675 still open. Local follower of legion-rt-lm7rt stopped, the Job goes on.
+
+08:2xZ: carried onto main 0e4f9c2a95; head 478519ae5cb1e4fd0ad0639e5e11146144b853a8, control 8c300bc899e0f99c8a1fe718664c1d5ae29b6144. Second cluster run: 324 of 338 passed; of the 14, most out of time, one_list_settings and issues_test_shard_2 (milestones) broken on the old base and repaired on main. Rerun the 14 and dispatch_issue_list_test at the new head.
+
+08:25Z: GitHub runs at 478519ae5c: 53271298052 (API), 53271301037 (outbox, issue list). Control on the cluster: runs/control.log. Then bin/run-surface.sh 478519ae5cb1e4fd0ad0639e5e11146144b853a8 0e4f9c2a95327ac0ac3aeaeb752a98912dc1f64c runs/surface.log
+
+08:38Z: control 20270102T081905Z-8c300bc899e0-1fb7 failed as it must (both builds answer none of the 3 asks; 22 of 23 shards passed). Surface check running: runs/surface.log. Then the two-build test at the head: bin/run-control.sh 478519ae5cb1e4fd0ad0639e5e11146144b853a8 runs/twobuild.log
+
+== 08:48Z: second round of the pod change, ends 09:00:34Z ==
+GitHub 53271301037 at 478519ae5c: all 9 passed (outbox, dispatch_issue_list_test). GitHub 53271298052 (API): open; read it once after its event.
+Surface check: job legion-rt-m2rj2, run 20270102T083857Z-478519ae5cb1-e139. It goes on without this pod: `python3 -I bin/waitlog.py 20270102T083857Z-478519ae5cb1-e139 legion-rt-m2rj2 runs/surface.log.full`, then grep ^RESULT.
+Next: the two-build test at the head, bin/run-control.sh 478519ae5cb1e4fd0ad0639e5e11146144b853a8 runs/twobuild.log. Then fill TWOBUILD, APIAGAIN, SURFACE, PROVEN and HEAD in body.md, push legion/INFRA-10507.ask-forms, open the draft, one line to the architect. No handoff_complete before the architect writes.
+
+08:49Z: GitHub 53271298052 (API) at 478519ae5c: 5 of 7 passed (issues 1-3, caller_reads_6, one_list_settings). hidden_mark_rows_test and one_list_main_messages_test ran out of time again. Comparison of these two alone: main 0e4f9c2a95 = 53274237589, my head = 53274240818. If main fails as well, it is not mine; if only my head fails, find out why before the pull request.
+
+08:52Z: surface check passed (run 20270102T083857Z-478519ae5cb1-e139, exit 0), written into body.md. Left in body.md: PROVEN, APIAGAIN, TWOBUILD, HEAD. APIAGAIN so far: 5 of 7 passed in 53271298052; the two search tests are compared in 53274237589 (main) and 53274240818 (head). ready_for_update was answered at 08:49Z and again after this push. Next: the two-build test at the head.
+
+== 09:00Z: third round of the pod change, ends 09:13:33Z ==
+The round before ended 08:58Z with no replacement: two scratch commits of implementer-8 (ref-queues) are not on origin; told them.
+Two-build test at the head 478519ae5c: job builds/legion-rt-266dn: bazel at 478519ae5cb1 on build-nosandbox-spot (native), test container 16 CPU 60075Mi; run 20270102T085827Z-478519ae5cb1-7b3c. Follow it with bin/waitlog.py <run> <job> runs/twobuild.log.full.
+main at f2d84956c3: 9 commits since the base 0e4f9c2a95, no migration, no file of mine, no old name added, no view or function that both replace. No carry needed.
+Search comparison: 53274237589 (main), 53274240818 (head); both open.
+
+09:06Z: both search tests passed alone: head 53274240818 (33.2 s, 29.9 s), main 53274237589 (39.6 s, 41.0 s). API row of body.md is written (16 targets, not 15). Left in body.md: PROVEN, TWOBUILD, HEAD. Only the two-build test is open: legion-rt-266dn, run 20270102T085827Z-478519ae5cb1-7b3c.
+
+== 09:25Z: new pod 7a15f143. Draft #23150 opened at 478519ae5c, linked on the issue, architect told, marked ready 09:25Z. ==
+Two-build test at the head beside v105.0.0 and the floor passed: 20270102T085827Z-478519ae5cb1-7b3c (403 passed, 12 skipped, 0 failed; both parts of TestTheCandidatesStep...).
+Newest release the head contains is v106.2.0: the same test beside it runs now, log runs/twobuild106.log. Then: fill "Not proven" line 1 and the table in body.md, `gh pr edit`, record c-values-kept, read CI once. handoff_complete only after the architect registered plan 67 and my task started again.
+
+09:55Z: v106.2.0 run 20270102T092506Z-478519ae5cb1-1e16 passed; c-values-kept recorded at 478519ae5c. ci green. Full CI (not required) red: 3 two-build parts on time limits, 2 browser tests; comparison 53280654581 (main 72e6d2006f) and 53280667988 (merge bf8cdcc7be); twobuild_same on the cluster: runs/twosame.log. Then body + gh pr edit, handoff_complete.
+
+10:12Z: ask-forms handed off at 478519ae5c (#23150). Open: control run of dispatch_twobuild_same_test on main 0e4f9c2a95, runs/twosame-main.log; send its result to the tester (asks-test). When #23150 is on main: one line to notifications.role.legion-infra-infra-10495-implementer and notifications.role.legion-infra-infra-10504-architect (graph_edges). Next task: repeat-key, which takes steps-write-admits (steps/apply.py) once #20252 is on main.
+
+2027-01-02 10:45Z  join with g0102-5
+join commit c509cd1fe68bc8132487f11b76907c2b0f12d7db, branch scratch/INFRA-10507-implementer-2-g0102-5
+parents: head 478519ae5c and group fd42363519; made by bin/solve-g5.py on merge tree 55268946b5
+over the group it changes the same 50 files, +539 -577, as the head over its base
+cluster run: bin/run-join.sh, log runs/join1.log (bg_40)
+
+2027-01-02 10:50Z
+stop in dispatch_twobuild_same_test part 10: not this change. CI run 53284071835 on 16e869b9b6 (one test file changed, none of mine) stops with the same 7 tests waiting. tester-6 does not count it and has no finding open so far.
+body.md: last row corrected locally, publish with the real merge, not before.
+first try of run-join died locally: the guard killed git index-pack (199 MiB). second try sets pack.threads=1 and core.deltaBaseCacheLimit=8m by GIT_CONFIG_COUNT (bg_47).
+join/note.md is the draft for tester-6, the reviewer and the plan task's thread; no reviewer of ask-forms is started yet.
+
+2027-01-02 11:20Z  g0102-5 is dead (does not compile), g0102-5b replaces it, final commit about 11:20Z
+bin/carry-g5b.py <join> <old group> <new group> <head> <name> makes the join; it runs bin/node-edges.py for the clashes Git does not show:
+  refs/node_edges.go of #22528 held asks-arms twice; refs/graph.go one comment; storetest/trigger_function_indexes_test.go two entries of merge_bot_tree_checks
+trial on g0102-5b-wip2 (cface24378): join 0c94cb8a4d, branch scratch/INFRA-10507-implementer-2-g0102-5b, short run runs/join5b-short.log (bin/run-join-short.sh)
+always carry from c509cd1fe6 with the old group fd42363519, also onto the final commit
+pull_request_item(s|_heads)_row_security_propagate are not installed in a migrated database, so the drop of merge_bot_tree_checks breaks no write
+at the real merge: the same three extra files
+
+2027-01-02 11:27Z  repeat-key gets one more part (plan version 72, dispatch://INFRA-10507/comment/e69906e0-3875-44ee-b376-369c794eeb93, copy in steps/repeat-key-leaving.txt):
+take comment_send_request_keys out of the key fill (Leaving in the row-security registry), a release before final-drops deletes it. Pattern: implementer-7's migration for four other tables.
+
+2027-01-02 11:35Z  architect: full SHA of the join on the FINAL refs/train/check/g0102-5b by 12:45Z, both Envoy vets green; they send it to the train as TEST-ONLY
+trial on rc1 acc77a19d7: join dad34ca468 (local only), no new clash
+when the final is there: bin/carry-g5b.py c509cd1fe6.. fd42363519.. <final> 478519ae5c.. g0102-5b ; push to scratch/INFRA-10507-implementer-2-g0102-5b ; bin/run-vets.sh <join> runs/vets5b.log ; then bin/run-join.sh <join> runs/join5b.log
+
+2027-01-02 11:40Z  join on the FINAL g0102-5b (eb50b83d06): 8a807659bb5d04a528143b0310afebec4ea53dd4, pushed to scratch/INFRA-10507-implementer-2-g0102-5b
+short run on wip2 tested nothing (exit 78): legion_test holds 6 codex_* parts that need user namespaces; scripts now name the legion_* parts
+next launch: bin/run-first.sh <join> runs/first5b.log (4 vets + nearest tests), then bin/run-join.sh <join> runs/join5b.log
+launch order in the pod, one at a time: #20257 #21499 #20221 #20148 #21551 #20252 #23150 ...; asked the architect at 11:39Z whether I may use the free slot
+SHA goes to the architect only when both Envoy vets are green, by 12:45Z
+
+2027-01-02 11:55Z  the commit for the train is now 53d1b65d2cb01435e96156dfc1d994b7555aa88e = 8a807659bb joined with #20221's 13344cc5d0 (bin/join-with7.py), pushed to scratch/INFRA-10507-implementer-2-g0102-5b-with-20221, NOT tested
+the run on 8a807659bb was stopped at the architect's word before it had a Job (upload killed by the guard; it took 680 s for refs, bundles and mirror)
+next launch: bin/with-lock.sh runs/second5b.log bin/run-second.sh 53d1b65d2c.. runs/second5b.log, only after the vets of #21551, #20148+#21499, #20257: wait for the architect's word
+I see only my own role's processes in /proc, so I cannot tell whether another role launches; the lock folder is the only sign
+if 13:00Z passes, #23150 goes with the group after
+
+2027-01-02 11:57Z  53d1b65d2c is void: #20221's 13344cc5d0 does not compile without the tag testhooks. implementer-7 sends a new SHA.
+then: python3 -I bin/join-with7.py 8a807659bb5d04a528143b0310afebec4ea53dd4 <new SHA> ; push to scratch/INFRA-10507-implementer-2-g0102-5b-with-20221 ;
+from 12:25Z on, without asking: bin/with-lock.sh runs/second5b.log bin/run-second.sh <join> runs/second5b.log
+full SHA to the architect when both Envoy vets and the store suite are green; the train's group closes about 13:15Z to 13:30Z, else the group after
+
+2027-01-02 12:02Z  the commit for the train is now c6011300140eba4d809e8eadedec32735620006c = 8a807659bb joined with #20221's corrected 511b12b0c5e16fc6993e35654a41b481b5a7645b; pushed to scratch/INFRA-10507-implementer-2-g0102-5b-with-20221, NOT tested. 53d1b65d2c is void.
+droppedTables stands at the end of row_security_classes.go now (moved by #20221); 52 files over #20221, no equal migration numbers, gofmt clean
+a background job launches bin/run-second.sh on it at 12:25Z under the lock (log runs/second5b.log). If #20221's SHA changes before that: kill the job, rebuild with bin/join-with7.py, launch again
+join/note.md describes this join; still open in it: @@TESTS@@
+
+2027-01-02 12:20Z  the commit for the train is now 98d0fef408a7afdaf96f3df416e55e5a4390c9e2 = 8a807659bb joined with #20221's ed1379684a4c20c3f5e916f4dc684222f7fc1c73 (no Go file differs from 511b12b0c5); pushed to scratch/INFRA-10507-implementer-2-g0102-5b-with-20221, NOT tested. c601130014 is void.
+its run starts at 12:25Z under the lock from a background job (log runs/second5b.log)
+lock-form entries: lock_form_list_test.go takes a line in lock_form_migrations.txt or a file in lock_form_migrations.d, never both; mine are lines in the txt
+
+2027-01-02 12:38Z  NEW BASE from the architect: the chain 6a9866f876c48546a8ae3f453a380a149fcbfb86 (scratch/INFRA-10507-chain) = g0102-5b, #22458, #20148+#21499, #20257, #21551, #20221. It goes in the group closing 12:55Z; #23150 in the group after, closing about 14:00Z.
+98d0fef408 is outdated; its run never got the lock and was stopped. Make the join on the chain; look for clashes Git does not show (e.g. #22458 refuses every server below block schema 25).
+vet it only when the architect writes that the chain's own vet is green (about 12:50Z)
+
+2027-01-02 12:47Z  the commit for the train is now 42347d811aa9c359d906e7d098428c4baeb60f47 = 8a807659bb joined with the chain 6a9866f876; pushed to scratch/INFRA-10507-implementer-2-chain. The architect has it, as untested.
+searched for hidden clashes (bin/clash.py, clash2.py): none found; neither dropped table is walked by the key fill; the view has 27 arms, as seed_test.go expects
+its run is going: runs/chain.log and runs/chain.log.full (bin/run-second.sh, LEGION_REMOTE_TEST_SRC_BUNDLE=off; the launch lock is abolished)
+the architect wants the SHA with the result of go_vet_linux by 13:40Z; second chain = #20252, #22772, #23112, #23150 (last), group closes about 14:00Z
+
+2027-01-02 12:57Z  no Job yet: the guard killed gcloud's sign-in at 12:50Z and 12:54Z (exit 70, "cannot get credentials for the manager"). bin/launch-retry.sh repeats up to 5 times (try 3 since 12:54:52Z). One successful sign-in is kept for 3600 s in /dev/shm/legion-remote-test-cache-<uid>. The architect knows.
+
+2027-01-02 12:59Z  the run on 42347d811a has its Job: builds/legion-rt-j6dmn, run 20270102T125606Z-42347d811aa9-2622 (both vets, gazelle_test, store suite, tests of the view). Log: runs/chain.log.full. If the follower is killed, the Job goes on: read its result in gs://theorem-build-io-us-central1/results/legion/<run>/
+
+2027-01-02 13:00Z  ORDER from the architect: no long suites on the join with the chain (do NOT launch bin/run-join.sh); the train tests every target it reaches. Only the vets count before the group. The Job legion-rt-j6dmn already runs and may end.
+what still runs from this pod: only the plays with two builds (c-values-kept), which the train does not run. The architect sends the train's result.
+#23150 goes into the group after g0102-6
+
+2027-01-02 13:25Z  result of run 20270102T125606Z-42347d811aa9-2622 on 42347d811a: both vets, gazelle_test and 72 more green; 5 targets red:
+- storetest_test_shard_1: belongs to #22458 (legion_fence_activation in triggerWholeReads); the architect has it, push nothing on the chain
+- store_test_shard_7, _22, store_generated_sql_test: time limits only (load)
+- refs_test_shard_1: TestTheReadsOfLinksKeepTheirIndexesUnderRowPolicies (new in the group, from #22528): asks and comments read whole in loadAskNodes / loadCommentNodes. CAUSE OPEN. My diff touches neither loader nor a policy of asks/comments; only the view graph_edges and node_edges.go remain as mine.
+running: the same test on the chain alone (6a9866f876): runs/links-chain.log, bin/run-links.sh. Red there = not mine. Green there = mine: then repair, not excuse.
+#23150 stays out of the train until the cause is known; by 13:45Z = second chain, else the group after. Logs: runs/chain-art/
+
+2027-01-02 13:32Z  refs_test_shard_1 is NOT from #23150: the chain alone fails with the same 12 findings (run 20270102T132317Z-6a9866f876c4-dd50). The architect knows; #23150 may go into the second chain with 42347d811a. Now running the same test on the chain base 22525e23fb325b87cfcd2f212fcbb461e2cc0444 (runs/links-group.log): group or chain?
+
+2027-01-02 13:35Z  ORDER from the architect: find the step that turns the link test red: 22525e23fb (group), 4ca39e81e1 (+#22458), 521e3eb37d (+#20148 #21499), 8ff6a8b594 (+#20257 #21551); 6a9866f876 (+#20221) is red. Logs: runs/links-*.log
+group red -> one line to the architect; a step red -> the architect AND its builder at once, with the statement and its plan
+#23150 goes into the second chain; clashes with #20252 in packages/dispatch/e2e/acceptance/root-deletes.txt; the architect sends the commit to join with
+
+2027-01-02 13:39Z  links test: CAUSE KNOWN (architect): 22525e23 alone is red; #22528's test; repair fa333277 with 669885ef, comes with #21708. Neither our chain nor #23150. My runs of it are stopped; the diagnostic commit was scratch only.
+NEXT: first chain on the train's new tree = 8e4965ca0c51d5ca745170e53febd8fb65155690 (scratch/INFRA-10507-chain-g6). The architect sends the commit of the second chain: join #23150 with THAT one, solve packages/dispatch/e2e/acceptance/root-deletes.txt (clash with #20252). 42347d811a is the last join, on the old tree.
+
+2027-01-02 13:49Z  ONE COMMIT with #20252 and #23150 on the first chain 8e4965ca0c: 7905256519733a0ba55300ce8fe36f24533a7616, pushed to scratch/INFRA-10507-steps-and-asks-g6 (#20252's half: 617d1b25e96f933bbc0aa71ffce976ba3a79b16c). Scripts: bin/join-20252.py, bin/join-chain2.py
+my migrations are 20270102130001..130003 now; #22772/#23112 use 20270102090100..090300 (no clash). Use the same numbers at the real merge, if they are still above main's highest
+#20252: second filter on `decisions` removed in seenIssueDesignGatesStatement (architect agreed; implementer told for the real merge)
+vets run: runs/both-vets.log (bin/run-envoyvets.sh: both Envoy vets, gazelle_test, both daemon vets). Send the result to the architect; implementer-6 makes the other half, the architect joins the two
+marks left without a row (asks-arms, decisions-ref-repair) stand only in old migrations: fine
+13:54Z vets' Job: builds/legion-rt-99f4c on theorem-us-central1, run 20270102T135226Z-790525651973-1193
+#20252 against the new tree: no hidden clash (bin/clash.py; the daemon's new kept_approvals filters `decisions` itself; both tests that the row names exist)
+window-membership-repair: marks in live code on main with no row in root-deletes.txt; from INFRA-7301/7304, not from our pull requests. Tell the architect in one line with the vets' result
+repeat-key: 20270102061503_ask_snoozes_leave_the_key_fill.up.sql is the pattern for a table that leaves the key fill (key_fills row ended, propagate function replaced, triggers stay)
+join/note.md is at 7905256519; only @@TESTS@@ is open

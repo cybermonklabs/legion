@@ -1,0 +1,22 @@
+refactor: remove five old forms that no supported build needs (INFRA-10507)
+
+Each form served a build older than the rollback floor, legion-envoy-v102.0.0,
+or guessed what a daemon older than legion-v35.0.0 did not record.
+
+- The daemon's registry no longer takes a process for the daemon by its name.
+  An entry with no process start time is not alive. Where its process exists,
+  `legion stop`, `restart` and `status` say that they cannot check it, signal
+  nothing and keep the entry.
+- The tables merge_bot_tree_checks and github_read_claims are dropped. No
+  build since legion-envoy-v91.0.0 uses them.
+- graph_edges answers the edges of an ask from the ask's tuples alone. The
+  arms over asks and ask_followers answered only a row that names no node,
+  and no build from the floor on writes one.
+- A notification of a changed Legion project or of an issue's runs names it
+  by number alone.
+- The two-build test of cursors no longer accepts awareness that is not
+  sealed. The two-build test of the candidates step now also opens asks
+  before, during and after the migrations, and each build lists all of them.
+
+Omp-Session: 01a2d449-073a-732f-86fd-939d2c936588
+Legion-Role: implementer

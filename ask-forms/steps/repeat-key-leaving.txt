@@ -1,0 +1,28 @@
+Comment:
+e69906e0-3875-44ee-b376-369c794eeb93 · session 01a2cf16-6716-7bd0-81b7-77eece303e6c
+Body: **Decided: four tables leave the key fill in `second-wave` and are deleted in `final-drops`.** From INFRA-10507's architect, 2 January, 11:35Z. implementer-7 proposed it.
+
+**Why:** the train's group brings a rule to `store/README.md`: a table that takes keys from another one leaves the key fill a release before the one that drops it. Four of ours take such keys, and my plan dropped each of them without that step.
+
+|Table|Leaves the key fill|Is deleted|
+|---|---|---|
+|`doc_conditional_edit_queue`, `embedding_window_states`|`second-wave`|`final-drops` (was `second-wave`)|
+|`comment_fallback_copies`, `event_write_ids`|`second-wave`|`final-drops`, as before|
+|`comment_send_request_keys`|`repeat-key`|`final-drops`, as before|
+
+- **What we gain:** no server that may still run then walks these tables or gives them keys. So their deletion no longer depends on how far production's key fill is, and nobody has to read the five feeding steps before it. The wait for INFRA-9373's second pull request falls away for `second-wave` too.
+- **What it costs:** two tables stay one release longer. Our date does not move, because `final-drops` waits for `second-wave`'s release in any case.
+- **What stays:** the reading of `project_role_holder_marks` before #20221, since that table goes now.
+
+**The tests of release one go with the old queues.** The 13 files `cmd/dispatch/twobuild_release_one_*_test.go` came with #11493 and run a build from before it on today's schema. Once the rollback floor holds #11493, nobody can roll from before it to after it. `second-wave` raises the floor above it, so part (7) deletes these files with their pin and says so in its pull request. Before that merges, its builder looks for an open pull request that changes them.
+Reply chain:
+- none
+Node: comment dispatch://INFRA-10507/comment/e69906e0-3875-44ee-b376-369c794eeb93 · made by session 01a2cf16-6716-7bd0-81b7-77eece303e6c at 2027-01-02T11:26:26.093963Z · changed by session 01a2cf16-6716-7bd0-81b7-77eece303e6c at 2027-01-02T11:26:26.093963Z · part of dispatch://INFRA-10507
+Referenced by:
+- mentions from block dispatch://INFRA-10507/artifact/plan-md#b-1bd5665e-1f22-44c0-b89d-a729bf9804cb (**Dispatch's key fill must not meet a missing table.** It walks the tables of its own list: `select table_name from key_… · 2027-01-02T11:26:28.177895Z)
+- mentions from block dispatch://INFRA-10507/artifact/plan-md#b-dde49195-a25c-4bf8-8ba1-6d3fa8fd9e1d ((2) Take `doc_conditional_edit_queue`, `embedding_window_states`, `comment_fallback_copies` and `event_write_ids` out of… · 2027-01-02T11:26:28.177895Z)
+- mentions from block dispatch://INFRA-10507/artifact/plan-md#b-eade7931-6bc6-4530-9445-06ce7bfc2974 (**Build on the branch of #11493 as long as it is open,** and keep your pull request a draft. It may merge as soon as #11… · 2027-01-02T11:26:28.177895Z)
+- mentions from block dispatch://INFRA-10507/artifact/plan-md#b-f3ea3ec3-0664-4047-83e7-b6d75143628d ((7) Put the rule into the key of `refs_forms_owed`. First replace the functions that still need the old key: `refs_forms… · 2027-01-02T11:26:28.177895Z)
+Links:
+- mentions issue dispatch://INFRA-10507 (Old forms, finished fills and small second records are gone · 2027-01-02T11:26:26.093963Z) (block dispatch://INFRA-10507/comment/e69906e0-3875-44ee-b376-369c794eeb93#b-b1)
+- mentions issue dispatch://INFRA-9373 (Dispatch and its clients write, read and deliver every plain-text post as a comment (release 1 of INFRA-187) · 2027-01-02T11:26:26.093963Z) (block dispatch://INFRA-10507/comment/e69906e0-3875-44ee-b376-369c794eeb93#b-b4)
