@@ -21,3 +21,4 @@ Round 2: head to come 1e7de6a033b39df510d04230448cfa7ed1eaa784 (scratch-infra-10
 - beside2-rest DONE: 15 of 15 passed (run 20270102T132024Z-88a1d6137079-7628), two-build tests included; beside2-shards DONE: 22 of 30, the other 8 only over the 60 s of one test (run 20270102T132024Z-88a1d6137079-16c3); beside2-store run 20270102T132019Z-88a1d6137079-b2a0
 - finding 11 (argument types _int4 and %type) sent 13:45Z; forms2.sh runs both directions at the new head
 - atpush.sh <head>: my sets at the pushed head (corrected: each 'NOT' is now a fault or the known comment on pg_catalog.now())
+- way-back test: wayback-commit.sh <head> <suffix> makes the commit, wayback.sh <commit> <name> runs it with controls (needs rows/prod: fetch again with the dispatch api line above). Rehearsal beside the trial baseline: a295b11d957e, runs/wayback-trial.*; that baseline covers files that 856ecea9a76b lacks, so a red result there is no finding.
