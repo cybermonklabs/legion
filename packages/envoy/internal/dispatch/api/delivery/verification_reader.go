@@ -41,8 +41,7 @@ func (v *VerificationReader) DesignGateOpen(ctx context.Context, issueKey string
 // gate's rules read a standing pass at pr.Head. The stored head row, open or merged, places pr,
 // with no merge bot claim filter: the issue that the row or a link names owns pr here. CI is read
 // at pr.Head alone, so no order of the issue's merges holds it. A failed read of a check's
-// evidence, which leaves the gate's results unread, answers an error. A result that the request's
-// viewer does not see (core.WithheldResults) still stands, and gives its commit alone.
+// evidence, which leaves the gate's results unread, answers an error.
 func (v *VerificationReader) Checks(ctx context.Context, issueKey string, pr verification.PR) ([]verification.Check, error) {
 	body, gate, err := v.gate.verificationChecksAt(ctx, issueKey, pr.Head, pr.Repo, pr.Number)
 	if err != nil {
@@ -68,7 +67,7 @@ func (v *VerificationReader) Checks(ctx context.Context, issueKey string, pr ver
 			check.Reason = "the stored head is " + orNoHead(head.row.HeadSHA)
 		}
 		if check.Pass {
-			check.Results = standingResults(block, core.WithheldResults(ctx, block.Results))
+			check.Results = standingResults(block)
 		}
 		checks = append(checks, check)
 	}
@@ -82,7 +81,7 @@ func orNoHead(sha string) string {
 	return sha
 }
 
-func standingResults(block displaymodel.CheckBlock, withheld map[string]bool) []verification.CheckResult {
+func standingResults(block displaymodel.CheckBlock) []verification.CheckResult {
 	var standing []verification.CheckResult
 	for _, id := range block.PassStands.Results {
 		index := slices.IndexFunc(block.Results, func(result displaymodel.CheckResult) bool { return result.ID == id })
@@ -90,10 +89,6 @@ func standingResults(block displaymodel.CheckBlock, withheld map[string]bool) []
 			continue
 		}
 		result := block.Results[index]
-		if withheld[result.ID] {
-			standing = append(standing, verification.CheckResult{Commit: result.CommitSHA})
-			continue
-		}
 		item := verification.CheckResult{ID: result.ID, Commit: result.CommitSHA, Detail: string(result.Verdict)}
 		switch {
 		case strings.HasPrefix(result.ID, core.CiResultIDPrefix):
