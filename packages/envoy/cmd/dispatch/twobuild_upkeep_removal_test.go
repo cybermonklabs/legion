@@ -220,12 +220,10 @@ func storeQueuedRemovalVectors(t *testing.T, run *upkeepRemovalBuilds) {
 	waitForNoUpkeepMarks(t, run.database)
 	vector := make([]float32, embed.Dimension)
 	vector[0] = 1
-	upkeepExec(t, run.database, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash,
-		covers, project_key, model, embedding, embedded_at, pending_since)
-		select kind, id, text_snapshot, content_hash, content_hash, covers, project_key, $2, $1::vector, now(), pending_since
-		from embedding_queue`, embed.Literal(vector), embed.BedrockModel)
+	upkeepExec(t, run.database, `select from (select array_agg(kind) as kinds, array_agg(id) as ids, array_agg($1::text) as vectors from embedding_queue) q
+		cross join lateral embeddings_store(q.kinds, q.ids, q.vectors, $2)`, embed.Literal(vector), embed.BedrockModel)
 	upkeepExec(t, run.database, `delete from embedding_queue q using embeddings e
-		where (q.kind, q.id) = (e.kind, e.id) and e.embedding is not null and e.embedded_hash = q.content_hash`)
+		where (q.kind, q.id) = (e.kind, e.id) and e.embedded_hash = q.content_hash`)
 	waitForNoUpkeepMarks(t, run.database)
 	if upkeepSQLBool(t, run.database, `select exists (select from embedding_queue)`) {
 		t.Fatal("the fixture left items in the queue, so a later queue row proves nothing")
@@ -324,7 +322,7 @@ func requireRemovalSettled(t *testing.T, run *upkeepRemovalBuilds, serving ...*d
 func requireRemovalPending(t *testing.T, database *store.Store, kind, id, stored, queued string, storedCovers, queuedCovers []string) {
 	t.Helper()
 	if !upkeepSQLBool(t, database, `select exists (select from embeddings e join embedding_queue q using (kind, id)
-		where e.kind = $1 and e.id = $2 and e.embedding is not null and e.model = $3 and e.project_key = $4
+		where e.kind = $1 and e.id = $2 and e.embedded_hash is not null and e.model = $3 and e.project_key = $4
 		  and e.text_snapshot = $5 and e.content_hash = $6 and e.embedded_hash = $6 and e.covers is not distinct from $7::text[]
 		  and q.text_snapshot = $8 and q.content_hash = $9 and q.covers is not distinct from $10::text[]
 		  and q.project_key = $4 and not q.dead)`,
@@ -337,7 +335,7 @@ func requireRemovalPending(t *testing.T, database *store.Store, kind, id, stored
 
 func requireRemovalStoredAndQueued(t *testing.T, database *store.Store, kind, stored, queued string) {
 	t.Helper()
-	if !upkeepSQLBool(t, database, `select exists (select from embeddings where kind = $1 and id = $2 and embedding is not null)
+	if !upkeepSQLBool(t, database, `select exists (select from embeddings where kind = $1 and id = $2 and embedded_hash is not null)
 		and exists (select from embedding_queue where kind = $1 and id = $3)
 		and not exists (select from embeddings where kind = $1 and id = $3)`, kind, stored, queued) {
 		t.Fatalf("before the delete, want a vector of %s %s, and %s waiting in the queue alone", kind, stored, queued)
@@ -682,7 +680,7 @@ func requireRemovalModel(t *testing.T, run *upkeepRemovalBuilds, identity, windo
 		requireSwitchModelWrites(t, run.database, item.kind, item.id, item.text, identity)
 	}
 	upkeepWaitFor(t, run.database, "every item to have a vector of "+identity, `select not exists (select from embedding_queue)
-		and not exists (select from embeddings where embedding is null or model is distinct from $1)`, identity)
+		and not exists (select from embeddings where embedded_hash is null or model is distinct from $1)`, identity)
 	requireRemovalSettled(t, run, serving...)
 }
 

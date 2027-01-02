@@ -110,7 +110,6 @@ var workerTakeovers = []workerTakeover{
 			and exists (select from search_word_counts c where c.project_key = 'TAKE' and c.word = 'test' and c.items = (
 				select count(*) from search_items s where s.project_key = 'TAKE' and s.search @@ 'test'::tsquery))`},
 	{name: "key-fill", fill: "key_fills", doneSQL: `select count(*) filter (where done_at > started_at) > 0 and bool_and(done_at is not null) from key_fills`},
-	{name: "meaning-vectors-fill", fill: "meaning_vectors_fill", doneSQL: `select done from meaning_vectors_fill`},
 	{name: "anchor-artifact-spelling-fill", fill: "anchor_artifact_spelling_fill", doneSQL: `select done from anchor_artifact_spelling_fill`},
 	{name: "settlement-resumption", doneSQL: `select not exists (select from doc_settlements_pending where artifact_id = ` + takeoverSettlementDoc + `)`},
 	{name: "search-term-stats", doneSQL: `select exists (select from search_term_stats where project_key = 'TAKE' and lexeme = 'zqxpl')`},
@@ -253,7 +252,6 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 		options.Env[name] = "2s"
 	}
 	options.Env["DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
-	options.Env["DISPATCH_MEANING_FILL_DUTY"] = "1"
 	options.Env["DISPATCH_TEXT_FILL_PAUSE_BACKENDS"] = "100"
 	options.SettleDelay = resumingSettleDelay
 	options.OwnProcessGroup = true
@@ -505,12 +503,11 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobOutboxPublisher, wait: 6 * time.Second, seed: (*workerAloneRig).seedOutbox, check: (*workerAloneRig).checkOutbox},
 	{job: jobNATSAccess, unitTests: []string{"TestReadyzNamesARefusedRoleReply"}},
 	{job: jobEmbeddingQueue, wait: 5 * time.Second, check: workerAloneSQL(`select exists (
-		select from embeddings where kind = 'issue' and id = 'ACME-1' and embedding is not null and model <> '' and embedded_at is not null)`)},
+		select from embeddings where kind = 'issue' and id = 'ACME-1' and embedded_hash is not null and model <> '' and embedded_at is not null)`)},
 	{job: jobKeyFill, wait: 5 * time.Second, seed: (*workerAloneRig).seedKeyFill, check: workerAloneSQL(
 		`select count(*) filter (where done_at > started_at) > 0 and bool_and(done_at is not null) from key_fills`)},
 	{job: jobSessionTuples, wait: 5 * time.Second, seed: (*workerAloneRig).seedSessionTuples, check: workerAloneSQL(
 		`select not exists (select from session_tuple_marks)`)},
-	{job: jobMeaningVectorsFill, seed: (*workerAloneRig).seedMeaningVectorsFill, check: workerAloneSQL(`select done from meaning_vectors_fill`)},
 	{job: jobMeaningVectorIndexBuild, unitTests: []string{
 		"TestMeaningVectorIndexPassBuildsAfterPartitionListFailure",
 		"TestMeaningVectorIndexesWaitForFillAndRepairLeftovers",
@@ -531,7 +528,7 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobAnchorArtifactSpellingFill, seed: (*workerAloneRig).seedAnchorArtifactSpellingFill, check: workerAloneSQL(`select done from anchor_artifact_spelling_fill`)},
 	{job: jobSearchIndexBuild, unitTests: []string{"TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes"}},
 	{job: jobIndexRetirement, seed: (*workerAloneRig).seedRetiredIndexes, check: workerAloneSQL(
-		`select to_regclass('public.embeddings_cosine') is null`)},
+		`select to_regclass('public.issues_in_flight') is null`)},
 	{job: jobSearchIndexCompaction, wait: 5 * time.Second, seed: (*workerAloneRig).seedSearchSegments, check: workerAloneSQL(
 		`select (bm25_level_counts('search_items_bm25_message'))[1] < 9`)},
 	{job: jobSearchIndexWriteOut, wait: 5 * time.Second, seed: (*workerAloneRig).seedSearchNotes, check: workerAloneSQL(
@@ -715,7 +712,6 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 		env[name] = "2s"
 	}
 	env["DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
-	env["DISPATCH_MEANING_FILL_DUTY"] = "1"
 	env["DISPATCH_SEARCH_KEYWORD_MEAN"] = "live"
 	env["DISPATCH_TEXT_FILL_PAUSE_BACKENDS"] = "100"
 	for _, name := range []string{"DISPATCH_TEST_RECONCILE_AT_START", "DISPATCH_TEST_CI_RECONCILE_AT_START"} {

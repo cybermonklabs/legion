@@ -54,7 +54,7 @@ func newWaitingTextWorld(t *testing.T, project string) waitingTextWorld {
 	apitest.DrainSearchItems(t, t.Context(), w.database)
 	var waiting int
 	if err := w.database.Pool.QueryRow(t.Context(), `select count(*) from embeddings e join embedding_queue q using (kind, id)
-		where e.embedding is not null and e.embedded_hash = e.content_hash and q.content_hash <> e.embedded_hash`).Scan(&waiting); err != nil || waiting != len(w.items) {
+		where e.embedded_hash = e.content_hash and q.content_hash <> e.embedded_hash`).Scan(&waiting); err != nil || waiting != len(w.items) {
 		t.Fatalf("after the edits %d vectors stand as before with a new text waiting (error %v), want %d", waiting, err, len(w.items))
 	}
 	return w
@@ -91,7 +91,7 @@ func TestASearchFindsNoTextByAVectorItsEditOutdated(t *testing.T) {
 		{name: "the edits' texts waiting"},
 		{name: "an empty queue", change: `delete from embedding_queue`, found: true},
 		{name: "each vector's own text waiting", change: `insert into embedding_queue (kind, id, text_snapshot, content_hash, covers, project_key)
-			select kind, id, text_snapshot, embedded_hash, covers, project_key from embeddings where embedding is not null`, found: true},
+			select kind, id, text_snapshot, embedded_hash, covers, project_key from embeddings where embedded_hash is not null`, found: true},
 	} {
 		if queue.change != "" {
 			apitest.SeedExec(t, w.database, queue.name, queue.change)

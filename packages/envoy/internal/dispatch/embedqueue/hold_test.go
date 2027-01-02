@@ -538,7 +538,7 @@ func TestAFailureIsRecordedWhenTheWriteOfAnotherTextFails(t *testing.T) {
 	activateTestQueue(t, db)
 	queueTestWindow(t, db, "failed#1", "A text that the model refuses")
 	queueTestWindow(t, db, "stored#1", "A text whose vector cannot be written")
-	mustExec(t, db.Pool, `alter table embeddings add constraint test_no_vector check (embedding is null)`)
+	mustExec(t, db.Pool, `alter table embeddings add constraint test_no_vector check (embedded_hash is null)`)
 	model := &sequencedEmbedder{results: []bool{false, false, true, true}}
 	deps, _ := takeTestQueue(t, Deps{Store: db, Embedder: model, Clock: newQueueClock(t, db)})
 	if _, _, _, _, err := ProcessBatch(t.Context(), deps); err == nil || model.calls != 4 {
@@ -794,7 +794,7 @@ func TestAQueuedTextAlreadyStoredIsSettledWithoutAModelCall(t *testing.T) {
 				var stores, items, current int
 				if err := db.Pool.QueryRow(t.Context(), `select (select count(*) from vector_writes where embedded),
 					(select count(distinct id) from vector_writes where embedded),
-					(select count(*) from embeddings e where e.embedding is not null and e.model = $1
+					(select count(*) from embeddings e where e.model = $1
 						and e.embedded_hash = e.content_hash and (e.kind = 'issue' and e.id = 'SETL-1'
 							and e.embedded_hash = (select `+issueTextHash+` from issues i where i.key = e.id)
 							and e.text_snapshot = (select `+issueText+` from issues i where i.key = e.id)

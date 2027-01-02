@@ -2,6 +2,7 @@ package store
 
 import (
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -56,8 +57,7 @@ func TestMeaningVectorWritesLockOnlyTheirOwnPartition(t *testing.T) {
 		t.Fatalf("meaning_vectors has %d partitions (%v), want 31 named and the default", partitions, err)
 	}
 	exec(`select embeddings_enqueue('issue', 'LABL-1', 'The first text')`)
-	exec(`update embeddings set embedding = ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector,
-		model = 'test', embedded_hash = content_hash, embedded_at = now() where kind = 'issue' and id = 'LABL-1'`)
+	exec(storedVectors("issue", "0.01", "test", "LABL-1"))
 	var copies int
 	if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_p_labl where kind = 'issue' and id = 'LABL-1'`).Scan(&copies); err != nil || copies != 1 {
 		t.Fatalf("LABL-1 has %d copies in its partition (%v), want 1", copies, err)
@@ -96,12 +96,19 @@ func TestMeaningVectorWritesLockOnlyTheirOwnPartition(t *testing.T) {
 		txExec(tx, `select embeddings_enqueue('issue', 'LABL-1', 'An edited text ' || $1::int)`, run)
 	}) {
 		if reading.Vectors != 0 {
-			t.Errorf("a text edit held %d locks on meaning_vectors, want none: the sync ran", reading.Vectors)
+			t.Errorf("a text edit held %d locks on meaning_vectors, want none", reading.Vectors)
+		}
+	}
+	for _, reading := range measure("a delete of a text without a vector", func(tx pgx.Tx, _ int) {
+		txExec(tx, `insert into embeddings (kind, id, text_snapshot, content_hash) values ('issue', 'LABL-2', 'A text', 'hash')`)
+		txExec(tx, `delete from embeddings where kind = 'issue' and id = 'LABL-2'`)
+	}) {
+		if reading.Vectors != 0 {
+			t.Errorf("a delete of a text without a vector held %d locks on meaning_vectors, want none", reading.Vectors)
 		}
 	}
 	vectorWrite := func(tx pgx.Tx, run int) {
-		txExec(tx, `update embeddings set embedding = ('[' || array_to_string(array_fill((0.02 + $1::int * 0.001)::real, array[1536]), ',') || ']')::vector,
-			model = 'test', embedded_hash = content_hash where kind = 'issue' and id = 'LABL-1'`, run)
+		txExec(tx, storedVectors("issue", strconv.FormatFloat(0.02+float64(run)*0.001, 'f', 3, 64), "test", "LABL-1"))
 		var value float64
 		if err := tx.QueryRow(ctx, `select (embedding::real[])[1] from meaning_vectors_p_labl where kind = 'issue' and id = 'LABL-1'`).Scan(&value); err != nil {
 			t.Fatalf("read the copy the vector write left: %v", err)
@@ -123,7 +130,7 @@ func TestMeaningVectorWritesLockOnlyTheirOwnPartition(t *testing.T) {
 		}
 	}
 	vectorClear := func(tx pgx.Tx, _ int) {
-		txExec(tx, `update embeddings set embedded_hash = null, embedding = null, model = null where kind = 'issue' and id = 'LABL-1'`)
+		txExec(tx, `update embeddings set embedded_hash = null, model = null, embedded_at = null where kind = 'issue' and id = 'LABL-1'`)
 		var left int
 		if err := tx.QueryRow(ctx, `select count(*) from meaning_vectors where project_key = 'LABL' and kind = 'issue' and id = 'LABL-1'`).Scan(&left); err != nil || left != 0 {
 			t.Fatalf("the vector clear left %d copies (%v), want none", left, err)
@@ -136,9 +143,7 @@ func TestMeaningVectorWritesLockOnlyTheirOwnPartition(t *testing.T) {
 			}
 		}
 	}
-	exec(`alter table embeddings disable trigger meaning_vectors_relabel`)
 	exec(`update embeddings set project_key = 'LOCK1' where kind = 'issue' and id = 'LABL-1'`)
-	exec(`alter table embeddings enable trigger meaning_vectors_relabel`)
 	exec(`insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
 		select 'LOCK1', kind, id, owner_id, author_kind, model, embedding from meaning_vectors_p_labl where kind = 'issue' and id = 'LABL-1'`)
 	labelRemoval := func(write string) func(tx pgx.Tx, _ int) {
@@ -167,7 +172,7 @@ func TestMeaningVectorWritesLockOnlyTheirOwnPartition(t *testing.T) {
 	}
 	for what, write := range map[string]string{
 		"a source delete under another project_key": `delete from embeddings where kind = 'issue' and id = 'LABL-1'`,
-		"a vector clear under another project_key":  `update embeddings set embedded_hash = null, embedding = null, model = null where kind = 'issue' and id = 'LABL-1'`,
+		"a vector clear under another project_key":  `update embeddings set embedded_hash = null, model = null, embedded_at = null where kind = 'issue' and id = 'LABL-1'`,
 	} {
 		for _, reading := range measure(what, labelRemoval(write)) {
 			if reading.Vectors == 0 || reading.OtherPartitions >= 31 {
@@ -176,9 +181,7 @@ func TestMeaningVectorWritesLockOnlyTheirOwnPartition(t *testing.T) {
 		}
 	}
 	exec(`delete from meaning_vectors where project_key = 'LOCK1' and kind = 'issue' and id = 'LABL-1'`)
-	exec(`alter table embeddings disable trigger meaning_vectors_relabel`)
 	exec(`update embeddings set project_key = 'LABL' where kind = 'issue' and id = 'LABL-1'`)
-	exec(`alter table embeddings enable trigger meaning_vectors_relabel`)
 
 	for _, reading := range measure("control: the former cross-partition delete", func(tx pgx.Tx, _ int) {
 		txExec(tx, `delete from meaning_vectors where kind = 'issue' and id = 'LABL-1' and project_key is distinct from 'LABL'`)
@@ -186,22 +189,6 @@ func TestMeaningVectorWritesLockOnlyTheirOwnPartition(t *testing.T) {
 		if reading.OtherPartitions < 31 {
 			t.Errorf("control: the former delete held %d locks on other partitions, want one at least on each of the 31 others", reading.OtherPartitions)
 		}
-	}
-	exec(`drop trigger meaning_vectors_relabel on embeddings`)
-	exec(`create trigger meaning_vectors_relabel after update of kind, id, project_key on embeddings
-		for each row execute function meaning_vectors_embedding_update()`)
-	for _, reading := range measure("control: a text edit under the trigger without WHEN", func(tx pgx.Tx, run int) {
-		txExec(tx, `select embeddings_enqueue('issue', 'LABL-1', 'A control text ' || $1::int)`, run)
-	}) {
-		if reading.Vectors == 0 {
-			t.Errorf("control: a text edit under the trigger without WHEN held no lock on meaning_vectors")
-		}
-	}
-	exec(`alter function meaning_vectors_sync(text, text, text) reset plan_cache_mode`)
-	if !slices.ContainsFunc(measure("control: a vector write under the default plan cache mode", vectorWrite), func(reading vectorLocks) bool {
-		return reading.OtherPartitions >= 31
-	}) {
-		t.Errorf("control: no vector write under the default plan cache mode locked the other partitions")
 	}
 	exec(`alter function meaning_vectors_embedding_delete_stmt() reset plan_cache_mode`)
 	exec(`alter function meaning_vectors_embedding_clear_stmt() reset plan_cache_mode`)

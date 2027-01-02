@@ -104,9 +104,10 @@ func (c *PlanIndexCatalog) index(t *testing.T, index string) [3]string {
 	}
 	var known [3]string
 	if err := c.Database.Pool.QueryRow(context.Background(), `
-		select i.indrelid::regclass::text, am.amname::text, coalesce(pg_get_expr(i.indpred, i.indrelid), '')
-		  from pg_index i join pg_class c on c.oid = i.indexrelid join pg_am am on am.oid = c.relam
-		 where i.indexrelid = $1::regclass`, index).Scan(&known[0], &known[1], &known[2]); err != nil {
+		select t.relname::text, am.amname::text, coalesce(pg_get_expr(i.indpred, i.indrelid), '')
+		  from pg_index i join pg_class c on c.oid = i.indexrelid join pg_am am on am.oid = c.relam join pg_class t on t.oid = i.indrelid
+		 where c.relname = $1 and c.relnamespace::regnamespace::text in ('public', 'mains')
+		 order by c.relnamespace = 'public'::regnamespace desc limit 1`, index).Scan(&known[0], &known[1], &known[2]); err != nil {
 		t.Fatalf("read the table, access method and predicate of the index %s: %v", index, err)
 	}
 	c.Read[index] = known
@@ -456,23 +457,6 @@ func RequireSearchItemsReadByWordProbes(t testing.TB, what string, plan json.Raw
 	if probes == 0 || len(others) > 0 {
 		t.Errorf("%s reads search_items by %d probes of %s and %d other reads %v, want its rows read by those probes alone:\n%s",
 			what, probes, searchkit.SearchBM25CountIndexForTest, len(others), others, explaintest.Outline(t, plan))
-	}
-}
-
-func FillMeaningVectors(t testing.TB, ctx context.Context, database *store.Store) {
-	t.Helper()
-	if _, err := database.Pool.Exec(ctx, `update meaning_vectors_fill
-		set kind = '', id = '', done = false, paused = false`); err != nil {
-		t.Fatalf("start the fill of meaning_vectors from the first row of embeddings: %v", err)
-	}
-	for {
-		batch, err := database.FillMeaningVectorsBatch(ctx)
-		if err != nil {
-			t.Fatalf("fill meaning_vectors: %v", err)
-		}
-		if batch.Done {
-			return
-		}
 	}
 }
 

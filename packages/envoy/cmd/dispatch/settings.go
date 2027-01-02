@@ -136,9 +136,13 @@ var retiredSettings = []struct{ Name, Replacement string }{
 	{"DISPATCH_REVIEWER_APP_ID", "the verdict App is DISPATCH_VERDICT_APP_ID alone"},
 	{"DISPATCH_SEARCH_HEDGE_AFTER", "the keyword read runs beside the meaning arms, and one keyword read follows a meaning statement that runs out of time"},
 	{"DISPATCH_MEANING_VECTOR_ARMS", "every search by meaning reads meaning_vectors once its fill is done, and answers by words alone until then"},
+	{"DISPATCH_MEANING_FILL_DUTY", meaningVectorsHaveNoFill},
+	{"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND", meaningVectorsHaveNoFill},
 }
 
 const commandBarModelReplacesTheAnswerer = "the command bar's card calls its own model group: the DISPATCH_COMMAND_BAR_MODEL_* settings"
+
+const meaningVectorsHaveNoFill = "a vector stands in meaning_vectors alone, so no fill copies vectors there"
 
 const noSharedBrokerBearer = "the secrets broker takes Dispatch's own projected Kubernetes service-account token, not a shared bearer: name the file holding it in DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE and list that account in the broker's BROKER_API_ACCOUNTS"
 

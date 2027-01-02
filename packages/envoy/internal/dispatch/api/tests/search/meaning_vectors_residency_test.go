@@ -210,8 +210,9 @@ func TestTheRowsPrewarmReadsEveryWindowInBatches(t *testing.T) {
 	if read := windows(); read != partition() || read >= searchkit.MeaningVectorRowsBatchForTest {
 		t.Fatalf("control: the rows prewarm read %d windows of a partition of %d, want all in one batch", read, partition())
 	}
+	giveEmbeddings(t, w.database)
 	apitest.SeedExec(t, w.database, "add more comment windows than one batch holds",
-		`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+		`insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 		 select 'comment_block', 'comment/' || $1 || '#x' || g, 'window', 'h' || g, 'h' || g,
 		        (select array_agg(case when d = 1 then 0.5 when d = 2 + g % 1000 then 0.5 else 0 end order by d) from generate_series(1, 1536) d)::vector,
 		        $2, now()

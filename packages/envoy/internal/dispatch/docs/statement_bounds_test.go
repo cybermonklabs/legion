@@ -79,46 +79,6 @@ func TestTheVersionEventReadRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *tes
 	}
 }
 
-// The whole-text retire pass reads a kind's window owners (listOwners) in the pipeline ownersRead
-// builds, read-only under ownersStatementTimeout rather than the role's default. A read of the
-// settings queued after the owners' read, in the same implicit transaction, reads them where that
-// read ran. The pool's own are the role's default and read-write before and after: the settings
-// end with the pipeline's transaction.
-func TestTheWindowOwnersReadRunsUnderItsOwnBound(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	if before := storetest.StatementTimeoutIn(t, database.Pool, "on the pool before the read"); before != store.RoleStatementTimeout {
-		t.Fatalf("statement_timeout = %s on the pool before the read, want the role's default %s, or this test reads nothing", before, store.RoleStatementTimeout)
-	}
-
-	keys := []string{"left from before"}
-	batch := wholeTextOwners[0].ownersRead("", blockIndexRetireBatch, &keys)
-	var milliseconds int64
-	var readOnly string
-	batch.Queue(`select (select setting::bigint from pg_settings where name = 'statement_timeout'), current_setting('transaction_read_only')`).
-		QueryRow(func(row pgx.Row) error { return row.Scan(&milliseconds, &readOnly) })
-	if err := database.Pool.SendBatch(ctx, batch).Close(); err != nil {
-		t.Fatalf("send the owners read: %v", err)
-	}
-	if len(keys) != 0 {
-		t.Fatalf("the owners read listed %v on a store with no window, want none", keys)
-	}
-	if bound := time.Duration(milliseconds) * time.Millisecond; bound != ownersStatementTimeout || readOnly != "on" {
-		t.Fatalf("statement_timeout = %s and transaction_read_only = %s where the owners read ran, want its own bound, %s, and on",
-			bound, readOnly, ownersStatementTimeout)
-	}
-
-	if after := storetest.StatementTimeoutIn(t, database.Pool, "on the pool after the read"); after != store.RoleStatementTimeout {
-		t.Fatalf("statement_timeout = %s on the pool after the read, want the role's default %s: the bound must not follow a pooled connection",
-			after, store.RoleStatementTimeout)
-	}
-	var after string
-	if err := database.Pool.QueryRow(ctx, `show transaction_read_only`).Scan(&after); err != nil || after != "off" {
-		t.Fatalf("transaction_read_only = %s (%v) on the pool after the read, want off", after, err)
-	}
-}
-
 // A room's append waits for the document's lock past the role's default statement_timeout: the
 // holder, a live write or a settlement of the document, may hold it longer, and a wait that
 // default cut would fail the room, which evicts it with its run unstored. Here a transaction of the

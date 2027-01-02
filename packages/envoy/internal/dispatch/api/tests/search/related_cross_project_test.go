@@ -76,7 +76,7 @@ func embeddedAskWindows(t *testing.T, database *store.Store, askID string) int {
 	var windows int
 	if err := database.Pool.QueryRow(context.Background(), `
 		select count(*) from embeddings
-		 where kind = 'ask_part' and split_part(id, '#', 1) = $1 and embedding is not null`,
+		 where kind = 'ask_part' and split_part(id, '#', 1) = $1 and embedded_hash is not null`,
 		"ask/"+askID).Scan(&windows); err != nil {
 		t.Fatalf("count the windows of the ask %s: %v", askID, err)
 	}

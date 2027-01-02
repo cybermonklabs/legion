@@ -71,7 +71,7 @@ func TestAWriteBehindALongOwnerLockKeepsTheQueuesHold(t *testing.T) {
 	}
 	var queued bool
 	if err := database.Pool.QueryRow(ctx, `select exists (select from embedding_queue where kind = 'issue' and id = 'HELD-1')
-		and not exists (select from embeddings where kind = 'issue' and id = 'HELD-1' and embedding is not null)`).Scan(&queued); err != nil || !queued {
+		and not exists (select from embeddings where kind = 'issue' and id = 'HELD-1' and embedded_hash is not null)`).Scan(&queued); err != nil || !queued {
 		t.Fatalf("HELD-1 queued with no vector = %v, %v, want it left for a later write", queued, err)
 	}
 	testwait.Until(t, "the hold's renewals to carry its deadline on while HELD-1's owner lock is held", func() (time.Time, bool) {
@@ -96,7 +96,7 @@ func TestAWriteBehindALongOwnerLockKeepsTheQueuesHold(t *testing.T) {
 	default:
 	}
 	var stored bool
-	if err := database.Pool.QueryRow(ctx, `select embedding is not null from embeddings where kind = 'issue' and id = 'HELD-1'`).Scan(&stored); err != nil || !stored {
+	if err := database.Pool.QueryRow(ctx, `select embedded_hash is not null from embeddings where kind = 'issue' and id = 'HELD-1'`).Scan(&stored); err != nil || !stored {
 		t.Fatalf("HELD-1's vector stored = %v, %v, want stored", stored, err)
 	}
 }
@@ -179,7 +179,7 @@ func TestAWriteBehindALongTableLockKeepsTheQueuesHold(t *testing.T) {
 	default:
 	}
 	var stored bool
-	if err := database.Pool.QueryRow(ctx, `select embedding is not null from embeddings where kind = 'issue' and id = 'TBLK-1'`).Scan(&stored); err != nil || !stored {
+	if err := database.Pool.QueryRow(ctx, `select embedded_hash is not null from embeddings where kind = 'issue' and id = 'TBLK-1'`).Scan(&stored); err != nil || !stored {
 		t.Fatalf("TBLK-1's vector stored = %v, %v, want stored", stored, err)
 	}
 }
@@ -240,14 +240,14 @@ func TestAQueueWriteLeavesAHeldOwnersRowAndStoresTheRest(t *testing.T) {
 		for _, key := range queued {
 			var ok bool
 			if err := database.Pool.QueryRow(ctx, `select exists (select from embedding_queue where kind = 'issue' and id = $1)
-				and not exists (select from embeddings where kind = 'issue' and id = $1 and embedding is not null)`, key).Scan(&ok); err != nil || !ok {
+				and not exists (select from embeddings where kind = 'issue' and id = $1 and embedded_hash is not null)`, key).Scan(&ok); err != nil || !ok {
 				t.Fatalf("%s queued with no vector = %v, %v, want it left for a later write", key, ok, err)
 			}
 		}
 		for _, key := range stored {
 			var ok bool
 			if err := database.Pool.QueryRow(ctx, `select not exists (select from embedding_queue where kind = 'issue' and id = $1)
-				and exists (select from embeddings where kind = 'issue' and id = $1 and embedding is not null)`, key).Scan(&ok); err != nil || !ok {
+				and exists (select from embeddings where kind = 'issue' and id = $1 and embedded_hash is not null)`, key).Scan(&ok); err != nil || !ok {
 				t.Fatalf("%s stored and no longer queued = %v, %v, want stored", key, ok, err)
 			}
 		}
@@ -355,9 +355,9 @@ func queueWriteBesideAHeldWindow(t *testing.T, owner bool) {
 	var issueStored, windowQueued bool
 	if err := database.Pool.QueryRow(ctx, `select
 		not exists (select from embedding_queue where kind = 'issue' and id = 'WOWN-2')
-		  and exists (select from embeddings where kind = 'issue' and id = 'WOWN-2' and embedding is not null),
+		  and exists (select from embeddings where kind = 'issue' and id = 'WOWN-2' and embedded_hash is not null),
 		exists (select from embedding_queue where kind = 'document_block' and id = $1)
-		  and not exists (select from embeddings where kind = 'document_block' and id = $1 and embedding is not null)`,
+		  and not exists (select from embeddings where kind = 'document_block' and id = $1 and embedded_hash is not null)`,
 		window).Scan(&issueStored, &windowQueued); err != nil {
 		t.Fatalf("read the two rows: %v", err)
 	}
@@ -518,9 +518,9 @@ func TestAScanWalksPastAPageOfHeldIssuesRows(t *testing.T) {
 	var heldQueued, otherStored bool
 	if err := database.Pool.QueryRow(ctx, `select
 		exists (select from embedding_queue where kind = 'issue' and id = 'WALK-1')
-		  and not exists (select from embeddings where kind = 'issue' and id = 'WALK-1' and embedding is not null),
+		  and not exists (select from embeddings where kind = 'issue' and id = 'WALK-1' and embedded_hash is not null),
 		not exists (select from embedding_queue where kind = 'issue' and id = 'WALK-2')
-		  and exists (select from embeddings where kind = 'issue' and id = 'WALK-2' and embedding is not null)`).Scan(&heldQueued, &otherStored); err != nil {
+		  and exists (select from embeddings where kind = 'issue' and id = 'WALK-2' and embedded_hash is not null)`).Scan(&heldQueued, &otherStored); err != nil {
 		t.Fatalf("read the two issues' rows: %v", err)
 	}
 	if !heldQueued || !otherStored {

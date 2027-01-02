@@ -38,8 +38,8 @@ func TestTwoWritersOfOneWindowCountItOnce(t *testing.T) {
 					}
 					const id = "abbbd8bd-aed7-41e1-9c4c-8e098012643a#b1"
 					vectorWrite := func(tx pgx.Tx) error {
-						_, err := tx.Exec(t.Context(), `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding)
-						values ('document_block', $1, 'A stored text', 'old', 'old', 'test-model', $2::text::vector)`, id, vector)
+						_, err := tx.Exec(t.Context(), `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedded_at)
+						values ('document_block', $1, 'A stored text', 'old', 'old', 'test-model', now())`, id)
 						return err
 					}
 					queueWrite := func(tx pgx.Tx) error {
@@ -160,7 +160,7 @@ const releaseBeforeEmbeddingScan = `
 		order by next_attempt_at, kind, id limit $1 for update skip locked
 	), settled as (
 		update embeddings e
-		set embedding = null, embedded_hash = e.content_hash, model = $2::text, embedded_at = now(),
+		set embedded_hash = e.content_hash, model = $2::text, embedded_at = now(),
 		    attempt_count = 0, confirmed_failures = 0, dead = false, dead_model = null, next_attempt_at = now()
 		from head where head.nothing and e.kind = head.kind and e.id = head.id
 		returning e.kind, e.id
@@ -185,10 +185,10 @@ func TestAClaimOfTheOldShapeTakesNoUpkeepSlot(t *testing.T) {
 	exec(t, f.Pool, `update search_upkeep_state set activated_at = now() where id`)
 	const kind, id = "document_block", "abbbd8bd-aed7-41e1-9c4c-8e098012643a#b1"
 	exec(t, f.Pool, `insert into embeddings
-		(kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, pending_since)
-		values ($1, $2, 'Pending text', $3, 'an older hash', 'test-model', $4::text::vector, '2025-01-02'),
-		       ($1, $2 || '-stored', 'Stored text', $5, $5, 'test-model', $4::text::vector, '2025-01-01')`,
-		kind, id, hash("Pending text"), vector, hash("Stored text"))
+		(kind, id, text_snapshot, content_hash, embedded_hash, model, embedded_at, pending_since)
+		values ($1, $2, 'Pending text', $3, 'an older hash', 'test-model', now(), '2025-01-02'),
+		       ($1, $2 || '-stored', 'Stored text', $4, $4, 'test-model', now(), '2025-01-01')`,
+		kind, id, hash("Pending text"), hash("Stored text"))
 	exec(t, f.Pool, `delete from search_upkeep_marks`)
 	if n := number(t, f, `select count(*) from search_upkeep_window_ages`); n != 1 {
 		t.Fatalf("seed left %d stored ages, want 1", n)
@@ -250,9 +250,9 @@ func TestTheEmbeddingTriggerLocksOnlyChangedInputs(t *testing.T) {
 			exec(t, f.Pool, `update search_upkeep_state set holder = '53cc19b4-269c-44a7-8bdf-5a21908c1db5' where id`)
 			const kind, id = "document_block", "abbbd8bd-aed7-41e1-9c4c-8e098012643a#b1"
 			exec(t, f.Pool, `insert into embeddings
-				(kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, pending_since)
-				values ($1, $2, 'Stored text', $3, $3, 'test-model', $4::text::vector, '2025-01-01')`,
-				kind, id, hash("Stored text"), vector)
+				(kind, id, text_snapshot, content_hash, embedded_hash, model, embedded_at, pending_since)
+				values ($1, $2, 'Stored text', $3, $3, 'test-model', now(), '2025-01-01')`,
+				kind, id, hash("Stored text"))
 			if table == "embedding_queue" {
 				exec(t, f.Pool, `insert into embedding_queue (kind, id, text_snapshot, content_hash, pending_since)
 					values ($1, $2, 'Queued text', $3, '2025-01-02')`, kind, id, hash("Queued text"))
@@ -310,13 +310,12 @@ func TestTheOldScanSettlesBlankTextWithoutASlotWhileTheGateIsOff(t *testing.T) {
 			exec(t, f.Pool, `select embedding_windows_enqueue($1, $2,
 				'[{"suffix":"b1","text":"Queued text","covers":["b1"]},
 				  {"suffix":"b2","text":"Pending sibling","covers":["b2"]}]')`, slot.Kind, slot.Owner)
-			exec(t, f.Pool, `update embeddings set embedding = $3::text::vector,
-				embedded_hash = content_hash, model = 'test-model'
-				where kind = $1 and id = $2`, kind, id, vector)
+			exec(t, f.Pool, `update embeddings set embedded_hash = content_hash, model = 'test-model', embedded_at = now()
+				where kind = $1 and id = $2`, kind, id)
 			exec(t, f.Pool, `select embeddings_enqueue_window($1, $2, ' ', array['b1'])`, kind, id)
 			var reachable bool
 			must(t, f.Pool.QueryRow(t.Context(), `select e.text_snapshot !~ '[^[:space:]]'
-				and q.text_snapshot ~ '[^[:space:]]' and e.embedding is not null
+				and q.text_snapshot ~ '[^[:space:]]' and e.embedded_hash is not null
 				and e.embedded_hash = q.content_hash and e.embedded_hash is distinct from e.content_hash
 				from embeddings e join embedding_queue q using (kind, id)
 				where e.kind = $1 and e.id = $2`, kind, id).Scan(&reachable))
@@ -378,11 +377,11 @@ func oldEmbeddingWriteBesideAWindowWrite(t *testing.T, blank bool) {
 			const windows = `[{"suffix":"b1","text":"Queued text","covers":["b1"]}]`
 			exec(t, f.Pool, `select embedding_windows_enqueue($1, $2, $3::jsonb)`, slot.Kind, slot.Owner, windows)
 			const storeVector = `update embeddings e
-				set embedding = $3::text::vector, embedded_hash = e.content_hash, model = 'test-model',
+				set embedded_hash = e.content_hash, model = 'test-model',
 				    embedded_at = now(), attempt_count = 0, confirmed_failures = 0, next_attempt_at = now()
 				where kind = $1 and id = $2`
 			if blank {
-				exec(t, f.Pool, storeVector, kind, id, vector)
+				exec(t, f.Pool, storeVector, kind, id)
 				exec(t, f.Pool, `select embeddings_enqueue_window($1, $2, ' ', array['b1'])`, kind, id)
 			}
 			old, head := begin(t, f, pgx.ReadCommitted), begin(t, f, pgx.ReadCommitted)
@@ -397,7 +396,7 @@ func oldEmbeddingWriteBesideAWindowWrite(t *testing.T, blank bool) {
 					if claimed != 0 || settled != 1 {
 						return fmt.Errorf("scan claimed %d and settled %d; want 0 and 1", claimed, settled)
 					}
-				} else if _, err := old.Exec(t.Context(), storeVector, kind, id, vector); err != nil {
+				} else if _, err := old.Exec(t.Context(), storeVector, kind, id); err != nil {
 					return err
 				}
 				return old.Commit(t.Context())
@@ -413,7 +412,7 @@ func oldEmbeddingWriteBesideAWindowWrite(t *testing.T, blank bool) {
 			must(t, testwait.Receive(t, "the head window write to commit", written))
 			if n := number(t, f, `with source as (
 				select kind, id, model, pending_since as written_at from embeddings e
-				where embedding is not null and embedded_hash = content_hash and text_snapshot ~ '[^[:space:]]'
+				where embedded_hash = content_hash and text_snapshot ~ '[^[:space:]]'
 				  and not exists (select from embedding_queue q where (q.kind, q.id) = (e.kind, e.id))
 			)
 			select count(*) from source s full join search_upkeep_window_ages a using (kind, id)
@@ -434,9 +433,9 @@ func TestAMixedEmbeddingUpdateTouchesOnlyChangedKeys(t *testing.T) {
 			const unchanged = "53cc19b4-269c-44a7-8bdf-5a21908c1db5#b1"
 			ids := []string{changed, unchanged}
 			exec(t, f.Pool, `insert into embeddings
-				(kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, pending_since)
-				select $1, id, 'Stored text', $3, $3, 'test-model', $4::text::vector, '2025-01-01'
-				from unnest($2::text[]) as k(id)`, kind, ids, hash("Stored text"), vector)
+				(kind, id, text_snapshot, content_hash, embedded_hash, model, embedded_at, pending_since)
+				select $1, id, 'Stored text', $3, $3, 'test-model', now(), '2025-01-01'
+				from unnest($2::text[]) as k(id)`, kind, ids, hash("Stored text"))
 			set := "model = case when id = $1 then 'another-model' else model end"
 			if table == "embedding_queue" {
 				exec(t, f.Pool, `insert into embedding_queue (kind, id, text_snapshot, content_hash)

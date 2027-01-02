@@ -434,10 +434,9 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 }
 
 // TestAVectorArmRanksByThePartitionsFullVector holds the arms' re-rank to the window's full vector
-// in meaning_vectors, and not the one in embeddings: with the
-// comment's partition vector moved to a cosine of 0.1 from the query, below the floor
-// (searchMeaningFloor), and its embeddings row left as it was, the search no longer finds the
-// comment, and still finds the document. The control is the same search before the move, which
+// in meaning_vectors: with the comment's partition vector moved to a cosine of 0.1 from the query,
+// below the floor (searchMeaningFloor), the search does not find the comment, and still finds the
+// document. The control is the same search before the move, which
 // finds both.
 func TestAVectorArmRanksByThePartitionsFullVector(t *testing.T) {
 	t.Parallel()
@@ -635,8 +634,9 @@ func TestAMeaningSearchOfEveryProjectFindsNoDirectPost(t *testing.T) {
 	const post = "00000000-0000-4000-8000-000000000931"
 	apitest.SeedExec(t, w.database, "a direct post: a comment of no issue and no document",
 		`insert into comments (id, author, body) values ($1, '{"kind":"user","id":"alice"}', 'Zebraquill wording here.')`, post)
+	giveEmbeddings(t, w.database)
 	apitest.SeedExec(t, w.database, "embed the direct post nearer the query than every readable window",
-		`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at, covers)
+		`insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at, covers)
 		 select 'comment_block', 'comment/' || $1 || '#b1~' || g, 'Zebraquill wording here.', 'h', 'h', $2::vector, $3, now(), array['b1']
 		   from generate_series(1, 3) g`, post, embed.Literal(apitest.AngledVector(0.99, 5)), w.embedder.Identity())
 	reader := model.Viewer{Open: true, Sees: []string{project}}

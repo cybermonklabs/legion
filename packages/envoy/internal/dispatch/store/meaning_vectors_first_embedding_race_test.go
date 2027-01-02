@@ -15,7 +15,7 @@ func TestMeaningVectorIgnoresIssueUpdatedAt(t *testing.T) {
 			if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := db.Pool.Exec(ctx, `insert into embeddings (kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
+			if _, err := db.Pool.Exec(ctx, `insert into embeddings_given (kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
 				values ('issue','LABL-1','test','hash','hash',('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'test',now())`); err != nil {
 				t.Fatal(err)
 			}

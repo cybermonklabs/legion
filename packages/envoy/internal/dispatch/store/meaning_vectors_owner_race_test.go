@@ -24,25 +24,16 @@ func TestMeaningVectorOwnerMetadataDoesNotOverwriteConcurrentEmbedding(t *testin
 			}
 			exec(`insert into artifacts (id, project_key, slug, name, kind, created_by)
 				values ($1::uuid, 'LABL', 'doc', 'Document', 'doc', '{"kind":"user","id":"alice"}')`, id)
-			exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+			exec(`insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 				values ('document_block', $1, 'test', 'hash', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'first', now())`, id+"#b1")
 			if control {
-				exec(`create or replace function public.meaning_vectors_sync(p_kind text, p_id text, p_label text) returns void
-				language plpgsql as $$
-				begin
-				  insert into public.meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
-				  select a.project_key, e.kind, e.id, a.id::text, a.created_by->>'kind', e.model, e.embedding::public.halfvec(1536)
-				    from public.embeddings e join public.artifacts a on a.id::text = split_part(e.id, '#', 1)
-				   where e.kind = p_kind and e.id = p_id
-				  on conflict (project_key, kind, id) do update set model = excluded.model, embedding = excluded.embedding;
-				end $$`)
 				exec(`create or replace function public.meaning_vectors_sync_owner(p_kind text, p_owner text) returns void
 				language plpgsql as $$
 				begin
 				  update public.meaning_vectors v
-				     set author_kind = a.created_by->>'kind', model = e.model, embedding = e.embedding::public.halfvec(1536)
-				    from public.embeddings e, public.artifacts a
-				   where v.kind = p_kind and v.owner_id = p_owner and e.kind = v.kind and e.id = v.id
+				     set author_kind = a.created_by->>'kind', model = held.model, embedding = held.embedding
+				    from public.meaning_vectors held, public.artifacts a
+				   where v.kind = p_kind and v.owner_id = p_owner and held.project_key = v.project_key and held.kind = v.kind and held.id = v.id
 				     and a.id::text = p_owner;
 				end $$`)
 				exec(`drop trigger meaning_vectors_artifact_changed on artifacts;
@@ -66,11 +57,7 @@ func TestMeaningVectorOwnerMetadataDoesNotOverwriteConcurrentEmbedding(t *testin
 			if err := owner.QueryRow(ctx, `select pg_backend_pid()`).Scan(&ownerPID); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := writer.Exec(ctx, `update embeddings set model='second',
-				embedding=('[' || array_to_string(array_fill(0.02::real, array[1536]), ',') || ']')::vector
-				where kind='document_block' and id=$1`, id+"#b1"); err != nil {
-				t.Fatal(err)
-			}
+			readerSQL(t, writer, storedVectors("document_block", "0.02", "second", id+"#b1"))
 			ownerDone := make(chan error, 1)
 			go func() {
 				_, err := owner.Exec(ctx, `update artifacts set created_by='{"kind":"agent","id":"bob"}' where id=$1::uuid`, id)
@@ -167,15 +154,11 @@ func TestAKeyMoveWaitsForTheEmbeddingWriterAndThenMovesItsWindowsKey(t *testing.
 	changeRow(t, db, `insert into projects (key, name, default_assignee) values ('MVTO', 'Destination', 'alice@d.example')`)
 	changeRow(t, db, `insert into artifacts (id, project_key, slug, name, kind, created_by)
 		values ($1::uuid, 'LABL', 'doc', 'Document', 'doc', '{"kind":"user","id":"alice"}')`, id)
-	changeRow(t, db, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+	changeRow(t, db, `insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 		values ('document_block', $1, 'test', 'hash', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'first', now())`, id+"#b1")
 
 	writer, writerPID := beginRowSecurityTransaction(t, ctx, db, pgx.TxOptions{})
-	if _, err := writer.Exec(ctx, `update embeddings set model = 'second',
-		embedding = ('[' || array_to_string(array_fill(0.02::real, array[1536]), ',') || ']')::vector
-		where kind = 'document_block' and id = $1`, id+"#b1"); err != nil {
-		t.Fatal(err)
-	}
+	readerSQL(t, writer, storedVectors("document_block", "0.02", "second", id+"#b1"))
 	mover, moverPID := beginRowSecurityTransaction(t, ctx, db, pgx.TxOptions{})
 	moved := startRowSecurityStatement(t, ctx, mover, `update artifacts set project_key = 'MVTO', created_by = '{"kind":"agent","id":"bob"}' where id = $1::uuid`, id)
 	if err, early := awaitBlockedBy(t, db, writerPID, moverPID, moved); early {

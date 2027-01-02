@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -254,8 +253,8 @@ func TestARoundCountsTheItemsOfEveryProjectAndNamesNone(t *testing.T) {
 		t.Fatalf("read the seeded ids: %v", err)
 	}
 	planted = append(planted, ids...)
-	mustExec(t, database.Pool, `update embeddings set embedding = $1::vector, model = $2, embedded_hash = content_hash, embedded_at = now()
-		where kind in ('document_block', 'ask_part')`, embed.Literal(oneVector()), configuredIdentity)
+	mustExec(t, database.Pool, `update embeddings set model = $1, embedded_hash = content_hash, embedded_at = now()
+		where kind in ('document_block', 'ask_part')`, configuredIdentity)
 	mustExec(t, database.Pool, `update embeddings set pending_since = now() - interval '13 hours' where kind = 'comment_block'`)
 	mustExec(t, database.Pool, `update embeddings set dead = true, confirmed_failures = 10, attempt_count = 12, dead_model = $1
 		where kind = 'message_block'`, configuredIdentity)

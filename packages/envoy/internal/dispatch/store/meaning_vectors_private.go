@@ -234,7 +234,7 @@ func moveMeaningVectorsOut(ctx context.Context, tx pgx.Tx, part meaningVectorPar
 }
 
 const meaningVectorHasSource = `exists (select from public.embeddings e
-				where e.kind = v.kind and e.id = v.id and e.embedded_hash is not null and e.model is not null)`
+				where e.kind = v.kind and e.id = v.id and ` + meaningVectorSourceHasVector + `)`
 
 const meaningVectorInItsProject = `(select o.project_key from public.meaning_vectors_owner(v.kind, v.id) o) is not distinct from v.project_key`
 

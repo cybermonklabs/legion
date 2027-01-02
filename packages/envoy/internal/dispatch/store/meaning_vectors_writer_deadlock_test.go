@@ -21,14 +21,14 @@ func TestMeaningVectorWindowRewriteAndEmbedDoNotDeadlock(t *testing.T) {
 			const doc = "22222222-2222-4222-8222-222222222222"
 			if control {
 				var def string
-				if err := db.Pool.QueryRow(ctx, `select pg_get_functiondef('public.meaning_vectors_sync(text,text,text)'::regprocedure)`).Scan(&def); err != nil {
+				if err := db.Pool.QueryRow(ctx, `select pg_get_functiondef('public.embeddings_store(text[],text[],text[],text)'::regprocedure)`).Scan(&def); err != nil {
 					t.Fatal(err)
 				}
-				if !strings.Contains(def, syncKeyLock) {
-					t.Fatal("sync lock statement missing")
+				const shared = "pg_advisory_xact_lock_shared"
+				if !strings.Contains(def, shared) {
+					t.Fatalf("embeddings_store takes no key with %s", shared)
 				}
-				exclusive := strings.Replace(syncKeyLock, "pg_advisory_xact_lock_shared", "pg_advisory_xact_lock", 1)
-				if _, err := db.Pool.Exec(ctx, strings.Replace(def, syncKeyLock, exclusive, 1)); err != nil {
+				if _, err := db.Pool.Exec(ctx, strings.Replace(def, shared, "pg_advisory_xact_lock", 1)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -61,13 +61,11 @@ func TestMeaningVectorWindowRewriteAndEmbedDoNotDeadlock(t *testing.T) {
 			if _, err := rewrite.Exec(ctx, `select embeddings_enqueue_window('document_block',$1 || '#b3','three',array[]::text[])`, doc); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := rewrite.Exec(ctx, `update embeddings set embedded_hash = content_hash, embedding=('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector, model='test' where kind='document_block' and id=$1 || '#b3'`, doc); err != nil {
-				t.Fatal(err)
-			}
+			readerSQL(t, rewrite, storedVectors("document_block", "0.01", "test", doc+"#b3"))
 			committed := make(chan error, 1)
 			go func() {
 				defer close(committed)
-				_, err := embed.Exec(ctx, `update embeddings set embedding=('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector, model='test', embedded_hash=content_hash where kind='document_block' and id=$1 || '#b2'`, doc)
+				_, err := embed.Exec(ctx, storedVectors("document_block", "0.01", "test", doc+"#b2"))
 				committed <- err
 			}()
 			defer func() {
@@ -82,7 +80,7 @@ func TestMeaningVectorWindowRewriteAndEmbedDoNotDeadlock(t *testing.T) {
 				return waiting, err
 			}
 			if control {
-				testwait.Eventually(t, "the embed trigger to wait for the rewrite's owner lock", func() bool {
+				testwait.Eventually(t, "the embed store to wait for the rewrite's owner lock", func() bool {
 					waiting, err := embedWaitsOnAnOwnerKey()
 					return err == nil && waiting
 				})

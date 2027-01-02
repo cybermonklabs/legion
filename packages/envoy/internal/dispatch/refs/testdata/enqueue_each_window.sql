@@ -18,8 +18,7 @@ begin
     end if;
   end if;
 
-  if exists (select from public.embeddings where kind = p_kind and id = p_id
-             and embedding is not null and embedded_hash = v_hash) then
+  if exists (select from public.embeddings where kind = p_kind and id = p_id and embedded_hash = v_hash) then
     delete from public.embedding_queue where kind = p_kind and id = p_id;
   else
     insert into public.embedding_queue as q (kind, id, text_snapshot, content_hash, covers, project_key)

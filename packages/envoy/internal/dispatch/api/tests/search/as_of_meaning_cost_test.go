@@ -4,7 +4,6 @@ package search_test
 
 import (
 	"cmp"
-	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -12,14 +11,10 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
-	"os"
-	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -30,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 type asOfSyntheticCounts struct {
@@ -137,108 +131,6 @@ func asOfSyntheticUnit(random *rand.Rand, components []float64) {
 	for index := range components {
 		components[index] /= length
 	}
-}
-
-var asOfSyntheticVectorIndexes = []string{
-	"embeddings_cosine_issue", "embeddings_cosine_ask_part", "embeddings_cosine_message_block",
-}
-
-func dropAsOfSyntheticVectorIndexes(t testing.TB, database *store.Store) {
-	t.Helper()
-	for _, index := range asOfSyntheticVectorIndexes {
-		if _, err := database.Pool.Exec(t.Context(), `drop index if exists public.`+index); err != nil {
-			t.Fatalf("drop %s before the load: %v", index, err)
-		}
-	}
-}
-
-func asOfSyntheticFinish(t testing.TB, database *store.Store, memory string, workers int) []string {
-	t.Helper()
-	ctx := t.Context()
-	conn, err := database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take a connection for the builds of the vector indexes: %v", err)
-	}
-	defer conn.Release()
-	if _, err := conn.Exec(ctx, `select set_config('maintenance_work_mem', $1, false), set_config('max_parallel_maintenance_workers', $2, false)`,
-		memory, strconv.Itoa(workers)); err != nil {
-		t.Fatalf("set the memory and the workers of the builds of the vector indexes: %v", err)
-	}
-	before := storetest.StatementTimeoutIn(t, conn, "before the synthetic vector index builds")
-	defer func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		if _, err := conn.Exec(cleanup, `select set_config('statement_timeout', $1, false)`,
-			strconv.FormatInt(before.Milliseconds(), 10)); err != nil {
-			t.Errorf("restore statement_timeout after the synthetic vector index builds: %v", err)
-			_ = conn.Conn().Close(cleanup)
-		}
-	}()
-	if _, err := conn.Exec(ctx, `set statement_timeout = 0`); err != nil {
-		t.Fatalf("turn off statement_timeout for the synthetic vector index builds: %v", err)
-	}
-	var steps []string
-	for _, index := range asOfSyntheticVectorIndexes {
-		var present bool
-		if err := conn.QueryRow(ctx, `select to_regclass('public.' || $1) is not null`, index).Scan(&present); err != nil {
-			t.Fatalf("read whether %s exists: %v", index, err)
-		}
-		if present {
-			continue
-		}
-		statement := asOfMigrationIndex(t, index)
-		started := time.Now()
-		if _, err := conn.Exec(ctx, statement); err != nil {
-			t.Fatalf("build %s: %v", index, err)
-		}
-		steps = append(steps, fmt.Sprintf("%s build %v (maintenance_work_mem %s, %d parallel maintenance workers)",
-			index, time.Since(started).Round(time.Millisecond), memory, workers))
-	}
-	if _, err := conn.Exec(ctx, `reset maintenance_work_mem; reset max_parallel_maintenance_workers`); err != nil {
-		t.Fatalf("reset the settings of the builds of the vector indexes: %v", err)
-	}
-	started := time.Now()
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum analyze public.embeddings`); err != nil {
-		t.Fatalf("vacuum embeddings: %v", err)
-	}
-	return append(steps, fmt.Sprintf("vacuum of embeddings %v", time.Since(started).Round(time.Millisecond)))
-}
-
-var asOfMigrationBodies = sync.OnceValues(func() ([][]byte, error) {
-	files, err := filepath.Glob(filepath.Join("../../..", "store", "migrations", "*.up.sql"))
-	if err != nil {
-		return nil, fmt.Errorf("list the migrations: %w", err)
-	}
-	slices.Sort(files)
-	comment := regexp.MustCompile(`--[^\n]*`)
-	bodies := make([][]byte, 0, len(files))
-	for _, file := range files {
-		body, err := os.ReadFile(file)
-		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", file, err)
-		}
-		bodies = append(bodies, comment.ReplaceAll(body, nil))
-	}
-	return bodies, nil
-})
-
-func asOfMigrationIndex(t testing.TB, name string) string {
-	t.Helper()
-	bodies, err := asOfMigrationBodies()
-	if err != nil {
-		t.Fatal(err)
-	}
-	creates := regexp.MustCompile(`(?is)create index (?:concurrently )?(?:if not exists )?` + regexp.QuoteMeta(name) + `\s.*?;`)
-	statement := ""
-	for _, body := range bodies {
-		if found := creates.Find(body); found != nil {
-			statement = string(found)
-		}
-	}
-	if statement == "" {
-		t.Fatalf("no migration under ../store/migrations creates the index %s", name)
-	}
-	return statement
 }
 
 type asOfSyntheticClock struct {
