@@ -232,7 +232,7 @@ func addMarks(t *testing.T, f *fixture, n int) {
 	exec(t, f.Pool, `insert into search_upkeep_marks(source, kind, items) select 'count', 'result', 1 from generate_series(1, $1)`, n)
 }
 
-func TestMarksDoNotPileUpWhileTheGateIsOff(t *testing.T) {
+func TestMarksThatWaitWhileTheGateIsOffAreAppliedOnceItIsOn(t *testing.T) {
 	f := openCoverageFixture(t)
 	f.api(t)
 	issue := f.create(t, "Title before the offline reset", "")
