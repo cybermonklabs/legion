@@ -189,13 +189,14 @@ type itemBlockSource struct {
 }
 
 // itemBodySource is the reading of an item's blocks that a body makes, which PlanItemIndex
-// plans: the blocks body splits into, the sum its state row records, the ids the
+// plans: the blocks of body (ItemIndex.blocksOf), the sum its state row records, the ids the
 // carried spans or the text give them, and the links the mentions of located write. A comment's
 // blocks record no maker of their own, so the source names none.
-func itemBodySource(kind ItemKind, body string, origins text.Origins, located []text.Located, carried *CarriedEdit) itemBlockSource {
+func itemBodySource(index ItemIndex, kind ItemKind, body string, origins text.Origins, located []text.Located, carried *CarriedEdit) itemBlockSource {
+	bodySum := itemblocks.BodySHA256(body)
 	return itemBlockSource{
-		blocks:  itemblocks.Split(body),
-		bodySum: itemblocks.BodySHA256(body),
+		blocks:  index.blocksOf(body, bodySum),
+		bodySum: bodySum,
 		origins: origins,
 		ids: func(stored []itemblocks.Stored, next []itemblocks.Block, revision, counter int) ([]string, int, error) {
 			if carried != nil && kind == ItemComment && carried.BaseRevision == revision {
@@ -471,7 +472,9 @@ type ItemIndexing struct {
 // item is written by one transaction at a time. A direct post has no owner, and no site rewrites
 // one, so every writer of its index plans the same index from the same body.
 //
-// The body splits into blocks (itemblocks.Split) and each takes an id: when carried is given, its
+// The body splits into blocks (itemblocks.Split), but a body that was last indexed keeps the blocks
+// that the index holds of it (itemblocks.BlocksAsStored), so a link to one of them goes on leading
+// there. Each block takes an id: when carried is given, its
 // base revision is the comment's stored revision and the item is a comment, each block takes the
 // id of the carried span starting in it (itemblocks.Carry, after itemblocks.ReadCarried refuses an
 // id that is not a current block, an id named twice, or a From outside the body or out of order,
@@ -487,8 +490,8 @@ type ItemIndexing struct {
 //
 // Revisions: a comment's revision counts its indexed revisions, 1 the first indexing. A call bumps
 // it by one when it is the first indexing, when body differs byte for byte from the body last
-// indexed (body_sha256), or when the blocks changed (a parser that reads the same body otherwise);
-// a call that finds none of those writes no block and no text row and keeps the revision.
+// indexed (body_sha256), or when the index does not hold the blocks of that body; a call that finds
+// none of those writes no block and no text row and keeps the revision.
 //
 // Every call reconciles the item's block mentions from located (text.ExtractAt(body, …)): each
 // mention to the block whose [From, To) holds its offset, one row per (block, target), so a
@@ -506,7 +509,7 @@ func PlanItemIndex(
 	located []text.Located,
 	carried *CarriedEdit,
 ) (ItemIndexing, error) {
-	return planItemBlocks(index, kind, itemID, at, itemBodySource(kind, body, origins, located, carried))
+	return planItemBlocks(index, kind, itemID, at, itemBodySource(index, kind, body, origins, located, carried))
 }
 
 // NeverIndexed is the index ReadItemIndex reads of an item no index holds yet, such as one whose
@@ -1445,11 +1448,10 @@ func LockItemOwner(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string)
 // write of its text otherwise.
 //
 // It reports whether it wrote them. An item gone since it was listed is no longer anyone's to
-// window. An item whose stored text no longer splits into the blocks the index holds - a parser
-// that reads the same body otherwise, a body written since by a build that did not index it -
-// is windowed by no shortcut: windows under those ids would cover blocks the item does not
-// hold, so it is marked owed a block index instead (markItemBlocksOwed) and the next tick's
-// owed arm indexes it whole, windows included.
+// window. An item whose stored text is not the text of the blocks the index holds - a body
+// written since by a build that did not index it - is windowed by no shortcut: windows under
+// those ids would cover blocks the item does not hold, so it is marked owed a block index instead
+// (markItemBlocksOwed) and the next tick's owed arm indexes it whole, windows included.
 func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string) (bool, error) {
 	tables, err := kind.tables()
 	if err != nil {
@@ -1462,29 +1464,31 @@ func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID stri
 	if kind == ItemComment && owner == (store.OwnerLock{}) {
 		return true, writeWindows(ctx, tx, kind.WindowKind(), kind.WindowOwnerKey(itemID), nil, clearItemWindowsOwed(tables, itemID))
 	}
-	blocks, windowContext, found, err := itemWindowText(ctx, tx, kind, tables, itemID)
-	if err != nil || !found {
-		return false, err
-	}
-	ids, aligned, err := currentItemBlockIDs(ctx, tx, kind, tables, itemID, blocks)
+	stored, _, err := storedItemBlocks(ctx, tx, kind, tables, itemID)
 	if err != nil {
 		return false, err
 	}
-	if !aligned {
+	blocks, windowContext, asIndexed, found, err := itemWindowText(ctx, tx, kind, tables, itemID, stored)
+	if err != nil || !found {
+		return false, err
+	}
+	ids, aligned := currentItemBlockIDs(stored, blocks)
+	if !asIndexed || !aligned {
 		return false, markItemBlocksOwed(ctx, tx, kind, tables, itemID)
 	}
 	return true, writeWindows(ctx, tx, kind.WindowKind(), kind.WindowOwnerKey(itemID),
 		ItemWindows(windowContext, blocks, ids), clearItemWindowsOwed(tables, itemID))
 }
 
-// itemWindowText is the blocks the item's stored text splits into, in order, and the context
-// they are embedded under, read as the item's own index reads the text (PlanItemIndex,
-// PlanAskParts): a comment's body under its issue's title, so a reader
+// itemWindowText is the blocks of the item's stored text, in order, and the context they are
+// embedded under: a comment's body, in the blocks the index holds also where Split divides it
+// otherwise (itemblocks.BlocksAsStored), under its issue's title, so a reader
 // searching for what the issue is about reaches the reply written under it, and an ask's parts
 // under its question, which is what gives an option and an answer their meaning - "eu, for
 // latency" is found by a reader asking which region was chosen only through the question it
 // answers. A comment on a document stands on no issue and has no context: its blocks are embedded
-// with their own text alone. found is false when the item is gone.
+// with their own text alone. found is false when the item is gone, and asIndexed is false where
+// the index read another body than the stored one, or its blocks are not found in it.
 //
 // A comment's two texts are one statement rather than two reads of the same row
 // by the same key: this path runs once per comment and ask write now that no write of
@@ -1500,50 +1504,59 @@ func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID stri
 // is api's lock table, which queues each of them behind a held owner lock (LockItemOwner,
 // TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites). A new writer of the row takes
 // that lock, or the text read here can move under the windows written from it.
-func itemWindowText(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTables, itemID string) ([]itemblocks.Block, string, bool, error) {
+func itemWindowText(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTables, itemID string, stored []itemblocks.Stored) (blocks []itemblocks.Block, title string, asIndexed, found bool, err error) {
 	if kind == ItemAsk {
 		read, found, err := askForParts(ctx, tx, itemID)
 		if err != nil || !found {
-			return nil, "", false, err
+			return nil, "", false, false, err
 		}
-		return AskParts(read.ask), read.ask.Question, true, nil
+		return AskParts(read.ask), read.ask.Question, true, true, nil
 	}
-	var body, title string
+	var body, indexedSum string
 	switch err := tx.QueryRow(ctx, `
-		select t.body, coalesce(i.title, '') from `+tables.items+` t
+		select t.body, coalesce(i.title, ''), coalesce(s.body_sha256, '') from `+tables.items+` t
 		left join issues i on i.key = t.issue_key
+		left join `+tables.state+` s on s.`+tables.item+` = t.id
 		where t.id = $1::uuid
-	`, itemID).Scan(&body, &title); {
+	`, itemID).Scan(&body, &title, &indexedSum); {
 	case errors.Is(err, pgx.ErrNoRows):
-		return nil, "", false, nil
+		return nil, "", false, false, nil
 	case err != nil:
-		return nil, "", false, fmt.Errorf("read the text of %s %s for its windows: %w", kind, itemID, err)
+		return nil, "", false, false, fmt.Errorf("read the text of %s %s for its windows: %w", kind, itemID, err)
 	}
-	return itemblocks.Split(body), title, true, nil
+	if indexedSum != itemblocks.BodySHA256(body) {
+		return nil, title, false, true, nil
+	}
+	blocks, asIndexed = itemblocks.BlocksAsStored(body, stored)
+	return blocks, title, asIndexed, true, nil
 }
 
-// currentItemBlockIDs is the id the index holds for each of blocks, the item's stored text as it
-// splits now, paired as api's indexedBlocks pairs them: the item's current block rows in
-// body order, one for each block, each standing at that block's identity hash. aligned is false
-// where they do not pair - another count of blocks, or a block whose hash moved - which says the
-// rows were written from another reading of the text than this one.
-func currentItemBlockIDs(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTables, itemID string, blocks []itemblocks.Block) ([]string, bool, error) {
-	stored, _, err := storedItemBlocks(ctx, tx, kind, tables, itemID)
-	if err != nil {
-		return nil, false, err
+func (i ItemIndex) blocksOf(body, bodySum string) []itemblocks.Block {
+	if i.state.indexed && i.state.bodySHA256 == bodySum {
+		if blocks, ok := itemblocks.BlocksAsStored(body, i.stored); ok {
+			return blocks
+		}
 	}
+	return itemblocks.Split(body)
+}
+
+// currentItemBlockIDs is the id of each of blocks in stored, the item's block rows: the current
+// ones in body order, one for each block, each standing at that block's identity hash. aligned is
+// false where they do not pair - another count of blocks, or a block whose hash moved - which says
+// the rows were written from another text than this one.
+func currentItemBlockIDs(stored []itemblocks.Stored, blocks []itemblocks.Block) ([]string, bool) {
 	ids := make([]string, 0, len(blocks))
 	for index, block := range blocks {
 		if index >= len(stored) || stored[index].Position != index || stored[index].Hash != block.Hash {
-			return nil, false, nil
+			return nil, false
 		}
 		ids = append(ids, stored[index].ID)
 	}
 	// A block the text no longer holds, which storedItemBlocks lists after the current ones.
 	if len(stored) > len(blocks) && stored[len(blocks)].Position >= 0 {
-		return nil, false, nil
+		return nil, false
 	}
-	return ids, true, nil
+	return ids, true
 }
 
 // markItemBlocksOwed marks the item owed a block index, keeping the time it has been owed since

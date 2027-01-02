@@ -821,6 +821,10 @@ The six share one module, which pins their dependency versions, and one image; t
   Each rule has a name and a reason, and the report names each place where one was used, so a reader sees what a run without a difference does not show.
   A difference that a change makes on purpose stands in the run's `--subject` file with a reference to who accepted it, and in no rule.
 
+- A comment or a message whose text did not change keeps the blocks that were stored for it, also where the server now divides such a text otherwise.
+  The blocks are found in the text by the hashes stored with them (`itemblocks.Place`), without a parser, so a link to one of them leads there after a change of the parser too.
+  Only a new or an edited text is divided, and a text that the index did not read is owed an index.
+
 - A transaction's writes wait in the platform's queue (`internal/dispatch/platform/writequeue`) until its commit, so the transaction reads before it writes and holds its written rows for the shortest time.
   The queue knows no subject.
   A subject that holds state beside the transaction ties it to the commit through the queue's hooks: documents lock their rooms before the commit and update and release them after it.
