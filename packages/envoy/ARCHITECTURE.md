@@ -3022,6 +3022,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A reminder writes no comment and no `user_threads` row, so the owner's thread keeps the unread state it had, also a thread that was already unread, and `check_in.reminded` reaches no subscriber.
   `check_in.reminded` is a record of the issue that no issue owns, as `step.recorded` is: its `issue_key` is null and `payload.issue` names the issue, whose project decides who reads it, so a reminder moves no unread mark and neither the issue's `last_seq` nor its update time.
   A takeover of the issue's claim from one session to another moves its check-in to the new session where the check-in names the session that lost the claim (`checkins.Reassign`), and a reopen starts a new interval for an active check-in only (`checkins.RestartOnReopen`), since a paused one starts its interval when it resumes.
+  Where the check-in's owner is a limited member and no login of the new session ever named the issue's project, the takeover removes the check-in instead (`access.PersonReachesSessionSQL`).
   A change of a check-in (`check_in.changed`) is quiet: it passes no Notify gate and goes on no subject of the issue, so the issue's route, claimant and subscribers do not get it.
   The outbox sends it as a direct copy to the session that the check-in names and to the session that it named before, whoever made the change, and the session's plugin starts no turn for it.
 
@@ -4295,6 +4296,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where none did, the attempt names nobody: it reads as kept for the role, or it fails as for a role that no session holds.
   Where the role service delivers, it has judged the login of the holder itself, so the attempt names the session that the service reached.
   `GET /api/v2/settings/new-issue` leaves the session out for a limited member whose messages do not reach it (`access.SessionLoginClause`).
+
+- A limited member, or an agent of theirs, makes an agent an issue's route, or a follower of a question or a thread, only where what they write there reaches it: a login of the agent ever named the project of the item (`access.WriterReachesSession`).
+  They make a role the route only where its name gives a project and they see each one that it gives (`access.WriterReachesRole`).
+  Anything else is refused as an id that nobody knows is, with `400 ROUTE_INVALID` or `400 FOLLOWER_INPUT`, and nothing is stored.
+  The route is judged under the issue's lock, and a write that sends back the route which the issue already has passes (`refuseUnreachedRoute`).
+  A full member sets any agent and any role.
 
 - The list of answers that an agent reads (`internal/dispatch/sessionanswers`) holds an item that a limited member wrote only where the agent's credential lists one of the projects that the entry of a copy would name (`access.LoginClause`).
   An item also shows the question that it answers, so the same holds for an answer to a question that a limited member asked or changed last.
