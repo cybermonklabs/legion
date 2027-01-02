@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -56,6 +57,17 @@ func waiters() []waiter {
 	}
 }
 
+func listOfHolders() waiter {
+	return waiter{"the list of holders", func(s *scene) string {
+		page := s.engine.Holders(s.Context(), dispatch, native.RoleHoldersRequest{})
+		listed := []string{page.Result, page.Rest.Side}
+		for _, h := range page.Holders {
+			listed = append(listed, h.Project+"."+h.Role)
+		}
+		return strings.Join(listed, " ")
+	}, "page service ACME.reviewer", "page listener"}
+}
+
 // The engine's time runs, and its calls wait in a stop. sessionA holds the role, and one message of it is unread.
 func stopScene(t *testing.T, charge func(string) time.Duration, do func(context.Context, storetest.Call, func() error) error) *scene {
 	s := newScene(t, t.Name())
@@ -74,7 +86,7 @@ func asItIs(_ context.Context, _ storetest.Call, do func() error) error { return
 
 func TestACallWaitsUntilItsGroupHasASideAgain(t *testing.T) {
 	const stop = 1300 * time.Millisecond
-	for _, call := range waiters() {
+	for _, call := range append(waiters(), listOfHolders()) {
 		for side, want := range map[roleservice.Side]string{roleservice.SideService: call.service, roleservice.SideListener: call.listener} {
 			for known, age := range map[string]time.Duration{"the service has read of the stop": 10 * time.Second, "only the cutoff shows the stop": 0} {
 				t.Run(call.name+", "+known+", then "+want, func(t *testing.T) {
@@ -117,6 +129,39 @@ func TestACallIsUnavailableOnceItsCallerWaitsNoLonger(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestTheListOfHoldersWaitsForEitherGroup(t *testing.T) {
+	const stop = 1300 * time.Millisecond
+	serves := roleservice.Group{Side: roleservice.SideService, Number: served}
+	moves := roleservice.Group{Side: roleservice.SideMoving, From: roleservice.SideService, Number: served + 1}
+	for name, groups := range map[string]roleservice.Groups{"small": {Small: moves, Rest: serves}, "rest": {Small: serves, Rest: moves}} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := stopScene(t, nil, asItIs)
+				s.world.Serve(groups)
+				time.Sleep(10 * time.Second)
+				time.AfterFunc(stop, func() { s.numbered(roleservice.SideService, 0, served+2) })
+				began := time.Now()
+				page := s.engine.Holders(t.Context(), dispatch, native.RoleHoldersRequest{})
+				if took := time.Since(began); took < stop || page.Small.Side != native.RoleGroupSideService || page.Rest.Side != native.RoleGroupSideService {
+					t.Errorf("the list after %v = %+v, want one from after the stop, which lasts %v", took, page, stop)
+				}
+			})
+		})
+	}
+}
+
+func TestTheListOfHoldersNamesTheLeavingSideWhereAStopOutlastsTheWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := stopScene(t, nil, asItIs)
+		s.leaves()
+		time.Sleep(10 * time.Second)
+		began := time.Now()
+		if got, took := listOfHolders().do(s), time.Since(began); got != "page moving ACME.reviewer" || took != roleservice.StopWait {
+			t.Errorf("the list = %s after %v, want the holder on the side that the group leaves after %v", got, took, roleservice.StopWait)
+		}
+	})
 }
 
 func TestCallsThatWaitShareTheReadsOfTheNote(t *testing.T) {

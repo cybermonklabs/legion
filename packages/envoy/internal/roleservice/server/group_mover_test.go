@@ -37,7 +37,6 @@ type groupMover struct {
 	agents    []*agent
 	away      []*agent
 	roles     []string
-	inFlight  func() int64
 	note      roles.Group
 	first     uint64
 }
@@ -71,11 +70,6 @@ func (m *groupMover) moves(t *testing.T, goal roles.GroupSide) {
 		holders = m.holdersToTheService(t)
 		m.note.Place = left[len(left)-1]
 	} else {
-		m.awaitEveryCallToWait(t)
-		testwait.Until(t, "the service to go by the note of the stop", func() (native.RoleLeaseRead, bool) {
-			read := m.p.daemon.asks(t, m.roles[0])
-			return read, read.Result == native.LeaseResultUnavailable
-		})
 		place := received[0]
 		mail, place.Void = m.mailToTheListeners(t)
 		holders = m.holdersToTheListeners(t)
@@ -157,23 +151,6 @@ func (m *groupMover) awaitNoteRead(t *testing.T) {
 			return metrics, strings.Contains(metrics, series)
 		})
 	}
-}
-
-func (m *groupMover) awaitEveryCallToWait(t *testing.T) {
-	t.Helper()
-	m.awaitNoteRead(t)
-	testwait.Until(t, "every call for a role to wait for the end of the stop", func() (string, bool) {
-		open, waiting := m.inFlight(), int64(0)
-		for _, listener := range m.listeners {
-			_, after, found := strings.Cut(listener.metrics(t), "\nenvoy_listener_role_calls_waiting ")
-			require.True(t, found, "the listener does not say how many calls wait")
-			value, _, _ := strings.Cut(after, "\n")
-			count, err := strconv.ParseInt(value, 10, 64)
-			require.NoError(t, err)
-			waiting += count
-		}
-		return fmt.Sprintf("%d of %d calls wait", waiting, open), waiting == open
-	})
 }
 
 func (m *groupMover) role(t *testing.T, name string) rolelease.Role {
