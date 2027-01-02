@@ -107,7 +107,9 @@ func (w *writer) rewritten(text string) (string, string) {
 		}
 		return text[:row[1]] + "\n| " + w.word() + " | " + w.words(9) + " | `" + w.word() + "` |" + text[row[1]:], "a row more"
 	case kind == 16:
-		return text + " " + w.words(9) + ".", "more at the end"
+		body, typed := strings.CutSuffix(text, "\n:::")
+		end := map[bool]string{true: "\n:::"}[typed]
+		return body + " " + w.words(9) + "." + end, "more at the end"
 	case kind == 17:
 		return put("**" + words[first] + "**"), "a word made bold"
 	default:

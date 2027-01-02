@@ -87,7 +87,19 @@ func spellAll(engine *mdengine.Engine, instances int, histories []*history) {
 			asked <- wanted{key, text, notes}
 		}
 	}
+	all := func(s *subject) {
+		for index := range s.tops {
+			want(s.text(index), s.notesOf(s.text(index)))
+		}
+	}
 	for _, h := range histories {
+		for _, p := range h.pairs {
+			all(p.older)
+			all(p.newer)
+		}
+		if h.every {
+			continue
+		}
 		changes, _ := h.counted()
 		stored := map[*subject]bool{}
 		for _, ch := range changes {
@@ -96,9 +108,7 @@ func spellAll(engine *mdengine.Engine, instances int, histories []*history) {
 				continue
 			}
 			stored[ch.stored] = true
-			for index := range ch.stored.tops {
-				want(ch.stored.text(index), ch.stored.notesOf(ch.stored.text(index)))
-			}
+			all(ch.stored)
 		}
 	}
 	close(asked)

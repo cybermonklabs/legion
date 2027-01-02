@@ -26,7 +26,7 @@ type blockChange struct {
 
 // choose prints the running numbers of the versions that a document is judged on: the newest that
 // changed just one block, or else the newest of all.
-func choose(from io.Reader) {
+func choose(from io.Reader, every bool) {
 	next := versionsOf(from)
 	byDoc := map[int]*history{}
 	var order []*history
@@ -47,6 +47,9 @@ func choose(from io.Reader) {
 		}
 	}
 	for _, h := range order {
+		if every {
+			h.picked = nil
+		}
 		alone := len(h.picked) > 0
 		if !alone {
 			for number := range min(chosen, h.versions-1) {
@@ -96,6 +99,17 @@ type history struct {
 	last       *subject
 	lastNumber int
 	picked     []int
+	every      bool
+	pairs      []pair
+}
+
+// group is the numbers of blocks that the newer of two versions has in place of some of the older's.
+type group struct{ newer, older []int }
+
+// pair is two versions that follow one another, with all that differs between them.
+type pair struct {
+	older, newer *subject
+	groups       []group
 }
 
 func subjectFrom(blocks []*pmdoc.Node, texts []string) *subject {
@@ -140,15 +154,14 @@ func (h *history) add(v version) {
 	for index, block := range h.last.tree.Children {
 		held[block] = index
 	}
-	type group struct{ old, new []int }
 	var groups []group
 	at := 0
 	open := group{}
 	flush := func(until int) {
 		for ; at < until; at++ {
-			open.old = append(open.old, at)
+			open.newer = append(open.newer, at)
 		}
-		if len(open.old)+len(open.new) > 0 {
+		if len(open.newer)+len(open.older) > 0 {
 			groups = append(groups, open)
 		}
 		open = group{}
@@ -169,7 +182,7 @@ func (h *history) add(v version) {
 			at = place + 1
 			continue
 		}
-		open.new = append(open.new, index)
+		open.older = append(open.older, index)
 	}
 	flush(len(h.last.tree.Children))
 	change := func(newer, older int, alone bool) {
@@ -182,18 +195,21 @@ func (h *history) add(v version) {
 		h.last = next
 		return
 	}
+	if h.every {
+		h.pairs = append(h.pairs, pair{next, h.last, groups})
+	}
 	switch {
 	case len(groups) == 0:
 		h.same++
-	case len(groups) == 1 && len(groups[0].old) == 1 && len(groups[0].new) == 1:
-		change(groups[0].old[0], groups[0].new[0], true)
+	case len(groups) == 1 && len(groups[0].newer) == 1 && len(groups[0].older) == 1:
+		change(groups[0].newer[0], groups[0].older[0], true)
 		h.picked = append(h.picked, newer)
 	default:
 		h.several++
 		for _, one := range groups {
-			if len(one.old) == len(one.new) {
-				for index := range one.old {
-					change(one.old[index], one.new[index], false)
+			if len(one.newer) == len(one.older) {
+				for index := range one.newer {
+					change(one.newer[index], one.older[index], false)
 				}
 			}
 		}
@@ -201,7 +217,7 @@ func (h *history) add(v version) {
 	h.last = next
 }
 
-func readHistories(from io.Reader) ([]*history, map[string]spelling) {
+func readHistories(from io.Reader, every bool) ([]*history, map[string]spelling) {
 	given := map[string]spelling{}
 	byDoc := map[int]*history{}
 	var out []*history
@@ -217,7 +233,7 @@ func readHistories(from io.Reader) ([]*history, map[string]spelling) {
 		}
 		h := byDoc[v.Doc]
 		if h == nil {
-			h = &history{doc: v.Doc}
+			h = &history{doc: v.Doc, every: every}
 			byDoc[v.Doc] = h
 			out = append(out, h)
 		}

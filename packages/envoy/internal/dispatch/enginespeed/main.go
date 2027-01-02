@@ -15,7 +15,7 @@ import (
 )
 
 func main() {
-	mode := flag.String("mode", "paragraph", "answers, paragraph, batches, blocks, parts, uploads, table, heap, first calls, choose, spell, real edits, real uploads, real edits and uploads, twin, verdict")
+	mode := flag.String("mode", "paragraph", "answers, paragraph, batches, blocks, parts, uploads, table, heap, first calls, choose, spell, real edits, real uploads, real edits and uploads, real replay, twin, verdict")
 	sizes := flag.String("sizes", "2000,10000,27000,50000,100000,640000", "paragraph sizes in bytes")
 	around := flag.Int("document", 1<<20, "document size in bytes")
 	count := flag.Int("n", 200, "changes for each case")
@@ -32,6 +32,7 @@ func main() {
 	instances := flag.Int("instances", 6, "how many instances of V8 the engine keeps")
 	warmth := flag.Int("warm", 40, "how many uploads, readings and edits each instance makes before the first call that counts")
 	documents := flag.String("documents", "", "the running numbers of the generated documents to upload, or all")
+	every := flag.Bool("every", false, "take the newest versions with all that they changed")
 	table := flag.String("table", "", "the file of uploads for the mode table")
 	shapes := flag.String("shapes", "", "the changes of the mode twin: bytes of the block/of the paragraph/from the first change to the last/changed/places/growth/1 if the number of blocks changed, with commas between them")
 	flag.IntVar(&near, "near", near, "how many bytes may stand between two changed places that are cut as one piece")
@@ -50,7 +51,7 @@ func main() {
 	}
 	if *mode == "choose" {
 		private = true
-		choose(os.Stdin)
+		choose(os.Stdin, *every)
 		return
 	}
 	engine := newEngine(mdengine.Config{Instances: *instances, HeapLimit: *heap << 20, CPULimit: 5 * time.Minute, Clock: true})
@@ -78,13 +79,13 @@ func main() {
 	case "parts":
 		compareUploads(engine, *count, *skip, *seed, *show)
 	case "spell":
-		histories, _ := readHistories(os.Stdin)
+		histories, _ := readHistories(os.Stdin, *every)
 		spellAll(engine, *instances, histories)
 	case "real edits", "real uploads", "real edits and uploads":
 		firstCall(engine, *start)
 		warmUp(engine, *instances, *warmth)
 		r := &realRun{engine: engine, start: *start, calls: *calls, compare: *compare, plant: *plant, goEdits: *goEdits}
-		histories, given := readHistories(os.Stdin)
+		histories, given := readHistories(os.Stdin, false)
 		r.given = given
 		r.run(histories, strings.Contains(*mode, "edits"), strings.Contains(*mode, "uploads"))
 	case "twin":
@@ -94,6 +95,13 @@ func main() {
 		check(err)
 		r := &realRun{engine: engine, start: *start, calls: *calls, compare: *compare, plant: *plant, goEdits: *goEdits}
 		r.run([]*history{twinHistory(doc, *around, shapesOf(*shapes))}, true, true)
+	case "real replay":
+		warmUp(engine, *instances, *warmth)
+		histories, given := readHistories(os.Stdin, true)
+		r := &realRun{engine: engine, start: *start, given: given}
+		for _, h := range histories {
+			r.replay(h)
+		}
 	case "table":
 		compareTable(engine, *table)
 	case "answers":
