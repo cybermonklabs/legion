@@ -7,9 +7,13 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -49,9 +53,36 @@ func (b *bodyAsRead) Read(p []byte) (int, error) {
 	return n, err
 }
 
+var refusalCode = regexp.MustCompile(`"code": ?"([^"]+)"`)
+
+// refusalOf is the status and the code of a refusal, read from the writer that a test hands the server.
+// The recorder wraps no writer, since a handler may ask one for more than a wrapper has. Over a real
+// connection the answer is gone by now, and only the status is left.
+func refusalOf(w http.ResponseWriter) string {
+	status, code := int64(0), ""
+	switch answer := w.(type) {
+	case *httptest.ResponseRecorder:
+		status = int64(answer.Code)
+		if found := refusalCode.FindSubmatch(answer.Body.Bytes()); found != nil {
+			code = string(found[1])
+		}
+	case interface{ Unwrap() http.ResponseWriter }:
+		return refusalOf(answer.Unwrap())
+	default:
+		held := reflect.Indirect(reflect.ValueOf(w))
+		if held.Kind() == reflect.Struct && held.FieldByName("status").CanInt() {
+			status = held.FieldByName("status").Int()
+		}
+	}
+	if status < http.StatusBadRequest {
+		return ""
+	}
+	return strings.TrimSpace(strconv.FormatInt(status, 10) + " " + code)
+}
+
 // record writes down a request once, where it reaches its first route. end writes the line of a request
-// that has a body, once the route has answered.
-func record(r *http.Request) (recorded *http.Request, end func()) {
+// that has a body, once the route has answered, and a second line for a refusal.
+func record(w http.ResponseWriter, r *http.Request) (recorded *http.Request, end func()) {
 	out := requests()
 	if out == nil || r.Context().Value(recordedKey{}) != nil {
 		return r, func() {}
@@ -73,9 +104,15 @@ func record(r *http.Request) (recorded *http.Request, end func()) {
 			panic(err)
 		}
 	}
+	refused := func() {
+		if refusal := refusalOf(w); refusal != "" {
+			line["refused"] = refusal
+			write()
+		}
+	}
 	if r.Body == nil || r.Body == http.NoBody {
 		write()
-		return r, func() {}
+		return r, refused
 	}
 	body := &bodyAsRead{ReadCloser: r.Body}
 	r.Body = body
@@ -84,13 +121,14 @@ func record(r *http.Request) (recorded *http.Request, end func()) {
 		line["body"] = string(body.kept)
 		body.lock.Unlock()
 		write()
+		refused()
 	}
 }
 
 func withHeldAnswers(route core.ApiRoute, mounted http.HandlerFunc) http.HandlerFunc {
 	hold := heldV2Answers
 	return func(w http.ResponseWriter, r *http.Request) {
-		r, written := record(r)
+		r, written := record(w, r)
 		defer written()
 		if hold == nil || route.Version != core.ApiV2 {
 			mounted(w, r)

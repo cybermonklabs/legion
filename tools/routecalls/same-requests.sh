@@ -3,9 +3,9 @@ set -euo pipefail
 if [ $# -lt 3 ]; then
   cat >&2 <<'END'
 usage: same-requests.sh <commit before> <commit after> <folder>...
-Runs each folder's tests at both commits, records each request that reaches a route of the server, and
-compares the two lists with compare.py. Ends with 0 where each test sent the same requests, or only
-repeated a GET another number of times.
+Runs each folder's tests at both commits, records each request that reaches a route of the server and
+each refusal, and compares the two lists with compare.py. Ends with 0 where each test sent the same
+requests and was refused in the same way, or only repeated a GET another number of times.
 DISPATCH_TEST_DATABASE_URL names the PostgreSQL server of the tests.
 A folder is a path under packages/envoy/internal/dispatch/api, such as tests/inbox.
 END

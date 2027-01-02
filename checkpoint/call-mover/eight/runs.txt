@@ -1,0 +1,10 @@
+1a 1 tests/inbox tests/inbox +
+2a 2 - tests/access tests/documents
+2b 2 - tests/sight
+2c 2 tests/asks tests/asks tests/rest
+3a 3 - tests/routes tests/requests
+3b 3 - tests/artifacts tests/issues
+3c 3 - tests/writes tests/closes tests/projects +
+4a 4 tests/search tests/search
+4b 4 - tests/graph tests/checks tests/issuestate tests/issuelists tests/dependencies tests/github tests/going tests/readahead
+5a 5 tests/conversations tests/conversations tests/delivery tests/roundtrips tests/legion tests/workflow tests/plain

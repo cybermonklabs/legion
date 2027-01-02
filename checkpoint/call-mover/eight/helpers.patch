@@ -1,0 +1,81 @@
+diff --git a/packages/envoy/internal/dispatch/api/apitest/comments.go b/packages/envoy/internal/dispatch/api/apitest/comments.go
+index 23180f0da4ff..f77d4937c55a 100644
+--- a/packages/envoy/internal/dispatch/api/apitest/comments.go
++++ b/packages/envoy/internal/dispatch/api/apitest/comments.go
+@@ -25,6 +25,20 @@ func CreateThreadComment(t testing.TB, handler http.Handler, issueKey string, in
+ 	return DecodeBody[model.Comment](t, response)
+ }
+ 
++func CreateDocumentComment(t testing.TB, handler http.Handler, artifactID string, input map[string]any, login string) model.Comment {
++	t.Helper()
++	var response *httptest.ResponseRecorder
++	if login == "" {
++		response = SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/comments", input)
++	} else {
++		response = DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/comments", input, login)
++	}
++	if response.Code != http.StatusCreated {
++		t.Fatalf("create comment: status=%d body=%s", response.Code, response.Body.String())
++	}
++	return DecodeBody[model.Comment](t, response)
++}
++
+ func CommentEventTypes(t *testing.T, handler http.Handler, issueKey string) []string {
+ 	t.Helper()
+ 	response := DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/events", nil, "alice")
+diff --git a/packages/envoy/internal/dispatch/api/apitest/direct_messages.go b/packages/envoy/internal/dispatch/api/apitest/direct_messages.go
+index b153d8f03957..02daa44ec1e3 100644
+--- a/packages/envoy/internal/dispatch/api/apitest/direct_messages.go
++++ b/packages/envoy/internal/dispatch/api/apitest/direct_messages.go
+@@ -8,9 +8,14 @@ import (
+ 	"testing"
+ )
+ 
++func FollowUpMessage(t *testing.T, handler http.Handler, messageID string, input map[string]any) *httptest.ResponseRecorder {
++	t.Helper()
++	return BearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+messageID+"/reply?follow_up=true", input)
++}
++
+ func ReplyTo(t *testing.T, handler http.Handler, rootID, body string) *httptest.ResponseRecorder {
+ 	t.Helper()
+-	return BearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+rootID+"/reply?follow_up=true", map[string]any{
++	return FollowUpMessage(t, handler, rootID, map[string]any{
+ 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": body,
+ 	})
+ }
+diff --git a/packages/envoy/internal/dispatch/api/apitest/inbox_read.go b/packages/envoy/internal/dispatch/api/apitest/inbox_read.go
+index d9fbc0fa0959..20fb22b52b86 100644
+--- a/packages/envoy/internal/dispatch/api/apitest/inbox_read.go
++++ b/packages/envoy/internal/dispatch/api/apitest/inbox_read.go
+@@ -75,6 +75,11 @@ func SeedUnreadThread(t *testing.T, handler http.Handler, path, body string) str
+ 	return root.ID
+ }
+ 
++func SeedUnreadIssueThread(t *testing.T, handler http.Handler, issueKey, body string) string {
++	t.Helper()
++	return SeedUnreadThread(t, handler, "/api/v1/issues/"+issueKey+"/comments", body)
++}
++
+ func UnreadThreads(t *testing.T, handler http.Handler, login string) []string {
+ 	t.Helper()
+ 	page := GetMyReplies(t, handler, login, "?kind=reply,agent")
+diff --git a/packages/envoy/internal/dispatch/api/apitest/stopped_agent_delivery.go b/packages/envoy/internal/dispatch/api/apitest/stopped_agent_delivery.go
+index 4445fb959021..1a0ae93083c1 100644
+--- a/packages/envoy/internal/dispatch/api/apitest/stopped_agent_delivery.go
++++ b/packages/envoy/internal/dispatch/api/apitest/stopped_agent_delivery.go
+@@ -204,9 +204,14 @@ func AssertHandedOff(t *testing.T, name string, message model.Message, sessionID
+ 	}
+ }
+ 
++func ReplyToMessage(t *testing.T, handler http.Handler, messageID string, input map[string]any) *httptest.ResponseRecorder {
++	t.Helper()
++	return BearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+messageID+"/reply", input)
++}
++
+ func ReplyAs(t *testing.T, handler http.Handler, messageID, sessionID, body string) *httptest.ResponseRecorder {
+ 	t.Helper()
+-	return BearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+messageID+"/reply", map[string]any{
++	return ReplyToMessage(t, handler, messageID, map[string]any{
+ 		"actor": map[string]any{"kind": "session", "id": sessionID}, "attempt": 1, "body": body,
+ 	})
+ }
