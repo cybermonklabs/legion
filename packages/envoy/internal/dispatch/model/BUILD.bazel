@@ -116,3 +116,9 @@ go_test_part(
     ],
     data = ["//packages/contracts:fixtures/dispatch-events/check-state-changed.json"],
 )
+
+filegroup(
+    name = "event_payload_recordings_for_listener",
+    srcs = [":event_payload_recordings"],
+    visibility = ["//packages/envoy/cmd/listener:__pkg__"],
+)
