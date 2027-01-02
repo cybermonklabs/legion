@@ -27,8 +27,8 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path> | --google-audience <audience>) [--set <set>] [--stores <names>] [--max-store-bytes <bytes>] [--copies <number>] [--admit-wait <duration>] [--placement-wait <duration>] [--webhook-intake]
-       envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--set <set>] [--stores <names>] [--max-store-bytes <bytes>] [--copies <number>] [--admit-wait <duration>] [--owed-report <namespace>/<name>] [--webhook-intake]
+const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path> | --google-audience <audience>) [--set <set>] [--stores <names>] [--max-store-bytes <bytes>] [--replicas <number>] [--admit-wait <duration>] [--placement-wait <duration>] [--webhook-intake]
+       envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--set <set>] [--stores <names>] [--max-store-bytes <bytes>] [--replicas <number>] [--admit-wait <duration>] [--owed-report <namespace>/<name>] [--webhook-intake]
        envoy-infra topology list --json [--set <set>] [--webhook-intake]
   apply makes missing stores and their declared consumers, and updates toward the declared
     settings while messages flow, without deleting any of them. It lowers no limit but the byte
@@ -149,11 +149,14 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     byte limit gets none. A later run without the cap raises each limit to the declared one.
     KV_envoy_webhook_handled takes no cap below its 25 GiB, since the listener refuses a smaller
     bucket and then answers each webhook with an error. It defaults to 0, no cap.
-  --copies is how many copies the hub keeps of each store, from 1 to 5, in place of the table's 3.
+  --replicas is how many copies the hub keeps of each store, from 1 to 5, in place of the table's 3.
     Use 1 for a hub of one server, which can keep no more. Each declared reader has as many copies as
-    its store. Give the same number to apply and to check. apply raises a store that stands with
-    fewer copies. A store that stands with more keeps them, and both commands name it as owed. It
-    defaults to 0, the table's own.
+    its store, and with 1 it is kept on file, so that it outlives a restart of the server. Give the
+    same number to apply and to check. apply raises a store that stands with fewer copies, but not a
+    reserved one under the hold. A store that stands with more keeps them, and both commands name it as
+    owed. Before a hub that was made with 1 gets a higher number, delete the reader catchup-old-mail of
+    ENVOY_MAILBOXES, and apply makes it again: with more copies it is kept in memory, and no reader
+    changes from file to memory. It defaults to 0, the table's own.
   --token-file holds the topology service's token for the auth service. --seed-file instead
     holds a static topology user's nkey seed. apply also takes --google-audience
     for a Google service identity token from the metadata server. Choose exactly one credential.
@@ -229,7 +232,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, around su
 	seedFile := flags.String("seed-file", "", "the static topology user's nkey seed file")
 	set := flags.String("set", topology.TodaySet, "the set of servers the run is for: today, native or one")
 	maxStoreBytes := flags.Int64("max-store-bytes", 0, "the cap on the byte limit of each store the run makes")
-	copies := flags.Int("copies", 0, "the copies of each store, 0 for the table's own")
+	replicas := flags.Int("replicas", 0, "the copies of each store, 0 for the table's own")
 	var googleAudience string
 	if word != "check" {
 		flags.StringVar(&googleAudience, "google-audience", "", "the topology service's Google identity token audience")
@@ -287,8 +290,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, around su
 	if *maxStoreBytes < 0 {
 		return usage("--max-store-bytes must be 0 or greater")
 	}
-	if *copies < 0 || *copies > bus.MaxReplicas {
-		return usage(fmt.Sprintf("--copies must be from 1 to %d, or 0 for the table's own", bus.MaxReplicas))
+	if *replicas < 0 || *replicas > bus.MaxReplicas {
+		return usage(fmt.Sprintf("--replicas must be from 1 to %d, or 0 for the table's own", bus.MaxReplicas))
 	}
 	if *admitWait < 0 {
 		return usage("--admit-wait must be 0 or greater")
@@ -336,7 +339,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, around su
 	}
 	for i := range stores {
 		stores[i].MaxBytesCap = *maxStoreBytes
-		stores[i] = stores[i].WithCopies(*copies)
+		stores[i] = stores[i].WithCopies(*replicas)
 	}
 	var pod podInput
 	if word != "check" {

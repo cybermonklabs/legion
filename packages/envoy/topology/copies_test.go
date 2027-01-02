@@ -24,6 +24,9 @@ func TestARowTakesAnotherNumberOfCopiesAndKeepsTheRest(t *testing.T) {
 			}
 			for j := range want.Consumers {
 				want.Consumers[j].Config.Replicas = 0
+				if copies == 1 {
+					want.Consumers[j].Config.MemoryStorage = false
+				}
 			}
 			require.Equal(t, want, row.WithCopies(copies), row.Name())
 			require.Equal(t, topology.Declared()[i], row, "%s: the row it was made from changed", row.Name())

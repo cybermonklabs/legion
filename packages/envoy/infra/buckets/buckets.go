@@ -385,9 +385,8 @@ func rowBuckets(rows []topology.Store, buckets []string, replicas int) (map[stri
 		if i < 0 {
 			return nil, fmt.Errorf("no copied row of the topology table declares %s", bucket)
 		}
-		config := *rows[i].Bucket
-		config.Replicas = replicas
-		table[bucket] = rowBucket{config: config, metadata: rows[i].Config().Metadata}
+		row := rows[i].WithCopies(replicas)
+		table[bucket] = rowBucket{config: *row.Bucket, metadata: row.Config().Metadata}
 	}
 	return table, nil
 }

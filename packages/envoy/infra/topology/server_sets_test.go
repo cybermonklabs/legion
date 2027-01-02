@@ -266,6 +266,8 @@ func TestTopologyRefusesWhatIsNotOnItsSetBeforeItConnects(t *testing.T) {
 		{[]string{"--set", "native", "--stores", "ENVOY_MEASURE"}, "ENVOY_MEASURE belongs on today's servers"},
 		{[]string{"--set", "native", "--webhook-intake"}, webhookHandledStream + " belongs on today's servers"},
 		{[]string{"--max-store-bytes", "-1"}, "--max-store-bytes must be 0 or greater"},
+		{[]string{"--replicas", "-1"}, "--replicas must be from 1 to 5, or 0 for the table's own"},
+		{[]string{"--replicas", "6"}, "--replicas must be from 1 to 5, or 0 for the table's own"},
 		{[]string{"--webhook-intake", "--max-store-bytes", strconv.Itoa(topology.WebhookHandledMaxBytes - 1)}, "that the listener needs in " + webhookHandledStream},
 		{[]string{"--stores", webhookHandledStream, "--webhook-intake", "--max-store-bytes", "1"}, "that the listener needs in " + webhookHandledStream},
 	} {

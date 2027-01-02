@@ -80,7 +80,7 @@ services:
       - --servers=nats://127.0.0.1:${NATS_PORT:-4222}
       - --seed-file=/run/envoy/stores-seed/stores.seed
       - --set=one
-      - --copies=1
+      - --replicas=1
       - --max-store-bytes=1073741824
     environment:
       ENVOY_TOPOLOGY_HOLD: "off"
