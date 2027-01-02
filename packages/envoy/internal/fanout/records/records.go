@@ -23,7 +23,10 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-const sessionReads = 16
+const (
+	sessionReads = 16
+	passReads    = 64
+)
 
 // State reads the places, the rows, the marks and the loss values; *state.State is one.
 type State interface {
@@ -46,6 +49,12 @@ type Config struct {
 // Reader gives a slice the entries that it starts from (slice.Entries), and a walk back through old lists
 // what it reads (oldlog.Stores).
 type Reader struct{ cfg Config }
+
+// reading is a store of the session records, or one pass over them.
+type reading interface {
+	ReadListCopy(ctx context.Context, session string) (stores.Record, stores.ListCopy, error)
+	ReadReplaced(ctx context.Context, session string) (stores.Record, stores.Replaced, error)
+}
 
 // New reads nothing. Without Handovers the reader has its own.
 func New(cfg Config) *Reader {
@@ -92,12 +101,8 @@ func damaged(revision uint64, err error) bool {
 // begun another and the log holds a later one. What lies between the two is then found in the log. A record from before
 // the session records came back can be older than the log, and one that is gone says nothing of it, so for both it gives
 // ErrNotCompared.
-func (r *Reader) recorded(ctx context.Context, session string) (entries []stored, err error) {
-	store, err := r.cfg.Records()
-	if err != nil {
-		return nil, err
-	}
-	record, held, err := store.ReadListCopy(ctx, session)
+func (r *Reader) recorded(ctx context.Context, from reading, session string) (entries []stored, err error) {
+	record, held, err := from.ReadListCopy(ctx, session)
 	if unreadable(record, err) {
 		err = fmt.Errorf("%w: the record of %s: %w", oldlog.ErrListUnreadable, session, err)
 	}
@@ -265,8 +270,8 @@ func (r *Reader) inLog(ctx context.Context, session, logID string) ([]stored, er
 
 // counting gives the entries of the session's record that count in log. Where the record is not compared with the log
 // yet, or names entries of which none counts, as after two new identities in a row, it gives the log's newest one.
-func (r *Reader) counting(ctx context.Context, session string, log look.Ancestry) ([]stored, error) {
-	entries, err := r.recorded(ctx, session)
+func (r *Reader) counting(ctx context.Context, from reading, session string, log look.Ancestry) ([]stored, error) {
+	entries, err := r.recorded(ctx, from, session)
 	named := len(entries) > 0
 	entries = slices.DeleteFunc(entries, func(s stored) bool {
 		of, _ := look.ParseIdentity(s.logID)
@@ -281,8 +286,8 @@ func (r *Reader) counting(ctx context.Context, session string, log look.Ancestry
 
 // upTo gives the session's entries down to the one that counts at the place. A record that no try can read comes as the
 // error beside what the log itself holds, so that the session gets its mail and hears that its record is unreadable.
-func (r *Reader) upTo(ctx context.Context, session string, log look.Ancestry, place uint64) (lists []slice.StoredList, err error) {
-	entries, err := r.counting(ctx, session, log)
+func (r *Reader) upTo(ctx context.Context, from reading, session string, log look.Ancestry, place uint64) (lists []slice.StoredList, err error) {
+	entries, err := r.counting(ctx, from, session, log)
 	var unread error
 	if errors.Is(err, oldlog.ErrListUnreadable) {
 		unread = err
@@ -342,6 +347,14 @@ func (r *Reader) Entries(ctx context.Context, of int, logID string, place uint64
 	if err != nil {
 		return nil, err
 	}
+	store, err := r.cfg.Records()
+	if err != nil {
+		return nil, err
+	}
+	pass, err := store.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var mu sync.Mutex
 	reads, unread := map[string]*onceRead{}, map[string]error{}
 	read := func(ctx context.Context, name string) *onceRead {
@@ -352,17 +365,17 @@ func (r *Reader) Entries(ctx context.Context, of int, logID string, place uint64
 			reads[name] = one
 		}
 		mu.Unlock()
-		one.once.Do(func() { one.lists, one.err = r.upTo(ctx, name, log, place) })
+		one.once.Do(func() { one.lists, one.err = r.upTo(ctx, pass, name, log, place) })
 		return one
 	}
 	gets, at := errgroup.WithContext(ctx)
-	gets.SetLimit(sessionReads)
+	gets.SetLimit(passReads)
 	for _, session := range sessions {
 		if topology.FanoutSliceOf(session) != of {
 			continue
 		}
 		gets.Go(func() error {
-			names, err := r.leads(at, session, leading)
+			names, err := r.leads(at, pass, session, leading)
 			var failed []error
 			if err != nil {
 				failed = append(failed, err)
@@ -396,6 +409,9 @@ func (r *Reader) Entries(ctx context.Context, of int, logID string, place uint64
 	if err := gets.Wait(); err != nil {
 		return nil, err
 	}
+	if err := pass.End(ctx); err != nil {
+		return nil, err
+	}
 	var lists []slice.StoredList
 	for _, one := range reads {
 		lists = append(lists, one.lists...)
@@ -421,7 +437,11 @@ func (r *Reader) Row(ctx context.Context, session string) (native.FanoutRow, err
 // Recorded implements oldlog.Stores. An older entry that cannot be read hides no newer one: a walk that needs it asks
 // the log for it.
 func (r *Reader) Recorded(ctx context.Context, session string, log look.Ancestry) ([]oldlog.Listed, error) {
-	entries, err := r.counting(ctx, session, log)
+	store, err := r.cfg.Records()
+	if err != nil {
+		return nil, err
+	}
+	entries, err := r.counting(ctx, store, session, log)
 	if err != nil {
 		return nil, err
 	}
@@ -446,18 +466,18 @@ func (r *Reader) Leads(ctx context.Context, session string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return r.leads(ctx, session, leading)
-}
-
-func (r *Reader) leads(ctx context.Context, session string, leading map[string][]string) ([]string, error) {
 	store, err := r.cfg.Records()
 	if err != nil {
 		return nil, err
 	}
+	return r.leads(ctx, store, session, leading)
+}
+
+func (r *Reader) leads(ctx context.Context, from reading, session string, leading map[string][]string) ([]string, error) {
 	names := []string{session}
 	var unread error
 	for i := 0; i < len(names); i++ {
-		record, held, err := store.ReadReplaced(ctx, names[i])
+		record, held, err := from.ReadReplaced(ctx, names[i])
 		if err != nil && !unreadable(record, err) {
 			return nil, err
 		}

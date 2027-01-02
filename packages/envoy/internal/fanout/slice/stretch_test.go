@@ -40,9 +40,9 @@ func TestAListIsNotLookedForAtTheNumberFromWhichItCounts(t *testing.T) {
 				t.Errorf("%s: the start looks for a list at message %d, want it looked for at 52 alone, where it stands", name, m.Seq)
 			}
 		}
-		c, moved := new(core), &session{name: "moved"}
-		if named := c.accepted(start.Lists[0]); named.LogSeq != 52 || !start.reads("moved", named) {
-			t.Errorf("%s: the session's row names a list at message %d, and the start takes that one as read: %t; want 52, or the next start looks for it there, and true", name, named.LogSeq, start.reads("moved", named))
+		c, moved, read := new(core), &session{name: "moved"}, readEntries{of: &start}
+		if named := c.accepted(start.Lists[0]); named.LogSeq != 52 || !read.holds("moved", named) {
+			t.Errorf("%s: the session's row names a list at message %d, and the start takes that one as read: %t; want 52, or the next start looks for it there, and true", name, named.LogSeq, read.holds("moved", named))
 		}
 		w := &wakes{c: c, notices: notice.New(nil, notice.Config{Clock: clock.Real()})}
 		if w.oweReady(moved, start.Lists[0]); moved.row.ReadyOwed == nil || moved.row.ReadyOwed.LogSeq != 52 {

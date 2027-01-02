@@ -38,6 +38,7 @@ go_library(
         "//packages/envoy/internal/fanout/route",
         "//packages/envoy/internal/fanout/slice",
         "//packages/envoy/internal/fanout/state",
+        "//packages/envoy/internal/fanout/unanswered",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/privatelist",
         "//packages/envoy/internal/serviceboot",

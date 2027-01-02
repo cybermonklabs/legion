@@ -1,13 +1,15 @@
 diff --git a/packages/envoy/internal/fanout/slice/takeover.go b/packages/envoy/internal/fanout/slice/takeover.go
 --- a/packages/envoy/internal/fanout/slice/takeover.go
 +++ b/packages/envoy/internal/fanout/slice/takeover.go
-@@ -132,7 +132,9 @@
- 	if err := start.readAges(ctx, cfg, d); err != nil {
+@@ -143,8 +143,10 @@
  		return Start{}, err
  	}
--	slog.InfoContext(ctx, "fanout: a slice is taken and begins", "slice", cfg.Slice, "log_seq", start.Place.LogSeq, "log_last", start.logLast)
+ 	start.steps.done("ages")
+-	slog.InfoContext(ctx, "fanout: a slice is taken and begins", "slice", cfg.Slice, "log_seq", start.Place.LogSeq, "log_last", start.logLast,
+-		"rows", len(start.Rows), "lists", len(start.Lists), "copies", len(start.copies), "compared", len(start.compared), slog.GroupAttrs("took_ms", start.steps.took...))
 +	if !start.placed {
-+		slog.InfoContext(ctx, "fanout: a slice is taken and begins", "slice", cfg.Slice, "log_seq", start.Place.LogSeq, "log_last", start.logLast)
++		slog.InfoContext(ctx, "fanout: a slice is taken and begins", "slice", cfg.Slice, "log_seq", start.Place.LogSeq, "log_last", start.logLast,
++			"rows", len(start.Rows), "lists", len(start.Lists), "copies", len(start.copies), "compared", len(start.compared), slog.GroupAttrs("took_ms", start.steps.took...))
 +	}
  	return start, nil
  }

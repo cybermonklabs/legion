@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  After a message server dies, fan-out goes on sooner. It asks for its buckets once a second on the connection that it
+  has, for up to 10 seconds, until their streams have a new leader. Before, a question that met no leader took 5 seconds,
+  and then every connection was opened again.
+time: 2027-01-02T08:20:00Z
+custom:
+  Issue: INFRA-8633
