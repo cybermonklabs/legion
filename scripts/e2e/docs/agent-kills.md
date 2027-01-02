@@ -13,7 +13,7 @@ With [`agent-restart.sh --case daemon-restart`](agent-restart.md), [`agent-recov
 
 ## One run
 
-The implementer runs slow commands, declares a wait, goes on when its time has come, and reports.
+The implementer runs slow commands, declares a wait, runs three more, goes on when its time has come, and reports.
 One process is killed six times in that run, each time right after the agent's disk has a new write:
 
 1. a message is in the conversation; the script sends that message itself
@@ -28,7 +28,7 @@ One process is killed six times in that run, each time right after the agent's d
 
 6. a report is saved
 
-[`agent-staging.ts do ISSUE kill-after`](agent-staging.md) watches for the write inside the pod and kills within milliseconds.
+[`agent-staging.ts do ISSUE kill-after`](agent-staging.md) watches for the write inside the pod, and then kills the process that runs at that moment.
 The daemon runs in another pod, so its kill comes about a second after the write.
 
 The run holds when:
@@ -41,9 +41,9 @@ The run holds when:
 
 - it ran no slow command again after its report
 
-- its architect got no message that it stopped
+- its architect got no message that it stopped, stalled, or is not started again
 
-It exits 2 when one of the six writes did not come within 30 minutes, or when no process was there to kill.
+It exits 2 when one of the six writes did not come within 30 minutes, when no process was there to kill at a write, or when nobody saw any message of the daemon.
 
 ## The control
 

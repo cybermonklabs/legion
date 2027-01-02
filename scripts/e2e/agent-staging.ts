@@ -2,7 +2,15 @@
 import { Database } from "bun:sqlite";
 import { generateKeyPairSync } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import * as http from "node:http";
 import * as net from "node:net";
 import { tmpdir } from "node:os";
@@ -103,6 +111,9 @@ type Entrance = { door: Door; listen: number; upstream: URL };
 function names(issue: string, text: string): boolean {
   return new RegExp(`(^|[^A-Z0-9])${issue}(?![0-9])`).test(text);
 }
+
+// Some lines of the daemon name the issue only in the name of an agent, in small letters.
+const logNames = (issue: string, line: string) => names(issue, line.toUpperCase());
 
 function decoded(path: string): string {
   try {
@@ -582,16 +593,13 @@ function kubectlWith(input: string | undefined, ...args: string[]): Promise<stri
   return run(kubectlArgv(...args), undefined, input);
 }
 async function firstLine(...args: string[]): Promise<string> {
-  const child = Bun.spawn(kubectlArgv(...args), {
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  });
+  const child = Bun.spawn(kubectlArgv(...args), { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
   const [out, err] = await Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
     child.exited,
   ]);
+  child.stdin.end();
   const [line] = out.split("\n");
   if (!line) throw new Error(`the watch in the pod ended: ${err.trim().slice(0, 600)}`);
   return line;
@@ -911,9 +919,9 @@ function listProcesses() {
         hidden,
       });
     } catch {}
-  console.log(JSON.stringify(seen ? found : null));
+  return seen ? found : null;
 }
-const listing = `(${listProcesses})()`;
+const listing = `console.log(JSON.stringify((${listProcesses})()))`;
 
 type Listed = {
   pid: number;
@@ -923,8 +931,8 @@ type Listed = {
   settings: string[];
   hidden: boolean;
 };
-function processesIn(text: string): Process[] {
-  const listed = JSON.parse(text) as Listed[] | null;
+const processesIn = (text: string) => processesOf(JSON.parse(text));
+function processesOf(listed: Listed[] | null): Process[] {
   if (!listed) throw new Error("no process of the pod can be read");
   return listed.map(({ settings, ...process }) => {
     const env = new Map(
@@ -1708,7 +1716,7 @@ function linesIn(log: string[]): Record<string, unknown>[] {
 async function logOf(issue: string): Promise<unknown[]> {
   const pod = await podOf(issue);
   const log = (await kubectl("logs", daemonName(), "--since=3h")).split("\n");
-  return linesIn(log.filter((line) => names(issue, line) || (pod && line.includes(pod.uid))));
+  return linesIn(log.filter((line) => logNames(issue, line) || (pod && line.includes(pod.uid))));
 }
 
 const rolesLine = "taskway: the launcher runs the program of these roles";
@@ -1928,41 +1936,43 @@ async function say(issue: string, text: string, role: string) {
   await dispatch("comment", "--issue", issue, "--body", text, "--mention", `session:${to}`);
 }
 
-async function targetsOf(pod: Pod, issue: string, who: string, role: string) {
-  const processes = processesIn(await inPod(pod, "bun", "-e", listing));
-  let signal = "KILL";
-  let pids: number[] = [];
-  if (who === "agent") {
-    const keys = agentsIn(await workOf(issue), role);
-    pids = programsIn(processes)
-      .filter((each) => keys.includes(each.agent))
-      .flatMap((each) => each.pids);
-  } else if (who === "envoy-agent") {
-    pids = processes.filter(({ name }) => name === "envoy-agent").map(({ pid }) => pid);
-    if (pids.length > 1)
-      pids = processes
-        .filter((each) => each.name === "envoy-agent" && each.role === role)
-        .map(({ pid }) => pid);
-  } else if (who === "launcher") {
-    signal = "ABRT";
-    pids = processes
-      .filter(({ name, word }) => name === "legion" && word === "launcher")
-      .map(({ pid }) => pid);
-  } else throw new Error(`nobody is called ${who}`);
-  return { signal, pids };
+type Target = { who: string; role: string; agents: string[] };
+// Before the agent program starts, short commands of the launcher run in the agent's name.
+function targetsIn(processes: Process[], { who, role, agents }: Target): number[] {
+  const ofRole = (each: Process) => each.role === role || agents.includes(each.agent);
+  const wanted = (each: Process) =>
+    who === "launcher"
+      ? each.name === "legion" && each.word === "launcher"
+      : each.name === "envoy-agent" && ofRole(each);
+  if (who !== "agent") return processes.filter(wanted).map(({ pid }) => pid);
+  const real = processes.filter(({ name }) => name === "omp" || name === "claude");
+  return programsIn(processes)
+    .filter(({ agent }) => agents.includes(agent))
+    .map(({ pids }) => pids)
+    .filter((pids) => real.some(({ pid }) => pids.includes(pid)))
+    .flat();
 }
+async function targetOf(issue: string, who: string, role: string): Promise<Target> {
+  if (!["agent", "envoy-agent", "launcher", "daemon"].includes(who))
+    throw new Error(`nobody is called ${who}`);
+  return { who, role, agents: agentsIn(await workOf(issue), role) };
+}
+const signalOf = (who: string) => (who === "launcher" ? "SIGABRT" : "SIGKILL");
 async function kill(issue: string, who: string, role: string): Promise<unknown> {
-  const pod = await needPod(issue);
-  const { signal, pids } = await targetsOf(pod, issue, who, role);
+  const [pod, target] = await Promise.all([needPod(issue), targetOf(issue, who, role)]);
+  const pids = targetsIn(processesIn(await inPod(pod, "bun", "-e", listing)), target);
   if (pids.length === 0) throw new Error(`no ${who} runs`);
-  await inPod(pod, "sh", "-c", `kill -${signal} ${pids.join(" ")}`);
+  await inPod(pod, "sh", "-c", `kill -${signalOf(who).slice(3)} ${pids.join(" ")}`);
   return pids;
 }
 
 const writes = ["turn", "message", "start", "wait", "report", "end"];
-type Watched = { dirs: string[]; step: string; signal: string; pids: number[]; seconds: number };
-async function killAfterWrite({ dirs, step, signal, pids, seconds }: Watched) {
+type Watched = { target: Target; dirs: string[]; step: string; seconds: number; later: number };
+async function killAfterWrite({ target, dirs, step, seconds, later }: Watched) {
   const { readdirSync, readFileSync, writeSync } = require("node:fs") as typeof import("node:fs");
+  // Whoever asked for the kill holds the standard input open, so a watch that nobody waits for kills nobody.
+  for (const gone of ["end", "close"]) process.stdin.on(gone, () => process.exit(3));
+  process.stdin.resume();
   const json = (path: string) => {
     try {
       return JSON.parse(readFileSync(path, "utf8"));
@@ -1994,51 +2004,76 @@ async function killAfterWrite({ dirs, step, signal, pids, seconds }: Watched) {
   const marks = () => dirs.flatMap((dir) => marksIn(dir).map((mark) => `${dir} ${mark}`));
   const before = new Set(marks());
   const until = Date.now() + seconds * 1000;
-  for (;;) {
-    const write = marks().find((mark) => !before.has(mark));
-    if (write) {
-      writeSync(1, `${JSON.stringify({ at: Date.now() / 1000, step, write })}\n`);
-      for (const pid of pids) process.kill(pid, `SIG${signal}` as NodeJS.Signals);
-      return;
-    }
+  let write: string | undefined;
+  while (!write) {
     if (Date.now() > until) throw new Error(`no ${step} was written within ${seconds} seconds`);
     await Bun.sleep(2);
+    write = marks().find((mark) => !before.has(mark));
   }
+  const at = Date.now() / 1000;
+  const say = (pids: number[], late: boolean) =>
+    writeSync(1, `${JSON.stringify({ at, step, write, pids, ...(late ? { late } : {}) })}\n`);
+  const hit = (pid: number, signal: NodeJS.Signals | 0) => {
+    try {
+      return process.kill(pid, signal);
+    } catch {
+      return false;
+    }
+  };
+  for (let late = false; target.who !== "daemon"; late = true) {
+    const found = targetsIn(processesOf(listProcesses()), target);
+    if (target.who === "launcher" && found.some((pid) => hit(pid, 0))) say(found, late);
+    const pids = found.filter((pid) => hit(pid, signalOf(target.who)));
+    if (pids.length > 0) {
+      if (target.who !== "launcher") say(pids, late);
+      process.exit(0);
+    }
+    if (Date.now() / 1000 > at + later)
+      throw new Error(`no ${target.who} ran within ${later} seconds after the write`);
+    await Bun.sleep(20);
+  }
+  say([], false);
+  process.exit(0);
+}
+const watchIn = (watched: Watched) =>
+  [
+    `const stateDir = ${JSON.stringify(stateDir)};`,
+    ...[listProcesses, processesOf, programsIn, targetsIn].map(String),
+    `const signalOf = ${signalOf};`,
+    `await (${killAfterWrite})(${JSON.stringify(watched)});`,
+  ].join("\n");
+
+async function takesCommands(issue: string): Promise<Pod> {
+  const until = Date.now() + 10 * 60 * 1000;
+  for (;;)
+    try {
+      const pod = await needPod(issue);
+      await inPod(pod, "true");
+      return pod;
+    } catch (error) {
+      if (Date.now() > until) throw error;
+      await Bun.sleep(1000);
+    }
 }
 
 // The end of the launcher ends this call too, so its exit says nothing once the line is there.
 async function killAfter(issue: string, step: string, who: string, role: string) {
   if (!writes.includes(step)) throw new Error(`nothing is written as ${step}`);
-  const pod = await needPod(issue);
-  const agents = agentsIn(await workOf(issue), role);
-  const daemon = who === "daemon";
-  const { signal, pids } = daemon
-    ? { signal: "", pids: [] }
-    : await targetsOf(pod, issue, who, role);
-  const dirs = agents.map((agent) => `${stateDir}/${agent}/agent`);
-  const watched: Watched = { dirs, step, signal, pids, seconds: 1800 };
+  const target = await targetOf(issue, who, role);
+  const dirs = target.agents.map((agent) => `${stateDir}/${agent}/agent`);
+  const pod = await takesCommands(issue);
+  const command = ["bun", "-e", watchIn({ target, dirs, step, seconds: 1800, later: 120 })];
   const line = await firstLine(
     "exec",
+    "--stdin",
     pod.name,
     "--container",
     "roles",
     "--",
-    "bun",
-    "-e",
-    `(${killAfterWrite})(${JSON.stringify(watched)})`
+    ...command
   );
-  const told = JSON.parse(line);
-  if (daemon) await killDaemon();
-  else if (pids.length === 0) {
-    const until = Date.now() + 2 * 60 * 1000;
-    for (;;)
-      try {
-        return { ...told, who, pids: await kill(issue, who, role), late: true };
-      } catch (error) {
-        if (Date.now() > until) throw error;
-      }
-  }
-  return { ...told, who, pids };
+  if (who === "daemon") await killDaemon();
+  return { ...JSON.parse(line), who };
 }
 
 function orderOf(issue: string, words: string[], options: Record<string, string>): Order {
@@ -2894,6 +2929,39 @@ async function selfTest() {
     [[[5, 6]], [[5, 6]], [[6]], [[8, 9]], "omp", "claude-code"]
   );
 
+  same(
+    "the lines of the daemon about an issue",
+    ["ACME-1", "legion-acme-acme-1-implementer", "legion-acme-acme-12-implementer"].map((name) =>
+      logNames("ACME-1", `{"claim":"${name}"}`)
+    ),
+    [true, true, false]
+  );
+
+  const running = [
+    tree(2, 1, "legion", { ...plain, word: "launcher", agent: "", role: "" }),
+    tree(3, 2, "envoy-agent", plain),
+    tree(4, 2, "envoy-agent", { ...plain, agent: "architect", role: "architect" }),
+    tree(5, 2, "omp", plain),
+    tree(6, 2, "omp", { ...plain, agent: "architect", role: "architect" }),
+  ];
+  const targets = (who: string, processes = running) =>
+    targetsIn(processes, { who, role: "implementer", agents: ["implementer", "task-1f"] });
+  same(
+    "who is killed",
+    [
+      targets("agent"),
+      targets("envoy-agent"),
+      targets("launcher"),
+      targets(
+        "envoy-agent",
+        running.filter(({ pid }) => pid !== 3)
+      ),
+      targets("agent", [tree(5, 2, "git", plain)]),
+      targets("agent", [tree(5, 2, "bash")]),
+    ],
+    [[5], [3], [2], [], [], []]
+  );
+
   const launched = (...launches: Workflow["attempts"][number]["launches"]): Workflow => ({
     attempts: [{ definition: { role: "implementer" }, launches }],
   });
@@ -3016,6 +3084,27 @@ async function selfTest() {
       ends: [{ turn: "t0" }],
     };
     const started = { state: "started", attempt: "a", launch: 1, at: "1" };
+    const program = join(watchedDisk, "omp");
+    copyFileSync(Bun.which("sleep") ?? "", program);
+    chmodSync(program, 0o755);
+    const agentRuns = (agent: string) =>
+      Bun.spawn([program, "60"], {
+        argv0: "sleep",
+        env: { ...home(agent), LEGION_ROLE: "implementer" },
+      });
+    const named = async ({ pid }: { pid: number }) => {
+      while (readFileSync(`/proc/${pid}/comm`, "utf8") !== "omp\n") await Bun.sleep(5);
+    };
+    const watches = (step: string, who: string, later: number) => {
+      const target = { who, role: "implementer", agents: ["task-1f"] };
+      const text = watchIn({ target, dirs: [watchedDisk], step, seconds: 20, later });
+      const watch = Bun.spawn(["bun", "-e", text], {
+        stdin: "pipe",
+        stdout: "pipe",
+        stderr: "ignore",
+      });
+      return { watch, said: new Response(watch.stdout).text() };
+    };
     const after: [string, () => void, string][] = [
       ["turn", () => write("journal/state.json", { ...state, open: { id: "t2" } }), "t2"],
       [
@@ -3040,30 +3129,52 @@ async function selfTest() {
         write(`saved/${kind[0]}1.json`, { kind });
         write(`saved/${kind[0]}1.answer.json`, { status: 201 });
       }
-      const target = Bun.spawn(["sleep", "60"]);
-      const watched: Watched = {
-        dirs: [watchedDisk],
-        step,
-        signal: "KILL",
-        pids: [target.pid],
-        seconds: 20,
-      };
-      const watch = Bun.spawn(["bun", "-e", `(${killAfterWrite})(${JSON.stringify(watched)})`], {
-        stdout: "pipe",
-      });
+      const before = agentRuns("other");
+      const { watch, said } = watches(step, "agent", 20);
       await Bun.sleep(700);
-      same(`before the ${step}`, target.exitCode, null);
+      same(`before the ${step}`, before.exitCode, null);
+      const replaced = agentRuns("task-1f");
+      await named(replaced);
       const ended = performance.now();
       happens();
-      const said = JSON.parse(await new Response(watch.stdout).text());
-      await target.exited;
+      const { write: seen, pids, late } = JSON.parse(await said);
+      await replaced.exited;
       same(
         `after the ${step}`,
-        [said.write, target.signalCode],
-        [`${watchedDisk} ${want}`, "SIGKILL"]
+        [seen, pids, late, replaced.signalCode, before.exitCode],
+        [`${watchedDisk} ${want}`, [replaced.pid], undefined, "SIGKILL", null]
       );
-      same(`soon after the ${step}`, performance.now() - ended < 1000, true);
+      same(`soon after the ${step}`, performance.now() - ended < 2000, true);
+      await watch.exited;
+      before.kill("SIGKILL");
     }
+
+    const happens = after[0][1];
+    write("journal/state.json", state);
+    const nobody = watches("turn", "agent", 20);
+    await Bun.sleep(700);
+    happens();
+    await Bun.sleep(700);
+    const later = agentRuns("task-1f");
+    const { pids, late } = JSON.parse(await nobody.said);
+    same("a program that came after the write", [pids, late], [[later.pid], true]);
+
+    write("journal/state.json", state);
+    const never = watches("turn", "agent", 1);
+    await Bun.sleep(700);
+    happens();
+    same("nobody to kill", [await never.said, (await never.watch.exited) > 0], ["", true]);
+
+    write("journal/state.json", state);
+    const left = watches("turn", "agent", 20);
+    const safe = agentRuns("task-1f");
+    await Bun.sleep(700);
+    left.watch.stdin.end();
+    same("a watch that nobody waits for", [await left.said, await left.watch.exited], ["", 3]);
+    happens();
+    await Bun.sleep(300);
+    same("the program after that watch", safe.exitCode, null);
+    safe.kill("SIGKILL");
   } finally {
     rmSync(watchedDisk, { recursive: true, force: true });
   }

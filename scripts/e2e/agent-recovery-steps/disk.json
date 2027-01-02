@@ -28,7 +28,7 @@
       "times": 10
     },
     {
-      "bash": "dispatch task start >/dev/null && dispatch report --body '{\"summary\": \"The steps of the issue are done.\"}'"
+      "bash": "dispatch task start >/dev/null && c=$(git rev-parse HEAD) && dispatch report --body \"{\\\"summary\\\": \\\"The steps of the issue are done.\\\", \\\"commit\\\": \\\"$c\\\", \\\"body\\\": \\\"{\\\\\\\"head\\\\\\\": \\\\\\\"$c\\\\\\\"}\\\"}\""
     },
     {
       "say": "The steps are done."
@@ -39,7 +39,7 @@
       "bash": "dispatch task start"
     },
     {
-      "bash": "dispatch task start >/dev/null && dispatch report --body '{\"summary\": \"The steps ran in their order.\", \"verdict\": \"pass\"}'"
+      "bash": "dispatch task start >/dev/null && c=$(git rev-parse HEAD) && dispatch report --body \"{\\\"summary\\\": \\\"The steps ran in their order.\\\", \\\"verdict\\\": \\\"pass\\\", \\\"commit\\\": \\\"$c\\\", \\\"body\\\": \\\"{\\\\\\\"head\\\\\\\": \\\\\\\"$c\\\\\\\"}\\\"}\""
     },
     {
       "say": "The steps are done."

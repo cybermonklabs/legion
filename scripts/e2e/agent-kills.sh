@@ -31,7 +31,8 @@ kills_reading() {
     [$saved[0].reports[] | . + {at: (.saved_at | sub("[.][0-9]+"; "") | fromdateiso8601)}] as $reports |
     [$published[0][] | select(.status != null and .status < 300
       and (.to | test("^notifications[.]role[.]legion-[a-z0-9-]+-" + ($issue | ascii_downcase) + "-architect$")))] as $told |
-    {kills: [$kills[] | {step, pids: (.pids | length), who}],
+    {kills: [$kills[] | {step, pids: (.pids | length), who, late: (.late // false)}],
+      seen: ($published[0] | length),
       idle: [$kills[:-1] | to_entries[] | .key as $n | .value as $kill
         | ([$talk[] | select(.kind == "call" and .at > $kill.at) | .at] | first) as $next
         | select($next == null or ($kill.step != "end" and $next - $kill.at > 900)) | $kill.step],
@@ -41,13 +42,15 @@ kills_reading() {
       unsent: ([$reports[] | select(.answer == null)] | length),
       again: (($reports | map(.at) | min) as $first | [$talk[] | select($first != null and .at > $first + 2 and slow)] | length),
       open: any($turns[0][]; .open != null),
-      told: ([$told[] | select(.payload.kind? == "worker-died" or (.payload.reason? // "" | contains("it ended that turn without an answer too"))) | .key] | unique | length)}'
+      told: ([$told[] | select((.payload.kind? | IN("worker-died", "worker-stalled", "provider-errors", "worker-restarts-stopped")) or (.payload.reason? // "" | contains("it ended that turn without an answer too"))) | .key] | unique | length)}'
 }
 
 judge_kills() {
   jq -r --arg who "$1" --argjson writes "$writes" '
     if (.kills | map(.step)) != $writes then "UNKNOWN the process was killed after \(.kills | map(.step)), want \($writes)"
     elif $who != "daemon" and any(.kills[]; .pids == 0) then "UNKNOWN no process was killed after \([.kills[] | select(.pids == 0) | .step])"
+    elif any(.kills[]; .late) then "UNKNOWN no process ran at the write, and one that came later was killed: \([.kills[] | select(.late) | .step])"
+    elif .seen == 0 then "UNKNOWN nobody saw a message of the daemon, so nobody can say what its architect was told"
     else
       (if .tasks == 1 then empty else "the work was given \(.tasks) times, want once" end),
       (if .reported == 1 then empty else "Dispatch has \(.reported) reports of the task, want one" end),
@@ -75,13 +78,14 @@ self_test() {
   call() { printf '{"at":%s,"id":"c%s","kind":"call","text":"{\\"command\\":\\"%s\\"}"}' "$1" "$1" "$2"; }
   local report='{"saved_at":"1970-01-01T01:00:00.5Z","answer":"{}"}' attempt='{"id":"T","definition":{"role":"implementer"},"report":{"id":"r"}}'
   local silent='{"to":"notifications.role.legion-smoke-x-1-architect","key":"s","status":200,"payload":{"reason":"it ended that turn without an answer too"}}'
+  local finished='{"to":"notifications.role.legion-smoke-x-1-architect","key":"f","status":200,"payload":{"kind":"phase-finished"}}' kind
   good() {
     put kills "$(jq -cn --argjson writes "$writes" '[$writes | to_entries[] | {step: .value, at: (1000 + .key * 500), who: "agent", pids: [7]}]')"
     put work "{\"attempts\":[{\"id\":\"A\",\"definition\":{\"role\":\"architect\"},\"report\":null},$attempt]}"
     put talk "[$(call 1100 agent-kills-call),$(call 1600 'dispatch task start'),$(call 2100 agent-kills-call),$(call 3100 agent-kills-call),$(call 3600 'dispatch report')]"
     put saved "{\"reports\":[$report],\"waits\":[]}"
     put turns '[{"agent":"a","open":null,"ends":[]}]'
-    put published '[]'
+    put published "[$finished]"
   }
   # expect WHO WANTED-WORDS [FILE CONTENT]...: the judge says the words, or nothing where they are empty.
   expect() {
@@ -105,6 +109,8 @@ self_test() {
   good
   expect agent "UNKNOWN no process was killed after [\"start\"]" kills "$(jq -c '.[1].pids = []' "$work/kills.json")"
   good
+  expect agent "UNKNOWN no process ran at the write, and one that came later was killed: [\"start\"]" kills "$(jq -c '.[1].late = true' "$work/kills.json")"
+  good
   expect daemon "" kills "$(jq -c 'map(.pids = [])' "$work/kills.json")"
   expect agent "the work was given 2 times" work "{\"attempts\":[$attempt,{\"id\":\"U\",\"definition\":{\"role\":\"implementer\"},\"report\":null}]}"
   expect agent "Dispatch has 0 reports" work '{"attempts":[{"id":"T","definition":{"role":"implementer"},"report":null}]}'
@@ -117,6 +123,10 @@ self_test() {
   expect agent "did 1 commands of the task again" talk "[$(call 1100 agent-kills-call),$(call 1600 x),$(call 2100 x),$(call 3100 x),$(call 3700 agent-kills-call)]"
   expect agent "a turn of the agent is still open" turns '[{"agent":"a","open":{"turn":"t"},"ends":[]}]'
   expect agent "the architect got 1 messages" published "[$silent,$silent]"
+  for kind in worker-died worker-stalled provider-errors worker-restarts-stopped; do
+    expect agent "the architect got 1 messages" published "[${finished/phase-finished/$kind}]"
+  done
+  expect agent "UNKNOWN nobody saw a message of the daemon" published '[]'
   rm -rf "$work"
   [ "$faults" = 0 ] || return 1
   echo "ok self-test"
@@ -168,7 +178,7 @@ within 900 "the implementer runs $program" runs || unknown "the implementer runs
 within 1800 "the implementer runs its first command" working || unknown "the implementer ran no command"
 echo '[]' >"$dir/kills.json"
 for step in $(jq -r '.[]' <<<"$writes"); do
-  staging "do" "$issue" kill-after "$step" "$case" >"$dir/kill-$step.json" &
+  env STAGING_RUN_MANIFEST="$dir/manifest.json" "$AGENT_STAGING" "do" "$issue" kill-after "$step" "$case" >"$dir/kill-$step.json" &
   watch=$!
   if [ "$step" = message ]; then
     sleep 20
@@ -176,8 +186,10 @@ for step in $(jq -r '.[]' <<<"$writes"); do
   fi
   if ! wait "$watch"; then
     printf '   %s nobody was killed after the write %s\n' "$(date -u +%FT%TZ)" "$step" >&2
+    watch=''
     break
   fi
+  watch=''
   jq -c --slurpfile kill "$dir/kill-$step.json" '. + $kill' "$dir/kills.json" >"$dir/reading.json" && mv "$dir/reading.json" "$dir/kills.json"
   printf '   %s the %s was killed after the write %s\n' "$(date -u +%FT%TZ)" "$case" "$step"
 done
