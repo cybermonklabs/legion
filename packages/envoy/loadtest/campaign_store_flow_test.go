@@ -57,7 +57,8 @@ func TestCampaignMovesOnlyOnceTheRunsOfThePreparedCopyHaveTheirClones(t *testing
 	alone, n4, cache := testTableShapeAt(table, 2), testTableShapeAt(table, 3), testTableShapeAt(table, 5)
 	n4["derive"].(map[string]any)["after_clones"] = true
 	table["shapes"] = []any{alone, n4, cache}
-	table["ladders"] = map[string]any{"shared": []any{}, "alone": []any{}}
+	table["ladders"] = map[string]any{"alone": []any{}}
+	delete(table, "ladder_disk_limits")
 	tc.start[slices.Index(tc.start, "-table")+1] = writeShapeTable(t, t.TempDir(), table)
 	tc.start = dropFlags(tc.start, "-dry-run-shared", "-neighbour-schema-args")
 	if err := tc.run(tc.start...); err != nil {
@@ -89,7 +90,8 @@ func TestCampaignStartsTheRunsThatAWordNamesWhileTheFirstRunsGoOn(t *testing.T) 
 	alone, n4, cache := testTableShapeAt(table, 2), testTableShapeAt(table, 3), testTableShapeAt(table, 5)
 	cache["on_word"] = true
 	table["shapes"] = []any{alone, n4, cache}
-	table["ladders"] = map[string]any{"shared": []any{}, "alone": []any{}}
+	table["ladders"] = map[string]any{"alone": []any{}}
+	delete(table, "ladder_disk_limits")
 	tc.start[slices.Index(tc.start, "-table")+1] = writeShapeTable(t, t.TempDir(), table)
 	tc.start = dropFlags(tc.start, "-dry-run-shared", "-neighbour-schema-args")
 	runOf := func(shape string, kind shapeRunKind) *fakeCampaignJob {
