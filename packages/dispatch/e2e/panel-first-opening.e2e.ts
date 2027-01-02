@@ -911,7 +911,7 @@ test("the issue list of a message to an agent keeps the focus that the reader pu
     const panels = await holdPanels(page);
     const issues = Promise.withResolvers<void>();
     await page.route(
-      (url) => url.pathname === "/api/v1/issues" && url.searchParams.has("open"),
+      (url) => url.pathname === "/api/v2/issues" && url.searchParams.has("open"),
       async (route) => {
         await issues.promise;
         await route.continue();

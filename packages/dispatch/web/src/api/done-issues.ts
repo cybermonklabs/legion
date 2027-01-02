@@ -104,8 +104,8 @@ export const everyDoneIssueQuery = (project: string, window: ClosedWindow | unde
       const { from, to } = windowEnds(window);
       return same(() =>
         api.listIssues({
-          closed_before: to,
-          closed_since: from,
+          closed_from: from,
+          closed_to: to,
           project,
           status: ["done"],
         })

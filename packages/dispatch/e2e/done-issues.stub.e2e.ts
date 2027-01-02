@@ -7,6 +7,7 @@ import type { Result } from "../web/src/api/paths";
 import { getEndpoint } from "./fake/endpoint";
 import { agentStates } from "./fake/endpoints/agents";
 import { shellEndpoints } from "./fake/endpoints/shell";
+import { replacing } from "./fake/hidden";
 import { agentSession, project } from "./fake/world";
 import { fixtured } from "./stub/fixtures/fixtured";
 
@@ -98,6 +99,14 @@ const rows = [
   done("WAREHOUSES-9", {}),
 ];
 
+const onePage = (items: readonly Row[]) => ({
+  items,
+  limit: 250,
+  next: null,
+  offset: 0,
+  total: items.length,
+});
+
 const cut = (text: string) => ({ cut: true, inside: true, text });
 const whole = (text: string) => ({ cut: false, inside: true, text });
 const LABELS_DRAWN: Readonly<Record<string, readonly ReturnType<typeof cut>[]>> = {
@@ -109,25 +118,27 @@ const LABELS_DRAWN: Readonly<Record<string, readonly ReturnType<typeof cut>[]>> 
 
 const test = fixtured(
   [
-    ...shellEndpoints,
+    ...replacing(
+      shellEndpoints,
+      getEndpoint(
+        "/api/v2/issues",
+        (_world, ask) => {
+          const items = ask.query.getAll("status").includes("done") ? rows : [];
+          return {
+            items: items.map((row) => ({ ...row, plan_facts: facts })),
+            limit: Number(ask.query.get("limit")),
+            next: null,
+            offset: 0,
+            total: items.length,
+          };
+        },
+        ["include", "limit", "offset", "pinned", "project", "sort", "status"]
+      )
+    ),
     agentStates,
     getEndpoint("/api/v1/me/state", () => ({})),
     getEndpoint("/api/v1/projects/{key}/asks/waiting-count", () => ({ count: 0 })),
     getEndpoint("/api/v1/projects/{key}/architecture-sources", () => []),
-    getEndpoint(
-      "/api/v2/issues",
-      (_world, ask) => {
-        const items = ask.query.getAll("status").includes("done") ? rows : [];
-        return {
-          items: items.map((row) => ({ ...row, plan_facts: facts })),
-          limit: Number(ask.query.get("limit")),
-          next: null,
-          offset: 0,
-          total: items.length,
-        };
-      },
-      ["include", "limit", "offset", "project", "sort", "status"]
-    ),
   ],
   {
     agentSessions: [
@@ -208,8 +219,10 @@ for (const view of ["Done", "Open"] as const) {
     page,
   }) => {
     if (view === "Open") {
-      await page.route("**/api/v1/issues?*open=true*", (route) =>
-        route.fulfill({ json: rows.map((row) => ({ ...row, closed_at: null, status: "todo" })) })
+      await page.route("**/api/v2/issues?*open=true*", (route) =>
+        route.fulfill({
+          json: onePage(rows.map((row) => ({ ...row, closed_at: null, status: "todo" }))),
+        })
       );
     }
     const sizes = hasTouch
@@ -284,7 +297,9 @@ test("Open goes down to the foot of the page until a row is ticked, and the row 
   const listed = Array.from({ length: 40 }, (_, index) =>
     done(`WAREHOUSES-${index + 1}`, { closed_at: null, status: "todo" })
   );
-  await page.route("**/api/v1/issues?*open=true*", (route) => route.fulfill({ json: listed }));
+  await page.route("**/api/v2/issues?*open=true*", (route) =>
+    route.fulfill({ json: onePage(listed) })
+  );
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/projects/WAREHOUSES/issues");
   const box = page.getByTestId("issues-table-scroll");
