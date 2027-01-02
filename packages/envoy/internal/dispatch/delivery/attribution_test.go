@@ -32,7 +32,7 @@ func seedAttributionIssues(t *testing.T, ctx context.Context, pool *store.Pool, 
 		}
 		for _, url := range links[key] {
 			if _, err := pool.Exec(ctx, `
-				insert into issue_external_links (issue_key, url) values ($1, $2)
+				insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github')
 				on conflict do nothing`, key, url); err != nil {
 				t.Fatalf("seed link %s -> %s: %v", url, key, err)
 			}

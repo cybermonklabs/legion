@@ -200,7 +200,7 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	issue.Claim = &model.IssueClaim{Actor: sessionActor("s-1"), At: made.Add(time.Minute)}
 	w.insertIssue(issue)
 	w.exec(`insert into issue_links (issue_key, kind, target_key, created_at) values ('ASOF-1', 'blocked_by', 'ASOF-2', $1)`, made)
-	w.exec(`insert into issue_external_links (issue_key, url) values ('ASOF-1', 'https://example.com/asof/1')`)
+	w.exec(`insert into issue_external_links (issue_key, url, kind) values ('ASOF-1', 'https://example.com/asof/1', 'url')`)
 	w.exec(`insert into issue_components (issue_key, mode, reason, created_at, updated_at) values ('ASOF-1', 'none', $1, $2, $2)`, reason, made)
 	unclaimed := issue
 	unclaimed.Claim = nil

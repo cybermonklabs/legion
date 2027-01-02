@@ -37,8 +37,8 @@ func TestANewLinkBesideAsManyAsABodyHolds(t *testing.T) {
 		for index := range row.held {
 			sent = append(sent, map[string]any{"url": fmt.Sprintf("https://example.com/%s/%04d/%s", row.issue, index, strings.Repeat("x", 980)), "kind": "url"})
 		}
-		apitest.SeedExec(t, rig.Database, name, `insert into issue_external_links (issue_key, url)
-			select $1::text, format('https://example.com/%s/%s/%s', $1::text, lpad(nth::text, 4, '0'), repeat('x', 980)) from generate_series(0, $2::integer - 1) nth`,
+		apitest.SeedExec(t, rig.Database, name, `insert into issue_external_links (issue_key, url, kind)
+			select $1::text, format('https://example.com/%s/%s/%s', $1::text, lpad(nth::text, 4, '0'), repeat('x', 980)), 'url' from generate_series(0, $2::integer - 1) nth`,
 			row.issue, row.held)
 		added := "https://example.com/added/" + row.issue
 		call := commandRequest{method: http.MethodPatch, pattern: "/api/v2/issues/{key}", ids: []string{row.issue},

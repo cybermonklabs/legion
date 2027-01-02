@@ -81,7 +81,7 @@ func TestAClosedIssueWithAnOlderUnusualLinkLosesAnotherLink(t *testing.T) {
 	for i, kept := range []string{unusualDiff, storedDiff} {
 		key := keys[i]
 		for _, url := range []string{unusualDiff, unusualAPI} {
-			apitest.SeedExec(t, database, "link "+url, `insert into issue_external_links (issue_key, url) values ($1, $2)`, key, url)
+			apitest.SeedExec(t, database, "link "+url, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, key, url)
 		}
 		patch := func(what string, fields map[string]any, want int) {
 			t.Helper()
@@ -99,16 +99,16 @@ func TestAClosedIssueWithAnOlderUnusualLinkLosesAnotherLink(t *testing.T) {
 	}
 }
 
-func storedLinksOf(t *testing.T, database *store.Store) map[string]bool {
+func storedLinksOf(t *testing.T, database *store.Store) map[string]model.ExternalLink {
 	t.Helper()
-	rows, err := database.Pool.Query(t.Context(), `select issue_key, url from issue_external_links`)
+	rows, err := database.Pool.Query(t.Context(), `select issue_key, url, kind from issue_external_links order by url`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored := map[string]bool{}
-	var key, url string
-	if _, err := pgx.ForEachRow(rows, []any{&key, &url}, func() error {
-		stored[key+" "+url] = true
+	stored := map[string]model.ExternalLink{}
+	var key, url, kind string
+	if _, err := pgx.ForEachRow(rows, []any{&key, &url, &kind}, func() error {
+		stored[key+" "+url] = model.ExternalLink{URL: url, Kind: kind}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -118,30 +118,30 @@ func storedLinksOf(t *testing.T, database *store.Store) map[string]bool {
 
 // TestTheStoredLinksAreRewrittenOnceNoOlderServerServes: while a server of another build serves, which can still store
 // an unusual link as it is typed, every link stays. After it has ended, each unusual link gets the address that a write
-// stores, and each other link stays. A link whose new address another issue got meanwhile is kept too,
+// stores, with its kind, and each other link stays. A link whose new address another issue got meanwhile is kept too,
 // with a slash behind the number. A second pass changes nothing.
 func TestTheStoredLinksAreRewrittenOnceNoOlderServerServes(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	keys := apitest.CreateListedIssues(t, handler, "LINK", 2)
-	seeded := [][2]string{
-		{keys[0], unusualDiff},
-		{keys[0], unusualAPI},
-		{keys[0], unusualSentOn},
-		{keys[0], "https://github.com/acme/web/pull/12/files"},
-		{keys[0], "https://example.com/acme/web/pull/12.diff"},
-		{keys[1], storedDiff},
+	seeded := [][3]string{
+		{keys[0], unusualDiff, "github_pr"},
+		{keys[0], unusualAPI, "url"},
+		{keys[0], unusualSentOn, "url"},
+		{keys[0], "https://github.com/acme/web/pull/12/files", "url"},
+		{keys[0], "https://example.com/acme/web/pull/12.diff", "url"},
+		{keys[1], storedDiff, "url"},
 	}
-	before := map[string]bool{}
+	before := map[string]model.ExternalLink{}
 	for _, row := range seeded {
-		apitest.SeedExec(t, database, "link "+row[1], `insert into issue_external_links (issue_key, url) values ($1, $2)`, row[0], row[1])
-		before[row[0]+" "+row[1]] = true
+		apitest.SeedExec(t, database, "link "+row[1], `insert into issue_external_links (issue_key, url, kind) values ($1, $2, $3)`, row[0], row[1], row[2])
+		before[row[0]+" "+row[1]] = model.ExternalLink{URL: row[1], Kind: row[2]}
 	}
 	older, err := processes.Register(t.Context(), database.Pool, processes.Instance{Commit: "older", SigningKeys: []string{"the key of an older build"}}, nil)
 	if err != nil {
 		t.Fatalf("register a server of an older build: %v", err)
 	}
-	pass := func(wantRewritten int, wantDone bool, want map[string]bool) {
+	pass := func(wantRewritten int, wantDone bool, want map[string]model.ExternalLink) {
 		t.Helper()
 		rewritten, done, err := usecases.RewriteLinks(t.Context(), database.Pool, "newer")
 		if err != nil || rewritten != wantRewritten || done != wantDone {
@@ -158,9 +158,9 @@ func TestTheStoredLinksAreRewrittenOnceNoOlderServerServes(t *testing.T) {
 	delete(after, keys[0]+" "+unusualDiff)
 	delete(after, keys[0]+" "+unusualAPI)
 	delete(after, keys[0]+" "+unusualSentOn)
-	after[keys[0]+" "+storedSentOn] = true
-	after[keys[0]+" "+storedDiffToo] = true
-	after[keys[0]+" "+storedAPI] = true
+	after[keys[0]+" "+storedSentOn] = model.ExternalLink{URL: storedSentOn, Kind: "url"}
+	after[keys[0]+" "+storedDiffToo] = model.ExternalLink{URL: storedDiffToo, Kind: "github_pr"}
+	after[keys[0]+" "+storedAPI] = model.ExternalLink{URL: storedAPI, Kind: "url"}
 	pass(3, true, after)
 	pass(0, true, after)
 }

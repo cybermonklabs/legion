@@ -59,7 +59,7 @@ func (r *itemProtectionRig) as(sees ...string) context.Context {
 
 func (r *itemProtectionRig) link(t *testing.T, issue, url string) {
 	t.Helper()
-	if _, err := r.pool.Exec(r.ctx, `insert into issue_external_links (issue_key, url) values ($1, $2)`, issue, url); err != nil {
+	if _, err := r.pool.Exec(r.ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, issue, url); err != nil {
 		t.Fatalf("link %s to %s: %v", issue, url, err)
 	}
 }

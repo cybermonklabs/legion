@@ -407,7 +407,7 @@ func TestExternalIssueReferenceResolvesBothGitHubURLShapes(t *testing.T) {
 	}
 
 	if _, err := database.Pool.Exec(t.Context(), `
-		insert into issue_external_links (issue_key, url) values ($1, 'https://github.com/owner/repo/pull/42')
+		insert into issue_external_links (issue_key, url, kind) values ($1, 'https://github.com/owner/repo/pull/42', 'url')
 	`, pullLink.Key); err != nil {
 		t.Fatalf("store historical pull request link on %s: %v", pullLink.Key, err)
 	}

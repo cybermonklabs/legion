@@ -188,9 +188,9 @@ func TestAnImportOfALinkedPullRequestNamesNoHiddenHolder(t *testing.T) {
 	reads := newHiddenIssueReads(t)
 	const both, hiddenAlone = "acme/widgets#7", "acme/widgets#8"
 	apitest.SeedExec(t, reads.Rig.Database, "link two pull requests to two issues each", `
-		insert into issue_external_links (issue_key, url)
-		values ($1, 'https://github.com/acme/widgets/pull/7'), ($2, 'https://github.com/acme/widgets/issues/7'),
-		       ($1, 'https://github.com/acme/widgets/pull/8'), ($3, 'https://github.com/acme/widgets/issues/8')`,
+		insert into issue_external_links (issue_key, url, kind)
+		values ($1, 'https://github.com/acme/widgets/pull/7', 'url'), ($2, 'https://github.com/acme/widgets/issues/7', 'url'),
+		       ($1, 'https://github.com/acme/widgets/pull/8', 'url'), ($3, 'https://github.com/acme/widgets/issues/8', 'url')`,
 		reads.Hidden.Issue, reads.Seen.Issue, reads.HiddenChild)
 	for _, tc := range []struct {
 		external, login string

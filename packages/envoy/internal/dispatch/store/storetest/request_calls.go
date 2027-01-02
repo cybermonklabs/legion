@@ -382,7 +382,7 @@ const (
 	catalogueSearchedIssue = `insert into public.issues (key, project_key, number, title, created_by, rank, search) values
 		('CAT-3', 'CAT', 3, 'catalogueword', '{"kind":"user","id":"a"}', 'r000003', 'catalogueword') on conflict do nothing`
 	catalogueIssueComponents = `insert into public.issue_components (issue_key, mode, project_key) values ('CAT-1', 'explicit', 'CAT') on conflict do nothing`
-	catalogueExternalLink    = `insert into public.issue_external_links (issue_key, url) values ('CAT-1', 'https://example.test/Catalogue') on conflict do nothing`
+	catalogueExternalLink    = `insert into public.issue_external_links (issue_key, url, kind) values ('CAT-1', 'https://example.test/Catalogue', 'link') on conflict do nothing`
 	catalogueComponents      = `insert into public.components (project_key, id, title, prose, parent, snapshot_id, source_id)
 		values ('CAT', 'cat-child', 'catalogue', 'catalogue', 'cat-parent', 1, 1) on conflict do nothing`
 	catalogueComponentDepends = `insert into public.component_depends (project_key, from_id, to_id) values ('CAT', 'cat-child', 'cat-target') on conflict do nothing`
@@ -459,7 +459,7 @@ var cataloguePullRequests = []string{
 	`insert into public.delivery_pull_requests (repo, number, title, url, author, issue_key)
 		values ('acme/catalogue', 2, 'catalogue', 'https://github.com/acme/catalogue/pull/2', 'a', 'CAT-1')`,
 	`insert into public.workflow_task_pull_requests (repo, number, issue_key, task_key) values ('acme/catalogue', 2, 'CAT-1', 'catalogue')`,
-	`insert into public.issue_external_links (issue_key, url) values ('CAT-1', 'https://github.com/acme/catalogue/pull/2')`,
+	`insert into public.issue_external_links (issue_key, url, kind) values ('CAT-1', 'https://github.com/acme/catalogue/pull/2', 'link')`,
 	`insert into public.architecture_sources (project_key, repo, branch, installation_id, created_by)
 		values ('CATUNSEEN', 'acme/unseen', 'main', 1, '{"kind":"user","id":"a"}')`,
 	`insert into public.spec_sources (project_key, repo, branch, created_by) values ('CATUNSEEN', 'acme/unseen', 'main', '{"kind":"user","id":"a"}')`,

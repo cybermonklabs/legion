@@ -469,7 +469,7 @@ func TestLandingWaitsWhenAClaimChangesAtSend(t *testing.T) {
 				}
 				change := func() {
 					t.Helper()
-					sql := `insert into issue_external_links (issue_key,url) values ('NEW-1',$1)`
+					sql := `insert into issue_external_links (issue_key,url,kind) values ('NEW-1',$1,'github')`
 					arg := url
 					if tc.name == "unread_claim" {
 						sql = `update pull_request_heads set event_at=clock_timestamp() where repo=$1 and number=1`

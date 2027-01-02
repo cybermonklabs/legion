@@ -83,7 +83,7 @@ func storeLinks(t *testing.T, ctx context.Context, pool *store.Pool, issue strin
 		if _, err := tx.Exec(ctx, `delete from issue_external_links where url = $1`, url); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := tx.Exec(ctx, `insert into issue_external_links (issue_key, url) values ($1, $2)`, issue, url); err != nil {
+		if _, err := tx.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, issue, url); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -615,7 +615,7 @@ func TestACloseBeforeAnUnlinksMarkCommitsEndsOnTheIssueThatDecidesThen(t *testin
 			client := fake.newTestClient()
 			link := func(issue string) {
 				t.Helper()
-				if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url) values ($1, $2)`, issue, url); err != nil {
+				if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, issue, url); err != nil {
 					t.Fatalf("link %s to #%d: %v", issue, number, err)
 				}
 			}

@@ -214,7 +214,7 @@ func attributeEachWay(t *testing.T, ctx context.Context, pool *store.Pool, numbe
 	url := firstSourceURL(number)
 	if pull.linkedBy != "" {
 		if _, err := pool.Exec(ctx, `
-			insert into issue_external_links (issue_key, url) values ($1, $2)
+			insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github')
 			on conflict do nothing`, pull.linkedBy, url); err != nil {
 			t.Fatalf("link %s to %s: %v", pull.linkedBy, url, err)
 		}
@@ -737,7 +737,7 @@ func TestARefreshWhoseCommitReadIsRefusedIsNotReadAgainAtEveryPass(t *testing.T)
 			reads := serveFirstSourcePullWith(t, fake, tc.number, &pull, func(w http.ResponseWriter) bool {
 				if tc.linkDuringRead {
 					if _, err := pool.Exec(ctx, `
-						insert into issue_external_links (issue_key, url) values ($1, $2)
+						insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github')
 					`, issues.own, firstSourceURL(tc.number)); err != nil {
 						t.Errorf("link %s to pull request #%d: %v", issues.own, tc.number, err)
 					}

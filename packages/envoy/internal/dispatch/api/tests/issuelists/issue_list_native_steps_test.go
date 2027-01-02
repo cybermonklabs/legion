@@ -360,7 +360,7 @@ func checkNativeStepReferenceSnapshot(t *testing.T) {
 				`update projects set visibility = 'public' where key = $1`, core.LegionProjectOfForTest(rig.Issue.Key))
 			apitest.SeedExec(t, rig.Database, "name and assign the issue before removing the reference",
 				`update issues set title = $2, assignee = $3 where key = $1`, rig.Issue.Key, before, firstOwner)
-			apitest.SeedExec(t, rig.Database, "attach the reference", `insert into issue_external_links (issue_key, url) values ($1, $2)`, rig.Issue.Key, link)
+			apitest.SeedExec(t, rig.Database, "attach the reference", `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')`, rig.Issue.Key, link)
 			query := url.Values{"ref": {ref}, "key": {rig.Issue.Key}, "include": {"steps", "billing_owner_email"}}
 			if routeStatus != "" {
 				query.Set("route_status", routeStatus)

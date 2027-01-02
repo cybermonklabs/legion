@@ -8,7 +8,7 @@ export function sqlLiteral(value: string): string {
 
 export async function insertExternalLink(issueKey: string, url: string): Promise<void> {
   await sql(
-    `INSERT INTO issue_external_links (issue_key, url) VALUES (${sqlLiteral(issueKey)}, ${sqlLiteral(url)})`
+    `INSERT INTO issue_external_links (issue_key, url, kind) VALUES (${sqlLiteral(issueKey)}, ${sqlLiteral(url)}, 'url')`
   );
 }
 

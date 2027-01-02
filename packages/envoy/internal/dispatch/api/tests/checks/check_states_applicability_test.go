@@ -410,7 +410,7 @@ func TestTheSettlerRepairsLinkedPullMembershipAfterAnOlderPublish(t *testing.T) 
 	}
 	writeSettlerBranchHead(t, rig, linked, 1, settlerPartBranch, "", apitest.FormerA, apitest.FormerSecond(0))
 	storeOpenHead(2, nil)
-	rig.Exec(t, `insert into issue_external_links (issue_key, url) values ($1, $2)`, rig.Issue, link(2))
+	rig.Exec(t, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, rig.Issue, link(2))
 	testserver.SettleOwed(t, rig)
 
 	own := workflowstore.PullCheckScope{Repository: linked, Number: 1, Branch: settlerPartBranch, Checks: []string{"proof"}}
@@ -480,7 +480,7 @@ func TestTheSettlerRepairsLinkedPullMembershipAfterAnOlderPublish(t *testing.T) 
 
 	rig.Exec(t, `delete from issue_external_links where issue_key = $1`, rig.Issue)
 	oldPublish("the link is deleted", own)
-	rig.Exec(t, `insert into issue_external_links (issue_key, url) values ($1, $2)`, rig.Issue, link(2))
+	rig.Exec(t, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, rig.Issue, link(2))
 	oldPublish("the link is inserted again", own, admitted)
 	rig.Exec(t, `update issue_external_links set url = $2 where issue_key = $1`, rig.Issue, link(3))
 	oldPublish("the link names a pull request with no head", own)

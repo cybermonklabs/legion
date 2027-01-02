@@ -1069,7 +1069,7 @@ func (h *Harness) Open(n int, issue, head, headRef, baseRef string) {
 func (h *Harness) OpenLinked(n int, issue, head, headRef, baseRef string) {
 	h.t.Helper()
 	h.Open(n, issue, head, headRef, baseRef)
-	h.Exec(`insert into issue_external_links (issue_key, url) values ($1, $2)`,
+	h.Exec(`insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
 		issue, fmt.Sprintf("https://github.com/%s/pull/%d", Repo, n))
 }
 

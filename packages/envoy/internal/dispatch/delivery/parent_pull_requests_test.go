@@ -443,7 +443,7 @@ func TestAParentsMergeIsNoMergeOfTheForkAndNoLinkedHead(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("store (%s, 95): %v", parentRepo, err)
 	}
-	if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url) values ($1, $2)`, linker, parentURL(95)); err != nil {
+	if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, linker, parentURL(95)); err != nil {
 		t.Fatalf("link %s to %s#95: %v", linker, parentRepo, err)
 	}
 	merges, err := NewAttributor().MergeOfIssue(ctx, pool, holder, store.RepositoryWalk{}, HeadAnswers{})
@@ -709,7 +709,7 @@ func TestAParentPullRequestIsCreditedByNoTextItsMaintainersEdit(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	branched, cited := seedHeadIssue(t, ctx, pool, 3), seedHeadIssue(t, ctx, pool, 5)
 	const citedIssue = "https://github.com/acme/widgets/issues/77"
-	if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url) values ($1, $2)`, cited, citedIssue); err != nil {
+	if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github')`, cited, citedIssue); err != nil {
 		t.Fatalf("link %s to %s: %v", cited, citedIssue, err)
 	}
 	const parentHead, ownHead = "4040404040404040404040404040404040404040", "4141414141414141414141414141414141414141"

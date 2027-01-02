@@ -179,7 +179,7 @@ func mergeBotOutsiderHandler(t *testing.T, broker *ciphertokentest.StubBroker) (
 		apitest.SeedExec(t, database, "the pull request's title and branch", `update pull_request_heads set title = $1, head_ref = coalesce(nullif($2, ''), head_ref)
 			where number = $3`, pull.title, pull.branch, pull.number)
 		if pull.linked != "" {
-			apitest.SeedExec(t, database, "the issue's link to the pull request", `insert into issue_external_links (issue_key, url) values ($1, $2)`,
+			apitest.SeedExec(t, database, "the issue's link to the pull request", `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
 				pull.linked, fmt.Sprintf("https://github.com/%s/pull/%d%s", shadowRepo, pull.number, pull.linkedAt))
 		}
 	}

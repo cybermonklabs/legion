@@ -248,11 +248,11 @@ func TestAnIssueHitCarriesItsPullRequests(t *testing.T) {
 		values ('acme/heron', 12, 'aaaaaaaa', 'merged', 'ITEM-7', 'https://github.com/acme/heron/pull/12'),
 		       ('acme/heron', 9, 'bbbbbbbb', 'closed', null, 'https://github.com/acme/heron/pull/9')`)
 	mustExecItemText(t, database.Pool, `
-		insert into issue_external_links (issue_key, url)
-		values ('ITEM-7', 'https://github.com/acme/heron/pull/12'),
-		       ('ITEM-7', 'https://github.com/acme/heron/pull/9'),
-		       ('ITEM-7', 'https://github.com/acme/other/pull/20'),
-		       ('ITEM-7', 'https://example.test/the-heron-notes')`)
+		insert into issue_external_links (issue_key, url, kind)
+		values ('ITEM-7', 'https://github.com/acme/heron/pull/12', 'url'),
+		       ('ITEM-7', 'https://github.com/acme/heron/pull/9', 'url'),
+		       ('ITEM-7', 'https://github.com/acme/other/pull/20', 'url'),
+		       ('ITEM-7', 'https://example.test/the-heron-notes', 'url')`)
 	texts, _, err := apigoing.GoingItemTextForTest(context.Background(), database.Pool, goingTestViewer,
 		[]going.Hit{{Kind: "issue", ID: "ITEM-7", Href: "/issues/ITEM-7", Snippet: "The heron count"}}, 600)
 	if err != nil {
@@ -275,7 +275,7 @@ func TestAPullRequestLinkedInAnotherSpellingThanItsRowIsNamedOnce(t *testing.T) 
 		insert into pull_request_heads (repo, number, head_sha, state, issue_key, url)
 		values ('Acme/Widgets', 12, 'aaaaaaaa', 'merged', 'ITEM-7', 'https://github.com/Acme/Widgets/pull/12')`)
 	mustExecItemText(t, database.Pool, `
-		insert into issue_external_links (issue_key, url) values ('ITEM-7', 'https://github.com/acme/widgets/pull/12')`)
+		insert into issue_external_links (issue_key, url, kind) values ('ITEM-7', 'https://github.com/acme/widgets/pull/12', 'url')`)
 	texts, _, err := apigoing.GoingItemTextForTest(context.Background(), database.Pool, goingTestViewer,
 		[]going.Hit{{Kind: "issue", ID: "ITEM-7", Href: "/issues/ITEM-7", Snippet: "The heron count"}}, 600)
 	if err != nil {
@@ -295,8 +295,8 @@ func TestAnIssueHitNamesItsNewestTenPullRequests(t *testing.T) {
 		insert into issues (key, project_key, number, title, status, created_by, rank)
 		values ('ITEM-7', 'ITEM', 7, 'The heron count', 'done', '{"kind":"user","id":"alice"}', 'A')`)
 	mustExecItemText(t, database.Pool, `
-		insert into issue_external_links (issue_key, url)
-		select 'ITEM-7', 'https://github.com/acme/heron/pull/' || n from generate_series(1, 50) n`)
+		insert into issue_external_links (issue_key, url, kind)
+		select 'ITEM-7', 'https://github.com/acme/heron/pull/' || n, 'url' from generate_series(1, 50) n`)
 	texts, _, err := apigoing.GoingItemTextForTest(context.Background(), database.Pool, goingTestViewer,
 		[]going.Hit{{Kind: "issue", ID: "ITEM-7", Href: "/issues/ITEM-7", Snippet: "The heron count"}}, 600)
 	if err != nil {

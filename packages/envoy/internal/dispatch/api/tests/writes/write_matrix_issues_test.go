@@ -631,7 +631,7 @@ func fillWriteMatrixIssues(t *testing.T, fill writeMatrixFill) error {
 			matrixLinkedPull:      "https://github.com/" + matrixTwiceLinkedRepo + "/pull/" + matrixTwiceLinkedNumber,
 			matrixLinkedElsewhere: "https://github.com/Acme/Matrix/pull/9",
 		} {
-			if _, err := tx.Exec(fill.ctx, `insert into issue_external_links (issue_key, url) values ($1, $2)`, matrixIssue(number), url); err != nil {
+			if _, err := tx.Exec(fill.ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')`, matrixIssue(number), url); err != nil {
 				return fmt.Errorf("link %s: %w", matrixIssue(number), err)
 			}
 		}

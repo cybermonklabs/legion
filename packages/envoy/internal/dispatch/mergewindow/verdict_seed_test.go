@@ -95,8 +95,8 @@ func (s *verdictSeed) fill(t *testing.T, numbers []int) {
 		select f.repo, n, head, false, false, '{}', f.updated_at + shift,
 			jsonb_set(f.github_readiness_fence, '{head}', to_jsonb(head), false), f.github_readiness_invalidated_at + shift
 		from pulls cross join pull_request_window_facts f where f.repo = $3 and f.number = $2 order by n`,
-		`insert into issue_external_links (issue_key, url)
-		select issue, url from pulls order by n`,
+		`insert into issue_external_links (issue_key, url, kind)
+		select issue, url, 'url' from pulls order by n`,
 		`insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, recorded_at)
 		select e.repo, p.n, p.head, 'check_run', 'github', p.run_id::text, e.event_at + shift, e.recorded_at + shift
 		from pulls p cross join merge_window_events e where e.repo = $3 and e.number = $2 order by p.n`,

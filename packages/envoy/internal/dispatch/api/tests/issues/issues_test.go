@@ -1259,7 +1259,7 @@ func TestIssuePatchKeepsItsOwnLinkWhenAnotherIssueHoldsAnOlderCaseVariant(t *tes
 	const held = "https://github.com/Acme/Widgets/pull/200"
 	const other = "https://github.com/acme/widgets/pull/200"
 	if _, err := database.Pool.Exec(t.Context(), `
-		insert into issue_external_links (issue_key, url) values ($1, $2), ($3, $4)
+		insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url'), ($3, $4, 'url')
 	`, keys[0], held, keys[1], other); err != nil {
 		t.Fatalf("store the two historical links: %v", err)
 	}
@@ -1382,7 +1382,7 @@ func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 				t.Fatalf("begin the other issue's link: %v", err)
 			}
 			testcleanup.Add(t, func() { _ = other.Rollback(context.Background()) })
-			if _, err := other.Exec(ctx, `insert into issue_external_links (issue_key, url) values ($1, $2)`, first.Key, raced); err != nil {
+			if _, err := other.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, first.Key, raced); err != nil {
 				t.Fatalf("link %s to %s uncommitted: %v", raced, first.Key, err)
 			}
 			if dropped {
@@ -1477,7 +1477,7 @@ func TestExternalIssueLinkWritersWaitAndReadTheCommittedOwner(t *testing.T) {
 			if _, err := other.Exec(t.Context(), `select pg_advisory_xact_lock(hashtextextended('external-link:' || $1, 0))`, "acme/widgets#500"); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := other.Exec(t.Context(), `insert into issue_external_links (issue_key, url) values ($1, $2)`,
+			if _, err := other.Exec(t.Context(), `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
 				keys[0], "https://github.com/Acme/Widgets/pull/500"); err != nil {
 				t.Fatal(err)
 			}

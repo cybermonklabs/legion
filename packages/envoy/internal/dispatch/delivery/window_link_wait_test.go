@@ -53,7 +53,7 @@ func TestAnEventRechecksAttributionAfterWaitingForTheHeadLock(t *testing.T) {
 	}
 	defer rollbackOnItsOwnContext(ctx, link)
 	const url = "https://github.com/acme/widgets/pull/20"
-	if _, err := link.Exec(ctx, `insert into issue_external_links (issue_key, url) values ('LINK-1', $1)`, url); err != nil {
+	if _, err := link.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ('LINK-1', $1, 'url')`, url); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.RunWrite(ctx, link, func(b *store.WriteBatch) error {

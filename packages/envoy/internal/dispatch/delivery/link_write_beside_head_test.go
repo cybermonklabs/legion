@@ -129,7 +129,7 @@ func raceLinkAndHead(t *testing.T, pool *store.Pool, linkFirst, waits bool) {
 }
 
 func linkInTransaction(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `insert into issue_external_links (issue_key, url) values ('LINK-2', $1)`, parkedLinkURL); err != nil {
+	if _, err := tx.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ('LINK-2', $1, 'url')`, parkedLinkURL); err != nil {
 		return err
 	}
 	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {

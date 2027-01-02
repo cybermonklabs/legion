@@ -61,12 +61,12 @@ func TestEveryAnswerTakesTheKindOfAnAddressFromTheAddress(t *testing.T) {
 		"project": "ACME", "title": "Linked", "parent": parent,
 		"components": map[string]any{"mode": "explicit", "ids": []string{"store"}},
 	}, "alice").Key
-	apitest.SeedExec(t, database, "link four addresses", `
-		insert into issue_external_links (issue_key, url) values
-			($1, 'https://github.com/acme/widgets/pull/1'),
-			($1, 'https://github.com/acme/widgets/issues/2'),
-			($1, 'https://github.com/acme/widgets/issues/3'),
-			($1, 'https://widgets.example/4')`, issue)
+	apitest.SeedExec(t, database, "link four addresses with the kinds of an earlier build", `
+		insert into issue_external_links (issue_key, url, kind) values
+			($1, 'https://github.com/acme/widgets/pull/1', 'url'),
+			($1, 'https://github.com/acme/widgets/issues/2', 'url'),
+			($1, 'https://github.com/acme/widgets/issues/3', 'github_issue'),
+			($1, 'https://widgets.example/4', 'github_pr')`, issue)
 	apitest.WantStatus(t, "save the issue with its addresses", apitest.DispatchRequest(t, handler, http.MethodPatch,
 		"/api/v1/issues/"+issue, map[string]string{"title": "Linked four times"}, "alice"), http.StatusOK)
 	apitest.SeedExec(t, database, "store the kinds of an earlier build in the issue's events", `

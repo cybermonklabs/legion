@@ -1201,7 +1201,7 @@ func TestALinkThatOvertakesTheClosesReadKeepsThePullRequestOpen(t *testing.T) {
 	other := r.issue("ACME", 2, nil, nil)
 	link := sync.OnceFunc(func() {
 		url := r.github.pulls[1].url()
-		r.exec(`insert into issue_external_links (issue_key, url) values ($1, $2)`, other, url)
+		r.exec(`insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, other, url)
 		if err := delivery.NewAttributor().LeaveLinkedHeadsUnread(r.ctx, r.pool, []string{url}); err != nil {
 			t.Errorf("mark the link: %v", err)
 		}

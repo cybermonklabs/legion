@@ -12,7 +12,7 @@ func TestAttributionRuleNamesTheDecidingInput(t *testing.T) {
 	const linked = "https://github.com/acme/gadgets/pull/1900"
 	const cited = "https://github.com/acme/gadgets/issues/20"
 	for _, url := range []string{linked, cited} {
-		if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url) values ($1, $2)`, issues.own, url); err != nil {
+		if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github')`, issues.own, url); err != nil {
 			t.Fatalf("link %s: %v", url, err)
 		}
 	}

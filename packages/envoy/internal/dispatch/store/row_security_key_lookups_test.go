@@ -126,8 +126,8 @@ var keyLookupCases = []keyLookupCase{
 		table: "issue_external_links", function: "dispatch_external_link_keys", arguments: "text[]", result: "TABLE(url text)",
 		index: "issue_external_links_url_lower", searched: "lower(url)", rowIndex: "issue_external_links_url",
 		key: "url",
-		insert: `insert into issue_external_links (issue_key, url)
-			select 'KEYCASE-1', 'HTTPS://PRS.TEST/' || $1::text || $2::text || n from generate_series(1, $3::int) n`,
+		insert: `insert into issue_external_links (issue_key, url, kind)
+			select 'KEYCASE-1', 'HTTPS://PRS.TEST/' || $1::text || $2::text || n, 'url' from generate_series(1, $3::int) n`,
 		direct: `lower(url) = any(` + keyLookupLinks + `)`,
 		call:   "public.dispatch_external_link_keys(" + keyLookupLinks + ")",
 		rows: `select url from public.issue_external_links where url = any(array(

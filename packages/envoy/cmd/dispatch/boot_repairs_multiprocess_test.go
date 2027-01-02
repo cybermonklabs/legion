@@ -257,8 +257,8 @@ var bootRepairTakeovers = []struct {
 		name: "rewrite-links", first: 1,
 		seed: func(t *testing.T, db *store.Store) {
 			migrateSQL(t, db, bootRepairTwoIssues+`
-				insert into issue_external_links (issue_key, url) values
-				('REL-1', 'https://github.com/acme/web/pull/1.diff'), ('REL-2', 'https://github.com/acme/web/pull/2.diff');`)
+				insert into issue_external_links (issue_key, url, kind) values
+				('REL-1', 'https://github.com/acme/web/pull/1.diff', 'url'), ('REL-2', 'https://github.com/acme/web/pull/2.diff', 'url');`)
 		},
 		triggers: `create trigger repair_count after update of url on issue_external_links for each row execute function record_boot_repair_update('issue_key');`,
 		lock:     `select pg_backend_pid() from issue_external_links where issue_key = 'REL-2' for no key update`,

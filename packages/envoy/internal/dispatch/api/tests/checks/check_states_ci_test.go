@@ -1268,7 +1268,7 @@ func TestALaneBatchThatChangesAHeadMarksTheIssuesThere(t *testing.T) {
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesWithCI)
 	linked := rig.FileIssue(t, "A change that links the pull request")
 	rig.Exec(t, `update issues set repo = 'acme/docs' where key = $1`, linked)
-	rig.Exec(t, `insert into issue_external_links (issue_key, url) values ($1, $2)`,
+	rig.Exec(t, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
 		linked, "https://github.com/"+apitest.CiJobRepository+"/pull/70")
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 	rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 701, "in_progress", "", "")

@@ -398,7 +398,7 @@ func TestAPullRequestsFormerHeadsEndWithItsOpenLifetime(t *testing.T) {
 		rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesWithCI)
 		const linked = "acme/gadgets"
 		for _, number := range []int{70, 71} {
-			rig.Exec(t, `insert into issue_external_links (issue_key, url) values ($1, $2)`,
+			rig.Exec(t, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
 				rig.Issue, "https://github.com/"+linked+"/pull/"+strconv.Itoa(number))
 			apitest.WriteHeadOf(t, rig.Database, linked, number, "", apitest.PrEventOf("opened", apitest.EachHeadH1, 0))
 		}
@@ -849,7 +849,7 @@ func TestARepositoryChangeAloneAdmitsALinkedHead(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesWithCI)
 			change.before(t, rig)
-			rig.Exec(t, `insert into issue_external_links (issue_key, url) values ($1, $2)`,
+			rig.Exec(t, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
 				rig.Issue, "https://github.com/"+linked+"/pull/71")
 			apitest.StoreHead(t, rig.Database, linked, 71, h7, "open", "", apitest.FormerSecond(0))
 			rig.Ci.Webhook(linked, h7, apitest.CheckStatesJob, 771, "completed", "success", "2026-11-21T10:00:00Z")

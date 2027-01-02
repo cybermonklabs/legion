@@ -183,7 +183,7 @@ func TestTheWordsThatCiteAnAddressAndTheLinkToItAgree(t *testing.T) {
 	}}
 	linking := crossingWriter{"the link", func(ctx context.Context, pool *store.Pool) error {
 		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `insert into issue_external_links (issue_key, url) values ($1, $2)`, hiddenIssueKey, address)
+			_, err := tx.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')`, hiddenIssueKey, address)
 			return err
 		})
 	}}
@@ -205,7 +205,7 @@ func TestTheWordsThatCiteAnAddressAndTheLinkToItAgree(t *testing.T) {
 						}
 						if _, err := database.Pool.Exec(ctx, `with seen as (insert into issues (key, project_key, number, title, status, created_by, rank)
 								values ('SEEN-1', 'SEEN', 1, 'Seen work', 'todo', '{"kind":"system","id":"test"}', '1') returning key)
-							insert into issue_external_links (issue_key, url) select key, $1 from seen`, strings.ToUpper(address)); err != nil {
+							insert into issue_external_links (issue_key, url, kind) select key, $1, 'github_issue' from seen`, strings.ToUpper(address)); err != nil {
 							t.Fatal(err)
 						}
 					}
@@ -248,7 +248,7 @@ func TestOnlyASaveThatAsksForALimitStopsAtALockedValue(t *testing.T) {
 	for _, save := range []struct{ parent, named, value, statement string }{
 		{"issues", "$2::text", "HIDE-8", `insert into issues (key, project_key, number, title, status, created_by, rank)
 			values ($1, 'HIDE', 8, 'Later work', 'todo', '{"kind":"system","id":"test"}', '8')`},
-		{"issue_external_links", store.GitHubItemNamed("$2::text"), address, `insert into issue_external_links (issue_key, url) values ('HIDE-7', $1)`},
+		{"issue_external_links", store.GitHubItemNamed("$2::text"), address, `insert into issue_external_links (issue_key, url, kind) values ('HIDE-7', $1, 'github_issue')`},
 	} {
 		for _, limit := range []struct {
 			name, asks  string

@@ -109,7 +109,7 @@ func TestStagingConclusionRechecksTheClaimedIssue(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.p.Exec(t.Context(), `insert into issue_external_links (issue_key, url) values ('CLAIM-1', $1)`, url); err != nil {
+	if _, err := r.p.Exec(t.Context(), `insert into issue_external_links (issue_key, url, kind) values ('CLAIM-1', $1, 'url')`, url); err != nil {
 		t.Fatal(err)
 	}
 	snapshot, err := delivery.NewAttributor().LoadEveryWindowSnapshot(t.Context(), r.p, stagingRepo, now)

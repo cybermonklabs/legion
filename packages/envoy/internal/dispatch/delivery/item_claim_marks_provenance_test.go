@@ -173,7 +173,7 @@ func (r *itemProtectionRig) requireUnsettledWrite(t *testing.T, repo string, num
 
 func TestAnUnsettledWriteHidesAPullRequestThatWasReadable(t *testing.T) {
 	t.Parallel()
-	const privateLink = `insert into issue_external_links (issue_key, url) values ('HIDE-1', 'https://github.com/' || $1::text || '/pull/' || $2::integer)`
+	const privateLink = `insert into issue_external_links (issue_key, url, kind) values ('HIDE-1', 'https://github.com/' || $1::text || '/pull/' || $2::integer, 'url')`
 	for _, repo := range []string{"acme/readable", "Acme/Readable.git", "Acme/Readable.git.git"} {
 		for _, write := range []struct {
 			name, statement string
@@ -232,8 +232,8 @@ func TestAnUnsettledWriteHidesAPullRequestThatWasReadable(t *testing.T) {
 						t.Run(link.name, func(t *testing.T) {
 							readable(t, link.repo, number)
 							rig.requireUnsettledWrite(t, link.repo, number, func(tx pgx.Tx) {
-								claimMarkExec(t, tx, `insert into issue_external_links (issue_key, url)
-									values ($1, $2)`, link.issue,
+								claimMarkExec(t, tx, `insert into issue_external_links (issue_key, url, kind)
+									values ($1, $2, 'url')`, link.issue,
 									"https://github.com/"+link.repo+"/pull/"+strconv.Itoa(number))
 							}, link.hides, 1)
 						})
@@ -250,8 +250,8 @@ func TestAnUnsettledWriteHidesAPullRequestThatWasReadable(t *testing.T) {
 			} {
 				t.Run(invalid.name, func(t *testing.T) {
 					rig.requireUnsettledWrite(t, invalidRepo, controlNumber, func(tx pgx.Tx) {
-						claimMarkExec(t, tx, `insert into issue_external_links (issue_key, url)
-							values ($1, $2)`, hiddenIssue,
+						claimMarkExec(t, tx, `insert into issue_external_links (issue_key, url, kind)
+							values ($1, $2, 'url')`, hiddenIssue,
 							"https://github.com/"+invalidRepo+"/pull/"+invalid.digits)
 					}, false, 0)
 				})

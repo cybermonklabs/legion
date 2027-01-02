@@ -11,12 +11,12 @@ func TestRepositoryNamesPagesTheAdmissionPopulation(t *testing.T) {
 		update projects set default_repo = null;
 		insert into issues (key, project_key, number, title, status, created_by, rank)
 		values ('OTH-1', 'OTH', 1, 'Links', 'todo', '{"kind":"user","id":"alice"}', '00000001');
-		insert into issue_external_links (issue_key, url) values
-			('OTH-1', 'https://GitHub.com/ACME/A.git/tree/main'),
-			('OTH-1', 'https://github.com/acme/a/commit/abc'),
-			('OTH-1', 'https://github.com/acme/b'),
-			('OTH-1', 'https://github.com.evil.test/acme/no'),
-			('OTH-1', 'https://github.com/acme/d/pull/7/files')`)
+		insert into issue_external_links (issue_key, url, kind) values
+			('OTH-1', 'https://GitHub.com/ACME/A.git/tree/main', 'url'),
+			('OTH-1', 'https://github.com/acme/a/commit/abc', 'url'),
+			('OTH-1', 'https://github.com/acme/b', 'url'),
+			('OTH-1', 'https://github.com.evil.test/acme/no', 'url'),
+			('OTH-1', 'https://github.com/acme/d/pull/7/files', 'url')`)
 	for _, page := range []struct {
 		after string
 		limit int

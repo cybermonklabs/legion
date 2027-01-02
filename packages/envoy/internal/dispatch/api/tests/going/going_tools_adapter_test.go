@@ -119,7 +119,7 @@ func TestGoingCandidateReadTakesTheOneIssueOfARepositoryReference(t *testing.T) 
 		{first, "https://github.com/acme/harbour/issues/8"},
 		{second, "https://github.com/acme/harbour/pull/8"},
 	} {
-		apitest.SeedExec(t, database, "a link", `insert into issue_external_links (issue_key, url) values ($1, $2)`, link.issue, link.url)
+		apitest.SeedExec(t, database, "a link", `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, link.issue, link.url)
 	}
 	for _, tc := range []struct {
 		name, ref string

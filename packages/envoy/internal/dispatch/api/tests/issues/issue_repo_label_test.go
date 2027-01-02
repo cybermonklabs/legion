@@ -50,7 +50,7 @@ func TestAnIssuesOwnLongRepoLabelSurvivesALabelsReplacement(t *testing.T) {
 				t.Fatalf("store %s's labels: %v", key, err)
 			}
 			if _, err := database.Pool.Exec(t.Context(), `
-				insert into issue_external_links (issue_key, url) values ($1, $2)
+				insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')
 			`, key, "https://github.com/"+repo+"/issues/1"); err != nil {
 				t.Fatalf("store %s's link: %v", key, err)
 			}

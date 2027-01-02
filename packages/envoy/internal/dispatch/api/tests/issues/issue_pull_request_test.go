@@ -82,8 +82,8 @@ func TestIssuePullRequestsV2PagesCreditedPullRequests(t *testing.T) {
 		apitest.PullRequestHead{Repo: "acme/widgets", Number: 12, State: "open"},
 	)
 	if _, err := database.Pool.Exec(t.Context(), `
-		insert into issue_external_links (issue_key, url)
-		values ($1, 'https://github.com/acme/widgets/pull/12')
+		insert into issue_external_links (issue_key, url, kind)
+		values ($1, 'https://github.com/acme/widgets/pull/12', 'url')
 	`, issue); err != nil {
 		t.Fatal(err)
 	}

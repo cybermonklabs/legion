@@ -1169,8 +1169,8 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 		database, corpus := openPlainAccessTree(t)
 		const ghRef = "example-org/example-repo#4242"
 		if _, err := database.Pool.Exec(ctx, `
-			insert into issue_external_links (issue_key, url)
-			values ($1, 'https://github.com/example-org/example-repo/issues/4242')
+			insert into issue_external_links (issue_key, url, kind)
+			values ($1, 'https://github.com/example-org/example-repo/issues/4242', 'github_issue')
 		`, corpus.Leaf); err != nil {
 			t.Fatalf("insert external link: %v", err)
 		}
@@ -3104,8 +3104,8 @@ func newChangedAfterFixture(t *testing.T, database *store.Store, corpus issuelis
 		t.Fatalf("write the fixture's issues: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		insert into issue_external_links (issue_key, url)
-		values ($1, 'https://github.com/example-org/example-repo/issues/4243')
+		insert into issue_external_links (issue_key, url, kind)
+		values ($1, 'https://github.com/example-org/example-repo/issues/4243', 'github_issue')
 	`, f.referenced); err != nil {
 		t.Fatalf("link %s to %s: %v", f.referenced, f.ghRef, err)
 	}
