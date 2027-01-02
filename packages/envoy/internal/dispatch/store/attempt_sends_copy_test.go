@@ -18,42 +18,39 @@ import (
 // rowsThatDifferSQL lists in what the first row of the queue for an attempt differs from the attempt. It reads the columns send_* and
 // connected_only of an attempt where they stand, so it also runs on the schema of the release before.
 const rowsThatDifferSQL = `
-with queued as (
-  select distinct on (i.post_id, i.target, i.attempt) i.post_id, i.target, i.attempt, i.state, to_jsonb(i) as held
-  from public.delivery_intents i
-  order by i.post_id, i.target, i.attempt, i.created_at, i.id
-), beside as (
-  select q.post_id, q.state = 'pending' as waits, q.held, d.comment_id is null as gone, to_jsonb(d) as attempt,
-    substring(q.target from position(':' in q.target) + 1) as addressee
-  from queued q
-  left join public.comment_deliveries d on d.comment_id = q.post_id and d.target = q.target and d.attempt = q.attempt
-), found as (
-  select post_id, waits, 'the attempt is gone' as difference from beside where gone
+select found.difference, i.state = 'pending' as waits, count(*) as rows, min(i.post_id::text) as one_post
+from public.delivery_intents i
+left join public.comment_deliveries d on d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt
+cross join lateral (select to_jsonb(i) as held, to_jsonb(d) as holds offset 0) stored
+cross join lateral (
+  select 'the attempt is gone' as difference where d.comment_id is null
   union all
-  select b.post_id, b.waits, pair.difference
-  from beside b cross join lateral (values
-    ('another addressee', b.held -> 'addressee', to_jsonb(b.addressee)),
-    ('another mode', b.held -> 'delivery', b.attempt -> 'delivery'),
-    ('another connected_only', case when b.attempt ? 'connected_only' then b.held -> 'connected_only' end,
-      case when b.attempt ? 'connected_only' then to_jsonb(b.attempt ->> 'connected_only' is not null) end)
-  ) pair(difference, old, new)
-  where not b.gone and pair.old is distinct from pair.new
+  select 'another addressee' where d.comment_id is not null and i.addressee <> substring(i.target from position(':' in i.target) + 1)
   union all
-  select b.post_id, b.waits, 'no key on the attempt' from beside b where b.attempt ? 'send_key' and b.attempt ->> 'send_key' is null
+  select 'another mode' where i.delivery <> d.delivery
   union all
-  select b.post_id, b.waits, 'another ' || pair.new
-  from beside b cross join lateral (values
-    ('send_key', b.held -> 'dedupe_id'), ('send_queued_at', b.held -> 'created_at'), ('send_event_id', b.held -> 'event_id'),
-    ('send_event_owner', b.held -> 'event_owner'), ('send_event_seq', b.held -> 'event_seq'), ('send_tries', b.held -> 'attempt_count'),
-    ('send_first_tried_at', b.held -> 'first_tried_at'), ('send_next_try_at', b.held -> 'next_attempt_at'),
-    ('send_last_error', b.held -> 'last_error'), ('send_holder', b.held -> 'holder_at_send'),
-    ('send_holder_epoch', b.held -> 'holder_epoch_at_send'), ('send_receipt_event_id', b.held -> 'receipt_event_id'),
-    ('send_outcome', case when b.waits then 'null' else b.held -> 'state' end),
-    ('send_ended_at', case when b.waits then 'null' when b.held ->> 'settled_at' is null then b.attempt -> 'send_ended_at' else b.held -> 'settled_at' end)
-  ) pair(new, old)
-  where b.attempt ->> 'send_key' is not null and b.attempt -> pair.new is distinct from pair.old
-)
-select difference, waits, count(*) as rows, min(post_id::text) as one_post from found group by difference, waits order by difference, waits`
+  select 'another connected_only' where holds ? 'connected_only' and i.connected_only <> (holds ->> 'connected_only' is not null)
+  union all
+  select 'no key on the attempt' where holds ? 'send_key' and holds ->> 'send_key' is null
+  union all
+  select 'another ' || value.name
+  from (values
+    ('send_key', held -> 'dedupe_id'), ('send_queued_at', held -> 'created_at'), ('send_event_id', held -> 'event_id'),
+    ('send_event_owner', held -> 'event_owner'), ('send_event_seq', held -> 'event_seq'), ('send_tries', held -> 'attempt_count'),
+    ('send_first_tried_at', held -> 'first_tried_at'), ('send_next_try_at', held -> 'next_attempt_at'),
+    ('send_last_error', held -> 'last_error'), ('send_holder', held -> 'holder_at_send'),
+    ('send_holder_epoch', held -> 'holder_epoch_at_send'), ('send_receipt_event_id', held -> 'receipt_event_id'),
+    ('send_outcome', case when i.state = 'pending' then 'null' else held -> 'state' end),
+    ('send_ended_at', case when i.state = 'pending' then 'null' when i.settled_at is null then holds -> 'send_ended_at'
+      else held -> 'settled_at' end)
+  ) value(name, old)
+  where holds ->> 'send_key' is not null and holds -> value.name is distinct from value.old
+) found
+where not exists (select from public.delivery_intents earlier
+  where earlier.post_id = i.post_id and earlier.target = i.target and earlier.attempt = i.attempt
+    and (earlier.created_at, earlier.id) < (i.created_at, i.id))
+group by found.difference, waits
+order by found.difference, waits`
 
 const pairsSQL = `
 select count(*) as pairs, count(*) filter (where waiting > 0) as pairs_that_wait, min(post_id::text) as one_post
