@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -170,7 +171,7 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 		}
 		for name, schema := range before.Components.Schemas {
 			shared := name == "ErrorBody" || name == "ErrorBodyWithInvocationSteps" || name == "InvocationStep" || name == "QueryKeyUnknownBody" || strings.HasPrefix(name, "WriteRecipient")
-			if now := after.Components.Schemas[name]; !shared && !sameJSON(t, schema, now) {
+			if now := after.Components.Schemas[name]; !shared && !sameSchema(t, schema, now) {
 				t.Errorf("the schema %s of the rows changed in the joined document: %s, was %s", name, now, schema)
 			}
 			if differences := routing.ClientShapeDiff(schema, after.Components.Schemas[name]); len(differences) > 0 {
@@ -180,13 +181,32 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 	}
 }
 
-func sameJSON(t *testing.T, a, b json.RawMessage) bool {
+func sameSchema(t *testing.T, a, b json.RawMessage) bool {
 	t.Helper()
 	var left, right any
 	if err := errors.Join(json.Unmarshal(a, &left), json.Unmarshal(b, &right)); err != nil {
 		t.Fatal(err)
 	}
+	sortNamesIn(left)
+	sortNamesIn(right)
 	return reflect.DeepEqual(left, right)
+}
+
+func sortNamesIn(schema any) {
+	switch schema := schema.(type) {
+	case map[string]any:
+		for key, held := range schema {
+			if names, listed := held.([]any); listed && (key == "required" || key == "type") {
+				slices.SortFunc(names, func(a, b any) int { return strings.Compare(fmt.Sprint(a), fmt.Sprint(b)) })
+				continue
+			}
+			sortNamesIn(held)
+		}
+	case []any:
+		for _, held := range schema {
+			sortNamesIn(held)
+		}
+	}
 }
 
 // TestTheDocumentIsPackageAPIsWhereNoSetDeclaresAnOperation holds each document's bytes, whose
