@@ -1,9 +1,12 @@
 package daemon
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -33,7 +36,7 @@ import (
 func TestAnAttestedRoundReturnsOnlyTheNamedInputAndChecksTheCorrectedJoinAgain(t *testing.T) {
 	t.Parallel()
 	began := time.Now()
-	r, client := newAttestationRig(t, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=1s")
+	r, client := newAttestationRig(t, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=1s", "DISPATCH_MERGE_WINDOW_WORKER_URL="+roundConflictWorker(t))
 	s := newAgentsRun(r, client)
 	step := func(name string) { t.Logf("%s after %s", name, time.Since(began).Round(time.Millisecond)) }
 	step("rig")
@@ -196,7 +199,7 @@ The joined parts work together.
 		}
 		requireRoundInputs(t, view, "T and R attest the corrected inputs", rerun.check.start.Run, reattested...)
 	}
-	requirePrecedingReview(t, rereviewer, reviewed, oldHead)
+	requirePrecedingReview(t, r, rereviewer, reviewed, oldHead)
 	requireRoundNotStarted(t, view, "E does not start while R's pass is stale, and C waits for both new passes", "c", "e")
 
 	step("rechecks")
@@ -222,16 +225,17 @@ The joined parts work together.
 	requireRoundInputs(t, view, "C joins the checked input", c.start.Run,
 		report.AttemptInput{Attempt: retester.start.Run}, report.AttemptInput{Attempt: rereviewer.start.Run})
 	requireRoundInputs(t, view, "E starts on R's current pass", e.start.Run, report.AttemptInput{Attempt: rereviewer.start.Run})
-	copyBranch, from, ok := workingCopyStart(c.message)
-	if !ok || from != corrected || c.placement.Revision != corrected {
-		t.Fatalf("C starts on the checked join %s: its launch is at %+v and its brief opens the copy of %q from %q:\n%s", corrected, c.placement, copyBranch, from, c.message)
+	checkedInput := roundBriefInputRevision(t, r, c, "t")
+	if reviewedInput := roundBriefInputRevision(t, r, c, "r"); checkedInput != corrected || reviewedInput != corrected {
+		t.Fatalf("C joins the checked input: its brief names T's input at %s and R's at %s, want both at the checked head %s:\n%s",
+			checkedInput, reviewedInput, corrected, c.message)
 	}
-	requireRoundCheckout(t, r, "C's checkout holds A's repair, B and T's edit", copyBranch, from, map[string]string{
-		"a.txt": "part A, fixed\n", "b.txt": "part B\n", "t_test.txt": "a behavior-neutral test of the joined parts\n"})
+	requireJoinedCheckout(t, r, "C's checkout of the checked input holds A's repair, B and T's edit", claim.TaskBranch(r.key, "c"), c.placement.Revision, checkedInput,
+		map[string]string{"a.txt": "part A, fixed\n", "b.txt": "part B\n", "t_test.txt": "a behavior-neutral test of the joined parts\n"})
 
 	step("downstream")
 	requireDependentHeld(t, readTypedPlan(t, client, r.key), "D still keeps its inputs and its running attempt", d, firstA.Run)
-	requireDependentNotice(t, r, d, "D's agent receives the new evidence of A", "a", fixReceipt.Run, "attested", fixed, retested.ID, rereviewed.ID)
+	requireDependentNotice(t, r, d, "D's agent receives the new evidence of A", "a", fixReceipt.Run, "was attested", fixed, retested.ID, rereviewed.ID)
 	dHead := r.repo.Commit(t, claim.TaskBranch(r.key, "d"), map[string]string{"d.txt": "part D on the first part A\n"}, "Build part D")
 	old := d.submit(t, client, report.Facts{Summary: "Part D is built on the first part A.", Commit: dHead, Body: "{}"})
 	s.end(d)
@@ -242,9 +246,13 @@ The joined parts work together.
 	step("old report")
 	again := s.takeWithin(roundWait, "D again on A's corrected attempt", 1, "d")["d"]
 	requireRoundInputs(t, readTypedPlan(t, client, r.key), "D's new attempt uses the corrected input", again.start.Run, report.AttemptInput{Attempt: fixReceipt.Run})
-	if again.start.Run == d.start.Run || again.placement.Revision != fixed {
-		t.Fatalf("D's new attempt uses the corrected input: attempt %s launched at %+v, want a new attempt at A's repair %s", again.start.Run, again.placement, fixed)
+	if input := roundBriefInputRevision(t, r, again, "a"); again.start.Run == d.start.Run || input != fixed ||
+		!strings.Contains(again.message, fmt.Sprintf("Input report %s (attempt %s, launch %d)", fixReceipt.ID, fixReceipt.Run, fixReceipt.Launch)) {
+		t.Fatalf("D's new attempt uses the corrected input: attempt %s names A's input at %s, want a new attempt on A's report %s at its repair %s:\n%s",
+			again.start.Run, input, fixReceipt.ID, fixed, again.message)
 	}
+	requireJoinedCheckout(t, r, "D's new checkout of A's corrected input holds A's repair", claim.TaskBranch(r.key, "d"), again.placement.Revision, fixed,
+		map[string]string{"a.txt": "part A, fixed\n"})
 	step("done")
 }
 
@@ -261,13 +269,28 @@ func requireRoundNotStarted(t *testing.T, view dispatch.WorkflowSnapshot, what s
 }
 
 // requirePrecedingReview reads a repeat review's brief, which links the review report before it
-// and the exact revision that report reviewed.
-func requirePrecedingReview(t *testing.T, review attestationTask, previous report.Receipt, revision string) {
+// and the exact revision that report reviewed, and the comparison Dispatch bound to the launch,
+// whose range starts at that revision.
+func requirePrecedingReview(t *testing.T, r *tasksRig, review attestationTask, previous report.Receipt, revision string) {
 	t.Helper()
 	link := fmt.Sprintf("Preceding review report %s (attempt %s, launch %d) at revision %s.", previous.ID, previous.Run, previous.Launch, revision)
-	if !strings.Contains(review.message, link) || !strings.Contains(review.message, "review-read diff` reads the recorded pull request range") {
-		t.Fatalf("the repeated review brief links its preceding report and reviewed revision: the brief of %s lacks %q or its range read:\n%s",
+	if !strings.Contains(review.message, link) {
+		t.Fatalf("the repeated review brief links its preceding report and reviewed revision: the brief of %s lacks %q:\n%s",
 			review.start.Run, link, review.message)
+	}
+	db, err := pgx.Connect(t.Context(), r.dispatch.database)
+	if err != nil {
+		t.Fatalf("read the scratch Dispatch launch: %v", err)
+	}
+	defer func() { _ = db.Close(testwait.Context(t)) }()
+	var comparison report.ReviewComparison
+	if err := db.QueryRow(t.Context(), `select coalesce(review_comparison, '{}'::jsonb) from workflow_run_launches
+		where issue_key = $1 and run_id = $2 and launch = $3`, r.key, review.start.Run, review.start.Launch).Scan(&comparison); err != nil {
+		t.Fatalf("read the review comparison of %s: %v", review.start.Run, err)
+	}
+	if comparison.PreviousReceipt != previous.ID || comparison.Previous != revision || comparison.Head != review.placement.Revision {
+		t.Fatalf("the repeated review's range starts at the revision its preceding report reviewed: the launch of %s binds %+v, want the report %s at %s up to %s",
+			review.start.Run, comparison, previous.ID, revision, review.placement.Revision)
 	}
 }
 
@@ -280,21 +303,45 @@ func requireRoundInputs(t *testing.T, view dispatch.WorkflowSnapshot, what, atte
 }
 
 // requireRoundCheckout clones the repository and checks out revision as the agent of a task does,
-// then reads the files of the tree there.
+// then reads the files of the tree there. It reports each file that differs and lets the test go on.
 func requireRoundCheckout(t *testing.T, r *tasksRig, what, branch, revision string, files map[string]string) {
+	t.Helper()
+	requireJoinedCheckout(t, r, what, branch, revision, "", files)
+}
+
+// requireJoinedCheckout checks out start on branch as a task's agent does and, where join is set,
+// merges the input revision join that its brief names, then reads the files of the resulting tree.
+func requireJoinedCheckout(t *testing.T, r *tasksRig, what, branch, start, join string, files map[string]string) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "copy")
 	r.git.Run(r.repo.Dir(), "git", "clone", "--quiet", "--no-checkout", r.repo.Dir(), dir)
-	r.git.Run(dir, "git", "checkout", "--quiet", "-B", branch, revision)
-	if head := strings.TrimSpace(r.git.Run(dir, "git", "rev-parse", "HEAD")); head != revision {
-		t.Fatalf("%s: the checkout of %s is at %s, want %s", what, branch, head, revision)
+	r.git.Run(dir, "git", "checkout", "--quiet", "-B", branch, start)
+	want := start
+	if join != "" {
+		r.git.Run(dir, "git", "merge", "--quiet", "--no-edit", join)
+		want = join
 	}
-	for name, want := range files {
+	if _, err := r.git.Try(dir, "git", "merge-base", "--is-ancestor", want, "HEAD"); err != nil {
+		t.Fatalf("%s: the checkout of %s does not hold %s: %v", what, branch, want, err)
+	}
+	for _, name := range slices.Sorted(maps.Keys(files)) {
 		got, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil || string(got) != want {
-			t.Fatalf("%s: the checkout of %s at %s holds %s = %q (%v), want %q", what, branch, revision, name, got, err, want)
+		if err != nil || string(got) != files[name] {
+			t.Errorf("%s: the checkout of %s from %s joined with %q holds %s = %q (%v), want %q", what, branch, start, join, name, got, err, files[name])
 		}
 	}
+}
+
+// roundBriefInputRevision reads the revision at which a task's brief names the report of input task id.
+func roundBriefInputRevision(t *testing.T, r *tasksRig, task attestationTask, id string) string {
+	t.Helper()
+	prefix := fmt.Sprintf("Input %s/plan-md#%s@1 at ", r.key, id)
+	_, rest, found := strings.Cut(task.message, prefix)
+	revision, _, named := strings.Cut(rest, ":")
+	if !found || !named {
+		t.Fatalf("the brief of %s names no input report of %s:\n%s", task.start.Run, id, task.message)
+	}
+	return revision
 }
 
 // requireRoundTargets reads a check's stored report: its tested revision, and its verdict for each
@@ -406,6 +453,30 @@ func requireDependentHeld(t *testing.T, view dispatch.WorkflowSnapshot, what str
 		t.Fatalf("%s: attempt %s is current=%t with the launches %+v and the inputs %+v, want its one running launch %d in session %s on input %s",
 			what, attempt.ID, attempt.Current, attempt.Launches, attempt.Inputs, dependent.start.Launch, dependent.worker.session, input)
 	}
+}
+
+// roundConflictWorker stands in for the merge window's conflict worker, so Dispatch binds a
+// comparison to each review launch. It answers each review comparison as a busy worker does: the
+// subject with no proof of a merge base.
+func roundConflictWorker(t *testing.T) string {
+	t.Helper()
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var asked struct {
+			Repo         string `json:"repo"`
+			RepositoryID int64  `json:"repository_id"`
+			Base         string `json:"base"`
+			Head         string `json:"head"`
+			Previous     string `json:"previous,omitempty"`
+		}
+		if req.Method != http.MethodPost || req.URL.Path != "/v1/review-comparison" || json.NewDecoder(req.Body).Decode(&asked) != nil {
+			http.NotFound(w, req)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"subject": asked})
+	}))
+	t.Cleanup(worker.Close)
+	return worker.URL
 }
 
 // roundNotices reads the notices Dispatch wrote for a session: the comments that mention it and the
