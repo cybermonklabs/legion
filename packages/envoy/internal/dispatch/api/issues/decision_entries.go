@@ -124,13 +124,25 @@ var decisionEntriesOnSpec = `
 ) + `) links where links.asserted
 	)`
 
-func decisionMembersSQL(made bool) string {
-	member := func(alias string) string {
-		columns := alias + ".kind, " + alias + ".id, " + alias + ".state"
-		if made {
-			columns += ", " + alias + ".visibility"
+type memberColumns struct {
+	node, ask, block []string
+	asked            []askrows.Column
+}
+
+func entryMembers(made bool) memberColumns {
+	if made {
+		return memberColumns{node: []string{"state", "visibility"}}
+	}
+	return memberColumns{node: []string{"state"}}
+}
+
+func decisionMembersSQL(columns memberColumns) string {
+	member := func(alias string, own ...string) string {
+		selected := make([]string, 0, 2+len(columns.node)+len(own))
+		for _, column := range append([]string{"kind", "id"}, columns.node...) {
+			selected = append(selected, alias+"."+column)
 		}
-		return columns
+		return strings.Join(append(selected, own...), ", ")
 	}
 	return `documents as (
 			select a.id, a.ref_key,
@@ -139,7 +151,7 @@ func decisionMembersSQL(made bool) string {
 			  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
 		),
 		decision_nodes as (
-			select held.id from documents doc
+			select held.id, doc.id as document, doc.ref_key from documents doc
 			cross join lateral (
 				select d.node_address as id from document_blocks d
 				where d.artifact_id = doc.id and d.type = '` + refs.DecisionSupertag + `' and d.node_kind = '` + refs.BlockNodeKind + `'
@@ -154,7 +166,7 @@ func decisionMembersSQL(made bool) string {
 			) held
 		),
 		members as (
-			select ` + member("node") + ` from ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.Kind) + ` q
+			select ` + member("node", columns.ask...) + ` from ` + askrows.Judged(append([]askrows.Column{askrows.ID, askrows.IssueKey, askrows.Kind}, columns.asked...)...) + ` q
 			cross join lateral (
 				select ` + member("g") + ` from graph_nodes g
 				where g.kind = '` + graphstore.KindAsk + `' and g.id = q.id::text and g.state <> '` + graphstore.StateGone + `'
@@ -163,7 +175,7 @@ func decisionMembersSQL(made bool) string {
 			) node
 			where q.issue_key = $1 and q.kind = 'question'
 			union all
-			select ` + member("node") + ` from decision_nodes n
+			select ` + member("node", columns.block...) + ` from decision_nodes n
 			cross join lateral (
 				select ` + member("g") + ` from graph_nodes g
 				where g.kind = '` + refs.BlockNodeKind + `' and g.id = n.id and g.supertag = '` + refs.DecisionSupertag + `'
@@ -194,11 +206,14 @@ func decisionAskJoin(columns ...askrows.Column) string {
 }
 
 var decisionPlacesSQL = `
-		with ` + decisionMembersSQL(false) + `
-		select m.kind, m.id, q.created_at, ` + refs.BlockFirstColumns("first") + `
+		with ` + decisionMembersSQL(memberColumns{
+	asked: []askrows.Column{askrows.CreatedAt},
+	ask:   []string{"q.created_at", "null::uuid as document", "null::text as ref_key"},
+	block: []string{"null::timestamptz", "n.document", "n.ref_key"},
+}) + `
+		select m.kind, m.id, m.created_at, ` + refs.BlockFirstColumns("first") + `
 		from members m
-		` + decisionAskJoin(askrows.ID, askrows.CreatedAt, askrows.BlockArtifactID) + decisionHolderJoin + `
-		` + decisionFirstJoin
+		` + refs.BlockFirstVersion("first", "m.document", "substr(m.id, length(m.ref_key) + 2)")
 
 func decisionEntriesSQL(members, scope string, made bool) string {
 	madeColumns, madeJoin := "", ""
@@ -318,7 +333,7 @@ func (read entriesRead) query(ctx context.Context, tx pgx.Tx, who model.Actor) (
 	if read.specRefKey != "" {
 		scope, args = decisionEntriesOnSpec, append(args, read.specRefKey)
 	}
-	return tx.Query(ctx, decisionEntriesSQL(decisionMembersSQL(read.made), scope, read.made), args...)
+	return tx.Query(ctx, decisionEntriesSQL(decisionMembersSQL(entryMembers(read.made)), scope, read.made), args...)
 }
 
 func (s *Server) inDecisionsSnapshot(ctx context.Context, key string, read func(pgx.Tx) error) error {
