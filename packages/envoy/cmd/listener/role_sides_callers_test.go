@@ -452,11 +452,15 @@ func TestAHolderThatHasComeBackIsNotNamedByItsOldList(t *testing.T) {
 		name, session string
 		list          func(*listentry.List)
 		later         func(session string)
+		begins        int
 		named         bool
 	}{
 		{name: "the new path serves it", session: "ses_back_not", named: true},
 		{name: "the move back has ended its list", session: "ses_back_ended", list: func(list *listentry.List) { list.Ended, list.LeftBy = "move", new(uint64(9)) }},
 		{name: "the move back is over, and the end of its list is owed", session: "ses_back_owed", later: func(session string) { moves.put(t, session, moveEnded(native.SideLegacy, true)) }},
+		{name: "the move back is over, and a send is the first to ask", session: "ses_back_sent", begins: 1, later: func(session string) { moves.put(t, session, moveEnded(native.SideLegacy, true)) }},
+		{name: "the record of its move is damaged", session: "ses_back_damaged", later: func(session string) { moves.damage(t, session) }},
+		{name: "the record of its move does not know the side", session: "ses_back_unknown", later: func(session string) { moves.sayUnknown(t, session) }},
 		{name: "the record of its move cannot be read", session: "ses_back_unread", later: func(string) { reads.fail.Store(true) }},
 	}
 	for _, row := range rows {
@@ -483,25 +487,27 @@ func TestAHolderThatHasComeBackIsNotNamedByItsOldList(t *testing.T) {
 	waitFor(t, "the first look at the records of moves", func() bool { return !remembers.paths.Measure().Complete.IsZero() })
 	rig.deps.delivery.recipients = &nativeRecipients{client: rig.harness.client, clock: rig.deps.clk(), delivery: remembers, logger: rig.harness.config.logger}
 
+	acts := []struct {
+		name string
+		do   func(role string) *httptest.ResponseRecorder
+	}{
+		{"the lookup", func(role string) *httptest.ResponseRecorder {
+			return rig.call(t, http.MethodGet, another, "/v1/roles/"+role, "")
+		}},
+		{"a send", func(role string) *httptest.ResponseRecorder {
+			return rig.publish(t, another, sidesOther, role, "to "+role)
+		}},
+		{"a soft claim", func(role string) *httptest.ResponseRecorder {
+			return rig.claimRole(t, another, "/v1/roles/set", map[string]any{"session_id": sidesOther, "role": role, "soft": true})
+		}},
+	}
 	for _, row := range rows {
 		if row.later != nil {
 			row.later(row.session)
 		}
-		for _, act := range []struct {
-			name string
-			do   func(role string) *httptest.ResponseRecorder
-		}{
-			{"the lookup", func(role string) *httptest.ResponseRecorder {
-				return rig.call(t, http.MethodGet, another, "/v1/roles/"+role, "")
-			}},
-			{"a send", func(role string) *httptest.ResponseRecorder {
-				return rig.publish(t, another, sidesOther, role, "to "+role)
-			}},
-			{"a soft claim", func(role string) *httptest.ResponseRecorder {
-				return rig.claimRole(t, another, "/v1/roles/set", map[string]any{"session_id": sidesOther, "role": role, "soft": true})
-			}},
-		} {
-			if side := remembers.lastSide(row.session, nil); act.name == "the lookup" && (!side.Moved || side.Side != sessionpath.NotOld) {
+		for i := range acts {
+			act := acts[(row.begins+i)%len(acts)]
+			if side := remembers.lastSide(row.session, nil); i == 0 && (!side.Moved || side.Side != sessionpath.NotOld) {
 				t.Fatalf("UNKNOWN: the listener remembers %+v of %s, want its move to the new path", side, row.session)
 			}
 			var held listenerwire.RoleHolder
