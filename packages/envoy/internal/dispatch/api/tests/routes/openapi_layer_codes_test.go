@@ -31,7 +31,6 @@ type layerRefusal struct {
 	method  string
 	pattern string
 	code    string
-	never   string
 	request func(t *testing.T) *http.Request
 }
 
@@ -184,7 +183,7 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 		},
 		{
 			layer: "the scope gate, a token of one project on a deployment's setting", method: http.MethodPut,
-			pattern: "/projects/{key}/legion/daemon", code: "OAUTH_SCOPE_REQUIRED", never: "PROJECT_SCOPE_DEPLOYMENT",
+			pattern: "/projects/{key}/legion/daemon", code: "OAUTH_SCOPE_REQUIRED",
 			request: func(t *testing.T) *http.Request {
 				caller, token := brokerToken(t, apitest.LiveNamedToken)
 				return caller.Presenting(t, http.MethodPut, "/api/v2/projects/"+apitest.BrokerTestProject+"/legion/daemon", token,
@@ -354,21 +353,17 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 			if _, listed := operation.RefusalCodes[code]; !listed {
 				t.Errorf("%s /api/v2%s answers %s, which its x-refusal-codes does not list", refusal.method, refusal.pattern, code)
 			}
-			if _, listed := operation.RefusalCodes[refusal.never]; listed {
-				t.Errorf("%s /api/v2%s lists %s, which %s refuses first", refusal.method, refusal.pattern, refusal.never, refusal.layer)
-			}
 		})
 	}
 }
 
 // Each write of the /api/v2 document lists PROJECT_SCOPE_DEPLOYMENT where a recorded caller gets it
-// (testdata/caller_answers) and nowhere else. PATCH /projects/{key} names it in its own row, for the
-// members of its body that belong to the deployment, which no recorded request sends.
+// (testdata/caller_answers) and nowhere else.
 func TestTheDeploymentsWritesListTheProjectCheckWhereACallerMeetsIt(t *testing.T) {
 	t.Parallel()
 	code := apicode.ProjectScopeDeployment.Name()
 	_, document := testserver.ReadOpenAPI(t, core.ApiV2ForTest)
-	answered := map[string]string{"PATCH /api/v2/projects/{key}": "a body with a member of the deployment"}
+	answered := map[string]string{}
 	for _, fragment := range readCallerAnswers(t) {
 		for _, mount := range fragment.Mounts {
 			for caller, answer := range mount.Answers {

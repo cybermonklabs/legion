@@ -40,9 +40,8 @@ func CallerRuleScopes(rule routing.Caller) routing.Scopes {
 // (sightkit.BrokerSessionActor), and a rule with an alternative admits a project's controller too.
 func CallerNamesNoProject(rule routing.Caller) bool {
 	facts := core.CallerKindFactsOf(rule.Kind)
-	return facts.Alternative == routing.NoScopeRule && slices.ContainsFunc(facts.Scopes, func(scope string) bool {
-		return scope != model.ScopeLegionStatus && scope != model.ScopeIssueCreate
-	})
+	return facts.Alternative == routing.NoScopeRule && len(facts.Scopes) > 0 &&
+		!slices.Contains(facts.Scopes, model.ScopeLegionStatus) && !slices.Contains(facts.Scopes, model.ScopeIssueCreate)
 }
 
 func CallerRuleAlternative(rule routing.Caller) routing.ScopeRule {
