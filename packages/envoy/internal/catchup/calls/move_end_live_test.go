@@ -153,6 +153,12 @@ func TestTheToolHearsWhatStaysOnTheNewPath(t *testing.T) {
 	s.marks(session, 9)
 	require.Equal(t, want, *s.endsByMove(session, request).Left)
 
+	require.Nil(t, s.endsByMove(session, request).Lost)
+	s.notes(session, stores.StoredGap{
+		ID: newID(), Kind: native.SessionMailGapKindLost, Session: session, MailboxID: mailIdentity, Since: began, OpenStart: true, Noted: true,
+	})
+	require.Equal(t, &native.MoveEndLost{Since: uint64(began), OpenStart: true}, s.endsByMove(session, request).Lost)
+
 	s.changeRecord(session, func(record *stores.Session) { record.Place = passedAt(onTheOldSide) })
 	want.Messages, want.Senders = 1, []string{sentFrom}
 	left := *s.endsByMove(session, request).Left

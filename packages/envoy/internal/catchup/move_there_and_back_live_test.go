@@ -39,14 +39,14 @@ const sinceTheStoresBegan = 2 * time.Minute
 // and a message arrives at each write of the record. In the end each message came on a path, or the record tells of it.
 func TestASessionGoesThereAndBackWhileMessagesArrive(t *testing.T) {
 	const session, replaced = "ses_a", "ses_b"
-	ended := contracts.DispatchIssueSubject("ALPHA", "ALPHA-7", ">")
+	ended, onEnded := contracts.DispatchIssueSubject("ALPHA", "ALPHA-7", ">"), eventOf("ALPHA", "ALPHA-7", "{}")
 	h := startFullHubWith(t, []string{moveToolUser()}, session, replaced)
 	h.follows(replaced)
 	j := h.journeyOf(session, h.topicOf(session), ended)
 
-	settled, handedOut, waiting := j.mail(), j.mail(), j.mail()
+	settled, handedOut, waiting, waitingOnEnded := j.mail(), j.mail(), j.mail(), j.arrives(onEnded)
 	j.hearsOnOldPath(2, 1)
-	want := map[uint64][]string{settled: {cameOld}, handedOut: {cameOld, cameNew}, waiting: {cameNew}}
+	want := map[uint64][]string{settled: {cameOld}, handedOut: {cameOld, cameNew}, waiting: {cameNew}, waitingOnEnded: {cameNew}}
 	for _, number := range j.moves(native.SideNative, func() {}) {
 		want[number] = []string{cameNew}
 	}
@@ -54,12 +54,12 @@ func TestASessionGoesThereAndBackWhileMessagesArrive(t *testing.T) {
 	h.givesItsList(session)
 	h.leaves(replaced)
 	h.takesOver(session, replaced)
+	want[j.arrives(onEnded)] = []string{cameNew}
 	j.finishes(j.hearsOnNewPath())
 	finished, unfinished := j.mail(), j.mail()
 	page := j.hearsOnNewPath()
 	want[finished], want[unfinished] = []string{cameNew}, []string{cameNew, cameOld}
-	require.Contains(t, h.lastEntry(session).List.Topics, ended, "the move has taken the topic along")
-	want[j.arrives(eventOf("ALPHA", "ALPHA-7", "{}"))] = []string{topicEnded}
+	want[j.arrives(onEnded)] = []string{topicEnded}
 	want[j.arrives(directTo(replaced))] = []string{leftBehind}
 	h.session(session).insists(native.SessionListStatusStored, leaves(h.bases[session], ended), h.service)
 
