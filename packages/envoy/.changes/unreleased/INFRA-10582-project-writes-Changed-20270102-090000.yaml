@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Huma reads the requests of five calls: `PUT /api/internal/projects/{key}/controller`, `PUT /api/internal/projects/{key}/fence`,
+  `POST /api/internal/projects/{key}/outages`, `GET /api/internal/repositories/{owner}/{repo}` and `POST /api/v2/projects/{key}/delivery-rank`.
+  Each stores, publishes and answers what it did.
+  A request that is not well formed gets Huma's refusal: 400 with the code `INVALID_INPUT`, `INVALID_BODY` or `QUERY_KEY_UNKNOWN`, and the member that is wrong.
+time: 2027-01-02T09:00:00Z
+custom:
+  Issue: INFRA-10582
