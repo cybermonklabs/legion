@@ -50,6 +50,7 @@ export function useDispatchServerBuild(): () => Promise<string> {
 export interface DispatchStackOptions {
   readonly work: string;
   readonly identity?: DispatchIdentity;
+  readonly binary?: string;
   readonly webDist?: string;
   readonly checkout?: string;
   readonly server?: string;
@@ -212,6 +213,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
   try {
     const server =
       prebuilt ??
+      options.binary ??
       (await buildDispatchServer({
         bin: path.join(work, "bin"),
         ...(options.checkout === undefined ? {} : { checkout: options.checkout }),
