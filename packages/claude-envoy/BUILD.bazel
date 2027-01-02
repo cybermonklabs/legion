@@ -8,7 +8,6 @@ _PACKAGE_FILES = glob(
     exclude = [
         ".cache/**",
         "dist/**",
-        "legion/**",
     ],
 )
 
@@ -83,10 +82,8 @@ _GUIDES = [
 ]
 
 _BUILD_SOURCES = _CODE + [
-    "//packages/contracts:daemon_api_fixtures",
     "//packages/dispatch-client:dispatch_cli",
     "//packages/envoy-client:srcs",
-    "//packages/pi-legion:reads_claude_envoy",
     "//packages/pi-shared:srcs",
     "//scripts:codex-skill-transform.ts",
     "//scripts:plugin-skills.ts",
@@ -111,7 +108,6 @@ _TEST_DATA = _BUILD_DATA + _TEST_FILES + _ROOT_FILES + [
     "//packages/envoy-client:test_sources",
     "//packages/pi-shared:test_sources",
     "//packages/test-fixtures:srcs",
-    "//scripts:daemon-contract.sh",
 ]
 
 _BUN_TEST_ENDINGS = tuple([
@@ -221,7 +217,6 @@ bun_script_test(
 _ALONE = [
     "tests/open-asks-hook.test.ts",
     "tests/answers-claude.test.ts",
-    "tests/legion-phase-hook-claude.test.ts",
     "tests/stop-open-asks-claude.test.ts",
     "tests/codex-real.test.ts",
     "tests/codex-real-terminal.test.ts",
@@ -236,7 +231,6 @@ _ANSWERS_TESTS = [
 _ARTIFACT_TESTS = [
     "tests/build-out.test.ts",
     "tests/dist-fresh.test.ts",
-    "tests/legion-plugin-fresh.test.ts",
     "tests/packed-skills.test.ts",
 ]
 
@@ -260,37 +254,8 @@ _TRANSCRIPT_SOURCES_TESTS = [
     "tests/transcript-sources-codex.test.ts",
 ]
 
-_CODEX_WORKING_COPY_TEST = "tests/codex-working-copy-git-boundary.test.ts"
-
-_CODEX_HANDOFF_BOUNDARY_TEST = "tests/codex-role-handoff-boundary.test.ts"
-
 _CODEX_PARTITIONS = {
     "bun_test_codex_follow_answers": "tests/codex-follow-answers.test.ts",
-    "bun_test_codex_native_relay": "tests/codex-native-relay-recovery.test.ts",
-    "bun_test_codex_native_relay_fallback_recovery": "tests/codex-native-relay-fallback-recovery.test.ts",
-    "bun_test_codex_native_relay_wait_recovery": "tests/codex-native-relay-wait-recovery.test.ts",
-    "bun_test_codex_native_relay_refusal_recovery": "tests/codex-native-relay-refusal-recovery.test.ts",
-    "bun_test_codex_native_relay_accept": "tests/codex-native-relay-accept.test.ts",
-    "bun_test_codex_native_relay_admission": "tests/codex-native-relay-admission.test.ts",
-    "bun_test_codex_native_relay_admission_restart": "tests/codex-native-relay-admission-restart.test.ts",
-}
-
-_CODEX_ROLE_TESTS = {
-    "bun_test_codex_role_server": [
-        "tests/codex-lifecycle-end.test.ts",
-        "tests/codex-phase-lock.test.ts",
-        "tests/codex-phase-reminders.test.ts",
-        "tests/codex-role-outcomes.test.ts",
-        "tests/codex-role-server.test.ts",
-        "tests/codex-role-stale-plugin.test.ts",
-    ],
-    "bun_test_codex_role_waits": [
-        "tests/codex-declare-wait-lock.test.ts",
-        "tests/codex-role-waits.test.ts",
-        "tests/codex-role-waits-declaration.test.ts",
-        "tests/codex-role-waits-hook.test.ts",
-        "tests/codex-role-waits-relay.test.ts",
-    ],
 }
 
 _RECORD_TESTS = [
@@ -325,18 +290,12 @@ _STOP_TESTS = [
     "tests/claude-stop-told.test.ts",
 ]
 
-_STOP_ROWS = {
-    "pod": "on the bridge of a pod, .* stays away after ",
-    "terminal": "on a terminal, .* stays away after ",
-}
+_STOP_ROWS = "on a terminal, .* stays away after "
 
 _STOP_RETURNS = "a message whose person was told of a Stop does not come back "
 
-_STOP_RETURNS_ON_A_POD = _STOP_RETURNS + "on the bridge of a pod, "
-
 _STOP_REST_ROWS = {
-    "pod": _STOP_RETURNS_ON_A_POD,
-    "terminal": "(?!%s)%s" % (_STOP_RETURNS_ON_A_POD, _STOP_RETURNS),
+    "terminal": _STOP_RETURNS,
     "other": "(?!%s)" % _STOP_RETURNS,
 }
 
@@ -380,7 +339,7 @@ _CODEX_MESSAGE_TESTS = [
 
 _CODEX_HOOK_TAKE_TESTS = ["tests/codex-hook-take.test.ts"]
 
-_CODEX_HOOK_TAKE_SERVER_ROWS = "(a card that comes again|a managed worker.s message|a person.s message to|the notice of) "
+_CODEX_HOOK_TAKE_SERVER_ROWS = "(a card that comes again|a message whose row comes|a person.s message whose hook ended|the notice of) "
 
 _CODEX_NEW_THREAD_TESTS = ["tests/codex-new-thread.test.ts"]
 
@@ -398,7 +357,6 @@ _CODEX_TAKEOVER_MARK_ROWS = "(a marked|where an earlier release.s hook) "
 
 _CODEX_TAKE_TESTS = [
     "tests/codex-attempt-identity.test.ts",
-    "tests/codex-managed-accept.test.ts",
     "tests/codex-queue-records.test.ts",
     "tests/codex-take-rule.test.ts",
     "tests/codex-whereabouts.test.ts",
@@ -475,12 +433,10 @@ _MOD_SWITCH_TEST = "tests/mod-switch.test.ts"
 
 _SEPARATE_TESTS = _RETENTION_PROBES.values() + _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + _RECORD_TESTS + _NATIVE_TESTS + _NATIVE_MAIL_TESTS + _RECORD_TURN_TESTS + _STOP_TESTS + _CODEX_TAKE_TESTS + _CODEX_DISPATCH_TOOL_TESTS + _CODEX_MESSAGE_TESTS + _CODEX_HOOK_TAKE_TESTS + _CODEX_NEW_THREAD_TESTS + _CODEX_NEW_THREAD_NOTICE_TESTS + _CODEX_RECORD_TESTS + _CODEX_TAKEOVER_TESTS + _CODEX_RECORD_DELIVERY_TESTS + _CODEX_DIRECT_POST_TESTS + _CODEX_POD_SESSION_TESTS + _WRITER_ORDER_TESTS + _PROGRAM_TESTS + [
     test_file
-    for test_files in _CODEX_ROLE_TESTS.values() + _CODEX_NATIVE_TESTS.values() + _TERMINAL_ORDER_TESTS.values()
+    for test_files in _CODEX_NATIVE_TESTS.values() + _TERMINAL_ORDER_TESTS.values()
     for test_file in test_files
 ] + [
     _CODEX_NO_PROC_TEST,
-    _CODEX_WORKING_COPY_TEST,
-    _CODEX_HANDOFF_BOUNDARY_TEST,
     _MOD_SWITCH_TEST,
 ] + _SHELL_ENTRYPOINT_TESTS + [
     "tests/codex-shared-real.test.ts",
@@ -630,24 +586,19 @@ bun_test(
             _STOP_TESTS,
             [
                 "-t",
-                "'^(?!.*(%s))%s'" % (
-                    "|".join(_STOP_ROWS.values()),
-                    rows,
-                ),
+                "'^(?!.*%s)%s'" % (_STOP_ROWS, rows),
             ],
         )
         for part, rows in _STOP_REST_ROWS.items()
     ] + [
         (
-            "bun_test_record_stops_" + part,
+            "bun_test_record_stops_terminal",
             _STOP_TESTS,
             [
                 "-t",
-                "'%s'" % rows,
+                "'%s'" % _STOP_ROWS,
             ],
-        )
-        for part, rows in _STOP_ROWS.items()
-    ] + [
+        ),
         (
             "bun_test_native_mail_person",
             _NATIVE_MAIL_TESTS,
@@ -894,21 +845,6 @@ bun_test(
         size = "small",
         srcs = test_files,
         bun_args = ["--timeout=30000"],
-        data = _TEST_MAIN_DATA + (["//packages/daemon/internal/runtime:codex.go"] if name == "bun_test_codex_role_server" else []),
-        script = "test:main",
-        tags = ["cpu:4"],
-        tmpdir_left_empty = True,
-        tools = ["codex"],
-    )
-    for name, test_files in _CODEX_ROLE_TESTS.items()
-]
-
-[
-    bun_test(
-        name = name,
-        size = "small",
-        srcs = test_files,
-        bun_args = ["--timeout=30000"],
         data = _TEST_MAIN_DATA,
         script = "test:main",
         tags = ["cpu:4"],
@@ -916,31 +852,6 @@ bun_test(
     )
     for name, test_files in _CODEX_NATIVE_TESTS.items()
 ]
-
-bun_test(
-    name = "bun_test_codex_working_copy",
-    size = "small",
-    srcs = [
-        _CODEX_WORKING_COPY_TEST,
-        _CODEX_HANDOFF_BOUNDARY_TEST,
-    ],
-    bun_args = ["--timeout=45000"],
-    data = _TEST_MAIN_DATA + ["//packages/daemon/cmd/legion"],
-    env = {
-        "BUN_RUNNER_RUNFILE_ONLY_WORKING_COPY_LEGION": "$(rlocationpath //packages/daemon/cmd/legion:legion)",
-    },
-    script = "test:main",
-    tags = [
-        "requires-userns",
-        "x86_64",
-    ],
-    tmpdir_left_empty = True,
-    tools = [
-        "codex",
-        "git",
-        "jj",
-    ],
-)
 
 bun_test(
     name = "bun_test_codex_shared",
@@ -1044,7 +955,6 @@ bun_script_test(
     data = _BUILD_SOURCES + _GUIDES + _READMES + _ROOT_FILES + _PACKS + _CODEX_STAGED + _PACKED_SCRIPTS + [
         _PACK_SCRIPT,
         ":built",
-        "//scripts:daemon-contract.sh",
     ],
     env = _BUILT_ENV,
     tools = ["tar"],
@@ -1118,7 +1028,6 @@ filegroup(
         ":channel_server",
         "//:.agents/plugins/marketplace.json",
         "//:bun_install_inputs",
-        "//packages/contracts:daemon_api_fixtures",
         "//packages/dispatch-client:dispatch_cli",
         "//scripts:codex-skill-transform.ts",
         "//scripts:plugin-skills.ts",
@@ -1142,21 +1051,6 @@ exports_files(
         "codex/hooks/hooks.json",
     ],
     visibility = ["//packages/daemon/cmd/legion:__pkg__"],
-)
-
-filegroup(
-    name = "owner_client",
-    srcs = glob(
-        ["src/**"],
-        exclude = ["**/*.test.ts"],
-    ) + [
-        "codex/.codex-plugin/plugin.json",
-        "package.json",
-    ],
-    visibility = [
-        "//scripts:__pkg__",
-        "//scripts/e2e/lib:__pkg__",
-    ],
 )
 
 filegroup(

@@ -81,8 +81,7 @@ case "$*" in
         printf '%s\\n' '{{"status":"behind","behind_by":1}}'
         ;;
     'api repos/cybermonklabs/legion/commits/refs/tags/envoy-infra-v3.0.0 --jq .sha'|\\
-    'api repos/cybermonklabs/legion/commits/refs/tags/pi-envoy-v1.2.3 --jq .sha'|\\
-    'api repos/cybermonklabs/legion/commits/refs/tags/pi-envoy-v2.0.0 --jq .sha')
+    'api repos/cybermonklabs/legion/commits/refs/tags/pi-envoy-v1.2.3 --jq .sha')
         printf '%s\\n' '{RELEASE_REVISION}'
         ;;
 {stack_reads}
@@ -106,13 +105,7 @@ case "$*" in
         printf '%s\\n' '{{"org.opencontainers.image.source":"https://github.com/cybermonklabs/legion","org.opencontainers.image.revision":"{LAGGING_REVISION}"}}'
         ;;
     'run --rm --quiet --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint /opt/legion/bin/legion {IMAGE} version')
-        printf '%s\\n' 'legion 10.0.0 commit {REVISION}' 'plugins @sjawhar/pi-legion 2.0.0 @sjawhar/pi-envoy 2.0.0'
-        ;;
-    'run --rm --quiet --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint cat {IMAGE} /opt/legion/pi-envoy/package.json')
-        printf '%s\\n' '{{"name":"@sjawhar/pi-envoy"}}'
-        ;;
-    'run --rm --quiet --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint cat {IMAGE} /opt/legion/claude-envoy/package.json')
-        printf '%s\\n' '{{"name":"@sjawhar/claude-envoy"}}'
+        printf '%s\\n' 'legion 10.0.0 commit {REVISION}'
         ;;
     *) printf 'unexpected docker call: %s\\n' "$*" >&2; return 76 ;;
 esac
@@ -493,7 +486,7 @@ cat "$HOME/trusted.json"
                 self.projects(project)
                 result = self.run_gate("--clients")
                 self.verdict(result, 3, "UNKNOWN")
-                self.assertIn("UNKNOWN: EXAMPLE daemonImage (the pi-envoy its daemon installs)", result.stdout)
+                self.assertIn("UNKNOWN: EXAMPLE image: ", result.stdout)
                 self.assertIn("daemonConfig", result.stdout)
                 self.assertNotIn("legion/testdata", self.calls.read_text(encoding="utf-8"))
 
@@ -657,21 +650,16 @@ cat "$HOME/$answer.json"
                 self.verdict(result, 3, "UNKNOWN")
                 self.assertIn("runtime.kubernetes.image", result.stdout)
 
-    def test_clients_check_rendered_override_or_linked_release(self):
+    def test_clients_judge_the_worker_image_by_the_commit_of_its_legion(self):
         self.configure_dotfiles()
-        for config, expected in (
-            (f"runtime:\n  kubernetes:\n    image: {IMAGE}\n    plugins:\n      pi_envoy: 1.2.3\n", "pi-envoy 1.2.3 from"),
-            (f"runtime:\n  kubernetes:\n    image: {IMAGE}\n", "pi-envoy 2.0.0 from"),
-        ):
-            with self.subTest(config=config):
-                self.projects({"key": "EXAMPLE", "image": IMAGE, "daemonConfig": config})
-                result = self.run_gate("--clients")
-                self.verdict(result, 0, "GATE OPEN")
-                self.assertIn(f"PASS: EXAMPLE image (the pi-envoy its daemon installs) runs {expected}", result.stdout)
-                self.assertIn(
-                    f"contents/sessions/Pulumi.prod.yaml?ref={DEPLOYMENT_HEAD}",
-                    self.calls.read_text(encoding="utf-8"),
-                )
+        self.projects({"key": "EXAMPLE", "image": IMAGE, "daemonConfig": f"runtime:\n  kubernetes:\n    image: {IMAGE}\n"})
+        result = self.run_gate("--clients")
+        self.verdict(result, 0, "GATE OPEN")
+        self.assertIn(f"PASS: EXAMPLE image runs {REVISION} ", result.stdout)
+        self.assertIn(
+            f"contents/sessions/Pulumi.prod.yaml?ref={DEPLOYMENT_HEAD}",
+            self.calls.read_text(encoding="utf-8"),
+        )
 
 
 if __name__ == "__main__":

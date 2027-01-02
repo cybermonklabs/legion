@@ -38,11 +38,7 @@ import (
 
 const liveOmpPathEnv = "LEGION_OMP_PATH"
 
-const providerErroredMessage = "supervise: the turn this task's prompt ran ended in a provider error; the task is kept and sent again"
-
 const paneReady = 3 * time.Minute
-
-var ladderDelays = []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute}
 
 type liveAgentProof struct {
 	liveProof
@@ -129,31 +125,8 @@ func (r *liveAgentProof) await(what string, within time.Duration, want func() bo
 	}
 }
 
-func (r *liveAgentProof) awaitLog(what string, within time.Duration, want func(loggedRecord) bool) *loggedRecord {
-	r.t.Helper()
-	return r.awaitLogFrom(what, r.daemon.count(), within, want)
-}
-
-func (r *liveAgentProof) awaitLogFrom(what string, from int, within time.Duration, want func(loggedRecord) bool) *loggedRecord {
-	r.t.Helper()
-	var found *loggedRecord
-	r.await(what, within, func() bool {
-		found = r.daemon.firstAfter(from, want)
-		return found != nil
-	})
-	return found
-}
-
 func (r *liveAgentProof) logs(want func(loggedRecord) bool) []loggedRecord {
 	return r.daemon.matching(want)
-}
-
-func (r *liveAgentProof) lastLog(want func(loggedRecord) bool) *loggedRecord {
-	matched := r.daemon.matching(want)
-	if len(matched) == 0 {
-		return nil
-	}
-	return &matched[len(matched)-1]
 }
 
 func (r *liveAgentProof) legionClaims(args ...string) string {
@@ -619,18 +592,6 @@ func (s *modelStandin) count() int {
 	return len(s.requests)
 }
 
-func (s *modelStandin) requestsHolding(marker string) int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	held := 0
-	for _, body := range s.requests {
-		if strings.Contains(body, marker) {
-			held++
-		}
-	}
-	return held
-}
-
 func writeOverloaded(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Retry-After", "3600")
@@ -787,16 +748,4 @@ func (l *recordingLog) matching(want func(loggedRecord) bool) []loggedRecord {
 		}
 	}
 	return matched
-}
-
-func (l *recordingLog) firstAfter(from int, want func(loggedRecord) bool) *loggedRecord {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	for i := from; i < len(l.records); i++ {
-		if want(l.records[i]) {
-			kept := l.records[i]
-			return &kept
-		}
-	}
-	return nil
 }

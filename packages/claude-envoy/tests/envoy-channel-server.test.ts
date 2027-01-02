@@ -53,12 +53,11 @@ import {
   CLAUDE_ENVOY_USER_AGENT,
   createChannelDelivery,
   postDispatchReply,
-  sessionCapabilities,
   startChannelSession,
   userTurnDispatchClient,
 } from "../src/envoy-channel-server"
 import { ModRequestUnansweredError } from "../src/mod-link"
-import { modSession } from "../src/mod-session"
+import { type ModSession, modSession } from "../src/mod-session"
 import { readReplayState, replayStateFile } from "../src/replay-state"
 import {
   roleStateFile,
@@ -470,7 +469,8 @@ async function paneSendHarness(
         if (request.method === "GET" && readId !== undefined) {
           const accepted_at = "2026-12-28T00:00:00Z"
           const delivery = { attempt: 1, session_id: "ses_claude", state: "sent", accepted_at }
-          return Response.json({ message: { id: readId, body: "", deliveries: [delivery] } })
+          const body = options.acceptedBody === undefined ? `stored ${readId}` : ""
+          return Response.json({ message: { id: readId, body, deliveries: [delivery] } })
         }
         const messageId = /^\/api\/v1\/messages\/([^/]+)\/deliveries\/1\/accept$/.exec(path)?.[1]
         if (request.method !== "POST" || messageId === undefined) {
@@ -504,10 +504,19 @@ async function paneSendHarness(
     const handoffPid = 781
     const handoff = sessionHandoffFile(stateDirectory, handoffPid)
     await writeSessionHandoff(handoff, identity.id)
-    const claude = modSession({
+    const mod = modSession({
       link: {
         connected: () => true,
         request: async (name) => {
+          if (name === "session.recorded") return {} as ModCallResults[typeof name]
+          if (name === "session.state") {
+            const state: ModCallResults["session.state"] = {
+              interactive: true,
+              idle: true,
+              unread: [],
+            }
+            return state as ModCallResults[typeof name]
+          }
           modCalls.push(name)
           if (name === "model.fork") sideTurns.push(name)
           await options.runGate
@@ -520,6 +529,22 @@ async function paneSendHarness(
       },
       warn: () => undefined,
     })
+    const claude: ModSession = {
+      ...mod,
+      async deliver({ attribute, eventId, mayWrite, messageId, text }) {
+        await mayWrite?.()
+        const transcript = join(stateDirectory, "projects", "workspace", `${identity.id}.jsonl`)
+        await started.notifier.notification({
+          content: text,
+          eventId: attribute === undefined ? messageId : (eventId ?? messageId),
+          messageId,
+        })
+        if (attribute === undefined) return { row: crypto.randomUUID() }
+        const rows = (await readFile(transcript, "utf8")).trimEnd().split("\n")
+        await attribute(JSON.parse(rows.at(-1) ?? "{}").uuid)
+        return {}
+      },
+    }
     const started: ChannelSessionOptions = optionsOn(identity, stateDirectory, {
       client: recordingClient(registrations, {
         unregisterSession: async ({ sessionID }) => {
@@ -557,7 +582,6 @@ async function paneSendHarness(
           state,
           warn: () => undefined,
           effortPicked: () => undefined,
-          inbox: async (input) => (await started.notifier.notification(input)) ?? "taken",
           refreshSettings: () => undefined,
           session: claude,
         })
@@ -646,7 +670,6 @@ for (const first of ["Send", "card"] as const) {
     const firstWriteId = first === "Send" ? turnName(optionsOn, FIRST_SEND, firstEvent) : firstEvent
     const messageIds = first === "Send" ? [FIRST_SEND, SECOND_SEND] : [SECOND_SEND]
     const bothWrites = [firstWriteId, turnName(optionsOn, SECOND_SEND, "evt-second")]
-    const isAdmittedAtOnce = first === "Send" && optionsOn === optionsWithRecords
     try {
       const firstStoredAt = relayed(
         nats,
@@ -679,12 +702,7 @@ for (const first of ["Send", "card"] as const) {
           handled: messageIds.slice(0, i + 1).map((id) => handledAttemptKey(id, 1)),
         })),
       )
-      if (isAdmittedAtOnce) {
-        await waitFor(async () => writes.length === 2, "the second write behind the first")
-      }
-      expect(writes.map(({ eventId }) => eventId)).toEqual(
-        isAdmittedAtOnce ? bothWrites : [firstWriteId],
-      )
+      expect(writes.map(({ eventId }) => eventId)).toEqual([firstWriteId])
       expect(nats.repliesOn("_INBOX.1")).toEqual(["received"])
       expect(nats.repliesOn("_INBOX.2")).toEqual(["received"])
       expect(await shown()).toEqual([])
@@ -1354,8 +1372,12 @@ test("a /clear keeps queued Sends out of the new session before and after Dispat
       "evt-prepared",
       "evt-accepting",
     ])
-    expect(writes[2]?.content).toContain("Run the migration")
-    expect(writes[3]?.content).toContain("Run the migration")
+    expect(writes[2]?.content).toContain(
+      optionsOn === optionsWithRecords ? `stored ${FIRST_SEND}` : "Run the migration",
+    )
+    expect(writes[3]?.content).toContain(
+      optionsOn === optionsWithRecords ? `stored ${SECOND_SEND}` : "Run the migration",
+    )
     expect(replies).toEqual(expectedReplies)
     expect(accepts.map(({ messageId }) => messageId)).toEqual([FIRST_SEND, SECOND_SEND, newSend])
   } finally {
@@ -1408,10 +1430,14 @@ test("a returned Send's card names its Dispatch message, and no other card names
       ]),
     ).toEqual([
       ["evt-42", undefined, undefined],
-      ["evt-returned", FIRST_SEND, optionsOn === optionsWithRecords ? FIRST_SEND : undefined],
+      optionsOn === optionsWithRecords
+        ? ["evt-returned", undefined, FIRST_SEND]
+        : ["evt-returned", FIRST_SEND, undefined],
       ["evt-copy", undefined, undefined],
     ])
-    expect(writes[1]?.content).toContain("Run the migration")
+    expect(writes[1]?.content).toContain(
+      optionsOn === optionsWithRecords ? `stored ${FIRST_SEND}` : "Run the migration",
+    )
     expect(accepts.map(({ messageId }) => messageId)).toEqual([FIRST_SEND])
     expect(replies).toEqual([movedSendReply(FIRST_SEND, recipient)])
   } finally {
@@ -1783,7 +1809,7 @@ it("a Codex status line that waits behind a notice names the session that it was
   const identity = new SessionIdentity("ses_left", "/tmp")
   const delivery = createChannelDelivery({
     identity,
-    notifier: codexCardNotifier(async ({ content, status }, _, session) => {
+    notifier: codexCardNotifier(async ({ content, status }, session) => {
       if (status === true) lines.push({ content, session })
       else await noticeTaken.promise
     }),
@@ -3649,12 +3675,6 @@ it("a refused NATS seed leaves the listener tools on, opens no NATS connection, 
     listener?.stop(true)
     await stopBroker?.()
   }
-})
-
-// If this test fails because it is brittle, delete it.
-it("a Legion pane takes Aside and Send from the start and gains BTW when its mod connects", () => {
-  expect(sessionCapabilities({ pane: true, mod: false })).toEqual(["aside", "steer"])
-  expect(sessionCapabilities({ pane: true, mod: true })).toEqual(["aside", "steer", "btw"])
 })
 
 for (const outcome of ["taken", "stored", "failed"] as const) {

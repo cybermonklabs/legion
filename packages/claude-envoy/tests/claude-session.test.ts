@@ -2,13 +2,16 @@ import { expect, test } from "bun:test"
 import { mkdir, symlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { settled } from "@legion/test-fixtures/wait"
 import {
   claudeProjectDirectory,
   claudeSessionId,
   findClaudeTranscript,
+  waitForTranscript,
 } from "../src/claude-session"
 
 const temp = temporaryDirectories("claude-transcript-lookup-")
+const SESSION = "0b9c2f4e-2d3a-4c55-9a1e-6f7d8e9a0b1c"
 
 test("prefers an explicit Envoy session ID for controlled channel QA", () => {
   expect(
@@ -52,3 +55,48 @@ test("strict transcript lookup fails when projects itself is not a directory", a
     code: "ENOTDIR",
   })
 })
+
+test("the transcript wait answers the file Claude Code wrote under any project, and stops when aborted", async () => {
+  const configDir = temp()
+  const aborted = new AbortController()
+  const waiting = waitForTranscript(configDir, SESSION, aborted.signal, 5)
+  aborted.abort()
+  await expect(waiting).rejects.toThrow()
+  const file = join(configDir, "projects", "-work", `${SESSION}.jsonl`)
+  await mkdir(join(configDir, "projects", "-work"), { recursive: true })
+  await writeFile(file, "{}\n")
+  await mkdir(join(configDir, "projects", "-other"), { recursive: true })
+  await expect(waitForTranscript(configDir, SESSION, new AbortController().signal)).resolves.toBe(
+    file,
+  )
+})
+
+test.each(["project folder", "transcript"] as const)(
+  "the transcript wait follows a linked %s to the file Claude Code wrote",
+  async (linked) => {
+    const configDir = temp()
+    const elsewhere = join(configDir, "elsewhere")
+    const written = join(elsewhere, `${SESSION}.jsonl`)
+    await mkdir(elsewhere, { recursive: true })
+    await writeFile(written, "{}\n")
+    const project = join(configDir, "projects", "-work")
+    if (linked === "project folder") {
+      await mkdir(join(configDir, "projects"), { recursive: true })
+      await symlink(elsewhere, project)
+    } else {
+      await mkdir(project, { recursive: true })
+      await symlink(written, join(project, `${SESSION}.jsonl`))
+    }
+    const stop = new AbortController()
+    try {
+      expect(
+        await settled(
+          `the wait for the transcript behind the linked ${linked}`,
+          waitForTranscript(configDir, SESSION, stop.signal, 5),
+        ),
+      ).toBe(join(project, `${SESSION}.jsonl`))
+    } finally {
+      stop.abort()
+    }
+  },
+)

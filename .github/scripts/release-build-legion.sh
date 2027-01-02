@@ -11,9 +11,8 @@
 #   .github/scripts/release-build-legion.sh link <os>/<arch>
 #   .github/scripts/release-build-legion.sh linkd <os>/<arch>
 #
-# build: it reads five variables of the step's environment: $VERSION, the version this run
-# releases, $PI_LEGION_VERSION and $PI_ENVOY_VERSION, the plugin pair this binary links (carried from
-# plan_and_reserve's plan output), and $GITHUB_SHA and $GITHUB_WORKSPACE, which the runner sets. It writes out/ and
+# build: it reads three variables of the step's environment: $VERSION, the version this run
+# releases, and $GITHUB_SHA and $GITHUB_WORKSPACE, which the runner sets. It writes out/ and
 # assets/ of the checkout, and refuses a target that is not listed.
 #
 # list / listd: `go list <flag>...` in packages/daemon for the CLI commands or `./cmd/legiond`.
@@ -42,12 +41,12 @@ for_target() {
 release_commands=(./cmd/legion ./cmd/legion-harness ./cmd/legion-toolwrap)
 
 release_ldflags() {
-  printf '%s' "-X main.revision=$1 -X main.release=$2 -X main.piLegionVersion=$3 -X main.piEnvoyVersion=$4"
+  printf '%s' "-X main.revision=$1 -X main.release=$2"
 }
 
 daemon_ldflags() {
   local app=github.com/sjawhar/legion/daemon/internal/app
-  printf '%s' "-X $app.revision=$1 -X $app.release=$2 -X $app.piLegionVersion=$3 -X $app.piEnvoyVersion=$4"
+  printf '%s' "-X $app.revision=$1 -X $app.release=$2"
 }
 
 go_build() {
@@ -66,8 +65,8 @@ build() {
   if [[ $target == *$'\n'* ]] || ! grep -Fxq -- "$target" <<<"$list"; then
     refuse ".github/go-release-targets.json does not list the legion target ${target@Q}"
   fi
-  flags=$(release_ldflags "$GITHUB_SHA" "v$VERSION" "$PI_LEGION_VERSION" "$PI_ENVOY_VERSION")
-  daemon_flags=$(daemon_ldflags "$GITHUB_SHA" "v$VERSION" "$PI_LEGION_VERSION" "$PI_ENVOY_VERSION")
+  flags=$(release_ldflags "$GITHUB_SHA" "v$VERSION")
+  daemon_flags=$(daemon_ldflags "$GITHUB_SHA" "v$VERSION")
   dir="legion-${target%/*}-${target#*/}"
   mkdir -p "out/$dir" assets
   for command in "${release_commands[@]}"; do
@@ -101,10 +100,10 @@ case $1 in
     else
       [ $# -eq 0 ] || refuse "$mode takes a target alone"
       if [ "$mode" = link ]; then
-        flags=$(release_ldflags 0000000000000000000000000000000000000000 v0.0.0 0.0.0 0.0.0 v1:)
+        flags=$(release_ldflags 0000000000000000000000000000000000000000 v0.0.0 v1:)
         go_build "$target" "$flags" /dev/null ./cmd/legion
       else
-        flags=$(daemon_ldflags 0000000000000000000000000000000000000000 v0.0.0 0.0.0 0.0.0 v1:)
+        flags=$(daemon_ldflags 0000000000000000000000000000000000000000 v0.0.0 v1:)
         go_build "$target" "$flags" /dev/null ./cmd/legiond
       fi
     fi

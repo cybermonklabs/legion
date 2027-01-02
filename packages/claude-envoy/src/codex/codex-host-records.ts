@@ -101,7 +101,6 @@ export interface CodexHostRecords extends HostFileRecords {
   recordRun(
     identity: HandledIdentity,
     input: string,
-    clientId?: string,
     runId?: string,
   ): Promise<HostRead<CodexQueueRun>>
   recordRunOutcome(run: CodexQueueRun, outcome: CodexRunOutcome): Promise<HostWrite>
@@ -111,7 +110,6 @@ export interface CodexHostRecords extends HostFileRecords {
     thread: string,
     process: CodexHeldInput["process"],
     id?: string,
-    clientId?: string,
   ): Promise<HostRead<string>>
   openInputs(
     identity: HandledIdentity,
@@ -673,7 +671,7 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
         return unavailable(error)
       }
     },
-    async recordRun(identity, input, clientId, runId = randomUUID()) {
+    async recordRun(identity, input, runId = randomUUID()) {
       const isCurrent = ({ at }: CodexQueueRun): boolean => Date.now() - at < RUN_SAVE_MAX_MS
       for (;;) {
         const at = Date.now()
@@ -686,7 +684,6 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
           at,
           digest: inputDigest(input),
           outcome: "not-known",
-          ...(clientId === undefined ? {} : { clientId }),
         }
         const written = await records.append(binding, runRecords(binding, run, now()))
         if (written.kind !== "committed") return written
@@ -699,7 +696,7 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
       const isSaved = saved.kind === "found" && saved.value.outcome === outcome
       return records.append(binding, isSaved ? [] : runRecords(binding, { ...run, outcome }, now()))
     },
-    async recordHeld(identity, input, inThread, process, id = randomUUID(), clientId) {
+    async recordHeld(identity, input, inThread, process, id = randomUUID()) {
       const read = await records.read(binding)
       if (read.kind === "unavailable") return read
       if (read.kind === "found" && read.value.records.some(({ record }) => record?.id === id)) {
@@ -710,7 +707,6 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
         thread: inThread,
         digest: inputDigest(input),
         process,
-        ...(clientId === undefined ? {} : { clientId }),
       }
       const held = hostRecord(binding, "queued-input", payload, now(), id)
       const written = await records.append(binding, [held])

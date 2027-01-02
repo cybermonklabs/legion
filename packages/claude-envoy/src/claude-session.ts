@@ -1,6 +1,7 @@
 import type { Dirent } from "node:fs"
 import { readdir, stat } from "node:fs/promises"
 import { join, resolve } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 
 export interface ClaudeSessionEnvironment {
@@ -115,4 +116,23 @@ export async function findClaudeTranscript(
   }
   if (failure !== undefined) throw failure
   return undefined
+}
+
+type Delay = (ms: number, signal: AbortSignal) => Promise<void>
+
+const defaultDelay: Delay = (ms, signal) => delay(ms, undefined, { signal })
+
+export async function waitForTranscript(
+  configDir: string,
+  sessionID: string,
+  signal: AbortSignal,
+  pollMs = 100,
+  pause: Delay = defaultDelay,
+): Promise<string> {
+  for (;;) {
+    signal.throwIfAborted()
+    const file = await findClaudeTranscript(configDir, sessionID)
+    if (file !== undefined) return file
+    await pause(pollMs, signal)
+  }
 }

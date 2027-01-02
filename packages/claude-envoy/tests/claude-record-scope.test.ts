@@ -59,23 +59,6 @@ test("a session served under another id than its transcript's delivers without h
   }
 })
 
-test.each([
-  ["works without records", { inputUuid: false, correlatedAnswers: false }, false, undefined],
-  ["works without records", { inputUuid: true, correlatedAnswers: false }, false, undefined],
-  ["keeps its records", { inputUuid: true, correlatedAnswers: true }, false, "/config"],
-  ["keeps its records required", { inputUuid: false, correlatedAnswers: false }, true, "/config"],
-  ["keeps its records", undefined, false, "/config"],
-])(
-  "a pane %s where the bridge offers %j and the launcher saves the session: %p",
-  (_, offered, requiresKeeper, configDir) => {
-    const bridge = { capabilities: async () => offered ?? Promise.reject(new Error("no answer")) }
-    const session = { served: TRANSCRIPT, transcript: TRANSCRIPT, configDir: "/config" }
-    expect(sessionHostRecords({ ...session, requiresKeeper, bridge, offered })?.configDir).toBe(
-      configDir,
-    )
-  },
-)
-
 test("a session served under its transcript's id keeps host records", () => {
   expect(
     sessionHostRecords({

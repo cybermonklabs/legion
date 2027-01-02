@@ -65,7 +65,6 @@ interface Harness {
 
 interface HarnessOptions {
   readonly tagFor?: (row: string) => string | undefined
-  readonly isPane?: boolean
   readonly runsCommandRow?: (row: string) => boolean
   readonly runsUnreadPrompt?: (row: string) => boolean
   readonly appendedRow?: (row: string) => boolean
@@ -82,7 +81,6 @@ function harness(options: HarnessOptions = {}): Harness {
     transcriptSources: () => ({ kind: "none" }),
   })
   const stream = createClaudeAgentStream({
-    isPane: options.isPane === true,
     now,
     record: (subject, message, streaming, dispatchId) =>
       publisher.record(subject, message, streaming, dispatchId),
@@ -276,7 +274,7 @@ test("two prompts stamped in one millisecond keep separate slots", () => {
   expect(kept.every((message) => message.role === "user")).toBe(true)
 })
 
-test("an old non-pane prompt remains a person message", () => {
+test("a prompt of no known origin remains a person message", () => {
   const live = harness()
   live.feed(
     appendRow("prompt", [{ text: "An ordinary turn.", type: "text" }], { uuid: "old-prompt" }),
@@ -290,42 +288,8 @@ test("an old non-pane prompt remains a person message", () => {
   ])
 })
 
-test("a Legion pane shows a bridge task and a verified Send with the same words, live and on replay", () => {
-  const live = harness({
-    isPane: true,
-    tagFor: (row) => (row === "sent-native" ? "dispatch-sent" : undefined),
-  })
-  const words = "  Start **the task**.\r\nKeep [this] literal.  "
-  const blocks = [{ text: words, type: "text" }]
-  live.feed(
-    appendRow("prompt", blocks, { at: 1_001, uuid: "task-native" }),
-    appendRow("prompt", blocks, { at: 1_002, uuid: "sent-native" }),
-  )
-
-  const shown = live.published.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
-  expect(shown).toHaveLength(2)
-  expect(shown[0]).toMatchObject({
-    at: 1_001,
-    id: "e:task-native",
-    parts: [
-      { text: "Legion:", type: "text" },
-      { text: words, type: "text" },
-    ],
-  })
-  expect(shown[0]?.dispatchMessageId).toBeUndefined()
-  expect(shown[1]).toMatchObject({
-    at: 1_002,
-    dispatchMessageId: "dispatch-sent",
-    id: "u:sent-native",
-    parts: [{ text: words, type: "text" }],
-    role: "user",
-  })
-  expect(live.published.every((frame) => frame.v === 1)).toBe(true)
-  expect(messages(live.replay())).toEqual(shown)
-})
-
-test("terminal, composer, and plugin asUser prompts in a Legion pane remain person messages", () => {
-  const live = harness({ isPane: true })
+test("terminal, composer, and plugin asUser prompts remain person messages", () => {
+  const live = harness()
   const origins: ModAppendOrigin[] = [
     { kind: "user" },
     { kind: "composer" },
@@ -1155,32 +1119,6 @@ test.each(commandShapes)(
   150_000,
 )
 
-test("a pane's submitted prompt of a `!` command's output's shape shows under Legion with all of its words", () => {
-  const pane = harness({ isPane: true })
-  const words = "<bash-stdout>PROBE-BASH-OUT</bash-stdout><bash-stderr></bash-stderr>"
-  pane.feed(
-    appendRow("command", [{ text: words, type: "text" }], { submitted: true, uuid: "row-bridge" }),
-    bashRow(words, "row-bash-output"),
-  )
-
-  expect(messages(pane.replay()).map((message) => [message.id, message.parts])).toEqual([
-    [
-      "e:row-bridge",
-      [
-        { text: "Legion:", type: "text" },
-        { text: words, type: "text" },
-      ],
-    ],
-    [
-      "e:row-bash-output",
-      [
-        { text: "Claude Code bash output:", type: "text" },
-        { text: "PROBE-BASH-OUT", type: "text" },
-      ],
-    ],
-  ])
-})
-
 // If this test fails because it is brittle, delete it.
 test.each([
   [
@@ -1790,35 +1728,6 @@ test("a terminal rename keeps its command echo and the separate engine note's wo
   ])
 })
 
-test("a pane's seeded rename draws only Claude Code's output of it", () => {
-  const caveat =
-    "<local-command-caveat>The command below was run directly in Claude Code, not sent to you as a request, and its output goes straight to the user. It's recorded here as context for later messages.</local-command-caveat>"
-  const pane = harness({ isPane: true })
-  pane.feed(
-    appendRow("command", [{ text: caveat, type: "text" }], {
-      message: {
-        content: [{ text: caveat, type: "text" }],
-        isMeta: true,
-        role: "user",
-        type: "user",
-      },
-      origin: { kind: "unclassified" },
-      uuid: "row-pane-caveat",
-    }),
-    commandEcho("rename", "legion/INFRA-1026 worker", "row-pane-rename", {
-      kind: "unclassified",
-    }),
-    commandStdout("Session renamed to: legion/INFRA-1026 worker", "row-pane-stdout"),
-  )
-
-  expect(messages(pane.replay()).map((message) => [message.id, textOf(message)])).toEqual([
-    [
-      "e:row-pane-stdout",
-      "Claude Code command output:Session renamed to: legion/INFRA-1026 worker",
-    ],
-  ])
-})
-
 test("a notice-door picture shows its source, exact words, and an image placeholder, never bytes", () => {
   const live = harness()
   const words = "  See **this**.\r\nKeep this line.  "
@@ -1848,8 +1757,8 @@ test("a notice-door picture shows its source, exact words, and an image placehol
   expect(JSON.stringify(replay)).not.toContain(imageData)
 })
 
-test("an unclassified pane prompt with a direct inbox picture keeps its ordinary parts", () => {
-  const live = harness({ isPane: true })
+test("a prompt of no known origin with a picture keeps its ordinary parts", () => {
+  const live = harness()
   live.feed(
     appendRow(
       "prompt",
@@ -2610,8 +2519,8 @@ test("a reset forgets the conversation and the level the session was running at"
   expect(after.thinking).toEqual({ level: null, levels: CLAUDE_EFFORT_LEVELS })
 })
 
-test("a runtime notice in a pane's rows says it is a notice, live and in a replay, while words a peer, a channel or an unrecorded sender wrote carry no kind", () => {
-  const live = harness({ isPane: true })
+test("a runtime notice says it is a notice, live and in a replay, while words a peer, a channel or an unrecorded sender wrote carry no kind", () => {
+  const live = harness()
   const append = (
     uuid: string,
     door: Extract<ModEvent, { kind: "append" }>["door"],

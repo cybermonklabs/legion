@@ -1,7 +1,7 @@
 # lib/live-rig.sh
 
 The run a live proof on the daemon's rig (`startRig`, [`rig_live_test.go`](../../../../packages/daemon/internal/daemon/rig_live_test.go)) makes around its driver: the run [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh) makes, but with the Envoy listener release production pins, built from its own commit, the NATS grants production renders, and the panes' model the proof asks for.
-[`live-rig-smoke.sh`](../live-rig-smoke.md#live-rig-smokesh), [`message-refused-rig.sh`](../message-refused-rig.md#message-refused-rigsh), and [`goal-check-live.sh`](../goal-check-live.md) make it.
+[`goal-check-live.sh`](../goal-check-live.md) and [`issue-create-production-kind.sh`](../issue-create-production-kind.md) make it.
 It sources `lib/live-daemon-proof.sh`, for `begin`, `note`, `pass`, `refuse`, `fail`, `build_daemon_driver`, the two parts of its `prerequisites` that `live_daemon_proof` makes too (`require_test_pg_dsn` and `require_nats_server`), and `go_tests_passed`, which that file sources, and [`lib/process-tree.sh`](./process-tree.md#libprocess-treesh), for `marked_processes`, `stop_marked_processes` and `proc_describe`.
 
 ```sh
@@ -16,7 +16,7 @@ The caller sets `set -euo pipefail` and `root`, the checkout, and calls `live_ri
 | `LABEL` | the run's name in its last line: `live rig smoke` |
 | `SLUG` | the name of the run's own directories under `TMPDIR` (or `/tmp` when unset): `legion-e2e-SLUG.<pid>.*` for scratch and `legion-e2e-SLUG-evidence.*` for evidence when `EVIDENCE` is empty |
 | `PATTERN` | the driver's `-test.run`; the top-level test it names is the one `proof` reads |
-| `EVIDENCE` | the evidence directory the script's own variable names (`LIVE_RIG_SMOKE_EVIDENCE_DIR`), or empty for a fresh one; kept and printed, it holds `transcript.log`, the driver's `proof.log`, `model.txt`, `listener.txt` (both pins, the image, where each commit was fetched from and the binary's build information), `listener-build.log` (every fetch and build of `pinned-listener`), `work-removal.log` (each removal attempt), `grants.json`, and what the driver writes beside `daemon.log`: the daemon's log, the nats-server's `nats.log` and each pane's log under `panes/` |
+| `EVIDENCE` | the evidence directory the script's own variable names (`ISSUE_CREATE_PRODUCTION_EVIDENCE_DIR`), or empty for a fresh one; kept and printed, it holds `transcript.log`, the driver's `proof.log`, `model.txt`, `listener.txt` (both pins, the image, where each commit was fetched from and the binary's build information), `listener-build.log` (every fetch and build of `pinned-listener`), `work-removal.log` (each removal attempt), `grants.json`, and what the driver writes beside `daemon.log`: the daemon's log, the nats-server's `nats.log` and each pane's log under `panes/` |
 | `EXPECT` | `pass`, the default, holds that the driver exited 0 and printed the test's own `--- PASS` line; `fail` only that it ran the test |
 | `MODEL` | the model the proof's panes take their turns from, `standin`, `gateway` or `either`, the default (`live_rig_model`) |
 
@@ -70,5 +70,4 @@ That sweep runs with SIGHUP ignored, for the reason `live_rig_cleanup`'s comment
 
   prints the value `pinned.go` gives the constant NAME, read from its line of a const block.
 
-`live_rig_render_grants`, `yes` as this file sets it, is `no` for a caller that sets it after sourcing this file and before `live_rig_proof`, as `live-rig-smoke.sh --leave-out grants` does: `pinned-listener` then writes no `grants.json` and still names its path to the driver, which refuses it.
-Either way, `pinned-listener` first removes any `grants.json` an earlier run left in the evidence directory, and fails with `rm`'s reason where it cannot, so the driver reads this run's own or none.
+`pinned-listener` first removes any `grants.json` an earlier run left in the evidence directory, and fails with `rm`'s reason where it cannot, so the driver reads this run's own or none.

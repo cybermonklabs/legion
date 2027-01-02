@@ -601,16 +601,6 @@ func (r *rig) storedFor(session string) []storedMessage {
 	return stored
 }
 
-func (r *rig) roleNotices(token claim.Token, kind string) []rigNotice {
-	r.t.Helper()
-	holder, state, err := r.roleHolder(token)
-	if err != nil || holder == "" || state != notify.StateLive {
-		r.fails("role-holder", "the listener names no live holder of %s (holder %q, state %q, %v), so nothing it stored for the role can be read",
-			token, holder, state, err)
-	}
-	return r.noticesFor(holder, kind)
-}
-
 func (r *rig) noticesFor(session, kind string) []rigNotice {
 	var notices []rigNotice
 	for _, stored := range r.storedFor(session) {
@@ -631,36 +621,6 @@ func (r *rig) heldClaim(token claim.Token) (api.OperatorClaim, bool) {
 		}
 	}
 	return api.OperatorClaim{}, false
-}
-
-func (r *rig) markedProcesses() map[int]uint64 {
-	r.t.Helper()
-	run := os.Getenv(rigRunEnv)
-	if run == "" {
-		r.fails("run-mark", "%s is unset, so the run's processes carry no mark: scripts/e2e/lib/live-rig.sh sets it, and this driver runs under it", rigRunEnv)
-	}
-	library := filepath.Join(proofCheckoutRoot(r.t), "scripts", "e2e", "lib", "process-tree.sh")
-	read := exec.Command("bash", "-c", `. "$1" && marked_processes "$LEGION_E2E_RUN"`, "marked-processes", library)
-	var stderr strings.Builder
-	read.Stderr = &stderr
-	out, err := read.Output()
-	if err != nil {
-		r.fails("marked-processes", "marked_processes %s: %v\n%s", run, err, stderr.String())
-	}
-	marked := map[int]uint64{}
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) != 2 {
-			continue
-		}
-		pid, pidErr := strconv.Atoi(fields[0])
-		start, startErr := strconv.ParseUint(fields[1], 10, 64)
-		if pidErr != nil || startErr != nil {
-			r.fails("marked-processes", "marked_processes printed %q, which is no `PID START`", line)
-		}
-		marked[pid] = start
-	}
-	return marked
 }
 
 func (r *rig) step(name string, body func()) {

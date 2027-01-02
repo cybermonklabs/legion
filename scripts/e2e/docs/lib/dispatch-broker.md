@@ -20,4 +20,4 @@ A command the daemon runs that calls the real broker runs it first ([`lib/github
 
 The daemon's `legion.yaml` sets `dispatch_token_broker: true`.
 Under tmux it keeps `dispatch_token_file`, which is then the bearer of each Claude Code pane; each Oh My Pi pane trades a session of its own.
-[`claude-backend-tmux.sh`](../claude-backend-tmux.md#claude-backend-tmuxsh), [`lib/tmux-proof.sh`](./tmux-proof.md#libtmux-proofsh) and [`single-node-acceptance.sh`](../single-node-acceptance.md#single-node-acceptancesh) source it.
+[`lib/tmux-proof.sh`](./tmux-proof.md#libtmux-proofsh) and [`single-node-acceptance.sh`](../single-node-acceptance.md#single-node-acceptancesh) source it.

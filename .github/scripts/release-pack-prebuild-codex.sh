@@ -33,16 +33,11 @@ if [ -f "$claude_manifest" ]; then
     '.version = $v | .repository.url = $u'
 fi
 
-contract=$(bash "$isolated/scripts/daemon-contract.sh")
-stamp "$claude_manifest" --argjson contract "$contract" \
-  '.legion.daemonApiVersion = $contract'
-
 build_out="$staging/claude-build"
 (cd "$claude_dir" && bun scripts/build.ts --out "$build_out")
 
-rm -rf "$claude_dir/dist" "$claude_dir/legion"
+rm -rf "$claude_dir/dist"
 cp -r "$build_out/dist" "$claude_dir/dist"
-cp -r "$build_out/legion" "$claude_dir/legion"
 
 pack_from="$staging/pack-from"
 (cd "$claude_dir" && bun scripts/build.ts --codex-out "$pack_from" --dist dist)

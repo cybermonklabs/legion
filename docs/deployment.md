@@ -1506,7 +1506,7 @@ worker_backends:
 Each key is one of Legion's issue roles (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`) or `controller`.
 A role left out runs on Oh My Pi, and so does a controller that a person starts.
 Each value is `omp`, `claude`, or `codex`.
-The Kubernetes worker image carries the claude-envoy plugin and the pin from which the pod installs and verifies Claude Code at launch.
+The Kubernetes worker image carries the pin from which the pod installs and verifies Claude Code at launch.
 The loader refuses a role on a harness that cannot run it and names both.
 
 For a Claude Code role, the role's launcher runs the ACP adapter `claude-agent-acp`, with `CLAUDE_CODE_EXECUTABLE` set to `claude`.
@@ -1537,9 +1537,8 @@ makes the same refusals:
   build leaves the checkout's tracked files as they are, so its next `git pull` fast-forwards.
 
 A missing one refuses the boot, naming every gap in one line. The three are tmux's alone: a pod
-resolves nothing. Its bun and its claude-envoy root are the worker image's, at fixed paths
-(`/usr/local/bin/bun`, `/opt/legion/claude-envoy`), which the runtime treats as image-owned so no
-operator mount can hide them. Its `claude` is not the image's: the image carries Claude Code's pin,
+resolves nothing. Its bun is the worker image's, at the fixed path `/usr/local/bin/bun`,
+which the runtime treats as image-owned so no operator mount can hide it. Its `claude` is not the image's: the image carries Claude Code's pin,
 `/opt/legion/claude-code`, and no Claude Code, since its licence grants no redistribution and the
 image is public, so the pod's start script installs the pinned release at every launch into the
 generation's own directory on the issue's volume, holds it to the lockfile's integrity and the

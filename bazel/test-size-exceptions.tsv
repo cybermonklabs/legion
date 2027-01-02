@@ -1008,7 +1008,6 @@
 //packages/pi-legion:bun_test	medium	moderate	300
 //packages/pi-legion:bun_test_plugin	medium	moderate	300
 //packages/pi-shared:typecheck	small	moderate	-
-//scripts:child_adoption_test	medium	moderate	280
 //scripts:composed_workflows_test	medium	moderate	280
 //scripts:nats_callout_sessions_test	medium	moderate	120
 //scripts:stage1_skeleton_test	medium	moderate	-

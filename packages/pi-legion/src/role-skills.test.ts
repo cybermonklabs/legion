@@ -30,57 +30,24 @@ const DOGFOOD = path.join(
 );
 
 // If this test fails because it is brittle, delete it.
-test("each kind of session takes its role's row, and a session that is no role takes Legion's own skills alone", () => {
+test("a controller takes the controller's row, and any other session takes Legion's own skills alone", () => {
   expect(sessionSkills({ kind: "controller" })).toEqual({
     key: "controller",
     skills: roleSkills("controller"),
   });
-  expect(sessionSkills({ kind: "root-architect", tree: "ACME-1" })).toEqual({
-    key: "architect",
-    skills: roleSkills("architect"),
-  });
-  expect(
-    sessionSkills({ kind: "phase-worker", role: "architect", tree: "ACME-1", issue: "ACME-2" })
-  ).toEqual({ key: "architect", skills: roleSkills("architect") });
-  expect(
-    sessionSkills({ kind: "phase-worker", role: "tester", tree: "ACME-1", issue: "ACME-1" })
-  ).toEqual({ key: "tester", skills: roleSkills("tester") });
   const plain = sessionSkills({ kind: "not-legion" });
   expect(plain.key).toBe("session");
   expect(plain.skills.legion).toEqual(everyRowSkills().legion);
   for (const pkg of COMMUNITY_PACKAGES) expect(plain.skills[pkg]).toEqual([]);
 });
 
-test("a custom role takes its plan step type's row, or Legion's generic step skills alone", () => {
-  const worker = { kind: "phase-worker", role: "prober", tree: "ACME-1", issue: "ACME-2" } as const;
-  for (const [type, row] of [
-    ["planning", "planner"],
-    ["implementation", "implementer"],
-    ["testing", "tester"],
-    ["review", "reviewer"],
-  ] as const) {
-    const selected = sessionSkills({ ...worker, type });
-    expect(selected).toEqual({ key: row, skills: roleSkills(row) });
-    expect(selected.skills.superpowers).not.toContain("brainstorming");
-  }
-  for (const type of [undefined, "design", "security", "constructor"]) {
-    const selected = sessionSkills(type === undefined ? worker : { ...worker, type });
-    expect(selected.key).toBe("generic-step");
-    expect(selected.skills.legion).toEqual(roleSkills("implementer").legion);
-    for (const pkg of COMMUNITY_PACKAGES) expect(selected.skills[pkg]).toEqual([]);
-  }
-});
-
-test("a role's skill collection always contains its rebuilt row and is reused", () => {
+test("a row's skill collection always contains its rebuilt row and is reused", () => {
   const collections = new SkillCollections(PACKAGE_ROOT, path.join(work, "roles"));
-  const kind = { kind: "phase-worker", role: "tester", tree: "ACME-1", issue: "ACME-1" } as const;
   try {
-    const selected = sessionSkills(kind);
-    const collection = collections.collection(selected.key, selected.skills);
-    expect(readdirSync(collection).sort()).toEqual(
-      Object.values(roleSkills("tester")).flat().sort()
-    );
-    expect(collections.collection(selected.key, selected.skills)).toBe(collection);
+    const row = roleSkills("tester");
+    const collection = collections.collection("tester", row);
+    expect(readdirSync(collection).sort()).toEqual(Object.values(row).flat().sort());
+    expect(collections.collection("tester", row)).toBe(collection);
   } finally {
     collections.dispose();
   }

@@ -23,7 +23,7 @@ A trap that reads the status alone then prints PASS for a run that never reached
 So a run passes only when it also reached its end:
 the script calls `run_end` as the statement after its last check, nothing else sets the mark, and nothing but the shell's end runs after it.
 Past each `fi` of an `if` around it and each `else` branch, which does not run after it, the next line of code is none, the `)` that ends the subshell it runs in, or an `exit 0`.
-Or it is the closing brace of a function, and then every call of that function, in the script and in each script that sources it, stands alone on its line and is held to the same rule in its own shell, as `live_daemon_proof` and `busy-relaunch-delivery.sh`'s `negative_control` are.
+Or it is the closing brace of a function, and then every call of that function, in the script and in each script that sources it, stands alone on its line and is held to the same rule in its own shell, as `live_daemon_proof` is.
 A run a signal ends never reaches that statement, so the mark alone keeps it from passing.
 
 The lib sets no signal trap, and a script needs none for this rule.

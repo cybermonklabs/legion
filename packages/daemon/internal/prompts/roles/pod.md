@@ -66,7 +66,7 @@
 
 ### Working with Legion
 
-- **The current state first.** When a message says that a task waits for you, and on a relaunch or a wake, run `dispatch task start` before you act. It prints the text of your task each time you run it. Use the `Task instructions` section for the owner's task text. Read the issue's state with `dispatch read --issue <key>`.
+- **The current state first.** When a message says that a task waits for you, and on a relaunch, on a wake or after a compaction of your conversation, run `dispatch task start` before you act. It prints the text of your task each time you run it. Use the `Task instructions` section for the owner's task text. Read the issue's state with `dispatch read --issue <key>`.
 - **A session can outlive its task.** Finish the assignment with a report. The plan may reuse the same session on another task.
 - **Use the pull request in your brief.** For an input's pull request, read its repository, number and exact revision from the brief or Dispatch. A plain issue link does not assign a pull request to your task.
 - **Report your current attempt.** When the role instructions call for completion, report as the end of your task's text says. Keep check evidence with the results, repository reviews on GitHub and plans in `plan.md`.

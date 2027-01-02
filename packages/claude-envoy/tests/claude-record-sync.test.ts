@@ -25,7 +25,7 @@ test.each(
     const machine = await new Machine().create()
     const disk = faultyDisk(machine.stateDirectory)
     undo = await disk.obeyHere()
-    const claude = await claudeProcess("a terminal", machine)
+    const claude = await claudeProcess(machine)
     const raw = personMail()
     machine.dispatch.stores(raw)
     disk.breaks(

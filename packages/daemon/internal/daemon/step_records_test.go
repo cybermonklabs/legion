@@ -1,16 +1,13 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -547,74 +544,6 @@ func newHistoricalStepReader(t *testing.T) *stepRecordsRig {
 	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": cfg.Project, "title": "Older step records"}, http.StatusCreated, &created)
 	r.walkIssue = walkIssue{key: created.Key, title: "Older step records"}
 	return r
-}
-
-func (r *stepRecordsRig) heldRequest(c *stepClaimant, model, path string, body any) (int, []byte) {
-	t := r.t
-	t.Helper()
-	held := &heldAnswer{token: c.token, model: model, reached: make(chan struct{}), release: make(chan struct{})}
-	r.held.Store(held)
-	release := sync.OnceFunc(func() {
-		r.held.Store(nil)
-		close(held.release)
-	})
-	t.Cleanup(release)
-	c.model = model
-	c.answer()
-	select {
-	case <-held.reached:
-	case <-time.After(stepRecordsWait):
-		t.Fatalf("the feed of %s never came to the answer of %s within %s", c.token, model, stepRecordsWait)
-	}
-	encoded, err := json.Marshal(body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	replies, cancel := replyContext(t)
-	t.Cleanup(cancel)
-	request, err := http.NewRequestWithContext(replies, http.MethodPost, r.d.base+path, bytes.NewReader(encoded))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for len(r.waits) > 0 {
-		<-r.waits
-	}
-	type answer struct {
-		status int
-		body   []byte
-		err    error
-	}
-	answered := make(chan answer, 1)
-	go func() {
-		defer cancel()
-		response, err := r.d.client.Do(request)
-		if err != nil {
-			answered <- answer{err: err}
-			return
-		}
-		defer response.Body.Close()
-		read, err := io.ReadAll(response.Body)
-		answered <- answer{status: response.StatusCode, body: read, err: err}
-	}()
-	r.waited = false
-	deadline := time.After(stepRecordsWait)
-	for {
-		select {
-		case token := <-r.waits:
-			if token == c.token {
-				r.waited = true
-				release()
-			}
-		case got := <-answered:
-			release()
-			if got.err != nil {
-				t.Fatalf("POST %s: %v", path, got.err)
-			}
-			return got.status, got.body
-		case <-deadline:
-			t.Fatalf("POST %s for %s neither began its wait nor answered within %s", path, c.token, stepRecordsWait)
-		}
-	}
 }
 
 func (r *stepRecordsRig) seedChildInReviewing() (string, int) {

@@ -565,15 +565,15 @@ function writesRows(
   configDir: string,
 ): ChannelNotifier {
   return {
-    async notification(notification, deliveryKey) {
+    async notification(notification, checkRecipient) {
       const sessionId = identity.id
-      const outcome = (await notifier.notification(notification, deliveryKey)) ?? "taken"
+      const outcome = (await notifier.notification(notification, checkRecipient)) ?? "taken"
       if (outcome !== "taken" || notification.status === true) return outcome
       const project = join(configDir, "projects", "workspace")
       const row = {
         type: "user",
         sessionId,
-        uuid: notification.inputUuid ?? crypto.randomUUID(),
+        uuid: crypto.randomUUID(),
         message: { role: "user", content: notification.content },
       }
       const write = (async () => {

@@ -782,11 +782,6 @@ export function roleClaimMayLand(error: unknown): boolean {
   return mayHaveReachedListener(error);
 }
 
-export function lastAnswerOf(error: unknown): EnvoyApiError | undefined {
-  if (error instanceof Error && error.cause instanceof EnvoyApiError) return error.cause;
-  return error instanceof EnvoyApiError ? error : undefined;
-}
-
 type RetryEnd = "failed" | "was refused";
 
 function outlasting(earlier: unknown, retry: RetryEnd, error: unknown): unknown {

@@ -38,7 +38,6 @@ function foreignInterface(version: number, from: string): EnvoyPluginInterface {
     roleClaim: {
       instances: [],
       managedSessions: new Set(),
-      regained: undefined,
       controllerProcess: false,
     },
     injectedUserTurns: new Map(),
