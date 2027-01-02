@@ -93,8 +93,8 @@ func checkOutsideReplacementPredecessor(t *testing.T, kind string) {
 	}}
 	rig.sup.deps.Runtime = scope
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/api/v2/openapi" {
-			writeOutsideTaskTestJSON(t, w, json.RawMessage(`{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`))
+		if r.Method == http.MethodGet && r.URL.Path == "/api/internal/openapi" {
+			writeOutsideTaskTestJSON(t, w, json.RawMessage(`{"paths":{"/api/internal/issues/{key}/runs/{run}/reports":{"post":{}}}}`))
 			return
 		}
 		if r.Method == http.MethodPut && r.URL.Path == "/api/v2/issues/"+source.Issue+"/runs/"+first.ID+"/launches/1/execution" {
@@ -109,8 +109,8 @@ func checkOutsideReplacementPredecessor(t *testing.T, kind string) {
 			writeOutsideTaskTestJSON(t, w, struct{}{})
 			return
 		}
-		if r.Method != http.MethodPut || (r.URL.Path != "/api/v2/issues/"+source.Issue+"/runs/"+first.ID+"/launches/1" &&
-			r.URL.Path != "/api/v2/issues/"+source.Issue+"/runs/"+repair+"/launches/1") {
+		if r.Method != http.MethodPut || (r.URL.Path != "/api/internal/issues/"+source.Issue+"/runs/"+first.ID+"/launches/1" &&
+			r.URL.Path != "/api/internal/issues/"+source.Issue+"/runs/"+repair+"/launches/1") {
 			t.Errorf("unexpected Dispatch request: %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
 			return
@@ -466,15 +466,15 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 	rig.sup.deps.Runtime = scope
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
-		case "GET /api/v2/openapi":
-			writeOutsideTaskTestJSON(t, w, json.RawMessage(`{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`))
-		case "GET /api/v2/issues/LEGION-209/workflow":
+		case "GET /api/internal/openapi":
+			writeOutsideTaskTestJSON(t, w, json.RawMessage(`{"paths":{"/api/internal/issues/{key}/runs/{run}/reports":{"post":{}}}}`))
+		case "GET /api/internal/issues/LEGION-209/workflow":
 			body := teamJSON
 			if teamStopped.Load() {
 				body = strings.ReplaceAll(body, `"status":"in_progress"`, `"status":"backlog"`)
 			}
 			_, _ = fmt.Fprint(w, body)
-		case "GET /api/v2/issues/LEGION-210/workflow":
+		case "GET /api/internal/issues/LEGION-210/workflow":
 			current := source
 			current.Tasks = append([]dispatch.WorkflowTaskSlot{}, source.Tasks...)
 			if sourceFolded.Load() {
@@ -489,7 +489,7 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 				current.Tasks[0].ClosedAt, current.Tasks[0].ReleaseID = &endedAt, *id
 			}
 			writeOutsideTaskTestJSON(t, w, current)
-		case "PUT /api/v2/issues/LEGION-210/runs/" + attemptID + "/launches/1":
+		case "PUT /api/internal/issues/LEGION-210/runs/" + attemptID + "/launches/1":
 			if r.URL.RawQuery != "report_write_route=reports" {
 				t.Errorf("outside launch confirmation did not request the durable report binding: %s", r.URL)
 				w.WriteHeader(http.StatusBadRequest)
@@ -554,7 +554,7 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 			}
 			opened.Add(1)
 			writeOutsideTaskTestJSON(t, w, dispatch.TaskRelease{Task: "build", ReleaseID: *id})
-		case "POST /api/v2/issues/LEGION-210/tasks/build/take":
+		case "POST /api/internal/issues/LEGION-210/tasks/build/take":
 			var request dispatch.TaskTake
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil ||
 				request.TeamIssue != otherIssue || request.TeamRun != otherRun || request.ReadinessRevision != 7 {
@@ -1170,7 +1170,7 @@ func TestOutsideRosterGrantRetainsItsExactReleaseStateAcrossRestart(t *testing.T
 			writeOutsideTaskTestJSON(t, w, struct {
 				Grants []dispatch.OutsideTaskGrant `json:"grants"`
 			}{Grants: []dispatch.OutsideTaskGrant{standing}})
-		case "GET /api/v2/issues/" + take.Issue + "/workflow":
+		case "GET /api/internal/issues/" + take.Issue + "/workflow":
 			reads.Add(1)
 			http.Error(w, "source issue is private", http.StatusNotFound)
 		default:

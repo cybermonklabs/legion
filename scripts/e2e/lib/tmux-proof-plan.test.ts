@@ -85,7 +85,7 @@ function planWorkflow(status: number, body: string, issueReads: boolean) {
 work=/nonexistent
 dispatch_url() { printf 'http://127.0.0.1:1'; }
 curl() {
-  [ "\${*: -1}" = "http://127.0.0.1:1/api/v2/issues/MT1-4/workflow" ] || { echo "stub curl: unexpected call: $*" >&2; return 64; }
+  [ "\${*: -1}" = "http://127.0.0.1:1/api/internal/issues/MT1-4/workflow" ] || { echo "stub curl: unexpected call: $*" >&2; return 64; }
   printf '%s\\n%s' "$WORKFLOW_BODY" "$WORKFLOW_STATUS"
 }
 dispatch_get_v2() { [ "$1" = issues/MT1-4 ] && [ "$ISSUE_READS" = yes ] && echo '{"key":"MT1-4"}'; }
@@ -118,7 +118,7 @@ for (const [status, issueReads, why] of [
     expect(read.status).not.toBe(0);
     expect(read.out).toBe("");
     expect(read.err).toContain(
-      `GET /api/v2/issues/MT1-4/workflow answered ${status}: {"error":"x"}`
+      `GET /api/internal/issues/MT1-4/workflow answered ${status}: {"error":"x"}`
     );
   });
 }

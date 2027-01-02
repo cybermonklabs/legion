@@ -208,7 +208,7 @@ func TestAnImportedStartPointUsesTheNativeTaskRead(t *testing.T) {
 func nativeCorePointReader(t *testing.T, w *workflowRuntime, issue string, unavailable *atomic.Bool, observed chan<- dispatch.WorkflowSnapshot) {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method != http.MethodGet || req.URL.Path != "/api/v2/issues/"+issue+"/workflow" {
+		if req.Method != http.MethodGet || req.URL.Path != "/api/internal/issues/"+issue+"/workflow" {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}

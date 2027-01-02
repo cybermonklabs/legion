@@ -235,7 +235,7 @@ func TestTaskStartDoesNotWaitOnTheLegacyProjectBarrier(t *testing.T) {
 				"tasks": []any{task}, "attempts": attempts, "failure_rounds": []any{}, "checks": []any{},
 				"pull_requests": []any{}, "defects": []any{}, "ci_failures": []any{},
 			}
-		case req.Method == http.MethodPost && req.URL.Path == path+"/tasks/"+block+"/take":
+		case req.Method == http.MethodPost && req.URL.Path == internalPath(path)+"/tasks/"+block+"/take":
 			var take struct {
 				Team      string `json:"team_run"`
 				Request   string `json:"request_id"`
@@ -255,7 +255,7 @@ func TestTaskStartDoesNotWaitOnTheLegacyProjectBarrier(t *testing.T) {
 			}
 			team = take.Team
 			answer = map[string]any{"task": block, "attempt": run, "team_run": team}
-		case req.Method == http.MethodPut && req.URL.Path == path+"/runs/"+run+"/launches/1" && team != "":
+		case req.Method == http.MethodPut && req.URL.Path == internalPath(path)+"/runs/"+run+"/launches/1" && team != "":
 			answer = report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &report.Placement{
 				Workspace: "issue", PlaceKey: issue, Repository: liveRepo, Revision: head,
 			}}
@@ -318,7 +318,7 @@ func cutoverBoard(r *busRig, serve func(http.ResponseWriter, *http.Request) bool
 }
 
 func cutoverSnapshot(req *http.Request, issue string) bool {
-	return req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+issue+"/workflow"
+	return req.Method == http.MethodGet && req.URL.Path == "/api/internal/issues/"+issue+"/workflow"
 }
 
 func cutoverReads(req *http.Request, event busEvent) bool {

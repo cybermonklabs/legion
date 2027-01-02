@@ -51,7 +51,7 @@ func TestTheGoalStateRefusalNamesItsCauseBesideTheErrorTheGoalReaderMatches(t *t
 	t.Parallel()
 	const imported = ", an issue imported into Dispatch's task workflow"
 	const readFailed = "read the selected goal plan of " + goalViewIssue + ": "
-	const workflowRead = "GET /api/v2/issues/" + goalViewIssue + "/workflow: "
+	const workflowRead = "GET /api/internal/issues/" + goalViewIssue + "/workflow: "
 	taskless := make(map[string]goalViewTasklessAnswer)
 	for _, tc := range goalViewTasklessAnswers() {
 		taskless[tc.name] = tc
