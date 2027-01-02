@@ -73,6 +73,7 @@ export interface MapEntry {
 }
 
 export interface AssembledTree {
+  readonly prefix: string;
   readonly rows: ReadonlyMap<string, TreeRow>;
   readonly roots: readonly string[];
   readonly order: readonly string[];
@@ -249,7 +250,7 @@ export function assembleTree(
     }
   };
   walk(roots, 0);
-  return { byAddress, order, roots, rows };
+  return { byAddress, order, prefix: look.prefix, roots, rows };
 }
 
 export function visibleRows(tree: AssembledTree, folded: ReadonlySet<string>): readonly string[] {
