@@ -478,39 +478,80 @@ bun_test(
     tags = ["x86_64"],
 )
 
-bun_test(
-    name = "bun_test_replay",
-    size = "small",
-    srcs = _REPLAY_TESTS,
-    before = _LANES_BEFORE + "\n",
-    bun_args = ["--parallel=4"] + _REPLAY_TESTS,
-    data = [label for label in _RIG_DATA if label not in [
-        "scripts/skill-scenarios/rig.sh",
-        "//:.omp-pin",
-        "//packages/daemon:docker/worker.Dockerfile",
-        "//packages/envoy/internal/dispatch/pmdoc:reads_pi_legion",
-        "//scripts/e2e/lib:all_files",
-    ]] + [
-        ":repository_parser_docs_sources",
-        ":repository_parsers",
-        ":served_parsers",
+_REPLAY_ROWS = {
+    "edits": [
+        "a.build.without.the.rule",
+        "a.delete.",
+        "a.replace.",
+        "a.retype.",
+        "an.edit",
     ],
-    deadline = 60,
-    env = {
-        "BUN_RUNNER_RUNFILE_ONLY_SKILL_SCENARIOS_REPOSITORY_PARSERS": "$(rlocationpath :repository_parsers)",
-        "BUN_RUNNER_RUNFILE_ONLY_SKILL_SCENARIOS_SERVED_PARSERS": "$(rlocationpath :served_parsers)",
-        "SKILL_SCENARIOS_REPOSITORY_PARSERS": "$(rlocationpath :repository_parsers)",
-        "SKILL_SCENARIOS_SERVED_PARSERS": "$(rlocationpath :served_parsers)",
-    },
-    git_index = "objects",
-    overlay = API_GENERATED,
-    script = None,
-    tags = [
-        "block-network",
-        "cpu:4",
-        "x86_64",
+    "uploads": [
+        "stored.upload.lines.keep",
+        "the.stand-in.answers.a.Markdown.round.trip",
     ],
-)
+    "writes": [
+        "the.same.writes.are.answered",
+        "a.read.of.what.the.run.wrote",
+        "a.write.on.a.document.no.captured.read",
+    ],
+}
+
+_REPLAY_NAMED_ROWS = [row for rows in _REPLAY_ROWS.values() for row in rows]
+
+[
+    fail("_REPLAY_ROWS: %s and %s can both match the start of one row, which would then run in two parts" % (row, other))
+    for index, row in enumerate(_REPLAY_NAMED_ROWS)
+    for other in _REPLAY_NAMED_ROWS[index + 1:]
+    if all([a == b or a == "." or b == "." for a, b in zip(
+        row.elems(),
+        other.elems(),
+    )])
+]
+
+_REPLAY_PARTS = {
+    part: "^(" + "|".join(rows) + ")"
+    for part, rows in _REPLAY_ROWS.items()
+} | {"rest": "^(?!" + "|".join(_REPLAY_NAMED_ROWS) + ")"}
+
+[
+    bun_test(
+        name = "bun_test_replay_" + part,
+        size = "small",
+        srcs = _REPLAY_TESTS,
+        before = _LANES_BEFORE + "\n",
+        bun_args = [
+            "--timeout=60000",
+            "--test-name-pattern=" + pattern,
+        ] + _REPLAY_TESTS,
+        data = [label for label in _RIG_DATA if label not in [
+            "scripts/skill-scenarios/rig.sh",
+            "//:.omp-pin",
+            "//packages/daemon:docker/worker.Dockerfile",
+            "//packages/envoy/internal/dispatch/pmdoc:reads_pi_legion",
+            "//scripts/e2e/lib:all_files",
+        ]] + [
+            ":repository_parser_docs_sources",
+            ":repository_parsers",
+            ":served_parsers",
+        ],
+        deadline = 60,
+        env = {
+            "BUN_RUNNER_RUNFILE_ONLY_SKILL_SCENARIOS_REPOSITORY_PARSERS": "$(rlocationpath :repository_parsers)",
+            "BUN_RUNNER_RUNFILE_ONLY_SKILL_SCENARIOS_SERVED_PARSERS": "$(rlocationpath :served_parsers)",
+            "SKILL_SCENARIOS_REPOSITORY_PARSERS": "$(rlocationpath :repository_parsers)",
+            "SKILL_SCENARIOS_SERVED_PARSERS": "$(rlocationpath :served_parsers)",
+        },
+        git_index = "objects",
+        overlay = API_GENERATED,
+        script = None,
+        tags = [
+            "block-network",
+            "x86_64",
+        ],
+    )
+    for part, pattern in _REPLAY_PARTS.items()
+]
 
 bun_test(
     name = "bun_test_visible_world",
