@@ -959,23 +959,33 @@ func (s *Store) BindTaskProcessSeen(ctx context.Context, saved SavedTaskLaunch, 
 	return s.bindTaskProcess(ctx, saved, generation, seen, nil)
 }
 
+// BindTaskProcessAt binds the launch to the process loc names, the run of a launcher in a pod or an
+// actor, at that run's generation.
 func (s *Store) BindTaskProcessAt(ctx context.Context, saved SavedTaskLaunch, loc runtime.Locator) error {
-	if err := loc.Validate(); err != nil || loc.Claim != saved.Claim || loc.Sandbox == nil {
+	generation, launched := loc.LauncherGeneration()
+	if err := loc.Validate(); err != nil || loc.Claim != saved.Claim || !launched {
 		return ErrTaskCustodyChanged
 	}
-	return s.bindTaskProcess(ctx, saved, loc.Sandbox.Generation, &loc, nil)
+	return s.bindTaskProcess(ctx, saved, generation, &loc, nil)
 }
 
+// BindPreparedTaskPod binds the launch to the generation of the launcher's run that loc names, in a
+// pod or an actor, and keeps loc as the start prepared there until the claim records its process.
 func (s *Store) BindPreparedTaskPod(ctx context.Context, saved SavedTaskLaunch, loc runtime.Locator) error {
-	if err := loc.Validate(); err != nil || loc.Claim != saved.Claim || loc.Runtime != runtime.RuntimeSandbox || loc.OutsideTask {
+	generation, launched := loc.LauncherGeneration()
+	if err := loc.Validate(); err != nil || loc.Claim != saved.Claim || !launched || loc.OutsideTask {
 		return ErrTaskCustodyChanged
 	}
-	return s.bindTaskProcess(ctx, saved, loc.Sandbox.Generation, nil, &loc)
+	return s.bindTaskProcess(ctx, saved, generation, nil, &loc)
 }
 
 func (s *Store) RestorePreparedTaskBinding(ctx context.Context, saved SavedTaskLaunch) error {
 	pod := saved.PreparedPod
-	if pod == nil || pod.Runtime != runtime.RuntimeSandbox || pod.OutsideTask || pod.Claim != saved.Claim || pod.Validate() != nil {
+	if pod == nil || pod.OutsideTask || pod.Claim != saved.Claim || pod.Validate() != nil {
+		return ErrTaskCustodyChanged
+	}
+	generation, launched := pod.LauncherGeneration()
+	if !launched {
 		return ErrTaskCustodyChanged
 	}
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -989,7 +999,7 @@ func (s *Store) RestorePreparedTaskBinding(ctx context.Context, saved SavedTaskL
 			  and team.issue = c.issue and team.team_run = l.team_run
 			  and l.process_generation = 0 and l.prepared_pod = $4::jsonb
 			  and l.process_locator is null and l.ended_at is null`,
-			saved.BindingID, saved.Claim, pod.Sandbox.Generation, pod)
+			saved.BindingID, saved.Claim, generation, pod)
 		if err == nil && tag.RowsAffected() != 1 {
 			return ErrTaskCustodyChanged
 		}
@@ -1108,8 +1118,9 @@ func (s *Store) MarkTaskRecoveryNotice(ctx context.Context, saved SavedTaskLaunc
 			       and prior.process_locator->>'incarnation' = c.process_ended_incarnation
 			       and (prior.process_generation = c.generation
 			            or (prior.process_generation = 0 and prior.session = '' and prior.recovery_notice = $8
-			                and c.locator->>'runtime' = 'sandbox' and c.locator->>'claim' = c.token
-			                and c.locator#>'{sandbox,generation}' = to_jsonb(c.generation)
+			                and c.locator->>'claim' = c.token
+			                and (c.locator->>'runtime' = 'sandbox' and c.locator#>'{sandbox,generation}' = to_jsonb(c.generation)
+			                     or c.locator->>'runtime' = 'actors' and c.locator#>'{actor,roleGeneration}' = to_jsonb(c.generation))
 			                and c.ended_work->>'death' = $9 and c.ended_work->'generation' = to_jsonb(c.generation)))
 			       or prior.recovery_notice = $8 and prior.ended_at is not null and prior.process_generation = 0
 			       and prior.process_locator is null and prior.session = '')
@@ -1308,10 +1319,11 @@ func recordOutsideTaskScopeEnd(ctx context.Context, tx pgx.Tx, saved SavedTaskLa
 
 func (s *Store) RecordPreparedTaskExit(ctx context.Context, saved SavedTaskLaunch, observed runtime.Observation) error {
 	prepared, loc := saved.PreparedPod, observed.Locator
+	generation, launched := loc.LauncherGeneration()
 	if observed.Kind != runtime.Gone || observed.Displaced || observed.At.IsZero() || loc.OutsideTask ||
-		prepared == nil || prepared.OutsideTask || prepared.Sandbox == nil || loc.Sandbox == nil ||
+		prepared == nil || prepared.OutsideTask || !launched ||
 		loc.Claim != saved.Claim || prepared.Claim != saved.Claim || loc.Incarnation != prepared.Incarnation ||
-		*loc.Sandbox != *prepared.Sandbox || loc.Sandbox.Generation != saved.ProcessGeneration {
+		!loc.SameLauncherRun(*prepared) || generation != saved.ProcessGeneration {
 		return ErrTaskCustodyChanged
 	}
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -1365,8 +1377,9 @@ func (s *Store) recordObservedTaskExit(ctx context.Context, saved SavedTaskLaunc
 		return ErrTaskCustodyChanged
 	}
 	checkoutMismatch := observed.Cause.Kind == runtime.DeathMissingCheckout
-	if checkoutMismatch && (observed.Kind != runtime.Gone || observed.Displaced || observed.Locator.Sandbox == nil ||
-		observed.Locator.Sandbox.Generation != saved.ProcessGeneration || !reflect.DeepEqual(&observed.Locator, saved.ProcessLocator)) {
+	generation, launched := observed.Locator.LauncherGeneration()
+	if checkoutMismatch && (observed.Kind != runtime.Gone || observed.Displaced || !launched ||
+		generation != saved.ProcessGeneration || !reflect.DeepEqual(&observed.Locator, saved.ProcessLocator)) {
 		return ErrTaskCustodyChanged
 	}
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {

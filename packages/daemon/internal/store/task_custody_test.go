@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -906,6 +907,197 @@ func TestTheImportsLaunchOfAClaimTheReleaseBeforeFailedIsKnownOnlyUntilItMoves(t
 			imported, err := st.ImportedLaunchOfAFailedClaim(ctx, saved)
 			if err != nil || imported != tc.imported {
 				t.Fatalf("the launch %+v is the import's launch of a claim the release before failed = %t, %v; want %t", saved.TaskLaunch, imported, err, tc.imported)
+			}
+		})
+	}
+}
+
+// taskRunAt is the locator of a task's process in a launcher's run at generation: in the pod name of
+// the Agent Sandbox runtime, or in the Agent Substrate actor name. Two names share one UID, so the
+// run in the other one has the same incarnation.
+func taskRunAt(place string, token claim.Token, name string, generation uint64) runtime.Locator {
+	if place == runtime.RuntimeActors {
+		const uid = "7f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c"
+		return runtime.Locator{Runtime: runtime.RuntimeActors, Claim: token, Incarnation: runtime.ActorIncarnation(uid, generation),
+			Actor: &runtime.ActorLocator{Atespace: "legion", Name: name, UID: uid, Role: claim.RoleImplementer, RoleGeneration: generation}}
+	}
+	const uid = "2b3c4d5e-6f70-4812-9a3b-4c5d6e7f8091"
+	return runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: token, Incarnation: runtime.SandboxIncarnation(uid, generation),
+		Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: name, PodUID: uid, Container: runtime.IssuePodContainer, Generation: generation}}
+}
+
+// paneWithLauncher names a pane whose launcher runs generation: no pod's or actor's run.
+func paneWithLauncher(token claim.Token, generation uint64) runtime.Locator {
+	return runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "31001:900001",
+		Tmux: &runtime.TmuxLocator{Window: "@3", Pane: "%41", Generation: generation}}
+}
+
+// reserveFirstTaskLaunch takes the task work for worker, which launches at its generation, and
+// reserves the task's first launch.
+func reserveFirstTaskLaunch(t *testing.T, st *Store, worker supervise.Claim) SavedTaskLaunch {
+	t.Helper()
+	ctx := t.Context()
+	seedTaskCustodyIssue(t, st)
+	worker.State, worker.Locator = supervise.StateLaunching, nil
+	if _, err := st.PutClaim(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	take, err := st.ReserveTaskTake(ctx, worker.Issue, "work", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt := uuid.NewString()
+	if err := st.RecordTaskTake(ctx, take, attempt); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: worker.Issue, Task: take.Task, Attempt: attempt, Launch: 1}, take.TeamRun, worker.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return saved
+}
+
+// A task start prepared in an actor binds its launch to that start, keeps the binding after the
+// release before cleared its generation, and takes the end of that start, as a start prepared in a
+// pod does: the daemon binds a task's start in either runtime with BindPreparedTaskPod
+// (daemon/task_start.go), and its boot restores and ends it (daemon/boot_relaunch.go). A pane names no
+// launcher's run, so it binds nothing, and the end of the same generation in another pod or actor ends
+// nothing. The pod is the control: the actor case fails where a check takes only a pod's locator.
+func TestAStartPreparedInAnActorBindsRestoresAndEndsAsOneInAPod(t *testing.T) {
+	t.Parallel()
+	for _, place := range []string{runtime.RuntimeSandbox, runtime.RuntimeActors} {
+		t.Run(place, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			ctx := t.Context()
+			worker := tmuxClaim("legion-legion-legion-209-implementer")
+			saved := reserveFirstTaskLaunch(t, st, worker)
+			loc := taskRunAt(place, worker.Token, "legion-209", worker.Generation)
+			if err := loc.Validate(); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.BindPreparedTaskPod(ctx, saved, paneWithLauncher(worker.Token, worker.Generation)); !errors.Is(err, ErrTaskCustodyChanged) {
+				t.Fatalf("a start prepared in a pane bound its launch (%v), want ErrTaskCustodyChanged: a pane is no launcher's run", err)
+			}
+			if err := st.BindPreparedTaskPod(ctx, saved, loc); err != nil {
+				t.Fatalf("bind the start prepared in %s: %v", loc.Label(), err)
+			}
+			bound, err := st.ReadTaskLaunch(ctx, saved.TaskLaunch, saved.TeamRun)
+			if err != nil || bound.ProcessGeneration != worker.Generation || bound.ProcessLocator != nil || !reflect.DeepEqual(bound.PreparedPod, &loc) {
+				t.Fatalf("the start prepared in %s left the launch %+v (%v), want it bound at generation %d to that start", loc.Label(), bound, err, worker.Generation)
+			}
+
+			// The release before ended a start that it bound and did not record: it queued the claim at
+			// that generation, cleared the launch's generation and kept its prepared start.
+			worker.State, worker.Locator = supervise.StateQueued, nil
+			if _, err := st.PutClaim(ctx, worker); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.Pool().Exec(ctx, `update task_agent_launches set process_generation = 0 where binding_id = $1::uuid`, saved.BindingID); err != nil {
+				t.Fatal(err)
+			}
+			released, err := st.ReadTaskLaunch(ctx, saved.TaskLaunch, saved.TeamRun)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.RestorePreparedTaskBinding(ctx, released); err != nil {
+				t.Fatalf("restore the binding of the start prepared in %s: %v", loc.Label(), err)
+			}
+			restored, err := st.ReadTaskLaunch(ctx, saved.TaskLaunch, saved.TeamRun)
+			if err != nil || restored.ProcessGeneration != worker.Generation || !reflect.DeepEqual(restored.PreparedPod, &loc) {
+				t.Fatalf("the restored launch = %+v (%v), want generation %d and the start prepared in %s", restored, err, worker.Generation, loc.Label())
+			}
+
+			exited := runtime.Observation{Kind: runtime.Gone, Locator: loc, At: at(7)}
+			elsewhere := exited
+			elsewhere.Locator = taskRunAt(place, worker.Token, "legion-210", worker.Generation)
+			if err := st.RecordPreparedTaskExit(ctx, restored, elsewhere); !errors.Is(err, ErrTaskCustodyChanged) {
+				t.Fatalf("the end of generation %d in %s ended the start prepared in %s (%v), want ErrTaskCustodyChanged",
+					worker.Generation, elsewhere.Locator.Label(), loc.Label(), err)
+			}
+			if err := st.RecordPreparedTaskExit(ctx, restored, exited); err != nil {
+				t.Fatalf("record the end of the start prepared in %s: %v", loc.Label(), err)
+			}
+			ended, err := st.ReadTaskLaunch(ctx, saved.TaskLaunch, saved.TeamRun)
+			if err != nil || ended.EndedAt == nil || !ended.EndedAt.Equal(exited.At) || ended.ProcessGeneration != worker.Generation ||
+				!reflect.DeepEqual(ended.ProcessLocator, &loc) || ended.PreparedPod != nil {
+				t.Fatalf("the ended launch = %+v (%v), want it ended at %s with the process in %s and no prepared start", ended, err, exited.At, loc.Label())
+			}
+		})
+	}
+}
+
+// A task process in an actor whose launcher could not prepare its checkout ends its launch with no
+// process, and the next launch takes the claim's recovery notice, as a process in a pod does: the actor
+// runtime reports that end as runtime.DeathMissingCheckout (actors.Runtime.evaluate), and the daemon
+// records it (daemon/task_start_left.go) and marks the notice (daemon/task_start.go). The process binds
+// at its run with BindTaskProcessAt, as a task in the slot of another issue's pod or actor does. A pane
+// binds nothing, the same end observed in another pod or actor ends nothing, and a notice the claim does
+// not hold marks nothing. The pod is the control.
+func TestAnActorTaskProcessThatLostItsCheckoutPassesItsRecoveryNoticeOnAsInAPod(t *testing.T) {
+	t.Parallel()
+	for _, place := range []string{runtime.RuntimeSandbox, runtime.RuntimeActors} {
+		t.Run(place, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			ctx := t.Context()
+			worker := tmuxClaim("legion-legion-legion-209-implementer")
+			first := reserveFirstTaskLaunch(t, st, worker)
+			loc := taskRunAt(place, worker.Token, "legion-209", worker.Generation)
+			if err := st.BindTaskProcessAt(ctx, first, paneWithLauncher(worker.Token, worker.Generation)); !errors.Is(err, ErrTaskCustodyChanged) {
+				t.Fatalf("a process in a pane bound its launch at its run (%v), want ErrTaskCustodyChanged: a pane is no launcher's run", err)
+			}
+			if err := st.BindTaskProcessAt(ctx, first, loc); err != nil {
+				t.Fatalf("bind the process in %s: %v", loc.Label(), err)
+			}
+			const notice = "outbox:recover-legion-209"
+			if _, err := st.Pool().Exec(ctx, `update task_agent_launches set recovery_notice = $2 where binding_id = $1::uuid`, first.BindingID, notice); err != nil {
+				t.Fatal(err)
+			}
+			worker.State, worker.Locator = supervise.StateQueued, &loc
+			worker.ProcessEnded = supervise.EndedProcess{At: at(6), Generation: worker.Generation, Incarnation: loc.Incarnation}
+			worker.EndedWork = supervise.EndedWork{At: at(6), Cause: "launch_failed", Death: runtime.DeathMissingCheckout, Generation: worker.Generation}
+			if _, err := st.PutClaim(ctx, worker); err != nil {
+				t.Fatal(err)
+			}
+			bound, err := st.ReadTaskLaunch(ctx, first.TaskLaunch, first.TeamRun)
+			if err != nil || bound.ProcessGeneration != worker.Generation || !reflect.DeepEqual(bound.ProcessLocator, &loc) || bound.RecoveryNotice != notice {
+				t.Fatalf("the launch bound in %s = %+v (%v), want generation %d, that process and the notice %s", loc.Label(), bound, err, worker.Generation, notice)
+			}
+
+			lost := runtime.Observation{Kind: runtime.Gone, Locator: loc, At: at(6), Cause: runtime.DeathCause{Kind: runtime.DeathMissingCheckout}}
+			elsewhere := lost
+			elsewhere.Locator = taskRunAt(place, worker.Token, "legion-210", worker.Generation)
+			if err := st.RecordObservedTaskExit(ctx, bound, elsewhere); !errors.Is(err, ErrTaskCustodyChanged) {
+				t.Fatalf("the checkout end in %s ended the launch in %s (%v), want ErrTaskCustodyChanged", elsewhere.Locator.Label(), loc.Label(), err)
+			}
+			if err := st.RecordObservedTaskExit(ctx, bound, lost); err != nil {
+				t.Fatalf("record the checkout end of the process in %s: %v", loc.Label(), err)
+			}
+			ended, err := st.ReadTaskLaunch(ctx, first.TaskLaunch, first.TeamRun)
+			if err != nil || ended.EndedAt == nil || !ended.EndedAt.Equal(lost.At) || ended.ProcessGeneration != 0 || !reflect.DeepEqual(ended.ProcessLocator, &loc) {
+				t.Fatalf("the launch after its checkout end = %+v (%v), want it ended at %s with no process generation and its process in %s", ended, err, lost.At, loc.Label())
+			}
+
+			next := first.TaskLaunch
+			next.Launch++
+			reservation, err := st.ReserveTaskLaunch(ctx, next, first.TeamRun, worker.Token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.Pool().Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task, phase, generation, queued_at)
+				values ($1, $2, 'Go on with the task.', 'implementing', $3, now())`, string(worker.Token), notice, int64(worker.Generation)); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.MarkTaskRecoveryNotice(ctx, reservation, notice+"-other"); !errors.Is(err, ErrTaskCustodyChanged) {
+				t.Fatalf("a notice the claim does not hold marked the next launch (%v), want ErrTaskCustodyChanged", err)
+			}
+			if err := st.MarkTaskRecoveryNotice(ctx, reservation, notice); err != nil {
+				t.Fatalf("mark the next launch with the notice of the checkout end in %s: %v", loc.Label(), err)
+			}
+			marked, err := st.ReadTaskLaunch(ctx, next, first.TeamRun)
+			if err != nil || marked.RecoveryNotice != notice || marked.ProcessGeneration != 0 || marked.ProcessLocator != nil {
+				t.Fatalf("the next launch = %+v (%v), want the notice %s on a launch with no process yet", marked, err, notice)
 			}
 		})
 	}
