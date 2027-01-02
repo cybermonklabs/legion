@@ -8,6 +8,7 @@ import { RUN_READS } from "../../../api/run-refresh";
 import type { GoingBlockData } from "../../../api/types";
 import { endedWithoutVerdict } from "../../writes/keyed-write";
 import { useWrites } from "../../writes/useWrites";
+import { CONVERSATION_GONE } from "../history/history-route";
 import {
   type EndWords,
   endWords,
@@ -259,9 +260,7 @@ export const STOPPED_BEFORE_CHANGES = "Stopped · nothing was changed";
 
 export const STOPPED = "Stopped";
 
-export const GONE_ONE = "Dispatch can no longer show this.";
-
-export const GONE_SEVERAL = "Dispatch can no longer show these earlier requests.";
+export const GONE_ONE = CONVERSATION_GONE;
 
 const HIDDEN_PLAN: EndWords = {
   action: "new",

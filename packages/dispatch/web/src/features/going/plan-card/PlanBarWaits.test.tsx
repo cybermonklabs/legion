@@ -4,6 +4,7 @@ import { act, screen, within } from "@testing-library/react";
 import { realClock, tick } from "../../../__tests__/fake-clock";
 import { ApiError } from "../../../api/client";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { CONVERSATION_GONE } from "../history/history-route";
 import {
   ASKED,
   type Bar,
@@ -552,9 +553,7 @@ test("words after a result whose run Dispatch deleted go as a new request instea
     ).toEqual([undefined, "run-1", undefined]);
     expect(runView().textContent).not.toContain("The run was not found.");
     expect(heading()).toBe(WAITING);
-    expect(runView().querySelector("[data-plan-gone]")?.textContent).toBe(
-      "Dispatch can no longer show this."
-    );
+    expect(runView().querySelector("[data-plan-gone]")?.textContent).toBe(CONVERSATION_GONE);
     expect(runView().textContent).not.toContain(ASKED);
     expect(carriedLine()).toBe("Not carried: the turn above. This request does not include it.");
   } finally {

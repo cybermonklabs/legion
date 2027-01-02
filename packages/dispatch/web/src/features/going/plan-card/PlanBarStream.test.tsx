@@ -5,6 +5,7 @@ import { realClock } from "../../../__tests__/fake-clock";
 import { ApiError } from "../../../api/client";
 import { clockWords } from "../../../lib/clock-words";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { CONVERSATION_GONE } from "../history/history-route";
 import { ASKED, flush, give, openBar, runOf, runView, startRun } from "./plan-bar-fixture";
 import { resetKeptRun } from "./run-store";
 
@@ -157,7 +158,7 @@ test("a run the person may no longer read leaves only the line that says so: no 
     expect(runView().querySelectorAll("td").length).toBeGreaterThan(0);
     bar.readFault.current = new ApiError(404, { code: "RUN_NOT_FOUND", error: "no such run" });
     await bar.readAll();
-    expect(runView().textContent).toContain("Dispatch can no longer show this.");
+    expect(runView().textContent).toContain(CONVERSATION_GONE);
     expect(runView().querySelectorAll("td")).toHaveLength(0);
     expect(answers()).toEqual([]);
     expect(runView().textContent).not.toContain("VLT-1");

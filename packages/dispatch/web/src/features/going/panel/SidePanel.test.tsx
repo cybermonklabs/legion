@@ -6,6 +6,7 @@ import { ApiError } from "../../../api/client";
 import { readAppStyles } from "../../../theme/read-app-styles";
 import { BLOCK_ID_ATTRIBUTE, DOCUMENT_REF_ATTRIBUTE } from "../../doc/block-id";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { CONVERSATION_GONE } from "../history/history-route";
 import { openGoingRun } from "../open-ask";
 import {
   ASKER,
@@ -682,7 +683,7 @@ test("once Dispatch no longer shows the conversation's runs, the panel's title n
     shell.runs.delete("run-1");
     shell.runs.delete("run-2");
     await shell.readAll();
-    expect(panel().textContent).toContain("Dispatch can no longer show these earlier requests.");
+    expect(panel().textContent).toContain(CONVERSATION_GONE);
     expect(panel().textContent).not.toContain("What are the priorities?");
     expect(panel().textContent).not.toContain("and which are late?");
     expect(title()).toBe("Command bar");

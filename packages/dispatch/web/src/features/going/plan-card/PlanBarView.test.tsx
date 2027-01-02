@@ -4,6 +4,7 @@ import { act, screen, within } from "@testing-library/react";
 import { realClock, tick } from "../../../__tests__/fake-clock";
 import { ApiError } from "../../../api/client";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { CONVERSATION_GONE } from "../history/history-route";
 import {
   type Bar,
   box,
@@ -966,7 +967,7 @@ test("Enter and Approve never approve a plan that Dispatch no longer has, and th
     expect(enterHint()).toBe("Enter to approve");
     bar.readFault.current = new ApiError(404, { code: "RUN_NOT_FOUND", error: "no such run" });
     await give(bar, "run-1", "row", { plan: 1, row: 0 });
-    expect(runView().textContent).toContain("Dispatch can no longer show this.");
+    expect(runView().textContent).toContain(CONVERSATION_GONE);
     expect(enterHint()).toBeUndefined();
     await tryToApprove(bar);
     expect(writes(bar, "PUT", REVIEW)).toEqual([]);

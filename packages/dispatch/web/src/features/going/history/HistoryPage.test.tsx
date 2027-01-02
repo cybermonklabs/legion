@@ -775,11 +775,15 @@ test("a conversation whose newest place is hidden continues in the panel with no
   }
 });
 
-test("a conversation Dispatch no longer holds says it is kept for seven days", async () => {
+test("a conversation Dispatch cannot show names both reasons, seven days with no new turn or something the person can no longer open", async () => {
   const page = open({}, "/command-bar/gone");
   try {
     await flush();
-    expect(screen.getByText(/no longer has this conversation/u)).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Dispatch cannot show this. The conversation had no new turn for 7 days, or it used something that you can no longer open."
+      )
+    ).toBeTruthy();
   } finally {
     page.restore();
   }
