@@ -1444,8 +1444,6 @@ func (reads *keyedReads) refresh(t *testing.T) {
 			value = "t.written"
 		case keyedSlots:
 			value, from = "t.written", keyedSlotRows
-		case keyedHours:
-			value, from = "t.written", keyedHourRows
 		}
 		parts = append(parts, "select '"+table+"'::text, coalesce(array_agg(("+value+")::text order by ("+value+")::text), '{}'::text[]) from "+from)
 	}
