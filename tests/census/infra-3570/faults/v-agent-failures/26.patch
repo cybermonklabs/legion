@@ -1,0 +1,11 @@
+Fault: a released worker resumes under another conversation, not its own session
+Expect: did not resume its original session and protocol .*: got session "[^"]*-new"
+diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
+index bdf104fb852..0ae98f2fffd 100644
+--- a/packages/daemon/internal/supervise/machine.go
++++ b/packages/daemon/internal/supervise/machine.go
+@@ -3486,3 +3486,3 @@ func (m *Machine) start(ctx context.Context, token string, prebuilt *runtime.Spa
+ 	}
+-	spec.ResumeSessionFile, spec.ResumeSessionID = m.claim.SessionFile, m.claim.Session
++	spec.ResumeSessionFile, spec.ResumeSessionID = m.claim.SessionFile, m.claim.Session+"-new"
+ 	loc, err := m.resumeProcess(ctx, spec)
