@@ -161,6 +161,82 @@ test("records the attempt before it asks Dispatch, and injects the stored body",
   expect(session.refusals).toEqual([]);
 });
 
+const PENDING = { write_receipt: "pending", write_receipt_at: "2026-12-03T04:05:06Z" };
+
+function promiser() {
+  const promises: unknown[] = [];
+  return { promises, writeReceipts: { promise: (promise: unknown) => promises.push(promise) } };
+}
+
+test("a take with write receipts asks for one at a direct post's take alone, and promises it where Dispatch answers pending", async () => {
+  const actor = { id: SESSION, kind: "session" };
+  const { promises, writeReceipts } = promiser();
+  const post = await acceptUserTurn({
+    rendered: renderInbound(personPosts("Ship it?"), SESSION, DIRECT),
+    ...host({
+      take: (id, _attempt, input) => {
+        expect(input).toEqual({ actor, writeReceipt: "required" });
+        return { body: "Ship it.", delivery: "steer", comment_id: id, ...PENDING };
+      },
+    }),
+    writeReceipts,
+  });
+  const message = await acceptUserTurn({
+    rendered: renderInbound(personSends("Ship it?"), SESSION, DIRECT),
+    ...host({
+      accept: (id, _attempt, input) => {
+        expect(input).toEqual({ actor });
+        return { body: "Ship it.", delivery: "steer", message_id: id, ...PENDING };
+      },
+    }),
+    writeReceipts,
+  });
+
+  expect(taken(post)?.turn).toEqual({ body: "Ship it.", messageId: MESSAGE, mode: "steer" });
+  expect(taken(message)?.turn.body).toBe("Ship it.");
+  expect(promises).toEqual([{ sessionId: SESSION, commentId: MESSAGE, attempt: 1 }]);
+});
+
+test("a take without write receipts asks for none", async () => {
+  const post = await acceptUserTurn({
+    rendered: renderInbound(personPosts("Ship it?"), SESSION, DIRECT),
+    ...host({
+      take: (id, _attempt, input) => {
+        expect(input).toEqual({ actor: { id: SESSION, kind: "session" } });
+        return { body: "Ship it.", delivery: "steer", comment_id: id };
+      },
+    }),
+  });
+
+  expect(taken(post)?.turn.body).toBe("Ship it.");
+});
+
+test("a take that a Dispatch without receipts answers, or that a Stop withdrew, promises nothing", async () => {
+  const { promises, writeReceipts } = promiser();
+  const post = await acceptUserTurn({
+    rendered: renderInbound(personPosts("Ship it?"), SESSION, DIRECT),
+    ...host({ take: (id) => ({ body: "Ship it.", delivery: "steer", comment_id: id }) }),
+    writeReceipts,
+  });
+  const withdrawn = await acceptUserTurn({
+    rendered: renderInbound(personPosts("Ship it?"), SESSION, DIRECT),
+    ...host({
+      take: (id) => ({
+        body: "Ship it.",
+        delivery: "steer",
+        comment_id: id,
+        withdrawn_at: "2026-12-03T04:05:07Z",
+        ...PENDING,
+      }),
+    }),
+    writeReceipts,
+  });
+
+  expect(taken(post)?.turn.body).toBe("Ship it.");
+  expect(withdrawn).toBe("withdrawn");
+  expect(promises).toEqual([]);
+});
+
 test("measures receipt to accept after the handled write and Dispatch setup", async () => {
   const storedAt = "2026-12-03T04:05:06.123456789Z";
   const session = host({

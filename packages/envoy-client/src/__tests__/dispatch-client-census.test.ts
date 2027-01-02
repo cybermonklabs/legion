@@ -44,6 +44,7 @@ const KEYED_PUTS_AND_DELETES: readonly string[] = [
   "deleteMessage",
   "followAsk",
   "followCommentThread",
+  "recordCommentWritten",
   "rejectSuggestion",
   "releaseIssueClaim",
   "reopenComment",

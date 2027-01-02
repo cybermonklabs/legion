@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `acceptCommentDelivery` takes `writeReceipt: "required"`, which sends `write_receipt: "required"`
+  with the take of a direct post and so promises the session's write receipt. `recordCommentWritten`
+  sends that receipt: `PUT /api/v2/comments/{id}/deliveries/{attempt}/state` with
+  `{"state": "written", "actor": …}`, under one key, sent again past a build without the route. The
+  delivery coordinator takes a `completed` hook that it calls with a delivery's outcome once the
+  completion is saved, and a session mail harness can give that hook. `writeReceiptRefusedForGood`
+  reads a receipt's `400 STATE_INVALID` as a server that does not know receipts yet, so a caller
+  sends that receipt again; every other refusal for good stays final.
+time: 2027-01-02T03:16:43Z
+custom:
+  Issue: INFRA-10057

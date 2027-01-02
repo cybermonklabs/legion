@@ -123,6 +123,11 @@ import { sessionTitle } from "../session-title"
 import { StartupDeferral } from "../startup-deferral"
 import { gatedStderr } from "../stop-gates"
 import { readKeptSourcesSync, statedSources } from "../transcript-sources"
+import {
+  type HostWriteReceipts,
+  hostWriteReceipts,
+  WRITE_RECEIPTS_SETTLE_MS,
+} from "../write-receipts"
 import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stream"
 import {
   askSideQuestion,
@@ -1588,6 +1593,7 @@ function startCodexThreadRuntime(
   let stopWatchingRecord: () => void = () => undefined
   let follower: TranscriptFollower | undefined
   let delivery: ReturnType<typeof createCodexDelivery> | undefined
+  let receipts: HostWriteReceipts | undefined
   const recordStores = new Map<string, CodexHostRecords>()
   let leftRecords: CodexLeftRecords | undefined
   const newSourceReads = () =>
@@ -2398,6 +2404,12 @@ function startCodexThreadRuntime(
         podSession ?? (() => id.id),
         namesPath,
       )
+      receipts = hostWriteReceipts({
+        stateDirectory,
+        serving: () => podSession ?? id.id,
+        dispatch: sessionDispatch,
+        warn,
+      })
       const notifier = codexCardNotifier((item, key, session) =>
         deliver(
           item,
@@ -2462,6 +2474,7 @@ function startCodexThreadRuntime(
           recordRuntime = records
           return createCodexUserTurnRouter({
             records,
+            writeReceipts: receipts,
             ask: async (question, sessionId) => {
               if (legacy === undefined) await requireActive()
               const thread = podSession === undefined ? sessionId : runningSession()
@@ -2521,6 +2534,7 @@ function startCodexThreadRuntime(
         title,
         transcriptSources,
         userAgent: CODEX_ENVOY_USER_AGENT,
+        writeReceipts: receipts,
         ...(dispatch.enabled ? { stampTitle } : {}),
       })
       session = started
@@ -2564,6 +2578,7 @@ function startCodexThreadRuntime(
       const settled = await Promise.allSettled([
         delivery?.stop(),
         session?.shutdown(retainRegistration),
+        receipts?.settle(WRITE_RECEIPTS_SETTLE_MS),
       ])
       await settledWithin(
         Promise.all([leftRecords, ...recordStores.values()].map((store) => store?.close())),

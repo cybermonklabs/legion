@@ -260,6 +260,30 @@ describe("confirmed relay records", () => {
     });
   }
 
+  test("tells its completed hook of a delivery only once the delivery's completion is saved", async () => {
+    const store = deterministicStore(false);
+    store.setOutage("append");
+    const retry = retryGate();
+    const told: unknown[] = [];
+    const coordinator = createDeliveryCoordinator({
+      records: store.open(),
+      now: () => T0,
+      awaitRetry: retry.awaitRetry,
+      completed: (identity, outcome) => told.push({ identity, outcome, saved: store.raw.length }),
+    });
+    const work = coordinator.deliver({
+      binding: BINDING,
+      identity: PERSON,
+      effect: () => immediate(shown),
+    });
+    await retry.blocked;
+    expect(told).toEqual([]);
+    store.setOutage();
+    retry.release();
+    await work.effect;
+    expect(told).toEqual([{ identity: PERSON, outcome: shown, saved: 1 }]);
+  });
+
   test("unconfirmed append changes no durable decision and resumes without repeating its effect", async () => {
     const store = deterministicStore(false);
     store.setOutage("append");

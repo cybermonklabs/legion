@@ -51,6 +51,7 @@ import {
   COMMAND_LATE_REPLY,
   type CompletionFacts,
   createDeliveryCoordinator,
+  type DeliveryCoordinatorOptions,
   isStartLate,
   StartRefusedError,
   type StartWait,
@@ -218,6 +219,7 @@ export interface SessionMailHarness {
   mayHaveSeen(identity: HandledIdentity): Promise<boolean>;
   isUnread?(line: DurableEffect): Promise<boolean>;
   stillHandling(identity: HandledIdentity): Promise<ConfirmedOutcome> | undefined;
+  readonly completed?: DeliveryCoordinatorOptions<ConfirmedHostRecords>["completed"];
 }
 
 export type MailTimes = Pick<MailStatus, "listConfirmedAt" | "nothingMissingAt">;
@@ -680,7 +682,13 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       return setup.records.findRepeat(requested, identity, at);
     },
   };
-  const coordinator = createDeliveryCoordinator({ records, now, recordId: newId, hold });
+  const coordinator = createDeliveryCoordinator({
+    records,
+    now,
+    recordId: newId,
+    hold,
+    completed: harness.completed,
+  });
 
   const isOutsideRecord = ({ elsewhere, from, storedAt }: Mail): boolean =>
     elsewhere !== "no" ||
