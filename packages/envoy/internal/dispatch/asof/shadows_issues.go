@@ -176,18 +176,6 @@ func IssuesNamingParent(parent string) string {
 	return `select e.issue_key from events e where e.type in ` + issueStateList + ` and e.payload->>'parent' = ` + parent
 }
 
-// IssuesNamingParents selects each issue, as candidate_key, that an event up to the cut puts below an issue of the select
-// parents, as parent_key. It is IssuesNamingParent for many parents at once, through dispatch_issue_parent_event_keys
-// (OpenAsksOfIssues says why).
-func IssuesNamingParents(parents, cut string) string {
-	return `select distinct e.parent_key, e.candidate_key
-			from public.dispatch_issue_parent_event_keys(array(` + parents + `), ` + cut + `) named
-			cross join lateral (
-				select one.payload->>'parent' as parent_key, one.issue_key as candidate_key
-				from public.events one where one.id = named.id offset 0
-			) e`
-}
-
 func IssuesNamingBlocker(target string) string {
 	return `select e.issue_key from events e where e.type in ` + issueStateList +
 		` and e.payload->'blocked_by' @> jsonb_build_array((` + target + `)::text)`
