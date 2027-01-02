@@ -105,9 +105,9 @@ const broadcastAndReplies: Walkthrough<Seeded> = {
         await expect(filter).toHaveText("Filter · 1");
         const matching = page.getByText("3 matching", { exact: true });
         await expect(matching).toBeVisible();
-        await linger(page, 0.6);
+        await linger(page, 0.2);
         await pointTo(page, matching);
-        await linger(page, 0.7);
+        await linger(page, 0.3);
         const all = page.getByRole("checkbox", { name: "Select all matching agents" });
         await pointTo(page, all);
         await all.check();

@@ -79,7 +79,8 @@ function writeRecording(frames: readonly ScreencastFrame[], from: number, to: nu
   // biome-ignore format: a command's flags read as flag-value pairs
   run("ffmpeg", [
     "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", listFile,
-    "-vf", `fps=${FPS}`, "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", out,
+    "-vf", `fps=${FPS}`, "-t", ((to - from) / 1000).toFixed(3),
+    "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", out,
   ]);
   rmSync(dir, { recursive: true });
 }
