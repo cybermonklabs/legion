@@ -271,3 +271,47 @@ func TestALostRowIsToldWhereTheMailboxRefusesItsGapFirst(t *testing.T) {
 		})
 	}
 }
+
+// After two recoveries the present log does not name the one of a mark. No log of use still starts at message 1.
+func TestAMarkOfAnUnknownLogGoesOnAtTheFirstMessageThatStands(t *testing.T) {
+	r := newRig(t)
+	for range 3 {
+		r.mail(r.foreign(), "has ended")
+	}
+	run := r.served(r.take("first"), nil)
+	run.begin()
+	told, holds := r.name(0), r.name(1)
+	first := r.list(told)
+	r.list(holds)
+	want := map[string][]string{}
+	for _, session := range []string{told, holds} {
+		had := r.mail(session, "had")
+		r.untilCopied(session, had)
+		want[session] = []string{jsonNumber(had)}
+	}
+	r.passed(r.mail(r.foreign(), "later"))
+	run.stop()
+	for _, session := range []string{told, holds} {
+		waits := r.mail(session, "waits")
+		mark := r.owedMark(session, waits)
+		mark.LogID = look.Identity{Stream: "before", Loss: "before"}.String()
+		mark.ListLogID = mark.LogID
+		if session == holds {
+			mark.LogAt = r.storedAt(bus.Stream, waits).UnixNano()
+		} else {
+			want[session] = append(want[session], native.FanoutGapStoodStill)
+		}
+		r.standsBehind(session, mark)
+		want[session] = append(want[session], jsonNumber(waits))
+	}
+	r.endLogBelow(first)
+
+	r.served(r.take("second"), nil).begin()
+	for _, session := range []string{told, holds} {
+		last := r.mail(session, "after the takeover")
+		r.untilCopied(session, last)
+		if got := r.entriesOf(session); !slices.Equal(got, append(want[session], jsonNumber(last))) {
+			t.Errorf("the mailbox of %s holds %v, want %v and then %d: a gap only where the mark does not show that the log holds all since", session, got, want[session], last)
+		}
+	}
+}

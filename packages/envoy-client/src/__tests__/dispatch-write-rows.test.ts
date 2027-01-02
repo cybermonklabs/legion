@@ -338,7 +338,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "docEdit",
-    route: "POST /api/v1/artifacts/{id}/edits",
+    route: "POST /api/v2/artifacts/{id}/edits",
     call: (client) =>
       client.docEdit("doc-1", { ops: [{ op: "insert", markdown: "More.", after: "end" }], actor }),
   },
