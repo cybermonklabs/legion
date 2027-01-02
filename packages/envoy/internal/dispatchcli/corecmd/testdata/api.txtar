@@ -37,6 +37,65 @@ exits 1 $CLI_BINARY api --path /api/v2/openapi --json
 ! stdout .
 stderr '"code":"NO_ROUTE"'
 
+# leaf: api old-forms
+fake-mark dispatch
+exits 2 $CLI_BINARY lens
+! stdout .
+stderr 'The old form "dispatch lens" is retired'
+stderr 'dispatch api'
+stderr 'POST /api/v2/issues/KEY/lenses'
+exits 2 $CLI_BINARY finding
+! stdout .
+stderr 'The old form "dispatch finding" is retired'
+stderr 'dispatch api'
+stderr 'POST /api/v2/issues/KEY/nodes/NODE/findings'
+exits 2 $CLI_BINARY risk
+! stdout .
+stderr 'The old form "dispatch risk" is retired'
+stderr 'dispatch api'
+stderr 'POST /api/v2/issues/KEY/risks'
+exits 2 $CLI_BINARY constraint
+! stdout .
+stderr 'The old form "dispatch constraint" is retired'
+stderr 'dispatch api'
+stderr 'POST /api/v2/issues/KEY/constraints'
+exits 2 $CLI_BINARY constraints
+! stdout .
+stderr 'The old form "dispatch constraints" is retired'
+stderr 'dispatch api'
+stderr 'GET /api/v2/issues/KEY/constraints'
+exits 2 $CLI_BINARY pointer
+! stdout .
+stderr 'The old form "dispatch pointer" is retired'
+stderr 'dispatch api'
+stderr 'POST /api/v2/issues/KEY/nodes/NODE/pointers'
+exits 2 $CLI_BINARY lenses
+! stdout .
+stderr 'The old form "dispatch lenses" is retired'
+stderr 'dispatch api'
+stderr 'GET /api/v2/lenses\?on=NODE'
+exits 2 $CLI_BINARY state
+! stdout .
+stderr 'The old form "dispatch state" is retired'
+stderr 'dispatch api'
+stderr 'PUT /api/v2/issues/KEY/nodes/NODE/state'
+exits 2 $CLI_BINARY settle
+! stdout .
+stderr 'The old form "dispatch settle" is retired'
+stderr 'dispatch api'
+stderr 'the state settled'
+exits 2 $CLI_BINARY proposed
+! stdout .
+stderr 'The old form "dispatch proposed" is retired'
+stderr 'dispatch api'
+stderr 'GET /api/v2/issues/KEY/nodes\?state=proposed'
+exits 2 $CLI_BINARY premortem-convert
+! stdout .
+stderr 'The old form "dispatch premortem-convert" is retired'
+stderr 'dispatch api'
+stderr 'POST /api/v1/issues/KEY/artifacts/SLUG/premortem-convert'
+fake-idle dispatch
+
 -- answer.route --
 [{"body_file":"answer.json","headers":{"Content-Type":["application/json"]}}]
 -- answer.json --

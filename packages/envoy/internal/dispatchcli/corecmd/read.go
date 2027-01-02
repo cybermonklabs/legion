@@ -34,4 +34,17 @@ func addRead(r dispatchcli.Registrar) {
 		Authority:   "Uses the caller's Dispatch credential to read only records it can see.",
 		Examples:    []clikit.Example{{Command: "dispatch read DSP-1/spec@v2", Class: "fake"}},
 	}})
+	r.Migrate(
+		clikit.MigrationRow{Old: "dispatch read REF", Class: clikit.MigrationUnchanged},
+		clikit.MigrationRow{Old: "dispatch read --issue KEY", Class: clikit.MigrationRetired, New: []string{"dispatch read KEY"}},
+		clikit.MigrationRow{Old: "dispatch read --ref REF", Class: clikit.MigrationRetired, New: []string{"dispatch read REF"}},
+		clikit.MigrationRow{Old: "dispatch read --comment ID", Class: clikit.MigrationRetired, New: []string{"dispatch read ID"}},
+		clikit.MigrationRow{Old: "dispatch read --message ID", Class: clikit.MigrationRetired, New: []string{"dispatch read ID"}},
+		clikit.MigrationRow{Old: "dispatch doc-read REF", Class: clikit.MigrationRetired, New: []string{"dispatch read REF"}, Note: "With an issue key as REF, the new form is dispatch read KEY/spec."},
+		clikit.MigrationRow{Old: "dispatch doc-read", Class: clikit.MigrationRetired, New: []string{"dispatch read REF[@vN]", "dispatch read KEY/spec"}},
+		clikit.MigrationRow{Old: "dispatch doc-read --issue KEY", Class: clikit.MigrationRetired, New: []string{"dispatch read KEY/spec"}},
+		clikit.MigrationRow{Old: "dispatch handoff-read", Class: clikit.MigrationRetired, New: []string{"dispatch read KEY/handoff/PHASE[@vN]"}},
+		clikit.MigrationRow{Old: "dispatch handoff-read --issue KEY --phase PHASE", Class: clikit.MigrationRetired, New: []string{"dispatch read KEY/handoff/PHASE"}},
+		clikit.MigrationRow{Old: "dispatch start-state", Class: clikit.MigrationRetired, Note: "dispatch read KEY prints why the issue waits."},
+	)
 }

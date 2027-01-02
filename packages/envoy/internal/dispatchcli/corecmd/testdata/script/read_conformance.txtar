@@ -28,6 +28,7 @@ fake-expect dispatch cold.json
 # leaf: read json
 dispatch-exit 0 read DSP-5 --json
 stdout 'DSP-5'
+fake-fed dispatch stdout GET /api/v2/openapi
 
 # leaf: read fields
 dispatch-exit 0 read DSP-5 --fields key
@@ -38,6 +39,34 @@ fake-mark dispatch
 dispatch-exit 2 read DSP-5 --fields nonexistent
 ! stdout .
 stderr 'nonexistent|--fields'
+fake-idle dispatch
+
+# leaf: read old-forms
+fake-mark dispatch
+dispatch-exit 2 doc-read --issue DSP-5
+! stdout .
+stderr 'dispatch read DSP-5/spec'
+dispatch-exit 2 doc-read
+! stdout .
+stderr 'dispatch read REF\[@vN\]'
+dispatch-exit 2 doc-read DSP-5/plan
+! stdout .
+stderr 'dispatch read DSP-5/plan'
+dispatch-exit 2 handoff-read --issue DSP-5 --phase plan
+! stdout .
+stderr 'dispatch read DSP-5/handoff/plan'
+dispatch-exit 2 read --issue DSP-5
+! stdout .
+stderr 'dispatch read DSP-5'
+dispatch-exit 2 read --ref dispatch://DSP-5/spec
+! stdout .
+stderr 'dispatch read dispatch://DSP-5/spec'
+dispatch-exit 2 read --comment 0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b
+! stdout .
+stderr 'dispatch read 0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b'
+dispatch-exit 2 start-state
+! stdout .
+stderr 'dispatch read KEY prints why the issue waits'
 fake-idle dispatch
 
 # leaf: read stderr
