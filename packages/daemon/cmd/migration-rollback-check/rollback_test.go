@@ -2908,6 +2908,57 @@ func TestTheSameCandidateMigrationAgainstAnUnqualifiedPreviousCommitRefuses(t *t
 	}
 }
 
+// TestARecordAcceptsAnUnlistedReleaseOnlyWithAuditedMigrationsAndNoneOfTheNewNames runs check against
+// a release that the record does not list. The record accepts it only while its migrations directory
+// is one that the audit read and its daemon has none of the new names in any file.
+func TestARecordAcceptsAnUnlistedReleaseOnlyWithAuditedMigrationsAndNoneOfTheNewNames(t *testing.T) {
+	const first, later = daemon + "/internal/store/migrations/20980101000000_first.up.sql", daemon + "/internal/claims/later.go"
+	for _, tc := range []struct {
+		name          string
+		between       map[string]string
+		withoutSchema bool
+		withoutNames  bool
+		want          string
+	}{
+		{name: "other code alone", between: map[string]string{later: "package claims\n"}},
+		{name: "the new table in its code", between: map[string]string{later: "package claims\n\nconst q = `select * from probe`\n"}, want: "names probe in "},
+		{name: "the new table in capitals", between: map[string]string{later: "package claims\n\nconst q = `SELECT * FROM PROBE`\n"}, want: "names probe in "},
+		{name: "the new table in a file that is not Go", between: map[string]string{daemon + "/cmd/reads.sql": "select * from probe;\n"}, want: "names probe in "},
+		{name: "a changed migration", between: map[string]string{first: "create table first (id bigint);\n"}, want: "the migrations directory of this commit, "},
+		{name: "one more migration", between: map[string]string{daemon + "/internal/store/migrations/20980101000001_more.up.sql": "create table more (id int);\n"}, want: "the migrations directory of this commit, "},
+		{name: "a record without the migrations", between: map[string]string{later: "package claims\n"}, withoutSchema: true, want: "its audit read only "},
+		{name: "a record without the new names", between: map[string]string{later: "package claims\n"}, withoutNames: true, want: "its audit read only "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			audited := map[string]string{first: "create table first (id int);\n"}
+			for name, text := range claimsReader {
+				audited[name] = text
+			}
+			gitRepository(t, audited, tc.between, map[string]string{recordedProbe: probeSQL})
+			record := probeRecord(probeSQL, commitAt(t, "HEAD~2"))
+			if !tc.withoutSchema {
+				record.schemas = []string{commitAt(t, "HEAD~2:"+daemon+"/internal/store/migrations")}
+			}
+			if !tc.withoutNames {
+				record.newNames = []string{"probe"}
+			}
+			useRecords(t, record)
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
+			if tc.want == "" {
+				if err != nil {
+					t.Errorf("check = %v, want it to pass", err)
+				}
+				return
+			}
+			assertProbeRefused(t, out.String(), err)
+			if !strings.Contains(out.String(), tc.want) {
+				t.Errorf("output = %q, want %q", out.String(), tc.want)
+			}
+		})
+	}
+}
+
 // TestEachShippedRecordMatchesItsMigrationAtThisCommit reads the migration each compiled-in record
 // names from the migrations this commit embeds: its path and SHA-256 are the record's. accepted.go may
 // hold no record, so the test also compares the probe's record with the probe's migration, which it

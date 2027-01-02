@@ -3,11 +3,13 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"os/exec"
 	"slices"
 	"strings"
 )
@@ -26,11 +28,16 @@ import (
 // CHECK on an identity or generated column, or a column whose type can be a domain, reason states
 // what the reviewer checked of this: the check of each later release assumes it, and reads a
 // migration that its previous release has only for the functions that it creates, changes or drops.
+// A record with schemas and newNames also accepts a previous release that previous does not list:
+// one whose migrations directory is a git tree in schemas and whose daemon has none of newNames in
+// any file. Give both only where the audit rests on nothing else of an earlier release.
 type acceptedMigration struct {
 	version    int
 	path       string
 	fileSHA256 string
 	previous   []string
+	schemas    []string
+	newNames   []string
 	findings   []string
 	reason     string
 }
@@ -44,6 +51,8 @@ var acceptedMigrations = []acceptedMigration{{
 		"0ac561cff8aa31918c8ae65d0e8c7f904b31683f", "1fa43df4aac76f2b7f6b3053e8e7335e5fea6238", "ed1e51c4ebf423f6ce3f1c486f0706ac49ff6424",
 		"399f783af661eb4ec9d5489793411b889cd3bcde", "856ecea9a76bc10b38b7d02483672c22f0bb335d", "ec8be675345123d635aa355dff5c707293223d75",
 		"eeefd052746c32c9687397d1ceb36dc48f53b2e0", "8cb167e785c52954d9a8638c13e8686293668d9c", "c6949d6b015932c3c6a7d9e18ba8b613a96d874f", "a8446718f29aca8c88675b47cda82103f4bad78b", "92a549c0021ce526f36df2d8d13949eaa24618f4", "ee3381f4309787836401876cebeb3a11e47e3bb2", "3dcf7b911259ab95b87217c097ade9f32ad3ad36", "8fc2950b6ac6f1d1c6c47404d0f3ef057d7fedd6", "598e68948cfce764f7852d772a52edd2a9b8fac9", "3826fe57daedd0e54080c7ff4ddd878bf502bd7b"},
+	schemas:  []string{"79d90509c7d835dab940aaf767fe32c315f155b4"},
+	newNames: []string{"kept_approvals", "legion_keep_old_approval"},
 	findings: []string{
 		"DO sha256:7a7b59e0807cbe72c1363fe29ca91426799b2b1b46656840cb4e96edf478aa8c",
 		"FOREIGN KEY public.kept_approvals REFERENCES public.issues (key)",
@@ -104,8 +113,8 @@ func recordFor(out io.Writer, path string, sql []byte, previous string) *recordM
 			fmt.Fprintf(out, "record %d does not accept %s: its SHA-256 at the candidate is %s, the record's is %s\n", record.version, path, got, record.fileSHA256)
 			return nil
 		}
-		if !slices.Contains(record.previous, previous) {
-			fmt.Fprintf(out, "record %d does not accept %s against previous commit %s: its audit read only %s\n", record.version, path, previous, strings.Join(record.previous, " and "))
+		if err := record.covers(previous); err != nil {
+			fmt.Fprintf(out, "record %d does not accept %s against previous commit %s: its audit read only %s%v\n", record.version, path, previous, strings.Join(record.previous, " and "), err)
 			return nil
 		}
 		open := map[string]bool{}
@@ -115,6 +124,35 @@ func recordFor(out io.Writer, path string, sql []byte, previous string) *recordM
 		return &recordMatch{acceptedMigration: record, open: open}
 	}
 	return nil
+}
+
+func (r *acceptedMigration) covers(previous string) error {
+	if slices.Contains(r.previous, previous) {
+		return nil
+	}
+	if len(r.schemas) == 0 || len(r.newNames) == 0 {
+		return errors.New("")
+	}
+	schema, err := git("rev-parse", "--verify", "--end-of-options", previous+":"+daemon+"/internal/store/migrations")
+	if err != nil {
+		return fmt.Errorf(", and the migrations of this commit cannot be read: %w", err)
+	}
+	if tree := string(bytes.TrimSpace(schema)); !slices.Contains(r.schemas, tree) {
+		return fmt.Errorf(", and the migrations directory of this commit, %s, is none of %s", tree, strings.Join(r.schemas, ", "))
+	}
+	search := []string{"grep", "--files-with-matches", "--text", "--ignore-case", "--fixed-strings"}
+	for _, name := range r.newNames {
+		search = append(search, "-e", name)
+	}
+	files, err := git(append(search, previous, "--", daemon)...)
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf(", and the daemon of this commit cannot be searched: %w", err)
+	}
+	return fmt.Errorf(", and this commit names %s in %s", strings.Join(r.newNames, " or "), strings.Join(strings.Fields(string(files)), ", "))
 }
 
 func (m migration) refuse(out io.Writer, finding string, err error) error {
