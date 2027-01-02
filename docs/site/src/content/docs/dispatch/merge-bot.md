@@ -85,7 +85,29 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   push or a merge whose unit has a member that changes a file under `.github/workflows/` takes the
   `_WORKFLOWS` profile of the same write, read from the members' changed files. So does one whose
   member's list GitHub cut short or answered for another head: no read decides those. A read of a
-  change list that fails holds the write until a later step reads it. A ref delete takes
+  change list that fails holds the write until a later step reads it. A staging push also takes
+  the `_WORKFLOWS` profile where its base holds other workflow files than the head of the default
+  branch, as a base that `main` left by a workflow change does: GitHub refuses the push of such a
+  commit without the workflows permission. The bot compares the tree of `.github/workflows` at the
+  base with the one at the head of the default branch of the window's judgment it holds. Where it
+  holds no such branch, or cannot read the branch or a tree, no read decides it, and the push takes
+  the `_WORKFLOWS` profile. Where GitHub refuses a staging push without the workflows permission
+  all the same, as where it cannot tell in time whether the push changes a workflow, the bot takes
+  a `_WORKFLOWS` token from the broker, logs
+  `GitHub refused the staging push without the workflows permission` at WARN with GitHub's words,
+  and sends the same push again with it in the same step. Where GitHub refuses the push with the
+  `_WORKFLOWS` profile, or the broker refuses the `_WORKFLOWS` grant for the second send or for a
+  push that takes that profile from the start, the staging ends `workflows_refused` in the same
+  step, with no 30-minute wait for a stall. The end stores GitHub's refusal, or the refused grant,
+  as its reason and tells no issue, and its members wait out the infrastructure cooldown below. The
+  end applies only while the push is still unsent: where another pod recorded its send of the same
+  push in between, the staging goes on. Where the broker does not answer for the `_WORKFLOWS`
+  grant, as in an outage of its proxy, or the send with the `_WORKFLOWS` profile fails for another
+  reason than GitHub's refusal, the push stays unsent and a later step sends it again. Where that
+  happens after GitHub refused the plain push and the push's 30-minute send budget has ended, the
+  bot logs `the workflows push was not sent within its 30-minute send budget` at WARN and the
+  staging ends `workflows_refused`, not `stalled`. Its reason begins `workflows push not sent
+  within its 30-minute send budget:` with the last failure, then GitHub's refusal. A ref delete takes
   `GITHUB_MERGE_BOT_STAGE`: GitHub needs no workflows permission to delete a ref. Each of these calls and pushes carries the grant's placeholder through the proxy, which swaps in the token, and the conflict worker's pushes and fetches for the bot's staging go through the proxy too; the bot reads the
   push runs and `merge-bot` runs of App 5341240 as its own, since GitHub names that App as the
   actor of what a profile wrote. While a repository is in
@@ -879,14 +901,17 @@ whose stacked prefix exactly matches it, omitting that prefix and its upper laye
 units proceed. A strict part of the held unit is not held. The whole-candidate hold reader matches
 only the exact full sequence.
 
-`stalled` and `cancelled_three_times` use a separate infrastructure cooldown, not the unknown
-hold counter. Each member keeps its own cooldown at its head. Consecutive such endings of stagings
-that held the member, in any group, use **30 minutes, 1 hour, 2 hours and 4 hours**, capped at
-**4 hours**. The deadline is measured from the latest such ending's database `ended_at`. A later
-staging that held the member and ended with another verdict resets the member's next level to one,
-and so does a staging that held the member at another head: a head that comes back starts a new
-row. A different head has a different key. Expired cooldowns permit another attempt; changing a
-staging ID alone does not reset the level.
+`stalled`, `cancelled_three_times` and `workflows_refused` use a separate infrastructure cooldown,
+not the unknown hold counter. Each member keeps its own cooldown at its head. Consecutive such
+endings of stagings that held the member, in any group, use **30 minutes, 1 hour, 2 hours and 4
+hours**, capped at **4 hours**. The deadline is measured from the latest such ending's database
+`ended_at`. A later staging that held the member and ended with another verdict resets the member's
+next level to one, and so does a staging that held the member at another head: a head that comes
+back starts a new row. A different head has a different key. Expired cooldowns permit another
+attempt; changing a staging ID alone does not reset the level. So while GitHub keeps refusing a
+staging push for the workflows permission, the bot stages the same members again only after each
+wait, and other pull requests take their places in the group meanwhile. A `workflows_refused` end
+tells no issue.
 
 A waiting member takes no place in the group. The group leaves it out as `cooling_down`, and each
 layer stacked on it as `waits_for_layer` behind the layer below it, and gives its place to the
