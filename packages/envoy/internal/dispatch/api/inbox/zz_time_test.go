@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/listseed"
 )
@@ -58,7 +59,24 @@ func TestZZTime(t *testing.T) {
 	config := pooled.Conn().Config().Copy()
 	pooled.Release()
 	const rounds = 20
+	state := func(when string) {
+		rows, err := db.Pool.Query(t.Context(), `select format('%s live %s, changed since analyze %s, vacuum %s / auto %s, analyze %s / auto %s, pages %s, tuples %s',
+			s.relname, s.n_live_tup, s.n_mod_since_analyze, s.last_vacuum::time, s.last_autovacuum::time, s.last_analyze::time, s.last_autoanalyze::time, c.relpages, c.reltuples)
+			from pg_stat_user_tables s join pg_class c on c.oid = s.relid where s.relname in ('user_agents', 'user_agent_read', 'user_agent_state', 'user_agent_pin', 'user_agent_reply_read', 'comments') order by 1`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("STATE %s at %s\n%s", when, time.Now().UTC().Format(time.TimeOnly), strings.Join(lines, "\n"))
+	}
+	state("after the seed")
 	for index, agents := range []int{10, 412, 10000} {
+		if agents != 10000 {
+			continue
+		}
 		login := corpus.People[index].Login
 		viewer := access.VisibilityArgument(model.Viewer{Person: login, Sees: []string{listseed.ListsProject, listseed.SecondProject}})
 		for _, form := range []struct {
@@ -81,7 +99,31 @@ func TestZZTime(t *testing.T) {
 			}
 			builds := []struct{ name, text string }{{"main", form.old}, {"fixed", form.fixed}, {"held", held}}
 			took, answer := map[string][]time.Duration{}, map[string]string{}
+			literal := func(text string) string {
+				for index, arg := range form.args {
+					value := "null"
+					if said, ok := arg.(string); ok {
+						value = store.QuoteLiteral(said)
+					}
+					text = strings.ReplaceAll(text, fmt.Sprintf("$%d", index+1), value)
+				}
+				return text
+			}
 			for round := range rounds {
+				if round < 8 {
+					state(fmt.Sprintf("before round %d", round))
+					for _, build := range builds {
+						rows, err := db.Pool.Query(t.Context(), "explain "+literal(build.text))
+						if err != nil {
+							t.Fatal(err)
+						}
+						lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+						if err != nil {
+							t.Fatal(err)
+						}
+						t.Logf("PLANNED round %d, %s, %s\n%s", round, form.name, build.name, strings.Join(lines, "\n"))
+					}
+				}
 				turn := slices.Clone(builds)
 				if round%2 == 1 {
 					slices.Reverse(turn)
@@ -100,6 +142,7 @@ func TestZZTime(t *testing.T) {
 						t.Fatal(err)
 					}
 					took[build.name] = append(took[build.name], time.Since(began))
+					t.Logf("ROUND %d, %s, %s: %.1f ms", round, form.name, build.name, float64(time.Since(began).Microseconds())/1000)
 					answer[build.name] = strings.Join(read, "\n")
 				}
 			}
