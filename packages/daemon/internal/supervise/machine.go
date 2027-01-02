@@ -2093,6 +2093,16 @@ func (m *Machine) TaskWorkerKey(seen Claim) string {
 	return v.workerKey
 }
 
+// TaskWorkerKeyRefused returns the broker's final no to the key of the exact live process that the caller read.
+func (m *Machine) TaskWorkerKeyRefused(seen Claim) (KeyRefusal, bool) {
+	v := m.view.Load()
+	c := v.Claim
+	if c.Locator == nil || seen.Locator == nil || c.Locator.Incarnation != seen.Locator.Incarnation {
+		return KeyRefusal{}, false
+	}
+	return v.keyRefused, v.keyRefused.Reason != ""
+}
+
 func (m *Machine) SignOffLaunchOwed() bool {
 	p := m.view.Load()
 	c := p.Claim
@@ -2193,6 +2203,9 @@ func (m *Machine) publish() {
 	if r := m.claimedPodRegistration(); r != nil {
 		view.workerKey, view.workerKeyExpires = r.thumbprint, r.expires
 	}
+	if r := m.registration; r != nil && m.claim.Locator != nil && r.incarnation == m.claim.Locator.Incarnation {
+		view.keyRefused = r.refused
+	}
 	m.view.Store(view)
 }
 
@@ -2206,6 +2219,7 @@ func (m *Machine) pacedWake() *wake {
 type publishedView struct {
 	workerKey        string
 	workerKeyExpires time.Time
+	keyRefused       KeyRefusal
 
 	ClaimView
 	place        *wakepace.Place
@@ -4994,6 +5008,8 @@ func claimOf(ev Event) claim.Token {
 	case SignOffMarked:
 		return ev.Claim
 	case PodSessionTaken:
+		return ev.Claim
+	case PodSessionRefused:
 		return ev.Claim
 	case SessionConflict:
 		return ev.Claim
