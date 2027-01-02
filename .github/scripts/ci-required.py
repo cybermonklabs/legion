@@ -292,9 +292,198 @@ SERVER_FILES = {
     'packages/envoy-client': {
         'bun_test': {DISPATCH + '/model/testdata/cases/ask-answer-lines.json',
                      ENVOY + '/internal/bus/testdata/private-stream-subjects.json'},
-        'bun_test_base_release': {RELEASE_ONE_FRAMES},
         'bun_test_connections': {ENVOY + '/natscred/testdata/refusals.json'},
-        'bun_test_device_login': {REFUSAL_DESCRIPTIONS},
+        'bun_test_dispatch': {DISPATCH + '/asof/testdata/absent-fields.json', API + '/testdata/status-change/*.json',
+                              API + '/testdata/main-answer-shapes/*.shape.json'},
+        'bun_test_dispatch_io': {ENVOY + '/internal/cipherclient/testdata/github-actions-token.json'},
+    },
+    'packages/contracts': {
+        'e2e_cross_build_roster', 'expert_path_access_test', 'harness_restart_test',
+        'heavy_bodies_digests_test', 'hookless_reset_test', 'local_instance_support_test', 'preview_copy_test',
+        'preview_first_word_timing_test', 'preview_links_seed_test', 'referenced_by_reading_test',
+        'stub_recordings_test',
+    },
+    DISPATCH + '/githubapi': {'stub_recordings_test'},
+    DISPATCH + '/pmdoc': {'preview_links_seed_test', 'referenced_by_reading_test'},
+    DISPATCH + '/pmdoc/heavybodies': {'heavy_bodies_digests_test'},
+    DISPATCH + '/refs': {'preview_links_seed_test', 'referenced_by_reading_test'},
+    'packages/design': {'route_budget_test'},
+    'packages/envoy/scripts': {'pg_url_test', 'release_smoke_test'},
+    'packages/test-fixtures': {
+        'fake_github_pull_ids_test', 'harness_restart_test',
+        'hookless_reset_test', 'listening_addr_test', 'preview_links_seed_test', 'release_smoke_test',
+        'run_server_test', 'stub_recordings_test',
+    },
+    'scripts/e2e/lib': {'harness_restart_test', 'hookless_reset_test'},
+}
+# Tests outside packages/dispatch that the graph also takes. legiond_test checks the modules that legiond links against
+# the daemon's go.mod and go.sum, which it reads through //:go_work, and it builds the daemon's packages, so a change in
+# any of them must select it.
+LEGIOND_TEST = '//packages/daemon/cmd/legiond:legiond_test'
+# A route census walks every route of Dispatch's server and judges what each takes or answers, so a change in any
+# package that a route's handler or answer comes from can turn it red, though the change touches no file of the
+# census's package. The graph selects each that a change reaches, small or medium: the required job runs both sizes. A
+# change must keep each a test that the required job runs (check_graph_tests), and a label that it adds must be one
+# (added_graph_tests): this stays a set of label strings, so that the comparison base's selector reads the tested one
+# without running it (registered_graph_tests). The parts of api/tests/routes that walk the routes against a database
+# follow its parts.bzl, and a new part needs a row here. route_tour_test stays out until it is split: alone, it takes
+# longer than any other test of the required job.
+ROUTE_CENSUSES = {
+    # TestEachTextOfAReadHasATreeOrAReason
+    '//packages/envoy/internal/dispatch/api/tests/issues:no_database_test',
+    # TestEvery*V2*AnswersAHiddenTargetAsOneThatNobodyHas*
+    '//packages/envoy/internal/dispatch/api/tests/sight:hidden_targets_test',
+    # TestEachStepIsARowOfOneWalkOverHiddenTargets
+    '//packages/envoy/internal/dispatch/api/tests/sight:no_database_test',
+    # TestTheServedV2RoutesAreTheListedOnes and 17 more
+    '//packages/envoy/internal/dispatch/api/tests/routes:no_database_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_1_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_2_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_3_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_4_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_5_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_6_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_7_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_8_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_9_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_10_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_1_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_2_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_3_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_4_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_5_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_6_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_7_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_8_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_9_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_10_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_11_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_12_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_13_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_14_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_15_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_16_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_17_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_18_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:first_commits_1_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:first_commits_2_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:first_commits_3_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:first_commits_4_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:first_commits_5_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:first_commits_6_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:other_project_walk_1_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:other_project_walk_2_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:other_project_walk_3_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:other_project_walk_4_test',
+    # TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter
+    '//packages/envoy/internal/dispatch/api/tests/routes:read_class_drive_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:route_inventory_1_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:route_inventory_2_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:second_addresses_1_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:second_addresses_2_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:second_addresses_3_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:second_addresses_4_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:second_addresses_5_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:second_addresses_6_test',
+}
+GRAPH_TESTS = {LEGIOND_TEST, *ROUTE_CENSUSES}
+# Files that the graph must show as inputs of these tests, as it must hold each row of DISPATCH_TEST_INPUTS.
+GRAPH_FILE_READERS = {'//packages/daemon:go.mod': {LEGIOND_TEST}, '//packages/daemon:go.sum': {LEGIOND_TEST}}
+# Narrower rows for files that a repository rule reads, each of which otherwise selects every test of the graph. A key
+# is a package and a file of it, as changed_inputs gives it, and a value names the targets of the graph that take what
+# the rule reads from the file: a change of the file selects the tests that read one of them.
+GRAPH_GAPS = {
+    ('packages/envoy/scripts', 'dispatch-build-pins.txt'): {'//packages/envoy/scripts:dispatch_previous_release'},
+}
+GRAPH_KEY_NAMES = frozenset({
+    'BUILD', 'BUILD.bazel', 'MODULE.bazel', 'MODULE.bazel.lock', 'REPO.bazel', 'WORKSPACE', 'WORKSPACE.bazel',
+    'WORKSPACE.bzlmod', '.bazelrc', '.bazelversion', '.bazelignore', 'go.mod', 'go.sum', 'go.work', 'go.work.sum',
+})
+GRAPH_KEY_SUFFIXES = ('.bzl', '.scl', '.MODULE.bazel', '.bazelrc')
+VET_TAGS_REPOSITORY = 'legion_vet_tags'
+VET_TAG_MATRIX = 'bazel/go/vet_tag_matrix.py'
+NOTE_CHECK = f'//{DISPATCH}/architecture/notes:notes_front_matter_test'
+FENCE = DISPATCH + '/legion/fencemodel'
+API = DISPATCH + '/api'
+SERVED_ROUTES = API + '/tests/routes'
+# The larger tests of an API package stand apart from it, in api/tests/<subject>, since they run the whole API, so a
+# change of the package alone would select none of them. A row names the test packages of a subject where they are not
+# the one of its own name ('' is the root of the API). One that the tested tree lacks is left out.
+API_SUBJECT_TESTS = {
+    '': ('routes', 'requests'), 'core': ('routes', 'requests'), 'access': ('access', 'sight'),
+    'documents': ('documents', 'artifacts'), 'legion': ('legion', 'workflow'),
+    'issues': ('issues', 'issuelists', 'issuestate', 'closes', 'projects'),
+}
+FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
+    'legion', 'api', 'api/apicode', 'api/core', 'api/core/requestkit', 'api/legion', 'api/usecases', 'store', 'processes',
+))}
+AGENT_SESSION = 'packages/daemon/internal/core/agentsession'
+AGENT_SESSION_LEAN = AGENT_SESSION + '/lean'
+# Any package of the daemon can take an advisory lock of a new class.
+LOCK_CLASSES = 'packages/daemon/internal/platform/pg/lockorder'
+# legion-store-check refuses a migration that it would apply to a store with data when its reviewed.json does not list
+# it with the sha256 of its SQL, as store.Migrations gives it, without the lines that begin with --. The migrations
+# package holds that SQL, and the store package changes the SQL of one and opens the store that the check reads, so a
+# change to either runs the check before the merge.
+STORE = 'packages/daemon/internal/store'
+STORE_INPUTS = {STORE, STORE + '/migrations'}
+STORE_CHECK = 'packages/daemon/cmd/legion-store-check'
+BROKER_REFERENCE_SOURCES = 'packages/envoy'
+BROKER_REFERENCE_PACKAGE = 'docs/site'
+GRANT = 'packages/envoy/natsgrant'
+ENVOY = 'packages/envoy'
+MOUNTS_ROUTES = (API, DISPATCH + '/routes', DISPATCH + '/app', DISPATCH + '/platform/routing', ENVOY + '/cmd/dispatch')
+DEAD_CODE = ENVOY + '/checks/dead-code'
+SUBJECT_ORDER = ENVOY + '/checks/subject-order'
+ENVOY_CHECKS = {ENVOY + '/checks/graph-kinds', SUBJECT_ORDER}
+RELEASE_LISTS = {'.github/agent-secrets-client-targets.json', '.github/go-release-targets.json'}
+PLUGINS = ('packages/pi-envoy', 'packages/pi-legion')
+BUNDLED_BY_PLUGINS = ('packages/contracts', 'packages/envoy-client', 'packages/pi-shared')
+SCHEMAS_AT_IMPORT = {'bun_test_schemas_at_import'}
+API_DOCUMENT = re.compile(r'packages/contracts/(schemas/dispatch-openapi(-v2|-internal|-test-hooks)?/.+|'
+                          r'scripts/(gen-api|openapi-files)\.ts)')
+API_TARGETS = ('//packages/contracts:api_documents', '//packages/contracts:api_generated')
+API_LABELS = f'({"|".join(API_TARGETS)})'
+API_ROUTES = ':(glob)packages/contracts/schemas/dispatch-openapi*/paths/*'
+API_DOCUMENT_READERS = {
+    ENVOY + '/cmd/dispatch': {'openapi_check', 'openapi_hooks_check'},
+    ENVOY + '/cmd/merge-bot-check': {'merge-bot-check_test'},
+    'packages/pi-legion': {'bun_test_controller_p0_api_fields'},
+    'scripts/search-measure': {'unittest_measure_test'},
+}
+MIGRATION = re.compile(DISPATCH + '/store/migrations/.+')
+MIGRATION_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_previous_schema_test'}, CENSUS: {'source_guards_test'}}
+# Each of these reads Go files across the module. pgchannels_test also reads the functions that the migrations leave.
+CHANNEL_READERS = {DISPATCH + '/pgchannels': {'pgchannels_test'}}
+MODULE_READERS = {
+    **CHANNEL_READERS,
+    ENVOY + '/internal/lastseqfault/window/faultcases': {'faultcases_test'},
+    ENVOY + '/internal/orbitimports': {'orbitimports_test'},
+    ENVOY + '/internal/textcheck': {'textcheck_test'},
+    ENVOY + '/natslayout/verify': {'verify_test'},
+}
+# scripts/e2e has no BUILD file of its own, and the type check one package below compiles its files.
+E2E_PROGRAM = re.compile(r'scripts/e2e/[^/]+\.ts')
+E2E_PROGRAM_READERS = {'scripts/e2e/lib': {'typecheck'}}
+# The same package holds the scan that reads all shell scripts of scripts/e2e together.
+E2E_SCRIPT = re.compile(r'scripts/e2e/.+\.sh')
+E2E_SCRIPT_READERS = {'scripts/e2e/lib': {'bun_test_start_settings_checkout'}}
+PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, MIGRATION: MIGRATION_READERS, E2E_PROGRAM: E2E_PROGRAM_READERS,
+                E2E_SCRIPT: E2E_SCRIPT_READERS}
+PATH_READERS[re.compile(ENVOY + r'/.+\.go')] = MODULE_READERS
+PATH_READERS[re.compile(MIGRATION.pattern + r'\.sql')] = CHANNEL_READERS
+# What the server's operations are declared in, and the versions of the modules that render them.
+PATH_READERS[re.compile(ENVOY + r'/(internal/dispatch/)?go\.mod|' + API + r'/.+(?<!_test)\.go')] = {
+    ENVOY + '/cmd/dispatch': API_DOCUMENT_READERS[ENVOY + '/cmd/dispatch']}
+PMDOC = DISPATCH + '/pmdoc'
+BLOCK_SCHEMA = PMDOC + '/schema/blocks.json'
+RELEASE_ONE_FRAMES = ENVOY + '/cmd/listener/testdata/release_one_direct_post_frames.json'
+REFUSAL_DESCRIPTIONS = ENVOY + '/internal/cipher/oauth/testdata/refusal-descriptions.json'
+SERVER_FILES = {
+    'packages/envoy-client': {
+        'bun_test': {DISPATCH + '/model/testdata/cases/ask-answer-lines.json',
+                     ENVOY + '/internal/bus/testdata/private-stream-subjects.json'},
+        'bun_test_connections': {ENVOY + '/natscred/testdata/refusals.json'},
         'bun_test_dispatch': {DISPATCH + '/asof/testdata/absent-fields.json', API + '/testdata/status-change/*.json',
                               API + '/testdata/main-answer-shapes/*.shape.json'},
         'bun_test_dispatch_io': {ENVOY + '/internal/cipherclient/testdata/github-actions-token.json'},
@@ -307,16 +496,14 @@ SERVER_FILES = {
             *(ENVOY + f'/internal/cipherclient/testdata/{name}.json' for name in (
                 'github-actions-token', 'machine-identities', 'renewal', 'wire')),
             *(ENVOY + f'/internal/ciphertoken/testdata/connection-proof-{name}.json' for name in ('go', 'ts'))},
-        'bun_test_device_login': {REFUSAL_DESCRIPTIONS},
     },
     'packages/contracts': {
         'bun_test': {
-            RELEASE_ONE_FRAMES,
             *(DISPATCH + f'/text/testdata/dispatch-{name}.json' for name in (
                 'block-id-encodings', 'code-ranges', 'text-references')),
             ENVOY + '/internal/contracts/dispatch_issue_status.go', PMDOC + '/block_views_generated.go',
             PMDOC + '/testdata/ask-block-scanner.json', PMDOC + '/testdata/block-pointer-values.json'},
-        'check_go': {ENVOY + '/**/*generated.go', DISPATCH + '/text/dashboard-pages.json', RELEASE_ONE_FRAMES},
+        'check_go': {ENVOY + '/**/*generated.go', DISPATCH + '/text/dashboard-pages.json'},
     },
     PMDOC + '/gen': {'check': {BLOCK_SCHEMA, *(PMDOC + '/testdata/' + name for name in (
         'browser-attributes.json', 'corpus/*.md', 'engine-answers.json', 'fixtures.json', 'plan-with-pull-request.json',
