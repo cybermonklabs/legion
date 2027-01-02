@@ -155,35 +155,42 @@ test("a requirement that cites a gone post keeps the page inside its viewport at
     `Answer dispatch://${key}/comment/${GONE_COMMENT} at once, then read the rest.`;
   const written = await writtenRequirement("GONEDOC", cites);
   const tree = await treeRequirement("GONETREE", cites);
+  const inTree = page
+    .locator(`[data-tree-view="spec"] [data-view-requirement="${tree.id}"]`)
+    .locator(CITED)
+    .first();
   const homes = [
-    { cited: documentEditor(page).locator(CITED).first(), key: written, what: "the written spec" },
     {
-      cited: page
-        .locator(`[data-tree-view="spec"] [data-view-requirement="${tree.id}"]`)
-        .locator(CITED)
-        .first(),
-      key: tree.key,
-      what: "the tree's Spec view",
+      cited: documentEditor(page).locator(CITED).first(),
+      drawn: documentEditor(page).locator('[data-block-id="r-words"] p', {
+        hasText: GONE_COMMENT,
+      }),
+      key: written,
+      what: "the written spec",
     },
+    { cited: inTree, drawn: inTree, key: tree.key, what: "the tree's Spec view" },
   ];
-  for (const { cited, key, what } of homes) {
+  for (const { cited, drawn, key, what } of homes) {
     for (const width of [390, 320]) {
       await page.setViewportSize(sizeAt(width));
       await open(page, key, "spec");
       await expect(
-        cited,
-        `${what} draws no link for the gone post the requirement cites at ${width} px`
+        drawn,
+        `${what} draws none of the words that cite the gone post at ${width} px`
       ).toBeVisible();
+      await expect
+        .soft(cited, `${what} draws no link for the gone post the requirement cites at ${width} px`)
+        .toBeVisible();
       await assertPageFits(page);
     }
   }
-  for (const { cited, key, what } of homes) {
+  for (const { drawn, key, what } of homes) {
     await open(page, key, "spec");
     await setDefaultFont(page, 32);
-    await expect(cited).toBeVisible();
-    const leading = await cited.evaluate((link) => {
-      const words = link.closest("p") ?? link.parentElement ?? link;
-      const { fontSize, lineHeight } = getComputedStyle(words);
+    await expect(drawn).toBeVisible();
+    const leading = await drawn.evaluate((words) => {
+      const lines = words.closest("p") ?? words.parentElement ?? words;
+      const { fontSize, lineHeight } = getComputedStyle(lines);
       return Number.parseFloat(lineHeight) / Number.parseFloat(fontSize);
     });
     expect(

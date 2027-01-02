@@ -26,6 +26,7 @@ const PLANNER: Actor = {
 const AS_PLANNER = { actor: PLANNER, as: "agent" as const };
 
 interface CaretReading {
+  readonly above: number;
   readonly at: number;
   readonly named: number;
   readonly scroll: number;
@@ -359,29 +360,33 @@ test("the written spec's editor on a phone does not scroll sideways, and its wor
     title: "An issue whose plain statement stands under wide words",
   });
   const editor = await openWrittenSpec(page, spec.key, "A plain statement.");
-  await pressOnWords(editor.locator('[data-block-id="r-plain"]'), "A plain statement.");
-  await expect
-    .poll(() => caretInBlock(editor, "r-plain"), {
-      message: "the press did not put the caret in the statement",
-    })
-    .toBe(true);
   await expect(
     namedTitles(editor),
     "the editor draws no name for the cited document"
   ).toBeVisible();
   const title = editor.locator('[data-block-id="n-path"] [data-proof-block-title]');
   await expect(title, "the note draws no title").toBeVisible();
-  await nextFrames(page);
-  await assertNoSidewaysScroll(editor, "the written spec's editor at 390x664");
-  await assertPageFits(page);
-  const titleLines = await title.evaluate(
-    (drawn) =>
-      drawn.getBoundingClientRect().height / Number.parseFloat(getComputedStyle(drawn).lineHeight)
-  );
-  expect(
-    titleLines,
-    "the note's title, a path with no space in it, is not wrapped at 390x664"
-  ).toBeGreaterThan(1.5);
+  const fits = async (when: string) => {
+    await nextFrames(page);
+    await assertNoSidewaysScroll(editor, `the written spec's editor at 390x664 ${when}`);
+    await assertPageFits(page);
+    const titleLines = await title.evaluate(
+      (drawn) =>
+        drawn.getBoundingClientRect().height / Number.parseFloat(getComputedStyle(drawn).lineHeight)
+    );
+    expect(
+      titleLines,
+      `the note's title, a path with no space in it, is not wrapped at 390x664 ${when}`
+    ).toBeGreaterThan(1.5);
+  };
+  await fits("before a press");
+  await pressOnWords(editor.locator('[data-block-id="r-plain"]'), "A plain statement.");
+  await expect
+    .poll(() => caretInBlock(editor, "r-plain"), {
+      message: "the press did not put the caret in the statement",
+    })
+    .toBe(true);
+  await fits("with the caret in the statement");
 });
 
 // SLOW(>=2s): a document of another project written and renamed, a spec citing it, and one load.
@@ -614,8 +619,8 @@ test("the words a caret pressed into a statement stands in stay still while the 
         const selection = window.getSelection();
         const anchor = selection?.anchorNode ?? null;
         const line = anchor instanceof Element ? anchor : (anchor?.parentElement ?? null);
+        const drawn = editable.querySelector(`[data-block-id="${block}"]`);
         if (start === undefined) {
-          const drawn = editable.querySelector(`[data-block-id="${block}"]`);
           if (
             document.activeElement !== editable ||
             anchor === null ||
@@ -635,6 +640,7 @@ test("the words a caret pressed into a statement stands in stay still while the 
             : undefined) ?? line?.getBoundingClientRect();
         const count = drawnNames();
         readings.push({
+          above: (drawn?.getBoundingClientRect().top ?? Number.NaN) + window.scrollY,
           at: Math.round(now - start),
           named: count,
           scroll: window.scrollY,
@@ -681,9 +687,14 @@ test("the words a caret pressed into a statement stands in stay still while the 
     Math.max(...readings.map((reading) => Math.abs(reading.top - first.top))),
     `the caret stood ${path.join(", ")} down the window after it was in the statement, more than one line of the editor (${lineHeight} px) from where it went in, while the editor drew the names above it at 1440x900`
   ).toBeLessThanOrEqual(lineHeight);
-  const scrolled = Math.max(...readings.map((reading) => Math.abs(reading.scroll - first.scroll)));
+  const grew = last.above - first.above;
   expect(
-    scrolled,
-    `the window scrolled by ${scrolled} px while the editor drew the names above the caret at 1440x900`
-  ).toBe(0);
+    grew,
+    `the names drawn above the caret grew the page above the statement by ${grew} px, no more than a line, so the case proves nothing at 1440x900`
+  ).toBeGreaterThan(lineHeight);
+  const scrolled = last.scroll - first.scroll;
+  expect(
+    Math.abs(scrolled - grew),
+    `the window scrolled by ${scrolled} px while the names grew the page above the statement by ${grew} px at 1440x900, so it did not scroll by just what keeps the statement in its place`
+  ).toBeLessThanOrEqual(lineHeight);
 });
