@@ -458,8 +458,8 @@ either: its connections stay until their logins end, 10 minutes at most.
   each end that is still open.
 - **One log line for each cut**, `broker: cut a NATS connection`, names the `server`, the number of the
   `connection` there, its `user`, the `cause` (`path_changed`, `pod_ended`,
-  `account_ended`, `access_lost`, `token_revoked`, `credential_revoked`, `credential_retired` or
-  `session_moved`), the `pending_bytes` that the server had not sent it yet, and the `outcome`. Two
+  `account_ended`, `access_lost`, `token_revoked`, `credential_revoked`, `credential_retired`,
+  `session_moved` or `signin_list`), the `pending_bytes` that the server had not sent it yet, and the `outcome`. Two
   brokers can find the same connection, and then one of them logs `outcome=not_cut`, since the server no longer had it. The line
   `broker: the login that cuts NATS connections signed in` comes each time a broker has a new connection of
   its own to a server: once for each server at a start, and again every few minutes, since that login ends too.
@@ -486,6 +486,13 @@ either: its connections stay until their logins end, 10 minutes at most.
   `broker: the tokens, credentials and bindings that ended could not be read or written down for the cut of their NATS connections, …`,
   and one that they are cut again,
   `broker: the NATS connections of tokens, credentials and bindings that end are cut again`.
+
+**The list of what has ended at a sign-in service** is for a later release.
+`BROKER_NATS_SIGNIN_LIST_URL`, `BROKER_NATS_SIGNIN_LIST_SOURCE` and `BROKER_NATS_SIGNIN_LIST_KEYS` name such a service, its list and the keys that may sign it.
+This release has no client for one, so the broker refuses to start with them.
+With a client, the broker cuts the connections of each record on the list as above, with the `cause` `signin_list`, and refuses the record's next sign-in.
+No session gets in while the list does not count.
+[The ends at a sign-in service](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/nats-hub.md#the-ends-at-a-sign-in-service) says when that is and how each such stop ends.
 
 **To end one pod of a service, or a Google service account's tokens**, the operator's entry of
 `BROKER_NATS_SERVICES` sends `POST /v1/nats/ends` with its platform token and a `reason`:
@@ -3077,7 +3084,8 @@ another file](#a-migration-recorded-under-another-file)), `revoke-dispatch-signi
 rolling `BROKER_DISPATCH_SIGNIN` back, above), `old-sessions`, which counts the sessions the broker
 knew before it kept what each session's tokens were issued for, by kind of principal and by service
 account, and names none, `after-restore` ([After a restore of the broker's
-database](#after-a-restore-of-the-brokers-database)), `issuer-keys` ([Rotating the token-signing
+database](#after-a-restore-of-the-brokers-database)), `clear-signin-doubt`, which ends a stop of a
+sign-in service's list (below), `issuer-keys` ([Rotating the token-signing
 key](#rotating-the-token-signing-key)), `profiles check`, which reads the
 file `BROKER_PROFILES_FILE` names and needs no setting, `approvals count`, which reads a file of
 log entries, `policy-config`, which reads a settings file and no setting
@@ -3086,9 +3094,9 @@ committed policy head's identity ([The committed policy head](#the-committed-pol
 `policy-addresses`, which lists or retires the addresses the revision fence waits at ([The
 revision fence](#the-revision-fence)); the removed `airlock-check` is refused naming `profiles
 check`, anything else is refused with a usage line, and `envoy-broker` with no argument serves.
-The first six, `policy-head` and `policy-addresses` read the broker's database, sign in to it as
-the server does, and bind no listener. `end-sessions` and `versions` read the broker's settings,
-so either runs in any one-off process of the image that has what the serving broker has, all
+The first seven, `policy-head` and `policy-addresses` read the broker's database, sign in to it as
+the server does, and bind no listener. `end-sessions`, `versions` and `clear-signin-doubt` read the
+broker's settings, so each runs in any one-off process of the image that has what the serving broker has, all
 three items below. `revoke-dispatch-signins`, `old-sessions`, `after-restore`, `issuer-keys`,
 `policy-head` and `policy-addresses` read no broker setting but `BROKER_DATABASE_URL` (`config.LoadDatabase`), so each
 needs the first item alone, signing in by RDS IAM token or by password as that item says:
@@ -3097,7 +3105,7 @@ needs the first item alone, signing in by RDS IAM token or by password as that i
   serving broker's `BROKER_DATABASE_URL`, with whatever else it signs in to the database with:
   where that URL is an RDS IAM one, the AWS identity the broker mints its tokens from, through the
   AWS SDK's default credential chain; where it signs in by password and the URL holds none, the
-  password from `PGPASSWORD` or a passfile. `versions` needs the same for
+  password from `PGPASSWORD` or a passfile. `versions` and `clear-signin-doubt` need the same for
   `BROKER_NATS_LOGIN_DATABASE_URL`, where the serving broker has it;
 - `BROKER_PUBLIC_URL` and the secret store's settings, as the serving broker has them
   (`BROKER_SECRETS_STORE`, `BROKER_SECRETS_PREFIX` and that store's key setting), which every
@@ -3114,10 +3122,23 @@ run a one-off process of the image: an exec into a broker pod,
 `kubectl -n <namespace> exec <broker pod> -- envoy-broker end-sessions ada@example.com`, or a
 one-off pod, job or container of the image with those settings in its environment. `end-sessions`
 writes through that login, and `revoke-dispatch-signins`, `after-restore` and `issuer-keys` through the
-broker itself; `versions` and `policy-head` write nothing. Run `end-sessions`, `revoke-dispatch-signins`
+broker itself; `clear-signin-doubt` writes in the database of the NATS login's own tables; `versions`
+and `policy-head` write nothing. Run `end-sessions`, `revoke-dispatch-signins`, `clear-signin-doubt`
 and `issuer-keys` with the image that serves now, `versions` with the image you mean to roll out,
 `after-restore` with the image that serves after the restore, and `policy-head` with a released image,
 never a build of a branch.
+
+`envoy-broker clear-signin-doubt <source>` is for a sign-in service's list of ends that has gone back or contradicts itself.
+No good reply and no restart ends that stop.
+The source is the value of `BROKER_NATS_SIGNIN_LIST_SOURCE`.
+Look at the service first.
+If it was restored from a backup, it has to begin a new history, and with that the stop ends without the command.
+Run the command only where the list is right as it is.
+It prints the source, the reason, the history that is in doubt, the time of the stop and the last entry that was applied.
+It deletes the stored place in the list and keeps each end that the list has named.
+Sessions get in again once a broker has read the whole list and the service has confirmed it.
+It exits 0 after that, and 1 with nothing changed where the source has no such stop, also during a stop that ends by itself.
+It exits 2 for a usage error or a setting that the broker refuses, and 3 for a failure to open, read or write the database.
 
 ### A broker that signs nobody in
 
@@ -5456,7 +5477,7 @@ own listing, and a profile's name only from the profiles file.
 | `broker_policy_revision` | gauge | | The committed policy revision this pod last adopted, an exact integer; each adoption also writes `broker: policy revision` ([Health and logs](#health-and-logs)). Pods at different values serve different policies until the one behind adopts the head. |
 | `broker_policy_age_seconds` | gauge | | The age, read from the database at each scrape with a two-second limit, of the shared full validation of the head, when that validation's revision is this pod's adopted revision; `NaN` when it is not, when no full load validated the head, or when the read fails. At 600 seconds or older, approvals and releases answer `503 POLICY_STALE` at once, with no load; at `NaN` because this pod is behind a head it can reach or no full load validated the head, each takes one catch-up load and refuses only if the head is still unvalidated or moved again after it ([The revision fence](#the-revision-fence)). |
 | `broker_group_members_age_seconds` | gauge | | The seconds from the `as_of` of the set of group members this process holds ([`PUT /v1/groups`](#what-to-run)) to the pod's clock, at each scrape; `NaN` while the process holds no set a sync told. No decision reads the set yet. After 15 minutes no group in the set counts as fresh, so set an alert below that age. |
-| `broker_nats_callout_decisions_total` | counter | `kind`, `outcome`, `reason` | Each NATS connection the auth service answered, where the broker runs it. `kind` is the credential the connection presented: `session`, `service`, `clickhouse` or `none`. `outcome` is `admitted` or `refused`, and `reason` is a refusal's one fixed word (empty when admitted), such as `waiting_bound` for one refused at once because the replica already held 1024 requests waiting for a decision, `service_ended` for a service whose pod or account the operator has ended, `hold_unknown` for a client other than the operator and the `connection-cut` login refused while the NATS writer hold's row cannot be read (`BROKER_NATS_HOLD_READ` true only), or `connection_cut_held` for the `connection-cut` login while that row reads `held`. With `BROKER_NATIVE_NATS_URLS` set, this counter, the next one and the two gauges below that name a login level have a second series for the new servers, with the label `hub="native"`, and the series of today's servers have no such label. On the new servers `no_account` is a program that has no account there, and on either set `path_not_here` is a session on a mail path that those servers do not let in (`BROKER_NATS_PATHS_LET_IN`): its host needs the address of the other set. |
+| `broker_nats_callout_decisions_total` | counter | `kind`, `outcome`, `reason` | Each NATS connection the auth service answered, where the broker runs it. `kind` is the credential the connection presented: `session`, `service`, `clickhouse` or `none`. `outcome` is `admitted` or `refused`, and `reason` is a refusal's one fixed word (empty when admitted), such as `waiting_bound` for one refused at once because the replica already held 1024 requests waiting for a decision, `service_ended` for a service whose pod or account the operator has ended, `signin_ended` for a client of which a sign-in service's list has ended a record, `signin_list_not_current` for a session while that list does not count, `hold_unknown` for a client other than the operator and the `connection-cut` login refused while the NATS writer hold's row cannot be read (`BROKER_NATS_HOLD_READ` true only), or `connection_cut_held` for the `connection-cut` login while that row reads `held`. With `BROKER_NATIVE_NATS_URLS` set, this counter, the next one and the two gauges below that name a login level have a second series for the new servers, with the label `hub="native"`, and the series of today's servers have no such label. On the new servers `no_account` is a program that has no account there, and on either set `path_not_here` is a session on a mail path that those servers do not let in (`BROKER_NATS_PATHS_LET_IN`): its host needs the address of the other set. |
 | `broker_nats_callout_seconds` | histogram | | How long the auth service took to answer one connection, from the request reaching the replica. Its buckets straddle the decision's 1.5-second budget and the two seconds the hub waits for an answer. |
 | `broker_nats_callout_dropped_total` | counter | `reason` | Each authorization request the auth service answered not at all; the hub refuses that client at its own timeout. `reason` is `past_bounds` (the replica already held 1024 requests waiting and 1024 being refused), `hub_gave_up` (the hub had stopped waiting for the answer, read from the hub's own clock, so no skew between the broker's clock and the hub's counts here), `unopened` (not sealed to the service's curve key), `not_a_request`, `pending_limit` (dropped by the NATS client on arrival, past the subscription's pending limits; one dropped while the auth service leaves a queue is not counted), or `too_large` (over 32 KiB as it arrived). The count moves every second whether or not the log takes writes. The broker logs the first drop in a minute, at WARN, `natscallout: dropped authorization requests unanswered` with each reason's count since the last such line and each reason's first drop (`<reason>_first`); a replica that stops logs what it counted since its last line. |
 | `broker_nats_callout_hold_unknown` | gauge | | 1 while the auth service's last reading of the NATS writer hold's row was unknown: no row, a row no key of `BROKER_NATS_HOLD_SIGNING_KEYS` signed, a gen below the one this replica already read, a phase outside `released`, `prepare` and `held`, or a failed read. Every client but the operator and the `connection-cut` login is then refused `hold_unknown`, so it alerts. 0 otherwise, and 0 on a broker whose `BROKER_NATS_HOLD_READ` is false, which reads no row. |
@@ -5464,11 +5485,14 @@ own listing, and a profile's name only from the profiles file.
 | `broker_nats_callout_login_refused` | gauge | | 1 from the hub's refusal of each login level the auth service offers, or of its key, until the hub accepts one. The pod answers no NATS client in that time, so it alerts. 0 otherwise. |
 | `broker_nats_path_pool_connections` | gauge | `pool`, `state` | The connections of the database pool over which this pod reads the sessions' mail paths and their lists of projects. `pool` is `paths`, the pool of `BROKER_NATS_PATH_POOL_SIZE` connections, or `login` on a broker without `BROKER_NATS_URLS`, which reads them over the pool of the login's own tables. That pool serves other work too, and both metrics count it. `state` is `busy`, `idle` or `opening`. While `busy` equals the size of the pool, the next read waits. |
 | `broker_nats_path_pool_waits_total` | counter | `pool`, `result` | Each request for a connection of that pool that did not get one at once. `result` is `served` (a connection came free or opened in time) or `gave_up` (the time ran out before, or was over when the request came, or the caller left). Where `gave_up` rises while connections are idle, the time of the requests went elsewhere or their callers left. Where a read of a path or a list ran out of time, the log says how much time it had ([The login's own database](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/nats-hub.md#the-logins-own-database)). Where the caller left, the log says nothing. |
-| `broker_nats_callout_reads_total` | counter | `read`, `result` | Each database read that a sign-in at the hub, or the mail path of a session's token, needs. Sign-ins at the same moment share one read of `stop_record` and one of `end`, and each of them counts. `read` is `token` (the record of a session's token, in the broker's own database) or, in the database of the login's own tables, `stop_record` (the NATS writer hold's row), `path` (the session's mail path), `project_list` (the list of projects that the session's connections hold), `label_key` (the key of the connections' labels) or `end` (whether the operator has ended a service's pod or account, read only where the broker cuts connections). `result` is `ok` (the database answered, whatever follows for the sign-in), `no_answer` (it could not be reached, was not in time or answered with an error), `no_row` (the row that has to be there is missing) or `bad_row` (the row came, and it does not read or does not pass its check). `label_key` is read once, so it has one `ok`, and each sign-in refused because the key is not read yet counts with the result of the last try. A read whose caller left before it was over is not counted. Each pair that can happen stands at 0 from the start, so the first failure is an increase. |
+| `broker_nats_callout_reads_total` | counter | `read`, `result` | Each database read that a sign-in at the hub, or the mail path of a session's token, needs. Sign-ins at the same moment share one read of `stop_record` and one of `end`, and each of them counts. `read` is `token` (the record of a session's token, in the broker's own database) or, in the database of the login's own tables, `stop_record` (the NATS writer hold's row), `path` (the session's mail path), `project_list` (the list of projects that the session's connections hold), `label_key` (the key of the connections' labels) or `end` (whether the operator has ended a service's pod or account, read only where the broker cuts connections, and what a sign-in service's list says of a sign-in, where the broker reads one). `result` is `ok` (the database answered, whatever follows for the sign-in), `no_answer` (it could not be reached, was not in time or answered with an error), `no_row` (the row that has to be there is missing) or `bad_row` (the row came, and it does not read or does not pass its check). `label_key` is read once, so it has one `ok`, and each sign-in refused because the key is not read yet counts with the result of the last try. A read whose caller left before it was over is not counted. Each pair that can happen stands at 0 from the start, so the first failure is an increase. |
 | `broker_nats_cut_overdue_total` | counter | `reason` | Each ended right whose connections were not known to be gone 8 seconds after a look first found it, once in each pod. `reason` is `server_silent` (a server of `BROKER_NATS_SERVER_NAMES` or `BROKER_NATIVE_NATS_SERVER_NAMES` gave no whole list of its connections in time), `server_unnamed` (a server answered that its set's setting does not name), `connection_stays` (a server still listed a connection) or `kind_unknown` (a newer release wrote the end, and this one does not know what it ends). |
 | `broker_nats_cut_looks_late_total` | counter | `part` | Each look that began more than 4 seconds after any pod was last done with one. `part` is `hub`: the ended rights are read and the hub's servers are asked. The first look after a time without any broker counts too. |
 | `broker_nats_cut_last_look_timestamp_seconds` | gauge | `part` | When any pod was last done with a look, by the database's clock, as this pod last read it. 0 until it has read one. |
 | `broker_nats_cut_unlabelled_total` | counter | | Each connection of a session or a service that a look found without a label. Nothing tells whose it is, so it was cut with the first right that ended. |
+| `broker_nats_signin_list_confirmed_timestamp_seconds` | gauge | | When the last request was sent after which the sign-in service confirmed its list of ends and any pod had applied it, by the database's clock, as this pod last read it. 0 until it has read one. Ten minutes after it no session gets in. This series and the next two are there only where the broker reads such a list. |
+| `broker_nats_signin_list_breaks_total` | counter | | Each time that the list did not go on from where it was applied, had gone back or contradicted itself. The same reason again in a row is not counted. The log says why, and when sessions get in again. |
+| `broker_nats_signin_list_unknown_ends_total` | counter | | Each end on the list of a kind that this release does not know, once in each pod that was running. Its connections stay. |
 
 Each pod counts its own answers, attempts and reads, from zero at its start.
 [Run the broker locally](/legion/broker/guides/run-locally/#read-the-log-and-the-metrics) shows a
@@ -5532,6 +5556,10 @@ the broker.
 - **Connections without a label:** an increase of `broker_nats_cut_unlabelled_total` by more than 10 in
   a minute. The auth service labels each connection that it admits, so one release or one server lets
   them in without it, and each cut then also ends good ones.
+- **A sign-in service's list that does not count**, where the broker reads one: alert when `time() - max(broker_nats_signin_list_confirmed_timestamp_seconds)` is above a minute.
+  What the service has ended since can stay connected, and ten minutes after the last confirmation no session gets in.
+  Alert on any increase of `broker_nats_signin_list_breaks_total` and of `broker_nats_signin_list_unknown_ends_total` too, since no session gets in from then on.
+  The ERROR line of the same moment says whether the stop ends by itself, needs a release that knows the kind, or needs somebody to look at the service ([Running a subcommand](#running-a-subcommand)).
 - **A hub that refuses the auth service:** `broker_nats_callout_login_refused`, 1 while the hub refuses
   each login level that the pod's auth service offers, or its key. That pod answers no NATS client.
   While each pod reports 1, no client that signs in through the auth service gets in anew, so alert as a page. Write that
@@ -5597,10 +5625,11 @@ Each is held for as long as the process runs and outside whatever `pool_max_conn
 the database's connection limit. A broker with
 `BROKER_NATS_URLS` keeps more open: a pool for the sessions' mail paths and lists of projects
 (`BROKER_NATS_PATH_POOL_SIZE`, default 8), with `BROKER_NATS_HOLD_READ=true` one for the read
-of the writer hold (`BROKER_NATS_HOLD_POOL_SIZE`, default 2), and with `BROKER_NATS_SERVER_NAMES` one of
-3 for the ended pods and accounts and for the looks that cut connections. So count ten extra
-connections per pod for it, two more with the hold and three more with the cut, and more where you raise
-the settings. With `BROKER_NATS_LOGIN_DATABASE_URL` these pools stand in that database, and
+of the writer hold (`BROKER_NATS_HOLD_POOL_SIZE`, default 2), with `BROKER_NATS_SERVER_NAMES` one of
+3 for the ended pods and accounts and for the looks that cut connections, and with
+`BROKER_NATS_SIGNIN_LIST_URL` one of 3 for the list of a sign-in service. So count ten extra
+connections per pod for it, two more with the hold, three more with the cut and three more with that
+list, and more where you raise the settings. With `BROKER_NATS_LOGIN_DATABASE_URL` these pools stand in that database, and
 the count here is two again. Give the broker a session-mode path to Postgres:
 a transaction pooler (pgbouncer in transaction mode, RDS Proxy) hands each transaction whichever
 backend is free and carries no long-lived `LISTEN`. A pod that cannot hold the two connections still
@@ -5608,7 +5637,7 @@ boots and still serves; each listener redials for as long as the pod runs. Every
 opens sends `default_transaction_isolation = 'read committed'` in its startup message, so a pooler on
 that path must pass that parameter: PgBouncer refuses a startup parameter it does not track unless
 `track_extra_parameters` names it, and a name in `ignore_startup_parameters` drops it, which leaves
-the broker at the database's default isolation. The two pools above also send `enable_seqscan = 'off'`.
+the broker at the database's default isolation. The pools above also send `enable_seqscan = 'off'`.
 PgBouncer refuses that one with `unsupported startup parameter: enable_seqscan`, and then no session
 gets in at the hub, and with `BROKER_NATS_HOLD_READ=true` nobody but the operator. The log has the error
 in the warning
