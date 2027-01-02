@@ -54,6 +54,7 @@ type settlement struct {
 	read           *pmdoc.Node
 	markdown       string
 	offsets        []pmdoc.BlockOffset
+	layout         *pmdoc.Layout
 	renderErr      error
 	credit         settlementVersionCredit
 	slots          []*suppressSlot
@@ -68,10 +69,12 @@ type settlement struct {
 	reconciled     *pmdoc.Node
 	reconciledAt   settlementRead
 	versioned      *pmdoc.Node
+	versionedAt    uint64
 	staged         stagedVersion
 	reconciliation settlementReconciliation
 	readHead       int64
 	snapshotCursor int64
+	generationRead int64
 	published      []model.Event
 	copyLockFirst  bool
 	release        func()
@@ -742,7 +745,7 @@ func (st *settlement) readVersion(ctx context.Context, fromRoom bool) error {
 	if err != nil {
 		return err
 	}
-	st.snapshotCursor = stored.head
+	st.versionedAt, st.snapshotCursor, st.generationRead = read.point.seq, stored.head, stored.generation
 	s.serviceSeams.runAfterSettleVersionRead(room, fromRoom)
 	return nil
 }
