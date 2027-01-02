@@ -96,7 +96,9 @@ function BoardRow({
 }): ReactNode {
   return (
     <li {...useWindowRow()} onFocus={() => onFocus(card.issue.key)}>
-      <IssueCard {...card} planned={<PlannedChanges item={card.issue.key} />} />
+      <IssueCard {...card}>
+        <PlannedChanges item={card.issue.key} />
+      </IssueCard>
     </li>
   );
 }
