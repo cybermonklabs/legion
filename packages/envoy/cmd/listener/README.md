@@ -522,15 +522,20 @@ A listener with `ENVOY_AGENT_SECRETS_URL` and an `ENVOY_OIDC_*` pair asks the br
 
 - The question names the pod's uid or the account's address, and never carries the token.
   A token that the listener refuses by itself, from a stranger or an unlisted account, causes no question.
+
 - An ended pod is refused `401 service_ended` with every token.
   An ended Google account is refused with each token from before its end or from the same second, and gets in with a newer one.
-- An answer stands for 6 seconds, and a question adds at most 1 second to a request.
+
+- An answer stands for 6 seconds, and a question adds at most 1 second to a request, or 2 to the first ones after a start.
   A request that runs longer is judged again each second, and so is one whose answer the caller has not read yet.
   Within ten seconds of its service's end the listener closes its connection, and a wait for checks is first answered `401 service_ended`.
+
 - While the broker does not answer, the listener goes on by what it knows: an ended pod stays out, and the others get in for ten minutes after the last answer to any question, and a request that runs then ends within a minute.
   After that each is refused `503 identity_unchecked` with `Retry-After: 1` until the broker answers.
   The listener asks about itself once a minute, so a quiet hour does not count as silence.
+
 - A broker of a release that does not know the question refuses nobody here, and the listener logs that once.
+  The listener then asks it every five minutes whether it knows the question now, and asks about no caller until it does.
 
 The broker must list the listener's own account under `listener` in `BROKER_API_ACCOUNTS`.
 A listener with an `ENVOY_OIDC_*` pair may leave `ENVOY_PUBLIC_URL` unset: it then asks these questions and takes no broker token.

@@ -60,6 +60,12 @@ func (s *stub) count(about serviceend.Service) int {
 	return n
 }
 
+func (s *stub) total() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.asked)
+}
+
 func nobodyEnded(context.Context, serviceend.Service) (serviceend.End, error) {
 	return serviceend.End{}, nil
 }
@@ -117,6 +123,7 @@ func TestAnEndedPodStaysOutWhateverCipherSaysLater(t *testing.T) {
 func TestAnAnswerCountsFromTheMomentOfItsQuestion(t *testing.T) {
 	t.Parallel()
 	inBubble(t, func(t *testing.T, cipher *stub, checker *serviceend.Checker, _ *logtest.Buffer) {
+		require.NoError(t, checker.Judge(t.Context(), serviceend.Service{}, time.Time{}))
 		cipher.says(func(ctx context.Context, about serviceend.Service) (serviceend.End, error) {
 			time.Sleep(900 * time.Millisecond)
 			return nobodyEnded(ctx, about)
@@ -130,6 +137,17 @@ func TestAnAnswerCountsFromTheMomentOfItsQuestion(t *testing.T) {
 		require.Equal(t, 1, cipher.count(pod(leakedPod)), "questions in the time of the first answer")
 		time.Sleep(time.Nanosecond)
 		require.ErrorIs(t, checker.Judge(t.Context(), pod(leakedPod), sent), serviceend.ErrEnded, "six seconds after the question, and 5.1 after its answer")
+	})
+}
+
+func TestTheFirstCallOfAnEndedPodAfterAStartIsRefusedAlsoByASlowCipher(t *testing.T) {
+	t.Parallel()
+	inBubble(t, func(t *testing.T, cipher *stub, checker *serviceend.Checker, _ *logtest.Buffer) {
+		cipher.says(func(ctx context.Context, about serviceend.Service) (serviceend.End, error) {
+			time.Sleep(900 * time.Millisecond)
+			return ended(pod(leakedPod), time.Time{})(ctx, about)
+		})
+		require.ErrorIs(t, checker.Judge(t.Context(), pod(leakedPod), time.Now()), serviceend.ErrEnded)
 	})
 }
 
@@ -208,7 +226,7 @@ func TestAServiceGetsInForTenMinutesAfterTheLastAnswer(t *testing.T) {
 			return nobodyEnded(ctx, about)
 		})
 		sent := time.Now()
-		require.NoError(t, checker.Judge(t.Context(), pod(soundPod), sent))
+		require.NoError(t, checker.Judge(t.Context(), nameless, sent))
 		require.True(t, checker.AnsweredOnce())
 		cipher.says(silent)
 		time.Sleep(time.Until(sent.Add(serviceend.SilenceLimit - time.Nanosecond)))
@@ -271,12 +289,90 @@ func TestACipherThatIsTooOldLeavesTheProgramItsOwnCheck(t *testing.T) {
 		require.NoError(t, checker.Judge(t.Context(), pod(soundPod), time.Now()), "twenty silent minutes after a Cipher that is too old")
 
 		cipher.says(nobodyEnded)
-		time.Sleep(serviceend.KeptFor)
+		time.Sleep(serviceend.TooOldInterval)
 		require.NoError(t, checker.Judge(t.Context(), pod(soundPod), time.Now()))
 		cipher.says(silent)
 		time.Sleep(serviceend.SilenceLimit)
 		require.ErrorIs(t, checker.Judge(t.Context(), pod(soundPod), time.Now()), serviceend.ErrUnanswered, "once a newer Cipher has answered, its silence counts")
 		require.Equal(t, 1, strings.Count(logs.String(), "too old"), "%s", logs)
+	})
+}
+
+func TestACipherThatIsTooOldIsAskedEveryFiveMinutesHoweverManyServicesCall(t *testing.T) {
+	t.Parallel()
+	inBubble(t, func(t *testing.T, cipher *stub, checker *serviceend.Checker, _ *logtest.Buffer) {
+		cipher.says(func(ctx context.Context, about serviceend.Service) (serviceend.End, error) {
+			time.Sleep(100 * time.Millisecond)
+			return tooOld(ctx, about)
+		})
+		ctx, stop := context.WithCancel(t.Context())
+		var running sync.WaitGroup
+		running.Go(func() { checker.Run(ctx) })
+		const services = 20
+		everyServiceCalls := func() {
+			var calls sync.WaitGroup
+			for i := range services {
+				calls.Go(func() {
+					if err := checker.Judge(t.Context(), pod(fmt.Sprintf("pod-%d", i)), time.Now()); err != nil {
+						t.Errorf("pod-%d: %v", i, err)
+					}
+				})
+			}
+			calls.Wait()
+		}
+		for began := time.Now(); time.Since(began) < 15*time.Minute-time.Second; time.Sleep(time.Second) {
+			everyServiceCalls()
+		}
+		require.Equal(t, 3, cipher.count(serviceend.Service{}), "questions about the program itself in fifteen minutes")
+		require.Equal(t, 3, cipher.total(), "every question in fifteen minutes")
+
+		cipher.says(ended(pod("pod-7"), time.Now()))
+		time.Sleep(serviceend.TooOldInterval)
+		for i := range services {
+			err := checker.Judge(t.Context(), pod(fmt.Sprintf("pod-%d", i)), time.Now())
+			if i == 7 {
+				require.ErrorIs(t, err, serviceend.ErrEnded, "the ended pod once Cipher knows the question")
+				continue
+			}
+			require.NoError(t, err, "pod-%d once Cipher knows the question", i)
+		}
+		stop()
+		running.Wait()
+	})
+}
+
+func TestACipherThatBecomesTooOldIsAskedAboutNoServiceAndItsKnownEndsStay(t *testing.T) {
+	t.Parallel()
+	inBubble(t, func(t *testing.T, cipher *stub, checker *serviceend.Checker, _ *logtest.Buffer) {
+		cipher.says(ended(pod(leakedPod), time.Now()))
+		require.ErrorIs(t, checker.Judge(t.Context(), pod(leakedPod), time.Now()), serviceend.ErrEnded)
+		cipher.says(tooOld)
+		time.Sleep(serviceend.KeptFor)
+		require.NoError(t, checker.Judge(t.Context(), pod(soundPod), time.Now()))
+		before := cipher.count(pod(soundPod))
+		for began := time.Now(); time.Since(began) < serviceend.TooOldInterval; time.Sleep(time.Second) {
+			require.NoError(t, checker.Judge(t.Context(), pod(soundPod), time.Now()))
+			require.ErrorIs(t, checker.Judge(t.Context(), pod(leakedPod), time.Now()), serviceend.ErrEnded)
+		}
+		require.Equal(t, before, cipher.count(pod(soundPod)), "questions about a service after the first answer of a Cipher that is too old")
+	})
+}
+
+func TestAnOlderCopyOfCipherHoldsNoServiceBackOnceANewerOneAnswers(t *testing.T) {
+	t.Parallel()
+	inBubble(t, func(t *testing.T, cipher *stub, checker *serviceend.Checker, _ *logtest.Buffer) {
+		require.NoError(t, checker.Judge(t.Context(), pod(leakedPod), time.Now()))
+		cipher.says(func(ctx context.Context, about serviceend.Service) (serviceend.End, error) {
+			if about == (serviceend.Service{}) {
+				return nobodyEnded(ctx, about)
+			}
+			return tooOld(ctx, about)
+		})
+		time.Sleep(serviceend.KeptFor)
+		require.NoError(t, checker.Judge(t.Context(), pod(leakedPod), time.Now()), "the older copy answers")
+		cipher.says(ended(pod(leakedPod), time.Now()))
+		time.Sleep(serviceend.KeptFor)
+		require.ErrorIs(t, checker.Judge(t.Context(), pod(leakedPod), time.Now()), serviceend.ErrEnded, "six seconds later, when a newer copy answers")
 	})
 }
 

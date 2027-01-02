@@ -581,6 +581,7 @@ They ask `GET /v1/service-ends` about each such caller, by the pod's uid or the 
 Dispatch answers the ended one `401 SERVICE_CALLER_ENDED`, and the listener `401 service_ended`.
 A uid that the broker does not know counts as not ended, so check the uid that you send.
 While the broker does not answer them, they go on by the last answers for ten minutes, and then refuse every service with a 503 until it answers.
+A broker of a release without this route ends nobody there: they ask it every five minutes whether it knows the route, so an end works there within five minutes of the broker's update.
 
 Where the ended one is Dispatch itself, its pages and routes for approvals, grants and sign-ins answer
 `SERVICE_ENDED`: 502 on `/api/v2`, and 403 on `/api/v1`.

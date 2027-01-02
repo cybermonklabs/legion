@@ -7,9 +7,9 @@ body: |-
   - The listener asks it where `ENVOY_AGENT_SECRETS_URL` and an `ENVOY_OIDC_*` pair are set. It answers an ended service `401 service_ended`. Such a listener no longer needs `ENVOY_PUBLIC_URL`, and without it takes no broker token.
   - Both also close the connection of a service's request that still runs when its pod or account ends, or whose answer the service has not read yet. A wait for checks at the listener is answered `401 service_ended` first.
   - While Cipher does not answer, both go on by its last answers for ten minutes. After that they refuse every service with a 503 (`SERVICE_CALLER_UNCHECKED`, `identity_unchecked`) until it answers, and end within a minute each request of a service that still runs. A new copy stays unready in an outage of Cipher while another copy still admits services. At the listener this needs the new setting `ENVOY_OWN_SERVICE_URL`, the address of its own Service.
-  - `/healthz` of both shows in `service_ends` whether Cipher has answered once. An older Cipher, which does not know the question, refuses nobody.
+  - `/healthz` of both shows in `service_ends` whether Cipher has answered once. An older Cipher, which does not know the question, refuses nobody. Each process asks it every five minutes whether it knows the question now, and asks about no service until then.
 
-  What operators do: update Cipher first. Then check that it lists the accounts of Dispatch and of each listener that has its address, since one that it does not list counts as an outage.
+  What operators do: update Cipher first. Where it comes later, an ended service can stay in for up to five minutes after Cipher's update. Check that Cipher lists the accounts of Dispatch and of each listener that has its address, since one that it does not list counts as an outage.
 time: 2027-01-02T06:00:00Z
 custom:
     Issue: INFRA-7057

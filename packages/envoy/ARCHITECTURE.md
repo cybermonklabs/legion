@@ -6085,6 +6085,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An end cuts an answer at once, and a silent broker only within a minute after its ten minutes, since it would otherwise break the work of each service that it once let in.
   A known end never lapses, while the lack of an answer lets a service in for ten minutes after the last answer to any question, so an outage of the broker does not end the work of each service at once.
   Each process asks about itself once a minute, so that only silence counts as silence.
+  It asks a broker from before the question about itself alone, every five minutes: that broker refuses each question twice, and many refusals of one code set off its operators' alert.
+  So nobody is refused there, and once that broker is updated an ended service can stay in for up to five minutes more.
   A new process that no answer has reached refuses every service, so it stays out of traffic while another one admits them, and only then: otherwise nothing would serve people when all start in an outage.
   Dispatch reads from `server_processes` whether another server admits services, and the listener from `/healthz` of its own Service, since it keeps no record of which of its copies serve.
 

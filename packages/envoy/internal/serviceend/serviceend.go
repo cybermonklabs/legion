@@ -25,6 +25,9 @@ const (
 	SilenceLimit = 10 * time.Minute
 	// OwnInterval is the time between a program's questions about itself while Cipher answers them.
 	OwnInterval = time.Minute
+	// TooOldInterval is the time between a program's questions to a Cipher that is too old for them. Each costs that
+	// Cipher two refused answers, and its operators are alerted by many of one kind within 15 minutes.
+	TooOldInterval = 5 * time.Minute
 )
 
 const maxKept = 4096
@@ -79,14 +82,23 @@ type question struct {
 	done     chan struct{}
 	settled  bool
 	answered bool
+	tooOld   bool
+}
+
+func (q *question) standsFor(about Service) time.Duration {
+	if q.tooOld && about == (Service{}) {
+		return TooOldInterval
+	}
+	return KeptFor
 }
 
 func New(asker Asker, clk clock.Clock, log *slog.Logger) *Checker {
 	return &Checker{asker: asker, clock: clk, log: log, questions: map[Service]*question{}, ends: map[Service]time.Time{}}
 }
 
-// Run asks about the program itself at once and then every OwnInterval, or every KeptFor while Cipher gives no
-// answer, until ctx ends. So a program that no service calls still knows that Cipher answers.
+// Run asks about the program itself at once and then every OwnInterval, every KeptFor while Cipher gives no answer,
+// or every TooOldInterval while Cipher is too old, until ctx ends. So a program that no service calls still knows that
+// Cipher answers.
 func (c *Checker) Run(ctx context.Context) {
 	for ctx.Err() == nil {
 		c.mu.Lock()
@@ -98,7 +110,10 @@ func (c *Checker) Run(ctx context.Context) {
 				return
 			}
 			c.mu.Lock()
-			if own.answered {
+			switch {
+			case own.tooOld:
+				next = TooOldInterval
+			case own.answered:
 				next = OwnInterval
 			}
 			next -= c.clock.Now().Sub(own.sent)
@@ -124,19 +139,22 @@ func (c *Checker) AnsweredOnce() bool {
 // say. issued is when the issuer made the service's token: an account's end takes each token from that time or
 // before, and a pod's end takes them all. The zero Service is a token that names neither: it is refused only
 // with ErrUnanswered. A caller asks again before each later step of a long request, and mostly gets the kept answer.
+// Until Cipher has shown that it knows the question, Judge asks only about the program itself, however many services
+// call.
 func (c *Checker) Judge(ctx context.Context, service Service, issued time.Time) error {
 	if c == nil {
 		return nil
 	}
-	c.mu.Lock()
-	if c.endedLocked(service, issued) {
-		c.mu.Unlock()
+	if c.ended(service, issued) {
 		return ErrEnded
 	}
-	asked := c.questionLocked(ctx, service)
-	c.mu.Unlock()
-	if asked != nil {
-		if err := c.await(ctx, asked); err != nil {
+	if !c.knowsEnds() {
+		if err := c.ask(ctx, Service{}); err != nil {
+			return err
+		}
+	}
+	if c.knowsEnds() {
+		if err := c.ask(ctx, service); err != nil {
 			return err
 		}
 	}
@@ -151,6 +169,28 @@ func (c *Checker) Judge(ctx context.Context, service Service, issued time.Time) 
 	return nil
 }
 
+func (c *Checker) knowsEnds() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.answered.IsZero() && !c.tooOld
+}
+
+func (c *Checker) ask(ctx context.Context, about Service) error {
+	c.mu.Lock()
+	asked := c.questionLocked(ctx, about)
+	c.mu.Unlock()
+	if asked == nil {
+		return nil
+	}
+	return c.await(ctx, asked)
+}
+
+func (c *Checker) ended(service Service, issued time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.endedLocked(service, issued)
+}
+
 func (c *Checker) endedLocked(service Service, issued time.Time) bool {
 	at, ended := c.ends[service]
 	return ended && (service.Pod != "" || !issued.After(at))
@@ -159,7 +199,7 @@ func (c *Checker) endedLocked(service Service, issued time.Time) bool {
 func (c *Checker) questionLocked(ctx context.Context, about Service) *question {
 	now := c.clock.Now()
 	kept, asked := c.questions[about]
-	if asked && now.Sub(kept.sent) < KeptFor {
+	if asked && now.Sub(kept.sent) < kept.standsFor(about) {
 		return kept
 	}
 	if !asked && !c.makeRoomLocked(now) {
@@ -184,7 +224,7 @@ func (c *Checker) makeRoomLocked(now time.Time) bool {
 	var sent time.Time
 	for about, kept := range c.questions {
 		switch {
-		case now.Sub(kept.sent) >= KeptFor:
+		case now.Sub(kept.sent) >= kept.standsFor(about):
 			delete(c.questions, about)
 		case !kept.settled:
 		case sent.IsZero() || kept.sent.Before(sent):
@@ -211,10 +251,10 @@ func (c *Checker) settle(about Service, asked *question, end End, err error) {
 		c.noteSilenceLocked(err)
 		return
 	}
-	asked.answered = true
+	asked.answered, asked.tooOld = true, tooOld
 	if !asked.sent.Before(c.answered) {
 		if tooOld && !c.tooOld {
-			c.log.Warn("Cipher is too old to say whether a service has ended, so an ended pod or account is refused only once Cipher is upgraded")
+			c.log.Warn("Cipher is too old to say whether a service has ended, so an ended pod or account is refused only once Cipher is upgraded", "asks_again_every", TooOldInterval)
 		}
 		c.answered, c.tooOld = asked.sent, tooOld
 	}
