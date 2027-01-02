@@ -227,7 +227,9 @@ var InboxOpenAsk = AskOpenOf("a") + `
 // filter of their one statement (inboxCountRowsStatement, api/inbox_counts.go), so they count the
 // asks this read lists, and GET /api/v2/me/inbox's ask half takes it with no project.
 func InboxListedAsks(project, viewer string) string {
+	// E control c-routed-actions closed-child-question-gateway: an agent's question never reaches the person's Inbox.
 	return InboxOpenAsk + `
+		  and a.author->>'kind' is distinct from 'session'
 		  and (` + project + ` = '' or ` + AskOwnerProject + ` = ` + project + `)
 		  and ` + InboxAskVisible(viewer)
 }
