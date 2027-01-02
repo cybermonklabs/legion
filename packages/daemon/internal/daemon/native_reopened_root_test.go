@@ -1784,6 +1784,15 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 		if err := q.applyStopReached(ctx, earlyStop, wire.IssueEvent); err != nil {
 			t.Fatalf("deliver the descendant's stop before its earlier todo: %v\n%s", err, logs.String())
 		}
+		id := intake.DispatchEventID(earlyStop.Event)
+		applied, err := intake.Applied(ctx, w.pool, "dispatch", []string{id})
+		if err != nil || !applied[id] {
+			t.Fatalf("SETUP: the descendant's stop %s must already be marked applied: %v, %v", id, applied, err)
+		}
+		if child := readIssue(t, w.pool, childKey); child == nil || child.StoppedBy != "" || child.StopSeq != 0 || !child.Behind(seq) {
+			t.Fatalf("SETUP: the notice %s must be marked before the todo and without a hold: %+v", id, child)
+		}
+		t.Logf("SETUP: descendant stop %s is marked applied before the todo without a hold", id)
 	}
 	if tc.foldHeld || tc.joinHold != "" {
 		heldKey := childKey
