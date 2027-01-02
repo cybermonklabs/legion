@@ -46,6 +46,7 @@ const (
 	pollEvery       = 500 * time.Millisecond
 	waitWithoutPlan = time.Minute
 	mostReviews     = 5
+	stopWithin      = 10 * time.Second
 )
 
 func (p person) call(ctx context.Context, method, path string, body any, into any) (int, error) {
@@ -253,7 +254,9 @@ type runRequest struct {
 
 func (p person) drive(ctx context.Context, asked runRequest) driven {
 	var d driven
-	shown, lines, err := p.lineOf(ctx, asked.words, pageContext(asked.page))
+	starting, cancelStart := context.WithTimeout(ctx, asked.timeout)
+	defer cancelStart()
+	shown, lines, err := p.lineOf(starting, asked.words, pageContext(asked.page))
 	d.Line, d.Late, d.LineAnswers = shown.Line, !shown.Decided, lines
 	if err != nil {
 		d.Error = "read the line: " + err.Error()
@@ -263,7 +266,7 @@ func (p person) drive(ctx context.Context, asked runRequest) driven {
 		d.Outcome = fmt.Sprintf("the line route chose no line in time %d times, so the person started no run", len(lines))
 		return d
 	}
-	run, status, err := p.start(ctx, asked, shown)
+	run, status, err := p.start(starting, asked, shown)
 	if err != nil {
 		d.Error = err.Error()
 		return d
@@ -274,10 +277,15 @@ func (p person) drive(ctx context.Context, asked runRequest) driven {
 	}
 	d.Run = run
 	deadline := time.Now().Add(asked.timeout)
+	try, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
 	var waitingSince time.Time
 	for {
 		var view runView
-		status, err := p.call(ctx, http.MethodGet, "/api/v2/going-runs/"+run, nil, &view)
+		status, err := p.call(try, http.MethodGet, "/api/v2/going-runs/"+run, nil, &view)
+		if err != nil && try.Err() != nil && ctx.Err() == nil {
+			return p.timedOut(ctx, d, asked.timeout)
+		}
 		if err != nil || status != http.StatusOK {
 			d.Error = fmt.Sprintf("read the run: HTTP %d %v", status, err)
 			return d
@@ -289,7 +297,7 @@ func (p person) drive(ctx context.Context, asked runRequest) driven {
 		waiting := view.State == "waiting" && view.Plan != nil && view.Plan.State == "waiting"
 		switch {
 		case waiting && len(d.Reviews) < mostReviews:
-			d.Reviews = append(d.Reviews, p.review(ctx, run, *view.Plan, asked.approve))
+			d.Reviews = append(d.Reviews, p.review(try, run, *view.Plan, asked.approve))
 			waitingSince = time.Time{}
 		case view.State == "waiting":
 			if waitingSince.IsZero() {
@@ -302,9 +310,7 @@ func (p person) drive(ctx context.Context, asked runRequest) driven {
 			}
 		}
 		if time.Now().After(deadline) {
-			d.Outcome = fmt.Sprintf("the run did not end within %s", asked.timeout)
-			d.State = p.stopRun(ctx, run, d.State)
-			return p.finish(ctx, d)
+			return p.timedOut(ctx, d, asked.timeout)
 		}
 		select {
 		case <-ctx.Done():
@@ -313,6 +319,12 @@ func (p person) drive(ctx context.Context, asked runRequest) driven {
 		case <-time.After(pollEvery):
 		}
 	}
+	return p.finish(ctx, d)
+}
+
+func (p person) timedOut(ctx context.Context, d driven, timeout time.Duration) driven {
+	d.Outcome = fmt.Sprintf("the run did not end within %s", timeout)
+	d.State = p.stopRun(ctx, d.Run, d.State)
 	return p.finish(ctx, d)
 }
 
@@ -339,6 +351,8 @@ func (p person) review(ctx context.Context, run string, plan goingplan.Plan, app
 }
 
 func (p person) stopRun(ctx context.Context, run, state string) string {
+	ctx, cancel := context.WithTimeout(ctx, stopWithin)
+	defer cancel()
 	var stopped goingrun.Run
 	if status, err := p.call(ctx, http.MethodPut, "/api/v2/going-runs/"+run+"/state", map[string]string{"state": "stopped"}, &stopped); err == nil && status == http.StatusOK {
 		return stopped.State
