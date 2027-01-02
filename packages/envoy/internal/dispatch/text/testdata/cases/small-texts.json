@@ -224,7 +224,8 @@
     "name": "an indented line behind a byte order mark",
     "text": "\ufeff    CORE-1\n",
     "blocks": [["code_block", "\ufeff    CORE-1"]],
-    "code": ["CORE-1"]
+    "code": ["CORE-1"],
+    "go": {"why": "takes the mark for the first word of a paragraph", "blocks": [["paragraph", "\ufeff    CORE-1"]]}
   },
   {
     "name": "an indented line behind lone carriage returns",
