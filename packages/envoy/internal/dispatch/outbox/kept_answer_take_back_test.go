@@ -35,6 +35,10 @@ func TestATakeBackReachesTheSessionThatTookAKeptAnswer(t *testing.T) {
 			requireKeptAnswerTakeBack(t, scenario.late, scenario.lostAck)
 		})
 	}
+	t.Run("expiry retry delivered the answer", func(t *testing.T) {
+		t.Parallel()
+		requireExpiredAnswerTakeBack(t)
+	})
 }
 
 func requireKeptAnswerTakeBack(t *testing.T, late, lostAck bool) {
@@ -73,13 +77,7 @@ func requireKeptAnswerTakeBack(t *testing.T, late, lostAck bool) {
 	}
 	copies := func(session string, eventID int64) int {
 		t.Helper()
-		count := 0
-		for _, stored := range storedOn(t, rig.client, contracts.LegacyAgentSubject(session)) {
-			if envelopeOf(t, stored).SourceEventID == fmt.Sprint(eventID) {
-				count++
-			}
-		}
-		return count
+		return keptAnswerCopies(t, rig, session, eventID)
 	}
 	scan()
 	kept := keptLane(t, rig.client, role)
@@ -206,5 +204,70 @@ func requireKeptAnswerTakeBack(t *testing.T, late, lostAck bool) {
 	}
 	if got := copies(former, withdrawn.ID); got != 1 {
 		t.Fatalf("after replaying the receipt, the former holder has %d take-back copies, want once", got)
+	}
+}
+
+func keptAnswerCopies(t *testing.T, rig *roleRig, session string, eventID int64) int {
+	t.Helper()
+	source := fmt.Sprint(eventID)
+	count := 0
+	for _, stored := range storedOn(t, rig.client, contracts.LegacyAgentSubject(session)) {
+		if envelopeOf(t, stored).SourceEventID == source {
+			count++
+		}
+	}
+	return count
+}
+
+func requireExpiredAnswerTakeBack(t *testing.T) {
+	t.Helper()
+	const (
+		issue   = "T-1"
+		role    = "expired-answer-reviewer"
+		former  = "ses_expired_answer_former"
+		current = "ses_expired_answer_current"
+	)
+	ctx := t.Context()
+	rig := newRoleRig(t)
+	seedIssue(t, rig.database, issue, new("role:"+role))
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	asker := model.Actor{Kind: "session", ID: "ses_expired_answer_asker"}
+	ask := model.Ask{IssueKey: new(issue), Author: asker, Question: "Which region goes first?", State: "answered"}
+	ask.ID = seedAsk(t, rig.database, issue, asker, ask.Question)
+	answer := model.AskAnswer{User: alice.ID, Selected: []string{}, Text: new("East first."), At: fixtureTime}
+	ask.Answer = &answer
+	answered := appendEvent(t, rig.database, rig.broker, model.Event{
+		IssueKey: new(issue), Type: "ask.answered", Actor: alice, Payload: answeredPayload(ask),
+	})
+	outbox := holding(t, rig.deps())
+	outbox.scan(ctx, unfenced{})
+	kept := keptLane(t, rig.client, role)
+	if len(kept) != 1 || keptAnswerCopies(t, rig, former, answered.ID) != 0 {
+		t.Fatalf("want one kept answer and no copies for the future holder, got kept=%+v", kept)
+	}
+	rig.claim(t, role, former, roleresolution.SessionEntry{SelfSubscribed: true})
+	expire(t, rig.client, role, kept[0])
+	if _, failed := outbox.passKeptExpiries(ctx, unfenced{}); failed {
+		t.Fatal("the expiry pass failed")
+	}
+	rows := expiryRows(t, rig.database, answered.ID, role)
+	if len(rows) != 1 || !rows[0].settled || rows[0].outcome == nil || *rows[0].outcome != "forwarded" || keptAnswerCopies(t, rig, former, answered.ID) != 1 {
+		t.Fatalf("the outbox did not forward and settle the expired answer for %s: %+v", former, rows)
+	}
+	rig.release(t, role, former)
+	rig.claim(t, role, current, roleresolution.SessionEntry{SelfSubscribed: true})
+	ask.State, ask.Answer = "open", nil
+	opened := model.NewAskOpenedEventPayload(ask, model.ReferenceChanges{}, "")
+	opened.WithdrawnAnswer = &answer
+	withdrawn := appendEvent(t, rig.database, rig.broker, model.Event{
+		IssueKey: new(issue), Type: "ask.opened", Actor: alice, Payload: opened,
+	})
+	outbox.scan(ctx, unfenced{})
+	if got := keptAnswerCopies(t, rig, current, withdrawn.ID); got != 1 || publishedAt(t, rig.database, withdrawn.ID) == nil {
+		t.Fatalf("the published take-back reached the current holder %d times, want once", got)
+	}
+	if got := keptAnswerCopies(t, rig, former, withdrawn.ID); got != 1 {
+		t.Fatalf("the take-back reached the former expiry-retry holder %d times, want once (recorded answer holder: %q)",
+			got, roleHolders(t, rig.database, answered.ID)[role])
 	}
 }
