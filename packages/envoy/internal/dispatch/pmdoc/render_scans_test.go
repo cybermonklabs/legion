@@ -4,7 +4,36 @@ import (
 	"math/rand/v2"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
+
+func TestNoPlainByteHasAnEscapeRule(t *testing.T) {
+	t.Parallel()
+	ruled := 0
+	for char := range byte(utf8.RuneSelf) {
+		hasRule := false
+		for _, before := range []string{"", "]", "1", "http", "www"} {
+			for _, after := range []string{"", " ", "*", "a>", "amp;", "//x.test", "x.test"} {
+				value := before + string(rune(char)) + after
+				context := escapeContext{
+					scan: newForwardScan(value), tableCell: true, schemeColons: true, wwwDots: true, ats: true,
+					label: labelBracketsEscaped, beforeLabel: true, delimiters: delimitersAll, heading: true,
+				}
+				hasRule = hasRule || needsInlineEscape(value, len(before), rune(char), &context)
+			}
+		}
+		if !hasRule {
+			continue
+		}
+		ruled++
+		if plainBytes[char] {
+			t.Errorf("needsInlineEscape escapes %q, and plainBytes holds it", char)
+		}
+	}
+	if ruled < 23 {
+		t.Errorf("needsInlineEscape escapes %d of the ASCII characters, want at least 23", ruled)
+	}
+}
 
 func freeDelimiterRunsByByte(text string, delimiter byte) int {
 	runs := 0

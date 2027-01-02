@@ -32,7 +32,7 @@ func containsMark(marks []Mark, markType string) bool {
 }
 
 func withoutMark(marks []Mark, markType string) []Mark {
-	out := marks[:0]
+	out := make([]Mark, 0, len(marks))
 	for _, mark := range marks {
 		if mark.Type != markType {
 			out = append(out, mark)

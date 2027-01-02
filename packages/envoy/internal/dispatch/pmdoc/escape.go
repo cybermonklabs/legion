@@ -43,8 +43,15 @@ func (c *escapeContext) spell(spelling runSpelling, hasLink, bareURL bool) {
 	c.tildeBackslash = spelling.tildeBackslash
 }
 
+var plainBytes = func() (plain [256]bool) {
+	for char := range len(plain) {
+		plain[char] = char >= utf8.RuneSelf || isASCIIAlphaNumeric(byte(char)) || strings.IndexByte(`"$%',/;=?^{}`, byte(char)) >= 0
+	}
+	return plain
+}()
+
 func mayNeedEscape(char rune) bool {
-	return char < utf8.RuneSelf && !isASCIIAlphaNumeric(byte(char))
+	return char < utf8.RuneSelf && !plainBytes[char]
 }
 
 func needsInlineEscape(value string, offset int, char rune, context *escapeContext) bool {

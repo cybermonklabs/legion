@@ -696,7 +696,7 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 		plainTo = 0
 	}
 	for byteOffset := 0; byteOffset < len(value); {
-		if first := value[byteOffset]; (plainBytes[first] || first == ' ') && r.addresses == nil && lineStart < 0 && (byteOffset > 0 || !context.flankFirst) {
+		if first := value[byteOffset]; (plainBytes[first] || first == ' ') && r.addresses == nil && lineStart < 0 && (byteOffset > 0 || r.b.Len() > 0 && !context.flankFirst) {
 			to := plainTo
 			if len(context.cuts) > 0 {
 				to = min(to, context.cuts[0].offset)
@@ -770,13 +770,6 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 	}
 	r.writeText(value[segmentStart:])
 }
-
-var plainBytes = func() (plain [256]bool) {
-	for char := range len(plain) {
-		plain[char] = char >= utf8.RuneSelf || isASCIIAlphaNumeric(byte(char)) || strings.IndexByte(`"$%',/;=?^{}`, byte(char)) >= 0
-	}
-	return plain
-}()
 
 func plainRunEnd(value string, from, to, lineStart int) int {
 	for ; from < to; from++ {
