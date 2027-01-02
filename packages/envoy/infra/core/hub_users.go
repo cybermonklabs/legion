@@ -146,8 +146,7 @@ func (args HubAuthorization) Build() (Authorization, error) {
 		}
 		user := topologyUser(User{Name: session.Name, NKey: session.NKey, Label: "sessionUser", Kind: KindSession}, "", false, protected)
 		if allow := args.SessionAllow; allow != nil {
-			user.Publish = &Rules{Allow: slices.Clone(allow.Publish), Deny: user.Publish.Deny}
-			user.Subscribe = &Rules{Allow: slices.Clone(allow.Subscribe), Deny: user.Subscribe.Deny}
+			user.Publish.Allow, user.Subscribe.Allow = slices.Clone(allow.Publish), slices.Clone(allow.Subscribe)
 		}
 		auth.Users = append(auth.Users, user)
 		auth.NoAuthUser = session.Name
