@@ -94,13 +94,17 @@ func (PlanAttributes) HasSupertag(name string) bool { return name == KindPlan }
 // MilestoneAttributes is what a milestone's row carries. A removed milestone keeps its row and its
 // other fields, and one that is made again under its id takes the same row.
 type MilestoneAttributes struct {
-	Issue   string     `json:"issue"`
-	Name    string     `json:"name"`
-	Order   int64      `json:"order"`
-	Tasks   []string   `json:"tasks"`
-	DoneAt  *time.Time `json:"done_at"`
-	DueDate *string    `json:"due_date"`
-	Removed bool       `json:"removed"`
+	Issue           string         `json:"issue"`
+	Name            string         `json:"name"`
+	Order           int64          `json:"order"`
+	Tasks           []string       `json:"tasks"`
+	DoneAt          *time.Time     `json:"done_at"`
+	DueDate         *string        `json:"due_date"`
+	Issues          []string       `json:"issues"`
+	WaitsFor        jsontext.Value `json:"waits_for"`
+	ExpectedAt      *time.Time     `json:"expected_at"`
+	ExpectedFirstAt *time.Time     `json:"expected_first_at"`
+	Removed         bool           `json:"removed"`
 }
 
 func (MilestoneAttributes) HasSupertag(name string) bool { return name == KindMilestone }

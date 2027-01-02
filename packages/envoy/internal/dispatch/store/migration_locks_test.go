@@ -128,6 +128,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"graph_nodes":                        {"RowShareLock", "ShareRowExclusiveLock"},
 			"workflow_plan_cancellation_answers": {"ShareRowExclusiveLock"},
 		},
+		"20270102110050_milestone_facts_of_graph_tuples": {"graph_tuples": {"AccessExclusiveLock"}},
 		"20270102110100_cancellation_answers_leave_workflow_nodes": {
 			"workflow_nodes":                     {"AccessExclusiveLock"},
 			"workflow_plan_cancellation_answers": {"AccessExclusiveLock"},

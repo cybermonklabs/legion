@@ -17,8 +17,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type timelineChildRunsAnswer struct {
@@ -182,11 +185,92 @@ func TestIssueTimelineChildRunsNotReadInTheBudgetAreNullAndMarked(t *testing.T) 
 	}
 }
 
+// TestIssueTimelineEndsARunThatAnImportCarriedOn: the issue's own timeline and its parent's give
+// such a run the end that /steps gives it, also where the parent shows the child's newest runs alone.
+func TestIssueTimelineEndsARunThatAnImportCarriedOn(t *testing.T) {
+	t.Parallel()
+	const session = "session-0123456789abcdef"
+	rig := testserver.NewTaskWorkflowRig(t)
+	parent := apitest.CreateIssue(t, rig.Handler, map[string]string{"project": rig.ProjectOf(t, rig.Issue), "title": "The parent"}, "alice").Key
+	apitest.WantStatus(t, "give the issue a parent", apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+rig.Issue.Key,
+		map[string]string{"parent": parent}, "alice"), http.StatusOK)
+	apitest.SeedExec(t, rig.Database, "start the issue", `update issues set status = 'in_progress' where key = $1`, rig.Issue.Key)
+	continued := testserver.PrepareTaskContinuation(t, rig, rig.Worker(t, session).Token, testserver.TesterWithEmptyPlan)
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import/continuation", rig.Daemon, continued.Body(continued.Attempt)),
+		continued.Import, continued.Plan, 1)
+	run := continued.Attempt["id"].(string)
+	type end struct {
+		Role    string     `json:"role"`
+		EndedAt *time.Time `json:"ended_at"`
+		Result  *string    `json:"result"`
+	}
+	inTimelines := func() map[string]end {
+		t.Helper()
+		ends, answers := map[string]end{}, map[string]string{}
+		keep := func(where string, runs []end) {
+			for _, held := range runs {
+				if held.Role == "test" {
+					ends[where] = held
+				}
+			}
+		}
+		for where, key := range map[string]string{"the issue's own timeline": rig.Issue.Key, "its parent's timeline": parent} {
+			response := apitest.WantStatus(t, "read "+where, rig.Serve(timelineRequest(t, key, "alice")), http.StatusOK)
+			answers[where] = response.Body.String()
+			answer := timelineOf[struct {
+				Tasks []struct {
+					Runs []end `json:"runs"`
+				} `json:"tasks"`
+				ChildIssues []struct {
+					Runs []end `json:"runs"`
+				} `json:"child_issues"`
+			}](t, response)
+			for _, task := range answer.Tasks {
+				keep(where, task.Runs)
+			}
+			for _, child := range answer.ChildIssues {
+				keep(where, child.Runs)
+			}
+		}
+		if len(ends) != 2 {
+			t.Fatalf("the run stands in %v, want it in both timelines: %v", ends, answers)
+		}
+		return ends
+	}
+	for where, got := range inTimelines() {
+		if got.EndedAt != nil || got.Result != nil {
+			t.Errorf("%s: the run has the end %v and the result %v while it runs, want neither", where, got.EndedAt, got.Result)
+		}
+	}
+	over := apitest.DatabaseClock(t, rig.Database)
+	apitest.WantStatus(t, "end its launch", rig.Call(t, http.MethodPut, "/runs/"+run+"/launches/1/execution", rig.Daemon, report.LaunchExecution{
+		TeamRun: continued.Attempt["team_run"].(string), EndedAt: &over, BindingID: continued.Attempt["launches"].([]map[string]any)[0]["binding_id"].(string)}), http.StatusOK)
+	apitest.WantStatus(t, "retire its launch", rig.Call(t, http.MethodDelete, "/runs/"+run+"/launches/1", rig.Daemon, nil), http.StatusOK)
+	steps := apitest.DecodeBody[struct {
+		Items []model.StepRecord `json:"items"`
+	}](t, apitest.WantStatus(t, "read its steps", apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/issues/"+rig.Issue.Key+"/steps", nil, "alice"), http.StatusOK)).Items
+	at := slices.IndexFunc(steps, func(step model.StepRecord) bool { return step.ID == run })
+	if at < 0 || steps[at].EndedAt == nil || steps[at].Result != "stopped" {
+		t.Fatalf("the steps are %+v, want the run %s stopped, with its end", steps, run)
+	}
+	stopped := func(runs int) {
+		t.Helper()
+		for where, got := range inTimelines() {
+			if got.EndedAt == nil || !got.EndedAt.Equal(*steps[at].EndedAt) || got.Result == nil || *got.Result != "stopped" {
+				t.Errorf("%s, with %d runs: the run has the end %v and the result %v, want the end %v and stopped, as in its steps", where, runs, got.EndedAt, got.Result, steps[at].EndedAt)
+			}
+		}
+	}
+	stopped(1)
+	writeTimelineEndedRuns(t, rig.Database, rig.Issue.Key, steps[at].StartedAt.Add(-24*time.Hour), 200)
+	stopped(201)
+}
+
 // writeTimelineEndedRuns records count ended implement runs of issue, the k-th by session worker-k
 // from start plus k minutes to start plus k+1 minutes.
-func writeTimelineEndedRuns(t *testing.T, tour *testserver.RouteTour, issue string, start time.Time, count int) {
+func writeTimelineEndedRuns(t *testing.T, database *store.Store, issue string, start time.Time, count int) {
 	t.Helper()
-	apitest.SeedExec(t, tour.Database, fmt.Sprintf("record %d ended runs of %s", count, issue), `
+	apitest.SeedExec(t, database, fmt.Sprintf("record %d ended runs of %s", count, issue), `
 		with recorded as (
 			insert into graph_nodes (kind, id, supertag, state, visibility, attributes, made_at, made_by, source_event)
 			select 'step', gen_random_uuid()::text, 'step', 'live', 'project', jsonb_build_object(
@@ -216,7 +300,7 @@ func TestIssueTimelineStartedChildKeepsItsNewestRunsAndCountsTheRest(t *testing.
 	root := tour.Issue(t)
 	started, _ := writeTimelineChildren(t, tour, root)
 	start := apitest.DatabaseClock(t, tour.Database).Add(-10 * time.Hour)
-	writeTimelineEndedRuns(t, tour, started, start, 200)
+	writeTimelineEndedRuns(t, tour.Database, started, start, 200)
 	row := func(stage string) ([]timelineChildTestRun, string) {
 		t.Helper()
 		answer := timelineOf[timelineChildRunsAnswer](t, apitest.WantStatus(t, stage, tour.Serve(timelineRequest(t, root.Key, "alice")), http.StatusOK))
@@ -247,7 +331,7 @@ func TestIssueTimelineFoldedChildKeepsItsNewestRunsAndCountsTheRest(t *testing.T
 	root := tour.Issue(t)
 	_, finished := writeTimelineChildren(t, tour, root)
 	start := apitest.DatabaseClock(t, tour.Database).Add(-10 * time.Hour)
-	writeTimelineEndedRuns(t, tour, finished, start, 200)
+	writeTimelineEndedRuns(t, tour.Database, finished, start, 200)
 	read := func(stage string) ([]time.Time, int, string) {
 		t.Helper()
 		answer := timelineOf[timelineChildRunsAnswer](t, apitest.WantStatus(t, stage, tour.Serve(timelineRequest(t, root.Key, "alice")), http.StatusOK))
@@ -336,7 +420,7 @@ func TestIssueTimelineReadsTheNewestRunsOfALargeChildWithoutItsHistoryOrItsSibli
 	root := tour.Issue(t)
 	large, small := writeTimelineChildren(t, tour, root)
 	start := apitest.DatabaseClock(t, tour.Database).Add(-60 * 24 * time.Hour)
-	writeTimelineEndedRuns(t, tour, large, start, count)
+	writeTimelineEndedRuns(t, tour.Database, large, start, count)
 	smallAt := start.Add(time.Minute)
 	writeTimelineReportedRun(t, tour, small, "small-child-worker", smallAt, uuid.NewString())
 	type run struct {
