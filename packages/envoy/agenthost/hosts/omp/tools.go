@@ -237,10 +237,6 @@ func (sess *session) toolsAt(generation engine.Generation) (*toolConn, error) {
 		sess.mu.Unlock()
 		return nil, invalid("tools/call: session %s is closed", sess.id)
 	}
-	if err := engine.CheckGeneration(sess.generation, generation, false); err != nil {
-		sess.mu.Unlock()
-		return nil, invalid("tools/call: %v", err)
-	}
 	c := sess.tools
 	socket := sess.running.SocketPath
 	sess.mu.Unlock()
