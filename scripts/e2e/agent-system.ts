@@ -88,9 +88,16 @@ const { values, positionals } = parseArgs({
   },
   allowPositionals: true,
 });
-const backend = { omp: "omp", "claude-code": "claude", codex: "codex" }[values.program];
-const way = mailWays.find((each) => each === values.mail);
-if (values.help || !backend || !way || !values.binaries || !existsSync(join(values.binaries, "commit"))) {
+const backend = { omp: "omp", "claude-code": "claude", codex: "codex" }[values.program] ?? "";
+const named = mailWays.find((each) => each === values.mail);
+const way = named ?? "open";
+if (
+  values.help ||
+  !backend ||
+  !named ||
+  !values.binaries ||
+  !existsSync(join(values.binaries, "commit"))
+) {
   console.error(usage);
   process.exit(values.help ? 0 : 2);
 }

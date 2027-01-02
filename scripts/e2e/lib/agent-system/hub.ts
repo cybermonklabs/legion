@@ -98,7 +98,9 @@ export async function startHub(own: HubSettings) {
   tell(`three NATS servers with a sign-in serve ${servers.join(",")}`);
   const list = servers.join(",");
   const made = async (name: string, words: string[], env: Settings = {}) => {
-    const said = await run([program(name), ...words], { env: { ...(process.env as Settings), ...env } });
+    const said = await run([program(name), ...words], {
+      env: { ...(process.env as Settings), ...env },
+    });
     appendFileSync(processes.logOf("hub-stores"), said);
   };
   const stores = (...words: string[]) =>
