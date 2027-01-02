@@ -2,6 +2,7 @@ package natscred_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -804,6 +805,10 @@ func TestIdentityNamesTheTokensAccount(t *testing.T) {
 	account, err := natscred.Identity(platformToken(daemonAccount, time.Now().Add(time.Hour)))
 	require.NoError(t, err)
 	require.Equal(t, daemonAccount, account)
+	encode := base64.RawURLEncoding.EncodeToString
+	issuer, account, err := natscred.IssuerAndAccount(encode([]byte(`{}`)) + "." + encode([]byte(`{"iss":"https://accounts.google.com","sub":"117","email":"watch@example-project.iam.gserviceaccount.com"}`)) + ".x")
+	require.NoError(t, err)
+	require.Equal(t, []string{"https://accounts.google.com", "watch@example-project.iam.gserviceaccount.com"}, []string{issuer, account})
 	_, err = natscred.Identity("not-a-jwt")
 	require.Error(t, err)
 }
@@ -841,6 +846,7 @@ func TestTheConnectUserCheckTakesTheServiceUsers(t *testing.T) {
 		"":                        false,
 		"clickhouse":              false,
 		"session":                 false,
+		"program":                 false,
 		"operator":                false,
 		"operator-":               false,
 		"operator-Notifications":  false,
