@@ -6,7 +6,7 @@ sidebar:
 ---
 
 Prepare an Amazon Elastic Kubernetes Service (EKS) cluster and verify its microVM workers before deploying Legion.
-Deploy Legion when your release supports Agent Substrate on EKS and its cache and startup probes can run on the cluster.
+Deploy Legion when your release supports Agent Substrate on EKS.
 Deploy Dispatch, the Envoy listener and message servers, and the secrets broker with the Amazon components.
 Use private subnets with routes to those services, to PostgreSQL, and to the registries that serve the images.
 
@@ -226,7 +226,7 @@ aws eks wait addon-active --region us-west-2 --cluster-name legion --addon-name 
 Create the StorageClass below with `kubectl apply -f legion-workspace-gp3.yaml`.
 The volume binds after the first consumer has a node, so the disk and the worker are in the same availability zone.
 A replacement that keeps its claim uses the existing disk.
-When Legion deletes a workspace claim, the `Delete` reclaim policy deletes its EBS volume.
+When a workspace claim is deleted, the `Delete` reclaim policy deletes its EBS volume.
 Use a separate StorageClass with reclaim policy `Retain` for a PostgreSQL disk that must survive claim deletion.
 Actor snapshots use Amazon S3.
 A CSI volume attached directly to an actor also needs a driver configured for the [Substrate CSI interface](https://github.com/sjawhar/substrate/blob/7da0180f37a4180f529e90a0ab218760eef85259/docs/guides/csi-deployment.md).
@@ -244,37 +244,8 @@ parameters:
   encrypted: 'true'
 ```
 
-Set the storage class in the Legion daemon's configuration.
-
-```yaml
-runtime:
-  kubernetes:
-    storage_class: legion-workspace-gp3
-```
-
-## Install Agent Sandbox where the release uses it
-
-For a release that still uses Kubernetes Agent Sandbox for its cache or image probes, install the core controller and CustomResourceDefinition before starting the daemon.
-
-```sh
-kubectl apply -f https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v1.0.3/sandbox.yaml
-kubectl wait --for=condition=Established crd/sandboxes.agents.x-k8s.io --timeout=2m
-kubectl rollout status deployment/agent-sandbox-controller -n agent-sandbox-system --timeout=5m
-```
-
-If the cache or startup image probe selects the `gvisor` RuntimeClass, give those supporting pods a managed node group with a compatible runtime.
-Use a launch template with a custom EKS-optimized Amazon Linux 2023 image that includes `runsc` and `containerd-shim-runsc-v1`.
-[gVisor installation](https://gvisor.dev/docs/user_guide/install/)
-Supply the cluster's `nodeadm` bootstrap settings in the launch template user data.
-[Custom images and bootstrap on EKS](https://docs.aws.amazon.com/eks/latest/userguide/launch-templates.html#launch-template-custom-ami)
-In `NodeConfig.spec.containerd.config`, add the TOML stanza for handler `runsc` with runtime type `io.containerd.runsc.v1`.
-Use the stanza for the image's containerd version so `nodeadm` can merge it with the EKS defaults.
-[Configure gVisor with containerd](https://gvisor.dev/docs/user_guide/containerd/quick_start/) · [NodeConfig reference](https://awslabs.github.io/amazon-eks-ami/nodeadm/doc/api/#containerdoptions)
-Create a RuntimeClass named `gvisor` with `handler: runsc` and set its `scheduling.nodeSelector` to a label on the supporting node group.
-Ensure Legion's node selector also allows those nodes.
-[RuntimeClass scheduling](https://kubernetes.io/docs/concepts/containers/runtime-class/#scheduling)
-Before starting Legion, run a test pod with `runtimeClassName: gvisor` and verify that it starts on the supporting node group.
-Use the separate Agent Substrate microVM group for the agents.
+Name the storage class in the volume of the actor templates that CI writes for the project.
+The template sets the actor's volume, and the daemon writes no template.
 
 ## Install Agent Substrate
 
@@ -524,7 +495,7 @@ Verify each service with a projected EKS token and an Agent Substrate actor toke
 Use the declared audience and an allowed issuer-qualified subject for each request.
 
 Allow the actor to reach Dispatch, the broker, the daemon's secure WebSocket launcher endpoint and the session service.
-Give only the runtime components that use the S3 snapshot or cache buckets access to those buckets.
+Give only the runtime components that use the S3 snapshot bucket access to it.
 
 ## Send daemon alerts to Amazon SNS
 
@@ -547,13 +518,9 @@ Confirm that the receiver accepts messages with the `legion` origin.
 
 ## Use a passwordless Amazon RDS session database
 
-With Agent Sandbox, set `runtime.kubernetes.session_store` to `postgres` and set `session_dsn_secret` to the key that holds the session database's URL in the providers Secret.
-[Legion configuration](/legion/legion/running-legion/#legionyaml)
+Passwordless Amazon Relational Database Service (RDS) authentication for the session database requires a session proxy that admits its local peers.
 
-Both `legion config check` and `legion start` refuse `runtime.kubernetes.session_store: rds-iam` on Agent Sandbox.
-Passwordless Amazon Relational Database Service (RDS) authentication for the session database requires a Legion release with the Agent Substrate runtime and a session proxy that admits its local peers.
-
-For a Legion release that supports `rds-iam`, enable Identity and Access Management (IAM) database authentication on the RDS PostgreSQL instance or Aurora cluster.
+Enable Identity and Access Management (IAM) database authentication on the RDS PostgreSQL instance or Aurora cluster.
 Create a PostgreSQL login for the session store and grant `rds_iam` to it.
 Give the login `CONNECT` on the session database and `USAGE, CREATE` on its `public` schema.
 When switching an existing session database, grant the IAM login `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on the existing session tables and any companion tables used by your release, or migrate ownership of those tables.
@@ -572,42 +539,3 @@ For Aurora, use the cluster writer endpoint.
 [Aurora writer endpoints](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.Endpoints.Cluster.html)
 Leave `PGSERVICE` unset in the session proxy.
 If the daemon uses a PostgreSQL service file for its own database, set `service` in the daemon's connection string.
-
-```yaml
-runtime:
-  kubernetes:
-    session_store: rds-iam
-    session_database:
-      host: sessions.example-instance.us-west-2.rds.amazonaws.com
-      port: 5432
-      region: us-west-2
-      name: legion_sessions
-      user: legion_sessions
-      ca_file: /etc/legion/rds-ca.pem
-```
-
-## Serve repository cache packs from Amazon S3
-
-Use this setup once the cache can run on the cluster.
-[Cache and startup probe runtime setup](#install-agent-sandbox-where-the-release-uses-it)
-
-Create a private general-purpose S3 bucket in the EKS cluster's region.
-The cache uses the `AWS_REGION` that EKS Pod Identity injects to reach the regional S3 endpoint.
-Enable S3 Versioning for version-specific pack retirement.
-Give a separate Kubernetes cache service account an EKS Pod Identity role that can list the bucket, read and write cache objects, and use `s3:DeleteObjectVersion` for version-specific retirement.
-A release with version-specific retirement leaves packs without a version ID in place for reuse.
-Grant `s3:AbortMultipartUpload` for uploads the cache can clean up itself.
-Add a bucket lifecycle rule with `AbortIncompleteMultipartUpload` so S3 removes parts left by interrupted uploads after the grace period you set.
-[S3 multipart upload lifecycle](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpu-abort-incomplete-mpu-lifecycle-config.html)
-Give agents only the signed pack addresses that the cache returns.
-
-```yaml
-runtime:
-  kubernetes:
-    repository_cache:
-      bucket: s3://example-legion-repository-cache
-      service_account: legion-repository-cache
-```
-
-Use a fresh ordinary checkout to verify the cache.
-From the workspace initialization log, check that the clone came from `source=bucket`.

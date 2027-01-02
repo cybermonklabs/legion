@@ -401,7 +401,7 @@ either.
 it keeps each help in the role's own state volume, under `/var/run/legion/state/legion-gh/help`, one file for each command path and each set of values of the `GH_*`, `CLICOLOR`, `CLICOLOR_FORCE`, `NO_COLOR`, `TERM` and `COLORTERM` variables gh is handed, which nothing removes.
 Where that volume is missing or the role's user cannot write it, as in a tmux pane, it keeps them in `$XDG_STATE_HOME/legion-gh/help` instead, or in `$HOME/.local/state/legion-gh/help` where `XDG_STATE_HOME` is unset or relative, and where the volume is there it never reads a copy under either.
 It writes each copy as a file of mode 0600 in a directory of mode 0700, and reads a copy only where neither it nor its directory is a link and the role's user owns both, with no permission for their group or for others.
-In an issue pod every role runs as one user, but `legion launcher role-init` binds each role's state volume inside that role's own mount namespace alone, so no other role of the pod sees its copies or can change what its `legion gh` parses.
+Where the launcher runs every role as one user, `legion launcher role-init` binds each role's state volume inside that role's own mount namespace alone, so no other role sees its copies or can change what its `legion gh` parses.
 Under tmux one user runs every role and the copies are in that user's state home (`$XDG_STATE_HOME`, else `$HOME/.local/state`), so there another role is not kept out.
 It reads the help from gh again when one of these changes: the gh binary, the file the `LEGION_GH_PATH` path's links end at (its path, device, inode, size, modification time, change time or mode); `config.yml` or `hosts.yml` in `GH_CONFIG_DIR` (gh lists its aliases in its help, and prints no help when either file does not parse); gh's extensions directory; or one of those variables.
 Where the links end at a file not named `gh`, such as the `mise` binary a mise shim links to, which picks the gh it runs on each run, it keeps nothing and reads every help from gh.
@@ -466,7 +466,7 @@ Upstream work, cache invalidation and last-use updates still end with the reques
 Cache read or write errors do not fail the GitHub call.
 Beside the entries, `.reads` records the finished objects the pod read, which the `first` and `repeated` counts of the `legion_gh_calls` line below come from: the SHA-256 of each exact request path, and no token or answer.
 It keeps the 32,768 most recently read paths, a megabyte, and drops the least recently read first; no path expires by age, since a finished object never changes.
-The record lasts only as long as the cache directory: in an issue pod the volume's cache trimmer can delete `legion-gh` with the ETag cache's entries, and each read after that counts as `first` again.
+The record lasts only as long as the cache directory: a trim of the cache can delete `legion-gh` with the ETag cache's entries, and each read after that counts as `first` again.
 It is written whole under the cache lock, with its own five-second deadline, and a record that is not a whole list of digests is replaced.
 Its write sets the cache's write marker as a store does, so a `legion gh` killed during that write leaves the marker, and the next store removes the write's temporary file; a marker already there stays for that store.
 
@@ -1482,12 +1482,6 @@ These instructions apply within the role's existing authority.
 The rest of the prompt follows as for Legion's roles: the sentence that says which claim it is, the deployment's `instructions` and each drawn arm's (below, "A role's system prompt is a file").
 Where the role names a `model`, which must be one `models` lists, its agent runs that model (`--model <model>`); without one, Oh My Pi runs its `default` model role (`--model @default`).
 The role acts on GitHub as the implement App where its type is `implementation`, and as the review App for another type or none.
-Under `runtime: kubernetes` an issue pod is built with a launcher and a role Secret for each agent of the issue's plan in force whose name none of Legion's roles has, the agent of a role the plan defines among them.
-An issue pod built before the plan named such an agent runs it once the pod's update round replaces the pod.
-The round opens when the agent has to start, not when the plan names it.
-Until then a start of the agent waits on its row, and a launch the supervisor makes itself, such as a retry, waits too: it is refused with a wait that names the pod, is charged nothing, and is tried again every minute.
-Where a claim of the issue records the pod, either wait opens the pod's update round, which asks each role in the pod to push first and then replaces the pod without a read of its workspace.
-Where no claim records the pod, no round opens, and no idle time ends the pod; the start waits until the pod ends.
 
 ## Phase workers on Claude Code
 
@@ -1547,13 +1541,12 @@ makes the same refusals:
   into a directory outside the checkout, and point `LEGION_CLAUDE_PLUGIN_DIR` at `<dir>`. The
   build leaves the checkout's tracked files as they are, so its next `git pull` fast-forwards.
 
-A missing one refuses the boot, naming every gap in one line. The three are tmux's alone: a pod
+A missing one refuses the boot, naming every gap in one line. The three are tmux's alone: an actor
 resolves nothing. Its bun and its claude-envoy root are the worker image's, at fixed paths
-(`/usr/local/bin/bun`, `/opt/legion/claude-envoy`), which the runtime treats as image-owned so no
-operator mount can hide them. Its `claude` is not the image's: the image carries Claude Code's pin,
+(`/usr/local/bin/bun`, `/opt/legion/claude-envoy`). Its `claude` is not the image's: the image carries Claude Code's pin,
 `/opt/legion/claude-code`, and no Claude Code, since its licence grants no redistribution and the
-image is public, so the pod's start script installs the pinned release at every launch into the
-generation's own directory on the issue's volume, holds it to the lockfile's integrity and the
+image is public, so the actor's start script installs the pinned release at every launch into the
+generation's own directory under the role's state, holds it to the lockfile's integrity and the
 pinned version, and fails the launch, loudly, when the fetch fails or does not verify. The launch
 shapes both runtimes build from those paths — the agent command, the session id and transcript
 rules, the MCP document and Claude Code's own variables — are one package,
@@ -1566,9 +1559,8 @@ Legion checks the command at launch and resume, and Claude Code runs it again af
 The cached credential expires after five minutes by default.
 Legion supplies the helper and uses the host's destination, proxy and TLS trust for model requests.
 For a role in `acp_roles`, the agent's launcher supplies it: it checks the command as the role, and never holds the credential itself.
-In a pod that check runs before `runtime.kubernetes.setup` and in a home without the role's own files, so for such a role the command must work without a file that the setup makes or that the role wrote into its home.
 The role and repository keep their other settings and hooks.
-Put `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env` or `runtime.tmux.pane_env`.
+Put `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.actors.env` or `runtime.tmux.pane_env`.
 Leave `ANTHROPIC_AUTH_TOKEN` unset in the role's environment when using `model_key_command`: Legion does not remove one that the deployment supplies.
 
 For an environment key, name `ANTHROPIC_API_KEY` in `provider_keys`.
@@ -1605,10 +1597,8 @@ not know which harness a process runs. A harness is four pieces in the daemon:
 - a `Launcher` in `internal/runtime/tmux`: the command the shim runs, the extra `-e` pairs of its
   pane, and the marker its pane's command line holds;
 - a boot resolver in `internal/daemon/launchers.go`, which finds what its launch needs on the host;
-- the Kubernetes runtime's own branch in `internal/runtime/sandbox`, which builds the same launch
-  from the worker image's paths instead: the pod's agent command, the files its launcher writes,
-  the variables its start command tells the role, and the rule for the session a replacement pod
-  resumes.
+- the actors runtime's start frame in `internal/runtime/actors/actorstart`, which builds the same
+  launch from the worker image's paths instead.
 
 Boot resolves a launch for each harness `worker_backends` uses (`legion config check` makes
 the same refusals), and the tmux runtime refuses a launch on a harness it has no launcher for. A
@@ -1619,30 +1609,14 @@ A daemon with no `worker_backends` uses the Oh My Pi launcher.
 ## Implementer on Codex
 
 Set `worker_backends.implementer: codex` to select Codex for every implementer in a project.
-For a limited Kubernetes activation, keep the default Oh My Pi implementer and list fresh issue keys in the daemon's configuration.
-
-```yaml
-codex_issues: [EXAMPLE-42]
-```
-
-On a listed issue, the built-in implementer uses Codex. Other roles use their configured backends.
-Configure the issue before its first Legion admission and give it a microVM placement.
-Legion retains that issue's disk from the first role launch, including in a repository that otherwise uses virtual workspaces.
-An issue explicitly named under `virtual.issues` cannot also be listed in `codex_issues`.
-Other issues use their existing volume configuration.
-Keep the key in `codex_issues` for the life of an admitted selected issue.
-Removing it blocks future launches and pod replacements until you restore the key.
-If Legion admitted the issue without the key, adding it later blocks launches and pod replacements until you remove it.
-A release before `codex_issues` refuses the key, and pinning one can delete a selected issue's volume.
-Issue and repository authors cannot select this setting. Existing Oh My Pi role overlays still apply to Oh My Pi roles.
+This release refuses a non-empty `codex_issues`, the list of issues whose built-in implementer alone
+runs on Codex: no runtime of this daemon keeps a selected issue's workspace for that implementer.
 
 Set `LEGION_CODEX_BASE_URL` to the Responses gateway's base URL, including `/v1` when the gateway uses it, and set `LEGION_CODEX_MODEL` to a model it serves.
 To tag the gateway's calls, set `LEGION_CODEX_TAGS_COMMAND` to a shell command. Each Codex launch runs it once, in the launch's own environment (`LEGION_ISSUE`, `LEGION_ROLE`, `LEGION_TREE` and `OTEL_RESOURCE_ATTRIBUTES` among it), and Codex sends what it prints as the `x-litellm-tags` header of every Responses request, a fresh launch's and a resume's alike.
 A command that fails or prints a control character stops the launch; one that prints nothing sends no header. The runtime alone sets `LEGION_CODEX_TAGS`, which holds the output.
 The role's configured model takes precedence. `openai/gpt-6.2:xhigh` selects `gpt-6.2` with `xhigh` reasoning effort.
 The Codex launcher refuses a different provider prefix or unknown effort.
-The Kubernetes worker requires a dedicated projected gateway volume mounted at `/var/run/operator`, with its rotating credential at `token`.
-Enable `dispatch_token_broker: true` and configure the role pod's broker exchange identity. The Codex role launch checks that the running pod holds both projections.
 Its native provider reloads the token on refresh and after a gateway authentication refusal.
 
 On tmux, the daemon resolves the native CLI through `LEGION_CODEX_PATH` or `PATH`.
@@ -1651,7 +1625,6 @@ Enable `dispatch_token_broker: true` so the worker can trade credentials under t
 A broker-only tmux daemon configured with Codex and Oh My Pi writes no shared Dispatch token file. Panes that share a Unix account can still read any old copies that account can access.
 The daemon resolves the Codex Envoy package through `LEGION_CODEX_PLUGIN_DIR` and the Legion role server under `LEGION_CLAUDE_PLUGIN_DIR`.
 A replacement pane resumes the exact native thread recorded by the daemon.
-Kubernetes loads the CLI and both plugin entries from the worker image and requires a non-virtual microVM issue pod with a kept volume.
 An automatic restart never replaces a recorded native thread with a new one. When the prior process has stopped, Legion can resume an exact, saved thread from an interrupted registration or retry an empty launch home.
 An explicit fresh-session operation opens a new thread after the previous native process stops.
 Nobody can approve a tool call in a worker, so Codex refuses each call that needs an approval, and Legion approves the tools of the worker's role in advance.
