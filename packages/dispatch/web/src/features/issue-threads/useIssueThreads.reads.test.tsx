@@ -4372,7 +4372,7 @@ for (const lost of ["read again", "not read again"] as const) {
       const read: Handoff = { ...newest, body: "{}", field_trees: {} };
       const notFound = () => HttpResponse.json({ error: "not found" }, { status: 404 });
       answerRequests(
-        http.get("/api/v1/handoffs/:id", () => HttpResponse.json(read)),
+        http.get("/api/v2/handoffs/:id", () => HttpResponse.json(read)),
         http.get("/api/v1/asks/:id", notFound),
         http.get("/api/v1/comments/:id", notFound),
         http.get("/api/v1/issues/:key/messages/:id", notFound)

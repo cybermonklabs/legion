@@ -296,10 +296,17 @@ export function issueTabReads(
     queries: ["view"],
   };
 
-  const handoffs: Endpoint = getEndpoint("/api/v1/issues/{key}/handoffs", (world, ask) => {
-    issueOf(world, named(handoffs, ask).key);
-    return [];
-  });
+  const handoffs: Endpoint = getEndpoint(
+    "/api/v2/issues/{key}/handoffs",
+    (world, ask) => {
+      if (singleQuery(ask, "limit") !== "200" || singleQuery(ask, "offset") !== "0") {
+        throw new UnmodelledQuery("expected the first page of 200");
+      }
+      issueOf(world, named(handoffs, ask).key);
+      return { items: [], limit: 200, offset: 0, total: 0 };
+    },
+    ["limit", "offset"]
+  );
 
   const results: Endpoint = getEndpoint(
     "/api/v1/issues/{key}/results",

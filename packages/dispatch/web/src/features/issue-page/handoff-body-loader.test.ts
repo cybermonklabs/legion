@@ -19,7 +19,11 @@ function bodyOf(id: string): string {
 interface Asked {
   readonly ids: readonly string[];
   readonly key: string;
-  readonly answer: (left?: readonly string[], missing?: readonly string[]) => Promise<void>;
+  readonly answer: (
+    left?: readonly string[],
+    missing?: readonly string[],
+    unnamed?: readonly string[]
+  ) => Promise<void>;
   readonly fail: () => Promise<void>;
 }
 
@@ -39,10 +43,10 @@ async function withLoader(
   const read = spyOn(api, "getHandoffBodies").mockImplementation((key, ids) => {
     const { promise, reject, resolve } = Promise.withResolvers<HandoffBodies>();
     asked.push({
-      answer: async (left = [], missing = []) => {
+      answer: async (left = [], missing = [], unnamed = []) => {
         resolve({
           bodies: ids
-            .filter((id) => !left.includes(id))
+            .filter((id) => !left.includes(id) && !unnamed.includes(id))
             .map((id) => ({ body: missing.includes(id) ? null : bodyOf(id), id })),
           left: ids.filter((id) => left.includes(id)),
         });
@@ -237,6 +241,31 @@ describe("the loader asks as its table says", () => {
       expect(held("h2")).toBe(false);
       expect(held("h1") && held("h3")).toBe(true);
       expect(loader.state("h1")).toEqual({ failures: 0, reading: false });
+    });
+  });
+
+  test("an answer that neither holds an id nor leaves it: that id is failed and asked for again only at a Retry", async () => {
+    await withLoader(async ({ asked, held, idsOf, loader }) => {
+      loader.band(handoffIds(4));
+      loader.landed();
+      await asked[0]?.answer(["h4"], [], ["h2", "h3"]);
+      expect(loader.state("h2")).toEqual({ failures: 1, reading: false });
+      expect(loader.state("h3")).toEqual({ failures: 1, reading: false });
+      expect(loader.state("h4")).toEqual({ failures: 0, reading: false });
+      expect(held("h1")).toBe(true);
+      loader.scrolled();
+      expect(idsOf(1), "an id that the answer did not name was asked for again").toEqual(["h4"]);
+      await asked[1]?.answer();
+      loader.drawn();
+      await tick(3_000);
+      loader.scrolled();
+      expect(asked, "an id that the answer did not name was asked for again").toHaveLength(2);
+
+      loader.retry("h3");
+      expect(idsOf(2), "the Retry left out an id that failed with it").toEqual(["h2", "h3"]);
+      await asked[2]?.answer();
+      expect(held("h2") && held("h3")).toBe(true);
+      expect(loader.state("h3")).toEqual({ failures: 0, reading: false });
     });
   });
 

@@ -12,6 +12,7 @@ import type {
   CreateArtifactInput,
   DispatchEvent,
   DuplicateCandidate,
+  HandoffSummary,
   IDCandidate,
   IssueAskRow,
   IssueAskThreadRow,
@@ -2379,8 +2380,11 @@ export class DispatchApiClient {
     return this.read("/api/v2/broadcasts/{id}", { id });
   }
 
-  listHandoffs(key: string) {
-    return this.read("/api/v1/issues/{key}/handoffs", { key });
+  listHandoffs(key: string): Promise<HandoffSummary[]> {
+    return everyListRow(
+      (page) => this.read("/api/v2/issues/{key}/handoffs", { key }, page),
+      (handoff) => handoff.id
+    );
   }
 
   listSteps(key: string) {
@@ -2408,11 +2412,11 @@ export class DispatchApiClient {
   }
 
   getHandoff(id: string) {
-    return this.read("/api/v1/handoffs/{id}", { id });
+    return this.read("/api/v2/handoffs/{id}", { id });
   }
 
   getHandoffBodies(key: string, ids: readonly string[]) {
-    return this.read("/api/v1/issues/{key}/handoffs/bodies", { key }, { ids: [...ids].join(",") });
+    return this.read("/api/v2/issues/{key}/handoffs/bodies", { key }, { ids: [...ids].join(",") });
   }
 
   listArtifacts(key: string, query?: Query<"/api/v1/issues/{key}/artifacts", "get">) {

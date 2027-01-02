@@ -1543,7 +1543,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       conversationTab &&
       (path === `${issue}/asks?state=all&thread=1` ||
         path === `${issue}/comments?limit=100&order=activity` ||
-        [`${issue}/handoffs`, picture].includes(path) ||
+        [`/api/v2/issues/${data.key}/handoffs?limit=200&offset=0`, picture].includes(path) ||
         (sent.pathname === `${issue}/events` && sent.searchParams.get("limit") === "1"))
     );
   };

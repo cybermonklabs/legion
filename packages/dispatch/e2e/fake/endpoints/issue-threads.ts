@@ -6,6 +6,7 @@ import {
   type Endpoint,
   MAX_INTEGER_COLUMN,
   named,
+  problemRefusal,
   refusal,
 } from "../endpoint";
 import { heldIssue, issueEventsOf } from "../issue-state";
@@ -84,13 +85,10 @@ const issueEvents: Endpoint = {
 const handoff: Endpoint = {
   answer: (_world, ask) => {
     const { id = "" } = named(handoff, ask);
-    const canonical = goUuid(id);
-    return canonical === undefined
-      ? refusal("HANDOFF_ID_INPUT", "handoff id must be a full uuid", 400)
-      : refusal("HANDOFF_NOT_FOUND", `handoff ${canonical} not found`, 404);
+    return problemRefusal("HANDOFF_NOT_FOUND", `handoff ${goUuid(id) ?? id} not found`, 404);
   },
   method: "GET",
-  path: "/api/v1/handoffs/{id}",
+  path: "/api/v2/handoffs/{id}",
 };
 
 export const issueThreadReads: readonly Endpoint[] = [issueEvents, handoff];

@@ -2997,6 +2997,27 @@ test("a handoff's Retry taken away by a read the reader did not press for leaves
   }
 });
 
+test("a handoff whose text the answer neither holds nor leaves says that it cannot be read, and its Retry asks again", async () => {
+  const near = installIntersectionObserver();
+  const bodies = spyOn(api, "getHandoffBodies")
+    .mockResolvedValueOnce({ bodies: [], left: [] })
+    .mockResolvedValue(bodiesOf("Second pass"));
+  let unmount: (() => void) | undefined;
+
+  try {
+    unmount = (await drawHandoffs(near)).unmount;
+    expect(await screen.findByText(ANSWER_LINES.handoff_unreadable)).toBeInTheDocument();
+    expect(bodies).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole("button", { name: CONTROL_LABELS.retry }));
+    expect(await screen.findByText("Second pass")).toBeInTheDocument();
+    expect(bodies).toHaveBeenCalledTimes(2);
+  } finally {
+    unmount?.();
+    near.restore();
+    bodies.mockRestore();
+  }
+});
+
 test("two presses of a handoff's Retry before a render send one read", async () => {
   const near = installIntersectionObserver();
   const again = Promise.withResolvers<HandoffBodies>();

@@ -209,10 +209,18 @@ export class HandoffBodyLoader {
         this.#failed.delete(entry.id);
       }
     }
+    const left = new Set(answer.left);
     for (const id of ids) {
       if (answeredIds.has(id)) continue;
-      if (this.#inBand.has(id) && !this.#closed) this.#standing.set(id, "waiting");
-      else this.#standing.delete(id);
+      if (left.has(id) && this.#inBand.has(id) && !this.#closed) {
+        this.#standing.set(id, "waiting");
+        continue;
+      }
+      this.#standing.delete(id);
+      if (!left.has(id)) {
+        failure ??= ++this.#failures;
+        this.#fail(id, failure);
+      }
     }
     this.#undrawn = true;
     this.#changed();

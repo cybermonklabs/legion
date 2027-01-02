@@ -239,6 +239,10 @@ export function handoffFieldsOf(page: Page, id: string): Locator {
   return historyPanel(page).locator(`[data-handoff-line="${id}"] ~ span [data-handoff-field]`);
 }
 
+export function readsHandoffTexts(url: URL, key: string): boolean {
+  return url.pathname === `/api/v2/issues/${key}/handoffs/bodies`;
+}
+
 export interface HeldBodiesRead {
   readonly answeredAt: () => number | undefined;
   readonly ids: readonly string[];
@@ -259,9 +263,8 @@ export async function holdBodiesReads(
   const gates: (() => void)[] = [];
   const waiting: (() => void)[] = [];
   let passing = false;
-  const path = `/api/v1/issues/${key}/handoffs/bodies`;
   await page.route(
-    (url) => url.pathname === path,
+    (url) => readsHandoffTexts(url, key),
     async (route) => {
       const gate = Promise.withResolvers<void>();
       const answered = Promise.withResolvers<void>();

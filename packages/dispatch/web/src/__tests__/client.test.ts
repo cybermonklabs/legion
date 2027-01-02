@@ -3201,7 +3201,7 @@ test("a states read refused for another reason rejects with that refusal, reads 
   ]);
 });
 
-test("API client lists an issue's handoffs and reads one handoff by id", async () => {
+test("API client lists an issue's handoffs in one request and reads one handoff by id", async () => {
   const summary = {
     author: { id: "session-1", kind: "session" as const },
     created_at: "2026-10-26T00:00:00Z",
@@ -3212,8 +3212,8 @@ test("API client lists an issue's handoffs and reads one handoff by id", async (
   };
   const handoff = { ...summary, body: '{"proof":["a"]}' };
   const stub = stubFetch((request) =>
-    request.path === "/api/v1/issues/CORE-1/handoffs"
-      ? Response.json([summary])
+    request.path === "/api/v2/issues/CORE-1/handoffs?limit=200&offset=0"
+      ? Response.json({ items: [summary], limit: 200, offset: 0, total: 1 })
       : Response.json(handoff)
   );
   const api = createApiClient(stub.fetch);
@@ -3221,9 +3221,70 @@ test("API client lists an issue's handoffs and reads one handoff by id", async (
   expect(await api.listHandoffs("CORE-1")).toEqual([summary]);
   expect(await api.getHandoff("handoff/1")).toEqual(handoff);
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
-    ["GET", "/api/v1/issues/CORE-1/handoffs"],
-    ["GET", "/api/v1/handoffs/handoff%2F1"],
+    ["GET", "/api/v2/issues/CORE-1/handoffs?limit=200&offset=0"],
+    ["GET", "/api/v2/handoffs/handoff%2F1"],
   ]);
+});
+
+const firstHandoffs = "/api/v2/issues/CORE-1/handoffs?limit=200&offset=0";
+const handoffsBehind = "/api/v2/issues/CORE-1/handoffs?limit=200&offset=199";
+
+function handoffRows(from: number, count: number): { id: string }[] {
+  return Array.from({ length: count }, (_, index) => ({ id: `handoff-${from + index}` }));
+}
+
+test("an issue's handoffs are read to the last page", async () => {
+  const stub = stubFetch(({ path }) =>
+    Response.json(
+      path === handoffsBehind
+        ? { items: handoffRows(199, 2), limit: 200, offset: 199, total: 201 }
+        : { items: handoffRows(0, 200), limit: 200, offset: 0, total: 201 }
+    )
+  );
+  const api = createApiClient(stub.fetch);
+
+  expect((await api.listHandoffs("CORE-1")) as unknown).toEqual(handoffRows(0, 201));
+  expect(stub.requests.map(({ path }) => path)).toEqual([firstHandoffs, handoffsBehind]);
+});
+
+test("a list of handoffs that never ends is refused, and is not read on", async () => {
+  const stub = stubFetch(() => {
+    if (stub.requests.length > 9) throw new Error("the list is read on without end");
+    return Response.json({ items: handoffRows(0, 200), limit: 200, offset: 0, total: 1_000 });
+  });
+
+  await expect(createApiClient(stub.fetch).listHandoffs("CORE-1")).rejects.toThrow(
+    "This list kept changing while it was read. Try again."
+  );
+  expect(stub.requests).toHaveLength(6);
+});
+
+test("a page of an issue's handoffs that cannot be read fails the whole list", async () => {
+  const stub = stubFetch(({ path }) =>
+    path === handoffsBehind
+      ? Response.json({ code: "INTERNAL", error: "the second page is down" }, { status: 500 })
+      : Response.json({ items: handoffRows(0, 200), limit: 200, offset: 0, total: 201 })
+  );
+  const api = createApiClient(stub.fetch);
+
+  await expect(api.listHandoffs("CORE-1")).rejects.toMatchObject({ status: 500 });
+  expect(stub.requests.map(({ path }) => path)).toEqual([firstHandoffs, handoffsBehind]);
+});
+
+test("the texts of an issue's handoffs are asked for in the caller's order, with their trees", async () => {
+  const answer = {
+    bodies: [{ body: "{}", field_trees: { "/summary": { type: "doc" } }, id: "first-asked" }],
+    left: ["newest"],
+  };
+  const stub = stubFetch(() => Response.json(answer));
+  const api = createApiClient(stub.fetch);
+
+  expect(
+    (await api.getHandoffBodies("CORE-1", ["first-asked", "newest", "unknown"])) as unknown
+  ).toEqual(answer);
+  expect(
+    stub.requests.map(({ init, path }) => [path, new Headers(init?.headers).get("Dispatch-Trees")])
+  ).toEqual([["/api/v2/issues/CORE-1/handoffs/bodies?ids=first-asked%2Cnewest%2Cunknown", "1"]]);
 });
 
 test("API client keeps only small idempotent /me/ writes alive during navigation", async () => {
