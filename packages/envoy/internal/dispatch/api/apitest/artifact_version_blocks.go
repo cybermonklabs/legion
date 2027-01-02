@@ -26,15 +26,38 @@ type VersionBlocksAnswer struct {
 
 func EditToVersion(t *testing.T, handler http.Handler, artifactID string, version int, op map[string]any) {
 	t.Helper()
-	if edited := DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
-		"ops": []map[string]any{op},
-	}, "alice"); edited.Code != http.StatusOK {
+	EditToVersionFrom(t, handler, artifactID, version, nil, op)
+}
+
+// EditToVersionFrom is EditToVersion with the precondition that the caller read.
+func EditToVersionFrom(t *testing.T, handler http.Handler, artifactID string, version int, precondition map[string]string, op map[string]any) {
+	t.Helper()
+	body := map[string]any{"ops": []map[string]any{op}}
+	if precondition != nil {
+		body["precondition"] = precondition
+	}
+	if edited := EditDocument(t, handler, artifactID, body); edited.Code != http.StatusOK {
 		t.Fatalf("edit %+v: status=%d body=%s", op, edited.Code, edited.Body.String())
 	}
-	written := DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/versions/"+strconv.Itoa(version), nil, "alice")
+	written := DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifactID+"/versions/"+strconv.Itoa(version), nil, "alice")
 	if written.Code != http.StatusOK {
 		t.Fatalf("the edit %+v wrote no version %d: status=%d body=%s", op, version, written.Code, written.Body.String())
 	}
+}
+
+// DocumentBlocks is every block of the live document, in the order of the document.
+func DocumentBlocks(t testing.TB, handler http.Handler, artifactID, login string) []model.ArtifactBlock {
+	t.Helper()
+	path := "/api/v2/artifacts/" + artifactID + "?include=blocks"
+	response := DispatchRequest(t, handler, http.MethodGet, path, nil, login)
+	read := DecodeBody[struct {
+		ID     string                 `json:"id"`
+		Blocks *[]model.ArtifactBlock `json:"blocks"`
+	}](t, response)
+	if response.Code != http.StatusOK || read.ID != artifactID || read.Blocks == nil {
+		t.Fatalf("GET %s: status=%d body=%s, want 200 with the document and its blocks", path, response.Code, response.Body.String())
+	}
+	return *read.Blocks
 }
 
 func ReadVersionBlocks(t *testing.T, handler http.Handler, target string) VersionBlocksAnswer {

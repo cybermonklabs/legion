@@ -8,9 +8,9 @@ import { KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { readTextReferences } from "../refs/text-references";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { SendStoppedError } from "../writes/keyed-write";
 import ConversationTreeTab from "./ConversationTreeTab";
 import { type ConversationNode, conversationTreeKey } from "./conversation-wire";
