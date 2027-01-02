@@ -155,6 +155,72 @@ func (c *conversationsOfAda) tryDismissInbox(p *dispatchProcess) error {
 	return err
 }
 
+const agentPutAside = "session-that-ada-pins"
+
+var readsOfOtherMarks = []string{
+	"/api/v2/me/threads?kind=reply&state=unread", "/api/v2/me/threads?kind=reply&state=inbox", "/api/v2/me/threads?kind=reply&state=dismissed",
+	"/api/v2/me/marks?kind=thread", "/api/v2/me/marks?kind=ask", "/api/v2/me/marks?kind=issue", "/api/v2/me/marks?kind=agent&id=" + agentPutAside,
+}
+
+func (c *conversationsOfAda) leaveOtherMarks(t *testing.T) {
+	t.Helper()
+	issue, _ := c.older.createIssue(t)
+	var question struct {
+		ID string `json:"id"`
+	}
+	asked := c.older.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", `{"question":"Which way?"}`, http.StatusCreated)
+	if err := json.Unmarshal(asked, &question); err != nil || question.ID == "" {
+		t.Fatalf("ask on %s: %v: %s", issue, err, asked)
+	}
+	mark := func(method, path string, body map[string]any) []byte {
+		t.Helper()
+		answer, err := c.tryAda(c.older, method, path, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return answer
+	}
+	answered := func(text string) {
+		t.Helper()
+		var comment struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(mark(http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": text}), &comment); err != nil {
+			t.Fatal(err)
+		}
+		c.older.call(t, http.MethodPost, "/api/v2/issues/"+issue+"/comments", jsonBody(t, map[string]string{"body": "Yes.", "reply_to": comment.ID}), http.StatusCreated)
+	}
+	mark(http.MethodPatch, "/api/v2/me/marks/ask/"+question.ID, map[string]any{"snoozed_until": time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)})
+	mark(http.MethodPatch, "/api/v2/me/marks/issue/"+issue, map[string]any{"pinned": true, "pinned_items": []string{"ask:" + question.ID}})
+	mark(http.MethodPatch, "/api/v2/me/marks/agent/"+agentPutAside, map[string]any{"pinned": true, "read_through": c.now()})
+	answered("Is this one done?")
+	mark(http.MethodPost, "/api/v1/me/inbox/dismiss", map[string]any{"dismiss_through": c.now(), "kind": []string{"reply"}})
+	answered("Is this one read?")
+	mark(http.MethodPost, "/api/v1/me/inbox/read", map[string]any{"read_through": c.now(), "kind": []string{"reply"}})
+	answered("Is this one new?")
+}
+
+func (c *conversationsOfAda) otherMarksOn(t *testing.T, p *dispatchProcess) []any {
+	t.Helper()
+	answers := make([]any, len(readsOfOtherMarks))
+	for at, path := range readsOfOtherMarks {
+		raw, err := c.tryAda(p, http.MethodGet, path, nil)
+		if err == nil {
+			err = json.Unmarshal(raw, &answers[at])
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer, isPage := answers[at].(map[string]any)
+		items, _ := answer["items"].([]any)
+		if !isPage || len(items) == 0 {
+			t.Fatalf("the %s answers %s with %s, want at least one item", c.builds.buildName(p), path, raw)
+		}
+		delete(answer, "as_of")
+	}
+	return answers
+}
+
 type conversationRow struct {
 	Root  string `json:"thread_id"`
 	Reply struct {
@@ -258,12 +324,15 @@ func (c *conversationsOfAda) shownBy(t *testing.T, p *dispatchProcess) conversat
 }
 
 // TestConversationMarksOfTheReleaseBeforeCrossTheMigration: the marks that the release before left on conversations with agents
-// stand after the migration, and each mark of either build is at once in the answers of both.
+// stand after the migration, and each mark of either build is at once in the answers of both. The marks of the same person on
+// threads, questions, issues and agents stay as they were.
 func TestConversationMarksOfTheReleaseBeforeCrossTheMigration(t *testing.T) {
 	t.Parallel()
 	c := startOlderConversations(t)
 	want := conversationsShown{marks: map[string]conversationMarks{}, counts: map[string]int{}}
 	agents := map[string]string{}
+	c.leaveOtherMarks(t)
+	others := c.otherMarksOn(t, c.older)
 	require := func(when string) {
 		t.Helper()
 		c.requireSameAnswers(t, when)
@@ -279,6 +348,9 @@ func TestConversationMarksOfTheReleaseBeforeCrossTheMigration(t *testing.T) {
 			}
 			if shown := c.shownBy(t, server); !reflect.DeepEqual(shown, want) {
 				t.Errorf("%s, the %s shows %v, want %v", when, c.builds.buildName(server), shown, want)
+			}
+			if shown := c.otherMarksOn(t, server); !reflect.DeepEqual(shown, others) {
+				t.Errorf("%s, the %s shows the other marks as\n%v\nwant\n%v", when, c.builds.buildName(server), shown, others)
 			}
 		}
 	}

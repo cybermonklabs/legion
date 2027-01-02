@@ -28,7 +28,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"read, so a dismissed thread counts as unread nowhere. A person's own answer, decline or approval " +
 		"review that answers an approval request dismisses the ask's thread at the write's time in the " +
 		"same transaction. A person's own reply leaves the thread in the Inbox if it was there, and leaves " +
-		"it dismissed if it was dismissed. A person's own reply to an agent marks the replies above it read. A later " +
+		"it dismissed if it was dismissed. A reply to an agent from the person's own sign-in marks the replies above it read. A later " +
 		"write by somebody else brings a dismissed thread back unread.",
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).dismissInbox(arg0, arg1)
