@@ -1,0 +1,43 @@
+{
+  "id": "20270102052000-dispatch-merge-window-completion-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/mergewindow/completion.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/mergewindow/completion_facts.go",
+    "packages/envoy/internal/dispatch/mergewindow/completion_replay.go",
+    "packages/envoy/internal/dispatch/mergewindow/completion_worlds.go"
+  ],
+  "splitter": [
+    "go",
+    "run",
+    "split.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/mergewindow/completion.go"
+  ],
+  "joiner": [
+    "go",
+    "run",
+    "join.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/mergewindow/completion.go"
+  ],
+  "reads": [
+    "packages/envoy/internal/dispatch/mergewindow/completion.go",
+    "packages/envoy/internal/dispatch/mergewindow/BUILD.bazel"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/mergewindow/completion.go",
+    "packages/envoy/internal/dispatch/mergewindow/completion_facts.go",
+    "packages/envoy/internal/dispatch/mergewindow/completion_replay.go",
+    "packages/envoy/internal/dispatch/mergewindow/completion_worlds.go",
+    "packages/envoy/internal/dispatch/mergewindow/BUILD.bazel"
+  ],
+  "patches": ["diffs/build.diff"],
+  "patches_base": "f414c9ea5bf7c5e466f62c8e028c04fd4fd80602"
+}
