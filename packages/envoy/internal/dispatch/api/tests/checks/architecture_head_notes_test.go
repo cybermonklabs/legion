@@ -26,11 +26,10 @@ import (
 // commit and project exactly the notes' ids. Then each note's depends_on edges, read from its front
 // matter by this test (yaml.v3 into a map, not notes.Parse), must be the edges the readers answer,
 // each with its kind, compared as whole sets: every component's dependencies in GET
-// /api/v1/projects/{key}/architecture, and the edges of GET /api/v1/references and GET
-// /api/v2/references from each note's node with kind=depends_on. The answers keep what a client of
-// main reads: the tree's depends_on is each component's target ids, sorted, and each graph edge
-// keeps its kind depends_on, its direction and the other end's node.id, with dependency_kind
-// beside them.
+// /api/v1/projects/{key}/architecture, and the edges of GET /api/v1/references with
+// kind=depends_on and of GET /api/v2/references with kind=needs from each note's node. The tree's
+// depends_on is each component's target ids, sorted, and each graph edge holds the kind it was asked
+// by, its direction, the other end's node.id and its dependency_kind.
 func TestTheHeadsNotesImportWithTheirKinds(t *testing.T) {
 	t.Parallel()
 	files, edges := headArchitectureNotes(t)
@@ -70,7 +69,7 @@ func TestTheHeadsNotesImportWithTheirKinds(t *testing.T) {
 	}
 
 	for _, read := range referencesReads {
-		query := url.Values{"kind": {"depends_on"}}
+		query := url.Values{"kind": {read.dependency}}
 		if read.list == "items" {
 			query.Set("limit", "200")
 		}
@@ -78,7 +77,7 @@ func TestTheHeadsNotesImportWithTheirKinds(t *testing.T) {
 			target := referencesTarget(read.path, "from", from, query)
 			want := make([]string, 0, len(edges[from]))
 			for _, to := range slices.Sorted(maps.Keys(edges[from])) {
-				want = append(want, "depends_on out CORE/"+to+" "+edges[from][to])
+				want = append(want, read.dependency+" out CORE/"+to+" "+edges[from][to])
 			}
 			answer := getJSONObject(t, handler, target)
 			got := referenceEdgeLines(t, answer, read.list)

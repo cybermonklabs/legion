@@ -34,8 +34,6 @@ export function referenceLines(read: GraphReferences | string, direction: EdgeDi
 }
 
 const INVERSE_KINDS: ReadonlyMap<GraphEdgeKind, string> = new Map([
-  ["blocked_by", "blocks"],
-  ["child_of", "parent of"],
   ["owned_by", "owns"],
   ["followed_by", "follows"],
 ]);

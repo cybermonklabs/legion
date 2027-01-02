@@ -656,7 +656,7 @@ describe("DispatchClient", () => {
     await client.getReferences({ to: "dispatch://CORE-1/ask/ask-1" });
     await client.getReferences({
       from: "dispatch://CORE/artifact/runbook-md",
-      kind: ["mentions", "attached_to"],
+      kind: ["mentions", "part_of"],
     });
     await client.getReferences({ to: "dispatch://CORE-1", kind: [] });
 
@@ -673,7 +673,7 @@ describe("DispatchClient", () => {
       "/api/v2/artifacts/artifact-1/comments",
       "/api/v1/artifacts/artifact-1/events?after=0&limit=200",
       "/api/v2/references?to=dispatch%3A%2F%2FCORE-1%2Fask%2Fask-1&limit=200",
-      "/api/v2/references?from=dispatch%3A%2F%2FCORE%2Fartifact%2Frunbook-md&kind=mentions%2Cattached_to&limit=200",
+      "/api/v2/references?from=dispatch%3A%2F%2FCORE%2Fartifact%2Frunbook-md&kind=mentions%2Cpart_of&limit=200",
       "/api/v2/references?to=dispatch%3A%2F%2FCORE-1&limit=200",
     ]);
     expect(requestBody(requests[1] as RecordedRequest)).toEqual({
@@ -702,18 +702,18 @@ describe("DispatchClient", () => {
 
     await client.getReferences({
       from: "dispatch://ACME/component/web",
-      kind: ["depends_on"],
+      kind: ["needs"],
       dependencyKind: "runtime",
     });
     await client.getReferences({ to: "dispatch://ACME/component/server", dependencyKind: "build" });
-    await client.getReferences({ from: "dispatch://ACME/component/web", kind: ["depends_on"] });
+    await client.getReferences({ from: "dispatch://ACME/component/web", kind: ["needs"] });
 
     expect(
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
     ).toEqual([
-      "/api/v2/references?from=dispatch%3A%2F%2FACME%2Fcomponent%2Fweb&kind=depends_on&dependency_kind=runtime&limit=200",
+      "/api/v2/references?from=dispatch%3A%2F%2FACME%2Fcomponent%2Fweb&kind=needs&dependency_kind=runtime&limit=200",
       "/api/v2/references?to=dispatch%3A%2F%2FACME%2Fcomponent%2Fserver&dependency_kind=build&limit=200",
-      "/api/v2/references?from=dispatch%3A%2F%2FACME%2Fcomponent%2Fweb&kind=depends_on&limit=200",
+      "/api/v2/references?from=dispatch%3A%2F%2FACME%2Fcomponent%2Fweb&kind=needs&limit=200",
     ]);
   });
 

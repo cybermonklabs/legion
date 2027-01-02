@@ -47,8 +47,8 @@ var dependencyKindEdges = map[string]string{
 //   - the needs of a component in the view graph_edges, its column dependency_kind;
 //   - GET /api/v1/projects/{key}/architecture and GET /api/v2/projects/{key}/architecture, each
 //     component's dependencies, [{"id", "kind"}];
-//   - GET /api/v1/references and GET /api/v2/references with kind=depends_on, from the source and
-//     to each target, each edge's dependency_kind.
+//   - GET /api/v1/references with kind=depends_on and GET /api/v2/references with kind=needs, from
+//     the source and to each target, each edge's dependency_kind.
 //
 // refs/backlink_counts.go (a node's backlink counts) counts depends_on edges and returns no edge, so
 // it has no row. A new reader of component_depends that returns an edge gets a row here.
@@ -94,10 +94,10 @@ func TestEveryReaderOfADependencyReturnsItsKind(t *testing.T) {
 		}},
 		{"GET /api/v1/projects/{key}/architecture", treeDependencyKinds(handler, "/api/v1/projects/CORE/architecture")},
 		{"GET /api/v2/projects/{key}/architecture", treeDependencyKinds(handler, "/api/v2/projects/CORE/architecture")},
-		{"GET /api/v1/references from the source", referenceDependencyKinds(handler, "/api/v1/references", "edges", "from", "api")},
-		{"GET /api/v1/references to each target", referenceDependencyKinds(handler, "/api/v1/references", "edges", "to", "events", "store")},
-		{"GET /api/v2/references from the source", referenceDependencyKinds(handler, "/api/v2/references", "items", "from", "api")},
-		{"GET /api/v2/references to each target", referenceDependencyKinds(handler, "/api/v2/references", "items", "to", "events", "store")},
+		{"GET /api/v1/references from the source", referenceDependencyKinds(handler, referencesReads[0], "from", "api")},
+		{"GET /api/v1/references to each target", referenceDependencyKinds(handler, referencesReads[0], "to", "events", "store")},
+		{"GET /api/v2/references from the source", referenceDependencyKinds(handler, referencesReads[1], "from", "api")},
+		{"GET /api/v2/references to each target", referenceDependencyKinds(handler, referencesReads[1], "to", "events", "store")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if got := describeDependencyEdges(row.read(t)); got != describeDependencyEdges(dependencyKindEdges) {
@@ -128,15 +128,15 @@ func treeDependencyKinds(handler http.Handler, path string) func(t *testing.T) m
 	}
 }
 
-func referenceDependencyKinds(handler http.Handler, path, list, direction string, ids ...string) func(t *testing.T) map[string]string {
+func referenceDependencyKinds(handler http.Handler, read referencesRead, direction string, ids ...string) func(t *testing.T) map[string]string {
 	return func(t *testing.T) map[string]string {
 		edges := map[string]string{}
 		for _, id := range ids {
-			target := referencesTarget(path, direction, id, url.Values{"kind": {"depends_on"}})
+			target := referencesTarget(read.path, direction, id, url.Values{"kind": {read.dependency}})
 			answer := getJSONObject(t, handler, target)
-			items, ok := answer[list].([]any)
+			items, ok := answer[read.list].([]any)
 			if !ok {
-				t.Fatalf("GET %s answers no list %s: %v", target, list, answer[list])
+				t.Fatalf("GET %s answers no list %s: %v", target, read.list, answer[read.list])
 			}
 			for _, item := range items {
 				edge, _ := item.(map[string]any)
@@ -254,9 +254,11 @@ func treeDependencies(t *testing.T, tree map[string]any) map[string]string {
 	return dependencies
 }
 
-var referencesReads = []struct{ path, list string }{
-	{"/api/v1/references", "edges"},
-	{"/api/v2/references", "items"},
+type referencesRead struct{ path, list, dependency string }
+
+var referencesReads = []referencesRead{
+	{"/api/v1/references", "edges", "depends_on"},
+	{"/api/v2/references", "items", "needs"},
 }
 
 func referencesTarget(path, direction, id string, query url.Values) string {
@@ -314,14 +316,12 @@ func TestTheReferencesReadKeepsOneDependencyKind(t *testing.T) {
 			{"to", "events", url.Values{}, []string{"affects in " + issue.Key + " -", "depends_on in CORE/api runtime", "depends_on in CORE/delivery runtime"}},
 			{"to", "events", url.Values{"dependency_kind": {"runtime"}}, []string{"depends_on in CORE/api runtime", "depends_on in CORE/delivery runtime"}},
 			{"from", "api", url.Values{"dependency_kind": {"runtime"}}, []string{"depends_on out CORE/delivery runtime", "depends_on out CORE/events runtime"}},
-			{"from", "api", url.Values{"kind": {"depends_on"}, "dependency_kind": {"build"}}, []string{"depends_on out CORE/store build"}},
+			{"from", "api", url.Values{"kind": {read.dependency}, "dependency_kind": {"build"}}, []string{"depends_on out CORE/store build"}},
 			{"to", "store", url.Values{"dependency_kind": {"build"}}, []string{"depends_on in CORE/api build", "depends_on in CORE/delivery build"}},
 		} {
 			target := referencesTarget(read.path, row.direction, row.id, row.query)
-			if read.list == "items" && !row.query.Has("kind") {
-				for index := range row.want {
-					row.want[index] = strings.Replace(row.want[index], "depends_on ", "needs ", 1)
-				}
+			for index := range row.want {
+				row.want[index] = strings.Replace(row.want[index], "depends_on ", read.dependency+" ", 1)
 			}
 			t.Run(target, func(t *testing.T) {
 				answer := getJSONObject(t, handler, target)
@@ -615,7 +615,7 @@ var clientOfMainReads = []struct {
 	{"references-v1-to.shape.json", referencesTarget("/api/v1/references", "to", "store", url.Values{"kind": {"depends_on"}}), false, "edges"},
 	{"references-v1-to-dashboard.shape.json", referencesTarget("/api/v1/references", "to", "store", url.Values{"kind": {"depends_on"}}), true, "edges"},
 	{"references-v1-to-unfiltered-dashboard.shape.json", referencesTarget("/api/v1/references", "to", "delivery", nil), true, "edges"},
-	{"references-v2-from.shape.json", referencesTarget("/api/v2/references", "from", "delivery", url.Values{"kind": {"depends_on"}}), false, "items"},
+	{"references-v2-from.shape.json", referencesTarget("/api/v2/references", "from", "delivery", url.Values{"kind": {"needs"}}), false, "items"},
 }
 
 // TestAClientOfMainReadsTheTreeAndTheReferencesAsBefore holds the answers a client of main reads

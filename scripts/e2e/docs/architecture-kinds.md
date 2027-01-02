@@ -5,7 +5,7 @@
   each `depends_on` edge of the architecture notes reaches Dispatch's readers with the kind its note writes, `build` or `runtime`, driven over HTTP through the real `envoy-dispatch` against a loopback PostgreSQL the caller names, a NATS of the run's own and the e2e harness's fake GitHub, which serves every `.dispatch/architecture/*.md` of the checkout as one repository:
   a project's sync of that repository takes the notes, with no `last_error`, at the fake's commit, and the tree's components are the notes' ids;
   each edge of the architecture tree's `dependencies` and of `GET /api/v1/references` and `GET /api/v2/references` from each note's node carries the kind its note's front matter writes, compared as whole sets per note;
-  and a client of `main` still reads the tree's `depends_on` as each component's target ids, sorted, and each graph edge's `kind`, `direction` and other end's `node.id`, with `dependency_kind` beside them.
+  and a client of `main` still reads the tree's `depends_on` as each component's target ids, sorted, and each graph edge's `kind` (`depends_on` on `/api/v1`, `needs` on `/api/v2`), `direction` and other end's `node.id`, with `dependency_kind` beside them.
   Run against a base binary (`DISPATCH_BIN`) on the notes rewritten in the list form that binary reads (`ARCHITECTURE_KINDS_E2E_NOTES`), it is the change's negative control
 
 ```sh
@@ -94,14 +94,14 @@ Each item below names a case and how it is driven, then what must hold for it to
   each component's `dependencies` is its note's edges, each `{id, kind}` with the kind its note writes, compared as a whole set per note, and no edge answers a kind other than `build` or `runtime`.
   A component that answers no `dependencies` reads as each of its `depends_on` targets with no kind
 
-- `the-v1-references-answer-each-kind` and `the-v2-references-answer-each-kind` — `GET /api/v1/references` and `GET /api/v2/references` (with `limit=200`) with `from=dispatch://ACME/component/<id>` and `kind=depends_on`, for each note
+- `the-v1-references-answer-each-kind` and `the-v2-references-answer-each-kind` — `GET /api/v1/references` with `kind=depends_on` and `GET /api/v2/references` with `kind=needs` and `limit=200`, both with `from=dispatch://ACME/component/<id>`, for each note
 
   each answer's edges are its note's edges, each with the other end's `node.id` `ACME/<target>` and the `dependency_kind` its note writes, compared as a whole set per note, and no edge answers a kind other than `build` or `runtime`.
   The `/api/v2` page must hold its whole `total`
 
 - `a-client-of-main-reads-as-before` — the tree and both references reads again
 
-  each component's `depends_on` is its note's target ids, sorted, as `main` answers it, and each edge of both references reads keeps `kind` `depends_on`, `direction` `out` and the other end's `node.id`, compared as a whole set per note, with `dependency_kind` beside them on every edge
+  each component's `depends_on` is its note's target ids, sorted, as `main` answers it, and each edge of both references reads keeps the `kind` it was asked by, `direction` `out` and the other end's `node.id`, compared as a whole set per note, with `dependency_kind` beside them on every edge
 
 Every case prints `== <case>`, what it read, and `ok <case>` or `FAIL <case>: <why>`; a FAIL of the tree or of a references read prints each note whose answer differs, with what the server answered and what the note writes.
 A summary follows, and any FAIL exits 1.

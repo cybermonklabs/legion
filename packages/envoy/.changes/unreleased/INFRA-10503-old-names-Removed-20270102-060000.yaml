@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  `/api/v2` no longer takes the older names of the links `needs` and `part_of`. A request for links by `blocked_by`, `depends_on`, `child_of` or `attached_to` is 400 `INVALID_REFERENCE`, and the refusal names the one that stays. `/api/v1` keeps the older names.
+  A create or a change of an issue on `/api/v2` that names what the issue needs as `blocked_by` is 400 `NEEDS_INPUT`, unless a `needs` beside it names the same issues, as a `dispatch` command of an earlier release sends it.
+  A migration deletes each `page` node of a role or of a session with its facts and its type. They said what the role or the session says itself.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-10503

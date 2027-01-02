@@ -21001,12 +21001,12 @@ describe("executeDispatchTool", () => {
         "- serves from artifact dispatch://OPS/artifact/design-notes · to issue DSP-42",
       ],
       [
-        "a blocked_by, a kind with an inverse, under Referenced by as blocks",
+        "a needs of an issue, a kind with an inverse, under Referenced by as blocks",
         "linked_from",
         {
           node: { kind: "issue", id: "DSP-45", ref: "dispatch://DSP-45" },
           name: "Waiting work",
-          kinds: ["blocked_by"],
+          kinds: ["needs"],
           via: toIssue,
         },
         "- blocks issue dispatch://DSP-45 · to issue DSP-42",
@@ -21051,18 +21051,14 @@ describe("executeDispatchTool", () => {
     });
 
     test.each([
-      ["blocked_by", "blocks"],
-      ["child_of", "parent of"],
       ["owned_by", "owns"],
       ["followed_by", "follows"],
       ["mentions", "mentions from"],
-      ["attached_to", "attached_to from"],
       ["anchored_to", "anchored_to from"],
       ["replies_to", "replies_to from"],
       ["answers", "answers from"],
       ["needs", "blocks"],
       ["part_of", "parent of"],
-      ["depends_on", "depends_on from"],
       ["affects", "affects from"],
       ["serves", "serves from"],
     ] as const)("an inbound %s edge reads %p, an outbound one its kind", (kind, inbound) => {
@@ -21093,16 +21089,16 @@ describe("executeDispatchTool", () => {
     });
 
     test.each([
-      [["blocked_by"], "blocks"],
+      [["owned_by"], "owns"],
       [["mentions"], "mentions from"],
       [["mentions", "serves"], "mentions,serves from"],
-      [["blocked_by", "mentions"], "blocks,mentions from"],
+      [["owned_by", "mentions"], "owns,mentions from"],
       [[], ""],
     ] as const)("the inbound kinds %p read %p", (kinds, words) => {
       expect(inboundWords(kinds)).toBe(words);
     });
 
-    test("a depends_on edge prints its kind from either end, and an edge with no kind as before", () => {
+    test("a needs of a component prints its kind from either end, and an edge with no kind as before", () => {
       const component = (id: string): GraphNode => ({
         kind: "component",
         id: `ACME/${id}`,
@@ -21123,7 +21119,7 @@ describe("executeDispatchTool", () => {
         title: string,
         dependencyKind?: NonNullable<GraphEdge["dependency_kind"]>
       ): GraphEdge => ({
-        kind: "depends_on",
+        kind: "needs",
         ...(dependencyKind === undefined ? {} : { dependency_kind: dependencyKind }),
         direction,
         node: component(id),
@@ -21152,11 +21148,11 @@ describe("executeDispatchTool", () => {
       expect(graphSectionLines(incoming, outgoing)).toEqual([
         "Node: component dispatch://ACME/component/web · made by nobody recorded at 2026-11-05T10:00:00Z · changed by nobody recorded at 2026-11-06T10:00:00Z · part of dispatch://ACME/component/app",
         "Referenced by:",
-        "- depends_on (runtime) from component dispatch://ACME/component/cli (Command line · 2026-11-07T10:00:00Z)",
+        "- needs (runtime) from component dispatch://ACME/component/cli (Command line · 2026-11-07T10:00:00Z)",
         "Links:",
-        "- depends_on (build) component dispatch://ACME/component/contracts (Contracts · 2026-11-07T10:00:00Z)",
-        "- depends_on component dispatch://ACME/component/docs (Docs · 2026-11-07T10:00:00Z)",
-        "- depends_on (runtime) component dispatch://ACME/component/server (Server · 2026-11-07T10:00:00Z)",
+        "- needs (build) component dispatch://ACME/component/contracts (Contracts · 2026-11-07T10:00:00Z)",
+        "- needs component dispatch://ACME/component/docs (Docs · 2026-11-07T10:00:00Z)",
+        "- needs (runtime) component dispatch://ACME/component/server (Server · 2026-11-07T10:00:00Z)",
       ]);
     });
   });
