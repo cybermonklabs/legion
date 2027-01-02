@@ -281,6 +281,12 @@ func TestTaskIssueQueueReturnsAThirdNumberedHintAndAcknowledgesEachAfterApplicat
 	if testwait.ReceiveWithin(t, taskCutoverObservation, "the final notification to reach the issue queue", "two numbered reads of the issue are queued", offered[last.ID]) {
 		t.Fatal("the queue merged a numbered notification into the queued read of another; want it returned until the issue has room")
 	}
+	woken := make(chan error, 2)
+	for i := range 2 {
+		if !queue.offer(ctx, intake.IssueHint{Issue: issue, Reload: true}, func(err error) { woken <- err }) {
+			t.Fatalf("the queue refused plain reload %d of %s while two numbered reads held its places; want the first to take a place of its own and the second to join it", i+1, issue)
+		}
+	}
 	stream, err := r.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
 	if err != nil {
 		t.Fatal(err)
@@ -296,8 +302,13 @@ func TestTaskIssueQueueReturnsAThirdNumberedHintAndAcknowledgesEachAfterApplicat
 	}
 	close(releaseFirst)
 	r.handled(through)
-	if got := applications.Load(); got != 3 {
-		t.Fatalf("the issue worker applied %d snapshots, want one for each numbered notification", got)
+	for i := range 2 {
+		if err := testwait.Receive(t, "a plain reload to settle", woken); err != nil {
+			t.Fatalf("plain reload %d of %s settled with %v, want nil", i+1, issue, err)
+		}
+	}
+	if got := applications.Load(); got != 4 {
+		t.Fatalf("the issue worker applied %d snapshots, want one for each numbered notification and one for both plain reloads", got)
 	}
 }
 

@@ -122,7 +122,7 @@ func (q *taskIssueQueue) offerIssue(ctx context.Context, hint intake.IssueHint, 
 		q.mu.Unlock()
 		return true
 	}
-	if pending.count >= 2 {
+	if pending.count >= 2 && (!coalesce || pending.count >= 3) {
 		q.mu.Unlock()
 		return false
 	}
