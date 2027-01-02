@@ -453,7 +453,7 @@ func (m *mover) settle() (Decision, bool) {
 	case isNext && g.Goal == g.Side && g.Goal == m.Own.Goal:
 		m.stands(g)
 	default:
-		return m.ends(EndSuperseded, fmt.Sprintf("the group's record has the number %d, and the mover's own %d", g.Number, m.Own.Number)), true
+		m.stands(g)
 	}
 	m.Unsettled = false
 	if d, waits := m.catchUp(notes); waits {
