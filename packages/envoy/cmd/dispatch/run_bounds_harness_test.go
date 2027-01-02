@@ -70,6 +70,10 @@ type runModel struct {
 
 	calls   atomic.Int64
 	refusal atomic.Pointer[string]
+
+	// arrived has a value once a held decision arrives (heldFor), so that a driver waiting on its
+	// ticker acts on the hold at once.
+	arrived chan struct{}
 }
 
 type modelHold struct {
@@ -107,6 +111,10 @@ func (m *runModel) heldFor(words string) *modelHold {
 		if !hold.taken && strings.Contains(words, token) {
 			hold.taken = true
 			close(hold.arrived)
+			select {
+			case m.arrived <- struct{}{}:
+			default:
+			}
 			return hold
 		}
 	}
@@ -123,7 +131,7 @@ func (m *runModel) releaseAll() {
 
 func newRunModel(t *testing.T) *runModel {
 	t.Helper()
-	m := &runModel{}
+	m := &runModel{arrived: make(chan struct{}, 1)}
 	server := httptest.NewTLSServer(http.HandlerFunc(m.serve))
 	t.Cleanup(server.Close)
 	t.Cleanup(m.releaseAll)
