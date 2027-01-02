@@ -421,7 +421,7 @@ func dispatchTarget(env Env, config envoyConfig, tokenFiles bool, held *hookkit.
 		if checkout != nil && checkoutServer != nil {
 			source, err = checkoutPair(checkout, *checkoutServer)
 		} else {
-			source, err = bearerSource(env, "DISPATCH", func() (*fileBearerSource, error) { return writtenToken(config, checkout) })
+			source, err = bearerSource(env, "DISPATCH", held, func() (*fileBearerSource, error) { return writtenToken(config, checkout) })
 		}
 		if err != nil {
 			off := offWithError(options.messageFor(err))
@@ -492,11 +492,14 @@ func writtenToken(config envoyConfig, checkout *checkoutConfig) (*fileBearerSour
 	return &fileBearerSource{token: *config.Dispatch.Token, field: "dispatch.token", path: config.Path, server: server}, nil
 }
 
-func bearerSource(env Env, section string, written func() (*fileBearerSource, error)) (tokenSource, error) {
+func bearerSource(env Env, section string, held *hookkit.Held, written func() (*fileBearerSource, error)) (tokenSource, error) {
 	if pointer, ok := env.nonEmpty(section + "_TOKEN_FILE"); ok {
 		token, err := readSecretFile(section+"_TOKEN_FILE", pointer)
 		if err != nil {
 			return tokenSource{}, err
+		}
+		if held != nil {
+			held.Hold(token)
 		}
 		return tokenSource{kind: "variable", token: token}, nil
 	}

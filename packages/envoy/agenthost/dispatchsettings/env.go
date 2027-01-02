@@ -2,6 +2,7 @@ package dispatchsettings
 
 import (
 	"os"
+	"os/user"
 	"sort"
 	"strings"
 
@@ -79,6 +80,8 @@ func homeDirectory(e Env) string {
 	if home, ok := e.nonEmpty("HOME"); ok {
 		return home
 	}
-	home, _ := os.UserHomeDir()
-	return home
+	if account, err := user.Current(); err == nil {
+		return account.HomeDir
+	}
+	return ""
 }
