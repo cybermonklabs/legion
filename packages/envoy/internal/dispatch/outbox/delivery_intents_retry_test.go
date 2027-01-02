@@ -307,7 +307,7 @@ func TestADeliveredRetryFreesTheFormerHoldersCopy(t *testing.T) {
 	created := eventOfPost(t, rig.database, "comment.created", comment)
 	awaitFailedTry(t, rig.database, first.ID, 1)
 	atRest("the former holder resting with attempt 1 backed off")
-	if session := intentByID(t, rig.database, first.ID).HolderAtSend; session == nil || *session != former {
+	if session := holderAtSend(t, rig.database, first.ID); session == nil || *session != former {
 		t.Fatalf("attempt 1 went out while %v held the role, want %s", session, former)
 	}
 
@@ -344,8 +344,9 @@ func TestADeliveredRetryFreesTheFormerHoldersCopy(t *testing.T) {
 // TestARetryKeepsTheCopyOfTheEditThatAddedTheMention: an edit adds a mention of a role, so attempt
 // 1 is on the edit's event, and a Retry's attempt is on the comment's own. Both events then carry
 // the mention, and their texts differ. The issue's claimant, which does not get the mention, is
-// owed a copy of each: attempt 1's key is the edit's alone, whatever became of that attempt, since
-// a host drops the second copy it reads under one key.
+// owed a copy of each, under two keys, whatever the row of attempt 1 says, since a host drops the
+// second copy it reads under one key. Attempt 1 went out to nobody, so the edit's copy goes under its
+// event's own key.
 func TestARetryKeepsTheCopyOfTheEditThatAddedTheMention(t *testing.T) {
 	t.Parallel()
 	const role, claimant, holder, named = "r-added", "s-claimant", "s-holder", "s-named"
@@ -407,8 +408,8 @@ func TestARetryKeepsTheCopyOfTheEditThatAddedTheMention(t *testing.T) {
 			if comments, edits := countOfCopies(lane, envelopeKey(created)), countOfCopies(lane, envelopeKey(*first.EventID)); comments != 1 || edits != 1 {
 				t.Fatalf("the claimant's subject holds %d copies of the comment and %d of its edit, want 1 of each (%+v)", comments, edits, lane)
 			}
-			if key, want := lane[indexOf(lane, envelopeKey(*first.EventID))].key, contracts.AgentSendDedupeKey(claimant, first.DedupeID); key != want {
-				t.Errorf("the edit's copy goes under %q, want attempt 1's key %q", key, want)
+			if key, want := lane[indexOf(lane, envelopeKey(*first.EventID))].key, envelopeKey(*first.EventID); key != want {
+				t.Errorf("the edit's copy goes under %q, want its event's own key %q", key, want)
 			}
 		})
 	}
@@ -441,7 +442,7 @@ func TestAFormerHoldersCopyDoesNotWaitForARetryThatCannotGetThrough(t *testing.T
 	}
 	second := intentsOfPost(t, rig.database, comment)[1]
 	awaitFailedTry(t, rig.database, second.ID, 1)
-	if session := intentByID(t, rig.database, second.ID).HolderAtSend; session == nil || *session != holder {
+	if session := holderAtSend(t, rig.database, second.ID); session == nil || *session != holder {
 		t.Fatalf("attempt 2 went out while %v held the role, want %s", session, holder)
 	}
 

@@ -100,8 +100,8 @@ func TestSamplerReadsARolesHolderWithTheCapturedMachineID(t *testing.T) {
 	)
 	url, _ := startNATSWithPlanner(t, "ses_writer")
 	got := firstOwedReading(t, database, url, `{"ENVOY_MACHINE_ID":"dispatch-1"}`)
-	if got.Error != nil || got.copiesOf("role_forward") != 1 || got.ReadDuration == nil || got.ReadDuration.Postgres <= 0 {
-		t.Fatalf("sampler's actual reading = %+v, want one role copy with SQL timing", got)
+	if got.Error != nil || got.copiesOf("role_forward") != 0 || got.copiesOf("owner_topic") != 1 || got.ReadDuration == nil || got.ReadDuration.Postgres <= 0 {
+		t.Fatalf("sampler's actual reading = %+v, want the topic's copy alone with SQL timing, since the role's holder wrote the event", got)
 	}
 }
 

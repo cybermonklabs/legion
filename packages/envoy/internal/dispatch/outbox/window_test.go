@@ -366,10 +366,14 @@ func TestAnOutboxStoppedMidBatchMarksTheAnsweredAndReleasesTheRest(t *testing.T)
 	if publishedAt(t, database, first.ID) == nil {
 		t.Fatal("the event NATS answered in full was not marked published when the outbox stopped")
 	}
-	for _, event := range behind {
-		if row := readEventRow(t, database, event.ID); row.publishedAt != nil || row.attempts != 0 || row.nextAttempt != nil {
-			t.Fatalf("event %d, still waiting for its role route, has published_at %v, attempt_count %d and next_attempt_at %v, want it released: none, 0 and none",
-				event.ID, row.publishedAt, row.attempts, row.nextAttempt)
+	for index, event := range behind {
+		attempts := 0
+		if index == 0 {
+			attempts = 1
+		}
+		if row := readEventRow(t, database, event.ID); row.publishedAt != nil || row.attempts != attempts || row.nextAttempt != nil {
+			t.Fatalf("event %d, still waiting for its role route, has published_at %v, attempt_count %d and next_attempt_at %v, want it released: none, %d and none, an attempt where the role service's answer was lost",
+				event.ID, row.publishedAt, row.attempts, row.nextAttempt, attempts)
 		}
 	}
 }

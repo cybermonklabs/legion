@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 const roleHoldersUnread = "dispatch: Envoy does not let Dispatch read who holds a role"
@@ -176,13 +175,6 @@ func TestEachReadAnswerIsReadAsItIsMeant(t *testing.T) {
 				requireUnread(t, err)
 			}
 			require.Equal(t, want.holder, holder)
-			claim, err := reader.RoleClaim(t.Context(), role)
-			if want.holder == (envoy.RoleHolder{}) && !want.nobody {
-				requireUnread(t, err)
-			} else {
-				require.NoError(t, err)
-			}
-			require.Equal(t, roleresolution.RoleClaim{HolderSessionID: want.holder.SessionID, BoundEpoch: want.holder.Epoch}, claim)
 			require.Len(t, logged.Records(), want.lines, "the lines")
 		})
 	}

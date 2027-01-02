@@ -301,11 +301,9 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 		scene.scan(t).await(t)
 		scene.requireCovered(t, 20)
 		scene.assertStored(t, written, holder)
-		scene.publisher.mu.Lock()
-		requests := slices.Clone(scene.publisher.requests)
-		scene.publisher.mu.Unlock()
-		if len(requests) != 1 || requests[0].SourceEventID != fmt.Sprint(written[9].ID) {
-			t.Fatalf("role forwards %+v, want the 10th event's alone, sent by Request", requests)
+		requests := scene.outbox.deps.RoleSender.(*rigRoleSends).requests()
+		if len(requests) != 1 || requests[0].Envelope.SourceEventID != fmt.Sprint(written[9].ID) {
+			t.Fatalf("the role service was asked for %+v, want the 10th event's alone", requests)
 		}
 		var ninth, forward uint64
 		for _, message := range streamMessages(t, scene.conn) {

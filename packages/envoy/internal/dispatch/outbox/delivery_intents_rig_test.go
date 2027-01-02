@@ -333,6 +333,15 @@ func intentByID(t *testing.T, database *store.Store, id string) model.DeliveryIn
 	return intents[0]
 }
 
+// holderAtSend is who held the role of the delivery intent id at its last try (model.DeliveryIntent.HolderAtSend).
+func holderAtSend(t *testing.T, database *store.Store, id string) (session *string) {
+	t.Helper()
+	if err := database.Pool.QueryRow(t.Context(), `select holder_at_send from delivery_intents where id = $1`, id).Scan(&session); err != nil {
+		t.Fatalf("read who held the role of the delivery intent %s: %v", id, err)
+	}
+	return session
+}
+
 // awaitIntent waits until the delivery intent id is as done says, and answers it. Its one bound
 // is the test binary's deadline.
 func awaitIntent(t *testing.T, database *store.Store, id, what string, done func(model.DeliveryIntent) bool) model.DeliveryIntent {
