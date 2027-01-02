@@ -49,6 +49,7 @@ go_library(
         "repocache.go",
         "retire_rules.go",
         "sandbox.go",
+        "startup_recovery.go",
         "types.go",
         "unsent_reports.go",
         "warmpool.go",
