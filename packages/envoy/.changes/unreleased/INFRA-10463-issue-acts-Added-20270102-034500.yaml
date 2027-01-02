@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  **The end of a wait has an address for Dispatch's own programs.** `POST /api/internal/issues/{key}/waits/{id}/end`
+  ends the wait of a task or of a question, and a repeat answers the end that stands. Nothing calls it yet, and
+  `PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement` answers as before.
+time: 2027-01-02T03:45:00Z
+custom:
+  Issue: INFRA-10463
