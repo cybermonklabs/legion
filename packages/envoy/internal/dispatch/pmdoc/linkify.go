@@ -447,14 +447,6 @@ func literalPathPunctuation(char rune) bool {
 	return char < utf8.RuneSelf && bytes.IndexByte([]byte(`!"&')*,.:;<?]_~`), byte(char)) >= 0
 }
 
-func literalEnd(char rune) bool {
-	switch char {
-	case '\t', '\n', '\v', '\f', '\r', ' ', 0xa0, 0x1680, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff:
-		return true
-	}
-	return 0x2000 <= char && char <= 0x200a
-}
-
 func literalPunctuation(char rune) bool {
 	return char <= 0xffff && (unicode.IsPunct(char) || unicode.IsSymbol(char))
 }

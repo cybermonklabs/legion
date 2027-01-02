@@ -2813,6 +2813,7 @@ linters:
             - "**/internal/dispatch/rank/**"
             - "**/internal/dispatch/bytelru/**"
             - "**/internal/dispatch/credentialtext/**"
+            - "**/internal/dispatch/excerpt/**"
             - "**/internal/dispatch/reponame/**"
             - "**/internal/dispatch/memorybudget/**"
             - "**/internal/dispatch/processor/**"
@@ -2873,6 +2874,7 @@ linters:
             - "github.com/sjawhar/envoy/internal/dispatch/blockwire$"
             - "github.com/sjawhar/envoy/internal/dispatch/bytelru$"
             - "github.com/sjawhar/envoy/internal/dispatch/credentialtext$"
+            - "github.com/sjawhar/envoy/internal/dispatch/excerpt$"
             - "github.com/sjawhar/envoy/internal/dispatch/filetext$"
             - "github.com/sjawhar/envoy/internal/dispatch/reponame$"
             - "github.com/sjawhar/envoy/internal/dispatch/itemblocks$"
@@ -2908,6 +2910,7 @@ linters:
             - "**/internal/dispatch/rank/**"
             - "**/internal/dispatch/bytelru/**"
             - "**/internal/dispatch/credentialtext/**"
+            - "**/internal/dispatch/excerpt/**"
             - "**/internal/dispatch/reponame/**"
             - "**/internal/dispatch/memorybudget/**"
             - "**/internal/dispatch/processor/**"
@@ -2955,6 +2958,7 @@ linters:
             - "github.com/sjawhar/envoy/internal/dispatch/blockwire$"
             - "github.com/sjawhar/envoy/internal/dispatch/bytelru$"
             - "github.com/sjawhar/envoy/internal/dispatch/credentialtext$"
+            - "github.com/sjawhar/envoy/internal/dispatch/excerpt$"
             - "github.com/sjawhar/envoy/internal/dispatch/filetext$"
             - "github.com/sjawhar/envoy/internal/dispatch/reponame$"
             - "github.com/sjawhar/envoy/internal/dispatch/itemblocks$"
@@ -2990,6 +2994,13 @@ linters:
             - "github.com/sjawhar/envoy/testcheckout$"
           deny:
             - {pkg: "github.com/sjawhar/envoy/", desc: "lib imports from the Envoy module only its own packages and what lib's note depends on outside Dispatch"}
+        excerpt:
+          list-mode: strict
+          files:
+            - "**/internal/dispatch/excerpt/**"
+          allow:
+            - "$gostd"
+            - "github.com/sjawhar/envoy/internal/dispatch/text$"
         independent-evaluation:
           list-mode: lax
           files:

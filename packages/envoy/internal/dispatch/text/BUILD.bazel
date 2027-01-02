@@ -30,6 +30,7 @@ go_library(
         "testhooks.go",
         "units16.go",
         "word_rune.go",
+        "words.go",
         "written_keys.go",
     ],
     embedsrcs = ["dashboard-pages.json"],

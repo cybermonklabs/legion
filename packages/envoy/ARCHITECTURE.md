@@ -5375,6 +5375,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The independent evaluation, `internal/dispatch/evals/independent`, may import nothing of the Envoy module but its own package, so it shares none of the code that it evaluates.
   The file has golangci-lint read generated files, which it otherwise skips.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
+  `internal/dispatch/excerpt`, which cuts the excerpt of a search hit, may import only the standard library and `text`, so its caller hands it the reader of Markdown as a function.
 
   - `go_sdk` is the same Go SDK with no module source, no `//:go_work` and no caches of its own: a target that runs `go` with it sets `GOCACHE` and `GOPATH` under `TEST_TMPDIR`.
     A check that reads only import lines names it and sets `GOPROXY=off`, as `//packages/envoy/checks/subject-order` does: with `go`, each run would first unpack every module that the packages import.

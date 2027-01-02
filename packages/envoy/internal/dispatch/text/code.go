@@ -685,7 +685,7 @@ func footnoteDefinition(body string, from, end int) (int, bool) {
 }
 
 func isASCIIPunctuation(char byte) bool {
-	return char > ' ' && char < 0x7f && !isASCIIAlphanumeric(char)
+	return char > ' ' && char < 0x7f && !IsASCIIAlphanumeric(char)
 }
 
 //carry:part code_spans.go
@@ -697,12 +697,12 @@ type quotedLine struct {
 
 //carry:part code_spans.go
 
-func isASCIILetter(char byte) bool {
+func IsASCIILetter(char byte) bool {
 	return char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z'
 }
 
-func isASCIIAlphanumeric(char byte) bool {
-	return isASCIILetter(char) || IsDigitByte(char)
+func IsASCIIAlphanumeric(char byte) bool {
+	return IsASCIILetter(char) || IsDigitByte(char)
 }
 
 func lineBounds(body string, offset int) (end, next int) {
