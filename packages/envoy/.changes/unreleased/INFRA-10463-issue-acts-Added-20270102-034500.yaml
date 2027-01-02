@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  **Eight acts on an issue have addresses for Dispatch's own programs** under `/api/internal/issues/{key}`: `PUT /plan`,
+  `POST /tasks/{task}/release`, `POST /tasks/{task}/hand-back`, `POST /runs/{run}/reports/{receipt}/settle`,
+  `GET /runs/{run}/launches/{number}`, `POST /runs/{run}/launches/{number}/end`,
+  `PUT /runs/{run}/launches/{number}/execution` and `POST /waits/{id}/end`. Nothing calls them yet, and the addresses of
+  `/api/v2` that they replace answer as before.
+time: 2027-01-02T03:45:00Z
+custom:
+  Issue: INFRA-10463

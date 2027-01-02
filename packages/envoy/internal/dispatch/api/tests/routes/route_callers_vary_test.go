@@ -226,7 +226,7 @@ var callerValueChecks = []callerValueCheck{
 	{code: apicode.RunReportForbidden, check: "the exact session bound to the requested task launch (authorizeTaskLaunchSession)",
 		value:   "the stored launch's worker session",
 		why:     "a proved session can receive work for a launch bound to that session",
-		mounts:  []string{apitest.TaskLaunchReadRow},
+		mounts:  []string{apitest.TaskLaunchReadRow, apitest.InternalLaunchReadRow},
 		witness: callerMounted{mount: apitest.TaskLaunchReadRow},
 		vary: func(t *testing.T, v callerVary) callerfixture.CallerReply {
 			built := v.fresh(t)
@@ -262,7 +262,7 @@ var callerValueChecks = []callerValueCheck{
 	{code: apicode.RunReportForbidden, check: "the daemon of the team that took the exact task attempt (RecordTaskLaunchExecution)",
 		value:   "the attempt's stored team project",
 		why:     "the daemon's proven project must match the launch's executing team",
-		mounts:  []string{"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution"},
+		mounts:  []string{"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution", "PUT /api/internal/issues/{key}/runs/{run}/launches/{number}/execution"},
 		witness: callerMounted{server: callerfixture.CallerServer{Public: true}, mount: "PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution"},
 		vary: func(t *testing.T, v callerVary) callerfixture.CallerReply {
 			built := v.fresh(t)
@@ -402,6 +402,11 @@ var callerHandlerChecks = []callerHandlerCheck{
 		mounts:  []string{"PUT /api/v2/issues/{key}/workflow/import", "PUT /api/v2/issues/{key}/workflow/import/continuation"},
 		witness: callerMounted{mount: "PUT /api/v2/issues/{key}/workflow/import"},
 		admit:   admitAsIssueDaemon},
+	{code: apicode.RunReportForbidden, check: "the hand-back's hold of the caller to the proven daemon of the team that took the task (writeTeamTask)",
+		why:     "the task release rule also admits a person, who may close and open a task, and the handler alone refuses a person the hand-back",
+		mounts:  []string{"POST /api/internal/issues/{key}/tasks/{task}/hand-back"},
+		witness: callerMounted{mount: "POST /api/internal/issues/{key}/tasks/{task}/hand-back"},
+		admit:   admitAsIssueDaemon},
 	{code: apicode.StepWriter, check: "the gates' writer check for the issue's proven project daemon (refuseDesignGateWriter)",
 		why:     "the route's signed-in rule admits other identities, and the handler checks the writer against the stored issue's project",
 		mounts:  []string{"PUT /api/v1/issues/{key}/design-gates"},
@@ -418,7 +423,7 @@ var callerHandlerChecks = []callerHandlerCheck{
 		}},
 	{code: apicode.RoleHolderForbidden, check: "the wait write's hold of the caller to the issue's current architect (writeWorkflowWait)",
 		why:     "the wait caller rule verifies the session credential, and the handler checks the issue's daemon-published architect assignment under the issue lock",
-		mounts:  []string{"PUT /api/v2/issues/{key}/workflow/waits/{id}", "PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement"},
+		mounts:  []string{"PUT /api/v2/issues/{key}/workflow/waits/{id}", "PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement", "POST /api/internal/issues/{key}/waits/{id}/end"},
 		witness: callerMounted{mount: "PUT /api/v2/issues/{key}/workflow/waits/{id}"},
 		admit: func(t *testing.T, v callerVary) callerfixture.CallerReply {
 			built := v.fresh(t)

@@ -599,6 +599,8 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}", reportCases(true)},
 		{"PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}", reportCases(true)},
 		{"PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}", reportCases(true)},
+		{"POST /api/internal/issues/{key}/runs/{run}/launches/{number}/end", reportCases(true)},
+		{"POST /api/internal/issues/{key}/runs/{run}/reports/{receipt}/settle", reportCases(true)},
 		{callerfixture.ReportWriteRow, reportCases(false)},
 		{apitest.LatestReportReadRow, reportCases(false)},
 		{apitest.ReceiptReportReadRow, reportCases(false)},

@@ -48,7 +48,9 @@ func (s *Server) gateIssuePlan(route ApiRoute, next http.HandlerFunc) http.Handl
 			return
 		}
 		var input PlanRecordInput
-		if route.Decoded() {
+		if route.HumaReads {
+			input.PlanWrite = V2Body[report.PlanSelection](r).PlanWrite
+		} else if route.Decoded() {
 			input = V2Body[PlanRecordInput](r)
 		} else {
 			if refusal := JsonContentTypeRefusal(r); refusal != nil {

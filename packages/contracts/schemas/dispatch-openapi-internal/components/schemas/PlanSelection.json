@@ -1,0 +1,90 @@
+{
+  "properties": {
+    "architect_session": {
+      "type": "string"
+    },
+    "archives": {
+      "items": {
+        "$ref": "#/components/schemas/TaskArchive"
+      },
+      "type": "array"
+    },
+    "artifact_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "cancellations": {
+      "items": {
+        "$ref": "#/components/schemas/PlanTaskCancellation"
+      },
+      "type": "array"
+    },
+    "generation": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "id": {
+      "description": "The plan's UUID. A repeat names it again.",
+      "type": "string"
+    },
+    "passes_over_version": {
+      "type": "integer"
+    },
+    "plan_attempt": {
+      "type": "string"
+    },
+    "plan_group": {
+      "enum": [
+        "owner",
+        "default",
+        "owner-alone"
+      ],
+      "type": "string"
+    },
+    "previous_version": {
+      "type": "integer"
+    },
+    "source": {
+      "enum": [
+        "default",
+        "owner",
+        null
+      ],
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "tasks": {
+      "items": {
+        "$ref": "#/components/schemas/PlanTaskInput"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "transfers": {
+      "items": {
+        "$ref": "#/components/schemas/PlanTaskTransfer"
+      },
+      "type": "array"
+    },
+    "version": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "generation",
+    "source",
+    "tasks"
+  ],
+  "type": "object"
+}
