@@ -20,7 +20,7 @@ func (p *logins) connections() judgedOn {
 }
 
 func (s *Service) serveMail(ctx context.Context, p *logins, msg *nats.Msg) (outcome string) {
-	judged := p.connections()
+	judged := p.connectionsUnlessEnded(ctx)
 	return serveCall(ctx, s, p, msg, callForm[native.SessionMailRequest, native.SessionMailPage]{
 		verb:   native.SessionCallVerbMail,
 		decode: native.DecodeSessionMailRequest,
@@ -39,6 +39,11 @@ func (s *Service) serveMail(ctx context.Context, p *logins, msg *nats.Msg) (outc
 		outcome: pageOutcome,
 		send:    func(reply string, text []byte) bool { return s.sendText(p, reply, text, judged) },
 	})
+}
+
+func (p *logins) connectionsUnlessEnded(ctx context.Context) judgedOn {
+	judged, _ := unlessEnded(ctx, func() (judgedOn, error) { return p.connections(), nil }, nil)
+	return judged
 }
 
 func (s *Service) sendText(p *logins, reply string, text []byte, judged judgedOn) bool {
