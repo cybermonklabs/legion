@@ -398,7 +398,7 @@ func (c *HTTPClient) PutRoleHolders(ctx context.Context, key string, holders []R
 func (c *HTTPClient) IssueStepEnds(ctx context.Context, key string) ([]report.StepRecord, error) {
 	var response struct {
 		Issue string              `json:"issue"`
-		Runs  []report.StepRecord `json:"runs"`
+		Runs  []report.StepRecord `json:"steps"`
 	}
 	if err := c.request(ctx, http.MethodGet, workflowIssuePath(key)+"/runs", nil, &response); err != nil {
 		return nil, err
