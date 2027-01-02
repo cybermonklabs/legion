@@ -1733,6 +1733,10 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	var gates map[record.DesignStep]record.DesignGate
 	var pulls []record.PullRequest
 	var err error
+	stored.ResumedGoalSpec, err = a.engine.GoalSpecOnReturn(ctx, tx, stored)
+	if err != nil {
+		return err
+	}
 	if orphan {
 		if err := a.engine.PrepareCarriedReviewHistory(ctx, tx, stored); err != nil {
 			return fmt.Errorf("preserve review history of re-admitted orphan %s: %w", stored.Key, err)

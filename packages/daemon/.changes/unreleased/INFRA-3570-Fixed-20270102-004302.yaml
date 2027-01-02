@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  An agent that runs Claude Code goes on in the conversation that its claim recorded. Until now the name of the recorded
+  file chose the conversation, also where the claim had recorded another one.
+time: 2027-01-02T00:43:02Z
+custom:
+  Issue: INFRA-3570
