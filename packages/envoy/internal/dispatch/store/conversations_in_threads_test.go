@@ -242,6 +242,39 @@ func TestEachWriteOfAConversationReachesTheOtherSide(t *testing.T) {
 	}
 }
 
+func TestAReadReplyOfASecondAgentStaysReadOnBothBuilds(t *testing.T) {
+	t.Parallel()
+	const (
+		olderReadOfTheSecond = `insert into user_agent_reply_read (login, session_id, reply_id) values ('alice', 's2', $1) on conflict do nothing`
+		olderReadAgent       = `insert into user_agent_read (login, session_id, read_through) values ('alice', 's2', $1)
+			on conflict (login, session_id) do update set read_through = greatest(user_agent_read.read_through, excluded.read_through)`
+		olderPrune = `
+			delete from user_agent_reply_read r
+			using comments m
+			where r.login = 'alice' and r.session_id = 's2' and m.id = r.reply_id
+			  and m.created_at <= (select read_through from user_agent_read where login = 'alice' and session_id = 's2')`
+	)
+	database := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
+	seedConversationAgent(t, database)
+	writeConversation(t, database, `insert into agent_sessions (id, project_key, placed_by_broker) values ('s2', 'TALKS', true)`)
+	root := firstPostOf(t, database, "alice")
+	second := queryOne[string](t, t.Context(), database, "the reply of the second agent", `insert into comments (direct_session_id, author, body, reply_to, created_at)
+		values ('s1', '{"kind":"session","id":"s2"}', 'Another answer.', $1, '2026-12-01 10:00Z') returning id::text`, root)
+	replyAt(t, database, root, "2026-12-01 11:00Z")
+
+	writeConversation(t, database, olderReadOfTheSecond, second)
+	writeConversation(t, database, newerReadThrough, "alice", "2026-12-01 11:00Z", []string{root})
+	writeConversation(t, database, olderReadAgent, "2026-12-01 12:00Z")
+	writeConversation(t, database, olderPrune)
+	if apart := storetest.ConversationsApart(t, database); len(apart) != 0 {
+		t.Errorf("after the older build's read of the second agent, the two sides differ for %q", apart)
+	}
+	replyAt(t, database, root, "2026-12-01 09:30Z")
+	if held, want := conversationHeld(t, database, root), "read to 09, dismissed -, in the list 10 11"; held != want {
+		t.Errorf("after a reply that is stored late, the conversation is %s, want %s", held, want)
+	}
+}
+
 func TestALateReplyMovesTheTimeBack(t *testing.T) {
 	t.Parallel()
 	for name, late := range map[string]struct {

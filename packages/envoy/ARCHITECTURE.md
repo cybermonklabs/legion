@@ -1025,7 +1025,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A build that does not know these rows takes the lock of the person shared and then a row of `user_agent_comment_thread_dismissed`, so the two builds never wait for each other in a circle.
   For such a build, triggers keep that table equal to `user_threads` in both directions, and put each reply up to `read_through` into `user_agent_reply_read`.
   No program of this release reads or writes that table, so it can go once production cannot return to such a build.
-  `user_agent_reply_read` stays: no program writes it, and each read of what is unread asks it.
+  `user_agent_reply_read` stays: no program of this release writes it, and each read of what is unread asks it.
 
 - What Dispatch answers about one agent (`/agents/{session_id}`, in `internal/dispatch/api`) to a reader who may not see it is what it answers about an agent that it does not know, so that no answer tells the two apart.
   While no project is private, these routes run for each full member the statements that know nothing of this rule.
@@ -2671,7 +2671,8 @@ The six share one module, which pins their dependency versions, and one image; t
 - A conversation with an agent has a row in `user_threads` only from the first mark of its person on.
   So each list of conversations starts from their first posts, and reads the marks as one set (`inboxsql.ConversationMarks`).
   The row holds the dismissal, in `uncovered` the replies that it leaves out, and in `read_through` the time up to which the person read the replies.
-  A reply is unread while it is later than that time and than the person's time on the agent, and `user_agent_reply_read` does not name it (`inboxsql.UnreadReply`).
+  A reply is unread while it is later than that time and than the person's time on the agent, no dismissal covers it, and `user_agent_reply_read` does not name it (`inboxsql.UnreadReply`).
+  A dismissal covers each reply that `uncovered` does not name, because a trigger adds every later reply there or ends the dismissal.
   A read moves the time forward, to the last reply that the person saw before the first one that they missed (`inboxsql.ConversationReads`).
   They missed an unread reply of the conversation's own agent that the request did not show, and a reply of any agent that they may read and the credential of the request may not.
   So a credential that sees less than its person marks no reply as read that it hid.

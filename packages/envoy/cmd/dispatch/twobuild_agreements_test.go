@@ -707,8 +707,6 @@ func TestTheRollbackFloorAndThisReleaseAgreeOverHTTPAtOnce(t *testing.T) {
 	agreeOverHTTPAtOnce(t, openRollbackFloorBuild(t))
 }
 
-// watchDeadlocks counts the deadlocks of the database from a moment before its servers start. What it answers reports any,
-// once the servers have stopped.
 func watchDeadlocks(t *testing.T, database *store.Store) func(what string) {
 	t.Helper()
 	const deadlocks = `select deadlocks from pg_stat_database where datname = current_database()`

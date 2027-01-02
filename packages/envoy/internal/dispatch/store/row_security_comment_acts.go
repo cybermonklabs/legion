@@ -10,8 +10,6 @@ var commentActTypes = []string{"comment.accepted", "comment.withdrawn"}
 // thread away. They name nothing else.
 var commentActTables = []string{"comment_acceptances", "comment_send_request_keys", "user_agent_comment_thread_dismissed"}
 
-// dismissedConversationsLeave is the migration from which on the key fill passes both tables of dismissed conversations by:
-// user_threads holds them.
 const dismissedConversationsLeave = "20270102084506_dismissed_conversations_leave_the_key_fill"
 
 func judgedBeforeCommentActs() []string {

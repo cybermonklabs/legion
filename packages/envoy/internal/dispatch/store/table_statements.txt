@@ -457,7 +457,7 @@ text_trees view | the parsed form of a text, so that no page parses it again | f
 user_agent_comment_thread_dismissed mark | that a person dismissed a conversation with a session that a comment began | until no running build reads it beside user_threads, then INFRA-10505 deletes it | into user_threads | replaces user_agent_thread_dismissed
 user_agent_pin mark | that a person pinned a session | until no release reads or writes it, then INFRA-10505 deletes it | into user_agents
 user_agent_read mark | how far a person read a session's conversation | until no release reads or writes it, then INFRA-10505 deletes it | into user_agents
-user_agent_reply_read mark | each single reply of a session that a person read after the point that user_agents holds | until one table holds what a person marks on a session, then INFRA-10505 deletes it
+user_agent_reply_read mark | each single reply in a conversation with a session that a person read, up to the time that user_threads holds or by itself | until one table holds what a person marks on a session, then INFRA-10505 deletes it
 user_agent_state mark | up to where a person cleared a session's conversation | until no release reads or writes it, then INFRA-10505 deletes it | into user_agents
 user_agent_thread_dismissed mark | that a person dismissed one thread of their conversation with a session | until the messages are comments, then INFRA-10505 deletes it
 user_agents mark | what a person marked on a session: read, cleared and pinned | replaces user_agent_read

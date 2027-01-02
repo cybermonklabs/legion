@@ -485,7 +485,8 @@ func conversationsOfReplies(ctx context.Context, tx pgx.Tx, login string, replie
 	}
 	rows, err := tx.Query(ctx, `
 		select distinct root.id::text from comments reply join comments root on root.id = reply.reply_to
-		where reply.id = any($2::uuid[]) and root.author->>'kind' = 'user' and lower(root.author->>'id') = $1
+		where reply.id = any($2::uuid[]) and root.direct_session_id is not null
+		  and root.author->>'kind' = 'user' and lower(root.author->>'id') = $1
 	`, login, replies)
 	if err != nil {
 		return nil, fmt.Errorf("read the conversations of the replies: %w", err)

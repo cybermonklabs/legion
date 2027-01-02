@@ -5,8 +5,9 @@
 -- the time up to which they read the replies. For a copied dismissal that is the time of the first post. The release before
 -- this one reads and writes the older table, and keeps each single reply that a person read in user_agent_reply_read. It can
 -- run beside this one. So each dismissal and its end go to the other side, and a read_through that moves on puts the replies
--- up to it into user_agent_reply_read. A trigger writes only a row that differs, which ends the turn from one side to the
--- other. No trigger fires for a key column alone, because the key fill of the release before can still walk both tables.
+-- up to it into user_agent_reply_read, under the agent of the conversation, also a reply that a second agent wrote: the
+-- release before deletes what it lists under an agent when the person reads that agent's conversations. A trigger writes only
+-- a row that differs, which ends the turn from one side to the other. No trigger fires for a key column alone, because the key fill of the release before can still walk both tables.
 --
 -- A reply that is stored with a time at or before read_through moves it back, so the reply is unread. That holds for a
 -- comment that the message bridge makes too (dispatch.mirroring), whose dismissal the bridge ends itself.
@@ -100,13 +101,14 @@ create function public.user_threads_to_reply_read() returns trigger language plp
 declare
   v_after timestamptz := case when tg_op = 'UPDATE' then old.read_through else '-infinity' end;
 begin
-  insert into public.user_agent_reply_read (login, session_id, reply_id)
+  insert into public.user_agent_reply_read as listed (login, session_id, reply_id)
   select new.login, new.agent_session_id, reply.id
   from public.comments reply
   where reply.reply_to = new.thread_id and reply.author->>'kind' = 'session'
     and reply.created_at > v_after and reply.created_at <= new.read_through
   order by reply.id
-  on conflict do nothing;
+  on conflict (login, reply_id) do update set session_id = excluded.session_id
+    where listed.session_id <> excluded.session_id;
   return null;
 end;
 $$;

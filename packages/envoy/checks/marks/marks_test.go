@@ -24,10 +24,11 @@ const marksDir = "internal/dispatch/marks/"
 var written = []string{"user_threads", "user_agents", "user_issue_state", "user_document_reads"}
 
 const (
-	onlyAQuestionLacksAPart = "no thread of a question is among its rows, and only a row of a question can lack a part"
+	onlyAQuestionLacksAPart = "its rows are of comments on an issue or a document, and only a row of a question or of a conversation can lack a part"
 	theInboxLeavesItOut     = "its rows are of a state of the Inbox, or of threads that a read of the Inbox chose"
 	onlyAPartIsMuted        = "it asks for muted, which only a row with a part has"
 	onlyConversations       = "it asks for agent_session_id, which only a row of a conversation has, and such a row holds no snooze"
+	onlyAPartIsRead         = "it compares read_through, which a snooze alone lacks, and the project, which a conversation lacks"
 	noRead                  = "it reads no row"
 )
 
@@ -41,8 +42,8 @@ var usesWithoutAPart = map[string]string{
 	"internal/dispatch/api/inbox/inbox_dismiss_handlers.go, inboxDismissSeenTakesReply":   noRead,
 	"internal/dispatch/api/inbox/inbox_read.go, inboxReplyMatchQuery":                     theInboxLeavesItOut,
 	"internal/dispatch/api/inbox/mark_reads.go, storedMarksOf":                            onlyConversations,
-	"internal/dispatch/api/inbox/replies.go, lockThreadRead":                              "it compares read_through, and an empty time is before no time",
-	"internal/dispatch/api/inbox/replies.go, myDismissedReachesQuery":                     "it asks for dismissed_at, which only a row with a part has",
+	"internal/dispatch/api/inbox/replies.go, lockThreadRead":                              "the read of the thread before it asks for a part",
+	"internal/dispatch/api/inbox/replies.go, myDismissedReachesQuery":                     "it asks for dismissed_at, which a snooze alone lacks, and for the project, which a conversation lacks",
 	"internal/dispatch/api/inbox/replies.go, myRepliesPageRows":                           theInboxLeavesItOut,
 	"internal/dispatch/api/inbox/replies_agent.go, myAgentDismissedRootsHead":             onlyConversations,
 	"internal/dispatch/api/inbox/route_api_v1_me_inbox_dismiss+post.go, _":                noRead,
@@ -52,7 +53,7 @@ var usesWithoutAPart = map[string]string{
 	"internal/dispatch/inbox/inboxsql/conversations.go, ConversationMarks":                onlyConversations,
 	"internal/dispatch/inbox/inboxsql/conversations.go, ConversationReads":                "it reads the row of the first post of a conversation, and such a row holds no snooze",
 	"internal/dispatch/inbox/inboxsql/threads.go, MyRepliesDismissed":                     onlyAPartIsMuted,
-	"internal/dispatch/inbox/inboxsql/threads.go, MyRepliesOwner":                         "each state of the Inbox that is built on it asks for unread, replied_at or dismissed_at, which only a row with a part has",
+	"internal/dispatch/inbox/inboxsql/threads.go, MyRepliesOwner":                         "each state of the Inbox that is built on it asks for unread, replied_at or dismissed_at, which a snooze alone lacks, and for the project, which a conversation lacks",
 	"internal/dispatch/inbox/statement.go, buildThreadParts":                              theInboxLeavesItOut,
 	"internal/dispatch/inbox/statement.go, pageRowsJoined":                                theInboxLeavesItOut,
 	"internal/dispatch/marks/conversations.go, DismissConversations":                      "it writes the row of a conversation, and such a row holds no snooze",
@@ -65,8 +66,8 @@ var usesWithoutAPart = map[string]string{
 	"internal/dispatch/marks/threads.go, DeleteThreadsOf":                                 "a document that goes takes each of its rows along",
 	"internal/dispatch/marks/threads.go, EnrolSQL":                                        "it gives a part to a row that has none",
 	"internal/dispatch/marks/threads.go, JoinThread":                                      onlyAQuestionLacksAPart,
-	"internal/dispatch/marks/threads.go, ReadThread":                                      "it compares read_through, and an empty time is before no time",
-	"internal/dispatch/marks/threads.go, ReadThreads":                                     "it compares read_through, and an empty time is before no time",
+	"internal/dispatch/marks/threads.go, ReadThread":                                      onlyAPartIsRead,
+	"internal/dispatch/marks/threads.go, ReadThreads":                                     onlyAPartIsRead,
 	"internal/dispatch/marks/threads.go, dismissOwnReply":                                 "it asks for replied_at, which only a row with a part has",
 	"internal/dispatch/marks/threads.go, lockThreads":                                     theInboxLeavesItOut,
 	"internal/dispatch/store/retired_indexes.go, retiredIndexes":                          noRead,
@@ -106,7 +107,7 @@ func TestEachReadOfThreadsAsksForAPart(t *testing.T) {
 	}
 	for _, place := range slices.Sorted(maps.Keys(found)) {
 		if usesWithoutAPart[place] == "" {
-			t.Errorf("%s names user_threads without store.ProjectThreadPartSQL: a row there can hold a snooze alone, which gives its person no part in the thread. Ask for a part, or list the place with the reason why it needs none", place)
+			t.Errorf("%s names user_threads without store.ProjectThreadPartSQL: a row there can hold a snooze alone or a conversation with an agent, which give its person no part in a thread of a project. Ask for a part, or list the place with the reason why it needs none", place)
 		}
 	}
 	for _, place := range slices.Sorted(maps.Keys(usesWithoutAPart)) {

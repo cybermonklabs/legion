@@ -9,9 +9,9 @@ import (
 )
 
 // ConversationsApart names each person and conversation with an agent, as "login first-post", whose dismissal in
-// user_threads differs from the one in user_agent_comment_thread_dismissed, in its time or in the replies that it leaves out, or whose read_through covers a reply that is
-// later than the person's time on the agent and that user_agent_reply_read lacks. A dismissal without its first post is
-// in the older table alone, and is not named.
+// user_threads differs from the one in user_agent_comment_thread_dismissed, in its time or in the replies that it leaves
+// out, or whose read_through covers a reply that is later than the person's time on the agent and that
+// user_agent_reply_read lacks. A dismissal without its first post is in the older table alone, and is not named.
 func ConversationsApart(t testing.TB, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `

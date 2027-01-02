@@ -108,13 +108,12 @@ func lockInboxThreads(ctx context.Context, tx pgx.Tx, login string, read inboxRe
 var inboxReadConversations = marks.ReadConversationsSQL(inboxsql.ConversationReads(
 	`array(select shown.reply_to from comments shown where shown.id = any($3::uuid[]))`, `reply.id = any($3::uuid[])`, access.ResolveArgumentSQL("$4")))
 
-// readConversations marks the replies, which the request showed the person, as read, and answers the agent of each
-// conversation whose time moved, once for each. The caller holds the first posts of their conversations (lockInboxAgentRoots).
 func readConversations(ctx context.Context, tx pgx.Tx, actor model.Actor, replies []string, credential []byte) ([]string, error) {
 	if len(replies) == 0 {
 		return nil, nil
 	}
-	rows, err := tx.Query(ctx, inboxReadConversations, model.CanonicalLogin(actor.ID), actor.ID, replies, credential)
+	login := model.CanonicalLogin(actor.ID)
+	rows, err := tx.Query(ctx, inboxReadConversations, login, login, replies, credential)
 	if err != nil {
 		return nil, fmt.Errorf("mark the replies of agents as read: %w", err)
 	}
