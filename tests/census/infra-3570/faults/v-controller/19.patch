@@ -1,0 +1,12 @@
+Fault: a statistics read that the worker refuses is kept as a count of zero calls for its launch, not as an unknown count.
+Expect: replacement launch [0-9]+ after its refused read = .*, want its count unknown
+diff --git a/packages/daemon/internal/daemon/workflow_agent_reads.go b/packages/daemon/internal/daemon/workflow_agent_reads.go
+index 01566ab5bbd2..03fa89ec84bf 100644
+--- a/packages/daemon/internal/daemon/workflow_agent_reads.go
++++ b/packages/daemon/internal/daemon/workflow_agent_reads.go
+@@ -408,2 +408,5 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token,
+ 					}
++				case owner:
++					w.keepObservedTotals(pg.ForConcurrentWorker(ctx), record.LaunchKey{Claim: launch.token, Generation: launch.generation},
++						record.LaunchRead{Totals: shimwire.Totals{Read: 1, Counts: []shimwire.ModelCount{}}, At: launch.at}, sup.dispatchProject, nil, true)
+ 				case launch.totals.Covers(observed.boundary) && finalsFollow(launch.err):

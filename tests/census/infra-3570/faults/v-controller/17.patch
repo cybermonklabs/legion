@@ -1,0 +1,15 @@
+Fault: the recovery of a Backlog move an issue missed while the daemon was down first waits for a model call statistics read of the issue's agents, so the recovered stop cannot commit while the response is held.
+Expect: did not commit [0-9]+ and title "Stop recorded while the daemon was down" while the daemon.s statistics read was pending
+diff --git a/packages/daemon/internal/daemon/task_lifecycle_snapshot.go b/packages/daemon/internal/daemon/task_lifecycle_snapshot.go
+index 15a9f16fe4c5..fb6297734404 100644
+--- a/packages/daemon/internal/daemon/task_lifecycle_snapshot.go
++++ b/packages/daemon/internal/daemon/task_lifecycle_snapshot.go
+@@ -341,2 +341,8 @@ func (q *taskIssueQueue) applySnapshotLifecycleEvent(ctx context.Context, snapsh
+ 	case "backlog":
++		var agents []claim.Token
++		for _, machine := range q.work.outbox.claimsOfIssue(snapshot.Issue) {
++			agents = append(agents, machine.View().Claim.Token)
++		}
++		q.work.readTotals(ctx, agents, factTotalsObserver{issue: snapshot.Issue, started: func(record.LaunchKey) {},
++			observe: func(record.LaunchKey, *record.LaunchRead) func() { return func() {} }})
+ 		change.Parked, fact.StatusChanged, fact.ExplicitStop = true, !event.ExplicitStop, event.ExplicitStop
