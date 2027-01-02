@@ -291,9 +291,6 @@ func (w *workflowRuntime) tellUnwaitedAnswers(ctx context.Context, tx pgx.Tx, is
 }
 
 func sessionLeft(asker string, departed, recorded map[string]time.Time, abandoned supervise.AbandonedSession) (time.Time, bool) {
-	if at := departed[asker]; !at.IsZero() {
-		return at, true
-	}
 	if abandoned.Session == asker && !abandoned.At.IsZero() {
 		return abandoned.At, true
 	}
