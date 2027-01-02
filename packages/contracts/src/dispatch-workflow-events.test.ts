@@ -42,8 +42,15 @@ for (const [type, events, schema] of [
 
 test("the event of a run of a task names the agents' project, and that the run sent its task back", () => {
   const run = { ...stepEvents[1]?.payload, agent_project: "TT", returned: true, returned_to: null };
-  expect(StepRecordedPayloadSchema.parse(run)).toMatchObject({ agent_project: "TT", returned: true });
-  const hidden = StepRecordedPayloadSchema.parse({ ...run, agent_project: "", returned: undefined });
+  expect(StepRecordedPayloadSchema.parse(run)).toMatchObject({
+    agent_project: "TT",
+    returned: true,
+  });
+  const hidden = StepRecordedPayloadSchema.parse({
+    ...run,
+    agent_project: "",
+    returned: undefined,
+  });
   expect(hidden.agent_project).toBe("");
   expect(hidden.returned).toBeUndefined();
 });
