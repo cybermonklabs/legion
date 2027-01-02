@@ -88,6 +88,12 @@ func matchOtherPolicies(t *testing.T) {
 		}
 		matchContentMigration(t, path, classes.readsStopped(contentPolicies.Wait, tables, policies.String()))
 	}
+	policy, err := rowSecurityPolicySQL(classes, "person_answers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	matchContentMigration(t, "migrations/20270102055800_person_answers_policies.up.sql", classes.readsStopped(contentPolicies.Wait, []string{"person_answers"},
+		"insert into key_fills (table_name) values ('person_answers') on conflict (table_name) do nothing;\n"+policy))
 }
 
 func TestContentMigrationSkipsOnlyRetirableRelations(t *testing.T) {

@@ -14,16 +14,13 @@ import (
 
 func hideContentOfUnseenIssues(t *testing.T, rig testserver.PersonalTokenRig) {
 	t.Helper()
-	apitest.SeedExec(t, rig.Database, "hide the asks of unseen issues, and the marks and answers on them", `
+	apitest.SeedExec(t, rig.Database, "hide the asks of unseen issues, and the marks on them", `
 		alter table asks enable row level security;
 		create policy asks_of_seen_issues on asks to dispatch_app
 			using (issue_key is null or exists (select from issues where issues.key = asks.issue_key));
 		alter table agreements enable row level security;
 		create policy marks_on_seen_asks on agreements to dispatch_app
 			using (exists (select from asks where asks.id = agreements.ask_id));
-		alter table person_answers enable row level security;
-		create policy answers_to_seen_asks on person_answers to dispatch_app
-			using (exists (select from asks where asks.id = person_answers.ask_id));
 	`)
 }
 
