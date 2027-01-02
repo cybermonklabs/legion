@@ -1554,7 +1554,8 @@
 #       too. Any other file is refused before the clone. A factor F-HH (F from 1 on), such as 1-07, is a step
 #       with the load of the hour that begins at HH:00Z on --mix's day: its --headroom-mix F-HH=FILE has --mix's
 #       week, and that hour. --headroom-edit-documents F-HH=FILE gives that step the edited documents of its own
-#       hour; without it the step takes those of --edit-documents.
+#       hour; without it the step takes those of --edit-documents. Such a step runs after the prewarm steps, and
+#       not at all where one of them was cut.
 #       The measured step also records what one of Dispatch's database sessions takes of the instance's
 #       memory, and only looks: loadgen connection-memory-states counts Dispatch's sessions by pool once,
 #       as the drain starts, and connection-memory-states.json holds that count, the drain until the

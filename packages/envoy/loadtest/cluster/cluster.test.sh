@@ -14444,6 +14444,19 @@ rm "$tmp/step-plans"
 ) || fail "the plans of the steps with edited documents of their own were not checked"
 [ "$(grep -c -- '-edit-documents edits.json' "$tmp/step-plans")" = 2 ] && grep -F -- "-mix $hour_mix " "$tmp/step-plans" | grep -qF -- "-edit-documents $hour_edits" &&
   ! grep -q -- '-edit-documents-any-hour' "$tmp/step-plans" || fail "the step of another hour does not take its own edited documents, or another step takes them: $(cat "$tmp/step-plans")"
+for bad in "|headroom 1.2 warm=stall restart headroom 1-07 1-21 warm=stall" "the run yields|headroom 1.2 warm=stall restart"; do
+  got=$(
+    # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+    source "$cluster"
+    HEADROOM_LIST=(1-07 1.2 1-21) PREWARM_LIST=(restart) REPLAY_VOID="" REPLAY_LATE="" REPLAY_GRAPHS_WARM=stall
+    shape_prewarm_gate() { :; }
+    shape_untimed() { :; }
+    shape_headroom() { printf 'headroom %s warm=%s ' "$*" "$REPLAY_GRAPHS_WARM"; }
+    shape_prewarm() { printf 'restart ' && PREWARM_CUT_WHY=${bad%%|*}; }
+    shape_later_steps
+  ) || fail "the steps after the measured one failed: $got"
+  [ "${got% }" = "${bad#*|}" ] || fail "with the prewarm step cut for '${bad%%|*}' the later steps are '$got', want '${bad#*|}'"
+done
 got=$(
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
   source "$cluster"
