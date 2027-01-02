@@ -11,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { refreshTokens, startBroker } from "./lib/agent-broker";
+import { type Broker, refreshTokens, startBroker } from "./lib/agent-broker";
 import { type Cluster, startCluster } from "./lib/agent-system/cluster";
 import { daemonConfig, daemonName, namespace, startDaemon } from "./lib/agent-system/daemon";
 import { doorsOver, planDoors, startDoors } from "./lib/agent-system/doors";
@@ -153,7 +153,6 @@ const imageEnv = {
   CGO_ENABLED: "0",
 };
 
-type Broker = Awaited<ReturnType<typeof startBroker>>;
 async function writeTokens({ api }: Cluster, broker: Broker) {
   await refreshTokens(
     broker.tokens,

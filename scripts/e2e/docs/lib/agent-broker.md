@@ -47,7 +47,7 @@ The broker knows a fixed set of names (`knownCallers`) and refuses any other at 
 The result's `callers.NAME` is the token of each, which is in `tokens` too.
 What a name can do is written in the broker.
 
-`logins: { NAME: { namespace, account } }` adds services that log in to the broker under a name of their own in `BROKER_SERVICE_LOGINS`, beside the daemon's `legion-daemon`: `agent-secrets enroll --pod --service NAME` with a token of that account bound to a pod.
+`logins: { NAME: { namespace, account } }` adds services that log in to the broker under a name of their own in `BROKER_SERVICE_LOGINS`, beside the daemon's `legion-daemon`: a pod enrolment as the service NAME, by `agent-secrets enroll --pod --service NAME` or in process, as `legion-harness roles` does, with a token of that account bound to a pod.
 The result's `logins.NAME` is that account's login token for `audience`, which is in `tokens` too; a service that only logs in is no API caller.
 With at least one additional login, `BROKER_HARNESS_ENROLLMENT_VERIFIERS` lists the daemon and the additional ServiceAccounts.
 The broker leaves this setting unset when `logins` is absent or empty.

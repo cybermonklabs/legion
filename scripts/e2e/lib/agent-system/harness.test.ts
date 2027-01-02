@@ -6,13 +6,16 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
+  watch,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { knownCallers, refreshTokens, startBroker, type Token } from "../agent-broker";
 import { type ConfigSettings, daemonConfig } from "./daemon";
 import { Ends } from "./ends";
@@ -44,6 +47,7 @@ import {
   start,
   subjectOf,
   testCertificates,
+  within,
 } from "./harness";
 
 const tcp = [
@@ -60,15 +64,18 @@ const scratch = () => {
   return root;
 };
 const leftover = new Set<number>();
-const begun: Started[] = [];
-const begin = async (...args: Parameters<typeof start>) => {
-  const started = await start(...args);
-  begun.push(started);
+// Each start is held from the moment it begins, so that a start still under way when a test
+// fails is stopped as well.
+const begun: Promise<Started | undefined>[] = [];
+const begin = (...args: Parameters<typeof start>) => {
+  const [system, settings] = args;
+  const started = start(system, { readySeconds: 3, ...settings });
+  begun.push(started.catch(() => undefined));
   return started;
 };
 afterAll(async () => {
-  for (const started of begun) {
-    const report = await started.stop().catch(() => undefined);
+  for (const started of await Promise.all(begun)) {
+    const report = await started?.stop().catch(() => undefined);
     for (const { pid } of report?.leftovers ?? []) leftover.add(pid);
   }
   for (const pid of leftover) {
@@ -101,8 +108,8 @@ const rolesHelp = [
   "--daemon-server-name",
   "--broker-url",
   "--broker-token-file",
-  "--enrollment-id-file",
-  "--enrollment-key-file",
+  "--pod-token-file",
+  "--enrollment-dir",
   "--executor-listen",
   "--executor-tls-cert-file",
   "--executor-tls-key-file",
@@ -125,7 +132,7 @@ function stubs(root: string) {
   writeFileSync(join(here, "roles.help"), rolesHelp);
   writeFileSync(
     join(here, "serve.ts"),
-    `import { appendFileSync, existsSync, renameSync, writeFileSync } from "node:fs";
+    `import { appendFileSync, existsSync, renameSync, rmSync, watch, writeFileSync } from "node:fs";
 const here = ${JSON.stringify(here)};
 const [mode, ...args] = process.argv.slice(2);
 appendFileSync(\`\${here}/children\`, \`\${mode} \${process.pid}\\n\`);
@@ -135,11 +142,22 @@ const address = mode === "run" ? value("--listen") : value("--executor-listen");
 const [hostname, port] = address.split(":");
 const flag = (name: string) => existsSync(\`\${here}/\${name}\`);
 const quiet = ["ignore", "ignore", "ignore"] as const;
+const sleep = Bun.which("sleep") ?? "/bin/sleep";
 const unmarked = Object.fromEntries(
   Object.entries(process.env).filter(([name]) => name !== "LEGION_HARNESS_OWNER")
 );
-if (flag("leave-child")) Bun.spawn(["sleep", "60"], { cwd: "/", stdio: quiet, env: unmarked });
-if (flag("leave-escaped")) Bun.spawn(["sleep", "60"], { cwd: "/", stdio: quiet, detached: true });
+if (flag("busy-once") && !flag("busy-done")) {
+  writeFileSync(\`\${here}/busy-done\`, "");
+  console.error(\`listen tcp \${address}: bind: address already in use\`);
+  process.exit(1);
+}
+if (flag("say-password")) console.error(${JSON.stringify(`connecting with ${password}`)});
+if (flag("leave-child")) Bun.spawn([sleep, "60"], { cwd: "/", stdio: quiet, env: unmarked });
+if (flag("leave-escaped")) Bun.spawn([sleep, "60"], { cwd: "/", stdio: quiet, detached: true });
+if (flag("leave-hidden")) {
+  const hidden = Bun.spawn([sleep, "60"], { cwd: "/", stdio: quiet, detached: true, env: {} });
+  writeFileSync(\`\${here}/hidden\`, String(hidden.pid));
+}
 process.on("SIGTERM", () => {
   const code = flag("fail-on-term") ? 1 : 0;
   try {
@@ -148,27 +166,27 @@ process.on("SIGTERM", () => {
     process.exit(code);
   }
 });
-Bun.listen({ hostname, port: Number(port), socket: { data() {} } });
+if (!flag("never-listen")) Bun.listen({ hostname, port: Number(port), socket: { data() {} } });
 if (mode === "roles") {
   const ready = value("--ready-file");
-  writeFileSync(\`\${ready}.new\`, JSON.stringify({ executorListen: address }));
+  writeFileSync(\`\${value("--enrollment-dir")}/enrollment\`, "e-1\\n");
+  const leaseEnd = new Date(Date.now() + 3_600_000).toISOString();
+  writeFileSync(\`\${ready}.new\`, JSON.stringify({ executorListen: address, enrollmentId: "e-1", leaseEnd }));
   renameSync(\`\${ready}.new\`, ready);
+  // The test writes lose-lease or lapse-lease into the stub directory to act as the broker.
+  const lease = watch(here, (_event, name) => {
+    if (name === "lapse-lease") {
+      lease.close();
+      rmSync(ready, { force: true });
+      console.error("legion-harness roles: the lease ended while the broker was unreachable");
+    } else if (name === "lose-lease") {
+      lease.close();
+      rmSync(ready, { force: true });
+      console.error("legion-harness roles: the broker lease is lost: the broker refused the renewal");
+      process.exit(1);
+    }
+  });
 }
-`
-  );
-  writeFileSync(
-    join(here, "renew.ts"),
-    `import { appendFileSync } from "node:fs";
-const here = ${JSON.stringify(here)};
-appendFileSync(\`\${here}/children\`, \`renew \${process.pid}\\n\`);
-process.on("SIGTERM", () => {
-  try {
-    appendFileSync(\`\${here}/terms\`, "renew\\n");
-  } finally {
-    process.exit(0);
-  }
-});
-setInterval(() => {}, 1_000_000);
 `
   );
   program(
@@ -184,23 +202,13 @@ esac
 exit 9
 `
   );
+  // The copy must call no agent-secrets: roles enrols and renews in its own process. This stub
+  // records any call, so that a test sees an enrolment or a renewer that the copy started.
   program(
     join(built, "bin", "agent-secrets"),
     `#!/bin/sh
-here=${here}
-case "$1" in
-  enroll)
-    echo "enroll $AGENT_SECRETS_URL" >> "$here/secrets.calls"
-    out=""; prev=""
-    for a in "$@"; do [ "$prev" != --out ] || out=$a; prev=$a; done
-    echo e-1 > "$out/enrollment"
-    printf -- '-----BEGIN PRIVATE KEY-----\\nx\\n' > "$out/key.pem"
-    echo e-1;;
-  renew)
-    echo "renew $AGENT_SECRETS_URL" >> "$here/secrets.calls"
-    exec ${bun} "$here/renew.ts";;
-  *) exit 9;;
-esac
+echo "$1 $AGENT_SECRETS_URL" >> "${here}/secrets.calls"
+exit 0
 `
   );
   program(
@@ -209,6 +217,7 @@ esac
 printf '%s\\n' "$*" >> ${here}/psql.calls
 printf 'PGPASSFILE=%s\\n' "$PGPASSFILE" >> ${here}/psql.calls
 [ ! -e ${here}/psql-fails ] || { echo "psql: error: authentication failed with $(cat "$PGPASSFILE")" >&2; exit 2; }
+[ ! -e ${here}/psql-fails-at-cut ] || { printf 'psql: error: %s%s' '${password}' '${"x".repeat(596)}' >&2; exit 2; }
 exit 0
 `
   );
@@ -248,6 +257,42 @@ function filesHolding(dir: string, text: string): string[] {
 
 function forget(report: StopReport) {
   for (const { pid } of report.leftovers) leftover.add(pid);
+}
+
+// /proc/PID/exe names the file that runs, so a sleep that is a link (gnusleep on some runners)
+// shows the name of its target.
+const sleepExe = basename(realpathSync(Bun.which("sleep") ?? "/bin/sleep"));
+
+/** The session of a live process, from /proc/PID/stat. */
+function session(pid: number): number {
+  const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+  return Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[3]);
+}
+
+/** Whether a process has ended: it is gone, or a zombie that nobody has reaped yet. */
+function stopped(pid: number): boolean {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2).startsWith("Z");
+  } catch {
+    return true;
+  }
+}
+
+/** Resolves once `holds` is true, checked at each change in `dir`. The processes that these tests
+ * drive are not children of the test, so a change of their files is the one event to await. */
+function change(dir: string, holds: () => boolean): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const watcher = watch(dir, () => {
+    if (!holds()) return;
+    watcher.close();
+    resolve();
+  });
+  if (holds()) {
+    watcher.close();
+    resolve();
+  }
+  return promise;
 }
 
 describe("the standalone form", () => {
@@ -419,7 +464,7 @@ describe("a start and a stop with a real child", () => {
     expect(alive(pids()[0].pid)).toBe(false);
   });
 
-  test("a process of the child that left the work directory is found by its session", async () => {
+  test("a process of the child that left the work directory is found and killed at the stop", async () => {
     const root = scratch();
     const { here, built, mark } = stubs(root);
     mark("leave-child");
@@ -427,12 +472,11 @@ describe("a start and a stop with a real child", () => {
     const report = await started.stop();
     forget(report);
     expect(report).toMatchObject({ verdict: "UNKNOWN", database: "kept" });
-    expect(report.leftovers).toEqual([{ pid: expect.any(Number), exe: "sleep" }]);
-    const [{ pid }] = report.leftovers;
-    expect(readFileSync(`/proc/${pid}/environ`, "utf8")).not.toContain("LEGION_HARNESS_OWNER=");
+    expect(report.leftovers).toEqual([{ pid: expect.any(Number), exe: sleepExe }]);
+    expect(stopped(report.leftovers[0].pid)).toBe(true);
   });
 
-  test("a process that left both the session and the work directory is found by its owner variable", async () => {
+  test("a process that left both the session and the work directory is found", async () => {
     const root = scratch();
     const { here, built, mark } = stubs(root);
     mark("leave-escaped");
@@ -440,7 +484,123 @@ describe("a start and a stop with a real child", () => {
     const report = await started.stop();
     forget(report);
     expect(report).toMatchObject({ verdict: "UNKNOWN", database: "kept" });
-    expect(report.leftovers.map(({ exe }) => exe)).toEqual(["sleep"]);
+    expect(report.leftovers.map(({ exe }) => exe)).toEqual([sleepExe]);
+  });
+
+  test("a process that changes its session, its environment and its directory together is still found below the child's reaper", async () => {
+    const root = scratch();
+    const { here, built, pids, mark } = stubs(root);
+    mark("leave-hidden");
+    const started = await begin(standalone(root, built, here), { graceSeconds: 5 });
+    const hidden = Number(readFileSync(join(here, "hidden"), "utf8"));
+    const [child] = pids();
+    expect(session(hidden)).not.toBe(session(child.pid));
+    expect(readFileSync(`/proc/${hidden}/environ`, "utf8")).not.toContain("LEGION_HARNESS_OWNER=");
+    expect(readlinkSync(`/proc/${hidden}/cwd`)).toBe("/");
+    // Control: the scan by session, owner variable and work directory alone sees the child but
+    // not this process.
+    const owner = readFileSync(`/proc/${child.pid}/environ`, "utf8")
+      .split("\0")
+      .find((each) => each.startsWith("LEGION_HARNESS_OWNER="))
+      ?.slice("LEGION_HARNESS_OWNER=".length);
+    const scan = await ownedProcesses(
+      {
+        work: realpathSync(join(root, "harness", "work")),
+        sessions: [session(child.pid)],
+        owner: owner ?? "none",
+      },
+      "/proc",
+      { rounds: 0, wait: async () => {} }
+    );
+    expect(scan.leftovers.map(({ pid }) => pid)).toContain(child.pid);
+    expect(scan.leftovers.map(({ pid }) => pid)).not.toContain(hidden);
+    const report = await started.stop();
+    forget(report);
+    expect(report).toMatchObject({ verdict: "UNKNOWN", database: "kept" });
+    expect(report.leftovers).toEqual([{ pid: hidden, exe: sleepExe }]);
+    expect(stopped(hidden)).toBe(true);
+  });
+
+  test("an attempt that found its port taken reads UNKNOWN, though the next attempt served", async () => {
+    const root = scratch();
+    const { here, built, mark } = stubs(root);
+    mark("busy-once");
+    const started = await begin(standalone(root, built, here), { graceSeconds: 5 });
+    const report = await started.stop();
+    forget(report);
+    expect(report.children.map(({ name, before }) => [name, before])).toEqual([
+      ["run-2", "running"],
+      ["run-1", "retired"],
+    ]);
+    expect(report).toMatchObject({ verdict: "UNKNOWN", database: "kept", leftovers: [] });
+    expect(report.notes.join("\n")).toContain("run-1 found its port taken and never served");
+  });
+
+  test("a child that never listens ends the start within readySeconds, and the stop ends it", async () => {
+    const root = scratch();
+    const { here, built, pids, mark } = stubs(root);
+    mark("never-listen");
+    const began = Date.now();
+    const failed = await start(standalone(root, built, here), {
+      graceSeconds: 1,
+      readySeconds: 1,
+    }).catch((error) => error);
+    expect(String(failed)).toContain("UNKNOWN: legion-harness run did not become ready on");
+    expect(String(failed)).toContain("within 1s");
+    expect(Date.now() - began).toBeLessThan(4_000);
+    expect(alive(pids()[0].pid)).toBe(false);
+  });
+
+  test("a call that does not answer ends with the name of what was asked, and one that answers is returned (control)", async () => {
+    const signal = new AbortController().signal;
+    await expect(within("the CA ConfigMap", 50, signal, new Promise(() => {}))).rejects.toThrow(
+      "the CA ConfigMap did not answer within 0.05s"
+    );
+    expect(await within("the CA ConfigMap", 1_000, signal, Promise.resolve(7))).toBe(7);
+  });
+
+  test("a child's log that holds the password is masked at the stop", async () => {
+    const root = scratch();
+    const { here, built, mark } = stubs(root);
+    mark("say-password");
+    const started = await begin(standalone(root, built, here), { graceSeconds: 5 });
+    const dir = join(root, "harness");
+    // Control: before the stop, the check finds the password in the child's log.
+    expect(filesHolding(dir, password)).toContain(join(dir, "run-1.err"));
+    const report = await started.stop();
+    forget(report);
+    expect(report.verdict).toBe("clean");
+    expect(filesHolding(dir, password)).toEqual([]);
+    expect(readFileSync(join(dir, "run-1.err"), "utf8")).toContain("connecting with [password]");
+  });
+
+  test("a password that is also a key of the stop report, such as exit, leaves the report's keys whole", async () => {
+    const root = scratch();
+    const { here, built } = stubs(root);
+    const system = {
+      ...standalone(root, built, here),
+      postgres: "postgres://ada:exit@127.0.0.1:5999/postgres?sslmode=disable",
+    };
+    const started = await begin(system, { graceSeconds: 5 });
+    const report = await started.stop();
+    forget(report);
+    const written = JSON.parse(readFileSync(join(root, "harness", "stop.json"), "utf8"));
+    expect(Object.keys(written)).toEqual(["children", "leftovers", "database", "verdict", "notes"]);
+    expect(Object.keys(written.children[0])).toEqual([
+      "name",
+      "before",
+      "exit",
+      "signal",
+      "forced",
+    ]);
+    expect(written).toMatchObject({
+      verdict: "clean",
+      database: "dropped",
+      children: [{ exit: 0 }],
+    });
+    // Control: masking the whole serialized report would rename the key.
+    const masked = JSON.parse(hider(["exit"])(JSON.stringify(report.children[0])));
+    expect(Object.keys(masked)).not.toContain("exit");
   });
 
   test("ownership: a session, the owner variable or the work directory marks a process; an unreadable one takes the answer of its session's leader or of its parent, and is UNKNOWN when only an ancestor of this process could answer", async () => {
@@ -531,6 +691,21 @@ describe("a start and a stop with a real child", () => {
     const direct = Bun.spawnSync([join(here, "psql")], { env: { PGPASSFILE: pgpass } });
     expect(direct.stderr.toString()).toContain(password);
   });
+
+  test("a password at the 600-character cut of an error leaves no piece of itself", async () => {
+    const root = scratch();
+    const { here, built, mark } = stubs(root);
+    mark("psql-fails-at-cut");
+    const failed = await start(standalone(root, built, here)).catch((error) => error);
+    const said = `${failed} ${failed.message} ${JSON.stringify(failed.errors?.map(String))}`;
+    const padding = "x".repeat(596);
+    const piece = password.slice(-4);
+    expect(said).toContain(padding);
+    expect(said).not.toContain(`${piece}${padding}`);
+    // Control: a cut before the mask keeps that piece, which the mask then cannot find.
+    const cutFirst = hider(passwordless(server).secrets)(`${password}${padding}`.slice(-600));
+    expect(cutFirst).toBe(`${piece}${padding}`);
+  });
 });
 
 describe("the role form", () => {
@@ -546,7 +721,7 @@ describe("the role form", () => {
     executorCert: "/x.crt",
     executorKey: "/x.key",
   };
-  const enrolled = { id: "e1", idFile: "/e/enrollment", keyFile: "/e/key.pem" };
+  const enrolment = { podTokenFile: "/h/pod-token", enrollmentDir: "/h/enrollment" };
 
   test("the roles that the case's settings put on legion are found", () => {
     expect(
@@ -560,8 +735,8 @@ describe("the role form", () => {
     expect(legionRoles({ worker_backends: ["legion"] })).toEqual([]);
   });
 
-  test("roles gets the daemon's TLS stream and its name, the broker, the enrolment files and the listener with its certificate", () => {
-    expect(rolesArgs(role, tls, enrolled, "127.0.0.1:12000", "/ready")).toEqual([
+  test("roles gets the daemon's TLS stream and its name, the broker, the pod token and the enrolment directory, and the listener with its certificate", () => {
+    expect(rolesArgs(role, tls, enrolment, "127.0.0.1:12000", "/ready")).toEqual([
       "--daemon-url",
       "wss://10.0.0.5:13370/stream",
       "--daemon-ca-file",
@@ -572,10 +747,10 @@ describe("the role form", () => {
       "http://127.0.0.1:7002",
       "--broker-token-file",
       "/tok",
-      "--enrollment-id-file",
-      "/e/enrollment",
-      "--enrollment-key-file",
-      "/e/key.pem",
+      "--pod-token-file",
+      "/h/pod-token",
+      "--enrollment-dir",
+      "/h/enrollment",
       "--executor-listen",
       "127.0.0.1:12000",
       "--executor-tls-cert-file",
@@ -592,7 +767,7 @@ describe("the role form", () => {
       rolesArgs(
         { ...role, daemonUrl: "ws://10.0.0.5:13370/stream" },
         tls,
-        enrolled,
+        enrolment,
         "127.0.0.1:1",
         "/ready"
       )
@@ -631,19 +806,28 @@ describe("the role form", () => {
     });
   });
 
-  test("the enrolment id is the one that agent-secrets printed and wrote", () => {
-    expect(enrolmentId("e-42\n", "e-42\n")).toBe("e-42");
+  test("the enrolment is the one that the ready file names, and it must equal roles' enrolment file", () => {
+    const ready = '{"executorListen":"127.0.0.1:1","enrollmentId":"e-42","leaseEnd":"x"}';
+    expect(enrolmentId(ready, "e-42\n")).toBe("e-42");
+    expect(enrolmentId(ready, undefined)).toBe("e-42");
+    expect(enrolmentId('{"executorListen":"127.0.0.1:1"}', "e-42\n")).toBe("e-42");
   });
 
-  test("an id that differs from the file is refused (control)", () => {
-    expect(() => enrolmentId("e-42\n", "e-43\n")).toThrow("agent-secrets enroll printed");
-    expect(() => enrolmentId("", "")).toThrow("agent-secrets enroll printed");
+  test("an enrolment that differs from the file, or that nothing names, is refused (control)", () => {
+    expect(() => enrolmentId('{"enrollmentId":"e-42"}', "e-43\n")).toThrow(
+      'the ready file names enrolment "e-42" and the enrolment file holds "e-43"'
+    );
+    expect(() => enrolmentId("{}", undefined)).toThrow(
+      "the ready file names enrolment null and the enrolment file holds null"
+    );
+    expect(() => enrolmentId('{"enrollmentId":"e 42"}', undefined)).toThrow(
+      'the ready file names enrolment "e 42"'
+    );
   });
 
   test("the ready file gives the executor listener", () => {
-    expect(readyListen('{"executorListen":"127.0.0.1:40123","viewerSocket":"/s"}')).toBe(
-      "127.0.0.1:40123"
-    );
+    const ready = '{"executorListen":"127.0.0.1:40123","enrollmentId":"e-1","leaseEnd":"x"}';
+    expect(readyListen(ready)).toBe("127.0.0.1:40123");
   });
 
   test("a ready file with port 0 or a non-loopback address is refused (control)", () => {
@@ -662,9 +846,7 @@ describe("the role form", () => {
     );
   });
 
-  test("roles starts one renewer, gives every client the broker's URL to the byte and its audience, and stops roles before the renewer", async () => {
-    const root = scratch();
-    const { here, built, lines, pids } = stubs(root);
+  const rolesSystem = async (root: string, built: string, here: string) => {
     const asked: { method: string; path: string; body: unknown }[] = [];
     const api = {
       make: async (path: string, object: { metadata: Record<string, string> }) => {
@@ -682,34 +864,46 @@ describe("the role form", () => {
       },
     };
     const brokerUrl = "http://127.0.0.1:7002";
-    const started = await begin(
-      {
-        ...standalone(root, built, here),
-        role: {
-          names: ["implementer"],
-          daemonUrl: "wss://10.0.0.5:13370/stream",
-          api,
-          issuer: "https://127.0.0.1:6443",
-          namespace: "legion",
-          broker: { url: brokerUrl, tokenFile: "/tok", audience: "audience-of-the-broker" },
-          tls: await testCertificates(join(root, "tls")),
-        },
+    const system: HarnessSystem = {
+      ...standalone(root, built, here),
+      role: {
+        names: ["implementer"],
+        daemonUrl: "wss://10.0.0.5:13370/stream",
+        api,
+        issuer: "https://127.0.0.1:6443",
+        namespace: "legion",
+        broker: { url: brokerUrl, tokenFile: "/tok", audience: "audience-of-the-broker" },
+        tls: await testCertificates(join(root, "tls")),
       },
-      { graceSeconds: 5 }
-    );
+    };
+    return { system, asked, brokerUrl };
+  };
+
+  test("roles enrols and renews in its own process: the copy starts no renewer, gives roles the pod token and a private enrolment directory, and takes the enrolment that the ready file names", async () => {
+    const root = scratch();
+    const { here, built, lines, pids } = stubs(root);
+    const { system, asked, brokerUrl } = await rolesSystem(root, built, here);
+    const dir = join(root, "harness");
+    const started = await begin(system, { graceSeconds: 5 });
     expect(started.daemonConfig?.harness.executor_address).toBe(
       `${harnessHost}:${started.env.LEGION_HARNESS_EXECUTOR_LISTEN.split(":")[1]}`
     );
+    expect(started.addresses).toMatchObject({ enrollment: "e-1" });
+    const [rolesCall] = lines("calls").map((line) => JSON.parse(line));
+    const given = (flag: string) => rolesCall[rolesCall.indexOf(flag) + 1];
+    expect(given("--broker-url")).toBe(brokerUrl);
+    expect(given("--pod-token-file")).toBe(join(dir, "pod-token"));
+    expect(readFileSync(join(dir, "pod-token"), "utf8")).toBe("token-1");
+    expect(given("--enrollment-dir")).toBe(join(dir, "enrollment"));
+    expect(statSync(join(dir, "enrollment")).mode & 0o777).toBe(0o700);
     const report = await started.stop();
     forget(report);
     expect(report).toMatchObject({ verdict: "clean", database: "dropped", leftovers: [] });
-    expect(report.children.map(({ name }) => name)).toEqual(["roles-1", "renew"]);
-    expect(lines("terms")).toEqual(["roles", "renew"]);
-    expect(lines("secrets.calls")).toEqual([`enroll ${brokerUrl}`, `renew ${brokerUrl}`]);
-    expect(pids().filter(({ name }) => name === "renew")).toHaveLength(1);
+    expect(report.children.map(({ name }) => name)).toEqual(["roles-1"]);
+    expect(lines("terms")).toEqual(["roles"]);
+    expect(pids().map(({ name }) => name)).toEqual(["roles"]);
+    expect(lines("secrets.calls")).toEqual([]);
     for (const { pid } of pids()) expect(alive(pid)).toBe(false);
-    const [rolesCall] = lines("calls").map((line) => JSON.parse(line));
-    expect(rolesCall[rolesCall.indexOf("--broker-url") + 1]).toBe(brokerUrl);
     const pod = asked.find(({ path }) => path.endsWith("/pods"));
     expect(pod?.path).toBe("/api/v1/namespaces/legion/pods");
     expect(pod?.body).toMatchObject({
@@ -723,6 +917,46 @@ describe("the role form", () => {
     expect(tokenRequest?.body).toMatchObject({
       spec: { audiences: ["audience-of-the-broker"], boundObjectRef: { uid: "uid-1" } },
     });
+    // Control: an external renewer, as the copy started before, is seen by the same check.
+    Bun.spawnSync([join(built, "bin", "agent-secrets"), "renew"], {
+      env: { AGENT_SECRETS_URL: brokerUrl },
+    });
+    expect(lines("secrets.calls")).toEqual([`renew ${brokerUrl}`]);
+  });
+
+  test("roles that loses its lease after it was ready, removes its ready file and exits 1, reads UNKNOWN with roles' own line", async () => {
+    const root = scratch();
+    const { here, built, mark } = stubs(root);
+    const { system } = await rolesSystem(root, built, here);
+    const dir = join(root, "harness");
+    const started = await begin(system, { graceSeconds: 5 });
+    mark("lose-lease");
+    await change(dir, () => existsSync(join(dir, "roles-1.status")));
+    expect(existsSync(join(dir, "ready.json"))).toBe(false);
+    const report = await started.stop();
+    forget(report);
+    expect(report).toMatchObject({ verdict: "UNKNOWN", database: "kept" });
+    expect(report.children[0]).toMatchObject({ name: "roles-1", before: "exited", exit: 1 });
+    expect(report.notes).toContain(
+      "legion-harness roles removed its ready file and ended after it was ready: legion-harness roles: the broker lease is lost: the broker refused the renewal"
+    );
+  });
+
+  test("roles whose lease ended while it still runs, with its ready file removed, reads UNKNOWN though it stops clean", async () => {
+    const root = scratch();
+    const { here, built, mark } = stubs(root);
+    const { system } = await rolesSystem(root, built, here);
+    const dir = join(root, "harness");
+    const started = await begin(system, { graceSeconds: 5 });
+    mark("lapse-lease");
+    await change(dir, () => !existsSync(join(dir, "ready.json")));
+    const report = await started.stop();
+    forget(report);
+    expect(report.children[0]).toMatchObject({ name: "roles-1", before: "running", exit: 0 });
+    expect(report).toMatchObject({ verdict: "UNKNOWN", database: "kept" });
+    expect(report.notes).toContain(
+      "legion-harness roles removed its ready file and still ran after it was ready: legion-harness roles: the lease ended while the broker was unreachable"
+    );
   });
 });
 
@@ -1042,13 +1276,27 @@ describe("the daemon's legion.yaml", () => {
     );
   });
 
-  test("an http daemon_url beside the harness's TLS files is refused", () => {
-    expect(() => daemonConfig(own({ ...onLegion, daemon_url: "http://x:13370" }))).toThrow(
-      "tls_cert_file or tls_key_file"
-    );
-    expect(daemonConfig(own({ ...onLegion, daemon_url: "https://x:13370" })).daemon_url).toBe(
-      "https://x:13370"
-    );
+  test("a case cannot change a setting that the copy generates for the harness", () => {
+    for (const [settings, key] of [
+      [{ daemon_url: "http://x:13370" }, "daemon_url"],
+      [{ daemon_url: "https://x:13370" }, "daemon_url"],
+      [{ tls_cert_file: "/mine/daemon.crt" }, "tls_cert_file"],
+      [{ tls_key_file: "/mine/daemon.key" }, "tls_key_file"],
+      [{ harness: { issuer: "https://elsewhere" } }, "harness.issuer"],
+      [{ harness: { executor_address: "elsewhere:1" } }, "harness.executor_address"],
+      [{ harness: { executor_ca_file: "/mine/ca.crt" } }, "harness.executor_ca_file"],
+      [{ harness: { executor_server_name: "elsewhere" } }, "harness.executor_server_name"],
+    ] as const)
+      expect(() => daemonConfig(own({ ...onLegion, ...settings }))).toThrow(
+        `legion.yaml sets ${key} to`
+      );
+  });
+
+  test("a case that repeats a generated value, or sets none, is taken (control)", () => {
+    const generated = daemonSettings("https://127.0.0.1:6443", `${harnessHost}:12000`);
+    const same = daemonConfig(own({ ...onLegion, daemon_url: generated.daemon_url }));
+    expect(same.daemon_url).toBe(generated.daemon_url);
+    expect(daemonConfig(own(onLegion)).harness).toEqual(generated.harness);
   });
 
   test("a role on legion that acp_roles does not name is refused", () => {

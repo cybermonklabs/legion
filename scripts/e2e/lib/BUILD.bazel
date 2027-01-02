@@ -317,6 +317,7 @@ bun_test(
         "agent-system/models.ts",
         "agent-system/node.ts",
         "agent-system/processes.ts",
+        "agent-system/reaper.ts",
         "agent-system/services.ts",
         "agent-system/volumes.ts",
     ],

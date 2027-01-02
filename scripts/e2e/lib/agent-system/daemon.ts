@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { startBroker } from "../agent-broker";
+import type { Broker } from "../agent-broker";
 import type { Kube } from "./api";
 import { apply, type Cluster } from "./cluster";
 import {
@@ -25,7 +25,7 @@ export type DaemonSettings = {
   cluster: Cluster;
   kubectl: string;
   services: Services;
-  broker: Awaited<ReturnType<typeof startBroker>>;
+  broker: Broker;
   directory: string;
   project: string;
   /** The program of each role of an issue but the architect, as worker_backends names it. */
@@ -126,7 +126,7 @@ export function configOf(own: ConfigSettings, model: ModelSettings): Kube {
     }
     pod[key] = entries;
   }
-  checkDaemonConfig(config, own.broker.url);
+  checkDaemonConfig(config, own.broker.url, own.harness.config);
   return config;
 }
 

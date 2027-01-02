@@ -124,7 +124,10 @@ export class Processes {
   }
 }
 
-export async function run(argv: string[], options: { env?: Record<string, string> } = {}) {
+export async function run(
+  argv: string[],
+  options: { env?: Record<string, string | undefined> } = {}
+) {
   const child = Bun.spawn(argv, { env: options.env ?? process.env, stderr: "pipe", stdin: null });
   const [out, err] = await Promise.all([
     new Response(child.stdout).text(),

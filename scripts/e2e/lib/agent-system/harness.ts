@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { closeSync, openSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync } from "node:fs";
 import {
   mkdir,
   readdir,
@@ -70,6 +70,7 @@ export type Settings = {
   extraArgs?: string[];
   keepDatabase?: boolean;
   graceSeconds?: number;
+  readySeconds?: number;
 };
 
 export type StopReport = {
@@ -102,7 +103,7 @@ export type Started = {
 
 const actor = "service:agent-system";
 const provider = "system";
-const waitReady = 60_000;
+const defaultReady = 60;
 const modelKeyEvery = 600_000;
 const tokenCheckEvery = 5_000;
 const podTokenEvery = 1_200_000;
@@ -110,6 +111,7 @@ const podTokenEvery = 1_200_000;
 type Child = {
   name: string;
   proc: Subprocess;
+  status: string;
   forced: boolean;
   retired: boolean;
   start?: number;
@@ -139,6 +141,11 @@ export async function start(system: HarnessSystem, settings: Settings = {}): Pro
   const upkeep = new AbortController();
   const pending = new Set<Promise<void>>();
   const notes: string[] = [];
+  // Set when roles loses its readiness after it was ready, for example when the broker refused
+  // its lease; the stop then cannot call the run clean. `readiness` checks it, every few seconds
+  // and once more at the stop.
+  const lost: string[] = [];
+  let readiness: (() => Promise<void>) | undefined;
   const database = databaseName(system.commit);
   const owner = randomBytes(16).toString("hex");
   let created = false;
@@ -157,10 +164,16 @@ export async function start(system: HarnessSystem, settings: Settings = {}): Pro
 
   async function finish(options: { keep?: boolean }): Promise<StopReport> {
     for (const timer of timers) clearInterval(timer);
+    await readiness?.();
     upkeep.abort();
     const grace = (settings.graceSeconds ?? 30) * 1000;
-    const ended: StopReport["children"] = [];
-    for (const child of [...children].reverse()) ended.push(await end(child, grace));
+    const results: StopReport["children"] = [];
+    const left = new Map<number, StopReport["leftovers"][number]>();
+    for (const child of [...children].reverse()) {
+      const { report, left: below } = await end(child, grace);
+      results.push(report);
+      for (const each of below) left.set(each.pid, each);
+    }
     await Promise.all(pending);
     const starts = children.flatMap(({ start }) => (start === undefined ? [] : [start]));
     const scan = await ownedProcesses({
@@ -169,18 +182,18 @@ export async function start(system: HarnessSystem, settings: Settings = {}): Pro
       owner,
       since: starts.length ? Math.min(...starts) : undefined,
     });
-    const failed = ended.filter(
+    for (const each of scan.leftovers) if (!left.has(each.pid)) left.set(each.pid, each);
+    const failed = results.filter(
       (child) =>
-        child.before !== "retired" &&
-        (child.before !== "running" || child.exit !== 0 || child.signal !== null || child.forced)
+        child.before !== "running" || child.exit !== 0 || child.signal !== null || child.forced
     );
-    const sure = failed.length === 0 && scan.leftovers.length === 0 && scan.unread.length === 0;
+    const sure = failed.length === 0 && left.size === 0 && scan.unread.length === 0 && !lost.length;
     for (const child of failed)
       notes.push(
-        `${child.name} ${child.before === "exited" ? "had ended before the stop" : "did not exit 0 on SIGTERM"} (exit ${child.exit}, signal ${child.signal}${child.forced ? ", killed after the grace" : ""})`
+        `${child.name} ${child.before === "retired" ? "found its port taken and never served" : child.before === "exited" ? "had ended before the stop" : "did not exit 0 on SIGTERM"} (exit ${child.exit}, signal ${child.signal}${child.forced ? ", killed after the grace" : ""})`
       );
-    if (scan.leftovers.length)
-      notes.push(`${scan.leftovers.length} processes that the harness started still run`);
+    notes.push(...lost);
+    if (left.size) notes.push(`${left.size} processes that the harness started still ran`);
     if (scan.unread.length)
       notes.push(`ownership could not be checked: ${scan.unread.slice(0, 20).join("; ")}`);
     let db: StopReport["database"] = "kept";
@@ -190,20 +203,25 @@ export async function start(system: HarnessSystem, settings: Settings = {}): Pro
         db = "dropped";
       } catch (error) {
         db = "drop failed";
-        notes.push(hide(`drop ${database}: ${error}`));
+        notes.push(`drop ${database}: ${error}`);
       }
     }
     if (created && !sure) notes.push(`the database ${database} is kept`);
     const report: StopReport = {
-      children: ended,
-      leftovers: scan.leftovers,
+      children: results.map((child) => ({ ...child, name: hide(child.name) })),
+      leftovers: [...left.values()].map((each) => ({ pid: each.pid, exe: hide(each.exe) })),
       database: db,
       verdict: sure && db !== "drop failed" ? "clean" : "UNKNOWN",
       notes: notes.map(hide),
     };
-    await writeFile(join(dir, "stop.json"), hide(`${JSON.stringify(report, null, 2)}\n`));
+    await writeFile(join(dir, "stop.json"), `${JSON.stringify(report, null, 2)}\n`);
     await rm(join(dir, "dsn"), { force: true });
     await rm(join(dir, "pgpass"), { force: true });
+    for (const name of await readdir(dir).catch(() => [] as string[])) {
+      if (!/\.(out|err|log)$/.test(name)) continue;
+      const text = await readFile(join(dir, name), "utf8").catch(() => undefined);
+      if (text !== undefined && hide(text) !== text) await writeFile(join(dir, name), hide(text));
+    }
     return report;
   }
 
@@ -280,17 +298,20 @@ export async function start(system: HarnessSystem, settings: Settings = {}): Pro
       LEGION_HARNESS_LOG_DIR: dir,
     };
     const readyFile = join(dir, "ready.json");
-    const rolesFlags = (enrolled: Enrolled, address: string) =>
-      role ? rolesArgs(role, role.tls, enrolled, address, readyFile) : [];
+    const waitMs = (settings.readySeconds ?? defaultReady) * 1000;
+    const rolesFlags = (podTokenFile: string, address: string) =>
+      role
+        ? rolesArgs(
+            role,
+            role.tls,
+            { podTokenFile, enrollmentDir: paths.enrollment },
+            address,
+            readyFile
+          )
+        : [];
     let help = "";
     if (role)
-      await needFlags(
-        bin,
-        "roles",
-        [...rolesFlags({ id: "", idFile: "", keyFile: "" }, "127.0.0.1:1"), ...shared],
-        dir,
-        signal
-      );
+      await needFlags(bin, "roles", [...rolesFlags("", "127.0.0.1:1"), ...shared], dir, signal);
     else help = (await output([bin, "run", "--help"], { cwd: dir, signal })).text;
 
     signal.throwIfAborted();
@@ -306,42 +327,36 @@ export async function start(system: HarnessSystem, settings: Settings = {}): Pro
 
     if (role) {
       const ca = await readFile(role.tls.ca, "utf8");
-      const enrolled = await enrol(system.built, role, paths.enrollment, dir, every, signal);
+      const podTokenFile = await podToken(role, dir, every, signal);
       const maps = `/api/v1/namespaces/${role.namespace}/configmaps`;
-      const map = await role.api.make(maps, {
-        apiVersion: "v1",
-        kind: "ConfigMap",
-        metadata: { name: caVolume, namespace: role.namespace },
-        data: { "ca.crt": ca },
-      });
+      const map = await within(
+        "the CA ConfigMap",
+        30_000,
+        signal,
+        role.api.make(maps, {
+          apiVersion: "v1",
+          kind: "ConfigMap",
+          metadata: { name: caVolume, namespace: role.namespace },
+          data: { "ca.crt": ca },
+        })
+      );
       if (map?.data?.["ca.crt"] !== ca)
-        await role.api.patch(`${maps}/${caVolume}`, { data: { "ca.crt": ca } });
+        await within(
+          "the CA ConfigMap",
+          30_000,
+          signal,
+          role.api.patch(`${maps}/${caVolume}`, { data: { "ca.crt": ca } })
+        );
       const [daemonCert, daemonKey] = await Promise.all([
         readFile(role.tls.daemonCert, "utf8"),
         readFile(role.tls.daemonKey, "utf8"),
       ]);
-      const renew = spawnLogged(
-        [
-          join(system.built, "bin", "agent-secrets"),
-          "renew",
-          "--pod-token-file",
-          enrolled.tokenFile,
-        ],
-        dir,
-        { ...env, AGENT_SECRETS_URL: role.broker.url, AGENT_SECRETS_KEY_DIR: paths.enrollment },
-        dir,
-        "renew",
-        children
-      );
-      void renew.proc.exited.then(() => {
-        if (!upkeep.signal.aborted) notes.push("the harness's lease renewer exited; see renew.err");
-      });
       const executorListen = await listen(
         "roles",
         (address) => [
           bin,
           "roles",
-          ...rolesFlags(enrolled, address),
+          ...rolesFlags(podTokenFile, address),
           ...shared,
           ...(settings.extraArgs ?? []),
         ],
@@ -349,9 +364,29 @@ export async function start(system: HarnessSystem, settings: Settings = {}): Pro
         dir,
         children,
         signal,
+        waitMs,
+        hide,
         readyFile
       );
-      if (!running(renew.proc)) throw new Error("agent-secrets renew exited; see renew.err");
+      const enrollment = enrolmentId(
+        await readFile(readyFile, "utf8"),
+        await readFile(join(paths.enrollment, "enrollment"), "utf8").catch((error) => {
+          if (error.code !== "ENOENT") throw error;
+          return undefined;
+        })
+      );
+      const roles = children[children.length - 1];
+      readiness = async () => {
+        if (lost.length) return;
+        const gone = !existsSync(readyFile);
+        const over = ended(roles);
+        if (!gone && !over) return;
+        const said = await readFile(join(dir, `${roles.name}.err`), "utf8").catch(() => "");
+        lost.push(
+          `legion-harness roles ${gone ? "removed its ready file" : "kept its ready file"} and ${over ? "ended" : "still ran"} after it was ready: ${tail(said.trim().split("\n").at(-1) ?? "", hide)}`
+        );
+      };
+      every("roles' readiness", tokenCheckEvery, readiness);
       const executorAddress = `${harnessHost}:${executorListen.split(":")[1]}`;
       return {
         env: {
@@ -360,7 +395,7 @@ export async function start(system: HarnessSystem, settings: Settings = {}): Pro
           LEGION_HARNESS_EXECUTOR_LISTEN: executorListen,
           LEGION_HARNESS_ENROLLMENT_DIR: paths.enrollment,
         },
-        addresses: { executorListen, executorAddress, enrollment: enrolled.id },
+        addresses: { executorListen, executorAddress, enrollment },
         daemonConfig: daemonSettings(role.issuer, executorAddress),
         daemonFiles: { "daemon.crt": daemonCert, "daemon.key": daemonKey, "ca.crt": ca },
         stop,
@@ -394,7 +429,9 @@ export async function start(system: HarnessSystem, settings: Settings = {}): Pro
       env,
       dir,
       children,
-      signal
+      signal,
+      waitMs,
+      hide
     );
     return {
       env: {
@@ -530,12 +567,14 @@ export function hasFlag(help: string, flag: string): boolean {
   return new RegExp(`(^|\\s)--${flag}(\\s|=|$)`, "m").test(help);
 }
 
-type Enrolled = { id: string; idFile: string; keyFile: string };
+/** The files that roles' in-process enrolment reads and writes. roles enrols, renews and keeps
+ * its key in `enrollmentDir` itself, so the copy starts no other renewer. */
+type Enrolment = { podTokenFile: string; enrollmentDir: string };
 
 export function rolesArgs(
   role: Pick<Role, "daemonUrl" | "broker">,
   tls: Certificates,
-  enrolled: Enrolled,
+  enrolment: Enrolment,
   executorListen: string,
   readyFile: string
 ): string[] {
@@ -552,10 +591,10 @@ export function rolesArgs(
     role.broker.url,
     "--broker-token-file",
     role.broker.tokenFile,
-    "--enrollment-id-file",
-    enrolled.idFile,
-    "--enrollment-key-file",
-    enrolled.keyFile,
+    "--pod-token-file",
+    enrolment.podTokenFile,
+    "--enrollment-dir",
+    enrolment.enrollmentDir,
     "--executor-listen",
     executorListen,
     "--executor-tls-cert-file",
@@ -611,12 +650,30 @@ export function daemonSettings(issuer: string, executorAddress: string): DaemonC
   };
 }
 
-export function checkDaemonConfig(config: Kube, brokerUrl: string): void {
-  const url = typeof config?.daemon_url === "string" ? config.daemon_url : "";
-  if ((config?.tls_cert_file || config?.tls_key_file) && !url.startsWith("https://"))
-    throw new Error(
-      `legion.yaml has tls_cert_file or tls_key_file with daemon_url ${JSON.stringify(url)}: the daemon then serves HTTPS alone and refuses an address that is not https`
-    );
+/** The keys whose values the copy generates for the harness. A case's settings may not change
+ * them: the certificates, the CA file and the executor address all come from this run. */
+const generatedKeys: readonly (readonly string[])[] = [
+  ["daemon_url"],
+  ["tls_cert_file"],
+  ["tls_key_file"],
+  ["harness", "issuer"],
+  ["harness", "service_account"],
+  ["harness", "executor_address"],
+  ["harness", "executor_ca_file"],
+  ["harness", "executor_server_name"],
+];
+
+export function checkDaemonConfig(config: Kube, brokerUrl: string, generated: DaemonConfig): void {
+  // The generated daemon_url is https and names the generated certificate, so this check also
+  // keeps a case from serving the harness's TLS files under an http address.
+  for (const path of generatedKeys) {
+    const have = path.reduce((at: Kube, key) => at?.[key], config);
+    const want = path.reduce((at: Kube, key) => at?.[key], generated);
+    if (have !== want)
+      throw new Error(
+        `legion.yaml sets ${path.join(".")} to ${JSON.stringify(have)}, but the copy generated ${JSON.stringify(want)} for the harness: the case settings may not change it`
+      );
+  }
   const acp: unknown[] = Array.isArray(config?.acp_roles) ? config.acp_roles : [];
   const outside = legionRoles(config).filter((role) => !acp.includes(role));
   if (outside.length)
@@ -755,87 +812,66 @@ export function boundTokenRequest(audience: string, pod: { name: string; uid: st
   };
 }
 
-export function enrolmentId(printed: string, file: string): string {
-  const id = printed.trim();
-  if (!/^\S+$/.test(id) || id !== file.trim())
+/** The enrolment that roles holds. It is the ready file's enrollmentId, which must equal the
+ * enrolment file in roles' enrolment directory when that file exists; a roles build whose ready
+ * file names no enrolment is read from the file alone. */
+export function enrolmentId(ready: string, file: string | undefined): string {
+  const named: unknown = JSON.parse(ready)?.enrollmentId;
+  const stored = file?.trim();
+  const id = typeof named === "string" ? named.trim() : stored;
+  if (!id || !/^\S+$/.test(id) || (stored !== undefined && id !== stored))
     throw new Error(
-      `agent-secrets enroll printed ${JSON.stringify(id.slice(0, 200))} and wrote ${JSON.stringify(file.trim().slice(0, 200))}`
+      `the ready file names enrolment ${JSON.stringify(typeof named === "string" ? named.slice(0, 200) : (named ?? null))} and the enrolment file holds ${JSON.stringify(stored?.slice(0, 200) ?? null)}`
     );
   return id;
 }
 
-async function enrol(
-  built: string,
-  role: Role,
-  keyDir: string,
-  dir: string,
-  every: Every,
-  signal: AbortSignal
-): Promise<Enrolled & { tokenFile: string }> {
-  const pod = await role.api.make(`/api/v1/namespaces/${account.namespace}/pods`, {
-    apiVersion: "v1",
-    kind: "Pod",
-    metadata: { name: account.account, namespace: account.namespace },
-    spec: {
-      serviceAccountName: account.account,
-      automountServiceAccountToken: false,
-      nodeSelector: { "agent-system.example/runs": "nowhere" },
-      containers: [{ name: "harness", image: "agent-system.example/legion-harness" }],
-    },
-  });
+/** Makes the harness's Pod object and keeps a token bound to it in `dir/pod-token`, which roles
+ * reads before each enrolment and renewal. The Pod is never scheduled; it exists so that the
+ * broker's TokenReview sees a live pod-bound token. */
+async function podToken(role: Role, dir: string, every: Every, signal: AbortSignal) {
+  const pod = await within(
+    "the harness's Pod",
+    30_000,
+    signal,
+    role.api.make(`/api/v1/namespaces/${account.namespace}/pods`, {
+      apiVersion: "v1",
+      kind: "Pod",
+      metadata: { name: account.account, namespace: account.namespace },
+      spec: {
+        serviceAccountName: account.account,
+        automountServiceAccountToken: false,
+        nodeSelector: { "agent-system.example/runs": "nowhere" },
+        containers: [{ name: "harness", image: "agent-system.example/legion-harness" }],
+      },
+    })
+  );
   if (pod?.metadata?.name !== account.account || !pod.metadata.uid)
     throw new Error("the harness's Pod has no matching name and UID for its token request");
   const tokenFile = join(dir, "pod-token");
   let refreshAt = 0;
   const askToken = async (signal: AbortSignal) => {
     if (Date.now() < refreshAt && (await Bun.file(tokenFile).exists())) return;
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
-    deadline.throwIfAborted();
-    const abort = Promise.withResolvers<never>();
-    const interrupted = () => abort.reject(deadline.reason);
-    deadline.addEventListener("abort", interrupted, { once: true });
-    try {
-      const at = `/api/v1/namespaces/${account.namespace}/serviceaccounts/${account.account}/token`;
-      const asked = await Promise.race([
-        role.api.call("POST", at, boundTokenRequest(role.broker.audience, pod.metadata)),
-        abort.promise,
-      ]);
-      deadline.throwIfAborted();
-      const token: unknown = asked?.status?.token;
-      const expiration: unknown = asked?.status?.expirationTimestamp;
-      const now = Date.now();
-      const expires = typeof expiration === "string" ? Date.parse(expiration) : NaN;
-      if (typeof token !== "string" || !token.trim() || !(expires > now))
-        throw new Error("the API server returned no current token for the harness's Pod");
-      await keep(`${tokenFile}.new`, token);
-      await rename(`${tokenFile}.new`, tokenFile);
-      refreshAt = now + Math.min(podTokenEvery, (expires - now) / 2);
-    } finally {
-      deadline.removeEventListener("abort", interrupted);
-    }
+    const at = `/api/v1/namespaces/${account.namespace}/serviceaccounts/${account.account}/token`;
+    const asked = await within(
+      "the harness's token request",
+      30_000,
+      signal,
+      role.api.call("POST", at, boundTokenRequest(role.broker.audience, pod.metadata))
+    );
+    const token: unknown = asked?.status?.token;
+    const expiration: unknown = asked?.status?.expirationTimestamp;
+    const now = Date.now();
+    const expires = typeof expiration === "string" ? Date.parse(expiration) : NaN;
+    if (typeof token !== "string" || !token.trim() || !(expires > now))
+      throw new Error("the API server returned no current token for the harness's Pod");
+    await keep(`${tokenFile}.new`, token);
+    await rename(`${tokenFile}.new`, tokenFile);
+    refreshAt = now + Math.min(podTokenEvery, (expires - now) / 2);
   };
   await askToken(signal);
   every("the harness's pod token", tokenCheckEvery, askToken);
-  const printed = await output(
-    [
-      join(built, "bin", "agent-secrets"),
-      "enroll",
-      "--pod",
-      "--service",
-      brokerService,
-      "--pod-token-file",
-      tokenFile,
-      "--out",
-      keyDir,
-    ],
-    { cwd: dir, log: "enroll.log", env: { AGENT_SECRETS_URL: role.broker.url }, signal }
-  );
-  const idFile = join(keyDir, "enrollment");
-  const keyFile = join(keyDir, "key.pem");
-  const id = enrolmentId(printed.stdout, await readFile(idFile, "utf8"));
-  if (!(await readFile(keyFile, "utf8")).includes("PRIVATE KEY"))
-    throw new Error(`agent-secrets enroll wrote no key to ${keyFile}`);
-  return { id, idFile, keyFile, tokenFile };
+  return tokenFile;
 }
 
 async function needFlags(
@@ -906,7 +942,7 @@ async function keep(file: string, text: string) {
 
 const running = (proc: Subprocess) => proc.exitCode === null && proc.signalCode === null;
 
-const tail = (text: string) => text.trim().slice(-600);
+const tail = (text: string, hide: Hide = (each) => each) => hide(text).trim().slice(-600);
 
 type Run = {
   cwd: string;
@@ -914,9 +950,13 @@ type Run = {
   env?: Record<string, string | undefined>;
   signal?: AbortSignal;
   hide?: Hide;
+  timeoutMs?: number;
 };
 
-async function output(argv: string[], { cwd, log, env = {}, signal, hide = (text) => text }: Run) {
+async function output(
+  argv: string[],
+  { cwd, log, env = {}, signal, hide = (text) => text, timeoutMs = 120_000 }: Run
+) {
   signal?.throwIfAborted();
   const proc = Bun.spawn(argv, {
     cwd,
@@ -925,17 +965,58 @@ async function output(argv: string[], { cwd, log, env = {}, signal, hide = (text
     env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: join(cwd, "home"), ...env },
     signal,
   });
-  const [out, err, code] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
+  let late = false;
+  const timer = setTimeout(() => {
+    late = true;
+    proc.kill("SIGKILL");
+  }, timeoutMs);
+  let out: string;
+  let err: string;
+  let code: number;
+  try {
+    [out, err, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
   signal?.throwIfAborted();
   if (log) await writeFile(join(cwd, log), hide(out + err), { flag: "a" });
+  if (late)
+    throw new Error(`${basename(argv[0])} ${argv[1]} did not end within ${timeoutMs / 1000}s`);
   if (code !== 0)
-    throw new Error(hide(`${basename(argv[0])} ${argv[1]} exited ${code}: ${tail(err || out)}`));
+    throw new Error(
+      hide(`${basename(argv[0])} ${argv[1]} exited ${code}: ${tail(err || out, hide)}`)
+    );
   return { text: out + err, stdout: out };
 }
+
+/** Ends with an error naming `what` when `task` has not settled within `ms` or `signal` aborts,
+ * so that a hung call cannot keep the start from reaching the stop. */
+export async function within<T>(
+  what: string,
+  ms: number,
+  signal: AbortSignal,
+  task: Promise<T>
+): Promise<T> {
+  const limit = AbortSignal.any([signal, AbortSignal.timeout(ms)]);
+  limit.throwIfAborted();
+  const late = Promise.withResolvers<never>();
+  const expire = () =>
+    late.reject(
+      signal.aborted ? signal.reason : new Error(`${what} did not answer within ${ms / 1000}s`)
+    );
+  limit.addEventListener("abort", expire, { once: true });
+  try {
+    return await Promise.race([task, late.promise]);
+  } finally {
+    limit.removeEventListener("abort", expire);
+  }
+}
+
+const reaper = join(import.meta.dir, "reaper.ts");
 
 function spawnLogged(
   argv: string[],
@@ -945,11 +1026,12 @@ function spawnLogged(
   name: string,
   children: Child[]
 ): Child {
+  const status = join(dir, `${name}.status`);
   const out = openSync(join(dir, `${name}.out`), "w");
   try {
     const err = openSync(join(dir, `${name}.err`), "w");
     try {
-      const proc = Bun.spawn(argv, {
+      const proc = Bun.spawn([process.execPath, reaper, status, ...argv], {
         cwd,
         env,
         stdin: "ignore",
@@ -957,7 +1039,14 @@ function spawnLogged(
         stderr: err,
         detached: true,
       });
-      const child = { name, proc, forced: false, retired: false, start: startedAt(proc.pid) };
+      const child = {
+        name,
+        proc,
+        status,
+        forced: false,
+        retired: false,
+        start: startedAt(proc.pid),
+      };
       children.push(child);
       return child;
     } finally {
@@ -968,6 +1057,9 @@ function spawnLogged(
   }
 }
 
+/** The command under `child`'s reaper has ended once the reaper wrote its status. */
+const ended = (child: Child) => existsSync(child.status) || !running(child.proc);
+
 async function listen(
   mode: "run" | "roles",
   command: (address: string) => string[],
@@ -975,6 +1067,8 @@ async function listen(
   dir: string,
   children: Child[],
   signal: AbortSignal,
+  waitMs: number,
+  hide: Hide,
   readyFile?: string
 ): Promise<string> {
   for (let attempt = 1; attempt <= 3; attempt++) {
@@ -984,14 +1078,13 @@ async function listen(
     const address = `127.0.0.1:${port}`;
     const name = `${mode}-${attempt}`;
     const child = spawnLogged(command(address), join(dir, "work"), env, dir, name, children);
-    const { proc } = child;
-    const until = Date.now() + waitReady;
-    while (Date.now() < until && running(proc)) {
+    const until = Date.now() + waitMs;
+    while (Date.now() < until && !ended(child)) {
       signal.throwIfAborted();
       if (
         (!readyFile || (await readyAddress(readyFile, address))) &&
-        (await listensOn(proc.pid, port)) &&
-        running(proc)
+        (await listensUnder(child.proc.pid, port)) &&
+        !ended(child)
       ) {
         signal.throwIfAborted();
         return address;
@@ -999,15 +1092,12 @@ async function listen(
       await Bun.sleep(200);
     }
     const said = await readFile(join(dir, `${name}.err`), "utf8").catch(() => "");
-    if (running(proc)) {
+    if (!ended(child))
       throw new Error(
-        `UNKNOWN: legion-harness ${mode} did not become ready on ${address} within ${waitReady / 1000}s: ${tail(said)}`
+        `UNKNOWN: legion-harness ${mode} did not become ready on ${address} within ${waitMs / 1000}s: ${tail(said, hide)}`
       );
-    }
     if (!/address already in use|\bEADDRINUSE\b/i.test(said))
-      throw new Error(
-        `legion-harness ${mode} exited ${proc.exitCode ?? proc.signalCode}: ${tail(said)}`
-      );
+      throw new Error(`legion-harness ${mode} ended before it was ready: ${tail(said, hide)}`);
     child.retired = true;
   }
   throw new Error(`legion-harness ${mode} found no free port in 3 tries`);
@@ -1023,52 +1113,113 @@ export function listeningInodes(procNetTcp: string, port: number): Set<string> {
   return found;
 }
 
-async function listensOn(pid: number, port: number): Promise<boolean> {
+/** Whether a process below `root` holds the listening socket of `port`. */
+async function listensUnder(root: number, port: number): Promise<boolean> {
   const inodes = listeningInodes(await readFile("/proc/net/tcp", "utf8"), port);
   if (inodes.size === 0) return false;
-  const fds = await readdir(`/proc/${pid}/fd`).catch(() => [] as string[]);
-  for (const fd of fds) {
-    const target = await readlink(`/proc/${pid}/fd/${fd}`).catch(() => "");
-    const inode = /^socket:\[(\d+)\]$/.exec(target)?.[1];
-    if (inode && inodes.has(inode)) return true;
+  for (const pid of await descendants(root)) {
+    const fds = await readdir(`/proc/${pid}/fd`).catch(() => [] as string[]);
+    for (const fd of fds) {
+      const target = await readlink(`/proc/${pid}/fd/${fd}`).catch(() => "");
+      const inode = /^socket:\[(\d+)\]$/.exec(target)?.[1];
+      if (inode && inodes.has(inode)) return true;
+    }
   }
   return false;
 }
 
-async function exitedUnseen(pid: number): Promise<boolean> {
-  const stat = await readFile(`/proc/${pid}/stat`, "utf8").catch(() => "");
-  return !stat || stat.slice(stat.lastIndexOf(")") + 2).startsWith("Z");
-}
-
-async function end(child: Child, grace: number): Promise<StopReport["children"][number]> {
-  const { proc } = child;
-  const before = child.retired
-    ? "retired"
-    : running(proc) && !(await exitedUnseen(proc.pid))
-      ? "running"
-      : "exited";
-  if (running(proc)) {
-    proc.kill("SIGTERM");
-    const graceElapsed = Promise.withResolvers<void>();
-    const timeout = setTimeout(graceElapsed.resolve, grace);
-    try {
-      await Promise.race([proc.exited, graceElapsed.promise]);
-    } finally {
-      clearTimeout(timeout);
-    }
-    if (running(proc)) {
-      proc.kill("SIGKILL");
-      child.forced = true;
+/** Every live process below `root`. Each reaper is a child subreaper, so a process that its
+ * command left behind stays below it whatever session, environment or directory it moved to. */
+export async function descendants(root: number, proc = "/proc"): Promise<number[]> {
+  const parents = new Map<number, number>();
+  for (const name of await readdir(proc)) {
+    if (!/^\d+$/.test(name)) continue;
+    const stat = await readFile(join(proc, name, "stat"), "utf8").catch(() => "");
+    if (!stat) continue;
+    const fields = statFields(stat);
+    if (fields[0] !== "Z") parents.set(Number(name), Number(fields[1]));
+  }
+  const below: number[] = [];
+  for (const pid of parents.keys()) {
+    const seen = new Set<number>();
+    for (let at = parents.get(pid); at !== undefined && !seen.has(at); at = parents.get(at)) {
+      if (at === root) {
+        below.push(pid);
+        break;
+      }
+      seen.add(at);
     }
   }
+  return below;
+}
+
+type Ended = { report: StopReport["children"][number]; left: StopReport["leftovers"] };
+
+async function end(child: Child, grace: number): Promise<Ended> {
+  const { proc } = child;
+  const before = child.retired ? "retired" : ended(child) ? "exited" : "running";
+  if (!ended(child)) {
+    proc.kill("SIGTERM");
+    const until = Date.now() + grace;
+    while (Date.now() < until && !ended(child)) await Bun.sleep(100);
+    if (!ended(child)) {
+      for (const pid of await descendants(proc.pid)) kill(pid);
+      child.forced = true;
+      const more = Date.now() + 5_000;
+      while (Date.now() < more && !ended(child)) await Bun.sleep(100);
+    }
+  }
+  const left: StopReport["leftovers"] = [];
+  if (running(proc)) {
+    // A child that the command told to stop may still be exiting; it is not a leftover then.
+    let below = await descendants(proc.pid);
+    for (const until = Date.now() + 1_000; below.length && Date.now() < until; ) {
+      await Bun.sleep(100);
+      below = await descendants(proc.pid);
+    }
+    for (const pid of below) {
+      const exe = await readlink(`/proc/${pid}/exe`).catch(() => "");
+      left.push({ pid, exe: basename(exe) || "?" });
+      kill(pid);
+    }
+    // A report that names a leftover says it is ended, so wait until SIGKILL took each one.
+    for (const until = Date.now() + 2_000; Date.now() < until; await Bun.sleep(50)) {
+      const live = await Promise.all(below.map(runs));
+      if (!live.some(Boolean)) break;
+    }
+    proc.kill("SIGKILL");
+  }
   await proc.exited;
+  // Without a status file the command's end is unknown, so the reaper's own end stands for it.
+  const status: { exit?: unknown; signal?: unknown } | null = JSON.parse(
+    await readFile(child.status, "utf8").catch(() => "null")
+  );
   return {
-    name: child.name,
-    before,
-    exit: proc.exitCode,
-    signal: proc.signalCode,
-    forced: child.forced,
+    report: {
+      name: child.name,
+      before,
+      exit: status ? (typeof status.exit === "number" ? status.exit : null) : proc.exitCode,
+      signal: status
+        ? typeof status.signal === "string"
+          ? status.signal
+          : null
+        : (proc.signalCode ?? null),
+      forced: child.forced,
+    },
+    left,
   };
+}
+
+function kill(pid: number) {
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch {}
+}
+
+/** Whether `pid` still runs: it exists and is not a zombie. */
+export async function runs(pid: number): Promise<boolean> {
+  const stat = await readFile(`/proc/${pid}/stat`, "utf8").catch(() => "");
+  return stat !== "" && statFields(stat)[0] !== "Z";
 }
 
 const gone = (error: { code?: string }) => error.code === "ENOENT" || error.code === "ESRCH";

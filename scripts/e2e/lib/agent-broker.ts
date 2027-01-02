@@ -41,6 +41,12 @@ export const knownCallers = [
 ] as const;
 export type KnownCaller = (typeof knownCallers)[number];
 
+/** A started broker. `ReturnType<typeof startBroker>` alone would take the constraint of `Caller`,
+ * every known caller, and so ask for callers that a copy never starts. */
+export type Broker<Caller extends KnownCaller = never> = Awaited<
+  ReturnType<typeof startBroker<Caller>>
+>;
+
 /** Writes a fresh token for each token the copy mints itself (not a pod's own, not one `skip`
  * names), replacing each file whole so that a reader never sees half a token. */
 export async function refreshTokens(
