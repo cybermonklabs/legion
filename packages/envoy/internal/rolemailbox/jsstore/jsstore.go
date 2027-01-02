@@ -464,6 +464,9 @@ func (s *stream) put(ctx context.Context, subject string, meta map[string]string
 		return fmt.Errorf("%w: %s", rolemailbox.ErrThere, subject)
 	}
 	stored, err := s.writeCopy(ctx, s.copyMessage(subject, meta, body, read))
+	if refused := (*nats.APIError)(nil); err != nil && !errors.As(err, &refused) {
+		return nil
+	}
 	var crossed error
 	switch {
 	case err == nil:
