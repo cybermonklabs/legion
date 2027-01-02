@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -46,10 +47,6 @@ type wrapperSpec struct {
 	ParentOut string   `json:"parentOut"`
 }
 
-// runWrapper is the test binary run under the name of a host (a link named codex or claude), so
-// that a hook's parent has that name and those arguments: it notes its pid and start, runs the
-// scenario's setup with ${PPID} and ${PARENT_START} filled in, then runs the hook and gives its
-// exit code.
 func runWrapper(raw string) int {
 	var spec wrapperSpec
 	if err := json.Unmarshal([]byte(raw), &spec); err != nil {
@@ -97,7 +94,6 @@ func runWrapper(raw string) int {
 	}
 }
 
-// procStart is field 22 of /proc/<pid>/stat, the process's start in clock ticks after boot.
 func procStart(pid int) string {
 	raw, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
 	if err != nil {
@@ -111,8 +107,6 @@ func procStart(pid int) string {
 	return fields[19]
 }
 
-// parentSpec runs the hook under a parent named Name (a link to the test binary) with Args, after
-// Setup, a shell script run by that parent with ${PPID} and ${PARENT_START} filled in.
 type parentSpec struct {
 	Name  string   `json:"name"`
 	Args  []string `json:"args,omitempty"`
@@ -140,6 +134,8 @@ type scenarioFile struct {
 	Timing         bool              `json:"timing,omitempty"`
 	Parent         *parentSpec       `json:"parent,omitempty"`
 	StderrCrash    bool              `json:"stderrCrash,omitempty"`
+	StdoutClosed   bool              `json:"stdoutClosed,omitempty"`
+	StdoutFull     bool              `json:"stdoutFull,omitempty"`
 	Codex          *codexScenario    `json:"codex,omitempty"`
 	Note           string            `json:"note,omitempty"`
 	Recorded       *outcome          `json:"recorded,omitempty"`
@@ -330,7 +326,16 @@ func (s *sandbox) expand(value string) string {
 		"${DISPATCH_HOST}", strings.TrimPrefix(s.dispatch.server.URL, "http://"),
 		"${PPID}", s.ppid,
 		"${PARENT_START}", s.pstart,
+		"${ACCOUNT_HOME}", accountHome(),
 	).Replace(value)
+}
+
+func accountHome() string {
+	account, err := user.Current()
+	if err != nil {
+		return "/nonexistent-account-home"
+	}
+	return account.HomeDir
 }
 
 func parseMode(raw string, fallback fs.FileMode) fs.FileMode {
@@ -573,6 +578,23 @@ func (s *sandbox) run(t testing.TB, sc *scenarioFile, record bool) runResult {
 		defer file.Close()
 		cmd.Stdout = file
 	}
+	if sc.StdoutClosed {
+		reader, writer, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = reader.Close()
+		defer writer.Close()
+		cmd.Stdout = writer
+	}
+	if sc.StdoutFull {
+		full, err := os.OpenFile("/dev/full", os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer full.Close()
+		cmd.Stdout = full
+	}
 	cmd.Stderr = &stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = 2 * time.Second
@@ -702,6 +724,7 @@ func (s *sandbox) normaliser(sc *scenarioFile, pid int) normaliser {
 	pairs = append(pairs,
 		rule{Pattern: "re:\\b" + ppid + "\\b", Replace: "${PPID}"},
 		rule{Pattern: fmt.Sprintf("re:\\b%d\\b", pid), Replace: "${PID}"},
+		rule{Pattern: accountHome(), Replace: "${ACCOUNT_HOME}"},
 	)
 	return normaliser{pairs: pairs}
 }
@@ -789,9 +812,6 @@ func runScenarioWith(t *testing.T, sc *scenarioFile, record bool, onRoot func(ro
 
 var crashHeader = regexp.MustCompile(`^(?:[A-Z][A-Za-z]*Error|error|E[A-Z]+): `)
 
-// crashLine reduces a crash's stderr to its "<Name>: <message>" block, the part a Go hook can match
-// of Bun's report of an uncaught error: the last line that starts with an error name, up to the
-// first blank or stack line.
 func crashLine(stderr string) string {
 	lines := strings.Split(stderr, "\n")
 	start := -1
@@ -819,6 +839,16 @@ func TestHookParity(t *testing.T) {
 	paths := loadScenarios(t)
 	if len(paths) == 0 {
 		t.Fatal("no parity scenarios under testdata/parity")
+	}
+	if only != "" {
+		steps, _ := filepath.Glob(filepath.Join("testdata", "parity", "answers", "steps", "*.json"))
+		matched := false
+		for _, path := range append(append([]string{}, paths...), steps...) {
+			matched = matched || regexp.MustCompile(only).MatchString(path)
+		}
+		if !matched {
+			t.Fatalf("HOOK_PARITY_ONLY=%q matches no scenario or step file", only)
+		}
 	}
 	for _, path := range paths {
 		sc := readScenario(t, path)

@@ -6,7 +6,6 @@ import (
 	"unicode/utf8"
 )
 
-// jscError is the message JavaScriptCore's JSON.parse gives for raw, which encoding/json refused.
 func jscError(raw []byte) error {
 	p := &jscParser{raw: raw}
 	p.next()

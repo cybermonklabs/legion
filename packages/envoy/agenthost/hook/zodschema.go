@@ -6,7 +6,6 @@ import (
 	"github.com/sjawhar/envoy/agenthost/hookkit"
 )
 
-// zodField is one key of a zod object schema of string, enum or unknown fields.
 type zodField struct {
 	Key      string
 	Enum     []string
@@ -17,9 +16,6 @@ type zodField struct {
 	Catch    bool
 }
 
-// parseZodObject checks value against fields as zod v4 does: one issue per bad field, in schema
-// order, or one invalid_type issue when value is not an object. The object it gives holds the
-// schema's keys only; a field that is absent, or caught, holds hookkit.Undefined.
 func parseZodObject(value any, fields []zodField) (hookkit.Object, error) {
 	object, ok := value.(hookkit.Object)
 	if !ok {
@@ -79,7 +75,6 @@ func contains(values []string, value string) bool {
 	return false
 }
 
-// optionalString is a parsed optional string field: its text, and whether it is set.
 func optionalString(object hookkit.Object, key string) (string, bool) {
 	value, _ := object.Get(key)
 	text, ok := value.(string)
