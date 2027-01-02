@@ -236,7 +236,8 @@ func TestARefollowWritesTheKnownSessionRecord(t *testing.T) {
 		t.Fatalf("ses_refollow's entry is %#v, want one that records consumer delivery", entry)
 	}
 
-	rig.clock.Advance(session.KnownSessionRefreshAge + time.Minute)
+	// Inside the live window: a topic change moves the record's last_seen only for a live registration.
+	rig.clock.Advance(session.LiveWindow - time.Minute)
 	body, err := json.Marshal(map[string]any{"session_id": "ses_refollow", "topics": []string{dropped}})
 	if err != nil {
 		t.Fatal(err)
@@ -278,7 +279,8 @@ func TestRemovingASessionsInterestsThroughTheAdminRouteEmptiesItsRecord(t *testi
 		t.Fatalf("the registered record's topics are %v, want the team topic the removal will take", registered.Topics)
 	}
 
-	rig.clock.Advance(session.KnownSessionRefreshAge + time.Minute)
+	// Inside the live window: a topic change moves the record's last_seen only for a live registration.
+	rig.clock.Advance(session.LiveWindow - time.Minute)
 	recorder := httptest.NewRecorder()
 	held.ServeHTTP(recorder, httptest.NewRequest(http.MethodDelete, "/v1/interests/ses_admin_removed", nil))
 	if recorder.Code != http.StatusNoContent {

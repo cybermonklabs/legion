@@ -183,8 +183,14 @@ func TestALookupOfARoleOfTheServiceGoesByWhatTheServiceSaysOfItsHolder(t *testin
 			if err := json.Unmarshal(answer.Body.Bytes(), &held); err != nil {
 				t.Fatal(err)
 			}
-			if held.Holder != sidesHolder || held.LastSeen == nil || *held.LastSeen != seen {
-				t.Errorf("the lookup answers %s, want %s, seen at %d", answer.Body, sidesHolder, seen)
+			// The holder and its state go by the service; its time goes by the listener's own one source,
+			// the holder's registration or known record, where it has one (resolveAtService).
+			want := rig.deps.sessions.LastSeenEntry(t.Context(), rig.deps.known, sidesHolder).UpdatedAt
+			if want == 0 || want == seen {
+				t.Fatalf("UNKNOWN: the listener knows the time %d of the holder, which cannot tell its own from the service's %d", want, seen)
+			}
+			if held.Holder != sidesHolder || held.LastSeen == nil || *held.LastSeen != want {
+				t.Errorf("the lookup answers %s, want %s, seen at %d", answer.Body, sidesHolder, want)
 			}
 		})
 	}

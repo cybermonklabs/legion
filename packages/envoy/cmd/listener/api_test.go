@@ -669,10 +669,6 @@ func TestRoleHolderStateIsNamedByEachRoutesAnswer(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("register holder: %v", err)
 			}
-			entry, err := sessions.Get("ses_holder")
-			if err != nil {
-				t.Fatalf("read holder last seen: %v", err)
-			}
 			if _, _, err := registry.SetRole("ses_holder", "test-machine", "reviewer", false); err != nil {
 				t.Fatalf("set holder: %v", err)
 			}
@@ -683,7 +679,8 @@ func TestRoleHolderStateIsNamedByEachRoutesAnswer(t *testing.T) {
 			lapsedRecorder := httptest.NewRecorder()
 			handler.ServeHTTP(lapsedRecorder, tc.request())
 			if tc.kept {
-				assertKept(t, client, lapsedRecorder, "holder_lapsed", "ses_holder", "gone", entry.UpdatedAt)
+				// These deps hold no known-session store, the one source of a stopped holder's time.
+				assertKept(t, client, lapsedRecorder, "holder_lapsed", "ses_holder", "gone", 0)
 			} else {
 				if lapsedRecorder.Code != http.StatusNotFound {
 					t.Fatalf("lapsed status = %d, want 404; body = %s", lapsedRecorder.Code, lapsedRecorder.Body.String())
@@ -693,12 +690,10 @@ func TestRoleHolderStateIsNamedByEachRoutesAnswer(t *testing.T) {
 				if err := json.NewDecoder(lapsedRecorder.Body).Decode(&lapsed); err != nil {
 					t.Fatalf("decode lapsed response: %v", err)
 				}
-				if lapsed.Error != fmt.Sprintf(
-					"role reviewer holder ses_holder lapsed; claim retained (last seen %d)",
-					entry.UpdatedAt,
-				) || lapsed.Reason != "holder_lapsed" || lapsed.Holder != "ses_holder" ||
+				if lapsed.Error != "role reviewer holder ses_holder lapsed; claim retained (last seen unavailable)" ||
+					lapsed.Reason != "holder_lapsed" || lapsed.Holder != "ses_holder" ||
 					lapsed.HolderState != "gone" ||
-					lapsed.LastSeen != entry.UpdatedAt || lapsed.ClaimReleased {
+					lapsed.LastSeen != 0 || lapsed.ClaimReleased {
 					t.Fatalf("lapsed response = %+v", lapsed)
 				}
 			}

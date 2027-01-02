@@ -361,6 +361,8 @@ func (w *filteredQueryWalk) step() {
 		if err := w.d.sessions.Delete(testwait.Context(w.t), sessionID); err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
 			w.t.Fatalf("remove %s's registration: %v", sessionID, err)
 		}
+		// The walk writes no known-session record, the one source of a stopped session's time.
+		delete(w.lastSeen, sessionID)
 	}
 }
 

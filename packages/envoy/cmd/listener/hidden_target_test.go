@@ -479,8 +479,10 @@ func TestACallerWhoMaySeeATargetPaysForNoReadOfAHiddenOne(t *testing.T) {
 	for _, id := range hiddenTargets {
 		sent := h.sendTo(t, h.insider, id)
 		if id == hiddenUnrecorded || id == hiddenUndecoded {
-			if sent.Code != http.StatusNotFound || !strings.Contains(sent.Body.String(), `"last_seen":`) {
-				t.Errorf("the send to %s by a token naming PRIV answers %d %s, want a 404 with the time it last registered", id, sent.Code, sent.Body.String())
+			// The session's known record is the one source of the time of a session that stopped, and
+			// it holds none for these two: the insider learns that the session is gone, and no time.
+			if sent.Code != http.StatusNotFound || strings.Contains(sent.Body.String(), `"last_seen":`) {
+				t.Errorf("the send to %s by a token naming PRIV answers %d %s, want a 404 with no time: its known record holds none", id, sent.Code, sent.Body.String())
 			}
 			continue
 		}
