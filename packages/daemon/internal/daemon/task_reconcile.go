@@ -293,7 +293,7 @@ func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHin
 	// Keep task notices before any close based on this snapshot queues a session end.
 	if snapshot.Project == q.work.dispatchProject {
 		if err := q.work.noticeTaskFinishes(ctx, snapshot); err != nil {
-			return err
+			return q.withUnstoredEvent(ctx, hint, events, err)
 		}
 	}
 	if !snapshot.PositionalPlan() {
@@ -301,6 +301,24 @@ func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHin
 		snapshot.Admission.BlockedBy = nil
 	}
 	return q.releaseBeforeResume(ctx, snapshot, q.reconcileSnapshot(ctx, hint, snapshot, events))
+}
+
+// withUnstoredEvent answers a reconcile that stops with err before it applies the notification
+// hint. Where Dispatch stores no event that hint names, the answer holds that too, as it does when
+// a later step of the reconcile fails (reconcileSnapshot), so a stop here hides no missing event.
+// The answer holds err in each case, so the intake gives the notification back and drops none.
+func (q *taskIssueQueue) withUnstoredEvent(ctx context.Context, hint intake.IssueHint, events *reconcileEvents, err error) error {
+	if hint.Event <= 0 || hint.Revision <= 0 || ctx.Err() != nil || q.work.dispatch == nil {
+		return err
+	}
+	_, found, readErr := events.read(ctx, hint.Issue, hint.Event)
+	switch {
+	case readErr != nil:
+		return errors.Join(err, readErr)
+	case !found:
+		return errors.Join(err, &intake.DispatchEventNotStoredError{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision})
+	}
+	return err
 }
 
 func (q *taskIssueQueue) workflowSnapshot(ctx context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
