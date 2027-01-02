@@ -8,6 +8,7 @@ import {
   skillSubagentsSchema,
   workflowSkillSessionsSchema,
 } from "../../../shared/skills";
+import { recordingText } from "../../sources/recording-file";
 import {
   type BoundParameters,
   type Recording,
@@ -1696,7 +1697,7 @@ if (binary) {
       const temporary = new URL(`${recordingFile.href}.${process.pid}.tmp`);
       await Bun.write(
         temporary,
-        `${JSON.stringify({ physical, groups: Object.fromEntries(recorded) }, null, 2)}\n`
+        recordingText(recordingFile, { physical, groups: Object.fromEntries(recorded) })
       );
       renameSync(temporary, recordingFile);
     });

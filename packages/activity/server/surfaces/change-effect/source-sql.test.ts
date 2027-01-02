@@ -1,4 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
+import { writeRecording } from "../../sources/recording-file";
 import {
   type BoundParameters,
   type Recording,
@@ -643,7 +644,7 @@ afterAll(async () => {
   if (passed !== registered) return;
   if (replay) replay.assertUsed();
   else if (process.env.ACTIVITY_RECORD_SYNTHETIC_SQL === "1") {
-    await Bun.write(recordingsFile, `${JSON.stringify(recorder.recordings(), null, 2)}\n`);
+    await writeRecording(recordingsFile, recorder.recordings());
   }
 });
 

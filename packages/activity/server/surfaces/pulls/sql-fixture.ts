@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import assert from "node:assert/strict";
+import { writeRecording } from "../../sources/recording-file";
 import { type Recording, recordSql, replaySql } from "../../sources/sql-workload";
 import type { SurfaceModule } from "../../surface-modules";
 import { pullsDetailSchema, pullsListSchema } from "./contract";
@@ -797,10 +798,7 @@ if (import.meta.main) {
     "Install tq and sign in to the transcript store, then run `bun server/surfaces/pulls/sql-fixture.ts` from packages/activity to re-record recorded-sql.json."
   );
   const recorded = await recordPullsSql((sql) => readClickHouse(tq, sql));
-  await Bun.write(
-    new URL("./recorded-sql.json", import.meta.url),
-    `${JSON.stringify(recorded, null, 2)}\n`
-  );
+  await writeRecording(new URL("./recorded-sql.json", import.meta.url), recorded);
   const count = Object.values(recorded).reduce((total, rows) => total + rows.length, 0);
   console.log(`${count} synthetic ClickHouse responses recorded for the Pulls refresh.`);
 }

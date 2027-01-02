@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { experimentMembershipQuery } from "./experiments";
 import { queries } from "./queries";
+import { writeRecording } from "./recording-file";
 import { type BoundParameters, type Recording, recordSql, replaySql } from "./sql-workload";
 import type { Param, Params } from "./store";
 
@@ -51,13 +52,7 @@ function readLocal(binary: string, sql: string, params: BoundParameters) {
 
 afterAll(async () => {
   if (recorder === undefined || process.env.ACTIVITY_RECORD_SYNTHETIC_SQL !== "1") return;
-  await Bun.write(recordingFile, `${JSON.stringify(recorder.recordings(), null, 2)}\n`);
-  const formatted = Bun.spawnSync(
-    ["bunx", "@biomejs/biome@2.5.15", "format", "--write", recordingFile.pathname],
-    { stdout: "pipe", stderr: "pipe" }
-  );
-  if (!formatted.success)
-    throw new Error(`Biome could not format the recording: ${formatted.stderr.toString()}`);
+  await writeRecording(recordingFile, recorder.recordings());
 });
 
 const text = (value: Param): string =>

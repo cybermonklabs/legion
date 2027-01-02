@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import assert from "node:assert/strict";
+import { writeRecording } from "../../sources/recording-file";
 import { type BoundParameters, recordSql } from "../../sources/sql-workload";
 import { createReader } from "../../sources/store";
 import { storeAnswer } from "../../sources/store.fixture";
@@ -1134,13 +1135,6 @@ if (import.meta.main) {
     },
   });
   const rows = recording.recordings();
-  const file = new URL("./recorded-sql.json", import.meta.url);
-  await Bun.write(file, `${JSON.stringify(rows, null, 2)}\n`);
-  const formatter = ["bunx", "@biomejs/biome@2.5.15", "format", "--write", file.pathname];
-  const formatted = Bun.spawnSync(formatter, {
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  assert(formatted.success, `Biome could not format the recording: ${formatted.stderr.toString()}`);
+  await writeRecording(new URL("./recorded-sql.json", import.meta.url), rows);
   console.log(`${rows.length} synthetic ClickHouse responses recorded for the Overview.`);
 }

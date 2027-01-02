@@ -1,4 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
+import { writeRecording } from "../../sources/recording-file";
 import {
   type BoundParameters,
   type Recording,
@@ -108,20 +109,7 @@ afterAll(async () => {
   if (passed !== registered) return;
   if (replay) replay.assertUsed();
   else if (process.env.ACTIVITY_RECORD_SYNTHETIC_SQL === "1") {
-    await Bun.write(recordingsFile, `${JSON.stringify(recorder.recordings(), null, 2)}\n`);
-    // The package's lint target checks this file with Biome, so the recording is written in its format.
-    const format = [
-      process.execPath,
-      "x",
-      "--no-install",
-      "biome",
-      "format",
-      "--write",
-      recordingsFile.pathname,
-    ];
-    const formatted = Bun.spawnSync(format, { stdout: "pipe", stderr: "pipe" });
-    if (!formatted.success)
-      throw new Error(`Biome could not format the recording: ${formatted.stderr.toString()}`);
+    await writeRecording(recordingsFile, recorder.recordings());
   }
 });
 

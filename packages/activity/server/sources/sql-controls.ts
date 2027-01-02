@@ -21,6 +21,7 @@ import {
 import { experimentMembershipQuery } from "./experiments";
 import { createSources } from "./index";
 import { queries } from "./queries";
+import { writeRecording } from "./recording-file";
 import { defaultSpanView, spanExperimentQuery } from "./spans";
 import {
   at,
@@ -2311,9 +2312,6 @@ if (import.meta.main) {
     `${rows.length} exact source requests: ClickHouse → reader → writer → Timeline and its summary`
   );
   if (process.env.ACTIVITY_RECORD_SYNTHETIC_SQL === "1") {
-    await Bun.write(
-      new URL("./testdata/recorded-sql.json", import.meta.url),
-      `${JSON.stringify(rows, null, 2)}\n`
-    );
+    await writeRecording(new URL("./testdata/recorded-sql.json", import.meta.url), rows);
   }
 }

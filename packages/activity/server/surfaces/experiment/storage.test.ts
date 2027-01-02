@@ -17,6 +17,7 @@ import {
   writeSurfaces,
 } from "../../model/surface-steps";
 import { cutHostsSql } from "../../sources/cut-guard";
+import { writeRecording } from "../../sources/recording-file";
 import { withReplicaScope } from "../../sources/replica";
 import {
   type BoundParameters,
@@ -239,16 +240,7 @@ async function changesFixture() {
   });
   return {
     read: recording.read,
-    done: async () => {
-      await Bun.write(file, `${JSON.stringify(recording.recordings(), null, 2)}\n`);
-      const formatted = Bun.spawnSync(
-        ["bunx", "@biomejs/biome@2.5.15", "format", "--write", file.pathname],
-        { stdout: "pipe", stderr: "pipe" }
-      );
-      if (!formatted.success) {
-        throw new Error(`Biome could not format the recording: ${formatted.stderr.toString()}`);
-      }
-    },
+    done: () => writeRecording(file, recording.recordings()),
   };
 }
 

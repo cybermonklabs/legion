@@ -26,6 +26,9 @@ _WARMING_TESTS = [
 
 _SOURCE_NAMES_TESTS = ["scripts/source-names.test.ts"]
 
+# Its rows run Biome with the repository's configuration over the recordings that the recorders write.
+_RECORDING_TESTS = ["server/sources/recording-file.test.ts"]
+
 _TEST_PATTERNS = [
     "**/*.test.ts",
     "**/*.test.tsx",
@@ -81,7 +84,8 @@ _COLLIDING_SURFACE_LANES = [
 _TESTS = glob(
     _TEST_PATTERNS,
     allow_empty = True,
-    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _SURFACE_TEST_FILES + _SOURCE_NAMES_TESTS,
+    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _SURFACE_TEST_FILES + _SOURCE_NAMES_TESTS +
+              _RECORDING_TESTS,
 )
 
 _UNASSIGNED_SURFACE_TESTS = [
@@ -164,6 +168,14 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_recordings",
+    size = "small",
+    srcs = _RECORDING_TESTS,
+    data = _TEST_DATA + ["//:biome_config"],
+    tools = ["node"],
+)
+
+bun_test(
     name = "bun_test_source_names",
     size = "small",
     srcs = _SOURCE_NAMES_TESTS,
@@ -199,14 +211,18 @@ bun_script_test(
     tools = ["node"],
 )
 
-# Biome checks every file of the package with the repository's biome.json, as scripts/conflicts does.
+# Biome checks the files of the package that it can read (it skips Markdown, shell, Python and other files it has no
+# parser for), with the repository's biome.json, as scripts/conflicts does. Its data holds the workspace packages
+# that the package imports, because its type-aware rules read them. The command names the installed package and
+# installs nothing: `bun x biome` can run an unrelated npm package named `biome`, which exits 0 without a check.
 bun_script_test(
     name = "lint",
     size = "small",
     command = [
         "bun",
         "x",
-        "biome",
+        "--no-install",
+        "@biomejs/biome",
         "check",
         "--error-on-warnings",
         "--diagnostic-level=warn",
@@ -221,7 +237,7 @@ bun_script_test(
             "preview/**",
             "web/dist/**",
         ],
-    ) + ["//:biome_config"],
+    ) + ["//:biome_config"] + [label for label in _CONFIG if label.startswith("//")],
     directory = "",
     tools = ["node"],
 )
