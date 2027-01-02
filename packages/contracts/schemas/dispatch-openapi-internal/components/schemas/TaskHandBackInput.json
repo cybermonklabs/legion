@@ -1,0 +1,26 @@
+{
+  "properties": {
+    "attempt": {
+      "description": "The attempt that the team holds.",
+      "type": "string"
+    },
+    "binding_id": {
+      "description": "The binding of that launch.",
+      "type": "string"
+    },
+    "launch": {
+      "description": "The number of the one launch that the team reserved.",
+      "format": "int64",
+      "type": "integer"
+    },
+    "release_id": {
+      "description": "The id of the release, which a repeat names again.",
+      "type": "string"
+    },
+    "team_run": {
+      "description": "The run of the team that holds the task.",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

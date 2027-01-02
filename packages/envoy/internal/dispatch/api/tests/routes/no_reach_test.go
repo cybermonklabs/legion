@@ -34,6 +34,7 @@ const (
 	workflowWaitDeclarationRoute     = "PUT /api/v2/issues/{key}/workflow/waits/{id}"
 	workflowWaitAcknowledgementRoute = workflowWaitDeclarationRoute + "/acknowledgement"
 	internalWaitDeclarationRoute     = "PUT /api/internal/issues/{key}/waits/{id}"
+	internalWaitEndRoute             = "POST /api/internal/issues/{key}/waits/{id}/end"
 )
 
 // TestTheStoreAddsNoReachAndNoReadChangesShape is this child's negative control. The node and
@@ -130,7 +131,7 @@ func probeEachRouteAcrossProjects(t *testing.T, table []core.ApiRouteForTest) {
 		probeMilestoneAcrossProjects(t, handler, owned)
 	})
 	reasoning := reasoningCrossProject(owned)
-	waitProbes := map[string]bool{workflowWaitDeclarationRoute: true, workflowWaitAcknowledgementRoute: true, internalWaitDeclarationRoute: true}
+	waitProbes := map[string]bool{workflowWaitDeclarationRoute: true, workflowWaitAcknowledgementRoute: true, internalWaitDeclarationRoute: true, internalWaitEndRoute: true}
 	var probed []string
 	refusals := map[string]string{}
 	for _, route := range core.RoutesAndEntries(table) {
@@ -356,7 +357,7 @@ func (wait crossProjectWait) Probe(t *testing.T, table []core.ApiRouteForTest, r
 		asked := testserver.AtPublicAddress(t, table, route, target, body)
 		return testserver.PeopleRequest(t, wait.tour, asked.Method, asked.Target, wait.otherArchitect, asked.Body)
 	}
-	acknowledging := name == workflowWaitAcknowledgementRoute
+	acknowledging := name == workflowWaitAcknowledgementRoute || name == internalWaitEndRoute
 	absentAsk := wait.declaration
 	absentAsk.AskID = uuid.NewString()
 	var body, absentBody any = wait.declaration, absentAsk
@@ -516,6 +517,7 @@ func crossProjectPath(t *testing.T, route core.ApiRouteForTest, owned crossProje
 		{"/issues/{key}/plans/{id}", "{id}", owned.plan},
 		{"/issues/{key}/workflow/waits/{id}", "{id}", owned.wait.id},
 		{"/issues/{key}/waits/{id}", "{id}", owned.wait.id},
+		{"/issues/{key}/waits/{id}/end", "{id}", owned.wait.id},
 		{"/projects/{key}/architecture-sources/{owner}/{repo}", "{owner}/{repo}", owned.architectureSource},
 		{"/projects/{key}/spec-sources/{owner}/{repo}", "{owner}/{repo}", owned.specSource},
 		{"/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",

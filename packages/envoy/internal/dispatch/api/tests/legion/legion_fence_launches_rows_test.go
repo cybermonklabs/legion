@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -115,6 +116,9 @@ func fenceLaunchRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWr
 		{route: "PUT " + launch, before: begin, request: bindStep, admitted: leaves(&step, `session = 'ses-a-deposed-implementer' and not retired`)},
 		{route: "PUT " + launch, also: "a launch that no durable report is bound to", before: begin, request: bindStepWithoutReports,
 			admitted: leaves(&step, `session = 'ses-a-deposed-implementer' and not retired`)},
+		{route: "POST /api/internal/issues/{key}/runs/{run}/launches/{number}/end", before: bound, request: func(t *testing.T) *http.Request {
+			return rig.daemonWrite(t, http.MethodPost, core.InternalPrefix+"/issues/"+issue+"/runs/"+step+"/launches/1/end", 2, report.LaunchStop{State: report.LaunchRetired})
+		}},
 		{route: "DELETE " + launch, before: bound, request: endStep(""), admitted: leaves(&step, `retired`)},
 		{route: "DELETE " + launch, also: "a cancel", before: bound, request: endStep("?cancel=true"), admitted: leaves(&step, `retired`)},
 		{route: "DELETE " + launch, also: "a downgrade's retirement", before: bound, request: endStep("?downgrade=true"), admitted: leaves(&step, `retired`)},
