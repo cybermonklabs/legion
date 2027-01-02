@@ -22,23 +22,24 @@ const (
 	IncludeIntervals = "intervals"
 	// IncludeCompactions asks the session reader for the session's compactions.
 	IncludeCompactions = "compactions"
-	// IncludeMessages asks the session reader for the session's transcript.
-	IncludeMessages = "messages"
+	// IncludeTranscript asks the session reader for the session's transcript, which is the only
+	// part that holds content.
+	IncludeTranscript = "transcript"
 )
 
 // SessionDetail is the activity of one session inside the window: who it is, the issues of the
-// viewer's scope it is tied to, its agents, the time it spent, and the parts the request asked
-// for. A part the request did not ask for is null; a part the store cannot give is an empty list
-// beside an Unknown of the same name. Sessions of the store that the viewer reaches through no
-// issue of a scope it reads are refused, never answered in part.
+// viewer's scope it is tied to, the sessions below it, the time it spent, and the parts the
+// request asked for. A part the request did not ask for is null; a part the store cannot give is
+// an empty list beside an Unknown of the same name. A session that the viewer reaches through no
+// issue of a scope it reads is refused, never answered in part.
 type SessionDetail struct {
 	Host               string              `json:"host"`
 	SessionID          string              `json:"session_id"`
-	ParentSessionID    *string             `json:"parent_session_id"`
-	RootSessionID      string              `json:"root_session_id"`
+	ParentSession      *string             `json:"parent_session"`
+	Role               *string             `json:"role"`
 	WorkerRole         string              `json:"worker_role"`
 	Title              *string             `json:"title"`
-	StartedAt          time.Time           `json:"started_at"`
+	StartedAt          *time.Time          `json:"started_at"`
 	EndedAt            *time.Time          `json:"ended_at"`
 	Issues             []string            `json:"issues" nullable:"false"`
 	Window             activity.Window     `json:"window"`
@@ -54,8 +55,9 @@ type SessionDetail struct {
 	ToolCallsUnknown   *activity.Unknown   `json:"tool_calls_unknown"`
 	Intervals          []SessionInterval   `json:"intervals"`
 	IntervalsUnknown   *activity.Unknown   `json:"intervals_unknown"`
-	Messages           []SessionMessage    `json:"messages"`
-	MessagesUnknown    *activity.Unknown   `json:"messages_unknown"`
+	Transcript         []SessionEntry      `json:"transcript"`
+	TranscriptUnknown  *activity.Unknown   `json:"transcript_unknown"`
+	TranscriptNext     *TranscriptCursor   `json:"transcript_next"`
 	Skills             []SessionSkillRead  `json:"skills"`
 	SkillsUnknown      *activity.Unknown   `json:"skills_unknown"`
 	Telemetry          activity.Telemetry  `json:"telemetry"`
@@ -68,63 +70,72 @@ type SessionParts = activity.TimelineParts
 
 // SessionAgent is one session of the tree below this one inside the window: its identity, the
 // role it worked in, when it ran, and how many compactions it recorded. A page draws one lane for
-// each of them under their agent.
+// each of them under their agent. A session that no issue of the viewer's scope ties carries its
+// identity alone, with no title.
 type SessionAgent struct {
 	Host        string     `json:"host"`
 	SessionID   string     `json:"session_id"`
-	WorkerRole  string     `json:"worker_role"`
+	Role        *string    `json:"role"`
 	Title       *string    `json:"title"`
-	StartedAt   time.Time  `json:"started_at"`
+	StartedAt   *time.Time `json:"started_at"`
 	EndedAt     *time.Time `json:"ended_at"`
 	Compactions int        `json:"compactions"`
 }
 
-// SessionEvent is one moment of the session inside the window: a compaction, with the kind the
-// store recorded for it.
+// SessionEvent is one moment of the session inside the window: a compaction, with the identity
+// the store's records give it.
 type SessionEvent struct {
-	At   time.Time `json:"at"`
-	Kind string    `json:"kind"`
+	ID string    `json:"id"`
+	At time.Time `json:"at"`
 }
 
 // SessionToolCall is one tool call of the session that touched the window: which tool, the class
-// the pipeline puts it in, when it ran, whether it ended in an error, and the skill it read where
-// the call names a skill file. EndedAt is null for a call the store has seen no end of.
+// the store puts it in, when it ran, whether it ended in an error and how it exited, and the
+// skills it read. EndedAt is null for a call the store has seen no end of. It carries no
+// argument and no result text.
 type SessionToolCall struct {
-	CallID    string     `json:"call_id"`
-	ToolName  string     `json:"tool_name"`
-	ToolClass string     `json:"tool_class"`
-	StartedAt time.Time  `json:"started_at"`
-	EndedAt   *time.Time `json:"ended_at"`
-	IsError   *bool      `json:"is_error"`
-	SkillName *string    `json:"skill_name"`
+	CallID     string      `json:"call_id"`
+	Host       string      `json:"host"`
+	SessionID  string      `json:"session_id"`
+	Tool       *string     `json:"tool"`
+	Class      string      `json:"class"`
+	StartedAt  *time.Time  `json:"started_at"`
+	EndedAt    *time.Time  `json:"ended_at"`
+	IsError    *bool       `json:"is_error"`
+	ExitCode   *int32      `json:"exit_code"`
+	IsAsync    *bool       `json:"is_async"`
+	SkillLoads []SkillLoad `json:"skill_loads" nullable:"false"`
 }
 
-// SessionInterval is one half-open period of the session inside the window in one state of the
-// store's classifier, with the label the classifier gives it.
+// SessionInterval is one period of the session inside the window in one state of the store's
+// classifier, with the kind of wait it was and the calls it waited on. Only an interval that the
+// classifier counts is in the answer, and the time by activity sums exactly these.
 type SessionInterval struct {
-	From  time.Time `json:"from"`
-	To    time.Time `json:"to"`
-	State string    `json:"state"`
-	Label string    `json:"label"`
+	From        time.Time    `json:"from"`
+	To          time.Time    `json:"to"`
+	State       string       `json:"state"`
+	WaitKind    string       `json:"wait_kind"`
+	WaitTargets []WaitTarget `json:"wait_targets" nullable:"false"`
 }
 
-// SessionMessage is one message of the session's transcript inside the window: its place in the
-// session, when it was written, who wrote it, its kind, its text and the tool call it answers.
-// It is the only part of the answer that holds message content, and the only part a refusal of
-// the store's message view takes away.
-type SessionMessage struct {
-	Seq        uint64    `json:"seq"`
-	At         time.Time `json:"at"`
-	Role       string    `json:"role"`
-	Kind       string    `json:"kind"`
-	Text       string    `json:"text"`
-	ToolCallID *string   `json:"tool_call_id"`
+// SessionEntry is one entry of the session's transcript inside the window: a message or a tool
+// call as the page shows it, with the identity the store computes for it, when it happened, its
+// kind and its text. It is the only part of the answer that holds content, and the only part
+// that a refusal of the store's transcript view takes away.
+type SessionEntry struct {
+	EntryID string    `json:"entry_id"`
+	Source  string    `json:"source"`
+	At      time.Time `json:"at"`
+	Kind    string    `json:"kind"`
+	Text    string    `json:"text"`
 }
 
-// SessionSkillRead is one skill the session read inside the window: the skill's name, when the
-// call that read it started, and the session that read it, which is this session or one below it.
+// SessionSkillRead is one skill that the session or a session below it read inside the window:
+// the skill's name, the way the call reached it, when the call started, and the session that
+// made the call.
 type SessionSkillRead struct {
-	SkillName string    `json:"skill_name"`
+	Name      string    `json:"name"`
+	Method    string    `json:"method"`
 	At        time.Time `json:"at"`
 	Host      string    `json:"host"`
 	SessionID string    `json:"session_id"`
