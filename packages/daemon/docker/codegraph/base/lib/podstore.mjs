@@ -177,6 +177,21 @@ export async function holdReadBases(root, repo, repositoryId, container) {
   return release;
 }
 
+// Deletes the stored base of generation in repoDir unless a reader record reads it, under the repository's store lock
+// (lockPath, storeLockPath's), which gc and refreshReader hold while they read and change the records, so no refresh
+// moves a record between the read and the delete (PRCReview at 7225c75f). Returns whether it deleted the base.
+export async function removeUnreadBase(lockPath, repoDir, generation) {
+  return withLockFile(
+    lockPath,
+    () => {
+      if (isRead(repoDir, generation)) return false;
+      removeTree(path.join(basesDir(repoDir), generation));
+      return true;
+    },
+    { waitSeconds: STORE_LOCK_WAIT_SECONDS }
+  );
+}
+
 // Deletes the records, under every engine of the repository, of the containers in indexDir other than keep: prepare
 // published an index there that replaced them, or a prepare died before it published them.
 export function forgetReadersIn(root, repo, repositoryId, indexDir, keep = null) {

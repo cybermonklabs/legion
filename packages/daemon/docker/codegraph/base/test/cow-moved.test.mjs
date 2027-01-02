@@ -20,7 +20,7 @@ import {
 import { ENGINE, HISTORY, ID, publish, REPO } from "./flow-helpers.mjs";
 import { checkoutAt, FAKE_CLI, repo, run, tmpdir } from "./helpers.mjs";
 import { REAL } from "./mutant.mjs";
-import { seedDirect } from "./store-helpers.mjs";
+import { seedDirect, start } from "./store-helpers.mjs";
 import { launcherImage } from "./stub-argv/rows.mjs";
 
 // A checkout prepared in path mode from the first commit's base, with a newer base in the store, so only its record
@@ -80,7 +80,7 @@ test("a codegraph read in the moved checkout rewrites its record, so gc keeps th
   );
   assert.equal(
     fs.readFileSync(path.join(moved, ".codegraph", "base-reader"), "utf8"),
-    `${path.join(moved, ".codegraph")}\n`
+    `${path.join(moved, ".codegraph")}\n${JSON.stringify({ repo: REPO, repositoryId: ID })}\n`
   );
   expireReaders(e);
   await collectRepository(e.CODEGRAPH_BASES_STORE, REPO, ID);
@@ -106,4 +106,52 @@ test("with no read in the moved checkout past the grace period, gc deletes the b
   assert.match(fixed.out, /CodeGraph base: ready for /);
   assert.equal(query(moved).code, 0, "the index reads again");
   assert.equal(readerRecords(e, ENGINE, ID).length, 1, "the new index's record, and no other");
+});
+
+// A first publish killed right after its pointer rename leaves a pointer that reads its base, with its reader record
+// and no receipt. Its base-reader file is written before the pointer moves in, so a read after the move still rewrites
+// the record (PRCReview at 7225c75f).
+test("a read in a moved checkout whose first publish was killed after its pointer rename rewrites its record", async () => {
+  const e = pathEnv();
+  const { dir, commits } = repo(HISTORY);
+  assert.equal(publish(e, dir, commits[0]).code, 0);
+  const checkout = checkoutAt(dir, commits[3]);
+  const index = path.join(checkout, ".codegraph");
+  const preload = path.join(tmpdir("cgb-kill."), "kill-after-pointer.cjs");
+  fs.writeFileSync(
+    preload,
+    `const fs = require("node:fs");
+const rename = fs.renameSync;
+fs.renameSync = (from, to) => {
+  rename(from, to);
+  if (to === ${JSON.stringify(path.join(index, "codegraph.db"))}) process.kill(process.pid, "SIGKILL");
+};
+`
+  );
+  const stopped = await start(["prepare", checkout], {
+    ...e,
+    NODE_OPTIONS: `--require="${preload}"`,
+  }).done;
+  assert.equal(stopped.signal, "SIGKILL", stopped.stdout + stopped.stderr);
+  assert.ok(
+    !fs.existsSync(path.join(index, "base-receipt.json")),
+    "CONTROL: the kill came before the receipt"
+  );
+  assert.equal(query(checkout).code, 0, "CONTROL: the pointer reads its base");
+  const newer = publish(e, dir, commits[1]);
+  assert.equal(newer.code, 0, newer.stderr);
+  await seedDirect(e, newer.json.generation, e.CODEGRAPH_BASES_STORE);
+  const moved = path.join(tmpdir("cgb-moved."), "checkout");
+  fs.renameSync(checkout, moved);
+  const read = codegraph(e)(["query", moved], moved);
+  assert.equal(read.code, 0, read.out);
+  const records = readerRecords(e, ENGINE, ID).map((r) => r.container.startsWith(`${moved}/`));
+  expireReaders(e);
+  await collectRepository(e.CODEGRAPH_BASES_STORE, REPO, ID);
+  const after = query(moved);
+  assert.equal(
+    after.code,
+    0,
+    `records at the new path: ${JSON.stringify(records)}; query: ${after.out.trim()}`
+  );
 });

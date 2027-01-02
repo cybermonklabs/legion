@@ -11,39 +11,52 @@ import { pointedContainer } from "./pointer.mjs";
 // In an index directory with a reader record: the directory's path when its record was last written.
 export const READER_FILE = "base-reader";
 
-// Writes the base-reader file of an index directory whose container a reader record keeps (kept): its path; else no
-// file, so the launcher runs no refresh there.
-export function markReader(indexDir, kept) {
+// Writes the base-reader file of an index directory whose container a reader record keeps (repository, the checkout's
+// { repo, repositoryId }): its path on the first line, which the launcher compares, and the repository on the second,
+// which the refresh reads when no receipt is there (a prepare killed between the pointer and receipt renames of its
+// first publish). With no repository, no file, so the launcher runs no refresh there.
+export function markReader(indexDir, repository) {
   const file = path.join(indexDir, READER_FILE);
-  if (!kept) {
+  if (!repository) {
     fs.rmSync(file, { force: true });
     return;
   }
   const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${indexDir}\n`);
+  const { repo, repositoryId } = repository;
+  fs.writeFileSync(tmp, `${indexDir}\n${JSON.stringify({ repo, repositoryId })}\n`);
   fs.renameSync(tmp, file);
 }
 
+// The checkout's repository for the index in indexDir: its receipt's, else the one its base-reader file names.
+function repositoryOf(indexDir) {
+  try {
+    const { repo, repositoryId } = JSON.parse(
+      fs.readFileSync(path.join(indexDir, "base-receipt.json"), "utf8")
+    );
+    if (repo) return { repo, repositoryId };
+  } catch {}
+  const [, line] = fs.readFileSync(path.join(indexDir, READER_FILE), "utf8").split("\n");
+  return JSON.parse(line);
+}
+
 // codegraph-base reader <index directory>: rewrites the reader records of the container that the directory's pointer
-// names at the directory's current path, then its base-reader file. The receipt gives only the repository: the base is
-// the one the container's own record names (podstore's refreshReader). Exits 0 whatever happens, since the read that
-// runs it must go on.
+// names at the directory's current path, then its base-reader file. The base is the one the container's own record
+// names (podstore's refreshReader), never the receipt's. Exits 0 whatever happens, since the read that runs it must go
+// on.
 export async function main(args, env = process.env) {
   const indexDir = path.resolve(args[0] ?? ".");
   try {
-    const receipt = JSON.parse(fs.readFileSync(path.join(indexDir, "base-receipt.json"), "utf8"));
+    const repository = repositoryOf(indexDir);
     const name = pointedContainer(path.join(indexDir, "codegraph.db"));
-    markReader(
-      indexDir,
-      name
-        ? await refreshReader(
-            storeRoot(env),
-            receipt.repo,
-            receipt.repositoryId,
-            path.join(indexDir, name)
-          )
-        : false
-    );
+    const kept = name
+      ? await refreshReader(
+          storeRoot(env),
+          repository.repo,
+          repository.repositoryId,
+          path.join(indexDir, name)
+        )
+      : false;
+    markReader(indexDir, kept ? repository : null);
   } catch (error) {
     process.stderr.write(`codegraph-base reader: ${error.message}\n`);
   }

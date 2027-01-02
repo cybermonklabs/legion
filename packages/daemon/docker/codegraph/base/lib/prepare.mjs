@@ -33,8 +33,10 @@ import {
   holdReadBases,
   recordReader,
   removeTree,
+  removeUnreadBase,
   repositoryDir,
   storedBases,
+  storeLockPath,
   storeRoot,
   withLock,
 } from "./podstore.mjs";
@@ -382,7 +384,10 @@ async function download({ backend, bucket, repo, engineHash, entry, repoDir }) {
     if (raw.size !== entry.raw.size || raw.sha256 !== entry.raw.sha256)
       throw new Outcome("refused", { reason: "raw-digest" });
     fs.chmodSync(db, 0o400);
-    fs.writeFileSync(path.join(staging, "entry.json"), JSON.stringify({ entry, bucket }));
+    fs.writeFileSync(
+      path.join(staging, "entry.json"),
+      JSON.stringify({ entry, bucket, identity: { ...fileIdentity(db), sha256: raw.sha256 } })
+    );
     for (const name of ["codegraph.db", "manifest.json", "entry.json"])
       fsyncPath(path.join(staging, name));
     fsyncPath(staging);
@@ -393,16 +398,28 @@ async function download({ backend, bucket, repo, engineHash, entry, repoDir }) {
       // the other bucket, which is down). Shared-page checkouts read that database by its path (base_ref "path") and
       // hard links share its inode, so it is never removed here: a database with this raw size and digest is the same
       // base, and only its records change, the record last; any other database stays and the candidate is refused.
-      let held = null;
+      let record = null;
       try {
-        held = JSON.parse(fs.readFileSync(path.join(final, "entry.json"), "utf8")).entry?.raw;
+        record = JSON.parse(fs.readFileSync(path.join(final, "entry.json"), "utf8"));
       } catch {}
+      const held = record?.entry?.raw;
       if (
         held?.size !== entry.raw.size ||
         held?.sha256 !== entry.raw.sha256 ||
         fs.statSync(finalDb).size !== entry.raw.size
       )
         throw new Outcome("refused", { reason: "generation-conflict" });
+      // The new record keeps the stored database's identity only while the database is still that file; else the next
+      // shared-page install hashes it again (identityMatches).
+      fs.writeFileSync(
+        path.join(staging, "entry.json"),
+        JSON.stringify({
+          entry,
+          bucket,
+          ...(identityMatches(finalDb, record?.identity) ? { identity: record.identity } : {}),
+        })
+      );
+      fsyncPath(path.join(staging, "entry.json"));
       await pausePoint("before-install-rename");
       for (const name of ["manifest.json", "entry.json"]) {
         fs.renameSync(path.join(staging, name), path.join(final, name));
@@ -593,6 +610,10 @@ async function publishIndex(staging, indexDir, env) {
   await pausePoint("publish", env);
   // The replaced index's base stays held until the pointer is final: a rollback puts its pointer back, and gc drops the
   // record of a container that no pointer names (PRCReview at 633fb11b).
+  // A path-mode index gets its base-reader file before its pointer moves in, so a prepare killed between the pointer
+  // and receipt renames still leaves the launcher a file to refresh the record from after a move (PRCReview at
+  // 7225c75f). A rollback leaves it naming a record the refresh does not find, which removes it.
+  if (pathMode(receipt)) markReader(indexDir, receipt);
   const previous = pointedContainer(target);
   const releasePrevious = previous
     ? await holdReadBases(
@@ -653,7 +674,7 @@ async function switchIndex(staging, indexDir, env, { db, target, receiptPath, re
     indexDir,
     current && path.join(indexDir, current)
   );
-  markReader(indexDir, receipt.mode === "cow" && receipt.baseRef === "path");
+  markReader(indexDir, pathMode(receipt) ? receipt : null);
 }
 
 // Runs stock sync on the staged index directory name (CODEGRAPH_DIR), with the shared-page layer preloaded where it is
@@ -708,6 +729,52 @@ async function staged(indexDir, env, fill) {
   }
 }
 
+// The identity of a verified database file: device, inode, size and modification time in nanoseconds, as decimal
+// strings. Its ctime is left out, since a hard link (link mode) changes it.
+function fileIdentity(file) {
+  const s = fs.lstatSync(file, { bigint: true });
+  return {
+    dev: String(s.dev),
+    ino: String(s.ino),
+    size: String(s.size),
+    mtimeNs: String(s.mtimeNs),
+  };
+}
+
+// The identity that the store's record of the base in dir holds, or null.
+function storedIdentity(dir) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(dir, "entry.json"), "utf8")).identity ?? null;
+  } catch {
+    return null;
+  }
+}
+
+// Whether file is still the file whose identity the store recorded when its download verified its raw digest, and that
+// digest is sha256 (when given): a record whose digest changed since stands for no verified bytes.
+function identityMatches(file, identity, sha256 = identity?.sha256) {
+  if (!identity || identity.sha256 !== sha256) return false;
+  try {
+    const now = fileIdentity(file);
+    return ["dev", "ino", "size", "mtimeNs"].every((k) => now[k] === identity[k]);
+  } catch {
+    return false;
+  }
+}
+
+// Whether a receipt is of a shared-page index that names its base by the store's path, which a reader record keeps.
+function pathMode(receipt) {
+  return receipt?.mode === "cow" && receipt.baseRef === "path";
+}
+
+// Refuses a stored base whose bytes are not the candidate's raw database (raw-digest) and deletes it, unless a
+// path-mode checkout still reads it by its reader record: that index keeps working, and gc deletes the base once no
+// record reads it (PRCReview at 7225c75f).
+async function refuseRawDigest(storeLock, repoDir, generation) {
+  await removeUnreadBase(storeLock, repoDir, generation);
+  throw new Outcome("refused", { reason: "raw-digest" });
+}
+
 // Whether file has raw's size and SHA-256 (R14), read in chunks.
 function rawMatches(file, raw) {
   if (fs.statSync(file).size !== raw.size) return false;
@@ -758,7 +825,7 @@ function checkCounts(check) {
 // sync runs again; when the check fails again, { fallback, forced } sends prepare to the full copy with those files
 // forced. Otherwise { receipt }.
 async function cowInstall(
-  { generation, where, raw, env, t, root, indexDir, repoDir, d, finish },
+  { generation, where, raw, env, t, root, indexDir, repoDir, storeLock, d, finish },
   staging,
   name
 ) {
@@ -771,12 +838,17 @@ async function cowInstall(
   let engine;
   let attached;
   let aligned;
-  // R14 before the store's base serves the checkout: a base whose bytes changed at the same size is refused (raw-digest)
-  // and deleted, as copyInstall refuses its copy. Cow mode reads it in place, so it reads the base once, for SHA-256.
-  if (!rawMatches(where.db, raw)) {
-    removeTree(where.dir);
-    throw new Outcome("refused", { reason: "raw-digest" });
-  }
+  // R14 before the store's base serves the checkout: its download verified its raw digest and recorded the database
+  // file's identity (fileIdentity) with that digest. While the file keeps that identity and the record that digest, it
+  // is those bytes; otherwise it is read once for SHA-256, and a base whose bytes changed at the same size is refused
+  // (raw-digest), as copyInstall refuses its copy. A same-size change with its mtime put back takes a deliberate
+  // utimensat by a process of the store's owner, which can as well write the container's pages or the engine, so a hash
+  // at attach would not stop it; every accidental write changes the mtime.
+  if (
+    !identityMatches(where.db, storedIdentity(where.dir), raw.sha256) &&
+    !rawMatches(where.db, raw)
+  )
+    await refuseRawDigest(storeLock, repoDir, generation);
   try {
     engine = loadEngine(engineRoot(env), env);
     attached = await t.step("install", () => cowAttach(db, where.db, env));
@@ -829,17 +901,15 @@ async function cowInstall(
 // invalidated, and synced. After a fallback the receipt holds the content check of the copy; a copy that fails it is an
 // error, never a ready index, since no later step re-indexes the files it names.
 async function copyInstall(
-  { where, raw, env, t, root, d, forced, fallback, finish },
+  { generation, where, raw, env, t, root, repoDir, storeLock, d, forced, fallback, finish },
   staging,
   name
 ) {
   const db = path.join(staging, "codegraph.db");
-  const aligned = await t.step("install", () => {
+  const aligned = await t.step("install", async () => {
     const copied = copyDigest(where.db, db);
-    if (copied.size !== raw.size || copied.sha256 !== raw.sha256) {
-      removeTree(where.dir);
-      throw new Outcome("refused", { reason: "raw-digest" });
-    }
+    if (copied.size !== raw.size || copied.sha256 !== raw.sha256)
+      await refuseRawDigest(storeLock, repoDir, generation);
     fs.chmodSync(db, 0o644);
     return alignStats({ db, root, differences: d, forced });
   });
@@ -1022,6 +1092,7 @@ export async function prepare(dir, env = process.env) {
               root: where.root,
               indexDir: where.indexDir,
               repoDir,
+              storeLock: storeLockPath(root, where.repo, where.repositoryId),
               finish: (fields) => {
                 Object.assign(receipt, {
                   state: "ready",
