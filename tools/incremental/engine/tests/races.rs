@@ -411,7 +411,8 @@ fn a_unit_that_began_while_the_engine_wrote_ran_beside_that() {
             changed_at: Default::default(),
         };
         let raced = races.ends("a", &own, std::iter::empty(), |path| std::path::Path::new("/project").join(path));
-        let other = Raced { unit: "a".to_owned(), other: "b".to_owned(), path: "/project/r/x".into() };
+        let other =
+            Raced { unit: "a".to_owned(), other: "b".to_owned(), path: "/project/r/x".into(), broke_off: false };
         assert_eq!(raced, (when == "within").then_some(other).into_iter().collect::<Vec<_>>(), "{when}");
     }
 }
