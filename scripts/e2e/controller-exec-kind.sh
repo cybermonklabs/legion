@@ -98,3 +98,23 @@ k exec controller -- timeout 15 sh -ec '
   exit 1
 '
 note 'SIGTERM cancelled the active stream and returned exit status 143'
+
+k run controller-no-token --env=LEGION_PROJECT=example --image="$kind_busybox" --restart=Never --overrides='{"spec":{"serviceAccountName":"controller","automountServiceAccountToken":false}}' --command -- sleep 600
+k wait --for=condition=Ready pod/controller-no-token --timeout=180s
+k cp "$work/legion" controller-no-token:/tmp/legion
+if refusal=$(k exec controller-no-token -- /tmp/legion controller exec --namespace legion --pod issue --container issue -- true 2>&1); then
+  fail 'Legion exec succeeded without the controller ServiceAccount token'
+fi
+[[ $refusal == *"load the pod's Kubernetes credentials"* && $refusal == *'/serviceaccount/token'* ]] || fail "$refusal"
+note "missing-token control: $refusal"
+
+k delete validatingadmissionpolicybinding legion-controller-example-exec
+for ((attempt = 0; attempt < 30; attempt++)); do
+  if output=$(k --request-timeout=2s --as="$controller_user" exec foreign -c foreign -- echo without-admission 2>&1); then
+    [ "$output" = without-admission ] || fail "unexpected command output: $output"
+    note 'the same Kubernetes identity could exec into the foreign pod after the admission binding was removed'
+    break
+  fi
+  sleep 0.2
+done
+[ "$attempt" -lt 30 ] || fail "foreign exec stayed forbidden without the admission binding: $output"
