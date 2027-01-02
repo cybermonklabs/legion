@@ -47,7 +47,7 @@ export function dispatch_request_approval() {
       summary: z
         .string({ min: 1 })
         .describe(
-          `Say what the person is approving in one to three sentences. Request approval after ${HUMAN_AGREED_TO_DOCUMENT}. After an earlier approval, give one sentence on what changed. The card shows the earlier approval and its diff.`
+          `Say what the person is approving, in at most 1,000 characters (UTF-16 code units). Request approval after ${HUMAN_AGREED_TO_DOCUMENT}. After an earlier approval, name each requirement or check that this version weakens, moves or removes since the approved version, and what the person loses by it, in a few words each; link a comment or document for the detail. The card shows the earlier approval and its diff.`
         ),
       include_verification: z
         .boolean()
