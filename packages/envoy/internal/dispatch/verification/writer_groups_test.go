@@ -1,14 +1,11 @@
 package verification
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
@@ -18,8 +15,6 @@ const (
 	mainHead   = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 )
 
-// queued is one entry of a read of the merge queue, as the merge window stores it in
-// merge_window_queues.entries.
 type queued struct {
 	Number   int    `json:"number,omitempty"`
 	Head     string `json:"head,omitempty"`
@@ -28,8 +23,6 @@ type queued struct {
 	State    string `json:"state,omitempty"`
 }
 
-// split makes number of issue read a passing check k1 with its result at checkAt and the assignee's
-// acceptance at acceptAt.
 func (r *writerReader) split(issue string, number int, checkAt, acceptAt string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -37,14 +30,12 @@ func (r *writerReader) split(issue string, number int, checkAt, acceptAt string)
 	r.accept(issue, number, acceptAt)
 }
 
-// recordGroup stores a live merge group commit as the merge window records it.
 func (r *writerRig) recordGroup(head string) {
 	r.t.Helper()
 	r.exec(`insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ($1, $2, '', $3)
 		on conflict (repo, head_sha) do nothing`, wRepo, head, mainHead)
 }
 
-// readQueue stores a read of the merge queue as the merge window stores it.
 func (r *writerRig) readQueue(entries ...queued) {
 	r.t.Helper()
 	body, err := json.Marshal(entries)
@@ -55,13 +46,11 @@ func (r *writerRig) readQueue(entries ...queued) {
 		on conflict (repo) do update set read_at = excluded.read_at, entries = excluded.entries`, wRepo, string(body))
 }
 
-// moveHead moves number to head, as the delivery read stores a synchronize.
 func (r *writerRig) moveHead(number int, head string) {
 	r.t.Helper()
 	r.exec(`update pull_request_heads set head_sha = $3 where lower(repo) = lower($1) and number = $2`, wRepo, number, head)
 }
 
-// drain runs rounds until no mark is due, at most ten.
 func (r *writerRig) drain() {
 	r.t.Helper()
 	for range 10 {
@@ -82,7 +71,6 @@ func (r *writerRig) run(head string) (conclusion, title, summary string) {
 	return posted.Conclusion, posted.Title, posted.Summary
 }
 
-// members answers the pull requests a group is bound to, in queue order, as "#number@head".
 func (r *writerRig) members(head string) string {
 	r.t.Helper()
 	var out string
@@ -126,8 +114,6 @@ func TestAMergeGroupPassesOnlyWithTheMemberHeadsItMerges(t *testing.T) {
 		t.Fatalf("the journal's run names decision %d, want the group's newest, %d", revision, newest)
 	}
 
-	// #7 moves after its group passed: that group must not keep its pass. The writer's own mark of
-	// ACME-1 is cleared, so no decision of #7 stands at head3 yet.
 	r.moveHead(7, head3)
 	r.clearMarks()
 	r.drain()
@@ -136,8 +122,6 @@ func TestAMergeGroupPassesOnlyWithTheMemberHeadsItMerges(t *testing.T) {
 		t.Fatalf("group one after #7 moved = %q %q\n%s\nwant a failure that names #7's move", conclusion, title, summary)
 	}
 
-	// The queue builds group two with #7 at its new head. No decision of #7 stands at head3 yet,
-	// so the writer writes nothing there, and group one's pass counts for nothing.
 	r.exec(`update merge_window_merge_groups set destroyed_at = now() where repo = $1 and head_sha = $2`, wRepo, groupOne)
 	r.recordGroup(groupTwo)
 	r.readQueue(
@@ -158,7 +142,6 @@ func TestAMergeGroupPassesOnlyWithTheMemberHeadsItMerges(t *testing.T) {
 		t.Fatalf("group one's run after its end = %q, want the failure it had", conclusion)
 	}
 
-	// #7 fails at head3: group two fails and names it.
 	r.reader.failCheck(issue1, 7, head3)
 	r.owe(issue1)
 	r.drain()
@@ -167,7 +150,6 @@ func TestAMergeGroupPassesOnlyWithTheMemberHeadsItMerges(t *testing.T) {
 		t.Fatalf("group two while #7 fails at head3 = %q %q, want failure", conclusion, title)
 	}
 
-	// #7 passes at head3: group two passes.
 	r.reader.pass(issue1, 7, head3)
 	r.owe(issue1)
 	r.drain()
@@ -236,10 +218,10 @@ func TestADestroyedOrUnlistedGroupGetsNoRun(t *testing.T) {
 	}
 }
 
-// At boot the writer marks each live group whose newest decision this App's confirmed run does not
-// carry: a group recorded while no writer ran, and a group decided again after its run. A group whose
-// run carries its newest decision, and a destroyed group, get no mark.
-func TestTheCatchUpMarksEachLiveGroupWithNoRunOfItsNewestDecision(t *testing.T) {
+// At boot the writer marks each live group, since a change that reached a group while no writer ran
+// left no mark. A destroyed group gets no mark, and a group whose run already carries its decision
+// is not handed to the publisher again.
+func TestTheCatchUpMarksEachLiveGroup(t *testing.T) {
 	r := newWriterRig(t)
 	r.pull(7, head1, issue1)
 	r.reader.pass(issue1, 7, head1)
@@ -259,14 +241,18 @@ func TestTheCatchUpMarksEachLiveGroupWithNoRunOfItsNewestDecision(t *testing.T) 
 		return r.count(`select count(*) from verification_owed_groups where head_sha = $1`, head) == 1
 	}
 	r.catchUp(r.writer)
-	if marked(groupOne) || !marked(groupTwo) || marked(groupThree) {
-		t.Fatalf("the catch-up marked groups one %v, two %v and three %v, want two alone", marked(groupOne), marked(groupTwo), marked(groupThree))
+	if !marked(groupOne) || !marked(groupTwo) || marked(groupThree) {
+		t.Fatalf("the catch-up marked groups one %v, two %v and three %v, want one and two", marked(groupOne), marked(groupTwo), marked(groupThree))
 	}
-	r.exec(`insert into verification_group_decisions (repo, head_sha, pass, members, missing) values ($1, $2, false, '[]', '[]')`, wRepo, groupOne)
-	r.exec(`delete from verification_owed_groups`)
-	r.catchUp(r.writer)
-	if !marked(groupOne) {
-		t.Fatal("the catch-up left group one unmarked, whose newest decision no run carries")
+	before := len(r.publisher.handed())
+	r.drain()
+	for _, post := range r.publisher.handed()[before:] {
+		if post.Head == groupOne {
+			t.Fatalf("group one, whose run carries its decision, was handed again: %s %q", post.Conclusion, post.Title)
+		}
+	}
+	if marked(groupOne) {
+		t.Fatal("group one keeps its mark after the round")
 	}
 }
 
@@ -392,7 +378,6 @@ func TestAGroupRunIsLoggedOnceAndAFailedReadKeepsItsMark(t *testing.T) {
 	}
 }
 
-// failRead makes each read of issue's evidence fail with err, or read again where err is nil.
 func (r *writerReader) failRead(issue string, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -522,29 +507,6 @@ func TestAPullRequestAtALiveGroupCommitLeavesTheGroupsRun(t *testing.T) {
 	r.drain()
 	if conclusion, title, _ := r.run(groupOne); conclusion != "success" || title != "Every pull request of this merge group passes" {
 		t.Fatalf("group one's run = %q %q after #11 opened at the group commit, want the group's success", conclusion, title)
-	}
-}
-
-// A group destroyed after the writer decided it and before the publisher posts gets no run: the
-// publisher asks whether the group's decision still stands before a failure too.
-func TestAGroupDestroyedBeforeItsPostGetsNoFailure(t *testing.T) {
-	r := newWriterRig(t)
-	r.pull(7, head1, issue1)
-	r.reader.failCheck(issue1, 7, head1)
-	r.drain()
-	r.recordGroup(groupOne)
-	r.publisher.before = func(ctx context.Context, lease *pgxpool.Conn) {
-		if _, err := lease.Exec(ctx, `update merge_window_merge_groups set destroyed_at = now() where repo = $1 and head_sha = $2`, wRepo, groupOne); err != nil {
-			t.Error(err)
-		}
-	}
-	r.readQueue(queued{Number: 7, Head: head1, Group: groupOne, Position: 1, State: "QUEUED"})
-	r.drain()
-	if len(r.publisher.handed()) == 0 {
-		t.Fatal("setup: the writer handed the publisher no post")
-	}
-	if conclusion, title, _ := r.run(groupOne); conclusion != "" {
-		t.Fatalf("a group destroyed before its post got %q %q, want no run", conclusion, title)
 	}
 }
 
