@@ -3428,8 +3428,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   For the versions between those two it compares the questions' names and the places they were copied from (`copied_from`).
   An ask that moves to another document changes no question that its comments name, so its trigger (`refs_grammar_owe_ask_scope`) owes the ask's comments and their replies.
 
-- A request waits a limited time for a connection of a pool that requests share: a short time in all until it has had one, longer for each later one, and without a limit once it has committed, once an answer other than the refusal of a wait has begun, or where it is the server's own work (`connwait`).
+- A request waits a limited time for a connection of a pool that requests share: a short time in all until it has had one, longer for each later one, and without a limit once it has committed, once another service has done or may have done a write that it asked for, once an answer other than the refusal of a wait has begun, or where it is the server's own work (`connwait`).
   A request takes a connection for each statement and the queue is first in, first out, so with one limit for every wait an overloaded server would refuse most requests late, after it had done most of their work.
+  A refused wait frees the request's key, and the same request sent again would then repeat a write at another service, such as the Stop of an agent's turn (`OutsideWriteMayStand`).
   The state is the request's (`accesslog.Timing`), and it is read when the time is up, because another read of the request can have had a connection meanwhile.
   The limit follows the request's context on every pool that a request can wait for, and never one pool by its name; a pool that no request shares is opened without it (`withoutWaitBounds`).
   The refusal has an error type of its own that wraps no context error, since code that finds one takes it for a client that left or for a limit of its own, and keeps, hides or repeats what it should pass on.

@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
-	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -173,6 +172,10 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request, re
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	unanswered := errors.Is(err, agentstream.ErrNoAnswer) || errors.Is(err, context.DeadlineExceeded)
+	if err == nil || unanswered {
+		core.OutsideWriteMayStand(ctx)
+	}
 	elapsed := clock.Now().Sub(started)
 
 	outcome, cause := "no_answer", ""
@@ -189,9 +192,8 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request, re
 		cause = "no_responder"
 		s.answerStop(ctx, w, r, sessionID, func() { writeAgentInterruptNoAnswer(w, r, noStopResponder, cause) })
 		return
-	case errors.Is(err, agentstream.ErrNoAnswer), errors.Is(err, context.DeadlineExceeded):
+	case unanswered:
 		cause = "timeout"
-		stopMayStand(ctx)
 		s.answerStop(ctx, w, r, sessionID, func() {
 			writeAgentInterruptNoAnswer(w, r, "the session did not answer the stop request in time. The turn may still stop.", cause)
 		})
@@ -206,7 +208,6 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request, re
 	answer, valid := agentstream.ParseInterruptAnswer(frame)
 	if !valid {
 		cause = "unreadable"
-		stopMayStand(ctx)
 		s.answerStop(ctx, w, r, sessionID, func() {
 			writeAgentInterruptNoAnswer(w, r, "the session returned an invalid stop answer", cause)
 		})
@@ -216,7 +217,6 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request, re
 	outcome = string(answer.Outcome)
 	response := agentInterruptResponse{TurnID: input.TurnID, Outcome: answer.Outcome, Reason: answer.Reason}
 	if answer.Outcome == agentstream.Stopped {
-		stopMayStand(ctx)
 		ids := validWithdrawalIDs(answer.Withdrawn)
 		write, cancelWrite := clock.WithTimeout(store.WithoutTurnRequest(ctx), (&apiaccess.Server{Server: s.Server}).KeyedRunLimit())
 		defer cancelWrite()
@@ -234,11 +234,6 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request, re
 		response.Withdrawn = &withdrawn
 	}
 	s.answerStop(ctx, w, r, sessionID, func() { routing.WriteJSON(w, http.StatusOK, response) })
-}
-
-func stopMayStand(ctx context.Context) {
-	core.OutsideWriteMayStand(ctx)
-	connwait.Unbound(ctx)
 }
 
 func (s *Server) answerStop(ctx context.Context, w http.ResponseWriter, r *http.Request, sessionID string, answer func()) {

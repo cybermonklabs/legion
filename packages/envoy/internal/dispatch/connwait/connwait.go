@@ -1,6 +1,7 @@
 // Package connwait bounds how long a request waits for a pooled database connection. A request waits
 // a short time for its first connection, longer for each later one, and without a bound once it has
-// committed, once an answer other than the refusal of a wait has begun, and where it is background work.
+// committed, once another service has done or may have done a write that it asked for, once an answer
+// other than the refusal of a wait has begun, and where it is background work.
 // Once one wait of a request is refused, each later one is refused at once, so a request that goes on
 // after a failed read of its own still commits nothing. That holds after the refusal is written too,
 // since a wait there would hold it back: what must still be done then runs beside the request. Apart is
@@ -328,9 +329,10 @@ func SharedOf(ctx context.Context) *Shared {
 	return shared
 }
 
-// Unbound ends the bound on every wait of the request of ctx, as a commit of its own does: the renewal
-// of a credential calls it once the issuer has answered, so that the new token is stored. Where ctx is
-// a shared read's, it does so for each request that joined the read, or joins it later.
+// Unbound ends the bound on every wait of the request of ctx, as a commit of its own does: a write at
+// another service calls it once that service did or may have done it, and the renewal of a credential
+// once the issuer has answered, so that the new token is stored. Where ctx is a shared read's, it does
+// so for each request that joined the read, or joins it later.
 func Unbound(ctx context.Context) {
 	if shared := SharedOf(ctx); shared != nil {
 		shared.unbound()
