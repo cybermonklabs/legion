@@ -4084,10 +4084,16 @@ import (
 	"testing"
 )
 
+// databaseComment is the database's comment as the hook reads it. probe and mark match the hook's whole blocks,
+// so a block with another catalog expression or other SQL reaches the default case and fails.
+const databaseComment = "shobj_description\\(\\(select oid from pg_database where datname = current_database\\(\\)\\), 'pg_database'\\)"
+
 var (
-	probe  = regexp.MustCompile("select from schema_version where version = ([0-9]+)\\) then raise exception '([^']*)'")
-	ranYet = regexp.MustCompile("' legion-rollback-replay-ran-([0-9]+) ' in .*\\) > 0 then raise exception '([^']*)'")
-	mark   = regexp.MustCompile("comment on database %I is %L', current_database\\(\\), concat_ws\\(' ', .*, 'legion-rollback-replay-ran-([0-9]+)'\\)\\); end")
+	probe = regexp.MustCompile("^do \\$rollback_replay\\$ begin if not exists \\(select from schema_version where version = ([0-9]+)\\) then " +
+		"raise exception '([^']*)'; end if; if position\\(' legion-rollback-replay-ran-([0-9]+) ' in ' ' \\|\\| coalesce\\(" + databaseComment +
+		", ''\\) \\|\\| ' '\\) > 0 then raise exception '([^']*)'; end if; end \\$rollback_replay\\$;$")
+	mark = regexp.MustCompile("^do \\$rollback_replay\\$ begin execute format\\('comment on database %I is %L', current_database\\(\\), " +
+		"concat_ws\\(' ', " + databaseComment + ", 'legion-rollback-replay-ran-([0-9]+)'\\)\\); end \\$rollback_replay\\$;$")
 )
 
 type database struct {
@@ -4108,8 +4114,8 @@ func (d *database) exec(block string) error {
 		if !d.recorded[version] {
 			return fmt.Errorf("ERROR: %s (SQLSTATE P0001)", match[2])
 		}
-		if match := ranYet.FindStringSubmatch(block); match != nil && d.marked[match[1]] {
-			return fmt.Errorf("ERROR: %s (SQLSTATE P0001)", match[2])
+		if d.marked[match[3]] {
+			return fmt.Errorf("ERROR: %s (SQLSTATE P0001)", match[4])
 		}
 		return nil
 	}
