@@ -3,12 +3,12 @@
 # must fail: TestARefusedBuildOrStoreStopsTheMailAlone
 --- a/packages/envoy/internal/catchup/list.go
 +++ b/packages/envoy/internal/catchup/list.go
-@@ -132,7 +132,7 @@
- 		outcome = answer.Refusal.Code
- 	default:
- 		var result Result
--		if err = form.noRoom; err == nil {
-+		if err = form.noRoom; err == nil && form.verb != native.SessionCallVerbMail {
+@@ -178,7 +178,7 @@
+ 		if err = form.noRoom; err == nil && form.judging != nil {
+ 			err = form.judging.begin(ctx)
+ 		}
+-		if err == nil {
++		if err == nil && form.verb != native.SessionCallVerbMail {
  			err = s.askGate(ctx, p)
  		}
  		if err == nil && form.turn != nil {

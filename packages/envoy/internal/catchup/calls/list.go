@@ -64,7 +64,10 @@ func (c *Calls) List(ctx context.Context, conns stores.Conns, caller Caller, req
 		if !request.Start {
 			err = notCrowded(err)
 		}
-		return result, againSoon(err, store.MetSilence() && !errors.Is(err, stores.ErrNoPlace))
+		if store.MetSilence() {
+			err = Soon(err)
+		}
+		return result, err
 	}
 }
 
@@ -160,7 +163,7 @@ func (c *listCall) decide(ctx context.Context, at lists.State, came stay, stated
 	change.Base, change.BaseWrite = at.Base, at.BaseWrite
 	var verdicts []mailrules.TopicVerdict
 	if named := slices.Concat(change.Add, came.old); len(named) != 0 {
-		private := c.settings.Private.List(ctx, c.conns)
+		private := c.privateProjects(ctx, c.conns, c.store)
 		verdicts = topics.Judge(at.Session, c.caller.Scope, c.settings.MayFollow, at.Log.Info.Config.Subjects, private, named)
 	}
 	return mailrules.ChangeList(mailrules.ListFacts{

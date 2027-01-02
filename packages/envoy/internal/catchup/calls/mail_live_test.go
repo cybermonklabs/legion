@@ -938,6 +938,37 @@ func TestAPageWhoseTimeWentToASilentStoreComesAgainSoon(t *testing.T) {
 	require.LessOrEqual(t, page.RetryAfterMs, uint64(shortRetryMax.Milliseconds()))
 }
 
+func TestAPageThatWaitedForThePrivateProjectsComesAgainSoon(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session = "ses_a"
+	s.signIn(session, ownTopic)
+	s.holdsEvent(session, "ALPHA")
+	relay := testnats.StartUnansweredRelayOn(t, s.cluster.URLs()[0], "$JS.API.STREAM.INFO.KV_"+bus.PrivateProjectsBucket)
+	p := s.equips(s.startReplica(relay.URL()))
+	waits := func() time.Duration {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(s.context(), 6*time.Second)
+		defer cancel()
+		page, err := s.mailOf(ctx, p, session, nil)
+		require.NoError(t, err)
+		require.Empty(t, page.Copies)
+		return time.Duration(page.RetryAfterMs) * time.Millisecond
+	}
+	require.GreaterOrEqual(t, waits(), RetryMin, "the projects are read and unfinished, so the page waited for nothing")
+	answers := make(chan struct{})
+	t.Cleanup(func() { close(answers) })
+	relay.HoldNextAndRepeats(answers)
+	require.NoError(t, p.conn.Log.ForceReconnect())
+	testwait.Until(t, "the projects to be asked for on the new connection", func() (int, bool) {
+		r.listClock.Advance(time.Second)
+		return relay.Sent(), relay.Sent() != 0
+	})
+	after := waits()
+	require.NotZero(t, after)
+	require.LessOrEqual(t, after, shortRetryMax)
+}
+
 func TestARefusedCopyIsPassedOnlyOnceItsSenderIsTold(t *testing.T) {
 	r := startRig(t)
 	s := stock(r)

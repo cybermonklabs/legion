@@ -203,6 +203,7 @@ func TestTheLaterReadsOfACallTakeTheFirstAnswer(t *testing.T) {
 			require.ErrorIs(t, err, bus.ErrNoLeaderAnswered)
 			if n == 0 {
 				require.Greater(t, member.asked(t, conn), int64(1), call)
+				require.True(t, store.MetSilence(), call)
 			} else {
 				require.Equal(t, int64(1), member.asked(t, conn), "read %d of %s", n+1, call)
 			}

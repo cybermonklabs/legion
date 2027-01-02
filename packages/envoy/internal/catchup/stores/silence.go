@@ -57,7 +57,9 @@ func (p *Places) isSilent(stream string) bool {
 	return !p.snapshotsFor(stream).silence.since.IsZero()
 }
 
-func (s *Store) notesWait(began time.Time) {
+// NotesWait has MetSilence say so where a wait of the store's call that began then has lasted more than a second. Each
+// request of the store tells of its own wait.
+func (s *Store) NotesWait(began time.Time) {
 	if time.Since(began) > askAgain {
 		s.metSilence.Store(true)
 	}

@@ -563,30 +563,27 @@ func TestASignInThatWaitedBehindOthersComesBackSooner(t *testing.T) {
 	base := &r.signIn(session, ownTopic).SessionListBase
 	r.takesEachRead(stores.SignIn)
 	r.takesEachRead(stores.Change)
-	wait := func(request native.SessionListRequest) (time.Duration, *lists.TryAgain) {
-		again := r.refuses(session, request)
-		after, full := Wait(again)
-		require.False(t, full)
-		return after, again
-	}
-	after, again := wait(native.SessionListRequest{Base: base})
+	_, err := r.try(session, native.SessionListRequest{Base: base})
+	var again *lists.TryAgain
+	require.ErrorAs(t, err, &again)
 	require.False(t, again.Crowded)
+	after, full := Wait(err)
+	require.False(t, full)
 	require.GreaterOrEqual(t, after, RetryMin)
 
 	armed := r.clock.Arms()
-	refused := make(chan *lists.TryAgain, 1)
+	refused := make(chan error, 1)
 	go func() {
 		_, err := r.try(session, startOn(base))
-		var again *lists.TryAgain
-		_ = errors.As(err, &again)
-		refused <- again
+		refused <- err
 	}()
 	testwait.Eventually(t, "the sign-in waits for its place", func() bool { return r.clock.Arms() > armed })
 	r.advance(lists.SignInWait)
-	again = testwait.Receive(t, "the crowded sign-in's answer", refused)
-	require.NotNil(t, again)
+	err = testwait.Receive(t, "the crowded sign-in's answer", refused)
+	require.ErrorAs(t, err, &again)
 	require.True(t, again.Crowded)
-	after, _ = Wait(again)
+	after, _ = Wait(err)
+	require.GreaterOrEqual(t, after, SignInRetryMin)
 	require.LessOrEqual(t, after, SignInRetryMax)
 }
 

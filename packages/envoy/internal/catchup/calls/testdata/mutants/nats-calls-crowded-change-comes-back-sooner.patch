@@ -11,4 +11,4 @@
 +		if request.End != "" {
  			err = notCrowded(err)
  		}
- 		return result, againSoon(err, store.MetSilence() && !errors.Is(err, stores.ErrNoPlace))
+ 		if store.MetSilence() {

@@ -4,8 +4,9 @@ body: |-
   2,170 sessions the last message came 11 to 15 seconds after the death, and before this change 44 to
   48. The stores that such a server led have no leader for some seconds. The read service asked such a
   store once and then waited in vain. Now it asks again each second, and a page of mail waits for its
-  turn and is no longer refused because many others wait too. A session whose page or list could not
-  come in time for such a reason asks again after 1 to 2 seconds, and no longer after 5 to 30. The
+  turn and is no longer refused because many others wait too. A page or a list also waits while the
+  service has lost its own connection to a store. A session whose page or list could not come in time
+  for such a reason asks again after 1 to 2 seconds, and no longer after 5 to 30. The
   service writes one line when a store falls silent, and one when it answers again, with the time
   between them.
 time: 2027-01-02T11:30:00Z

@@ -210,7 +210,7 @@ func (s *Store) awaitSnapshot(ctx context.Context, flight *snapshotFlight) (bus.
 		flight.waiters--
 		s.places.snapshotMu.Unlock()
 	}()
-	defer s.notesWait(time.Now())
+	defer s.NotesWait(time.Now())
 	select {
 	case <-flight.done:
 		return flight.info, flight.err

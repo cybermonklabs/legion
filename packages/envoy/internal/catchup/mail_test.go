@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/calls"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
+	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -136,11 +137,21 @@ func requireText(t *testing.T, answer native.SessionCallAnswer[native.SessionMai
 	require.Equal(t, benchText, answer.Result.Copies[0].Body)
 }
 
+const (
+	soonMin = time.Second
+	soonMax = 2 * time.Second
+)
+
 func requireNoText(t *testing.T, answer native.SessionCallAnswer[native.SessionMailPage]) {
+	t.Helper()
+	requireNoTextFor(t, answer, calls.RetryMin, calls.RetryMax)
+}
+
+func requireNoTextFor(t *testing.T, answer native.SessionCallAnswer[native.SessionMailPage], least, most time.Duration) {
 	t.Helper()
 	require.Nil(t, answer.Result)
 	require.Equal(t, native.SessionCallRefusalUnavailable, answer.Refusal.Code)
-	requireWait(t, answer.Refusal.RetryAfterMs, calls.RetryMin, calls.RetryMax)
+	requireWait(t, answer.Refusal.RetryAfterMs, least, most)
 }
 
 func reconnect(t *testing.T, conn *natsgo.Conn) {
@@ -165,9 +176,10 @@ func TestATextGoesOutOnlyOnItsConnection(t *testing.T) {
 	ends := func(_ *testing.T, conn *natsgo.Conn) { conn.Close() }
 	staysAway := func(t *testing.T, conn *natsgo.Conn) { require.False(t, conn.IsConnected()) }
 	type row struct {
-		what  string
-		login func(*catchup.Service) *natsgo.Conn
-		meets func(*testing.T, *natsgo.Conn)
+		what        string
+		login       func(*catchup.Service) *natsgo.Conn
+		meets       func(*testing.T, *natsgo.Conn)
+		least, most time.Duration
 	}
 	for name, servers := range map[string]struct {
 		twoSets bool
@@ -175,25 +187,25 @@ func TestATextGoesOutOnlyOnItsConnection(t *testing.T) {
 	}{
 		"one set": {false, []row{
 			{what: "nothing"},
-			{"a reconnect of the answering login", answeringLogin, reconnect},
-			{"a reconnect of the storage login", storageLogin, reconnect},
+			{"a reconnect of the answering login", answeringLogin, reconnect, soonMin, soonMax},
+			{"a reconnect of the storage login", storageLogin, reconnect, soonMin, soonMax},
 			{what: "nothing after both"},
-			{"the end of the storage login", storageLogin, ends},
-			{"a storage login that stays away", storageLogin, staysAway},
+			{"the end of the storage login", storageLogin, ends, soonMin, soonMax},
+			{"a storage login that stays away", storageLogin, staysAway, calls.RetryMin, calls.RetryMax},
 		}},
 		"two sets": {true, []row{
 			{what: "nothing"},
-			{"a reconnect of the answering login", answeringLogin, reconnect},
-			{"a reconnect of the storage login", storageLogin, reconnect},
-			{"a reconnect of the native storage login", nativeStorageLogin, reconnect},
+			{"a reconnect of the answering login", answeringLogin, reconnect, soonMin, soonMax},
+			{"a reconnect of the storage login", storageLogin, reconnect, soonMin, soonMax},
+			{"a reconnect of the native storage login", nativeStorageLogin, reconnect, soonMin, soonMax},
 			{what: "nothing after all three"},
-			{"the end of the storage login", storageLogin, ends},
-			{"a storage login that stays away", storageLogin, staysAway},
+			{"the end of the storage login", storageLogin, ends, soonMin, soonMax},
+			{"a storage login that stays away", storageLogin, staysAway, calls.RetryMin, calls.RetryMax},
 		}},
 		"two sets without the native storage login": {true, []row{
 			{what: "nothing"},
-			{"the end of the native storage login", nativeStorageLogin, ends},
-			{"a native storage login that stays away", nativeStorageLogin, staysAway},
+			{"the end of the native storage login", nativeStorageLogin, ends, soonMin, soonMax},
+			{"a native storage login that stays away", nativeStorageLogin, staysAway, calls.RetryMin, calls.RetryMax},
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -217,7 +229,7 @@ func TestATextGoesOutOnlyOnItsConnection(t *testing.T) {
 				} else {
 					row.meets(t, row.login(b.service))
 					judged <- struct{}{}
-					requireNoText(t, hear(t, b, id, native.DecodeSessionMailAnswer))
+					requireNoTextFor(t, hear(t, b, id, native.DecodeSessionMailAnswer), row.least, row.most)
 					notSent++
 				}
 				b.awaitMetric(t, calledWith(native.SessionCallVerbMail, "page"), pages)
@@ -225,6 +237,46 @@ func TestATextGoesOutOnlyOnItsConnection(t *testing.T) {
 				require.NotNil(t, b.receipt(t).Result, "the receipt after "+row.what)
 			}
 		})
+	}
+}
+
+func TestACallThatFailsUnderALostConnectionComesBackSoon(t *testing.T) {
+	t.Parallel()
+	var b *bench
+	var fails error
+	breaks := func() error {
+		reconnect(t, b.service.StorageLogin())
+		return fails
+	}
+	b = startBench(t, benchWith{calls: &fakeCalls{
+		mail: func(calls.Caller, native.SessionMailRequest) (native.SessionMailPage, error) {
+			return native.SessionMailPage{}, breaks()
+		},
+		list: func(calls.Caller, native.SessionListRequest, func() error) (native.SessionListResult, error) {
+			return native.SessionListResult{}, breaks()
+		},
+		stands: func(string) (native.HeartbeatMail, error) { return native.HeartbeatMail{}, breaks() },
+	}})
+	own := stating(t, native.RoleRequestAuthority{Scope: &benchScope})
+	asksFor := func(request native.SessionListRequest) func() uint64 {
+		return func() uint64 { return b.list(t, request, own).Refusal.RetryAfterMs }
+	}
+	fault := errors.New("a fault")
+	for _, row := range []struct {
+		what        string
+		err         error
+		asks        func() (ms uint64)
+		least, most time.Duration
+	}{
+		{"mail", fault, func() uint64 { return b.mail(t).Refusal.RetryAfterMs }, soonMin, soonMax},
+		{"a change of the list", fault, asksFor(changesItsList), soonMin, soonMax},
+		{"a change that found no place", fmt.Errorf("a test: %w", stores.ErrNoPlace), asksFor(changesItsList), calls.RetryMin, calls.RetryMax},
+		{"a sign-in behind others", &lists.TryAgain{Why: "a test", Crowded: true}, asksFor(signsIn(benchSession)), calls.SignInRetryMin, calls.SignInRetryMax},
+		{"the mail of a heartbeat", fault, func() uint64 { return b.beat(t, "c1", &native.HeartbeatMailRequest{}).Mail.RetryAfterMs }, calls.RetryMin, calls.RetryMax},
+	} {
+		t.Log(row.what)
+		fails = row.err
+		requireWait(t, row.asks(), row.least, row.most)
 	}
 }
 
