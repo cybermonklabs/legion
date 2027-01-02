@@ -84,7 +84,7 @@ func TestSnoozesMoveIntoThreads(t *testing.T) {
 	for question, at := range until {
 		row := maps.Clone(before[snoozedWithPart])
 		if question != snoozedWithPart {
-			for _, column := range []string{"read_through", "replied_at", "last_reply_id"} {
+			for _, column := range []string{"read_through", "replied_at", "last_reply_id", "dismissed_at"} {
 				row[column] = nil
 			}
 			row["thread_id"], row["unread"], row["version"] = question, false, float64(0)

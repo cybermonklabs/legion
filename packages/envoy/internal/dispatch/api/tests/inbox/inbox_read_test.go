@@ -330,7 +330,7 @@ func aheadAtTheIssue(t *testing.T, seed apitest.InboxReadSeed) writeAhead {
 
 func aheadAtThePersonsMarks(t *testing.T, seed apitest.InboxReadSeed) writeAhead {
 	return writeAhead{func(ctx context.Context, tx pgx.Tx) error {
-		return core.LockPersonMarksForTest(ctx, tx, "alice", core.MarksAloneForTest)
+		return core.LockPersonMarksForTest(ctx, tx, "alice")
 	}, func() *httptest.ResponseRecorder {
 		return apitest.DispatchRequest(t, seed.Handler, http.MethodPut, "/api/v1/me/agents/other/state", map[string]any{"pinned": true}, "alice")
 	}}

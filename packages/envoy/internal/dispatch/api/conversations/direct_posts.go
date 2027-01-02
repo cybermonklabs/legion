@@ -467,17 +467,15 @@ var agentCommentRootsCTE = `
 		from user_agents
 		where login = $2 and session_id = $3::text
 	),
+	` + inboxsql.ConversationMarks + `
 	unread_roots as (
 		select distinct direct_roots.root_id
 		from direct_roots
 		join comments reply on reply.reply_to = direct_roots.root_id
 		left join direct_marks on direct_marks.session_id = direct_roots.session_id
+		left join conversation_marks on conversation_marks.thread_id = direct_roots.root_id
 		where reply.author->>'kind' = 'session'
-		  and reply.created_at > coalesce(direct_marks.at, '-infinity'::timestamptz)
-		  and not exists (
-			select 1 from user_agent_reply_read read
-			where read.login = $1 and read.reply_id = reply.id
-		  )` + inboxsql.AndReplyRead("reply", "direct_roots.session_id", "$4") + `
+		  and ` + inboxsql.UnreadReply("reply", "direct_marks.at", "conversation_marks.read_through", "conversation_marks.dismissed_at") + inboxsql.AndReplyRead("reply", "direct_roots.session_id", "$4") + `
 	),
 	candidates as (
 		select c.id from comments c where c.reply_to is null and c.direct_session_id = $3::text

@@ -317,7 +317,15 @@ func (s *Server) writeUserAgentState(ctx context.Context, actor model.Actor, ses
 		if err := capCutoffs(ctx, tx, write.clearedBefore, write.readThrough); err != nil {
 			return err
 		}
-		return core.LockPersonMarks(ctx, tx, model.CanonicalLogin(actor.ID), core.MarksAlone)
+		login := model.CanonicalLogin(actor.ID)
+		if err := core.LockPersonMarks(ctx, tx, login); err != nil {
+			return err
+		}
+		conversations, err := conversationsOfReplies(ctx, tx, login, write.readReplies)
+		if err != nil {
+			return err
+		}
+		return lockInboxAgentRoots(ctx, tx, conversations)
 	})
 	if err != nil {
 		return UserAgentState{}, err
@@ -447,17 +455,15 @@ func (s *Server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor mod
 		}
 	}
 	if len(readReplies) > 0 {
-		login, sessions := model.CanonicalLogin(actor.ID), slices.Repeat([]string{sessionID}, len(readReplies))
-		inserted, err := tx.Exec(ctx, inboxReadMarkAgentReplies, login, sessions, readReplies)
+		credential, err := core.CredentialArgumentIn(ctx)
 		if err != nil {
 			return false, err
 		}
-		announce = announce || inserted.RowsAffected() > 0
-	}
-	if readThrough != nil {
-		if err := pruneAgentReplies(ctx, tx, login, []string{sessionID}); err != nil {
+		moved, err := readConversations(ctx, tx, actor, readReplies, credential)
+		if err != nil {
 			return false, err
 		}
+		announce = announce || len(moved) > 0
 	}
 	return announce, nil
 }
@@ -473,29 +479,21 @@ func foreignReplySQL(seen string) string {
 		limit 1`
 }
 
-const (
-	agentReplyIsCovered = `user_agent_reply_read.login = $1 and user_agent_reply_read.session_id = any($2::text[])
-		and user_agents.login = $1 and user_agents.session_id = user_agent_reply_read.session_id
-		and comments.id = user_agent_reply_read.reply_id
-		and comments.created_at <= user_agents.read_through`
-
-	lockCoveredAgentReplies = `
-	select 1 from user_agent_reply_read, comments, user_agents
-	where ` + agentReplyIsCovered + `
-	order by user_agent_reply_read.reply_id
-	for no key update of user_agent_reply_read`
-
-	deleteCoveredAgentReplies = `
-	delete from user_agent_reply_read using comments, user_agents
-	where ` + agentReplyIsCovered
-)
-
-func pruneAgentReplies(ctx context.Context, tx pgx.Tx, login string, sessions []string) error {
-	if _, err := store.LockRows(ctx, tx, lockCoveredAgentReplies, login, sessions); err != nil {
-		return fmt.Errorf("lock the agent replies the read marks cover: %w", err)
+func conversationsOfReplies(ctx context.Context, tx pgx.Tx, login string, replies []string) ([]string, error) {
+	if len(replies) == 0 {
+		return nil, nil
 	}
-	if _, err := tx.Exec(ctx, deleteCoveredAgentReplies, login, sessions); err != nil {
-		return fmt.Errorf("prune the agent replies the read marks cover: %w", err)
+	rows, err := tx.Query(ctx, `
+		select distinct root.id::text from comments reply join comments root on root.id = reply.reply_to
+		where reply.id = any($2::uuid[]) and root.direct_session_id is not null
+		  and root.author->>'kind' = 'user' and lower(root.author->>'id') = $1
+	`, login, replies)
+	if err != nil {
+		return nil, fmt.Errorf("read the conversations of the replies: %w", err)
 	}
-	return nil
+	conversations, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the conversations of the replies: %w", err)
+	}
+	return conversations, nil
 }

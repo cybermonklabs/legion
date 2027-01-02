@@ -359,9 +359,9 @@ func TestReadAsksOfAnAgentOnce(t *testing.T) {
 		body := fmt.Sprintf("Port %d.", answers)
 		exec(t, s.db, `insert into comments (direct_session_id, reply_to, answers, author, body)
 			select 'core', $1::uuid, $1::uuid, jsonb_build_object('kind', 'session', 'id', $2::text), $3 from generate_series(1, $4)`, dismissed, writer, body, answers)
-		exec(t, s.db, `insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at, uncovered)
-			select $1, $2::uuid, now(), array_agg(id) from comments where reply_to = $2::uuid and author->>'id' = $3 and body = $4
-			on conflict (comment_id, login) do update set uncovered = excluded.uncovered`, alice, dismissed, writer, body)
+		exec(t, s.db, `insert into user_threads (login, thread_id, kind, agent_session_id, read_through, dismissed_at, uncovered)
+			select $1, $2::uuid, 'comment', 'core', 'epoch', now(), array_agg(id) from comments where reply_to = $2::uuid and author->>'id' = $3 and body = $4
+			on conflict (login, thread_id) do update set dismissed_at = excluded.dismissed_at, uncovered = excluded.uncovered`, alice, dismissed, writer, body)
 	}
 	dismissedBeside("secret-1", 1)
 	sessions := map[string]string{}
@@ -447,7 +447,7 @@ func TestReadAsksOfAnAgentOnce(t *testing.T) {
 	}
 	for _, answers := range []int{1, 6} {
 		dismissedBeside("s1", answers)
-		if got := asked(`select comment_id from `+inboxsql.AgentDismissals("$2")+` d`, []any{alice, access.VisibilityArgument(viewer)}); got != 2 {
+		if got := asked(`select thread_id from `+inboxsql.AgentDismissals("$2")+` d`, []any{alice, access.VisibilityArgument(viewer)}); got != 2 {
 			t.Errorf("of a dismissal that leaves out %d answers of one agent, the rule is asked %v times, want once for that agent and once for the first answer", answers, got)
 		}
 	}
@@ -600,14 +600,14 @@ func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 		select root.direct_session_id, root.id, root.id, jsonb_build_object('kind', 'session', 'id', writer), 'Ask ' || writer
 		from comments root cross join unnest($2::text[]) writer where root.id = any($1::uuid[])`, slices.Collect(maps.Keys(names)), writers)
 	for _, listed := range [][]string{{"core"}, {"core-2"}, {"secret"}, {"both"}, {"unknown"}, {"unknown", "secret"}, {"secret", "core-2"}, writers} {
-		exec(t, s.db, `insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at, uncovered)
-			select root.author->>'id', root.id, now(), array_agg(answer.id) from comments root join comments answer on answer.reply_to = root.id
+		exec(t, s.db, `insert into user_threads (login, thread_id, kind, agent_session_id, read_through, dismissed_at, uncovered)
+			select root.author->>'id', root.id, 'comment', root.direct_session_id, 'epoch', now(), array_agg(answer.id) from comments root join comments answer on answer.reply_to = root.id
 			where root.id = any($1::uuid[]) and answer.body = any(array(select 'Ask ' || writer from unnest($2::text[]) writer)) group by root.id
-			on conflict (comment_id, login) do update set uncovered = excluded.uncovered`, slices.Collect(maps.Keys(names)), listed)
+			on conflict (login, thread_id) do update set dismissed_at = excluded.dismissed_at, uncovered = excluded.uncovered`, slices.Collect(maps.Keys(names)), listed)
 		for reader, of := range viewers {
 			ended := seenOf(inboxsql.MyAgentInboxRoots("$4")+` select root_id from roots`, of.person, of.viewer)
 			readable := seenOf(inboxsql.MyAgentMarks+`
-				roots as (select comment_id as root_id, uncovered from user_agent_comment_thread_dismissed where login = $1 and $3::text is null)
+				roots as (select thread_id as root_id, uncovered from user_threads where login = $1 and dismissed_at is not null and $3::text is null)
 				select distinct r.root_id from roots r join comments root on root.id = r.root_id join comments answer on answer.id = any(r.uncovered)
 				where `+inboxsql.ReplyRead("answer", "root.direct_session_id", "$4"), of.person, of.viewer)
 			if !slices.Equal(ended, readable) {
@@ -648,7 +648,7 @@ func TestALimitedMembersDismissalStandsUntilTheyMayReadAnAnswer(t *testing.T) {
 	}
 	answer("core")
 	wantListed("after an answer", true)
-	exec(t, s.db, `insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) values ($1, $2, now())`, dan, root)
+	exec(t, s.db, `insert into user_threads (login, thread_id, kind, agent_session_id, read_through, dismissed_at) values ($1, $2, 'comment', 'core', 'epoch', now())`, dan, root)
 	wantListed("after a dismissal", false)
 	answer("other")
 	wantListed("after an answer that they may not read", false)

@@ -323,7 +323,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		select coalesce((select a.type from ` + askTypes + ` a where u.kind = 'ask' and a.id = u.thread_id), 'thread') as type
 		` + bindFragment(inboxsql.MyRepliesUnread, login, `''`, `null`) + `
 		  and ` + inboxsql.ThreadVisible("u.project_key", viewer) + `
-	),` + bindFragment(inboxsql.MyAgentDismissedRootSet(viewer), login) + `,
+	),` + bindFragment(inboxsql.ConversationMarks+inboxsql.MyAgentDismissedRootSet(viewer), login) + `,
 	` + inboxsql.SeenConversations(bindFragment(inboxsql.MyAgentMarks+inboxsql.MyAgentInboxRootSet, login, rawID(), `null`), viewer) + `,
 	unread_agents as materialized (
 		` + bindFragment(inboxsql.MyAgentMarks+inboxsql.MyAgentUnreadRootSet(viewer), login, rawID(), `null`) + `

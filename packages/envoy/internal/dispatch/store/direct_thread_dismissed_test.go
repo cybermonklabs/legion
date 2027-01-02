@@ -103,11 +103,16 @@ func TestASessionsReplyClearsItsDirectThreadsDismissal(t *testing.T) {
 	if got := dismissed(other); !slices.Equal(got, []string{"carol"}) {
 		t.Errorf("after two replies the thread is dismissed for %v, want carol, a limited member", got)
 	}
-	var uncovered []string
-	if err := store.Pool.QueryRow(ctx, `select uncovered::text[] from user_agent_comment_thread_dismissed where comment_id = $1 and login = 'carol'`, other).Scan(&uncovered); err != nil {
-		t.Fatalf("read the mark of a limited member: %v", err)
-	}
-	if !slices.Equal(uncovered, replies) {
-		t.Errorf("the mark of a limited member leaves out %v, want the two replies %v", uncovered, replies)
+	for _, mark := range []string{
+		`user_agent_comment_thread_dismissed where comment_id = $1 and login = 'carol'`,
+		`user_threads where thread_id = $1 and login = 'carol' and dismissed_at is not null`,
+	} {
+		var uncovered []string
+		if err := store.Pool.QueryRow(ctx, `select uncovered::text[] from `+mark, other).Scan(&uncovered); err != nil {
+			t.Fatalf("read the mark of a limited member from %s: %v", mark, err)
+		}
+		if !slices.Equal(uncovered, replies) {
+			t.Errorf("the mark of a limited member in %s leaves out %v, want the two replies %v", mark, uncovered, replies)
+		}
 	}
 }
