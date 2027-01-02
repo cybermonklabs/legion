@@ -15,7 +15,10 @@ ends its command, `printf 'x' \\\\\\` continues it, and `a\\` + newline + `#` gl
 carries across newlines, and `;`, `&`, `|` and `#` inside one are literal; `$(…)`, `<(…)`, `(…)`
 and backticks open a command of their own, inside a double-quoted string too, and the string
 resumes at the close; an unquoted `;`, `&`, `|`, `(`, `)` or newline ends a command, and a
-redirection's target (`>/dev/null`, `>> "$GITHUB_OUTPUT"`, `2>&1`) is not one of its words. Each
+redirection's target (`>/dev/null`, `>> "$GITHUB_OUTPUT"`, `2>&1`) is not one of its words. A `(`
+right after an unquoted `name=` or `name+=` opens a compound assignment, not a command: its
+elements (`members=(package/dist package/legion)`, across newlines too) are no command's words,
+and a `$(…)` among them still opens a command of its own. Each
 command sheds its leading `VAR=value` assignments and the keywords that precede a command (if,
 then, for, do, time, exec, env, `{`, `}`, …), and the first word left is the command; an
 interpreter there (one of INTERPRETERS: bash, sh, dash, zsh, source, `.`) is looked through, past
@@ -53,6 +56,10 @@ class Scanner:
         self.started = False
         self.at_word_start = True
         self.redirect_target = False
+        self.open_subs: list[tuple[str, str | None]] = []
+
+    def in_array(self) -> bool:
+        return bool(self.open_subs) and self.open_subs[-1][0] == "array"
 
     def add(self, char: str) -> None:
         self.word += char
@@ -61,7 +68,7 @@ class Scanner:
 
     def end_word(self) -> None:
         if self.started:
-            if not self.redirect_target:
+            if not self.redirect_target and not self.in_array():
                 self.words.append(self.word)
             self.redirect_target = False
         self.word = ""
@@ -77,9 +84,7 @@ class Scanner:
 
     def scan(self, text: str) -> list[list[str]]:
         quote = None
-        # The open `$(`, `<(`, `(` and backticks, innermost last, each with the quote it interrupted:
-        # inside, an unquoted command of its own starts; at the close, the string resumes.
-        open_subs: list[tuple[str, str | None]] = []
+        open_subs = self.open_subs
         i = 0
         while i < len(text):
             char = text[i]
@@ -125,11 +130,19 @@ class Scanner:
                 quote = char
                 self.started = True
                 self.at_word_start = False
+            elif char == "(" and self.started and ASSIGNMENT.fullmatch(self.word):
+                self.end_word()
+                open_subs.append(("array", None))
             elif char == "(" or (char in "<>" and after == "("):
                 if char != "(":
                     i += 1
                 self.end_command()
                 open_subs.append(("paren", None))
+            elif char == ")" and self.in_array():
+                self.end_word()
+                open_subs.pop()
+            elif char == "\n" and self.in_array():
+                self.end_word()
             elif char == ")":
                 self.end_command()
                 if open_subs and open_subs[-1][0] == "paren":

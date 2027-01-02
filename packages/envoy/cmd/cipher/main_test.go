@@ -478,7 +478,8 @@ func runAgentSecrets(t *testing.T, binary, broker, keyDir string, extraEnv []str
 func hostIsolation(t *testing.T) []string {
 	t.Helper()
 	env := []string{"AGENT_SECRETS_SIGNIN_DIR=", "AGENT_SECRETS_MACHINE_IDENTITY=", "AGENT_SECRETS_HELPER_SOCK=",
-		"OMP_SESSION_ID=", "ENVOY_SESSION_ID=", "CLAUDE_CODE_SESSION_ID=", "CODEX_THREAD_ID=",
+		"OMP_SESSION_ID=", "ENVOY_SESSION_ID=", "CLAUDE_CODE_SESSION_ID=", "CODEX_THREAD_ID=", "DISPATCH_SESSION_ID=", "AGENT_SESSION_OMP_ID=",
+		"ENVOY_AGENT_SOCKET=", "ENVOY_AGENT_SOCKET_KIND=",
 		"HTTPS_PROXY=", "https_proxy=", "HTTP_PROXY=", "http_proxy="}
 	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR"} {
 		env = append(env, name+"="+shortTempDir(t))
@@ -1886,100 +1887,5 @@ func TestEnrollHelperFlagValidation(t *testing.T) {
 	if _, stderr, exit := runAgentSecrets(t, binary, "http://unused", keyDir, nil,
 		"unenroll", "--enrollment", "enr-1"); exit != exitUsageError {
 		t.Fatalf("unenroll without --helper exit = %d, want a usage error: %s", exit, stderr)
-	}
-}
-
-func TestRequestAndExecFormSendSessionIDWithFallbackOrder(t *testing.T) {
-	t.Parallel()
-	binary := buildAgentSecrets(t)
-	broker, counters := fakeBroker(t)
-	defer broker.Close()
-	keyDir := newKeyDir(t)
-	clearFallbacks := []string{"ENVOY_SESSION_ID=", "CLAUDE_CODE_SESSION_ID=", "CODEX_THREAD_ID="}
-
-	stdout, stderr, exit := runAgentSecrets(t, binary, broker.URL, keyDir,
-		append([]string{"OMP_SESSION_ID=sess-request-123"}, clearFallbacks...), "request", "GRANT_ME")
-	if exit != 0 {
-		t.Fatalf("exit = %d, want 0: stdout=%q stderr=%q", exit, stdout, stderr)
-	}
-	if got := counters.sessionID(); got != "sess-request-123" {
-		t.Fatalf("request form session_id = %q, want %q", got, "sess-request-123")
-	}
-
-	stdout, stderr, exit = runAgentSecrets(t, binary, broker.URL, keyDir,
-		append([]string{"OMP_SESSION_ID=sess-exec-456"}, clearFallbacks...), "GRANT_ME", "--", "true")
-	if exit != 0 {
-		t.Fatalf("exit = %d, want 0: stdout=%q stderr=%q", exit, stdout, stderr)
-	}
-	if got := counters.sessionID(); got != "sess-exec-456" {
-		t.Fatalf("exec form session_id = %q, want %q", got, "sess-exec-456")
-	}
-
-	stdout, stderr, exit = runAgentSecrets(t, binary, broker.URL, keyDir,
-		[]string{"OMP_SESSION_ID=", "ENVOY_SESSION_ID=sess-envoy-789", "CLAUDE_CODE_SESSION_ID=", "CODEX_THREAD_ID="},
-		"request", "GRANT_ME")
-	if exit != 0 {
-		t.Fatalf("exit = %d, want 0: stdout=%q stderr=%q", exit, stdout, stderr)
-	}
-	if got := counters.sessionID(); got != "sess-envoy-789" {
-		t.Fatalf("request form fallback session_id = %q, want %q", got, "sess-envoy-789")
-	}
-}
-
-func TestRequestSessionIDCodex(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv); it sets a package variable the package's other tests read (nearestHarness).
-	cases := []struct {
-		name          string
-		claude, codex string
-		nearest       string
-		omp           string
-		want          string
-	}{
-		{"CODEX_THREAD_ID alone", "", "thread-codex", "", "", "thread-codex"},
-		{"Codex nearer than Claude Code", "sess-claude", "thread-codex", "codex", "", "thread-codex"},
-		{"Claude Code nearer than Codex", "sess-claude", "thread-codex", "claude", "", "sess-claude"},
-		{"neither found: Claude Code, as before", "sess-claude", "thread-codex", "", "", "sess-claude"},
-		{"OMP_SESSION_ID when Oh My Pi is nearer", "", "thread-codex", "omp", "sess-omp", "sess-omp"},
-		{"CODEX_THREAD_ID when Codex is nearer than Oh My Pi", "", "thread-codex", "codex", "sess-omp", "thread-codex"},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			t.Setenv("OMP_SESSION_ID", c.omp)
-			t.Setenv("ENVOY_SESSION_ID", "")
-			t.Setenv("CLAUDE_CODE_SESSION_ID", c.claude)
-			t.Setenv("CODEX_THREAD_ID", c.codex)
-			saved := nearestHarness
-			nearestHarness = func(...string) string { return c.nearest }
-			t.Cleanup(func() { nearestHarness = saved })
-			if got := requestSessionID(); got != c.want {
-				t.Fatalf("requestSessionID() = %q, want %q", got, c.want)
-			}
-		})
-	}
-}
-
-func TestRequestSessionIDFallbackOrder(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv).
-	cases := []struct {
-		name               string
-		omp, envoy, claude string
-		want               string
-	}{
-		{"OMP_SESSION_ID alone", "sess-omp", "", "", "sess-omp"},
-		{"OMP_SESSION_ID wins over the others", "sess-omp", "sess-envoy", "sess-claude", "sess-omp"},
-		{"ENVOY_SESSION_ID when OMP_SESSION_ID is unset", "", "sess-envoy", "sess-claude", "sess-envoy"},
-		{"CLAUDE_CODE_SESSION_ID when the first two are unset", "", "", "sess-claude", "sess-claude"},
-		{"empty when none is set", "", "", "", ""},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			t.Setenv("OMP_SESSION_ID", c.omp)
-			t.Setenv("ENVOY_SESSION_ID", c.envoy)
-			t.Setenv("CLAUDE_CODE_SESSION_ID", c.claude)
-			t.Setenv("CODEX_THREAD_ID", "")
-			if got := requestSessionID(); got != c.want {
-				t.Fatalf("requestSessionID() = %q, want %q", got, c.want)
-			}
-		})
 	}
 }

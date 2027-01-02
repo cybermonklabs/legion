@@ -19,13 +19,19 @@ It carries:
   `packages/daemon/internal/prompts` composes each role's prompt from the parts in `roles`.
   The daemon snapshots its own into its state directory before a pane can read them and inlines that snapshot into each pod it runs, and `legion probe-image`, given no `--role-references`, resolves the task agents and skills named by the prompts the image's own `legion` embeds (`packages/daemon/cmd/legion/probe_image.go`);
 
-- `envoy` and `envoy-agent` (`packages/envoy`), built statically from the same commit at `/opt/legion/bin`.
+- `envoy-agent` (`packages/envoy`), built statically from the same commit at `/opt/legion/bin/envoy-agent`.
   The launcher runs `envoy-agent` beside an agent, where the daemon orders it: it brings the agent's Envoy messages and its live view.
-  The agent runs `envoy` from its shell to write to other agents, follow topics, take a role and read its messages;
+  The agent runs `envoy` from its shell to write to other agents, follow topics, take a role and read its messages.
+  The image builds `envoy` from source when the Legion CLI release list omits it.
 
 - `legion-carry` (`tools/moves`), built statically from the same commit's tools module at `/opt/legion/bin/legion-carry`, on every worker's `PATH`.
   It carries a branch's edits across structural moves, as `tools/moves/README.md` describes.
   A runtime-stage build check carries edits across a file split and a rename with that binary, and fails the build on a wrong exit status, merge parent or carried tree.
+
+- The commands that `.github/legion-cli.json` lists, from the Legion CLI release's platform package `@sjawhar/legion-cli-linux-<cpu>`, checked against that release's `SHA256SUMS` and unpacked at `/opt/legion/node_modules/@sjawhar/legion-cli-linux-<cpu>` ([packages/legion-cli/README.md](../../packages/legion-cli/README.md), "The worker image").
+  Each command whose entry sets `"image": true` is copied to `/opt/legion/bin/<command>`, on every worker's `PATH`.
+  A build check runs each listed command's `--version` and holds it to the release.
+  With an empty list, the build check verifies that the image has no Legion CLI platform package.
 
 - `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` packed from that commit's `packages/pi-envoy` and `packages/pi-legion` (the exact `bun pm pack` steps `release.yaml`'s `pi_envoy_build` and `pi_legion_build` jobs run), unpacked at `/opt/legion/pi-envoy` and `/opt/legion/pi-legion`, the two roots a pod names as Oh My Pi's explicit extensions
   — a role relaunched onto a newer plugin contract in a kept pod loads the generation directory's copies instead, installed from npm at `$XDG_STATE_HOME/legion-plugins/g<generation>/node_modules/@sjawhar/{pi-envoy,pi-legion}`

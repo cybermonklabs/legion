@@ -88,6 +88,10 @@ with the HTML parser parse5; the plugin loads it, by a path it builds at run tim
 `ask` call it shows in the agent stream, so a start neither loads the parser nor has Oh My Pi parse
 that file. Without it, an `ask` call goes out without its question.
 
+When `.github/legion-cli.json` names `pi-envoy` for `envoy`, packing adds `bin/envoy` to the plugin.
+Oh My Pi puts the plugin's `bin/` on `PATH`.
+The launcher uses the optional platform package or the verified release archive. [Legion CLI packages](../legion-cli/README.md)
+
 `scripts/pi-plugin-prepack.sh` at the repository root is the Oh My Pi plugins' `prepack`. This
 package ships the skills its list there names and each skill whose front matter names `pi-envoy`
 (`skills/AGENTS.md`). It builds this

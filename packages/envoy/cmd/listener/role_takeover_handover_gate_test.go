@@ -157,7 +157,7 @@ func (rig *gateRig) claimOn(t *testing.T, token string) []string {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("%s claims %s naming %s: status %d %s; want 200", gateClaimant, gateRole, gateReplaced, recorder.Code, recorder.Body.String())
 	}
-	var answer roleSetResponse
+	var answer listenerwire.RoleSetResponse
 	if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
 		t.Fatalf("decode the claim's answer %s: %v", recorder.Body.String(), err)
 	}
@@ -1019,7 +1019,7 @@ func TestARoleClaimThatWouldDropAPrivateProjectIsRefusedWhileTheKnownSessionBuck
 					t.Run(row.name, func(t *testing.T) {
 						rig.deps.privateProjects = row.list()
 						recorder := claim(t, row.project)
-						var answer roleSetResponse
+						var answer listenerwire.RoleSetResponse
 						if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &answer) != nil {
 							t.Fatalf("the claim answered %d %s; want 200", recorder.Code, recorder.Body.String())
 						}

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import type { FileTooLargeError } from "../bounded-file";
 import { readSettingsFile, SettingsFileError } from "../settings-file";
 import { refusalOf } from "./stub";
 
@@ -60,37 +61,46 @@ test("KEY=value lines, comments and blank lines, each read as it stands", async 
 });
 
 const CANARY = "canary-pasted-token-4f1d";
+const SHOWN = "~/.config/agent-secrets/config";
 test.each([
-  ["missing separator", `# ok\n${CANARY}\n`, "line 2", "not KEY=value"],
-  ["unknown key", `# ok\n${CANARY}=x\n`, "line 2", "key this file does not take"],
-  [
-    "test-only setting",
-    `AGENT_SECRETS_RENEW_TEST_SECOND=${CANARY}\n`,
-    "line 1",
-    "AGENT_SECRETS_RENEW_TEST_SECOND",
-  ],
+  ["missing separator", `# ok\n${CANARY}\n`, "not-key-value", 2],
+  ["unknown key", `# ok\n${CANARY}=x\n`, "unknown-key", 2],
+  ["test-only setting", `AGENT_SECRETS_RENEW_TEST_SECOND=${CANARY}\n`, "test-only-key", 1],
   [
     "unsupported byte-order mark",
     "\ufeffAGENT_SECRETS_URL=https://broker.example\n",
-    "line 1",
-    "key this file does not take",
+    "unknown-key",
+    1,
   ],
   [
-    "overlong line",
+    "line as long as the file's bound",
+    `AGENT_SECRETS_URL=https://broker.example/${CANARY}`.padEnd(64 * 1024, "x"),
+    "line-too-long",
+    undefined,
+  ],
+  [
+    "file over its bound",
     `AGENT_SECRETS_URL=https://broker.example/${CANARY}${"x".repeat(64 * 1024)}\n`,
-    "",
-    "token too long",
+    "too-large",
+    undefined,
   ],
 ] as const)(
   "refuses a settings file with %s without printing its contents",
-  async (_, text, location, reason) => {
+  async (_, text, kind, line) => {
     const { HOME, path } = home();
     await settingsAt(path, text);
     const refusal = await refusalOf(() => readSettingsFile({ HOME }));
     expect(refusal).toBeInstanceOf(SettingsFileError);
-    expect(refusal?.message).toContain("~/.config/agent-secrets/config");
-    if (location !== "") expect(refusal?.message).toContain(location);
-    expect(refusal?.message).toContain(reason);
+    const { kind: refused, line: at } = refusal as SettingsFileError;
+    expect({ refused, at }).toEqual({ refused: kind, at: line });
+    expect(refusal?.message).toContain(SHOWN);
+    if (line !== undefined) expect(refusal?.message).toMatch(new RegExp(`\\b${line}\\b`));
+    if (kind === "test-only-key") {
+      expect(refusal?.message).toContain("AGENT_SECRETS_RENEW_TEST_SECOND");
+    }
+    if (kind === "too-large") {
+      expect((refusal?.cause as FileTooLargeError | undefined)?.most).toBe(64 * 1024);
+    }
     expect(Bun.inspect(refusal)).not.toContain(CANARY);
     expect(Bun.inspect(refusal)).not.toContain(HOME);
   }
@@ -127,9 +137,11 @@ test.each([0o620, 0o602])("refuses a settings file with writable mode %i", async
   await chmod(path, mode);
   const refusal = await refusalOf(() => readSettingsFile({ HOME }));
   expect(refusal).toBeInstanceOf(SettingsFileError);
-  expect(refusal?.message).toContain(`mode 0${mode.toString(8)}`);
-  expect(refusal?.message).toContain("chmod go-w");
+  expect((refusal as SettingsFileError).kind).toBe("writable");
+  expect(refusal?.message).toContain(SHOWN);
+  expect(refusal?.message).toContain(`0${mode.toString(8)}`);
   expect(Bun.inspect(refusal)).not.toContain(CANARY);
+  expect(Bun.inspect(refusal)).not.toContain(HOME);
 });
 
 test("reads a settings file others may read but cannot write", async () => {
@@ -146,5 +158,7 @@ test("refuses a directory in place of the settings file", async () => {
   await mkdir(path, { recursive: true });
   const refusal = await refusalOf(() => readSettingsFile({ HOME }));
   expect(refusal).toBeInstanceOf(SettingsFileError);
-  expect(refusal?.message).toContain("not a regular file");
+  expect((refusal as SettingsFileError).kind).toBe("not-a-regular-file");
+  expect(refusal?.message).toContain(SHOWN);
+  expect(Bun.inspect(refusal)).not.toContain(HOME);
 });

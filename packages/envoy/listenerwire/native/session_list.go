@@ -165,7 +165,7 @@ func (r *recordReader) texts(key string) []string {
 func (r *recordReader) words(key string) []string {
 	words := r.texts(key)
 	for i, word := range words {
-		if !sessionWordPattern.MatchString(word) {
+		if !sessionWordPattern().MatchString(word) {
 			r.fail("%s %d is not %s", key, i, sessionWordForm)
 		}
 	}
@@ -176,7 +176,7 @@ func (r *recordReader) takenOff() map[string][]string {
 	topics := r.object("taken_off", r.fields["taken_off"])
 	takenOff := make(map[string][]string, len(topics.fields))
 	for _, reason := range slices.Sorted(maps.Keys(topics.fields)) {
-		if !sessionWordPattern.MatchString(reason) {
+		if !sessionWordPattern().MatchString(reason) {
 			topics.fail("a reason is not %s", sessionWordForm)
 		}
 		takenOff[reason] = topics.texts(reason)
@@ -218,7 +218,7 @@ func (r *recordReader) pathChangeSaved() string {
 	if !r.has("path_change_saved") {
 		return ""
 	}
-	return r.matching("path_change_saved", sessionPathChangeSavedPattern.MatchString,
+	return r.matching("path_change_saved", sessionPathChangeSavedPattern().MatchString,
 		fmt.Sprintf("1 to %d letters, digits, dots, hyphens and underscores", SessionPathChangeSavedMaxBytes))
 }
 

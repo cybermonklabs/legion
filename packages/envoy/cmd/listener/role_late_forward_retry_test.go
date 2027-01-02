@@ -516,9 +516,8 @@ func plantForwardOnRowClock(t *testing.T, rig *crashRig, a, role, body string) s
 	if err := json.Unmarshal([]byte(body), &fields); err != nil {
 		t.Fatal(err)
 	}
-	item := newEnvelope("agent", contracts.RoleTopicPrefix+role, fields.Message)
-	item.SourceSession = crashSender
-	item.DedupeKey = roleForwardDedupePrefix + bus.PublishDedupePrefix + fields.IdempotencyKey
+	item := contracts.MessageEnvelope(contracts.Message{Source: "agent", SourceSession: crashSender, Text: fields.Message},
+		contracts.RoleTopicPrefix+role, roleForwardDedupePrefix+bus.PublishDedupePrefix+fields.IdempotencyKey)
 	item.IssuedAt = rig.clock.Now().UnixMilli()
 	subject := contracts.LegacyAgentSubject(a)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)

@@ -397,6 +397,7 @@ func connectorOptions(ctx context.Context, signer Signer, google googleEndpoints
 	case signer.WriterAudience != "":
 		tlsTimeouts := google.tlsTimeouts
 		tlsTimeouts.Client, tlsTimeouts.Start = "legion", startCurl
+		tlsTimeouts.Environ = os.Environ
 		if tlsTimeouts.Stderr == nil {
 			tlsTimeouts.Stderr = os.Stderr
 		}

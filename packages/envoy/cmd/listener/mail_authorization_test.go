@@ -149,7 +149,7 @@ func TestAPublicRoleClaimFiltersItsMergedInterestsAndRefreshesItsOwnScope(t *tes
 				rig.broker.Says(reduced, claims)
 				answer := rig.call(t, http.MethodPost, reduced, path, body)
 				requireStatus(t, answer, http.StatusOK, "the claimant's own public claim after losing every project")
-				var result roleSetResponse
+				var result listenerwire.RoleSetResponse
 				if err := json.Unmarshal(answer.Body.Bytes(), &result); err != nil {
 					t.Fatal(err)
 				}
@@ -661,7 +661,7 @@ func TestAnOwnPublicRoleClaimOmitsUnjudgedTopicsAfterItLands(t *testing.T) {
 			rig.broker.Says("authorization-unknown-list-owner", claims)
 			answer := rig.call(t, http.MethodPost, "authorization-unknown-list-owner", path, fmt.Sprintf(`{"session_id":%q,"role":"authorization-lead"}`, privOwner))
 			requireStatus(t, answer, http.StatusOK, "the owner's public role claim with an unknown private list")
-			var result roleSetResponse
+			var result listenerwire.RoleSetResponse
 			if err := json.Unmarshal(answer.Body.Bytes(), &result); err != nil {
 				t.Fatal(err)
 			}
@@ -857,17 +857,22 @@ func TestAnOwnedSubagentRepeatKeepsItsStoredCopy(t *testing.T) {
 	rig.makePrivate(t, "PRIV")
 	rig.makePrivate(t, "OTHER")
 	var first contracts.Envelope
-	for i, words := range []string{"the original words", "replacement words"} {
+	for i, words := range []string{"the original words", "the original words", "replacement words"} {
 		answer := rig.call(t, http.MethodPost, owner, sendRoute, fmt.Sprintf(`{"target_session":"ses_authorization_recipient","source_session":%q,"message":%q,"idempotency_key":"authorization-alias-repeat"}`, alias, words))
 		requireStatus(t, answer, http.StatusOK, "send by the owner's subagent")
 		var response listenerwire.SendResponse
 		if err := json.Unmarshal(answer.Body.Bytes(), &response); err != nil {
 			t.Fatal(err)
 		}
-		if i == 0 {
+		switch {
+		case i == 0:
 			first = response.Envelope
-		} else if !response.Duplicate || response.EventID != first.EventID || response.PayloadSummary != first.PayloadSummary {
-			t.Errorf("the owner's repeat did not return its stored copy: %s", answer.Body.String())
+		case words == first.PayloadSummary:
+			if !response.Duplicate || response.EventID != first.EventID || response.PayloadSummary != first.PayloadSummary {
+				t.Errorf("the owner's repeat did not return its stored copy: %s", answer.Body.String())
+			}
+		case !response.Duplicate || strings.Contains(answer.Body.String(), first.PayloadSummary):
+			t.Errorf("the owner's other words under its key were answered %s, want the key taken and nothing of the stored copy", answer.Body.String())
 		}
 	}
 }
@@ -1357,7 +1362,7 @@ func TestACanonicalOwnRoleClaimWithoutAPredecessorPreservesTheKnownStoreOutcome(
 					}
 					return
 				}
-				var result roleSetResponse
+				var result listenerwire.RoleSetResponse
 				if err := json.Unmarshal(answer.Body.Bytes(), &result); err != nil {
 					t.Fatal(err)
 				}

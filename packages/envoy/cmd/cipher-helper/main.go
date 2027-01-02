@@ -53,7 +53,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 		Session:      cipherclient.TradeSession(getenv, ""),
 	}
 	cfg.SignIns = cipherclient.SignIns(getenv)
-	identity, err := cipherclient.MachineIdentity(getenv)
+	identity, err := cipherclient.OwnKeyIdentity(getenv, "agent-secrets-helper")
 	if err != nil {
 		return config{}, err
 	}

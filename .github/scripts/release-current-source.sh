@@ -32,7 +32,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 case $prefix in
-  legion-v | legion-envoy-v | pi-envoy-v | pi-legion-v | pi-dispatch-v | claude-envoy-v | codex-envoy-v | envoy-infra-v | pi-cipher-v | claude-code-cipher-v | codex-cipher-v | claude-code-dispatch-v | codex-dispatch-v)
+  legion-v | legion-cli-v | legion-envoy-v | pi-envoy-v | pi-legion-v | pi-dispatch-v | claude-envoy-v | codex-envoy-v | envoy-infra-v | pi-cipher-v | claude-code-cipher-v | codex-cipher-v | claude-code-dispatch-v | codex-dispatch-v)
     provider=false ;;
   envoy-infra-aws-v)
     provider=true ;;

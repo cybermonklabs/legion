@@ -188,17 +188,17 @@ func TestTheBrokerSettingRefusesABootWithoutThePodIdentity(t *testing.T) {
 //nolint:paralleltest // it writes the package variable readinessRetry (fastReadiness).
 func TestAPermanentBrokerRefusalRefusesTheBoot(t *testing.T) {
 	fastReadiness(t, bootprobe.Retry{Initial: time.Millisecond, Max: 4 * time.Millisecond})
-	const words = "system:serviceaccount:legion:legion-daemon is listed by no exchange entry"
+	const words = "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: no entry lists this identity: no entry lists the service account system:serviceaccount:legion:legion-daemon."
 
 	t.Run("a permanent refusal", func(t *testing.T) {
 		broker := newCredentialBroker(t, func(int64) (int, map[string]any) {
-			return http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": words}
+			return http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": words}
 		})
 		dispatchServer := newCredentialDispatch(t, daemonWhoami("EXAMPLE"))
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		transport, err := settledDispatch(ctx, brokerConfig(dispatchServer.URL), getenvOf(podIdentity(t, broker.url)), quietLogger())
-		if err == nil || !strings.Contains(err.Error(), "invalid_grant: "+words) || transport != nil {
+		if err == nil || !strings.Contains(err.Error(), "invalid_request: "+words) || transport != nil {
 			t.Fatalf("dispatchCredential = %v, %v; want the boot refused in the broker's words %q", transport, err, words)
 		}
 		if trades := broker.trades.Load(); trades != 1 {
@@ -220,18 +220,38 @@ func TestAPermanentBrokerRefusalRefusesTheBoot(t *testing.T) {
 		var logged testlog.Buffer
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		transport, err := settledDispatch(ctx, brokerConfig(dispatchServer.URL), getenvOf(podIdentity(t, broker.url)), slog.New(slog.NewTextHandler(&logged, nil)))
+		transport, err := settledDispatch(ctx, brokerConfig(dispatchServer.URL), getenvOf(podIdentity(t, broker.url)), slog.New(slog.NewJSONHandler(&logged, nil)))
 		if err != nil || transport == nil {
 			t.Fatalf("dispatchCredential after a 503 = %v, %v; want the trade made again and the boot on\nlog:\n%s", transport, err, logged.String())
 		}
 		if trades := broker.trades.Load(); trades != 2 {
 			t.Fatalf("the broker was asked %d trades, want 2: the 503 and the trade after it", trades)
 		}
-		if !strings.Contains(logged.String(), `msg="boot probe failed transiently; waiting to run it again" probe="daemon's broker credential trade"`) ||
-			!strings.Contains(logged.String(), "HTTP 503") {
+		if !loggedARetryAfter(t, logged.String(), strconv.Itoa(http.StatusServiceUnavailable), "temporarily_unavailable") {
 			t.Fatalf("the 503 was not logged as a trade the boot makes again:\n%s", logged.String())
 		}
 	})
+}
+
+func loggedARetryAfter(t *testing.T, log string, words ...string) bool {
+	t.Helper()
+	for line := range strings.Lines(log) {
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("a line of the JSON log is not JSON: %v: %q", err, line)
+		}
+		detail, _ := record["detail"].(string)
+		_, attempt := record["attempt"]
+		_, retryIn := record["retryIn"]
+		if record["level"] != slog.LevelWarn.String() || !attempt || !retryIn {
+			continue
+		}
+		fields := strings.Fields(detail)
+		if !slices.ContainsFunc(words, func(word string) bool { return !slices.Contains(fields, word) }) {
+			return true
+		}
+	}
+	return false
 }
 
 func TestTheBootRefusesAnEntryDispatchWouldRefuse(t *testing.T) {

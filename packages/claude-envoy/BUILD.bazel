@@ -1137,6 +1137,11 @@ exports_files(
 )
 
 exports_files(
+    [".mcp.json"],
+    visibility = ["//packages/legion-cli:__pkg__"],
+)
+
+exports_files(
     [
         "codex/.codex-plugin/plugin.json",
         "codex/hooks/hooks.json",

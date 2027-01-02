@@ -48,7 +48,7 @@ func TestAgentSendEnvelopeMintsAKeyForASendThatNamesNone(t *testing.T) {
 	t.Parallel()
 	first := AgentSendEnvelope("ses_a", "", Message{Text: "hi"})
 	second := AgentSendEnvelope("ses_a", "", Message{Text: "hi"})
-	if !strings.HasPrefix(first.DedupeKey, "agent.ses_a.") || !mintedDedupeKey.MatchString(first.DedupeKey) {
+	if !strings.HasPrefix(first.DedupeKey, "agent.ses_a.") || !mintedDedupeKey().MatchString(first.DedupeKey) {
 		t.Errorf("dedupe key = %q, want agent.ses_a. and a minted key", first.DedupeKey)
 	}
 	if !DedupeKeyNamesTheUpstreamEvent(first) {

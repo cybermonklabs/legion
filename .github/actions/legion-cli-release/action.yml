@@ -1,0 +1,29 @@
+name: Set up the Legion CLI release tool
+description: Build legion-cli-release and add it to PATH.
+inputs:
+  source-directory:
+    description: Path of the source checkout relative to the workspace.
+    default: '.'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+      with:
+        go-version-file: ${{ inputs.source-directory }}/tools/go.mod
+        go-download-base-url: https://go.dev/dl
+        token: ''
+        cache: true
+        cache-dependency-path: |
+          ${{ inputs.source-directory }}/tools/go.mod
+          ${{ inputs.source-directory }}/tools/go.sum
+    - name: Build the release tool
+      shell: bash
+      working-directory: ${{ inputs.source-directory }}
+      env:
+        CGO_ENABLED: '0'
+        GOWORK: 'off'
+      run: |
+        tool_dir="$RUNNER_TEMP/legion-cli-release-bin"
+        mkdir -p "$tool_dir"
+        go -C tools build -trimpath -buildvcs=false -o "$tool_dir/legion-cli-release" ./legion-cli-release/cmd/legion-cli-release
+        printf '%s\n' "$tool_dir" >> "$GITHUB_PATH"

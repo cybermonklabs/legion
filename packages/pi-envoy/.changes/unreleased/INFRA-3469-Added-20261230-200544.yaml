@@ -1,0 +1,5 @@
+kind: Added
+body: pi-envoy carries the Go `envoy` command as `bin/envoy`, a launcher that runs the `envoy` binary of the matching `legion-cli-v` release.
+time: 2026-12-30T20:05:44.455597938Z
+custom:
+    Issue: INFRA-3469

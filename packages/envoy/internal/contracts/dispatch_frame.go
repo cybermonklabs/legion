@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"sync"
 )
 
 type jsonShape struct {
@@ -26,7 +27,7 @@ type jsonShape struct {
 	exclusiveMinimum *float64
 }
 
-var dispatchShapes = mustDispatchShapes(dispatchFrameSchemaJSON)
+var dispatchShapes = sync.OnceValue(func() map[string]*jsonShape { return mustDispatchShapes(dispatchFrameSchemaJSON) })
 
 func mustDispatchShapes(text string) map[string]*jsonShape {
 	var document struct {
@@ -230,19 +231,19 @@ func DispatchPayloadIsEvent(payload []byte) bool {
 		return false
 	}
 	if _, targeted := frame["delivery"]; !targeted {
-		return dispatchShapes["event"].holds(value)
+		return dispatchShapes()["event"].holds(value)
 	}
 	event, eventIsObject := frame["event"].(map[string]any)
-	if !eventIsObject || !dispatchShapes["event"].holds(event) {
+	if !eventIsObject || !dispatchShapes()["event"].holds(event) {
 		return false
 	}
-	comment := dispatchShapes["commentDelivery"].holds(frame["delivery"])
-	message := !comment && dispatchShapes["messageDelivery"].holds(frame["delivery"])
+	comment := dispatchShapes()["commentDelivery"].holds(frame["delivery"])
+	message := !comment && dispatchShapes()["messageDelivery"].holds(frame["delivery"])
 	switch event["type"] {
 	case "message.created":
-		return message && dispatchShapes["messagePayload"].holds(event["payload"])
+		return message && dispatchShapes()["messagePayload"].holds(event["payload"])
 	case "comment.created":
-		return comment && dispatchShapes["commentPayload"].holds(event["payload"])
+		return comment && dispatchShapes()["commentPayload"].holds(event["payload"])
 	}
 	return false
 }

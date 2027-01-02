@@ -132,9 +132,14 @@ AGENT_SECRETS_MACHINE_* / AGENT_SECRETS_POOL_* settings reads them from
                              directories; any other value refuses such a release
   OMP_SESSION_ID             the agent session the broker names and notifies if a pending request
                              expires, where the broker identity records no session of its own, as
-                             a sign-in on this machine does not; falls back to ENVOY_SESSION_ID,
-                             then CLAUDE_CODE_SESSION_ID, so a harness that sets one of those
-                             instead still names its session
+                             a sign-in on this machine does not; it counts only while Oh My Pi
+                             (omp), Claude Code (claude) or Codex (codex) runs this command, and
+                             the nearest of them picks the first session id among
+                             ENVOY_SESSION_ID, its own variable (OMP_SESSION_ID,
+                             CLAUDE_CODE_SESSION_ID, or AGENT_SESSION_OMP_ID then CODEX_THREAD_ID)
+                             and DISPATCH_SESSION_ID; with ENVOY_AGENT_SOCKET set, the socket
+                             names the session, and when this program cannot read a session id
+                             from the socket, the command names no session and goes on
   AGENT_SECRETS_PERSON       which person a session acts for, where more than one has signed in
                              on this machine with agent-secrets login; with one sign-in it is
                              that person, and with more and this unset every form that needs a
@@ -154,12 +159,13 @@ AGENT_SECRETS_MACHINE_* / AGENT_SECRETS_POOL_* settings reads them from
                              exchange, which a person's sign-in presents as the actor token:
                              metadata (AGENT_SECRETS_MACHINE_AUDIENCE) or pool (that, with
                              AGENT_SECRETS_MACHINE_TOKEN_FILE, AGENT_SECRETS_POOL_AUDIENCE and
-                             AGENT_SECRETS_POOL_ACCOUNT); kubernetes, oidc and github-actions
-                             are refused, since the broker mints no launcher credential for any
-                             of them; unset, it is found from the Google exchange audience the
-                             broker names: an external_account file
-                             GOOGLE_APPLICATION_CREDENTIALS names, or the Google metadata
-                             server, and kept in $XDG_STATE_HOME/agent-secrets/machine
+                             AGENT_SECRETS_POOL_ACCOUNT); kubernetes, oidc, github-actions,
+                             pane and device-login are refused, since agent-secrets gets no
+                             launcher credential of its own with any of them;
+                             unset, it is found from the Google exchange audience the broker
+                             names: an external_account file GOOGLE_APPLICATION_CREDENTIALS
+                             names, or the Google metadata server, and kept in
+                             $XDG_STATE_HOME/agent-secrets/machine
   AGENT_SECRETS_MACHINE_TOKEN_FILE
                              the projected service-account token pool federates
   AGENT_SECRETS_MACHINE_AUDIENCE

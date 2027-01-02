@@ -12,6 +12,9 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
 - `bin/dispatch` is the `dispatch` command, which Claude Code puts on the Bash tool's `PATH` while
   the plugin is enabled; it runs the built bundle `dist/dispatch.js`. Agents reach Dispatch
   through it (see "Dispatch" below).
+- When the release list names `claude-envoy` for `envoy`, the plugin exposes `bin/envoy` on the
+  Bash tool's `PATH`. The launcher uses a verified release archive when the host leaves out the
+  optional platform package. [Legion CLI packages](../legion-cli/README.md)
 - `.omp-plugin/plugin.json` declares an empty `mcpServers`, so Oh My Pi starts no server from this
   plugin: the channel server needs Claude Code's session identity and exits without it, and an omp
   session already gets Envoy and Dispatch from `@sjawhar/pi-envoy`. omp reads that manifest
@@ -1063,10 +1066,8 @@ A standalone Claude Code session does not load it.
 The marketplace installs this package from npm, as `@sjawhar/claude-envoy`, into Claude
 Code's plugin cache with no `node_modules`: Claude Code never runs an install script, and it
 installs dependencies only when a supported lockfile sits beside `package.json` in the tarball,
-which this one does not ship (the monorepo's lockfile lives at the repository root). So the
-package declares no runtime dependency at all — every one of them is a `devDependency`, as
-`@sjawhar/pi-envoy`'s are — and the four executables ship as built single-file Bun
-bundles,
+which this one does not ship (the monorepo's lockfile lives at the repository root).
+The four bundle entry points ship as single-file Bun bundles,
 `dist/envoy-channel.js`, `dist/session-hook.js`, `dist/session-title-hook.js` and
 `dist/dispatch.js` (the `dispatch` command, built from `@legion/envoy-client`'s
 `bin/dispatch.ts`), with every dependency inlined (`@legion/contracts`,
