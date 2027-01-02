@@ -658,3 +658,26 @@ test("Enter in the words of a new row not yet sent cuts it into two new rows, ea
     });
     expect(sentKinds(server)).toEqual(["create", "create"]);
   }));
+
+test("one Ctrl+Z after a split, when the new row holds a draft and another tab's words were read since: the draft goes up and the other tab's words stay", () =>
+  withServer(async (server) => {
+    server.nodes = twoRows();
+    server.reply = cutting();
+    const tree = await openTree(READER.id, undefined, ONE);
+    await split(tree);
+    await tree.user.keyboard("{Escape}");
+    await waitFor(() => expect(serverWords(server)).toEqual([FIRST, "Ship it", "today."]), {
+      timeout: 5000,
+    });
+    await waitFor(() => expect(drawn(tree)).toEqual([FIRST, "Ship it", "today."]));
+    await caretIn(tree, "comment/c-made-1", "today.".length);
+    await tree.user.keyboard(DRAFT);
+    changeInAnotherTab(server, "c-made-1");
+    await readAgainNow(tree);
+    act(() => tree.row(TWO).focus());
+    await tree.user.keyboard("{Control>}z{/Control}");
+    await rest(1500);
+    const words = `${serverWords(server).join("\n")}\n${drawn(tree).join("\n")}`;
+    expect(words, "the other tab's words stand").toContain(CHANGED);
+    expect(words, "the draft stands").toContain(DRAFT.trim());
+  }));

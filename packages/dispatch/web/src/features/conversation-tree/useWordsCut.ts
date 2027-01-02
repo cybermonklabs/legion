@@ -211,7 +211,8 @@ export function useWordsCut({
       const staysId = rowOf(split.first);
       const goes = goesId === undefined ? undefined : tree.rows.get(goesId);
       const stays = staysId === undefined ? undefined : tree.rows.get(staysId);
-      const second = lineOf(split.second);
+      const second =
+        lineOf(split.second) ?? (goesId === undefined ? undefined : lineOf(rowLineKey(goesId)));
       const node = second?.stored ?? (goes === undefined ? undefined : rowLine(goes)?.stored);
       if (at === undefined || goes === undefined || stays === undefined || node === undefined) {
         return false;
@@ -228,7 +229,7 @@ export function useWordsCut({
       setWords(into, text, tree);
       if (held().live !== into) held().leave(into);
       drop(goes, node, into, firstNow);
-      held().remove(split.second);
+      held().remove(second?.key ?? split.second);
       quietKeys.current.add(into);
       at.cameBack(stays.id);
       return true;
