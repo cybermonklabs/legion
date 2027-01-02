@@ -3,6 +3,7 @@
 load("@rules_go//go:def.bzl", "go_test_binary")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "anchored")
+load("//bazel/go:test_pipeline.bzl", "first_part")
 
 def go_test_by_hand(name, of, tests, gotags = [], visibility = None):
     """Build of's package's tests into a binary that runs only tests, started with `bazel run`.
@@ -29,7 +30,7 @@ def go_test_by_hand(name, of, tests, gotags = [], visibility = None):
       gotags: the build tags the binary adds to of's.
       visibility: the packages allowed to use the target.
     """
-    build = native.existing_rule(of)
+    build = first_part(of)
     if not build:
         fail("%s: no go_test %s is written before it in this package" % (name, of))
     inner = native.existing_rule(of + "_inner")

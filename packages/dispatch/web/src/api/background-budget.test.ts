@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { setImmediate as nextTask } from "node:timers/promises";
+import type { DispatchEvent, IssueSummary } from "@legion/contracts";
 import { InfiniteQueryObserver, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { act, render, renderHook } from "@testing-library/react";
 import { IDBFactory } from "fake-indexeddb";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { quietConsoleError } from "../__tests__/act-warnings";
 import { referencedByPageAt } from "../__tests__/graph-fixture";
 import { installIntersectionObserver } from "../__tests__/intersection-observer";
@@ -21,19 +21,22 @@ import {
 } from "../features/refs/agent-registry";
 import { ReadsTogether } from "../features/refs/reference-reads-together";
 import { comments, ISSUE, REFERENCE } from "../features/refs/referenced-by-list-fixture";
-import { referencedByPagesQuery, referencedByRead } from "../features/refs/referenced-by-pages";
-import { useQueriesOnScreen } from "../features/shell/useQueriesOnScreen";
+import {
+  referencedByPagesQuery,
+  referencedByRead,
+  referencedByWindow,
+} from "../features/refs/referenced-by-pages";
+import { useQueriesOnScreen } from "../hooks/useQueriesOnScreen";
 import { resetReadObservation } from "../lib/read-observation";
 import { BACKGROUND_REFILL_MS, BackgroundBudget } from "./background-budget";
-import { createApiClient, REQUEST_DEADLINE_MS } from "./client";
+import { createApiClient, isReadRefusal, REQUEST_DEADLINE_MS } from "./client";
 import { useEventFeed } from "./event-feed";
 import { everyIssue } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
-import { whoAmIQuery } from "./queries";
+import { issueQuery as issueRead, whoAmIQuery } from "./queries";
 import { askSignInAgain, DispatchQueryClient, readAfresh } from "./query-client";
 import { owedRefreshes, ownQuery, refreshQueries, trackQueryFetches } from "./query-refresh";
 import { BACKGROUND_BURST, backgroundRead, limitBackgroundReads, readingAs } from "./read-purpose";
-import type { DispatchEvent, IssueSummary } from "./types";
 
 const realImmediate = globalThis.setImmediate;
 const realDatabases = globalThis.indexedDB;
@@ -316,6 +319,48 @@ test("the window's focus and the network's return end no wait of a background re
   }
 });
 
+function refuseEveryRead(): void {
+  network.mockImplementation((async () => {
+    sent.push({ at: Date.now(), path: "refused", read: "background" });
+    return Response.json({ code: "ISSUE_NOT_FOUND", error: "issue not found" }, { status: 404 });
+  }) as unknown as typeof fetch);
+}
+
+test("an issue read the server refuses ends at its first refusal, with no retry waiting for a start", async () => {
+  const client = page();
+  const observer = new QueryObserver(client, { ...issueRead("CORE-1"), staleTime: 0 });
+  stops.push(observer.subscribe(() => undefined));
+  await advance(3_000);
+  expect(observer.getCurrentResult().status).toBe("success");
+  sent = [];
+  grantOnly(1);
+  refuseEveryRead();
+  refreshQueries(client);
+  await advance(2_000);
+  expect(sent).toHaveLength(1);
+  const { error, status } = observer.getCurrentResult();
+  expect({ refused: isReadRefusal(error), status }).toEqual({ refused: true, status: "error" });
+});
+
+test("a reader that mounts within 30 s of a refused issue read takes that refusal, and a later one asks again", async () => {
+  const client = page();
+  refuseEveryRead();
+  const mount = () => {
+    const observer = new QueryObserver(client, issueRead("CORE-1"));
+    stops.push(observer.subscribe(() => undefined));
+    return observer.getCurrentResult().status;
+  };
+  expect(mount()).toBe("pending");
+  await advance(1_000);
+  expect(mount()).toBe("error");
+  await advance(1_000);
+  expect(sent).toHaveLength(1);
+  await advance(30_000, 1_000);
+  expect(mount()).toBe("pending");
+  await advance(1_000);
+  expect(sent).toHaveLength(2);
+});
+
 test("each further request of a background read claims a start of its own, and its wait is no silence of Dispatch", async () => {
   let claims = 0;
   const { promise: granted, resolve: grant } = Promise.withResolvers<number>();
@@ -462,7 +507,7 @@ test("Show more in a Referenced-by list starts at once while the list's own back
   const query = referencedByPagesQuery(REFERENCE, "details");
   stops.push(new InfiniteQueryObserver(client, query).subscribe(() => undefined));
   await advance(100);
-  const list = referencedByRead(client, REFERENCE, "details").list(20);
+  const list = referencedByRead(client, REFERENCE, "details").list(referencedByWindow());
   stops.push(list.open());
   for (let more = 0; more < 2; more += 1) {
     void list.press();
@@ -806,7 +851,6 @@ test.each([
       ["asks", "ASKS"],
       ["comments", "COMMENTS"],
       ["conversation-tree", "TREE"],
-      ["issue-messages", "MESSAGES"],
       ["issue-summary", "CORE-1"],
     ]) {
       const queryFn = () => createApiClient().getIssueSummary(queryKey[1] ?? "");
@@ -840,7 +884,7 @@ test.each([
       await advance(5_000);
       expect(
         sent.filter(({ read }) => read === "background").map(({ path }) => path.split("/")[4])
-      ).toEqual(["CORE-1", "ASKS", "COMMENTS", "TREE", "MESSAGES"]);
+      ).toEqual(["CORE-1", "ASKS", "COMMENTS", "TREE"]);
     } finally {
       feed.unmount();
       liveSocketFor(client).close();
@@ -862,7 +906,7 @@ test("Try again in a subagent's transcript ends the wait of the read that the pa
   view.rerender({ entry: "1" });
   await act(() => advance(100));
   expect(sent).toEqual([]);
-  act(() => view.result.current.retry());
+  act(() => view.result.current.retry?.());
   await act(() => advance(50));
   expect(sent[0]?.read).toBe("interactive");
 });

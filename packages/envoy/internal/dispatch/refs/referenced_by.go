@@ -1,6 +1,7 @@
 package refs
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -204,13 +205,11 @@ func ReferencedByRows(ctx context.Context, q BatchQueryer, who model.Actor, quer
 // its pages hold joined, for an issue ReferencedByIssue finds. It neither reads nor tests the issue
 // itself, so a caller tests it first (ReferencedByIssueReadable); for an issue it does not find,
 // the count is of rows no page holds. It is one statement, which reads no node
-// (referencedByCountStatement): the rows of the whole read's own statement that the surface
-// lists, held to the access rule of each source's kind as that statement holds them for
-// query.Viewer (sourceReadable), counted, each decided from the row's kind and its source's kind
-// and id where a page decides it from the node the row resolves to (resolveEdges,
-// ReferencedByQuery.lists, nodeKind.countTest).
-// Every row of that statement is a candidate of the walk the pages take, so the count reads no
-// candidates.
+// (referencedByCountStatement): the candidates that a page's walk starts from
+// (referencedByCandidateArms), each kept where the whole read lists it (referencedByArm) and held
+// to the access rule of its source's kind for query.Viewer (sourceReadable), and decided from the
+// row's kind and its source's kind and id where a page decides it from the node the row resolves to
+// (resolveEdges, ReferencedByQuery.lists, nodeKind.countTest).
 //
 // q is a pool, one connection or the caller's transaction. On a pool or a connection the count
 // reads in a transaction of its own, which opens, sets its plan, counts and commits in one
@@ -259,11 +258,16 @@ func referencedByCountStatement(who model.Actor, query ReferencedByQuery) (strin
 	if err != nil {
 		return "", nil, err
 	}
-	rows, args, err := edgeRowsStatement(who, argument, Query{Direction: "in", Kind: "issue", ID: query.Issue})
-	if err != nil {
-		return "", nil, err
+	args := []any{query.Issue, VisibilityArg(who)}
+	bind := binder(&args)
+	statement := `select count(*) from (` + strings.Join(referencedByCandidateArms(func(arm referencedByArm) (string, bool) { return arm.row, true }), `
+		union all
+		`) + `) as e (kind, other_kind, other_id, created_at, ref_key, item)
+		where ` + gatedEnd("e.other_kind", "e.other_id", false, "$2")
+	if argument != nil {
+		statement += ` and ` + sourceReadable("e.other_kind", "e.other_id", false, boundOnce(bind, argument))
 	}
-	return `select count(*) from (` + rows + `) as e where ` + query.counted().condition(binder(&args)), args, nil
+	return statement + ` and ` + query.counted().condition(bind), args, nil
 }
 
 // ReferencedByFootnoteDocuments is the uuids of the first max documents, in today's order, among
@@ -342,13 +346,13 @@ func footnoteCandidate(arm referencedByArm) (string, bool) {
 }
 
 type referencedByArm struct {
-	kind, fromKind, fromID, literalKind string
+	kind, fromKind, fromID, literalKind, row, item string
 }
 
 func referencedByCandidatesStatement(test func(referencedByArm) (string, bool)) string {
 	return `select kind, from_kind, from_id, ref_key from (` + strings.Join(referencedByCandidateArms(test), `
 		union all
-		`) + `) as c (kind, from_kind, from_id, created_at, ref_key)
+		`) + `) as c (kind, from_kind, from_id, created_at, ref_key, item)
 		order by created_at desc, kind, from_kind, from_id`
 }
 
@@ -362,7 +366,7 @@ func referencedByCandidateArms(test func(referencedByArm) (string, bool)) []stri
 		if condition != "" {
 			where += ` and ` + condition
 		}
-		arms = append(arms, `select `+arm.kind+`, `+arm.fromKind+`, `+arm.fromID+`, `+at+`, `+refKey+` from `+from+` where `+where)
+		arms = append(arms, `select `+arm.kind+`, `+arm.fromKind+`, `+arm.fromID+`, `+at+`, `+refKey+`, `+cmp.Or(arm.item, `null::uuid`)+` from `+from+` where `+where)
 	}
 	for _, structural := range backlinkArms["issue"] {
 		if len(structural.storedFrom) > 0 {
@@ -379,18 +383,18 @@ func referencedByCandidateArms(test func(referencedByArm) (string, bool)) []stri
 		add(referencedByArm{kind: `'` + structural.kind + `'`, fromKind: `'` + structural.fromKind + `'`, fromID: fromID, literalKind: structural.fromKind},
 			structural.alias+`.created_at`, refKey, structural.from, where)
 	}
-	add(referencedByArm{kind: `r.kind`, fromKind: `r.from_kind`, fromID: `r.from_id`},
+	add(referencedByArm{kind: `r.kind`, fromKind: `r.from_kind`, fromID: `r.from_id`, row: `not ` + heldByABlockOfTheIssue("r", nodeIDParam)},
 		`r.created_at`, `coalesce(case when r.from_kind = 'artifact' then `+artifactStoreAddress(`r.from_id`)+` end, '')`,
-		`refs r`, `r.to_kind = 'issue' and r.to_id = `+nodeIDParam)
+		`refs r`, `r.to_kind = 'issue' and r.to_id = `+nodeIDParam+` and `+releaseOneEdge("r"))
 	add(referencedByArm{kind: `r.kind`, fromKind: `'` + BlockNodeKind + `'`, fromID: `r.from_node`, literalKind: BlockNodeKind},
 		`r.created_at`, `''`, `block_refs r`, `r.to_kind = 'issue' and r.to_id = `+nodeIDParam+` and `+rowNamesNoNode(`r.node_kind`)+`
 			and `+blockRefListed("r", "r.to_id"))
-	add(referencedByArm{kind: `r.kind`, fromKind: graphstore.AddressKindSQL(`r.from_kind`, `r.from_id`), fromID: edgeFrom("r")},
+	add(referencedByArm{kind: `r.kind`, fromKind: graphstore.AddressKindSQL(`r.from_kind`, `r.from_id`), fromID: edgeFrom("r"), row: edgeTupleStands("r", nodeIDParam)},
 		`r.at`, `''`, `(`+graphstore.CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, `t.kind, t.from_kind, t.from_id, t.at, t.legacy_source_seq, t.asserted`,
-			`t.to_kind = 'issue' and t.to_id = `+nodeIDParam)+`) r`, `r.asserted`)
+			`t.to_kind = 'issue' and t.to_id = `+nodeIDParam+` and `+edgeTuple("t"))+`) r`, `r.asserted and `+releaseOneEdge("r"))
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
-		add(referencedByArm{kind: `r.kind`, fromKind: `'` + item.BlockKind() + `'`, fromID: `r.from_node`, literalKind: item.BlockKind()},
+		add(referencedByArm{kind: `r.kind`, fromKind: `'` + item.BlockKind() + `'`, fromID: `r.from_node`, literalKind: item.BlockKind(), item: `r.` + tables.item},
 			`r.created_at`, `''`, tables.refs+` r`, `r.to_kind = 'issue' and r.to_id = `+nodeIDParam)
 	}
 	return arms
@@ -570,14 +574,11 @@ func referencedByItemBlockTest(kind ItemKind) sourceNodeTest {
 	tables, _ := kind.tables()
 	return func(own func() string) string {
 		where := ""
-		if kind == ItemMessage {
-			where = ` and t.issue_key is not null`
-		}
 		if issue := own(); issue != "" {
-			where += ` and t.issue_key is distinct from ` + issue
+			where = ` and t.issue_key is distinct from ` + issue
 		}
-		return `exists (select 1 from ` + tables.blocks + ` x join ` + tables.items + ` t on t.id = x.` + tables.item +
-			` where x.node_id = e.other_id and x.position is not null` + kind.andOwned("t") + where + ` offset 0)`
+		return `exists (select 1 from ` + tables.items + ` t where t.id = coalesce(e.item, (select b.` + tables.item + ` from ` + tables.blocks + ` b
+			where b.node_id = e.other_id and ` + itemBlockCurrent + `))` + kind.andOwned("t") + where + ` offset 0)`
 	}
 }
 
@@ -651,12 +652,12 @@ func (w *referencedByWalk) place(need int) ([]placedSource, error) {
 	placed := []placedSource{}
 	seen := map[string]bool{}
 	total, next := 0, 0
-	batch := min(max(need, referencedByFirstChecks), referencedByMostChecks)
+	batch := min(need, len(w.candidates))
 	for total < need && next < len(w.candidates) {
 		if err := w.checkFrom(next, batch); err != nil {
 			return nil, err
 		}
-		batch = min(2*batch, referencedByMostChecks)
+		batch = min(max(2*batch, referencedByFirstChecks), referencedByMostChecks)
 		var order []string
 		for ; next < len(w.candidates) && w.checked[next]; next++ {
 			for _, row := range w.rows[next] {
@@ -689,12 +690,28 @@ func (w *referencedByWalk) place(need int) ([]placedSource, error) {
 
 func (w *referencedByWalk) checkFrom(start, count int) error {
 	var batch []int
+	taken := map[string]bool{}
 	for at := start; at < len(w.candidates) && len(batch) < count; at++ {
-		if !w.checked[at] {
-			batch = append(batch, at)
+		if key := w.candidates[at].source; !w.checked[at] && !taken[key] {
+			taken[key] = true
+			batch = append(batch, w.unchecked(key)...)
 		}
 	}
-	return w.check(batch)
+	return w.checkAll(batch)
+}
+
+func (w *referencedByWalk) unchecked(key string) []int {
+	return slices.DeleteFunc(slices.Clone(w.ofCandidateKey[key]), func(at int) bool { return w.checked[at] })
+}
+
+func (w *referencedByWalk) checkAll(places []int) error {
+	slices.Sort(places)
+	for batch := range slices.Chunk(places, referencedByMostChecks) {
+		if err := w.check(batch); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (w *referencedByWalk) complete(group []string) error {
@@ -708,22 +725,14 @@ func (w *referencedByWalk) complete(group []string) error {
 					continue
 				}
 				expanded[key] = true
-				for _, other := range w.ofCandidateKey[key] {
-					if !w.checked[other] {
-						pending = append(pending, other)
-					}
-				}
+				pending = append(pending, w.unchecked(key)...)
 			}
 		}
 		if len(pending) == 0 {
 			return nil
 		}
-		slices.Sort(pending)
-		pending = slices.Compact(pending)
-		for start := 0; start < len(pending); start += referencedByMostChecks {
-			if err := w.check(pending[start:min(start+referencedByMostChecks, len(pending))]); err != nil {
-				return err
-			}
+		if err := w.checkAll(pending); err != nil {
+			return err
 		}
 	}
 }
@@ -741,9 +750,6 @@ func (w *referencedByWalk) candidatesOf(source string) int {
 }
 
 func (w *referencedByWalk) check(places []int) error {
-	if len(places) == 0 {
-		return nil
-	}
 	only := make([]inEdgeKey, len(places))
 	back := make(map[inEdgeKey]int, len(places))
 	for index, at := range places {

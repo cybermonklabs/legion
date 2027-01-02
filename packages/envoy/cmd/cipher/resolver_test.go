@@ -89,7 +89,7 @@ func runResolved(t *testing.T, hosts map[string]string, broker, keyDir string, e
 func TestAgentSecretsResolvedHelper(t *testing.T) {
 	encoded := os.Getenv(resolvedHostsVar)
 	if encoded == "" {
-		t.Skip("subprocess helper")
+		t.Fatal(resolvedHostsVar + " is unset: the parent sets it when it starts this child")
 	}
 	var hosts map[string]string
 	if err := json.Unmarshal([]byte(encoded), &hosts); err != nil {

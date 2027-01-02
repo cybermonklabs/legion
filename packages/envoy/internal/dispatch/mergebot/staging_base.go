@@ -30,7 +30,7 @@ func (t *BuildTester) baseFilesAt(ctx context.Context, s Staging, refs []BuildRu
 		if err != nil {
 			return BuildRead{}, false, err
 		}
-		i := slices.IndexFunc(events, BuildEvent.ReplayableResult)
+		i := slices.IndexFunc(events, func(e BuildEvent) bool { return e.Kind == BuildResult })
 		if i < 0 {
 			return BuildRead{}, false, nil
 		}

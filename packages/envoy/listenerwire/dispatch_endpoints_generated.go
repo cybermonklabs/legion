@@ -193,7 +193,7 @@ type SessionRoles struct {
 type SessionsRolesAnswer struct {
 	RequestID    string                `json:"request_id"`
 	Outcome      string                `json:"outcome"`
-	Sessions     []SessionRoles        `json:"sessions,omitzero"`
+	Registered   []SessionRoles        `json:"registered,omitzero"`
 	Unregistered []UnregisteredSession `json:"unregistered,omitzero"`
 	Error        string                `json:"error,omitzero"`
 	Reason       string                `json:"reason,omitzero"`
@@ -233,6 +233,7 @@ type UnregisteredSession struct {
 	Title        string   `json:"title"`
 	Capabilities []string `json:"capabilities"`
 	LastSeen     int64    `json:"last_seen"`
+	Roles        []string `json:"roles"`
 }
 
 // DecodeDispatchBadRequest reads a body that DispatchBadRequestSchema declares, and refuses any other.
@@ -480,7 +481,7 @@ var sendsResolveRequestShape = bodyShape{kind: bodyObject, closed: true, require
 
 var sessionRolesShape = bodyShape{kind: bodyObject, required: []string{"session_id", "roles"}, fields: map[string]bodyShape{
 	"session_id": {kind: bodyString, least: 1},
-	"roles":      {kind: bodyArray, least: 1, items: &bodyShape{kind: bodyString, least: 1}},
+	"roles":      {kind: bodyArray, items: &bodyShape{kind: bodyString, least: 1}},
 }}
 
 var sessionSuccessorsShape = bodyShape{kind: bodyObject, required: []string{"session_id", "principal", "successors"}, fields: map[string]bodyShape{
@@ -491,10 +492,10 @@ var sessionSuccessorsShape = bodyShape{kind: bodyObject, required: []string{"ses
 }}
 
 var sessionsRolesAnswerShape = bodyShape{kind: bodyUnion, tag: "outcome", arms: []bodyShape{
-	{kind: bodyObject, required: []string{"request_id", "outcome", "sessions", "unregistered"}, fields: map[string]bodyShape{
+	{kind: bodyObject, required: []string{"request_id", "outcome", "registered", "unregistered"}, fields: map[string]bodyShape{
 		"request_id":   {kind: bodyString, pattern: dispatchRequestIDPattern},
 		"outcome":      {kind: bodyWord, words: []string{"\"roles\""}},
-		"sessions":     {kind: bodyArray, items: &sessionRolesShape},
+		"registered":   {kind: bodyArray, items: &sessionRolesShape},
 		"unregistered": {kind: bodyArray, items: &unregisteredSessionShape},
 	}},
 	dispatchBadRequestShape,
@@ -543,9 +544,10 @@ var unfollowAskerShape = bodyShape{kind: bodyUnion, tag: "kind", arms: []bodySha
 	}},
 }}
 
-var unregisteredSessionShape = bodyShape{kind: bodyObject, required: []string{"session_id", "title", "capabilities", "last_seen"}, fields: map[string]bodyShape{
+var unregisteredSessionShape = bodyShape{kind: bodyObject, required: []string{"session_id", "title", "capabilities", "last_seen", "roles"}, fields: map[string]bodyShape{
 	"session_id":   {kind: bodyString, least: 1},
 	"title":        {kind: bodyString},
 	"capabilities": {kind: bodyArray, items: &bodyShape{kind: bodyString}},
 	"last_seen":    {kind: bodyInteger},
+	"roles":        {kind: bodyArray, items: &bodyShape{kind: bodyString, least: 1}},
 }}

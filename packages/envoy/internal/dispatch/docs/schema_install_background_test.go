@@ -64,6 +64,130 @@ func TestAScopeAnInstallOvertakesStaysOwedForTheNextTick(t *testing.T) {
 	assertRef(t, database, "comment", comment, "ask", ask, refsGrammarWritten)
 }
 
+func latestVersionDigest(t *testing.T, service *Service, id string) string {
+	t.Helper()
+	var digest string
+	if err := service.store.Pool.QueryRow(context.Background(), `select f.schema_digest from artifact_version_forms f
+		join artifact_versions v on v.id = f.version_id where v.artifact_id = $1 order by v.number desc limit 1`, id).Scan(&digest); err != nil {
+		t.Fatalf("read the stored spelling's schema: %v", err)
+	}
+	return digest
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv), and it sets the process's commit hook (OnTransactionSchemaCheckForTest).
+func TestTheNextPassRecordsAVersionAnInstallRespells(t *testing.T) {
+	type pass struct {
+		name       string
+		owe        []string
+		run        func(t *testing.T, service *Service) int
+		onRead     func(t *testing.T, service *Service, id string, hook func())
+		recordedAt func(t *testing.T, service *Service, id string) *int
+	}
+	passes := []pass{
+		{
+			name: "the block index",
+			owe:  []string{`update document_block_versions set version = null where artifact_id = $1::uuid`},
+			run: func(t *testing.T, service *Service) int {
+				return reconcileBlockIndex(t, service, "").Documents
+			},
+			onRead: func(t *testing.T, _ *Service, _ string, hook func()) {
+				OnTransactionSchemaCheckForTest(hook)
+				testcleanup.Add(t, func() { OnTransactionSchemaCheckForTest(nil) })
+			},
+			recordedAt: func(t *testing.T, service *Service, id string) *int {
+				return blockIndexAt(t, service.store, id)
+			},
+		},
+		{
+			name: "the excerpts",
+			owe: []string{
+				`update refs set excerpt_version = null where from_kind = 'artifact' and from_id = $1`,
+				`delete from reference_excerpt_freshness where artifact_id = $1::uuid`,
+				`delete from reference_excerpt_backoff where artifact_id = $1::uuid`,
+			},
+			run: func(t *testing.T, service *Service) int {
+				documents, _, err := service.ReconcileReferenceExcerpts(t.Context())
+				if err != nil {
+					t.Fatalf("the excerpt pass: %v", err)
+				}
+				return documents
+			},
+			onRead: func(_ *testing.T, service *Service, id string, hook func()) {
+				service.afterExcerptRead = func(owner string) {
+					if owner == id {
+						hook()
+					}
+				}
+			},
+			recordedAt: func(t *testing.T, service *Service, id string) *int {
+				return excerptFreshnessOf(t, service.store, id)
+			},
+		},
+	}
+	for _, pass := range passes {
+		for _, row := range []struct {
+			name                       string
+			closed, overtaken, unnamed bool
+		}{
+			{name: "an open room"},
+			{name: "no open room", closed: true},
+			{name: "a pass the install overtakes", overtaken: true},
+			{name: "a version that names no schema", unnamed: true},
+		} {
+			t.Run(pass.name+"/"+row.name, func(t *testing.T) {
+				useCalloutKindUncreatable(t)
+				service, id := newResidentReadService(t, calloutsDocument+"\nRead dispatch://DOC-1 here.\n")
+				settleCurrentGeneration(t, service, id)
+				version, _ := newestVersion(t, service, id)
+				if digest := latestVersionDigest(t, service, id); digest != pmdoc.ServedSchema().Digest() {
+					t.Fatalf("the settled version names schema %q, want the served %q", digest, pmdoc.ServedSchema().Digest())
+				}
+				if row.unnamed {
+					if tag, err := service.store.Pool.Exec(t.Context(), `update artifact_version_forms f set schema_digest = ''
+						from artifact_versions v where v.id = f.version_id and v.artifact_id = $1`, id); err != nil || tag.RowsAffected() == 0 {
+						t.Fatalf("take the schema's name off the stored versions: %v, %v", tag, err)
+					}
+				}
+				for _, statement := range pass.owe {
+					if _, err := service.store.Pool.Exec(t.Context(), statement, id); err != nil {
+						t.Fatalf("leave %s owed: %v", pass.name, err)
+					}
+				}
+				if row.closed {
+					closeDocumentRoom(t, service, id)
+				}
+				if row.overtaken {
+					installed := false
+					pass.onRead(t, service, id, func() {
+						if !installed {
+							installed = true
+							installRespellingSchema(t)
+						}
+					})
+					if recorded := pass.run(t, service); !installed || recorded != 0 || pass.recordedAt(t, service, id) != nil {
+						t.Fatalf("the pass an install overtook recorded %d documents, installed %t, want nothing recorded", recorded, installed)
+					}
+				} else {
+					installRespellingSchema(t)
+				}
+				text, _, err := service.TextWithBlocks(t.Context(), id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if stored := latestVersionMarkdown(t, service, id); text == stored {
+					t.Fatalf("the install left the document's text as the stored version spells it, so the row proves nothing: %q", stored)
+				}
+				if recorded := pass.run(t, service); recorded != 1 {
+					t.Fatalf("the pass after the install recorded %d documents, want the owed one", recorded)
+				}
+				if at := pass.recordedAt(t, service, id); at == nil || *at != version {
+					t.Errorf("after the pass %s stands at %v, want version %d", pass.name, at, version)
+				}
+			})
+		}
+	}
+}
+
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestABatchAnInstallOvertakesIsNotCommittedAndTheNextPassRespellsTheOneBefore(t *testing.T) {
 	useCalloutKindUncreatable(t)
@@ -317,11 +441,20 @@ func insertStoredVersion(ctx context.Context, t *testing.T, tx pgx.Tx, id string
 func TestEachKindOfWriteStepChangesNothingSharedBeforeItsCheck(t *testing.T) {
 	useCalloutKindUncreatable(t)
 	edit := model.EditOp{Op: "replace", Find: "Last paragraph.", With: "Last paragraph, edited by an agent."}
+	const plainDocument = "Outside paragraph.\n\nLast paragraph.\n"
+	upload := func(t *testing.T, service *Service, id string) error {
+		base := liveDocumentToken(t, service, id)
+		return joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
+			_, err := service.ReplaceText(ctx, id, strings.Replace(calloutsDocument, "Last paragraph.", "Last paragraph, uploaded.", 1), reuseAgent, base)
+			return err
+		})
+	}
 	for _, kind := range []struct {
-		name string
-		run  func(t *testing.T, service *Service, id string) error
+		name     string
+		document string
+		run      func(t *testing.T, service *Service, id string) error
 	}{
-		{"live edit and its version", func(t *testing.T, service *Service, id string) error {
+		{"live edit and its version", calloutsDocument, func(t *testing.T, service *Service, id string) error {
 			return joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
 				if _, err := service.ApplyOps(ctx, id, []model.EditOp{edit}, reuseAgent, nil); err != nil {
 					return err
@@ -330,18 +463,13 @@ func TestEachKindOfWriteStepChangesNothingSharedBeforeItsCheck(t *testing.T) {
 				return err
 			})
 		}},
-		{"upload", func(t *testing.T, service *Service, id string) error {
-			return joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
-				_, err := service.ReplaceText(ctx, id, strings.Replace(calloutsDocument, "Last paragraph.", "Last paragraph, uploaded.", 1), reuseAgent, nil)
-				return err
-			})
-		}},
-		{"live edit that takes a comment's words out", func(t *testing.T, service *Service, id string) error {
+		{"upload", plainDocument, upload},
+		{"live edit that takes a comment's words out", calloutsDocument, func(t *testing.T, service *Service, id string) error {
 			markOccurrence(t, service, id, uploadCommentID(0), "Last paragraph", nil)
 			_, err := joinedApplyOps(service, id, []model.EditOp{{Op: "delete", Find: "Last paragraph"}}, reuseAgent, nil)
 			return err
 		}},
-		{"live edit that takes a comment's mark off a copy", func(t *testing.T, service *Service, id string) error {
+		{"live edit that takes a comment's mark off a copy", calloutsDocument, func(t *testing.T, service *Service, id string) error {
 			markOccurrence(t, service, id, uploadCommentID(0), "Last", nil)
 			editLiveTree(t, service, id, func(tree *pmdoc.Node) *pmdoc.Node {
 				copyWords(3, "Last", 1, "Outside paragraph.")(t, tree)
@@ -350,37 +478,34 @@ func TestEachKindOfWriteStepChangesNothingSharedBeforeItsCheck(t *testing.T) {
 			_, err := joinedApplyOps(service, id, []model.EditOp{edit}, reuseAgent, nil)
 			return err
 		}},
-		{"upload that loses a comment's words", func(t *testing.T, service *Service, id string) error {
+		{"upload that loses a comment's words", plainDocument, func(t *testing.T, service *Service, id string) error {
 			markOccurrence(t, service, id, uploadCommentID(0), "Last paragraph.", nil)
-			return joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
-				_, err := service.ReplaceText(ctx, id, strings.Replace(calloutsDocument, "Last paragraph.", "Last paragraph, uploaded.", 1), reuseAgent, nil)
-				return err
-			})
+			return upload(t, service, id)
 		}},
-		{"margin", func(t *testing.T, service *Service, id string) error {
+		{"margin", calloutsDocument, func(t *testing.T, service *Service, id string) error {
 			return joinedProjectMark(service, id, "c-step", MarkRecord{Kind: "comment", By: "user:alice", CreatedAt: "2026-12-02T00:00:00Z", Text: "note"}, reuseAlice)
 		}},
-		{"seed", func(t *testing.T, service *Service, _ string) error {
+		{"seed", calloutsDocument, func(t *testing.T, service *Service, _ string) error {
 			second := createIssueDocument(t, service.store, 2, "# Second")
 			return joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
 				_, err := service.SeedText(ctx, second, calloutsDocument, model.Actor{Kind: "user", ID: "seed"})
 				return err
 			})
 		}},
-		{"named version", func(t *testing.T, service *Service, id string) error {
+		{"named version", calloutsDocument, func(t *testing.T, service *Service, id string) error {
 			return joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
 				_, err := service.NamedVersion(ctx, id, "Named across installs", reuseAgent)
 				return err
 			})
 		}},
-		{"rebuild", func(t *testing.T, service *Service, id string) error {
+		{"rebuild", calloutsDocument, func(t *testing.T, service *Service, id string) error {
 			closeDocumentRoom(t, service, id)
 			corruptStoredHistory(t, service.store, id)
 			markdown := calloutsDocument
 			_, _, err := rebuildDocument(t, service, id, &markdown)
 			return err
 		}},
-		{"approval move", func(t *testing.T, service *Service, id string) error {
+		{"approval move", calloutsDocument, func(t *testing.T, service *Service, id string) error {
 			openStoredApprovalAsk(t, service.store, id, 1)
 			const moved = "# First\n\nA second paragraph.\n"
 			return joinedCommit(t, service, func(ctx context.Context, tx pgx.Tx) error {
@@ -388,22 +513,22 @@ func TestEachKindOfWriteStepChangesNothingSharedBeforeItsCheck(t *testing.T) {
 				return MoveApprovalAsk(ctx, tx, service.events, id, model.Version{Number: 2}, moved, reuseAlice, true)
 			})
 		}},
-		{"approval carry", func(t *testing.T, service *Service, id string) error {
+		{"approval carry", calloutsDocument, func(t *testing.T, service *Service, id string) error {
 			service.SetFormGate(formKept)
 			approved := storedVersionMarkdown(t, service.store, id, 1)
 			approveStoredVersion(t, service.store, id, 1, "alice")
 			return joinedCommit(t, service, func(ctx context.Context, tx pgx.Tx) error {
 				insertStoredVersion(ctx, t, tx, id, 2, approved)
-				return CarryUploadedApproval(ctx, tx, service.events, formKept, id, 2, approved, nil)
+				return CarryUploadedApproval(ctx, tx, service.events, formKept, id, model.Version{Number: 2}, approved, nil)
 			})
 		}},
-		{"issue close", func(t *testing.T, service *Service, id string) error {
+		{"issue close", calloutsDocument, func(t *testing.T, service *Service, id string) error {
 			typeUnstampedBlock(t, newRoomPeer(t, service, id, 1, reuseAlice, nil), askTypedOnAPage)
 			waitForLandedAppends(t, service, id)
 			_, err := closeIssue(t, service, id)
 			return err
 		}},
-		{"settlement", func(t *testing.T, service *Service, id string) error {
+		{"settlement", calloutsDocument, func(t *testing.T, service *Service, id string) error {
 			peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
 			outside := peer.text("Outside paragraph")
 			peer.send(func(tx *crdt.Transaction) { outside.Insert(tx, len("Outside paragraph"), ", typed on a page", nil) })
@@ -413,7 +538,7 @@ func TestEachKindOfWriteStepChangesNothingSharedBeforeItsCheck(t *testing.T) {
 		}},
 	} {
 		t.Run(kind.name, func(t *testing.T) {
-			service, id := newResidentReadService(t, calloutsDocument)
+			service, id := newResidentReadService(t, kind.document)
 			watch := watchWriteSteps(t, service)
 			if err := kind.run(t, service, id); err != nil {
 				t.Fatalf("the %s across installs answered %v, want it taken", kind.name, err)

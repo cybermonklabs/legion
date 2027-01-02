@@ -133,6 +133,7 @@ func TestSameTokenLeavesOutWhatNoTokenHolds(t *testing.T) {
 		{"a number of another type", doc(carried(int64(2))), doc(carried(2.0)), true},
 		{"no value in place of an unset one", doc(carried(nil)), doc(paragraph(text("Alpha"))), true},
 		{"a text in two parts", doc(paragraph(text("Alpha"))), doc(paragraph(text("Al"), text("pha"))), false},
+		{"a byte that no text holds", doc(paragraph(text("a\xff"))), doc(paragraph(text("a\ufffd"))), true},
 		{"another word", doc(paragraph(text("Alpha"))), doc(paragraph(text("Bravo"))), false},
 		{"another mark", doc(paragraph(text("Alpha", strong))), doc(paragraph(text("Alpha", emphasis))), false},
 		{"blocks in another order", doc(paragraph(text("Alpha")), paragraph(text("Bravo"))), doc(paragraph(text("Bravo")), paragraph(text("Alpha"))), false},

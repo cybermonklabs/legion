@@ -43,7 +43,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 			hold := testnats.StartHandshakeHold(t, url)
 			publisher, err := envoybustest.Connect([]string{hold.URL()}, envoybustest.WithConnectInBackground(),
-				envoybustest.WithSilentCutDetection(), envoybustest.WithPublishAcknowledgementClock(clocktest.Held()))
+				envoybustest.WithSilentCutDetection(), envoybustest.WithPublishAcknowledgementClock(clocktest.Held()), envoybustest.WithLogger(envoybustest.Logger(t)))
 			if err != nil {
 				t.Fatalf("connect the publisher: %v", err)
 			}
@@ -60,9 +60,8 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			defer stop()
 			served := api.RegisterForTest(http.NewServeMux(), lifetime, core.Deps{AgentPublisher: publisher})
 
-			pending := *conversations.NewPendingMessageDeliveryForTest(conversations.PendingMessageDeliveryFieldsForTest{Resolved: *conversations.NewResolvedMentionForTest(conversations.ResolvedMentionFieldsForTest{AttemptSessionID: "ses_stalled", Delivery: "send"})})
 			queue := func(key string) (conversations.SendOutcomeForTest, error) {
-				return api.ServerQueueForUnknownSessionForTest(served, t.Context(), model.Message{Body: "queue this"}, pending,
+				return api.ServerQueueForUnknownSessionForTest(served, t.Context(), *conversations.NewQueuedSendForTest(conversations.QueuedSendFieldsForTest{SessionID: "ses_stalled", Delivery: "send", Body: "queue this"}),
 					key, contracts.ExpectsReplyOptional, "no live session ses_stalled", time.Now().Add(model.IntentSendWindow))
 			}
 			type result struct {

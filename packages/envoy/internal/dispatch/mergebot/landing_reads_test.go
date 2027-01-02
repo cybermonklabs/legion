@@ -196,6 +196,9 @@ func TestMergeBotLandingStopsAMemberThatChangesMidStep(t *testing.T) {
 		change        func(r *stagingRig, g *landingGitHub)
 		called        bool
 	}{
+		// GitHub refuses the direct merge of #3, whose head moved after the bot read it. The bot
+		// calls a refused direct merge once more after the wait; before that call it reads #3
+		// again and finds the new head, so #3 leaves without a second call.
 		{"head moved before its reads", "member head, state or base changed", func(_ *stagingRig, g *landingGitHub) {
 			g.onMerge = func() {
 				if slices.Equal(g.applied, []int{1}) {
@@ -213,7 +216,7 @@ func TestMergeBotLandingStopsAMemberThatChangesMidStep(t *testing.T) {
 				return nil
 			}}
 		}, false},
-		{"head moved after its pull request read", "Head branch was modified", func(_ *stagingRig, g *landingGitHub) {
+		{"head moved after its pull request read", "member head, state or base changed", func(_ *stagingRig, g *landingGitHub) {
 			g.onPost = func(post githubapp.CheckRunPost) {
 				if post.HeadSHA == "head-3" && post.Conclusion == "success" {
 					g.pulls[3].head = "head-3-moved"
@@ -224,7 +227,9 @@ func TestMergeBotLandingStopsAMemberThatChangesMidStep(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			r, g := newLandingRig(t)
 			row.change(r, g)
-			r.landSteps(t, g, 3)
+			r.landSteps(t, g, 2)
+			moveMergeCallEndsBack(t, r, 16)
+			r.landSteps(t, g, 2)
 			if d := departures(t, r, r.first(t).ID)[3]; !slices.Equal(g.applied, []int{1, 2, 4}) || !landed(t, r) || landingFailure(t, r) != "" || !strings.Contains(d.test, row.failure) {
 				t.Fatalf("merged %v, staging=%+v failure=%q #3 departure=%+v, want #3 gone naming %q and the others merged; calls=%v logs=%s", g.applied, r.first(t), landingFailure(t, r), d, row.failure, g.calls, r.logs.String())
 			}

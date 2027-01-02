@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apirequestkit "github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func hasIDWildcard(pattern string) bool {
@@ -68,41 +69,41 @@ func readClassRefusals(routes []core.ApiRoute) []string {
 			}
 		}
 		if route.Method != http.MethodGet {
-			if entry != (core.ReadEntry{}) {
+			if entry != (routing.Read{}) {
 				refused = append(refused, name+": a route that is not a GET states a read class, and a write is no read")
 			}
 			continue
 		}
 		switch {
-		case entry.Writes == core.ReadWritesUnset:
+		case entry.Writes == routing.ReadWritesUnset:
 			refused = append(refused, name+": a GET route stating no read class")
-		case entry.Writes != core.ReadWritesNothingForAPI && entry.Writes != core.ReadWritesStateForAPI:
+		case entry.Writes != routing.ReadWritesNothing && entry.Writes != routing.ReadWritesState:
 			refused = append(refused, name+": its read class is "+strconv.Itoa(int(entry.Writes))+", which is neither readWritesNothing nor readWritesState")
-		case entry.Writes == core.ReadWritesStateForAPI && strings.TrimSpace(entry.WriteNote) == "":
+		case entry.Writes == routing.ReadWritesState && strings.TrimSpace(entry.WriteNote) == "":
 			refused = append(refused, name+": a GET that writes (readWritesState) stating no WriteNote naming what it writes")
 		}
 		switch entry.AsOf {
-		case core.AsOfAnswersForAPI, core.AsOfNoHistoryForAPI:
-		case core.AsOfCallerForAPI:
+		case routing.AsOfAnswers, routing.AsOfNoHistory:
+		case routing.AsOfCaller:
 			if !usecases.AsOfCallerRows(name) {
 				refused = append(refused, name+": its read class's AsOf is asOfCaller, which only "+apiaccess.AsOfCallerRow+" and "+apirequestkit.AsOfCallerV2Row+" may hold: the route would answer a read-only token's cut with the present")
 			}
-		case core.AsOfMemberReadsForAPI:
+		case routing.AsOfMemberReads:
 			if !apirequestkit.AsOfMemberReadsRows(name) {
 				refused = append(refused, name+": its read class's AsOf is asOfMemberReads, which only "+apirequestkit.AsOfMemberReadsRow+" and "+apirequestkit.AsOfMemberReadsV2Row+" may hold: the route must leave each single read to answer a read-only token's cut")
 			}
-		case apirequestkit.AsOfUnset:
+		case routing.AsOfUnset:
 			refused = append(refused, name+": a GET route whose read class leaves AsOf unset")
 		default:
 			refused = append(refused, name+": its read class's AsOf is "+strconv.Itoa(int(entry.AsOf))+", which is neither asOfAnswers, asOfNoHistory, asOfCaller nor asOfMemberReads")
 		}
 		switch {
-		case entry.AsOf == core.AsOfAnswersForAPI && strings.TrimSpace(entry.AtACut) == "":
+		case entry.AsOf == routing.AsOfAnswers && strings.TrimSpace(entry.AtACut) == "":
 			refused = append(refused, name+": a route of kind asOfAnswers whose read class has no AtACut saying what it answers at a cut")
-		case entry.AsOf != core.AsOfAnswersForAPI && entry.AtACut != "":
+		case entry.AsOf != routing.AsOfAnswers && entry.AtACut != "":
 			refused = append(refused, name+": its read class has an AtACut, and the route is not of kind asOfAnswers")
 		}
-		if entry.AsOf == core.AsOfAnswersForAPI && route.AbsentFields == nil {
+		if entry.AsOf == routing.AsOfAnswers && route.AbsentFields == nil {
 			refused = append(refused, name+": a route of kind asOfAnswers stating no AbsentFields; one whose answer at a cut leaves out no member states an empty list")
 		}
 	}
@@ -118,6 +119,21 @@ func (s *server) routes() []core.ApiRoute {
 }
 
 func (s *server) routesWithBrokerReplays() ([]core.ApiRoute, map[string]bool) {
+	operations := composedOperations(s.Deps.Routes)
+	served := make(map[string]bool, len(operations))
+	for index, operation := range operations {
+		operations[index] = s.withKeyedHooks(operation)
+		served[operation.Method+" "+operation.Pattern] = true
+	}
+	table := slices.DeleteFunc(s.tableRoutes(), func(row core.ApiRoute) bool { return served[row.Method+" "+row.Pattern] })
+	routes := append(table, operations...)
+	if faults := stampRoutes(routes); len(faults) > 0 {
+		panic(strings.Join(faults, "; "))
+	}
+	return routes, s.mountBrokerReplays(routes)
+}
+
+func (s *server) tableRoutes() []core.ApiRoute {
 	declared := requestkit.Of(s.Server).ServedDeclarations(s.Registries().SortedDeclarations())
 	rows := s.registeredRows()
 	routes := make([]core.ApiRoute, 0, len(declared)+2*len(rows))
@@ -127,36 +143,55 @@ func (s *server) routesWithBrokerReplays() ([]core.ApiRoute, map[string]bool) {
 			routes = append(routes, route)
 		}
 	}
-	computations := map[string]bool{}
 	for _, row := range rows {
-		if row.Row.Kind == core.KindComputationForAPI {
-			computations[row.Row.Method+" "+row.Row.Pattern] = true
-		}
 		for _, route := range requestkit.MountRow(row.Row) {
-			route.Ref = row.Ref
+			route.SetRef(row.Ref)
 			routes = append(routes, route)
 		}
 	}
-	for index, route := range routes {
-		routes[index].StoresNothing = route.Kind == core.KindComputationForAPI ||
+	return routes
+}
+
+func stampRoutes(routes []core.ApiRoute) []string {
+	computations := map[string]bool{}
+	note := func(route core.ApiRoute) {
+		if route.Columns && route.Version == core.ApiV2 && route.Kind == routing.KindComputation {
+			computations[route.Method+" "+strings.TrimPrefix(route.Pattern, core.VersionPrefix(core.ApiV2))] = true
+		}
+	}
+	for _, route := range routes {
+		note(route)
+		for _, entry := range route.Entries {
+			note(entry.Route)
+		}
+	}
+	for route := range core.AnsweringRoutes(routes) {
+		route.StoresNothing = route.Kind == routing.KindComputation ||
 			(!route.Columns && computations[route.Successor.Method+" "+route.Successor.Pattern])
-		if route.Sight == core.SightProjectSettingsForAPI {
-			routes[index].Description += " A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER and changes nothing."
+		switch {
+		case route.FullMembersOnly:
+			route.Description += " A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read, unless an earlier check refuses them."
+		case route.Sight == routing.SightProjectSettings:
+			route.Description += " A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER and changes nothing."
 		}
-		if !route.Decoded() || route.Read.AsOf == core.AsOfAnswersForAPI {
-			routes[index].Description += core.AsOfDescription(route.Read, route.AbsentFields)
+		if !route.Decoded() || route.Read.AsOf == routing.AsOfAnswers {
+			route.Description += routing.AsOfDescription(route.Read, route.AbsentFields)
 		}
-		if requestkit.CallerRuleAlternative(route.Caller) == core.ControllerRuleForAPI {
-			routes[index].Description += apiaccess.ControllerRuleText
+		if requestkit.CallerRuleAlternative(route.Caller) == routing.ControllerRule {
+			route.Description += apiaccess.ControllerRuleText
 		}
 	}
-	if faults := asks.ApprovePolicyFaults(routes); len(faults) > 0 {
-		panic("api: the route table's grants to an approve-only token are invalid: " + strings.Join(faults, "; "))
+	for index := range routes {
+		routes[index].Description += pastTimesOfCases(routes[index])
 	}
-	if faults := apiaccess.DelegationPolicyFaults(routes); len(faults) > 0 {
-		panic("api: the route table's grants to a delegation-only token are invalid: " + strings.Join(faults, "; "))
+	judged := core.RoutesAndEntries(routes)
+	if faults := asks.ApprovePolicyFaults(judged); len(faults) > 0 {
+		return []string{"api: the route table's grants to an approve-only token are invalid: " + strings.Join(faults, "; ")}
 	}
-	return routes, s.mountBrokerReplays(routes)
+	if faults := apiaccess.DelegationPolicyFaults(judged); len(faults) > 0 {
+		return []string{"api: the route table's grants to a delegation-only token are invalid: " + strings.Join(faults, "; ")}
+	}
+	return nil
 }
 
 func (s *server) registeredRows() []core.RegisteredRow {
@@ -200,5 +235,5 @@ func routeIndexBody(entries []core.RouteIndexEntry) routeIndex {
 }
 
 func (s *server) getRouteIndex(w http.ResponseWriter, _ *http.Request) {
-	core.WriteJSON(w, http.StatusOK, routeIndexBody(s.RouteIndex))
+	routing.WriteJSON(w, http.StatusOK, routeIndexBody(s.RouteIndex))
 }

@@ -217,6 +217,7 @@ func TestTheWindowReadsALinkedHeadOnceAndAgainAfterARefusedRead(t *testing.T) {
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 	ctx := t.Context()
 	seedLinkIssues(t, ctx, r.pool, 2)
+	seedPublicWindowRead(t, ctx, r.pool, "acme/widgets")
 	seedWindowHead(t, ctx, r.pool, "acme/widgets", 19, "main")
 	seedReadHead(t, ctx, r.pool, "acme/widgets", 20, "open", "LINK-1")
 	seedReadHead(t, ctx, r.pool, "acme/widgets", 21, "open", "LINK-1")
@@ -437,7 +438,7 @@ func TestAnOlderCommitReadCannotReplaceACompletedLinkRead(t *testing.T) {
 	if got := headIssue(readHead(t, ctx, pool, repo, 20)); got != "LINK-1, read" {
 		t.Fatalf("the completed link read left %s, want LINK-1, read", got)
 	}
-	if _, err := StoreCommitPulls(ctx, pool, nil, pulls); err != nil {
+	if _, err := StoreCommitPulls(ctx, pool, nil, pulls, StoredCommitPulls{}); err != nil {
 		t.Fatalf("store the earlier results read: %v", err)
 	}
 	if head := readHead(t, ctx, pool, repo, 20); head.IssueKey == nil || *head.IssueKey != "LINK-1" {
@@ -705,6 +706,27 @@ func windowSnapshotNow(t testing.TB, ctx context.Context, pool *store.Pool) time
 	return now
 }
 
+func windowRankBy(t *testing.T, ctx context.Context, pool *store.Pool, a *Attributor, number int) string {
+	t.Helper()
+	s, err := a.LoadWindowSnapshot(ctx, pool, "acme/widgets", windowSnapshotNow(t, ctx, pool))
+	if err != nil {
+		t.Fatalf("load the window's snapshot: %v", err)
+	}
+	for _, pr := range s.PullRequests {
+		switch {
+		case pr.Number != number:
+			continue
+		case !pr.Rank.Known:
+			return "not read"
+		case !pr.Rank.HasIssue:
+			return "no issue"
+		}
+		return pr.Rank.IssueKey
+	}
+	t.Fatalf("#%d is not in the window's snapshot", number)
+	return ""
+}
+
 func TestTheWindowsEvaluatorWakesWhenALinkReadIsOwedAndWhenItEnds(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -762,6 +784,11 @@ func TestLinkReadsPastTheCapFromOneWakeEndBeforeThePeriodicPass(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 	ctx := t.Context()
+	// The boot's first read turns the check public and owes #7, the rig's open pull request, a
+	// read (hiddenCreditReadsOwed), which the links' refreshes answer beside theirs.
+	fake.mu.Lock()
+	fake.rest[7] = linkTestPull(7, "the work")
+	fake.mu.Unlock()
 	run, boot, readAt := startWokenWindowRun(t, r)
 
 	numbers := make([]int, windowHeadReads+1)
@@ -836,11 +863,30 @@ func TestALinkOwesTheWindowItsReadBeforeTheRepositorysFirstCompleteRead(t *testi
 	if got := headIssue(readHead(t, ctx, r.pool, "acme/widgets", 20)); got != "LINK-2, read" {
 		t.Fatalf("#20 after the first complete pass = %s, want LINK-2, read", got)
 	}
-	if linkReadOwed(t, ctx, r.pool, "acme/widgets", 20) {
-		t.Fatal("#20 still owes the window a read after the first complete pass read it")
+	// The first read turns the check public, so it owes every open pull request a read again,
+	// #20's beside #7's, with a generation its own read of #20 does not answer
+	// (hiddenCreditReadsOwed); the refresh that the read wakes answers both.
+	for _, number := range []int{7, 20} {
+		if !linkReadOwed(t, ctx, r.pool, "acme/widgets", number) {
+			t.Fatalf("#%d owes the window no read after the first complete read turned the check public", number)
+		}
 	}
-	if got := windowRESTReads(fake); got["acme/widgets#20"] != 1 || len(got) != 1 {
-		t.Fatalf("REST reads %v, want one of acme/widgets#20 and none of any other", got)
+	fake.mu.Lock()
+	fake.rest[7] = linkTestPull(7, "the work")
+	fake.mu.Unlock()
+	if err := r.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	for _, number := range []int{7, 20} {
+		if linkReadOwed(t, ctx, r.pool, "acme/widgets", number) {
+			t.Fatalf("#%d still owes the window a read after the refresh read it", number)
+		}
+	}
+	if got := headIssue(readHead(t, ctx, r.pool, "acme/widgets", 20)); got != "LINK-2, read" {
+		t.Fatalf("#20 after the refresh = %s, want LINK-2, read", got)
+	}
+	if got := windowRESTReads(fake); got["acme/widgets#20"] != 2 || got["acme/widgets#7"] != 1 || len(got) != 2 {
+		t.Fatalf("REST reads %v, want two of acme/widgets#20, one of acme/widgets#7 and none of any other", got)
 	}
 }
 
@@ -879,4 +925,27 @@ func TestALinkOwesNoReadToARepositoryTheWindowDoesNotRunFor(t *testing.T) {
 			t.Fatalf("%s: %s#%d after its link changed = %s, want unread for the delivery reconcile", row.name, row.repo, row.number, got)
 		}
 	}
+}
+
+func awaitParkingRace(t *testing.T, pool *store.Pool, pids <-chan uint32, done <-chan error) bool {
+	t.Helper()
+	pid := testwait.Receive(t, "the racing backend", pids)
+	early := false
+	testwait.Until(t, "the racing backend to wait or finish", func() (bool, bool) {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			early = true
+			return true, true
+		default:
+		}
+		var waiting bool
+		if err := pool.QueryRow(t.Context(), `select cardinality(pg_blocking_pids($1)) > 0`, pid).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting
+	})
+	return early
 }

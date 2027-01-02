@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
 
@@ -43,7 +44,7 @@ type specFormV2Query struct {
 }
 
 func (s *Server) getArtifactSpecForm(w http.ResponseWriter, r *http.Request) {
-	artifact, ok := s.specFormDocument(w, r)
+	artifact, ok := s.specFormDocument(w, r, apicode.NotDocument)
 	if !ok {
 		return
 	}
@@ -60,7 +61,7 @@ func (s *Server) getArtifactSpecForm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getArtifactSpecFormV2(w http.ResponseWriter, r *http.Request) {
-	artifact, ok := s.specFormDocument(w, r)
+	artifact, ok := s.specFormDocument(w, r, apicode.InvalidInput)
 	if !ok {
 		return
 	}
@@ -72,14 +73,14 @@ func (s *Server) getArtifactSpecFormV2(w http.ResponseWriter, r *http.Request) {
 	s.writeSpecForm(w, r, artifact, *version)
 }
 
-func (s *Server) specFormDocument(w http.ResponseWriter, r *http.Request) (model.Artifact, bool) {
+func (s *Server) specFormDocument(w http.ResponseWriter, r *http.Request, file apicode.Code) (model.Artifact, bool) {
 	artifact, err := documentkit.Of(s.Server).LoadArtifactRowForRequest(r.Context(), s.Deps.Store.Pool, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.Artifact{}, false
 	}
 	if artifact.Kind != "doc" {
-		core.WriteError(w, r, apicode.NotDocument, "only a document holds texts of The Spec")
+		core.WriteError(w, r, file, "only a document holds texts of The Spec")
 		return model.Artifact{}, false
 	}
 	return artifact, true
@@ -120,7 +121,7 @@ func (s *Server) writeSpecForm(w http.ResponseWriter, r *http.Request, artifact 
 	}
 	findings := held[:min(len(held), core.SpecFormFindingsHeld)]
 	refuses := document.InScope() && len(held) > 0
-	core.WriteJSON(w, http.StatusOK, specFormRead{
+	routing.WriteJSON(w, http.StatusOK, specFormRead{
 		ArtifactID:      artifact.ID,
 		Name:            artifact.Name,
 		Version:         version,

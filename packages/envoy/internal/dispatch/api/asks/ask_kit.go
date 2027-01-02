@@ -5,23 +5,28 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
@@ -32,18 +37,16 @@ type AskKit struct {
 
 func (k AskKit) Decode(r *http.Request, input any) error { return core.DecodeJSON(r, input) }
 
-func (k AskKit) Answer(w http.ResponseWriter, status int, body any) { core.WriteJSON(w, status, body) }
+func (k AskKit) Answer(w http.ResponseWriter, status int, body any) {
+	routing.WriteJSON(w, status, body)
+}
 
 func (k AskKit) Refuse(w http.ResponseWriter, r *http.Request, err error) {
 	k.WriteHandlerError(w, r, err)
 }
 
-func (k AskKit) LogUnread(r *http.Request, what string, code apicode.Code, err error) {
-	if core.BodyRefused(err) {
-		return
-	}
-	k.Log().Warn("dispatch: "+what+" could not be read",
-		append([]any{"operation", core.RouteName(r.Context()), "code", code.Name()}, apirefusal.LogFields(err)...)...)
+func (k AskKit) ReadBody(r *http.Request) ([]byte, error) {
+	return core.ReadBounded(r, core.BodyLimitOf(core.MaxJSONRequestBytes, core.ErrJSONTooLarge))
 }
 
 func (k AskKit) Caller(r *http.Request) (askroutes.Caller, error) {
@@ -104,24 +107,38 @@ func (k AskKit) MayNameSession(ctx context.Context, person model.Actor, session 
 	return core.PathSessionPersonRefusal(ctx, k.Database(), person, session)
 }
 
+func (k AskKit) MayFollow(r *http.Request, session string) error {
+	return RefuseUnreachedFollower(r, k.Database(), session, requestkit.Of(k.Server).ProjectOfAsk)
+}
+
 func (k AskKit) Viewer(ctx context.Context, caller model.Actor) (model.Viewer, error) {
 	return k.ViewerAt(ctx, caller)
 }
 
+func (k AskKit) ViewerNow(r *http.Request) (now model.Viewer, refusal, err error) {
+	return apiaccess.Of(k.Server).ViewerNow(r)
+}
+
+func (k AskKit) PostContext() context.Context { return conversationkit.Of(k.Server).PostContext() }
+
 func (k AskKit) RequireRead(w http.ResponseWriter, r *http.Request, missing error) bool {
-	return k.RequireCallerReads(w, r, missing, core.ProjectPathAskForAPI)
+	return k.RequireCallerReads(w, r, missing, routing.ProjectPathAsk)
 }
 
 func (k AskKit) MayBeAsked(ctx context.Context, login string, project func() (string, error)) (string, error) {
 	return issuekit.AllowedProjectLogin(ctx, k.Database(), login, project)
 }
 
+func (k AskKit) MayNotBeAsked(ctx context.Context, named *string, person string) error {
+	return issuekit.MayNotBeAsked(ctx, named, person)
+}
+
 func (k AskKit) SignedIn(ctx context.Context, login string) (string, error) {
 	return core.AllowedLogin(ctx, k.Database(), login)
 }
 
-func (k AskKit) Wrote(ctx context.Context, askID string, texts []string, events ...model.Event) {
-	k.Publish(ctx, events...)
+func (k AskKit) Wrote(ctx context.Context, askID string, texts []string, committed time.Time, events ...model.Event) {
+	k.PublishAt(ctx, committed, events...)
 	graphkit.Of(k.Server).StoreDisplayTrees(ctx, askID, texts...)
 }
 
@@ -178,38 +195,98 @@ func (k askKit) ReserveRewrite() (*duty.Reservation, error) {
 	return worker, nil
 }
 
-func (k askKit) RunRewrite(ctx context.Context, worker *duty.Reservation, person model.Actor, route string, requested asking.RunRequested, with reviewer.Model) {
+func (k askKit) RunRewrite(ctx context.Context, worker *duty.Reservation, person model.Actor, method, route string, requested asking.RunRequested, with reviewer.Model, refused error) {
 	if run := requested.Run; run != nil {
-		k.Publish(ctx, requested.Events...)
+		k.PublishAt(ctx, requested.CommittedAt, requested.Events...)
 		conversationkit.PartialWriteRecipients(ctx)
 		started := AskRewriteRun{Run: *run, model: with}
 		if asked := run.Waiting; asked != nil {
-			started.waiting = &waitingSideQuestion{message: asked.Message, question: asked.Question, deadline: asked.Until}
+			started.waiting = &waitingSideQuestion{post: asked.Post, question: asked.Question, deadline: asked.Until}
 		}
-		worker.Go(func() { Of(k.server).runAskRewrite(conversationkit.Of(k.AskKit.Server).PostContext(), started) })
+		core.GoReserved(ctx, worker, func() { Of(k.server).runAskRewrite(k.PostContext(), started) })
 	}
-	Of(k.server).recordRewriteRequest(person, requested.Project, route)
+	if !store.AttemptFrom(ctx).RefusedWith(refused) {
+		Of(k.server).recordRewriteRequest(person, requested.Project, method, route)
+	}
 }
 
-func (s *Server) openIssueAsk(w http.ResponseWriter, r *http.Request) {
-	s.AskRoutes().Create(w, r, s.askIssue(r))
+func (k askKit) MayOpen(r *http.Request, input askroutes.CreateAskInput) error {
+	ctx, q := r.Context(), k.Database()
+	own := core.IssueOwner(r.PathValue("key"))
+	if r.PathValue("key") == "" {
+		_, document, err := k.DocumentOwnerOf(ctx, q, r.PathValue("id"), core.ApiV2, core.RefusesDeleted)
+		if err != nil {
+			return err
+		}
+		own = document
+	}
+	writer, _, err := k.Writer(r, input.Actor)
+	if err != nil {
+		return err
+	}
+	opening := asks.New{IssueKey: own.IssueKey, ArtifactID: own.ArtifactID, Author: writer}
+	if _, err := askroutes.NewAskOf(input, true); err != nil {
+		return err
+	}
+	if input.AskedOf != nil {
+		login, err := k.MayBeAsked(ctx, *input.AskedOf, func() (string, error) {
+			return k.AskReads().In(q).OwnerProject(ctx, own.IssueKey, own.ArtifactID)
+		})
+		if err != nil {
+			return err
+		}
+		opening.AskedOf = &login
+	}
+	under, err := askroutes.UnderOf(asking.Owner{IssueKey: own.IssueKey, ArtifactID: own.ArtifactID}, input)
+	if err != nil {
+		return err
+	}
+	if err := core.OpenOwnerRefusal(ctx, q, own, core.RefusedWhenClosed); err != nil {
+		return err
+	}
+	if under != nil {
+		if under.Reader, err = k.UnderReader(r); err != nil {
+			return err
+		}
+		if opening.Under, err = conversationkit.PlaceAskUnder(ctx, q, *own.IssueKey, *under, uuid.NewString(), time.Now()); err != nil {
+			return err
+		}
+	}
+	if err := opening.RefuseUnread(ctx, q); err != nil {
+		return err
+	}
+	return conversationkit.Of(k.Server).RefuseAskQuote(ctx, q, own, input.Anchor)
 }
 
-func (s *Server) openDocumentAsk(w http.ResponseWriter, r *http.Request) {
+func (s *Server) openIssueAsk(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.AskRecovery]) {
+	s.AskRoutes().Create(w, r, s.askIssue(r), conversationkit.KeepOpenedAsk(recovery))
+}
+
+func (s *Server) openDocumentAsk(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.AskRecovery]) {
 	if owner, ok := documentkit.Of(s.Server).DocumentOwnerForHandler(w, r, core.RefusesDeleted); ok {
-		s.AskRoutes().Create(w, r, conversationkit.Of(s.Server).AskOwner(owner))
+		s.AskRoutes().Create(w, r, conversationkit.Of(s.Server).AskOwner(owner), conversationkit.KeepOpenedAsk(recovery))
 	}
 }
 
-func (s *Server) openIssueAskV2(w http.ResponseWriter, r *http.Request) {
+func createAskQuery(r *http.Request) askroutes.CreateAskQuery {
+	query := core.V2Query[askroutes.CreateAskQuery](r)
+	if query.DryRun {
+		accesslog.NoteDryRun(r.Context())
+	}
+	return query
+}
+
+func (s *Server) openIssueAskV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.AskRecovery]) {
+	query := createAskQuery(r)
 	if s.RequireIssueV2(w, r, r.PathValue("key")) {
-		s.AskRoutes().CreateV2(w, r, s.askIssue(r), core.V2Body[askroutes.CreateAskInput](r))
+		s.AskRoutes().CreateV2(w, r, s.askIssue(r), core.V2Body[askroutes.CreateAskInput](r), query, conversationkit.KeepOpenedAsk(recovery))
 	}
 }
 
-func (s *Server) openDocumentAskV2(w http.ResponseWriter, r *http.Request) {
+func (s *Server) openDocumentAskV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.AskRecovery]) {
+	query := createAskQuery(r)
 	if owner, ok := documentkit.Of(s.Server).DocumentOwnerForHandler(w, r, core.RefusesDeleted); ok {
-		s.AskRoutes().CreateV2(w, r, conversationkit.Of(s.Server).AskOwner(owner), core.V2Body[askroutes.CreateAskInput](r))
+		s.AskRoutes().CreateV2(w, r, conversationkit.Of(s.Server).AskOwner(owner), core.V2Body[askroutes.CreateAskInput](r), query, conversationkit.KeepOpenedAsk(recovery))
 	}
 }
 
@@ -243,8 +320,25 @@ func (s *Server) replayDocumentAskV2(w http.ResponseWriter, r *http.Request, poi
 
 func (s *Server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 	owner := s.askIssue(r)
-	owner.Held = func(b *pgx.Batch) error { return queueIssueHeldV2(r.Context(), b, r.PathValue("key")) }
+	owner.Held = func(b *pgx.Batch, seen func(model.Viewer)) error {
+		key := r.PathValue("key")
+		if access.HidesIssue(r.Context(), key) {
+			return core.IssueNotFoundV2(key)
+		}
+		return apiaccess.QueueSeen(r.Context(), b, core.ProjectPathIssueForAPI, r, core.IssueNotFoundV2(key), seen)
+	}
 	s.AskRoutes().ListOfOwnerV2(w, r, owner, core.V2Query[askroutes.IssueAsksV2Query](r))
+}
+
+func (s *Server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
+	s.AskRoutes().ListOfIssue(w, r, func(b *pgx.Batch, seen func(model.Viewer)) error {
+		return apiaccess.QueueSeen(r.Context(), b, core.ProjectPathIssueForAPI, r, nil, seen)
+	})
+}
+
+func (s *Server) putAskRewrite(w http.ResponseWriter, r *http.Request) {
+	input, body := core.V2Body[askroutes.AskRewriteInput](r), core.V2BodyBytes(r)
+	s.AskRoutes().PutRewrite(w, r, input, body, core.UndeclaredMembers(&input, body))
 }
 
 func (s *Server) rewriteAskWithInstructions(w http.ResponseWriter, r *http.Request) {

@@ -1,19 +1,23 @@
 import { IssueStatus } from "@legion/design/forms";
-import { CONTROL_GAP, LINK_ROW_LOOK } from "@legion/design/ui";
+import { Icon, type IconName, LINK_ROW_LOOK } from "@legion/design/ui";
 import { DeferredTooltip as Tooltip } from "@legion/design/ui/deferred-tooltip";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { TruncatedText } from "../../components/TruncatedText";
+import { keyTokens } from "../../hooks/keymap";
 import { AgentName } from "../refs/AgentName";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
-import { keyTokens } from "../shell/keymap";
 import { NavCount } from "./NavCount";
+import { NAV_GROUPS } from "./nav-look";
+
+const UNDER_PEEK =
+  "not-any-pointer-coarse:group-focus-within/peek:opacity-0 not-any-pointer-coarse:group-hover/peek:opacity-0";
 
 export function NavSurface({ children }: { children: ReactNode }) {
   return (
     <nav
       aria-label="Navigation"
-      className={`flex w-full min-w-0 flex-col bg-surface text-text ${CONTROL_GAP}`}
+      className={`w-full bg-surface text-text ${NAV_GROUPS}`}
       data-slot="nav-surface"
     >
       {children}
@@ -37,6 +41,7 @@ interface NavRowProps {
   agent?: string;
   replace?: boolean;
   attention?: boolean;
+  icon?: IconName;
 }
 
 export function NavRow({
@@ -46,6 +51,7 @@ export function NavRow({
   count,
   description,
   detail,
+  icon,
   label,
   onNavigate,
   pending,
@@ -76,6 +82,7 @@ export function NavRow({
           </TruncatedText>
         ) : (
           <span className="flex min-w-0 items-center gap-2 font-medium">
+            {icon ? <Icon name={icon} /> : null}
             {status ? (
               <span aria-hidden="true" className="inline-flex shrink-0 scheme-dark">
                 <IssueStatus state={status} />
@@ -92,7 +99,7 @@ export function NavRow({
           <span className="min-w-0 wrap-anywhere text-text-muted">{projectKey}</span>
         ) : null}
         {count === undefined ? null : (
-          <span className="ml-auto flex">
+          <span className={`ml-auto flex ${UNDER_PEEK}`}>
             <NavCount attention={attention} value={count} />
           </span>
         )}

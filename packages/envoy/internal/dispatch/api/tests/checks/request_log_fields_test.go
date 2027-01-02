@@ -31,7 +31,7 @@ const (
 //nolint:paralleltest // it swaps the default logger (CaptureDebugLog).
 func TestAFailedReadARequestGoesOnWithoutLogsItsFieldsAndNotItsText(t *testing.T) {
 	const unreadDefaultRepository = "dispatch: read a project's default repository from GitHub"
-	snippet := apitest.SnippetTarget(failedReadRepo, apitest.SnippetCommit, "main.go", 1, 1)
+	snippet := apitest.SnippetsTarget(failedReadRepo, apitest.SnippetCommit, "main.go", 1, 1)
 	for _, row := range []struct {
 		name, logs   string
 		setup        func(*testing.T, failedReadRig)
@@ -71,7 +71,7 @@ func TestAFailedReadARequestGoesOnWithoutLogsItsFieldsAndNotItsText(t *testing.T
 			http.StatusCreated, `"verdict":"pass"`},
 		{"the commit of a deploy", "dispatch: GitHub could not prove a deploy's commit",
 			nil, failGitHub(commitRoute, http.StatusInternalServerError),
-			http.MethodPost, "/api/v1/deploys", apitest.DeployBody("renderer", apitest.HeadCommit),
+			http.MethodPost, "/api/v2/deploys", apitest.DeployBody("renderer", apitest.HeadCommit),
 			http.StatusCreated, `"commit":"` + apitest.HeadCommit + `"`},
 	} {
 		t.Run(row.name, func(t *testing.T) {

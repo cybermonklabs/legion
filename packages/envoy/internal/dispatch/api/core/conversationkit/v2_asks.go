@@ -1,13 +1,13 @@
 package conversationkit
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var (
-	AskMarkAuthority = core.AuthorityRuleForAPI{
-		Where: core.AuthorityWhereForAPI{In: core.PartQueryForAPI, Name: "include"}, Value: "mark", Scopes: core.RouteScopeSet{model.ScopePerson},
+	AskMarkAuthority = routing.AuthorityRule{
+		Where: routing.AuthorityWhere{In: routing.PartQuery, Name: "include"}, Value: "mark", Scopes: routing.Scopes{model.ScopePerson},
 	}
 )
 
@@ -15,4 +15,4 @@ const AskRowText = "The ask's own fields at top level, ref (its dispatch:// addr
 	"\"\" for an ask no address names); include=thread adds its thread and include=mark (the person scope) the " +
 	"caller's mark on it."
 
-var V2AskList = core.ListBoundsForAPI{}
+var V2AskList = routing.ListBounds{}

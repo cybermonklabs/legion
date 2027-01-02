@@ -62,7 +62,7 @@ func (r *statesProof) retiredWorkflowReads() {
 		} {
 			run := statesRun{id: int64(issue.number)*100 + int64(index), name: row.name, status: "completed", conclusion: "success", startedAt: time.Now().Add(-time.Minute), completedAt: time.Now()}
 			delivery := fmt.Sprintf("retired-workflow-%d", run.id)
-			object := statesWorkflowRunObject(head, row.branch, run)
+			object := statesWorkflowRunObject(liveRepo, head, row.branch, run)
 			object["path"], object["event"] = ".github/workflows/"+row.name, row.event
 			r.listener.postAs("workflow_run", delivery, map[string]any{
 				"action": "completed", "workflow_run": object, "repository": statesRepositoryHook(),

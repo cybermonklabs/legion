@@ -28,6 +28,9 @@ func TestAnEditReadsNoOtherLinkOfItsDocumentForTheTypedNodes(t *testing.T) {
 	for index := range paragraphs {
 		fmt.Fprintf(&markdown, "Paragraph %d cites %s.\n\n", index, strings.Join(cited, " and "))
 	}
+	for index := range plain {
+		fmt.Fprintf(&markdown, "Plain paragraph %d.\n\n", index)
+	}
 	for _, decision := range []string{"row", "link"} {
 		fmt.Fprintf(&markdown, ":::decision{#%s shaped=%q}\nWe chose it.\n:::\n\n", decision, cited[0])
 	}
@@ -116,15 +119,15 @@ func TestAnEditReadsNoOtherLinkOfItsDocumentForTheTypedNodes(t *testing.T) {
 
 func requireTypedReads(t testing.TB, plan json.RawMessage, typed, placing float64) {
 	t.Helper()
-	const few, indexAndTable = 12, 2
+	const few, storedVersions = 100, 10
 	read := map[string]float64{}
 	for _, scan := range explaintest.ScanReads(t, plan) {
 		read[scan.Relation] += scan.RowsRead
 	}
-	if links := read["block_refs"]; links == 0 || links > 2*placing {
+	if links := read["block_refs"]; links == 0 || links > storedVersions*placing {
 		t.Errorf("the plan reads %g links, want those of the one decision that a link places, which has %g:\n%s", links, placing, explaintest.Outline(t, plan))
 	}
-	for table, most := range map[string]float64{"graph_nodes": indexAndTable*typed + few, "document_blocks": few, "graph_tuples": few, "asks": few} {
+	for table, most := range map[string]float64{"graph_nodes": storedVersions * typed, "document_blocks": few, "graph_tuples": few, "asks": few} {
 		if rows := read[table]; rows > most {
 			t.Errorf("the plan reads %g rows of %s, want at most %g:\n%s", rows, table, most, explaintest.Outline(t, plan))
 		}

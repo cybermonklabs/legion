@@ -237,7 +237,7 @@ func TestBuildReplaysAnOlderResultAsUnlisted(t *testing.T) {
 		{Label: "//a:a_test", Status: "FAILED"}, {Label: "//b:b_test", Status: "PASSED"}, {Label: "//c:c_test", Status: "FAILED_TO_BUILD"},
 		{Label: "//d:d_test", Status: "ABORTED"},
 	}}
-	read, ok := replayResult([]BuildEvent{{Kind: BuildResult, Result: "failed", Bound: true, FailedParts: []BuildFailedPart{{Job: "part-1", File: file}}}})
+	read, ok := replayResult([]BuildEvent{{Kind: BuildResult, Result: "failed", FailedParts: []BuildFailedPart{{Job: "part-1", File: file}}}})
 	if !ok || !read.Unlisted || len(read.Failures.Jobs) != 1 || read.Failures.Jobs[0].Evidence.File == nil ||
 		read.Failures.Jobs[0].Failed != nil || read.Failures.Jobs[0].Blocked != nil || read.Failures.Jobs[0].Tests != nil {
 		t.Fatalf("replayed = %+v, %t; want an unlisted result with the file and no target lists", read, ok)
@@ -333,7 +333,7 @@ func TestBuildNamedRunTakesOnlyItsOwnPlan(t *testing.T) {
 				events = append(events, BuildEvent{Kind: BuildJobIntent, Job: "mbb-other-2-plan", Role: BuildRolePlan, Arch: "amd64", Token: "other",
 					Named: tc.push.Named, Commit: tc.commit})
 			}
-			events = append(events, BuildEvent{Kind: BuildResult, Result: "passed", Bound: true, TargetReportsDigest: "recorded-digest"})
+			events = append(events, BuildEvent{Kind: BuildResult, Result: "passed", TargetReportsDigest: "recorded-digest"})
 			for _, e := range events {
 				e.Repo, e.Staging, e.Push, e.At = r.s.Repo, r.s.ID, tc.push.N, r.now
 				if err := r.jr.AppendBuildEvent(t.Context(), e); err != nil {

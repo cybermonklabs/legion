@@ -142,6 +142,9 @@ func arrangeChangedAfterPages(t textversionstest.Failer, database *store.Store) 
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the changes: %v", err)
 	}
+	if _, err := database.Pool.Exec(ctx, `delete from delivery_rank_order_wakes`); err != nil {
+		t.Fatalf("settle the order wakes of the seed, whose visibility switch owes an event that would follow the changes: %v", err)
+	}
 	for i := 1; i < len(order); i++ {
 		if rows.ids[order[i]] <= rows.ids[order[i-1]] {
 			t.Fatalf("the change of %s drew id %d after %s's %d: the ids do not rise in the order written", order[i], rows.ids[order[i]], order[i-1], rows.ids[order[i-1]])
@@ -209,7 +212,7 @@ func builtPage(t *testing.T, what string, answer httpAnswer) builtIssuePage {
 // changes arrangeChangedAfterPages writes answers ancestor=, key= and changed_after= on both /api/v2
 // issue-list routes, each changed_after page with its cursor members, and refuses a cursor that is
 // no integer of 0 or more, an offset beside the cursor and more than 250 keys with 400
-// INVALID_QUERY, and as_of 400 QUERY_KEY_UNKNOWN. For g2 of PA under c3 of PB under p of PA, the
+// INVALID_QUERY, and a cursor beside as_of 400 AS_OF_NOT_SERVED. For g2 of PA under c3 of PB under p of PA, the
 // reader PB does not list gets no g2 under ancestor=p, parent=c3 and ancestor=c3 as a key of no
 // issue answers them, and no row naming or counting c3 (g2's parent and priority_from, p's
 // children, the blockers of an issue blocked by c3), while g2 answers c3's priority as its
@@ -558,7 +561,7 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 				{"changed_after=x", "INVALID_QUERY", ""},
 				{"changed_after=0&offset=1", "INVALID_QUERY", ""},
 				{many.Encode(), "INVALID_QUERY", ""},
-				{"changed_after=0&as_of=2026-01-01T00:00:00Z", "QUERY_KEY_UNKNOWN", "as_of"},
+				{"changed_after=0&as_of=2026-01-01T00:00:00Z", "AS_OF_NOT_SERVED", ""},
 			} {
 				answer := get(t, route+"?"+row.query)
 				var refusal struct {
@@ -575,7 +578,7 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 
 	t.Run("the Board's filters as person readers on all three routes", func(t *testing.T) {
 		if _, err := issuelistseed.WriteBoard(ctx, database.Pool, corpus); err != nil {
-			t.Fatalf("write the board's asks and read marks: %v", err)
+			t.Fatalf("write the board's asks, read marks and check-ins: %v", err)
 		}
 		if _, err := database.Pool.Exec(ctx, `
 			update user_issue_state m set last_read_seq = i.last_seq

@@ -54,7 +54,7 @@ func TestMergeBotStagingShowsTheBuildServiceRun(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
 	pod := &mergebot.BuildPod{Name: "p", UID: "uid-p", OwnerUID: "uid-w", Phase: "Succeeded",
-		Ended: []mergebot.BuildContainerEnd{{Name: "test", Message: "LEGION_REMOTE_TEST_EXIT=0\nLEGION_REMOTE_TEST_MANIFEST_SHA256=" + strings.Repeat("a", 64) + "\n"}}}
+		Ended: []mergebot.BuildContainerEnd{{Name: "test", Message: "LEGION_REMOTE_TEST_EXIT=0\n"}}}
 	reads := &buildStagingReads{
 		stagings: []mergebot.Staging{
 			{ID: uuid.New(), Tester: mergebot.TesterBuild, Pushes: []mergebot.StagingPush{{N: 1, IntendedAt: at}, {N: 2, IntendedAt: at}}},
@@ -215,7 +215,7 @@ func TestMergeBotStagingShowsNoResultForAPlanOfAnotherList(t *testing.T) {
 			{N: 1, IntendedAt: at}, {N: 2, IntendedAt: at, Reason: mergebot.PushSecondRun, Named: named, NamedOf: 1}}}},
 		events: map[int][]mergebot.BuildEvent{2: {
 			{Kind: mergebot.BuildJobIntent, Job: "mbb-x-2-a-plan", Token: "t", Role: mergebot.BuildRolePlan, Arch: "amd64"},
-			{Kind: mergebot.BuildResult, Result: "passed", Bound: true, RecordedAt: at},
+			{Kind: mergebot.BuildResult, Result: "passed", RecordedAt: at},
 		}},
 	}
 	answer, err := delivery.MergeBotStagingDayForTest(context.Background(), nil, reads, model.Viewer{All: true}, "acme/widgets", at, false)
@@ -329,7 +329,7 @@ func TestMergeBotStagingRouteReadsTheLandedMainRunFromItsJournal(t *testing.T) {
 
 	appendEvent(repo, 5, mergebot.BuildEvent{Kind: mergebot.BuildJobCreated, Job: "main-part", Name: "main-part-created", UID: "main-manager-uid"})
 	appendEvent(repo, 5, mergebot.BuildEvent{Kind: mergebot.BuildEvidence, Job: "main-part", Objects: []mergebot.BuildObjectRef{{Name: "bep.json", Generation: 23}}})
-	appendEvent(repo, 5, mergebot.BuildEvent{Kind: mergebot.BuildResult, Result: "failed", Bound: true,
+	appendEvent(repo, 5, mergebot.BuildEvent{Kind: mergebot.BuildResult, Result: "failed",
 		MainCommit: landedCommit, MainBase: landedBase, MainTree: landedTree, Cause: &mergebot.Cause{Complete: true}})
 	accepted, err := records.MainBuildRunsAt(t.Context(), repo, landedCommit)
 	if err != nil || !slices.Equal(accepted, []mergebot.BuildRunRef{{Staging: staging, Push: 5}}) {

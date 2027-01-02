@@ -141,6 +141,7 @@ var legionCommands = [][]string{
 	{"claims", "stop"}, {"claims", "retry"}, {"claims", "compact"},
 	{"claims", "release-names"}, {"claims", "close"}, {"claims", "list"},
 	{"project"}, {"project", "pause"}, {"project", "release"}, {"project", "resume"}, {"project", "set-p0-bound"}, {"project", "clear-p0-bound"},
+	{"actor"}, {"actor", "delete"},
 	{"sessions"}, {"sessions", "import"},
 	{"probe-boot"},
 	{"controller"}, {"controller", "start"},
@@ -153,7 +154,7 @@ var legionCommands = [][]string{
 }
 
 var legionHidden = [][]string{
-	{"worker-shim"}, {"worker-shim", "host"},
+	{"worker-shim"}, {"pane-host"},
 	{"launcher"}, {"launcher", "pack-refs"}, {"launcher", "role-init"}, {"launcher", "volume-trim-delete"}, {"launcher", "watchman"}, {"launcher", "workspace-read"},
 	{"claude-bridge"}, {"codex-bridge"}, {"model-token"}, {"probe-image"},
 	{"workspace-init"},

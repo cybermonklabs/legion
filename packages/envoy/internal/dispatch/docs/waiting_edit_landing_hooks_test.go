@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -45,7 +47,7 @@ func TestARefusedEditLeavesTheStoredTextAsItWas(t *testing.T) {
 		for _, folded := range []bool{false, true} {
 			name := test.name
 			if folded {
-				name += ", and a compaction runs meanwhile"
+				name += ", and the rows are folded meanwhile"
 			}
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -89,8 +91,8 @@ func TestARefusedEditLeavesTheStoredTextAsItWas(t *testing.T) {
 				second.readUntil("the answer to the edit that waits", func() bool { return len(second.statuses) == 2 })
 				waitForLandedAppends(t, service, room)
 				if folded {
-					if result := compactAged(t, service.persistence.pgVersioned(), service.store, room); result.outcome != compactUnfoldable {
-						t.Fatalf("the compaction while the edit waits answered %+v, want the rows left as they are", result)
+					if result := compactAged(t, service.persistence.pgVersioned(), service.store, room); result.outcome != compactCompacted {
+						t.Fatalf("the compaction while the edit waits answered %+v, want the rows folded", result)
 					}
 				}
 				stored, err := loadRoomHistory(t.Context(), service.persistence.pgVersioned(), room)
@@ -129,6 +131,96 @@ func TestARefusedEditLeavesTheStoredTextAsItWas(t *testing.T) {
 				requireWords(t, service.store, room, words, "once the rows are folded")
 			})
 		}
+	}
+}
+
+func TestAFoldLeavesADocumentWithAWaitingPartAsItIs(t *testing.T) {
+	t.Parallel()
+	const writer, other = crdt.ClientID(74), crdt.ClientID(75)
+	for _, test := range []struct {
+		name    string
+		waiting func(page *crdt.Doc, block *crdt.YXmlElement, letter crdt.ID) []byte
+		client  crdt.ClientID
+	}{
+		{name: "the part sets an attribute that stands", client: writer, waiting: func(page *crdt.Doc, block *crdt.YXmlElement, _ crdt.ID) []byte {
+			return docspeer.Transact(page, func(tx *crdt.Transaction) { block.SetAttribute(tx, pmdoc.BlockIDAttr, "another") })
+		}},
+		{name: "the part follows the first unit of a letter that has two", client: other, waiting: func(_ *crdt.Doc, _ *crdt.YXmlElement, letter crdt.ID) []byte {
+			return runAfter(other, 2, letter)
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			database := storetest.Open(t)
+			room := createDocument(t, database, "Earlier.")
+			p, f := NewPgVersioned(database), makeGuardedHistory(t, false)
+			state, err := mergeUpdates([][]byte{f.base, f.predecessor, f.update})
+			if err != nil {
+				t.Fatal(err)
+			}
+			page := copyPageDocument(t, state, writer)
+			block := elementOfType(t, page.GetXmlFragment(fragmentName), "requirement")
+			text, letter := firstPageText(t, block), crdt.ID{Client: writer}
+			written := docspeer.Transact(page, func(tx *crdt.Transaction) { text.Insert(tx, 0, "\U0001F600", nil) })
+			appendUpdates(t, p, room, f.base, f.predecessor, f.update, written)
+			waiting, err := mergeUpdates([][]byte{written, test.waiting(page, block, letter)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := p.AppendGuardedUpdate(ctx, room, waiting); err != nil {
+				t.Fatalf("store the part that waits: %v", err)
+			}
+			contentOfState := func(state []byte) documentContent {
+				t.Helper()
+				doc := newDocumentCopy()
+				testcleanup.Add(t, doc.Destroy)
+				if err := decodeStoredState(doc, state); err != nil {
+					t.Fatal(err)
+				}
+				content, err := contentOf(doc)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return content
+			}
+			read := func() (standing, joined documentContent) {
+				t.Helper()
+				loaded, err := loadRoomHistory(ctx, p, room)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return contentOfState(loaded.Update), contentOfState(mustGuardedState(t, loaded.Update, loaded.guarded))
+			}
+			standing, joined := read()
+			taken, err := mergeUpdates([][]byte{state, waiting})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if standing.differsFrom(contentOfState(taken)) == nil {
+				t.Fatal("the part that waits changes nothing, so this test shows nothing")
+			}
+			if result := compactAged(t, p, database, room); result.outcome != compactCompacted {
+				t.Fatalf("the compaction while the part waits answered %+v, want the rows folded", result)
+			}
+			folded, foldedJoined := read()
+			if err := standing.differsFrom(folded); err != nil {
+				t.Errorf("the fold changed the document without the part that waits: %v", err)
+			}
+			if err := joined.differsFrom(foldedJoined); err != nil {
+				t.Errorf("the fold changed what the document is once the part lands: %v", err)
+			}
+			if _, _, err := p.RefuseGuarded(ctx, room, []crdt.ID{{Client: test.client}}, errors.New("membership")); err != nil {
+				t.Fatalf("refuse the part that waits: %v", err)
+			}
+			refused, _ := read()
+			if err := standing.differsFrom(refused); err != nil {
+				t.Errorf("the refusal after the fold changed the document: %v", err)
+			}
+			if left := guardedMarkerCount(t, database, room); left != 0 {
+				t.Errorf("%d marks are left after the refusal, want none", left)
+			}
+		})
 	}
 }
 

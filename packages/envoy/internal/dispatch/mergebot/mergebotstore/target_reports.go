@@ -25,8 +25,7 @@ join merge_bot_staging_pushes p on p.repo=s.repo and p.staging=s.id and p.n=b.pu
 join lateral (
 	select e.payload from merge_bot_build_journal e
 	where e.repo=s.repo and e.staging=s.id and e.push=b.push and e.kind='result'
-		and (not $5::boolean or ` + replayableBuildResultSQL + `)
-	order by ` + replayableBuildResultSQL + ` desc, e.id limit 1
+	order by e.id limit 1
 ) accepted on accepted.payload->>'Result' in ('passed','failed') and accepted.payload->>'target_reports_digest'=b.digest
 join merge_bot_target_report_chunks c on c.repo=s.repo and c.commit_sha=s.sha and c.staging=s.id and c.push=b.push and c.digest=b.digest
 order by s.id, p.n, c.chunk_index`
@@ -35,11 +34,11 @@ order by s.id, p.n, c.chunk_index`
 // named-test run's batch covers only its named targets, so it is not one of them, nor is a second
 // run's batch whose plan Job's intent does not name its targets and commit.
 func (s *Store) TargetReportBatches(ctx context.Context, repo, commit string) ([]mergebot.BuildTargetReportBatch, error) {
-	return s.targetReportBatches(ctx, repo, commit, nil, nil, false)
+	return s.targetReportBatches(ctx, repo, commit, nil, nil)
 }
 
-func (s *Store) targetReportBatches(ctx context.Context, repo, commit string, staging *uuid.UUID, push *int, requireBound bool) ([]mergebot.BuildTargetReportBatch, error) {
-	rows, err := s.pool.Query(ctx, acceptedTargetReports, repo, commit, staging, push, requireBound)
+func (s *Store) targetReportBatches(ctx context.Context, repo, commit string, staging *uuid.UUID, push *int) ([]mergebot.BuildTargetReportBatch, error) {
+	rows, err := s.pool.Query(ctx, acceptedTargetReports, repo, commit, staging, push)
 	if err != nil {
 		return nil, err
 	}
@@ -168,7 +167,7 @@ func (s *Store) GroupTargetReports(ctx context.Context, staging mergebot.Staging
 	if staging.Tester != mergebot.TesterBuild || staging.ID == uuid.Nil || push <= 0 || staging.SHA == "" {
 		return nil, nil
 	}
-	batches, err := s.targetReportBatches(ctx, staging.Repo, staging.SHA, &staging.ID, &push, true)
+	batches, err := s.targetReportBatches(ctx, staging.Repo, staging.SHA, &staging.ID, &push)
 	if err != nil || len(batches) != 1 {
 		return nil, err
 	}

@@ -1,11 +1,9 @@
 kind: Added
 body: |-
     A deployment can run Claude Code implementers through the pod launcher with `acp_roles`.
-    They read their current task with `dispatch start-task`, which answers `may-start`, `wait`
-    or `none` from Dispatch's current custody and the daemon's work holds.
+    They read their current task with `dispatch task start`, which asks Dispatch directly.
     The daemon saves the task text before it can be read, tells the session to read it,
     and binds a task that arrived during a turn when the agent becomes idle.
-    A reserved task answers `wait` until its process session is bound.
     The launcher supplies login and model credentials, resumes the recorded conversation,
     saves reports until Dispatch gives a final answer, and records each turn end once.
     Living processes keep their recorded mode across setting changes and daemon restarts;

@@ -150,7 +150,7 @@ func TestALimitedMemberReadsOnlyItselfAndTheOwner(t *testing.T) {
 }
 
 // Only the owner, while a full member, and an administrator change a project's access: a full
-// member who sees the project and a restricted member its list names are refused, at /api/v1 too.
+// member who sees the project and a restricted member its list names are refused.
 func TestOnlyTheOwnerOrAnAdminChangesAProjectsAccess(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{})
@@ -158,19 +158,17 @@ func TestOnlyTheOwnerOrAnAdminChangesAProjectsAccess(t *testing.T) {
 	apitest.WantAccess(t, "the owner lists the restricted member", f.Send(t, http.MethodPut,
 		"/api/v2/projects/OWNED/access/persons/"+apitest.AccessRestricted, nil, apitest.AccessOwner), http.StatusOK, apicode.Code{})
 
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		put := func(login string) *httptest.ResponseRecorder {
-			return f.Send(t, http.MethodPut, version+"/projects/OWNED/access", map[string]any{"visibility": model.ProjectPublic}, login)
-		}
-		for _, refused := range []string{apitest.AccessFull, apitest.AccessRestricted} {
-			apitest.WantAccess(t, version+" visibility by "+refused, put(refused), http.StatusForbidden, apicode.ProjectOwnerRequired)
-			apitest.WantAccess(t, version+" a person listed by "+refused, f.Send(t, http.MethodPut,
-				version+"/projects/OWNED/access/persons/other@example.com", nil, refused), http.StatusForbidden, apicode.ProjectOwnerRequired)
+	put := func(login string) *httptest.ResponseRecorder {
+		return f.Send(t, http.MethodPut, "/api/v2/projects/OWNED/access", map[string]any{"visibility": model.ProjectPublic}, login)
+	}
+	for _, refused := range []string{apitest.AccessFull, apitest.AccessRestricted} {
+		apitest.WantAccess(t, "visibility by "+refused, put(refused), http.StatusForbidden, apicode.ProjectOwnerRequired)
+		apitest.WantAccess(t, "a person listed by "+refused, f.Send(t, http.MethodPut,
+			"/api/v2/projects/OWNED/access/persons/other@example.com", nil, refused), http.StatusForbidden, apicode.ProjectOwnerRequired)
 
-		}
-		for _, taken := range []string{apitest.AccessOwner, apitest.AccessAdmin} {
-			apitest.WantAccess(t, version+" visibility by "+taken, put(taken), http.StatusOK, apicode.Code{})
-		}
+	}
+	for _, taken := range []string{apitest.AccessOwner, apitest.AccessAdmin} {
+		apitest.WantAccess(t, "visibility by "+taken, put(taken), http.StatusOK, apicode.Code{})
 	}
 	apitest.WantAccess(t, "a write naming neither owner nor visibility", f.Send(t, http.MethodPut, "/api/v2/projects/OWNED/access",
 		map[string]any{}, apitest.AccessOwner), http.StatusBadRequest, apicode.ProjectAccessInput)
@@ -229,7 +227,7 @@ func TestACreateMakesNoRestrictedMemberAProjectsOwner(t *testing.T) {
 			}
 		}
 		apitest.WantAccess(t, create.version+" the restricted member reads the refused project", f.Send(t, http.MethodGet,
-			"/api/v2/projects/"+create.refused+"/access", nil, apitest.AccessRestricted), http.StatusNotFound, apicode.Code{})
+			"/api/v2/projects/"+create.refused+"/access", nil, apitest.AccessRestricted), http.StatusNotFound, apicode.ProjectNotFound)
 
 		apitest.WantAccess(t, create.version+" a create naming a full member", send(create.kept, apitest.AccessOwner), http.StatusCreated, apicode.Code{})
 		var owner string
@@ -252,8 +250,8 @@ func TestACreateMakesNoRestrictedMemberAProjectsOwner(t *testing.T) {
 	}
 }
 
-// The owner's and an administrator's switch, at both versions, makes a project private and public
-// again: while it is private, a full member whom its list does not name is answered for it and for
+// The owner's and an administrator's switch makes a project private and public again: while it is
+// private, a full member whom its list does not name is answered for it and for
 // its issue as for a key no project holds, and a person the list names reads both.
 func TestTheSwitchMakesAProjectPrivateAndPublicAgain(t *testing.T) {
 	t.Parallel()
@@ -268,23 +266,21 @@ func TestTheSwitchMakesAProjectPrivateAndPublicAgain(t *testing.T) {
 		apitest.WantAccess(t, login+" reads the project", f.Send(t, http.MethodGet, "/api/v2/projects/SECRET/access", nil, login), status, project)
 		apitest.WantAccess(t, login+" reads its issue", f.Send(t, http.MethodGet, "/api/v2/issues/"+issue, nil, login), status, of)
 	}
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		apitest.WantAccess(t, version+": a listed person makes SECRET private", f.Send(t, http.MethodPut, version+"/projects/SECRET/access",
-			map[string]any{"visibility": model.ProjectPrivate}, listed), http.StatusForbidden, apicode.ProjectOwnerRequired)
-		for _, login := range []string{apitest.AccessOwner, apitest.AccessAdmin} {
-			for _, visibility := range []string{model.ProjectPrivate, model.ProjectPublic} {
-				what := fmt.Sprintf("%s: %s makes SECRET %s", version, login, visibility)
-				answer := f.Send(t, http.MethodPut, version+"/projects/SECRET/access", map[string]any{"visibility": visibility}, login)
-				apitest.WantAccess(t, what, answer, http.StatusOK, apicode.Code{})
-				if record := apitest.DecodeBody[model.ProjectAccess](t, answer); record.Visibility != visibility || record.Owner != apitest.AccessOwner {
-					t.Errorf("%s answers %+v, want it %s and still its owner's", what, record, visibility)
-				}
-				reads(t, listed, http.StatusOK, apicode.Code{}, apicode.Code{})
-				if visibility == model.ProjectPrivate {
-					reads(t, apitest.AccessFull, http.StatusNotFound, apicode.ProjectNotFound, apicode.IssueNotFound)
-				} else {
-					reads(t, apitest.AccessFull, http.StatusOK, apicode.Code{}, apicode.Code{})
-				}
+	apitest.WantAccess(t, "a listed person makes SECRET private", f.Send(t, http.MethodPut, "/api/v2/projects/SECRET/access",
+		map[string]any{"visibility": model.ProjectPrivate}, listed), http.StatusForbidden, apicode.ProjectOwnerRequired)
+	for _, login := range []string{apitest.AccessOwner, apitest.AccessAdmin} {
+		for _, visibility := range []string{model.ProjectPrivate, model.ProjectPublic} {
+			what := login + " makes SECRET " + visibility
+			answer := f.Send(t, http.MethodPut, "/api/v2/projects/SECRET/access", map[string]any{"visibility": visibility}, login)
+			apitest.WantAccess(t, what, answer, http.StatusOK, apicode.Code{})
+			if record := apitest.DecodeBody[model.ProjectAccess](t, answer); record.Visibility != visibility || record.Owner != apitest.AccessOwner {
+				t.Errorf("%s answers %+v, want it %s and still its owner's", what, record, visibility)
+			}
+			reads(t, listed, http.StatusOK, apicode.Code{}, apicode.Code{})
+			if visibility == model.ProjectPrivate {
+				reads(t, apitest.AccessFull, http.StatusNotFound, apicode.ProjectNotFound, apicode.IssueNotFound)
+			} else {
+				reads(t, apitest.AccessFull, http.StatusOK, apicode.Code{}, apicode.Code{})
 			}
 		}
 	}
@@ -426,8 +422,8 @@ func TestAnAccessListWriteSentAgainUndoesNoNewerOne(t *testing.T) {
 }
 
 // For a project that DISPATCH_PRIVATE_SWITCH does not name, the route refuses the switch to the
-// owner's and an administrator's sign-in alike, at both versions, and leaves the project's
-// visibility, access record and event log as they were. A switch to public of a project already
+// owner's and an administrator's sign-in alike, and leaves the project's visibility, access record
+// and event log as they were. A switch to public of a project already
 // private (seeded at the store) stands.
 func TestTheSwitchToPrivateIsRefusedForAProjectTheSettingDoesNotName(t *testing.T) {
 	t.Parallel()
@@ -450,11 +446,9 @@ func TestTheSwitchToPrivateIsRefusedForAProjectTheSettingDoesNotName(t *testing.
 		return count
 	}
 	before, eventsBefore := record("SECRET"), events()
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		for _, login := range []string{apitest.AccessOwner, apitest.AccessAdmin} {
-			apitest.WantAccess(t, version+" "+login+" switches SECRET private", f.Send(t, http.MethodPut, version+"/projects/SECRET/access",
-				map[string]any{"visibility": model.ProjectPrivate}, login), http.StatusConflict, apicode.PrivateSwitchUnavailable)
-		}
+	for _, login := range []string{apitest.AccessOwner, apitest.AccessAdmin} {
+		apitest.WantAccess(t, login+" switches SECRET private", f.Send(t, http.MethodPut, "/api/v2/projects/SECRET/access",
+			map[string]any{"visibility": model.ProjectPrivate}, login), http.StatusConflict, apicode.PrivateSwitchUnavailable)
 	}
 	apitest.WantAccess(t, "a switch to private beside a new owner", f.Send(t, http.MethodPut, "/api/v2/projects/SECRET/access",
 		map[string]any{"visibility": model.ProjectPrivate, "owner": apitest.AccessFull}, apitest.AccessOwner), http.StatusConflict, apicode.PrivateSwitchUnavailable)
@@ -499,20 +493,19 @@ func requireEqualPutWritesNothing(t *testing.T, f testserver.AccessFixture, key,
 	stored := storedAccess(t, f, key)
 	published, unsubscribe := f.Deps.Events.Subscribe()
 	defer unsubscribe()
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		for _, login := range []string{apitest.AccessOwner, apitest.AccessAdmin} {
-			what := version + ": " + login + " puts " + path + " again"
-			again := f.Send(t, http.MethodPut, version+path, body, login)
-			apitest.WantAccess(t, what, again, http.StatusOK, apicode.Code{})
-			if again.Body.String() != want {
-				t.Errorf("%s: it answers %s, want the access as it stands and no event, %s", what, again.Body.String(), want)
-			}
-			if after := storedAccess(t, f, key); after != stored {
-				t.Errorf("%s: it leaves\n%s\nwant what stood before it\n%s", what, after, stored)
-				stored = after
-			}
+	for _, login := range []string{apitest.AccessOwner, apitest.AccessAdmin} {
+		what := login + " puts " + path + " again"
+		again := f.Send(t, http.MethodPut, "/api/v2"+path, body, login)
+		apitest.WantAccess(t, what, again, http.StatusOK, apicode.Code{})
+		if again.Body.String() != want {
+			t.Errorf("%s: it answers %s, want the access as it stands and no event, %s", what, again.Body.String(), want)
+		}
+		if after := storedAccess(t, f, key); after != stored {
+			t.Errorf("%s: it leaves\n%s\nwant what stood before it\n%s", what, after, stored)
+			stored = after
 		}
 	}
+
 	for len(published) > 0 {
 		if event := <-published; event.ID == 0 || event.Type == "project.access_changed" {
 			t.Errorf("the equal writes of %s published event %d of type %q, want none", path, event.ID, event.Type)
@@ -540,23 +533,21 @@ func TestAPutOfPublicCancelsAPreparingSwitchOfAPublicProject(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{})
 	f.Project(t, "OPEN")
-	for i, version := range []string{"/api/v1", "/api/v2"} {
-		testserver.SeedPrivacyPreparation(t, f, "OPEN", "preparing", time.Now().Add(time.Duration(i+1)*time.Hour).UnixMicro())
-		changes := len(f.AccessChangers(t, "OPEN"))
-		apitest.WantAccess(t, version+" a put of public while a switch prepares", f.Send(t, http.MethodPut, version+"/projects/OPEN/access",
-			map[string]any{"visibility": model.ProjectPublic}, apitest.AccessAdmin), http.StatusOK, apicode.Code{})
-		var newest string
-		if err := f.Database.Pool.QueryRow(t.Context(), `
-			select state || ' by ' || asked_by from project_privacy_preparations where project_key = 'OPEN' order by revision desc limit 1
-		`).Scan(&newest); err != nil {
-			t.Fatalf("read OPEN's newest switch: %v", err)
-		}
-		if want := "cancelled by " + apitest.AccessAdmin; newest != want {
-			t.Errorf("%s: OPEN's newest switch is %s, want %s", version, newest, want)
-		}
-		if after := len(f.AccessChangers(t, "OPEN")); after != changes {
-			t.Errorf("%s: OPEN has %d access changes after %d, want no more", version, after, changes)
-		}
+	testserver.SeedPrivacyPreparation(t, f, "OPEN", "preparing", time.Now().Add(time.Hour).UnixMicro())
+	changes := len(f.AccessChangers(t, "OPEN"))
+	apitest.WantAccess(t, "a put of public while a switch prepares", f.Send(t, http.MethodPut, "/api/v2/projects/OPEN/access",
+		map[string]any{"visibility": model.ProjectPublic}, apitest.AccessAdmin), http.StatusOK, apicode.Code{})
+	var newest string
+	if err := f.Database.Pool.QueryRow(t.Context(), `
+		select state || ' by ' || asked_by from project_privacy_preparations where project_key = 'OPEN' order by revision desc limit 1
+	`).Scan(&newest); err != nil {
+		t.Fatalf("read OPEN's newest switch: %v", err)
+	}
+	if want := "cancelled by " + apitest.AccessAdmin; newest != want {
+		t.Errorf("OPEN's newest switch is %s, want %s", newest, want)
+	}
+	if after := len(f.AccessChangers(t, "OPEN")); after != changes {
+		t.Errorf("OPEN has %d access changes after %d, want no more", after, changes)
 	}
 }
 
@@ -611,7 +602,7 @@ func TestAnAdminReachesEveryProjectsAccessRecordAndNoneOfItsContent(t *testing.T
 		t.Errorf("the administrator read %+v, want HIDDEN private and owned by %s", record, apitest.AccessOwner)
 	}
 	apitest.WantAccess(t, "the administrator reads HIDDEN's issue", f.Send(t, http.MethodGet, "/api/v2/issues/"+issue, nil, apitest.AccessAdmin),
-		http.StatusNotFound, apicode.Code{})
+		http.StatusNotFound, apicode.IssueNotFound)
 
 	apitest.WantAccess(t, "a full member reads HIDDEN's access", f.Send(t, http.MethodGet, "/api/v2/projects/HIDDEN/access", nil, apitest.AccessFull),
 		http.StatusNotFound, apicode.ProjectNotFound)
@@ -625,7 +616,7 @@ func TestAnAdminReachesEveryProjectsAccessRecordAndNoneOfItsContent(t *testing.T
 		t.Errorf("HIDDEN's access changes name %v, want the administrator's last", changers)
 	}
 	apitest.WantAccess(t, "the administrator reads HIDDEN's issue after the transfer", f.Send(t, http.MethodGet, "/api/v2/issues/"+issue, nil, apitest.AccessAdmin),
-		http.StatusNotFound, apicode.Code{})
+		http.StatusNotFound, apicode.IssueNotFound)
 }
 
 // An administrator's agent credential is held to its own list of projects, as an owner's is: a
@@ -712,50 +703,43 @@ func TestAProjectScopedTokenChangesNoAccess(t *testing.T) {
 		return name
 	}
 	public := map[string]any{"visibility": model.ProjectPublic}
-	visibility := func(version, key, token string) *httptest.ResponseRecorder {
-		return rig.Serve(caller.Presenting(t, http.MethodPut, version+"/projects/"+key+"/access", token, public))
+	visibility := func(key, token string) *httptest.ResponseRecorder {
+		return rig.Serve(caller.Presenting(t, http.MethodPut, "/api/v2/projects/"+key+"/access", token, public))
 	}
-	listing := func(version, key, token string) *httptest.ResponseRecorder {
-		return rig.Serve(caller.Presenting(t, http.MethodPut, version+"/projects/"+key+"/access/persons/"+apitest.AccessFull, token, nil))
+	listing := func(key, token string) *httptest.ResponseRecorder {
+		return rig.Serve(caller.Presenting(t, http.MethodPut, "/api/v2/projects/"+key+"/access/persons/"+apitest.AccessFull, token, nil))
 	}
-	versions := []string{"/api/v1", "/api/v2"}
 
 	t.Run("a token scoped to VLX, whoever it acts for", func(t *testing.T) {
 		for _, person := range []string{apitest.AccessFull, apitest.AccessOwner, apitest.AccessAdmin} {
 			named := token(person, true)
-			for _, version := range versions {
-				for _, key := range []string{"VLX", "OTHER"} {
-					apitest.WantAccess(t, version+" "+named+" sets "+key+"'s visibility", visibility(version, key, named),
-						http.StatusForbidden, apicode.OAuthScopeRequired)
-					apitest.WantAccess(t, version+" "+named+" lists a person on "+key, listing(version, key, named),
-						http.StatusForbidden, apicode.OAuthScopeRequired)
-				}
+			for _, key := range []string{"VLX", "OTHER"} {
+				apitest.WantAccess(t, named+" sets "+key+"'s visibility", visibility(key, named),
+					http.StatusForbidden, apicode.OAuthScopeRequired)
+				apitest.WantAccess(t, named+" lists a person on "+key, listing(key, named),
+					http.StatusForbidden, apicode.OAuthScopeRequired)
 			}
 		}
 	})
 
 	t.Run("a box sign-in of a person who neither owns VLX nor administers", func(t *testing.T) {
 		full, owner := token(apitest.AccessFull, false), token(apitest.AccessOwner, false)
-		for _, version := range versions {
-			apitest.WantAccess(t, version+" the full member's token sets VLX's visibility", visibility(version, "VLX", full),
-				http.StatusForbidden, apicode.ProjectOwnerRequired)
-			apitest.WantAccess(t, version+" the full member's token lists a person on VLX", listing(version, "VLX", full),
-				http.StatusForbidden, apicode.ProjectOwnerRequired)
-			apitest.WantAccess(t, version+" the owner's token sets VLX's visibility", visibility(version, "VLX", owner), http.StatusOK, apicode.Code{})
-		}
+		apitest.WantAccess(t, "the full member's token sets VLX's visibility", visibility("VLX", full),
+			http.StatusForbidden, apicode.ProjectOwnerRequired)
+		apitest.WantAccess(t, "the full member's token lists a person on VLX", listing("VLX", full),
+			http.StatusForbidden, apicode.ProjectOwnerRequired)
+		apitest.WantAccess(t, "the owner's token sets VLX's visibility", visibility("VLX", owner), http.StatusOK, apicode.Code{})
 	})
 
 	t.Run("an administrator's box sign-in", func(t *testing.T) {
 		admin := token(apitest.AccessAdmin, false)
-		for _, version := range versions {
-			apitest.WantAccess(t, version+" the administrator's token sets VLX's visibility", visibility(version, "VLX", admin), http.StatusOK, apicode.Code{})
-			apitest.WantAccess(t, version+" the administrator's token sets OTHER's visibility", visibility(version, "OTHER", admin),
-				http.StatusForbidden, apicode.ProjectOwnerRequired)
-			apitest.WantAccess(t, version+" the administrator's token lists a person on OTHER", listing(version, "OTHER", admin),
-				http.StatusForbidden, apicode.ProjectOwnerRequired)
-			apitest.WantAccess(t, version+" the administrator's sign-in sets OTHER's visibility", f.Send(t, http.MethodPut,
-				version+"/projects/OTHER/access", public, apitest.AccessAdmin), http.StatusOK, apicode.Code{})
-		}
+		apitest.WantAccess(t, "the administrator's token sets VLX's visibility", visibility("VLX", admin), http.StatusOK, apicode.Code{})
+		apitest.WantAccess(t, "the administrator's token sets OTHER's visibility", visibility("OTHER", admin),
+			http.StatusForbidden, apicode.ProjectOwnerRequired)
+		apitest.WantAccess(t, "the administrator's token lists a person on OTHER", listing("OTHER", admin),
+			http.StatusForbidden, apicode.ProjectOwnerRequired)
+		apitest.WantAccess(t, "the administrator's sign-in sets OTHER's visibility", f.Send(t, http.MethodPut,
+			"/api/v2/projects/OTHER/access", public, apitest.AccessAdmin), http.StatusOK, apicode.Code{})
 	})
 }
 
@@ -763,7 +747,7 @@ func TestAProjectScopedTokenChangesNoAccess(t *testing.T) {
 // other issues by that one project: a status change's cascade, and the children a 409
 // FOREIGN_CHILD_OPEN lists. The member is listed on BRK and on OTHER, both public, and its token
 // names BRK alone. Two things hold it there, each alone enough: the credential those checks build
-// is restricted (api's listedCredential sets Restricted from the viewer's member kind, so its list
+// is restricted (api's ListedCredential sets Restricted from the viewer's member kind, so its list
 // narrows every project), and Resolve narrows a restricted member's viewer to its credential's
 // list, which both places read beside the credential (the cascade's left-out rule, seenByViewer).
 // So:

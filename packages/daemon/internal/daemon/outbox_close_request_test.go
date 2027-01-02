@@ -191,9 +191,9 @@ func TestARefusedCloseIsToldToAReaderThatStillRuns(t *testing.T) {
 			write: record.OrdinaryStatusWrite("done", "in_progress", ""), retiring: true,
 			reader: "LEGION-1", kind: "message-refused", ends: "on LEGION-2 yourself, or ask a person with `dispatch ask`."},
 		{name: "a child whose architect runs", closed: "LEGION-2", write: closing,
-			reader: "LEGION-2", kind: "close-refused", ends: "close_root asks Dispatch again."},
+			reader: "LEGION-2", kind: "close-refused", ends: "ask for the close again."},
 		{name: "a root whose architect is retired", closed: "LEGION-1", write: closing, retired: true,
-			reader: "LEGION-1", kind: "close-refused", ends: "close_root asks Dispatch again."},
+			reader: "LEGION-1", kind: "close-refused", ends: "ask for the close again."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

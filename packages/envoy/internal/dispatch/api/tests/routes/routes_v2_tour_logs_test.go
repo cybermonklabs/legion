@@ -59,7 +59,7 @@ func TestV2LogPositions(t *testing.T) {
 		t.Helper()
 		response := get(t, pattern, path, query)
 		defer response.Body.Close()
-		var refusal apitest.RefusedAnswer
+		var refusal apitest.RefusalAnswer
 		if err := json.NewDecoder(response.Body).Decode(&refusal); err != nil {
 			t.Fatalf("decode the refusal: %v", err)
 		}

@@ -4,6 +4,7 @@ import { useIssueUpdateCli } from "./issue-update-cli";
 const REPO = "acme-robotics/warehouse-picking-controller-firmware";
 const OWN = `repo:${REPO}`;
 const LONGEST_REPO = `${"o".repeat(39)}/${"r".repeat(100)}`;
+const DOTTED_REPO = `\u0130stanbul/${"r".repeat(36)}`;
 const UNLINKED = `repo:example/${"u".repeat(60)}`;
 const SECOND_REPO = "acme-robotics/conveyor-belt-controller-firmware";
 const SECOND = `repo:${SECOND_REPO}`;
@@ -22,6 +23,10 @@ const longest = useIssueUpdateCli("dispatch-own-repo-label-longest", {
 const twoLinked = useIssueUpdateCli("dispatch-own-repo-label-two-linked", {
   labels: [OWN, SECOND],
   external_links: [...linkTo(SECOND_REPO), ...linkTo(REPO)],
+});
+const dotted = useIssueUpdateCli("dispatch-own-repo-label-dotted", {
+  labels: [`repo:${DOTTED_REPO}`],
+  external_links: linkTo(DOTTED_REPO.replace("\u0130", "i")),
 });
 const pullRequestOnly = useIssueUpdateCli("dispatch-own-repo-label-pull-request", {
   labels: [OWN],
@@ -73,7 +78,7 @@ describe("dispatch issue-update --label with the issue's own repo: label", () =>
 
     expect(stderr).toBe("");
     expect(code, stdout).toBe(0);
-    expect(patchBody().labels).toEqual(labels);
+    expect(patchBody()["labels"]).toEqual(labels);
     expect(stdout).toContain(`DSP-1: labels ${labels.join(", ")}`);
   });
 
@@ -81,7 +86,14 @@ describe("dispatch issue-update --label with the issue's own repo: label", () =>
     const { code, stdout } = await longest.run(updateArgv([`repo:${LONGEST_REPO}`]));
 
     expect(code, stdout).toBe(0);
-    expect(longest.patchBody().labels).toEqual([`repo:${LONGEST_REPO}`]);
+    expect(longest.patchBody()["labels"]).toEqual([`repo:${LONGEST_REPO}`]);
+  });
+
+  test("sends back a label whose capital letter Dispatch lowers to the i of its link", async () => {
+    const { code, stdout } = await dotted.run(updateArgv([`repo:${DOTTED_REPO}`]));
+
+    expect(code, stdout).toBe(0);
+    expect(dotted.patchBody()["labels"]).toEqual([`repo:${DOTTED_REPO}`]);
   });
 
   test.each(REFUSED)("refuses %s before any write", async (_, labels, problem) => {
@@ -90,7 +102,7 @@ describe("dispatch issue-update --label with the issue's own repo: label", () =>
 
       expect(code).toBe(2);
       expect(stdout).toStartWith(`dispatch issue-update was not called: 1 problem\n- ${problem}\n`);
-      expect(calls()).toEqual(["GET /api/v1/issues/DSP-1"]);
+      expect(calls()).toEqual(["GET /api/v2/issues/DSP-1"]);
       forget();
     }
   });
@@ -105,7 +117,7 @@ describe("dispatch issue-update --label with the issue's own repo: label", () =>
     expect(both.stdout).toStartWith(
       `dispatch issue-update was not called: 1 problem\n- --label[1] is ${SECOND.length - 40} characters over the 40-character limit (${SECOND.length}/40)\n`
     );
-    expect(twoLinked.calls()).toEqual(["GET /api/v1/issues/DSP-1"]);
+    expect(twoLinked.calls()).toEqual(["GET /api/v2/issues/DSP-1"]);
   });
 
   test("a link to a pull request exempts no label", async () => {
@@ -113,7 +125,7 @@ describe("dispatch issue-update --label with the issue's own repo: label", () =>
 
     expect(code).toBe(2);
     expect(stdout).toContain(`--label[0] is ${OWN.length - 40} characters over`);
-    expect(pullRequestOnly.calls()).toEqual(["GET /api/v1/issues/DSP-1"]);
+    expect(pullRequestOnly.calls()).toEqual(["GET /api/v2/issues/DSP-1"]);
   });
 
   test.each([
@@ -134,7 +146,7 @@ describe("dispatch issue-update --label --dry-run", () => {
 
     expect(code).toBe(2);
     expect(stdout).toStartWith(`dispatch issue-update was not called: 1 problem\n- ${problem}\n`);
-    expect(calls()).toEqual(["GET /api/v1/issues/DSP-1"]);
+    expect(calls()).toEqual(["GET /api/v2/issues/DSP-1"]);
   });
 
   test("passes the issue's own label after it read the issue", async () => {
@@ -142,7 +154,7 @@ describe("dispatch issue-update --label --dry-run", () => {
 
     expect(stderr).toBe("");
     expect(code, stdout).toBe(0);
-    expect(calls()).toEqual(["GET /api/v1/issues/DSP-1"]);
+    expect(calls()).toEqual(["GET /api/v2/issues/DSP-1"]);
   });
 
   test("asks nothing for labels within the limits", async () => {
@@ -156,7 +168,7 @@ describe("dispatch issue-update --label --dry-run", () => {
     const unread = (labels: readonly string[]) =>
       run(["issue-update", "--issue", "DSP-9", ...labelFlags(labels), "--dry-run"]);
     const COULD_NOT_READ =
-      "the dry run could not read DSP-9: HTTP_500: unexpected GET /api/v1/issues/DSP-9.";
+      "the dry run could not read DSP-9: HTTP_500: unexpected GET /api/v2/issues/DSP-9.";
 
     test("warns about a label that can be the issue's own", async () => {
       const { code, stdout, stderr } = await unread([OWN]);
@@ -172,9 +184,22 @@ describe("dispatch issue-update --label --dry-run", () => {
 
       expect(code).toBe(2);
       expect(stdout).toStartWith(
-        `dispatch issue-update was not called: 2 problems\n- --label[1] is 1 characters over the 40-character limit (41/40)\n- ${COULD_NOT_READ} It checked no repo: label, since the issue's own is exempt from the limits.\n`
+        `dispatch issue-update was not called: 2 problems\n- --label[1] is 1 characters over the 40-character limit (41/40)\n- ${COULD_NOT_READ} It checked no repo:owner/name label, since the issue's own is exempt from the limits.\n`
       );
       expect(stdout).not.toContain("--label[0]");
+    });
+
+    test.each([
+      ["with no slash", `repo:${"w".repeat(40)}`],
+      ["with no name", `repo:${"w".repeat(40)}/`],
+      ["with a second slash", `repo:example/${"w".repeat(30)}/issues`],
+    ])("refuses a long repo: label %s, which no issue has as its own", async (_, label) => {
+      const { code, stdout } = await unread([label]);
+
+      expect(code).toBe(2);
+      expect(stdout).toStartWith(
+        `dispatch issue-update was not called: 2 problems\n- --label[0] is ${label.length - 40} characters over the 40-character limit (${label.length}/40)\n- ${COULD_NOT_READ} `
+      );
     });
 
     test("refuses two long repo: labels without saying which is wrong", async () => {

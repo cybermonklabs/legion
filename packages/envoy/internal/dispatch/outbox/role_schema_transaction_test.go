@@ -24,7 +24,7 @@ const schemaProbeRole = "schema-probe"
 func schemaProbeEnd(event model.Event) rolesend.End {
 	return rolesend.End{
 		Role: schemaProbeRole, EventID: event.ID,
-		Known: rolesend.Account{Arrival: rolesend.NotDelivered, Why: undeliveredAfterEveryKeep, Own: true},
+		Known: rolesend.Account{Arrival: rolesend.NotDelivered, Why: keptForEveryTry, Own: true},
 	}
 }
 

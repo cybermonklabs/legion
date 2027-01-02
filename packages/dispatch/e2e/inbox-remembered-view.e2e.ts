@@ -127,8 +127,7 @@ test("the Inbox restores its chosen view on reload and navigation until Clear fi
     await expect(page).toHaveURL(agentsAddress);
     await drawer.getByRole("button", { exact: true, name: "Close" }).click();
     await expect(drawer).toHaveCount(0);
-    await pressOnceTheShellListens(page, "g");
-    await page.keyboard.press("i");
+    await pressOnceTheShellListens(page, "g", "i");
     await expect.poll(() => viewOf(page)).toEqual(remembered);
     await page.getByRole("button", { name: /^Blocked on you/ }).click();
     await expect.poll(() => new URL(page.url()).searchParams.get("section")).toBe("needs-you");
@@ -167,8 +166,7 @@ test("the Inbox restores its chosen view on reload and navigation until Clear fi
     await chooseView(page, "Group by", "priority");
     await shutDisplayMenu(page, drawer);
     await drawer.getByRole("button", { exact: true, name: "Close" }).click();
-    await pressOnceTheShellListens(page, "g");
-    await page.keyboard.press("i");
+    await pressOnceTheShellListens(page, "g", "i");
     await expect.poll(() => viewOf(page)).toEqual({ ...cleared, group: null });
     await expect(inboxRow(page, high.id)).toHaveAttribute("data-inbox-group", "P0");
     await expect.poll(() => drawnIds(page)).toEqual([high.id, low.id]);
@@ -593,15 +591,15 @@ test("a Done whose answers read failed offers Retry, and Retry from the keyboard
   const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
   try {
     const page = await context.newPage();
-    let refuse = true;
+    let fail = true;
     await page.route("**/api/v1/me/answers**", (route) =>
-      refuse ? route.fulfill({ json: { code: "TEST_REFUSED" }, status: 403 }) : route.fallback()
+      fail ? route.fulfill({ json: { code: "TEST_FAILED" }, status: 500 }) : route.fallback()
     );
     await page.goto("/?show=done");
     const failure = page.getByRole("alert").filter({ hasText: "Could not load your answers" });
     const retry = failure.getByRole("button", { name: "Retry" });
     await expect(retry).toBeVisible();
-    refuse = false;
+    fail = false;
     const reread = page.waitForResponse(
       (response) => response.url().includes("/api/v1/me/answers") && response.ok()
     );

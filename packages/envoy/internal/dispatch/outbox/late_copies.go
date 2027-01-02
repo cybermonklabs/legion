@@ -22,10 +22,9 @@ type lateCopyKey struct {
 }
 
 type lateCopy struct {
-	subject    string
-	unrecorded bool
-	recipient  *eventRecipient
-	delivered  []graphstore.Tuple
+	subject   string
+	recipient *eventRecipient
+	delivered []graphstore.Tuple
 }
 
 type lateCopies struct {
@@ -56,7 +55,6 @@ func (l *lateCopies) keep(events []*batchEvent, holds bool, updated []int64) {
 				continue
 			}
 			late := lateCopy{subject: subject}
-			late.unrecorded = slices.ContainsFunc(event.outcome.unrecorded, func(left unrecordedCopy) bool { return left.subject == subject })
 			for _, row := range event.outcome.recipients {
 				if row.Kind == model.RecipientKindSession && row.Addressee == session {
 					late.recipient = &row
@@ -113,16 +111,18 @@ func (l *lateCopies) nameSessions(ctx context.Context, kept map[lateCopyKey]late
 	defer tx.Rollback(ctx)
 	rows, err := tx.Query(ctx, `
 		with published as materialized (
-			select e.id, e.published_destinations, e.refused_destinations
-			from events e
+			select e.id from event_delivery e
 			where e.id = any($1) and e.published_at is not null
-			order by e.id
-			for no key update
+			order by e.id offset 0
+		), locked as materialized (
+			select s.id, s.published_destinations, s.refused_destinations
+			from published p
+			cross join lateral event_delivery_lock(p.id) s
 		)
-		select k.id, p.id is null, p.published_destinations, array(select jsonb_object_keys(p.refused_destinations))
+		select k.id, l.id is null, l.published_destinations, array(select jsonb_object_keys(l.refused_destinations))
 		from unnest($1::bigint[]) as k(id)
-		left join published p on p.id = k.id
-		where p.id is not null or not exists (select from events e where e.id = k.id)
+		left join locked l on l.id = k.id
+		where l.id is not null or not exists (select from events e where e.id = k.id)
 	`, slices.Collect(maps.Keys(ofEvent)))
 	if err != nil {
 		return nil, err
@@ -156,23 +156,25 @@ func (l *lateCopies) nameSessions(ctx context.Context, kept map[lateCopyKey]late
 			if recorded.has(late.subject) {
 				continue
 			}
-			if !late.unrecorded {
-				named, subjects = append(named, event), append(subjects, late.subject)
-			}
+			named, subjects = append(named, event), append(subjects, late.subject)
 			delivered = append(delivered, late.delivered...)
 		}
 		return nil
 	}); err != nil {
 		return nil, err
 	}
-	if len(named)+len(listed)+len(delivered) == 0 {
+	if len(named)+len(listed) == 0 {
 		return settled, nil
 	}
 	if _, err := tx.Exec(ctx, `
-		update events e set published_destinations = e.published_destinations || array(
-			select n.subject from unnest($1::bigint[], $2::text[]) as n(event, subject) where n.event = e.id order by n.subject
+		with named as materialized (
+			select n.event as id, array_agg(n.subject order by n.subject) as subjects
+			from unnest($1::bigint[], $2::text[]) as n(event, subject)
+			group by n.event
 		)
-		where e.id = any($1)
+		update event_delivery_state s set published_destinations = s.published_destinations || n.subjects
+		from named n
+		where s.id = n.id
 	`, named, subjects); err != nil {
 		return nil, err
 	}
@@ -181,7 +183,7 @@ func (l *lateCopies) nameSessions(ctx context.Context, kept map[lateCopyKey]late
 			from unnest($2::bigint[], $3::text[], $4::text[], $5::bigint[], $6::boolean[]) as named(id, addressee, reason, place, follows_thread)
 		) r
 		join events e on e.id = r.id
-		where `+model.PersonWordsSQL("e")), model.RecipientKindSession, listed, sessions, reasons, places, follows); err != nil {
+		where `+model.PersonWordsSQL("e")+` or public.event_comment_id(e.type, e.payload) is not null`), model.RecipientKindSession, listed, sessions, reasons, places, follows); err != nil {
 		return nil, err
 	}
 	if len(delivered) != 0 {

@@ -41,7 +41,7 @@ func (s *Server) RepairIssueAsksOf(ctx context.Context, issueKey string) (IssueA
 		var lock store.OwnerLock
 		var closed bool
 		err = s.Deps.Store.Pool.InBackground(ctx, store.BackgroundStep{
-			Name: "issue-ask-repair", Subject: issueKey, Hold: -1,
+			Name: "issue-ask-repair", Subject: issueKey,
 			Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
 				fenced = docs.FenceTransactionSchema(ctx, tx)
 				lock, err = store.HoldOwnerAndRead(ctx, fenced, store.IssueOwner(issueKey), `
@@ -141,7 +141,7 @@ func (s *Server) repairIssueAsksTx(ctx context.Context, tx pgx.Tx, lock store.Ow
 	if err := ledger.Commit(ctx); err != nil {
 		return IssueAskRepair{}, err
 	}
-	s.Publish(ctx, core.AppendedEvents(events...)...)
+	s.PublishAt(ctx, ledger.CommittedAt(), core.AppendedEvents(events...)...)
 	s.Hooks.AfterAskRepair(ctx, restored)
 	if repair.Changed() {
 		s.Log().Info("dispatch: repaired the asks of an issue", append([]any{"issue", issueKey}, repair.LogArgs()...)...)

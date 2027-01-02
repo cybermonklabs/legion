@@ -1,16 +1,15 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import type { Artifact, IssueDetails } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { api } from "../../api/client";
 import { issueQuery } from "../../api/queries";
-import type { Artifact, IssueDetails } from "../../api/types";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { projectArtifactQuery } from "../document/useProjectArtifact";
 import { artifact, issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
-import { userPreferenceStorageKey } from "../shell/userPreference";
 import { readRecents, useRecordRecents } from "./recents";
 
 const shell = { draws: 0 };

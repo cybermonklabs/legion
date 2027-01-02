@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/locksteps"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -37,7 +37,7 @@ import (
 //     already, which appends no event and states nothing of its follow, and once handing the
 //     request back, which follows after its event and states the node under it in the follow's
 //     own statement;
-//   - a run of the command bar, its record (recordGoingRequest) and one frame of it
+//   - a run of the command bar, its record (RecordGoingRequest) and one frame of it
 //     (appendGoingEvent), which takes no owner lock, and a frame of a run a pod of the release
 //     before recorded with no node, which writes that node from the run's row first
 //     (lockGoingRun, through graphstore.WriteRun), each in a transaction of its own that writes
@@ -46,9 +46,9 @@ import (
 //     graphstore.WriteState before it deletes the run's rows;
 //   - an issue's own field write made for a run (writeIssue, the write core the PATCH and
 //     each step of a status change run), an edit of an ask's words and of a comment's
-//     words made for a run (asks.Reword, editComment), and an edit and a delete of an
-//     issue message and a delete of a comment made for a run (editMessage, deleteMessage,
-//     deleteComment), each of which plans the node of what it changed in its read phase
+//     words made for a run (asks.Reword, editComment), and a delete of a comment made for a run
+//     (deleteComment), an issue message's edit and delete through its message route among them,
+//     each of which plans the node of what it changed in its read phase
 //     (graphstore.PlanChangedForRun) and queues that node's write after its own row and
 //     document writes (graphstore.QueueNodes) and what the node states, with its
 //     changed_by_run, right after its event (graphstore.QueueCaused);
@@ -60,7 +60,7 @@ import (
 //     they create - the document's, and the issue's and its spec's - before the row that names
 //     it, and so before the version whose insert writes the fence row, which names that row.
 //
-// The order is written on api/inbox_read.go's markInboxReadThreads: the owner's lock comes first; a
+// The order is written on api/inbox/inbox_read.go's markInboxReadThreads: the owner's lock comes first; a
 // node's graph_nodes row is written before any projection row whose foreign key names it; the
 // event is appended before the tuples whose cause it is; a write of several nodes takes them in
 // ascending (kind, id); and a writer under the revision fence takes the document's
@@ -88,7 +88,7 @@ import (
 func TestEveryApiStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	rig := testserver.NewStoreWriterRig(t)
+	rig := locksteps.NewStoreWriterRig(t)
 	for _, writer := range []apitest.StoreWriter{
 		rig.CommentCreate("createCommentFor on an issue", "/api/v1/issues/"+rig.Issue+"/comments",
 			apitest.OwnerLockStep(store.IssueOwner(rig.Issue))),
@@ -97,13 +97,13 @@ func TestEveryApiStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 		rig.MentionReply(), rig.RelayIntentSettle(),
 		rig.GoingRecord(), rig.GoingFrame(), rig.GoingFrameOfARunWithNoNode(), rig.GoingRunGone(),
 		rig.IssuePatchForRun(), rig.AskEditForRun(), rig.CommentEditForRun(),
-		rig.MessageEditForRun(), rig.CommentDeleteForRun(), rig.MessageDeleteForRun(),
+		rig.CommentDeleteForRun(),
 		rig.AskFollow(), rig.AskCreate(), rig.ApprovalRetry(), rig.ApprovalFollowerRetry(), rig.ApprovalHandBack(),
 		rig.DocumentUpload(), rig.DocumentEdit(), rig.IssueCreate(),
 	} {
 		t.Run(writer.Name, func(t *testing.T) {
 			apitest.RequireTheWrittenOrderAdmits(t, writer)
-			testserver.RequireEachStepIsWaitedAtInTurn(t, ctx, rig, writer)
+			locksteps.RequireEachStepIsWaitedAtInTurn(t, ctx, rig, writer)
 		})
 	}
 }

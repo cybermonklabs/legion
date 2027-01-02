@@ -4,7 +4,7 @@ import type {
   DecisionEntry,
   DisplayTree,
   IssueDecisions,
-} from "../../../api/types";
+} from "@legion/contracts";
 import { decisionContent } from "../../decision-card/change-anchor";
 import { storedReading } from "../../decision-card/stored-reading";
 import { isDecisionEntry, personDecisionAsk } from "../../issue/decision-entries";
@@ -263,7 +263,7 @@ function decisionOf(
   return {
     ...(at === undefined ? {} : { at }),
     ...(node?.author === undefined ? {} : { by: node.author }),
-    chip: references.named(chipWords(line)),
+    chip: chipWords(references.named(line)),
     chose: [],
     id: node?.id ?? decision.ref,
     ...(node === undefined ? {} : { node: node.id }),
@@ -297,7 +297,7 @@ function answerDecision(
   return {
     at: answer.at,
     by: answer.by,
-    chip: references.named(chipWords(line)),
+    chip: chipWords(references.named(line)),
     chose: labels.map((label) => references.named(label)),
     id: ask.id,
     question: namedFirstSentence(lineWordsRaw(ask), lineNames),

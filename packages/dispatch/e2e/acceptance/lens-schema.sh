@@ -70,7 +70,7 @@ boot_server setup "the server" "$server_bin"
 
 
 seeded_catalogue
-send GET /api/v2/block-schema
+send GET /api/v2/schema
 want_status 200 boot "read the block schema the server installed"
 cp "$work/body" "$work/block-schema.json"
 boot_version="$(jq -r '.version' "$work/block-schema.json")"
@@ -88,7 +88,7 @@ query boot "read the block schema version the server installed" \
 readonly boot_schema_version="$answer"
 [[ "$boot_schema_version" == "$boot_version" ]] ||
   fail boot "the server's row names the block schema version it installed" \
-    "the row reads $boot_schema_version and GET /api/v2/block-schema reads $boot_version"
+    "the row reads $boot_schema_version and GET /api/v2/schema reads $boot_version"
 pass boot "the server installed block schema version $boot_version, which its row names"
 want_value boot "the store holds lens, risk, constraint, interaction and lens_kind as supertag rows" 5 \
   "select count(*) from graph_nodes where kind = 'supertag' and state <> 'gone'
@@ -137,7 +137,7 @@ with_vars S1 "read the deleted rows" \
   fail S1 "the lens supertag row and its attribute rows are gone from the store" "$answer of them are still there"
 pass S1 "the lens supertag row and its attribute rows are gone from the store"
 
-send POST "/api/v1/issues/$key/lenses" "$lens_write"
+send POST "/api/v2/issues/$key/lenses" "$lens_write"
 cp "$work/body" "$work/refusal.json"
 refused_status="$status"
 send GET "/api/v1/lenses?on=$(q "$spec")"
@@ -145,7 +145,7 @@ want_status 200 S1 "read the spec's lenses after the write"
 stored="$(jq -c '[.lenses[].address]' "$work/body")"
 [[ "$stored" == "[]" ]] ||
   fail S1 "the write of a lens, whose type the store no longer holds, is refused" \
-    "the write POST /api/v1/issues/$key/lenses $lens_write was taken: HTTP $refused_status $(<"$work/refusal.json"); the spec holds the lens $stored"
+    "the write POST /api/v2/issues/$key/lenses $lens_write was taken: HTTP $refused_status $(<"$work/refusal.json"); the spec holds the lens $stored"
 pass S1 "the spec holds no lens after the write"
 query S1 "count what the store holds of lenses after the write" "$lens_census"
 [[ "$answer" == "$census_before" ]] ||
@@ -172,7 +172,7 @@ query S2 "read the rows written back" \
   fail S2 "the rows are back as they were" "before: $(<"$work/lens-type-rows.json"); now: $answer"
 pass S2 "the rows are back as they were, column for column"
 
-send POST "/api/v1/issues/$key/lenses" "$lens_write"
+send POST "/api/v2/issues/$key/lenses" "$lens_write"
 [[ "$status" == 201 ]] ||
   fail S2 "the same lens write is taken by the same server" "the write $lens_write answered HTTP $status: $(body)"
 lens="$(jq -er '.address' "$work/body")" || fail S2 "the same lens write is taken" "no address: $(body)"
@@ -216,13 +216,13 @@ changed="$(jq -cn --slurpfile b "$work/migrations-before.json" --slurpfile a "$w
 held="$(jq -r '"\(length) rows, to version \(.[-1].version)"' "$work/migrations-after.json")"
 pass S3 "the rows of schema_migrations are the same before and after the add, $held: no migration ran"
 
-send GET /api/v2/lens-kinds
+send GET /api/v2/schema
 want_status 200 S3 "read the catalogue after the add"
 expect S3 "the catalogue holds the kind added, with its words and its one source" \
   "$(jq -cnS --arg id "$added_kind" --arg s "$kind_source" --arg r "$kind_reference" \
     '[{id: $id, ref: "dispatch://lens_kind/\($id)", words: "the data-ink check", sources: [{standard: $s, reference: $r}]}]')" \
-  --arg id "$added_kind" '[.items[] | select(.id == $id) | {id, ref, words, sources: [.sources[] | {standard, reference}]}]'
-send GET /api/v2/block-schema
+  --arg id "$added_kind" '[.lens_kinds[] | select(.id == $id) | {id, ref, words, sources: [.sources[] | {standard, reference}]}]'
+send GET /api/v2/schema
 want_status 200 S3 "read the block schema after the add"
 expect S3 "the installed block schema version is the one the server installed at boot, $boot_version" \
   "$boot_version" '.version'

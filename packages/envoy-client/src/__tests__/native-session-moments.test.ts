@@ -343,28 +343,43 @@ describe("rule 13: the two minutes of the mail begin with the first moment at wh
     }
   });
 
-  test("a no_list that comes late begins them where the service has named a wait to a newer try, also while the host is asked", () => {
+  test("a no_list that comes late begins nothing anew where the service has named a wait to a newer try, also while the host is asked", () => {
     const rig = idle();
     saveAll(rig);
     const busy = { refusal: { code: "unavailable", retry_after_ms: 20_000 } };
     beat(rig, { ...known(1n), log_id: "l2", list_seq: null });
     const first = rig.last("list");
-    rig.advance(5_000);
+    rig.advance(10_000);
+    expect(rig.last("list").call).toBeGreaterThan(first.call);
     answerTo(rig, rig.last("list"), busy);
-    rig.advance(7_000);
+    rig.advance(12_000);
     answerTo(rig, first, { result: { status: "no_list", last_write: null } });
     saveAll(rig);
-    rig.advance(10_000);
+    rig.advance(15_000);
     rig.event({ kind: "whole", words: "not-known" }).run();
     saveAll(rig);
-    for (let calls = rig.calls("list").length; rig.now < 126_999; ) {
-      rig.advance(Math.min(rig.at ?? 126_999, 126_999));
+    for (let calls = rig.calls("list").length; rig.now < 119_999; ) {
+      rig.advance(Math.min(rig.at ?? 119_999, 119_999));
       if (rig.calls("list").length === calls) continue;
       calls = rig.calls("list").length;
       answerTo(rig, rig.last("list"), busy);
     }
     expect(notices(rig)).toEqual([]);
-    expect(notices(rig.advance(127_000))).toEqual([{ kind: "mail-silent", since: 7_000 }]);
+    expect(notices(rig.advance(120_000))).toEqual([{ kind: "mail-silent", since: 0 }]);
+  });
+
+  test("mail that waits for a sign-in is told once after two minutes, though each sign-in hears changed", () => {
+    const rig = idle();
+    saveAll(rig);
+    beat(rig, { ...known(1n), log_id: "l2" });
+    for (let seq = 7n; rig.now < 600_000; rig.advance(Math.min(rig.at ?? 600_000, 600_000))) {
+      if (!rig.state.attempts.some(({ kind }) => kind === "list")) continue;
+      const other = { ...list, log_id: "l2", list_seq: seq++ };
+      rig.answer("list", { status: "changed", context_id: "c", list: other });
+      saveAll(rig);
+    }
+    expect(rig.calls("list").length).toBeGreaterThan(10);
+    expect(notices(rig)).toEqual([{ kind: "mail-silent", since: 0 }]);
   });
 
   test("the time in which the host saves that its list is gone counts, since the mail waits for that list", () => {

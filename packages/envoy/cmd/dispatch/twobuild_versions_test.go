@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"io/fs"
 	"maps"
 	"net/http"
 	"net/url"
@@ -203,16 +202,22 @@ func awaitDatabaseClockPast(t *testing.T, database *store.Store, at time.Time) {
 
 func awaitKeywordFillPast(t *testing.T, database *store.Store, cut asof.Cut) {
 	t.Helper()
+	var woken time.Time
 	testwait.Until(t, fmt.Sprintf("the keyword table's fill to store a reach at or past the cut %s (the reach it stored)", cut), func() (string, bool) {
 		var reach *time.Time
 		if err := database.Pool.QueryRow(context.Background(),
 			`select (select reach from public.search_text_versions_fill where id = 1)`).Scan(&reach); err != nil {
 			t.Fatalf("read the keyword table's stored reach: %v", err)
 		}
-		if reach == nil {
-			return "none", false
+		stored, past := "none", false
+		if reach != nil {
+			stored, past = reach.Format(time.RFC3339Nano), !reach.Before(cut.Time())
 		}
-		return reach.Format(time.RFC3339Nano), !reach.Before(cut.Time())
+		if !past && time.Since(woken) >= 100*time.Millisecond {
+			commitUnownedEvent(context.Background(), t, database)
+			woken = time.Now()
+		}
+		return stored, past
 	})
 }
 
@@ -235,7 +240,6 @@ const owedWork = `
 	       (select count(*) from document_block_versions where version is null),
 	       (select count(*) from block_grammar_owed),
 	       (select count(*) from comment_block_state where owed_at is not null)
-	         + (select count(*) from message_block_state where owed_at is not null)
 	         + (select count(*) from ask_block_state where owed_at is not null),
 	       (select count(*) from refs where from_kind = 'artifact' and excerpt_version is null),
 	       (select count(*) from refs r
@@ -267,7 +271,7 @@ func awaitNothingOwed(t *testing.T, database *store.Store) {
 			t.Fatalf("list the documents owed their windows: %v", err)
 		}
 		windows := len(owed)
-		for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemMessage, refs.ItemAsk} {
+		for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemAsk} {
 			items, err := refs.ItemsOwedWindows(ctx, database.Pool, kind, "", 1)
 			if err != nil {
 				t.Fatalf("list the %ss owed their windows: %v", kind, err)
@@ -625,10 +629,6 @@ func (w *previousWorld) reads(t *testing.T) []versionRead {
 		add(subject, "GET /api/v1/search/results", "/api/v1/search/results?"+keywords, false)
 		add(subject, "GET /api/v2/search-results", "/api/v2/search-results?"+url.Values{"q": {word}}.Encode(), false)
 	}
-	add("the project's related terms", "GET /api/v1/projects/{key}/related", project+"/related?"+url.Values{
-		"title": {"Keep the " + readBackEarlierWord},
-		"text":  {"The " + readBackEarlierWord + " and the " + readBackLaterWord + " of the chain."},
-	}.Encode(), false)
 
 	reads := slices.Clone(present)
 	for _, read := range present {
@@ -1014,9 +1014,9 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 			}
 			formerFiles++
 			from := strconv.Itoa(number)
-			for _, target := range []string{
-				"/api/v1/artifacts/" + document.id + "/changes?" + url.Values{"from": {from}, "to": {last}}.Encode(),
-				"/api/v2/artifacts/" + document.id + "/changes?" + url.Values{"version_from": {from}, "version_to": {last}}.Encode(),
+			for target, code := range map[string]string{
+				"/api/v1/artifacts/" + document.id + "/changes?" + url.Values{"from": {from}, "to": {last}}.Encode():                 "NOT_DOCUMENT",
+				"/api/v2/artifacts/" + document.id + "/changes?" + url.Values{"version_from": {from}, "version_to": {last}}.Encode(): "INVALID_INPUT",
 			} {
 				answer := current.send(t, http.MethodGet, target, "", asUser(dispatchTestLogin))
 				var refusal struct {
@@ -1024,9 +1024,9 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 					Error string `json:"error"`
 				}
 				if err := json.Unmarshal(answer.body, &refusal); err != nil || answer.status != http.StatusBadRequest ||
-					refusal.Code != "NOT_DOCUMENT" || !strings.Contains(refusal.Error, "version "+from) {
-					t.Errorf("the %s answers GET %s, a change set from %s version %s, which stores a file, with %d %s; want 400 NOT_DOCUMENT naming version %s",
-						builds.currentName(), target, document.name, from, answer.status, abbreviatedBody(answer.body), from)
+					refusal.Code != code || !strings.Contains(refusal.Error, "version "+from) {
+					t.Errorf("the %s answers GET %s, a change set from %s version %s, which stores a file, with %d %s; want 400 %s naming version %s",
+						builds.currentName(), target, document.name, from, answer.status, abbreviatedBody(answer.body), code, from)
 				}
 			}
 		}
@@ -2117,27 +2117,6 @@ func requireRunMembers(t *testing.T, builds *twoBuilds, document *passDocument, 
 	}
 }
 
-const readingTextFunctionMigration = "migrations/20261222010749_artifact_version_text_functions.up.sql"
-
-func readingBuildTextFunction(t *testing.T) string {
-	t.Helper()
-	migration, err := fs.ReadFile(store.Migrations(), readingTextFunctionMigration)
-	if err != nil {
-		t.Fatalf("read the embedded migration %s: %v", readingTextFunctionMigration, err)
-	}
-	const create, end = "create function artifact_version_text(p_artifact uuid, p_number integer)", "end $$;"
-	text := string(migration)
-	start := strings.Index(text, create)
-	if start < 0 {
-		t.Fatalf("%s holds no statement that starts %q", readingTextFunctionMigration, create)
-	}
-	length := strings.Index(text[start:], end)
-	if length < 0 {
-		t.Fatalf("%s holds no %q after %q", readingTextFunctionMigration, end, create)
-	}
-	return "create or replace function" + strings.TrimPrefix(text[start:start+length+len(end)], "create function")
-}
-
 func passTestTook(t *testing.T, began time.Time, cliReads time.Duration) {
 	t.Helper()
 	took := time.Since(began)
@@ -2182,10 +2161,10 @@ func readingBuildWritesAndReads(t *testing.T, key string, document *passDocument
 // download=true body and each build's own CLI, by text and SHA-256, none as a file
 // (readPassVersions). Versions 1 to 19 are members whose delta_base names version 20, the run's top
 // (requireRunMembers), and the reading build reads version 1 as written. The control installs the
-// reading build's own artifact_version_text (readingBuildTextFunction), which refuses a delta whose
-// base is not the version after it: the reading build's read of version 1 then fails, and the
-// function refuses it with SQLSTATE XX001 naming malformed delta metadata; this build's function
-// then goes back in place. The test takes at most passTestDeadline once its two server slots are
+// artifact_version_text of a build before runs had members, which refuses a delta whose base is not
+// the version after it: the reading build's read of version 1 then fails, and the function refuses
+// it with SQLSTATE XX001 naming malformed delta metadata; this build's function then goes back in
+// place. The test takes at most passTestDeadline once its two server slots are
 // reserved, and logs its time.
 func TestTheReadingBuildReadsEveryDeltaRowThisBuildWrites(t *testing.T) {
 	t.Parallel()
@@ -2198,7 +2177,7 @@ func TestTheReadingBuildReadsEveryDeltaRowThisBuildWrites(t *testing.T) {
 		t.Errorf("the %s reads %s version 1, a member of the run whose top is version 20, as\n%s\nwant\n%s", reading.name, run.name, text, run.versions[0].text)
 	}
 
-	t.Run("control: with its own text function, the reading build's read of a run's member fails, naming malformed delta metadata", func(t *testing.T) {
+	t.Run("control: with a text function that refuses a run's member, the reading build's read of a run's member fails, naming malformed delta metadata", func(t *testing.T) {
 		var ours string
 		if err := builds.database.Pool.QueryRow(ctx, `select pg_get_functiondef('public.artifact_version_text(uuid, integer)'::regprocedure)`).Scan(&ours); err != nil {
 			t.Fatalf("read this build's artifact_version_text: %v", err)
@@ -2209,16 +2188,21 @@ func TestTheReadingBuildReadsEveryDeltaRowThisBuildWrites(t *testing.T) {
 				t.Fatalf("install %s: %v", what, err)
 			}
 		}
-		install("the reading build's artifact_version_text", readingBuildTextFunction(t))
+		const anyLaterBase, nextVersionOnly = "or v_row.delta_base <= v_number\n", "or v_row.delta_base <> v_number + 1\n"
+		refusing := strings.Replace(ours, anyLaterBase, nextVersionOnly, 1)
+		if refusing == ours {
+			t.Fatalf("this build's artifact_version_text holds no %q", anyLaterBase)
+		}
+		install("the refusing artifact_version_text", refusing)
 		defer install("this build's artifact_version_text again", ours)
 		var text *string
 		err := builds.database.Pool.QueryRow(ctx, `select artifact_version_text($1::uuid, 1)`, run.id).Scan(&text)
 		if refusal := store.ReadSQLState(err); !refusal.Is(pgerrcode.DataCorrupted) || !strings.Contains(refusal.PgError().Message, "malformed delta metadata") {
-			t.Errorf("with the reading build's own artifact_version_text, a read of %s version 1, a member of the run whose top is version 20, answers %v; want SQLSTATE %s naming malformed delta metadata", run.name, err, pgerrcode.DataCorrupted)
+			t.Errorf("with the refusing artifact_version_text, a read of %s version 1, a member of the run whose top is version 20, answers %v; want SQLSTATE %s naming malformed delta metadata", run.name, err, pgerrcode.DataCorrupted)
 		}
 		path := "/api/v1/artifacts/" + run.id + "/versions/1"
 		if answer := reading.process.send(t, http.MethodGet, path, "", asUser(dispatchTestLogin)); answer.status == http.StatusOK {
-			t.Errorf("with its own artifact_version_text, the %s answers GET %s, %s version 1, with 200 %s; want the read to fail", reading.name, path, run.name, abbreviatedBody(answer.body))
+			t.Errorf("with the refusing artifact_version_text, the %s answers GET %s, %s version 1, with 200 %s; want the read to fail", reading.name, path, run.name, abbreviatedBody(answer.body))
 		}
 	})
 	passTestTook(t, began, cliReads)

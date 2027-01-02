@@ -6,10 +6,12 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func issueSubjects(project, key string) []conversationkit.EventSubject {
@@ -21,16 +23,21 @@ func issueSubjects(project, key string) []conversationkit.EventSubject {
 }
 
 func (s *Server) listIssueSubscribers(w http.ResponseWriter, r *http.Request) {
-	key := r.PathValue("key")
+	if subscribers, ok := s.issueSubscribers(w, r, r.PathValue("key")); ok {
+		routing.WriteJSON(w, http.StatusOK, subscribers)
+	}
+}
+
+func (s *Server) issueSubscribers(w http.ResponseWriter, r *http.Request, key string) ([]conversationkit.Subscriber, bool) {
 	project, ok := s.RequireSeenIssue(w, r, key)
 	if !ok {
-		return
+		return nil, false
 	}
-	subscribers, ok := conversationkit.Of(s.Server).OwnerSubscribersForAPI(w, r, core.IssueOwner(key), issueSubjects(project, key)...)
-	if !ok {
-		return
+	after, subscribers, ok := conversationkit.Of(s.Server).OwnerSubscribersForAPI(w, r, core.IssueOwner(key), issueSubjects(project, key)...)
+	if ok && after != r.Context() {
+		ok = (&apiaccess.Server{Server: s.Server}).RequireSeenRow(w, r.WithContext(after), routing.ProjectPathIssue)
 	}
-	core.WriteJSON(w, http.StatusOK, subscribers)
+	return subscribers, ok
 }
 
 var errNoSeenIssue = errors.New("api: an issue's subscriber removal reached its handler with no issue its caller rule held the caller to")
@@ -50,30 +57,4 @@ func (s *Server) removesAsPerson(w http.ResponseWriter, r *http.Request) (person
 		return false, false
 	}
 	return human || caller.Credential.Holds(model.ScopePerson), true
-}
-
-func (s *Server) unsubscribeIssueSession(w http.ResponseWriter, r *http.Request) {
-	key := r.PathValue("key")
-	person, ok := s.removesAsPerson(w, r)
-	if !ok {
-		return
-	}
-	var project string
-	if !person {
-		project, ok = s.seenIssueProject(w, r, key)
-		if !ok {
-			return
-		}
-	}
-	actor, ok := conversationkit.Of(s.Server).SubscriptionRemoverV1(w, r)
-	if !ok {
-		return
-	}
-	if person {
-		project, ok = s.SubscriberIssueProject(w, r, key)
-		if !ok {
-			return
-		}
-	}
-	conversationkit.Of(s.Server).UnsubscribeSession(w, r, actor, core.IssueOwner(key), issueSubjects(project, key)...)
 }

@@ -10,6 +10,8 @@ import (
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestStoredOrderSettlementOverAnUnstoredEdit(t *testing.T) {
@@ -139,4 +141,75 @@ func TestStoredOrderRemeasuredClassMovesCreditAndSettlement(t *testing.T) {
 		t.Errorf("the settlement's version names %+v, want the agent alone: bob's stored update changes nothing", authors)
 	}
 	assertStoredOrder(t, service, artifactID)
+}
+
+func TestStoredOrderSettlementStampOverAnUnstoredEdit(t *testing.T) {
+	t.Parallel()
+	service, artifactID, entered, release := heldAppendService(t)
+	first := liveTree(t, service, artifactID).Children[0].ID()
+	if first == "" {
+		t.Fatal("the document's first block has no id to repeat")
+	}
+	editAsConnectedPeer(t, service, artifactID, 1, storedOrderBob,
+		appendBlockWithCraftedID(t, "A paragraph repeating the first block's id.\n", first))
+	awaitHeldAppend(t, entered)
+
+	settleNow(service, artifactID)
+	stored := persistedProofTree(t, service.store, artifactID)
+	if repairs := pmdoc.BlockIDRepairCount(stored); len(stored.Children) != 3 || repairs != 0 {
+		t.Fatalf("the settlement stored %d blocks that need %d ids, want bob's paragraph stored under an id of its own", len(stored.Children), repairs)
+	}
+	release()
+	if report := assertStoredOrder(t, service, artifactID); report.UpdatesChecked == 0 {
+		t.Fatal("the check compared no update, so a clean result means nothing")
+	}
+}
+
+func TestStoredOrderSettlementDoesNotStoreTheRoomsCommittedEditTwice(t *testing.T) {
+	t.Parallel()
+	service, artifactID := storedOrderService(t)
+	window := holdBatchWindow(t, service, artifactID)
+
+	first := liveTree(t, service, artifactID).Children[0].ID()
+	if first == "" {
+		t.Fatal("the document's first block has no id to repeat")
+	}
+	editAsConnectedPeer(t, service, artifactID, 1, storedOrderBob,
+		appendBlockWithCraftedID(t, "A paragraph repeating the first block's id.\n", first))
+	testwait.Receive(t, "bob's batch to read its run", window.measured)
+
+	state := service.lockState(artifactID)
+	generation := state.roomGeneration
+	service.unlockState(artifactID, state)
+	settled := make(chan error, 1)
+	go func() { settled <- service.settleRoomWithin(context.Background(), artifactID, generation, false).err }()
+	waitForLockWait(t, context.Background(), service.store, "%pg_advisory_xact_lock%", settled)
+	window.releaseMeasure()
+	edit := testwait.Receive(t, "bob's edit to commit, which opens the window it is held in", window.committed)
+	waitForResolutionWaiters(t, service, artifactID, 1, settled)
+	window.releaseCommit()
+	if err := testwait.Receive(t, "the settlement to return once the worker was released", settled); err != nil {
+		t.Fatalf("the settlement failed: %v", err)
+	}
+	if repairs := pmdoc.BlockIDRepairCount(persistedProofTree(t, service.store, artifactID)); repairs != 0 {
+		t.Fatalf("the stored document still needs %d block ids, so the settlement stored no stamp and this test proves nothing", repairs)
+	}
+
+	var update []byte
+	if err := service.store.Pool.QueryRow(context.Background(),
+		`select update from doc_updates where artifact_id = $1 and version = $2`, artifactID, int64(edit)).Scan(&update); err != nil {
+		t.Fatalf("read the update the room's worker stored: %v", err)
+	}
+	var rows int
+	if err := service.store.Pool.QueryRow(context.Background(),
+		`select count(*) from doc_updates where artifact_id = $1 and update = $2`, artifactID, update).Scan(&rows); err != nil {
+		t.Fatalf("count the rows holding bob's edit: %v", err)
+	}
+	if rows != 1 {
+		t.Errorf("bob's edit is stored in %d rows, want 1: the settlement read the room's queue before it held the document's lock", rows)
+	}
+	checked := assertStoredOrder(t, service, artifactID)
+	if checked.UpdatesChecked == 0 {
+		t.Fatal("the check compared no update, so a clean result means nothing")
+	}
 }

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { renderInbound } from "@legion/envoy-client/delivery";
@@ -12,6 +13,9 @@ import {
   type TestAgentRef,
   testAgentRoster,
 } from "@legion/pi-shared/test/host-registry";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { decode } from "@toon-format/toon";
 import { z } from "zod";
 import { type ChildRefusal, LISTENER_LONGEST_WAIT_MS } from "../src/ended-subagent-mail";
@@ -45,11 +49,15 @@ import { startWorkerThread } from "../test/worker-thread";
 
 useExtensionHarness();
 useListenerRetryDelay(0);
+const socketScratch = temporaryDirectories("admit", {
+  root: socketRoot("admission test", (root) => socketPathRefusal(join(root, "admit-XXXXXX", "s"))),
+});
 
 const PARENT = "ses_parent";
 const ADDRESS = "subagent~c2VzX3BhcmVudA~ses_child";
 const TOPIC = `notifications.agent.${ADDRESS}`;
 const RELAY = `notifications.envoy.deliver.${PARENT}`;
+const idleWork = () => ({ turnRunning: false, backgroundJobs: 0, earliestWakeup: null });
 const WORKER_CHANNEL = "legion.pi-envoy.envoy-session";
 const CLOSE_REQUEST = 3;
 const LOST_HISTORY = "the stored state or loaded entries do not retain the required history";
@@ -301,6 +309,7 @@ async function startParent(
     },
     isIdle: () => true,
     hasPendingMessages: () => false,
+    pendingWork: idleWork,
     setInterval: (callback: () => void) => {
       intervals.push(callback);
     },
@@ -308,6 +317,7 @@ async function startParent(
   await envoyExtension({
     ...fixture.pi,
     agents: {
+      list: () => testAgentRoster(),
       ensureLive: async (id: string) => {
         if (state.revival !== undefined) return await state.revival;
         if (testAgentRoster().some((ref) => ref.id === id && ref.session !== null)) return;
@@ -531,8 +541,9 @@ async function startParent(
         },
       } as unknown as PiApi);
       await clock.realWork(loading);
-      const childContext: SessionContext = {
+      const childContext = {
         ...sessionContext("ses_child"),
+        pendingWork: idleWork,
         sessionManager: {
           ...topLevelSession,
           getSessionId: () => "ses_child",
@@ -665,6 +676,19 @@ async function subagentWithTwoCopies(clock: PassClock, listener: MailListener, f
   expect(settledSeqs(listener)).toEqual([]);
   expect(parent.cards).toEqual([]);
   return { parent, failing, children, copies };
+}
+
+function admission(path: string, command: "close" | "open"): Promise<string> {
+  const { promise, resolve, reject } = Promise.withResolvers<string>();
+  const socket = createConnection(path, () => socket.write(`${command}\n`));
+  let body = "";
+  socket.setEncoding("utf8");
+  socket.on("data", (chunk) => {
+    body += chunk;
+  });
+  socket.once("end", () => resolve(body));
+  socket.once("error", reject);
+  return promise;
 }
 
 const otherSession = (files: Files): SessionContext => ({
@@ -1501,6 +1525,141 @@ describe("mail for a task subagent that has ended", () => {
       await clock.steps(120_000, 1_000);
       expect(settledSeqs(listener)).toEqual([1]);
       expect(listener.events.at(-1)).toBe("released");
+    })
+  );
+
+  test(
+    "mail held by a closed admission is told to the parent when its subagent finishes before open",
+    row(async (clock, files) => {
+      const restore = captureEnvironment(["AGENT_ADMISSION_SOCKET"]);
+      const socket = join(socketScratch(), "s");
+      process.env.AGENT_ADMISSION_SOCKET = socket;
+      try {
+        const listener = mailListener(LISTENER_WINDOW);
+        const parent = await startParent(clock, listener, files);
+        const child = await parent.startChild();
+        expect(await child.address()).toBe(ADDRESS);
+        expect(await clock.realWork(admission(socket, "close"))).toContain("turn_running");
+        listener.send("ses_peer", "one last thing");
+        await clock.steps(1_000, 500);
+        expect(child.got).toEqual([]);
+
+        await child.end("finished");
+        await clock.steps(2_000, 500);
+        expect(settledSeqs(listener)).toEqual([]);
+        expect(parent.cards).toEqual([]);
+
+        await clock.realWork(admission(socket, "open"));
+        await clock.steps(120_000, 1_000);
+        expect(parent.texts()).toEqual(["one last thing"]);
+        expect(settledSeqs(listener)).toEqual([1]);
+        expect(listener.registered()).toBe(false);
+      } finally {
+        restore();
+      }
+    })
+  );
+
+  const whileClosed = (
+    body: (
+      clock: PassClock,
+      files: Files,
+      command: (name: "close" | "open") => Promise<void>
+    ) => Promise<void>
+  ) =>
+    row(async (clock, files) => {
+      const restore = captureEnvironment(["AGENT_ADMISSION_SOCKET"]);
+      const socket = join(socketScratch(), "s");
+      process.env.AGENT_ADMISSION_SOCKET = socket;
+      try {
+        await body(clock, files, async (command) => {
+          await clock.realWork(admission(socket, command));
+        });
+      } finally {
+        restore();
+      }
+    });
+
+  test(
+    "a subagent that ends and comes back while admission is closed keeps its address after open",
+    whileClosed(async (clock, files, command) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await startParent(clock, listener, files);
+      const child = await parent.startChild();
+      expect(await child.address()).toBe(ADDRESS);
+      await command("close");
+      await child.end("finished");
+      await clock.steps(2_000, 500);
+      const back = await parent.startChild();
+      expect(await back.address()).toBe(ADDRESS);
+
+      await command("open");
+      await clock.steps(5_000, 500);
+      expect(listener.registered()).toBe(true);
+      listener.send("ses_peer", "one last thing");
+      await clock.steps(60_000, 1_000);
+      expect(back.got).toHaveLength(1);
+      expect(parent.cards).toEqual([]);
+      expect(settledSeqs(listener)).toEqual([1]);
+    })
+  );
+
+  test(
+    "a worker that is removed without a word while admission is closed loses its address after open",
+    whileClosed(async (clock, files, command) => {
+      const registry = hostAgentRegistryMock.AgentRegistry;
+      const { global } = registry;
+      const watchers = new Set<(event: { type: "removed"; ref: TestAgentRef }) => void>();
+      const onChange = (watcher: (event: { type: "removed"; ref: TestAgentRef }) => void) => {
+        watchers.add(watcher);
+        return () => watchers.delete(watcher);
+      };
+      registry.global = () => ({ ...global(), onChange });
+      try {
+        const listener = mailListener(LISTENER_WINDOW);
+        const parent = await startParent(clock, listener, files);
+        const worker = await parent.startWorker(0);
+        expect(worker.address).toBe(ADDRESS);
+        await command("close");
+        worker.vanish();
+        const [scout] = testAgentRoster().splice(1);
+        if (scout === undefined) throw new Error("the subagent is not on the roster");
+        for (const watcher of watchers) watcher({ type: "removed", ref: scout });
+        await clock.steps(1_000, 500);
+        expect(listener.registered()).toBe(true);
+
+        await command("open");
+        await clock.steps(5_000, 500);
+        expect(listener.registered()).toBe(false);
+      } finally {
+        registry.global = global;
+      }
+    })
+  );
+
+  test(
+    "an address that the listener refused while admission is closed is not given to the subagent later",
+    whileClosed(async (clock, files, command) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await startParent(clock, listener, files);
+      await command("close");
+      const child = await parent.startChild();
+      const answers = globalThis.fetch;
+      let refused = 0;
+      globalThis.fetch = standInFetch(async (input, init) => {
+        const asked = new URL(input.toString()).pathname === "/v1/interests/subscribe";
+        if (!asked || !init?.body?.toString().includes(TOPIC)) return await answers(input, init);
+        refused += 1;
+        return new Response("no", { status: 400 });
+      });
+      const first = await child.address().catch((error: unknown) => String(error));
+      globalThis.fetch = answers;
+      expect(refused).toBeGreaterThan(0);
+      expect(first).not.toBe(ADDRESS);
+      expect(listener.registered()).toBe(false);
+
+      expect(await child.address()).not.toBe(ADDRESS);
+      expect(listener.registered()).toBe(false);
     })
   );
 

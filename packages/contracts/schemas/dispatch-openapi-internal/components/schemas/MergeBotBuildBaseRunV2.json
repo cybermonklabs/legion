@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "push": {
+      "type": "integer"
+    },
+    "staging": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "staging",
+    "push"
+  ],
+  "type": "object"
+}

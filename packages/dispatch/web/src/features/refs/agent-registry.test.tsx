@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import type { Agent, AgentStateRow } from "@legion/contracts";
 import { onlineManager, QueryClient } from "@tanstack/react-query";
 import { act, screen } from "@testing-library/react";
 import { type ReactNode, StrictMode } from "react";
@@ -9,8 +10,8 @@ import { NOW, page, session } from "../../__tests__/registry-page";
 import { seedChunk, statesOf } from "../../__tests__/registry-states";
 import { ApiError, api, createApiClient, NetworkError } from "../../api/client";
 import { issueQuery } from "../../api/queries";
-import type { Agent, AgentStateRow } from "../../api/types";
 import { CachedAuthor } from "../conversation/CachedAuthor";
+import { capabilitiesForTarget } from "../conversation/delivery";
 import { actorLabelText, useAgentText, useCachedAgentText } from "./AgentName";
 import {
   AGENT_REGISTRY_POLL_MS,
@@ -64,6 +65,18 @@ function Citation({
   return (
     <p data-testid={name}>{sessions.map((id) => text.author({ id, kind: "session" })).join(" ")}</p>
   );
+}
+
+function ModesReader({
+  name,
+  sessionId,
+}: {
+  readonly name: string;
+  readonly sessionId: string;
+}): ReactNode {
+  const { agents } = useAgentStates({ sessions: [sessionId] });
+  const modes = capabilitiesForTarget(`session:${sessionId}`, agents) ?? ["-"];
+  return <p data-testid={name}>{[...modes].sort().join(" ") || "none"}</p>;
 }
 
 function MachineReader({
@@ -488,6 +501,21 @@ test("a poll that changes only a session's machine label redraws its states read
     await tick(AGENT_REGISTRY_POLL_MS);
     expect(view.reads).toHaveLength(2);
     expect(text("machine")).toBe("example-labs");
+  } finally {
+    view.end();
+  }
+});
+
+test("a poll that changes only whether the listener knows a session by its record alone redraws its states reader", async () => {
+  let listed = [session("s-1", { capabilities: [], state: "unresponsive" })];
+  const view = page(() => listed);
+  try {
+    await view.show(<ModesReader name="modes" sessionId="s-1" />);
+    expect(text("modes")).toBe("none");
+    listed = [session("s-1", { capabilities: [], from_record: true, state: "unresponsive" })];
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads).toHaveLength(2);
+    expect(text("modes")).toBe("aside btw steer");
   } finally {
     view.end();
   }

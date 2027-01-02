@@ -5,9 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 type unitState int
@@ -296,12 +297,13 @@ func (l *landing) journalled(ctx context.Context, merges []MergeAction, unit []M
 }
 
 func hasLandTrailers(ctx context.Context, message, run string, allowMissing bool, members ...Member) (bool, error) {
-	cmd := exec.CommandContext(ctx, "git", "--git-dir=/dev/null", "interpret-trailers", "--parse", "--no-divider")
-	cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "LC_ALL=C"}
-	cmd.Stdin = strings.NewReader(message)
-	out, err := cmd.Output()
+	out, err := conflicts.GitCommand{
+		Env:    []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "LC_ALL=C"},
+		Config: []string{"--git-dir=/dev/null"},
+		Stdin:  []byte(message),
+	}.Run(ctx, "interpret-trailers", "--parse", "--no-divider")
 	if err != nil {
-		return false, fmt.Errorf("git interpret-trailers: %w", err)
+		return false, err
 	}
 	var train []string
 	for line := range strings.SplitSeq(string(out), "\n") {
@@ -328,7 +330,7 @@ func (l *landing) recoverFinishedLanding(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	members, err := l.remainingMembers(ctx)
+	members, err := l.landingMembers(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -336,8 +338,10 @@ func (l *landing) recoverFinishedLanding(ctx context.Context) (bool, error) {
 	if len(units) == 0 {
 		return false, nil
 	}
+	landed := ""
 	for i, unit := range units {
-		if _, confirmed := confirmedIn(merges, unit); confirmed {
+		if action, confirmed := confirmedIn(merges, unit); confirmed {
+			landed = action.top().Tree
 			continue
 		}
 		if i != len(units)-1 {
@@ -369,6 +373,12 @@ func (l *landing) recoverFinishedLanding(ctx context.Context) (bool, error) {
 		if err := l.store.ConfirmMerge(ctx, action.ID, layers, action.directReply() == ""); err != nil {
 			return false, err
 		}
+		landed = layers[len(layers)-1].Tree
 	}
-	return l.store.FinishLanding(ctx, l.s.Repo, l.s.ID)
+	finished, err := l.store.FinishLanding(ctx, l.s.Repo, l.s.ID)
+	if err == nil && finished && landed != l.s.Tree {
+		l.b.log().Info("dispatch: merge bot: main's tree after the group's last merge is not the tested tree",
+			"repo", l.s.Repo, "staging", l.s.ID, "tree", landed, "tested_tree", l.s.Tree)
+	}
+	return finished, err
 }

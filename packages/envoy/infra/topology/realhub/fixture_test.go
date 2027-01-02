@@ -47,15 +47,6 @@ var (
 	calloutPath = flag.String("calloutd", "", "Bazel data path of calloutd")
 )
 
-// TestMain lets each envoy-infra that a test starts make every store in $G, the one account of these hubs.
-func TestMain(m *testing.M) {
-	if err := os.Setenv("ENVOY_NEW_STORES_IN_GLOBAL", "all"); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-	os.Exit(m.Run())
-}
-
 type binaries struct{ server, infra, callout string }
 
 func bazelBinary(t *testing.T, flagName, path string) string {
@@ -117,6 +108,7 @@ func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
 	h := newHubWithoutLog(t, bin, natsgrant.Topology(), cutConsumerCreate)
 	h.open(t, user("admin")).api(t, "$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS", nats.StreamConfig{
 		Name: "ENVOY_NOTIFICATIONS", Subjects: bus.StreamCarriedSubjects(), Storage: nats.FileStorage, Replicas: 3, MaxBytes: 1 << 20,
+		DenyDelete: true, DenyPurge: true,
 	}, nil)
 	return h
 }
@@ -749,6 +741,7 @@ var defaultDurables = map[string][]string{
 	"ENVOY_CI_EVENTS":   {"clickhouse-ci"},
 	"ENVOY_CI_COPIES":   {"dispatch-ci"},
 	"ENVOY_CI_RECEIPTS": {"dispatch-ci-receipts"},
+	"ENVOY_MAILBOXES":   {"catchup-old-mail"},
 	intakeStream:        {githubDurable, slackDurable},
 	"KV_envoy_fanout": {
 		"fanout-rows-0", "fanout-rows-1", "fanout-rows-2", "fanout-rows-3",
@@ -832,7 +825,7 @@ func (h *hub) topology(t *testing.T, word string, id identity, extra ...string) 
 
 func (h *hub) topologyThrough(t *testing.T, servers []string, stderrLine func(string), word string, id identity, extra ...string) result {
 	t.Helper()
-	args := []string{"topology", word, "--servers", strings.Join(servers, ",")}
+	args := []string{"topology", word, "--set", "one", "--servers", strings.Join(servers, ",")}
 	if id.seeded {
 		args = append(args, "--seed-file", h.seeds[id.name])
 	} else {
@@ -843,7 +836,7 @@ func (h *hub) topologyThrough(t *testing.T, servers []string, stderrLine func(st
 
 func (h *hub) topologyAdmission(t *testing.T, word, tokenFile, wait string, stderrLine func(string)) result {
 	t.Helper()
-	args := []string{word, "--servers", strings.Join(h.urls, ","), "--token-file", tokenFile, "--admit-wait", wait}
+	args := []string{word, "--set", "one", "--servers", strings.Join(h.urls, ","), "--token-file", tokenFile, "--admit-wait", wait}
 	var got result
 	synctest.Test(t, func(t *testing.T) {
 		var stdout bytes.Buffer

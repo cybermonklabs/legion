@@ -28,7 +28,7 @@ func TestAnotherProjectsDaemonPublishesRoleHoldersOfAProvenSessionsProject(t *te
 	rig.Broker.Says(daemonToken, testserver.LiveDaemonToken(caller.Jkt))
 
 	set := []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-a"}}
-	published := rig.Serve(caller.Presenting(t, http.MethodPut, "/api/v1/issues/"+issue+"/role-holders", daemonToken, map[string]any{"holders": set}))
+	published := rig.Serve(caller.Presenting(t, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-set", daemonToken, map[string]any{"holders": set}))
 	apitest.RequireTaken(t, "the publication of another project's daemon under its own broker token", published, http.StatusOK)
-	testserver.RequireStoredRoleHolders(t, apitest.ReadStoredRoleHolders(t, rig.Database, issue), set)
+	testserver.RequireStoredRoleHolders(t, apitest.ReadStoredRoleHolders(t, rig.Database, issue), set, true)
 }

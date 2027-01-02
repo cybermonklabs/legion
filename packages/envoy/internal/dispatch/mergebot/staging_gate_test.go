@@ -897,6 +897,14 @@ func seedTaskReadiness(t *testing.T, r *stagingRig, issue string, tc taskReadine
 }
 
 func writeDocumentVersion(ctx context.Context, p *store.Pool, documents *docs.Service, document string, version int) error {
+	var replaced *model.EditPrecondition
+	if version > 1 {
+		_, token, err := documents.TextWithToken(ctx, document)
+		if err != nil {
+			return err
+		}
+		replaced = &model.EditPrecondition{Document: token}
+	}
 	tx, err := p.Begin(ctx)
 	if err != nil {
 		return err
@@ -905,7 +913,7 @@ func writeDocumentVersion(ctx context.Context, p *store.Pool, documents *docs.Se
 	joined, ledger := documents.Join(ctx, tx)
 	defer ledger.Discard()
 	text := fmt.Sprintf("# Design\n\nVersion %d of the document.\n", version)
-	if _, err := docs.WriteDocumentText(joined, documents, document, text, model.Actor{Kind: "user", ID: "alice"}, nil, version == 1, nil); err != nil {
+	if _, err := docs.WriteDocumentText(joined, documents, document, text, model.Actor{Kind: "user", ID: "alice"}, nil, version == 1, replaced); err != nil {
 		return err
 	}
 	return ledger.Commit(ctx)

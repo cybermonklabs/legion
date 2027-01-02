@@ -66,7 +66,7 @@ func TestAWriteReadsAnotherCopyAgainWhereNoLeaderAnswers(t *testing.T) {
 			store.kv = func() bus.KeyValue { return bus.NewKeyValue(copies, base.WatchHandle(), base.Streams()) }
 			member.Answers(testnats.AnswersAlone, testnats.AnswersAlone)
 			var writes atomic.Int32
-			store.casHook = func(string) { writes.Add(1) }
+			store.testHooks.casHook = func(string) { writes.Add(1) }
 			var err error
 			if row.heldOnly {
 				_, err = store.updateHeld(testwait.Context(t), h.owner, h.repo, h.number, h.sha, "", func(st *State) bool {
@@ -170,7 +170,7 @@ func TestAHeldWebhookWritesTheHealthyRecordPastAnUnreadableOne(t *testing.T) {
 				return err
 			}
 			before := leaderStoredRecord(t, kept, first.key())
-			store.casHook = func(key string) {
+			store.testHooks.casHook = func(key string) {
 				if key != first.key() {
 					return
 				}
@@ -192,7 +192,7 @@ func TestAHeldWebhookWritesTheHealthyRecordPastAnUnreadableOne(t *testing.T) {
 			if err := write(); !errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, bus.ErrTooLarge) {
 				t.Fatalf("the webhook beside the unread first record = %v, want ErrUnreadableSubject for retry", err)
 			}
-			store.casHook = nil
+			store.testHooks.casHook = nil
 			if got := leaderStoredRecord(t, kept, first.key()); got.revision != before.revision {
 				t.Fatalf("the unread record changed from revision %d to %d", before.revision, got.revision)
 			}
@@ -263,7 +263,7 @@ func TestANamedRecordNeverCreatesOverAnUnreadKey(t *testing.T) {
 	unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
 	store := openStore(t, testnats.Connect(t, unread.URL()))
 	var mutations atomic.Int64
-	store.casHook = func(string) { mutations.Add(1) }
+	store.testHooks.casHook = func(string) { mutations.Add(1) }
 	unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, h.key()), -1)
 	update := h.check("lint", 921, "completed", "success", "2026-12-17T03:00:00Z")
 	if _, err := store.Record(testwait.Context(t), update); !errors.Is(err, bus.ErrUnreadableSubject) {

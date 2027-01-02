@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -12,6 +13,16 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 )
+
+// FailedTargetsFromBEP keeps labels for failed tests or failed target builds.
+// Without source inputs, the labels cannot name a member or clear the group.
+func FailedTargetsFromBEP(r io.Reader) (*FailedTargetsFile, error) {
+	stream, err := ReadBazelFailureStream(r)
+	if err != nil {
+		return nil, err
+	}
+	return stream.File, nil
+}
 
 func TestRunCauseProjectionPreservesMetadataAndNeverMutatesInputs(t *testing.T) {
 	t.Parallel()

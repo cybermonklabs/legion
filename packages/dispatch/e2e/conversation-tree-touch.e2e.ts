@@ -1,14 +1,17 @@
 /** @stack real the Conversation outline on a touch screen 800 px wide: the Contents pane cuts a
- *  long entry with an ellipsis, an answer keeps the question drawn and moves no row, a letter the
- *  tree does not use stays in the tree, the act buttons are drawn as in the prototype, a waiting
- *  row keeps its words beside them, and an arriving or saved row is drawn at its full height at
- *  once */
+ *  long entry with an ellipsis, an answer keeps the question drawn and moves no row, Answer sends
+ *  by a tap and by a click from the row's place for it, once, a letter the tree does not use stays
+ *  in the tree, the act buttons are drawn as in the prototype, a waiting row keeps its words beside
+ *  them, and an arriving or saved row is drawn at its full height at once; on a phone 390 px wide
+ *  one tap on the blank line or on the words of an own row puts the caret there within the tap,
+ *  and what is written there is stored once and kept */
 
 import { setLiveSessions } from "./agents";
 import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 import { arrivalsAboveMoveNothing } from "./tree-arrivals";
+import { markStep, stepFaults, stillFaults, takeFrames, watchRow } from "./tree-still";
 
 const PROJECT = "TOUCH";
 
@@ -27,7 +30,6 @@ interface Written {
 interface Frame {
   readonly at: number;
   readonly answer: boolean;
-  readonly below: number;
   readonly options: number;
   readonly pressed: boolean;
 }
@@ -112,17 +114,15 @@ async function questionAbovePost(page: Page, title: string): Promise<{ id: strin
   return { id, post };
 }
 
-async function recordFrames(page: Page, id: string, post: string): Promise<void> {
+async function recordFrames(page: Page, id: string): Promise<void> {
   await page.evaluate(
-    ({ id, post }) => {
+    ({ id }) => {
       const frames: Frame[] = [];
       const read = () => {
         const question = document.querySelector(`[data-tree-row="ask/${id}"]`);
-        const below = document.querySelector(`[data-tree-row="comment/${post}"]`);
         frames.push({
           answer: document.querySelector(`[data-tree-row="ask/${id}/answer"]`) !== null,
           at: performance.now(),
-          below: below?.getBoundingClientRect().top ?? Number.NaN,
           options: question?.querySelectorAll("[data-ask-option], li[data-selected]").length ?? 0,
           pressed:
             question?.querySelector("[data-ask-action]")?.textContent?.startsWith("Answering") ??
@@ -133,7 +133,7 @@ async function recordFrames(page: Page, id: string, post: string): Promise<void>
       requestAnimationFrame(read);
       Object.assign(window, { treeFrames: frames });
     },
-    { id, post }
+    { id }
   );
 }
 
@@ -208,8 +208,8 @@ test("tree-touch-map: the Contents pane cuts each long entry with an ellipsis an
 test("tree-touch-answer-drawn: after Answer the button shows the press within 200 ms, the question keeps its options drawn until the read-only list replaces them, and the answer row is drawn once the answer is stored", async ({
   page,
 }) => {
-  const { id, post } = await questionAbovePost(page, "An answer that blanks nothing");
-  await recordFrames(page, id, post);
+  const { id } = await questionAbovePost(page, "An answer that blanks nothing");
+  await recordFrames(page, id);
   const stored = page.waitForResponse(
     (response) =>
       response.request().method() === "POST" &&
@@ -235,44 +235,126 @@ test("tree-touch-answer-still: on a touch screen an answer moves no row below th
   page,
 }) => {
   const { id, post } = await questionAbovePost(page, "An answer that moves nothing on touch");
-  const below = rowOf(page, `comment/${post}`);
-  const before = await below.evaluate((element) => element.getBoundingClientRect().top);
-  await recordFrames(page, id, post);
+  const below = `[data-tree-row="comment/${post}"]`;
+  const before = await page.locator(below).evaluate((row) => row.getBoundingClientRect().top);
+  await watchRow(page, below);
   await pressAnswer(page, id);
   await expect(rowOf(page, `ask/${id}/answer`)).toBeVisible();
   await expect(rowOf(page, `ask/${id}`).locator("[data-ask-answer]")).toHaveCount(0);
   await page.waitForTimeout(500);
-  const moved = (await framesSince(page))
-    .filter((frame) => Math.abs(frame.below - before) >= 1)
-    .map((frame) => Math.round(frame.below - before));
-  expect(moved, "no painted frame drew the row below anywhere else").toEqual([]);
+  expect(
+    stillFaults(await takeFrames(page), before),
+    "the row below stood still in every frame from the press until the answer row stood"
+  ).toEqual([]);
 });
 
-// SLOW(>=2s): one page load; one answer sent by touch and refused by the server.
-test("tree-touch-answer-refused: when the server refuses an answer, the question's form comes back with the chosen option, the typed words and the refusal", async ({
+// SLOW(>=2s): one page load; one answer sent by touch and refused by the server, then sent again.
+test("tree-touch-answer-refused: when the server refuses an answer, the question's form comes back with the chosen option, the typed words and the refusal, and the row below moves once, by the refusal's own line, in the frame that draws it; sent again and stored, the refusal goes and the row moves once back to where it stood", async ({
   page,
 }) => {
-  await page.route("**/api/v1/asks/*/answer", (route) =>
+  const answers = "**/api/v1/asks/*/answer";
+  await page.route(answers, (route) =>
     route.fulfill({
       body: JSON.stringify({ code: "ASK_INPUT", error: "Dispatch refused the answer" }),
       contentType: "application/json",
       status: 400,
     })
   );
-  const { id } = await questionAbovePost(page, "An answer the server refuses");
+  const { id, post } = await questionAbovePost(page, "An answer the server refuses");
   const question = rowOf(page, `ask/${id}`);
   await question.locator("label:has(> [data-ask-option])").filter({ hasText: "After noon" }).tap();
   const field = question.locator("[data-ask-answer]");
   await field.fill("Only after lunch.");
+  const below = `[data-tree-row="comment/${post}"]`;
+  const refusal = `[data-tree-row="ask/${id}"] :has(> [role="alert"])`;
+  const before = await page.locator(below).evaluate((row) => row.getBoundingClientRect().top);
+  await watchRow(page, below, { mark: refusal });
   await question.locator("[data-ask-action]").tap();
   await expect(question.getByRole("alert"), "the refusal stands in the question").toBeVisible();
   await expect(rowOf(page, `ask/${id}/answer`), "no answer row stands").toHaveCount(0);
   await expect(question.getByRole("radio", { name: "After noon" })).toBeChecked();
   await expect(field, "the typed words come back").toHaveValue("Only after lunch.");
+  await expect(
+    question.locator("[data-tree-answer-actions] [data-ask-action]"),
+    "after the refusal the focus stays on Answer, so the reader can send again"
+  ).toBeFocused();
+  await page.waitForTimeout(300);
+  const refused = await takeFrames(page);
+  const drawn = markStep(refused, "drawn");
+  expect(drawn, "a frame draws the refusal").toBeDefined();
+  expect(
+    stepFaults(refused, before, drawn ?? { at: -1, size: 0 }),
+    "from the press the row below stands still, moves once by the refusal's line in the frame that draws it, and stands still after"
+  ).toEqual([]);
+
+  await page.unroute(answers);
+  await watchRow(page, below, { mark: refusal });
+  await question.locator("[data-ask-action]").tap();
+  await expect(rowOf(page, `ask/${id}/answer`)).toBeVisible();
+  await expect(field).toHaveCount(0);
+  await expect(question.getByRole("alert"), "the refusal goes with the stored answer").toHaveCount(
+    0
+  );
+  await page.waitForTimeout(500);
+  const stored = await takeFrames(page);
+  const gone = markStep(stored, "gone");
+  expect(gone, "a frame draws the question without the refusal").toBeDefined();
+  expect(
+    stepFaults(stored, before + (drawn?.size ?? 0), gone ?? { at: -1, size: 0 }),
+    "the row below moves once, back by the refusal's line, in the frame without it, and stands still after"
+  ).toEqual([]);
+  expect(
+    Math.abs((stored.at(-1)?.place ?? Number.NaN) - before),
+    "the row below ends where it stood before the first press"
+  ).toBeLessThan(1);
+});
+
+// SLOW(>=2s): two page loads and two reloads; one answer tapped at 390 px, one clicked at 1440 px.
+test("tree-touch-answer-press: Answer, drawn in the row's place outside the answer form, sends by a tap at 390 px and by a click at 1440 px, once however often it is pressed while the answer is on its way, and the answer reads back after a reload", async ({
+  page,
+}) => {
+  let sent = 0;
+  let release = Promise.withResolvers<void>();
+  await page.route("**/api/v1/asks/*/answer", async (route) => {
+    sent += 1;
+    await release.promise;
+    await route.continue();
+  });
+  const tap = (target: Locator, force = false) => target.tap({ force });
+  const click = (target: Locator, force = false) => target.click({ force });
+  for (const [width, press] of [
+    [390, tap],
+    [1440, click],
+  ] as const) {
+    await page.setViewportSize({ height: 900, width });
+    const { id } = await questionAbovePost(page, `An answer pressed at ${width} px`);
+    const question = rowOf(page, `ask/${id}`);
+    await press(
+      question.locator("label:has(> [data-ask-option])").filter({ hasText: "After noon" })
+    );
+    const words = `Only after lunch, at ${width} px.`;
+    await question.locator("[data-ask-answer]").fill(words);
+    const action = question.locator("[data-tree-answer-actions] [data-ask-action]");
+    const before = sent;
+    await press(action);
+    await expect.poll(() => sent, `at ${width} px the press sends the answer`).toBe(before + 1);
+    await press(action, true);
+    await page.waitForTimeout(300);
+    expect(sent, `at ${width} px a second press on the way sends nothing`).toBe(before + 1);
+    release.resolve();
+    await expect(rowOf(page, `ask/${id}/answer`)).toContainText(words);
+    release = Promise.withResolvers<void>();
+    await page.reload();
+    await expect(
+      rowOf(page, `ask/${id}/answer`),
+      `at ${width} px the answer reads back after a reload`
+    ).toContainText(words);
+  }
+  expect(sent, "each question's answer was sent once").toBe(2);
 });
 
 // SLOW(>=2s): one page load; letters typed while an option of the answer form holds the focus.
-test("tree-touch-answer-keys: letters typed while an answer option holds the focus stay in the tree: the tab, the title and the choice stand, and the focus stays in the question", async ({
+test("tree-touch-answer-keys: letters typed while an answer option holds the focus stay in the tree: the tab, the title and the choice stand, and the focus stays in the question, while n and a open their dialogs, Escape gives the focus back and r asks for a rewrite", async ({
   page,
 }) => {
   const { id } = await questionAbovePost(page, "Letters that stay in the answer");
@@ -283,12 +365,35 @@ test("tree-touch-answer-keys: letters typed while an answer option holds the foc
   await chosen.focus();
   const address = page.url();
   const title = await page.getByRole("heading", { level: 1 }).innerText();
-  await page.keyboard.type("the quick brown fox jumps over a lazy dog and knows why");
+  const rewrites: string[] = [];
+  await page.route(`**/api/v2/asks/${id}/rewrite`, (route) => {
+    rewrites.push(route.request().method());
+    return route.abort();
+  });
+  await page.keyboard.type("cdefghijklmopqstuvwxyz");
   await expect(page, "no letter moved the reader").toHaveURL(address);
   await expect(page.getByRole("tab", { name: "Conversation", selected: true })).toBeVisible();
   expect(await page.getByRole("heading", { level: 1 }).innerText(), "the title stands").toBe(title);
   await expect(question.locator(":focus"), "the focus stays in the question").toHaveCount(1);
   await expect(chosen, "the choice stands").toBeChecked();
+  const dialogs = page.getByRole("dialog");
+  await expect(dialogs, "no letter but n and a opens a dialog").toHaveCount(0);
+  expect(rewrites, "a letter other than r asked for a rewrite").toEqual([]);
+  for (const [letter, name, field] of [
+    ["n", "Decline to answer", "Note (optional)"],
+    ["a", "Hand this question to", undefined],
+  ] as const) {
+    await page.keyboard.press(letter);
+    const opened = page.getByRole("dialog", { name });
+    await expect(opened).toBeVisible();
+    if (field !== undefined) await expect(opened.getByLabel(field)).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(dialogs).toHaveCount(0);
+    await expect(chosen, "Escape gives the focus back to the option").toBeFocused();
+    await expect(chosen, "the choice stands").toBeChecked();
+  }
+  await page.keyboard.press("r");
+  await expect.poll(() => rewrites, "r asked for no rewrite").toEqual(["PUT"]);
 });
 
 // SLOW(>=2s): one page load with an open question.
@@ -308,7 +413,7 @@ test("tree-touch-answer-size: on a touch screen each option of the answer form i
 });
 
 // SLOW(>=2s): one page load; a whole sentence typed on a rejected requirement.
-test("tree-touch-keys: a tap at the start of a row's words takes the row, and a sentence typed there leaves the tab, the title and the tree as they were, while ? and the search key still reach the app", async ({
+test("tree-touch-keys: a tap at the start of a row's words takes the row, and a sentence typed there with every letter but f, o, r and z, whose t and g each end a word and so complete no chord, leaves the tab, the title and the tree as they were, while ? and the search key still reach the app", async ({
   page,
 }) => {
   const key = await newIssue("Letters that stay in the tree");
@@ -330,7 +435,9 @@ test("tree-touch-keys: a tap at the start of a row's words takes the row, and a 
   const title = await page.getByRole("heading", { level: 1 }).innerText();
   const rows = page.locator("[data-tree-row]");
   const before = await rows.allInnerTexts();
-  await page.keyboard.type("the quick brown fox jumps over a lazy dog, and knows why");
+  await page.keyboard.type(
+    "a quick lynx jumps by a damp wasp, which is a big cat, and we saved it"
+  );
   await expect(page, "no letter moved the reader").toHaveURL(address);
   await expect(page.getByRole("tab", { name: "Conversation", selected: true })).toBeVisible();
   await expect(page.locator("[data-tree-row]:focus"), "the focus stays in the tree").toHaveCount(1);
@@ -367,7 +474,6 @@ test("tree-touch-menu-other: with one row's menu open, a tap on another row's bu
   const menu = page.locator("[data-tree-menu]");
   await row.locator("[data-tree-bullet]").tap();
   await expect(menu.getByRole("menuitem").first()).toBeFocused();
-  // The menu opens under its bullet and lies over the rows below, so the other row is the one above.
   const bullet = await other.locator("[data-tree-bullet]").boundingBox();
   if (bullet === null) throw new Error("the other row's bullet is not drawn");
   await page.touchscreen.tap(bullet.x + bullet.width / 2, bullet.y + bullet.height / 2);
@@ -383,16 +489,19 @@ test("tree-touch-menu-other: with one row's menu open, a tap on another row's bu
   );
 });
 
-async function fitSteps(holder: Locator): Promise<readonly string[]> {
-  return holder.evaluate((element) =>
-    [...element.attributes].flatMap((each) =>
-      each.name.startsWith("data-fit-") ? [each.name.slice("data-fit-".length)] : []
-    )
-  );
+async function partsOutside(label: Locator): Promise<readonly string[]> {
+  return label.evaluate((element) => {
+    const row = element.closest("[data-tree-row]")?.getBoundingClientRect();
+    const right = Math.min(row?.right ?? window.innerWidth, document.documentElement.clientWidth);
+    return ["data-node-tag", "data-node-state", "data-tree-acts"].flatMap((part) => {
+      const box = element.querySelector(`[${part}]`)?.getBoundingClientRect();
+      return box !== undefined && box.right > right + 0.5 ? [part] : [];
+    });
+  });
 }
 
 // SLOW(>=2s): one page load with a requirement and a check that wait.
-test("tree-touch-waits-fit: on a touch screen a waiting requirement and a waiting check keep their waits word and their kind word beside Accept, Edit and Reject, and a by line keeps its name and time", async ({
+test("tree-touch-waits-fit: on a touch screen a waiting requirement and a waiting check keep their kind word and Accept, Edit and Reject whole in their label", async ({
   page,
 }) => {
   const key = await newIssue("Waiting rows that keep their words");
@@ -420,26 +529,13 @@ test("tree-touch-waits-fit: on a touch screen a waiting requirement and a waitin
     [check, "check"],
   ] as const) {
     const row = rowOf(page, nodeRow(written.address));
-    const holder = row.locator("[data-tree-field]:has([data-tree-act])");
-    await expect(holder.locator("[data-tree-act]")).toHaveCount(3);
+    const label = row.locator("[data-tree-label]");
+    await expect(label.locator("[data-tree-acts] [data-tree-act]")).toHaveCount(3);
+    await expect.soft(label.locator("[data-node-tag]"), `${kind}: the kind word`).toHaveText(kind);
     expect
-      .soft(
-        (await fitSteps(holder)).filter((step) => step !== "label"),
-        `${kind}: the status line fits with its waits word and its kind word`
-      )
+      .soft(await partsOutside(label), `${kind}: no part of the label leaves the row`)
       .toEqual([]);
-    const mark = row.locator("[data-tree-narrow-kind]");
-    await expect.soft(mark, `${kind}: the kind word stands in the margin`).toBeVisible();
-    await expect.soft(mark).toHaveText(kind);
   }
-  const by = rowOf(page, `comment/${post}`).locator('[data-tree-field="by"]');
-  await expect(by).toContainText("alice");
-  expect
-    .soft(
-      (await fitSteps(by)).filter((step) => step !== "label"),
-      "the by line keeps its name and its time"
-    )
-    .toEqual([]);
 });
 
 // SLOW(>=2s): forty long posts seeded, then one page load at each of two widths.
@@ -473,7 +569,7 @@ test("tree-touch-opens-here: a long tree opens with its 'you are here' row insid
 });
 
 // SLOW(>=2s): one page load with a proposal that waits.
-test("tree-touch-acts: each act button has a hairline border; Accept takes the requirement colour, Reject the fail colour; a tap at the start of the words above them takes the row and accepts nothing", async ({
+test("tree-touch-acts: each act button has a hairline border; Accept takes the requirement colour, Reject the fail colour; a tap at the foot of the words above them opens the row's words to edit and accepts nothing", async ({
   page,
 }) => {
   const key = await newIssue("Act buttons as in the prototype");
@@ -486,12 +582,15 @@ test("tree-touch-acts: each act button has a hairline border; Accept takes the r
   const box = await row.getByText(words).boundingBox();
   if (box === null) throw new Error("the row's words are not drawn");
   await page.touchscreen.tap(box.x + 12, box.y + box.height - 3);
-  await expect(row, "a tap at the foot of the words takes the row").toBeFocused();
+  const editor = row.locator("[data-tree-editor]");
+  await expect(editor, "a tap at the foot of the words opens them to edit").toBeFocused();
   await page.waitForTimeout(300);
   await expect(row, "a tap on the words accepts nothing").toHaveAttribute(
     "data-tree-state",
     "proposed"
   );
+  await page.keyboard.press("Escape");
+  await expect(editor).toHaveCount(0);
   const look = await row.evaluate((element) => {
     const colour = (name: string, property: "color" | "borderTopColor") => {
       const probe = document.createElement("span");
@@ -577,7 +676,7 @@ test("tree-touch-edit-enter: in a proposal's Edit field Enter saves and leaves, 
 });
 
 // SLOW(>=2s): one page load; one edit of the person's own post, then a reload.
-test("tree-touch-edit-own: in the Edit field of the person's own post Shift+Enter writes a new line, and Enter saves and starts the next row after it", async ({
+test("tree-touch-edit-own: one tap on the words of the person's own post opens its Edit field, where Shift+Enter writes a new line, and Enter saves and starts the next row after it", async ({
   page,
 }) => {
   const key = await newIssue("Enter after an own post");
@@ -587,8 +686,6 @@ test("tree-touch-edit-own: in the Edit field of the person's own post Shift+Ente
   const row = rowOf(page, `comment/${post}`);
   const field = row.locator("[data-tree-editor]");
   await tapWords(page, row, words);
-  await expect(row).toBeFocused();
-  await page.keyboard.press("e");
   await expect(field).toBeFocused();
   await page.keyboard.press("Shift+Enter");
   await page.keyboard.type("A second line.");
@@ -715,7 +812,7 @@ test("tree-touch-arrive: a row a session writes, and a post the person saves, is
   ).toHaveLength(1);
 
   await tapWords(page, postRow, "A post that will hold a proposal.");
-  await expect(postRow).toBeFocused();
+  await expect(postRow.locator("[data-tree-editor]")).toBeFocused();
   await page.keyboard.press("Enter");
   const field = page.getByRole("textbox", { name: "Row words" });
   await expect(field).toBeFocused();
@@ -748,4 +845,252 @@ test("tree-touch-arrive-above: rows a session writes far above the reader move n
     { project: "TOUCHSLOW", slowReads: true },
     { lateGrowth: true, project: "TOUCHLATE", select: false },
   ]);
+});
+
+const TYPED = ["A first line typed on a phone.", "A second line typed after Enter."] as const;
+
+const PASTED = "A pasted first line.\nA pasted second line.\nA pasted third line.";
+
+function watchCreates(page: Page): string[] {
+  const bodies: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() !== "POST" || !/^\/api\/v2\/issues\/[^/]+\/comments$/.test(path)) return;
+    bodies.push((request.postDataJSON() as { readonly body: string }).body);
+  });
+  return bodies;
+}
+
+async function nothingFocused(page: Page): Promise<void> {
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  expect(
+    await page.evaluate(() => document.activeElement === document.body),
+    "nothing holds the focus before the tap"
+  ).toBe(true);
+}
+
+async function watchTapFocus(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    window.addEventListener("click", () => seen.push(document.activeElement?.tagName ?? ""));
+    Object.assign(window, { focusInTap: seen });
+  });
+}
+
+async function focusInTap(page: Page): Promise<string | undefined> {
+  return page.evaluate(() => (window as unknown as { focusInTap: string[] }).focusInTap.at(-1));
+}
+
+async function leaveField(page: Page): Promise<void> {
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+}
+
+async function lineWords(line: Locator): Promise<string> {
+  return line.evaluate((element) => {
+    const field = element.querySelector("textarea");
+    return field === null ? (element as HTMLElement).innerText : field.value;
+  });
+}
+
+function rowSaying(page: Page, words: string): Locator {
+  return page.locator("[data-tree-row]").filter({ hasText: words });
+}
+
+async function writeThreeRows(page: Page): Promise<void> {
+  const blank = page.locator("[data-tree-blank]");
+  await expect(blank).toBeVisible();
+  await nothingFocused(page);
+  await watchTapFocus(page);
+  await blank.tap();
+  expect(await focusInTap(page), "the caret is in the new row within the tap's own event").toBe(
+    "TEXTAREA"
+  );
+  const field = page.getByRole("textbox", { name: "Row words" });
+  await expect(field).toBeFocused();
+  await page.keyboard.type(TYPED[0]);
+  await page.keyboard.press("Enter");
+  await expect(field).toBeFocused();
+  await page.keyboard.type(TYPED[1]);
+  await page.keyboard.press("Enter");
+  await expect(field).toBeFocused();
+  await page.evaluate((text) => navigator.clipboard.writeText(text), PASTED);
+  await page.keyboard.press("ControlOrMeta+V");
+  await expect(field).toHaveValue(PASTED);
+  await leaveField(page);
+}
+
+async function readBack(page: Page, created: readonly string[]): Promise<void> {
+  await expect.poll(() => created.length, { message: "one create for each new row" }).toBe(3);
+  await expect(page.locator("[data-tree-line]"), "every new row is stored").toHaveCount(0);
+  await page.waitForTimeout(500);
+  expect([...created].sort(), "exactly one create for each new row, holding its words").toEqual(
+    [...TYPED, PASTED].sort()
+  );
+  await page.reload();
+  for (const words of TYPED) await expect(rowSaying(page, words)).toHaveCount(1);
+  const pasted = rowSaying(page, "A pasted first line.");
+  await expect(pasted).toHaveCount(1);
+  await expect(pasted).toContainText("A pasted second line.");
+  await expect(pasted).toContainText("A pasted third line.");
+}
+
+test.describe("on a phone 390 px wide", () => {
+  test.use({ conversation: "rule", viewport: { height: 844, width: 390 } });
+
+  // SLOW(>=2s): one page load of an empty tree; three rows written by touch and keys, then a reload.
+  test("tree-touch-blank-empty: in an empty tree one tap on the blank line puts the caret in a new row within the tap; two typed rows and a pasted one are each created once and read back after a reload", async ({
+    context,
+    page,
+  }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const key = await newIssue("An empty tree written on a phone");
+    const created = watchCreates(page);
+    await page.goto(`/issues/${key}/conversation`);
+    await expect(page.locator("[data-tree-row]"), "the tree holds no row").toHaveCount(0);
+    await writeThreeRows(page);
+    await readBack(page, created);
+  });
+
+  // SLOW(>=2s): one page load of a tree with two posts; three rows written by touch and keys, then a reload.
+  test("tree-touch-blank-full: in a tree that holds rows one tap on the blank line puts the caret in a new row at its end within the tap; two typed rows and a pasted one are each created once and read back after a reload", async ({
+    context,
+    page,
+  }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const key = await newIssue("A full tree written on a phone");
+    await comment(key, `dispatch://${key}`, "A post somebody else wrote.", "bob");
+    const last = await comment(key, `dispatch://${key}`, "A post of my own.");
+    const created = watchCreates(page);
+    await page.goto(`/issues/${key}/conversation`);
+    await expect(rowOf(page, `comment/${last}`)).toBeVisible();
+    await writeThreeRows(page);
+    await readBack(page, created);
+    const rows = await page.locator("[data-tree-row]").allInnerTexts();
+    expect(rows.at(-1), "the new rows stand at the end of the tree").toContain("A pasted");
+  });
+
+  // SLOW(>=2s): one page load; one tap on an own post's words, words typed, then a reload.
+  test("tree-touch-own-tap: one tap on the words of the person's own post puts the caret at their end within the tap; the words typed there are stored and read back after a reload", async ({
+    page,
+  }) => {
+    const key = await newIssue("An own post edited on a phone");
+    const words = "A post of my own.";
+    const post = await comment(key, `dispatch://${key}`, words);
+    await page.goto(`/issues/${key}/conversation`);
+    const row = rowOf(page, `comment/${post}`);
+    await expect(row).toBeVisible();
+    await nothingFocused(page);
+    await watchTapFocus(page);
+    await tapWords(page, row, words);
+    expect(await focusInTap(page), "the caret is in the post within the tap's own event").toBe(
+      "TEXTAREA"
+    );
+    const field = row.locator("[data-tree-editor]");
+    await expect(field).toBeFocused();
+    const saved = page.waitForResponse(
+      (response) =>
+        response.request().method() !== "GET" &&
+        new URL(response.url()).pathname.endsWith(`/comments/${post}`)
+    );
+    await page.keyboard.type(" And more words.");
+    await leaveField(page);
+    expect((await saved).ok(), "the server stored the edit").toBe(true);
+    await page.reload();
+    await expect(rowOf(page, `comment/${post}`)).toContainText(`${words} And more words.`);
+  });
+
+  // SLOW(>=2s): one page load; words typed by touch, a tap on another row, then a reload.
+  test("tree-touch-tap-away: words typed by touch in the person's own post are stored when a tap on another row leaves it, before the pause in the typing ends, and read back after a reload", async ({
+    page,
+  }) => {
+    const key = await newIssue("An own post left by a tap on a phone");
+    const words = "A post of my own.";
+    const post = await comment(key, `dispatch://${key}`, words);
+    const other = "A post somebody else wrote.";
+    const theirs = await comment(key, `dispatch://${key}`, other, "bob");
+    await page.goto(`/issues/${key}/conversation`);
+    const row = rowOf(page, `comment/${post}`);
+    await expect(rowOf(page, `comment/${theirs}`)).toBeVisible();
+    await tapWords(page, row, words);
+    const field = row.locator("[data-tree-editor]");
+    await expect(field).toBeFocused();
+    await page.keyboard.type(" Typed on a phone.");
+    const saved = page.waitForResponse(
+      (response) =>
+        response.request().method() === "PATCH" &&
+        new URL(response.url()).pathname.endsWith(`/comments/${post}`),
+      { timeout: 5_000 }
+    );
+    await tapWords(page, rowOf(page, `comment/${theirs}`), other);
+    const inPost = `[data-tree-row="comment/${post}"] [data-tree-editor]`;
+    await expect
+      .poll(
+        () => page.evaluate((editor) => document.activeElement?.matches(editor) === true, inPost),
+        {
+          message: "the tap on another row leaves the post",
+        }
+      )
+      .toBe(false);
+    const response = await saved;
+    expect(response.ok(), "the server stored the edit").toBe(true);
+    expect(response.request().postDataJSON(), "the edit holds the typed words").toMatchObject({
+      body: `${words} Typed on a phone.`,
+    });
+    await page.reload();
+    await expect(rowOf(page, `comment/${post}`)).toContainText(`${words} Typed on a phone.`);
+    await expect(
+      page.locator("[data-tree-unsaved]"),
+      "no row says its words are unsaved"
+    ).toHaveCount(0);
+  });
+
+  // SLOW(>=2s): one page load; a new row refused by the server, two tab moves, then a save and a reload.
+  test("tree-touch-kept: words not yet stored stay in their row when the reader goes to another tab and back, and when the server refuses them; they are stored once it takes them", async ({
+    page,
+  }) => {
+    const key = await newIssue("Words kept on a phone");
+    await comment(key, `dispatch://${key}`, "A post of my own.");
+    const words = "Words the server refuses at first.";
+    await page.route("**/api/v2/issues/*/comments", (route) =>
+      route.request().method() === "POST"
+        ? route.fulfill({
+            json: { code: "COMMENT_INPUT", error: "Dispatch refused the words" },
+            status: 400,
+          })
+        : route.fallback()
+    );
+    await page.goto(`/issues/${key}/conversation`);
+    await page.locator("[data-tree-blank]").tap();
+    const field = page.getByRole("textbox", { name: "Row words" });
+    await expect(field).toBeFocused();
+    await page.keyboard.type(words);
+    const tabs = page.getByRole("tablist", { exact: true, name: "Issue detail" });
+    await tabs.getByRole("tab", { exact: true, name: "Spec" }).tap();
+    await expect(tabs.getByRole("tab", { exact: true, name: "Spec" })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+    await tabs.getByRole("tab", { exact: true, name: "Conversation" }).tap();
+    const line = page.locator("[data-tree-line]");
+    await expect
+      .poll(() => lineWords(line), { message: "the row keeps the words" })
+      .toContain(words);
+    await expect(line.locator("[data-tree-unsaved]"), "the row says it was refused").toBeVisible();
+    await tabs.getByRole("tab", { exact: true, name: "Spec" }).tap();
+    await tabs.getByRole("tab", { exact: true, name: "Conversation" }).tap();
+    await expect
+      .poll(() => lineWords(line), { message: "the refused words stay after a second trip" })
+      .toContain(words);
+
+    await page.unroute("**/api/v2/issues/*/comments");
+    await tapWords(page, line, words);
+    await expect(field, "a tap on the refused words opens them again").toBeFocused();
+    await expect(field).toHaveValue(words);
+    await leaveField(page);
+    await expect(
+      rowSaying(page, words).and(page.locator('[data-tree-row^="comment/"]'))
+    ).toHaveCount(1);
+    await page.reload();
+    await expect(rowSaying(page, words)).toHaveCount(1);
+  });
 });

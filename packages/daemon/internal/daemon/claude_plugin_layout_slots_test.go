@@ -16,6 +16,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/roundtrip"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
@@ -835,7 +836,7 @@ func TestLayoutOlderSlotsTransportRewritesOnlySandboxTemplates(t *testing.T) {
 	var lastBody []byte
 	status := http.StatusOK
 	written := &layoutOlderTemplates{}
-	transport := layoutOlderSlotsTransport{roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	transport := layoutOlderSlotsTransport{roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 		body, err := io.ReadAll(req.Body)
 		if err = errors.Join(err, req.Body.Close()); err != nil {
 			return nil, err

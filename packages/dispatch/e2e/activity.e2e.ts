@@ -104,10 +104,12 @@ test("an Activity row for issue.pull_request_closed links the pull request and g
       WHERE key = ${sqlLiteral(issue.key)}
       RETURNING key, last_seq
     ), logged AS (
-      INSERT INTO events (issue_key, seq, type, actor, payload, notify, published_at)
+      INSERT INTO events (issue_key, seq, type, actor, payload, notify)
       SELECT key, last_seq, 'issue.pull_request_closed', ${sqlLiteral(JSON.stringify(actor))}::jsonb,
-             ${sqlLiteral(JSON.stringify(payload))}::jsonb, false, now() FROM bumped
-      RETURNING type
+             ${sqlLiteral(JSON.stringify(payload))}::jsonb, false FROM bumped
+      RETURNING id, type
+    ), delivered AS (
+      INSERT INTO event_delivery_state (id, published_at) SELECT id, now() FROM logged
     )
     SELECT type FROM logged
   `);
@@ -144,13 +146,13 @@ test("Activity breaks its rows by day and marks where the reader stopped", async
 
   const events = await getIssueEvents(issue.key, { limit: 100 });
   const first = events.find(
-    (event) => event.type === "message.created" && event.payload.body === "First yesterday"
+    (event) => event.type === "comment.created" && event.payload.body === "First yesterday"
   );
   const second = events.find(
-    (event) => event.type === "message.created" && event.payload.body === "Second yesterday"
+    (event) => event.type === "comment.created" && event.payload.body === "Second yesterday"
   );
   const third = events.find(
-    (event) => event.type === "message.created" && event.payload.body === "Third today"
+    (event) => event.type === "comment.created" && event.payload.body === "Third today"
   );
   const created = events.find((event) => event.type === "issue.created");
   if (first === undefined || second === undefined || third === undefined || created === undefined) {

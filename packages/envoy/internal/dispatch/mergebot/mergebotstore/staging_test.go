@@ -206,7 +206,7 @@ func TestFlakyTestsAreOwedForAFullSecondRun(t *testing.T) {
 		g.Repo, g.ID, "automation/merge-bot-build/"+g.ID.String()+"/2", mergebot.PushSecondRun); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.AppendBuildEvent(t.Context(), mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 2, Kind: mergebot.BuildResult, Result: "passed", Bound: true}); err != nil {
+	if err := s.AppendBuildEvent(t.Context(), mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 2, Kind: mergebot.BuildResult, Result: "passed"}); err != nil {
 		t.Fatal(err)
 	}
 	batches, err := s.PendingMainFailureRecords(t.Context(), g.Repo, 0, 5)
@@ -224,7 +224,7 @@ func TestSecondRunAndFinalCauseExcludeEachOther(t *testing.T) {
 	interimAfterFailure := func(t *testing.T) (*mergebotstore.Store, *store.Pool, mergebot.Staging) {
 		t.Helper()
 		s, p, g := pushStaging(t)
-		if err := s.AppendBuildEvent(t.Context(), mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 1, Kind: mergebot.BuildResult, Result: "failed", Bound: true}); err != nil {
+		if err := s.AppendBuildEvent(t.Context(), mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 1, Kind: mergebot.BuildResult, Result: "failed"}); err != nil {
 			t.Fatal(err)
 		}
 		comparison := mergebot.Cause{Omitted: []mergebot.OmittedTarget{{Job: "part-1", Label: "//b:b_test"}}}
@@ -1032,11 +1032,11 @@ func TestRecordLandingDepartureKeepsItsLogLine(t *testing.T) {
 	t.Parallel()
 	s, _, g := stagingFixture(t)
 	const line = "pkg/x.go:3:2: undefined: y"
-	if err := s.RecordLandingDepartures(t.Context(), []mergebot.StagingLeft{
+	if err := s.RecordLandingDeparture(t.Context(), []mergebot.StagingLeft{
 		{Repo: g.Repo, Staging: g.ID, Number: 1, Head: "head-1", Reason: mergebot.LeftOwnFailure, Run: 401, Test: "//pkg:x_test", Log: line},
 		{Repo: g.Repo, Staging: g.ID, Number: 2, Head: "head-2", Reason: mergebot.LeftConflict, Test: "pkg/y.go"},
 		{Repo: g.Repo, Staging: g.ID, Number: 3, Head: "head-3", Reason: mergebot.LeftOwnFailure, Run: 401, Test: "//pkg:z_test", Log: "FAIL\x00 here"},
-	}); err != nil {
+	}...); err != nil {
 		t.Fatalf("record the departures, #3's with a NUL in its log line: %v", err)
 	}
 	untold, err := s.UntoldLeft(t.Context(), g.Repo, 10)

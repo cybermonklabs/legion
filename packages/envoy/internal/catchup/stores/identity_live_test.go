@@ -33,7 +33,7 @@ func TestAStoreHasNoIdentityUntilFanoutHasDrawnItsValue(t *testing.T) {
 	})
 	createStream(t, cluster, fanoutConfig())
 	for _, subject := range []string{native.SessionListPrefix + "ses_a", "mailbox.ses_a"} {
-		_, err := kvpublish.Put(testnats.Context(t), admin, subject, []byte("{}"))
+		_, err := js.Publish(subject, []byte("{}"), nats.Context(testnats.Context(t)))
 		require.NoError(t, err)
 	}
 	store := connectedStore(t, cluster.URL())

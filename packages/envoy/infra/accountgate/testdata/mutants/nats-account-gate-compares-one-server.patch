@@ -4,9 +4,9 @@
 # must fail: TestAccountGateCompareCommandReadsTheServersAndSignsInNowhere
 --- a/packages/envoy/infra/accountgate/compare.go
 +++ b/packages/envoy/infra/accountgate/compare.go
-@@ -88,6 +88,9 @@
- 				return nil, err
+@@ -98,6 +98,9 @@
  			}
+ 			declared = servers[:len(names)]
  			read, err := natscensus.ReadMonitoredAccounts(ctx, servers, 0)
 +			for i := range read {
 +				read[i].Accounts = read[0].Accounts

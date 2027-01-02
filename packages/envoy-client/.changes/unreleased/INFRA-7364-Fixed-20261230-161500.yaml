@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+    When Dispatch cannot tell whether an edit or an accepted suggestion survived, the answer now also names a third cause.
+    Dispatch can run out of time to check, for example while its server takes in another server's changes to the document.
+time: 2026-12-30T16:15:00Z
+custom:
+    Issue: INFRA-7364

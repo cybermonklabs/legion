@@ -98,6 +98,23 @@ func TestTheScanStartsAnewAfterARestore(t *testing.T) {
 			require.Equal(t, sessionpath.Old, h.Ask(h.ctx, "ses_none", moved("legacy", 0)).Side)
 		})
 	}
+	for _, session := range []string{"ses_b", "ses_new"} {
+		t.Run("the same identity and a lower number, and then a move of "+session, func(t *testing.T) {
+			h := newHub(t)
+			h.makeBucket("one")
+			h.putRecord("ses_a")
+			h.putRecord("ses_b", closed, kept)
+			h.putRecord("ses_c")
+			h.run()
+			h.makeBucket("one")
+			h.putRecord("ses_a", closed, kept)
+			h.look()
+			h.putRecord(session)
+			require.Equal(t, []string{session}, h.look())
+			h.fails(down)
+			require.Equal(t, sessionpath.NotOld, h.Ask(h.ctx, session, nil).Side)
+		})
+	}
 	t.Run("no identity before it either, and as many records", func(t *testing.T) {
 		h := newHub(t)
 		h.makeBucket("")
@@ -218,7 +235,7 @@ func TestWhileTheLooksFailTheLastAnswerStands(t *testing.T) {
 	h.sides(map[string]sessionpath.Side{"ses_none": sessionpath.Old})
 	require.Equal(t, 2, h.lines("every record"), h.log)
 	h.fails(denied)
-	require.Equal(t, sessionpath.Answer{}, h.Ask(h.ctx, "ses_none", nil), "a look has read the store, so it is not one that was never there")
+	require.Equal(t, sessionpath.Answer{Lack: sessionpath.LacksRead, Unanswered: true}, h.Ask(h.ctx, "ses_none", nil), "a look has read the store, so it is not one that was never there")
 }
 
 func TestALookDoesNotReplaceANewerRead(t *testing.T) {
@@ -287,6 +304,26 @@ func TestEachLookHandsOverTheSessionsWhoseConsumerMayGo(t *testing.T) {
 	require.Empty(t, h.look())
 }
 
+func TestARecordWithoutATimeIsAsOldAsItsEntry(t *testing.T) {
+	for what, value := range map[string][]byte{
+		"it does not decode": []byte("{"),
+		"it says unknown":    encoded(t, native.Transfer{State: native.TransferUnknown, SessionID: "ses_held"}),
+	} {
+		t.Run(what, func(t *testing.T) {
+			h := newHub(t)
+			h.makeBucket("one")
+			h.run()
+			h.put("ses_held", value)
+			h.look()
+			stream, err := h.js.Stream(h.ctx, bucket)
+			require.NoError(t, err)
+			stored, err := stream.GetLastMsgForSubject(h.ctx, keys+"ses_held")
+			require.NoError(t, err)
+			require.WithinDuration(t, stored.Time, h.Measure().Oldest, 0)
+		})
+	}
+}
+
 func TestTheMeasurementsOfMoves(t *testing.T) {
 	h := newHub(t)
 	h.makeBucket("one")
@@ -296,13 +333,6 @@ func TestTheMeasurementsOfMoves(t *testing.T) {
 	require.Equal(t, sessionpath.Measurements{Started: started, Complete: started}, h.Measure())
 
 	h.put("ses_damaged", []byte("{"))
-	h.look()
-	stream, err := h.js.Stream(h.ctx, bucket)
-	require.NoError(t, err)
-	stored, err := stream.GetLastMsgForSubject(h.ctx, keys+"ses_damaged")
-	require.NoError(t, err)
-	require.WithinDuration(t, stored.Time, h.Measure().Oldest, 0, "the stored time of a record that does not decode")
-
 	h.putRecord("ses_open", func(r *native.Transfer) { r.OpenedAt = morning.Add(time.Hour) })
 	h.putRecord("ses_opened_first")
 	h.putRecord("ses_back", closed, went(native.SideLegacy, morning.Add(2*time.Hour)), kept)
@@ -316,6 +346,18 @@ func TestTheMeasurementsOfMoves(t *testing.T) {
 	h.look()
 	require.WithinDuration(t, morning, h.Measure().Oldest, 0)
 	require.WithinDuration(t, morning.Add(2*time.Hour), h.Measure().WentBack, 0, "the way back of a session that moves again")
+
+	h.putRecord("ses_back", closed, went(native.SideLegacy, morning.Add(3*time.Hour)), startsOnTheOldSide, func(r *native.Transfer) {
+		r.OpenedAt = morning.Add(-time.Hour)
+		r.Change.Start.Back = &native.TransferBack{EndOwed: &native.TransferEndOwed{Stay: 1}}
+	})
+	h.putRecord("ses_moves_again", went(native.SideLegacy, morning.Add(3*time.Hour)), startsOnTheOldSide, func(r *native.Transfer) {
+		r.To, r.Change.TransferID = native.SideNative, strings.Repeat("e", 32)
+	})
+	h.look()
+	require.WithinDuration(t, morning.Add(2*time.Hour), h.Measure().WentBack, 0, "a move to the old side that somebody ordered")
+	require.WithinDuration(t, morning.Add(-time.Hour), h.Measure().Oldest, 0, "a closed record that owes the end of the list on the new side")
+	require.Equal(t, 1, h.lines("is still owed\" session=ses_back "), h.log.String())
 }
 
 func TestAListenerForgetsWhatAProgramNamedADayAgo(t *testing.T) {

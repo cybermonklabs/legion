@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { DisplayTree } from "../../api/types";
+import type { DisplayTree } from "@legion/contracts";
 import { storedReading } from "../decision-card/stored-reading";
 import { nameOf } from "../issue-page/projection-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";

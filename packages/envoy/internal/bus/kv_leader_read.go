@@ -57,7 +57,7 @@ func (kv KeyValue) newestMessage(key string, opts ...nats.JSOpt) (*nats.RawStrea
 		storedThenServers := message.Header.Values(nats.JSSubject)
 		answered = storedThenServers[len(storedThenServers)-1]
 	}
-	return message, refuseOutside(subject, answered)
+	return message, RefuseOutside(subject, answered)
 }
 
 type leaderEntry struct {
@@ -267,7 +267,7 @@ func (kv KeyValue) NewestFromLeader(ctx context.Context, key string) (nats.KeyVa
 	if err != nil {
 		return nil, kv.leaderReadError(key, 0, err)
 	}
-	if err := refuseOutside("$KV."+kv.Bucket()+"."+key, message.Subject); err != nil {
+	if err := RefuseOutside("$KV."+kv.Bucket()+"."+key, message.Subject); err != nil {
 		return nil, kv.leaderReadError(key, 0, err)
 	}
 	return kv.entryOf(key, message), nil
@@ -288,6 +288,9 @@ func (kv KeyValue) LastRevisionFromLeader(ctx context.Context, keys string) (uin
 		message, err := kv.leaderMessage(ctx, keys, 0)
 		eventline.APIError("KeyValue.LastRevisionFromLeader", "STREAM.MSG.GET", err)
 		if err != nil {
+			return 0, kv.leaderReadError(keys, 0, err)
+		}
+		if err := RefuseOutside(subjectsPrefix(kv.Bucket())+keys, message.Subject); err != nil {
 			return 0, kv.leaderReadError(keys, 0, err)
 		}
 		return message.Sequence, nil
@@ -327,7 +330,11 @@ func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint6
 				if err != nil {
 					return nil, err
 				}
-				return readStoredMessage[storedAnswer](stream, answer.Data)
+				message, err := readStoredMessage[storedAnswer](stream, answer.Data)
+				if err == nil && revision != 0 && message.Sequence != revision {
+					return nil, otherSequence(stream, revision, message.Sequence)
+				}
+				return message, err
 			})
 		})
 	})

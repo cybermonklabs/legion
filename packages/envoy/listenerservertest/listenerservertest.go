@@ -79,6 +79,7 @@ type settings struct {
 	ciLane        bool
 	brokerURL     string
 	messageIDKey  string
+	retryWindow   time.Duration
 	flags         []string
 
 	dispatchEndpoints bool
@@ -121,6 +122,12 @@ func WithMessageIDKeyFile(path string) Option {
 	return func(s *settings) { s.messageIDKey = path }
 }
 
+// WithRetryWindow has the listener wait this long, and not a minute, for a session that has no record
+// before it stores a wake for a message to it.
+func WithRetryWindow(window time.Duration) Option {
+	return func(s *settings) { s.retryWindow = window }
+}
+
 // WithLongWaits runs a build of the listener that waits for hours, not seconds, for NATS to confirm or
 // answer: a slow server then delays a test that checks none of those waits, and does not fail it. A
 // Bazel test names //packages/envoy/cmd/listener:listener_test_alone under these flags.
@@ -134,9 +141,7 @@ func WithLongWaits() Option {
 // Server is one listener process the test started, with the NATS server and the issuer it runs
 // on.
 type Server struct {
-	URL string
-	// StartedAt is when the listener's process was started, and ReadyAt when /healthz first
-	// answered 200.
+	URL       string
 	StartedAt time.Time
 	ReadyAt   time.Time
 
@@ -194,6 +199,9 @@ func Start(t *testing.T, options ...Option) *Server {
 	}
 	if set.messageIDKey != "" {
 		cmd.Env = append(cmd.Env, bus.MessageIDKeyFileEnvVar+"="+set.messageIDKey)
+	}
+	if set.retryWindow != 0 {
+		cmd.Env = append(cmd.Env, "ENVOY_UNPLACEABLE_RETRY_WINDOW="+set.retryWindow.String())
 	}
 	if set.brokerURL != "" {
 		account := filepath.Join(t.TempDir(), "listener-account-token")
@@ -448,13 +456,6 @@ func (s *Server) EndSession(t testing.TB, sessionID string) {
 	for _, stand := range stands {
 		stand.Close()
 	}
-	s.RemoveRegistration(t, sessionID)
-}
-
-// RemoveRegistration removes sessionID's registration from the session bucket and waits until
-// the listener's registry lookup no longer finds it among live or unresponsive sessions.
-func (s *Server) RemoveRegistration(t testing.TB, sessionID string) {
-	t.Helper()
 	sessions, err := s.client.JS().KeyValue(bus.SessionBucket)
 	if err != nil {
 		t.Fatalf("open the session bucket: %v", err)
@@ -638,8 +639,8 @@ func (stand *Session) reply(t *testing.T, subject, word string) {
 
 // Heard waits through the shared wait until a copy of each of texts has reached the session, then
 // reads what else reached it by a later action rather than a window: the frames that reach it
-// before a marker stored on its own agent subject. Its consumer follows that subject alone
-// (Register has it follow no topic), and the listener relays a session's consumer in stream order,
+// before a marker stored on its own agent subject. Its one consumer follows that subject and every
+// topic the session registered with, and the listener relays a session's consumer in stream order,
 // so every copy the stream held for the session when the marker was stored reaches it before the
 // marker. It answers the frames read that carry each of texts and of watched, by the text each
 // carries; a frame that carries none of them is passed over.

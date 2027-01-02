@@ -69,13 +69,14 @@ func (h Hub) monitored(ctx context.Context, client kubernetes.Interface, names [
 	return servers, nil
 }
 
-func (h Hub) compare(ctx context.Context, client kubernetes.Interface, port int) (digest string, err error) {
+func (h Hub) compare(ctx context.Context, client kubernetes.Interface, port int, stores []natscensus.Store) (digest string, err error) {
 	names, _, err := h.servers(ctx, client)
 	if err != nil {
 		return "", err
 	}
 	reads, end := context.WithCancel(ctx)
 	defer end()
+	var declared []natscensus.MonitoredServer
 	return natsproof.Compare(reads, natsproof.Hub{
 		Servers: names,
 		File: func(context.Context) ([]byte, error) {
@@ -95,11 +96,17 @@ func (h Hub) compare(ctx context.Context, client kubernetes.Interface, port int)
 			if err != nil {
 				return nil, err
 			}
+			declared = servers[:len(names)]
 			read, err := natscensus.ReadMonitoredAccounts(ctx, servers, 0)
 			if gap != "" {
 				err = errors.Join(err, fmt.Errorf("%w: the StatefulSet %s/%s: %s", natscensus.ErrPartial, h.Namespace, h.StatefulSet, gap))
 			}
 			return read, err
+		},
+	}, natsproof.Look{
+		Stores: stores,
+		Read: func(ctx context.Context) ([]natscensus.JSZ, error) {
+			return natscensus.ReadMonitoredStores(ctx, declared, 0)
 		},
 	})
 }

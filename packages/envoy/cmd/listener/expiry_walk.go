@@ -174,8 +174,11 @@ func (m *sessionRelays) readExpiryPlace(ctx context.Context, sessionID string) (
 		}
 	}
 	read, err := m.cfg.client.SessionReadFloorInTurn(ctx, sessionID)
-	if err == nil && stopped && !read.Consumer {
-		m.expiry.places.keep(sessionID, expiryPlace{floor: read.Floor, seen: seen})
+	if err == nil && !read.Consumer {
+		m.delivery.refreshSide(ctx, sessionID)
+		if stopped {
+			m.expiry.places.keep(sessionID, expiryPlace{floor: read.Floor, seen: seen})
+		}
 	}
 	return read.Floor, err
 }

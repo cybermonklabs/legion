@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -103,11 +102,6 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 	if writer.grants != nil {
 		reads = reads.WithWriterApp(brokertokens.WriterAppID, brokertokens.WriterAppSlug)
 	}
-	if pool != nil {
-		reads = reads.WithStoredRuns(func(ctx context.Context, repo, sha, event string) (cievents.StoredRuns, error) {
-			return cievents.WorkflowRunsAt(ctx, pool, repo, sha, mergebotgithub.CIWorkflow, event)
-		})
-	}
 	stagingReads := reads.ForStaging(slog.Default())
 	teller := apidelivery.NewMergeBotTeller(deps)
 	if gitHub != nil {
@@ -126,9 +120,9 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		Results:       gate.ResultsAt,
 		GroupTargets:  records.GroupTargetReports,
 		Log:           slog.Default(),
-		Tokens:        mergeBotTokens{writer: writer},
+		Tokens:        mergeBotTokens{writer: writer, profiles: boot.MergeBotProfiles},
 		Teller:        teller,
-		Writes:        mergebotgithub.NewLandWrites(writer.gitHub, pool, writer),
+		Writes:        mergebotgithub.NewLandWrites(writer.gitHub, pool, writer).WithProfiles(boot.MergeBotProfiles),
 		Rules:         rules,
 	}
 	if worker != nil {

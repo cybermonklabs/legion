@@ -113,6 +113,9 @@ func (l *lease) judges(t *leaseTry, isLast bool, now time.Time) {
 		l.waitsLonger(now)
 	}
 	switch {
+	case !a.isDefinite():
+		l.findsEpoch(t, now)
+		return
 	case a.isBarred():
 		if !l.isBarred() {
 			l.barred = leaseBarred{moment: l.now(now), rights: l.changes}
@@ -191,6 +194,7 @@ func (l *lease) judgesRefusal(t *leaseTry, isLast bool, now time.Time) {
 	if l.isWishOpen() && (t.answer.handedBack || who == leaseTwin) {
 		l.word.returned = l.now(now)
 	}
+	l.word.foundNoOne = l.word.foundNoOne && !(isWish && who != leaseNobody)
 	switch {
 	case who == leaseNobody:
 		who = leaseHidden

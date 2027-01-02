@@ -10,19 +10,22 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/locksteps"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -54,7 +57,7 @@ var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the comment resolve route",
 		file:     "internal/dispatch/api/conversations/comment_actions.go",
-		function: "commentActionAs",
+		function: "commentActionUnderSchema",
 		ready:    readyCommentResolve,
 	},
 	{
@@ -71,7 +74,7 @@ var itemRowLockTable = []itemRowLockCase{
 	},
 	{
 		name:     "the mention reply route",
-		file:     "internal/dispatch/api/conversations/comment_delivery.go",
+		file:     "internal/dispatch/api/conversations/comment_delivery_reply.go",
 		function: "answerCommentDelivery",
 		ready:    readyCommentReply,
 	},
@@ -112,34 +115,40 @@ var itemRowLockTable = []itemRowLockCase{
 		ready:    readyApprovalHandBack,
 	},
 	{
-		name:     "the issue message route",
-		file:     "internal/dispatch/api/core/conversationkit/messages.go",
-		function: "PrepareStoredMessage",
-		ready:    readyIssueMessage,
-	},
-	{
 		name:     "the task workflow notice",
 		file:     "internal/dispatch/api/core/legionkit/task_dependent_notices.go",
 		function: "AppendTaskNoticeMessages",
 		ready:    readyTaskWorkflowNotice,
 	},
 	{
-		name:     "the issue message edit route",
-		file:     "internal/dispatch/api/conversations/message_corrections.go",
-		function: "editMessageAs",
-		ready:    readyMessageEdit,
+		name:     "the direct-post reply route",
+		file:     "internal/dispatch/api/core/conversationkit/comment_create.go",
+		function: "WriteComment",
+		ready:    readyDirectPostReply,
 	},
 	{
-		name:     "the session reply route",
-		file:     "internal/dispatch/api/conversations/message_delivery.go",
-		function: "insertSessionReply",
-		ready:    readySessionReply,
+		name:     "the direct-post answer route",
+		file:     "internal/dispatch/api/conversations/comment_delivery_reply.go",
+		function: "answerCommentDelivery",
+		ready:    readyDirectPostAnswer,
 	},
 	{
-		name:     "the anchor-block backfill",
-		file:     "internal/dispatch/docs/anchor_blocks.go",
-		function: "backfillAnchorBlock",
-		ready:    readyAnchorBlockBackfill,
+		name:     "the direct-post take route",
+		file:     "internal/dispatch/api/conversations/direct_post_take.go",
+		function: "takeCommentDeliveryLocked",
+		ready:    readyDirectPostTake,
+	},
+	{
+		name:     "the forms drain of a direct post",
+		file:     "internal/dispatch/refs/rebuild.go",
+		function: "ReindexOwed",
+		ready:    readyDirectPostFormsDrain,
+	},
+	{
+		name:     "the item-blocks drain of a direct post",
+		file:     "internal/dispatch/refs/item_blocks.go",
+		function: "IndexOwedItemBlocks",
+		ready:    readyDirectPostItemBlocksDrain,
 	},
 	{
 		name:     "the anchor artifact spelling fill",
@@ -168,6 +177,11 @@ var itemRowLockTable = []itemRowLockCase{
 // owner, makes that write while the writer under test is queued, and commits it before it lets
 // the lock go; what the writer does next says whether it read the row under the lock or before
 // it. Waiting proves the lock is taken; only this proves the lock is worth taking.
+//
+// A direct post has no owner (store.OwnerOf): every writer of its rows takes the post's row
+// instead (refs.LockCommentOwners, api's lockDirectPost), and the table's rows of a direct post
+// hold that row where the others hold an owner lock. A backend waiting for a row lock holds no
+// transaction id of its own until the lock is granted, so the second question reads the same.
 //
 // It holds the writers itemRowLockTable lists. Nothing finds a writer the table leaves out.
 func TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites(t *testing.T) {
@@ -289,7 +303,7 @@ func TestCurrentResolveAndLabelWritesTakeNoReadPhaseIssueRowLock(t *testing.T) {
 					&direct, &rowWait, &commentWritten); err != nil {
 					t.Fatalf("read %s's active wait before releasing its blocker: %v", name, err)
 				}
-				rig := testserver.StoreWriterRig{Database: fixture.Database}
+				rig := locksteps.StoreWriterRig{Database: fixture.Database}
 				held := rig.LocksHeld(t, t.Context(), write.Pid())
 				waits, err := storetest.LockWaitsOf(t.Context(), holder, write.Pid())
 				if err != nil {
@@ -614,26 +628,6 @@ func readyApprovalHandBack(t *testing.T) apitest.LockedItemWrite {
 		})
 }
 
-func readyIssueMessage(t *testing.T) apitest.LockedItemWrite {
-	t.Helper()
-	fixture := testserver.NewItemRowFixture(t, testserver.TestServerOptions{}, "Issue message", "A spec.\n")
-	const body = "The message the held lock delays."
-	return fixture.RouteWrite(t, "the message it inserts",
-		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPost,
-				"/api/v1/issues/"+fixture.IssueKey+"/messages", map[string]any{"body": body}, "alice")
-		},
-		func(t *testing.T, answer *httptest.ResponseRecorder) {
-			if answer.Code != http.StatusCreated {
-				t.Fatalf("create the message once the lock was released: status=%d body=%s",
-					answer.Code, answer.Body.String())
-			}
-			if stored := fixture.MessageBody(t, apitest.DecodeBody[model.Message](t, answer).ID); stored != body {
-				t.Fatalf("the message's stored body = %q, want %q", stored, body)
-			}
-		})
-}
-
 func readyTaskWorkflowNotice(t *testing.T) apitest.LockedItemWrite {
 	t.Helper()
 	fixture := testserver.NewItemRowFixture(t, testserver.TestServerOptions{}, "Task workflow notice", "A spec.\n")
@@ -645,7 +639,7 @@ func readyTaskWorkflowNotice(t *testing.T) apitest.LockedItemWrite {
 		Database: fixture.Database,
 		Owner:    store.IssueOwner(fixture.IssueKey),
 		Pid:      pid,
-		Writes:   "the issue's task notice message",
+		Writes:   "the issue's task notice",
 		Call: func() string {
 			appended, err = testserver.WriteTaskNoticeBatch(t.Context(), database, fixture.Deps.Events, &fixture.IssueKey,
 				graphstore.LatestEvent, []legionkit.TaskNoticeMessageForTest{*legionkit.NewTaskNoticeMessageForTest(core.TaskNoticeMessageFieldsForTest{Session: "s1", Body: body})})
@@ -655,128 +649,9 @@ func readyTaskWorkflowNotice(t *testing.T) apitest.LockedItemWrite {
 			if err != nil || len(appended) != 1 {
 				t.Fatalf("write the notice once the owner lock was released: %d events, %v", len(appended), err)
 			}
-			payload := appended[0].Payload.(model.MessageEventPayload)
-			if got := fixture.MessageBody(t, payload.ID); got != body {
+			payload := appended[0].Payload.(model.CommentEventPayload)
+			if got := fixture.CommentBody(t, payload.ID); got != body {
 				t.Fatalf("the task notice stored %q, want %q", got, body)
-			}
-		},
-	}
-}
-
-func readyMessageEdit(t *testing.T) apitest.LockedItemWrite {
-	t.Helper()
-	fixture := testserver.NewItemRowFixture(t, testserver.TestServerOptions{}, "Issue message edit", "A spec.\n")
-	message := apitest.CreateIssueMessage(t, fixture.Handler, fixture.IssueKey, map[string]any{"body": "The first wording."}, "alice")
-	const edited = "The wording the held lock delays."
-	return fixture.RouteWrite(t, "the message row it rewrites",
-		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPatch,
-				"/api/v1/messages/"+message.ID, map[string]any{"body": edited}, "alice")
-		},
-		func(t *testing.T, answer *httptest.ResponseRecorder) {
-			if answer.Code != http.StatusOK {
-				t.Fatalf("edit the message once the lock was released: status=%d body=%s",
-					answer.Code, answer.Body.String())
-			}
-			if stored := fixture.MessageBody(t, message.ID); stored != edited {
-				t.Fatalf("the message's stored body = %q, want %q", stored, edited)
-			}
-		})
-}
-
-func readySessionReply(t *testing.T) apitest.LockedItemWrite {
-	t.Helper()
-	return testserver.SessionReplyWrite(t,
-		func(t *testing.T, answer *httptest.ResponseRecorder, fixture testserver.ItemRowFixture, messageID string) {
-			if answer.Code != http.StatusCreated {
-				t.Fatalf("reply to the message once the lock was released: status=%d body=%s",
-					answer.Code, answer.Body.String())
-			}
-			var replies int
-			if err := fixture.Database.Pool.QueryRow(context.Background(),
-				`select count(*) from messages where in_reply_to = $1`, messageID).Scan(&replies); err != nil {
-				t.Fatalf("count the message's replies: %v", err)
-			}
-			if replies != 1 {
-				t.Fatalf("the message has %d replies, want the one the route answered with", replies)
-			}
-		}, nil)
-}
-
-const (
-	backfillAnchorQuote    = "Target passage"
-	backfillOtherMarkQuote = "Introduction"
-)
-
-func readyAnchorBlockBackfill(t *testing.T) apitest.LockedItemWrite {
-	t.Helper()
-	ctx := context.Background()
-	fixture := testserver.NewItemRowFixture(t, testserver.TestServerOptions{Settle: apitest.PastTheRun}, "Anchor block backfill", "Introduction.\n\nTarget passage.\n")
-	comment := apitest.CreateThreadComment(t, fixture.Handler, fixture.IssueKey, map[string]any{
-		"body":   "Please clarify this.",
-		"anchor": map[string]any{"artifact": "spec", "quote": backfillAnchorQuote},
-	}, "alice")
-	pinned := fixture.AnchorBlockID(t, comment.ID)
-	if pinned == "" {
-		t.Fatal("the anchored comment pinned no block, so the backfill would have nothing to write")
-	}
-	other := apitest.CreateThreadComment(t, fixture.Handler, fixture.IssueKey, map[string]any{
-		"body":   "And this passage.",
-		"anchor": map[string]any{"artifact": "spec", "quote": backfillOtherMarkQuote},
-	}, "alice")
-	var otherMarkID string
-	if err := fixture.Database.Pool.QueryRow(ctx,
-		`select anchor->>'mark_id' from comments where id = $1`, other.ID).Scan(&otherMarkID); err != nil {
-		t.Fatalf("read the mark id of the comment on the first passage: %v", err)
-	}
-	if _, err := fixture.Database.Pool.Exec(ctx,
-		`update comments set anchor = anchor - 'block_id' where id = $1`, comment.ID); err != nil {
-		t.Fatalf("unpin the comment's anchor block: %v", err)
-	}
-
-	service, pid := oneConnectionDocs(t, fixture.Deps)
-	var report docs.AnchorBlockBackfill
-	var backfillErr error
-	return apitest.LockedItemWrite{
-		Database: fixture.Database,
-		Owner:    store.IssueOwner(fixture.IssueKey),
-		Pid:      pid,
-		Writes:   "the comment anchor it pins",
-		Call: func() string {
-			report, backfillErr = service.BackfillAnchorBlocks(ctx)
-			return fmt.Sprintf("%+v with error %v", report, backfillErr)
-		},
-		Meanwhile: func(t *testing.T, holder pgx.Tx) {
-			if _, err := holder.Exec(ctx, `
-				update comments set anchor = jsonb_set(anchor, '{mark_id}', to_jsonb($2::text), true)
-				where id = $1
-			`, comment.ID, otherMarkID); err != nil {
-				t.Fatalf("switch the anchor to the other live mark while the backfill waits: %v", err)
-			}
-		},
-		Wrote: func(t *testing.T) {
-			if backfillErr != nil {
-				t.Fatalf("backfill the anchor blocks once the lock was released: %v", backfillErr)
-			}
-			if report.Comments != 1 {
-				t.Fatalf("the backfill pinned %+v, want the one comment this fixture unpinned", report)
-			}
-			switched := fixture.AnchorBlockID(t, other.ID)
-			if switched == "" {
-				t.Fatal("the comment on the first passage pinned no block, so the row cannot say which mark the backfill read")
-			}
-			if switched == pinned {
-				t.Fatalf("both marks of this row's document lie in block %s, so the row cannot "+
-					"tell the anchor the backfill read under the lock from the one it read before it",
-					switched)
-			}
-			if blockID := fixture.AnchorBlockID(t, comment.ID); blockID != switched {
-				t.Fatalf("the comment's block_id = %q, want %q, the block of the mark the anchor named "+
-					"when the backfill was let through: %q is the block of the mark it named before "+
-					"this test's holder switched it, so the backfill read the anchor before it took the "+
-					"row's owner lock and pinned the block of a mark the row no longer names. Take "+
-					"the owner's lock (refs.LockItemOwner) first and re-read the anchor under it "+
-					"(backfillAnchorBlock).", blockID, switched, pinned)
 			}
 		},
 	}
@@ -788,7 +663,7 @@ func readyAnchorArtifactSpellingFill(t *testing.T) apitest.LockedItemWrite {
 	fixture := testserver.NewItemRowFixture(t, testserver.TestServerOptions{Settle: apitest.PastTheRun}, "Anchor artifact spelling fill", "Introduction.\n\nTarget passage.\n")
 	created := apitest.DispatchRequest(t, fixture.Handler, http.MethodPost, "/api/v1/issues/"+fixture.IssueKey+"/asks", map[string]any{
 		"question": "Is this passage right?",
-		"anchor":   map[string]any{"artifact": "spec", "quote": backfillAnchorQuote},
+		"anchor":   map[string]any{"artifact": "spec", "quote": "Target passage"},
 	}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create the anchored ask: status=%d body=%s", created.Code, created.Body.String())
@@ -836,6 +711,137 @@ func readyAnchorArtifactSpellingFill(t *testing.T) apitest.LockedItemWrite {
 			}
 		},
 	}
+}
+
+func readyDirectPost(t *testing.T) (*testserver.DirectPostRig, string) {
+	t.Helper()
+	rig := testserver.NewDirectPostRig(t)
+	return rig, rig.Post(t, apitest.DirectSession, apitest.DirectText("The direct post the held row delays."))
+}
+
+func directPostRouteWrite(
+	t *testing.T,
+	rig *testserver.DirectPostRig,
+	post, writes string,
+	send func(handler http.Handler) *httptest.ResponseRecorder,
+	wrote func(t *testing.T, answer *httptest.ResponseRecorder),
+) apitest.LockedItemWrite {
+	t.Helper()
+	handler, pid := testserver.OneConnectionHandler(t, (*api.ServerDepsForTest(rig.Served)))
+	var answer *httptest.ResponseRecorder
+	return apitest.LockedItemWrite{
+		Database: rig.Database,
+		Post:     post,
+		Pid:      pid,
+		Writes:   writes,
+		Call: func() string {
+			answer = send(handler)
+			return fmt.Sprintf("status=%d body=%s", answer.Code, answer.Body.String())
+		},
+		Wrote: func(t *testing.T) { wrote(t, answer) },
+	}
+}
+
+func readyDirectPostReply(t *testing.T) apitest.LockedItemWrite {
+	t.Helper()
+	rig, post := readyDirectPost(t)
+	reply := apitest.DirectText("Alice's next post the held row delays.")
+	return directPostRouteWrite(t, rig, post, "the reply it adds to the post's conversation",
+		func(handler http.Handler) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/agents/"+apitest.DirectSession+"/comments",
+				map[string]any{"body": reply, "delivery": "steer", "reply_to": post}, "alice")
+		},
+		func(t *testing.T, answer *httptest.ResponseRecorder) {
+			if answer.Code != http.StatusCreated {
+				t.Fatalf("reply in the direct conversation once the post's row was released: status=%d body=%s",
+					answer.Code, answer.Body.String())
+			}
+		})
+}
+
+func readyDirectPostAnswer(t *testing.T) apitest.LockedItemWrite {
+	t.Helper()
+	rig, post := readyDirectPost(t)
+	return directPostRouteWrite(t, rig, post, "the answer it records on the post's attempt",
+		func(handler http.Handler) *httptest.ResponseRecorder {
+			return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+post+"/direct-replies",
+				apitest.SessionAnswer(apitest.DirectSession, apitest.DirectText("The session's answer the held row delays.")))
+		},
+		func(t *testing.T, answer *httptest.ResponseRecorder) {
+			if answer.Code != http.StatusCreated {
+				t.Fatalf("answer the direct post once its row was released: status=%d body=%s",
+					answer.Code, answer.Body.String())
+			}
+		})
+}
+
+func readyDirectPostTake(t *testing.T) apitest.LockedItemWrite {
+	t.Helper()
+	rig, post := readyDirectPost(t)
+	return directPostRouteWrite(t, rig, post, "the take it records on the post's attempt",
+		func(handler http.Handler) *httptest.ResponseRecorder {
+			return apitest.BearerRequest(t, handler, http.MethodPut, "/api/v2/comments/"+post+"/deliveries/1/state",
+				map[string]any{"state": "accepted", "actor": apitest.SessionActorOf(apitest.DirectSession)})
+		},
+		func(t *testing.T, answer *httptest.ResponseRecorder) {
+			if answer.Code != http.StatusOK {
+				t.Fatalf("take the direct post once its row was released: status=%d body=%s",
+					answer.Code, answer.Body.String())
+			}
+		})
+}
+
+func directPostDrain(t *testing.T, rig *testserver.DirectPostRig, post, writes string, drain func(ctx context.Context, pool *store.Pool) (bool, error)) apitest.LockedItemWrite {
+	t.Helper()
+	callStore, pid := testserver.OneConnectionStore(t, (*api.ServerDepsForTest(rig.Served)))
+	var wrote bool
+	var drainErr error
+	return apitest.LockedItemWrite{
+		Database: rig.Database,
+		Post:     post,
+		Pid:      pid,
+		Writes:   writes,
+		Call: func() string {
+			wrote, drainErr = drain(context.Background(), callStore.Pool)
+			return fmt.Sprintf("wrote %v, error %v", wrote, drainErr)
+		},
+		Wrote: func(t *testing.T) {
+			if drainErr != nil || !wrote {
+				t.Fatalf("the drain of the direct post once its row was released wrote %v, error %v; want it written", wrote, drainErr)
+			}
+		},
+	}
+}
+
+func readyDirectPostFormsDrain(t *testing.T) apitest.LockedItemWrite {
+	t.Helper()
+	rig, post := readyDirectPost(t)
+	var enqueuedAt time.Time
+	if err := rig.Database.Pool.QueryRow(context.Background(), `
+		insert into refs_forms_owed (kind, id) values ('comment', $1::uuid)
+		on conflict (kind, id) do update set enqueued_at = refs_forms_owed.enqueued_at
+		returning enqueued_at
+	`, post).Scan(&enqueuedAt); err != nil {
+		t.Fatalf("owe the direct post a forms pass: %v", err)
+	}
+	owed := refs.Owed{Queue: refs.RefsFormsOwed, Kind: "comment", ID: post, EnqueuedAt: enqueuedAt}
+	return directPostDrain(t, rig, post, "the post's index, whose forms row it settles",
+		func(ctx context.Context, pool *store.Pool) (bool, error) {
+			return refs.ReindexOwed(ctx, pool.Begin, owed, api.ServerDepsForTest(rig.Served).Origins)
+		})
+}
+
+func readyDirectPostItemBlocksDrain(t *testing.T) apitest.LockedItemWrite {
+	t.Helper()
+	rig, post := readyDirectPost(t)
+	if owed, err := rig.Database.Pool.Exec(context.Background(),
+		`update comment_block_state set owed_at = now() where comment_id = $1::uuid`, post); err != nil || owed.RowsAffected() != 1 {
+		t.Fatalf("owe the direct post a block index: %d rows, %v", owed.RowsAffected(), err)
+	}
+	return directPostDrain(t, rig, post, "the post's blocks and block state",
+		func(ctx context.Context, pool *store.Pool) (bool, error) {
+			return refs.IndexOwedItemBlocks(ctx, pool.Begin, refs.OwedItemBlock{Kind: refs.ItemComment, ID: post}, api.ServerDepsForTest(rig.Served).Origins)
+		})
 }
 
 func decodeApprovalAskID(t *testing.T, answer *httptest.ResponseRecorder) string {

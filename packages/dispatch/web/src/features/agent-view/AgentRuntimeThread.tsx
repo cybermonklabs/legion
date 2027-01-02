@@ -4,9 +4,8 @@ import {
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
 import type {
-  AgentConversationMessage,
-  AgentConversationRead,
   AgentStreamCommand,
+  AgentStreamSendState,
   MessageDeliveryMode,
 } from "@legion/contracts";
 import { completedShellOutput, shellCommandFrom } from "@legion/contracts/agent-stream";
@@ -19,9 +18,8 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { dispatchNow, subscribeDispatchClock } from "../../api/dispatch-clock";
-import type { Message } from "../../api/types";
+import type { AgentComment, AgentCommentRow } from "../../api/read-shapes";
 import {
   DISPATCH_TURN_PREFIX,
   dispatchId,
@@ -31,6 +29,7 @@ import {
 } from "../../lib/dispatch-turn-id";
 import { compareTimestamps } from "../../lib/timestamps";
 import { withdrawnFromSession } from "../agents/attempts";
+import { answeredId, rowPosts } from "../agents/exchange-delivery";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { isViewer } from "../refs/actor";
 import { postDeletion } from "../refs/post-marks";
@@ -44,6 +43,8 @@ import {
   type StreamMessage,
   type StreamPosition,
   toThreadMessages,
+  type UnreadSend,
+  unreadSends,
 } from "./conversation";
 import {
   type DispatchAuthor,
@@ -54,11 +55,10 @@ import {
 } from "./dispatch-marks";
 import { useFirstScreen } from "./first-screen";
 import { type LivePlace, useLiveViews } from "./live-views";
-import { sendStatusMarks, sendStatusTimes } from "./send-status";
+import { type SessionHeld, sendStatusMarks, sendStatusTimes } from "./send-status";
 import { type SendTake, sendTakes } from "./send-takes";
 import { acceptWindowEnd } from "./send-window";
 import { shellCommandContent } from "./shell-output-part";
-import { storedMessages } from "./stored-messages";
 import { RememberedSubagents } from "./subagent-memory";
 import type { LineHold } from "./use-live-follow";
 import {
@@ -75,14 +75,14 @@ import {
 } from "./use-send-rows";
 import type { AgentHistoryView, AgentStreamStatus, GapControl } from "./useAgentStream";
 
-function otherAuthor(message: Message, viewer: string | undefined): DispatchAuthor | undefined {
-  return isViewer(message.author, viewer)
+function otherAuthor(post: AgentComment, viewer: string | undefined): DispatchAuthor | undefined {
+  return isViewer(post.author, viewer)
     ? undefined
-    : { actor: message.author, issue: message.issue_key ?? undefined };
+    : { actor: post.author, issue: post.issue_key ?? undefined };
 }
 
-function correctionMarks(message: Message): DispatchMarks {
-  return { deleted: postDeletion(message) ?? undefined, edited: message.edited_at ?? undefined };
+function correctionMarks(post: AgentComment): DispatchMarks {
+  return { deleted: postDeletion(post) ?? undefined, edited: post.edited_at ?? undefined };
 }
 
 function localSendContent(
@@ -137,21 +137,18 @@ interface ShellEcho {
 }
 
 function collectStoredShellReports(
-  stored: readonly AgentConversationMessage[],
+  stored: readonly AgentComment[],
   storedById: ReconciledRows["storedById"],
   sessionId: string
 ): StoredShellReports {
   const byCommand = new Map<string, StoredShellReport>();
   const replies = new Set<string>();
   for (const reply of stored) {
-    if (
-      reply.author.kind !== "session" ||
-      reply.author.id !== sessionId ||
-      reply.in_reply_to === null
-    ) {
+    const answered = answeredId(reply);
+    if (reply.author.kind !== "session" || reply.author.id !== sessionId || answered === null) {
       continue;
     }
-    const command = storedById.get(reply.in_reply_to);
+    const command = storedById.get(answered);
     if (command?.author.kind !== "user") continue;
     const output = completedShellOutput(reply.body, command.body);
     if (output === undefined) continue;
@@ -225,7 +222,8 @@ function borrowStreamIds(
 function mergeTranscript(
   stream: readonly StreamMessage[],
   turns: ReadonlyMap<string, DispatchTurn>,
-  stored: readonly AgentConversationMessage[],
+  unread: ReadonlyMap<string, UnreadSend>,
+  stored: readonly AgentComment[],
   knownTakes: ReadonlyMap<string, SendTake>,
   previous: readonly TranscriptMessage[] | undefined,
   shellReports: StoredShellReports,
@@ -234,7 +232,10 @@ function mergeTranscript(
   viewer: string | undefined,
   windowClock: number | undefined,
   sessionListed: boolean | undefined,
-  rowsSince: number | undefined
+  sessionHeld: SessionHeld | undefined,
+  turnRunning: boolean,
+  rowsSince: number | undefined,
+  reportsSaved: boolean
 ) {
   const { byMessage, deferred, posted, slots, storedById } = rows;
   const timeline: TranscriptMessage[] = [];
@@ -245,6 +246,13 @@ function mergeTranscript(
   const holders = new Map<string, string>();
   const observedTakes = new Map<string, StreamPosition>();
   const carried = new Set<string>();
+  const unreadStates = new Map<string, AgentStreamSendState>();
+  for (const { id } of stream) {
+    const read = turns.get(id);
+    if (read !== undefined) unreadStates.delete(read.dispatchMessageId);
+    const send = unread.get(id);
+    if (send !== undefined) unreadStates.set(send.dispatchMessageId, send.state);
+  }
   let staleAt: number | undefined;
   const now = dispatchNow() ?? Date.now();
 
@@ -257,22 +265,29 @@ function mergeTranscript(
     return streamIds.has(id);
   }
 
-  function storedRowKey(source: Message): string {
+  function storedRowKey(source: AgentComment): string {
     const slot = byMessage.get(source.id);
     return slot === undefined ? dispatchId(source.id) : sendRowId(slot.rowKey);
   }
 
-  function addUser(message: TranscriptMessage, marks: DispatchMarks, source: Message): void {
+  function addUser(message: TranscriptMessage, marks: DispatchMarks, source: AgentComment): void {
     const withdrawn = withdrawnFromSession(source.deliveries, sessionId);
     const slot = byMessage.get(source.id);
-    const shown = !withdrawn && message.stream === undefined && !carried.has(source.id);
+    const state = unreadStates.get(source.id);
+    const shown =
+      !withdrawn &&
+      (state !== undefined || (message.stream === undefined && !carried.has(source.id)));
     const status = shown
       ? sendStatusMarks(source, {
+          held: sessionHeld,
           listed: sessionListed,
           now,
+          reportsSaved,
           rowsSince,
           sessionId,
+          state,
           storedById,
+          turnRunning,
           watched: slot !== undefined,
         })
       : {};
@@ -303,13 +318,13 @@ function mergeTranscript(
     );
   }
 
-  function storedTime(message: Message): string {
+  function storedTime(message: AgentComment): string {
     const report = shellReports.byCommand.get(message.id);
     if (report === undefined || byMessage.has(message.id)) return message.created_at;
     return priorRows?.drawn.get(dispatchId(message.id))?.storedAt ?? report.firstAt;
   }
 
-  function addStored(message: Message, stream?: StreamPosition): void {
+  function addStored(message: AgentComment, stream?: StreamPosition): void {
     const storedAt = storedTime(message);
     const id = dispatchId(message.id);
     const corrected = correctionMarks(message);
@@ -344,7 +359,9 @@ function mergeTranscript(
     // A take this tab saw before its frame left the replay places the stored copy where that take
     // frame did (`sendTakes`); native history brings the frame itself back.
     const observed =
-      first === undefined && stream === undefined ? knownTakes.get(message.id) : undefined;
+      first === undefined && stream === undefined && !unreadStates.has(message.id)
+        ? knownTakes.get(message.id)
+        : undefined;
     const content =
       outputs === undefined && echo === undefined
         ? [{ text: message.body, type: "text" as const }]
@@ -371,6 +388,11 @@ function mergeTranscript(
     );
   }
 
+  function storedMessage(id: string): AgentComment | undefined {
+    const slot = byMessage.get(id);
+    return storedById.get(id) ?? (slot?.kind === "posted" ? slot.message : undefined);
+  }
+
   const taken = new Set<string>();
   for (const frame of stream) {
     const waiting = deferred.get(frame.id);
@@ -382,6 +404,15 @@ function mergeTranscript(
       holders.set(frame.id, sendRowId(slot.rowKey));
       continue;
     }
+    const waits = unread.get(frame.id);
+    if (waits !== undefined) {
+      const source = storedMessage(waits.dispatchMessageId);
+      if (source !== undefined) {
+        holders.set(frame.id, storedRowKey(source));
+        continue;
+      }
+      if (unreadStates.get(waits.dispatchMessageId) !== waits.state) continue;
+    }
     const turn = turns.get(frame.id);
     const id = streamId(frame.id);
     const message = id === frame.id ? frame : { ...frame, id };
@@ -392,9 +423,7 @@ function mergeTranscript(
     }
     carried.add(turn.dispatchMessageId);
     const slot = byMessage.get(turn.dispatchMessageId);
-    const source =
-      storedById.get(turn.dispatchMessageId) ??
-      (slot?.kind === "posted" ? slot.message : undefined);
+    const source = storedMessage(turn.dispatchMessageId);
     const match = source === undefined ? undefined : matchTurnBody(turn, source.body);
     if (source === undefined || match === undefined) {
       timeline.push(message);
@@ -405,6 +434,7 @@ function mergeTranscript(
     const outputs = shellReports.byCommand.get(source.id)?.outputs;
     if (
       slot === undefined &&
+      turn.via !== "event" &&
       source.author.kind === "user" &&
       shellCommandFrom(source.body) !== undefined
     ) {
@@ -454,7 +484,7 @@ function mergeTranscript(
         : localSendContent(
             message.content,
             source.body,
-            turn.via === "card" || turn.text === source.body,
+            turn.via !== "turn" || turn.text === source.body,
             report
           );
     addUser(
@@ -493,7 +523,7 @@ function mergeTranscript(
     }
     if (row !== undefined) sends.set(row.message.id, row);
   }
-  return { holders, observedTakes, sends, staleAt, timeline };
+  return { holders, observedTakes, sends, staleAt, timeline, unreadStates };
 }
 
 export function keepMessage(message: ThreadMessageLike): ThreadMessageLike {
@@ -519,10 +549,12 @@ export function AgentRuntimeThread({
   placeholder,
   replayCount,
   replayedIds,
+  reportsSaved,
   resetKey,
   rowsSince,
   sendAgain,
   sendDisabled,
+  sessionHeld,
   sessionId,
   sessionListed,
   stop,
@@ -549,25 +581,29 @@ export function AgentRuntimeThread({
   placeholder: string;
   replayCount: number;
   replayedIds: ReadonlySet<string>;
+  reportsSaved: boolean;
   resetKey: string;
   rowsSince: number | undefined;
   sendAgain: SendAgainControl;
   sendDisabled: boolean;
+  sessionHeld: SessionHeld | undefined;
   sessionId: string;
   sessionListed: boolean | undefined;
   stop: StopPresentation;
-  stored: readonly AgentConversationRead[] | undefined;
+  stored: readonly AgentCommentRow[] | undefined;
   storedPending: boolean;
   streamStatus: AgentStreamStatus;
   viewer: string | undefined;
 }): ReactNode {
   const { messages: streamedMessages, rememberedSubagents, results } = conversation;
-  const storedRows = useMemo(() => (stored === undefined ? [] : storedMessages(stored)), [stored]);
+  const storedRows = useMemo(() => (stored ?? []).flatMap(rowPosts), [stored]);
   const stream = useMemo(
-    () => toThreadMessages({ messages: streamedMessages, results }),
-    [results, streamedMessages]
+    () => toThreadMessages({ messages: streamedMessages, results }, viewer),
+    [results, streamedMessages, viewer]
   );
   const turns = useMemo(() => dispatchTurns({ messages: streamedMessages }), [streamedMessages]);
+  const unread = useMemo(() => unreadSends({ messages: streamedMessages }), [streamedMessages]);
+  const turnRunning = streamStatus === "live" && conversation.turn?.running === true;
   const previous = useRef<SendRowsCommit | null>(null);
   const rows = useSendRows(previous, sends.pending, storedRows, turns, sessionId, viewer);
   const shellReports = useMemo(
@@ -581,6 +617,7 @@ export function AgentRuntimeThread({
       mergeTranscript(
         stream,
         turns,
+        unread,
         storedRows,
         takes.positions,
         previous.current?.transcript.messages,
@@ -590,18 +627,25 @@ export function AgentRuntimeThread({
         viewer,
         windowClock,
         sessionListed,
-        rowsSince
+        sessionHeld,
+        turnRunning,
+        rowsSince,
+        reportsSaved
       ),
     [
+      reportsSaved,
       rows,
       rowsSince,
+      sessionHeld,
       sessionId,
       sessionListed,
       shellReports,
       storedRows,
       stream,
       takes,
+      turnRunning,
       turns,
+      unread,
       viewer,
       windowClock,
     ]
@@ -638,8 +682,8 @@ export function AgentRuntimeThread({
   );
   useLayoutEffect(() => {
     previous.current = { rows, transcript };
-    takes.remember(merged.observedTakes);
-  }, [merged.observedTakes, rows, takes, transcript]);
+    takes.remember(merged.observedTakes, merged.unreadStates);
+  }, [merged.observedTakes, merged.unreadStates, rows, takes, transcript]);
   const { slots } = rows;
 
   const views = useLiveViews();

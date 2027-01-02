@@ -17,6 +17,7 @@ import {
   createRecordProjection,
   type DurableEffect,
   type DurableReceipt,
+  decodeHostRecord,
   type FoundRow,
   type HostRead,
   type HostRecord,
@@ -59,7 +60,15 @@ export type CardIdentity = HandledIdentity & {
   readonly endedSubagentMessages?: readonly HandledIdentity[];
 };
 
-type SessionManager = SessionContext["sessionManager"];
+export type JournalManager = Pick<
+  SessionContext["sessionManager"],
+  | "ensureOnDisk"
+  | "flushSyncThenConfirm"
+  | "getEntries"
+  | "getHeader"
+  | "getLeafId"
+  | "getSessionId"
+>;
 
 export interface StoredRow {
   readonly entry: object;
@@ -144,37 +153,46 @@ const field = (holder: unknown, key: string): unknown =>
   typeof holder === "object" && holder !== null ? Reflect.get(holder, key) : undefined;
 
 interface CardKeys {
-  readonly event?: string | undefined;
+  readonly events: readonly (string | undefined)[];
   readonly dedupe?: string | undefined;
   readonly publication?: string | undefined;
   readonly person?: string | undefined;
 }
 
-const keysOf = ({ event, dedupe, publication, person }: CardKeys): readonly string[] => [
-  ...(event === undefined ? [] : [`event:${event}`]),
+const keysOf = ({ events, dedupe, publication, person }: CardKeys): readonly string[] => [
+  ...events.flatMap((event) => (event === undefined ? [] : [`event:${event}`])),
   ...(dedupe === undefined ? [] : [`dedupe:${dedupe}`]),
   ...(publication === undefined ? [] : [`publication:${publication}`]),
   ...(person === undefined ? [] : [`person:${person}`]),
 ];
+
+const identityKeys = (identity: HandledIdentity): readonly string[] =>
+  keysOf({
+    events: [identity.eventId, ...(identity.moreEventIds ?? [])],
+    dedupe: identity.dedupeKey,
+    publication: identity.publicationDigest,
+    person: identity.person?.id,
+  });
+
+function moreEventIds(kept: unknown): readonly string[] {
+  const ids = field(kept, "moreEventIds");
+  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
+}
 
 function storedCardKeys(card: object): readonly string[] {
   const { details, cardEvent } = storedFacts(card);
   const kept: unknown = details?.envoyIdentity;
   return [
     ...keysOf({
-      event: stringField(kept, "eventId") ?? stringField(details, "event_id") ?? cardEvent,
+      events: [
+        stringField(kept, "eventId") ?? stringField(details, "event_id") ?? cardEvent,
+        ...moreEventIds(kept),
+      ],
       dedupe: stringField(kept, "dedupeKey") ?? stringField(details, "dedupe_key"),
       publication: stringField(kept, "publicationDigest"),
       person: stringField(field(kept, "person"), "id"),
     }),
-    ...endedSubagentMessages(kept).flatMap(({ eventId, dedupeKey, publicationDigest, person }) =>
-      keysOf({
-        event: eventId,
-        dedupe: dedupeKey,
-        publication: publicationDigest,
-        person: person?.id,
-      })
-    ),
+    ...endedSubagentMessages(kept).flatMap(identityKeys),
   ];
 }
 
@@ -203,6 +221,13 @@ interface TypedLine {
   readonly attempts: readonly HandledIdentity[];
   readonly owner: HandledIdentity | undefined;
 }
+
+const CARD_TAG_PREFIX = "envoy-card:";
+
+export const newCardTag = (): string => `${CARD_TAG_PREFIX}${crypto.randomUUID()}`;
+
+export const isCardTag = (tag: string | undefined): boolean =>
+  tag?.startsWith(CARD_TAG_PREFIX) === true;
 
 const tagHolder = (entry: object): unknown =>
   stringField(entry, "type") === "message" ? field(entry, "message") : entry;
@@ -290,7 +315,7 @@ interface WrittenBatch {
 
 export function createEntryRecords(
   host: RecordHost,
-  manager: SessionManager,
+  manager: JournalManager,
   slicing: RecordSlicing = PACED
 ): EntryRecords {
   const sessionId = manager.getSessionId();
@@ -388,8 +413,9 @@ export function createEntryRecords(
       return;
     }
     const holder = tagHolder(entry);
-    const hasTag = typeof holder === "object" && holder !== null && "tag" in holder;
+    const isTagged = typeof holder === "object" && holder !== null && "tag" in holder;
     const card = type === "custom_message" && customType === ENVOY_MESSAGE;
+    const hasTag = isTagged && !(card && isCardTag(storedTag(entry)));
     if (!hasTag && !card) return;
     const stored = { entry, row: entryRow(binding, entry, ordinal) };
     if (hasTag) into.tagged.push(stored);
@@ -527,13 +553,7 @@ export function createEntryRecords(
     );
 
   const cardRows = (into: Fold, identity: HandledIdentity): readonly ShownRow[] => {
-    const keys = keysOf({
-      event: identity.eventId,
-      dedupe: identity.dedupeKey,
-      publication: identity.publicationDigest,
-      person: identity.person?.id,
-    });
-    const cards = new Set(keys.flatMap((key) => into.cardsByKey.get(key) ?? []));
+    const cards = new Set(identityKeys(identity).flatMap((key) => into.cardsByKey.get(key) ?? []));
     return [...cards].flatMap((stored): ShownRow[] =>
       cardIdentities(binding.sessionId, stored.entry).map((shown) => ({ shown, stored }))
     );
@@ -812,6 +832,32 @@ export function createEntryRecords(
 
 function reasonOf(read: Exclude<HostRead<unknown>, { kind: "found" }>): string {
   return read.kind === "unavailable" ? read.reason : "the journal no longer lists the entry";
+}
+
+export interface SavedPosts {
+  readonly typed: readonly HandledIdentity[];
+  readonly stopped: readonly HandledIdentity[];
+}
+
+const STOP_ENDS: readonly unknown[] = ["withdrawn", "stop-not-known"];
+
+export function savedPosts(branch: readonly unknown[], sessionId: string): SavedPosts {
+  const typed: HandledIdentity[] = [];
+  const stopped: HandledIdentity[] = [];
+  for (const stored of branch.flatMap((entry) => hostRecordsFromEntry(entry) ?? [])) {
+    const isAttempt = field(stored, "kind") === "acceptance-attempt";
+    const outcome = field(field(stored, "payload"), "outcome");
+    if (!isAttempt && !STOP_ENDS.includes(field(outcome, "kind"))) continue;
+    const decoded = decodeHostRecord(stored);
+    const record = decoded.kind === "found" ? decoded.value.record : undefined;
+    if (record?.sessionId !== sessionId) continue;
+    if (record.kind === "completion") stopped.push(record.payload.identity);
+    else if (record.kind === "acceptance-attempt") {
+      const { identity, stoppedAt } = record.payload;
+      (stoppedAt === undefined ? typed : stopped).push(identity);
+    }
+  }
+  return { typed, stopped };
 }
 
 export function recordedCardTimes(entry: unknown): readonly (readonly [string, number])[] {

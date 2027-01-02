@@ -5,8 +5,10 @@ import { useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
 import { type DraftUpload, DraftUploadStatus } from "../artifacts/ArtifactUpload";
-import { useInHeldFoot } from "../ask-body/held-foot";
+import { THREAD_UNREAD_REFUSAL } from "../conversation/composer-words";
 import type { MentionField } from "../conversation/MentionField";
+import { useInHeldFoot } from "../threads/held-foot-context";
+import { ReadWaitLine, useCardReadHold, useReadWaitShown } from "../writes/read-hold";
 
 interface Answered<Name extends string> {
   readonly draft: string;
@@ -26,6 +28,7 @@ interface AskAnswerNotesProps {
   readonly mark: Readonly<Record<string, string>> | undefined;
   readonly reasons: readonly { readonly id: string; readonly words: string }[];
   readonly upload: ComponentProps<typeof DraftUploadStatus>["upload"];
+  readonly waitId: string;
 }
 
 export interface AskAnswerParts<Name extends string = string> {
@@ -39,7 +42,13 @@ const ON_PAGE = {
   reason: pageQuietText,
 } as const;
 
-export function AskAnswerNotes({ held, mark, reasons, upload }: AskAnswerNotesProps): ReactNode {
+export function AskAnswerNotes({
+  held,
+  mark,
+  reasons,
+  upload,
+  waitId,
+}: AskAnswerNotesProps): ReactNode {
   const tooltips = useTooltips();
   const tone = tooltips ? textMutedOnSurface : ON_PAGE.reason;
   const shown = held.words !== null && !held.below;
@@ -51,6 +60,7 @@ export function AskAnswerNotes({ held, mark, reasons, upload }: AskAnswerNotesPr
           {words}
         </p>
       ))}
+      <ReadWaitLine id={waitId} mark={mark} place="notes" />
       <div
         aria-atomic="true"
         aria-live="polite"
@@ -108,7 +118,10 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
 }): ReactNode {
   const uploading = upload.pending > 0;
   const below = !useInHeldFoot();
+  const readHeld = useCardReadHold();
+  const waitShown = useReadWaitShown();
   const reasonBase = useId();
+  const waitId = `${reasonBase}-wait`;
   const names = Object.keys(refusals) as Name[];
   const [answered, setAnswered] = useState<Answered<Name>>(() => ({ draft, names: new Set() }));
   const held =
@@ -125,13 +138,21 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
   };
   const reasonId = {} as Record<Name, string | undefined>;
   const refusedPress = {} as Record<Name, () => void>;
+  const press = (name: Name) => {
+    if (refusals[name] === THREAD_UNREAD_REFUSAL) readHeld();
+    else answer(name);
+  };
   const reasons: { id: string; words: string }[] = [];
   for (const name of names) {
     const id = `${reasonBase}-${name}`;
     const words = refusals[name];
-    reasonId[name] = shown.has(name) ? id : undefined;
-    refusedPress[name] = () => answer(name);
-    if (words !== null && shown.has(name)) reasons.push({ id, words });
+    refusedPress[name] = () => press(name);
+    if (words === THREAD_UNREAD_REFUSAL) {
+      reasonId[name] = waitShown ? waitId : undefined;
+    } else {
+      reasonId[name] = shown.has(name) ? id : undefined;
+      if (words !== null && shown.has(name)) reasons.push({ id, words });
+    }
   }
 
   return (
@@ -148,7 +169,7 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
                 },
           onKeyDown: (event) => {
             const sent = submitOnModifiedEnter(event, { disabled: uploading || readOnly });
-            if (sent && keySends !== undefined) answer(keySends);
+            if (sent && keySends !== undefined) press(keySends);
           },
           onPaste:
             uploadOwner === undefined
@@ -159,10 +180,11 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
           readOnly,
           start: "noteTwoByTouch",
         },
-        notes: { held: { below, words: heldPress }, mark: reasonMark, reasons, upload },
+        notes: { held: { below, words: heldPress }, mark: reasonMark, reasons, upload, waitId },
         reasonId,
         refusedPress,
       })}
+      <ReadWaitLine id={waitId} mark={reasonMark} place="below" />
       {below ? <HeldBelow words={heldPress} /> : null}
     </div>
   );

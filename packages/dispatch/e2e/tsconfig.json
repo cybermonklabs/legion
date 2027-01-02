@@ -3,10 +3,11 @@
   "compilerOptions": {
     "composite": true,
     "emitDeclarationOnly": true,
-    "rootDir": ".",
-    "outDir": "../.tsbuild/e2e"
+    "rootDir": "..",
+    "outDir": "../.tsbuild/e2e",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"]
   },
-  "include": ["**/*.ts", "**/*.tsx"],
+  "include": ["**/*.ts", "**/*.tsx", "../web/src/**/*.review.ts"],
   "references": [
     { "path": "../web/tsconfig.app.json" },
     { "path": "../web/tsconfig.test.json" },

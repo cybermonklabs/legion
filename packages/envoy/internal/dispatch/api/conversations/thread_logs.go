@@ -10,8 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -23,7 +23,7 @@ var threadLogLimitText = fmt.Sprintf("limit 1 to %d (default %d) and offset;", c
 type commentThreadsV2Query struct {
 	threadpage.LogQuery
 	Artifact string `query:"artifact"`
-	Person   string `query:"person" enum:"in"`
+	Person   string `query:"person" enum:"in,none"`
 }
 
 type commentThreadLogItemV2 struct {
@@ -55,14 +55,13 @@ func (s *Server) listIssueCommentThreadsV2(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	page.Person = query.Person
-	generation := s.ListAnswerGeneration()
 	seen := func(tx pgx.Tx) error {
 		_, err := access.SeenIssueV2(r.Context(), tx, r)
 		return err
 	}
 	basis, err := conversationkit.Of(s.Server).ReadCommentListBasis(r.Context(), core.IssueOwner(key))
 	if err == nil && !basis.OwnerHeld {
-		err = legionkit.Of(s.Server).InReadSnapshot(r.Context(), seen)
+		err = s.Deps.Store.Pool.InSnapshot(r.Context(), seen)
 	}
 	if err == nil {
 		err = page.RequireReached(threadpage.Selected{}, func(first threadpage.Page) (threadpage.Selected, error) {
@@ -75,10 +74,10 @@ func (s *Server) listIssueCommentThreadsV2(w http.ResponseWriter, r *http.Reques
 	}
 	trees := texttrees.Wanted(r)
 	etag := s.issueCommentsV2ETag(who, key, artifact, basis, commentThreadsPageText(page), trees)
-	conversationkit.Of(s.Server).AnswerCommentListV2(w, r, generation, commentThreadsV2Route, key, etag, basis, func() (any, error) {
+	conversationkit.Of(s.Server).AnswerCommentListV2(w, r, commentThreadsV2Route, key, etag, basis, func() (any, error) {
 		var selected threadpage.Selected
 		var comments []model.Comment
-		err := legionkit.Of(s.Server).InReadSnapshot(r.Context(), func(tx pgx.Tx) error {
+		err := s.Deps.Store.Pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
 			if err := seen(tx); err != nil {
 				return err
 			}
@@ -113,6 +112,7 @@ func commentThreadsPageText(page threadpage.Page) string {
 }
 
 func (s *Server) listIssueMessageThreadsV2(w http.ResponseWriter, r *http.Request) {
+	r = conversationkit.AsMessageRoute(r, true)
 	key := r.PathValue("key")
 	query := core.V2Query[messageThreadsV2Query](r)
 	page, err := query.Page()
@@ -123,7 +123,7 @@ func (s *Server) listIssueMessageThreadsV2(w http.ResponseWriter, r *http.Reques
 	page.Person = query.Person
 	var selected threadpage.Selected
 	var rows messageThreadRows
-	err = legionkit.Of(s.Server).InReadSnapshot(r.Context(), func(tx pgx.Tx) error {
+	err = s.Deps.Store.Pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
 		ctx, err := access.SeenIssueV2(r.Context(), tx, r)
 		if err != nil {
 			return err
@@ -150,5 +150,5 @@ func (s *Server) listIssueMessageThreadsV2(w http.ResponseWriter, r *http.Reques
 	for index, read := range reads {
 		items[index] = messageThreadLogItemV2{messageThreadV2: messageThreadOf(read), LastActivityAt: selected.Positions[index].Activity()}
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(items, selected.Total, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(items, selected.Total, query.PageQuery))
 }

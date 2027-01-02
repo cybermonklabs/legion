@@ -49,7 +49,7 @@ export {
   type QuoteAnchor,
   quoteAnchor,
 } from "./quote-anchor";
-export { activateQuoteTouch, documentQuoteRange } from "./quote-selection";
+export { activateOnTouch, documentQuoteRange } from "./quote-selection";
 export type {
   EditorReferences,
   OfferedReference,

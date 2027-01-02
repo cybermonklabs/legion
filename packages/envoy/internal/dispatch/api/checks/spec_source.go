@@ -10,9 +10,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type putSpecSourceInput struct {
@@ -64,7 +66,7 @@ func (s *Server) putSpecSourceFrom(w http.ResponseWriter, r *http.Request, input
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := pool.QueryRow(r.Context(), "select key from projects where key = $1", key).Scan(new(string)); err != nil {
+	if err := access.RequireProject(r.Context(), pool, key); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -76,11 +78,11 @@ func (s *Server) putSpecSourceFrom(w http.ResponseWriter, r *http.Request, input
 			return
 		}
 		if len(stored) == 1 && unchanged(stored[0], input) {
-			core.WriteJSON(w, http.StatusOK, stored[0])
+			routing.WriteJSON(w, http.StatusOK, stored[0])
 			return
 		}
 	}
-	if _, err := s.CheckSourceAccess(r.Context(), owner, name, input.Branch); err != nil {
+	if _, _, err := s.CheckSourceAccess(r, owner, name, input.Branch); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -117,7 +119,7 @@ func (s *Server) putSpecSourceFrom(w http.ResponseWriter, r *http.Request, input
 	}
 	s.Publish(r.Context(), event)
 	source.CreatedBy = core.VisibleActor(r.Context(), source.Project, source.CreatedBy)
-	core.WriteJSON(w, http.StatusOK, source)
+	routing.WriteJSON(w, http.StatusOK, source)
 }
 
 func querySpecSources(ctx context.Context, q core.Queryer, clause string, args ...any) ([]model.SpecSource, error) {
@@ -145,12 +147,12 @@ func (s *Server) listProjectSpecSources(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if len(sources) == 0 {
-		if err := pool.QueryRow(r.Context(), "select key from projects where key = $1", key).Scan(new(string)); err != nil {
+		if err := access.RequireProject(r.Context(), pool, key); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, sources)
+	routing.WriteJSON(w, http.StatusOK, sources)
 }
 
 func (s *Server) deleteSpecSource(w http.ResponseWriter, r *http.Request) {

@@ -15,12 +15,14 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestMergeBotTargetReportsRouteAnswersAnEmptyCommit(t *testing.T) {
@@ -30,6 +32,48 @@ func TestMergeBotTargetReportsRouteAnswersAnEmptyCommit(t *testing.T) {
 	batches, ok := answer["batches"].([]any)
 	if !ok || len(batches) != 0 {
 		t.Fatalf("reports for a commit with no build run = %#v; want an empty batches array", answer)
+	}
+}
+
+// TestTheTargetReportReadDoesNotMixOldAccessWithNewBatches: the read takes the batches before it
+// reads the caller's projects again. VAULT turns private, and a second accepted batch of its pull
+// request is stored, right after bob's projects are first read, as the router reads them for the
+// request before the handler: bob finds no test of either batch, as VAULT is private to him now,
+// and alice, VAULT's owner, reads the new batch.
+func TestTheTargetReportReadDoesNotMixOldAccessWithNewBatches(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	commits := storetest.NewCommitBetweenReads(access.Marker + "VisibleProjectsSQL")
+	reader, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: storetest.TracedStore(t, database, commits)})
+	writer, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
+	apitest.SeedPeople(t, database, "alice", "bob")
+	apitest.CreateTestProject(t, writer, "VAULT")
+	s := stageRankedForTargetReports(t, database, outsiderRank("VAULT-1"))
+	digest, items := targetReportMessages(t, s, 1, false, false)
+	var seq atomic.Uint64
+	apitest.ApplyCIEnvelopes(t, database.Pool, 1, &seq, items...)
+	recordAcceptedTargetRun(t, database, s, 1, digest)
+	target := "/api/v2/merge-bot/target-reports?repo=acme/widgets&commit=" + s.SHA
+	const secret = "pkg.Example.secret"
+	commits.Arm(func() {
+		apitest.SeedExec(t, database, "VAULT made private", `update projects set owner = 'alice', visibility = 'private' where key = 'VAULT'`)
+		sendTargetReportPush(t, database, s, 2, mergebot.PushRunsAgain)
+		later, parts := targetReportMessagesWithCases(t, s, 2, false, false, "FAILED", `[{"name":"`+secret+`","status":"FAILED"}]`)
+		apitest.ApplyCIEnvelopes(t, database.Pool, 1, &seq, parts...)
+		recordAcceptedTargetRun(t, database, s, 2, later)
+	})
+	response := apitest.DispatchRequest(t, reader, http.MethodGet, target, nil, "bob")
+	if !commits.Fired() {
+		t.Fatal("no change landed while the request read bob's projects")
+	}
+	if response.Code != http.StatusOK {
+		t.Fatalf("read as bob: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if body := response.Body.String(); strings.Contains(body, secret) || strings.Contains(body, "pkg.Example.ok") {
+		t.Errorf("bob reads a test of VAULT's batches after VAULT turned private: %s", body)
+	}
+	if owner := apitest.DispatchRequest(t, writer, http.MethodGet, target, nil, "alice"); owner.Code != http.StatusOK || !strings.Contains(owner.Body.String(), secret) {
+		t.Errorf("alice cannot read the new batch: status=%d body=%s", owner.Code, owner.Body.String())
 	}
 }
 
@@ -107,7 +151,7 @@ func targetReportMessagesWithCases(t *testing.T, s mergebot.Staging, push int, m
 
 func recordAcceptedTargetRun(t *testing.T, db *store.Store, s mergebot.Staging, push int, digest string) {
 	t.Helper()
-	event := mergebot.BuildEvent{Repo: s.Repo, Staging: s.ID, Push: push, Kind: mergebot.BuildResult, Result: "passed", Bound: true, TargetReportsDigest: digest}
+	event := mergebot.BuildEvent{Repo: s.Repo, Staging: s.ID, Push: push, Kind: mergebot.BuildResult, Result: "passed", TargetReportsDigest: digest}
 	if err := mergebotstore.New(db.Pool).AppendBuildEvent(t.Context(), event); err != nil {
 		t.Fatalf("record accepted build result: %v", err)
 	}
@@ -160,31 +204,6 @@ func TestMergeBotTargetReportsRouteServesAcceptedCIIntakeBatch(t *testing.T) {
 	unauthenticated := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/target-reports?"+query, nil, "")
 	if unauthenticated.Code != http.StatusUnauthorized {
 		t.Fatalf("anonymous reports response = %d; want 401", unauthenticated.Code)
-	}
-}
-
-func TestMergeBotLegacyTargetReportsAreReadableAndCannotProveACheck(t *testing.T) {
-	t.Parallel()
-	handler, db := testserver.NewTestHandlerWithStore(t)
-	s := stageForTargetReports(t, db)
-	digest, items := targetReportMessages(t, s, 1, false, false)
-	var seq atomic.Uint64
-	apitest.ApplyCIEnvelopes(t, db.Pool, 1, &seq, items...)
-	if err := mergebotstore.New(db.Pool).AppendBuildEvent(t.Context(), mergebot.BuildEvent{
-		Repo: s.Repo, Staging: s.ID, Push: 1, Kind: mergebot.BuildResult, Result: "passed", TargetReportsDigest: digest,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	query := "repo=acme/widgets&commit=" + s.SHA
-	if got := botDayJSON(t, handler, "target-reports", "alice", query)["batches"].([]any); len(got) != 1 {
-		t.Fatalf("historical reports = %v; want one batch", got)
-	}
-	if selected, passed := proveStagingTargetFixture(t, db, s, 1, targetReportFixtureLabel, ""); selected || passed {
-		t.Fatalf("the legacy batch gives selected=%t passed=%t; want neither", selected, passed)
-	}
-	recordAcceptedTargetRun(t, db, s, 1, digest)
-	if selected, passed := proveStagingTargetFixture(t, db, s, 1, targetReportFixtureLabel, ""); !selected || !passed {
-		t.Fatalf("the rebound batch gives selected=%t passed=%t; want both true", selected, passed)
 	}
 }
 

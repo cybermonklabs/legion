@@ -208,7 +208,7 @@ func (p *versionedPage) upload(on *Service) {
 		if err != nil {
 			return err
 		}
-		_, err = WriteDocumentText(ctx, on, p.artifactID, current+"\n"+added, storedOrderAgent, nil, false, nil)
+		_, err = WriteDocumentText(ctx, on, p.artifactID, current+"\n"+added, storedOrderAgent, nil, false, joinedDocumentToken(p.t, ctx, on, p.artifactID))
 		return err
 	}); err != nil {
 		p.t.Fatalf("upload the document: %v", err)
@@ -304,9 +304,10 @@ func TestAnUploadOfThePagesTextOverAnUnstoredEditDoesNotReadFromItsEdits(t *test
 	if err != nil {
 		t.Fatalf("read the page: %v", err)
 	}
+	shown := liveDocumentToken(t, service, artifactID)
 	before := savedVersion(t, service.store, artifactID)
 	if err := joinedWrite(service, func(ctx context.Context) error {
-		_, err := WriteDocumentText(ctx, service, artifactID, text, storedOrderAgent, nil, false, nil)
+		_, err := WriteDocumentText(ctx, service, artifactID, text, storedOrderAgent, nil, false, shown)
 		return err
 	}); err != nil {
 		t.Fatalf("upload the page's own text: %v", err)

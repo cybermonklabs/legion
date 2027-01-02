@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"slices"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
@@ -34,7 +36,7 @@ type PullRequestReview struct {
 	SubmittedAt      time.Time
 }
 
-// WindowFacts is a pull request's facts as ReadWindow answers them, at the head its head row
+// WindowFacts is a pull request's facts as readWindow answers them, at the head its head row
 // holds. HeadSHA is the head the row's draft flag was read at. Queued is the newest read of the
 // merge queue's answer, and QueueHead is the head the last queue read found it queued at, ""
 // where none did; a queue move no read has answered since, a failed queue read of a queued row, or
@@ -110,6 +112,7 @@ type WindowRepository struct {
 	ReviewsRead                  bool
 	Private                      bool
 	ReadAt                       time.Time
+	CompleteReadAt               *time.Time
 	GitHubReadinessCompleteAt    *time.Time
 }
 
@@ -194,15 +197,6 @@ func (e windowEnvelope) number() (int, error) {
 		return 0, fmt.Errorf("%w: window %s payload has no pull request number", errWindowMalformed, e.p["kind"])
 	}
 	return number, nil
-}
-
-func recordWindowEventFacts(ctx context.Context, tx pgx.Tx, source windowSource) (bool, error) {
-	e := windowEnvelope{repo: source.repo, p: source.p, fields: source.fields}
-	wrote, err := recordWindowFields(ctx, tx, e)
-	if err != nil {
-		return false, err
-	}
-	return wrote, invalidateWindowReadiness(ctx, tx, source)
 }
 
 func recordWindowFields(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool, error) {
@@ -346,8 +340,47 @@ func recordWindowPullRequestEvent(ctx context.Context, db windowDB, e windowEnve
 		if err != nil {
 			return false, err
 		}
+		repositoryCross := cross
+		if repositoryCross == nil && e.p["head_repo_deleted"] == "true" {
+			repositoryCross = new(true)
+		}
+		if tag.RowsAffected() > 0 && repositoryCross != nil {
+			if err := recordWindowRepositoryObservation(ctx, tx, e.repo, number, head, envelopePullIdentity(e.p),
+				eventAt, receivedAt(ctx), *repositoryCross); err != nil {
+				return false, err
+			}
+		}
 		return requested || tag.RowsAffected() > 0, nil
 	})
+}
+
+func recordWindowRepositoryObservation(ctx context.Context, tx pgx.Tx, repo string, number int, head string, ids pullIdentity, eventAt *time.Time, observed time.Time, cross bool) error {
+	if head == "" || ids.repositoryID <= 0 || ids.pullID <= 0 {
+		return nil
+	}
+	var stamp *time.Time
+	if !observed.IsZero() {
+		stamp = &observed
+	}
+	_, err := tx.Exec(ctx, `
+		with observation as materialized (select coalesce($7::timestamptz, clock_timestamp()) as received_at)
+		update pull_request_window_facts f
+		set verified_repository_head_sha = $3, verified_pull_repository_id = $4, verified_pull_request_id = $5,
+		    verified_repository_event_at = $6, verified_repository_received_at = observation.received_at,
+		    verified_cross_repository = $8
+		from observation where f.repo = $1 and f.number = $2
+		    and case when f.verified_cross_repository is not null
+		             and f.verified_cross_repository <> $8
+		             and (f.verified_repository_head_sha, f.verified_pull_repository_id,
+		                  f.verified_pull_request_id, f.verified_repository_event_at)
+		                 is not distinct from ($3, $4, $5, $6)
+		        then $8
+		        else f.verified_repository_received_at is null
+		          or (coalesce($6::timestamptz, '-infinity'), observation.received_at)
+		             > (coalesce(f.verified_repository_event_at, '-infinity'), f.verified_repository_received_at)
+		    end`,
+		repo, number, head, ids.repositoryID, ids.pullID, eventAt, stamp, cross)
+	return err
 }
 
 func recordWindowReview(ctx context.Context, db windowDB, e windowEnvelope) (bool, error) {
@@ -379,6 +412,11 @@ func recordWindowReview(ctx context.Context, db windowDB, e windowEnvelope) (boo
 				return false, err
 			}
 		}
+		var first *time.Time
+		if !dismissal {
+			first = &submitted
+		}
+		markWindowReviewSeen(ctx, tx, e.repo, number, first)
 		switch {
 		case action == "dismissed" && !keyed:
 			if _, err := tx.Exec(ctx, `
@@ -400,6 +438,38 @@ func recordWindowReview(ctx context.Context, db windowDB, e windowEnvelope) (boo
 		}
 		return true, nil
 	})
+}
+
+// markWindowReviewSeen marks, on a savepoint of its own, that Dispatch has seen a review of the pull
+// request, with submitted as its first review where no earlier review is known; a nil submitted, that
+// of a dismissal, leaves the first review as it is. Only the timeline reads the mark, so a failure to
+// write it is logged and the review it came with stays.
+func markWindowReviewSeen(ctx context.Context, tx pgx.Tx, repo string, number int, submitted *time.Time) {
+	err := func() error {
+		mark, err := tx.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		if _, err := mark.Exec(ctx, `
+			update pull_request_window_facts f
+			set review_seen = true,
+				first_review_at = case
+					when f.first_review_at is not null then least(f.first_review_at, $3)
+					when not f.review_seen and not exists (
+						select 1 from pull_request_reviews r where r.repo = any(array[$1, lower($1)]) and r.number = $2
+					) and not exists (
+						select 1 from pull_request_window_facts o where o.repo = any(array[$1, lower($1)]) and o.number = $2
+							and o.repo <> f.repo and (o.review_seen or o.first_review_at is not null)
+					) then $3
+				end
+			where f.repo = $1 and f.number = $2`, repo, number, submitted); err != nil {
+			return errors.Join(err, mark.Rollback(ctx))
+		}
+		return mark.Commit(ctx)
+	}()
+	if err != nil {
+		slog.WarnContext(ctx, "dispatch: merge window: mark a reported review", "repo", repo, "number", number, "error", err)
+	}
 }
 
 func recordWindowMergeGroup(ctx context.Context, db windowDB, e windowEnvelope) (bool, error) {
@@ -436,8 +506,8 @@ func recordWindowPush(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool, e
 	ref, before, after := e.p["ref"], e.p["before"], e.p["after"]
 	var invalidated bool
 	var invalidationErr error
-	if branch, moved := windowPushMovesBase(e.p); moved {
-		invalidated, invalidationErr = markWindowBaseForcePush(ctx, tx, e.repo, branch, envelopeTime(e.p["pushed_at"]), windowPushMoveUncertain(e.p))
+	if branch, moved, uncertain := windowPushMovesBase(e.p); moved {
+		invalidated, invalidationErr = markWindowBaseForcePush(ctx, tx, e.repo, branch, windowPushTime(e.p["pushed_at"], receivedAt(ctx)), uncertain, false)
 		if invalidationErr != nil {
 			invalidationErr = fmt.Errorf("%w: %s %s: %w", errWindowBasePushNotRecorded, e.repo, ref, invalidationErr)
 		}
@@ -456,16 +526,37 @@ func recordWindowPush(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool, e
 	return invalidated || tag.RowsAffected() > 0, errors.Join(invalidationErr, err)
 }
 
-func windowPushMovesBase(p map[string]string) (string, bool) {
-	before, after, forced := p["before"], p["after"], p[contracts.GithubPushForcedField]
-	moved := forced == "true" || commitid.Zero(before) || commitid.Zero(after) ||
-		(forced == "" && before != "" && before != after)
+func windowPushMovesBase(p map[string]string) (branch string, moved, uncertain bool) {
+	before, after, forced := p["before"], p["after"], windowPushForced(p)
+	created, deleted := commitid.Zero(before), commitid.Zero(after)
+	uncertain = forced == "" && !created && !deleted && before != "" && before != after
 	branch, isBranch := strings.CutPrefix(p["ref"], "refs/heads/")
-	return branch, isBranch && branch != "" && moved
+	moved = isBranch && branch != "" && (forced == "true" || created || deleted || uncertain)
+	return branch, moved, moved && uncertain
 }
 
-func windowPushMoveUncertain(p map[string]string) bool {
-	return p[contracts.GithubPushForcedField] == "" && !commitid.Zero(p["before"]) && !commitid.Zero(p["after"])
+func windowPushForced(p map[string]string) string {
+	switch forced := p[contracts.GithubPushForcedField]; forced {
+	case "true", "false":
+		return forced
+	default:
+		return ""
+	}
+}
+
+func windowPushTime(value string, received time.Time) *time.Time {
+	at := envelopeTime(value)
+	if at == nil || !at.After(time.Unix(0, 0)) || at.After(received.Add(envelopeClockLead)) {
+		return nil
+	}
+	return at
+}
+
+const windowLastRewriteOf = `case when not p.uncertain and p.invalidated_at > coalesce(p.bootstrap_at, '-infinity')
+	then p.invalidated_at else p.rewritten_at end`
+
+func windowLastRewrite(row string) string {
+	return strings.ReplaceAll(windowLastRewriteOf, "p.", row+".")
 }
 
 func lockWindowBase(ctx context.Context, q advisorystore.Execer, repo string) error {
@@ -473,11 +564,11 @@ func lockWindowBase(ctx context.Context, q advisorystore.Execer, repo string) er
 	return err
 }
 
-func markWindowBaseForcePush(ctx context.Context, tx pgx.Tx, repo, branch string, pushedAt *time.Time, uncertain bool) (bool, error) {
+func markWindowBaseForcePush(ctx context.Context, tx pgx.Tx, repo, branch string, pushedAt *time.Time, uncertain, older bool) (bool, error) {
 	if err := lockWindowBase(ctx, tx, repo); err != nil {
 		return false, err
 	}
-	const fresh = `($3::timestamptz is null or excluded.pushed_at >= kept.pushed_at)`
+	const fresh = `(not $6::boolean and ($3::timestamptz is null or excluded.pushed_at >= kept.pushed_at))`
 	var wrote bool
 	err := appliedOnce(ctx, tx, "merge_window_base_force_push", func(q dbWriter) error {
 		err := q.QueryRow(ctx, `
@@ -488,20 +579,17 @@ func markWindowBaseForcePush(ctx context.Context, tx pgx.Tx, repo, branch string
 			set pushed_at = greatest(kept.pushed_at, excluded.pushed_at),
 				invalidated_at = case when `+fresh+` then greatest(kept.invalidated_at, excluded.invalidated_at) else kept.invalidated_at end,
 				uncertain = case when `+fresh+` then excluded.uncertain else kept.uncertain end,
-				rewritten_at = case when not `+fresh+` then greatest(kept.rewritten_at, least(kept.invalidated_at, excluded.pushed_at))
+				rewritten_at = case when not `+fresh+` then greatest(`+windowLastRewrite("kept")+`, least(kept.invalidated_at, excluded.pushed_at))
 					when not excluded.uncertain then greatest(kept.invalidated_at, excluded.invalidated_at)
-					when kept.uncertain or kept.invalidated_at <= kept.bootstrap_at then kept.rewritten_at
-					else kept.invalidated_at end
-			where `+fresh+` or not excluded.uncertain
+					else `+windowLastRewrite("kept")+` end
+			where `+fresh+` or (kept.uncertain and not excluded.uncertain)
 			returning repo, base_ref
 		)
 		select true, case when exists (
 			select from pull_request_heads h where lower(h.repo) = lower(m.repo)
 				and h.state = 'open' and h.base_ref = m.base_ref
-		) or exists (
-			select from pull_request_window_files f where f.repo = m.repo and f.base_ref = m.base_ref
 		) then pg_notify($5, '') end from marked m`,
-			repo, branch, pushedAt, uncertain, mergewindow.MergeWindowChannel).Scan(&wrote, nil)
+			repo, branch, pushedAt, uncertain, mergewindow.MergeWindowChannel, older).Scan(&wrote, nil)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -527,14 +615,6 @@ func windowReviewer(login string) string {
 	return strings.TrimSuffix(login, "[bot]")
 }
 
-// ReadWindow reads stored facts for the window without deriving eligibility, with the open merge
-// groups and the CI serving mode (WindowRead.EventCIEvidence). CI evidence is looked up by
-// repository, pull request and head. The selected raw projection is materialized before its
-// freshness check so malformed historical or unselected payloads cannot fail a current head's read.
-func ReadWindow(ctx context.Context, q store.Queryer, repo string) (WindowRead, error) {
-	return readWindow(ctx, q, windowPullRequests, repo, false)
-}
-
 // ReadWindowRepository answers repo's row of merge_window_repositories, nil where no read recorded
 // one.
 func ReadWindowRepository(ctx context.Context, q store.Queryer, repo string) (*WindowRepository, error) {
@@ -543,12 +623,13 @@ func ReadWindowRepository(ctx context.Context, q store.Queryer, repo string) (*W
 	err := q.QueryRow(ctx, `
 		select repo, default_branch, base_sha, required_checks, read_at, required_check_apps, merge_queue,
 			required_approving_review_count, require_code_owner_review, require_last_push_approval, required_review_thread_resolution,
-			required_reviewers, reviews_read, coalesce(private, false), github_readiness_complete_at
+			required_reviewers, reviews_read, coalesce(private, false), complete_read_at, github_readiness_complete_at
 		from merge_window_repositories where repo = $1`, strings.ToLower(repo)).
 		Scan(&repository.Repo, &repository.DefaultBranch, &repository.BaseSHA, &repository.RequiredChecks, &repository.ReadAt,
 			&repository.Rules.CheckApps, &mergeQueue,
 			&repository.Reviews.Approvals, &repository.Reviews.CodeOwners, &repository.Reviews.LastPushApproval, &repository.Reviews.ThreadResolution,
-			&repository.Reviews.RequiredReviewers, &repository.ReviewsRead, &repository.Private, &repository.GitHubReadinessCompleteAt)
+			&repository.Reviews.RequiredReviewers, &repository.ReviewsRead, &repository.Private,
+			&repository.CompleteReadAt, &repository.GitHubReadinessCompleteAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -718,6 +799,13 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 	})
 }
 
+// windowPullRequestsQuery reads the open pull requests of $1 as WindowPullRequest holds them. It
+// takes a pull request's issue as not read (LinkReadOwed) while a read is owed it
+// (pull_request_link_reads), and while its issue is a credit only the project hold gave that a
+// public check of $1 would hide (hiddenCredit): once the issue's project turns private, the check
+// shows no such issue before the repository's next read owes the pull request its read
+// (hiddenCreditReadsOwed), where it would show the words of an issue of a private project, not
+// those of a key that names no issue (INFRA-6481).
 func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 	claim := `null::text, false`
 	if claims {
@@ -725,8 +813,17 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 				where k.repo = h.repo and k.number = h.number and k.body_issue_key <> '')`
 	}
 	return `
+		with recursive subjects as (
+			select distinct issue_key as key from pull_request_heads
+			where lower(repo) = lower($1) and state = 'open' and issue_key is not null
+		), ` + refs.IssueRepoTerms + `, hidden as (
+			select h.number from pull_request_heads h
+				join issues i on i.key = h.issue_key ` + refs.IssueRepoJoin + `
+			where lower(h.repo) = lower($1) and h.state = 'open' and ` + hiddenCredit("h.repo", windowHeldID) + `
+		)
 		select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.state, h.issue_key, h.attribution_source, h.title, h.url,
-			h.checked_at, exists (select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number),
+			h.checked_at, exists (select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number)
+				or h.number in (select number from hidden),
 			f.head_sha, f.draft, coalesce(f.queued, false), coalesce(f.queue_head, ''),
 			f.queue_request is not null or coalesce(f.queued and f.queue_head <> h.head_sha, false),
 			coalesce(f.queued and f.queue_head = h.head_sha and f.queue_request is null
@@ -742,7 +839,8 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 			f.labels,
 			case when f.github_readiness->>'head' = h.head_sha and f.github_readiness->>'base_ref' = h.base_ref
 				then f.github_readiness end,
-			coalesce(w.default_branch = h.base_ref and f.github_readiness->>'base' is distinct from w.base_sha
+			coalesce(w.default_branch = h.base_ref and (f.github_readiness->>'base' is distinct from w.base_sha
+					or f.github_readiness->>'base_behind_read' = 'true')
 				and not exists (select from (` + windowReadinessLandingMembers + `) l
 					where l.number = h.number and l.head = h.head_sha), false)
 		from pull_request_heads h

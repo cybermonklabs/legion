@@ -6,3 +6,5 @@ package issues
 // names has a package of its own.
 
 var IssueSubjectsForTest = issueSubjects
+
+var SessionsWithLiveReplayForTest = (*Server).sessionsWithLiveReplay

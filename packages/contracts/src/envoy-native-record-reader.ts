@@ -167,6 +167,12 @@ export class RecordReader {
     return value;
   }
 
+  flag(key: string): boolean {
+    if (!this.has(key)) return false;
+    if (!this.boolean(key)) this.fail(`${key} is false, which its absence says`);
+    return true;
+  }
+
   time(key: string): string {
     return this.matching(
       key,

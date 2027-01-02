@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -11,6 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// ConnRequester is bustest.ConnRequester for the tests of this package, which bustest imports.
+type ConnRequester struct{ Conn *nats.Conn }
+
+func (r ConnRequester) Request(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+	return RequestConfirmedMsgOnConn(ctx, r.Conn, msg)
+}
 
 func TestASelectionStoreRequestOnAConnectionNoClientOwnsEndsAtTheDrop(t *testing.T) {
 	t.Parallel()

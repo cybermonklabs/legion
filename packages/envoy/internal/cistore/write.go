@@ -141,7 +141,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			}
 		}
 		kept := s.written.keep(key, rev, buf, written, s.verdictApp)
-		s.beforeSwap(key)
+		s.testHooks.beforeSwap(key)
 		sent := ctx.Err() == nil
 		var revision uint64
 		revision, err = kvCall(ctx, s.logger, rewatched, func() (uint64, error) {
@@ -180,13 +180,11 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 func (s *Store) storedState(key string, entry nats.KeyValueEntry, rev uint64, stored func() (State, error)) (State, recordEvidence, error) {
 	if rev != 0 {
 		if st, evidence, held := s.written.take(key, rev, entry.Value()); held {
-			if checkWritten != nil {
-				checkWritten(key, st, func() (any, error) { return stored() })
-				checkWritten(key, evidence, func() (any, error) {
-					decoded, err := stored()
-					return s.evidenceOf(decoded), err
-				})
-			}
+			checkTaken(key, st, func() (any, error) { return stored() })
+			checkTaken(key, evidence, func() (any, error) {
+				decoded, err := stored()
+				return s.evidenceOf(decoded), err
+			})
 			return st, evidence, nil
 		}
 	}

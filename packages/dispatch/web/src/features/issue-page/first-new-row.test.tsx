@@ -14,11 +14,13 @@ import { DASHBOARD_WORDS } from "./page-words";
 import { ShowNext } from "./ShowNext";
 
 function Pages({
+  held = false,
   links = true,
   pages,
   read,
   takesFocus,
 }: {
+  readonly held?: boolean;
   readonly links?: boolean;
   readonly pages: readonly (readonly string[])[];
   readonly read?: Promise<void>;
@@ -37,6 +39,7 @@ function Pages({
     onShow: () => {
       if (read === undefined) return next();
       setReading(true);
+      if (held) setShown((before) => before + 1);
       void read.then(next);
     },
     rows,
@@ -103,6 +106,20 @@ test("the button keeps the focus while the last rows are read, and gives it to t
   await afterFrameAndTasks();
   expect(more.isConnected).toBe(false);
   expect(screen.getByRole("link", { name: "Three" })).toHaveFocus();
+});
+
+test("rows already held that a press draws while the last page is read count as new, so the focus goes to the first of them", async () => {
+  const answer = Promise.withResolvers<void>();
+  const page = (from: number, to: number) =>
+    Array.from({ length: to - from + 1 }, (_, index) => `Row ${from + index}`);
+  render(<Pages held pages={[page(1, 20), page(21, 35), page(36, 40)]} read={answer.promise} />);
+  const more = await pressMore();
+  expect(screen.getByTestId("Row 35")).toBeTruthy();
+  expect(more).toHaveFocus();
+  await act(async () => answer.resolve());
+  await afterFrameAndTasks();
+  expect(more.isConnected).toBe(false);
+  expect(screen.getByRole("link", { name: "Row 21" })).toHaveFocus();
 });
 
 test("a first new row that holds no link takes the focus itself", async () => {

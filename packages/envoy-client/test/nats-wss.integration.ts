@@ -24,7 +24,8 @@ const tlsConfig = join(work, "tls.conf");
 const client = join(import.meta.dir, "nats-wss-client.ts");
 const user = nkeys.createUser();
 const seed = new TextDecoder().decode(user.getSeed());
-const natsBin = process.env.NATS_SERVER_BIN ?? process.env.TESTNATS_SERVER_2_15_4 ?? "nats-server";
+const natsBin =
+  process.env["NATS_SERVER_BIN"] ?? process.env["TESTNATS_SERVER_2_15_4"] ?? "nats-server";
 let server: Subprocess | undefined;
 let tcpUrl = "";
 let wssUrl = "";
@@ -53,16 +54,16 @@ async function probe(
     NATS_TEST_SEED: settings.credential ?? seed,
     NATS_TEST_RECONNECT: settings.reconnect === true ? "1" : "0",
   };
-  if (settings.secondUrl !== undefined) env.NATS_TEST_URL2 = settings.secondUrl;
-  else delete env.NATS_TEST_URL2;
-  delete env.NATS_TEST_ADVERTISEMENT;
-  delete env.NATS_TEST_SERVER_RESTART;
-  delete env.NATS_TEST_DISCOVERY_CONTROL;
-  delete env.NATS_TEST_DISCOVERY;
-  if (settings.insecureEnvironment === true) env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
-  else delete env.NODE_TLS_REJECT_UNAUTHORIZED;
-  if (settings.trusted !== false) env.NODE_EXTRA_CA_CERTS = settings.caFile ?? cert;
-  else delete env.NODE_EXTRA_CA_CERTS;
+  if (settings.secondUrl !== undefined) env["NATS_TEST_URL2"] = settings.secondUrl;
+  else delete env["NATS_TEST_URL2"];
+  delete env["NATS_TEST_ADVERTISEMENT"];
+  delete env["NATS_TEST_SERVER_RESTART"];
+  delete env["NATS_TEST_DISCOVERY_CONTROL"];
+  delete env["NATS_TEST_DISCOVERY"];
+  if (settings.insecureEnvironment === true) env["NODE_TLS_REJECT_UNAUTHORIZED"] = "0";
+  else delete env["NODE_TLS_REJECT_UNAUTHORIZED"];
+  if (settings.trusted !== false) env["NODE_EXTRA_CA_CERTS"] = settings.caFile ?? cert;
+  else delete env["NODE_EXTRA_CA_CERTS"];
   const child = Bun.spawn([process.execPath, client], { env, stdout: "pipe", stderr: "pipe" });
   const timer = setTimeout(() => child.kill("SIGKILL"), settings.limitMs ?? 12_000);
   try {
@@ -94,9 +95,9 @@ async function probeHost(host: "pi" | "claude", url: string): Promise<void> {
     NATS_TEST_URL: url,
     NODE_EXTRA_CA_CERTS: cert,
   };
-  delete env.NATS_AUTH;
-  delete env.NATS_NKEY_SEED_FILE;
-  delete env.NODE_TLS_REJECT_UNAUTHORIZED;
+  delete env["NATS_AUTH"];
+  delete env["NATS_NKEY_SEED_FILE"];
+  delete env["NODE_TLS_REJECT_UNAUTHORIZED"];
   const args =
     host === "pi"
       ? [
@@ -206,7 +207,7 @@ async function startDiscoverySession(
     NATS_TEST_ADVERTISEMENT: advertised,
     NATS_TEST_DISCOVERY: discovery ? "1" : "0",
   };
-  delete env.NATS_TEST_URL2;
+  delete env["NATS_TEST_URL2"];
   const fd = openSync(logPath, "w");
   let session: Subprocess;
   try {

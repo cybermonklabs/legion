@@ -1031,13 +1031,23 @@ func (s *testerMainFailureStore) IntendPush(ctx context.Context, repo string, id
 
 func testerBuildStaging(t *testing.T) (*stagingRig, *landingGitHub, *testerMainFailureStore, func(mergebot.Staging, *mergebot.FailedTargetsFile)) {
 	t.Helper()
-	return testerBuildStagingWith(t)
+	return testerBuildStagingOn(t, newStagingRig(t))
 }
 
 func testerBuildStagingWith(t *testing.T, builds ...string) (*stagingRig, *landingGitHub, *testerMainFailureStore, func(mergebot.Staging, *mergebot.FailedTargetsFile)) {
 	t.Helper()
-	r := newStagingRig(t)
-	g := wireLandingGitHub(r)
+	return testerBuildStagingBuilds(t, newStagingRig(t), builds)
+}
+
+// testerBuildStagingOn wires r, whose group may hold the stacks given, to land by the build tester.
+func testerBuildStagingOn(t *testing.T, r *stagingRig, stacks ...[]int) (*stagingRig, *landingGitHub, *testerMainFailureStore, func(mergebot.Staging, *mergebot.FailedTargetsFile)) {
+	t.Helper()
+	return testerBuildStagingBuilds(t, r, nil, stacks...)
+}
+
+func testerBuildStagingBuilds(t *testing.T, r *stagingRig, builds []string, stacks ...[]int) (*stagingRig, *landingGitHub, *testerMainFailureStore, func(mergebot.Staging, *mergebot.FailedTargetsFile)) {
+	t.Helper()
+	g := wireLandingGitHub(r, stacks...)
 	records := &testerMainFailureStore{Store: r.s, targetReports: map[string]json.RawMessage{}}
 	r.b.Stagings = records
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
@@ -1094,7 +1104,7 @@ func recordTesterBuildBaseOn(t *testing.T, r *stagingRig, file *mergebot.FailedT
 		t.Fatal(err)
 	}
 	result := intent
-	result.Kind, result.Result, result.Bound = mergebot.BuildResult, "failed", true
+	result.Kind, result.Result = mergebot.BuildResult, "failed"
 	result.FailedParts = []mergebot.BuildFailedPart{{Job: "base-p2", File: file}}
 	if err := r.s.AppendBuildEvent(t.Context(), result); err != nil {
 		t.Fatal(err)

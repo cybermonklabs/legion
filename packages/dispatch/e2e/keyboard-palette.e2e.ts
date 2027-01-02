@@ -103,6 +103,29 @@ test("the palette lists the issue page's actions, guarded like their buttons, an
   }
 });
 
+test("a press on a heading of the Search list leaves the cursor in the field", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Press on a heading" });
+  const context = await asUser(browser, "alice");
+
+  try {
+    const page = await context.newPage();
+    await openIssue(page, issue.key, "Press on a heading");
+    await page.keyboard.press(`${await modKey(page)}+k`);
+    const dialog = page.getByRole("dialog", { name: "Search" });
+    const input = dialog.getByRole("combobox", { name: "Search" });
+    await expect(input).toBeFocused();
+    await dialog.getByText("Actions", { exact: true }).click();
+    await expect(input).toBeFocused();
+    await page.keyboard.type("close");
+    await expect(input).toHaveValue("close");
+  } finally {
+    await context.close();
+  }
+});
+
 test("stop-word searches show empty results without Retry", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Stop word search" });

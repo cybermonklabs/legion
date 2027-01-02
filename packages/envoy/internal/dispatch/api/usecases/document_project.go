@@ -12,22 +12,29 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func documentRowOf(route core.ApiRoute) core.ProjectPathForAPI {
+func documentRowOf(route core.ApiRoute) routing.ProjectPath {
 	if route.IDs != nil && route.IDs.Kind == "artifact" || apiaccess.HoldsSegments(route.RowAddress().Pattern, "/artifacts/{id}") {
-		return core.ProjectPathArtifactForAPI
+		return routing.ProjectPathArtifact
 	}
-	return core.ProjectPathNoneForAPI
+	return routing.ProjectPathNone
 }
 
-// WithinSeenDocument holds a route the sight gate admits every full member to while no statement
+func HoldsHiddenDocuments(route core.ApiRoute) bool {
+	return (route.Sight == routing.SightUntilPrivate || route.Sight == routing.SightOpenOnly) && documentRowOf(route) != routing.ProjectPathNone
+}
+
 func (s *Server) WithinSeenDocument(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	of := documentRowOf(route)
-	if route.Sight != core.SightUntilPrivateForAPI && route.Sight != core.SightOpenOnlyForAPI || of == core.ProjectPathNoneForAPI {
+	if !HoldsHiddenDocuments(route) {
 		return handler
 	}
+	of := documentRowOf(route)
 	resolve, _ := s.ResolverOf(of)
+	if hook := route.Hooks.DocumentOwner; hook != nil {
+		resolve = hookResolver(hook)
+	}
 	hidden := s.HiddenDocumentAnswer(route, of, handler)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r, ok := requestkit.Of(s.Server).ReadsDocumentProjectOf(w, r, resolve, hidden); ok {
@@ -36,8 +43,7 @@ func (s *Server) WithinSeenDocument(route core.ApiRoute, handler http.HandlerFun
 	}
 }
 
-// HiddenDocumentAnswer is what route answers a request WithinSeenDocument finds naming a document
-func (s *Server) HiddenDocumentAnswer(route core.ApiRoute, of core.ProjectPathForAPI, handler http.HandlerFunc) http.HandlerFunc {
+func (s *Server) HiddenDocumentAnswer(route core.ApiRoute, of routing.ProjectPath, handler http.HandlerFunc) http.HandlerFunc {
 	missing := requestkit.Of(s.Server).MissingDocumentAnswer(route)
 	if !requestkit.ReadsDocumentByID(route, of) {
 		return missing

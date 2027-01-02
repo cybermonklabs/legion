@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	topologyapply "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/testnatsstream"
 	hubtopology "github.com/sjawhar/envoy/topology"
 )
@@ -73,10 +72,10 @@ func bootReadsTestSettings() map[string]string {
 	settings := map[string]string{}
 	settings["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = bootReadsDeliveryInterval.String()
 	settings["DISPATCH_TEST_CI_OVERDUE_AFTER"] = "4s"
+	settings["DISPATCH_TEST_CI_REPAIR_PASS_LIMIT"] = "1m"
 	settings["DISPATCH_TEST_LEASE_INTERVAL"] = "2s"
 	settings["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "2s"
 	settings["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
-	settings["DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START"] = "1"
 	settings["DISPATCH_TEST_MERGE_BOT_FAST"] = "1"
 	return settings
 }
@@ -166,11 +165,7 @@ func newBootReadsServer(t *testing.T, files []string) *bootReadsServer {
 	envoybustest.ProvisionURL(t, s.natsURL, 3)
 	conn := testnats.Connect(t, s.natsURL)
 	t.Cleanup(conn.Close)
-	changes, err := topologyapply.Apply(testwait.Context(t), conn, hubtopology.Declared())
-	if err != nil {
-		t.Fatalf("apply the hub's topology before the server starts: %v", err)
-	}
-	for _, change := range changes {
+	for _, change := range envoybustest.ApplyTopology(t, conn, hubtopology.Declared()) {
 		t.Logf("the hub's topology: %s", change)
 	}
 	envoybustest.ProvisionStream(t, []string{s.natsURL}, testnatsstream.Settings{})
@@ -728,13 +723,17 @@ func (s *bootReadsServer) assert() {
 	requests := s.github.counter.Requests()
 	t.Logf("the fake's requests by kind and caller: %s", s.github.counter.Summary())
 
-	t.Run("the server runs the seven test settings, and no other", func(t *testing.T) {
+	t.Run("the server runs the eight test settings, and no other", func(t *testing.T) {
 		bootReadsOnlyTestSettings(t, s.process, bootReadsTestSettings())
 	})
 
-	t.Run("the server that serves CI from events runs no CI verify, which starts and stops with the CI reconcile", func(t *testing.T) {
-		if lines := s.process.linesMatching(bootReadsVerifyPassLine); len(lines) != 0 {
-			t.Errorf("CI verify ended %d passes, want none:\n%s", len(lines), rawLines(lines))
+	t.Run("the server that serves CI from events runs the CI verify and no CI reconcile", func(t *testing.T) {
+		if !s.process.loggedLine(bootReadsVerifyPassLine) {
+			t.Errorf("CI verify ended no pass: no line %s", bootReadsVerifyPassLine)
+		}
+		var passes int
+		if err := s.database.Pool.QueryRow(t.Context(), `select count(*) from ci_reconcile_passes`).Scan(&passes); err != nil || passes != 0 {
+			t.Errorf("the CI reconcile recorded %d passes (%v), want none", passes, err)
 		}
 	})
 

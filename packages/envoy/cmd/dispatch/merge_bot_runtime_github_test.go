@@ -443,6 +443,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 		for _, run := range h.runs {
 			aid, _, b := h.artifact(run)
 			if aid == id {
+				h.stagingArtifactRead = true
 				return 200, b
 			}
 		}
@@ -554,7 +555,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 				return http.StatusNotFound, []byte("unmodeled runtime GitHub pull subpath: " + r.URL.RequestURI())
 			}
 			head := p.Head
-			if h.scenario.Failure == "stale" {
+			if h.scenario.Failure == "stale" && h.stagingArtifactRead {
 				head = strings.Repeat("f", 40)
 			}
 			state, mergeCommit, mergedAt := "open", any(nil), any(nil)

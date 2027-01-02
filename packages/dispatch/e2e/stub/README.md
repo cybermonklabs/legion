@@ -8,6 +8,10 @@ In this file, a path is from `packages/dispatch` where that directory holds it a
 Rows use typed, scenario-local answers through `fixtured()` (`e2e/stub/fixtures/fixtured.ts`) or replay
 the HTTP archives that `bun run e2e:stub:record` captures under `e2e/__recordings__/` through
 `stubbed(seed)` (`e2e/stub/stub-test.ts`).
+The typed answers are the shared fake in `e2e/fake/`: its worlds, endpoints and live frames.
+`fixtured()` answers a row's requests from it, and `bun run ui` serves the same fake to a page
+in the Vite dev server (`e2e/fake/server.ts`), so a row and a page drawn by hand see the same
+answers.
 The projects use Chromium, WebKit and Firefox.
 Install them with `bun run e2e:install`.
 

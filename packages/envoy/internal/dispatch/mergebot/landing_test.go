@@ -58,6 +58,7 @@ type landingGitHub struct {
 	checkReads     []string
 	unpaged        map[string]bool
 	listFail       bool
+	mainReadFails  bool
 	prepares       []int
 	prepared       []bool
 	failPrepare    bool
@@ -181,11 +182,17 @@ func (g *landingGitHub) OpenPullRequests(_ context.Context, _ string) ([]mergebo
 	return open, nil
 }
 
-func (g *landingGitHub) BranchHead(_ context.Context, _ string, branch string) (string, error) {
+func (g *landingGitHub) BranchHead(ctx context.Context, _ string, branch string) (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if branch != botBranch {
 		return "", fmt.Errorf("read branch %q", branch)
+	}
+	if ctx.Value(underWindowLease{}) == nil {
+		if g.mainReadFails {
+			return "", errors.New("GitHub did not answer the read of main")
+		}
+		return g.main, nil
 	}
 	g.record("read main")
 	return g.main, nil
@@ -465,10 +472,14 @@ func wireLandingGitHub(r *stagingRig, stacks ...[]int) *landingGitHub {
 	return g
 }
 
+type underWindowLease struct{}
+
 func landingLease(p *store.Pool) func(context.Context, func(context.Context) error) (bool, error) {
 	window := &mergewindow.Evaluator{}
 	return func(ctx context.Context, pass func(context.Context) error) (bool, error) {
-		return window.LeasedPass(ctx, p, pass)
+		return window.LeasedPass(ctx, p, func(ctx context.Context) error {
+			return pass(context.WithValue(ctx, underWindowLease{}, true))
+		})
 	}
 }
 
@@ -499,29 +510,35 @@ func landingRigOn(t *testing.T, r *stagingRig, layers ...int) (*stagingRig, *lan
 
 func startLandingRig(t *testing.T, r *stagingRig, layers ...int) (*stagingRig, *landingGitHub) {
 	t.Helper()
-	var stacks [][]int
-	if len(layers) > 1 {
-		for i := range r.group.Members {
-			if i > 0 && slices.Contains(layers, r.group.Members[i].Number) && slices.Contains(layers, r.group.Members[i-1].Number) {
-				r.group.Members[i].Lower = r.group.Members[i-1].Number
-			}
-		}
-		base := r.group.BaseSHA
-		for i, n := range layers {
-			pr := &r.readiness.Snapshot.PullRequests[slices.IndexFunc(r.readiness.Snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == n })]
-			pr.Stack, pr.StackKnown = &mergewindow.StackPlace{Number: layers[0], Trunk: botBranch}, true
-			if i > 0 {
-				pr.BaseRef = fmt.Sprintf("branch-%d", layers[i-1])
-			}
-			setStagingGitHubInputs(pr, base)
-			pr.GitHubReadiness.Rules.Ref = botBranch
-			base = pr.Head
-		}
-		stacks = append(stacks, layers)
-		r.b.Stacks = mergebot.Stacks{stagingRepo: true}
-		r.recordGroup(t)
+	return passedLanding(t, r, stackLayers(t, r, layers...)...)
+}
+
+// stackLayers makes layers, members of r's group in group order, one stack on the bot branch and
+// returns it in the form wireLandingGitHub takes. Fewer than two layers make no stack.
+func stackLayers(t *testing.T, r *stagingRig, layers ...int) [][]int {
+	t.Helper()
+	if len(layers) < 2 {
+		return nil
 	}
-	return passedLanding(t, r, stacks...)
+	for i := range r.group.Members {
+		if i > 0 && slices.Contains(layers, r.group.Members[i].Number) && slices.Contains(layers, r.group.Members[i-1].Number) {
+			r.group.Members[i].Lower = r.group.Members[i-1].Number
+		}
+	}
+	base := r.group.BaseSHA
+	for i, n := range layers {
+		pr := &r.readiness.Snapshot.PullRequests[slices.IndexFunc(r.readiness.Snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == n })]
+		pr.Stack, pr.StackKnown = &mergewindow.StackPlace{Number: layers[0], Trunk: botBranch}, true
+		if i > 0 {
+			pr.BaseRef = fmt.Sprintf("branch-%d", layers[i-1])
+		}
+		setStagingGitHubInputs(pr, base)
+		pr.GitHubReadiness.Rules.Ref = botBranch
+		base = pr.Head
+	}
+	r.b.Stacks = mergebot.Stacks{stagingRepo: true}
+	r.recordGroup(t)
+	return [][]int{layers}
 }
 
 func passedLanding(t *testing.T, r *stagingRig, stacks ...[]int) (*stagingRig, *landingGitHub) {
@@ -917,15 +934,17 @@ func TestMergeBotLandsDirectNothingFromADiscardedStaging(t *testing.T) {
 func TestMergeBotLeavesAMemberGitHubRefusesAfterATitleEdit(t *testing.T) {
 	r, g := newLandingRig(t)
 	g.editTitle(2)
+	r.landSteps(t, g, 1)
+	moveMergeCallEndsBack(t, r, 16)
 	r.landSteps(t, g, 2)
-	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}) || !landed(t, r) {
-		t.Fatalf("merges = %v, staging=%+v; want #2's merge refused and the others merged", got, r.first(t))
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}) || !landed(t, r) {
+		t.Fatalf("merges = %v, staging=%+v; want #2's merge refused twice and the others merged", got, r.first(t))
 	}
 	if g.check("head-2") != "failure" || g.check("head-3") != "success" || g.check("head-4") != "success" {
 		t.Fatalf("merge-bot: head-2 %q head-3 %q head-4 %q", g.check("head-2"), g.check("head-3"), g.check("head-4"))
 	}
-	if d := departures(t, r, r.first(t).ID)[2]; d.reason != mergebot.LeftRefused || !strings.Contains(d.test, `"pr-title" is failing`) {
-		t.Fatalf("#2's departure = %+v; want it refused with GitHub's reason", d)
+	if d := departures(t, r, r.first(t).ID)[2]; d.reason != mergebot.LeftNotReady || !strings.Contains(d.test, `"pr-title" is failing`) {
+		t.Fatalf("#2's departure = %+v; want it not_ready with GitHub's reason", d)
 	}
 }
 
@@ -1129,6 +1148,7 @@ func TestMergeBotReadsOnlyTheAcceptedRunAndTestedMember(t *testing.T) {
 		want               bool
 	}{
 		{"legacy run", prefix + "41\nTrain-Member: #3 head-3", "41", stack[1:], true},
+		{"empty_message", "", "41", stack[1:], false},
 		{"dash_title", "--- Fix things (#3)\n\nTrain-Run: 41\nTrain-Member: #3 head-3", "41", stack[1:], true},
 		{"extra_member_after_divider", "Fix things (#3)\n\nTrain-Run: 41\nTrain-Member: #3 head-3\n---\nTrain-Member: #9 head-9\nSigned-off-by: Fixture Coworker <coworker@example.invalid>", "41", stack[1:], false},
 		{"unknown_train_trailer", prefix + "41\nTrain-Member: #3 head-3\nTrain-Extra: not part of this train", "41", stack[1:], false},

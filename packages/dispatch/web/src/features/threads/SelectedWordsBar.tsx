@@ -1,5 +1,5 @@
 import { TextButton } from "@legion/design/ui";
-import { activateQuoteTouch } from "@legion/proof-editor/display";
+import { activateOnTouch } from "@legion/proof-editor/display";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
@@ -18,6 +18,7 @@ import {
   quoteSelection,
   useQuoteTarget,
 } from "./quote-reply";
+import { useSelectionKeysInModals } from "./selection-keys-in-modals";
 
 const MARGIN = 12;
 const GAP = 4;
@@ -90,7 +91,7 @@ function BarButton({
         corner="full"
         data-selection-action={label}
         onClick={onPress}
-        onTouchEnd={(event) => activateQuoteTouch(event.nativeEvent, event.currentTarget, onPress)}
+        onTouchEnd={(event) => activateOnTouch(event.nativeEvent, event.currentTarget, onPress)}
         tone="inherit"
         wrap
       >
@@ -110,6 +111,7 @@ function BarButton({
 }
 
 export function SelectedWordsBar(): ReactNode {
+  useSelectionKeysInModals();
   const [shown, setShown] = useState<{ selection: QuotableSelection; touch: boolean } | null>(null);
   const barRef = useRef<HTMLDivElement>(null);
 

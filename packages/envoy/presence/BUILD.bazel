@@ -8,6 +8,7 @@ go_library(
         "doc.go",
         "errors.go",
         "list.go",
+        "newer.go",
         "presence.go",
         "read.go",
         "seen.go",
@@ -36,6 +37,7 @@ go_test(
         "absence_known_test.go",
         "api_error_line_test.go",
         "list_test.go",
+        "newer_test.go",
         "read_test.go",
         "refused_test.go",
         "rig_test.go",
@@ -52,6 +54,7 @@ go_test(
     data = [
         "//packages/contracts:fixtures/envoy-native/presence.json",  # keep
     ],
+    shards = 1,  # keep
     deps = [
         ":presence",
         "//packages/envoy/eventline",

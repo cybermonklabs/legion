@@ -212,7 +212,7 @@ func TestSendHandlerRefusesTargetThatDoesNotAdvertiseFrameMode(t *testing.T) {
 			if err := json.NewDecoder(rr.Body).Decode(&response); err != nil {
 				t.Fatalf("decode error response: %v", err)
 			}
-			if response.Error != "session ses_target (planner) does not advertise steer" {
+			if response.Error != "session ses_target does not advertise steer" {
 				t.Fatalf("error = %q, want the standard does-not-advertise shape", response.Error)
 			}
 		})
@@ -299,7 +299,7 @@ func TestSendHandlerRefusesUnreadableOrAmbiguousDeliveryFrames(t *testing.T) {
 			if err := json.NewDecoder(rr.Body).Decode(&response); err != nil {
 				t.Fatalf("decode error response: %v", err)
 			}
-			if response.Error != "session ses_target (planner) sent a delivery mode that cannot be read unambiguously" {
+			if response.Error != "session ses_target sent a delivery mode that cannot be read unambiguously" {
 				t.Fatalf("error = %q, want the unreadable-delivery refusal shape", response.Error)
 			}
 		})
@@ -337,7 +337,7 @@ func TestSendHandlerRefusesAModeThatIsNotADeliveryMode(t *testing.T) {
 	if err := json.NewDecoder(rr.Body).Decode(&response); err != nil {
 		t.Fatalf("decode error response: %v", err)
 	}
-	if response.Error != "session ses_target (planner) sent a delivery mode that cannot be read unambiguously" {
+	if response.Error != "session ses_target sent a delivery mode that cannot be read unambiguously" {
 		t.Fatalf("error = %q, want the unreadable-delivery refusal shape", response.Error)
 	}
 }
@@ -376,7 +376,7 @@ func TestSendHandlerRefusesUnadvertisedModeFromDerivedPayload(t *testing.T) {
 	if err := json.NewDecoder(rr.Body).Decode(&response); err != nil {
 		t.Fatalf("decode error response: %v", err)
 	}
-	if response.Error != "session ses_target (planner) does not advertise btw" {
+	if response.Error != "session ses_target does not advertise btw" {
 		t.Fatalf("error = %q, want derived-payload capability refusal", response.Error)
 	}
 }
@@ -1981,9 +1981,9 @@ func TestSubscribeHandlerWritesAnUnchangedInterestOnce(t *testing.T) {
 	}
 }
 
-func openLastSeenBucket(t *testing.T) (bus.KeyValue, nats.KeyValue) {
+func openLastSeenBucket(t *testing.T, url string) (bus.KeyValue, nats.KeyValue) {
 	t.Helper()
-	conn := testnats.Connect(t, testnats.URL(t))
+	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -2000,16 +2000,6 @@ func openLastSeenBucket(t *testing.T) (bus.KeyValue, nats.KeyValue) {
 	return seen, sessionRows
 }
 
-type hangingSeenKV struct {
-	nats.KeyValue
-	release <-chan struct{}
-}
-
-func (h hangingSeenKV) Get(string) (nats.KeyValueEntry, error) {
-	<-h.release
-	return nil, nats.ErrTimeout
-}
-
 // A last-seen bucket that does not answer costs a registration the record's own bound, not the
 // request's budget: the route keeps budget for its read of the interest row after the entry's
 // write (rowKeeps), answers 200 and leaves the entry written.
@@ -2017,10 +2007,10 @@ func TestARegistrationBesideAHangingLastSeenBucketAnswersWithinItsBudget(t *test
 	t.Parallel()
 	const sessionID, budget = "ses_seen_hanging", 20 * time.Second
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	seen, _ := openLastSeenBucket(t)
+	seen, _ := openLastSeenBucket(t, testnats.URL(t))
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
-	sessions.SetLastSeenBucket(bus.NewKeyValue(hangingSeenKV{KeyValue: seen.Legacy(), release: release}, seen.WatchHandle(), seen.Streams()))
+	sessions.SetLastSeenBucket(bus.NewKeyValue(hangingSeenKV{KeyValue: seen.Legacy(), released: release}, seen.WatchHandle(), seen.Streams()))
 	state := &listenerDeps{registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil), registrationBudget: budget}
 	recorder := httptest.NewRecorder()
 	started := time.Now()
@@ -2058,7 +2048,7 @@ func TestALastSeenTimeFromTheBucketIsHiddenFromACallerWhoMayNotSeeTheSessionsPro
 		t.Run(reader, func(t *testing.T) {
 			t.Parallel()
 			rig, token := newSnapshotRig(t, namesPRIV)
-			seen, _ := openLastSeenBucket(t)
+			seen, _ := openLastSeenBucket(t, testnats.URL(t))
 			rig.deps.sessions.SetLastSeenBucket(seen)
 			path := "/v1/registry/" + target + "?include=unresponsive"
 			probing, release := holdSnapshotProbe(t, rig)
@@ -2086,7 +2076,7 @@ func TestALastSeenTimeFromTheBucketIsHiddenFromACallerWhoMayNotSeeTheSessionsPro
 			if err := json.Unmarshal(held.Value(), &record); err != nil || record.At == 0 {
 				t.Fatalf("UNKNOWN: the last-seen record of %s names no time (%v): %s", target, err, held.Value())
 			}
-			if at := rig.deps.sessions.LastSeen(t.Context(), target); at != record.At {
+			if at := rig.deps.sessions.LastSeenEntry(t.Context(), target).UpdatedAt; at != record.At {
 				t.Fatalf("UNKNOWN: the registry answers last seen %d for the stopped %s, not its record's %d, so the route reads no record", at, target, record.At)
 			}
 			release()
@@ -3883,7 +3873,7 @@ func TestSubscribeHandlerNamesThePrivateRuleBeforeTheUncapturedOne(t *testing.T)
 	registry, sessions := setupSessionsTest(t, nil, nil)
 	handler := subscribeHandler(onStillClock(&listenerDeps{registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}, clocktest.New(time.Now())), "test-machine", logging.New("test"))
 	private := func(topic, sessionID string) string {
-		return fmt.Sprintf("%s was not registered: it reaches a private stream subject (another session's inbox, a failed-delivery lane, a session's list, or a Legion controller notice lane), and of those a session registers only its own agent subject, %s, and the notice lane of a project whose controller role it holds",
+		return fmt.Sprintf("%s was not registered: it reaches a private stream subject (another session's inbox, a failed-delivery lane, a session's list, the record of a refused message, or a Legion controller notice lane), and of those a session registers only its own agent subject, %s, and the notice lane of a project whose controller role it holds",
 			topic, contracts.LegacyAgentSubject(sessionID))
 	}
 	for index, topic := range []string{
@@ -4003,6 +3993,9 @@ func TestInterestSubscribeLeavesOutEveryPrivateStreamSubject(t *testing.T) {
 		native.SessionListPrefix + interestSession,
 		native.SessionListPrefix + "*",
 		native.SessionListPrefix + ">",
+		native.DeadLetterPrefix + interestSession + ".context",
+		native.DeadLetterPrefix + "*.*",
+		native.RoleDeadLetterPrefix + "ACME.reviewer",
 	}
 	answer := subscribeInterest(t, rig.mux, append([]string{githubTopic, teamTopic, own}, refused...))
 

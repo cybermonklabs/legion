@@ -1,4 +1,4 @@
-import { CLEARANCE_FOR_32, CONTROL_GAP, ToolbarButton } from "@legion/design/ui";
+import { Chip, CONTROL_GAP, ToolbarButton, XL_CLEARANCE_FOR_32 } from "@legion/design/ui";
 import {
   createContext,
   type FocusEvent,
@@ -11,13 +11,11 @@ import {
   useRef,
   useState,
 } from "react";
-
-import { focusOnDocument } from "../../features/shell/roving";
 import { observeStrip } from "../../hooks/observe-strip";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { focusOnDocument } from "../../lib/roving";
 import { borderDefault, borderTransparent } from "../../theme/shell-classes";
 import { BarAction, type BarActionProps } from "../BarAction";
-import { Chip } from "../Chip";
 import type { ColumnsMenu, ColumnsMenuProps } from "../ColumnsMenu";
 import {
   type ControlRowScope,
@@ -44,7 +42,7 @@ import { SegmentedControl, type SegmentedControlProps } from "../SegmentedContro
 import { ViewPanel, type ViewPanelOptions } from "../ViewPanel";
 import { useWrapWhenFull } from "./wrap-when-full";
 
-const MORE_PANEL_CLASS = `${PANEL_FRAME} items-start gap-2 p-2 ${CLEARANCE_FOR_32}`;
+const MORE_PANEL_CLASS = `${PANEL_FRAME} items-start gap-2 p-2 ${XL_CLEARANCE_FOR_32}`;
 
 export type FilterTriggerProps = Omit<ViewPanelOptions, "label"> & { readonly count?: number };
 
@@ -52,6 +50,7 @@ export interface FilterFields {
   readonly actionName?: string;
   readonly count: number;
   readonly fields: () => readonly MenuField[];
+  readonly focusOnOpen?: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly open: boolean;
   readonly switch?: SegmentedControlProps;
@@ -234,7 +233,7 @@ function PanelChips({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which chip of the list took the focus, for the hand-off when a commit takes that chip away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the list (`armOnPress`), so the list needs no role of its own.
     <div
-      className={`flex w-full flex-col items-start gap-2 ${CLEARANCE_FOR_32}`}
+      className={`flex w-full flex-col items-start gap-2 ${XL_CLEARANCE_FOR_32}`}
       {...ARM_ON_PRESS}
       onFocus={noteFocus}
       ref={list}
@@ -455,7 +454,7 @@ export function ControlRow<TData = unknown>({
     const panelPlace = panel.length > 0 ? pending.panelPlace : null;
     const among = panelPlace === null ? [...line, ...panel] : panel;
     const at = panelPlace ?? pending.index;
-    const chip = at === -1 ? undefined : (among[at] ?? among[at - 1]);
+    const chip = at === -1 ? undefined : among[Math.min(at, among.length - 1)];
     const next = chip === undefined ? triggerNow() : focusableOf(chip);
     if (next !== null) landWhole(next);
   });
@@ -525,7 +524,7 @@ export function ControlRow<TData = unknown>({
 
   const chipsBox = (
     <div
-      className={`flex flex-nowrap items-center gap-2 ${
+      className={`flex flex-nowrap items-center gap-2 [&>button]:tabular-nums ${
         narrowBar && inPanel.length > 0
           ? "min-w-0 shrink-0"
           : searchGivesWay
@@ -556,12 +555,12 @@ export function ControlRow<TData = unknown>({
           aria-expanded={open}
           aria-haspopup="dialog"
           aria-label={moreName}
+          data-control={CONTROL.chip}
+          label={searchGivesWay ? `+${inPanel.length}` : `+${inPanel.length} more`}
           onClick={() => setOpen((was) => !was)}
           ref={moreRef}
           size={size}
-        >
-          {searchGivesWay ? `+${inPanel.length}` : `+${inPanel.length} more`}
-        </Chip>
+        />
       )}
       <PanelPopover
         anchorRef={moreRef}
@@ -679,6 +678,7 @@ export function ControlRow<TData = unknown>({
           appearance={filterLook}
           count={filter.count}
           fields
+          focusOnOpen={filter.focusOnOpen}
           handOffOnPress={false}
           label={FILTER_WORD}
           onOpenChange={filter.onOpenChange}
@@ -767,7 +767,7 @@ export function ControlRow<TData = unknown>({
   const switchSlot =
     segments === undefined ? null : (
       <Slot>
-        <SegmentedControl {...segments} narrow={narrowControls} size={size} />
+        <SegmentedControl {...segments} narrow={narrowControls} />
       </Slot>
     );
   const phoneBar = (

@@ -1,9 +1,8 @@
+import type { SearchOwner, Suggestions, WriteSuggestion } from "@legion/contracts/dispatch-api-v2";
 import { relatedCheckFormOf, relatedCheckSearchWords } from "@legion/contracts/related-forms";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useState } from "react";
-
 import { api } from "../../api/client";
-import type { SearchOwner, Suggestions, WriteSuggestion } from "../../api/types";
 import { StatusWord } from "../../components/list/status";
 import { QueryError } from "../../components/QueryError";
 import { badgeLow } from "../../theme/classes";
@@ -46,6 +45,7 @@ export function RelatedItems({ project, title }: { project: string; title: strin
   } else if (failed) {
     body = (
       <QueryError
+        error={query.error}
         message="Could not check for related items."
         onRetry={() => query.refetch()}
         retrying={query.isFetching}

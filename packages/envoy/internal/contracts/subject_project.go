@@ -239,6 +239,16 @@ func PublicForm(name string) string {
 	return name
 }
 
+// PublicSpellings is the public subjects that a follow is matched with for the event stored on name.
+// A private event is stored on one subject, so its follows are matched with each form of its public
+// name. A public name is matched alone: the other form of a public event is a message of its own.
+func PublicSpellings(name string) []string {
+	if _, subject, private := SplitPrivate(name); private {
+		return TopicForms(subject)
+	}
+	return []string{name}
+}
+
 func DispatchRecordSubjectParts(subject string) (project, issueKey, eventType string, ok bool) {
 	wrapper, canonical, private := SplitPrivate(subject)
 	if strings.HasPrefix(subject, PrivatePrefix) && !private {
@@ -253,7 +263,7 @@ func DispatchRecordSubjectParts(subject string) (project, issueKey, eventType st
 	}
 	tokens := strings.Split(rest, ".")
 	if len(tokens) != 4 || !projectKey.MatchString(tokens[0]) || !issueEventKeyPattern.MatchString(tokens[1]) ||
-		(private && wrapper != tokens[0]) || (tokens[2] != "plan" && tokens[2] != "step") || tokens[3] != "recorded" {
+		(private && wrapper != tokens[0]) || (tokens[2] != "plan" && tokens[2] != "step" && tokens[2] != "milestone") || tokens[3] != "recorded" {
 		return "", "", "", false
 	}
 	return tokens[0], tokens[1], tokens[2] + "." + tokens[3], true

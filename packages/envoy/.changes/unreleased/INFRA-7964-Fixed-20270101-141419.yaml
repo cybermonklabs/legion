@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  In land mode, the merge bot merges a group whose GitHub run failed only for tests that no member can have caused (spec R5).
+  At the staging commit, the CI gate checks `ci-ok` and `ci` need only have ended; every other required check must still pass.
+  After the landing, `DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT` records each such test with a link to the run and its fix owner.
+time: 2027-01-01T14:14:19Z
+custom:
+  Issue: INFRA-7964

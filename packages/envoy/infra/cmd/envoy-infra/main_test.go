@@ -67,6 +67,19 @@ func noCluster(t *testing.T) accountgate.Opener {
 	}
 }
 
+// The comparison's Job names a list of the stores to come. Without that list the command asks nobody and fails.
+func TestAccountGateReadersNeedTheListThatTheCommandNames(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	args := []string{"accounts-compare", "--namespace", "envoy", "--statefulset", "envoy-nats", "--service", "envoy-hub", "--stores", filepath.Join(t.TempDir(), "stores.json")}
+	if code := run(t.Context(), args, &stdout, &stderr, closed(t)); code != 1 {
+		t.Fatalf("exit %d, want 1", code)
+	}
+	if want := "envoy-infra accounts-compare: the list of the stores that this deploy makes: "; !strings.HasPrefix(stderr.String(), want) || stdout.Len() != 0 {
+		t.Errorf("stdout %q, stderr %q, want it to start with %q", stdout.String(), stderr.String(), want)
+	}
+}
+
 func TestAccountGateCompareIsACommandOfThisBinary(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
@@ -77,6 +90,16 @@ func TestAccountGateCompareIsACommandOfThisBinary(t *testing.T) {
 	}
 	if want := "envoy-infra accounts-compare: no cluster here\n"; stderr.String() != want || stdout.Len() != 0 {
 		t.Errorf("stdout %q, stderr %q, want %q", stdout.String(), stderr.String(), want)
+	}
+}
+
+func TestFanoutSignIsACommandOfThisBinary(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"fanout", "sign"}, &stdout, &stderr, closed(t)); code != 2 {
+		t.Fatalf("exit %d, want 2", code)
+	}
+	if want := "envoy-infra fanout sign: exactly one of --token-file and --seed-file is required\n"; !strings.HasPrefix(stderr.String(), want) || stdout.Len() != 0 {
+		t.Errorf("stdout %q, stderr %q, want it to begin with %q", stdout.String(), stderr.String(), want)
 	}
 }
 
@@ -152,6 +175,7 @@ func TestHelpNamesVersion(t *testing.T) {
 		"usage: envoy-infra barrier-read --namespace <ns> --statefulset <name> <census flags>",
 		"       envoy-infra step-read --namespace <ns> --statefulset <name> <census flags>",
 		"usage: envoy-infra accounts-compare --namespace <ns> --statefulset <name> --service <name>",
+		"usage: NATS_URLS=<urls> [NATIVE_NATS_URLS=<urls>] envoy-infra fanout sign (--token-file <path> | --seed-file <path>)",
 		"usage: envoy-infra aws-role-token --audience <audience> --file <absolute path> [--owner <user>]",
 		"       envoy-infra aws-role-token --check --file <absolute path>",
 	} {

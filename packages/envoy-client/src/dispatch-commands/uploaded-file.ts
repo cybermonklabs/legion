@@ -7,7 +7,7 @@ import {
   sniffPictureType,
   toolImage,
 } from "../dispatch-pictures";
-import type { DispatchToolResult } from "./context";
+import { type DispatchToolResult, textWithStored } from "./context";
 
 export function newestVersion<T extends { readonly number: number }>(
   versions: readonly T[]
@@ -100,7 +100,10 @@ export async function readUploadedFile(
     };
   }
   return {
-    text: `File ${artifact.name}: ${file.mime}, version ${number}${of}, ${size}.${hashLine}\n\n${text}`,
+    ...textWithStored(
+      `File ${artifact.name}: ${file.mime}, version ${number}${of}, ${size}.${hashLine}\n\n`,
+      text
+    ),
     details,
   };
 }

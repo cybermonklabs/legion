@@ -1,10 +1,17 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import type {
+  Artifact,
+  Comment,
+  CommentRead,
+  IssueDetails,
+  MyReplyThreadRow,
+} from "@legion/contracts";
 import type { NodeView, ProseMirrorNode } from "@legion/proof-editor/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
+import { documentRow } from "../../__tests__/document-rows";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { onFakeClock } from "../../__tests__/fake-clock";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
@@ -12,13 +19,6 @@ import { requirementSchema } from "../../__tests__/requirement-blocks";
 import { answerThreadReads } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { issueDocumentAsksQuery, myRepliesOwnerQuery } from "../../api/queries";
-import type {
-  Artifact,
-  Comment,
-  CommentRead,
-  IssueDetails,
-  MyReplyThreadRow,
-} from "../../api/types";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
@@ -45,7 +45,7 @@ let getIssue: Mock<typeof api.getIssue>;
 let getComment: Mock<typeof api.getComment>;
 
 beforeEach(() => {
-  getArtifact = spyOn(api, "getArtifact").mockImplementation(async (id) => spec(id));
+  getArtifact = spyOn(api, "getArtifact").mockImplementation(async (id) => documentRow(spec(id)));
   getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "",
     token: "",
@@ -136,8 +136,9 @@ const COLUMN_HEIGHT = 300;
 const HEADING_AT = 1000;
 const MARK_AT = 2000;
 const MARK_HEIGHT = 20;
+const HEAD_LINE_HEIGHT = 44;
 
-function layOutColumn(): () => void {
+function layOutColumn(commentHeight = 0): () => void {
   const real = Element.prototype.getBoundingClientRect;
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
@@ -152,6 +153,12 @@ function layOutColumn(): () => void {
     }
     if (this.matches('[data-id="mark-1"]')) {
       return new DOMRect(0, MARK_AT - scrolled, 120, MARK_HEIGHT);
+    }
+    if (this.matches("[data-drawn-comment]")) {
+      return new DOMRect(0, MARK_AT + MARK_HEIGHT - scrolled, 400, commentHeight);
+    }
+    if (this.matches("[data-drawn-head-line]")) {
+      return new DOMRect(0, 0, 400, HEAD_LINE_HEIGHT);
     }
     return real.call(this);
   });
@@ -241,6 +248,37 @@ test("the mark comes into view after the section is placed", async () => {
   }
 });
 
+for (const [words, height, at] of [
+  ["a short comment stands whole at the foot of the column", 50, MARK_AT + MARK_HEIGHT + 50 - 300],
+  [
+    "a comment taller than the column starts right under the pane's first line",
+    1000,
+    MARK_AT + MARK_HEIGHT - HEAD_LINE_HEIGHT,
+  ],
+] as const) {
+  test(`${words}, when its words stand far down the section`, async () => {
+    const restoreLayout = layOutColumn(height);
+    const { runtime, view } = renderPane(
+      issueThread(),
+      drawDocument(
+        [],
+        `<div data-pane-head-line data-drawn-head-line></div>${DRAWN_DOCUMENT}` +
+          "<div data-dispatch-thread-slot><div data-inbox-thread-turn data-drawn-comment>Why three?</div></div>"
+      )
+    );
+    try {
+      const scroller = screen.getByTestId("inbox-pane-scroller");
+      recordScrollWrites(scroller);
+      await waitFor(() => expect(runtime.connections).toHaveLength(1));
+      act(() => runtime.sync());
+      await waitFor(() => expect(scroller.scrollTop).toBe(at));
+    } finally {
+      view.unmount();
+      restoreLayout();
+    }
+  });
+}
+
 test("bringing the mark into view moves no focus", async () => {
   const restoreLayout = layOutColumn();
   const { runtime, view } = renderPane(issueThread(), drawDocument([]));
@@ -307,7 +345,7 @@ test("a comment anchored in a document has one level-two heading with its subjec
   const opened = Promise.withResolvers<void>();
   getArtifact.mockImplementation(async (id) => {
     await opened.promise;
-    return spec(id);
+    return documentRow(spec(id));
   });
   const reads: ReturnType<typeof Promise.withResolvers<CommentRead>>[] = [];
   getComment.mockImplementation(() => {
@@ -466,7 +504,8 @@ test("a reply that is being written keeps its box, its text and the cursor while
     await user.keyboard("!");
     expect(box).toHaveValue("Three i!s");
     await returnsAs(2);
-    expect(within(screen.getByTestId("anchored-slot")).getByText(ANCHORED_REPLY)).toBeVisible();
+    expect(within(screen.getByTestId("anchored-slot")).getByText("The retry budget")).toBeVisible();
+    expect(document.querySelector("[data-foot-line-text]")).toHaveTextContent(ANCHORED_REPLY);
     expect(screen.getAllByRole("textbox", { name: "Reply" })).toEqual([box]);
     expect(document.activeElement).toBe(box);
     await user.keyboard("?");
@@ -533,9 +572,12 @@ test("a reply that arrives while the document is away is read once its thread is
       });
     });
     await returnsAs(2);
-    const newest = screen
-      .getByTestId("anchored-slot")
-      .querySelector('[data-inbox-thread-turn="comment-3"]');
+    const line = document.querySelector<HTMLElement>("[data-foot-line]");
+    if (line === null) throw new Error("the conversation's line is not drawn");
+    await act(async () => line.click());
+    const newest = document.querySelector(
+      '[data-foot-conversation] [data-inbox-thread-turn="comment-3"]'
+    );
     const watched = newest?.parentElement;
     if (watched == null) throw new Error("the late reply is not drawn");
     await onFakeClock(() => dwellOn(viewport, watched));

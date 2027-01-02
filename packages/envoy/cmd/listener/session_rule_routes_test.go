@@ -10,12 +10,14 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
@@ -110,6 +112,11 @@ func requireProbeFailureAskedAgain(t *testing.T, rig *knownSessionRig, wakes *na
 	listed := httptest.NewRecorder()
 	rig.mux.ServeHTTP(listed, httptest.NewRequest(http.MethodGet, "/v1/sessions?include=unresponsive", nil))
 	retried("GET /v1/sessions?include=unresponsive", listed)
+	unselected := httptest.NewRecorder()
+	rig.mux.ServeHTTP(unselected, httptest.NewRequest(http.MethodGet, "/v1/sessions?include=unresponsive&machine=another-machine", nil))
+	if unselected.Code != http.StatusOK || strings.TrimSpace(unselected.Body.String()) != "[]" {
+		t.Errorf("GET /v1/sessions?include=unresponsive&machine=another-machine, which no session without an entry matches: status %d, body %s; want 200 and no row", unselected.Code, unselected.Body.String())
+	}
 	if plain := rig.registryRoute(t, target, ""); plain.Code != http.StatusNotFound {
 		t.Errorf("GET /v1/registry/%s, which probes nothing: status %d, body %s; want 404", target, plain.Code, plain.Body.String())
 	}
@@ -390,7 +397,7 @@ func TestASessionWithNoEntryRunsWhileItsPluginAnswersTheProbe(t *testing.T) {
 	records := map[string]session.KnownSession{}
 	for _, sessionID := range all {
 		rig.stop(t, sessionID)
-		if rig.deps.sessions.LastSeen(t.Context(), sessionID) == 0 {
+		if rig.deps.sessions.LastSeenEntry(context.Background(), sessionID).UpdatedAt == 0 {
 			t.Fatalf("the session registry remembers no last heartbeat of %s after its stop", sessionID)
 		}
 		records[sessionID] = rig.record(t, sessionID)
@@ -576,6 +583,43 @@ func TestASessionWithNoEntryRunsWhileItsPluginAnswersTheProbe(t *testing.T) {
 	}
 }
 
+func TestTheListNamesASessionItHadNoTimeToProbeUnresponsive(t *testing.T) {
+	t.Parallel()
+	rig := keyedRig(t)
+	fake := clocktest.New(time.Unix(0, 0))
+	rig.deps.clock = fake
+	ids := make([]string, listProbeConcurrency+2)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("ses_silent_%03d", i)
+	}
+	registerScoped(t, rig.known, "named:INFRA:fleet@example.com", []string{"INFRA"}, ids...)
+	var probing atomic.Int32
+	rig.deps.probeRequest = func(ctx context.Context, subject, _ string, _ natsgo.Header) (*natsgo.Msg, error) {
+		probing.Add(1)
+		<-ctx.Done()
+		return nil, fmt.Errorf("bus: request to %q: %w: %w", subject, bus.ErrNoReply, ctx.Err())
+	}
+
+	answered := serveInBackground(rig.mux, httptest.NewRequest(http.MethodGet, "/v1/sessions?include=unresponsive&ids="+strings.Join(ids, ","), nil))
+	testwait.Eventually(t, "the first probes to wait for a reply", func() bool { return probing.Load() == listProbeConcurrency })
+	fake.Advance(connectionProbeTimeout)
+	recorder := testwait.Receive(t, "the list", answered)
+	var rows []listenerwire.SessionInfo
+	if err := json.Unmarshal(recorder.Body.Bytes(), &rows); err != nil || recorder.Code != http.StatusOK {
+		t.Fatalf("the list: status %d, body %s (%v); want 200 and rows", recorder.Code, recorder.Body.String(), err)
+	}
+	listed := make([]string, 0, len(rows))
+	for _, row := range rows {
+		listed = append(listed, row.SessionID)
+		if row.State != session.Unresponsive || !row.FromRecord {
+			t.Errorf("the list answers %+v, want it unresponsive and marked as built from its record", row)
+		}
+	}
+	if want := ids[listProbeConcurrency:]; !slices.Equal(listed, want) {
+		t.Errorf("the list names %v, want %v: the sessions that it had no time to probe, and none whose probe met silence for the whole second", listed, want)
+	}
+}
+
 // A copy held for a session with no entry whose plugin answers takes a slot of the deferral cap
 // for its wait, as every message this listener holds back does (unplaceableDeferralCap): past the
 // cap it is held no longer, and is acknowledged as a skip with the cap's WARN, written once, its
@@ -717,10 +761,11 @@ func TestAKeyedRetryAfterTheSessionRegistersAgainIsAnsweredItsHandOff(t *testing
 // session with no entry the list probes is silent for the probe's whole second, and more of them
 // than the list probes at once (listProbeConcurrency) cannot all be heard. The list's probes end
 // one probe's second after they start, so it answers within Dispatch's roster window (2 s from
-// before Dispatch's request, routeRosterTimeout in internal/dispatch/api): a session whose probe
-// that second cut, or left unsent, is the row it would be with no probe, which lists no session
-// with no entry, and a session whose plugin answers in the first batch is listed. That holds for
-// the whole list and for a query of the 200 ids the ids selector takes.
+// before Dispatch's request, routeRosterTimeout in internal/dispatch/api). A session in the first
+// batch whose probe met silence for that second stopped, and is no row. One after the first batch,
+// whose probe that second cut or left unsent, is listed unresponsive, since nobody knows that it
+// stopped. A session whose plugin answers in the first batch is listed. That holds for the whole
+// list and for a query of the 200 ids the ids selector takes.
 //
 //nolint:paralleltest // its silent probes each wait out connectionProbeTimeout's 1 s on the real clock, and the list's answer is timed against Dispatch's 2 s on it.
 func TestTheListAnswersWholeWhenItsBoundCutsSilentProbes(t *testing.T) {
@@ -759,9 +804,10 @@ func TestTheListAnswersWholeWhenItsBoundCutsSilentProbes(t *testing.T) {
 		if row, found := listed[answering]; !found || row.State != session.Unresponsive {
 			t.Errorf("GET /v1/sessions%.40s… lists %s: %t, row %+v; want it unresponsive", query, answering, found, row)
 		}
-		for _, sessionID := range silent {
-			if row, found := listed[sessionID]; found {
-				t.Fatalf("GET /v1/sessions%.40s… lists %+v, whose probe met silence or was cut", query, row)
+		for i, sessionID := range all[1:] {
+			row, found := listed[sessionID]
+			if heardSilence := i+1 < listProbeConcurrency; heardSilence == found || found && row.State != session.Unresponsive {
+				t.Fatalf("GET /v1/sessions%.40s… lists %s: %t, row %+v; want a row, and an unresponsive one, only where the list had no time for its probe (from number %d on, this is %d)", query, sessionID, found, row, listProbeConcurrency, i+1)
 			}
 		}
 	}
@@ -796,7 +842,7 @@ func TestASendToARunningSessionWithNoEntryIsJudgedByItsRecordsCapabilities(t *te
 		t.Fatalf("the stream holds %d messages for %s, want the steer", held, modeless)
 	}
 	refused := rig.send(t, declared, map[string]any{"payload": steerFrame})
-	if want := "session " + declared + " (a checked session) does not advertise steer"; refused.status != http.StatusForbidden || refused.Error != want {
+	if want := "session " + declared + " does not advertise steer"; refused.status != http.StatusForbidden || refused.Error != want {
 		t.Fatalf("a steer send to the running session whose record holds btw alone: status %d, body %s; want 403 %q", refused.status, refused.raw, want)
 	}
 	if held := rig.storedOn(t, contracts.LegacyAgentSubject(declared)); held != 0 {
@@ -806,6 +852,23 @@ func TestASendToARunningSessionWithNoEntryIsJudgedByItsRecordsCapabilities(t *te
 		if probed := plugin.probed.Load(); probed != 1 {
 			t.Errorf("the plugin of %s was probed %d times, want once by its send", sessionID, probed)
 		}
+	}
+
+	const switched = "ses_steered_then_btw_only"
+	keyed := map[string]any{"payload": steerFrame, "idempotency_key": "steer-once"}
+	rig.register(t, switched, deliveryModes(nil))
+	if first := rig.send(t, switched, keyed); first.status != http.StatusOK {
+		t.Fatalf("control: the keyed steer to a session that takes it: status %d, body %s; want 200", first.status, first.raw)
+	}
+	rig.register(t, switched, map[string]any{"capabilities": []string{"btw"}})
+	if another := rig.send(t, switched, map[string]any{"payload": steerFrame}); another.status != http.StatusForbidden {
+		t.Fatalf("control: another steer once the session takes btw alone: status %d, body %s; want 403", another.status, another.raw)
+	}
+	if repeat := rig.send(t, switched, keyed); repeat.status != http.StatusOK || !strings.Contains(repeat.raw, `"duplicate":true`) {
+		t.Errorf("the repeat of the stored steer once the session takes btw alone: status %d, body %s; want 200 for the stored copy", repeat.status, repeat.raw)
+	}
+	if held := rig.storedOn(t, contracts.LegacyAgentSubject(switched)); held != 1 {
+		t.Errorf("the stream holds %d messages for %s, want the first steer alone", held, switched)
 	}
 }
 
@@ -1209,7 +1272,7 @@ func TestAKeyedSendACheckRefusesStoresNothingAndItsRetryIsRefusedAlike(t *testin
 	rig.stop(t, declared)
 	startSessionStandIn(t, rig.url, declared, answerDone)
 	steer := map[string]any{"idempotency_key": "keyed-refused-steer", "payload": `{"event":{"id":0,"issue_key":"CORE-1"},"delivery":{"attempt":1,"mode":"steer"}}`}
-	want := "session " + declared + " (a checked session) does not advertise steer"
+	want := "session " + declared + " does not advertise steer"
 	for _, attempt := range []string{"the first send", "its retry"} {
 		refused := rig.send(t, declared, steer)
 		if refused.status != http.StatusForbidden || refused.Error != want {

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -24,13 +25,16 @@ const (
 	effectDeployRecorded   = "deploy_recorded"
 	effectGitHubAuthority  = "github_authority"
 	effectMergeWindow      = "merge_window"
+	effectPushHandOff      = "push_hand_off"
+	effectPushLostClose    = "push_lost_close"
 )
 
 const AppliedDeliveriesKept = 7 * 24 * time.Hour
 
 // PullRequestEventsHeardWithin is how recent a pull request delivery must be for
 // PullRequestEventsArrive to answer yes, so that an answer naming no pull request headed at its
-// commit may be held up to CommitPullHeldMost: the events that end such a hold are arriving.
+// commit may be held up to CommitPullHeldMost, and one naming only merged pull requests of issues up
+// to CommitPullMergedHeldMost: the events that end such a hold are arriving.
 const PullRequestEventsHeardWithin = 24 * time.Hour
 
 func PullRequestEventsArrive(ctx context.Context, q store.Queryer) (bool, error) {
@@ -65,24 +69,17 @@ type dbWriter interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-const claimEffectQuery = `insert into applied_deliveries (delivery_id, effect) values ($1, $2)
-		on conflict (delivery_id, effect) do nothing`
-
 func claimEffect(ctx context.Context, tx pgx.Tx, effect string) (bool, error) {
 	delivery := deliveryIDOf(ctx)
 	if delivery == "" {
 		return true, nil
 	}
-	tag, err := tx.Exec(ctx, claimEffectQuery, delivery, effect)
-	if err != nil {
-		return false, err
-	}
-	return tag.RowsAffected() == 1, nil
+	return cievents.ClaimEffect(ctx, tx, delivery, effect)
 }
 
 func queueAttributionEffect(ctx context.Context, batch *store.WriteBatch) {
 	if delivery := deliveryIDOf(ctx); delivery != "" {
-		batch.Queue("", claimEffectQuery, delivery, effectAttribution)
+		cievents.QueueEffect(batch, delivery, effectAttribution)
 	}
 }
 

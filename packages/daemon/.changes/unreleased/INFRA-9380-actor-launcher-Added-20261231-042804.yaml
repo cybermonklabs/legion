@@ -1,0 +1,12 @@
+kind: Added
+body: >-
+  `legion launcher --actor` runs as PID 1 of an Agent Substrate actor: it reads the actor's name
+  and UID from `--actor-metadata`, says hello with the actor token from `--actor-token-url`, takes
+  its roles and workspace from the daemon's adoption, answers `launcher_saved_list` with the saved
+  reports under its roles' state homes (`/legion/scratch/state/<slot>/agent/saved`) that have no
+  final answer, and on SIGTERM, from the process's start, sends `launcher_drain` while its roles
+  keep running. The config reads `runtime: actors:`, and `legion start` refuses that runtime until
+  the daemon runs actors.
+time: 2026-12-31T04:28:04Z
+custom:
+  Issue: INFRA-9380

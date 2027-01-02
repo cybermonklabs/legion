@@ -10,7 +10,14 @@ import {
 } from "react";
 
 import type { AssembledTree } from "./assemble";
-import { type LiftPlace, type LinePlace, type LinesPage, treeLineStore } from "./tree-line-store";
+import type { AnsweredWords } from "./kept-lines";
+import {
+  type LiftPlace,
+  type LinePlace,
+  type LinesPage,
+  type TreeLineStore,
+  treeLineStore,
+} from "./tree-line-store";
 import {
   type FrozenEdit,
   type Line,
@@ -29,9 +36,11 @@ export {
 } from "./tree-line-store";
 
 export interface TreeLines {
+  readonly answered: ReadonlyMap<string, AnsweredWords>;
   readonly lines: readonly Line[];
   readonly live: string | null;
   readonly sending: ReadonlySet<string>;
+  readonly store: Pick<TreeLineStore, "snapshot" | "subscribe" | "sync">;
   open(place: LinePlace, kind?: LineKind, respondsTo?: string): string;
   reopen(key: string): void;
   type(key: string, text: string): void;
@@ -161,6 +170,7 @@ export function useTreeLines({
 
   return useMemo(
     () => ({
+      answered: shown.answered,
       drop: store.drop,
       holdDatePicker,
       leave,
@@ -173,6 +183,7 @@ export function useTreeLines({
       sending: shown.sending,
       setKind: store.setKind,
       setNegative: store.setNegative,
+      store,
       type: store.type,
       write,
     }),

@@ -56,9 +56,37 @@ func hubNaming(t *testing.T, file []byte, entry string, change answers) (natspro
 	}), &readings
 }
 
+func withoutReaders(hub natsproof.Hub) (natsproof.Hub, natsproof.Look) {
+	ids, read := map[string]string{}, hub.Read
+	hub.Read = func(ctx context.Context) ([]natscensus.ServerAccounts, error) {
+		servers, err := read(ctx)
+		for _, server := range servers {
+			ids[server.Name] = server.After.ID
+		}
+		return servers, err
+	}
+	return hub, natsproof.Look{Stores: []natscensus.Store{declaredStore}, Read: func(context.Context) ([]natscensus.JSZ, error) {
+		answers := make([]natscensus.JSZ, len(hub.Servers))
+		for i, name := range hub.Servers {
+			answers[i] = natscensus.JSZ{Server: name, Data: fmt.Appendf(nil, `{"server_id": %q}`, cmp.Or(ids[name], "ID-"+name))}
+		}
+		return answers, nil
+	}}
+}
+
+func compare(ctx context.Context, hub natsproof.Hub) (string, error) {
+	hub, look := withoutReaders(hub)
+	return natsproof.Compare(ctx, hub, look)
+}
+
+func prove(ctx context.Context, hub natsproof.Hub) (string, error) {
+	hub, look := withoutReaders(hub)
+	return natsproof.Prove(ctx, hub, look)
+}
+
 func refusal(t *testing.T, ctx context.Context, hub natsproof.Hub, differs bool) string {
 	t.Helper()
-	digest, err := natsproof.Prove(ctx, hub)
+	digest, err := prove(ctx, hub)
 	return hub.Proofs.(*proofs).requireNone(t, digest, err, differs)
 }
 
@@ -93,7 +121,7 @@ func TestLiveAccountsThatDifferAreReadOnceMore(t *testing.T) {
 		}
 	}
 	hub, readings := answeringHub(t, file, emptied(1))
-	_, err := natsproof.Compare(testwait.Context(t), hub)
+	_, err := compare(testwait.Context(t), hub)
 	require.NoError(t, err)
 	require.Equal(t, 2, *readings)
 
@@ -228,7 +256,7 @@ func TestLiveAccountsDifferWhereTwoReadingsShowTheSame(t *testing.T) {
 				}
 				return slices.DeleteFunc(servers, func(server natscensus.ServerAccounts) bool { return server.Name == "" }), err
 			}
-			_, err := natsproof.Compare(ctx, hub)
+			_, err := compare(ctx, hub)
 			require.Equal(t, len(row.readings), *readings, "%v", err)
 			if row.says == "" {
 				require.NoError(t, err)
@@ -388,7 +416,7 @@ func TestLiveAccountsHoldTheEntriesOfTheServerItselfInTheirExactForm(t *testing.
 	hub, _ := answeringHub(t, file, func(_ int, servers []natscensus.ServerAccounts) {
 		require.Contains(t, string(servers[2].Accounts["EXAMPLE_C"]), own)
 	})
-	_, err := natsproof.Compare(testwait.Context(t), hub)
+	_, err := compare(testwait.Context(t), hub)
 	require.NoError(t, err)
 
 	hub, _ = answeringHub(t, file, func(_ int, servers []natscensus.ServerAccounts) {
@@ -398,9 +426,26 @@ func TestLiveAccountsHoldTheEntriesOfTheServerItselfInTheirExactForm(t *testing.
 		require.Positive(t, shared)
 		servers[2].Accounts["EXAMPLE_C"] = json.RawMessage(raw[:at+shared] + `"share":false` + raw[at+shared+len(`"share":true`):])
 	})
-	_, err = natsproof.Compare(testwait.Context(t), hub)
+	_, err = compare(testwait.Context(t), hub)
 	require.ErrorIs(t, err, natsproof.ErrDiffers)
 	require.ErrorContains(t, err, `"n3" (nats-server 1.2.3) in the account "EXAMPLE_C" lacks 1 service import of the file, has 1`)
+}
+
+// An import that says who asks is another one than the same import that does not.
+func TestLiveAccountsDifferWhereAnImportHidesWhoAsks(t *testing.T) {
+	t.Parallel()
+	file := named(t, configMap, replacedOnce(t, openText(t), firstImport, with(firstImport, `"share": true`)))
+	hub, _ := answeringHub(t, file, func(_ int, servers []natscensus.ServerAccounts) {
+		raw := string(servers[2].Accounts["EXAMPLE_B"])
+		at := strings.Index(raw, `"subject":"example.project-7.one"`)
+		require.Positive(t, at)
+		shared := strings.Index(raw[at:], `"share":true`)
+		require.Positive(t, shared)
+		servers[2].Accounts["EXAMPLE_B"] = json.RawMessage(raw[:at+shared] + `"share":false` + raw[at+shared+len(`"share":true`):])
+	})
+	_, err := compare(testwait.Context(t), hub)
+	require.ErrorIs(t, err, natsproof.ErrDiffers)
+	require.ErrorContains(t, err, `"EXAMPLE_B" lacks 1 service import of the file, has 1`)
 }
 
 // The form of an answer says nothing: a reader of the monitoring port gets it with line breaks. Nor does
@@ -415,7 +460,7 @@ func TestLiveAccountsAreComparedByTheirValues(t *testing.T) {
 			servers[2].Accounts[name] = changedOnce(t, servers[2].Accounts[name], `"leafnode_connections":0`, `"leafnode_connections":2`)
 		}
 	})
-	_, err := natsproof.Compare(testwait.Context(t), hub)
+	_, err := compare(testwait.Context(t), hub)
 	require.NoError(t, err)
 }
 
@@ -575,11 +620,11 @@ func TestLiveAccountsAreNotComparedWithAFileThatChanges(t *testing.T) {
 func TestLiveAccountsNeedADeadlineAndAServer(t *testing.T) {
 	t.Parallel()
 	hub, readings := answeringHub(t, openFile(t), nil)
-	_, err := natsproof.Compare(context.Background(), hub)
+	_, err := compare(context.Background(), hub)
 	require.ErrorContains(t, err, "deadline")
 	hub.Servers = nil
 	hub.Read = func(context.Context) ([]natscensus.ServerAccounts, error) { *readings++; return nil, nil }
-	_, err = natsproof.Compare(testwait.Context(t), hub)
+	_, err = compare(testwait.Context(t), hub)
 	require.ErrorContains(t, err, "no server")
 	require.Zero(t, *readings)
 }
@@ -603,7 +648,7 @@ func TestLiveAccountsAreProvedByTheRunThatBeganLast(t *testing.T) {
 				second = run
 			})
 			hub.Proofs = held
-			_, err := natsproof.Prove(testwait.Context(t), hub)
+			_, err := prove(testwait.Context(t), hub)
 			require.ErrorContains(t, err, "another run")
 			require.NotErrorIs(t, err, natsproof.ErrDiffers)
 			_, ok := held.proof(t)
@@ -647,7 +692,7 @@ func TestLiveAccountsAreProvedWhereAnotherKeyChanges(t *testing.T) {
 		require.NoError(t, err)
 	})
 	hub.Proofs = held
-	digest, err := natsproof.Prove(testwait.Context(t), hub)
+	digest, err := prove(testwait.Context(t), hub)
 	require.NoError(t, err)
 	object, err := held.Get(t.Context())
 	require.NoError(t, err)
@@ -661,7 +706,7 @@ func TestLiveAccountsAreNotReadWhileAnOldProofStands(t *testing.T) {
 	hub, readings := answeringHub(t, openFile(t), nil)
 	hub.File = func(context.Context) ([]byte, error) { *readings++; return nil, nil }
 	hub.Proofs.(*proofs).refused = errors.New("forbidden")
-	_, err := natsproof.Prove(testwait.Context(t), hub)
+	_, err := prove(testwait.Context(t), hub)
 	require.ErrorContains(t, err, "forbidden")
 	require.Zero(t, *readings)
 }

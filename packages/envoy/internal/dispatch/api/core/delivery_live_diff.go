@@ -3,9 +3,10 @@ package core
 import (
 	"encoding/json"
 	"fmt"
-	"strconv"
 	"time"
 )
+
+const deliveryLiveSeq = "0"
 
 type deliveryLiveEncoded struct {
 	kind   string
@@ -74,9 +75,9 @@ func deliveryLiveRevisionWithout(value json.RawMessage, excluded []string) (stri
 	return deliveryLiveRevision(kept), nil
 }
 
-func (e deliveryLiveEncoded) snapshot(sub string, seq int64, changedAt *time.Time) DeliveryLiveSnapshot {
+func (e deliveryLiveEncoded) snapshot(sub string) DeliveryLiveSnapshot {
 	return DeliveryLiveSnapshot{
-		Type: "snapshot", Sub: sub, Seq: strconv.FormatInt(seq, 10), ChangedAt: changedAt,
+		Type: "snapshot", Sub: sub, Seq: deliveryLiveSeq,
 		Body: e.body, Revs: e.revs,
 	}
 }

@@ -54,15 +54,16 @@ func TestANamedVersionAfterAnEditsAnchorRefreshAcrossAnInstallStoresTheInstalled
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAnUploadAnInstallOvertakesAnswersAndStoresTheInstalledSpelling(t *testing.T) {
 	useCalloutKindUncreatable(t)
-	service, id := newResidentReadService(t, calloutsDocument)
+	service, id := newResidentReadService(t, "Outside paragraph.\n\nLast paragraph.\n")
 	placeUploadAnchors(t, service, id, []uploadAnchor{{MarkComment, "Outside paragraph."}})
 	newRoomPeer(t, service, id, 1, reuseAlice, nil)
 	waitForLandedAppends(t, service, id)
+	base := liveDocumentToken(t, service, id)
 	installAtFirstWriteCheck(t, service, pmdoctest.CalloutKindCreatableSince(t, 1))
 	uploaded := strings.Replace(calloutsDocument, "Last paragraph.", "Last paragraph, uploaded.", 1)
 	var answered string
 	if err := joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
-		stored, err := service.ReplaceText(ctx, id, uploaded, reuseAgent, nil)
+		stored, err := service.ReplaceText(ctx, id, uploaded, reuseAgent, base)
 		if err != nil {
 			return err
 		}
@@ -377,6 +378,7 @@ func TestAnOvertakenUploadItsCallerLeftHoldsNoRemovalItDecided(t *testing.T) {
 			if row.browser {
 				browserReplaceText(t, issue.service, issue.spec, head, alice)
 			}
+			base := liveDocumentToken(t, issue.service, issue.spec)
 			checks := 0
 			var leave context.CancelFunc
 			issue.service.OnWriteSchemaCheckForTest(func() {
@@ -396,7 +398,7 @@ func TestAnOvertakenUploadItsCallerLeftHoldsNoRemovalItDecided(t *testing.T) {
 				uploading, end := context.WithCancel(ctx)
 				defer end()
 				leave = end
-				if _, err := issue.service.ReplaceText(uploading, issue.spec, upload, row.actor, nil); !errors.Is(err, context.Canceled) || checks != 2 {
+				if _, err := issue.service.ReplaceText(uploading, issue.spec, upload, row.actor, base); !errors.Is(err, context.Canceled) || checks != 2 {
 					t.Fatalf("the upload whose caller left in its second overtaken run answered %v after %d checks, want %v after 2", err, checks, context.Canceled)
 				}
 				between = time.Now()

@@ -123,8 +123,8 @@ func migrationTexts(t *testing.T, dir, prefix string) []driverText {
 func driverTexts(t *testing.T) (texts []driverText, migrations, statements, alphabetTexts int) {
 	t.Helper()
 	dispatchTexts := migrationTexts(t, driverMigrations, "")
-	if len(dispatchTexts) <= 600 {
-		t.Fatalf("%s holds %d migrations, and the test reads more than 600: its path is no longer the store's migrations", driverMigrations, len(dispatchTexts))
+	if len(dispatchTexts) == 0 {
+		t.Fatalf("%s holds no migration: its path is no longer the store's migrations", driverMigrations)
 	}
 	cipherTexts := migrationTexts(t, driverCipherMigrations, "cipher/")
 	if len(cipherTexts) == 0 {

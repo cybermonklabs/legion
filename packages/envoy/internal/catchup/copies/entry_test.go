@@ -2,6 +2,7 @@ package copies
 
 import (
 	"bytes"
+	"encoding/json"
 	"maps"
 	"net/http"
 	"strings"
@@ -11,6 +12,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyform"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -37,7 +41,7 @@ func headerOf(kind string) native.CopyHeader {
 func bodyOf(subject, text string) native.CopyBody {
 	return native.CopyBody{
 		FirstAt: firstAt, PublicationDigest: strings.Repeat("b", 64), Publisher: native.CopyPublisherAgent,
-		MentionDedupeKeys: map[string]string{own: "mention-1"}, OriginSubject: subject, ProtectedProjects: []string{}, Body: text,
+		MentionDedupeKeys: map[string]string{own: "mention-1"}, OriginSubject: subject, ProtectedProjects: native.ProtectedProjects{Projects: []string{}}, Body: text,
 	}
 }
 
@@ -147,6 +151,28 @@ func TestEachStoredFormIsRead(t *testing.T) {
 	}
 }
 
+func TestACopyStoredWithoutItsMentionKeysStillMentionsItsSession(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.github.acme.widgets.pr.1.comment"
+	text, err := json.Marshal(contracts.Envelope{
+		EventID: "evt-1", Source: "github", SourceEventID: "src-1", Topic: subject, DedupeKey: "dedupe-1", IssuedAt: firstAt,
+		PayloadSummary: "a summary", Payload: "{}", TraceID: "trace-1", MentionDedupeKeys: map[string]string{own: strings.Repeat("m", native.CopyMentionKeysMaxBytes)},
+	})
+	require.NoError(t, err)
+	frame, _ := copyrules.ReadStoredFrame(subject, text)
+	form, err := copyform.Read(copyform.Message{LogID: "log-1", Seq: 900, StoredAt: time.UnixMilli(loggedAt).UnixNano(), Frame: frame}, subject)
+	require.NoError(t, err)
+	whole, err := form.Whole()
+	require.NoError(t, err)
+	require.Empty(t, whole.Body.MentionDedupeKeys)
+
+	entry, err := Read(stored(t, headerLines(t, headerOf(whole.Kind)), whole.Encoded))
+	require.NoError(t, err)
+	require.NoError(t, entry.Fault)
+	require.True(t, entry.Mentions(own))
+	require.False(t, entry.Mentions(replaced), "it mentions no other session")
+}
+
 func TestAReasonThatIsNotKnownIsAGapAllTheSame(t *testing.T) {
 	t.Parallel()
 	longest := strings.Repeat("later_", 10) + "word"
@@ -173,6 +199,35 @@ func TestAReasonThatIsNotKnownIsAGapAllTheSame(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, &row.want, got.Gap)
 			require.Equal(t, row.damaged, got.Fault != nil, "%v", got.Fault)
+		})
+	}
+}
+
+func TestACopyWhoseListOfProtectingProjectsCannotBeReadGivesNoText(t *testing.T) {
+	t.Parallel()
+	body := bodyOf("notifications.agent."+own, `{"topic":"notifications.agent.ses_c","body":"the secret words"}`)
+	body.ProtectedProjects.Projects = []string{"OWN"}
+	whole := encodedBody(t, native.SessionMailCopyKindMessage, body)
+	require.Contains(t, string(whole), `"protected_projects":["OWN"]`)
+	require.True(t, json.Valid(whole))
+	for name, list := range map[string]string{
+		"read": `["OWN"]`, "null": `null`, "text": `"OWN"`, "a number in it": `[1]`, "an empty name": `[""]`, "an object": `{"OWN":true}`,
+		"a login entry of another form": `["login"]`, "a login of a lower-case project": `["login:own"]`, "two login entries": `["login:OWN","login:OWN"]`, "no list": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			data := bytes.Replace(whole, []byte(`"protected_projects":["OWN"]`), []byte(`"protected_projects":`+list), 1)
+			if list == "" {
+				data = bytes.Replace(whole, []byte(`"protected_projects":["OWN"],`), nil, 1)
+			}
+			entry, err := Read(stored(t, headerLines(t, headerOf(native.SessionMailCopyKindMessage)), data))
+			require.NoError(t, err)
+			for who, v := range map[string]Viewer{"limited": viewer("OWN"), "full": ofFullMember(viewer("OWN"))} {
+				judged := Judge(v, entry)
+				shown, err := json.Marshal(judged)
+				require.NoError(t, err)
+				require.Equal(t, name == "read", strings.Contains(string(shown), "the secret words"), "%s: %s", who, shown)
+			}
 		})
 	}
 }

@@ -1,0 +1,15 @@
+# nats-role-storage-marks-a-hold: the sign-in leaves the role service the right to mark where a hold of a numbered stream began.
+# package: ./infra/core/
+# must fail: TestTheRoleServicesStorageWorksAcrossTheAccounts/first-hold/mail
+# must fail: TestTheRoleServicesStorageWorksAcrossTheAccounts/containment/mail
+--- a/packages/envoy/natsgrant/families.go
++++ b/packages/envoy/natsgrant/families.go
+@@ -126,7 +126,7 @@
+ 		family(native.RoleMailboxPrefix+"*.*.*.>", writerRoleStorage, writerRoleMove),
+ 		family(native.RoleMailboxPrefix+"*."+roleCutoffs, writerRoleMove),
+ 		family(bus.RoleMailboxHoldBarrier, writerHeldOperator, writerStoreOperator),
+-		family(native.RoleMailboxPrefix+"*.hold.barrier", writerHeldOperator, writerStoreOperator),
++		family(native.RoleMailboxPrefix+"*.hold.barrier", writerRoleStorage, writerHeldOperator, writerStoreOperator),
+ 		sessionListenerWritten(kvSubjects+native.PresenceBucket+".>", append([]string{writerCatchupStore, writerHeldOperator, writerStoreOperator}, edge...)...),
+ 		family(kvSubjects+native.PresenceBucket+"."+native.ReadServiceKey, writerCatchupStore, writerHeldOperator, writerStoreOperator),
+ 		sessionListenerWritten(kvSubjects+native.PresenceBucket+"._listeners", append([]string{writerHeldOperator, writerStoreOperator}, edge...)...),

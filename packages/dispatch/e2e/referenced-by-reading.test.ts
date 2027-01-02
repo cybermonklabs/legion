@@ -11,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { GraphEdge } from "../web/src/api/types";
+import type { GraphEdge } from "@legion/contracts";
 import {
   type AccessLogLine,
   expectedFirstPage,

@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { AskRead, DispatchEvent, EventType, ReferenceQuestions } from "@legion/contracts";
 import { focusManager, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -11,7 +12,6 @@ import {
   refreshQueries,
   trackQueryFetches,
 } from "../../api/query-refresh";
-import type { AskRead, DispatchEvent, EventType, ReferenceQuestions } from "../../api/types";
 import { appClient } from "../issue-page/window-focus-fixture";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";

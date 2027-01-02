@@ -3,6 +3,10 @@
 package main
 
 import (
+	"context"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -10,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -63,5 +68,48 @@ func TestTheNextTermDropsAPullRequestThatThisListenerLost(t *testing.T) {
 				t.Errorf("the next term kept the consumer of %s beside the lost pull's request", before.Created)
 			}
 		})
+	}
+}
+
+func TestATermEndSeenAtTheRelayLoopTopEndsThePullPastTheTerm(t *testing.T) {
+	t.Parallel()
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	sessionID := "ses_relay_loop_top_" + id.New()
+	termCtx, endTerm := context.WithCancel(context.Background())
+	t.Cleanup(endTerm)
+	var once sync.Once
+	rig.relays.afterFrameSent = func(sent string, pulling context.Context) {
+		if sent != sessionID {
+			return
+		}
+		once.Do(func() {
+			endTerm()
+			select {
+			case <-pulling.Done():
+			case <-testwait.Context(t).Done():
+			}
+		})
+	}
+	var pastTerm, drained atomic.Bool
+	rig.relays.pastTermBegins = func(ended string) {
+		if ended == sessionID {
+			pastTerm.Store(true)
+		}
+	}
+	rig.deps.consumers.consumers.SetDrainObserver(func() { drained.Store(true) })
+	rig.relays.setOwned(&relayTerm{ctx: termCtx})
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	item, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	requireFrames(t, standIn.receive(t, 1), item)
+	restarted := func() bool {
+		return strings.Contains(rig.harness.logs.String(), "session relay did not restart the session's consumer")
+	}
+	waitFor(t, "the relay to detach its pull past the term, or to restart", func() bool {
+		return pastTerm.Load() && drained.Load() || restarted()
+	})
+	if restarted() || !pastTerm.Load() || !drained.Load() {
+		t.Fatalf("after the term ended between a frame and the next pull: pastTerm reached %v, pull detached %v, restart tried %v; want pastTerm and the detach with no rewind or restart",
+			pastTerm.Load(), drained.Load(), restarted())
 	}
 }

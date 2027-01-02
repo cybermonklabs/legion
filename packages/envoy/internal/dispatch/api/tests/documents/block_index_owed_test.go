@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
@@ -86,7 +87,7 @@ func aWriteOnABlockTheOwedVersionDroppedIsRefusedOn(t *testing.T, routes apitest
 	}
 
 	rig.Reconcile()
-	apitest.RequireRefusedNaming(t, "proposed on r9 once indexed", routes.WriteStateAs(t, rig.Handler, rig.Issue, rig.Address("r9"), graphstore.StateProposed, "alice"),
+	apitest.RequireRefused(t, routes.WriteStateAs(t, rig.Handler, rig.Issue, rig.Address("r9"), graphstore.StateProposed, "alice"),
 		http.StatusConflict, "NODE_GONE")
 }
 
@@ -124,7 +125,7 @@ func anOwedSpecsBlockIsNotFoundForACallerWhoMayNotSeeItOn(t *testing.T, routes a
 	other := testserver.CreateProjectIssue(t, rig.Handler, "OWED", "Another issue of the project", ":::requirement{#r7}\nAnother issue's requirement.\n:::\n")
 	requireNodeNotFound := func(name, key string, response *httptest.ResponseRecorder) {
 		t.Helper()
-		if text := apitest.RequireRefusedNaming(t, name, response, http.StatusNotFound, "NOT_FOUND").Error; text != graphkit.NodeNotFoundForTest(key, rig.Address("r1")).Error() {
+		if text := apitest.RequireRefused(t, response, http.StatusNotFound, "NOT_FOUND").Error; text != graphkit.NodeNotFoundForTest(key, rig.Address("r1")).Error() {
 			t.Fatalf("%s: 404 %q, want the words of a node nobody holds, %q", name, text, graphkit.NodeNotFoundForTest(key, rig.Address("r1")).Error())
 		}
 	}
@@ -158,7 +159,7 @@ func thePointerRouteReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocksOn(t *testin
 	rig.Routes = routes
 	constraint := apitest.DecodeBody[issues.ConstraintReadForTest](t, apitest.WantStatus(t, "write a constraint", rig.Post("/constraints",
 		map[string]any{"standard": "RFC 9110", "reference": "section 9.2.2"}, "alice"), http.StatusCreated))
-	premortem := apitest.DecodeBody[issues.LensInvokedForTest](t, apitest.WantStatus(t, "invoke a pre-mortem on the issue", rig.Post("/lenses",
+	premortem := apitest.DecodeBody[issues.LensInvokedForTest](t, apitest.WantStatus(t, "invoke a pre-mortem on the issue", rig.PostLens(
 		map[string]any{"on": "dispatch://" + rig.Issue, "kind": graphstore.LensKindPreMortem}, "alice"), http.StatusCreated))
 	risk := apitest.DecodeBody[issues.RiskWrittenForTest](t, apitest.WantStatus(t, "write a risk under it", rig.Post("/risks", map[string]any{
 		"lens": premortem.Address, "heading": "A write runs twice.", "early_warning": "Rows double.", "prevention": "Key every write.",
@@ -178,20 +179,20 @@ func thePointerRouteReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocksOn(t *testin
 			"kind": graphstore.TuplePreventedBy, "action": issuekit.PointerRetargetForTest, "from": from, "to": rig.Address("d0"),
 		}, "alice")
 	}
-	apitest.RequireRefusedNaming(t, "a constrained_by out of the owed version's decision d1", constrained(rig.Address("d1")), http.StatusBadRequest, "INVALID_POINTER")
+	apitest.RequireRefused(t, constrained(rig.Address("d1")), http.StatusBadRequest, "INVALID_POINTER")
 	rig.RequireOwed("a constrained_by out of the owed version's requirement r1", constrained(rig.Address("r1")))
 	rig.RequireOwed("a prevented_by to the owed version's check k1", prevented(rig.Address("k1")))
 	rig.RequireOwed("a retarget from the owed version's check k1", retargeted(rig.Address("k1")))
 
 	rig.Reconcile()
 	apitest.WantStatus(t, "a constrained_by out of r1 once indexed", constrained(rig.Address("r1")), http.StatusOK)
-	written := apitest.DecodeBody[issues.PointerWrittenForTest](t, apitest.WantStatus(t, "a prevented_by to k1 once indexed", prevented(rig.Address("k1")), http.StatusOK))
+	written := apitest.DecodeBody[nodes.PointerWrittenForTest](t, apitest.WantStatus(t, "a prevented_by to k1 once indexed", prevented(rig.Address("k1")), http.StatusOK))
 	if written.To.Address != rig.Address("k1") {
 		t.Fatalf("the prevented_by once indexed is at %+v, want k1 at %s", written.To, rig.Address("k1"))
 	}
-	apitest.RequireRefusedNaming(t, "a retarget from d2, to which the risk holds no prevented_by", retargeted(rig.Address("d2")),
+	apitest.RequireRefused(t, retargeted(rig.Address("d2")),
 		http.StatusNotFound, "NOT_FOUND", graphstore.ErrPointerNotHeld.Error())
-	apitest.RequireRefusedNaming(t, "a constrained_by out of d2 once indexed", constrained(rig.Address("d2")), http.StatusBadRequest, "INVALID_POINTER")
+	apitest.RequireRefused(t, constrained(rig.Address("d2")), http.StatusBadRequest, "INVALID_POINTER")
 }
 
 func TestThePremortemConversionRefusesAnOwedSpecsCheck(t *testing.T) {
@@ -228,14 +229,14 @@ func TestThePremortemConversionRefusesAnOwedSpecsCheck(t *testing.T) {
 			t.Fatalf("%s left %v nodes and tuples, want the %v it found", name, after, stored)
 		}
 	}
-	apitest.RequireRefusedNaming(t, "a conversion whose risk 0 names the owed version's decision d1", convert(rig.Address("d1"), true), http.StatusBadRequest, "ARTIFACT_INPUT")
+	apitest.RequireRefused(t, convert(rig.Address("d1"), true), http.StatusBadRequest, "ARTIFACT_INPUT")
 
 	rig.Reconcile()
 	report := apitest.DecodeBody[documents.PremortemReport](t, apitest.WantStatus(t, "a conversion naming k1 once indexed", convert(rig.Address("k1"), true), http.StatusOK))
 	if len(report.Risks) == 0 || !slices.Equal(report.Risks[0].PreventedBy, []string{rig.Address("k1")}) {
 		t.Fatalf("the dry run once indexed answers %+v, want risk 0 prevented by k1 at %s", report.Risks, rig.Address("k1"))
 	}
-	apitest.RequireRefusedNaming(t, "a conversion naming d2 once indexed", convert(rig.Address("d2"), true), http.StatusBadRequest, "ARTIFACT_INPUT")
+	apitest.RequireRefused(t, convert(rig.Address("d2"), true), http.StatusBadRequest, "ARTIFACT_INPUT")
 }
 
 func TestTheLensReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *testing.T) {
@@ -246,13 +247,13 @@ func TestTheLensReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *testing.
 	}
 	invoke := func(on string) {
 		t.Helper()
-		apitest.WantStatus(t, "a lens on "+on, rig.Post("/lenses", map[string]any{"on": on, "kind": "trade-off"}, "alice"), http.StatusCreated)
+		apitest.WantStatus(t, "a lens on "+on, rig.PostLens(map[string]any{"on": on, "kind": "trade-off"}, "alice"), http.StatusCreated)
 	}
 	invoke(rig.Address("d1"))
 	before := apitest.DecodeBody[graph.NodeLensesForTest](t, apitest.WantStatus(t, "the lens read of the owed version's decision d1", read(rig.Address("d1")), http.StatusOK))
 	rig.RequireOwed("the lens read of the owed version's requirement r1", read(rig.Address("r1")))
-	rig.RequireOwed("a lens on r1", rig.Post("/lenses", map[string]any{"on": rig.Address("r1"), "kind": "trade-off"}, "alice"))
-	rig.RequireOwed("a lens triggered by r1", rig.Post("/lenses", map[string]any{
+	rig.RequireOwed("a lens on r1", rig.PostLens(map[string]any{"on": rig.Address("r1"), "kind": "trade-off"}, "alice"))
+	rig.RequireOwed("a lens triggered by r1", rig.PostLens(map[string]any{
 		"on": "dispatch://" + rig.Issue, "kind": "trade-off", "triggered_by": rig.Address("r1"),
 	}, "alice"))
 	rig.RequireOwed("a finding under r1", rig.Post(apitest.NodePath(rig.Address("r1"), "findings"), map[string]any{"text": "A finding under a block."}, "alice"))
@@ -388,7 +389,7 @@ func TestAReferencesReadOfADecisionTheOwedVersionDroppedIsRefused(t *testing.T) 
 		t.Fatalf("write version %d of the spec, without d1, as an older build would: %v", dropped, err)
 	}
 	version := strconv.Itoa(dropped)
-	apitest.RequireRefusedNaming(t, "?to= d1, which version "+version+" dropped", apitest.ReferencesAt(t, rig.Handler, "to", rig.Address("d1"), "alice"),
+	apitest.RequireRefused(t, apitest.ReferencesAt(t, rig.Handler, "to", rig.Address("d1"), "alice"),
 		http.StatusConflict, "BLOCK_INDEX_OWED", rig.Spec, version)
 	if kept := rig.ReadNode("?to= d0, which version "+version+" holds", "d0", "alice"); !strings.Contains(kept.Text, "The spec keeps one decision.") {
 		t.Fatalf("?to= d0 answers the text %q, want its words as version %s holds them", kept.Text, version)
@@ -408,14 +409,16 @@ func anOwedSpecsBlockACallerMayNotSeeAnswersAsABlockTheSpecDoesNotHoldOn(t *test
 	rig.Routes = routes
 	requireAsNobodys := func(what string, hidden, nobody *httptest.ResponseRecorder, status int, code string, names ...string) {
 		t.Helper()
-		got := apitest.RequireRefusedNaming(t, "bob's "+what+" d1, which alice keeps to herself", hidden, status, code, names...)
-		want := apitest.RequireRefusedNaming(t, "bob's "+what+" d404, which the spec does not hold", nobody, status, code, names...)
-		if spelled := strings.ReplaceAll(want.Error, "d404", "d1"); got.Error != spelled {
-			t.Fatalf("bob's %s d1 is refused %q and d404 %q: want the same words but for the block's id", what, got.Error, want.Error)
-		}
-		if got, want := hidden.Header().Get("Retry-After"), nobody.Header().Get("Retry-After"); got != want {
-			t.Fatalf("bob's %s d1 carries Retry-After %q and d404 %q: want the same", what, got, want)
-		}
+		t.Run(what, func(t *testing.T) {
+			got := apitest.RequireRefused(t, hidden, status, code, names...)
+			want := apitest.RequireRefused(t, nobody, status, code, names...)
+			if spelled := strings.ReplaceAll(want.Error, "d404", "d1"); got.Error != spelled {
+				t.Fatalf("bob's %s d1 is refused %q and d404 %q: want the same words but for the block's id", what, got.Error, want.Error)
+			}
+			if got, want := hidden.Header().Get("Retry-After"), nobody.Header().Get("Retry-After"); got != want {
+				t.Fatalf("bob's %s d1 carries Retry-After %q and d404 %q: want the same", what, got, want)
+			}
+		})
 	}
 	phase := func(name string, status int, code string, names ...string) {
 		t.Helper()
@@ -456,7 +459,7 @@ func anOwedSpecsCheckIsNotFoundAsARisksPreventedByForACallerWhoMayNotSeeItOn(t *
 	t.Parallel()
 	rig := testserver.NewOwedSpecRig(t)
 	rig.Routes = routes
-	premortem := apitest.DecodeBody[issues.LensInvokedForTest](t, apitest.WantStatus(t, "invoke a pre-mortem on the issue", rig.Post("/lenses",
+	premortem := apitest.DecodeBody[issues.LensInvokedForTest](t, apitest.WantStatus(t, "invoke a pre-mortem on the issue", rig.PostLens(
 		map[string]any{"on": "dispatch://" + rig.Issue, "kind": graphstore.LensKindPreMortem}, "alice"), http.StatusCreated))
 	risk := func(login string) *httptest.ResponseRecorder {
 		return rig.Post("/risks", map[string]any{
@@ -466,7 +469,7 @@ func anOwedSpecsCheckIsNotFoundAsARisksPreventedByForACallerWhoMayNotSeeItOn(t *
 	}
 	apitest.WithHiddenDocument(t, rig.Database, rig.RefKey, func() {
 		want := graphkit.NodeNotFoundForTest(rig.Issue, rig.Address("k1")).Error()
-		if text := apitest.RequireRefusedNaming(t, "bob's risk prevented by k1 of the spec alice keeps to herself", risk("bob"),
+		if text := apitest.RequireRefused(t, risk("bob"),
 			http.StatusNotFound, "NOT_FOUND").Error; text != want {
 			t.Fatalf("bob's risk prevented by k1 is 404 %q, want the words of a check nobody holds, %q", text, want)
 		}
@@ -502,7 +505,7 @@ func TestARequirementOfASpecRebuildRefsMarkedAnswersFromItsIndex(t *testing.T) {
 
 func requireNoDocumentHolds(t *testing.T, name string, response *httptest.ResponseRecorder, code, address string) {
 	t.Helper()
-	apitest.ExpectRefusal(t, name, response, http.StatusBadRequest, code, `"serves"`, address+", which no document holds")
+	apitest.RequireRefused(t, response, http.StatusBadRequest, code, `"serves"`, address+", which no document holds")
 	if retry := response.Header().Get("Retry-After"); retry != "" {
 		t.Fatalf("%s: Retry-After %q, want none: a retry of a wrong pointer is refused again", name, retry)
 	}
@@ -618,10 +621,10 @@ func TestAnInsertThatDoesNotFitIsRefusedAsBeforeWhileItsPointersDocumentIsOwed(t
 	insert := func() *httptest.ResponseRecorder {
 		return rig.InsertIn(notes, "The notes hold one requirement.", apitest.CheckServing("c1", rig.Address("r1")))
 	}
-	apitest.ExpectRefusal(t, "a check inserted in a requirement while its target's document is owed", insert(), http.StatusBadRequest, "INSERT_DOES_NOT_FIT", `"r7"`)
+	apitest.RequireRefused(t, insert(), http.StatusBadRequest, "INSERT_DOES_NOT_FIT", `"r7"`)
 
 	rig.Reconcile()
-	apitest.ExpectRefusal(t, "the same insert once indexed", insert(), http.StatusBadRequest, "INSERT_DOES_NOT_FIT", `after: "block:r7"`)
+	apitest.RequireRefused(t, insert(), http.StatusBadRequest, "INSERT_DOES_NOT_FIT", `after: "block:r7"`)
 }
 
 // A document a project holds points only at a block of itself, so no owed index can defer a write

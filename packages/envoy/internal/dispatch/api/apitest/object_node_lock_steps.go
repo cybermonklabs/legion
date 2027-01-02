@@ -35,7 +35,7 @@ func HoldGoneTupleUnderTheNextEvents(refKey *string) func(t *testing.T, ctx cont
 		tuples := make([]graphstore.Tuple, heldEventIDs)
 		for index := range tuples {
 			tuples[index] = graphstore.Tuple{
-				FromKind: graphstore.KindArtifact, FromID: *refKey, Kind: graphstore.AttributeState,
+				FromKind: graphstore.KindArtifact, FromID: *refKey, Attribute: graphstore.AttributeState,
 				ToKind: graphstore.KindValue, ToID: graphstore.StateGone,
 				At: at, Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: drawn + 1 + int64(index), Asserted: true,
 			}

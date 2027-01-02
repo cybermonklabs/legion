@@ -129,7 +129,7 @@ const holdLine = "test hold: delivery write held before commit";
  *  it does after the server is admitted, before it sends anything (cmd/dispatch/startup_outbox.go). */
 const outboxHoldLine = "dispatch outbox: took the publisher hold";
 /** The route of a person's send to one session, as its access line names it. */
-const agentMessageRoute = "/api/v1/agents/{session_id}/messages";
+const agentMessageRoute = "/api/v2/agents/{session_id}/comments";
 /** The bounds --timing holds the server's own time of a message create to at this build. */
 const p95BoundMs = 500;
 const p99BoundMs = 2_000;
@@ -850,17 +850,17 @@ function comment(key: string, target: string, marker: string): Promise<unknown> 
 /** The person's send to one session, answered with the attempt as the relay settled it, or
  *  pending. */
 function agentMessage(session: string, marker: string): Promise<unknown> {
-  return asPerson("POST", `/api/v1/agents/${encodeURIComponent(session)}/messages`, {
+  return asPerson("POST", `/api/v2/agents/${encodeURIComponent(session)}/comments`, {
     body: `${marker} - a direct message.`,
     delivery: "aside",
   });
 }
 
 function roleMessage(marker: string): Promise<unknown> {
-  return asPerson("POST", `/api/v1/issues/${encodeURIComponent(issueKey)}/messages`, {
-    body: `${marker} - a direct message to role:${role}.`,
+  return asPerson("POST", `/api/v1/issues/${encodeURIComponent(issueKey)}/comments`, {
+    body: `${marker} - a message to role:${role}.`,
     delivery: "aside",
-    target: `role:${role}`,
+    mentions: [{ target: `role:${role}` }],
   });
 }
 
@@ -872,7 +872,7 @@ async function issueRoutedTo(routed: string): Promise<string> {
   const key = String(created.key);
   await asPerson("PATCH", `/api/v2/issues/${encodeURIComponent(key)}`, { route: `role:${routed}` });
   await awaitSql(
-    `select not exists (select 1 from events where issue_key = '${key}' and published_at is null)`,
+    `select not exists (select 1 from event_delivery where issue_key = '${key}' and published_at is null)`,
     `the events of ${key} were not sent`
   );
   return key;
@@ -903,11 +903,11 @@ function deliveryState(answer: unknown): string {
  *  answered, or, after an answer of pending, the one the message reads. */
 async function settledState(created: unknown): Promise<string> {
   let state = deliveryState(created);
-  const path = `/api/v1/messages/${encodeURIComponent(String((created as Json).id))}`;
+  const path = `/api/v1/comments/${encodeURIComponent(String((created as Json).id))}`;
   const deadline = Date.now() + copyWaitMs;
   while (state === "pending" && Date.now() < deadline) {
     await Bun.sleep(200);
-    state = deliveryState(((await asPerson("GET", path)) as Json).message);
+    state = deliveryState(((await asPerson("GET", path)) as Json).comment);
   }
   return state;
 }
@@ -1546,7 +1546,7 @@ await runCase("role-held", async () => {
   if (early !== undefined) return `with the role service stopped for ${silenceMs} ms: ${early}`;
   const tries = Number(
     sql(
-      `select coalesce(max(attempt_count), 0) from events where issue_key = '${routed}' and published_at is null`,
+      `select coalesce(max(attempt_count), 0) from event_delivery where issue_key = '${routed}' and published_at is null`,
       "read the waiting event's tries"
     )
   );
@@ -1636,7 +1636,7 @@ await runCase("controller-feed", async () => {
     "write an event of the controller feed"
   );
   await awaitSql(
-    `select next_attempt_at is not null or published_at is not null from events where id = ${id}`,
+    `select next_attempt_at is not null or published_at is not null from event_delivery where id = ${id}`,
     "the outbox did not try the controller feed's event"
   );
   const vacant = await onceEachFault([marker], 0, from);
@@ -1645,13 +1645,13 @@ await runCase("controller-feed", async () => {
   // A try that is running meanwhile writes its own next one over this, so the hour must hold.
   do {
     sql(
-      `update events set next_attempt_at = now() + interval '1 hour' where id = ${id} and published_at is null`,
+      `update event_delivery_state set next_attempt_at = now() + interval '1 hour' where id = ${id} and published_at is null`,
       "put the feed's next try an hour away"
     );
     await Bun.sleep(1_000);
   } while (
     sql(
-      `select next_attempt_at > now() + interval '30 minutes' from events where id = ${id}`,
+      `select next_attempt_at > now() + interval '30 minutes' from event_delivery where id = ${id}`,
       "read the feed's next try"
     ) !== "t"
   );

@@ -135,6 +135,9 @@ func TestSessionMail_NothingAnswersForHalfAnHour(t *testing.T) {
 				}
 			}
 			waits := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second}
+			if verb == native.SessionCallVerbList {
+				waits = waits[1:]
+			}
 			for i := range tries[1:] {
 				least := waits[min(i, len(waits)-1)]
 				if d := tries[i+1].Sub(tries[i]); d < least || d > least+least/4 {
@@ -146,6 +149,26 @@ func TestSessionMail_NothingAnswersForHalfAnHour(t *testing.T) {
 			r.judge([]string{topicOne, topicTwo}, "one")
 		})
 	}
+}
+
+func TestSessionMail_AListThatTheServiceStillWorksOnGoesOnce(t *testing.T) {
+	t.Parallel()
+	playsMail(t, "the answer takes eight seconds", func(t *testing.T, r *mailRig) {
+		r.signedIn(topicOne)
+		r.svc.treats(func(q mailRequest, _ int) *mailTreatment {
+			if q.Verb != native.SessionCallVerbList {
+				return nil
+			}
+			return &mailTreatment{answerDelay: 8 * time.Second}
+		})
+		lists := len(r.svc.sent(native.SessionCallVerbList))
+		r.wishes(topicTwo, false)
+		after(time.Minute)
+		if n := len(r.svc.sent(native.SessionCallVerbList)) - lists; n != 1 {
+			t.Errorf("the service gets the change of a topic %d times, want once", n)
+		}
+		r.judge([]string{topicOne, topicTwo})
+	})
 }
 
 func TestSessionMail_AMalformedCallIsToldOnce(t *testing.T) {
@@ -445,7 +468,7 @@ func TestSessionMail_NewRights(t *testing.T) {
 			r.host.renews = r.signsInAnew
 			states := func(name string) {
 				given := rights(name)
-				given.Projects = []string{"ACME"}
+				given.Projects, given.NamesProjects = []string{"ACME"}, true
 				r.SetRights(given)
 			}
 			r.svc.roles.with(func() {
@@ -608,6 +631,11 @@ func TestSessionMail_ACopyThatCannotBeRead(t *testing.T) {
 			}
 			if u := r.host.nth(2).Item.Mail.Unreadable; u.NewerFormat {
 				t.Errorf("the host hears %+v of the second, want that it is unreadable", u)
+			}
+			for i := range 2 {
+				if u := r.host.nth(i + 1).Item.Mail.Unreadable; u.Mail.MessageID != u.MessageID || u.Mail.OriginSubject != topicOne || u.Mail.FirstAt == 0 {
+					t.Errorf("the host hears %+v, want the topic and the time of the copy too", u)
+				}
 			}
 			reasons := map[uint64]string{}
 			for _, q := range r.svc.sent(native.SessionCallVerbRefuse) {

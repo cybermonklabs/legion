@@ -16,6 +16,7 @@ import (
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -79,7 +80,7 @@ func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, projects)
+	routing.WriteJSON(w, http.StatusOK, projects)
 }
 
 type CreateProjectInput struct {
@@ -107,7 +108,7 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if created, ok := s.createProjectFrom(w, r, input); ok {
-		core.WriteJSON(w, http.StatusCreated, created)
+		routing.WriteJSON(w, http.StatusCreated, created)
 	}
 }
 

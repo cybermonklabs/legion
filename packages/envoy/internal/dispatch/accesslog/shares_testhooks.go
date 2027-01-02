@@ -3,6 +3,7 @@
 package accesslog
 
 import (
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -23,10 +24,13 @@ func (s *Shares) OnChargeForTest(observe func(kind, key string, spent time.Durat
 	s.mu.Unlock()
 }
 
-func (h *sharesHooks) observed() bool { return h.observing.Load() }
-
-func (h *sharesHooks) chargedLocked(kind chargeKind, key string, spent time.Duration) {
+func (h *sharesHooks) beforeCharge(ledger sync.Locker, kind chargeKind, id string, spent time.Duration) {
+	if !h.observing.Load() {
+		return
+	}
+	ledger.Lock()
+	defer ledger.Unlock()
 	if h.observe != nil {
-		h.observe(kind.String(), key, spent)
+		h.observe(kind.String(), ClipID(id), spent)
 	}
 }

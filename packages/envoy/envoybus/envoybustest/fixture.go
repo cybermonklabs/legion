@@ -1,6 +1,7 @@
 package envoybustest
 
 import (
+	"log/slog"
 	"testing"
 	"time"
 
@@ -8,8 +9,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus/addressedtest"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/testwait"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/topology"
 )
 
 type (
@@ -30,6 +34,11 @@ func StartUnreadableReads(t testing.TB, target string) *UnreadableReads {
 	return bustest.StartUnreadableReads(t, target)
 }
 
+func StartUnreadableKeys(t testing.TB, target, bucket string) *UnreadableReads {
+	t.Helper()
+	return bustest.StartUnreadableKeys(t, target, bucket)
+}
+
 func StartStreamInfoReplies(t testing.TB, target string) *StreamInfoReplies {
 	t.Helper()
 	return bustest.StartStreamInfoReplies(t, target)
@@ -41,6 +50,13 @@ func StorageMsgID(logical string) string {
 
 func ExactAbsenceCases() []ExactAbsenceCase {
 	return bustest.ExactAbsenceCases()
+}
+
+// Logger is internal/bus/bustest.Logger: a logger over a buffer the test owns, printed when the
+// test fails, for a bus client the test opens.
+func Logger(t testing.TB) *slog.Logger {
+	t.Helper()
+	return bustest.Logger(t)
 }
 
 // TestClient is internal/bus/bustest.Client: a client named for the test, connected and closed
@@ -108,6 +124,18 @@ func ProvisionCIEvidence(js natsgo.JetStreamContext, replicas int) error {
 
 func ProvisionPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
 	return bustest.ProvisionPrivateProjects(js, replicas)
+}
+
+type TopologyChange = reconcile.Change
+
+// ApplyTopology makes the server's streams and consumers as stores declares them, as the topology Job does, and returns what it changed.
+func ApplyTopology(t testing.TB, conn *natsgo.Conn, stores []topology.Store) []TopologyChange {
+	t.Helper()
+	changes, err := reconcile.Apply(testwait.Context(t), conn, stores)
+	if err != nil {
+		t.Fatalf("apply the topology: %v", err)
+	}
+	return changes
 }
 
 func FillStream(t *testing.T, client *Client) {

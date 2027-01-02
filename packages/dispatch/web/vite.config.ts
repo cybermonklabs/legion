@@ -12,6 +12,8 @@ import {
   viteBundleInputs,
   viteRuntimeGeneratedCode,
 } from "../../../scripts/third-party-notices";
+import { dispatchApiOrigin, dispatchProxy } from "./dev-proxy";
+import { contributionsIndex } from "./scripts/contributions/vite";
 import { precompressAssets } from "./src/precompressed-assets";
 
 const proofEditor = createRequire(
@@ -208,6 +210,7 @@ export const ${load} = () => import(/* @vite-ignore */ url);`,
 export default defineConfig({
   root: "web",
   plugins: [
+    contributionsIndex(),
     react(),
     tailwindcss(),
     notices.page,
@@ -282,13 +285,6 @@ export default defineConfig({
     emptyOutDir: true,
   },
   server: {
-    proxy: {
-      "/api": "http://localhost:8766",
-      "/auth": "http://localhost:8766",
-      "/ws": {
-        target: "ws://localhost:8766",
-        ws: true,
-      },
-    },
+    proxy: dispatchProxy(dispatchApiOrigin(process.env.DISPATCH_API)),
   },
 });

@@ -606,7 +606,7 @@ function mapCounts(requests: readonly MapRequest[], documents: Readonly<Record<s
   const byDocument: Record<string, number> = Object.fromEntries(
     Object.keys(documents).map((key) => [key, 0])
   );
-  const byKind: Record<string, number> = { artifact: 0, ask: 0, comment: 0, message: 0 };
+  const byKind: Record<string, number> = { artifact: 0, ask: 0, comment: 0 };
   for (const request of requests) {
     const document =
       Object.entries(documents).find(([, id]) => id === request.document)?.[0] ??

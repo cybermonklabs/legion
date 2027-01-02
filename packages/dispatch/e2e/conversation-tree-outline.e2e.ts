@@ -23,6 +23,7 @@ interface ReadNode {
   readonly id: string;
   readonly state: string;
   readonly parent?: { readonly kind: string; readonly id: string };
+  readonly responds_to?: string;
   readonly text?: string;
 }
 
@@ -634,7 +635,7 @@ test("tree-check-after-check: #check typed in a row opened under a check makes i
       [...document.querySelectorAll<HTMLElement>('[role="treeitem"]')].map((row) => [
         row.getAttribute("data-tree-kind") ?? "",
         row.getAttribute("aria-level") ?? "",
-        row.textContent ?? "",
+        row.querySelector("textarea")?.value ?? row.textContent ?? "",
       ])
     );
   const standing = await order();
@@ -799,7 +800,7 @@ test.describe("with a finger", () => {
   });
 });
 
-for (const { byline, height, line, touch, width } of FIELD_STATES) {
+for (const { height, line, touch, width } of FIELD_STATES) {
   test.describe(`${touch ? "with a finger" : "with a mouse"} at ${width} px`, () => {
     test.use({ hasTouch: touch, viewport: { height, width } });
 
@@ -862,9 +863,10 @@ for (const { byline, height, line, touch, width } of FIELD_STATES) {
       await expect(saved).toHaveCount(1);
       expect(await wordsPlace(saved), "the save moved the words").toEqual(grown);
       expect(await topOf(above), "the save moved the row above").toBe(aboveTop);
-      expect(await topOf(below), "the author and time under the words move the row below").toBe(
-        belowTop + line + byline
-      );
+      expect(
+        await topOf(below),
+        "the saved row is as high as the line it takes the place of: no name or time stands under its words"
+      ).toBe(belowTop + line);
     });
   });
 }
@@ -955,7 +957,7 @@ async function fieldNames(page: Page, rows: readonly string[]): Promise<FieldNam
 }
 
 // SLOW(>=2s): one issue with requirements and checks at five depths, a page load at each of three widths.
-test("tree-field-names: at one window width every row shows its Status name or none does, and Fails when stands on one line before its words", async ({
+test("tree-field-names: no row shows a Status name at any width, as its state stands in its label, and Fails when stands on one line before its words", async ({
   page,
 }) => {
   const key = await newIssue("Field names at every depth");
@@ -981,18 +983,12 @@ test("tree-field-names: at one window width every row shows its Status name or n
   }
   const last = rows.at(-1);
   if (last === undefined) throw new Error("no rows");
-  for (const [width, every] of [
-    [390, false],
-    [800, false],
-    [1440, true],
-  ] as const) {
+  for (const width of [390, 800, 1440] as const) {
     await page.setViewportSize({ height: 900, width });
     await page.goto(`/issues/${key}/conversation?conversation=tree`);
     await expect(rowOf(page, last)).toBeVisible();
     const names = await fieldNames(page, rows);
-    expect
-      .soft(names.status, `${width} px: the rows that show the Status name`)
-      .toEqual(every ? rows : []);
+    expect.soft(names.status, `${width} px: the rows that show the Status name`).toEqual([]);
     expect.soft(names.broken, `${width} px: Fails when breaks over two lines`).toEqual([]);
     expect.soft(names.apart, `${width} px: Fails when's words stand apart from it`).toEqual([]);
   }
@@ -1179,4 +1175,279 @@ test("tree-beside-still: a reply written beside a post stands at the post's leve
   await expect(rowOf(page, reply)).toBeVisible();
   expect(await drawnRows(page), "nothing moved on the reload").toEqual(replied);
   await expect(rowOf(page, reply)).toHaveAttribute("aria-level", level);
+});
+
+async function answeredBy(key: string, id: string): Promise<string | null> {
+  const node = (await readNodes(key)).find((each) => `${each.kind}/${each.id}` === id);
+  expect(node, `${id} is in the conversation read`).toBeDefined();
+  return node?.responds_to?.replace(`dispatch://${key}/`, "") ?? null;
+}
+
+// SLOW(>=2s): one page load, two replies typed and stored, and a reload.
+test("tree-beside-link: Enter on each of two adjacent posts stores the post the reply answers, at the post's own level, and the posts beside them answer nothing", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 800 });
+  const key = await newIssue("Two replies beside two posts");
+  const root = `dispatch://${key}`;
+  const above = `comment/${await comment(key, root, "An unrelated post above.")}`;
+  const first = `comment/${await comment(key, root, "The first post the reader answers.")}`;
+  const second = `comment/${await comment(key, root, "The second post the reader answers.")}`;
+  const after = `comment/${await comment(key, root, "An unrelated post after.")}`;
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  await expect(rowOf(page, after)).toBeVisible();
+  const level = (await rowOf(page, first).getAttribute("aria-level")) ?? "";
+  const before = await levelsAndWords(page, [above, first, second, after]);
+  const line = page.locator("[data-tree-line]");
+  const replyTo = async (row: string, words: string): Promise<string> => {
+    await rowOf(page, row).focus();
+    await page.keyboard.press("Enter");
+    await expect(line).toHaveAttribute("aria-level", level);
+    await page.keyboard.type(words);
+    await page.keyboard.press("Escape");
+    await expect(line).toHaveCount(0);
+    let reply = "";
+    await expect
+      .poll(async () => {
+        const node = (await readNodes(key)).find((each) => each.text === words);
+        reply = node === undefined ? "" : `${node.kind}/${node.id}`;
+        return reply;
+      })
+      .not.toBe("");
+    return reply;
+  };
+  const toFirst = await replyTo(first, "A reply to the first post.");
+  const toSecond = await replyTo(second, "A reply to the second post.");
+  const toReply = await replyTo(toFirst, "A reply to the first reply.");
+
+  await page.reload();
+  await expect(rowOf(page, toReply)).toBeVisible();
+  expect(await drawnRows(page)).toEqual([above, first, toFirst, toReply, second, toSecond, after]);
+  for (const reply of [toFirst, toSecond, toReply]) {
+    await expect(rowOf(page, reply)).toHaveAttribute("aria-level", level);
+  }
+  expect(await answeredBy(key, toFirst)).toBe(first);
+  expect(await answeredBy(key, toSecond)).toBe(second);
+  expect(await answeredBy(key, toReply)).toBe(toFirst);
+  for (const row of [above, first, second, after]) expect(await answeredBy(key, row)).toBeNull();
+  expect(
+    await levelsAndWords(page, [above, first, second, after]),
+    "the posts keep their levels and their words"
+  ).toEqual(before);
+});
+
+// SLOW(>=2s): one page load, a save that hangs, sixty letters typed at 50 ms a key, and a pause.
+test("tree-type-on: a new post opened again before its save is answered and typed on is edited once for all its letters, and the server holds the last words", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 800 });
+  const key = await newIssue("Typing on in a new post");
+  const beside = await comment(key, `dispatch://${key}`, "A post that stands first.");
+  const sent: string[] = [];
+  const opened = Promise.withResolvers<void>();
+  await page.route(/\/api\/v\d\/(issues\/[^/]+\/comments|comments\/[^/]+)$/u, async (route) => {
+    const method = route.request().method();
+    if (method !== "POST" && method !== "PATCH") return route.continue();
+    sent.push(method);
+    if (method === "POST") await opened.promise;
+    return route.continue();
+  });
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  await rowOf(page, `comment/${beside}`).focus();
+  await page.keyboard.press("Enter");
+  const field = page.getByRole("textbox", { name: "Row words" });
+  await expect(field).toBeFocused();
+  const begun = "The first words.";
+  await page.keyboard.type(begun);
+  await page.keyboard.press("Escape");
+  await expect(field).toHaveCount(0);
+  await expect.poll(() => sent).toEqual(["POST"]);
+  await expect(page.locator("[data-tree-row]").filter({ hasText: begun })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(field).toHaveValue(begun);
+  const rest = " Then sixty more letters, typed while each answer comes back.";
+  setTimeout(() => opened.resolve(), 500);
+  await page.keyboard.type(rest, { delay: 50 });
+  await expect(field).toHaveValue(begun + rest);
+  expect(sent, "no edit goes out while the person types").toEqual(["POST"]);
+  await page.keyboard.press("Escape");
+  await expect
+    .poll(async () => (await readNodes(key)).map((node) => node.text))
+    .toContain(begun + rest);
+  await page.waitForTimeout(1_000);
+  expect(sent, "one edit carries all the later words").toEqual(["POST", "PATCH"]);
+});
+
+const LONG_POST =
+  "A reader on a slow line keeps the words they typed, and the page keeps its place while the rest arrives, so nothing they read moves away from them. The writer flushes on every append, and the reader waits for that flush before it trusts the order of what it reads back from the log.";
+const LONG_QUESTION =
+  "When the compactor finds two copies of the same record after a crash, which copy should recovery keep: the one in the newer segment or the one in the older segment?";
+const LONG_RULE =
+  "Recovery keeps exactly one copy of each record after a crash during compaction, and the copy it keeps is the one the last synced index names.";
+
+interface Box {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+async function boxIn(row: Locator, part: string): Promise<Box> {
+  return row.evaluate((element, selector) => {
+    const own = element.querySelector(`:scope > ${selector}`)?.getBoundingClientRect();
+    const frame = element.getBoundingClientRect();
+    if (own === undefined) throw new Error(`the row draws no ${selector}`);
+    return {
+      height: Math.round(own.height),
+      width: Math.round(own.width),
+      x: Math.round(own.x - frame.x),
+      y: Math.round(own.y - frame.y),
+    };
+  }, part);
+}
+
+async function wordsRight(row: Locator): Promise<number> {
+  return row.evaluate((element) => {
+    const words = element.querySelector(":scope > [data-tree-words]");
+    if (words === null) throw new Error("the row draws no words");
+    const range = document.createRange();
+    range.selectNodeContents(words);
+    const rights = [...range.getClientRects()].map((rect) => rect.right);
+    return Math.round(Math.max(...rights) - element.getBoundingClientRect().x);
+  });
+}
+
+async function threeRows(title: string) {
+  const key = await newIssue(title);
+  const post = await comment(key, `dispatch://${key}`, LONG_POST);
+  const under = `dispatch://${key}/comment/${post}`;
+  const question = await ask(key, under, LONG_QUESTION);
+  const rule = await propose(key, under, LONG_RULE);
+  return { key, post: `comment/${post}`, question, rule };
+}
+
+// SLOW(>=2s): one issue at three widths, an answer and a refusal on it, then one issue at each of two widths answered and accepted.
+test("tree-label-place: long words keep their label at the right of the first line at 1440 px and under the words at 800 and 390 px, never flow under it, a post draws none, a phone keeps the state beside Answer, a row's name says its label once and a refusal whole, and answering or accepting moves neither words nor label", async ({
+  page,
+}) => {
+  const seeded = await threeRows("Labels beside long words");
+  const ids = [`ask/${seeded.question}`, nodeRow(seeded.rule.address)];
+  for (const width of [1440, 800, 390] as const) {
+    await test.step(`${width} px: where the label stands`, async () => {
+      await page.setViewportSize({ height: 900, width });
+      await page.goto(`/issues/${seeded.key}/conversation?conversation=tree`);
+      for (const id of ids) {
+        const row = rowOf(page, id);
+        await expect(row.locator(":scope > [data-tree-label]")).toBeVisible();
+        const words = await boxIn(row, "[data-tree-words]");
+        const label = await boxIn(row, "[data-tree-label]");
+        if (width === 1440) {
+          expect(
+            label.x,
+            `${id}: no line of the words runs under the label`
+          ).toBeGreaterThanOrEqual(await wordsRight(row));
+          expect(Math.abs(label.y - words.y), `${id}: the label is on the first line`).toBeLessThan(
+            3
+          );
+        } else {
+          expect(label.y, `${id}: the label stands under the words`).toBeGreaterThanOrEqual(
+            words.y + words.height - 1
+          );
+          const ends = await row.evaluate((element) => {
+            const end = (part: string) =>
+              element.querySelector(`[data-tree-label] ${part}`)?.getBoundingClientRect().right;
+            return { act: end('[data-tree-act="reject"]'), kind: end("[data-node-tag]") };
+          });
+          if (ends.act !== undefined) {
+            expect(ends.act, `${id}: its buttons end the label`).toBeGreaterThanOrEqual(
+              ends.kind ?? Number.POSITIVE_INFINITY
+            );
+          }
+        }
+      }
+      const postRow = rowOf(page, seeded.post);
+      await expect(postRow.locator("[data-tree-label]"), "a post draws no label").toHaveCount(0);
+      const post = await boxIn(postRow, "[data-tree-words]");
+      expect(post.height, "the long post takes more than one line").toBeGreaterThan(30);
+    });
+  }
+  await test.step("390 px: the state stands beside Answer, and a refusal is in its row's name", async () => {
+    const question = rowOf(page, `ask/${seeded.question}`);
+    const rule = rowOf(page, nodeRow(seeded.rule.address));
+    await expect(question).toHaveAccessibleName(/ question Open/);
+    await expect(rule).toHaveAccessibleName(/(?<! statement) requirement Accept/);
+    const within = (part: Locator) =>
+      part.evaluate((element) => {
+        const own = element.getBoundingClientRect();
+        const frame = element.closest("[data-tree-row]")?.getBoundingClientRect() ?? new DOMRect();
+        return {
+          left: own.left - frame.left,
+          right: own.right - frame.left,
+          top: own.top - frame.top,
+        };
+      });
+    const state = question.locator("[data-node-state]");
+    const before = await within(state);
+    await question.locator("[data-ask-answer]").click();
+    const button = question.locator('[data-control="split-button"]');
+    await expect(button).toBeVisible();
+    await expect(state).toBeVisible();
+    expect(await within(state), "the state did not move").toEqual(before);
+    expect(
+      (await within(button)).left,
+      "the Answer button stands clear of the state"
+    ).toBeGreaterThan(before.right);
+
+    const refusal =
+      "Dispatch refused the change, since somebody changed the same words before you.";
+    await page.route("**/node-operations", (route) =>
+      route.fulfill({ json: { code: "COMMENT_INPUT", error: refusal }, status: 400 })
+    );
+    await rule.getByRole("button", { exact: true, name: "Accept" }).click();
+    await expect(rule.locator("[data-tree-refusal]")).toContainText(refusal);
+    await expect(rule).toHaveAccessibleName(new RegExp(refusal));
+    await page.unroute("**/node-operations");
+  });
+  for (const width of [1440, 800] as const) {
+    await test.step(`${width} px: answering and accepting move nothing`, async () => {
+      const fresh = await threeRows(`Nothing moves at ${width} px`);
+      await page.setViewportSize({ height: 900, width });
+      await page.goto(`/issues/${fresh.key}/conversation?conversation=tree`);
+      const question = rowOf(page, `ask/${fresh.question}`);
+      const rule = rowOf(page, nodeRow(fresh.rule.address));
+      await expect(rule.locator("[data-tree-label] [data-tree-act]")).toHaveCount(3);
+      const read = async () => ({
+        questionLabel: await boxIn(question, "[data-tree-label]"),
+        questionWords: await boxIn(question, "[data-tree-words]"),
+        ruleLabel: await boxIn(rule, "[data-tree-label]"),
+        ruleWords: await boxIn(rule, "[data-tree-words]"),
+      });
+      const before = await read();
+      await answer(fresh.question);
+      await expect(question.locator("[data-tree-label] [data-node-state]")).toHaveText("Answered");
+      await rule.getByRole("button", { exact: true, name: "Accept" }).click();
+      await expect(rule.locator("[data-tree-label] [data-node-state]")).toHaveText("Accepted");
+      await page.waitForTimeout(300);
+      const after = await read();
+      expect(after.questionWords, "the question's words did not move").toEqual(
+        before.questionWords
+      );
+      expect(after.ruleWords, "the requirement's words did not move").toEqual(before.ruleWords);
+      const corner = ({ x, y }: Box) => ({ x, y });
+      expect(corner(after.questionLabel), "the question's label did not move").toEqual(
+        corner(before.questionLabel)
+      );
+      expect(corner(after.ruleLabel), "the requirement's label did not move").toEqual(
+        corner(before.ruleLabel)
+      );
+      if (width === 1440) {
+        expect(after.questionLabel.width, "the label column kept its width").toBe(
+          before.questionLabel.width
+        );
+        expect(after.ruleLabel.width, "the label column kept its width").toBe(
+          before.ruleLabel.width
+        );
+      }
+    });
+  }
 });

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -8,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -77,7 +80,7 @@ func TestARequestPoolsWriteIsCheckedBeforeItTakesAConnection(t *testing.T) {
 	t.Parallel()
 	system, request := openRequestProbe(t)
 	viewer := Viewer{Sees: []string{"PUB"}}
-	asViewer := WithOwnerRules(WithViewer(t.Context(), viewer), "POST /probe", []OwnerRule{probeRule})
+	asViewer := WithOwnerRules(WithViewer(t.Context(), viewer), "POST /probe", []ownerrule.Rule{probeRule})
 	insert := func(ctx context.Context, tx pgx.Tx, id int, project string) error {
 		_, err := tx.Exec(ctx, `insert into rls_probe values ($1, $2)`, id, project)
 		return err
@@ -233,7 +236,7 @@ func TestBeforeWriteRunsBeforeAcquisitionAndSkipsReadOnlyWork(t *testing.T) {
 	for _, begin := range []func() (pgx.Tx, error){
 		func() (pgx.Tx, error) { return database.Pool.Begin(ctx) },
 		func() (pgx.Tx, error) { return database.Pool.BeginTx(ctx, pgx.TxOptions{}) },
-		func() (pgx.Tx, error) { return database.Pool.BeginTxWithAcquireBound(ctx, ctx, pgx.TxOptions{}) },
+		func() (pgx.Tx, error) { return database.Pool.BeginTx(WithAcquireBound(ctx, ctx), pgx.TxOptions{}) },
 	} {
 		if tx, err := begin(); !errors.Is(err, refused) {
 			if tx != nil {

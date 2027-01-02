@@ -19,13 +19,13 @@ import { savedFollows } from "./saved-follows";
 import type { SessionGiven, SessionItem, SessionNews } from "./session-mail";
 import {
   type HostMessage,
-  NeverShownError,
   type OpenSessionMail,
   openSessionMailHost,
   type SessionMailHarness,
 } from "./session-mail-host";
-import { gap, personsMessage } from "./session-mail-host-test-fixtures";
+import { personsMessage } from "./session-mail-host-test-fixtures";
 import { FOLLOWS_GONE, refusedWords, takenOnWords } from "./session-mail-words";
+import { createSessionOutage } from "./session-outage";
 
 export type RecordsConformanceHarness = {
   readonly binding: Binding;
@@ -89,10 +89,7 @@ export const RECORDS_CONFORMANCE_CASES = [
   "a topic that another program changes while an answer is saved",
   "the library's own follow out of an answer",
   "an end beside the library's own follow",
-  "a host that ends beside a handled, a refused and an open message",
-  "a host that ends inside a hand-over",
-  "a loss that is named again, also after a restart",
-  "a message that was put off before its list was lost",
+  "mail to another session's own address",
   "records that a fork copied",
   "torn tail predecessors",
   "two appenders",
@@ -110,27 +107,18 @@ function value<T>(read: HostRead<T>): T {
   return read.value;
 }
 
-type Shows<Item> = (item: Item) => Promise<DurableEffect>;
-
 const showsNothing = () => new Promise<never>(() => undefined);
 
 async function startMailHost(
   harness: RecordsConformanceHarness,
-  {
-    show = showsNothing,
-    note = showsNothing,
-    takesBack = "seen",
-  }: {
-    readonly show?: Shows<HostMessage>;
-    readonly note?: Shows<{ readonly identity: HandledIdentity; readonly text: string }>;
-    readonly takesBack?: "seen" | "taken";
-  } = {}
+  show: (message: HostMessage) => Promise<DurableEffect> = showsNothing
 ) {
   const records = await harness.open();
   const never = new Promise<never>(() => undefined);
   const reached = Promise.withResolvers<void>();
   let stop: "before" | "after" | undefined;
   let held: { readonly reached: () => void; readonly free: Promise<void> } | undefined;
+  const clock = { now: Date.now, setTimer: () => () => undefined };
   const mail = await openSessionMailHost({
     binding: harness.binding,
     records: {
@@ -147,31 +135,43 @@ async function startMailHost(
       },
     },
     harness: {
-      note: (line: Parameters<typeof note>[0]) => ({
+      note: () => ({
         admitted: Promise.resolve(),
-        effect: note(line),
+        effect: showsNothing(),
         takeBack: async () => "seen",
       }),
       show: (message: HostMessage) => ({
         admitted: Promise.resolve(),
         effect: show(message),
-        takeBack: async () => takesBack,
+        takeBack: async () => "seen",
       }),
       isCommand: () => false,
       accept: async () => ({ kind: "card" }),
       mayHaveSeen: async () => false,
-      wasRead: async () => true,
+      stillHandling: () => undefined,
     } as unknown as SessionMailHarness,
     hold: createStoreHold({
       awaitRetry: async (reason) => {
         throw new Error(reason);
       },
     }),
-    storeSilentMs: () => 0,
-    clock: { now: Date.now, setTimer: () => () => undefined },
+    outage: createSessionOutage({
+      clock,
+      note: async () => true,
+      save: async () => true,
+      told: new Set(),
+    }),
+    claimRole: () => undefined,
+    roleAnswered: () => undefined,
+    mailTimes: () => undefined,
+    takes: () => [],
+    note: async () => true,
+    clock,
+    clockOffset: () => undefined,
     log: () => undefined,
+    opening: new AbortController().signal,
+    recordOf: async () => undefined,
     startsFirst: false,
-    record: "kept",
   });
   return {
     ...mail,
@@ -526,6 +526,7 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
           changes: [waiting, follow("a", "notifications.team.a"), ended],
           replaces: [older],
           connectedAt: 3,
+          connectedAtEnvoy: 2,
         },
         T0,
         "asked"
@@ -568,6 +569,7 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
         wholeListAsked: true,
         pathChangeSaved: "move-7_a.b",
         connectedAt: 3,
+        connectedAtEnvoy: 2,
         projectRecord: "a value that only the library reads",
         replaced: [{ ...older, answer: { answer: "later" } }],
       });
@@ -979,126 +981,28 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
         });
       }
     });
-    const messageTo = ({ binding }: RecordsConformanceHarness, name: string, post: string) =>
-      personsMessage(name, name, {}, { post, to: binding.sessionId });
-    const rowOf = async (
-      harness: RecordsConformanceHarness,
-      { identity }: { readonly identity: HandledIdentity }
-    ) => {
-      const { row } = await harness.show(identity, true);
-      return value(await (await harness.open()).confirmRow(harness.binding, row));
-    };
-    register(
-      "a host that ends beside a handled, a refused and an open message",
-      async (harness) => {
-        const shown = messageTo(harness, "shown", "019c0000-0000-7000-8000-000000000011");
-        const refused = messageTo(harness, "refused", "019c0000-0000-7000-8000-000000000012");
-        const open = messageTo(harness, "open", "019c0000-0000-7000-8000-000000000013");
-        const handedOver: (string | undefined)[] = [];
-        const start = async () => {
-          const reached = Promise.withResolvers<void>();
-          const mail = await startMailHost(harness, {
-            async show(message) {
-              const name = message.rendered.delivery?.body;
-              handedOver.push(name);
-              if (name === "shown") return rowOf(harness, message);
-              if (name === "refused") throw new NeverShownError("the harness cannot show it");
-              reached.resolve();
-              return showsNothing();
-            },
-          });
-          return { ...mail, reached: reached.promise };
-        };
-        const first = await start();
-        expect(await first.give(shown)).toBe("handled");
-        expect(await first.give(refused)).toBe("never");
-        const waiting = first.give(open);
-        await first.reached;
-        await first.close();
-        expect(await waiting).toBe("not-now");
-
-        const second = await start();
-        expect(await second.give(shown)).toBe("handled-before");
-        expect(await second.give(refused)).toBe("never");
-        const again = second.give(open);
-        await second.reached;
-        await second.close();
-        expect(await again).toBe("not-now");
-        expect(handedOver).toEqual(["shown", "refused", "open", "open"]);
+    register("mail to another session's own address", async (harness) => {
+      const { sessionId } = harness.binding;
+      const handedOver: (string | undefined)[] = [];
+      const mail = await startMailHost(harness, async ({ identity, rendered }) => {
+        handedOver.push(rendered.delivery?.body);
+        const { row } = await harness.show(identity, true);
+        return value(await (await harness.open()).confirmRow(harness.binding, row));
+      });
+      const words: unknown[] = [];
+      for (const [index, { to, address }] of [
+        { to: "ses-other", address: "ses-other" },
+        { to: "ses-other", address: "ALPHA.ses-other" },
+        { to: sessionId, address: `ALPHA.${sessionId}` },
+      ].entries()) {
+        const name = `message-${index}`;
+        const item = { mail: { origin_subject: `notifications.agent.${address}` } };
+        const post = `019c0000-0000-7000-8000-00000000002${index}`;
+        words.push(await mail.give(personsMessage(name, name, item, { post, to })));
       }
-    );
-    register("a host that ends inside a hand-over", async (harness) => {
-      const item = messageTo(harness, "last", "019c0000-0000-7000-8000-000000000014");
-      const saved = Promise.withResolvers<void>();
-      const ending = Promise.withResolvers<() => void>();
-      const first = await startMailHost(harness, {
-        async show(message) {
-          const end = await ending.promise;
-          end();
-          const effect = await rowOf(harness, message);
-          saved.resolve();
-          return effect;
-        },
-      });
-      ending.resolve(first.close);
-      expect(await first.give(item)).toBe("not-now");
-      await saved.promise;
-      let handOvers = 0;
-      const second = await startMailHost(harness, {
-        show(message) {
-          handOvers += 1;
-          return rowOf(harness, message);
-        },
-      });
-      expect(await second.give(item)).toBe("handled");
-      await second.close();
-      expect(handOvers).toBe(0);
-    });
-    register("a loss that is named again, also after a restart", async (harness) => {
-      const lines: string[] = [];
-      const start = () =>
-        startMailHost(harness, {
-          note(line) {
-            lines.push(line.text);
-            return rowOf(harness, { identity: identity(harness.binding) });
-          },
-        });
-      const session = harness.binding.sessionId;
-      const loss = gap({ session, last_lost: 7n, since: Date.parse("2026-12-27T12:00:00Z") });
-      const first = await start();
-      expect(await first.give(loss)).toBe("handled");
-      expect(await first.give(loss)).toBe("handled-before");
-      await first.close();
-      const second = await start();
-      expect(await second.give(loss)).toBe("handled-before");
-      await second.close();
-      expect(lines).toEqual([expect.stringContaining("since 2026-12-27T12:00:00Z may be missing")]);
-    });
-    register("a message that was put off before its list was lost", async (harness) => {
-      const shown: string[] = [];
-      const handed = Promise.withResolvers<void>();
-      const mail = await startMailHost(harness, {
-        takesBack: "taken",
-        show(message) {
-          shown.push(message.subject);
-          handed.resolve();
-          return shown.length === 1 ? showsNothing() : rowOf(harness, message);
-        },
-      });
-      await mail.host.save(listOf(kept));
-      const item = messageTo(harness, "secret", "019c0000-0000-7000-8000-000000000015");
-      const waiting = mail.give(item);
-      await handed.promise;
-      mail.host.tellSession({ kind: "project-gone", project: item.mail.origin_project });
-      expect(await waiting).toBe("not-now");
-      await mail.host.save({ ...noNews, listWasAsked: true });
-      await mail.host.wholeList();
-      await mail.host.save({ ...listOf(kept), listAskIsOver: true });
-      expect(shown).toHaveLength(1);
-      expect(await mail.give(item)).toBe("handled");
-      expect(await mail.give(item)).toBe("handled-before");
-      expect(shown).toHaveLength(2);
       await mail.close();
+      expect(words).toEqual(["not-now", "not-now", "handled"]);
+      expect(handedOver).toEqual(["message-2"]);
     });
     if (factory.family === "entries") {
       const name = "records that a fork copied";

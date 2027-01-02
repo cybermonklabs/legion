@@ -104,21 +104,21 @@ func (c *HTTPClient) SubmitRunReport(ctx context.Context, issue, run string, wri
 	return receipt, err
 }
 
-// ReportAnswer is Dispatch's whole answer to a report, of any status.
-// Receipt is what an answer of success holds, and Refusal what any other answer says.
+// ReportAnswer is Dispatch's whole answer to a report or a wait, of any status.
 // Echoed says that the answer names exactly the key of the request: without it, a proxy can have answered.
 type ReportAnswer struct {
 	Status           int
 	Body             []byte
-	Receipt          report.Receipt
-	Refusal          *Error
 	Echoed, Replayed bool
 }
 
 // SubmitRunReportBody sends the body of a report byte for byte, and adds nothing to it.
 // An error means that no whole answer came: each status of an answer is the caller's to judge.
 func (c *HTTPClient) SubmitRunReportBody(ctx context.Context, issue, run, key string, body []byte) (ReportAnswer, error) {
-	path := workflowRunPath(issue, run) + "/reports"
+	return c.putBody(ctx, workflowRunPath(issue, run)+"/reports", key, body)
+}
+
+func (c *HTTPClient) putBody(ctx context.Context, path, key string, body []byte) (ReportAnswer, error) {
 	bounded, cancel := c.bounded(ctx, http.MethodPut, path)
 	defer cancel()
 	response, err := c.open(bounded, c.readBack, http.MethodPut, path, key, body, nil)
@@ -131,11 +131,6 @@ func (c *HTTPClient) SubmitRunReportBody(ctx context.Context, issue, run, key st
 		return ReportAnswer{}, c.unreadAnswer(http.MethodPut, path, err)
 	}
 	answer := ReportAnswer{Status: response.StatusCode, Body: payload}
-	if answer.Status/100 == 2 {
-		_ = c.decode(payload, &answer.Receipt)
-	} else {
-		answer.Refusal = dispatchError(answer.Status, response.Status, payload)
-	}
 	answer.Echoed, answer.Replayed = keyedHeaders(response, key)
 	return answer, nil
 }

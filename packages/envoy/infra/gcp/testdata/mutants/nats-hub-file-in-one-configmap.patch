@@ -1,6 +1,8 @@
 # nats-hub-file-in-one-configmap: each text goes into one ConfigMap that can change, so the pod template stays and the servers reload a changed file.
 # package: ./infra/gcp/
 # must fail: TestHubFileWithAccountsStandsInAConfigMapOfItsOwn
+# must fail: TestHubFileAccounts
+# must fail: TestHubFileCertificate
 --- a/packages/envoy/infra/gcp/clusteredhub.go
 +++ b/packages/envoy/infra/gcp/clusteredhub.go
 @@ -583,9 +583,7 @@

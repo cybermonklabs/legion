@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { errorWorthRetry } from "../../api/client";
 import { userStateQuery } from "../../api/queries";
 import { useOpenedGroups } from "../../components/CappedGroup";
 import {
@@ -19,23 +20,25 @@ import {
   type RowNoun,
   useDataTable,
 } from "../../components/DataTable";
-import type { FilterChip } from "../../components/filter-chips";
+import type { RemoveField } from "../../components/field-menu";
 import {
   ARM_ON_PRESS,
   armHandOff,
   focusedOutOfSight,
   useFocusPlace,
 } from "../../components/focus-place";
-import { useReadPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { IssueRow } from "../../components/list/IssueRow";
 import { HAND_OFF_CONTAINER, HAND_OFF_CONTAINER_ATTRIBUTE } from "../../components/list/ListFrame";
 import { OpenedLabelsContext } from "../../components/list/labels";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
+import { issueIsUnread } from "../../components/list/UnreadDot";
 import type { PagerOptions } from "../../components/Pager";
+import { QueryError } from "../../components/QueryError";
 import { useLastMarkedPlace } from "../../components/SelectionBar";
 import { TABLE_FRAME_MARK } from "../../components/table-keys";
 import { useTableLayout } from "../../components/table-layout";
+import { stopUnlessPressed, useFocusHandOff, useHandOn } from "../../hooks/useFocusHandOff";
 import {
   addressPath,
   copyAddress,
@@ -51,6 +54,9 @@ import {
 } from "../../theme/shell-classes";
 import { setSelectedIssues } from "../search/bar-scope";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { PlanFactsContext } from "./done-issues-columns";
+import { useDoneIssues, usePlanFacts } from "./done-issues-data";
+import { DONE_CELLS, DONE_LAYOUT, DONE_PAGE_SIZES } from "./done-issues-table";
 import { useIssueFilters } from "./issue-filters";
 import { tableStorageKey } from "./issues-table-action-storage";
 import { ISSUES_NOT_LOADED, useIssueTableActions } from "./issues-table-actions";
@@ -89,6 +95,7 @@ import {
   pageStartsIn,
   SERVER_ORDER,
   UNCLAIMED_FACET,
+  usesAgentNames,
   viewAnsweredByRead,
 } from "./issues-table-model";
 import {
@@ -98,8 +105,7 @@ import {
   IssueTableToolbar,
 } from "./issues-table-page";
 import { GroupRow } from "./issues-table-rows";
-import { useTableView } from "./issues-table-view";
-import { issueIsUnread } from "./UnreadDot";
+import { type IssuesView, useTableView } from "./issues-table-view";
 import { usePriorityPick } from "./usePriorityPick";
 
 const EMPTY_FACETS: ReadonlyMap<string, number> = new Map();
@@ -120,8 +126,6 @@ const fuzzy: FilterFn<Item> = (row, _id, query: string) => matchesSearch(row.ori
 /** The checkbox a row draws for its selection (`issues-table-columns.tsx`'s select column), the
  *  one checkbox every row has. */
 const ROW_CHECKBOX = '[role="checkbox"]';
-
-const ERROR_LINE = `flex flex-wrap items-center gap-x-2 ${dangerText} xl:any-pointer-coarse:min-h-11`;
 
 /** The List's own words, which the table core reads and never invents: the attributes its rows
  *  and groups carry, the link opening a row follows, and the keys that walk it, under the ids
@@ -156,13 +160,45 @@ const ISSUE_TABLE_PAGER: PagerOptions = {
   testId: "issues-table-pager",
 };
 
+const TABLES = {
+  done: {
+    cells: DONE_CELLS,
+    names: {
+      ...ISSUE_TABLE_NAMES,
+      keymap: { ...ISSUE_TABLE_NAMES.keymap, select: undefined },
+    },
+    pager: { pageSizes: DONE_PAGE_SIZES, testId: ISSUE_TABLE_PAGER.testId },
+    stackColumns: undefined,
+  },
+  open: {
+    cells: undefined,
+    names: ISSUE_TABLE_NAMES,
+    pager: ISSUE_TABLE_PAGER,
+    stackColumns: STACKED_ON_A_PHONE,
+  },
+} as const;
+
+function FocusBeforeRemoval({
+  onRemoval,
+}: {
+  onRemoval: (focused: HTMLElement) => void;
+}): ReactNode {
+  useLayoutEffect(
+    () => () => {
+      if (document.activeElement instanceof HTMLElement) onRemoval(document.activeElement);
+    },
+    [onRemoval]
+  );
+  return null;
+}
+
 /**
  * A table of issues: a project's, or the work advancing one priority. Its groups, in this order,
  * each on a line of its own: Notices (a read that failed, the closed issues loading), Statuses
  * (`IssueTableStatus`: the counts and the status bar, one height whatever they count, which
  * `IssueTableStatusWaiting` keeps while the rest of the issues loads), Toolbar
- * (`IssueTableToolbar`: search, filters, the chips of every narrowing that is on - the chip of a
- * table showing only some rows among them - columns and view), Feedback (the line that says how a
+ * (`IssueTableToolbar`: search, the Filter panel, whose rows hold the flags and the narrowing of a
+ * table showing only some rows, columns and view), Feedback (the line that says how a
  * table action went, and an interrupted action's Finish and Dismiss), Table (the rows, in their
  * own box that scrolls sideways with its key columns pinned at the left, the data-table exception
  * of the Layout rule in `packages/dispatch/ARCHITECTURE.md`, then the pager) and, while rows are
@@ -173,9 +209,12 @@ const ISSUE_TABLE_PAGER: PagerOptions = {
  */
 export function IssuesTable({
   empty,
+  issuesView = "open",
   label,
   layout: ownLayout,
   listing,
+  onCount,
+  onNotReadable,
   openRead,
   priorityTitles,
   stateKey,
@@ -185,6 +224,7 @@ export function IssuesTable({
    *  Needs you nor Unread: that its listing holds no issue, in its caller's words. Unset, or once
    *  the reader narrowed it, it says no issues match these filters. */
   empty?: string;
+  issuesView?: IssuesView;
   /** What this list is called, for a reader who cannot see where it sits; by its listing when
    *  unset: a project's issues, or the issues advancing one priority. */
   label?: string;
@@ -213,6 +253,8 @@ export function IssuesTable({
   /** What this table lists: one project's issues, or the issues advancing one priority, which
    *  belong to no project (`issues-table-data.ts`). */
   listing: IssueListing;
+  onCount?: (count: number | undefined) => void;
+  onNotReadable?: () => void;
   openRead?: ListingRead;
   /** Each priority's title by its id, in the one order the priorities read answers them in.
    *  Given, the table has the Advances column, which names each priority a row advances by its
@@ -236,7 +278,9 @@ export function IssuesTable({
   // The sort the table opens with, which its link leaves out (`useTableView`).
   const defaultSorting = paged ? SERVER_ORDER : undefined;
   const { params, view, setFilters, setGrouping, setPagination, setSearch, setSorting } =
-    useTableView(stateKey, defaultSorting);
+    useTableView({ sorting: defaultSorting, stateKey, view: issuesView });
+  const inDone = issuesView === "done";
+  const drawn = TABLES[issuesView];
   const address = usePageAddress();
   const navigate = useAddressNavigate();
   const { sorting, grouping, filters, search } = view;
@@ -246,32 +290,33 @@ export function IssuesTable({
   // (`listsQueued`) and its layout does not leave them out (`rowActions`). A fault list of the
   // priorities page holds no such row and a priority's work table leaves them out, so neither
   // draws them.
-  const rowActions = listsQueued(listing) && ownLayout?.rowActions !== false;
+  const rowActions = !inDone && listsQueued(listing) && ownLayout?.rowActions !== false;
   const actions = rowActions ? ROW_ACTIONS_WIDTH : 0;
   // The columns this table has - the listing columns its listing gives a use (`listingColumns`)
   // beside the registry's - which it opens with and at which widths.
-  const columnsLayout = issueTableLayout(
-    listingColumns(listing, priorityTitles !== undefined),
-    ownLayout?.opens,
-    ownLayout?.widths,
-    actions,
-    ownLayout?.pins
-  );
-  // One stored layout per project, one per layout a caller names, and one for every other scoped
-  // table: the work advancing any priority is one table, so a reader who drags a column on it
-  // drags it for every priority, and not once per priority.
+  const columnsLayout = inDone
+    ? DONE_LAYOUT
+    : issueTableLayout(
+        listingColumns(listing, priorityTitles !== undefined),
+        ownLayout?.opens,
+        ownLayout?.widths,
+        actions,
+        ownLayout?.pins
+      );
+  const project = "project" in listing ? listing.project : undefined;
+  // The issue the reader marked last - by its own checkbox, or `x` on its row: where the focus
+  // goes when the bar goes with it (`returnFocus`, below), and the row that stays in sight when the
+  // bar comes. A select-all marks no row of the reader's own, so it records none.
+  const lastMarked = useRef<string | null>(null);
   const layout = useTableLayout(
-    tableStorageKey(ownLayout?.key ?? ("project" in listing ? listing.project : SCOPED_LAYOUT_KEY)),
-    columnsLayout
+    tableStorageKey(inDone ? `${project}:done` : (ownLayout?.key ?? project ?? SCOPED_LAYOUT_KEY)),
+    columnsLayout,
+    lastMarked
   );
   const { attachAbove, boxWidth, responsive } = layout;
   const flags = useIssueFilters();
   const userState = useQuery(userStateQuery());
   const [selection, setSelection] = useState<RowSelectionState>({});
-  // The issue the reader marked last - by its own checkbox, or `x` on its row: where the focus
-  // goes when the bar goes with it (`returnFocus`, below). A select-all marks no row of the
-  // reader's own, so it records none.
-  const lastMarked = useRef<string | null>(null);
   const recordMark = useCallback((key: string) => {
     lastMarked.current = key;
   }, []);
@@ -289,17 +334,28 @@ export function IssuesTable({
   const openedLabels = useOpenedGroups();
 
   const statusPicked = (filters.find((filter) => filter.id === "status")?.value ?? []) as string[];
-  const wantsDone = !whole && (statusPicked.length === 0 || statusPicked.includes("done"));
+  const wantsDone =
+    !inDone && !whole && (statusPicked.length === 0 || statusPicked.includes("done"));
   const claimPicked = (filters.find((filter) => filter.id === "claim")?.value ?? []) as string[];
   // Which claims have lapsed is the agent registry's answer, read only while the Claimed by
   // filter asks for it: because it is picked, or because its panel is open and counting. It names
   // the claim holder of every listed issue (`useIssueTableItems`).
   const wantsFree = claimPicked.includes(UNCLAIMED_FACET);
   const readsRegistry = wantsFree || openFilter === "claim";
-  const { allItems, doneLoaded, everyIssue, issues, listingError, registry } = useIssueTableItems(
-    listing,
-    { openRead, readsRegistry, wantsDone }
-  );
+  const done = useDoneIssues(project ?? "", {
+    enabled: inDone,
+    flagged: flags.needsYou || flags.unread,
+    onNotReadable,
+    openFilter,
+    view,
+  });
+  const { allItems, awaitsNames, doneLoaded, everyIssue, issues, listingError, registry } =
+    useIssueTableItems(listing, {
+      openRead: done.read ?? openRead,
+      readsNames: usesAgentNames(view, openFilter),
+      readsRegistry,
+      wantsDone,
+    });
   const loading = issues.isPending || userState.isPending;
   const failed = !loading && ((issues.isError && issues.data === undefined) || userState.isError);
   const loaded = !loading && !failed;
@@ -319,12 +375,8 @@ export function IssuesTable({
   // issues where the whole read of a listing read in pages failed, whose missing rows are open
   // issues as well.
   const closedMissing = wantsDone && listingError?.data === undefined;
-  const listingPress = useReadPress(false, () => listingError?.refetch());
-  const firstPress = useReadPress(false, () =>
-    Promise.all([issues.refetch(), userState.refetch()])
-  );
-  // The issues an address names with `only=`, which the table shows alone until its chip is
-  // removed. The narrowing is the reader's, so it outranks nothing: every other filter still
+  // The issues an address names with `only=`, which the table shows alone until its Filter row
+  // is removed. The narrowing is the reader's, so it outranks nothing: every other filter still
   // applies to what is left.
   const picked = view.selection;
   const items = useMemo(
@@ -337,31 +389,24 @@ export function IssuesTable({
       ),
     [allItems, flags.needsYou, flags.unread, picked, userState.data]
   );
-  // What the table is narrowed to, and the way back to every row: removing the chip clears
-  // `only=` and leaves every other control where the reader set it. It is a chip of the control
-  // row, beside the flags' and the columns', drawn by the same `filterChips` and named as they
-  // are, `Remove Showing: <title> filter`, and its removal leaves a history entry, so Back gives
-  // the narrowing back (`useAddressNavigate`'s `replace: false`). The toolbar is drawn in every
-  // state, so the chip counts what it shows only once the rows the table waits on are in: not
-  // beside the loading skeleton, not after a failed read, and not while the closed issues it
-  // asked for, or the whole read of a listing read in pages, are still out, where it would
-  // count rows the table has not read. Until then it names its narrowing alone.
   const counted =
     loaded && listingError === undefined && (!wantsDone || doneLoaded) && issues.allIn;
-  const pickedChip: FilterChip | undefined =
+  const pickedField: RemoveField | undefined =
     picked === null
       ? undefined
       : {
-          key: "only",
-          label: `Showing: ${picked.label}`,
-          text: counted
-            ? `Showing: ${picked.label} · ${items.length} of ${picked.keys.size} ${picked.keys.size === 1 ? "issue" : "issues"}`
-            : undefined,
-          remove: () =>
+          id: "only",
+          kind: "remove",
+          label: "Showing",
+          name: `Remove Showing: ${picked.label} filter`,
+          onRemove: () =>
             navigate(
               addressPath(address.pathname, clearPicked(copyAddress(address.search)), address.hash),
               { replace: false }
             ),
+          value: counted
+            ? `${picked.label} · ${items.length} of ${picked.keys.size} ${picked.keys.size === 1 ? "issue" : "issues"}`
+            : picked.label,
         };
 
   const columns = useIssueTableColumns(
@@ -369,7 +414,7 @@ export function IssuesTable({
     responsive.compact,
     recordMark,
     columnsLayout,
-    { priorityTitles, wrapTitles: ownLayout?.wrapTitles }
+    { cells: drawn.cells, priorityTitles, wrapTitles: ownLayout?.wrapTitles }
   );
 
   const model = useDataTable<Item>({
@@ -377,7 +422,7 @@ export function IssuesTable({
     columns,
     getRowId: (item) => item.issue.key,
     layout,
-    names: ISSUE_TABLE_NAMES,
+    names: drawn.names,
     state: { sorting, grouping, columnFilters: filters, globalFilter: search, pagination },
     onSortingChange: setSorting,
     onGroupingChange: setGrouping,
@@ -385,13 +430,17 @@ export function IssuesTable({
     onGlobalFilterChange: setSearch,
     onPaginationChange: setPagination,
     viewKey: params.toString(),
-    selection: { state: selection, onChange: setSelection, onMark: recordMark },
+    selection: inDone
+      ? undefined
+      : { state: selection, onChange: setSelection, onMark: recordMark },
+    serverPage: done.serverPage,
     search: { column: "title", filterFn: fuzzy },
     groupOrder: { compare: compareGroups, heading: groupValue },
   });
   const { table } = model;
   // The issues this page of the table lists, in its order: its rows, not its group headings.
   const leaves = () => model.displayRows.flatMap(({ row }) => (row.getIsGrouped() ? [] : [row.id]));
+  const planFacts = usePlanFacts(project ?? "", done, inDone ? leaves() : [], onNotReadable);
   // The List's own stop: its named table, which is drawn with no row as well.
   const tableStop = () => model.layout.scrollRef.current?.querySelector("table") ?? null;
   // The bar's own element while it is drawn (`SelectionBar`'s `barRef`): the one bar that covers
@@ -465,6 +514,10 @@ export function IssuesTable({
   // React bubbles a column filter's portalled list's events to it too.
   const sectionRef = useRef<HTMLElement>(null);
   const noticesRef = useRef<HTMLDivElement>(null);
+  const toTable = (left: HTMLElement) =>
+    left.isConnected ? undefined : stopUnlessPressed(left, sectionRef.current);
+  const handFocusOn = useHandOn<HTMLElement>(toTable);
+  const retryGoes = useFocusHandOff(toTable);
   const noteFocus = useFocusPlace(
     (element) => {
       const section = sectionRef.current;
@@ -585,14 +638,16 @@ export function IssuesTable({
   const pageCount = table.getPageCount();
   // Held until the whole read of a listing read in pages is in: a link to the table's tenth page
   // of rows names rows the first page may not reach.
+  const pagesIn =
+    done.serverPage !== undefined ||
+    ((!wantsDone || everyIssue.data !== undefined) && issues.allIn);
   useEffect(() => {
-    if (
-      (!wantsDone || everyIssue.data !== undefined) &&
-      issues.allIn &&
-      pagination.pageIndex >= Math.max(pageCount, 1)
-    )
+    if (pagesIn && pagination.pageIndex >= Math.max(pageCount, 1))
       table.setPageIndex(Math.max(pageCount - 1, 0));
-  }, [wantsDone, everyIssue.data, issues.allIn, pagination.pageIndex, pageCount, table]);
+  }, [pagesIn, pagination.pageIndex, pageCount, table]);
+  const count =
+    done.serverPage?.rowCount ?? (counted ? table.getFilteredRowModel().rows.length : undefined);
+  useEffect(() => onCount?.(count), [count, onCount]);
   const openFacets = useMemo(
     () => (openFilter ? facetCounts(items, openFilter, filters, search) : EMPTY_FACETS),
     [items, openFilter, filters, search]
@@ -623,18 +678,19 @@ export function IssuesTable({
   // focus on it, stays where it was. Everything else here needs the listing and waits for it.
   // The section is the table's frame: its toolbar, box and pager, which another table's
   // page-wide keys leave to it (`TABLE_FRAME_ATTRIBUTE`). From `sm` up its bottom padding is the
-  // room the List's own selection bar takes at the foot of the screen: the bar's whole height and
-  // the 1rem under it while it is drawn (`SELECTION_BAR_TOP_PROPERTY`, the property the bar
-  // publishes its band under by default, which its foot inset writes), and never less than 6rem,
-  // which it keeps with no bar or a one-line one, so the box under the bar ends above it and its
-  // last rows scroll clear of it however many lines the bar wraps onto. The Inbox's bar writes a
-  // property of its own, so the drawer's bar over the List gives the List no room. Below `sm` the
-  // bar stands under the header, and the section keeps no room at its end. The box takes the
-  // window less that padding (`components/table-layout.ts`).
+  // room the List's own selection bar takes at the foot of the screen while it is drawn: the bar's
+  // whole height and the 1rem under it (`SELECTION_BAR_TOP_PROPERTY`, the property the bar
+  // publishes its band under by default, which its foot inset writes), so the box and its pager end
+  // above the bar however many lines it wraps onto. With no bar the section keeps no room, and the
+  // box goes down to the foot of the page. The Inbox's bar writes a property of its own, so the
+  // drawer's bar over the List gives the List no room. Below `sm` the bar stands under the header,
+  // and the section keeps no room at its end. The box takes the window less that padding, and the
+  // row marked last stays in sight where the bar's coming takes the box's foot from under it
+  // (`components/table-layout.ts`).
   return (
     <section
       aria-label={name}
-      className="space-y-3 sm:pb-[max(6rem,var(--selection-bar-top,0px))]"
+      className="space-y-3 sm:pb-[var(--selection-bar-top,0px)]"
       {...TABLE_FRAME_MARK}
       {...ARM_ON_PRESS}
       onBlurCapture={notePriorityLeft}
@@ -646,18 +702,24 @@ export function IssuesTable({
         {loaded ? (
           <>
             {listingError ? (
-              <p className={ERROR_LINE} role="alert">
-                Could not load {closedMissing ? "closed " : ""}issues.{" "}
-                <Button
-                  aria-label={
-                    closedMissing ? "Retry loading closed issues" : "Retry loading issues"
-                  }
-                  onClick={listingPress.onClick}
-                  variant="link"
-                >
-                  Retry
-                </Button>
-              </p>
+              <QueryError
+                error={listingError.error}
+                message={`Could not load ${closedMissing ? "closed " : ""}issues.`}
+                onRetry={() => listingError.refetch()}
+                retryName={closedMissing ? "Retry loading closed issues" : "Retry loading issues"}
+                retryRef={retryGoes}
+                retrying={listingError.retrying}
+              />
+            ) : null}
+            {planFacts.failed ? (
+              <QueryError
+                error={planFacts.error}
+                message="Could not load plans and ratings."
+                onRetry={() => planFacts.refetch()}
+                retryName="Retry loading plans and ratings"
+                retryRef={retryGoes}
+                retrying={planFacts.retrying}
+              />
             ) : null}
             {wantsDone && everyIssue.isPending ? (
               <p aria-live="polite" className={textMutedOnCanvas}>
@@ -673,16 +735,15 @@ export function IssuesTable({
                 rowsIn={issues.data?.length ?? 0}
                 total={issues.total ?? 0}
               />
-            ) : (
+            ) : inDone ? null : (
               <IssueTableStatus items={allItems} table={table} />
             )}
           </>
         ) : null}
 
         <IssueTableToolbar
-          defaultSorting={defaultSorting}
-          selection={pickedChip}
-          stateKey={stateKey}
+          address={{ sorting: defaultSorting, stateKey, view: issuesView }}
+          selection={pickedField}
           table={table}
           unclaimedUnchecked={
             wantsFree && registry.isError
@@ -722,88 +783,100 @@ export function IssuesTable({
 
       {loading ? <LoadingSkeleton label="Loading issues" /> : null}
       {failed ? (
-        <p className={ERROR_LINE} role="alert">
-          {ISSUES_NOT_LOADED}{" "}
-          <Button onClick={firstPress.onClick} variant="link">
-            Retry loading issues
-          </Button>
-        </p>
+        <QueryError
+          error={errorWorthRetry([issues.error, userState.error].filter((error) => error !== null))}
+          message={ISSUES_NOT_LOADED}
+          onRetry={() => Promise.all([issues.refetch(), userState.refetch()])}
+          retryName="Retry loading issues"
+          retryRef={retryGoes}
+          retrying={issues.retrying || userState.isFetching}
+        />
       ) : null}
       {loaded ? (
         <AllInContext.Provider value={issues.allIn}>
+          <FocusBeforeRemoval onRemoval={handFocusOn} />
           <OpenedLabelsContext.Provider value={openedLabels}>
-            <DataTable
-              empty={
-                waitingForRows
-                  ? pageStartsIn(view, rowsIn)
-                    ? `Filters and sorts apply ${ISSUE_ROWS_WAIT}.`
-                    : `Page ${view.page + 1} shows ${ISSUE_ROWS_WAIT}.`
-                  : empty !== undefined && narrowsNothing(view) && !flags.needsYou && !flags.unread
-                    ? empty
-                    : "No issues match these filters."
-              }
-              filterCounted={filterCounted}
-              filterCounts={openFacets}
-              filterUnloaded={doneLoaded || whole ? undefined : DONE_UNLOADED}
-              label={`${name} table`}
-              leaving={leaving}
-              model={model}
-              noun={ISSUE_TABLE_NOUN}
-              onOpenFilterChange={setOpenFilter}
-              openFilter={openFilter}
-              pager={ISSUE_TABLE_PAGER}
-              scrollTestId="issues-table-scroll"
-              size="compact"
-              stackColumns={STACKED_ON_A_PHONE}
-              trailingWidth={actions}
-              unread={unread}
-              waits={loadingRest ? ISSUE_ROWS_WAIT : undefined}
-            >
-              {({ group, index, measure, row }) =>
-                row === undefined ? (
-                  <GroupRow
-                    columns={visibleColumns}
-                    viewportWidth={boxWidth}
-                    continued={group.continued}
-                    grouping={grouping[0] ?? ""}
-                    index={index}
-                    measure={measure}
-                    shown={group.shown}
-                    row={group.row}
-                  />
-                ) : (
-                  <IssueRow
-                    allIn={issues.allIn}
-                    busy={busy}
-                    index={index}
-                    measure={measure}
-                    moved={moved}
-                    onStartNext={rowActions ? (key) => startNext([key]) : undefined}
-                    row={row}
-                  />
-                )
-              }
-            </DataTable>
+            <PlanFactsContext.Provider value={planFacts.facts}>
+              <DataTable
+                empty={
+                  waitingForRows
+                    ? pageStartsIn(view, rowsIn)
+                      ? `Filters and sorts apply ${ISSUE_ROWS_WAIT}.`
+                      : `Page ${view.page + 1} shows ${ISSUE_ROWS_WAIT}.`
+                    : empty !== undefined &&
+                        narrowsNothing(view) &&
+                        !flags.needsYou &&
+                        !flags.unread
+                      ? empty
+                      : awaitsNames
+                        ? "Reading the agents' names…"
+                        : "No issues match these filters."
+                }
+                filterCounted={filterCounted}
+                filterCounts={openFacets}
+                filterUnloaded={doneLoaded || whole ? undefined : DONE_UNLOADED}
+                label={`${name} table`}
+                leaving={leaving}
+                model={model}
+                noun={ISSUE_TABLE_NOUN}
+                onOpenFilterChange={setOpenFilter}
+                openFilter={openFilter}
+                pager={onCount === undefined ? drawn.pager : { ...drawn.pager, total: false }}
+                scrollTestId="issues-table-scroll"
+                size="compact"
+                stackColumns={drawn.stackColumns}
+                trailingWidth={actions}
+                unread={unread}
+                waits={loadingRest ? ISSUE_ROWS_WAIT : undefined}
+              >
+                {({ group, index, measure, row }) =>
+                  row === undefined ? (
+                    <GroupRow
+                      columns={visibleColumns}
+                      viewportWidth={boxWidth}
+                      continued={group.continued}
+                      grouping={grouping[0] ?? ""}
+                      index={index}
+                      measure={measure}
+                      shown={group.shown}
+                      row={group.row}
+                    />
+                  ) : (
+                    <IssueRow
+                      allIn={issues.allIn}
+                      busy={busy}
+                      index={index}
+                      measure={measure}
+                      moved={moved}
+                      onStartNext={rowActions ? (key) => startNext([key]) : undefined}
+                      row={row}
+                    />
+                  )
+                }
+              </DataTable>
+            </PlanFactsContext.Provider>
           </OpenedLabelsContext.Provider>
 
-          <IssueTableSelection
-            barRef={barRef}
-            // The selected issues' rows the table draws now, by TanStack's own row selection: a
-            // row its window has not drawn is in no page, so nothing in it can be pressed.
-            marked={() =>
-              table.getSelectedRowModel().flatRows.flatMap((row) => {
-                const drawn = model.layout.scrollRef.current?.querySelector(
-                  `[${ISSUE_ROW_ATTRIBUTE}="${CSS.escape(row.id)}"]`
-                );
-                return drawn === null || drawn === undefined ? [] : [drawn];
-              })
-            }
-            returnFocus={returnFocus}
-            table={table}
-            busy={busy}
-            unread={unread}
-            startNext={startNext}
-          />
+          {inDone ? null : (
+            <IssueTableSelection
+              barRef={barRef}
+              // The selected issues' rows the table draws now, by TanStack's own row selection: a
+              // row its window has not drawn is in no page, so nothing in it can be pressed.
+              marked={() =>
+                table.getSelectedRowModel().flatRows.flatMap((row) => {
+                  const drawn = model.layout.scrollRef.current?.querySelector(
+                    `[${ISSUE_ROW_ATTRIBUTE}="${CSS.escape(row.id)}"]`
+                  );
+                  return drawn === null || drawn === undefined ? [] : [drawn];
+                })
+              }
+              returnFocus={returnFocus}
+              table={table}
+              busy={busy}
+              unread={unread}
+              startNext={startNext}
+            />
+          )}
           {confirming === undefined ? null : (
             <ConfirmDialog
               confirmLabel="Start next"

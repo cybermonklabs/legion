@@ -170,7 +170,7 @@ func TestTheLastListenerFrameCutsEveryServerFieldAfterProjection(t *testing.T) {
 	t.Parallel()
 	const session = "ses_all_server_fields"
 	subject := contracts.DispatchIssueSubject("PUB", "PUB-1", "issue.updated")
-	data := protectedBy(t, dispatchEventFrame(t, "PUB", "issue.updated", json.RawMessage(`{"title":"Visible title","references_changed":[{"kind":"issue","id":"PUB-2","project":"PUB"}],"references_changed_truncated_projects":{"issue":{"PUB":101}},"result_sources":[{"project":"PUB","role":"tester"}],"event_projects":["PUB"]}`), subject, ""), `["PUB"]`)
+	data := protectedBy(t, dispatchEventFrame(t, "PUB", "issue.updated", json.RawMessage(`{"title":"Visible title","references_changed":[{"kind":"issue","id":"PUB-2","project":"PUB"}],"references_changed_truncated_projects":{"issue":{"PUB":101}},"result_sources":[{"project":"PUB","role":"tester"}],"event_projects":["PUB"]}`), subject, ""), `["PUB","login:PUB"]`)
 	cut := edgeFrameVerdict(&edgeRepositories{}, []string{"PUB"}, storedScope(session, subject, data))
 	if cut.action != framePass {
 		t.Fatalf("the internal projection failed: %+v", cut)

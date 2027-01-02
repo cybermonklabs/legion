@@ -25,7 +25,7 @@ func TestFanoutReadersOnARealHub(t *testing.T) {
 	admin := h.open(t, user("admin"))
 	admin.api(t, jsAPI+"STREAM.CREATE."+bus.Stream, nats.StreamConfig{
 		Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), Storage: nats.FileStorage, Replicas: 3,
-		MaxMsgs: 10_000, MaxAge: 5 * 24 * time.Hour, Metadata: map[string]string{"fixture": "unchanged"},
+		DenyDelete: true, DenyPurge: true, MaxMsgs: 10_000, MaxAge: 5 * 24 * time.Hour, Metadata: map[string]string{"fixture": "unchanged"},
 	}, nil)
 	logConfig := func() string {
 		var info struct {
@@ -35,10 +35,10 @@ func TestFanoutReadersOnARealHub(t *testing.T) {
 		return string(info.Config)
 	}
 	before := logConfig()
-	args := []string{"topology", "apply", "--servers", strings.Join(h.urls, ","), "--seed-file", h.seeds["topology"], "--placement-wait", "30s"}
+	args := []string{"topology", "apply", "--set", "one", "--servers", strings.Join(h.urls, ","), "--seed-file", h.seeds["topology"], "--placement-wait", "30s"}
 	got := runCommand(t, bin.infra, args, cleanEnvironment(), nil)
 	require.Equal(t, 0, got.exit, got.stderr)
-	require.Equal(t, madeLines(), strings.Split(strings.TrimSpace(got.stdout), "\n"))
+	require.Equal(t, appliedLines(), strings.Split(strings.TrimSpace(got.stdout), "\n"))
 
 	for slice := range 8 {
 		for _, reader := range []struct {
@@ -59,6 +59,6 @@ func TestFanoutReadersOnARealHub(t *testing.T) {
 
 	got = runCommand(t, bin.infra, args, cleanEnvironment(), nil)
 	require.Equal(t, 0, got.exit, got.stderr)
-	require.Empty(t, got.stdout)
+	require.Equal(t, logHolds+"\n", got.stdout)
 	require.Equal(t, before, logConfig())
 }

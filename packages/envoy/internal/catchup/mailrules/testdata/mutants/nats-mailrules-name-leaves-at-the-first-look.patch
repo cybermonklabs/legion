@@ -3,7 +3,10 @@
 # must fail: TestANameLeavesOnlyAtTheSecondLook/the_first_look
 # package: ./internal/catchup/calls/
 # must fail: TestOneLookAtAnOldRowTakesNoNameOut
+# must fail: TestALookAtARecordFromBeforeTheStretchTakesNothingOut
 # must fail: TestAFinishedMailboxThatGetsMailInItsMinuteIsReadAgain
+# must fail: TestALookAtACopyFromBeforeTheHandoverTakesNothingOut
+# must fail: TestANameThatLeadsNowhereLeavesAtTheSecondLook
 --- a/packages/envoy/internal/catchup/mailrules/leaving.go
 +++ b/packages/envoy/internal/catchup/mailrules/leaving.go
 @@ -37,7 +37,7 @@

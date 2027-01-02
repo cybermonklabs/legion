@@ -121,6 +121,64 @@ func ScanDefinition(row pgx.Row, after ...any) (DefinitionRead, error) {
 	return read, nil
 }
 
+// ReadingViewer is the visibility argument that ReadingAs computes.
+const ReadingViewer = `(select viewer from reading)`
+
+// ReadingAs opens a statement that decides the access in its own snapshot. Bind access.CredentialArgument
+// at the parameter credential.
+func ReadingAs(credential string) string {
+	return `with reading as materialized (select ` + access.ResolveArgumentSQL(credential) + ` as viewer) `
+}
+
+// DefinitionsOf reads one page of the definitions that a person keeps and the request's caller may
+// see, the newest first, and how many there are. Each statement decides the access in its own snapshot.
+func (s *Server) DefinitionsOf(ctx context.Context, person string, page core.PageQuery) (items []DefinitionRead, total int, err error) {
+	credential, err := core.CredentialArgumentIn(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	kept := ` from definitions where person = $1 and ` + core.DefinitionVisible("definitions", ReadingViewer)
+	rows, err := s.Deps.Store.Pool.Query(ctx, ReadingAs("$3")+`select `+DefinitionColumns+`, (select count(*)`+kept+`)`+kept+`
+		order by created_at desc, id desc limit $4 offset $5`,
+		person, conversationkit.IntervalOf(core.SideQuestionWait), credential, page.Limit, page.Offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	items = []DefinitionRead{}
+	for rows.Next() {
+		read, err := ScanDefinition(rows, &total)
+		if err != nil {
+			return nil, 0, err
+		}
+		items = append(items, read)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if len(items) == 0 && (page.Limit == 0 || page.Offset > 0) {
+		err = s.Deps.Store.Pool.QueryRow(ctx, ReadingAs("$2")+`select count(*) from definitions where person = $1 and `+
+			core.DefinitionVisible("definitions", ReadingViewer), person, credential).Scan(&total)
+	}
+	return items, total, err
+}
+
+// DefinitionOf reads the definition id that a person keeps and the request's caller may see. The
+// statement decides the access in its own snapshot.
+func (s *Server) DefinitionOf(ctx context.Context, id, person string) (DefinitionRead, error) {
+	credential, err := core.CredentialArgumentIn(ctx)
+	if err != nil {
+		return DefinitionRead{}, err
+	}
+	read, err := ScanDefinition(s.Deps.Store.Pool.QueryRow(ctx, ReadingAs("$4")+`
+		select `+DefinitionColumns+` from definitions where id = $1::uuid and person = $3 and `+core.DefinitionVisible("definitions", ReadingViewer),
+		id, conversationkit.IntervalOf(core.SideQuestionWait), person, credential))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return DefinitionRead{}, core.Errorf(apicode.DefinitionNotFound, "you have no definition with the id %s", id)
+	}
+	return read, err
+}
+
 // DefineBound runs from the start of the POST, including input reads and the
 // initial transaction. A recovered run has only the remainder of this time.
 const DefineBound = 150 * time.Second
@@ -178,14 +236,15 @@ type SideQuestionClaim struct {
 func (s *Server) ClaimSideQuestion(ctx context.Context, id string) (SideQuestionClaim, error) {
 	claim := SideQuestionClaim{id: id}
 	err := s.Deps.Store.Pool.QueryRow(ctx, `
-		with `+access.HiddenProjectsCTE+`
+		with `+access.HiddenProjectsCTE+`, `+access.LimitedPeopleCTE+`
 		update definitions set question_owed = false, side_question_claimed_at = clock_timestamp()
 		where id = $1::uuid and agent_answer is null and created_at + $2::interval > now()
 		  and `+SideQuestionClaimable+`
 		returning coalesce(writer, ''), coalesce(agent_question, ''), side_question_claimed_at,
-		  `+access.ProtectedProjectsSQL("definitions.subject_project", "definitions.owner", "definitions.target_project_keys", "definitions.copied_project_keys"),
+		  `+access.ProtectedProjectsSQL("definitions.subject_project", "definitions.owner", "definitions.target_project_keys", "definitions.copied_project_keys")+`,
+		  `+access.LoginProjectsSQL("array[public.user_threads_login(definitions.person)]", "definitions.subject_project"),
 		id, conversationkit.IntervalOf(core.SideQuestionWait), conversationkit.IntervalOf(SideQuestionClaimBound)).
-		Scan(&claim.writer, &claim.question, &claim.at, &claim.protected.Keys, &claim.protected.Undecided)
+		Scan(&claim.writer, &claim.question, &claim.at, &claim.protected.Keys, &claim.protected.Undecided, &claim.protected.Login)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return claim, nil
 	}
@@ -250,14 +309,13 @@ func (s *Server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 		return errors.New("no listener reaches the writer session")
 	}
 	target := "session:" + frame.writer
-	message := model.Message{
-		ID: frame.id, Author: conversationkit.ReviewerActor, Body: frame.body, Target: &target, CreatedAt: time.Now().UTC(),
-		Deliveries: []model.MessageDelivery{},
+	question := model.Comment{
+		ID: frame.id, DirectSessionID: &frame.writer, Author: conversationkit.ReviewerActor, Body: frame.body, CreatedAt: time.Now().UTC(),
+		Mentions: []model.Mention{{Target: target, Delivery: frame.mode, SessionID: &frame.writer}},
 	}
 	encoded, err := json.Marshal(model.DeliveryFrame{
-		Event: conversationkit.MessageEvent(message, model.MessageCreated, conversationkit.ReviewerActor,
-			conversationkit.MessageReplyThread{}.Payload(message, model.ReferenceChanges{})),
-		Delivery: model.FrameDelivery{Attempt: 1, Mode: frame.mode},
+		Event:    model.Event{Type: model.CommentCreated.Type(), Actor: conversationkit.ReviewerActor, Payload: core.DirectPostPayloadOf(question)},
+		Delivery: model.FrameDelivery{Attempt: 1, CommentID: frame.id, Mode: frame.mode, Target: target},
 	})
 	if err != nil {
 		return fmt.Errorf("encode the frame: %w", err)

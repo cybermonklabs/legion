@@ -1,10 +1,11 @@
+//go:build testhooks
+
 package store
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"sync"
 	"testing"
 
@@ -16,37 +17,79 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestRetainedDocumentRevisionMigrationMatchesCanonicalSources(t *testing.T) {
-	for _, direction := range []string{"up", "down"} {
-		t.Run(direction, func(t *testing.T) {
-			var rendered string
-			var err error
-			if direction == "up" {
-				rendered, err = RowSecurityDocumentRevisionsSQL()
-			} else {
-				rendered, err = RowSecurityDocumentRevisionsDownSQL()
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			path := "migrations/20261229080223_retained_document_revisions." + direction + ".sql"
-			var stored []byte
-			if *updateContentRowSecurity {
-				if err := os.WriteFile(path, []byte(rendered), 0o644); err != nil {
-					t.Fatal(err)
-				}
-				stored, err = os.ReadFile(path)
-			} else {
-				stored, err = migrationFiles.ReadFile(path)
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if string(stored) != rendered {
-				t.Fatalf("%s differs from the canonical retained-document revision builder", path)
-			}
-		})
+func TestRetainedDocumentRevisionsFollowLiveScopeAndActualRemoval(t *testing.T) {
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	ctx := t.Context()
+	const document = "a1000000-0000-4000-8000-000000000001"
+	contentExec(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by)
+		values ($1, 'conversation', 'empty-revision-document', 'Empty revision document', 'doc', '{"kind":"user","id":"carol","project":"SEEDA"}')`, document)
+	contentExec(t, database, `insert into artifact_versions (artifact_id, number, markdown, authors)
+		values ($1, 1, '', '[{"kind":"user","id":"carol","project":"SEEDA"}]')`, document)
+	contentExec(t, database, `select question_owner_bump(null, $1::uuid)`, document)
+	retainedRevisionKeys(t, database, document, "SEEDA", "")
+	retainedRevisionRead(t, database, document, Viewer{Person: "carol", Sees: []string{"SEEDA"}}, true)
+	retainedRevisionRead(t, database, document, Viewer{Person: "dave", Sees: []string{"SEEDB"}}, false)
+	before := retainedRevisionSums(t, database, document)
+	contentExec(t, database, `insert into artifact_versions (artifact_id, number, markdown, authors)
+		values ($1, 2, '', '[{"kind":"user","id":"dave","project":"SEEDB"}]')`, document)
+	moved := retainedRevisionSums(t, database, document)
+	if moved != [3]int64{before[0] + 1, before[1] + 1, before[2]} {
+		t.Fatalf("a second version changed revision sums from %v to %v", before, moved)
 	}
+	retainedRevisionKeys(t, database, document, "SEEDB", "")
+	retainedRevisionRead(t, database, document, Viewer{Person: "carol", Sees: []string{"SEEDA"}}, false)
+	retainedRevisionRead(t, database, document, Viewer{Person: "dave", Sees: []string{"SEEDB"}}, true)
+	for range 3 {
+		contentExec(t, database, `select question_document_bump($1::uuid), question_version_bump($1::uuid, 1), question_owner_bump(null, $1::uuid)`, document)
+	}
+	folded := retainedRevisionSums(t, database, document)
+	if folded != [3]int64{moved[0] + 3, moved[1] + 3, moved[2] + 3} {
+		t.Fatalf("live identity-and-weight folds changed %v to %v", moved, folded)
+	}
+	retainedRevisionKeys(t, database, document, "SEEDB", "")
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `delete from artifact_versions where artifact_id = $1`, document); err != nil {
+			return err
+		}
+		var premature int
+		if err := tx.QueryRow(ctx, `select count(*) from question_document_removals where artifact_id = $1`, document).Scan(&premature); err != nil {
+			return err
+		}
+		if premature != 0 {
+			return fmt.Errorf("deleting a version recorded %d document removals", premature)
+		}
+		for _, table := range retainedDocumentRevisionTables {
+			var misplaced int
+			if err := tx.QueryRow(ctx, `select count(*) from public.`+table+` where artifact_id = $1 and (project_key is distinct from 'SEEDB' or owner is not null)`, document).Scan(&misplaced); err != nil {
+				return err
+			}
+			if misplaced != 0 {
+				return fmt.Errorf("%s lost live-document placement before the artifact delete", table)
+			}
+		}
+		_, err := tx.Exec(ctx, `delete from artifacts where id = $1`, document)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	removed := retainedRevisionSums(t, database, document)
+	if removed != [3]int64{folded[0] + 1, folded[1] + 2, folded[2]} {
+		t.Fatalf("versions-then-artifact removal changed %v to %v", folded, removed)
+	}
+	contentWant(t, database, `select count(*)::text from question_document_removals where artifact_id = '`+document+`'`, "1")
+	retainedRevisionKeys(t, database, document, "", "deployment")
+	retainedRevisionRead(t, database, document, Viewer{Person: "carol", Sees: []string{"SEEDA", "SEEDB"}}, false)
+	retainedRevisionRead(t, database, document, Viewer{Person: "carol", Open: true}, true)
+	for range 3 {
+		contentExec(t, database, `select question_document_bump($1::uuid), question_version_bump($1::uuid, 1), question_owner_bump(null, $1::uuid)`, document)
+	}
+	if got := retainedRevisionSums(t, database, document); got != [3]int64{removed[0] + 3, removed[1] + 3, removed[2] + 3} {
+		t.Fatalf("removed identity-and-weight folds changed %v to %v", removed, got)
+	}
+	retainedRevisionKeys(t, database, document, "", "deployment")
+	retainedRevisionRead(t, database, document, Viewer{Person: "carol", Open: true}, true)
+	retainedRevisionRead(t, database, document, Viewer{Person: "carol", Sees: []string{"SEEDA", "SEEDB"}}, false)
 }
 
 func TestDocumentRemovalProofRequiresAnActualDelete(t *testing.T) {
@@ -241,32 +284,6 @@ func TestLegacyUnknownDocumentRevisionsRemainIncompleteAndCounted(t *testing.T) 
 	contentWant(t, database, `select count(*)::text from question_document_removals`, "0")
 }
 
-// A deletion before the release has left its event alone, and the payload of an event can hold any word.
-func TestTheRevisionsOfADocumentRemovedBeforeTheReleaseGetAHome(t *testing.T) {
-	t.Parallel()
-	const release = 20261229080024
-	const document = "a1000000-0000-4000-8000-000000000006"
-	database := openMigratedTestStore(t, release)
-	seedContentProjects(t, database)
-	contentExec(t, database, `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
-		values ($1, 'KEYCASE-1', 'SEEDA', 'removed-document', 'Removed document', 'doc', '{"kind":"user","id":"carol"}')`, document)
-	contentExec(t, database, `insert into artifact_versions (artifact_id, number, markdown) values ($1, 1, '')`, document)
-	contentExec(t, database, `select question_document_bump($1::uuid), question_version_bump($1::uuid, 1), question_owner_bump(null, $1::uuid)`, document)
-	contentExec(t, database, `delete from artifact_versions where artifact_id = $1`, document)
-	contentExec(t, database, `delete from artifacts where id = $1`, document)
-	contentExec(t, database, `insert into events (issue_key, seq, type, actor, payload, notify)
-		select 'KEYCASE-1', 100 + place, 'artifact.removed', '{"kind":"user","id":"carol"}', payload, false
-		from unnest(array[jsonb_build_object('artifact', jsonb_build_object('id', $1::text)), '{"artifact":{"id":"no document"}}', '{}'])
-			with ordinality removed(payload, place)`, document)
-
-	migrateAbove(t, database, release, latestVersion)
-	contentWant(t, database, `select string_agg(artifact_id::text, ' ') from question_document_removals`, document)
-	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
-		t.Fatal(err)
-	}
-	retainedRevisionKeys(t, database, document, "", "deployment")
-}
-
 // TestTheKeyFillFinishesEveryDocumentRevision: a revision outlives its document. So an old row can name a document that is
 // stored, one whose removal is recorded, or one that went before removals were recorded and left no event. Nobody can place
 // the last, and it is closed. None may stay without its keys, or the fill has ended and the row is still open.
@@ -398,6 +415,31 @@ func retainedRevisionKeys(t *testing.T, database *Store, document, project, owne
 		if rows == 0 || misplaced != 0 {
 			t.Fatalf("%s has %d rows and %d misplaced rows, want nonempty independently complete placement project=%q owner=%q", table, rows, misplaced, project, owner)
 		}
+	}
+}
+
+func retainedRevisionRead(t *testing.T, database *Store, document string, viewer Viewer, visible bool) {
+	t.Helper()
+	ctx := t.Context()
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
+			return err
+		}
+		if err := SetViewer(ctx, tx, viewer); err != nil {
+			return err
+		}
+		for _, table := range retainedDocumentRevisionTables {
+			var rows int
+			if err := tx.QueryRow(ctx, `select count(*) from public.`+table+` where artifact_id = $1`, document).Scan(&rows); err != nil {
+				return err
+			}
+			if (rows > 0) != visible {
+				return fmt.Errorf("%s viewer %+v reads %d revision rows, want visible=%t", table, viewer, rows, visible)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 

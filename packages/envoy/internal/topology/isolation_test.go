@@ -174,7 +174,6 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 		{Stream: topology.MeasureStream},
 		{Stream: "KV_legion_tasks"},
 		{Stream: "KV_envoy_private_projects"},
-		{Stream: "KV_envoy_privacy_answer"},
 		{Stream: topology.CIEventsStream},
 		{Stream: topology.CIEventsStream, Consumer: topology.ClickHouseCIDurable},
 		{Stream: "ENVOY_INTAKE_DELIVERIES"},
@@ -195,7 +194,10 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	for slice := range native.FanoutSlices {
 		want = append(want, reconcile.Change{Stream: "KV_" + native.FanoutBucket, Consumer: topology.FanoutRowsReaderName(slice)})
 	}
-	want = append(want, reconcile.Change{Stream: "KV_" + topology.FanoutLivenessBucket})
+	want = append(want,
+		reconcile.Change{Stream: "KV_" + topology.FanoutLivenessBucket},
+		reconcile.Change{Stream: native.MailboxStream},
+		reconcile.Change{Stream: native.MailboxStream, Consumer: topology.CatchupOldMailDurable})
 	require.Equal(t, want, changes)
 	h.settle(t, topology.Declared())
 	differences, err := reconcile.Check(testwait.Context(t), conn, topology.Declared())

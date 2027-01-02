@@ -88,7 +88,7 @@ func TestCompareRanked(t *testing.T) {
 
 func TestCompareAdmission(t *testing.T) {
 	active := Standing{Active: true, Eligible: true}
-	waiting := Standing{Todo: true, Eligible: true}
+	waiting := Standing{Eligible: true}
 	at := func(key, board string, minute int, standing Standing) Admission {
 		base := own(key, board, minute)
 		return Admission{Ranked: Ranked{Own: base, Effective: base}, Standing: standing}
@@ -103,7 +103,9 @@ func TestCompareAdmission(t *testing.T) {
 		{"a higher rank comes before the eligible active issue at the rank below",
 			at("CORE-1", "a", 0, waiting), at("CORE-2", "m", 5, active), Higher},
 		{"an active issue no blocker of which is met takes no turn from the issue in todo",
-			at("CORE-1", "m", 0, waiting), at("CORE-2", "m", 5, Standing{}), Higher},
+			at("CORE-1", "m", 0, waiting), at("CORE-2", "m", 5, Standing{Active: true}), Higher},
+		{"at one rank the eligible active issue comes before the older active issue that is blocked",
+			at("CORE-2", "m", 5, active), at("CORE-1", "m", 0, Standing{Active: true}), Higher},
 		{"two issues of no rank keep the order of their creation",
 			at("CORE-1", "", 0, waiting), at("CORE-2", "", 5, active), Higher},
 		{"two eligible active issues at one rank keep the order of their creation",
@@ -123,6 +125,24 @@ func TestCompareAdmission(t *testing.T) {
 				t.Fatalf("CompareAdmission(b, a) = %v, want %v", got, -tc.want)
 			}
 		})
+	}
+}
+
+func TestOneRankHasOneOrderWhateverOrderItsIssuesAreReadIn(t *testing.T) {
+	data := buildTestLoaded(own("CORE-1", "m", 0), own("CORE-2", "m", 1), own("CORE-3", "m", 2))
+	data.standing = map[string]Standing{
+		"CORE-1": {Eligible: true},
+		"CORE-2": {Active: true},
+		"CORE-3": {Active: true, Eligible: true},
+	}
+	want := []string{"CORE-3", "CORE-1", "CORE-2"}
+	for _, keys := range [][]string{
+		{"CORE-1", "CORE-2", "CORE-3"}, {"CORE-1", "CORE-3", "CORE-2"}, {"CORE-2", "CORE-1", "CORE-3"},
+		{"CORE-2", "CORE-3", "CORE-1"}, {"CORE-3", "CORE-1", "CORE-2"}, {"CORE-3", "CORE-2", "CORE-1"},
+	} {
+		if got := data.inRankOrder(keys); !slices.Equal(got, want) {
+			t.Errorf("order of %v = %v, want %v", keys, got, want)
+		}
 	}
 }
 

@@ -3,15 +3,14 @@ package copies
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -256,8 +255,23 @@ func TestACopyIsHiddenFromWhoDoesNotSeeAProjectThatProtectsIt(t *testing.T) {
 	t.Parallel()
 	for project, want := range map[string]string{"OWN": "copy", "PRIV": "hidden"} {
 		entry := message(t, ownName, "agent")
-		entry.Body.ProtectedProjects = []string{project}
+		entry.Body.ProtectedProjects.Projects = []string{project}
 		require.Equal(t, want, Judge(viewer("OWN"), entry).Disposition, project)
+	}
+}
+
+func TestACopyIsHiddenFromALoginThatItDoesNotAskFor(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		asked []string
+		want  string
+	}{{[]string{"OWN"}, "copy"}, {[]string{"OTHER", "OWN"}, "copy"}, {[]string{"OTHER"}, "hidden"}, {nil, "hidden"}} {
+		for _, entry := range []Entry{message(t, ownName, "agent"), tooLarge(t, ownName, "")} {
+			entry.Body.ProtectedProjects.Login = native.NewLoginEntry(row.asked, 0)
+			for name, v := range map[string]Viewer{"limited": viewer("OWN"), "full": ofFullMember(viewer("OWN")), "full, no private project": withList(ofFullMember(viewer("OWN")), whole())} {
+				require.Equal(t, row.want, Judge(v, entry).Disposition, "%s %s asks for %v", name, entry.Header.Kind, row.asked)
+			}
+		}
 	}
 }
 
@@ -265,7 +279,7 @@ func TestACopyThatWasTooLargeIsOfTheProjectBesideIt(t *testing.T) {
 	t.Parallel()
 	protected := func(project string, projects ...string) Entry {
 		entry := tooLarge(t, ownName, project)
-		entry.Body.ProtectedProjects = projects
+		entry.Body.ProtectedProjects.Projects = projects
 		return entry
 	}
 	for _, row := range []struct {
@@ -351,14 +365,15 @@ func TestAHandedOverMessageIsOfTheProjectOfItsFirstSubject(t *testing.T) {
 
 func personalMessage(t *testing.T, to string) Entry {
 	t.Helper()
-	target, person := "session:"+to, model.Actor{Kind: "user", ID: "alice"}
-	return entryOf(native.SessionMailCopyKindMessage, bodyOf(ownName, envelope(t, contracts.LegacyAgentSubject(to), "dispatch", encoded(t, map[string]any{
-		"event": model.Event{Type: "message.created", Actor: person, Payload: model.MessageEventPayload{Message: model.Message{
-			ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", Author: person, Body: "Look at the build.", Target: &target,
-			CreatedAt: time.UnixMilli(firstAt).UTC(), Deliveries: []model.MessageDelivery{},
-		}}},
-		"delivery": map[string]any{"attempt": 1, "mode": "steer"},
-	}))))
+	data, err := os.ReadFile("../../../cmd/listener/testdata/dispatch-frames.json")
+	require.NoError(t, err)
+	var written struct {
+		Frames map[string]string `json:"frames"`
+	}
+	require.NoError(t, json.Unmarshal(data, &written))
+	const name = "a person's message in the session's own conversation"
+	require.Contains(t, written.Frames, name)
+	return entryOf(native.SessionMailCopyKindMessage, bodyOf(ownName, strings.ReplaceAll(written.Frames[name], "ses_v", to)))
 }
 
 func directMail(t *testing.T) map[string]Entry {
@@ -395,6 +410,40 @@ func TestDirectMailGoesOutWhileTheListCannotBeRead(t *testing.T) {
 		t.Run(state+"/subagent of another session", func(t *testing.T) {
 			t.Parallel()
 			require.Equal(t, Judged{Disposition: "hidden"}, Judge(v, message(t, contracts.LegacyAgentSubject("subagent~c2VzX3g~child"), "agent")))
+		})
+	}
+}
+
+func TestOnlyTheSessionThatDirectMailNamesSeesMoreOfItsSenderThanTheID(t *testing.T) {
+	t.Parallel()
+	const ofOwn, ofReplaced = "subagent~c2VzX2M~child", "subagent~c2VzX2E~child"
+	sender := map[string]any{"session_id": "ses_x", "title": "a title", "roles": []string{"legion-priv-priv-7-implementer"}}
+	for name, c := range map[string]struct {
+		mailbox, subject string
+		byID             bool
+	}{
+		"own name":                        {own, ownName, false},
+		"own subagent":                    {own, contracts.LegacyAgentSubject(ofOwn), false},
+		"role":                            {own, contracts.RoleTopicPrefix + "lead-reviewer", false},
+		"role, before the handover":       {replaced, contracts.RoleTopicPrefix + "lead-reviewer", false},
+		"team, before the handover":       {replaced, teamLane, false},
+		"replaced session":                {replaced, contracts.LegacyAgentSubject(replaced), true},
+		"replaced session, by project":    {replaced, contracts.AgentSubject("ACME", replaced), true},
+		"subagent of a replaced session":  {replaced, contracts.LegacyAgentSubject(ofReplaced), true},
+		"notice for the replaced session": {replaced, native.NoticePrefix + "_." + replaced, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			entry := entryOf(native.SessionMailCopyKindMessage, bodyOf(c.subject, encoded(t, map[string]any{
+				"topic": c.subject, "source": "agent", "payload": "a text", "sender": sender,
+			})))
+			entry.Session = c.mailbox
+			want := inFull(entry)
+			if c.byID {
+				want.Body = strings.Replace(want.Body, encoded(t, sender), `{"session_id":"ses_x"}`, 1)
+				require.NotEqual(t, entry.Body.Body, want.Body)
+			}
+			require.Equal(t, Judged{"copy", want}, Judge(ofFullMember(viewer("ACME")), entry))
 		})
 	}
 }

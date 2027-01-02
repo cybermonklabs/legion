@@ -147,6 +147,7 @@
     "GOCACHE=/legion/go/build",
     "GOMODCACHE=/legion/go/mod",
     "BUN_INSTALL_CACHE_DIR=/legion/scratch/bun/install/cache",
+    "CODEGRAPH_BUILD_LOCK=/legion/scratch/state/.codegraph/build.lock",
     "OTEL_RESOURCE_ATTRIBUTES=legion.issue=LEGION-208,legion.role=tester,legion.repository=sjawhar%2Flegion-smoke",
     "JJ_EMAIL=1+legion-implement[bot]@users.noreply.github.com",
     "JJ_USER=legion-implement[bot]",

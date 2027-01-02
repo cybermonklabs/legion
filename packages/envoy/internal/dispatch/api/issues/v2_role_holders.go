@@ -10,8 +10,12 @@ import (
 	"slices"
 )
 
-const issueRoleHoldersText = "holders, Legion's six roles in workflow order and then each other role, a " +
-	"role the issue's plan defines, by name, [] when no session holds a role"
+const (
+	issueRoleHolderOrderText = "holders, Legion's six roles in workflow order and then each other role, a " +
+		"role the issue's plan defines, by name, [] when no session "
+	issueRoleHoldersText     = issueRoleHolderOrderText + "holds a role"
+	seenIssueRoleHoldersText = issueRoleHolderOrderText + "that the caller may see holds a role"
+)
 
 const issueRoleHolderRevisionText = "revision, the fold's revision: 0 for a fold that no write changed, and " +
 	"one more for each write that changed its pairs since, through any route and from any build; while a " +
@@ -23,7 +27,7 @@ func (s *Server) putIssueRoleHoldersV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body := core.V2Body[issueRoleHoldersInput](r)
-	putIssueRoleHoldersFrom(s.Server, w, r, body.asSetInput(), body.ExpectedRevision, v1RoleHolderShape, true)
+	putIssueRoleHoldersFrom(s.Server, w, r, body.asSetInput(), body.ExpectedRevision, v1RoleHolderShape)
 }
 
 func (s *Server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Request) {
@@ -31,7 +35,7 @@ func (s *Server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Req
 		return
 	}
 	body := core.V2Body[legionkit.IssueRoleHolderSetInput](r)
-	putIssueRoleHoldersFrom(s.Server, w, r, body, nil, sessionRoleHolderShape, true)
+	putIssueRoleHoldersFrom(s.Server, w, r, body, nil, sessionRoleHolderShape)
 }
 
 func roleHolderSetUnchanged[A any](ctx context.Context, s *core.Server, key string, sent legionkit.IssueRoleHolderSetInput, daemonProven bool, shape roleHolderShape[A]) (bool, A, error) {
@@ -53,13 +57,5 @@ func roleHolderSetUnchanged[A any](ctx context.Context, s *core.Server, key stri
 	}) {
 		return false, zero, nil
 	}
-	copied, err := readLegacyRoleHolders(ctx, tx, key)
-	if err != nil {
-		return false, zero, err
-	}
-	fold := foldRoleHolders(storedSession.Holders)
-	if !sameRoleHolders(copied, fold) {
-		return false, zero, nil
-	}
-	return true, shape.answer(storedSession.Issue, revision, fold, storedSession.Holders), nil
+	return true, shape.answer(storedSession, revision), nil
 }

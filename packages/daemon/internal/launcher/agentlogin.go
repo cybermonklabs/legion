@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shim"
@@ -28,15 +29,16 @@ type roleCommands interface {
 }
 
 const (
-	agentSecretsKeyDirVariable = "AGENT_SECRETS_KEY_DIR"
-	agentSecretsTokenDirName   = "agent-secrets-token"
-	agentSecretsBinary         = "agent-secrets"
-	agentSecretsEnrollmentFile = "enrollment"
-	dispatchURLVariable        = "DISPATCH_URL"
-	besideKeyBytes             = 64 * 1024
-	agentSecretsKeygenBound    = 30 * time.Second
-	agentSecretsRenewDelay     = 5 * time.Second
-	agentSecretsRefusedExit    = 76
+	agentSecretsKeyDirVariable  = "AGENT_SECRETS_KEY_DIR"
+	agentSecretsTokenDirName    = "agent-secrets-token"
+	agentSecretsExchangeDirName = "agent-secrets-exchange"
+	agentSecretsBinary          = "agent-secrets"
+	agentSecretsEnrollmentFile  = "enrollment"
+	dispatchURLVariable         = "DISPATCH_URL"
+	besideKeyBytes              = 64 * 1024
+	agentSecretsKeygenBound     = 30 * time.Second
+	agentSecretsRenewDelay      = 5 * time.Second
+	agentSecretsRefusedExit     = 76
 )
 
 type loginState int
@@ -51,6 +53,9 @@ const (
 // program the launcher speaks to itself; a shim gives its worker both today. One value serves one
 // run and knows that run's generation. A run of today's way has none, and every method of a login
 // that is nil answers as the run that gives none.
+//
+// In a tmux pane there is no pod to enrol. The launcher makes the key of the run itself, and the state
+// carries its thumbprint alone (ProcessKey).
 //
 // Open comes before the program starts. It writes the addresses that the launcher sends the run's
 // reports with (dispatchLogin), runs agent-secrets keygen as the role, reads the pod's projected token,
@@ -72,6 +77,7 @@ type AgentLogin struct {
 	generation uint64
 	binary     string
 	roleKeyDir string
+	ownKeyFile string
 	keyDir     string
 	tokenFile  string
 	login      dispatchLogin
@@ -90,6 +96,7 @@ type AgentLogin struct {
 	enrollment string
 	endRenewal context.CancelFunc
 	thumbprint string
+	ownKey     string
 	podToken   string
 }
 
@@ -104,6 +111,7 @@ func NewAgentLogin(m *manager, command shimwire.LauncherStart) *AgentLogin {
 		generation: command.Generation,
 		binary:     agentSecretsOn(path),
 		roleKeyDir: shimwire.EnvValue(command.Env, agentSecretsKeyDirVariable),
+		ownKeyFile: shimwire.EnvValue(command.Env, shimwire.ProcessKeyFileVariable),
 		keyDir:     roleKeyDirHere(m.cfg, m.role),
 		tokenFile:  podTokenFileOf(m.cfg),
 		login: dispatchLogin{
@@ -137,6 +145,14 @@ func podTokenFileOf(cfg Config) string {
 	return filepath.Join(cfg.fixedRoot(), agentSecretsTokenDirName, AgentSecretsTokenFile)
 }
 
+func exchangeTokenFileOf(cfg Config) string {
+	exchange := filepath.Join(cfg.fixedRoot(), agentSecretsExchangeDirName, AgentSecretsExchangeFile)
+	if _, err := os.Stat(exchange); errors.Is(err, os.ErrNotExist) {
+		return podTokenFileOf(cfg)
+	}
+	return exchange
+}
+
 // Open answers the environment that the program is started with.
 func (l *AgentLogin) Open(ctx context.Context, env []string) ([]string, error) {
 	if l == nil {
@@ -150,6 +166,11 @@ func (l *AgentLogin) Open(ctx context.Context, env []string) ([]string, error) {
 	program, err := l.providerEnv(env)
 	if err != nil {
 		return nil, err
+	}
+	if l.ownKeyFile != "" {
+		if err := l.makeOwnKey(); err != nil {
+			return nil, err
+		}
 	}
 	if l.roleKeyDir != "" {
 		if err := l.writeDispatchLogin(); err != nil {
@@ -188,6 +209,30 @@ func (l *AgentLogin) writeDispatchLogin() error {
 		return err
 	}
 	return writeBesideKey(l.keyDir, dispatchLoginFile, string(login))
+}
+
+func (l *AgentLogin) makeOwnKey() error {
+	key, thumbprint, err := cipher.NewPaneKey()
+	if err != nil {
+		return err
+	}
+	if err := writeBesideKey(filepath.Dir(l.ownKeyFile), filepath.Base(l.ownKeyFile), strings.TrimSpace(string(key))); err != nil {
+		return err
+	}
+	l.mu.Lock()
+	l.ownKey = thumbprint
+	l.mu.Unlock()
+	return nil
+}
+
+// ProcessKey is the thumbprint of the key that Open made for the run of a pane, or "".
+func (l *AgentLogin) ProcessKey() string {
+	if l == nil {
+		return ""
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.ownKey
 }
 
 func (l *AgentLogin) keygen(ctx context.Context) error {

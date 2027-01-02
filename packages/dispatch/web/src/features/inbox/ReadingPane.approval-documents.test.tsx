@@ -1,22 +1,4 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
-import type { ChangeDecorations } from "@legion/proof-editor";
-import type { ProseMirrorNode } from "@legion/proof-editor/display";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
-import type { ReactNode } from "react";
-import { MemoryRouter } from "react-router-dom";
-
-import { disarm } from "../../__tests__/armed-press";
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { afterFrameAndTasks } from "../../__tests__/frames";
-import { pressWithoutConnection } from "../../__tests__/held-press";
-import { waitOutTheSecondOfANewVersion } from "../../__tests__/press-places";
-import { keptBeforeReload } from "../../__tests__/reloaded-write";
-import { answerAskAnswers } from "../../__tests__/send-answers";
-import { ApiError, answerAskRequest, api, type MyInboxRead } from "../../api/client";
-import { inboxQuery } from "../../api/queries";
 import type {
   Actor,
   Artifact,
@@ -28,15 +10,33 @@ import type {
   InboxRow,
   IssueDetails,
   Version,
-} from "../../api/types";
+} from "@legion/contracts";
+import type { ChangeDecorations } from "@legion/proof-editor";
+import type { ProseMirrorNode } from "@legion/proof-editor/display";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { MemoryRouter } from "react-router-dom";
+import { disarm } from "../../__tests__/armed-press";
+import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { fileVersion } from "../../__tests__/document-rows";
+import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressWithoutConnection } from "../../__tests__/held-press";
+import { waitOutTheSecondOfANewVersion } from "../../__tests__/press-places";
+import { keptBeforeReload } from "../../__tests__/reloaded-write";
+import { answerAskAnswers } from "../../__tests__/send-answers";
+import { ApiError, answerAskRequest, api, type MyInboxRead } from "../../api/client";
+import { inboxQuery } from "../../api/queries";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { MarginProvider } from "../margin/margin-context";
 import { loadedEngine, type MarkdownEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { writesOf } from "../writes/useWrites";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
-import { writesOf } from "../writes/write-store";
 import { DOCUMENT_READ_FAILED } from "./ApprovalDocumentPicks";
 import { AskAssignWritesProvider } from "./AssignToMe";
 import { SnoozeWrites } from "./ask-snooze-fixture";
@@ -58,7 +58,7 @@ beforeAll(async () => {
 installInboxApiMocks();
 installInboxIssueAskReads("CORE-1");
 
-let getArtifact: Mock<typeof api.getArtifact>;
+let getArtifactWithVersions: Mock<typeof api.getArtifactWithVersions>;
 let getArtifactVersion: Mock<typeof api.getArtifactVersion>;
 let getArtifactText: Mock<typeof api.getArtifactText>;
 let getArtifactTextWithBlocks: Mock<typeof api.getArtifactTextWithBlocks>;
@@ -181,8 +181,8 @@ beforeEach(() => {
   listArtifactReviews = spyOn(api, "listArtifactReviews").mockImplementation(async (id: string) => [
     ...(reviews[id] ?? []),
   ]);
-  getArtifact = spyOn(api, "getArtifact").mockImplementation(async (id: string) =>
-    serveDocuments(id)
+  getArtifactWithVersions = spyOn(api, "getArtifactWithVersions").mockImplementation(
+    async (id: string) => serveDocuments(id)
   );
   getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
     async (id: string, number: number) => {
@@ -206,7 +206,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  getArtifact.mockRestore();
+  getArtifactWithVersions.mockRestore();
   getArtifactVersion.mockRestore();
   getArtifactText.mockRestore();
   getArtifactTextWithBlocks.mockRestore();
@@ -600,7 +600,7 @@ test("a read of the version that failed says so with Retry and counts no change,
 test("a read of the request's document that failed says so with Retry, and Retry draws the document", async () => {
   const user = userEvent.setup();
   let refusing = true;
-  getArtifact.mockImplementation(async (id: string) => {
+  getArtifactWithVersions.mockImplementation(async (id: string) => {
     if (refusing) throw new Error("the document is unread");
     return serveDocuments(id);
   });
@@ -629,7 +629,7 @@ for (const [read, key, refuse] of [
   [
     "the request's document",
     ["artifact", "artifact-1"],
-    () => getArtifact.mockRejectedValue(new Error("the document is unread")),
+    () => getArtifactWithVersions.mockRejectedValue(new Error("the document is unread")),
   ],
   [
     "the drawn version",
@@ -668,8 +668,8 @@ for (const [read, key, refuse, restore, words] of [
   [
     "the request's document",
     ["artifact", "artifact-1"],
-    () => getArtifact.mockRejectedValue(REFUSED),
-    () => getArtifact.mockImplementation(async (id: string) => serveDocuments(id)),
+    () => getArtifactWithVersions.mockRejectedValue(REFUSED),
+    () => getArtifactWithVersions.mockImplementation(async (id: string) => serveDocuments(id)),
     "Could not open spec.md.",
   ],
   [
@@ -683,8 +683,7 @@ for (const [read, key, refuse, restore, words] of [
     DOCUMENT_READ_FAILED,
   ],
 ] as const) {
-  test(`a later read of ${read} that Dispatch refuses says so with Retry over the drawn document, and Retry reads it`, async () => {
-    const user = userEvent.setup();
+  test(`a later read of ${read} that Dispatch refuses says so over the drawn document with no Retry, and the line goes with the next read`, async () => {
     const { client, view } = renderApproval(twoDocumentApproval());
 
     try {
@@ -698,9 +697,10 @@ for (const [read, key, refuse, restore, words] of [
 
       expect(await screen.findByText(words)).toBeInTheDocument();
       expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
+      expect(within(readFailure(words)).queryByRole("button", { name: "Retry" })).toBeNull();
 
       restore();
-      await user.click(within(readFailure(words)).getByRole("button", { name: "Retry" }));
+      await act(() => client.refetchQueries({ exact: true, queryKey: [...key] }));
 
       await waitFor(() => expect(screen.queryByText(words)).toBeNull());
       expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
@@ -810,7 +810,7 @@ test("a version older than the approved one counts its differences from the appr
     2,
     "# Spec\n\nThe first rule drafts.\n\nThe second rule drafts.\n"
   );
-  getArtifact.mockImplementation(async (id: string) =>
+  getArtifactWithVersions.mockImplementation(async (id: string) =>
     id === SPEC.id
       ? { ...SPEC, versions: [version(4), version(3), version(2)] }
       : serveDocuments(id)
@@ -834,7 +834,7 @@ test("a version older than the approved one counts its differences from the appr
 });
 
 function serveVerification(approval: NonNullable<Artifact["approval"]>): void {
-  getArtifact.mockImplementation(async (id: string) =>
+  getArtifactWithVersions.mockImplementation(async (id: string) =>
     id === VERIFICATION.id ? { ...VERIFICATION, approval } : serveDocuments(id)
   );
 }
@@ -1140,9 +1140,7 @@ const CLOSED_APPROVALS: readonly (readonly [string, Partial<InboxRow>])[] = [
 test("a pick of a version that holds a file, not text, says it could not open and keeps the drawn document", async () => {
   const user = userEvent.setup();
   getArtifactVersion.mockImplementation(async (id: string, number: number) =>
-    number === 3
-      ? { blob: new Blob(["%PDF"]), mime: "application/pdf", version: 3 }
-      : seededText(id, number)
+    number === 3 ? fileVersion(3, "application/pdf") : seededText(id, number)
   );
   const { view } = renderApproval(unmarkedSpecApproval());
 
@@ -1168,9 +1166,7 @@ test("a pick of a version that holds a file, not text, retried without a connect
   const user = userEvent.setup();
   let file = true;
   getArtifactVersion.mockImplementation(async (id: string, number: number) =>
-    number === 3 && file
-      ? { blob: new Blob(["%PDF"]), mime: "application/pdf", version: 3 }
-      : seededText(id, number)
+    number === 3 && file ? fileVersion(3, "application/pdf") : seededText(id, number)
   );
   const stopFocusFixup = emulateChromiumFocusFixup();
   const { view } = renderApproval(unmarkedSpecApproval(), undefined, PaneInMain);
@@ -1268,7 +1264,7 @@ async function moveSpecTo5(
   row: InboxRow
 ): Promise<void> {
   texts["artifact-1:5"] = versionText(5, SPEC_V4);
-  getArtifact.mockImplementation(async (id: string) =>
+  getArtifactWithVersions.mockImplementation(async (id: string) =>
     id === SPEC.id
       ? { ...SPEC, versions: [version(5), version(4), version(3)] }
       : serveDocuments(id)
@@ -1723,7 +1719,7 @@ test("a move of the request whose document and version reads fail keeps the draw
 
   try {
     expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
-    getArtifact.mockRejectedValue(new Error("the document is unread"));
+    getArtifactWithVersions.mockRejectedValue(new Error("the document is unread"));
     rerender(requestAt(row, 5));
     await act(() => client.refetchQueries({ exact: true, queryKey: ["artifact", SPEC.id] }));
 
@@ -2092,7 +2088,7 @@ test("a document whose newest version is newer than the one the request names op
   const user = userEvent.setup();
   const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
   texts["artifact-1:5"] = versionText(5, SPEC_V4);
-  getArtifact.mockImplementation(async (id: string) =>
+  getArtifactWithVersions.mockImplementation(async (id: string) =>
     id === SPEC.id
       ? { ...SPEC, versions: [version(5), version(4), version(3)] }
       : serveDocuments(id)
@@ -2293,7 +2289,7 @@ function withReply(row: InboxRow): InboxRow {
 }
 
 for (const [state, settled] of [["open", {}], ...CLOSED_APPROVALS] as const) {
-  test(`an approval whose ask is ${state} draws its conversation above the documents it names, and the documents stand right after the thread whose line they repeat`, async () => {
+  test(`an approval whose ask is ${state} draws its conversation in the pane's foot, under the documents it names`, async () => {
     const { view } = renderApproval(withReply({ ...twoDocumentApproval(), ...settled }));
 
     try {
@@ -2303,14 +2299,12 @@ for (const [state, settled] of [["open", {}], ...CLOSED_APPROVALS] as const) {
         "[data-ask-documents]"
       );
       if (documents === null) throw new Error("the card draws the document outside its documents");
-      const before = documents.previousElementSibling;
       expect({
-        after: before === thread || thread.parentElement === before,
+        inFoot: thread.closest("[data-held-foot]") !== null,
         nested: thread.contains(documents) || documents.contains(thread),
-        ruled: thread.hasAttribute("data-ask-thread-ruled"),
         threadFirst:
           (thread.compareDocumentPosition(documents) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
-      }).toEqual({ after: true, nested: false, ruled: true, threadFirst: true });
+      }).toEqual({ inFoot: true, nested: false, threadFirst: false });
     } finally {
       view.unmount();
     }

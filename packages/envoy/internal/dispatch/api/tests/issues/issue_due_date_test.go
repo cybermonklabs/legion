@@ -500,19 +500,6 @@ func TestEveryRouteAnsweringAnIssueCarriesItsDueDate(t *testing.T) {
 			},
 		},
 		{
-			name: "POST /api/v1/issues/{key}/status-writes",
-			run: func(t *testing.T) {
-				resp := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/status-writes", map[string]any{
-					"status": "backlog", "expected_sequence": apitest.ReadMarkedIssueState(t, database, key).LastSeq,
-					"write_id": uuid.NewString(),
-				}, "alice")
-				if resp.Code != http.StatusOK {
-					t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
-				}
-				assertDueDateMember(t, apitest.DecodeBody[map[string]json.RawMessage](t, resp), want, "POST /api/v1/issues/{key}/status-writes")
-			},
-		},
-		{
 			name: "POST /api/v2/issues/{key}/status-writes",
 			run: func(t *testing.T) {
 				resp := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+key+"/status-writes", map[string]any{

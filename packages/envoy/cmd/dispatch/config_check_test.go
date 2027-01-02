@@ -104,6 +104,7 @@ func TestConfigCheckIgnoresVariablesOutsideTheTable(t *testing.T) {
 		"PATH": "unrelated-path", "KUBERNETES_SERVICE_HOST": "service", "PGPORT": "free",
 		"AWS_REGION": "free", "GOMAXPROCS": "2", "TZ": "free", "ENVOY_UNRELATED": "free",
 		"ENVOY_STREAM_MAX_BYTES": "no longer a byte count", "DISPATCH_MERGE_BOT_CI": "dispatch", "DISPATCH_REVIEWER_APP_ID": "5341243",
+		"DISPATCH_SEARCH_HEDGE_AFTER": "nine",
 	}, 0, "OK")
 }
 
@@ -168,6 +169,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_CONVERSATION_FRAME_ORIGINS":        {"http://invalid-secret.example", nil},
 	"DISPATCH_TRUSTED_PROXY_RANGES":              {"invalid-secret", nil},
 	"NATS_URLS":                                  {"http://invalid-secret.example", nil},
+	"DISPATCH_NATIVE_NATS_URLS":                  {"http://invalid-secret.example", nil},
 	"NATS_NKEY_SEED":                             {"invalid-secret", nil},
 	"NATS_SERVICE_TOKEN_FILE":                    {"unread-on-purpose", map[string]string{"NATS_SERVICE_GOOGLE_AUDIENCE": "audience"}},
 	"NATS_SERVICE_GOOGLE_AUDIENCE":               {"invalid-secret", map[string]string{"NATS_SERVICE_TOKEN_FILE": "unread-on-purpose"}},
@@ -184,6 +186,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_MERGE_BOT_GROUP_SIZES":             {"invalid-secret", nil},
 	"DISPATCH_MERGE_BOT_STACKS":                  {"invalid-secret", nil},
 	"DISPATCH_MERGE_BOT_SECOND_RUN":              {"invalid-secret", nil},
+	"DISPATCH_MERGE_BOT_PROFILES":                {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_CI_GATE":              {"invalid-secret", nil},
 	"DISPATCH_BROKER_URL":                        {"invalid-secret", map[string]string{"DISPATCH_BROKER_PROXY_URL": "https://proxy.example", "DISPATCH_BROKER_CA_FILE": "unread-on-purpose"}},
 	"DISPATCH_BROKER_PROXY_URL":                  {"https://user:secret@proxy.example", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_CA_FILE": "unread-on-purpose"}},
@@ -227,7 +230,6 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_PROOF_ORIGINS":                     {"https://example.com/invalid-secret", nil},
 	"DISPATCH_SEARCH_FILL":                       {"invalid-secret", nil},
 	"DISPATCH_FILE_SEARCH":                       {"invalid-secret", nil},
-	"DISPATCH_SEARCH_HEDGE_AFTER":                {"invalid-secret", nil},
 	"DISPATCH_ISSUE_STREAM_BOUND":                {"invalid-secret", nil},
 	"DISPATCH_SEARCH_ADDED_ISSUES":               {"invalid-secret", nil},
 	"DISPATCH_RERANKER":                          {"invalid-secret", nil},
@@ -237,10 +239,14 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_RERANK_EVERY_SEARCH":               {"invalid-secret", nil},
 	"DISPATCH_SEARCH_KEYWORD_LIST":               {"invalid-secret", nil},
 	"DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED":    {"invalid-secret", nil},
+	"DISPATCH_SEARCH_INDEX_JOINS":                {"invalid-secret", nil},
+	"DISPATCH_SEARCH_KEYWORD_MEAN":               {"invalid-secret", nil},
+	"DISPATCH_SEARCH_PAGES_WARM_BYTES":           {"invalid-secret", nil},
 	"DISPATCH_TEXT_TREE_FILL":                    {"invalid-secret", nil},
 	"DISPATCH_MEANING_VECTOR_ARMS":               {"invalid-secret", nil},
 	"DISPATCH_MEANING_SLOTS":                     {"invalid-secret", nil},
 	"DISPATCH_VERSION_PASS":                      {"invalid-secret", nil},
+	"DISPATCH_TABLE_COPIES":                      {"invalid-secret", nil},
 	"DISPATCH_TEXT_FILL_PAUSE_BACKENDS":          {"invalid-secret", nil},
 	"DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND":    {"invalid-secret", nil},
 	"DISPATCH_MEANING_FILL_DUTY":                 {"invalid-secret", nil},
@@ -282,6 +288,13 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_REWRITE_DEFINE_MODEL_SCOPE":             {"invalid-secret", anthropicGroup(rewriteDefineModel, nil)},
 	"DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE":          {"invalid-secret", azureGroup(rewriteDefineModel, nil)},
 	"DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE": {"invalid-secret", groupWithout(anthropicGroup(rewriteDefineModel, nil), rewriteDefineModel+"TOKENS_PER_MINUTE")},
+	"DISPATCH_ASK_COMPARE_MODEL_KIND":                 {"invalid-secret", nil},
+	"DISPATCH_ASK_COMPARE_MODEL_ENDPOINT":             {"http://outside.example", groupWithout(anthropicGroup(askCompareModel, nil), askCompareModel+"ENDPOINT")},
+	"DISPATCH_ASK_COMPARE_MODEL_DEPLOYMENT":           {"", groupWithout(anthropicGroup(askCompareModel, nil), askCompareModel+"DEPLOYMENT")},
+	"DISPATCH_ASK_COMPARE_MODEL_API_VERSION":          {"invalid-secret", anthropicGroup(askCompareModel, nil)},
+	"DISPATCH_ASK_COMPARE_MODEL_SCOPE":                {"invalid-secret", anthropicGroup(askCompareModel, nil)},
+	"DISPATCH_ASK_COMPARE_MODEL_KEY_FILE":             {"invalid-secret", azureGroup(askCompareModel, nil)},
+	"DISPATCH_ASK_COMPARE_MODEL_TOKENS_PER_MINUTE":    {"invalid-secret", groupWithout(anthropicGroup(askCompareModel, nil), askCompareModel+"TOKENS_PER_MINUTE")},
 	"DISPATCH_COMMAND_BAR_MODEL_KIND":                 {"invalid-secret", nil},
 	"DISPATCH_COMMAND_BAR_MODEL_ENDPOINT":             {"http://outside.example", groupWithout(anthropicGroup(commandBarModel, nil), commandBarModel+"ENDPOINT")},
 	"DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT":           {"", groupWithout(anthropicGroup(commandBarModel, nil), commandBarModel+"DEPLOYMENT")},
@@ -419,6 +432,12 @@ var configCheckTogetherUnnamed = map[string]configCheckException{
 		"read by an azure group beside no stand-in model, which takes any scope, and refused as set by an anthropic group or beside a stand-in"},
 	"DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE": {[]string{"DISPATCH_REWRITE_DEFINE_MODEL_KIND", "DISPATCH_TEST_MODEL_URL"}, map[string]string{"DISPATCH_REWRITE_DEFINE_MODEL_KIND": "anthropic", "DISPATCH_TEST_MODEL_URL": ""},
 		"read by an anthropic group beside no stand-in model, which reads the file at each call only, and refused as set by an azure group or beside a stand-in"},
+	"DISPATCH_ASK_COMPARE_MODEL_API_VERSION": {[]string{"DISPATCH_ASK_COMPARE_MODEL_KIND"}, map[string]string{"DISPATCH_ASK_COMPARE_MODEL_KIND": "azure"},
+		"read by an azure group, which takes any api-version, and refused as set by an anthropic one"},
+	"DISPATCH_ASK_COMPARE_MODEL_SCOPE": {[]string{"DISPATCH_ASK_COMPARE_MODEL_KIND", "DISPATCH_TEST_MODEL_URL"}, map[string]string{"DISPATCH_ASK_COMPARE_MODEL_KIND": "azure", "DISPATCH_TEST_MODEL_URL": ""},
+		"read by an azure group beside no stand-in model, which takes any scope, and refused as set by an anthropic group or beside a stand-in"},
+	"DISPATCH_ASK_COMPARE_MODEL_KEY_FILE": {[]string{"DISPATCH_ASK_COMPARE_MODEL_KIND", "DISPATCH_TEST_MODEL_URL"}, map[string]string{"DISPATCH_ASK_COMPARE_MODEL_KIND": "anthropic", "DISPATCH_TEST_MODEL_URL": ""},
+		"read by an anthropic group beside no stand-in model, which reads the file at each call only, and refused as set by an azure group or beside a stand-in"},
 	"DISPATCH_SIGNIN_CLIENT_ID": {[]string{"DISPATCH_IDENTITY", "DISPATCH_DEV_SIGNIN"}, map[string]string{"DISPATCH_IDENTITY": "cookie"},
 		"taken by cookie identity without dev sign-in, and refused as set by iap and header identity, and by dev sign-in beside a sign-in issuer"},
 	"DISPATCH_SIGNIN_CLIENT_SECRET": {[]string{"DISPATCH_IDENTITY", "DISPATCH_DEV_SIGNIN"}, map[string]string{"DISPATCH_IDENTITY": "cookie"},
@@ -449,11 +468,13 @@ var configCheckTogetherUnnamed = map[string]configCheckException{
 		"refused only without a URL, which the URL's own case sets in the run, and taken as any user beside one"},
 	"NATS_URLS": {[]string{"ENVOY_ALLOW_REMOTE_NATS"}, map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1"},
 		"a remote server is refused only without ENVOY_ALLOW_REMOTE_NATS=1, which the run holds as a companion of ENVOY_NATS_SOCKS5_PROXY's case"},
+	"DISPATCH_NATIVE_NATS_URLS": {[]string{"ENVOY_ALLOW_REMOTE_NATS"}, map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1"},
+		"a remote server is refused only without ENVOY_ALLOW_REMOTE_NATS=1, as in NATS_URLS"},
 }
 
 var configCheckSignInGoverning = []string{
-	"DISPATCH_DEV_EMBEDDER", "DISPATCH_EMBEDDER", "DISPATCH_REWRITE_DEFINE_MODEL_KIND", "DISPATCH_TEST_MODELS",
-	"DISPATCH_AZURE_EMBED_KEY", "DISPATCH_AZURE_EMBED_KEY_FILE",
+	"DISPATCH_DEV_EMBEDDER", "DISPATCH_EMBEDDER", "DISPATCH_REWRITE_DEFINE_MODEL_KIND", "DISPATCH_ASK_COMPARE_MODEL_KIND",
+	"DISPATCH_TEST_MODELS", "DISPATCH_AZURE_EMBED_KEY", "DISPATCH_AZURE_EMBED_KEY_FILE",
 }
 
 func configCheckNames(t *testing.T, env map[string]string) map[string]bool {
@@ -1291,8 +1312,14 @@ func TestConfigCheckNamesWhatABootRefusesOnceItsDatabaseIsOpen(t *testing.T) {
 			)
 		}
 	}
+	t.Cleanup(func() {
+		if n := calls.Load(); n != 0 {
+			t.Errorf("commands judging what a boot refuses once its database is open made %d connections, want none", n)
+		}
+	})
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"}
 			maps.Copy(env, row.set)
 			if len(row.want) == 0 {
@@ -1303,9 +1330,6 @@ func TestConfigCheckNamesWhatABootRefusesOnceItsDatabaseIsOpen(t *testing.T) {
 			env["DISPATCH_FOO"] = "secretvalue"
 			requireReleaseCommandRefusal(t, env, strings.Join(slices.Sorted(slices.Values(append(slices.Clone(row.want), "DISPATCH_FOO: unknown"))), "\n")+"\n")
 		})
-	}
-	if n := calls.Load(); n != 0 {
-		t.Errorf("commands judging what a boot refuses once its database is open made %d connections, want none", n)
 	}
 }
 

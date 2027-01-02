@@ -28,11 +28,6 @@ func SetServerTemplateForTest(find func(t testing.TB, prefix, form string, migra
 
 func LatestMigrationVersionForTest() int { return latestVersion }
 
-func MigrationBeforeIssueSessionsForTest(t *testing.T) int {
-	t.Helper()
-	return migrationBefore(t, issueSessionsTable)
-}
-
 const HealthApplicationName = healthApplicationName
 const HealthRetirementAllowance = healthRetirementAllowance
 
@@ -56,19 +51,13 @@ func InnerTxForTest(tx pgx.Tx) pgx.Tx { return tx.(*classedTx).inner }
 
 // FailedTxResultsForTest is what a transaction answers for a batch that it could not send for err.
 func FailedTxResultsForTest(err error) pgx.BatchResults {
-	return refusingResults(pgx.FailedBatchResults(&pgx.Batch{}, err))
+	return (*Attempt)(nil).results(pgx.FailedBatchResults(&pgx.Batch{}, err))
 }
 
-// TaskRunStartsSelectionForTest, TaskRunStartsTextReadForTest, TaskRunStartsValueWriteForTest,
-// TaskRunStartsRecordWriteForTest and TaskRunStartsHoldDeleteForTest are the text of the task run
-// starts fill's owed selection, which a fill sends with more clauses after it, of its text read,
-// of its value write, of its write of unreadable records and of its deletion of the empty form
-// rows it held, which a test finds among the statements a fill sent.
-const (
-	TaskRunStartsSelectionForTest   = taskRunStartsSelectionStatement
-	TaskRunStartsValueWriteForTest  = taskRunStartsFormWrite
-	TaskRunStartsRecordWriteForTest = taskRunStartsRecordWrite
-	TaskRunStartsHoldDeleteForTest  = taskRunStartsDropHeld
-)
-
-var TaskRunStartsTextReadForTest = taskRunStartsTextsStatement
+// BackendPID is the backend process id, or zero when tx has no connection.
+func BackendPID(tx pgx.Tx) uint32 {
+	if conn := pgxConnOf(tx); conn != nil {
+		return conn.PgConn().PID()
+	}
+	return 0
+}

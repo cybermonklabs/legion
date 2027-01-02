@@ -53,7 +53,16 @@ export function sessionSkills(kind: LegionSessionKind): SessionSkills {
         kind.type !== undefined && Object.hasOwn(STEP_TYPE_ROWS, kind.type)
           ? STEP_TYPE_ROWS[kind.type]
           : undefined;
-      if (typed !== undefined) return { key: typed, skills: roleSkills(typed) };
+      if (typed !== undefined) {
+        const skills = roleSkills(typed);
+        if (kind.generatedRetro) {
+          return {
+            key: "generated-retro",
+            skills: { ...skills, legion: [...skills.legion, "legion-retro"] },
+          };
+        }
+        return { key: typed, skills };
+      }
       return { key: "generic-step", skills: legionOnly(roleSkills("implementer").legion) };
     }
     case "not-legion":

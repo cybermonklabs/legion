@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -69,6 +70,10 @@ func (j Job) object(hub Hub) *batchv1.Job {
 	}}
 }
 
+var notYetStarted = []string{"", "ContainerCreating", "PodInitializing"}
+
+const statusLost = "ContainerStatusUnknown"
+
 var errJobBound = fmt.Errorf("no look within %s has found that the Job of the comparison has ended", jobBound)
 
 func (g gate) runJob(ctx context.Context) (digest string, err error) {
@@ -96,7 +101,7 @@ func (g gate) runJob(ctx context.Context) (digest string, err error) {
 	if err != nil {
 		return "", fmt.Errorf("remove %s of an earlier deploy: %w", at, err)
 	}
-	job, err := jobs.Create(bounded, g.request.Job.object(g.request.Hub), metav1.CreateOptions{FieldManager: fieldManager})
+	job, err := jobs.Create(bounded, g.request.Job.comparison(g.request.Hub, g.request.Stores), metav1.CreateOptions{FieldManager: fieldManager})
 	if err != nil {
 		return "", fmt.Errorf("start %s: %w", at, kubeclient.WithoutAddress(err))
 	}
@@ -107,7 +112,7 @@ func (g gate) runJob(ctx context.Context) (digest string, err error) {
 			err = fmt.Errorf("remove %s: %w", at, failed)
 		}
 	}()
-	ended := batchv1.JobCondition{}
+	ended, seen := batchv1.JobCondition{}, trouble{}
 	err = g.until(bounded, func() (done bool, err error) {
 		now, err := jobs.Get(bounded, JobName, metav1.GetOptions{})
 		if err != nil {
@@ -117,43 +122,72 @@ func (g gate) runJob(ctx context.Context) (digest string, err error) {
 			return false, errors.New("another deploy replaced it")
 		}
 		ended, done = kubeclient.EndOf(now)
+		if pods, err := kubeclient.PodsOf(bounded, g.client, job); err == nil && len(pods) > 0 {
+			seen = troubleOf(pods[0], seen)
+		}
 		return done, nil
 	})
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", at, err)
 	}
-	output, err := g.logOf(bounded, job)
+	output, seen, err := g.logOf(bounded, job, seen)
 	if err != nil {
-		return "", fmt.Errorf("the output of %s, which ended as %s: %w", at, ended.Type, err)
+		return "", fmt.Errorf("the output of %s, which ended as %s: %w%s", at, ended.Type, err, seen.text)
 	}
 	digest, findings := resultOf(output)
 	if ended.Type == batchv1.JobComplete && digest != "" {
 		return digest, nil
 	}
-	return "", errors.New(cmp.Or(findings, fmt.Sprintf("%s ended as %s (%s) and printed no result", at, ended.Type, ended.Reason)))
+	return "", errors.New(cmp.Or(findings, fmt.Sprintf("%s ended as %s (%s) and printed no result%s", at, ended.Type, ended.Reason, seen.text)))
 }
 
-func (g gate) logOf(ctx context.Context, job *batchv1.Job) (string, error) {
+type trouble struct{ container, text string }
+
+func troubleOf(pod corev1.Pod, earlier trouble) trouble {
+	for _, status := range slices.Concat(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses) {
+		state, ended := status.State, status.State.Terminated
+		switch {
+		case status.Name == earlier.container && (state.Running != nil || ended != nil && ended.ExitCode == 0):
+			earlier = trouble{}
+		case state.Waiting != nil && !slices.Contains(notYetStarted, state.Waiting.Reason):
+			return trouble{status.Name, fmt.Sprintf(". Its container %s does not start: %s", status.Name, state.Waiting.Reason)}
+		case ended != nil && ended.ExitCode != 0 && (ended.Reason != statusLost || earlier.container == ""):
+			return trouble{status.Name, fmt.Sprintf(". Its container %s ended with the code %d: %s", status.Name, ended.ExitCode, ended.Reason)}
+		}
+	}
+	return earlier
+}
+
+func hasOutput(pod corev1.Pod) bool {
+	return !slices.ContainsFunc(pod.Status.ContainerStatuses, func(status corev1.ContainerStatus) bool {
+		return status.Name == container && status.State.Waiting != nil
+	})
+}
+
+func (g gate) logOf(ctx context.Context, job *batchv1.Job, seen trouble) (string, trouble, error) {
 	pods, err := kubeclient.PodsOf(ctx, g.client, job)
 	if err != nil {
-		return "", kubeclient.WithoutAddress(err)
+		return "", seen, kubeclient.WithoutAddress(err)
 	}
-	if len(pods) == 0 {
-		return "", nil
+	if len(pods) > 0 {
+		seen = troubleOf(pods[0], seen)
+	}
+	if !slices.ContainsFunc(pods, hasOutput) {
+		return "", seen, nil
 	}
 	if len(pods) > 1 {
-		return "", errors.New("the Job has more than one pod")
+		return "", seen, errors.New("the Job has more than one pod")
 	}
 	log, err := g.client.CoreV1().Pods(job.Namespace).GetLogs(pods[0].Name, &corev1.PodLogOptions{Container: container}).Stream(ctx)
 	if err != nil {
-		return "", kubeclient.WithoutAddress(err)
+		return "", seen, kubeclient.WithoutAddress(err)
 	}
 	defer func() { _ = log.Close() }()
 	text, err := io.ReadAll(io.LimitReader(log, logBound+1))
 	if err == nil && len(text) > logBound {
 		err = fmt.Errorf("it is longer than %d bytes", logBound)
 	}
-	return string(text), kubeclient.WithoutAddress(err)
+	return string(text), seen, kubeclient.WithoutAddress(err)
 }
 
 func (g gate) until(ctx context.Context, done func() (bool, error)) error {

@@ -6,14 +6,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -34,7 +33,7 @@ func AgentsHandlerWithStore(t *testing.T, envoyURL string, database *store.Store
 		Envoy:       envoy.New(envoyURL),
 	}
 	mux := http.NewServeMux()
-	served := api.RegisterForTest(mux, t.Context(), deps)
+	served := app.MountForTest(mux, t.Context(), deps)
 	testcleanup.Add(t, func() { WaitBackgroundOf(t, served) })
 	return mux
 }
@@ -54,17 +53,11 @@ func RequireEnvoyRefilling(t *testing.T, table []core.ApiRouteForTest, route str
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("GET %s: status=%d body=%s, want 503 ENVOY_REFILLING", route, response.Code, response.Body.String())
 	}
-	path, _, _ := strings.Cut(route, "?")
-	wantType := ""
-	for _, declared := range table {
-		if declared.Method == http.MethodGet && declared.Pattern == path {
-			wantType = core.ApiRouteRefusalFormForTest(declared).ContentType()
-			break
-		}
+	form := apirefusal.V2
+	if RefusesInProblems(table, http.MethodGet, route) {
+		form = apirefusal.V2Problem
 	}
-	if wantType == "" {
-		t.Fatalf("GET %s has no declared route", route)
-	}
+	wantType := form.ContentType()
 	if got := response.Header().Get("Content-Type"); got != wantType {
 		t.Fatalf("GET %s: answered under %q, want its declared form %s", route, got, wantType)
 	}

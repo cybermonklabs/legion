@@ -1,12 +1,12 @@
 diff --git a/packages/envoy/internal/fanout/route/id.go b/packages/envoy/internal/fanout/route/id.go
 --- a/packages/envoy/internal/fanout/route/id.go
 +++ b/packages/envoy/internal/fanout/route/id.go
-@@ -11,7 +11,7 @@
- 
- const (
- 	messageIDTag = "envoy-message-id-v1"
--	markerIDTag  = "envoy-marker-id-v1"
-+	markerIDTag  = "envoy-message-id-v1"
+@@ -5,7 +5,7 @@
+ 	"github.com/sjawhar/envoy/listenerwire/native"
  )
  
- func messageID(m Message, eventID string) (string, native.PublicationDigest, error) {
+-const markerIDTag = "envoy-marker-id-v1"
++const markerIDTag = "envoy-message-id-v1"
+ 
+ func gapID(session string, gap native.FanoutGap, logID string, change uint64) string {
+ 	w := copyform.NewIDWriter(markerIDTag)

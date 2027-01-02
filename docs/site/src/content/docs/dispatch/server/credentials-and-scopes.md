@@ -22,13 +22,15 @@ An event stream whose caller no longer resolves ends with no `end` event.
 A session named only in a request body is not proof of its author, so take the session of a broker-token write from the credential; for a run report that the project's daemon sends, Dispatch requires the session of the run's launch instead.
 Compare the session that a path names with the one that the credential proves, whatever actor the body names, unless the route lets a credential that holds `person` act for another session: else a body that names the path's session could authorize another session, or replay its kept answer.
 A message to a session, or a stop of its turn, needs `person` and is the person's own, so Dispatch does not compare the sessions.
+A personal token gives that message no project, also where the token lists a single one.
 An agent mark on `/api/v2` and an upload into a conversation are still held to the proven session.
 A session that is itself the actor carries `proven: true` only where its credential proves it.
 A personal token proves no session, so a request under it names the session that acts for its owner: in the body's `actor`, in `session=` on a route that acts as the person or, without the person scope, reads a direct conversation, in the path of a session's answers when it lacks the person scope (they carry the session's direct messages), or, when it holds the person scope, in the path of a follower or subscriber route.
 Dispatch records the person of each session a secrets-broker token proves (`session_owners`), and a session acts for the newest of them.
-A token of an earlier person, which lives on after the broker gave the session's name to another person, does not give the session back.
+A token of an earlier person does not give the session back while another person holds its name.
 A personal token that names a session acting for another person is `403 ACTOR_SESSION_MISMATCH`, which names neither the session nor its person and points at `GET /api/v1/whoami`.
 A session of the token's own person is taken from any machine, and so is a session no broker token proved.
+A Legion daemon's session, `legion-daemon:<PROJECT>`, is the exception: no personal token may name one, and each gets the same `403 ACTOR_SESSION_MISMATCH`, whether or not the project or its daemon exists.
 The events of a direct conversation carry its words, so the event log (`GET /api/v1/events/log`, `GET /api/v2/events`) and the events view of `GET /ws/live` follow the same rule for a credential that names a person and lacks the person scope: they leave out each event of a direct conversation with a session that acts for another person, with no refusal.
 A secrets-broker token still reads the events its own session took part in: a conversation with that session, an event the session wrote, or a message delivered to it.
 The shared token and a service-account token name no person, so this rule does not judge them.
@@ -127,8 +129,9 @@ The parent-status rule also covers child status and root backlog moves in listed
 
 A write to a project's object by a broker token of project scope `named`, or of results alone, that names one project is refused where its target resolves to no project, or to nothing.
 A token that acts for a person is refused the same way where its target is in a private project that the person does not see, although the token names that project.
-A results token and a Legion daemon's own token write for the project, so this check does not ask what the person of their entry sees.
-A daemon's token is still refused where the write goes by the id of an ask, a comment, a message, a result or a document of a private project that its person does not see, and the only issue it creates there is its project's outage issue.
+A results token writes for the project, so this check does not ask what the person of its entry sees.
+A Legion daemon's own token sees the project that it names in every read and every write, whoever the person of its entry is, and no other private project.
+A route that refuses a restricted member refuses the daemon whose entry names that member too.
 A personal token that lists one project, or a person's own broker token of project scope `person`, is not refused there.
 A `named` token that lost its one project stays held to that rule: it is refused each write of the whole deployment, and it reaches public projects at most.
 A lost project is one that the broker's answer names in `issued_projects` and leaves out of `projects`.
@@ -145,4 +148,3 @@ Use PostgreSQL-compatible UUID handling in project resolvers: PostgreSQL also ac
 For an ask that the caller cannot see, or a comment's create on an issue that they cannot see, the request goes on with the row marked missing rather than answering `404` at the gate: a refusal that the route makes before it reads the row, and the answer that its `Idempotency-Key` keeps, must be the missing row's, or the difference would show that the row exists.
 A key that no issue has at that check is marked too, so a comment's create gets the answer for a missing issue even if the issue is created while the request runs.
 The gate admits every full member to a `sightUntilPrivate` route, so the route's own checks, or those of the layer that holds its documents or asks, must hold its rows.
-

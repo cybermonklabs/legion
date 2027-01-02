@@ -237,9 +237,10 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	}
 
 	intakeCtx, stopIntakeCtx := context.WithCancel(t.Context())
+	intakeLog := envoybustest.Logger(t)
 	stopIntakes, err := delivery.StartIntakes(intakeCtx, delivery.IntakeDeps{
 		Connect: func(name string) (*envoybustest.Client, error) {
-			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name))
+			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name), envoybustest.WithLogger(intakeLog))
 		},
 		Pool:       database.Pool,
 		Leases:     intakeLeasesOf(t, database.Pool),
@@ -438,7 +439,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			testwait.Receive(t, "the merge-state loop to stop", ended)
 		}},
 		{"merge_window_pass", "the merge window reconcile's complete pass (delivery.WindowReconcile.Sweep)", "merge_window", func(t *testing.T) {
-			_, _ = window.Sweep(t.Context(), true)
+			_, _ = window.Sweep(t.Context())
 		}},
 		{"merge_window_refresh", "the merge window reconcile's refresh (delivery.WindowReconcile.Refresh)", "merge_window", func(t *testing.T) {
 			const url = "https://github.com/acme/window/pull/5"
@@ -495,12 +496,11 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			stopIntakeCtx()
 			stopIntakes()
 		}},
-		{"architecture_import", "the architecture import's leased pass", "architecture_import", func(t *testing.T) {
+		{"architecture_import", "the read the architecture import's start mark wakes (architecture.Run)", "architecture_import", func(t *testing.T) {
 			importer := appCtx.Architecture()
-			architectureLeases := leases(t, "architecture import")
 			leasedPass(t, "the architecture import", func(ctx context.Context, record githubreads.Recorder) {
 				importer.GitHubReads = record
-				architecture.RunFromStart(ctx, importer, architectureLeases, 0)
+				architecture.Run(ctx, importer)
 			})
 		}},
 		{"architecture_push", "the architecture import a push of the source's branch starts (architecture.Importer.Pushed)", "architecture_import", func(t *testing.T) {
@@ -516,8 +516,20 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				return *at
 			}
 			before := synced()
-			if err := importer.Pushed(t.Context(), "acme/arch", "main"); err != nil {
+			tx, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatalf("begin the push's transaction: %v", err)
+			}
+			start, err := importer.Pushed(t.Context(), tx, "acme/arch", "main")
+			if err != nil {
+				_ = tx.Rollback(t.Context())
 				t.Fatalf("hand the push to the importer: %v", err)
+			}
+			if err := tx.Commit(t.Context()); err != nil {
+				t.Fatalf("commit the push's mark: %v", err)
+			}
+			if start != nil {
+				start()
 			}
 			testwait.Eventually(t, "the push's import to record its sync", func() bool { return synced().After(before) })
 			importer.Close()
@@ -625,9 +637,9 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			_, _ = bot.StagingGitHub.FailedTargets(t.Context(), "acme/bot-failed-targets", mergebot.GroupRun{ID: 23, Attempt: 1})
 		}},
 		{"merge_bot_event_runs", "the merge bot's read of a staging commit's push runs (Bot.StagingGitHub.EventRuns)", mergebot.GitHubCaller, func(t *testing.T) {
-			_, _ = bot.StagingGitHub.EventRuns(t.Context(), "acme/bot-event-runs", fmt.Sprintf("%040d", 24), mergebot.StagingRunEvent)
+			_, _ = bot.StagingGitHub.EventRuns(t.Context(), "acme/bot-event-runs", fmt.Sprintf("%040d", 24), mergebot.StagingRunEvent, "automation/merge-bot/x/1")
 		}},
-		{"merge_bot_event_run", "the merge bot's read of a staging's bound push run where the CI record lacks it (Bot.StagingGitHub.EventRun)", mergebot.GitHubCaller, func(t *testing.T) {
+		{"merge_bot_event_run", "the merge bot's read of a staging's bound push run (Bot.StagingGitHub.EventRun)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.StagingGitHub.EventRun(t.Context(), "acme/bot-event-run", fmt.Sprintf("%040d", 26), mergebot.StagingRunEvent, 26)
 		}},
 		{"merge_bot_run_jobs", "the merge bot's read of a run's jobs (Bot.StagingGitHub.RunJobs)", mergebot.GitHubCaller, func(t *testing.T) {
@@ -785,9 +797,9 @@ func (k *gitHubCallKinds) total() int64 {
 
 type censusStagingReads struct{ mergebot.StagingReads }
 
-func (censusStagingReads) EventRuns(_ context.Context, repo, sha, event string) ([]mergebot.StagingRun, error) {
-	if repo != stagingRepo || sha != stagingSHA || event != mergebot.StagingRunEvent {
-		return nil, fmt.Errorf("unexpected staging run read: %s %s %s", repo, sha, event)
+func (censusStagingReads) EventRuns(_ context.Context, repo, sha, event, ref string) ([]mergebot.StagingRun, error) {
+	if repo != stagingRepo || sha != stagingSHA || event != mergebot.StagingRunEvent || ref != stagingRef && ref != "" {
+		return nil, fmt.Errorf("unexpected staging run read: %s %s %s %s", repo, sha, event, ref)
 	}
 	return []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: stagingRun, Completed: true, Conclusion: "failure"}, Branch: stagingRef}}, nil
 }
@@ -796,7 +808,7 @@ func (c censusStagingReads) EventRun(ctx context.Context, repo, sha, event strin
 	if run != stagingRun {
 		return nil, fmt.Errorf("unexpected staging run read: run %d", run)
 	}
-	return c.EventRuns(ctx, repo, sha, event)
+	return c.EventRuns(ctx, repo, sha, event, "")
 }
 
 func (censusStagingReads) RunJobs(_ context.Context, repo string, run int64) ([]mergebot.RunJob, error) {

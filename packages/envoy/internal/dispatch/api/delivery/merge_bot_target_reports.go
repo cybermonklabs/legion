@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -27,6 +28,10 @@ type mergeBotTargetReportsV2 struct {
 	Batches []mergebot.BuildTargetReportBatch `json:"batches" nullable:"false"`
 }
 
+// getMergeBotTargetReports reads the batches before the caller's projects, so that a batch that is
+// stored after a change of the caller's projects is never blanked by the projects of before. It
+// reads the projects again after the batches (ViewerOf): the request's viewer, which the router
+// resolves before the handler, holds the projects of before the batch read.
 func (s *Server) getMergeBotTargetReports(w http.ResponseWriter, r *http.Request) {
 	q := core.V2Query[mergeBotTargetReportsQuery](r)
 	owner, name, err := checkkit.ParseSourceRepo(q.Repo)
@@ -50,13 +55,13 @@ func (s *Server) getMergeBotTargetReports(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	viewer, err := s.ViewerAt(r.Context(), caller)
+	repo := owner + "/" + name
+	batches, err := s.Deps.MergeBot.TargetReportBatches(r.Context(), repo, q.Commit)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	repo := owner + "/" + name
-	batches, err := s.Deps.MergeBot.TargetReportBatches(r.Context(), repo, q.Commit)
+	viewer, err := s.ViewerOf(r.Context(), caller)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -65,7 +70,7 @@ func (s *Server) getMergeBotTargetReports(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, mergeBotTargetReportsV2{Batches: batches})
+	routing.WriteJSON(w, http.StatusOK, mergeBotTargetReportsV2{Batches: batches})
 }
 
 // blankMergeBotTargetReports keeps, of a batch that holds a pull request the viewer does not see,

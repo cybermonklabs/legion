@@ -3,6 +3,7 @@ package going
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
@@ -32,9 +33,23 @@ func RegisterGoingAgentReads(s *apicore.Server) *http.ServeMux {
 	return agentReads
 }
 
-func RegisterGoingAgentRead(agentReads *http.ServeMux, route core.ApiRoute, handler http.HandlerFunc) {
-	if route.Method == http.MethodGet && GoingAgentReadRoute(route.Pattern) {
-		agentReads.HandleFunc(route.Method+" "+route.Pattern, handler)
+// AgentRead is handler as the command bar reads the route of path.
+func AgentRead(path string, handler http.Handler) http.Handler {
+	if path == "/api/v2/agents" {
+		return withoutInclude(handler.ServeHTTP)
+	}
+	return handler
+}
+
+// withoutInclude keeps from the command bar what the list of agents brings only on request: the pods,
+// whose read records demand, and the asks that wait for a person.
+func withoutInclude(handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("include") {
+			core.WriteError(w, r, apicode.InvalidQuery, "the command bar reads the list of agents without include")
+			return
+		}
+		handler(w, r)
 	}
 }
 
@@ -44,10 +59,4 @@ func RegisterGoingWrites(s *apicore.Server) *http.ServeMux {
 	goingWrites := http.NewServeMux()
 	s.GoingWrites = goingWrites
 	return goingWrites
-}
-
-func RegisterGoingWrite(goingWrites *http.ServeMux, route core.ApiRoute, handler http.HandlerFunc) {
-	if GoingWriteRoute(route.Method, route.Pattern) {
-		goingWrites.HandleFunc(route.Method+" "+route.Pattern, handler)
-	}
 }

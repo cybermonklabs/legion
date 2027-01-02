@@ -1,13 +1,16 @@
+import type { DispatchTokenScope } from "@legion/contracts";
+import type { AgentToken } from "@legion/contracts/dispatch-api-v2";
 import { Button, Field, Input } from "@legion/design/ui";
 import { type FormEvent, type ReactNode, useId, useRef, useState } from "react";
-
-import type { AgentToken, DispatchTokenScope } from "../../api/types";
 import { heldField } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { usePanelParts } from "../../components/panel-parts-store";
 import { QueryError, type QueryErrorProps } from "../../components/QueryError";
+import type { DispatchScopeChoice } from "../../lib/dispatch-scope-choices";
 import { textPrimaryOnSurface } from "../../theme/classes";
+import { dialogGroupLegend } from "../../theme/settings-classes";
 import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
+import { AppDialogActions } from "../shell/AppDialog";
 import { ModalForm } from "../shell/ModalForm";
 import {
   DEFAULT_EXPIRY,
@@ -27,8 +30,6 @@ import {
   WRITING_TOKEN_SCOPES,
   type WritingTokenScope,
 } from "./agent-token-scopes";
-import { dialogGroupLegend } from "./classes";
-import type { DispatchScopeChoice } from "./dispatch-scope-choices";
 import { ExpiryChoices } from "./ExpiryChoices";
 
 export function tokenPrefix(token: AgentToken): string {
@@ -115,7 +116,7 @@ export function EditTokenDialog({
         )}
       </fieldset>
       {refusal}
-      <div className="flex items-center justify-end gap-2">
+      <AppDialogActions>
         {editable ? (
           <>
             <Button onClick={onCancel}>Cancel</Button>
@@ -126,7 +127,7 @@ export function EditTokenDialog({
         ) : (
           <Button onClick={onCancel}>Close</Button>
         )}
-      </div>
+      </AppDialogActions>
     </ModalForm>
   );
 }
@@ -240,7 +241,7 @@ export function NewTokenDialog({
             error={projectError ? "Could not load projects." : null}
             label={limited ? "Projects for new token" : "Projects for private access"}
             onChange={setProjects}
-            onOpenChange={setChoosingProjects}
+            onOpenChange={(next) => setChoosingProjects(next && !minting)}
             open={choosingProjects}
             options={projectKeys ?? []}
             searchLabel="Search projects"
@@ -305,7 +306,7 @@ export function NewTokenDialog({
         </div>
       </div>
       {refused === undefined ? null : <QueryError {...refused} />}
-      <div className="flex flex-wrap items-center justify-end gap-2">
+      <AppDialogActions>
         <Button onClick={onCancel}>Cancel</Button>
         <Button
           pending={minting}
@@ -323,7 +324,7 @@ export function NewTokenDialog({
         >
           {minting ? "Creating token…" : "Create token"}
         </Button>
-      </div>
+      </AppDialogActions>
     </ModalForm>
   );
 }

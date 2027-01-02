@@ -167,14 +167,14 @@ func heldAttributes(nodes []graphstore.Node) map[string]AttributeAttributes {
 }
 
 func typeAttributes(ctx context.Context, q store.Queryer, name string, held map[string]AttributeAttributes) (pmdoc.BlockAttributes, error) {
-	tuples, err := graphstore.CurrentIn(ctx, q, KindSupertag, name, []string{TupleAttributeOf})
+	links, err := graphstore.LinksIn(ctx, q, KindSupertag, name, []string{TupleAttributeOf})
 	if err != nil {
 		return nil, err
 	}
 	var tied []string
-	for _, tuple := range tuples {
-		if tuple.FromKind == KindAttribute {
-			tied = append(tied, tuple.FromID)
+	for _, link := range links {
+		if link.FromKind == KindAttribute {
+			tied = append(tied, link.FromID)
 		}
 	}
 	ordered := orderedAttributes(tied, held)

@@ -15,7 +15,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/contractstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -211,6 +213,68 @@ func TestAMessageUnderNoneOfTheDurablesFiltersIsRefused(t *testing.T) {
 		var refused *Refusal
 		if !errors.As(err, &refused) || refused.Reason != RefusedSubject {
 			t.Errorf("the message under %s: %v, want refused for its subject", subject, err)
+		}
+	}
+}
+
+// Every event the listener copies to its own stream reaches one of two ends here: the build has a
+// handler for it, or the intake acknowledges the copy and keeps nothing of it. A copy of any other
+// event is refused for its subject. Mutants: an event left out of Recorded that has a handler, or
+// marked Recorded without one (the handler clause); the copies of merge_group and pull_request
+// refused (the acknowledged clause).
+func TestACopyOfEachEventTheListenerCopiesIsAppliedOrAcknowledged(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	seq := uint64(0)
+	copied := func(event, action string) (Raw, bool) {
+		seq++
+		delivery := fmt.Sprintf("delivery-%d", seq)
+		item, ok := contracts.GithubCICopy(contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: map[string]any{
+			"action": action, "state": action, event: map[string]any{"id": 7},
+			"repository": map[string]any{"full_name": "octo-org/octo-repo", "name": "octo-repo", "owner": map[string]any{"login": "octo-org"}},
+		}}, []byte(`{}`))
+		item.Topic = contracts.GitHubCICopyReferenceStreamSubject(item.Topic)
+		raw := envelopeRaw(t, item, applyEpoch, seq)
+		raw.Stream = cievidence.CopiesStream
+		return raw, ok
+	}
+	for _, kind := range contracts.GitHubCICopyKinds() {
+		if handled := len(Default().Handlers(kind.Event)) > 0; handled != kind.Recorded {
+			t.Errorf("%s: the build has a handler: %t, and the contract marks it recorded: %t", kind.Event, handled, kind.Recorded)
+		}
+		actions := kind.Actions
+		if actions == nil {
+			actions = []string{"completed"}
+		}
+		for _, action := range actions {
+			raw, ok := copied(kind.Event, action)
+			if !ok {
+				t.Errorf("the listener makes no copy of %s %s", kind.Event, action)
+				continue
+			}
+			if kind.Recorded {
+				if msg, err := Decode(raw); err != nil || msg.Kind != kind.Event {
+					t.Errorf("the copy on %s = kind %q, %v; want it decoded as %s", raw.Subject, msg.Kind, err, kind.Event)
+				}
+				continue
+			}
+			result := applyCommitted(t, pool, Default(), raw)[0]
+			if result.Outcome != Acknowledge || result.Refused != "" || result.Parked != "" || result.Err != nil || len(result.Applied) != 0 {
+				t.Errorf("the copy on %s = %+v, want it acknowledged and nothing else", raw.Subject, result)
+			}
+			if row, parked := readParked(t, pool, applyEpoch, raw.StreamSeq); parked {
+				t.Errorf("the copy on %s left the parked row %+v", raw.Subject, row)
+			}
+		}
+	}
+	for _, event := range []struct{ name, action string }{{"pull_request", "opened"}, {"deployment", "created"}} {
+		raw, ok := copied(event.name, event.action)
+		if ok {
+			t.Errorf("the listener copies %s %s", event.name, event.action)
+		}
+		raw.Subject = cievidence.CopiesSubjectPrefix + "octo-org.octo-repo." + event.name + "." + event.action
+		if result := applyCommitted(t, pool, Default(), raw)[0]; result.Refused != RefusedSubject {
+			t.Errorf("the copy on %s = %+v, want it refused for its subject", raw.Subject, result)
 		}
 	}
 }
@@ -417,11 +481,11 @@ func TestAReplayedDeliveryKeepsItsOriginalSequence(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
 	fakeRowsTable(t, pool)
-	replay := contracts.GithubCIRepairEnvelope(contracts.RepairInput{
-		Kind: fakeKind, Repo: "octo-org/octo-repo", Reason: contracts.RepairReplay, Delivery: "delivery-7",
-		ReplayOf: &contracts.ReplayOf{PublishedAt: published(7), StreamEpoch: applyEpoch, StreamSeq: 7},
-		Body:     json.RawMessage(`{"object":"run-1"}`),
-	})
+	replay := contractstest.Replay{
+		Kind: fakeKind, Repo: "octo-org/octo-repo", Delivery: "delivery-7",
+		Of:   contracts.ReplayOf{PublishedAt: published(7), StreamEpoch: applyEpoch, StreamSeq: 7},
+		Body: json.RawMessage(`{"object":"run-1"}`),
+	}.Envelope()
 	calls := &handlerCalls{}
 	registry := NewRegistry(orderingHandler(calls))
 	results := applyCommitted(t, pool, registry, envelopeRaw(t, replay, applyEpoch, 9000))

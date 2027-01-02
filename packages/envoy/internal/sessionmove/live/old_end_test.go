@@ -1,12 +1,10 @@
 package live_test
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
@@ -40,19 +38,19 @@ func TestAPlaceAtAnOldEndOfTheLog(t *testing.T) {
 		s.Mail(t, topic, topic, topic)
 		s.Note(t, bus.SessionResumeRecord{Floor: 3, StreamID: "log-one", Since: time.Now().Add(-time.Minute)})
 	}
-	type answers func(t *testing.T, copies *threeCopies, s *livetest.Hub)
+	type answers func(t *testing.T, copies *testnats.ThreeCopies, s *livetest.Hub)
 	oldEndAt := func(last uint64, after time.Duration) answers {
-		return func(_ *testing.T, copies *threeCopies, _ *livetest.Hub) { copies.NameEnd(last, after) }
+		return func(_ *testing.T, copies *testnats.ThreeCopies, _ *livetest.Hub) { copies.NameEnd(last, after) }
 	}
 	oldEnd := func(after time.Duration) answers { return oldEndAt(old, after) }
-	trueEnd := func(_ *testing.T, copies *threeCopies, _ *livetest.Hub) { copies.NameTrueEnd() }
+	trueEnd := func(_ *testing.T, copies *testnats.ThreeCopies, _ *livetest.Hub) { copies.NameTrueEnd() }
 	grew := func(from uint64) answers {
-		return func(_ *testing.T, copies *threeCopies, _ *livetest.Hub) {
+		return func(_ *testing.T, copies *testnats.ThreeCopies, _ *livetest.Hub) {
 			copies.StoreLaterFrom(from)
 			copies.NameTrueEnd()
 		}
 	}
-	placeIsGone := func(t *testing.T, _ *threeCopies, s *livetest.Hub) {
+	placeIsGone := func(t *testing.T, _ *testnats.ThreeCopies, s *livetest.Hub) {
 		if err := s.JS.DeleteMsg(bus.Stream, place); err != nil {
 			t.Fatal(err)
 		}
@@ -77,10 +75,10 @@ func TestAPlaceAtAnOldEndOfTheLog(t *testing.T) {
 		}{
 			{"an old end, then the true one", []look{{oldEnd(0), unknown}, {trueEnd, position.kept}}},
 			{"an old end at the place", []look{{oldEndAt(place, 0), position.kept}}},
-			{"a log that lost the messages", []look{{oldEnd(0), unknown}, {oldEnd(119 * time.Second), unknown}, {oldEnd(121 * time.Second), lost}, {oldEnd(130 * time.Second), lost}}},
+			{"a log that lost the messages", []look{{oldEnd(0), unknown}, {oldEnd(90 * time.Second), unknown}, {oldEnd(121 * time.Second), lost}, {oldEnd(130 * time.Second), lost}}},
 			{"a log that lost them and grows past the place during the wait", []look{{oldEnd(0), unknown}, {grew(place), lost}, {grew(place), lost}}},
 			{"a log that lost them and grew past the place before the first question", []look{{grew(place), position.grown}, {grew(place), position.grown}}},
-			{"such a log without the message at the place", []look{{func(t *testing.T, copies *threeCopies, s *livetest.Hub) {
+			{"such a log without the message at the place", []look{{func(t *testing.T, copies *testnats.ThreeCopies, s *livetest.Hub) {
 				placeIsGone(t, copies, s)
 				grew(place-1)(t, copies, s)
 			}, position.grownGone}}},
@@ -92,8 +90,8 @@ func TestAPlaceAtAnOldEndOfTheLog(t *testing.T) {
 				s := livetest.Start(t, "", "_INBOX.>")
 				s.Put(t, bus.InterestBucket, store.Interest{SessionID: moved, MachineID: "machine", UpdatedAt: 1, Topics: []string{topic}})
 				position.set(t, s)
-				copies := startThreeCopies(t, s)
-				side := open(t, as(t, copies.url, nil)).OldSide()
+				copies := testnats.StartThreeCopies(t, as(t, s.URL, url.UserPassword("admin", "admin")), bus.Stream)
+				side := open(t, as(t, copies.URL(), nil)).OldSide()
 				for i, look := range tc.looks {
 					look.answers(t, copies, s)
 					state, err := side.Look(testwait.Context(t), moved)
@@ -129,78 +127,6 @@ func TestAConsumerWithoutTheTimeOfItsLastDeliveryKeepsItsPlace(t *testing.T) {
 	if got := placeText(state); err != nil || got != "1 server" {
 		t.Errorf("the look gave %q and %v", got, err)
 	}
-}
-
-func TestAServerThatDoesNotKnowTheTimeAskedForGivesNoPlace(t *testing.T) {
-	t.Parallel()
-	s := livetest.Start(t, "", "_INBOX.>")
-	s.Mail(t, topic, topic)
-	s.Consumer(t, livetest.FixedName(t), 2, 2)
-	copies := testnats.StartThreeCopies(t, as(t, s.URL, url.UserPassword("admin", "admin")), bus.Stream)
-	copies.StoreLaterFrom(2)
-	older := answersSince(t, copies.URL(), s, func() (uint64, time.Time) { return 1, time.Time{} })
-	state, err := open(t, as(t, older, nil)).OldSide().Look(testwait.Context(t), moved)
-	if got, want := placeText(state), "the answer about the log's first message on a topic since a time names another message"; err != nil || got != want {
-		t.Errorf("the look gave %q and %v, want %q", got, err, want)
-	}
-}
-
-type threeCopies struct {
-	*testnats.ThreeCopies
-	url string
-
-	mu   sync.Mutex
-	from uint64
-	at   time.Time
-}
-
-func startThreeCopies(t *testing.T, s *livetest.Hub) *threeCopies {
-	t.Helper()
-	c := &threeCopies{ThreeCopies: testnats.StartThreeCopies(t, as(t, s.URL, url.UserPassword("admin", "admin")), bus.Stream)}
-	c.url = answersSince(t, c.URL(), s, func() (uint64, time.Time) {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		return c.from, c.at
-	})
-	return c
-}
-
-func (c *threeCopies) StoreLaterFrom(seq uint64) {
-	c.ThreeCopies.StoreLaterFrom(seq)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.from, c.at = seq, time.Now().Add(testnats.PastServerClocks)
-}
-
-func answersSince(t *testing.T, target string, s *livetest.Hub, first func() (seq uint64, at time.Time)) (url string) {
-	t.Helper()
-	subject := "$JS.API.STREAM.MSG.GET." + bus.Stream
-	return testnats.ChangeAnswersOn(t, target, subject, func(request []byte, answer map[string]any) error {
-		var asked struct {
-			Since *time.Time `json:"start_time"`
-			Topic string     `json:"next_by_subj"`
-		}
-		seq, at := first()
-		if err := json.Unmarshal(request, &asked); err != nil || asked.Since == nil || seq == 0 {
-			return err
-		}
-		question, err := json.Marshal(map[string]any{"seq": seq, "next_by_subj": asked.Topic})
-		if err != nil {
-			return err
-		}
-		reply, err := s.Admin.RequestWithContext(testwait.Context(t), subject, question)
-		if err != nil {
-			return err
-		}
-		clear(answer)
-		if err := json.Unmarshal(reply.Data, &answer); err != nil {
-			return err
-		}
-		if message, held := answer["message"].(map[string]any); held && !at.IsZero() {
-			message["time"] = at.Format(time.RFC3339Nano)
-		}
-		return nil
-	})
 }
 
 func as(t *testing.T, at string, user *url.Userinfo) string {

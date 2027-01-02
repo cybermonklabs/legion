@@ -29,7 +29,7 @@ func readMergeBotSight(ctx context.Context, q store.Queryer, viewer model.Viewer
 		numbers = append(numbers, pull.Number)
 	}
 	slices.Sort(numbers)
-	sights, err := core.PullRequestSights(ctx, q, viewer, repo, slices.Compact(numbers))
+	sights, err := core.RepositoryPullRequestSights(ctx, q, viewer, repo, slices.Compact(numbers))
 	if err != nil {
 		return mergeBotSight{}, err
 	}
@@ -107,9 +107,20 @@ func (s mergeBotSight) blankStaging(staging *mergeBotStagingV2) {
 		for i := range staging.Cancels {
 			staging.Cancels[i].Work = ""
 		}
+		// A push's lost work and the jobs of its timeout name the same works as the staging's
+		// cancels: each keeps its place, its run and its time, with no name.
 		for i := range staging.Pushes {
-			blankMergeBotBuildRun(staging.Pushes[i].Build)
-			clear(staging.Pushes[i].Named)
+			push := &staging.Pushes[i]
+			for j := range push.TimedOut {
+				push.TimedOut[j] = ""
+			}
+			if push.Cancel != nil {
+				for j := range push.Cancel.Works {
+					push.Cancel.Works[j].Work = ""
+				}
+			}
+			blankMergeBotBuildRun(push.Build)
+			clear(push.Named)
 		}
 		for i := range staging.MainRuns {
 			blankMergeBotBuildRun(&staging.MainRuns[i].Build)
@@ -160,7 +171,8 @@ func (s mergeBotSight) hidesDeparture(reason string, batchHidden bool) bool {
 	switch reason {
 	case mergebot.LeftOwnFailure, mergebot.LeftConflict, mergebot.LeftLayerBelow:
 		return false
-	case mergebot.LeftNotReady:
+	case mergebot.LeftNotReady, mergebot.LeftCheckNotProven:
+		// A readiness fact and an issue's check ID come from project issues.
 		return s.missesProject
 	}
 	return batchHidden

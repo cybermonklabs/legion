@@ -33,8 +33,8 @@ Every reference is a full `dispatch://<KEY>/spec#b-<id>`, of the issue's own spe
 
 ## `legion-issue/`
 
-The body of `GET /api/v1/issues/{key}/legion` for each case of the plan's phase table, which `phase-track.test.ts` and `role-words.test.ts` read.
-Production does not serve the route yet, so each body is the answer of the server at this branch's head: the end-to-end harness's stack, started with `bun e2e/harness-up.ts` from `packages/dispatch` with `DISPATCH_E2E_PG_IMAGE` set to the CI image `.github/workflows/dispatch-browser.yaml` names (`ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6`), which builds the Go server of `packages/envoy` at that head and runs it on a Postgres of its own.
+The `legion` member of `GET /api/v2/issues/{key}?include=legion` for each case of the plan's phase table, which `phase-track.test.ts` and `role-words.test.ts` read.
+Each is the answer of the end-to-end harness's stack, started with `bun e2e/harness-up.ts` from `packages/dispatch` with `DISPATCH_E2E_PG_IMAGE` set to the CI image `.github/workflows/dispatch-browser.yaml` names (`ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6`), which builds the Go server of `packages/envoy` at the checked-out commit and runs it on a Postgres of its own.
 Captured from 2026-12-19T05:53:58Z to 2026-12-19T05:54:21Z.
 
 Each case is one issue of the project `ACME` whose Legion state `seedLegionState` (`e2e/dashboard-seed.ts`) wrote as the sampler writes a read of the daemon that answered: the project's daemon setting, `legion_observations` rows for `phase`, for `claim.<role>` of each role and for `in_turn.<role>` of each role the seed says it of, a `legion_reads` row, and the notification.
@@ -56,7 +56,7 @@ Then, from `packages/dispatch`, with the harness's exports applied as its header
 ```sh
 COOKIE=$(mktemp)
 curl -sS -c "$COOKIE" -o /dev/null "http://127.0.0.1:$DISPATCH_E2E_PORT/auth/_dev/signin?login=alice"
-curl -sS -b "$COOKIE" "http://127.0.0.1:$DISPATCH_E2E_PORT/api/v1/issues/<KEY>/legion" > legion-issue/<case>.json
+curl -sS -b "$COOKIE" "http://127.0.0.1:$DISPATCH_E2E_PORT/api/v2/issues/<KEY>?include=legion" | jq .legion > legion-issue/<case>.json
 ```
 
 Each file is the answer as the server wrote it, formatted by `bunx biome format --write`.

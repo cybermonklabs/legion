@@ -180,7 +180,7 @@ func TestAMemberThatLeftAStalledLandingIsToldItsDepartureAlone(t *testing.T) {
 				}
 			}
 			for i, m := range st.Members {
-				if err := s.RecordLandingDepartures(t.Context(), []mergebot.StagingLeft{{Repo: st.Repo, Staging: st.ID, Number: m.Number, Head: m.Head, Reason: mergebot.LeftRefused, Test: "a rule"}}); err != nil {
+				if err := s.RecordLandingDeparture(t.Context(), []mergebot.StagingLeft{{Repo: st.Repo, Staging: st.ID, Number: m.Number, Head: m.Head, Reason: mergebot.LeftRefused, Test: "a rule"}}...); err != nil {
 					t.Fatal(err)
 				}
 				if told && i == 0 {

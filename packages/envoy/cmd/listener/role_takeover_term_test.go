@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -50,6 +51,58 @@ func termRecords(t *testing.T, harness listenerDeliveryHarness) []bus.StoredTake
 		t.Fatalf("read the takeover records of %s: %v", termRole, err)
 	}
 	return records
+}
+
+// A takeover pass the kept lane's sweep reaches once its receive term is over, or once the lease's
+// loss deadline has passed - the lease stepped down, or another pod may hold it - writes nothing:
+// no copy on the role's kept lane, and the record as the stream held it. The control is the same
+// sweep within a live term, which copies the message and writes the record on.
+func TestATakeoverPassReachedAfterTheLeaseSteppedDownWritesNothing(t *testing.T) {
+	t.Parallel()
+	ended, end := context.WithCancel(context.Background())
+	end()
+	for _, tc := range []struct {
+		name   string
+		term   *relayTerm
+		writes bool
+	}{
+		{name: "the lease stepped down: its loss deadline has passed", term: &relayTerm{ctx: context.Background(), untilLoss: func() time.Duration { return 0 }}},
+		{name: "the receive term ended", term: &relayTerm{ctx: ended, untilLoss: func() time.Duration { return time.Minute }}},
+		{name: "control: a live term", term: &relayTerm{ctx: context.Background(), untilLoss: func() time.Duration { return time.Minute }}, writes: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			harness := newListenerDeliveryHarness(t)
+			eventID, stored := startTermTakeover(t, harness)
+			relays := &sessionRelays{term: tc.term}
+			cfg := keptSweepConfig(harness.config, relays)
+
+			ctx, cancel := context.WithTimeout(context.Background(), roleKeepHandoverWindow)
+			defer cancel()
+			handOverSweptRole(ctx, cfg, termRole, []bus.StoredTakeoverRecord{stored}, nil, func() {})
+
+			copies := copiesOf(storedEnvelopes(t, harness.client, bus.KeptRoleSubject(termRole)), eventID)
+			records := termRecords(t, harness)
+			if len(records) != 1 {
+				t.Fatalf("the stream holds %d takeover records of %s after the sweep's pass, want 1", len(records), termRole)
+			}
+			after := records[0]
+			if !tc.writes {
+				if copies != 0 {
+					t.Errorf("the role's kept lane holds %d copies of %s after a pass this pod's term no longer allows; want none", copies, eventID)
+				}
+				if after.Sequence != stored.Sequence || after.Record != stored.Record {
+					t.Errorf("the takeover record is %+v at %d after a pass this pod's term no longer allows; want it as it stood, %+v at %d", after.Record, after.Sequence, stored.Record, stored.Sequence)
+				}
+				return
+			}
+			if copies != 1 {
+				t.Errorf("the role's kept lane holds %d copies of %s after a pass within a live term; want 1", copies, eventID)
+			}
+			if after.Sequence == stored.Sequence || after.Record.Next == 0 {
+				t.Errorf("the takeover record is %+v at %d after a pass within a live term; want it written on past %d", after.Record, after.Sequence, stored.Sequence)
+			}
+		})
+	}
 }
 
 func TestALateTakeoverRecordWriteIsRefusedOverAWriteOrARemovalMadeAfterItsRead(t *testing.T) {
@@ -119,5 +172,34 @@ func TestALateTakeoverRecordWriteIsRefusedOverAWriteOrARemovalMadeAfterItsRead(t
 				t.Errorf("the late pass answered %v; want %v", err, bus.ErrTakeoverRecordMoved)
 			}
 		})
+	}
+}
+
+// A takeover copy the kept lane's sweep runs that the receive term ends while it is in flight stops
+// the passes with one INFO line and no WARN: the copy's plain context error is the term's end
+// (takeoverWriteContext), not a copy that failed, so runTakeoverPasses reports the term's end as it
+// does for a pass started past the term. The reference returns the context error from the copy, so
+// the pass logs a WARN "copy pass failed".
+func TestATakeoverCopyCutByTheTermsEndLogsTheStopNotAFailure(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	eventID, stored := startTermTakeover(t, harness)
+
+	relays := &sessionRelays{term: &relayTerm{ctx: context.Background(), untilLoss: func() time.Duration { return time.Nanosecond }}}
+	cfg := keptSweepConfig(harness.config, relays)
+
+	ctx, cancel := context.WithTimeout(context.Background(), roleKeepHandoverWindow)
+	defer cancel()
+	handOverSweptRole(ctx, cfg, termRole, []bus.StoredTakeoverRecord{stored}, nil, func() {})
+
+	if copies := copiesOf(storedEnvelopes(t, harness.client, bus.KeptRoleSubject(termRole)), eventID); copies != 0 {
+		t.Errorf("the role's kept lane holds %d copies of %s after a copy the term cut; want none", copies, eventID)
+	}
+	logs := harness.logs.String()
+	if !strings.Contains(logs, "listener takeover copy passes stopped") {
+		t.Errorf("a copy the term cut logged no INFO that the passes stopped:\n%s", logs)
+	}
+	if strings.Contains(logs, "listener takeover copy pass failed") {
+		t.Errorf("a copy the term cut logged a WARN that a copy pass failed; want the term's end reported:\n%s", logs)
 	}
 }

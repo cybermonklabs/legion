@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
+import type { DispatchEvent } from "@legion/contracts";
 import {
   type InfiniteData,
   InfiniteQueryObserver,
@@ -12,7 +13,7 @@ import { createElement, type ReactNode } from "react";
 import { installIntersectionObserver } from "../__tests__/intersection-observer";
 import { questionsQuery } from "../features/refs/reference-queries";
 import type { TextSource } from "../features/refs/text-references";
-import { useQueriesOnScreen } from "../features/shell/useQueriesOnScreen";
+import { useQueriesOnScreen } from "../hooks/useQueriesOnScreen";
 import { ApiError, type ReferenceSourceKind } from "./client";
 import { questionMapTargets } from "./event-refresh";
 import { GITHUB } from "./queries";
@@ -23,7 +24,6 @@ import {
   refreshQueries,
   trackQueryFetches,
 } from "./query-refresh";
-import type { DispatchEvent } from "./types";
 
 beforeEach(() => {
   jest.useFakeTimers();
@@ -549,6 +549,72 @@ test("the whole-cache refresh reads every document's map and no source's binding
     }
   } finally {
     for (const { query } of served) query.stop();
+    client.clear();
+  }
+});
+
+test("a refresh that discards two queries keeps the read that the first one's read sends of the second", async () => {
+  const client = newClient();
+  const sent: string[] = [];
+  const read = async (name: string) => {
+    sent.push(name);
+    return name;
+  };
+  const count = { queryFn: () => read("count"), queryKey: ["count"] };
+  const list = new QueryObserver(client, {
+    queryFn: () => {
+      void client.fetchQuery({ ...count, staleTime: 0 }).catch(() => undefined);
+      return read("list");
+    },
+    queryKey: ["list"],
+  });
+  const stops = [
+    list.subscribe(() => undefined),
+    new QueryObserver(client, { ...count, staleTime: Number.POSITIVE_INFINITY }).subscribe(
+      () => undefined
+    ),
+  ];
+  try {
+    await advance(MIN_REFETCH_INTERVAL_MS + 100);
+    sent.length = 0;
+    refreshQueries(client, [
+      { discardData: true, queryKey: ["list"] },
+      { discardData: true, queryKey: ["count"] },
+    ]);
+    expect(client.getQueryData(["list"])).toBeUndefined();
+    expect(client.getQueryData(["count"])).toBeUndefined();
+    await settle();
+    expect(client.getQueryData<string>(["count"])).toBe("count");
+    await advance(MIN_REFETCH_INTERVAL_MS + 100);
+    expect(sent).toEqual(["count", "list"]);
+  } finally {
+    for (const stop of stops) stop();
+    client.clear();
+  }
+});
+
+test("a refresh that discards a query reads it again when it cancels a read begun in the same millisecond", async () => {
+  const client = newClient();
+  let sent = 0;
+  const stop = new QueryObserver(client, {
+    queryFn: async () => {
+      sent += 1;
+      return sent;
+    },
+    queryKey: ["list"],
+  }).subscribe(() => undefined);
+  try {
+    await advance(MIN_REFETCH_INTERVAL_MS + 100);
+    expect(sent).toBe(1);
+    void client.refetchQueries({ queryKey: ["list"] });
+    refreshQueries(client, [{ discardData: true, queryKey: ["list"] }]);
+    expect(client.getQueryData(["list"])).toBeUndefined();
+    await advance(MIN_REFETCH_INTERVAL_MS + 100);
+    expect(client.getQueryState(["list"])?.fetchStatus).toBe("idle");
+    expect(client.getQueryData<number>(["list"])).toBe(sent);
+    expect(sent).toBeGreaterThan(1);
+  } finally {
+    stop();
     client.clear();
   }
 });

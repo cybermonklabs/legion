@@ -42,7 +42,7 @@ func (r *buildRig) baseBuildEvents(labels ...string) (intent, result BuildEvent)
 	intent = BuildEvent{Repo: r.s.Repo, Staging: base.Staging, Push: base.Push, Kind: BuildMainIntent,
 		MainCommit: r.s.BaseSHA, MainBase: strings.Repeat("e", 40), MainTree: "base-tree"}
 	result = intent
-	result.Kind, result.Result, result.Bound = BuildResult, "failed", true
+	result.Kind, result.Result = BuildResult, "failed"
 	for i, label := range labels {
 		result.FailedParts = append(result.FailedParts, BuildFailedPart{Job: fmt.Sprintf("base-p%d", i+1), File: r.failureOf(label)})
 	}
@@ -127,7 +127,7 @@ func TestBuildKeepsTheFinalCauseAfterSecondRunsAreEnabled(t *testing.T) {
 func TestBuildLegacyFailureWithoutCompleteTargetListRunsAgain(t *testing.T) {
 	t.Parallel()
 	r := newBuildRig(t)
-	event := BuildEvent{Repo: r.s.Repo, Staging: r.s.ID, Push: r.push.N, Kind: BuildResult, Result: "failed", Bound: true,
+	event := BuildEvent{Repo: r.s.Repo, Staging: r.s.ID, Push: r.push.N, Kind: BuildResult, Result: "failed",
 		At: r.now, TargetReportsDigest: "recorded-digest", FailedParts: []BuildFailedPart{
 			{Job: "part-1", File: r.failureOf("//a:a_test")},
 			{Job: "part-2", DecodeError: "the failed-target file cannot be read"},

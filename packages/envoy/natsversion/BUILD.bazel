@@ -28,6 +28,7 @@ go_test(
     ],
     data = ["//packages/envoy/internal/testnats:all_files"],  # keep
     embed = [":natsversion"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/internal/lastseqfault/cuts",
         "//packages/envoy/internal/testnats",

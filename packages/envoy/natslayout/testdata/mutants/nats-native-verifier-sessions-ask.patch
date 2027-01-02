@@ -1,0 +1,16 @@
+# nats-native-verifier-sessions-ask: a session may ask the server.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefusesEachHoleAtNative/a-session-asks-the-server
+# must fail: TestTheVerifierRefusesEachHoleAtNative/a-session-asks-the-system-account
+# must fail: TestTheVerifierRefusesEachHoleAtNative/a-session-beside-a-store
+# must fail: TestTheVerifierRefusesEachHoleAtNative/the-sessions-call-a-store
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -63,7 +63,6 @@
+ 	exactCrossing,
+ 	callerShared,
+ 	writesAndAnswers,
+-	sessionServerCall,
+ 	sessionAnswer,
+ 	sessionService,
+ 	liveMailSender,

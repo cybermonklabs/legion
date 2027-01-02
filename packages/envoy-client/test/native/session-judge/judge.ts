@@ -50,6 +50,8 @@ export interface Seen {
   readonly copies: readonly Copy[];
   readonly store: string;
   readonly last: bigint;
+  /** @internal The host has a save of the library that is not done, or the library waits to give it once more. */
+  readonly isSaving: boolean;
 }
 
 export class Judge extends Sides {
@@ -154,7 +156,7 @@ export class Judge extends Sides {
       const goes = (heard: Facts): Facts => {
         const after = hearsElsewhere(before, heard, call, answer, seen.now);
         const next = forgets(movedBy(before, after, call, answer, seen.now), seen);
-        return mayEndRow(next, seen);
+        return mayEndRow(before, next, seen);
       };
       const [plain, ...rest] = heardIn(before, call, answer, reads, seen);
       return [goes(plain), ...rest.map(goes)];
@@ -267,14 +269,13 @@ export class Judge extends Sides {
     this.plays((facts) => placedFacts(facts, seq, level, seen));
   }
 
-  /** @internal With a connection, the host hears of a standstill only for a reason that shows from outside. `isListWithHost` says
-   * that the host has not answered a save or the question for its whole list. */
-  silent(isSilent: boolean, seen: Seen, isConnected = true, isListWithHost = false): void {
+  /** @internal With a connection, the host hears of a standstill only for a reason that shows from outside. */
+  silent(isSilent: boolean, seen: Seen, isConnected = true): void {
     if (isSilent === this.plain.isSilent)
       this.fail("silence: the host hears twice that its mail stands still, or that it moves again");
     this.plays((facts) => ({
       facts: { ...facts, isSilent },
-      faults: isSilent && isConnected ? toldFaults(facts, seen, isListWithHost) : [],
+      faults: isSilent && isConnected ? toldFaults(facts, seen) : [],
     }));
   }
 

@@ -408,7 +408,7 @@ func TestAQueuedPullRequestKeepsItsVerdictWhileItsLinkReadIsOwed(t *testing.T) {
 	requireVerdicts(t, "with #20 queued", windowVerdicts(t, ctx, r.pool), map[string]string{"head-20": queued, "head-30": "failure Held by #20"})
 	linkPull(t, ctx, r.pool, "LINK-3", "https://github.com/acme/widgets/pull/20")
 	requireVerdicts(t, "with #20 queued and its link's read owed", windowVerdicts(t, ctx, r.pool),
-		map[string]string{"head-20": queued, "head-30": "failure Held by #20"})
+		map[string]string{"head-20": queued, "head-30": "action_required Not judged: #30 waits for whether #20 holds it; the Dispatch issue of #20"})
 	if _, err := r.pool.Exec(ctx, `
 		update pull_request_window_facts set queued = false, queue_head = '' where repo = 'acme/widgets' and number = 20`); err != nil {
 		t.Fatal(err)
@@ -607,6 +607,8 @@ func TestWindowReconcilePassReadsAnotherInstallationPastARateLimit(t *testing.T)
 			t.Parallel()
 			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true}, "acme/widgets", "acme/other")
 			onInstallationTwo(t, r, fake)
+			// acme/other alone: the test wants the pass to record no read of acme/widgets.
+			seedPublicWindowRead(t, t.Context(), r.pool, "acme/other")
 			fake.mu.Lock()
 			fake.limitedInstallation, fake.limitRules = 1, row.rules
 			fake.mu.Unlock()
@@ -622,7 +624,7 @@ func TestWindowReconcilePassReadsAnotherInstallationPastARateLimit(t *testing.T)
 			if !slices.Equal(read, []string{"acme/other"}) {
 				t.Fatalf("the repositories with a complete read = %v, want acme/other alone", read)
 			}
-			other, err := ReadWindow(t.Context(), r.pool, "acme/other")
+			other, err := readWindowOf(t.Context(), r.pool, "acme/other")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1035,7 +1037,7 @@ func TestAClosedLayerWhoseRepairDoesNotSettleGivesNoNewSuccess(t *testing.T) {
 
 func windowSelection(t *testing.T, ctx context.Context, pool *store.Pool) []int {
 	t.Helper()
-	read, err := ReadWindow(ctx, pool, "acme/widgets")
+	read, err := readWindowOf(ctx, pool, "acme/widgets")
 	if err != nil {
 		t.Fatalf("ReadWindow: %v", err)
 	}
@@ -1059,27 +1061,6 @@ func seedIssueLinkWindow(t *testing.T, ctx context.Context, pool *store.Pool, at
 	seedReadyPull(t, ctx, pool, 30, "LINK-2")
 }
 
-func windowRankBy(t *testing.T, ctx context.Context, pool *store.Pool, a *Attributor, number int) string {
-	t.Helper()
-	s, err := a.LoadWindowSnapshot(ctx, pool, "acme/widgets", windowSnapshotNow(t, ctx, pool))
-	if err != nil {
-		t.Fatalf("load the window's snapshot: %v", err)
-	}
-	for _, pr := range s.PullRequests {
-		switch {
-		case pr.Number != number:
-			continue
-		case !pr.Rank.Known:
-			return "not read"
-		case !pr.Rank.HasIssue:
-			return "no issue"
-		}
-		return pr.Rank.IssueKey
-	}
-	t.Fatalf("#%d is not in the window's snapshot", number)
-	return ""
-}
-
 func setIssueRank(t *testing.T, ctx context.Context, pool *store.Pool, key, rank string) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `update issues set rank = $2 where key = $1`, key, rank); err != nil {
@@ -1098,7 +1079,7 @@ func windowFree(n int) string {
 	return fmt.Sprintf("success No ready pull request of higher delivery rank conflicts with #%d", n)
 }
 
-// The snapshot carries strict check successes at the current head. ReadWindow
+// The snapshot carries strict check successes at the current head. readWindow
 // also carries GitHub's ordinary mergeability answer for the retained facts.
 func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) {
 	t.Parallel()

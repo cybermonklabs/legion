@@ -87,7 +87,14 @@ const (
 	MergeDrained       = "drained"
 )
 
-var MergeActions = []string{MergeIntended, MergeSuccessPosted, MergeFailurePosted, MergeFoundDone, MergeDrained}
+// KnownMergeAction reports whether action is one that the merge journal writes.
+func KnownMergeAction(action string) bool {
+	switch action {
+	case MergeIntended, MergeSuccessPosted, MergeFailurePosted, MergeFoundDone, MergeDrained:
+		return true
+	}
+	return false
+}
 
 const (
 	RefusedByGitHub         = "github_refused"
@@ -182,6 +189,20 @@ func (a MergeAction) landingStop() string {
 	return ""
 }
 
+// leavesAtOnce holds for a stack merge that GitHub refused or failed with a layer unmerged: a layer
+// leaves the landing at once (LeftRefused), with the layers above it. That is the top where no
+// layer merged, else the first layer that did not merge (refusedLayer). A direct merge that GitHub
+// refused is called once more instead (directRefusalLimit).
+func (a MergeAction) leavesAtOnce() bool {
+	return len(a.Layers) > 1 && a.landingStop() != ""
+}
+
+// directRefusal holds for a direct merge call, of one pull request, that GitHub refused. The bot
+// waits, as after a failed call, and calls it once more (directRefusalLimit).
+func (a MergeAction) directRefusal() bool {
+	return len(a.Layers) == 1 && a.RefusedKind == RefusedByGitHub
+}
+
 func (a MergeAction) refusedByGitHub() bool {
 	return a.RefusedKind == RefusedByGitHub || a.RefusedKind == RefusedStackMergeFailed
 }
@@ -233,12 +254,17 @@ type LandStore interface {
 	Drained(ctx context.Context, repo, drainID string) (bool, error)
 	JournalDrained(ctx context.Context, repo, drainID string) error
 	LandingFailure(context.Context, string, uuid.UUID) (string, error)
-	FailLanding(context.Context, string, uuid.UUID, string) error
+	// FailLanding stops a landing and records the departures that end it in one durable write.
+	FailLanding(context.Context, string, uuid.UUID, string, ...StagingLeft) error
 	FinishLanding(context.Context, string, uuid.UUID) (bool, error)
 	NextMainBuild(context.Context, string) (BuildEvent, bool, error)
 	DiscardStaging(context.Context, string, uuid.UUID, string) (bool, error)
 	PauseLanding(context.Context, string, uuid.UUID, string) error
-	RecordLandingDepartures(context.Context, []StagingLeft) error
+	// RecordLandingDeparture records each departure from a landing in one transaction, so a
+	// member and the stack layers above it leave together or not at all.
+	RecordLandingDeparture(context.Context, ...StagingLeft) error
+	// LandingDepartures is, by number, the head of each member that left staging's landing, also
+	// after the landing fails.
 	LandingDepartures(ctx context.Context, repo string, staging uuid.UUID) (map[int]string, error)
 	BindLandingTargetChecks(ctx context.Context, staging Staging, push int, checks map[int][]GroupTargetCheck, first bool) (bool, error)
 }

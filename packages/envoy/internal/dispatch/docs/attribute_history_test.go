@@ -36,7 +36,7 @@ type storedTuple struct {
 func storedTupleLog(t *testing.T, database *store.Store) []storedTuple {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select seq, from_kind, from_id, kind, to_kind, to_id, at, who::text, source_event, legacy_source_seq, asserted, xmin::text
+		select seq, from_kind, from_id, kind, to_kind, to_id, at, coalesce(who::text, ''), source_event, legacy_source_seq, asserted, xmin::text
 		from graph_tuples order by seq`)
 	if err != nil {
 		t.Fatalf("read the tuple log: %v", err)
@@ -184,8 +184,8 @@ func TestAnAttributeHistoryWrittenByTheBlockIndexReadsBackAsARelationHistoryDoes
 	if err != nil {
 		t.Fatalf("read the history of %s's part_of: %v", subject, err)
 	}
-	if len(attribute) != 3 || len(relation) != 3 {
-		t.Fatalf("%s's histories hold %d state values and %d part_of tuples, want three of each:\nstate   %+v\npart_of %+v",
+	if len(attribute) != 2 || len(relation) != 3 {
+		t.Fatalf("%s's histories hold %d state values and %d part_of tuples, want two, none of them version 1's, and three:\nstate   %+v\npart_of %+v",
 			subject, len(attribute), len(relation), attribute, relation)
 	}
 
@@ -193,7 +193,6 @@ func TestAnAttributeHistoryWrittenByTheBlockIndexReadsBackAsARelationHistoryDoes
 		value string
 		cause versionCause
 	}{
-		{graphstore.StateLive, causes[0]},
 		{graphstore.StateGone, causes[1]},
 		{graphstore.StateLive, causes[2]},
 	} {
@@ -224,13 +223,13 @@ func TestAnAttributeHistoryWrittenByTheBlockIndexReadsBackAsARelationHistoryDoes
 			t.Errorf("row %d reads back differently as an attribute and as a relation:\nattribute %+v\nrelation  %+v",
 				index+1, value, far)
 		}
-		if index > 0 {
-			for _, history := range [][]graphstore.Tuple{attribute, relation} {
-				if history[index].Seq <= history[index-1].Seq || history[index].At.Before(history[index-1].At) {
-					t.Errorf("%s history row %d (tuple %d at %s) does not follow row %d (tuple %d at %s)",
-						history[index].Kind, index+1, history[index].Seq, history[index].At,
-						index, history[index-1].Seq, history[index-1].At)
-				}
+	}
+	for _, history := range [][]graphstore.Tuple{attribute, relation} {
+		for index := 1; index < len(history); index++ {
+			if history[index].Seq <= history[index-1].Seq || history[index].At.Before(history[index-1].At) {
+				t.Errorf("%s history row %d (tuple %d at %s) does not follow row %d (tuple %d at %s)",
+					history[index].Name(), index+1, history[index].Seq, history[index].At,
+					index, history[index-1].Seq, history[index-1].At)
 			}
 		}
 	}
@@ -253,7 +252,7 @@ func TestAnAttributeHistoryWrittenByTheBlockIndexReadsBackAsARelationHistoryDoes
 		t.Fatalf("read the edges of %s: %v", subject, err)
 	}
 	if edges != 1 {
-		t.Errorf("graph_edges holds %d edges from %s to its document %s, want the one its in_document tuple states: its row names its node, so the tuple arm answers it",
+		t.Errorf("graph_edges holds %d edges from %s to its document %s, want the one its document_blocks row holds",
 			edges, subject, refKey)
 	}
 	if literals != 0 {

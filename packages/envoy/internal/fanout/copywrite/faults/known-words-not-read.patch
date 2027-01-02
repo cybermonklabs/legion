@@ -1,11 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -359,7 +359,7 @@
+@@ -557,7 +557,7 @@
+ 		}
  		later := slices.ContainsFunc(pos.read, func(e Result) bool { return e.laterStay(req) })
- 		removal := req.copy.Kind == native.SessionMailCopyKindProjectRemoved
- 		toTheEnd := later || removal && pos.overtaken(req)
--		if (removal || req.copy.Kind == native.SessionLiveGap) && pos.unread != 0 && (toTheEnd || !pos.looked) {
-+		if (removal || req.copy.Kind == native.SessionLiveGap) && pos.unread != 0 && (toTheEnd || !removal && !pos.looked) {
- 			read, err := answered(w, &wait, req.copy.Session, func() (entries, error) { return w.standing(req, pos.unread, toTheEnd) })
+ 		toTheEnd := later || req.isRemoval() && pos.overtaken(req)
+-		if !req.isMessage() && pos.unread != 0 && (toTheEnd || !pos.looked) {
++		if !req.isMessage() && pos.unread != 0 && (toTheEnd || !req.isRemoval() && !pos.looked) {
+ 			read, cause, err := answered(w, &wait, req.copy.Session, func() (entries, error) { return w.standing(req, &pos, toTheEnd) })
  			if err != nil {
- 				r.Err = err
+ 				r.Cause, r.Err = cause, err
