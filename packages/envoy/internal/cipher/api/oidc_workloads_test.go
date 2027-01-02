@@ -223,7 +223,6 @@ func stringsOf(value any) []string {
 func TestADaemonDelegatesForAnOIDCWorkloadItRegistered(t *testing.T) {
 	t.Parallel()
 	f := ciphertest.NewDelegationRig(t, ciphertest.WithOIDCIssuer())
-	started := time.Now()
 	subject := ciphertest.DelegationSubject{
 		Session: "acme-workload", Account: ciphertest.OIDCDelegationAccount, PodUID: uuid.NewString(), Registrar: ciphertest.DelegationDaemonAccount,
 		Project: ciphertest.DelegationProject, Person: ciphertest.DelegationPerson, Key: ciphertest.NewSigningKey(t),
@@ -234,7 +233,7 @@ func TestADaemonDelegatesForAnOIDCWorkloadItRegistered(t *testing.T) {
 	}
 	response := f.Trade(t, subject.Session)
 	requireDaemonDelegationToken(t, response)
-	assertDaemonDelegationIdentity(t, f, subject, response, started)
+	assertDaemonDelegationIdentity(t, f, subject, response, time.Now())
 	if actor := decode[map[string]any](t, f.Broker.RawIntrospect(t, f.Daemon.AccessToken)); actor["instance"] != nil {
 		t.Fatalf("a Kubernetes pod's token introspects with instance %v, want none: only an OIDC workload's token carries one", actor["instance"])
 	}

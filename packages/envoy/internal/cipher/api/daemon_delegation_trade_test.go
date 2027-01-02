@@ -16,9 +16,8 @@ import (
 func TestDaemonDelegationTrade(t *testing.T) {
 	t.Parallel()
 	f := ciphertest.NewDelegationRig(t, ciphertest.WithAccessLifetime(time.Hour))
-	started := time.Now()
 	requireDaemonDelegationToken(t, f.Response)
-	assertDaemonDelegationIdentity(t, f, f.Subject, f.Response, started)
+	assertDaemonDelegationIdentity(t, f, f.Subject, f.Response, time.Now())
 	var principal string
 	if err := f.Broker.Store.Pool.QueryRow(testwait.Context(t),
 		`select principal from oauth_session_bindings where session = $1`, f.Subject.Session).Scan(&principal); err != nil {
@@ -52,7 +51,10 @@ func requireDaemonDelegationToken(t *testing.T, response ciphertest.TokenRespons
 	}
 }
 
-func assertDaemonDelegationIdentity(t *testing.T, f *ciphertest.DelegationRig, subject ciphertest.DelegationSubject, response ciphertest.TokenResponse, started time.Time) {
+// assertDaemonDelegationIdentity checks the delegated token's introspection. traded is a time read
+// after the trade answered: the broker starts the token's 15 minutes when it trades, so a time read
+// before the trade can fall in an earlier second than the trade and make a correct expiry look late.
+func assertDaemonDelegationIdentity(t *testing.T, f *ciphertest.DelegationRig, subject ciphertest.DelegationSubject, response ciphertest.TokenResponse, traded time.Time) {
 	t.Helper()
 	raw := f.Broker.RawIntrospect(t, response.AccessToken)
 	var got struct {
@@ -79,8 +81,8 @@ func assertDaemonDelegationIdentity(t *testing.T, f *ciphertest.DelegationRig, s
 		got.ClientID != oauthwire.ExchangeClientID || got.Thumbprint != thumbprintOf(t, f.Daemon.Key) {
 		t.Fatalf("authenticated delegation introspection = %s; want subject %s, daemon act, one ACME project, subject identity and daemon-key binding", raw, subject.Session)
 	}
-	if got.ExpiresAt <= time.Now().Unix() || got.ExpiresAt > started.Add(15*time.Minute).Unix() {
-		t.Errorf("delegated expiry = %d, want live and no later than %d despite one-hour configuration", got.ExpiresAt, started.Add(15*time.Minute).Unix())
+	if got.ExpiresAt <= time.Now().Unix() || got.ExpiresAt > traded.Add(15*time.Minute).Unix() {
+		t.Errorf("delegated expiry = %d, want live and no later than %d despite one-hour configuration", got.ExpiresAt, traded.Add(15*time.Minute).Unix())
 	}
 	claims := decode[map[string]any](t, raw)
 	for _, name := range []string{"ci", "sign_in", "as_of", "machine", "credential_id"} {
