@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 )
 
-const RendererVersion = 15
+const RendererVersion = 16
 
 type renderer struct {
 	renderCounts
