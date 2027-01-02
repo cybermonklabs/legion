@@ -160,6 +160,8 @@ _MAIN_CACHE_PHASES = [
             ".github/scripts/main-cache-parts.py",
             ".github/scripts/main_cache_parts_test.py",
             ".github/workflows/main-cache.yaml",
+            "//bazel:main-run-exceptions.tsv",
+            "//bazel:main_run.py",
         ] + glob([".github/scripts/ci-steps/*.sh"]),
         env = {"MAIN_CACHE_SEPARATE": " ".join([case for _, case in _MAIN_CACHE_PHASES])} if name == "main_cache_parts_test" else {},
         tags = ["block-network"],
@@ -253,6 +255,8 @@ tool_harness_test(
             ".github/scripts/ci_concurrency_test.py",
             ".github/scripts/testdata/bazel-cold-test-start.jsonl",
             ".github/workflows/ci.yaml",
+            "//bazel:main-run-exceptions.tsv",
+            "//bazel:main_run.py",
         ] + glob([".github/scripts/ci-steps/*.sh"]),
         tags = ["block-network"],
         tools = [
