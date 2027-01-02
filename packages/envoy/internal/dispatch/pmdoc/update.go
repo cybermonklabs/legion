@@ -201,110 +201,8 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 	buffers.edited.hold(frag, ychildren)
 	countUpdateWork(len(ychildren))
 	y, p, yEnd, pEnd := unequalMiddle(ychildren, pchildren, buffers.unchanged)
-	if len(pchildren) == 0 {
-		if text := onlyText(ychildren); text != nil {
-			length := text.Len()
-			countUpdateWork(length)
-			text.Delete(txn, 0, length)
-			return nil
-		}
-	}
-	lists := childLists{frag: frag, held: ychildren, want: pchildren, blank: firstHeld(ychildren, 0, len(ychildren)) == len(ychildren)}
-	start, top := y, p
-	for index, partner := range partnersIn(ychildren[y:yEnd], pchildren[p:pEnd]) {
-		if partner < 0 {
-			continue
-		}
-		held, want := start+index, top+partner
-		if err := lists.updateBetween(txn, y, p, held, want, buffers); err != nil {
-			return err
-		}
-		element, block := ychildren[held].(*crdt.YXmlElement), pchildren[want].element
-		if buffers.unchanged[block] != element {
-			if err := updateElement(txn, element, block, buffers); err != nil {
-				return err
-			}
-		}
-		y, p = held+1, want+1
-	}
-	return lists.updateBetween(txn, y, p, yEnd, pEnd, buffers)
-}
-
-type blockKey struct{ id, kind string }
-
-func partnersIn(held []crdt.XMLNode, want []normalizedChild) []int {
-	if min(len(held), len(want)) == 0 || max(len(held), len(want)) == 1 {
-		return nil
-	}
-	if !slices.ContainsFunc(want, func(child normalizedChild) bool { return !child.isText() && child.element.ID() != "" }) {
-		return nil
-	}
-	countUpdateWork(len(held))
-	before, after := make([]blockKey, len(held)), make([]blockKey, len(want))
-	for index, child := range held {
-		if element, ok := child.(*crdt.YXmlElement); ok {
-			value, _ := element.GetAttributeValue(BlockIDAttr)
-			if id, _ := value.(string); id != "" {
-				before[index] = blockKey{id, element.NodeName}
-			}
-		}
-	}
-	for index, child := range want {
-		if !child.isText() && child.element.ID() != "" {
-			after[index] = blockKey{child.element.ID(), child.element.Type}
-		}
-	}
-
-	partners := slices.Repeat([]int{-1}, len(before))
-	pair := func(old, next int) bool {
-		same := before[old].id != "" && before[old] == after[next]
-		if same {
-			partners[old] = next
-		}
-		return same
-	}
-	first, end, nextEnd := 0, len(before), len(after)
-	for first < min(end, nextEnd) && pair(first, first) {
-		first++
-	}
-	for first < min(end, nextEnd) && pair(end-1, nextEnd-1) {
-		end, nextEnd = end-1, nextEnd-1
-	}
-	if first < min(end, nextEnd) {
-		for index, partner := range partnersOf(heldOnce(before[first:end]), heldOnce(after[first:nextEnd])) {
-			if partner >= 0 {
-				partners[first+index] = first + partner
-			}
-		}
-	}
-	return partners
-}
-
-func heldOnce(keys []blockKey) []blockKey {
-	places := make(map[blockKey]int, len(keys))
-	for index, key := range keys {
-		if place, repeated := places[key]; repeated {
-			keys[place], keys[index] = blockKey{}, blockKey{}
-			continue
-		}
-		places[key] = index
-	}
-	return keys
-}
-
-type childLists struct {
-	frag  *crdt.YXmlFragment
-	held  []crdt.XMLNode
-	want  []normalizedChild
-	blank bool
-	shift int
-}
-
-func (c *childLists) updateBetween(txn *crdt.Transaction, y, p, yEnd, pEnd int, buffers *writeBuffers) error {
-	if y == yEnd && p == pEnd {
-		return nil
-	}
-	frag, ychildren, pchildren := c.frag, c.held, c.want
+	blank := firstHeld(ychildren, 0, len(ychildren)) == len(ychildren)
+	inserted := 0 // the texts that frag holds in front of ychildren[y] and ychildren does not
 	leftFactor, comparedLeft := 0, -1
 	rightFactor, comparedRight := 0, -1
 
@@ -314,13 +212,13 @@ func (c *childLists) updateBetween(txn *crdt.Transaction, y, p, yEnd, pEnd int, 
 		rightY := ychildren[yEnd-1]
 		rightP := pchildren[pEnd-1]
 
-		if isEmptyText(leftY) && !(c.blank && leftP.isText()) {
+		if isEmptyText(leftY) && !(blank && leftP.isText()) {
 			held := firstHeld(ychildren, y, yEnd)
 			if leftP.isText() && (held == yEnd || !isText(ychildren[held])) {
-				if err := insertPChildren(txn, frag, y+c.shift, pchildren[p:p+1], buffers); err != nil {
+				if err := insertPChildren(txn, frag, y+inserted, pchildren[p:p+1], buffers); err != nil {
 					return err
 				}
-				c.shift++
+				inserted++
 				p++
 			}
 			y = held
@@ -372,9 +270,9 @@ func (c *childLists) updateBetween(txn *crdt.Transaction, y, p, yEnd, pEnd int, 
 			for y+run < yEnd && p+run < pEnd && !sameKind(ychildren[y+run], pchildren[p+run]) && !isEmptyText(ychildren[y+run]) {
 				run++
 			}
-			frag.Delete(txn, y+c.shift, run)
+			frag.Delete(txn, y+inserted, run)
 			countUpdateWork(run)
-			if err := insertPChildren(txn, frag, y+c.shift, pchildren[p:p+run], buffers); err != nil {
+			if err := insertPChildren(txn, frag, y+inserted, pchildren[p:p+run], buffers); err != nil {
 				return err
 			}
 			y += run
@@ -382,22 +280,24 @@ func (c *childLists) updateBetween(txn *crdt.Transaction, y, p, yEnd, pEnd int, 
 		}
 	}
 
-	deleted := deleteUnwanted(txn, frag, ychildren, y, yEnd, c.shift)
-	if err := insertPChildren(txn, frag, y+c.shift, pchildren[p:pEnd], buffers); err != nil {
-		return err
+	if len(pchildren) == 0 {
+		if text := onlyText(ychildren); text != nil {
+			length := text.Len()
+			countUpdateWork(length)
+			text.Delete(txn, 0, length)
+			return nil
+		}
 	}
-	c.shift += pEnd - p - deleted
-	return nil
+	deleteUnwanted(txn, frag, ychildren, y, yEnd, inserted)
+	return insertPChildren(txn, frag, y+inserted, pchildren[p:pEnd], buffers)
 }
 
-// deleteUnwanted deletes ychildren[y:yEnd], which frag holds shift places further on, and keeps the
-// empty texts among them but those that the deletion joins to words behind it (isEmptyText). It
-// answers how many it deleted.
-func deleteUnwanted(txn *crdt.Transaction, frag *crdt.YXmlFragment, ychildren []crdt.XMLNode, y, yEnd, shift int) (deleted int) {
+// deleteUnwanted deletes ychildren[y:yEnd], which frag holds inserted places further on, and keeps
+// the empty texts among them but those that the deletion joins to words behind it (isEmptyText).
+func deleteUnwanted(txn *crdt.Transaction, frag *crdt.YXmlFragment, ychildren []crdt.XMLNode, y, yEnd, inserted int) {
 	deleteBetween := func(from, to int) {
-		frag.Delete(txn, from+shift, to-from)
+		frag.Delete(txn, from+inserted, to-from)
 		countUpdateWork(to - from)
-		deleted += to - from
 	}
 	wordsBehind := yEnd < len(ychildren) && isText(ychildren[yEnd])
 	joined, end := false, yEnd
@@ -411,7 +311,6 @@ func deleteUnwanted(txn *crdt.Transaction, frag *crdt.YXmlFragment, ychildren []
 		}
 	}
 	deleteBetween(y, end)
-	return deleted
 }
 
 // isEmptyText reports whether child is a text that holds nothing. A document's tree holds no node
