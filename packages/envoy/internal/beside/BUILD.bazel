@@ -62,6 +62,7 @@ go_test(
         }),
     },  # keep
     race = "on",  # keep: the launcher's and the listener's goroutines share one list of messages
+    shards = 2,  # keep
     deps = [
         "//packages/envoy/acpclient",
         "//packages/envoy/acprelay",

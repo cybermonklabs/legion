@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -30,13 +31,15 @@ const (
 )
 
 // Errand is what a sender asks beside the conversation: a side question, or a person's shell command. Command is empty
-// for a side question, and the launcher runs each ID once. Reply is the route of Dispatch that takes the answer to this
-// Attempt, for the mention Target of a comment.
+// for a side question, and the launcher runs each ID once. Post is the address in Dispatch of the person's message or
+// comment that asks it. Reply is the route of Dispatch that takes the answer to this Attempt, for the mention Target of
+// a comment.
 type Errand struct {
 	Text    string
 	Writer  string
 	Command string
 	ID      string
+	Post    string
 	Reply   string
 	Attempt int
 	Target  string
@@ -47,16 +50,18 @@ func (e dispatchEvent) sideQuestion() bool {
 }
 
 func (e dispatchEvent) errand() Errand {
-	errand := Errand{Text: e.text(), Reply: "messages/" + url.PathEscape(e.Payload.ID) + "/replies", Attempt: e.Delivery.Attempt}
+	errand := Errand{Text: e.text(), Attempt: e.Delivery.Attempt}
 	if e.Delivery.Comment == "" {
+		errand.Post = "messages/" + url.PathEscape(e.Payload.ID)
+		errand.Reply = errand.Post + "/replies"
 		return errand
 	}
-	comment := "comments/" + url.PathEscape(e.Delivery.Comment)
+	errand.Post = "comments/" + url.PathEscape(e.Delivery.Comment)
 	if e.Payload.Direct != "" && e.IssueKey == nil && e.Payload.Artifact == nil {
-		errand.Reply = comment + "/direct-replies"
+		errand.Reply = errand.Post + "/direct-replies"
 		return errand
 	}
-	errand.Reply, errand.Target = comment+"/replies", e.Delivery.Target
+	errand.Reply, errand.Target = errand.Post+"/replies", e.Delivery.Target
 	return errand
 }
 
@@ -97,6 +102,9 @@ func (l *link) run(ctx context.Context, errand Errand) bool {
 		case <-time.After(wait):
 		}
 	}
+	if err == nil && errand.Command != "" && !l.reported(ctx, errand, "") {
+		return false
+	}
 	reply := map[string]any{"actor": map[string]string{"kind": "session", "id": l.session}, "attempt": errand.Attempt}
 	if errand.Target != "" {
 		reply["target"] = errand.Target
@@ -104,7 +112,7 @@ func (l *link) run(ctx context.Context, errand Errand) bool {
 	address := l.DispatchURL + "/api/v2/" + errand.Reply
 	if err == nil {
 		reply["body"] = answer
-		told, refused := l.tell(ctx, address, reply)
+		told, refused := l.tell(ctx, http.MethodPost, address, reply)
 		if refused == nil {
 			return told
 		}
@@ -113,7 +121,7 @@ func (l *link) run(ctx context.Context, errand Errand) bool {
 	}
 	reason := []rune(err.Error())
 	reply["error"] = string(reason[:min(len(reason), faultMost)])
-	told, _ := l.tell(ctx, address, reply)
+	told, _ := l.tell(ctx, http.MethodPost, address, reply)
 	return told
 }
 
