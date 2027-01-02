@@ -86,9 +86,6 @@ end
 $$;
 
 revoke execute on function public.github_repository_decision_from_old() from public;
-create trigger github_repository_decision_from_old
-  after insert or update of repository_id, visibility, generation, validated_at on public.github_repository_visibility
-  for each row execute function public.github_repository_decision_from_old();
 
 revoke execute on function public.github_repository_decision_to_old() from public;
 create trigger github_repository_decision_to_old
