@@ -1,0 +1,3 @@
+# v-pending-native-start notes
+- 3: mapped as control_case: TestAQueuedUncertainTaskStartStaysBoundAfterAFinderMiss plants the finder miss itself. It has no independent reader of a live original: its fake runtime holds no process after the lost Start reply. A supporting mutant (a clean finder miss counts as proof of absence in recoverUnfinishedTaskProcess) turns it red at "the finder miss must hold the unaccounted generation: <nil>"; it is kept as evidence, not as a patch row.
+- 7 (skipped or missing case): struck as a product fault. "A missing or skipped case cannot pass" is a rule for the run of the check (its CI job must fail when a named case is absent or skipped); no change of product code can remove or skip a named Go case, so no patch can show it.
