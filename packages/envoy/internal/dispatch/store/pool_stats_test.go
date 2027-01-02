@@ -13,8 +13,8 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	database := openTestStore(t)
 
 	initial := database.Pool.Stats()
-	if len(initial) != 1 || initial[0].Name != "requests" || initial[0].Stat == nil || initial[0].Stat.MaxConns() != workerSharedPoolSize {
-		t.Fatalf("initial Stats = %+v, want only requests (MaxConns=%d)", initial, workerSharedPoolSize)
+	if len(initial) != 1 || initial[0].Name != "requests" || initial[0].Stat == nil || initial[0].Stat.MaxConns() != allRolesSharedPoolSize {
+		t.Fatalf("initial Stats = %+v, want only requests (MaxConns=%d)", initial, allRolesSharedPoolSize)
 	}
 	if _, err := openRequestPoolAtItsShare(t.Context(), database.Pool); err != nil {
 		t.Fatal(err)
@@ -28,7 +28,8 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 		maxConns int32
 	}{
 		{"request-role", int32(requests)},
-		{"requests", workerSharedPoolSize},
+		{"requests", allRolesSharedPoolSize},
+		{"live", LivePoolSize},
 		{"rooms", RoomsPoolSize},
 		{"document-checks", DocumentChecksPoolSize},
 		{"room-appends", roomAppendsPoolSize},

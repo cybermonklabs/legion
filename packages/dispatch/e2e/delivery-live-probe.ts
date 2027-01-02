@@ -115,15 +115,11 @@ const now = () => new Date().toISOString();
 const write = (line: ProbeLine) => console.log(JSON.stringify(line));
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-function isServerFrame(value: unknown): value is DeliveryServerFrame {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "type" in value &&
-    typeof value.type === "string" &&
-    Object.hasOwn(SERVER_FRAME_TYPES, value.type)
-  );
-}
+const hasFrameType = (value: unknown): value is { readonly type: string } =>
+  typeof value === "object" && value !== null && "type" in value && typeof value.type === "string";
+
+const isServerFrame = (value: { readonly type: string }): value is DeliveryServerFrame =>
+  Object.hasOwn(SERVER_FRAME_TYPES, value.type);
 
 const isLegionBoard = (body: DeliveryLiveBody): body is LegionBoardResponse =>
   "columns" in body && "header" in body;
@@ -379,8 +375,12 @@ async function watch(options: Options, token: string): Promise<ProbeHeld | null>
       fail(`a frame that is not JSON (${message(error)})`);
       return;
     }
+    if (!hasFrameType(frame)) {
+      fail(`a frame with no type: ${data.slice(0, 200)}`);
+      return;
+    }
     if (!isServerFrame(frame)) {
-      fail(`a frame of no type the contract names: ${data.slice(0, 200)}`);
+      console.error(`delivery-live-probe: passed over a frame of an unknown type: ${frame.type}`);
       return;
     }
     write(frameLine(frame, Buffer.byteLength(data)));

@@ -413,6 +413,66 @@ func TestOnlyARefusedWaitEndsTheWorkBesideItAsRefused(t *testing.T) {
 	})
 }
 
+func TestARequestWaitsForItsRecordOnlyUntilAWaitOfItIsRefused(t *testing.T) {
+	t.Parallel()
+	refuse := func(ctx context.Context) { _ = connwait.Refuse(ctx, true) }
+	for name, row := range map[string]struct {
+		before, during func(ctx context.Context)
+		leaves         bool
+		onItsOwn       bool
+		waits          time.Duration
+	}{
+		"no wait is refused":                          {waits: 3 * time.Second},
+		"a wait was refused before":                   {before: refuse},
+		"another wait is refused meanwhile":           {during: refuse, waits: time.Second},
+		"another wait of a part is refused meanwhile": {during: func(ctx context.Context) { refuse(connwait.Apart(ctx)) }, waits: 3 * time.Second},
+		"the client leaves":                           {leaves: true, waits: 3 * time.Second},
+		"the server admits no more work":              {before: refuse, onItsOwn: true, waits: 3 * time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				ctx, leave := context.WithCancel(requestOn(t.Context()))
+				defer leave()
+				ctx = connwait.WithRecordsBeside(ctx, func(record func()) bool {
+					if !row.onItsOwn {
+						go record()
+					}
+					return !row.onItsOwn
+				})
+				if row.before != nil {
+					row.before(ctx)
+				}
+				if row.during != nil {
+					time.AfterFunc(time.Second, func() { row.during(ctx) })
+				}
+				if row.leaves {
+					time.AfterFunc(time.Second, leave)
+				}
+				began, kept := time.Now(), make(chan error, 1)
+				ended := connwait.KeepRecord(ctx, func(record context.Context) {
+					if accesslog.TimingOf(record) != nil {
+						kept <- errors.New("the record's waits have the bounds of its request")
+						return
+					}
+					select {
+					case <-record.Done():
+						kept <- record.Err()
+					case <-time.After(3 * time.Second):
+						kept <- nil
+					}
+				})
+				if waited := time.Since(began); waited != row.waits || ended != (row.waits == 3*time.Second) {
+					t.Errorf("the request waited %s for its record, which had ended: %t, want %s", waited, ended, row.waits)
+				}
+				if err := <-kept; err != nil {
+					t.Errorf("the record was not made: %v", err)
+				}
+			})
+		})
+	}
+}
+
 func TestEachRequestThatJoinsASharedReadHasItsOwnBound(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -725,6 +785,45 @@ func TestAReadThatEndsLateLeavesTheNewerReadToItsCallers(t *testing.T) {
 		close(free)
 		if two, three := <-second, <-third; two.Val != 2 || three.Val != 2 {
 			t.Errorf("the requests after the ended read got the answers of runs %v and %v, want run 2 for both", two.Val, three.Val)
+		}
+	})
+}
+
+func TestWorkBesideTheRequestsJoinsNoReadThatARequestBegan(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var reads connwait.Group
+		request, beside := requestOn(t.Context()), connwait.BesideRequests(t.Context())
+		runs, free := 0, make(chan struct{})
+		count := func(context.Context) (any, error) { runs++; return runs, nil }
+		held := func(ctx context.Context) (any, error) { <-free; return count(ctx) }
+		answerOf := func(who string, answers <-chan singleflight.Result) any {
+			t.Helper()
+			synctest.Wait()
+			select {
+			case got := <-answers:
+				return got.Val
+			default:
+				t.Errorf("%s waits for a read that somebody else began", who)
+				return nil
+			}
+		}
+
+		requests, _, leave := reads.DoChan(request, "key", held)
+		defer leave()
+		synctest.Wait()
+		own, _, leaveOwn := reads.DoChan(beside, "key", count)
+		defer leaveOwn()
+		if got := answerOf("work beside the requests", own); got != 1 {
+			t.Errorf("work beside the requests got the answer of run %v, want 1, its own", got)
+		}
+		joined, _, leaveJoined := reads.DoChanForAll(beside, "key", count)
+		defer leaveJoined()
+		close(free)
+		for who, answers := range map[string]<-chan singleflight.Result{"the request": requests, "work beside the requests that must not run twice": joined} {
+			if got := answerOf(who, answers); got != 2 {
+				t.Errorf("%s got the answer of run %v, want 2, the one that the request began", who, got)
+			}
 		}
 	})
 }

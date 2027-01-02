@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,10 +18,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/githubsend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1750,6 +1754,30 @@ func TestAFirstSendWhoseTokenNamesNoInstallationKeepsTheReadsPermit(t *testing.T
 	pacing.settle(ctx)
 	if taken := commitPullPermitsByInstallation(t, ctx, pool)[7]; taken != 1 {
 		t.Fatalf("installation 7 holds %d permits after a read whose one send's token named no installation, want 1: the read's permit, which that send went on", taken)
+	}
+}
+
+func TestARequestRefusedAConnectionGivesItsUnusedPermitBack(t *testing.T) {
+	t.Parallel()
+	waits := connwait.Bounds{First: 200 * time.Millisecond, Later: 400 * time.Millisecond}
+	database := storetest.Open(t)
+	pool := storetest.WithConnectionWaits(t, database, waits).Pool
+	accesslog.HandlerFunc("/results", func(_ http.ResponseWriter, r *http.Request) {
+		pacing, err := startCommitPulls(r.Context(), pool, 7)
+		if err != nil {
+			t.Errorf("start the read: %v", err)
+			return
+		}
+		release := storetest.HoldConnections(t, pool, 0)
+		_, err = pool.Exec(r.Context(), "select 1")
+		if _, refused := connwait.Refused(err); !refused {
+			t.Errorf("the read's next statement ended with %v, want its wait for a connection refused", err)
+		}
+		time.AfterFunc(waits.Later*3/2, release)
+		pacing.settle(r.Context())
+	}, nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/results", nil))
+	if taken := commitPullPermitsByInstallation(t, t.Context(), database.Pool)[7]; taken != 0 {
+		t.Fatalf("installation 7 holds %d permits after a read that was refused a connection before it sent anything, want 0", taken)
 	}
 }
 

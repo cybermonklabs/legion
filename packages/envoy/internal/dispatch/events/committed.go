@@ -123,7 +123,7 @@ func (c *committedCount) countFeeds() {
 func (c *committedCount) awaitSpareConnection(events int) bool {
 	began, warned := c.clock.Now(), false
 	var wait time.Duration
-	for !leavesAConnection(c.pool) {
+	for !leavesAConnection(c.lifetime, c.pool) {
 		if waited := c.clock.Now().Sub(began); waited >= feedLookupStarvedAfter && !warned {
 			slog.Warn("dispatch: the count of controller feeds waits for a spare database connection", "events", events, "waited", waited)
 			warned = true

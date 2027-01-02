@@ -264,7 +264,7 @@ func TestTheLookupOfFeedsLeavesItsPoolsLastFreeConnection(t *testing.T) {
 	conn.Release()
 	testwait.Until(t, "the pool to hold a spare connection", func() (string, bool) {
 		stat := small.Pool.Stat()
-		return fmt.Sprintf("%d of %d connections taken", stat.AcquiredConns(), stat.MaxConns()), leavesAConnection(small.Pool)
+		return fmt.Sprintf("%d of %d connections taken", stat.AcquiredConns(), stat.MaxConns()), leavesAConnection(t.Context(), small.Pool)
 	})
 	fake.Set(look)
 	awaitCounts(t, registry, map[string]int64{"issue.closed": 1, model.ControllerFeedEventType: 1})

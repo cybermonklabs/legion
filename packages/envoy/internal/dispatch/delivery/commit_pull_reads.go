@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubsend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -560,17 +561,20 @@ func (p *commitPullPacing) permit(ctx context.Context, installation int64) error
 // send, before that send is counted, where it goes with another installation's token (permit); and
 // at the read's end, where the read's first request never went, as where a held rate limit or a
 // failed token mint stopped it. It runs past ctx's end, within commitPullSettleTimeout, so a caller
-// that left during the read still gets the permit back.
+// that left during the read still gets the permit back, and so does a request whose wait for a pooled
+// connection was refused, whose refusal goes out meanwhile (connwait.KeepRecord).
 func (p *commitPullPacing) settle(ctx context.Context) {
 	if p.paidAt.IsZero() || p.used.Swap(true) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), commitPullSettleTimeout)
-	defer cancel()
-	if err := returnCommitPullPermit(ctx, p.pool, p.known, p.paidIn); err != nil {
-		slog.Warn("dispatch delivery: a commit-pulls permit no request used was not given back",
-			"installation", p.known, "error", err)
-	}
+	connwait.KeepRecord(ctx, func(ctx context.Context) {
+		ctx, cancel := context.WithTimeout(ctx, commitPullSettleTimeout)
+		defer cancel()
+		if err := returnCommitPullPermit(ctx, p.pool, p.known, p.paidIn); err != nil {
+			slog.Warn("dispatch delivery: a commit-pulls permit no request used was not given back",
+				"installation", p.known, "error", err)
+		}
+	})
 }
 
 var errCommitPullOfNoInstallation = errors.New("the request's token names no installation")

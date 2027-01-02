@@ -100,6 +100,7 @@ type Pool struct {
 	// relay mark routes (pgxFor) and written once, under mu, by the boot that opens it: a lock
 	// taken per statement would queue every caller of this pool behind every other.
 	relay atomic.Pointer[pgxpool.Pool]
+	live  atomic.Pointer[pgxpool.Pool]
 	// ensuredTextTreeVersions is the display-tree versions this database is known to have a
 	// partition of text_trees for (InsertTextTrees), made on first use and guarded by mu
 	// (textTreeVersions), so every way of building a Pool - Open, NewPool, a literal - has one. The
@@ -118,10 +119,9 @@ type Pool struct {
 
 // Conn is what a Pool sends its statements through. BeginTx opens each transaction as the type that
 // records what it wrote (classedTx), so a decorator that wraps the transaction wraps it outside the
-// record. BeginRead opens a read-only transaction of the same type on the pgx pool the Pool wraps, never
-// the delivery relay's, that marks no hold and takes no BeforeCommit step. On a request pool a
-// transaction carries the reader and the role that its context names, and the server's own work opens it
-// on the system pool. PlanTxStatement takes a transaction of this pool, so a decorator that binds the
+// record. BeginRead opens a read-only transaction of the same type that marks no hold and takes no
+// BeforeCommit step. On a request pool a transaction carries the reader and the role that its context
+// names, and the server's own work opens it on the system pool. PlanTxStatement takes a transaction of this pool, so a decorator that binds the
 // text of a transaction's statements binds its text too. CheckContext refuses method, by which the pool
 // is about to hand out a connection that sends what its holder writes, under a context the decorator
 // does not let such a connection serve.
@@ -452,10 +452,11 @@ func (p *Pool) textTreeVersions() *ensuredVersions {
 // relay's pool, the document checks' pool, the GitHub GraphQL lanes' connections and the health
 // retirement allowance, so that ConnectionsPerProcess holds them without growing for them. Where
 // the roles include worker, the setting also counts the background index builds' own pool
-// (IndexBuildConnections), for the same reason, so the shared pool there is the setting less
-// those, 42 at the default (PoolRow.indexBuildsShare). A request takes a connection for each
-// statement in turn. At about 240 agent requests a minute, a pool of sixteen runs out of
-// connections and other requests wait seconds for one.
+// (IndexBuildConnections), and where they include api or rooms the live pages' pool (LivePoolSize),
+// for the same reason, so the shared pool there is the setting less those: 34 at the default in a
+// process of every role (PoolRow.countedBeside). A request takes a connection for each statement in
+// turn. At about 240 agent requests a minute, a pool of sixteen runs out of connections and other
+// requests wait seconds for one.
 // The database bounds it from above. Dispatch's database is the gcp:Dispatch
 // component's Cloud SQL Postgres instance, whose default max_connections follows its tier's
 // memory (https://cloud.google.com/sql/docs/postgres/flags, max_connections), and every server
@@ -467,7 +468,7 @@ func (p *Pool) textTreeVersions() *ensuredVersions {
 // raising either. The pool table counts every pool and every production listener.
 const sharedPoolSize = 64 - healthRetirementAllowance - relayPoolSize - DocumentChecksPoolSize - 2*githubGraphQLLanePoolSize
 
-const workerSharedPoolSize = sharedPoolSize - IndexBuildConnections
+const allRolesSharedPoolSize = sharedPoolSize - IndexBuildConnections - LivePoolSize
 
 // requestPartSize is the most connections that the request pool takes of the shared pool of a process
 // that serves callers. Few reads of a request run there: the system pool keeps the rest, for every
@@ -588,7 +589,7 @@ func (p *Pool) Close() {
 }
 
 func (p *Pool) separatePoolsLocked() []*pgxpool.Pool {
-	pools := []*pgxpool.Pool{p.rooms, p.documentChecks, p.roomAppends, p.listen, p.leases, p.outbox, p.relay.Load(), p.compaction, p.textTrees, p.horizon, p.eventWakes, p.indexBuilds, p.githubGraphQLBulk, p.githubGraphQLTargeted}
+	pools := []*pgxpool.Pool{p.rooms, p.documentChecks, p.roomAppends, p.listen, p.leases, p.outbox, p.relay.Load(), p.live.Load(), p.compaction, p.textTrees, p.horizon, p.eventWakes, p.indexBuilds, p.githubGraphQLBulk, p.githubGraphQLTargeted}
 	for _, request := range p.requests {
 		pools = append(pools, request.pool)
 	}

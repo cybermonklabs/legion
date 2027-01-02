@@ -28,7 +28,7 @@ var (
 // from this one. The stores that Open gives refuse no wait.
 func WithConnectionWaits(t testing.TB, database *store.Store, bounds connwait.Bounds) *store.Store {
 	t.Helper()
-	shared := boundedConnections + store.IndexBuildConnections
+	shared := boundedConnections + store.LivePoolSize + store.IndexBuildConnections
 	bounded, err := store.Open(testwait.Context(t), database.Pool.Config().ConnString(),
 		store.WithDecorator(defaultDecorators...), store.WithConnectionWaits(bounds), store.WithPoolSizes(store.PoolSizes{Shared: &shared}))
 	if err != nil {

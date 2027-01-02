@@ -25,6 +25,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+type refusalPage struct{ host, link string }
+
+var (
+	noPage     = refusalPage{}
+	signInPage = refusalPage{"dispatch.test", "/auth/start?next="}
+	linkPage   = refusalPage{"dispatch.example", `/settings"`}
+)
+
 type refusable func(t *testing.T) (handler http.Handler, request func() *http.Request)
 
 type pooledMemberships struct {
@@ -154,33 +162,33 @@ func TestARefusedWaitForAConnectionIsAnsweredToTryAgain(t *testing.T) {
 		name    string
 		waits   int
 		answers int
-		page    bool
+		page    refusalPage
 		open    refusable
 	}{
-		{"the callback records the sign-in", 2, http.StatusFound, true, refusableCallback(func(_ *signInRig, pool *store.Pool, options *AppContextOptions) {
+		{"the callback records the sign-in", 2, http.StatusFound, signInPage, refusableCallback(func(_ *signInRig, pool *store.Pool, options *AppContextOptions) {
 			options.People = peoplestore.NewPgPeopleStore(pool, testSigningKey, nil)
 		})},
-		{"the callback ensures the session", 1, http.StatusFound, true, refusableCallback(func(_ *signInRig, pool *store.Pool, options *AppContextOptions) {
+		{"the callback ensures the session", 1, http.StatusFound, signInPage, refusableCallback(func(_ *signInRig, pool *store.Pool, options *AppContextOptions) {
 			options.Sessions = peoplestore.NewPgSessionStore(pool)
 		})},
-		{"the callback reads the account it recorded", 1, http.StatusFound, true, refusableCallback(func(rig *signInRig, pool *store.Pool, options *AppContextOptions) {
+		{"the callback reads the account it recorded", 1, http.StatusFound, signInPage, refusableCallback(func(rig *signInRig, pool *store.Pool, options *AppContextOptions) {
 			options.People = pooledMemberships{rig.people, pool}
 		})},
-		{"the dev sign-in records the person", 1, http.StatusFound, false, refusableDevSignIn(func(pool *store.Pool) (auth.PeopleStore, auth.SessionStore) {
+		{"the dev sign-in records the person", 1, http.StatusFound, noPage, refusableDevSignIn(func(pool *store.Pool) (auth.PeopleStore, auth.SessionStore) {
 			return peoplestore.NewPgPeopleStore(pool, testSigningKey, nil), &memorySessionStore{generations: map[string]int64{}}
 		})},
-		{"the dev sign-in ensures the session", 1, http.StatusFound, false, refusableDevSignIn(func(pool *store.Pool) (auth.PeopleStore, auth.SessionStore) {
+		{"the dev sign-in ensures the session", 1, http.StatusFound, noPage, refusableDevSignIn(func(pool *store.Pool) (auth.PeopleStore, auth.SessionStore) {
 			return newMemoryPeople(), peoplestore.NewPgSessionStore(pool)
 		})},
-		{"logout", 2, http.StatusOK, false, refusableSignedIn(http.MethodPost, "/auth/logout")},
-		{"whoami", 3, http.StatusOK, false, refusableSignedIn(http.MethodGet, "/auth/whoami")},
-		{"the RUM forward", 2, http.StatusAccepted, false, refusableSignedIn(http.MethodPost, rumForwardPath+rumForwardTarget("/api/v2/rum"))},
-		{"the GitHub proxy", 2, http.StatusServiceUnavailable, false, refusableSignedIn(http.MethodGet, "/api/github/rest/repos/acme/web/pulls/1")},
-		{"a GitHub link starts", 2, http.StatusOK, false, refusableLink(func(_ *testing.T, rig linkCompletionRig) *http.Request {
+		{"logout", 2, http.StatusOK, noPage, refusableSignedIn(http.MethodPost, "/auth/logout")},
+		{"whoami", 3, http.StatusOK, noPage, refusableSignedIn(http.MethodGet, "/auth/whoami")},
+		{"the RUM forward", 2, http.StatusAccepted, noPage, refusableSignedIn(http.MethodPost, rumForwardPath+rumForwardTarget("/api/v2/rum"))},
+		{"the GitHub proxy", 2, http.StatusServiceUnavailable, noPage, refusableSignedIn(http.MethodGet, "/api/github/rest/repos/acme/web/pulls/1")},
+		{"a GitHub link starts", 2, http.StatusOK, linkPage, refusableLink(func(_ *testing.T, rig linkCompletionRig) *http.Request {
 			return linkStartRequest(linkOrigin, rig.cookies)
 		})},
-		{"a GitHub link completes", 2, http.StatusOK, false, refusableLink(startedLinkCompletion)},
-		{"a retained asset", 1, http.StatusNotFound, false, refusableAsset},
+		{"a GitHub link completes", 2, http.StatusOK, noPage, refusableLink(startedLinkCompletion)},
+		{"a retained asset", 1, http.StatusNotFound, noPage, refusableAsset},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			handler, next := row.open(t)
@@ -202,7 +210,7 @@ func TestARefusedWaitForAConnectionIsAnsweredToTryAgain(t *testing.T) {
 					return
 				}
 				want := apicode.DatabaseBusy
-				if nth == 1 && !row.page {
+				if nth == 1 && row.page == noPage {
 					want = apicode.Overloaded
 				}
 				requireTryAgain(t, fmt.Sprintf("wait %d refused", nth), response, want, row.page)
@@ -216,7 +224,7 @@ func TestARefusedWaitForAConnectionIsAnsweredToTryAgain(t *testing.T) {
 	}
 }
 
-func requireTryAgain(t *testing.T, what string, response *httptest.ResponseRecorder, want apicode.Code, page bool) {
+func requireTryAgain(t *testing.T, what string, response *httptest.ResponseRecorder, want apicode.Code, page refusalPage) {
 	t.Helper()
 	if response.Code != want.Status() {
 		t.Fatalf("%s: answered %d %s, want %d %s", what, response.Code, response.Body.String(), want.Status(), want.Name())
@@ -224,19 +232,19 @@ func requireTryAgain(t *testing.T, what string, response *httptest.ResponseRecor
 	if after := response.Header().Get("Retry-After"); !slices.Contains([]string{"1", "2", "3"}, after) {
 		t.Errorf("%s: Retry-After %q, want 1 to 3 s", what, after)
 	}
-	if !page {
+	if page == noPage {
 		if code := errorCodeOf(t, response); code != want.Name() {
 			t.Errorf("%s: code %s, want %s", what, code, want.Name())
 		}
 		return
 	}
-	requirePageHeaders(t, "the busy sign-in page", "dispatch.test", response, framedByNoSite)
+	requirePageHeaders(t, what, page.host, response, framedByNoSite)
 	if contentType := response.Header().Get("Content-Type"); contentType != "text/html; charset=utf-8" {
 		t.Errorf("%s: Content-Type %q, want HTML", what, contentType)
 	}
 	body := response.Body.String()
-	if !strings.Contains(body, `<a href="/auth/start?next=`) || strings.Contains(body, "http-equiv") || strings.Contains(body, "<script") {
-		t.Errorf("%s: the page %s, want a sign-in link that only a click follows", what, body)
+	if !strings.Contains(body, `<a href="`+page.link) || strings.Contains(body, "http-equiv") || strings.Contains(body, "<script") {
+		t.Errorf("%s: the page %s, want a link to %s that only a click follows", what, body, page.link)
 	}
 	if location := response.Header().Get("Location"); location != "" || sessionCookieOf(response) != nil {
 		t.Errorf("%s: Location %q and session cookie %v, want neither", what, location, sessionCookieOf(response))
@@ -253,7 +261,7 @@ func TestWhoamiIsRefusedWhereOnlyThePoolOfTheSafeHorizonIsBusy(t *testing.T) {
 		t.Fatal(err)
 	}
 	release := storetest.HoldConnections(t, horizon, 0)
-	requireTryAgain(t, "whoami with no connection to read the horizon", serveWhoami(testwait.Context(t), handler), apicode.DatabaseBusy, false)
+	requireTryAgain(t, "whoami with no connection to read the horizon", serveWhoami(testwait.Context(t), handler), apicode.DatabaseBusy, noPage)
 	release()
 	askWhoami(t, handler)
 }

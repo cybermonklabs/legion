@@ -653,6 +653,7 @@ commit;
 
 On a route that sets `OnRequestPool`, what the handler reads and writes for its caller runs on the server's request pool (`OpenRequestStore`, `Deps.Requests`).
 A live socket reads content there for a reader who does not see every row.
+Its statements, on either pool, take their connections from the live pages' pool (`OnLivePool`), where the request pool's keep the role and the viewer that it gives them.
 In the events view those reads are the events of a page with what the server adds to them (`ReadEventRowsFor`), which of them the reader may see (`hiddenEvents`) and what they name (`ReadEventNames`).
 In the two Legion views they are the rows of a build: of a project's board (`ReadLegionBoard`) and of an issue's Legion part (`ReadLegionIssue`).
 Both functions take the pool from their caller, and a route gives them the system pool.
@@ -672,7 +673,7 @@ Two functions give a rule a fact about a row that the reader may not see: `dispa
 A rule that read those tables itself would take a hidden post for the end of the conversation, and a hidden person for none.
 `access.ConversationFirstSQL` and `access.SessionOfAnotherPersonSQL` call them, and each later route that judges a conversation asks there.
 
-The two pools divide the shared pool (`DISPATCH_POOL_SIZE_SHARED`, less `IndexBuildConnections` where the roles include `worker`), so the request pool adds no connection to a process.
+The two pools divide the shared pool (`DISPATCH_POOL_SIZE_SHARED`, less `LivePoolSize` where the roles include `api` or `rooms` and less `IndexBuildConnections` where they include `worker`), so the request pool adds no connection to a process.
 `divideShared` gives the request pool 4 connections where the roles include `api` or `rooms`, fewer in a shared pool of less than 7, and 2 in any other process, and the system pool the rest.
 A server opens its store `WithSystemPart`.
 A command opens no request pool, so its system pool is the whole shared pool.

@@ -18,11 +18,10 @@ const HNSWFreezeConnections = 1
 // holds its key and starts its builds, so all three can hold theirs at once. The graph builds that
 // the pass starts, up to twice DISPATCH_MEANING_GRAPH_BUILD_CPUS, and their lock watches are more
 // than a pool of a fixed size can hold, so they run on the shared pool (graphPassReserve). In
-// such a process the shared pool's setting counts these, set or not, so the shared pool is the
-// setting less these (PoolRow.indexBuildsShare), and like the HNSW freeze's connection the pool is the
-// same at every test budget. A store whose roles do not include worker opens no such pool: its
-// builds take their session and their lock watch from the shared pool, as the index retirement
-// (RetireIndexes) does in every process.
+// such a process the shared pool's setting counts these, set or not (PoolRow.countedBeside), and like
+// the HNSW freeze's connection the pool is the same at every test budget. A store whose roles do not
+// include worker opens no such pool: its builds take their session and their lock watch from the
+// shared pool, as the index retirement (RetireIndexes) does in every process.
 const IndexBuildConnections = 6
 
 // HealthRetirementConnections is the health retirement allowance (healthRetirementAllowance) as
@@ -32,17 +31,17 @@ const HealthRetirementConnections = healthRetirementAllowance
 
 // ConnectionsPerProcess is the connection budget for a process running all roles at their default
 // sizes, ConnectionsFor of all roles: every pool's size - the shared pool, its setting's default
-// less the background index builds' pool, the rooms, document checks, room-appends, health, lease,
-// outbox, delivery relay, compaction, display-tree-fill and GitHub GraphQL pools, the background
-// index builds' pool (IndexBuildConnections), the registry's own pool (processes.Register), the
-// event horizon's (Horizon) and the event wakes' (EventWakes) - the one-backend health retirement
-// allowance (healthRetirementAllowance) for a retiring health backend overlapping a replacement, the listener connections it may hold at once
-// (ListenerConnections), which the listener pool dials and hands off rather than holds, and the
-// HNSW freeze's direct connection (HNSWFreezeConnections). Transient PostgreSQL cancel sockets are
-// not server backends and are outside this count. A process given larger sizes opens more;
-// ConnectionsFor gives the demand of other role sets and sizes. A test process given
-// DISPATCH_TEST_POOL_BUDGET opens at most that budget instead (ScaledPoolSizes). The server's
-// start check multiplies ConnectionsFor of its roles at its pool sizes by
+// less the background index builds' pool and the live pages', those two pools, the rooms, document
+// checks, room-appends, health, lease, outbox, delivery relay, compaction, display-tree-fill and
+// GitHub GraphQL pools, the registry's own pool (processes.Register), the event horizon's (Horizon)
+// and the event wakes' (EventWakes) - the one-backend health retirement allowance
+// (healthRetirementAllowance) for a retiring health backend overlapping a replacement, the listener
+// connections it may hold at once (ListenerConnections), which the listener pool dials and hands
+// off rather than holds, and the HNSW freeze's direct connection (HNSWFreezeConnections). Transient
+// PostgreSQL cancel sockets are not server backends and are outside this count. A process given
+// larger sizes opens more; ConnectionsFor gives the demand of other role sets and sizes. A test
+// process given DISPATCH_TEST_POOL_BUDGET opens at most that budget instead (ScaledPoolSizes). The
+// server's start check multiplies ConnectionsFor of its roles at its pool sizes by
 // DISPATCH_CONNECTION_PROCESSES and refuses to start when the product passes
 // DISPATCH_CONNECTION_BUDGET (cmd/dispatch, collectConnectionBudget). Five kinds of connection are
 // not in it. One whose statement still runs 15 s after its connection closes leaves its pool then,
@@ -61,7 +60,7 @@ const HealthRetirementConnections = healthRetirementAllowance
 // (otherProcesses): the lock watch once, since one migration runs at a time, the outlived builds
 // four times at the default of one graph build CPU, and the shared key's session once for each run
 // that can go at one time.
-const ConnectionsPerProcess = workerSharedPoolSize + RoomsPoolSize + DocumentChecksPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + LeasePoolSize + outboxPoolSize + relayPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + eventWakesPoolSize + ListenerConnections + HNSWFreezeConnections + IndexBuildConnections + 2*githubGraphQLLanePoolSize
+const ConnectionsPerProcess = allRolesSharedPoolSize + LivePoolSize + RoomsPoolSize + DocumentChecksPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + LeasePoolSize + outboxPoolSize + relayPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + eventWakesPoolSize + ListenerConnections + HNSWFreezeConnections + IndexBuildConnections + 2*githubGraphQLLanePoolSize
 
 // PoolLimits is how many connections each of a Dispatch process's own pools may hold: the shared
 // pool and the separate pools Pool opens on demand (Pool.Sizes). Only a test process given a
@@ -73,6 +72,7 @@ const ConnectionsPerProcess = workerSharedPoolSize + RoomsPoolSize + DocumentChe
 // here.
 type PoolLimits struct {
 	Shared                int32
+	Live                  int32
 	Rooms                 int32
 	DocumentChecks        int32
 	RoomAppends           int32
@@ -100,11 +100,11 @@ const testHooksListenerConnections = 1
 const ConnectionsPerTestProcess = ConnectionsPerProcess + testHooksListenerConnections
 
 // limitKinds is the row of the pool table of each size fields gives, in the same order.
-var limitKinds = [...]poolKind{sharedPool, roomsPool, documentChecksPool, roomAppendsPool, leasesPool, outboxPool, relayPool, compactionPool, textTreesPool, horizonPool, githubGraphQLBulkPool, githubGraphQLTargetedPool}
+var limitKinds = [...]poolKind{sharedPool, livePool, roomsPool, documentChecksPool, roomAppendsPool, leasesPool, outboxPool, relayPool, compactionPool, textTreesPool, horizonPool, githubGraphQLBulkPool, githubGraphQLTargetedPool}
 
 // fields is every size in s, in the order PoolLimits declares them.
 func (s *PoolLimits) fields() []*int32 {
-	return []*int32{&s.Shared, &s.Rooms, &s.DocumentChecks, &s.RoomAppends, &s.Leases, &s.Outbox, &s.Relay, &s.Compaction, &s.TextTrees, &s.Horizon, &s.GitHubGraphQLBulk, &s.GitHubGraphQLTargeted}
+	return []*int32{&s.Shared, &s.Live, &s.Rooms, &s.DocumentChecks, &s.RoomAppends, &s.Leases, &s.Outbox, &s.Relay, &s.Compaction, &s.TextTrees, &s.Horizon, &s.GitHubGraphQLBulk, &s.GitHubGraphQLTargeted}
 }
 
 func (s effectivePoolSizes) limits() PoolLimits {

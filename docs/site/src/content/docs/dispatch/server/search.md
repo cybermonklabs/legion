@@ -638,7 +638,7 @@ A search by meaning holds one meaning slot from its embedding until its page is 
 Related-item checks take slots too, but never the last one, so they alone cannot make a search wait.
 The holder of a slot can have five connections of the system pool, the larger part of the shared pool: the search's own and those of its four helpers.
 So a process with the `api` role refuses to start where `DISPATCH_MEANING_SLOTS` is set and its slots could take more than its system pool has.
-That pool has `DISPATCH_POOL_SIZE_SHARED` connections, less the four of the request pool, and less the six of the background index builds where the process also has the `worker` role: at the default of 48, 8 slots fit without `worker` and 7 with it.
+That pool has `DISPATCH_POOL_SIZE_SHARED` connections, less the four of the request pool and the eight of the live pages, and less the six of the background index builds where the process also has the `worker` role: at the default of 48, 7 slots fit without `worker` and 6 with it.
 With `DISPATCH_MEANING_SLOTS` unset, such a process starts and logs a warning.
 Every other request of the process uses that pool too, so leave room in it beside the slots.
 A helper that gets no connection within 5 ms stays out, so where the pool is full, more slots leave each search with fewer helpers.

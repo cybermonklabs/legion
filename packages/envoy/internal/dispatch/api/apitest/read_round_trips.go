@@ -91,7 +91,7 @@ func PoolUseOf(applicationName string) PoolUse {
 	switch name {
 	case "dispatch-rooms", "dispatch-document-checks":
 		return DocumentPool
-	case "dispatch-health", "dispatch-registry", "dispatch-horizon", "dispatch-room-appends", "dispatch-compaction", "dispatch-leases",
+	case "dispatch-health", "dispatch-registry", "dispatch-horizon", "dispatch-live", "dispatch-room-appends", "dispatch-compaction", "dispatch-leases",
 		"dispatch-outbox", "dispatch-relay", "dispatch-text-trees", "dispatch-github-graphql-bulk", "dispatch-github-graphql-targeted", "dispatch-hnsw-freeze":
 		return BackgroundPool
 	}

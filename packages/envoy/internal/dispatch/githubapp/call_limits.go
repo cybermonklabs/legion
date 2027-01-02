@@ -15,7 +15,9 @@ import (
 
 // LimitRecordTimeout bounds one write of a limit GitHub answered to the shared ledger, and one read
 // of the limit in force before a call (limitWait). Each is one statement, which a healthy database
-// answers in milliseconds, as the outbox's own records are bounded (outbox's recordTimeout).
+// answers in milliseconds, as the outbox's own records are bounded (outbox's recordTimeout). The write
+// waits for a pooled connection as long as that (connwait.KeepRecord), since every process obeys the
+// limit. The read before a call has the bounds of its request.
 const LimitRecordTimeout = 5 * time.Second
 
 func (c *Client) limitRecordContext(ctx context.Context) (context.Context, context.CancelFunc) {

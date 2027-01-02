@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -24,7 +25,9 @@ import (
 // adds nothing to the line. That work is the listener fetch behind roster_wait_ms and its write of
 // the stored copy (api's ReadRouteRoster), the work a request hands to the background, which is a
 // broadcast's delivery, a question's answering run and the store of display trees (api's
-// DetachedFrom, each on a context that masks the request's line), and a websocket's credential
+// DetachedFrom, each on a context that masks the request's line), the record of a limit that GitHub
+// answered (githubapp's LimitRecordTimeout), the give-back of a GitHub permit that no request used
+// (delivery's commitPullPacing), and a websocket's credential
 // checks of its caller, once a second (api's WhileCallerResolves, api.Deps.CredentialCheck). Each
 // add is atomic: statements a request runs side by side each add their own time, so db_ms can
 // pass elapsed_ms.
@@ -66,6 +69,7 @@ type Timing struct {
 	outside         atomic.Bool
 	unbounded       atomic.Bool
 	refusedWait     atomic.Bool
+	refusal         refusal
 
 	outer *Timing
 }
@@ -180,11 +184,30 @@ func (t *Timing) Unbounded() bool {
 	return t != nil && (t.unbounded.Load() || t.Committed() || t.outer.Unbounded())
 }
 
+type refusal struct {
+	make, close sync.Once
+	came        chan struct{}
+}
+
+func (r *refusal) signal() chan struct{} {
+	r.make.Do(func() { r.came = make(chan struct{}) })
+	return r.came
+}
+
 // NoteRefusedWait notes that a wait of the request for a pooled connection was refused.
 func (t *Timing) NoteRefusedWait() {
 	if t != nil {
 		t.refusedWait.Store(true)
+		t.refusal.close.Do(func() { close(t.refusal.signal()) })
 	}
+}
+
+// Refusal is closed once a wait of the request for a pooled connection was refused. It is nil for a nil t.
+func (t *Timing) Refusal() <-chan struct{} {
+	if t == nil {
+		return nil
+	}
+	return t.refusal.signal()
 }
 
 // RefusedWait reports whether a wait of the request for a pooled connection was refused.

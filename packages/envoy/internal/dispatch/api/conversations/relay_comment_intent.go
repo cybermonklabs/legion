@@ -788,8 +788,8 @@ func lockCommentAttemptTx(ctx context.Context, tx pgx.Tx, commentID, target stri
 func (s *Server) undoStoppedMentionResolution(
 	ctx context.Context, intent model.DeliveryIntent, read, recorded model.CommentDelivery, fence model.Fence,
 ) error {
-	if read.Delivery == recorded.Delivery && core.EqualStringPointers(read.SessionID, recorded.SessionID) &&
-		core.EqualStringPointers(read.ResolveError, recorded.ResolveError) {
+	if read.Delivery == recorded.Delivery && core.StringPointersEqual(read.SessionID, recorded.SessionID) &&
+		core.StringPointersEqual(read.ResolveError, recorded.ResolveError) {
 		return nil
 	}
 	err := func() error {

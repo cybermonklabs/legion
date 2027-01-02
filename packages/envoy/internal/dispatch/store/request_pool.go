@@ -387,7 +387,7 @@ func (p *Pool) sendViewed(ctx context.Context, settings *viewerSettings, queued 
 	attempt := AttemptFrom(ctx)
 	callers := attempt.batch(&pgx.Batch{QueuedQueries: queued})
 	batch := &pgx.Batch{QueuedQueries: slices.Concat([]*pgx.QueuedQuery{settings.statement()}, observation, callers.QueuedQueries)}
-	conn, err := checkedConn(ctx, p.pool)
+	conn, err := checkedConn(ctx, p.pgxFor(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -422,7 +422,7 @@ func (p *Pool) startViewed(ctx context.Context, settings *viewerSettings, sql st
 }
 
 func (p *Pool) beginStatement(ctx context.Context, options pgx.TxOptions, viewer *viewerSettings, sql string) (pgx.Tx, error) {
-	conn, err := checkedConn(ctx, p.pool)
+	conn, err := checkedConn(ctx, p.pgxFor(ctx))
 	if err != nil {
 		return nil, err
 	}

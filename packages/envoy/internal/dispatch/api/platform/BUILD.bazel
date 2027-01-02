@@ -47,6 +47,7 @@ go_library(
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/asks/routes",
         "//packages/envoy/internal/dispatch/asks/rows",
+        "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/ownerrule",

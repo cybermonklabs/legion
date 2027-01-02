@@ -161,8 +161,6 @@ func DeliveryLiveEncodedBodyForTest(v *deliveryLiveEncoded) json.RawMessage { re
 
 type DeliveryLiveEncodedForTest = deliveryLiveEncoded
 
-func DeliveryLiveEncodedKindForTest(v *deliveryLiveEncoded) string { return v.kind }
-
 var DeliveryLiveKindsForTest = DeliveryLiveKinds
 
 func DeliveryLiveSpecKeyForTest(v *deliveryLiveSpec) string { return v.key }

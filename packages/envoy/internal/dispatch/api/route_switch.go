@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	apiusecases "github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -241,7 +242,7 @@ func (served *routeSwitch) admission(w http.ResponseWriter, r *http.Request) adm
 		if admitted {
 			return admission{request: r, limit: held.entry.BodyLimit, header: kept.header}
 		}
-		if kept.status >= http.StatusInternalServerError {
+		if kept.saysNothingOfTheCaller() {
 			return admission{request: r, refused: kept}
 		}
 		if first == nil || held.name < firstName {
@@ -309,7 +310,7 @@ func (served *routeSwitch) refusalOfTheLookUp(w http.ResponseWriter, admitted ad
 	} else {
 		refused = kept
 	}
-	if refused.status < http.StatusInternalServerError {
+	if !refused.saysNothingOfTheCaller() {
 		if narrow := served.narrowRefusal(w, admitted.request); narrow != nil {
 			return narrow
 		}
@@ -759,6 +760,10 @@ func (kept *keptRefusal) Write(body []byte) (int, error) {
 
 // HoldRefusal keeps the name of the refusal for the line of the access log.
 func (kept *keptRefusal) HoldRefusal(name string) { kept.name = name }
+
+func (kept *keptRefusal) saysNothingOfTheCaller() bool {
+	return kept.status >= http.StatusInternalServerError || apirefusal.IsWaitRefusal(kept.name)
+}
 
 func (kept *keptRefusal) answer(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Add("Vary", texttrees.Header)

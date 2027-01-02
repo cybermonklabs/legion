@@ -91,8 +91,9 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		})
 		scrape := scrapeMetrics(t, p)
 		for sample, want := range map[string]bool{
-			"# TYPE " + store.DBTableBytesMetric + " ": setting.set&workerRole != 0,
-			"\nenvoy_dispatch_horizon_lag_seconds ":    setting.set&(apiRole|workerRole) != 0,
+			"# TYPE " + store.DBTableBytesMetric + " ":        setting.set&workerRole != 0,
+			"\nenvoy_dispatch_horizon_lag_seconds ":           setting.set&(apiRole|workerRole) != 0,
+			"\ndispatch_db_pool_in_use_conns{pool=\"live\"} ": setting.set&(apiRole|roomsRole) != 0,
 		} {
 			if got := strings.Contains(scrape, sample); got != want {
 				t.Errorf("DISPATCH_ROLES=%q serves %q: %t, want %t", setting.value, strings.TrimSpace(sample), got, want)
@@ -242,6 +243,8 @@ func rolePoolNames(t *testing.T, set roles.Set, tag, id string) []string {
 			name = "dispatch-horizon"
 		case "event wakes":
 			name = "dispatch-event-wakes"
+		case "live pages":
+			name = "dispatch-live"
 		case "rooms":
 			name = "dispatch-rooms"
 		case "document checks":

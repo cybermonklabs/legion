@@ -48,6 +48,7 @@ import (
 	apiusecases "github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -457,12 +458,11 @@ type Background struct {
 	// presents, which must act for a person. signIn says the credential is the browser's sign-in.
 	// A refusal is written, and ok is false. Only a missing sign-in can include formerHostOrigins.
 	PageLogin func(w http.ResponseWriter, r *http.Request, formerHostOrigins []string) (login string, signIn, ok bool)
-	// EventHorizon answers the server's one events.Horizon (core.Server.Horizon),
-	// built on the first call: the safe horizon every reader that pages the event log by a global
-	// id cursor reads up to. The suggestion outcome sweep takes it (RunSuggestionOutcomeSweep) so
-	// it trails that horizon as the live event feed does, rather than observing on a Horizon of
-	// its own: one per process is what lets its readers share an observation. Only a server
-	// registered with a Store has an event log to answer for.
+	// EventHorizon answers the safe horizon that requests read the event log up to
+	// (core.Server.Horizon), built on the first call. The suggestion outcome sweep
+	// (RunSuggestionOutcomeSweep) and the keyword fill take it, rather than observing on a Horizon of
+	// their own, so that its readers share an observation. The live pages have another
+	// (core.Server.LiveHorizon). Only a server registered with a Store has an event log to answer for.
 	EventHorizon func() *events.Horizon
 	// WrapWriteMount serves handler as every write of the route table is served: it runs again after a
 	// conflict in Postgres that stored nothing (writeAttempts). A write mounted beside the table takes
@@ -529,8 +529,9 @@ type Background struct {
 	Server  *core.Server
 	Chain   func(facts routing.OperationFacts) func(http.Handler) http.Handler
 	Request func(r *http.Request) *routing.Request
-	// StartHorizonObserver registers the gauge of the safe horizon's lag and starts the loop that
-	// observes the horizon for it, which ends with the server's lifetime (startHorizonObserver).
+	// StartHorizonObserver registers the gauge of the safe horizon's lag and starts the loops that
+	// observe the live pages' horizon for it and the requests' horizon for the readers of that one, which
+	// end with the server's lifetime (startHorizonObserver).
 	// Only a process whose roles open the horizon's pool calls it, once, on a server registered
 	// with a Store and a metrics registry.
 	StartHorizonObserver func()
@@ -661,6 +662,11 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 		apiaccess.LiveAgentView:  {Start: (&apiaccess.Server{Server: s.Server}).StartAgentView},
 	}
 	s.EscapeNoticeParties = text.EscapeNoticeParties
+	if deps.Store != nil && deps.Store.Pool != nil && (set.Has(roles.API) || set.Has(roles.Rooms)) {
+		if err := deps.Store.Pool.OpenLive(); err != nil && !errors.Is(err, store.ErrPoolClosed) {
+			s.Log().Error("dispatch: could not open the live pages' pool; open pages and the checks of their sockets read behind the API's requests until the process restarts", "error", err)
+		}
+	}
 	if set.Has(roles.API) {
 		requestkit.Of(s.Server).TakeBootMark()
 	}
@@ -858,7 +864,10 @@ func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
 // that read's route and on the context the read of several made, so each record is answered by
 // the layers and the handler that answer its single read.
 func (s *server) routeLayers(route core.ApiRoute) http.HandlerFunc {
-	return requestkit.AnswerRefusedWait(s.throughLayers(routeLayerTable(), route))
+	answer := s.throughLayers(routeLayerTable(), route)
+	return requestkit.AnswerRefusedWait(func(w http.ResponseWriter, r *http.Request) {
+		answer(w, r.WithContext(connwait.WithRecordsBeside(r.Context(), func(record func()) bool { return s.Detached.Go(record) })))
+	})
 }
 
 func (s *server) answers(route core.ApiRoute) http.HandlerFunc {

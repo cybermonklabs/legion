@@ -2,6 +2,7 @@ package githubapp
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -12,6 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/connwait"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -178,6 +182,62 @@ func TestEachRequestThatWaitsForOneMintHasItsOwnBound(t *testing.T) {
 					t.Errorf("GitHub minted %d tokens, with a connection free in time: %t", minted, freed)
 				}
 			})
+		})
+	}
+}
+
+func TestALimitGitHubAnswersIsRecordedPastTheRequestsOwnBounds(t *testing.T) {
+	t.Parallel()
+	_, pemText := githubtest.Key(t)
+	waits := connwait.Bounds{First: 200 * time.Millisecond, Later: 400 * time.Millisecond}
+	for _, row := range []struct {
+		name string
+		call func(context.Context, *Client) error
+	}{
+		{name: "a REST read", call: func(ctx context.Context, c *Client) error {
+			_, _, _, err := c.readREST(ctx, http.MethodGet, c.base+"/app", "a-jwt", restOptions{scope: c.appScope})
+			return err
+		}},
+		{name: "a GraphQL query", call: func(ctx context.Context, c *Client) error {
+			_, _, _, err := c.GraphQL(ctx, "ghs_not_minted_here", "query { viewer { login } }", nil)
+			return err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			bounded := storetest.WithConnectionWaits(t, database, waits)
+			fake := startLimitGitHub(t)
+			limited := func(w http.ResponseWriter) {
+				time.AfterFunc(waits.Later*3/2, storetest.HoldConnections(t, bounded.Pool, 0))
+				w.Header().Set("X-RateLimit-Remaining", "0")
+				w.Header().Set("Retry-After", stagedRetryAfter)
+				w.WriteHeader(http.StatusForbidden)
+				fmt.Fprint(w, `{"message":"API rate limit exceeded"}`)
+			}
+			fake.limitWith("/app", limited)
+			fake.answerGraphQL(graphQLAnswer{write: limited})
+			process := func(from *store.Store) *Client {
+				client, err := New(&auth.AppConfig{ClientID: "Iv1.recorded", PEM: pemText}, fake.server.URL, WithLimits(ratelimit.New(from.Pool)))
+				if err != nil || client == nil {
+					t.Fatalf("new client: %v", err)
+				}
+				return client
+			}
+
+			met := make(chan error, 1)
+			client := process(bounded)
+			accesslog.HandlerFunc("/github", func(_ http.ResponseWriter, r *http.Request) {
+				met <- row.call(r.Context(), client)
+			}, nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/github", nil))
+			if limit, ok := AsRateLimit(<-met); !ok || limit.Held {
+				t.Fatalf("the request that met GitHub's limit ended with %+v (a limit: %t), want the limit GitHub answered", limit, ok)
+			}
+
+			requireHeld(t, row.call(t.Context(), process(storetest.SecondProcess(t, database))), "the same call from another process")
+			if sent := fake.count(""); sent != 1 {
+				t.Errorf("GitHub was sent %d requests, want the one that met the limit", sent)
+			}
 		})
 	}
 }

@@ -25,7 +25,7 @@ import (
 func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 	t.Parallel()
 	poolType := reflect.TypeFor[*pgxpool.Pool]()
-	var wantFields = map[string]int{"registry": 1, "hnswFreeze": 1, "": 1, "relay": 1}
+	var wantFields = map[string]int{"registry": 1, "hnswFreeze": 1, "": 1, "relay": 1, "live": 1}
 	for field := range reflect.TypeFor[Pool]().Fields() {
 		if field.Type == poolType {
 			wantFields[field.Name] = 1
@@ -52,10 +52,10 @@ func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 		"display tree fill": "DISPATCH_POOL_SIZE_TEXT_TREES",
 		"lease":             "DISPATCH_POOL_SIZE_LEASES",
 	}
-	wantFixed := map[string]int{"GitHub bulk GraphQL": githubGraphQLLanePoolSize, "GitHub targeted GraphQL": githubGraphQLLanePoolSize, "delivery relay": relayPoolSize, "document checks": DocumentChecksPoolSize, "background index builds": IndexBuildConnections}
+	wantFixed := map[string]int{"GitHub bulk GraphQL": githubGraphQLLanePoolSize, "GitHub targeted GraphQL": githubGraphQLLanePoolSize, "delivery relay": relayPoolSize, "document checks": DocumentChecksPoolSize, "background index builds": IndexBuildConnections, "live pages": LivePoolSize}
 	rows := PoolTable()
-	if len(rows) != 20 {
-		t.Errorf("pool inventory has %d rows, want 20", len(rows))
+	if len(rows) != 21 {
+		t.Errorf("pool inventory has %d rows, want 21", len(rows))
 	}
 	seen := make(map[string]bool)
 	for _, row := range rows {
@@ -152,12 +152,12 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 	}
 }
 
-// DISPATCH_POOL_SIZE_SHARED counts the background index builds' pool where the roles include
-// worker, whether it is set or left at its default of sharedPoolSize in every role set: the shared
-// pool and that pool hold together the size the setting gives, so a worker process that sets 16
-// opens 109 connections. The control is a rule that keeps a set size as set, under which that
-// process opens the six beside it, 115.
-func TestAWorkerProcessGivesTheBackgroundIndexBuildsPoolOutOfItsSharedSize(t *testing.T) {
+// DISPATCH_POOL_SIZE_SHARED counts the live pages' pool where the roles include api or rooms, and the
+// background index builds' pool where they include worker, whether it is set or left at its default of
+// sharedPoolSize in every role set: the shared pool and those pools hold together the size the setting
+// gives, so a worker process that sets 20 opens 113 connections. The control is a rule that keeps a set
+// size as set, under which that process opens the six of its index builds beside it, 119.
+func TestTheSharedSizeHoldsTheLivePagesAndTheIndexBuildsPools(t *testing.T) {
 	t.Parallel()
 	for set := roles.Set(1); set <= roles.All; set++ {
 		if got := poolTable[sharedPool].DefaultFor(set); got != sharedPoolSize {
@@ -166,16 +166,19 @@ func TestAWorkerProcessGivesTheBackgroundIndexBuildsPoolOutOfItsSharedSize(t *te
 		for _, tc := range []struct {
 			sizes   PoolSizes
 			setting int
-		}{{PoolSizes{}, sharedPoolSize}, {PoolSizes{Shared: new(16)}, 16}} {
+		}{{PoolSizes{}, sharedPoolSize}, {PoolSizes{Shared: new(20)}, 20}} {
 			t.Run(fmt.Sprintf("%s/%d", set, tc.setting), func(t *testing.T) {
 				sizes := tc.sizes.effective(set)
-				wantShared, wantBuilds := tc.setting, 0
-				if set.Has(roles.Worker) {
-					wantShared, wantBuilds = tc.setting-IndexBuildConnections, IndexBuildConnections
+				wantLive, wantBuilds := 0, 0
+				if set.Has(roles.API) || set.Has(roles.Rooms) {
+					wantLive = LivePoolSize
 				}
-				if sizes[sharedPool] != wantShared || sizes[indexBuildsPool] != wantBuilds {
-					t.Errorf("shared pool %d and background index builds' pool %d, want %d and %d",
-						sizes[sharedPool], sizes[indexBuildsPool], wantShared, wantBuilds)
+				if set.Has(roles.Worker) {
+					wantBuilds = IndexBuildConnections
+				}
+				if wantShared := tc.setting - wantLive - wantBuilds; sizes[sharedPool] != wantShared || sizes[livePool] != wantLive || sizes[indexBuildsPool] != wantBuilds {
+					t.Errorf("shared pool %d, live pages' pool %d and background index builds' pool %d, want %d, %d and %d",
+						sizes[sharedPool], sizes[livePool], sizes[indexBuildsPool], wantShared, wantLive, wantBuilds)
 				}
 				if got, want := ConnectionsFor(set, tc.sizes), ConnectionsFor(set, PoolSizes{})-sharedPoolSize+tc.setting; got != want {
 					t.Errorf("ConnectionsFor = %d, want the %d a shared pool of %d alone opened", got, want, tc.setting)
@@ -183,18 +186,18 @@ func TestAWorkerProcessGivesTheBackgroundIndexBuildsPoolOutOfItsSharedSize(t *te
 			})
 		}
 	}
-	if got := ConnectionsFor(rolestest.Of(roles.Worker), PoolSizes{Shared: new(16)}); got != 109 {
-		t.Errorf("a worker process with DISPATCH_POOL_SIZE_SHARED=16 opens %d connections, want 109", got)
+	if got := ConnectionsFor(rolestest.Of(roles.Worker), PoolSizes{Shared: new(20)}); got != 113 {
+		t.Errorf("a worker process with DISPATCH_POOL_SIZE_SHARED=20 opens %d connections, want 113", got)
 	}
 }
 
 // Each configurable pool of a store of every role opens at the size its setting gives, and the
-// shared pool, as in every process whose roles include worker, at its setting less the background
-// index builds' pool (IndexBuildConnections). The control is a shared pool opened at its setting.
+// shared pool at its setting less the live pages' pool (LivePoolSize) and the background index
+// builds' (IndexBuildConnections). The control is a shared pool opened at its setting.
 func TestEachPoolOpensAtTheSizeItsSettingGives(t *testing.T) {
 	t.Parallel()
 	sizes := PoolSizes{
-		Shared: new(12), Rooms: new(2), RoomAppends: new(3), Compaction: new(3),
+		Shared: new(20), Rooms: new(2), RoomAppends: new(3), Compaction: new(3),
 		EventHorizon: new(3), Outbox: new(3), TextTrees: new(3), Leases: new(LeaseCallersFor(roles.All) + 1),
 	}
 	p := openRolePoolStore(t, testDatabaseURL(t), WithPoolSizes(sizes)).Pool
@@ -210,7 +213,7 @@ func TestEachPoolOpensAtTheSizeItsSettingGives(t *testing.T) {
 			}
 			want := *size
 			if pc.kind == sharedPool {
-				want -= IndexBuildConnections
+				want -= LivePoolSize + IndexBuildConnections
 			}
 			if got := openTestPool(t, pc.open).Stat().MaxConns(); int(got) != want {
 				t.Errorf("MaxConns = %d, want %d", got, want)
@@ -233,14 +236,14 @@ func TestEveryPoolKeepsAConnectionForHoursNotOne(t *testing.T) {
 	for _, bulk := range []bool{true, false} {
 		openTestPool(t, func() (*pgxpool.Pool, error) { return p.githubGraphQLPool(bulk) })
 	}
-	if err := p.OpenRelay(); err != nil {
+	if err := errors.Join(p.OpenRelay(), p.OpenLive()); err != nil {
 		t.Fatal(err)
 	}
 	registry, err := p.RegistryConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
-	configs := map[string]*pgxpool.Config{"request": request.pool.Config(), "relay": p.relay.Load().Config(), "registry": registry}
+	configs := map[string]*pgxpool.Config{"request": request.pool.Config(), "relay": p.relay.Load().Config(), "live": p.live.Load().Config(), "registry": registry}
 	for field, value := range reflect.ValueOf(p).Elem().Fields() {
 		if field.Type != reflect.TypeFor[*pgxpool.Pool]() {
 			continue
@@ -291,9 +294,12 @@ func TestOpenGivesThePoolOfEveryRequestTheWholeSharedSize(t *testing.T) {
 	dsn := testDatabaseURL(t)
 	api, rooms, worker := rolestest.Of(roles.API), rolestest.Of(roles.Rooms), rolestest.Of(roles.Worker)
 	for _, set := range []roles.Set{api, rooms, worker, api | rooms, api | worker, rooms | worker, roles.All} {
-		byDefault, smallest := int32(48), 5
-		if set.Has(roles.Worker) {
+		byDefault, smallest := int32(40), 13
+		switch set {
+		case worker:
 			byDefault, smallest = 42, 11
+		case api | worker, rooms | worker, roles.All:
+			byDefault, smallest = 34, 19
 		}
 		for _, tc := range []struct {
 			name  string
@@ -326,13 +332,13 @@ func TestAServersTwoPoolsHoldTheSharedPoolTogether(t *testing.T) {
 		sizes           PoolSizes
 		request, system int32
 	}{
-		{"default", roles.All, PoolSizes{}, 4, 38},
-		{"default", api, PoolSizes{}, 4, 44},
-		{"default", rooms, PoolSizes{}, 4, 44},
+		{"default", roles.All, PoolSizes{}, 4, 30},
+		{"default", api, PoolSizes{}, 4, 36},
+		{"default", rooms, PoolSizes{}, 4, 36},
 		{"default", worker, PoolSizes{}, 2, 40},
-		{"smallest", roles.All, PoolSizes{Shared: new(11)}, 2, 3},
-		{"smallest", api, PoolSizes{Shared: new(5)}, 2, 3},
-		{"smallest", rooms, PoolSizes{Shared: new(5)}, 2, 3},
+		{"smallest", roles.All, PoolSizes{Shared: new(19)}, 2, 3},
+		{"smallest", api, PoolSizes{Shared: new(13)}, 2, 3},
+		{"smallest", rooms, PoolSizes{Shared: new(13)}, 2, 3},
 		{"smallest", worker, PoolSizes{Shared: new(11)}, 2, 3},
 	} {
 		t.Run(tc.set.String()+"/"+tc.name, func(t *testing.T) {
@@ -358,15 +364,15 @@ func TestTheSharedPoolIsDividedByWhatAProcessServes(t *testing.T) {
 		set                     roles.Set
 		shared, request, system int
 	}{
-		{roles.All, 48, 4, 38},
-		{rolestest.Of(roles.API, roles.Rooms), 48, 4, 44},
-		{rolestest.Of(roles.Rooms), 48, 4, 44},
-		{rolestest.Of(roles.API, roles.Rooms), 7, 4, 3},
-		{rolestest.Of(roles.API, roles.Rooms), 6, 3, 3},
-		{rolestest.Of(roles.API, roles.Rooms), 5, 2, 3},
-		{rolestest.Of(roles.API, roles.Worker), 102, 4, 92},
-		{roles.All, 13, 4, 3},
-		{roles.All, 11, 2, 3},
+		{roles.All, 48, 4, 30},
+		{rolestest.Of(roles.API, roles.Rooms), 48, 4, 36},
+		{rolestest.Of(roles.Rooms), 48, 4, 36},
+		{rolestest.Of(roles.API, roles.Rooms), 15, 4, 3},
+		{rolestest.Of(roles.API, roles.Rooms), 14, 3, 3},
+		{rolestest.Of(roles.API, roles.Rooms), 13, 2, 3},
+		{rolestest.Of(roles.API, roles.Worker), 102, 4, 84},
+		{roles.All, 21, 4, 3},
+		{roles.All, 19, 2, 3},
 		{rolestest.Of(roles.Worker), 48, 2, 40},
 		{rolestest.Of(roles.Worker), 12, 2, 4},
 		{rolestest.Of(roles.Worker), 11, 2, 3},
@@ -380,16 +386,17 @@ func TestTheSharedPoolIsDividedByWhatAProcessServes(t *testing.T) {
 
 func TestAPoolSizeBelowItsFloorOrForAPoolTheRolesDoNotOpenIsRefused(t *testing.T) {
 	t.Parallel()
-	workerShared := []string{"background index builds", "11 or more", "unset it"}
+	beside := func(words ...string) []string { return append(words, "or more", "unset it") }
 	for _, tc := range []struct {
 		kind  poolKind
 		set   roles.Set
 		floor int
 		words []string
 	}{
-		{sharedPool, roles.All, 11, workerShared},
-		{sharedPool, rolestest.Of(roles.Worker), 11, workerShared},
-		{sharedPool, rolestest.Of(roles.API), 5, nil},
+		{sharedPool, roles.All, 19, beside("the 8 of its live pages and the 6 of its background index builds", "raise it to 19")},
+		{sharedPool, rolestest.Of(roles.Worker), 11, beside("takes the 6 of its background index builds out", "raise it to 11")},
+		{sharedPool, rolestest.Of(roles.API), 13, beside("takes the 8 of its live pages out", "raise it to 13")},
+		{sharedPool, rolestest.Of(roles.Rooms), 13, beside("takes the 8 of its live pages out", "raise it to 13")},
 		{roomsPool, roles.All, 1, nil},
 		{roomAppendsPool, roles.All, 1, nil},
 		{compactionPool, roles.All, 1, nil},
@@ -728,6 +735,7 @@ func roleTestPools(p *Pool) []testPoolOpener {
 		{compactionPool, "dispatch-compaction", func() (*pgxpool.Pool, error) { return separateTestPgx(p.Compaction) }},
 		{horizonPool, "dispatch-horizon", p.Horizon},
 		{eventWakesPool, "dispatch-event-wakes", p.EventWakes},
+		{livePool, liveApplicationName, p.LivePoolForTest},
 		{outboxPool, "dispatch-outbox", unwrap(p.Outbox)},
 		{textTreesPool, "dispatch-text-trees", unwrap(p.TextTrees)},
 		{indexBuildsPool, "dispatch-background-builds", p.IndexBuilds},

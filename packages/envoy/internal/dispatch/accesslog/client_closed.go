@@ -78,7 +78,9 @@ func MarkClientEnded(ctx context.Context) {
 // caller resolved on it names no one on the line. A connection that resolves its caller again on its credential check
 // (usecases.WhileCallerResolves: the document socket and the live socket, every api.Deps.CredentialCheck)
 // does so on it: the line names the caller the request was admitted as, and a check that resolves
-// only the bearer's credential would otherwise replace the session the request named.
+// only the bearer's credential would otherwise replace the session the request named. A record that a
+// request owes every process runs on it too (connwait.KeepRecord), since the request's own bounds on a
+// wait for a pooled connection must not lose it.
 func Detached(ctx context.Context) context.Context {
 	return context.WithValue(context.WithValue(ctx, callerKey{}, (*recorder)(nil)), socketEndKey{}, nil)
 }

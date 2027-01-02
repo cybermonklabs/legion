@@ -3,8 +3,14 @@
 package checks_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -126,4 +133,108 @@ func TestReadsAtOnceAreRefusedOnlyAtTheLaterBoundWhileOneKeepsTheirConnection(t 
 			reads.requireAnswer(name, response)
 		})
 	}
+}
+
+func TestTheRefusalOfAResultsReadWaitsForNoRecordOfIt(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		commits int
+		meets   func(t *testing.T, database *store.Store, hold func()) (meet http.HandlerFunc, kept func() bool)
+	}{
+		"the give-back of a permit that it did not use": {commits: 1, meets: func(t *testing.T, database *store.Store, hold func()) (http.HandlerFunc, func() bool) {
+			before := permitsTaken(t, database)
+			return func(_ http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/access_tokens") && permitsTaken(t, database) > before {
+					hold()
+				}
+			}, func() bool { return permitsTaken(t, database) == before }
+		}},
+		"the limit that GitHub answered to another read of it": {commits: 2, meets: func(t *testing.T, database *store.Store, hold func()) (http.HandlerFunc, func() bool) {
+			var limited atomic.Bool
+			held := make(chan struct{})
+			return func(w http.ResponseWriter, r *http.Request) {
+					switch {
+					case !strings.HasSuffix(r.URL.Path, "/pulls"):
+					case limited.Swap(true):
+						<-held
+					default:
+						hold()
+						close(held)
+						w.Header().Set("X-RateLimit-Remaining", "0")
+						w.Header().Set("Retry-After", "3600")
+						w.WriteHeader(http.StatusForbidden)
+						fmt.Fprint(w, `{"message":"API rate limit exceeded"}`)
+					}
+				}, func() (recorded bool) {
+					if err := database.Pool.QueryRow(t.Context(), "select exists (select from github_rate_limits)").Scan(&recorded); err != nil {
+						t.Fatalf("read the recorded limits: %v", err)
+					}
+					return recorded
+				}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			bounded := storetest.WithConnectionWaits(t, database, connwait.DefaultBounds)
+			standIn := testserver.NewReadThroughStandIn(t, parityRepo)
+			github, meets := githubThatMeets(t, standIn.Upstream)
+			standIn.Upstream = github
+			handler, _, served := standIn.Process(t, bounded)
+			issue := testserver.IssueInRepository(t, handler, "KEPT", parityRepo, "Records of a refused read").Key
+			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", parityBeforeMergeCheck)
+			latencyResults(t, handler, issue, "k1", row.commits)
+			testserver.AwaitBackgroundWrites(t, served)
+			testserver.ForgetCommitPullReads(t, served)
+			standIn.Fake.Answers(apitest.OpenPullAt(97, issue))
+
+			held := make(chan func(), 1)
+			meet, kept := row.meets(t, database, sync.OnceFunc(func() { held <- storetest.HoldConnections(t, bounded.Pool, 0) }))
+			meets.Store(&meet)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice"))
+			release := testwait.Receive(t, "the connections that GitHub's answer found held", held)
+			requireDatabaseBusy(t)("the read while every connection is held", response)
+			if kept() {
+				t.Error("the record was made while every connection was held")
+			}
+			release()
+			testwait.Eventually(t, "the record of the refused read", kept)
+		})
+	}
+}
+
+func githubThatMeets(t *testing.T, upstream string) (string, *atomic.Pointer[http.HandlerFunc]) {
+	t.Helper()
+	target, err := url.Parse(upstream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forward := httputil.NewSingleHostReverseProxy(target)
+	forward.Transport = &http.Transport{DisableKeepAlives: true}
+	meets := new(atomic.Pointer[http.HandlerFunc])
+	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		answer := &answerBegun{ResponseWriter: w}
+		if meet := meets.Load(); meet != nil {
+			(*meet)(answer, r)
+		}
+		switch {
+		case answer.begun:
+		case strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Format(time.RFC3339))
+		default:
+			forward.ServeHTTP(w, r)
+		}
+	}}), meets
+}
+
+type answerBegun struct {
+	http.ResponseWriter
+	begun bool
+}
+
+func (a *answerBegun) WriteHeader(status int) {
+	a.begun = true
+	a.ResponseWriter.WriteHeader(status)
 }

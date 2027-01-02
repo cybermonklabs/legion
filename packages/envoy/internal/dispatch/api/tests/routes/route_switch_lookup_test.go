@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -50,7 +51,7 @@ const (
 	openNote, openVote     = "note-open", "vote-open"
 	hiddenNote, hiddenVote = "note-hidden", "vote-hidden"
 	otherNote              = "note-other"
-	storeGone              = "store-gone"
+	storeGone, storeFull   = "store-gone", "store-full"
 	lookedUpThird          = "THIRD"
 )
 
@@ -86,7 +87,7 @@ func newLookUpRigOn(t *testing.T, on *switchRig) *lookUpRig {
 	found := map[string]string{"key": "key"}
 	lookUp := func(names ...string) core.CaseChoice {
 		return core.CaseChoice{Fields: []string{"id"}, Finds: []string{"key"}, Names: names,
-			Pick: func(_ *http.Request, sent *core.CaseFields, viewer func() (model.Viewer, error)) (string, error) {
+			Pick: func(r *http.Request, sent *core.CaseFields, viewer func() (model.Viewer, error)) (string, error) {
 				rig.looked.Add(1)
 				reader, err := viewer()
 				if err != nil {
@@ -94,6 +95,11 @@ func newLookUpRigOn(t *testing.T, on *switchRig) *lookUpRig {
 				}
 				if sent.Text("id") == storeGone {
 					return "", errors.New("the store is gone")
+				}
+				if sent.Text("id") == storeFull {
+					ctx, _ := connwait.RefuseWait(r.Context(), 1)
+					_, err := rig.Database.Pool.Exec(ctx, `select 1`)
+					return "", err
 				}
 				thing, there := things[sent.Text("id")]
 				if !there || !reader.Reads(thing.project) {
@@ -287,7 +293,8 @@ func TestALookUpSeesWhatItsCallerSeesAndALimitedTokenItsProjectAlone(t *testing.
 }
 
 // A look-up that fails for no reason of the caller's is an error of the server for every caller,
-// written once, and never the refusal of what a narrow token may not do.
+// written once, and never the refusal of what a narrow token may not do. One that gets no connection
+// tells every caller to try again.
 func TestALookUpThatFailsIsAnErrorAndNoRefusal(t *testing.T) {
 	t.Parallel()
 	logged := &apitest.LogBuffer{}
@@ -301,6 +308,8 @@ func TestALookUpThatFailsIsAnErrorAndNoRefusal(t *testing.T) {
 			t.Errorf("%s: answered %d %s with %d ERROR lines after %d runs, want 500, one line and no run:\n%s",
 				by.name, answer.Code, answer.Body.String(), len(faults), rig.runs.Load(), strings.Join(faults, "\n"))
 		}
+		refused := by.send(t, "/api/v2/made-up-posts", map[string]any{"id": storeFull, "text": "Hello."}, uuid.NewString())
+		apitest.RequireTryAgain(t, by.name+" at a look-up that got no connection", refused.Result(), apicode.DatabaseBusy)
 	}
 }
 

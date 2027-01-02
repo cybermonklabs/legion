@@ -386,18 +386,30 @@ func holdHorizon(t *testing.T, database *store.Store) (release func() int64) {
 
 func TestACommittedEventComesWhileAnOlderWriteStaysOpen(t *testing.T) {
 	t.Parallel()
-	database := openRelayLog(t)
-	relay, fake, _ := newReadAheadRelay(t, newReadAheadDeps(t, database))
-	log := logCommitted(t, relay)
+	for name, full := range map[string]bool{"with connections to spare": false, "while requests hold every connection": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database := openRelayLog(t)
+			served := storetest.Reopened(t, database, func(*pgxpool.Config) {})
+			if err := served.Pool.OpenLive(); err != nil {
+				t.Fatalf("open the live pages' pool: %v", err)
+			}
+			relay, fake, _ := newReadAheadRelay(t, newReadAheadDeps(t, served))
+			log := logCommitted(t, relay)
+			if full {
+				storetest.HoldConnections(t, served.Pool, 0)
+			}
 
-	low, high, commitLow := appendOutOfOrder(t, database)
-	log.await(t, fake, database, "while an older write is open", high)
-	requireOrderedBelow(t, relay, low)
+			low, high, commitLow := appendOutOfOrder(t, database)
+			log.await(t, fake, database, "while an older write is open", high)
+			requireOrderedBelow(t, relay, low)
 
-	commitLow()
-	log.await(t, fake, database, "once the older write commits", low)
-	awaitPublished(t, fake, database, relay, high)
-	log.requireOnce(t, low, high)
+			commitLow()
+			log.await(t, fake, database, "once the older write commits", low)
+			awaitPublished(t, fake, database, relay, high)
+			log.requireOnce(t, low, high)
+		})
+	}
 }
 
 func TestACommitLargerThanAReadAheadPageComesWholeWhileTheHorizonIsHeld(t *testing.T) {

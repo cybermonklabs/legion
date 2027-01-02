@@ -507,7 +507,7 @@ func RequireLandsOnRead(t *testing.T, handler http.Handler, kind string, held js
 	t.Helper()
 	applied := ApplyLiveDelta(t, kind, held, delta)
 	want := MustEncodeLive(t, kind, FreshViewBody(t, handler, kind, applied))
-	if got, wantBody := LiveComparable(t, MustEncodeLive(t, kind, applied)), LiveComparable(t, want); !reflect.DeepEqual(got, wantBody) {
+	if got, wantBody := LiveComparable(kind, LiveDecoded(t, MustEncodeLive(t, kind, applied))), LiveComparable(kind, LiveDecoded(t, want)); !reflect.DeepEqual(got, wantBody) {
 		t.Fatalf("the delta does not land on a fresh read's body:\napplied: %v\nfresh:   %v", got, wantBody)
 	}
 	return applied
@@ -540,7 +540,7 @@ func RequireBoardTitles(t *testing.T, what string, columns json.RawMessage, titl
 func ApplyLiveDelta(t *testing.T, kind string, held json.RawMessage, delta core.DeliveryLiveDelta) json.RawMessage {
 	t.Helper()
 	applied := LiveApply(t, MustEncodeLive(t, kind, held), delta)
-	raw, err := json.Marshal(applied.Body)
+	raw, err := json.Marshal(applied)
 	if err != nil {
 		t.Fatalf("encode the applied body: %v", err)
 	}

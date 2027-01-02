@@ -592,6 +592,21 @@ func (credentialExpired) CloseCode() (int, string) {
 	return contracts.DocumentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason
 }
 
+// ErrSocketCheckUnanswered is the cause WhileCallerResolves cancels a socket's context with where a check
+// of its credential or of its project got no answer in time. The live socket then closes with 1013, on
+// which a page waits a random time before it opens the next one: a stall leaves every check without an
+// answer, and at ErrCredentialExpired's code all pages would come back at once, into it.
+var ErrSocketCheckUnanswered error = socketCheckUnanswered{}
+
+type socketCheckUnanswered struct{}
+
+func (socketCheckUnanswered) Error() string {
+	return "the check of this socket's credential got no answer in time; the page opens it again after a random wait"
+}
+
+// CloseCode is a document socket's close frame, the one of an expired credential (ErrCredentialExpired).
+func (socketCheckUnanswered) CloseCode() (int, string) { return credentialExpired{}.CloseCode() }
+
 // signInLogin is the person the request's sign-in resolves to (Identity.Login): the sign-in
 // cookie, or under DISPATCH_IDENTITY=iap the request's IAP assertion. It reads no Authorization
 // header. With no identity configured it is 500 IDENTITY_ERROR. It is the one read of a sign-in

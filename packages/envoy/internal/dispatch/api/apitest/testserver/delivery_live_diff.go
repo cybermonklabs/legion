@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -19,7 +18,7 @@ func MustEncodeLive(t *testing.T, kind string, body any) core.DeliveryLiveEncode
 	return encoded
 }
 
-func liveDecoded(t *testing.T, encoded core.DeliveryLiveEncodedForTest) map[string]any {
+func LiveDecoded(t *testing.T, encoded core.DeliveryLiveEncodedForTest) map[string]any {
 	t.Helper()
 	var body map[string]any
 	if err := json.Unmarshal(core.DeliveryLiveEncodedBodyForTest(&encoded), &body); err != nil {
@@ -28,9 +27,9 @@ func liveDecoded(t *testing.T, encoded core.DeliveryLiveEncodedForTest) map[stri
 	return body
 }
 
-func LiveApply(t *testing.T, held core.DeliveryLiveEncodedForTest, delta core.DeliveryLiveDelta) apitest.LiveApplied {
+func LiveApply(t *testing.T, held core.DeliveryLiveEncodedForTest, delta core.DeliveryLiveDelta) map[string]any {
 	t.Helper()
-	body := liveDecoded(t, held)
+	body := LiveDecoded(t, held)
 	for name, raw := range delta.Set {
 		var value any
 		if err := json.Unmarshal(raw, &value); err != nil {
@@ -38,19 +37,10 @@ func LiveApply(t *testing.T, held core.DeliveryLiveEncodedForTest, delta core.De
 		}
 		body[name] = value
 	}
-	return apitest.LiveApplied{Kind: core.DeliveryLiveEncodedKindForTest(&held), Body: body}
+	return body
 }
 
-func LiveComparable(t *testing.T, of any) map[string]any {
-	t.Helper()
-	var kind string
-	var body map[string]any
-	switch of := of.(type) {
-	case core.DeliveryLiveEncodedForTest:
-		kind, body = core.DeliveryLiveEncodedKindForTest(&of), liveDecoded(t, of)
-	case apitest.LiveApplied:
-		kind, body = of.Kind, of.Body
-	}
+func LiveComparable(kind string, body map[string]any) map[string]any {
 	classes := core.DeliveryLiveKindsForTest[kind]
 	for _, name := range core.DeliveryLiveClassesOutForTest(&classes) {
 		delete(body, name)

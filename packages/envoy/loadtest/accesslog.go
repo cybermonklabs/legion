@@ -241,6 +241,7 @@ func sharedPoolOf(logPath string, to time.Time) (connections int, err error) {
 		if connections, err = strconv.Atoi(fields["shared"]); err != nil {
 			return 0, fmt.Errorf("%s: line %d: a process's start whose shared pool %q does not read", logPath, n, fields["shared"])
 		}
+		connections -= dispatchLivePoolConnections
 		if started.Has(roles.Worker) {
 			connections -= dispatchIndexBuildConnections
 		}

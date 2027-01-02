@@ -88,7 +88,7 @@ The refusal goes out before Dispatch frees the request's `Idempotency-Key`.
 The same key can be sent again, and gets `409 IDEMPOTENCY_KEY_IN_FLIGHT` until Dispatch has had a connection to free it.
 
 The limits hold for requests on both parts of the shared pool, the request pool and the system pool, and on the pool of the event log's safe horizon.
-They do not hold for the server's own work, for a write of an approved Going row, or on the pools that only documents, calls to GitHub, room appends or health checks use.
+They do not hold for the server's own work, for a write of an approved Going row, or on the pools that only open pages, documents, calls to GitHub, room appends or health checks use.
 
 `/metrics` shows the two limits as `dispatch_db_first_connection_wait_bound_seconds` and `dispatch_db_later_connection_wait_bound_seconds`.
 [`envoy_dispatch_overload_refusals_total`](/legion/dispatch/running-dispatch/) counts each refused request.

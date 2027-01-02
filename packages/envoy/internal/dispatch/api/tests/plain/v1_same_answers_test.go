@@ -204,11 +204,6 @@ func seedV1AnswerState(t *testing.T, dsn, statePath string) {
 	}
 	world.Values = state.Bindings[0]
 	state.ControlReply, state.Largest = seedV1LargeSample(t, world)
-	for _, values := range state.Bindings[1:] {
-		for _, name := range []string{"timelineFrom", "timelineTo", "measuresFrom", "measuresTo", "pipelineAt"} {
-			values[name] = world.Values[name]
-		}
-	}
 	state.ResultIssues = world.ResultIssues
 	state.PersonalReadOnly, state.PersonalWriter = world.PersonalReadOnly, world.PersonalWriter
 	testserver.AwaitSettledDocuments(t, world.Raw)

@@ -101,6 +101,44 @@ func EndedOnRefusal(ctx context.Context) error {
 	return nil
 }
 
+type recordsBesideKey struct{}
+
+// WithRecordsBeside is ctx for a request that does not wait for its records once it is refused
+// (KeepRecord). start runs work beside the request, and reports false where the server admits no more.
+func WithRecordsBeside(ctx context.Context, start func(work func()) bool) context.Context {
+	return context.WithValue(ctx, recordsBesideKey{}, start)
+}
+
+// KeepRecord runs record, a write that ctx's request owes every process, such as that of a limit that
+// GitHub answered. Neither the request's end nor its bounds end the record's waits, so record bounds
+// itself. The request waits for it, but only until a wait of the request is refused: what is left of the
+// record then runs beside the request (WithRecordsBeside), since it would hold the refusal back. KeepRecord
+// reports whether record has ended.
+func KeepRecord(ctx context.Context, record func(ctx context.Context)) bool {
+	timing, outlasting := accesslog.TimingOf(ctx), accesslog.Detached(context.WithoutCancel(ctx))
+	start, _ := ctx.Value(recordsBesideKey{}).(func(func()) bool)
+	ended := make(chan struct{})
+	if timing == nil || start == nil || !start(func() {
+		defer close(ended)
+		record(outlasting)
+	}) {
+		record(outlasting)
+		return true
+	}
+	over := ctx.Done()
+	for RefusedBefore(ctx) == nil && EndedOnRefusal(ctx) == nil {
+		select {
+		case <-ended:
+			return true
+		case <-timing.Refusal():
+			return false
+		case <-over:
+			over = nil
+		}
+	}
+	return false
+}
+
 type apartKey struct{}
 
 // Apart is ctx for a wait that its request can go without, or for one of several reads that the
@@ -502,6 +540,16 @@ func (s *Shared) add(waiter joiner) (remove func(), open bool) {
 // package that may not import accesslog.
 func NoteOutsideCall(ctx context.Context) { accesslog.NoteOutsideCall(ctx) }
 
+type besideRequestsKey struct{}
+
+// BesideRequests is ctx for work that takes its connections where no request does. Group.DoChan joins
+// it to no read that began without this mark, whose wait is for a connection that requests use up.
+func BesideRequests(ctx context.Context) context.Context {
+	return context.WithValue(ctx, besideRequestsKey{}, true)
+}
+
+const besideRequestsPrefix = "beside requests\x00"
+
 // Group is a singleflight.Group whose calls are shared reads. The zero value is ready.
 type Group struct {
 	mu    sync.Mutex
@@ -511,9 +559,18 @@ type Group struct {
 
 // DoChan runs read once for the callers that ask for key while it runs, on ctx without its end, and
 // joins the caller of ctx to it (Shared.Join). The caller waits for answers or for the end of joined,
-// and then calls leave. The read ends early where nobody wants it any more (WhileWanted). One that calls
-// another service whose answer must be kept calls WhileWanted itself, and its done before that call.
+// and then calls leave. Callers under BesideRequests share their reads with each other alone. The read
+// ends early where nobody wants it any more (WhileWanted). One that calls another service whose answer
+// must be kept calls WhileWanted itself, and its done before that call.
 func (g *Group) DoChan(ctx context.Context, key string, read func(context.Context) (any, error)) (answers <-chan singleflight.Result, joined context.Context, leave func()) {
+	if ctx.Value(besideRequestsKey{}) != nil {
+		key = besideRequestsPrefix + key
+	}
+	return g.DoChanForAll(ctx, key, read)
+}
+
+// DoChanForAll is DoChan for work that must run once for all callers, those under BesideRequests too.
+func (g *Group) DoChanForAll(ctx context.Context, key string, read func(context.Context) (any, error)) (answers <-chan singleflight.Result, joined context.Context, leave func()) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	shared, open := g.reads[key], false

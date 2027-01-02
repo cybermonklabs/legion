@@ -36,6 +36,7 @@ type poolKind int
 
 const (
 	sharedPool poolKind = iota
+	livePool
 	healthPool
 	healthRetirement
 	registryPool
@@ -60,6 +61,7 @@ const (
 
 var poolTable = [poolKindCount]PoolRow{
 	sharedPool:                {Name: "shared", Roles: roles.All, Configurable: true, Setting: "DISPATCH_POOL_SIZE_SHARED", Default: sharedPoolSize, Floor: sharedPartFloor + systemPartFloor, Field: "pool", logKey: "shared", boundsRequests: true},
+	livePool:                  {Name: "live pages", Roles: roles.Set(roles.API | roles.Rooms), Default: LivePoolSize, Field: "live", applicationName: liveApplicationName, throughConn: true},
 	healthPool:                {Name: "health", Roles: roles.All, Default: healthPoolSize, Field: "health", applicationName: healthApplicationName},
 	healthRetirement:          {Name: "health retirement", Roles: roles.All, Default: healthRetirementAllowance},
 	registryPool:              {Name: "registry", Roles: roles.All, Default: registryPoolSize, Field: "registry", applicationName: "dispatch-registry"},
@@ -104,25 +106,39 @@ func (r PoolRow) DefaultFor(set roles.Set) int {
 }
 
 // FloorFor is the smallest size of the row's setting that a process of the roles accepts: the
-// lease pool's is the lease callers the roles declare, the shared pool's where the roles include
-// worker is its Floor above the background index builds' pool that the setting counts there
-// (indexBuildsShare), and every other row's is its Floor.
+// lease pool's is the lease callers the roles declare, the shared pool's is its Floor above the pools
+// that the setting also counts there (countedBeside), and every other row's is its Floor.
 func (r PoolRow) FloorFor(set roles.Set) int {
 	if r.Field == "leases" {
 		return LeaseCallersFor(set)
 	}
-	return r.Floor + r.indexBuildsShare(set)
+	return r.Floor + r.countedBeside(set)
 }
 
-// indexBuildsShare is the part of the row's setting that the background index builds' pool takes
-// (IndexBuildConnections): where the roles include worker, the shared pool's setting counts that
-// pool, which the process opens beside it, so its shared pool is the setting less those, set or
-// not, and the two hold together what the shared pool alone holds elsewhere.
-func (r PoolRow) indexBuildsShare(set roles.Set) int {
-	if r.Field == "pool" && set.Has(roles.Worker) {
-		return IndexBuildConnections
+var sharedBeside = [...]poolKind{livePool, indexBuildsPool}
+
+func (r PoolRow) countedBeside(set roles.Set) int {
+	beside := 0
+	if r.Field == "pool" {
+		for _, kind := range sharedBeside {
+			if row := poolTable[kind]; set&row.Roles != 0 {
+				beside += row.Default
+			}
+		}
 	}
-	return 0
+	return beside
+}
+
+// SharedBeside names the pools whose connections the shared pool's setting counts in a process of the
+// roles, with their sizes, and is empty where there are none.
+func SharedBeside(set roles.Set) string {
+	var beside []string
+	for _, kind := range sharedBeside {
+		if row := poolTable[kind]; set&row.Roles != 0 {
+			beside = append(beside, fmt.Sprintf("the %d of its %s", row.Default, row.Name))
+		}
+	}
+	return strings.Join(beside, " and ")
 }
 
 func LeaseCallersFor(set roles.Set) int {
@@ -228,8 +244,8 @@ func (s PoolSizes) Refusals(set roles.Set) []*PoolSizeError {
 		}
 		if floor := row.FloorFor(set); *size < floor {
 			reason := fmt.Sprintf("pool %s size %d is below its floor of %d", row.Name, *size, floor)
-			if share := row.indexBuildsShare(set); share != 0 {
-				reason += fmt.Sprintf(": a process whose roles include worker takes the %d connections of its background index builds out of the shared pool; raise it to %d or more, or unset it", share, floor)
+			if row.countedBeside(set) != 0 {
+				reason += fmt.Sprintf(": a process of the roles %s takes %s out of this size; raise it to %d or more, or unset it", set, SharedBeside(set), floor)
 			}
 			refused = append(refused, &PoolSizeError{row.Setting, errors.New(reason)})
 		} else if *size > math.MaxInt32 {
@@ -253,7 +269,7 @@ func (s PoolSizes) effective(set roles.Set) effectivePoolSizes {
 				size = *setting
 			}
 		}
-		sizes[kind] = size - row.indexBuildsShare(set)
+		sizes[kind] = size - row.countedBeside(set)
 	}
 	return sizes
 }

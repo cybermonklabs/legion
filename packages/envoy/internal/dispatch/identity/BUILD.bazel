@@ -53,6 +53,7 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/connwait",
         "//packages/envoy/internal/dispatch/platform/refusalform",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/peoplestore",

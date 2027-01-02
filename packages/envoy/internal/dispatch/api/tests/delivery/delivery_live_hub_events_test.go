@@ -134,7 +134,7 @@ func TestAHubThatStartsInAResetLogShowsAnEventThatWasOpen(t *testing.T) {
 			gate := storetest.NewStatementGate()
 			rig := testserver.HubOnStore(t, handler, database, deps, storetest.TracedStore(t, database, gate), testserver.NewNoonHubClock(), nil)
 
-			horizon := api.DeliveryHubServerForTest(rig.Hub).Horizon()
+			horizon := api.DeliveryHubServerForTest(rig.Hub).LiveHorizon()
 			old, err := horizon.Await(t.Context())
 			if err != nil {
 				t.Fatalf("prove the old log's horizon: %v", err)

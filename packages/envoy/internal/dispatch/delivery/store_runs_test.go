@@ -34,7 +34,7 @@ func TestListRunsStartedInIsHalfOpenAndOrderedByStart(t *testing.T) {
 		t.Fatalf("seed other repository's run: %v", err)
 	}
 
-	runs, err := listRunsStartedIn(ctx, pool, "acme/widgets", DeliveryRunKindDeploy, "", "", from, to)
+	runs, err := listRunsStartedIn(ctx, pool, "acme/widgets", DeliveryRunKindDeploy, "", from, to)
 	if err != nil {
 		t.Fatalf("listRunsStartedIn: %v", err)
 	}
@@ -69,11 +69,11 @@ func TestUpsertRunRoundTripsBranchAndEvent(t *testing.T) {
 		}
 	}
 
-	ids := func(branch, event string) []int64 {
+	ids := func(branch string) []int64 {
 		t.Helper()
-		runs, err := listRunsStartedIn(ctx, pool, "acme/widgets", DeliveryRunKindDeploy, branch, event, from, to)
+		runs, err := listRunsStartedIn(ctx, pool, "acme/widgets", DeliveryRunKindDeploy, branch, from, to)
 		if err != nil {
-			t.Fatalf("listRunsStartedIn(%q, %q): %v", branch, event, err)
+			t.Fatalf("listRunsStartedIn(%q): %v", branch, err)
 		}
 		got := make([]int64, len(runs))
 		for i, run := range runs {
@@ -82,21 +82,20 @@ func TestUpsertRunRoundTripsBranchAndEvent(t *testing.T) {
 		return got
 	}
 	for _, c := range []struct {
-		branch, event string
-		want          []int64
+		branch string
+		want   []int64
 	}{
-		{"main", "push", []int64{960}},
-		{"main", "", []int64{960, 961}},
-		{"", "", []int64{960, 961, 962}},
+		{"main", []int64{960, 961}},
+		{"", []int64{960, 961, 962}},
 	} {
-		if got := ids(c.branch, c.event); !slices.Equal(got, c.want) {
-			t.Errorf("listRunsStartedIn(%q, %q) = %v, want %v", c.branch, c.event, got, c.want)
+		if got := ids(c.branch); !slices.Equal(got, c.want) {
+			t.Errorf("listRunsStartedIn(%q) = %v, want %v", c.branch, got, c.want)
 		}
 	}
 
-	runs, err := listRunsStartedIn(ctx, pool, "acme/widgets", DeliveryRunKindDeploy, "main", "push", from, to)
-	if err != nil || len(runs) != 1 {
-		t.Fatalf("listRunsStartedIn(main, push) = %+v, %v", runs, err)
+	runs, err := listRunsStartedIn(ctx, pool, "acme/widgets", DeliveryRunKindDeploy, "main", from, to)
+	if err != nil || len(runs) != 2 {
+		t.Fatalf("listRunsStartedIn(main) = %+v, %v", runs, err)
 	}
 	if runs[0].HeadBranch == nil || *runs[0].HeadBranch != "main" || runs[0].Event == nil || *runs[0].Event != "push" {
 		t.Fatalf("run 960 read back HeadBranch, Event = %v, %v, want main, push", runs[0].HeadBranch, runs[0].Event)

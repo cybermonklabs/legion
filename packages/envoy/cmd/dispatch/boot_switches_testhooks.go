@@ -60,7 +60,7 @@ func (s bootTestSettings) afterPoolOpen(pool *store.Pool) {
 	}
 	sizes := pool.Sizes()
 	slog.Info("dispatch: pools scaled to the test connection budget", "budget", s.PoolBudget,
-		"shared", sizes.Shared, "rooms", sizes.Rooms, "document_checks", sizes.DocumentChecks, "room_appends", sizes.RoomAppends, "leases", sizes.Leases,
+		"shared", sizes.Shared, "live", sizes.Live, "rooms", sizes.Rooms, "document_checks", sizes.DocumentChecks, "room_appends", sizes.RoomAppends, "leases", sizes.Leases,
 		"outbox", sizes.Outbox, "compaction", sizes.Compaction, "text_trees", sizes.TextTrees, "horizon", sizes.Horizon)
 }
 

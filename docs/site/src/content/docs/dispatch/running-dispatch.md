@@ -1675,7 +1675,7 @@ A second server also costs connections: each server opens its own, under Postgre
 Each server opens connections up to the [pool limits](/legion/dispatch/reference/limits/) for requests,
 for the work it runs once across the servers (the one-shot boot repairs share one connection), the intakes' holds, and the keyword fill, search upkeep and embedding queue holds,
 for saving what people type in documents, for loading documents, for checking documents, for compacting documents,
-for the background fill of display trees, for the health check, for publishing notifications, for delivering messages, for the slots of its reads from GitHub's GraphQL API,
+for the background fill of display trees, for what open pages show live, for the health check, for publishing notifications, for delivering messages, for the slots of its reads from GitHub's GraphQL API,
 for reading where the event log is safe to stream from (the event horizon) and how far it has come (the event wakes), for building indexes in the background,
 and for its entry in the list of running servers,
 which it renews at the [registry heartbeat interval](/legion/dispatch/reference/limits/).
@@ -1689,7 +1689,7 @@ The [connection budgets for one server and for two servers](/legion/dispatch/ref
 Check the database's connection limit before you start the second server: a limit sized for one server, with whatever else uses that database counted in, is the thing that runs
 out.
 
-A server process that runs `all` at the default pool sizes has a ceiling of `ConnectionsPerProcess` connections, which include its `LeasePoolSize` lease connections, its `IndexBuildConnections` connections for the background index builds and its `HNSWFreezeConnections` direct work connections for the HNSW freeze; the [operating limits](/legion/dispatch/reference/limits/) page gives each value.
+A server process that runs `all` at the default pool sizes has a ceiling of `ConnectionsPerProcess` connections, which include its `LeasePoolSize` lease connections, its `LivePoolSize` connections for open pages, its `IndexBuildConnections` connections for the background index builds and its `HNSWFreezeConnections` direct work connections for the HNSW freeze; the [operating limits](/legion/dispatch/reference/limits/) page gives each value.
 The HNSW freeze runs in `worker`, and uses one lease reservation and those direct work connections.
 Those direct connections and the background index builds' pool remain unscaled even in a budgeted test process, and the lease pool's test minimum is four.
 Count serving, surge and terminating Dispatch processes together when sizing a roll, and with `DISPATCH_MIGRATE_STEP=on` the `envoy-dispatch migrate` processes beside them.
@@ -1838,7 +1838,7 @@ Where their logs show a pause most of the time and no failed read of that number
 A running build of the meaning graphs, a running step of the search index compaction and a running write-out of a keyword index do not count.
 The walk does not pause, and it goes first: while the fill works or pauses, the job looks about once a minute for a project whose counts are owed, and where it finds one the fill stops until the walk is done.
 The job table in `packages/envoy/cmd/dispatch/roles.go` says which roles start each job, and configuration can still leave a job idle: a merge window job with no repository named, or a GitHub job with no App key.
-At boot, `dispatch: roles` logs the selected roles, the setting of each configurable pool (its `DISPATCH_POOL_SIZE_*` value, or its default), the two parts of the shared pool (`shared_requests` and `shared_system`), the total `connections`, the declared `lease_callers` and the `process` ID; in a process whose roles include `worker`, the shared setting it logs includes the background index builds' six, so a setting of 16 there is a shared pool of 10.
+At boot, `dispatch: roles` logs the selected roles, the setting of each configurable pool (its `DISPATCH_POOL_SIZE_*` value, or its default), the two parts of the shared pool (`shared_requests` and `shared_system`), the total `connections`, the declared `lease_callers` and the `process` ID; the shared setting it logs includes the live pages' eight where the roles include `api` or `rooms` and the background index builds' six where they include `worker`, so a setting of 24 in a process of every role is a shared pool of 10.
 Once the registry admits the process, `dispatch: jobs` lists the jobs that started, without those its configuration leaves idle.
 The legacy CI reconcile counts as started in a process that watches the CI serving mode, also while the event-fed CI record serves and only the CI verify runs.
 
@@ -1847,12 +1847,16 @@ The recipients' catch-up runs in `api`, once before the process serves and then 
 A process counts each pool and listener once if any of its roles opens it.
 The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
 A server divides its shared pool into a request pool and a system pool.
-The request pool runs callers' statements: what an open page shows in its events and in its live views of Legion, to every full member while a project is private, and to a limited member at any time; a project's labels; an agent's stream history; the list of past searches; and the search coverage report, which reads its counts there as the tables' owner.
-It has four connections in a process whose roles include `api` or `rooms`, fewer in a shared pool of less than seven, and two in any other process.
+The request pool runs callers' statements: a project's labels; an agent's stream history; the list of past searches; and the search coverage report, which reads its counts there as the tables' owner.
+What an open page shows in its events and in its live views of Legion, to every full member while a project is private, and to a limited member at any time, runs under the same rules, on a connection of the live pages.
+The request pool has four connections in a process whose roles include `api` or `rooms`, fewer in a shared pool of less than seven, and two in any other process.
 The system pool has the rest, at least three, and runs every other statement, those of the searches too.
 Once row security is on or a person is limited, the statements of the request pool run in the database role of requests, which the row policies hold.
+In a process whose roles include `api` or `rooms`, open pages have a pool of eight connections of their own: what a live socket shows, the check of each open socket's credential, the relay of events and the passes behind the live views take their connections from it, under the rules of the request pool or the system pool, and no request does.
+So requests that hold every other connection close no open page.
 In a process whose roles include `worker`, the background index builds have a pool of six connections of their own: the owed and search index builds take their sessions and lock watches from it, and the meaning graph pass takes its one session from it, while the graph builds that the pass starts run on the system pool and leave two of its connections to all other callers.
-`DISPATCH_POOL_SIZE_SHARED` counts those six, whether it is set or left at its default: the shared pool is the size less six, so the two pools together hold the size the shared pool alone holds in any other process, and the size's floor there is 11: 5 for the shared pool and those six.
+`DISPATCH_POOL_SIZE_SHARED` counts those eight and those six, whether it is set or left at its default: the shared pool is the size less them, so neither pool adds a connection to a process.
+The size's floor is 5 for the shared pool and those eight or six: 13 with `api` or `rooms`, 11 with `worker` alone and 19 with both.
 A process whose roles leave out `worker`, such as `envoy-dispatch migrate` run with `DISPATCH_ROLES=api`, builds the search indexes on the shared pool.
 
 A server opens no request pool where the database role `dispatch_app` or `dispatch_open` is missing, may not be taken by the server's login, or can pass the row policies.
@@ -1862,7 +1866,8 @@ While row security is on or a person is limited, the server refuses to start ins
 
 | Pool or listener | Roles | Default connections | Floor | Setting | PostgreSQL `application_name` before prefixing |
 | --- | --- | ---: | ---: | --- | --- |
-| Shared, the request pool and the system pool together | Every role | 48, or 42 with `worker`, beside the background index builds' 6 | 5, or 11 with `worker` | `DISPATCH_POOL_SIZE_SHARED` | The configured name, if any |
+| Shared, the request pool and the system pool together | Every role | 48, less the live pages' 8 with `api` or `rooms` and the background index builds' 6 with `worker` | 13 with `api` or `rooms`, 11 with `worker` alone, 19 with both | `DISPATCH_POOL_SIZE_SHARED` | The configured name, if any |
+| Live pages | `api`, `rooms` | 8 | — | — | `dispatch-live` |
 | Health | Every role | 1 | — | — | `dispatch-health` |
 | Health retirement | Every role | 1 | — | — | The `dispatch-health` backend of a failed health connection, still closing beside its replacement |
 | Registry | Every role | 1 | — | — | `dispatch-registry` |

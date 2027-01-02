@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -426,11 +427,13 @@ func TestMembershipRefreshesOnceForConcurrentRequests(t *testing.T) {
 	rig.now = rig.now.Add(2 * time.Hour)
 	var wg sync.WaitGroup
 	errs := make(chan error, 16)
-	for range 16 {
-		wg.Go(func() {
-			_, err := rig.membership.Confirm(context.Background(), memberEmail)
-			errs <- err
-		})
+	for range 8 {
+		for _, caller := range []context.Context{context.Background(), connwait.BesideRequests(context.Background())} {
+			wg.Go(func() {
+				_, err := rig.membership.Confirm(caller, memberEmail)
+				errs <- err
+			})
+		}
 	}
 	testwait.Returns(t, "all concurrent Confirm calls to return", wg.Wait)
 	close(errs)
@@ -440,7 +443,7 @@ func TestMembershipRefreshesOnceForConcurrentRequests(t *testing.T) {
 		}
 	}
 	if refreshes := rig.issuer.Refreshes(); refreshes != 1 {
-		t.Fatalf("refreshes for 16 concurrent requests = %d, want 1", refreshes)
+		t.Fatalf("refreshes for 8 concurrent requests and 8 checks of open sockets = %d, want 1", refreshes)
 	}
 }
 

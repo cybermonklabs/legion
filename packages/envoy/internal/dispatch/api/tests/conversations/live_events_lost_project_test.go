@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -402,6 +403,25 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 			}
 		})
 	}
+	t.Run("found by the check while requests hold every connection", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		served := storetest.Reopened(t, database, func(*pgxpool.Config) {})
+		rig := newLostProjectRigOn(t, served, true, testserver.TestServerOptions{}, nil)
+		rig.Database = database
+		hold, _ := rig.holdRelay(t)
+		page := rig.open(t, bob)
+		page.subscribe(t, nil)
+		page.forget()
+		storetest.HoldRequestConnections(t, served.Pool)
+		hold()
+		rig.hideVault(t)
+		rig.passAccessRefresh(t)
+		page.step(t)
+		if page.ends != 1 || page.rereads != 1 {
+			t.Errorf("the subscription ended %d times and told the page %d times to read again, want once each", page.ends, page.rereads)
+		}
+	})
 	t.Run("a list written after a statement alone hid the project", func(t *testing.T) {
 		t.Parallel()
 		rig := newLostProjectRig(t, true)

@@ -658,7 +658,7 @@ func TestTheV1TenfoldModeRunsItsPartsAloneOrInTurn(t *testing.T) {
 		broken = "FAIL: 2 of 8 rules of the /api/v1 issue list fail."
 	)
 	const (
-		load       = "load at 51;"
+		load       = "load at 59;"
 		head       = "./cmd/dispatch of src/packages/envoy with testhooks"
 		both       = head + ", ./cmd/dispatch of base-tree/packages/envoy with testhooks, ./loadtest of src/packages/envoy"
 		pairs      = "part-3 at 64 locks: " + both + ";"

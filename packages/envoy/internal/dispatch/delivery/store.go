@@ -925,15 +925,15 @@ func runJobsByRun(ctx context.Context, q store.Queryer, runIDs []int64, query st
 
 const maxRunsPerWindow = 50_000
 
-func listRunsStartedIn(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time) ([]DeliveryRun, error) {
+func listRunsStartedIn(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch string, from, to time.Time) ([]DeliveryRun, error) {
 	rows, err := q.Query(ctx, `
 		select `+RunColumns+`
 		from delivery_runs
 		where repo = $1 and kind = $2 and started_at >= $3 and started_at < $4
-			and ($5 = '' or head_branch = $5) and ($6 = '' or event = $6)
+			and ($5 = '' or head_branch = $5)
 		order by started_at, run_id
-		limit $7
-	`, repo, string(kind), from, to, branch, event, maxRunsPerWindow)
+		limit $6
+	`, repo, string(kind), from, to, branch, maxRunsPerWindow)
 	if err != nil {
 		return nil, err
 	}
@@ -966,8 +966,8 @@ type RunsWithJobs struct {
 	Jobs map[int64][]DeliveryRunJob
 }
 
-func listRunsWithJobsStartedIn(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time, names []string) (RunsWithJobs, error) {
-	runs, err := listRunsStartedIn(ctx, q, repo, kind, branch, event, from, to)
+func listRunsWithJobsStartedIn(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch string, from, to time.Time, names []string) (RunsWithJobs, error) {
+	runs, err := listRunsStartedIn(ctx, q, repo, kind, branch, from, to)
 	if err != nil {
 		return RunsWithJobs{}, err
 	}

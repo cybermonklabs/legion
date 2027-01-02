@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
@@ -222,36 +223,49 @@ func (c *Client) heldGraphQL(ctx context.Context, scopes []string) (*RateLimitEr
 }
 
 func (c *Client) recordGraphQLLimit(ctx context.Context, installation string, user bool, limited *RateLimitError, secondary bool) {
-	record, cancel := c.limitRecordContext(ctx)
-	defer cancel()
+	wait := limited.Wait
 	if secondary && installation != "" {
 		limited.Scope = installation
-		c.rememberHold(installation, c.holdFor(limited.Wait, false), false)
-		if !user {
-			if limit, err := c.limits.Record(record, GraphQLScope, limited.Wait, githubrate.CauseSecondaryLimit); err != nil {
-				slog.Error("dispatch githubapp: GitHub's secondary rate limit was not recorded for the App's queries; other processes may query inside it", "scope", GraphQLScope, "wait", limited.Wait, "error", err)
-			} else {
-				c.reportHold(limit, 0)
-			}
+		c.rememberHold(installation, c.holdFor(wait, false), false)
+		struckFor := wait
+		if connwait.KeepRecord(ctx, func(ctx context.Context) { struckFor = c.strikeInstallation(ctx, installation, user, wait) }) {
+			limited.Wait = struckFor
 		}
-		struck, err := c.limits.Strike(record, installation, limited.Wait, githubrate.CauseSecondaryLimit)
-		if err != nil {
-			slog.Error("dispatch githubapp: GitHub's secondary rate limit was not recorded; other processes may ask GitHub inside it", "scope", installation, "wait", limited.Wait, "error", err)
-			return
-		}
-		c.reportHold(struck, struck.Strikes)
-		limited.Wait = max(limited.Wait, struck.Wait)
-		c.rememberHold(installation, c.holdFor(limited.Wait, true), false)
 		return
 	}
 	graphQL := graphQLScope(installation)
 	limited.Scope = graphQL
-	recorded, err := c.limits.Record(record, graphQL, limited.Wait, limitCause(secondary))
-	if err != nil {
-		slog.Error("dispatch githubapp: GitHub's GraphQL rate limit was not recorded; other processes may query inside it", "scope", graphQL, "wait", limited.Wait, "error", err)
-		return
+	connwait.KeepRecord(ctx, func(ctx context.Context) {
+		record, cancel := c.limitRecordContext(ctx)
+		defer cancel()
+		recorded, err := c.limits.Record(record, graphQL, wait, limitCause(secondary))
+		if err != nil {
+			slog.Error("dispatch githubapp: GitHub's GraphQL rate limit was not recorded; other processes may query inside it", "scope", graphQL, "wait", wait, "error", err)
+			return
+		}
+		c.reportHold(recorded, 0)
+	})
+}
+
+func (c *Client) strikeInstallation(ctx context.Context, installation string, user bool, wait time.Duration) time.Duration {
+	record, cancel := c.limitRecordContext(ctx)
+	defer cancel()
+	if !user {
+		if limit, err := c.limits.Record(record, GraphQLScope, wait, githubrate.CauseSecondaryLimit); err != nil {
+			slog.Error("dispatch githubapp: GitHub's secondary rate limit was not recorded for the App's queries; other processes may query inside it", "scope", GraphQLScope, "wait", wait, "error", err)
+		} else {
+			c.reportHold(limit, 0)
+		}
 	}
-	c.reportHold(recorded, 0)
+	struck, err := c.limits.Strike(record, installation, wait, githubrate.CauseSecondaryLimit)
+	if err != nil {
+		slog.Error("dispatch githubapp: GitHub's secondary rate limit was not recorded; other processes may ask GitHub inside it", "scope", installation, "wait", wait, "error", err)
+		return wait
+	}
+	c.reportHold(struck, struck.Strikes)
+	wait = max(wait, struck.Wait)
+	c.rememberHold(installation, c.holdFor(wait, true), false)
+	return wait
 }
 
 func (c *Client) send(ctx context.Context, scope string, graphQLScopes []string, target, token string, body []byte, limit int64, times *GraphQLTimes) ([]byte, int, http.Header, error) {

@@ -1563,6 +1563,7 @@ func TestPoolStatsReadsEachPoolsOwnCount(t *testing.T) {
 	openEveryPool(t, pool)
 	opened := map[string]*pgxpool.Pool{
 		"requests":                pool.pool,
+		"live":                    pool.live.Load(),
 		"rooms":                   pool.rooms,
 		"document-checks":         pool.documentChecks,
 		"outbox":                  pool.outbox,
@@ -1791,6 +1792,7 @@ var abortInventory = map[string]struct {
 	caller string
 }{
 	"requests":                {requestStatements, "every route's statements: Pool.Query, Exec, SendBatch, Acquire and Begin"},
+	"live":                    {requestStatements, "an open live socket's reads (api's newLiveSocket) and the checks of each open socket's credential (WhileCallerResolves), on the contexts of their upgrades' requests"},
 	"rooms":                   {requestStatements, "a whole document's load for a read or an edit (docs' PgVersioned.loadStoredWithin)"},
 	"document-checks":         {requestStatements, "a document read's stamp and stored head (docs' PgVersioned.DocumentStamp and Head), the ask texts' stamps (PgVersioned.DocumentStamps) and the rows an open document lacks (docs' readBehind)"},
 	"horizon":                 {requestStatements, "GET /auth/whoami's event head: events.Horizon.WriterFloor and Persisted on the request's context (api's EventFeedHead)"},
@@ -1866,6 +1868,7 @@ func openEveryPool(t *testing.T, pool *Pool) {
 		},
 		"outbox":       func() error { _, err := pool.Outbox(); return err },
 		"relay":        pool.OpenRelay,
+		"live":         pool.OpenLive,
 		"compaction":   func() error { _, err := pool.Compaction(); return err },
 		"horizon":      func() error { _, err := pool.Horizon(); return err },
 		"event-wakes":  func() error { _, err := pool.EventWakes(); return err },
@@ -1913,6 +1916,8 @@ func pooledByName(t *testing.T, pool *Pool, name string) *pgxpool.Pool {
 		opened = checks.pool
 	case "horizon":
 		opened, err = pool.Horizon()
+	case "live":
+		opened, err = pool.LivePoolForTest()
 	case "room-appends":
 		opened, err = pool.RoomAppends()
 	case "health":

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  When GitHub answers that it limits Dispatch, every process of Dispatch holds its next requests to GitHub back, also while Dispatch's database connections are all in use. Before, the limit could be lost then, and the other processes went on asking.
+  A request that gets no database connection in time gives back its unused place in the hourly limit on reads of a commit's pull requests. Before, the place stayed taken.
+time: 2027-01-02T09:00:00Z
+custom:
+  Issue: INFRA-7287

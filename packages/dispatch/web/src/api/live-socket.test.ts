@@ -814,7 +814,10 @@ test("a 4001 whose reopen fails reads reconnecting, shows the pill and reports a
   }
 });
 
-test("a 1012 reopens within the first attempt's spread and reports a gap to the event feed", () => {
+test.each([
+  ["a 1012, a server that restarts,", 1012],
+  ["a 1013, a server that could not answer a check,", 1013],
+])("%s reopens within the first attempt's spread and reports a gap to the feed", (_, code) => {
   jest.useFakeTimers();
   const random = spyOn(Math, "random").mockReturnValue(0.5);
   const feed = eventFeed();
@@ -824,7 +827,7 @@ test("a 1012 reopens within the first attempt's spread and reports a gap to the 
     startFeed(sockets.latest());
     expect(feed.gaps).toEqual([false]);
 
-    sockets.latest().drop(1012);
+    sockets.latest().drop(code);
     expect(live.state().state).toBe("reconnecting");
     jest.advanceTimersByTime(999);
     expect(sockets.sockets).toHaveLength(1);

@@ -247,8 +247,8 @@ func TestDispatchRefusesARolesInputThatBreaksARule(t *testing.T) {
 		{"below lease callers", `roles[1] "dispatch-worker": pool lease (DISPATCH_POOL_SIZE_LEASES) size ` + strconv.Itoa(workerLeases-1) + ` is below its floor of ` + strconv.Itoa(workerLeases), func(a *gcp.DispatchArgs) {
 			a.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Leases: pulumi.IntRef(workerLeases - 1)}
 		}},
-		{"shared below the floor without worker", `roles[0] "dispatch": pool shared (DISPATCH_POOL_SIZE_SHARED) size 4 is below its floor of 5`, func(a *gcp.DispatchArgs) {
-			a.Roles[0].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(4)}
+		{"shared below the floor without worker", `roles[0] "dispatch": pool shared (DISPATCH_POOL_SIZE_SHARED) size 12 is below its floor of 13: an entry of the roles api,rooms takes the 8 of its live pages out of this size; raise it to 13 or more`, func(a *gcp.DispatchArgs) {
+			a.Roles[0].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(12)}
 		}},
 		{"above pool maximum", `roles[1] "dispatch-worker": pool shared (DISPATCH_POOL_SIZE_SHARED) size 2147483648 exceeds the maximum of 2147483647`, func(a *gcp.DispatchArgs) {
 			a.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(math.MaxInt32 + 1)}
@@ -279,13 +279,13 @@ func TestDispatchRefusesARolesInputThatBreaksARule(t *testing.T) {
 		a.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(10)}
 		_, err := gcp.ResolveDispatch(a)
 		requireInputError(t, err, "roles")
-		for _, words := range []string{`roles[1] "dispatch-worker": pool shared (DISPATCH_POOL_SIZE_SHARED) size 10 is below its floor of 11`, "background index builds", "11 or more", "unset it"} {
+		for _, words := range []string{`roles[1] "dispatch-worker": pool shared (DISPATCH_POOL_SIZE_SHARED) size 10 is below its floor of 11`, "takes the 6 of its background index builds out of this size", "11 or more", "unset it"} {
 			require.ErrorContains(t, err, words)
 		}
 	})
-	t.Run("an entry with worker takes a shared size of 11 and one without it a shared size of 5", func(t *testing.T) {
+	t.Run("an entry with worker alone takes a shared size of 11 and one with api and rooms a shared size of 13", func(t *testing.T) {
 		a := dispatchRoleArgs()
-		a.Roles[0].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(5)}
+		a.Roles[0].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(13)}
 		a.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(11)}
 		_, err := gcp.ResolveDispatch(a)
 		require.NoError(t, err)
@@ -306,8 +306,8 @@ func TestDispatchRefusesARolesInputThatBreaksARule(t *testing.T) {
 			}),
 		}))
 		m, _, err := constructDispatch(t, inputs, true)
-		require.ErrorContains(t, err, `roles[0] "example-dispatch": pool shared (DISPATCH_POOL_SIZE_SHARED) size 0 is below its floor of 11`)
-		require.ErrorContains(t, err, "11 or more")
+		require.ErrorContains(t, err, `roles[0] "example-dispatch": pool shared (DISPATCH_POOL_SIZE_SHARED) size 0 is below its floor of 19`)
+		require.ErrorContains(t, err, "takes the 8 of its live pages and the 6 of its background index builds out of this size; raise it to 19 or more")
 		require.Empty(t, m.Types())
 	})
 	t.Run("Construct refuses a nested maxSurge below 1", func(t *testing.T) {

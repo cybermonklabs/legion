@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -50,7 +51,9 @@ func (s *Server) WriteSocketRefusal(w http.ResponseWriter, r *http.Request, err 
 // own for the pool (poolguard.ForConcurrentWorker), never the request's, which the handler may
 // hold: on the document socket it runs inside TrackTransactions (poolguard.ErrNestedAcquire). It
 // resolves on a context detached from the access-log line, which names the caller the socket was
-// admitted as (accesslog.Detached).
+// admitted as (accesslog.Detached). It reads on the live pages' pool and joins no identity read that a
+// request began (store.OnLivePool), so requests that hold every connection of theirs close no open
+// socket. It shares one thing with requests, the renewal of a sign-in (identity.Membership.Confirm).
 //
 // The check is apart from the live socket's ping, which it sends every defaultStreamHeartbeat,
 // fifteen seconds, so a check each second (defaultCredentialCheck) costs the page no frame. It
@@ -67,7 +70,7 @@ func (s *Server) WriteSocketRefusal(w http.ResponseWriter, r *http.Request, err 
 //
 // A check, and a project read, that has not answered within socketCheckBound on the real clock
 // closes the socket for a reopen (errCheckPastBound), whatever it waits on: a joined identity
-// read, an identity issuer, the broker, the pool. The bound is on the real clock, not the
+// read, an identity issuer, the broker, the live pages' pool. The bound is on the real clock, not the
 // server's, as the identity cache's own read bound is, so a test that moves a fake for the checks
 // fires no bound (DefaultSocketCheckBound says why three seconds). A check whose identity reads
 // both answered too late to hand on (identity.ErrStaleAnswer) closes the socket for a reopen too.
@@ -98,7 +101,12 @@ func (s *Server) WriteSocketRefusal(w http.ResponseWriter, r *http.Request, err 
 // no longer verify (a key IAP withdrew) or whose person is no longer admitted.
 //
 // A broker-issued token's check that reaches its own deadline or cannot reach the broker closes
-// its socket for a reopen in the same way; the reopened upgrade asks the broker afresh.
+// its socket for a reopen too; the reopened upgrade asks the broker afresh.
+//
+// Where a check had no answer, the live socket closes with 1013 (core.ErrSocketCheckUnanswered) and not
+// with 4001: the page then waits a random time of up to two seconds, which grows while new sockets fail,
+// so a stall that leaves every check unanswered does not bring every page back at once. The document
+// socket closes as for an expired assertion.
 //
 // No check of a socket is armed before its upgrade has resolved its caller, a broker-issued
 // token's verification included: a check armed at the request's arrival would join the read the
@@ -143,17 +151,19 @@ func (s *Server) WhileCallerResolves(stillResolves, readsRoom func(*http.Request
 		ctx, closeConnection := context.WithCancelCause(r.Context())
 		defer closeConnection(nil)
 		end := &apiaccess.SocketCheckEnd{}
-		check := r.WithContext(WithHeldCaller(poolguard.ForConcurrentWorker(accesslog.EndsWithItsClient(accesslog.Detached(ctx))), nil))
+		check := r.WithContext(store.OnLivePool(WithHeldCaller(poolguard.ForConcurrentWorker(accesslog.EndsWithItsClient(accesslog.Detached(ctx))), nil)))
 		closeFor := func(err error) {
 			// Only a close the loop decides is held: a check the client's own close cut answers
 			// as one with no answer in time would, which is no answer to give that client.
 			if ctx.Err() == nil {
 				end.Hold(err)
 			}
-			if errors.Is(err, identity.ErrCredentialExpired) || errors.Is(err, apiaccess.ErrCheckPastBound) ||
-				errors.Is(err, identity.ErrStaleAnswer) || errors.Is(err, ciphertoken.ErrBrokerUnreachable) {
+			switch {
+			case errors.Is(err, identity.ErrCredentialExpired):
 				closeConnection(core.ErrCredentialExpired)
-			} else {
+			case errors.Is(err, apiaccess.ErrCheckPastBound), errors.Is(err, identity.ErrStaleAnswer), errors.Is(err, ciphertoken.ErrBrokerUnreachable):
+				closeConnection(core.ErrSocketCheckUnanswered)
+			default:
 				closeConnection(nil)
 			}
 		}

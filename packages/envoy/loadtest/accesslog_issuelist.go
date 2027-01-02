@@ -44,7 +44,8 @@ const (
 )
 
 const (
-	dispatchSharedPool            = 42
+	dispatchSharedPool            = 34
+	dispatchLivePoolConnections   = 8
 	dispatchIndexBuildConnections = 6
 )
 

@@ -282,10 +282,11 @@
 #                 part 3 at 30,000 issues, part 2, and part 3 at ten times the data.
 #                 Part 1, at ISSUE_LIST_SIDE's commit in load's Job shape: v2-tenfold's seed, whose
 #                 template seed-finish vacuums and analyzes, DISPATCH_POOL_SIZE_SHARED set to
-#                 51 (six of them the background index builds'), and load's step with routes-INFRA-7548-v1-tenfold.txt, its rows taken
-#                 in turn, load's sessions, writes and warm-up and a 30-minute window, in whose last
-#                 5 minutes four readers more take the largest project's list at 1 MB a second each.
-#                 The load client reads each body to its last byte and counts its issues. After the
+#                 59 (eight of them the live pages' and six the background index builds'), and load's
+#                 step with routes-INFRA-7548-v1-tenfold.txt, its rows taken in turn, load's
+#                 sessions, writes and warm-up and a 30-minute window, in whose last 5 minutes four
+#                 readers more take the largest project's list at 1 MB a second each. The load client
+#                 reads each body to its last byte and counts its issues. After the
 #                 step psql counts each form's issues by SQL
 #                 (routes-INFRA-7548-v1-tenfold.counts.sql, v1_counts), on the seeded template and on
 #                 the step's database, which must agree, and the run fails (4) where a check of a
@@ -1852,7 +1853,7 @@ load_setup() {
 
 
 
-v1_pool=51
+v1_pool=59
 step_set_aside=""
 keep_step() {
   local lost=0
@@ -3837,7 +3838,7 @@ run_v1_load() {
   logged report "$lt/stack.sh" loadgen accesslog "${judge[@]}" || verdict=$?
   {
     report_head "c-v1-tenfold's load," " ($from to $to)"
-    printf "Dispatch's shared pool: DISPATCH_POOL_SIZE_SHARED is %s, less the background index builds' six connections. The seeded template every reset clones: %s issues in its statistics.\n\n" "$v1_pool" "$analyzed"
+    printf "Dispatch's shared pool: DISPATCH_POOL_SIZE_SHARED is %s, less the live pages' eight connections and the background index builds' six. The seeded template every reset clones: %s issues in its statistics.\n\n" "$v1_pool" "$analyzed"
     printf 'The container at the start of the step: %s\nat its end: %s\n\n' "$(cat "$out/cgroup-start.txt")" "$(cat "$out/cgroup-end.txt")"
     [ -z "$step_set_aside" ] || printf '%s\n\nThe rows below judge the answers of the base, which is the control. They prove nothing of the load it was given.\n\n' "$step_set_aside"
     # shellcheck disable=SC2016 # Markdown's code span, not a command substitution

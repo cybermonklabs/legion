@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 
 	"github.com/jackc/pgx/v5"
@@ -198,6 +199,21 @@ func (c *JudgedConn) Exec(ctx context.Context, sql string, args ...any) (pgconn.
 	tag, err := c.conn.Exec(ctx, sql, args...)
 	attempt.refused(err, AtStatement)
 	return tag, err
+}
+
+// SendBatch sends batch, which Pool.SendBatch would take, as QueryRow does. c sends nothing more until the
+// results are closed.
+func (c *JudgedConn) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	if c.sending {
+		return pgx.FailedBatchResults(batch, &RefusedMethodError{Method: "a call on a JudgedConn from an argument that it is sending"})
+	}
+	if err := errors.Join(refuseBareBatch(batch), refuseTextSettings(c.conn.Conn()), refuseBatchMode(c.conn.Conn(), batch)); err != nil {
+		return pgx.FailedBatchResults(batch, err)
+	}
+	c.sending = true
+	defer func() { c.sending = false }()
+	attempt := AttemptFrom(ctx)
+	return attempt.results(c.conn.SendBatch(ctx, attempt.bareBatch(batch)))
 }
 
 // Release gives the connection back. An argument that calls it while pgx encodes that argument for a send

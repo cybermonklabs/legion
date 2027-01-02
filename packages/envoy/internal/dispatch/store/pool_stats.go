@@ -1,11 +1,32 @@
 package store
 
 import (
+	"context"
+	"slices"
+	"time"
+
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Stat reports the pool's current connection counts.
 func (p *Pool) Stat() *pgxpool.Stat { return p.pool.Stat() }
+
+// StatFor reports the current connection counts of the pool that a statement sent under ctx runs on.
+func (p *Pool) StatFor(ctx context.Context) *pgxpool.Stat { return p.pgxFor(ctx).Stat() }
+
+// AcquireDuration is how long every acquire so far took on the pools that statements sent to pools under
+// ctx run on, each of them counted once.
+func AcquireDuration(ctx context.Context, pools ...*Pool) time.Duration {
+	var total time.Duration
+	counted := make([]*pgxpool.Pool, 0, len(pools))
+	for _, pool := range pools {
+		if runs := pool.pgxFor(ctx); !slices.Contains(counted, runs) {
+			counted = append(counted, runs)
+			total += runs.Stat().AcquireDuration()
+		}
+	}
+	return total
+}
 
 // PoolStats is one open pool's connection counts and the cancels of its statements. Cancels is nil
 // until the pool has opened a connection, and on a pool that keeps pgx's close
@@ -27,12 +48,13 @@ func (p *Pool) Stats() []PoolStats {
 		configured string
 		pool       *pgxpool.Pool
 	}
-	entries := make([]entry, 0, 17)
+	entries := make([]entry, 0, 18)
 	for _, request := range p.requests {
 		entries = append(entries, entry{"request-role", requestPoolName, request.pool})
 	}
 	entries = append(entries, []entry{
 		{"requests", poolTable[sharedPool].Name, p.pool},
+		{"live", poolTable[livePool].Name, p.live.Load()},
 		{"rooms", poolTable[roomsPool].Name, p.rooms},
 		{"document-checks", poolTable[documentChecksPool].Name, p.documentChecks},
 		{"room-appends", poolTable[roomAppendsPool].Name, p.roomAppends},
@@ -60,7 +82,7 @@ func (p *Pool) Stats() []PoolStats {
 	return stats
 }
 
-// ConnectionUse is how many connections of the shared, document-rooms, document-checks and
+// ConnectionUse is how many connections of the shared, live pages', document-rooms, document-checks and
 // room-appends pools are in use, and how many those pools have taken back since they opened, whether returned or
 // discarded. The health probe's pool is left out: it is how a caller asks whether the database
 // answers.
@@ -69,10 +91,10 @@ type ConnectionUse struct {
 	Returned int64
 }
 
-// Use reports connection use across this pool, its request pools and document pools.
+// Use reports connection use across this pool, its request pools, the live pages' pool and the document pools.
 func (p *Pool) Use() ConnectionUse {
 	p.mu.Lock()
-	pools := []*pgxpool.Pool{p.pool, p.rooms, p.documentChecks, p.roomAppends}
+	pools := []*pgxpool.Pool{p.pool, p.live.Load(), p.rooms, p.documentChecks, p.roomAppends}
 	for _, request := range p.requests {
 		pools = append(pools, request.pool)
 	}

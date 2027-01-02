@@ -28,7 +28,7 @@ import {
   type StartBudget,
 } from "./read-purpose";
 
-/** Whether a query is owned by a live socket subscription (a delivery view) rather than refreshed
+/** Whether a query is owned by a live socket subscription (a Legion view) rather than refreshed
  *  by events. */
 export function isLiveQuery(query: Pick<Query, "meta">): boolean {
   return query.meta?.live === true;

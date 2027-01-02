@@ -1158,7 +1158,8 @@ func refuseDispatchMeaningSlotConnections(s dispatchSettings) error {
 			size = *override
 		}
 	}
-	size -= shared.indexBuildsShare(mask)
+	beside, _ := shared.countedBeside(mask)
+	size -= beside
 	size -= min(dispatchRequestPoolConnections, size-dispatchSystemPoolFloor)
 	if *s.meaningSlots > size/dispatchMeaningSlotConnections {
 		return core.InputErrorf("meaningSlots", "meaningSlots %d is too many for the %d connections of the system pool, which pool %s (%s) leaves beside the request pool where api runs: the holder of a slot can have %d at once",

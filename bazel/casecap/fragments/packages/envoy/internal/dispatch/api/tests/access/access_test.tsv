@@ -69,7 +69,6 @@
 ["TestAServiceOnlyBrokerTokenWithNoProofIsRefused"]	300
 ["TestAServiceTokenIssuerOutageAndASignInOutageEachAnswerTheirOwnCode"]	300
 ["TestASocketCheckJoinedToARateLimitedRequestGetsTheBrokersAnswer"]	300
-["TestASocketCheckPastItsBoundClosesTheSocketForAReopen"]	300
 ["TestASocketUpgradeIsTimedOnceAndItsChecksAreNot"]	300
 ["TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs"]	300
 ["TestATokenFromItsExpiryOnGets401TokenExpired"]	300

@@ -261,14 +261,19 @@ func TestAPoolSizeIsRefusedOnlyBelowItsFloorForTheProcesssRoles(t *testing.T) {
 	refusedWith(t, map[string]string{"DISPATCH_ROLES": "api", "DISPATCH_POOL_SIZE_LEASES": "3"},
 		"DISPATCH_POOL_SIZE_LEASES: pool is outside the process's roles: pool lease has no caller for roles api")
 
-	for _, env := range []map[string]string{
-		{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_SHARED": "10"},
-		{"DISPATCH_POOL_SIZE_SHARED": "10"},
+	for set, row := range map[string]struct {
+		floor  int
+		beside string
+	}{
+		"worker":    {11, "the 6 of its background index builds"},
+		"api,rooms": {13, "the 8 of its live pages"},
+		"all":       {19, "the 8 of its live pages and the 6 of its background index builds"},
 	} {
-		for _, words := range []string{"DISPATCH_POOL_SIZE_SHARED: pool shared size 10 is below its floor of 11", "background index builds", "11 or more", "unset it"} {
-			refusedWith(t, env, words)
+		sized := func(size int) map[string]string {
+			return map[string]string{"DISPATCH_ROLES": set, "DISPATCH_POOL_SIZE_SHARED": strconv.Itoa(size)}
 		}
+		refusedWith(t, sized(row.floor-1), fmt.Sprintf("DISPATCH_POOL_SIZE_SHARED: pool shared size %d is below its floor of %d: a process of the roles %s takes %s out of this size; raise it to %[2]d or more, or unset it",
+			row.floor-1, row.floor, set, row.beside))
+		resolveWith(t, sized(row.floor))
 	}
-	resolveWith(t, map[string]string{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_SHARED": "11"})
-	resolveWith(t, map[string]string{"DISPATCH_ROLES": "api,rooms", "DISPATCH_POOL_SIZE_SHARED": "5"})
 }

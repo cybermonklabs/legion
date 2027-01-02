@@ -67,6 +67,7 @@ The log takes the pool's name from `store.PoolTable`, or `request` for the reque
 | --- | --- |
 | `request` | `request-role` |
 | `shared` | `requests` |
+| `live pages` | `live` |
 | `lease` | `leases` |
 | `listener` | `listen` |
 | `delivery relay` | `relay` |

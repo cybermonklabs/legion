@@ -385,7 +385,7 @@ const (
 )
 
 func (h *DeliveryHub) startLocked() *hubGeneration {
-	ctx, stop := context.WithCancel(h.Lifetime)
+	ctx, stop := context.WithCancel(store.OnLivePool(h.Lifetime))
 	g := &hubGeneration{
 		ctx: ctx, stop: stop,
 		ready:    make(chan struct{}),
@@ -432,8 +432,4 @@ func (h *DeliveryHub) dirtyAll(g *hubGeneration, mark string) {
 
 func LiveRefusal(sub string, code apicode.Code, message string) dispatchwire.LiveError {
 	return apirefusal.LiveError(sub, code, message)
-}
-
-func EqualStringPointers(a, b *string) bool {
-	return (a == nil) == (b == nil) && (a == nil || *a == *b)
 }

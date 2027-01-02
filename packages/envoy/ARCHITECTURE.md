@@ -2271,7 +2271,7 @@ The six share one module, which pins their dependency versions, and one image; t
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
 - Row-level security on `issues` is enabled without `FORCE`, with two all-command policies: the role `dispatch_app` reads and writes only projects named by `dispatch_viewer_projects()`, and every other database login keeps its access through `not (select dispatch_request_role())`.
-  The events view and the two Legion views of a live socket read content on a server's request pool for a reader who does not see every row.
+  The events view and the two Legion views of a live socket read content on a server's request pool for a reader who does not see every row, on connections of the live pages' pool.
   What decides about a row, and what all views share, stays with the owner.
   The document socket reads all as the owner, because all sockets of a document share its text.
   A route whose declaration sets `OnRequestPool` reads and writes there for each of its callers.
@@ -2635,19 +2635,30 @@ The six share one module, which pins their dependency versions, and one image; t
   A server drops a message there that has no seal.
   On the other channels it also takes the message that the build before sends, which can hold a key.
 
-- A process's live event readers and relay share one safe horizon and one set of observation marks, so they can reuse proof that earlier event writers have ended.
+- Open pages read on connections of their own: a live socket, the check of an open socket's credential, the relay of events and the passes behind the live views take them from the live pages' pool (`store.OnLivePool`), where no statement of a request runs.
+  A read that several pages share, such as who may be kept from a row, starts from the server's lifetime and not from a page, so it takes that mark itself: without it, every open page waits behind the requests.
+  So requests that hold every other connection close no open page and hold back no event.
+  The server puts the mark on the context of that work and not on single statements, so what a live view calls reads there too, and a viewer's statement keeps its role and its settings there.
+  Live work joins no read that a request began (`connwait.BesideRequests`), because that read waits for a connection that requests use up.
+  The renewal of a login is the exception, since an issuer may take a refresh token only once.
+  The setting of the shared pool's size counts this pool, so it adds no connection to a process.
+
+- A socket whose check gets no answer closes with 1013, after which the page waits a random time before it opens the next one, and never with 4001, on which it opens the next one at once: a server that cannot answer a check could not answer every page's new socket either.
+
+- The safe horizon that requests read and the one that live pages read are two (`Horizon`, `LiveHorizon`), each on a pool of its own, because a reader waits for the observation that is under way, and that one waits for a connection of whoever began it.
+  The live event readers and the relay share the live one, and both horizons share one set of observation marks, so the readers of each can reuse proof that earlier event writers have ended.
+  The observer asks each of them every five seconds in a loop of its own, so a request that meets an older event write still answers up to what was final a moment ago, and a full pool of one does not stop the other.
   The API supplies that shared state to the relay in `internal/dispatch/events`.
-  A separate horizon or set of marks would repeat observations and break that reuse.
   The API depends on `events`, while the relay depends on caller-supplied operations rather than API types, so event transport does not own HTTP policy or server lifecycle.
 
 - The relay has a second feed for a reader that needs to know that an event committed and needs no order, such as a live list: `SubscribeCommitted` hands on each event as it commits, while the ordered feed waits for the safe horizon.
   Only while such a reader subscribes, the relay reads above the horizon at each wake, of which `events.LogWaker` gives four a second while a write holds the horizon back, and again when the limit of 10,000 below had cut a read short and the ordered feed has since made room.
-  These statements run beside the ordered feed's own, and one starts only while the shared pool has another free connection.
+  These statements run beside the ordered feed's own, and one starts only while the live pages' pool has another free connection.
   One that fails, or has no answer in 500 ms, is sent again after a wait of 10 to 250 ms.
   A late one stays in PostgreSQL until its cancel arrives, so that wait begins only once the driver has ended it and cleaned its connection up (`readEventsAhead`), and one read ahead runs at a time.
   The driver tries that for at most 15 s, and not at all where the connection itself broke.
   A statement that no cancel reached then runs on, to its role's `statement_timeout` at most, and the next one can run beside it.
-  A request that takes the other free connection in the same moment can make the ordered feed wait for the read ahead's connection, for the 500 ms and that cleanup.
+  A live read that takes the other free connection in the same moment can make the ordered feed wait for the read ahead's connection, for the 500 ms and that cleanup.
   The ordered feed later hands on what the read ahead did not, so each event comes at most once.
   The relay remembers at most 10,000 events that it handed on ahead, open gaps included, and at most 1,000 of these gaps.
   While a write stays open past one of these limits, the events beyond it come with the ordered feed.
@@ -3435,6 +3446,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The refusal has an error type of its own that wraps no context error, since code that finds one takes it for a client that left or for a limit of its own, and keeps, hides or repeats what it should pass on.
   Once a wait of a request is refused, each later wait of it is refused at once, so the request stores nothing that it did not check.
   That holds after its refusal is written too, since each wait before the handler returns would hold the refusal back: what must still be done then, such as the release of the request's key, runs beside the request on `Server.Detached`.
+  A record that the request owes every process, such as that of a limit that GitHub answered, has a time of its own, and the request waits for it only until a wait of the request is refused (`connwait.KeepRecord`).
   Many reads of a request only log their failure and leave out what they could not read, which would hide a part of an answer or say that something is missing.
   So `requestkit.AnswerRefusedWait` sends the refusal in the place of any other answer that a route begins after a refused wait.
   It stands around all the layers of a route.

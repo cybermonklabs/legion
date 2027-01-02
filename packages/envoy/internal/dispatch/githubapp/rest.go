@@ -867,19 +867,22 @@ func (c *Client) recordRESTLimit(ctx context.Context, scope string, limited *Rat
 		return
 	}
 	c.rememberHold(scope, c.holdFor(limited.Wait, false), primary)
-	record, cancel := c.limitRecordContext(ctx)
-	defer cancel()
 	write := c.limits.Record
 	if primary {
 		write = c.limits.RecordRESTPrimary
 	}
-	recorded, err := write(record, scope, limited.Wait, limitCause(!primary))
-	if err != nil {
-		slog.Error("dispatch githubapp: GitHub's rate limit was not recorded; other processes may ask GitHub inside it", "scope", scope, "wait", limited.Wait, "error", err)
-		return
-	}
-	c.rememberHold(scope, c.holdFor(max(limited.Wait, recorded.Wait), true), recorded.RESTOnly)
-	c.reportHold(recorded, 0)
+	wait := limited.Wait
+	connwait.KeepRecord(ctx, func(ctx context.Context) {
+		record, cancel := c.limitRecordContext(ctx)
+		defer cancel()
+		recorded, err := write(record, scope, wait, limitCause(!primary))
+		if err != nil {
+			slog.Error("dispatch githubapp: GitHub's rate limit was not recorded; other processes may ask GitHub inside it", "scope", scope, "wait", wait, "error", err)
+			return
+		}
+		c.rememberHold(scope, c.holdFor(max(wait, recorded.Wait), true), recorded.RESTOnly)
+		c.reportHold(recorded, 0)
+	})
 }
 
 func (c *Client) newRESTRequest(ctx context.Context, method, target, token string, options restOptions, body []byte) (*restCall, error) {

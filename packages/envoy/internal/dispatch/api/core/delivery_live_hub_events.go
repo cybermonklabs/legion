@@ -42,7 +42,7 @@ func (h *DeliveryHub) seedEvents(g *hubGeneration) bool {
 }
 
 func (h *DeliveryHub) eventLogStart(ctx context.Context) (hubEventLog, error) {
-	pool, horizon := h.Server.Deps.Store.Pool, h.Server.Horizon()
+	pool, horizon := h.Server.Deps.Store.Pool, h.Server.LiveHorizon()
 	var log hubEventLog
 	began, err := events.EventLogIdentity(ctx, pool)
 	if err != nil {
@@ -88,7 +88,7 @@ func (h *DeliveryHub) readEvents(g *hubGeneration) {
 }
 
 func (h *DeliveryHub) takeEvents(g *hubGeneration) error {
-	ctx, horizon := g.readContext(), h.Server.Horizon()
+	ctx, horizon := g.readContext(), h.Server.LiveHorizon()
 	for {
 		safe := horizon.Proven()
 		page, err := h.eventPage(ctx, &g.log)
@@ -126,7 +126,7 @@ func (h *DeliveryHub) takeEvents(g *hubGeneration) error {
 func (h *DeliveryHub) restartEvents(g *hubGeneration) {
 	newest, _ := g.log.taken.Newest()
 	slog.Warn("dispatch: the event log was reset; the delivery live hub forgot its horizon and reads every view again", "newest_taken", newest)
-	h.Server.Horizon().Reset()
+	h.Server.LiveHorizon().Reset()
 	if !h.untilSeeded(g) {
 		return
 	}

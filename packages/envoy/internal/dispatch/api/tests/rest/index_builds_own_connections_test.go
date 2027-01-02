@@ -75,7 +75,7 @@ func TestTheOverdueCheckReadsWhileEachBackgroundBuildRuns(t *testing.T) {
 			_, database := owingStores(t, map[string]string{
 				"29991231000001_t.up.sql":   "create table t (k integer); insert into t select generate_series(1, 10)",
 				"29991231000002_t_k.up.sql": markedIndexBuild("t_k", "t (k)"),
-			}, store.WithPoolSizes(store.PoolSizes{Shared: new(row.shared + store.IndexBuildConnections)}))
+			}, store.WithPoolSizes(store.PoolSizes{Shared: new(row.shared + store.LivePoolSize + store.IndexBuildConnections)}))
 			since := owedHoursAgo(t, database, 29991231000002, 7)
 			table := row.setUp(t, database)
 			ctx := testwait.Context(t)

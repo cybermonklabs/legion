@@ -6,9 +6,8 @@ import (
 )
 
 // DeliveryLiveView is one view a page shows of what Dispatch recorded of Legion. A legion view names
-// its Project and nothing else, since the board has no window; and a legion_issue view names its
-// Issue and nothing else, which is all GET /api/v2/issues/{key}?include=legion reads
-// for it.
+// its Project and nothing else; and a legion_issue view names its Issue and nothing else, which is
+// all GET /api/v2/issues/{key}?include=legion reads for it.
 type DeliveryLiveView struct {
 	Kind    string          `json:"kind"`
 	Project *string         `json:"project,omitempty"`
@@ -31,7 +30,7 @@ type DeliveryLiveRevChanges struct {
 	Fields map[string]string `json:"fields,omitempty"`
 }
 
-// LiveView is one view a subscription follows: a delivery view, by DeliveryLiveView's fields; the
+// LiveView is one view a subscription follows: a Legion view, by DeliveryLiveView's fields; the
 // events view, by its kind alone; or an agent view, which names the session it watches.
 type LiveView struct {
 	DeliveryLiveView
@@ -40,7 +39,7 @@ type LiveView struct {
 
 // LiveSubscribe starts the subscription Sub names, following View, in place of any the socket
 // already holds under Sub, of whatever kind. Resume, from a reconnecting page, is its view's kind's:
-// a DeliveryLiveResume for a delivery view, an EventsLiveResume for the events view, and none for
+// a DeliveryLiveResume for a Legion view, an EventsLiveResume for the events view, and none for
 // an agent view. It stays raw until the socket has read the view's kind, and is then decoded as
 // that kind's alone, so a resume of another kind's shape is refused.
 type LiveSubscribe struct {
@@ -50,7 +49,7 @@ type LiveSubscribe struct {
 	Resume json.RawMessage `json:"resume,omitempty"`
 }
 
-// DeliveryLiveResume is the revisions that a reconnecting page holds: a delivery view's resume, from
+// DeliveryLiveResume is the revisions that a reconnecting page holds: a Legion view's resume, from
 // which Dispatch answers the delta. Dispatch does not read Seq.
 type DeliveryLiveResume struct {
 	Seq  string           `json:"seq"`

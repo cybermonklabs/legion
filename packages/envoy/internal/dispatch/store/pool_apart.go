@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -249,8 +250,6 @@ func (p *Pool) OpenRelay() error {
 	return nil
 }
 
-type relayPoolKey struct{}
-
 // OnRelayPool marks ctx so that every statement this pool sends under it runs on the delivery
 // relay's pool (relayPoolSize) rather than on the shared pool: a read, a connection it hands out
 // (Acquire, AcquireFunc), a copy, a batch, and a transaction that Begin or BeginTx opens with
@@ -264,21 +263,25 @@ type relayPoolKey struct{}
 //
 // A pool with no relay pool open ignores the mark and sends the statement on the shared pool, as
 // a Pool that NewPool wrapped around another pool does - the Outbox and TextTrees views, which
-// nothing opens a relay pool on - and as this pool does before the boot opens one. So does a
-// read-only transaction a decorator opens with Conn.BeginRead.
+// nothing opens a relay pool on - and as this pool does before the boot opens one.
 func OnRelayPool(ctx context.Context) context.Context {
-	return context.WithValue(ctx, relayPoolKey{}, true)
+	return context.WithValue(ctx, poolMarkKey{}, relayPool)
 }
 
-// pgxFor is the pgx pool a statement sent under ctx runs on: the delivery relay's where ctx
-// carries the relay mark and this pool has one open, and the shared pool otherwise.
+type poolMarkKey struct{}
+
+// pgxFor is the pgx pool a statement sent under ctx runs on: the one that the innermost of OnRelayPool
+// and OnLivePool names, where this pool has it open, and the shared pool otherwise. A request pool has
+// the live pages' pool of its system pool, and no relay's.
 func (p *Pool) pgxFor(ctx context.Context) *pgxpool.Pool {
-	if marked, _ := ctx.Value(relayPoolKey{}).(bool); marked {
-		if relay := p.relay.Load(); relay != nil {
-			return relay
-		}
+	var marked *pgxpool.Pool
+	switch ctx.Value(poolMarkKey{}) {
+	case relayPool:
+		marked = p.relay.Load()
+	case livePool:
+		marked = p.livePgx()
 	}
-	return p.pool
+	return cmp.Or(marked, p.pool)
 }
 
 // compactionPoolSize bounds the pool a document's compaction reads and writes through. A
@@ -355,24 +358,25 @@ func (p *Pool) TextTrees() (*Pool, error) {
 	return wrapped, nil
 }
 
-// horizonPoolSize bounds the pool the event log's safe horizon (events.Horizon) works through. The
-// server keeps one Horizon on it, whose concurrent callers share the one observation in flight, so one
-// connection serves the observations, but for one its callers passed over once its statements ran
-// past the Horizon's bound: that one holds its connection until it ends, the one started in its
-// place takes the other, and a third observation or a mark waits for a connection on its
-// caller's context. The other statements the Horizon runs share both connections with it: the
-// stall diagnosis and the write of the proven horizon (event_horizon), which run once the callers
-// that joined an observation have their answer (the write before the caller that started it has
-// its own), and the reads every GET /auth/whoami and the relay's first start make (a mark, the
-// oldest transaction that can write the event log, the persisted horizon), each one statement.
+// horizonPoolSize bounds the pool the event log's safe horizon (events.Horizon) works through for
+// the requests and the worker's passes. The server keeps one Horizon on it, whose concurrent
+// callers share the one observation in flight, so one connection serves the observations, but for
+// one its callers passed over once its statements ran past the Horizon's bound: that one holds its
+// connection until it ends, the one started in its place takes the other, and a third observation
+// or a mark waits for a connection on its caller's context. The other statements the Horizon runs
+// share both connections with it: the stall diagnosis and the write of the proven horizon
+// (event_horizon), which run once the callers that joined an observation have their answer (the
+// write before the caller that started it has its own), and the reads every GET /auth/whoami makes
+// (a mark, the oldest transaction that can write the event log, the persisted horizon), each one
+// statement.
 const horizonPoolSize = 2
 
 // Horizon is the pool the event log's safe horizon (events.Horizon) takes its observations, its
-// marks and the reads beside them, its stall diagnosis and its persist write through. The event
-// stream relay and a references read since a cursor read the event log only up to what an
-// observation has proven safe. Under load the API's requests queue for the shared pool's
-// connections, and an observation queued behind them holds back the live stream and the other
-// readers that read up to the safe horizon; on a pool of its own it waits for none of them, and
+// marks and the reads beside them, its stall diagnosis and its persist write through, but for the
+// Horizon of the live pages, which works through theirs (Live). A references read since a cursor reads
+// the event log only up to what an observation has proven safe. Under load the API's requests queue for
+// the shared pool's connections, and an observation queued behind them holds back the readers that read
+// up to the safe horizon; on a pool of its own it waits for none of them, and
 // holds no connection a request could use. Like the rooms pool it is outside the nested-acquire
 // guard, because a separate pool cannot close the cycle the guard prevents: none of those statements
 // (each one batch or one row) asks for a second connection while it holds one.

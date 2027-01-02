@@ -75,8 +75,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"exists within the parent-link limit, resolved_priority is null and the read succeeds. An absent "+
 		"resolved_priority tells the Legion daemon that Dispatch does not resolve priorities. Consumers use "+
 		"resolved_priority to show, filter, sort, and count by priority. These include issue filtering, Inbox "+
-		"rows and Mark all read, open ask sorting, the Legion board, the architecture tree, and delivery "+
-		"views.",
+		"rows and Mark all read, open ask sorting, the Legion board and the architecture tree.",
 		contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit, defaultIssueStreamBlockCap, defaultIssueStreamBlockSize, defaultIssueStreamBlockCap,
 		defaultIssueStreamBlockCap, priorityStreamFirstBlocks*defaultIssueStreamBlockCap,
 		core.WholeDurationUnits(apiissues.DefaultIssueStreamBound, time.Second),

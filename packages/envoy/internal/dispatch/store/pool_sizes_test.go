@@ -57,7 +57,7 @@ func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 	}
 
 	minPlusOne := PoolLimits{
-		Shared: 5, Rooms: 1, DocumentChecks: 1, RoomAppends: 1, Leases: 5, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1,
+		Shared: 5, Live: 2, Rooms: 1, DocumentChecks: 1, RoomAppends: 1, Leases: 5, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1,
 		GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1,
 	}
 	if sizes, err := ScaledPoolSizes(MinBudget() + 1); err != nil || sizes != minPlusOne {
@@ -254,9 +254,9 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 		t.Fatalf("open with idle %v: %v", idle15s, err)
 	}
 	t.Cleanup(withIdle.Pool.Close)
-	if withIdle.Pool.Sizes() != productionPoolSizes || withIdle.Pool.Config().MaxConns != workerSharedPoolSize {
+	if withIdle.Pool.Sizes() != productionPoolSizes || withIdle.Pool.Config().MaxConns != allRolesSharedPoolSize {
 		t.Errorf("WithMaxConnIdleTime alone changed pool sizes: Sizes=%+v MaxConns=%d, want %+v and %d",
-			withIdle.Pool.Sizes(), withIdle.Pool.Config().MaxConns, productionPoolSizes, workerSharedPoolSize)
+			withIdle.Pool.Sizes(), withIdle.Pool.Config().MaxConns, productionPoolSizes, allRolesSharedPoolSize)
 	}
 	request15, err := openRequestPoolAtItsShare(ctx, withIdle.Pool)
 	if err != nil {
@@ -688,7 +688,7 @@ func TestOpenRefusesAConnectionStringThatSetsThePoolSize(t *testing.T) {
 			}
 			refused := err != nil &&
 				strings.Contains(err.Error(), poolSizeParam) &&
-				strings.Contains(err.Error(), strconv.Itoa(workerSharedPoolSize))
+				strings.Contains(err.Error(), strconv.Itoa(allRolesSharedPoolSize))
 			if refused != tc.refused {
 				t.Fatalf("refused = %v, want %v; open returned %v", refused, tc.refused, err)
 			}

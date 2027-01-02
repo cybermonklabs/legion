@@ -114,14 +114,24 @@ func requireKept(t *testing.T, what string, got, n int, entry, check time.Durati
 	t.Logf("%s %d times, once at the end of each %s entry (%d to %d)", what, got, entry, least, most)
 }
 
-func TestASocketCheckPastItsBoundClosesTheSocketForAReopen(t *testing.T) {
+// TestASocketWhoseCredentialIsRevokedClosesWithinTenSeconds: a token is revoked on another process while an
+// open live socket's next check meets a stall. With every connection of a request held, the check reads on
+// the live pages' own connections, finds the revocation and closes the socket for good. With theirs held
+// too, or the token's rows locked, it gets no answer, and the socket closes with 1013, on which a page waits
+// a random time before it opens the next one.
+func TestASocketWhoseCredentialIsRevokedClosesWithinTenSeconds(t *testing.T) {
 	t.Parallel()
 	const check = access.DefaultCredentialCheckForTest
 	if latest := identity.IdentityCacheTTL + check + requestkit.DefaultSocketCheckBoundForTest; latest >= 10*time.Second {
 		t.Errorf("a check that gets no answer closes its socket up to %s after the revocation, want less than 10s", latest)
 	}
-	for name, hold := range map[string]func(t *testing.T, pair *testserver.CheckPair) (release func()){
-		"the token's rows are locked": func(t *testing.T, pair *testserver.CheckPair) func() {
+	unanswered := gws.CloseError{Code: gws.CloseTryAgainLater, Text: core.LiveSocketCheckUnansweredReasonForTest}
+	for name, row := range map[string]struct {
+		hold  func(t *testing.T, pair *testserver.CheckPair) (release func())
+		bound time.Duration
+		want  gws.CloseError
+	}{
+		"the token's rows are locked": {func(t *testing.T, pair *testserver.CheckPair) func() {
 			lock, err := pair.Database.Pool.Begin(context.Background())
 			if err != nil {
 				t.Fatalf("begin the lock: %v", err)
@@ -132,31 +142,35 @@ func TestASocketCheckPastItsBoundClosesTheSocketForAReopen(t *testing.T) {
 				t.Fatalf("lock the token tables: %v", err)
 			}
 			return release
-		},
-		"the pool is full": func(t *testing.T, pair *testserver.CheckPair) func() {
-			return storetest.HoldConnections(t, pair.B.Database.Pool, 0)
-		},
+		}, 200 * time.Millisecond, unanswered},
+		"every connection is held": {func(t *testing.T, pair *testserver.CheckPair) func() {
+			requests, live := storetest.HoldRequestConnections(t, pair.B.Database.Pool), holdLiveConnections(t, pair.B.Database.Pool)
+			return func() { requests(); live() }
+		}, 200 * time.Millisecond, unanswered},
+		"every connection of a request is held": {func(t *testing.T, pair *testserver.CheckPair) func() {
+			return storetest.HoldRequestConnections(t, pair.B.Database.Pool)
+		}, requestkit.DefaultSocketCheckBoundForTest, gws.CloseError{Code: gws.ClosePolicyViolation}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			pair := testserver.NewCheckPair(t, check)
-			(*api.ServerSocketCheckBoundForTest(pair.B.Served)) = 200 * time.Millisecond
-			id, secret := pair.Mint(t, map[string]any{"name": "a token checked past the bound", "scopes": []string{model.ScopePerson}})
+			(*api.ServerSocketCheckBoundForTest(pair.B.Served)) = row.bound
+			id, secret := pair.Mint(t, map[string]any{"name": "a token checked in a stall", "scopes": []string{model.ScopePerson}})
 			presented := apitest.WithBearer(secret)
 			opened := pair.B.Clock.Now()
 			client := pair.B.OpenLive(t, presented)
 			if response := pair.A.Serve(t, http.MethodDelete, "/api/v2/me/agent-tokens/"+id, nil, pair.Cookie); response.Code != http.StatusNoContent {
 				t.Fatalf("revoke the token on A: status=%d body=%s", response.Code, response.Body.String())
 			}
-			release := hold(t, pair)
+			release := row.hold(t, pair)
 			next := opened.Add(check)
 			for next.Before(opened.Add(identity.IdentityCacheTTL)) {
 				next = testserver.CheckedThrough(t, pair.B.Served, pair.B.Clock, next, 1, check, 1)
 			}
 			apitest.AwaitArmedAt(t, pair.B.Clock, "B's check at the end of its entry for the token", next)
 			pair.B.Clock.Set(next)
-			if code, _ := client.CloseCode(t); code != contracts.LiveSocketMaxAgeClose {
-				t.Fatalf("the live socket whose check waited past its bound closed with %d, want %d, on which the page reopens it", code, contracts.LiveSocketMaxAgeClose)
+			if closed := client.CloseError(t); *closed != row.want {
+				t.Fatalf("the revoked token's live socket closed with %d %q, want %d %q", closed.Code, closed.Text, row.want.Code, row.want.Text)
 			}
 			release()
 			if response := pair.B.Serve(t, http.MethodGet, "/api/v2/me", nil, presented); response.Code != http.StatusUnauthorized || apitest.ResponseCode(t, response) != "TOKEN_REVOKED" {
@@ -860,9 +874,9 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		}
 		socket.Send(core.LiveRefusalForTest("late", apicode.InvalidFrame, "queued after keptEnd + 1 s"))
 		writer.Release()
-		if code, messages := client.CloseCode(t); code != contracts.LiveSocketMaxAgeClose || messages != 0 {
+		if code, messages := client.CloseCode(t); code != gws.CloseTryAgainLater || messages != 0 {
 			t.Fatalf("slow broker past 1 s closed with %d after %d frames, want %d after 0 frames",
-				code, messages, contracts.LiveSocketMaxAgeClose)
+				code, messages, gws.CloseTryAgainLater)
 		}
 
 		release()
@@ -927,9 +941,9 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 
 		fake.Set(keptEnd.Add(check))
 		testwait.Receive(t, "the socket's context to end at keptEnd + 1 s while the other request's flight is held", core.LiveSocketCtxForTest(socket).Done())
-		if code, messages := client.CloseCode(t); code != contracts.LiveSocketMaxAgeClose || messages != 0 {
+		if code, messages := client.CloseCode(t); code != gws.CloseTryAgainLater || messages != 0 {
 			t.Fatalf("joined slow flight closed with %d after %d frames, want %d after 0 frames",
-				code, messages, contracts.LiveSocketMaxAgeClose)
+				code, messages, gws.CloseTryAgainLater)
 		}
 		select {
 		case rec := <-whoamiDone:
@@ -1015,9 +1029,9 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		testwait.Receive(t, "the second renewal introspection to reach the slow broker stand-in", started2)
 		fake.Set(nextKeptEnd.Add(check))
 		testwait.Receive(t, "the socket's context to end at the renewed kept end + 1 s while the broker is held", core.LiveSocketCtxForTest(socket).Done())
-		if code, messages := client.CloseCode(t); code != contracts.LiveSocketMaxAgeClose || messages != 0 {
+		if code, messages := client.CloseCode(t); code != gws.CloseTryAgainLater || messages != 0 {
 			t.Fatalf("second slow introspection closed with %d after %d frames, want %d after 0 frames",
-				code, messages, contracts.LiveSocketMaxAgeClose)
+				code, messages, gws.CloseTryAgainLater)
 		}
 	})
 
@@ -1038,8 +1052,8 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		testserver.SocketChecksResolve(t, rig.Served, fake, rig.VerifierClock, opened.Add(check), keptEnd, check, testserver.LiveSocketOpen(client), "the broker token's live socket")
 		transport.FailWith(io.ErrUnexpectedEOF)
 		fake.Set(keptEnd)
-		if closed := client.CloseError(t); closed.Code != contracts.LiveSocketMaxAgeClose {
-			t.Fatalf("unreachable broker closed with %d %q, want %d", closed.Code, closed.Text, contracts.LiveSocketMaxAgeClose)
+		if closed := client.CloseError(t); closed.Code != gws.CloseTryAgainLater {
+			t.Fatalf("unreachable broker closed with %d %q, want %d", closed.Code, closed.Text, gws.CloseTryAgainLater)
 		}
 	})
 
@@ -1163,8 +1177,8 @@ func TestARequestJoinedToASocketChecksIntrospectionGetsTheBrokersAnswer(t *testi
 
 	fake.Set(keptEnd.Add(check))
 	testwait.Receive(t, "the socket's context to end at the kept answer's end + 1 s while the broker is held", core.LiveSocketCtxForTest(socket).Done())
-	if code, messages := client.CloseCode(t); code != contracts.LiveSocketMaxAgeClose || messages != 0 {
-		t.Fatalf("the socket closed with %d after %d frames, want %d after 0 frames", code, messages, contracts.LiveSocketMaxAgeClose)
+	if code, messages := client.CloseCode(t); code != gws.CloseTryAgainLater || messages != 0 {
+		t.Fatalf("the socket closed with %d after %d frames, want %d after 0 frames", code, messages, gws.CloseTryAgainLater)
 	}
 	select {
 	case rec := <-whoamiDone:
@@ -1880,8 +1894,8 @@ func TestABrokerSocketsCheckThatFiresLateClosesItOneCheckPastItsKeptEnd(t *testi
 		t.Fatalf("the live socket is open at its kept end plus one check, %s, with its late check still waiting for the broker (deadlines armed: %v), want it closed there",
 			deadline.Format(time.RFC3339Nano), armed)
 	}
-	if code, messages := client.CloseCode(t); code != contracts.LiveSocketMaxAgeClose || messages != 0 {
-		t.Fatalf("the live socket whose late check had no answer closed with %d after %d frames, want %d after 0 frames", code, messages, contracts.LiveSocketMaxAgeClose)
+	if code, messages := client.CloseCode(t); code != gws.CloseTryAgainLater || messages != 0 {
+		t.Fatalf("the live socket whose late check had no answer closed with %d after %d frames, want %d after 0 frames", code, messages, gws.CloseTryAgainLater)
 	}
 }
 

@@ -107,11 +107,10 @@ func (h *Horizon) Newest() int64 {
 //
 // Three answers say an id can stand above safe, and the reader needs each: an observation having
 // seen an id above H (a Gap other than GapNone); H now proven past safe, which is what Gap reads as
-// closed once another reader of the one Horizon - the event relay, the delivery hub - proves that
-// observation while this reader's pages run; and no observation recorded since a Reset, by which
-// another reader forgot what stood above safe. Without the last two, a reader whose held-back ids
-// another reader proved or forgot meanwhile would ask for nothing and leave those events to the next
-// wake.
+// closed once another reader of the same Horizon proves that observation while this reader's pages
+// run; and no observation recorded since a Reset, by which another reader forgot what stood above
+// safe. Without the last two, a reader whose held-back ids another reader proved or forgot
+// meanwhile would ask for nothing and leave those events to the next wake.
 func (h *Horizon) HeldBack(safe int64) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()

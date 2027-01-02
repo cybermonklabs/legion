@@ -423,8 +423,7 @@ func TestALegionBodyReadBeforeItsReaderLostAProjectIsNotSent(t *testing.T) {
 // alice, so each of the two has their own three views. OTHER, which none of the views shows, gets
 // another owner. The hub reads the projects of the two callers once each for that change, not once for
 // each of the twelve subscriptions or the six views, and reads no view again, since nobody's access
-// changed. Control: have readSubViewers read each subscription and it reads them twelve
-// times.
+// changed. Control: have subViewers read each subscription and it reads them twelve times.
 func TestOneAccessEventReadsEachCallersProjectsOnce(t *testing.T) {
 	t.Parallel()
 	statements := &storetest.StatementRecorder{}

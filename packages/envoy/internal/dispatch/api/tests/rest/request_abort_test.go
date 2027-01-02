@@ -678,10 +678,14 @@ func TestASocketsEndKeepsTheConnectionOfItsWaitingRead(t *testing.T) {
 				return pids, len(pids) == 1
 			})
 			opened.leave()
+			live, err := opened.database.Pool.LivePoolForTest()
+			if err != nil {
+				t.Fatalf("open the live pages' pool, on which an open socket reads: %v", err)
+			}
 			type outcome struct{ Kept, Closed bool }
 			ended := testwait.Until(t, "the waiting read's connection to go back to the pool or to close", func() (outcome, bool) {
 				var got outcome
-				for _, conn := range opened.database.Pool.AcquireAllIdle(context.Background()) {
+				for _, conn := range live.AcquireAllIdle(context.Background()) {
 					got.Kept = got.Kept || int64(conn.Conn().PgConn().PID()) == waiting[0]
 					conn.Release()
 				}

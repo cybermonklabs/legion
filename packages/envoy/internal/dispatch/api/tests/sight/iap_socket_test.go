@@ -20,6 +20,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -318,6 +319,8 @@ func TestOnlyAnExpiredCredentialRotatesASocket(t *testing.T) {
 		want error
 	}{
 		{"an expired IAP assertion", identity.ErrCredentialExpired, core.ErrCredentialExpiredForTest},
+		{"an answer too old to go by", identity.ErrStaleAnswer, core.ErrSocketCheckUnanswered},
+		{"no answer from the broker", ciphertoken.ErrBrokerUnreachable, core.ErrSocketCheckUnanswered},
 		{"no identity", identity.ErrNoIdentity, context.Canceled},
 		{"the sign-in issuer down", identity.ErrSignInUnavailable, context.Canceled},
 	} {
