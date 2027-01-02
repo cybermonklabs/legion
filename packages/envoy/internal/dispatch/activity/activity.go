@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // By is the grouping of GET /api/v2/activity that the query key by names.
@@ -72,14 +74,19 @@ type Querier interface {
 // Read is what the route hands an IssueReader. Scope is the viewer's scope at the start of the
 // request, and Recheck reads it again with the viewer's current access. DB reads Dispatch's
 // PostgreSQL. Store is nil when the deployment sets no telemetry reader, and then every figure that
-// only the store gives is null beside an Unknown with ReasonNotConfigured. Now is the clock of the
-// request, the one cut every figure of the answer is read through.
+// only the store gives is null beside an Unknown with ReasonNotConfigured. Content is nil unless
+// the deployment is granted the store's content views, and then a figure that needs message or
+// argument text is null beside an Unknown with ReasonNotGranted. Origins are the server's web
+// origins, which a reader that draws Dispatch's own text passes to mentions. Now is the clock of
+// the request, the one cut every figure of the answer is read through.
 type Read struct {
 	Request Request
 	Scope   Scope
 	Recheck func(context.Context) (Scope, error)
 	DB      Querier
 	Store   Store
+	Content ContentStore
+	Origins text.Origins
 	Now     time.Time
 }
 
@@ -87,3 +94,20 @@ type Read struct {
 // requested page, Total over every row of the scope, and ErrOutOfReach when the viewer lost the
 // project during the read.
 type IssueReader func(ctx context.Context, read Read) (Page[IssueRow], error)
+
+// ReaderTable is the table a server holds: the reader of each Key it serves. A request whose Key
+// the table does not hold is answered 404 with nothing read, because the reader the request names
+// is not in this server.
+type ReaderTable map[Key]IssueReader
+
+// WithExperiment registers the reader of by=experiment when the deployment's setting turns it on
+// and a reader is given, and leaves the table as it is otherwise. The experiment reads wait on
+// the store's access proof, so a server with the setting off holds no such reader and reads
+// nothing for by=experiment.
+func (t ReaderTable) WithExperiment(on bool, reader IssueReader) ReaderTable {
+	if !on || reader == nil {
+		return t
+	}
+	t[Key{By: ByExperiment}] = reader
+	return t
+}

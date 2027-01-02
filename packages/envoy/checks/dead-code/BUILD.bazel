@@ -7,6 +7,8 @@ load(":defs.bzl", "dead_code_report")  # keep
 all_files()
 
 _PENDING = [
+    # keep: activity
+    "internal/dispatch/activity",
     # keep: small-hooks
     "internal/dispatch/access",
     "internal/dispatch/rank",

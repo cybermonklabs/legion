@@ -11,7 +11,8 @@ import (
 )
 
 // ErrOutOfReach means that the viewer does not read the project, or stopped reading it during
-// the request. The route answers 404 PROJECT_NOT_FOUND with no result of the project, also when
+// the request, or that the tree of the scope's root reaches an issue of a project the viewer does
+// not read. The route answers 404 PROJECT_NOT_FOUND with no result of the project, also when
 // earlier reads of the request completed.
 var ErrOutOfReach = errors.New("activity: the project is out of the viewer's reach")
 
@@ -42,10 +43,12 @@ type Scope struct {
 	Viewer   model.Viewer
 }
 
-// Resolve reads the Scope of a viewer: ErrOutOfReach when the viewer does not read the project,
-// ErrRootNotFound when the selector's root is no issue of the project, and else the selected
-// issue keys that the viewer may read, in key order. It reads in q, so a caller that reads rows in
-// a snapshot resolves the scope in the same snapshot.
+// Resolve reads the Scope of a viewer: ErrOutOfReach when the viewer does not read the project or
+// the root's tree reaches an issue of a project the viewer does not read, ErrRootNotFound when the
+// selector's root is no issue of the project, and else the selected issue keys that the viewer may
+// read, in key order. The tree of a root holds the issues of the project under it through issues of
+// the project. It reads in q, so a caller that reads rows in a snapshot resolves the scope in the
+// same snapshot.
 func Resolve(ctx context.Context, q Querier, viewer model.Viewer, project string, selector Selector) (Scope, error) {
 	if !viewer.Reads(project) {
 		return Scope{}, ErrOutOfReach
@@ -55,15 +58,7 @@ func Resolve(ctx context.Context, q Querier, viewer model.Viewer, project string
 	var err error
 	switch {
 	case selector.Root != "":
-		rows, err = q.Query(ctx, `
-			with recursive tree(key) as (
-				select i.key from issues i
-				where i.key = $2 and i.project_key = $1 and `+access.ProjectClause("i.project_key", "$3")+`
-				union
-				select c.key from issues c join tree t on c.parent_key = t.key
-				where c.project_key = $1 and `+access.ProjectClause("c.project_key", "$3")+`
-			)
-			select key from tree order by key collate "C"`, project, selector.Root, visibility)
+		return resolveTree(ctx, q, viewer, project, selector, visibility)
 	case selector.Label != "":
 		rows, err = q.Query(ctx, `
 			select i.key from issues i
@@ -89,4 +84,70 @@ func Resolve(ctx context.Context, q Querier, viewer model.Viewer, project string
 		keys = []string{}
 	}
 	return Scope{Project: project, Selector: selector, Issues: keys, Visible: viewer.Sees, Viewer: viewer}, nil
+}
+
+func resolveTree(ctx context.Context, q Querier, viewer model.Viewer, project string, selector Selector, visibility []byte) (Scope, error) {
+	rows, err := q.Query(ctx, `
+		with recursive tree(key, project_key, inside) as (
+			select i.key, i.project_key, true from issues i
+			where i.key = $2 and i.project_key = $1 and `+access.ProjectClause("i.project_key", "$3")+`
+			union
+			select c.key, c.project_key, t.inside and c.project_key = $1
+			from issues c join tree t on c.parent_key = t.key
+		)
+		select key, inside, `+access.ProjectClause("project_key", "$3")+` from tree
+		order by key collate "C"`, project, selector.Root, visibility)
+	if err != nil {
+		return Scope{}, err
+	}
+	defer rows.Close()
+	keys := []string{}
+	found := false
+	for rows.Next() {
+		var key string
+		var inside, reads bool
+		if err := rows.Scan(&key, &inside, &reads); err != nil {
+			return Scope{}, err
+		}
+		found = true
+		if !reads {
+			return Scope{}, ErrOutOfReach
+		}
+		if inside {
+			keys = append(keys, key)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return Scope{}, err
+	}
+	if !found {
+		return Scope{}, ErrRootNotFound
+	}
+	return Scope{Project: project, Selector: selector, Issues: keys, Visible: viewer.Sees, Viewer: viewer}, nil
+}
+
+// WithheldSessions answers which of sessions the scope's viewer may not know by name: each one that
+// is not the viewer's own and that works in, or reached, a private project the viewer does not see
+// now (access.HiddenSessionClause). A reader keeps such a session in every count and in its row,
+// with no title, transcript or other text of its own, and says that it is withheld. It reads the
+// tables of that rule, so q reads as their owner, as Read.DB does.
+func WithheldSessions(ctx context.Context, q Querier, scope Scope, sessions []string) (map[string]bool, error) {
+	withheld := map[string]bool{}
+	if len(sessions) == 0 {
+		return withheld, nil
+	}
+	rows, err := q.Query(ctx, `
+		select s.id from unnest($1::text[]) s (id)
+		where `+access.HiddenSessionClause("s.id", "$2"), sessions, access.VisibilityArgument(scope.Viewer))
+	if err != nil {
+		return nil, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		withheld[id] = true
+	}
+	return withheld, nil
 }
