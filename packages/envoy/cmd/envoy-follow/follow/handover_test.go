@@ -47,6 +47,7 @@ type posted struct {
 
 type rig struct {
 	t      *testing.T
+	ctx    context.Context
 	begin  time.Time
 	h      *handover
 	stop   context.CancelFunc
@@ -65,6 +66,10 @@ type rig struct {
 }
 
 func newRig(t *testing.T) *rig {
+	return newRigThatAsks(t, func(context.Context, bool) bool { return true })
+}
+
+func newRigThatAsks(t *testing.T, mayPost func(ctx context.Context, isOwn bool) bool) *rig {
 	r := &rig{t: t, begin: time.Now(), ended: make(chan struct{}), mostOne: true, answer: func(http.ResponseWriter, *http.Request, int) {}}
 	listener := &pipeListener{conns: make(chan net.Conn), over: make(chan struct{})}
 	server := &http.Server{Handler: http.HandlerFunc(r.serve)}
@@ -88,9 +93,9 @@ func newRig(t *testing.T) *rig {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.lines = append(r.lines, line)
-	})
+	}, mayPost)
 	ctx, stop := context.WithCancel(t.Context())
-	r.stop = stop
+	r.ctx, r.stop = ctx, stop
 	go func() {
 		defer close(r.ended)
 		r.h.run(ctx)
@@ -225,7 +230,7 @@ func TestHandover_AnyOtherAnswerOrNoneBringsTheSameMessageAgain(t *testing.T) {
 					<-q.Context().Done()
 				}
 			}
-		}, again: answerWithin + time.Second},
+		}, again: 5*time.Minute + time.Second},
 		"the program is not there": {fails: func(r *rig) {
 			r.isDown = true
 			time.AfterFunc(500*time.Millisecond, func() {
@@ -295,33 +300,33 @@ func TestHandover_NamesAMessageThatTheProgramKeepsRefusing(t *testing.T) {
 				w.WriteHeader(http.StatusTeapot)
 			}
 		}
-		lines := func() string {
+		lines := func() []string {
 			r.mu.Lock()
 			defer r.mu.Unlock()
-			return strings.Join(r.lines, "\n")
+			return slices.Clone(r.lines)
 		}
 		r.adds("one", "two", "three")
 		time.Sleep(2 * time.Second)
 		synctest.Wait()
-		if got := lines(); got != "" {
+		if got := lines(); len(got) != 0 {
 			t.Errorf("after two refusals the command says %q, want nothing yet", got)
 		}
 		time.Sleep(2 * time.Second)
 		synctest.Wait()
 		for _, part := range []string{"id-one", "notifications.acme.one", "418", "3 times", "2 behind it"} {
-			if got := lines(); !strings.Contains(got, part) {
+			if got := lines(); !strings.Contains(strings.Join(got, "\n"), part) {
 				t.Errorf("after three refusals the command says %q, want %q in it", got, part)
 			}
 		}
-		said := len(r.lines)
+		said := len(lines())
 		time.Sleep(9 * time.Minute)
 		synctest.Wait()
-		if got := lines(); len(r.lines) != said {
+		if got := lines(); len(got) != said {
 			t.Errorf("within ten minutes the command says more: %q", got)
 		}
 		time.Sleep(3 * time.Minute)
 		synctest.Wait()
-		if got := lines(); len(r.lines) != said+1 {
+		if got := lines(); len(got) != said+1 {
 			t.Errorf("after ten minutes the command does not name the message once more: %q", got)
 		}
 		r.mu.Lock()
@@ -329,8 +334,31 @@ func TestHandover_NamesAMessageThatTheProgramKeepsRefusing(t *testing.T) {
 		r.mu.Unlock()
 		time.Sleep(time.Minute)
 		synctest.Wait()
-		if got := r.lines[len(r.lines)-1]; !strings.Contains(got, "id-one") || !strings.Contains(got, "taken") {
+		if got := lines(); !strings.Contains(got[len(got)-1], "has taken id-one of notifications.acme.one at try") {
 			t.Errorf("once the program takes the message the command says %q", got)
+		}
+	})
+}
+
+func TestHandover_NamesAGapByItsIdAlone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.answer = func(w http.ResponseWriter, _ *http.Request, n int) {
+			if n <= namedAfter {
+				w.WriteHeader(http.StatusTeapot)
+			}
+		}
+		gap := r.item("gap")
+		gap.topic = ""
+		r.h.add(gap)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		for at, want := range []string{"has not taken the gap id-gap, tried 3 times", "has taken the gap id-gap at try 4"} {
+			if len(r.lines) != 2 || !strings.Contains(r.lines[at], want) {
+				t.Errorf("the command says %q, want %q as line %d of 2", r.lines, want, at+1)
+			}
 		}
 	})
 }

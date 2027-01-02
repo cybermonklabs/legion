@@ -189,6 +189,8 @@ func HoldStoreWrite(t testing.TB, h http.Handler, repo string) func() {
 
 func RollCount(weights []int64) int { return rollCount(weights) }
 
+func WorkflowsRefusal(err error) (string, bool) { return workflowsRefusal(err) }
+
 func sumRepos(h http.Handler, count func(*repository) int64) int64 {
 	wh := h.(*handler)
 	wh.reposMu.Lock()

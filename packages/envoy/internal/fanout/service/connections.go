@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/followers"
 	"github.com/sjawhar/envoy/internal/fanout/quietlimit"
 	"github.com/sjawhar/envoy/internal/fanout/state"
+	"github.com/sjawhar/envoy/internal/fanout/unanswered"
 	"github.com/sjawhar/envoy/internal/privatelist"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
@@ -26,6 +27,12 @@ const (
 	redialWait = time.Second
 	answerWait = 5 * time.Second
 	standLead  = 5 * time.Second
+
+	// bucketAsk is how often a bucket is asked for. The servers elect a stream's next leader 4 to 9 seconds after the last
+	// word of one that died, and a question from before that never gets an answer.
+	bucketAsk = time.Second
+	// bucketLimit is above that election, so that a connection which is fine is not opened again for it.
+	bucketLimit = 10 * time.Second
 )
 
 var errOpening = errors.New("still opening")
@@ -266,7 +273,7 @@ func (s *Service) openStores(life *Life, pairs map[*servers]*pair) (_ *Stores, e
 		if err != nil {
 			return bus.KeyValue{}, err
 		}
-		return bus.OpenKeyValue(life.ctx, p.write.Conn, js, name)
+		return answeredAt(life.ctx, func(ctx context.Context) (bus.KeyValue, error) { return bus.OpenKeyValue(ctx, p.write.Conn, js, name) })
 	}
 	log, err := pairOf(bus.Stream)
 	if err != nil {
@@ -312,6 +319,42 @@ func (s *Service) openStores(life *Life, pairs map[*servers]*pair) (_ *Stores, e
 	}
 	on.private = s.privateList(life, projects.read.Conn)
 	return on, nil
+}
+
+// answeredAt asks once every bucketAsk until an answer comes, and gives the last error after bucketLimit. An earlier
+// question still counts when its answer comes late, as from a server under load.
+func answeredAt[T any](ctx context.Context, ask func(context.Context) (T, error)) (T, error) {
+	type result struct {
+		answer T
+		err    error
+	}
+	limited, end := context.WithTimeout(ctx, bucketLimit)
+	defer end()
+	again := time.NewTicker(bucketAsk)
+	defer again.Stop()
+	results := make(chan result, bucketLimit/bucketAsk+1)
+	last := result{err: unanswered.ErrLimit}
+	for {
+		go func() {
+			answer, err := unanswered.Ask(limited, answerWait, ask)
+			results <- result{answer, err}
+		}()
+		for waits := true; waits; {
+			select {
+			case got := <-results:
+				if got.err != nil && limited.Err() != nil {
+					return last.answer, last.err
+				}
+				if last = got; !unanswered.Is(got.err) {
+					return got.answer, got.err
+				}
+			case <-again.C:
+				waits = false
+			case <-limited.Done():
+				return last.answer, last.err
+			}
+		}
+	}
 }
 
 func (s *Service) serversOf(stream string) (*servers, error) {

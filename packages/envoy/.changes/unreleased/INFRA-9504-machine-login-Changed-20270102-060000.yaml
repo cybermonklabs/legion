@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  A login that a machine gets by itself names no private project in its Dispatch token, neither when it is made nor at a renewal.
+  This is the login of a machine that a person approved once, and that of a person's pod.
+  At each trade the secrets broker asks Dispatch about the projects that such a login names, keeps those that are public and that the person sees, and leaves out the others without refusing the trade.
+  A project that Dispatch gives no answer about is left out too, and the broker logs one warning for the trade.
+  So a session under such a login works on every public project and on no private one.
+  The answer lists the projects that were asked for in `issued_projects` and those of the token in `projects`.
+  A restricted member's machine login still names one project, and the broker now refuses a private one.
+  To work on a private project, sign in on the machine with `agent-secrets login`, or with `dispatch login --device --scope person`, and name the project in `AGENT_SECRETS_PROJECTS`.
+  Such a sign-in, a Legion daemon and the pods of its agents name their projects as before.
+  A broker without `BROKER_PROJECT_ACCESS_URL` still refuses a login that names a project.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-9504

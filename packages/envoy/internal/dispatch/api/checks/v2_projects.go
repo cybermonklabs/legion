@@ -72,44 +72,7 @@ func (s *Server) putArchitectureSourceV2(w http.ResponseWriter, r *http.Request)
 }
 
 func architectureSourceSaveChangesNothing(stored model.ArchitectureSource, input putArchitectureSourceInput) bool {
-	return stored.Enabled &&
-		apiform.ChangesNothing(input, putArchitectureSourceInput{Branch: stored.Branch, Actor: input.Actor}, apiform.NoSetterRecorded, "")
-}
-
-type specSourcesV2Query struct {
-	core.PageQuery `dispatch:"private"`
-}
-
-func (s *Server) listProjectSpecSourcesV2(w http.ResponseWriter, r *http.Request) {
-	key := r.PathValue("key")
-	if !s.RequireProjectV2(w, r, key) {
-		return
-	}
-	sources, err := querySpecSources(r.Context(), s.Deps.Store.Pool, `where project_key = $1 order by repo`, key)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.V2Query[specSourcesV2Query](r).PageQuery))
-}
-
-func (s *Server) deleteSpecSourceV2(w http.ResponseWriter, r *http.Request) {
-	if !s.RequireProjectV2(w, r, r.PathValue("key")) {
-		return
-	}
-	s.deleteSpecSource(w, r)
-}
-
-func (s *Server) putSpecSourceV2(w http.ResponseWriter, r *http.Request) {
-	if !s.RequireProjectV2(w, r, r.PathValue("key")) {
-		return
-	}
-	s.putSpecSourceFrom(w, r, core.V2Body[putSpecSourceInput](r), specSourceSaveChangesNothing)
-}
-
-func specSourceSaveChangesNothing(stored model.SpecSource, input putSpecSourceInput) bool {
-	return stored.Enabled &&
-		apiform.ChangesNothing(input, putSpecSourceInput{Branch: stored.Branch, Actor: input.Actor}, apiform.NoSetterRecorded, "")
+	return apiform.ChangesNothing(input, putArchitectureSourceInput{Branch: stored.Branch, Actor: input.Actor}, apiform.NoSetterRecorded, "")
 }
 
 type ArchitectureSyncV2Input struct {

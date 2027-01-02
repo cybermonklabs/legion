@@ -19,7 +19,7 @@ import (
 // of /api/internal, and after them, in the testhooks build alone, the test hooks' own. sets are what
 // the modules declare.
 func Render(composed []core.Route, sets []*routing.Set) ([]api.OpenAPIFile, error) {
-	files, err := api.RenderOpenAPI()
+	files, err := api.RenderOpenAPI(composed)
 	if err != nil {
 		return nil, err
 	}
@@ -32,25 +32,21 @@ func Render(composed []core.Route, sets []*routing.Set) ([]api.OpenAPIFile, erro
 }
 
 // Join is file, a document that states package api's rows, with the operations of composed that sets
-// declare and that file's version serves. The document of /api/internal stays as it is: an operation
-// has no address there.
+// declare and that file states.
 func Join(file api.OpenAPIFile, composed []core.Route, sets []*routing.Set) ([]byte, error) {
-	if file.Path == api.OpenAPIInternalDocumentPath {
-		return file.Bytes, nil
-	}
 	declared := map[core.RouteRef]bool{}
 	for _, set := range sets {
 		for _, facts := range set.Operations() {
 			declared[core.OperationRouteRef(facts)] = true
 		}
 	}
-	stamped := slices.DeleteFunc(api.StampedOperations(file.Version, composed), func(operation humaserve.StampedOperation) bool {
+	stamped := slices.DeleteFunc(api.StampedOperations(file, composed), func(operation humaserve.StampedOperation) bool {
 		return !declared[core.OperationRouteRef(operation.Facts)]
 	})
 	if len(stamped) == 0 {
 		return file.Bytes, nil
 	}
-	part, err := Part(file.Version, stamped)
+	part, err := Part(file, composed, stamped)
 	if err != nil {
 		return nil, fmt.Errorf("state the modules' operations in %s: %w", file.Path, err)
 	}
@@ -61,10 +57,10 @@ func Join(file api.OpenAPIFile, composed []core.Route, sets []*routing.Set) ([]b
 	return joined, nil
 }
 
-// Part is what the document of version states of operations. The test hooks' own document, whose
-// version is 0, states every schema in /api/v2's form.
-func Part(version int, operations []humaserve.StampedOperation) (humadoc.Part, error) {
-	sets, err := api.SchemaSets(version, operations)
+// Part is what the document of file states of operations, some of composed. The documents whose
+// version is 0, that of /api/internal and the test hooks' own, state every schema in /api/v2's form.
+func Part(file api.OpenAPIFile, composed []core.Route, operations []humaserve.StampedOperation) (humadoc.Part, error) {
+	sets, err := api.SchemaSets(file, composed, operations)
 	if err != nil {
 		return humadoc.Part{}, err
 	}
@@ -76,5 +72,7 @@ func Part(version int, operations []humaserve.StampedOperation) (humadoc.Part, e
 			Responses: stated.Answers, KeptRefusals: stated.KeptRefusals, Form: stated.Form, Keyed: stated.Keyed,
 		})
 	}
-	return humadoc.Build(cmp.Or(version, 2), inputs)
+	part, err := humadoc.Build(cmp.Or(file.Version, 2), inputs)
+	part.RefusalCodes = api.InternalRefusalCodes(file, operations)
+	return part, err
 }

@@ -15,7 +15,6 @@
 \set artifact 00000000-0000-4000-8000-000000000001
 \set project ACME
 \set login alice
-\set email ' Alice@Example.com '
 \set group_name release-reviewers
 \set session fixture-session
 \set root ACME-2
@@ -117,18 +116,6 @@ with locked as (
 )
 select count(*), (select pg_notify('dispatch_session_access_changed', '') from written limit 1) from written \g /dev/null
 select 'session-owner', 'shared', 'transaction', 'login=' || :'login' || ';session=' || :'session', * from fixture_advisory_locks;
-rollback;
-
--- internal/dispatch/store/machine_login_revocations.go:53,62
-begin;
-select pg_advisory_xact_lock(hashtextextended('machine_login_approvals:' || lower(btrim(:'email')), 0)) \g /dev/null
-select 'machine-login-approvals', 'exclusive', 'transaction', 'email=' || :'email', * from fixture_advisory_locks;
-rollback;
-
--- internal/dispatch/store/machine_login_revocations.go:53,107
-begin;
-select pg_try_advisory_xact_lock(hashtextextended('machine_login_approvals:' || lower(btrim(:'email')), 0)) \g /dev/null
-select 'machine-login-approvals', 'tried', 'transaction', 'email=' || :'email', * from fixture_advisory_locks;
 rollback;
 
 -- internal/dispatch/access/store.go:101
@@ -938,5 +925,18 @@ rollback;
 begin;
 select pg_advisory_xact_lock(hashtext('person-nodes-person'), hashtext(:'login') & 255) \g /dev/null
 select 'person-nodes-person', 'exclusive', 'transaction', 'value=' || :'login', * from fixture_advisory_locks;
+rollback;
+
+-- 27891442ab42, the lock of one issue's key by which a pull request finds the issue
+-- (internal/dispatch/store/migrations/20261229080704_pull_request_item_claims.up.sql), which that
+-- commit's code does not take
+begin;
+select pg_advisory_xact_lock(1397052244, (hashtext('issues') & -1024) | (hashtext(:'issue') & 1023)) \g /dev/null
+\echo '# captured at 27891442ab42 (standalone SQL capture on an isolated database)'
+select 'source-value', 'exclusive', 'transaction', 'issue=' || :'issue', * from fixture_advisory_locks;
+rollback;
+begin;
+select pg_advisory_xact_lock_shared(1397052244, (hashtext('issues') & -1024) | (hashtext(:'issue') & 1023)) \g /dev/null
+select 'source-value', 'shared', 'transaction', 'issue=' || :'issue', * from fixture_advisory_locks;
 rollback;
 \endif
