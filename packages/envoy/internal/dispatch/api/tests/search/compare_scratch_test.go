@@ -333,7 +333,6 @@ func scratchDiffer(a, b scratchBase) map[string]string {
 	return out
 }
 
-
 func compareOracleBases(t *testing.T) bool {
 	write := func(name string, fill func(t testing.TB, database *store.Store, embedder *apitest.FakeEmbedder), then func(database *store.Store)) scratchBase {
 		database := storetest.Open(t)
@@ -344,15 +343,19 @@ func compareOracleBases(t *testing.T) bool {
 		}
 		return read
 	}
-	var wrong scratchBase
-	beforeA := write("before, first", writeSearchResultsCorpusBefore, nil)
-	beforeB := write("before, second", writeSearchResultsCorpusBefore, nil)
-	afterA := write("after", writeSearchResultsCorpus, func(database *store.Store) {
-		if _, err := database.Pool.Exec(t.Context(), `update search_items set name = 'changed' where (kind, id) = (select kind, id from search_items where kind = 'comment' order by id limit 1)`); err != nil {
-			t.Errorf("change one value of one row: %v", err)
-		}
-		wrong = scratchRead(t, "after, with one value of one row changed", database)
+	var beforeA, beforeB, afterA, wrong scratchBase
+	var sides sync.WaitGroup
+	sides.Go(func() { beforeA = write("before, first", writeSearchResultsCorpusBefore, nil) })
+	sides.Go(func() { beforeB = write("before, second", writeSearchResultsCorpusBefore, nil) })
+	sides.Go(func() {
+		afterA = write("after", writeSearchResultsCorpus, func(database *store.Store) {
+			if _, err := database.Pool.Exec(t.Context(), `update search_items set name = 'changed' where (kind, id) = (select kind, id from search_items where kind = 'comment' order by id limit 1)`); err != nil {
+				t.Errorf("change one value of one row: %v", err)
+			}
+			wrong = scratchRead(t, "after, with one value of one row changed", database)
+		})
 	})
+	sides.Wait()
 	if t.Failed() {
 		t.FailNow()
 	}
