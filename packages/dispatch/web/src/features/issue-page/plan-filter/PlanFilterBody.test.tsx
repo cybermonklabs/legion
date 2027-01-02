@@ -2233,6 +2233,81 @@ test("an issue with no plan task and no Legion task draws the empty line and no 
   }
 });
 
+test("an open issue past its due day with no plan task, output or issue under it says the red Late above the empty line and draws no chart; one due today, closed or with no due day says the empty line alone", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
+  const names = spyNames();
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  const dueYesterday = yesterday.toLocaleDateString("en-CA");
+  const lateWords = TIMELINE_WORDS.finish_late(
+    new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" }).format(yesterday)
+  );
+  const seen = async (
+    extra: Partial<IssueTimeline>,
+    shown = issueRead()
+  ): Promise<{ chart: boolean; late: string | null; lateFirst: boolean | null; lates: number }> => {
+    const view = renderSlot(
+      slotClient({ planBlocks: [], steps: null, timeline: timelineRead([], extra) }),
+      shown
+    );
+    try {
+      await waitFor(() => expect(view.container.textContent).toContain(EMPTY_STATE_LINES.plan));
+      const body = view.container.querySelector("[data-plan-body]");
+      const words = body?.textContent ?? "";
+      const lates = [...(body?.querySelectorAll(".text-page-failed") ?? [])].map(
+        (mark) => mark.textContent
+      );
+      const late = lates[0] ?? null;
+      return {
+        chart: body?.querySelector("section[data-timeline]") !== null,
+        late,
+        lateFirst:
+          late === null ? null : words.indexOf(late) < words.indexOf(EMPTY_STATE_LINES.plan),
+        lates: lates.length,
+      };
+    } finally {
+      view.unmount();
+    }
+  };
+  try {
+    expect(await seen({ due_date: dueYesterday })).toEqual({
+      chart: false,
+      late: lateWords,
+      lateFirst: true,
+      lates: 1,
+    });
+    const planless = issueRead();
+    expect(
+      await seen(
+        { due_date: dueYesterday },
+        {
+          ...planless,
+          artifacts: (planless.artifacts ?? []).filter((one) => one.role !== "plan"),
+          plan_artifact_id: "",
+        }
+      ),
+      "an issue with no plan document says Late above the empty line too"
+    ).toEqual({ chart: false, late: lateWords, lateFirst: true, lates: 1 });
+    const alone = { chart: false, late: null, lateFirst: null, lates: 0 };
+    expect(await seen({ due_date: new Date().toLocaleDateString("en-CA") })).toEqual(alone);
+    expect(
+      await seen({
+        closed_at: new Date(Date.now() - 3_600_000).toISOString(),
+        due_date: dueYesterday,
+      })
+    ).toEqual(alone);
+    expect(await seen({})).toEqual(alone);
+    expect(
+      await seen({ child_issues: [childIssue("CORE-2", "in_progress")], due_date: dueYesterday }),
+      "an issue whose timeline draws a chart says Late once, on the chart's line"
+    ).toEqual({ chart: true, late: lateWords, lateFirst: false, lates: 1 });
+  } finally {
+    listSteps.mockRestore();
+    names.mockRestore();
+  }
+});
+
 // An address that names a task, with the steps read out: the timeline draws its rows, the task's
 // row takes the focus, and the view tells the stage it draws the task only with that row drawn.
 test("an address naming a task lands on its row while the steps read is out, and the view tells the stage only with its row drawn", async () => {

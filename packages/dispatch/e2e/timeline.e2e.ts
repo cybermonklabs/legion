@@ -1859,7 +1859,7 @@ test("on a phone at 390 and 320 px each row is a card with a 4 px left edge in t
 });
 
 // SLOW(>=2s): seeds eight sized tasks, scrolls their cards away at 390 px, and brings them back by the keyboard.
-test("on a phone End on the focused last card and ArrowUp on the focused first card bring that card back on screen after the page was scrolled away, and Tab from the Chart and Tasks switch passes the timeline's own controls to the rows' one tab stop @phone", async ({
+test("on a phone End on the focused last card and ArrowUp on the focused first card bring that card back on screen after the page was scrolled away, and Tab from the Timeline and Tasks switch passes the timeline's own controls to the rows' one tab stop @phone", async ({
   browser,
 }) => {
   await createProject({ key: "TLU", name: "Timeline phone keys" });
@@ -1904,7 +1904,7 @@ test("on a phone End on the focused last card and ArrowUp on the focused first c
     await expect(stop, "the timeline does not hold one tab stop").toHaveCount(1);
     await planView(page, "chart").focus();
     await page.keyboard.press("Tab");
-    await expect(planView(page, "steps"), "Tab from Chart does not reach Tasks").toBeFocused();
+    await expect(planView(page, "steps"), "Tab from Timeline does not reach Tasks").toBeFocused();
     const tabbed: string[] = [];
     for (let press = 0; press < 15 && tabbed.at(-1) !== "the rows' tab stop"; press += 1) {
       await page.keyboard.press("Tab");
