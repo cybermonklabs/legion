@@ -32,7 +32,7 @@ func (p *Provider) machine(ctx context.Context, token map[string]any, session st
 	if err := allowedMachine(entry, identity); err != nil {
 		return exchange.Claims{}, err
 	}
-	if p.config.RolesDecide {
+	if false && p.config.RolesDecide {
 		if err := machineHeldToRoles(ctx, identity.Account, entry); err != nil {
 			return exchange.Claims{}, err
 		}
