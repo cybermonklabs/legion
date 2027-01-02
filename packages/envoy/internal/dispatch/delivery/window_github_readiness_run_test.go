@@ -169,8 +169,8 @@ func TestReadinessRepairServesAnApprovalAfterOneFailure(t *testing.T) {
 	}
 	failedAt := clock.Now()
 	retryAt := clock.AwaitArmed(t, "the first retry after a failed request", 1)[0]
-	if delay := retryAt.Sub(failedAt); delay < windowWakeGap || delay > 3*time.Second {
-		t.Errorf("one failed request left the repository waiting %s, want two to three seconds", delay)
+	if delay := retryAt.Sub(failedAt); delay < windowReadinessRetryAfter || delay > windowReadinessRetryAfter+time.Second {
+		t.Errorf("one failed request left the repository waiting %s, want %s", delay, windowReadinessRetryAfter)
 	}
 	rig.answer("APPROVED", "base")
 	rig.sendApproval(t)
@@ -185,7 +185,7 @@ func TestReadinessRepairServesAnApprovalAfterOneFailure(t *testing.T) {
 	}
 }
 
-func TestReadinessRepairIncreasesRetryAfterRepeatedFailures(t *testing.T) {
+func TestReadinessRepairRetriesAMinuteAfterEachFailure(t *testing.T) {
 	t.Parallel()
 	r, fake := newReadinessTestReconcile(t)
 	seedWindowRepository(t, t.Context(), r.pool)
@@ -203,7 +203,7 @@ func TestReadinessRepairIncreasesRetryAfterRepeatedFailures(t *testing.T) {
 	clock := startReadinessLoop(t, r, windowReadinessRepairLease, func(ctx context.Context, leases duty.Leases) {
 		r.splitReadinessWake(ctx, leases, nil)
 	})
-	for i, want := range []time.Duration{2 * time.Second, 4 * time.Second} {
+	for i, want := range []time.Duration{windowReadinessRetryAfter, windowReadinessRetryAfter} {
 		rig.awaitRepairs(t, i+1)
 		if got := reads.Load(); got != int32(i+1) || scaleReadinessStored(t, r, 7) {
 			t.Fatalf("control: after %d failures, sent %d reads and want the pull still unread", i+1, got)

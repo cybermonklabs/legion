@@ -34,6 +34,9 @@ var windowReadinessRetryBackoff = retry.Backoff{Base: time.Minute, Cap: time.Hou
 
 var windowConflictRetry = retry.Backoff{Base: 5 * time.Second, Cap: windowReadinessSweepInterval}
 
+// windowReadinessRetryAfter is how long the readiness repair waits to run again after a run that
+// failed, as where a query failed, or whose read of facts it owes stored nothing, as where GitHub's
+// batch did not answer the pull request or a check landed during the read.
 const windowReadinessRetryAfter = time.Minute
 
 var errReadinessRepairBudget = errors.New("readiness repair pass budget expired")
@@ -48,19 +51,13 @@ func readinessWriteContext(ctx context.Context) context.Context {
 }
 
 type readinessRepositoryBackoff struct {
-	until    time.Time
-	failures int
+	until time.Time
 }
 
 const maxReadinessFailures = 9
 
-func readinessFailureDelay(failures int) time.Duration {
-	return min(windowWakeGap<<uint(failures-1), windowReadinessRetry)
-}
-
 func (b readinessRepositoryBackoff) failed(now time.Time) readinessRepositoryBackoff {
-	b.failures = min(b.failures+1, maxReadinessFailures)
-	b.until = now.Add(readinessFailureDelay(b.failures))
+	b.until = now.Add(windowReadinessRetryAfter)
 	return b
 }
 
@@ -250,13 +247,13 @@ func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Le
 	waitUntil := make(map[string]time.Time)
 	var resumeRepo, exhausted string
 	var exhaustedUntil time.Time
-	eligible := func() []string {
+	eligible := func(backoff bool) []string {
 		now := r.clock.Now()
 		if !now.Before(exhaustedUntil) {
 			exhausted = ""
 		}
 		return slices.DeleteFunc(slices.Clone(r.readiness), func(repo string) bool {
-			return repo == exhausted || now.Before(retryAfter[repo].until)
+			return repo == exhausted || backoff && now.Before(retryAfter[repo].until)
 		})
 	}
 	loop := duty.WokenLoop{Wake: readiness, MinGap: windowWakeGap, Clock: r.clock,
@@ -265,7 +262,7 @@ func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Le
 			var deadlineErr error
 			var next time.Time
 			served := duty.ExclusiveFenced(ctx, r.logger, leases, windowReadinessRepairLease, time.Time{}, 0, func(ctx context.Context) {
-				repos := eligible()
+				repos := eligible(false)
 				start := max(0, slices.Index(repos, resumeRepo))
 				var err error
 				progress, err = r.refreshGitHubReadinessPass(ctx, repos[start:])
@@ -304,7 +301,7 @@ func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Le
 				if resumeRepo != "" || progress.exhausted != "" {
 					return
 				}
-				next, deadlineErr = r.nextGitHubReadinessDeadline(ctx, slices.DeleteFunc(eligible(), func(repo string) bool {
+				next, deadlineErr = r.nextGitHubReadinessDeadline(ctx, slices.DeleteFunc(eligible(true), func(repo string) bool {
 					_, waits := waitUntil[repo]
 					return waits
 				}))
