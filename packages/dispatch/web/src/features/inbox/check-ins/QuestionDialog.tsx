@@ -45,7 +45,7 @@ export function QuestionDialog({
   }, [draft, stored]);
   const choose = (text: string | undefined) => {
     setKept(NOTHING_KEPT);
-    if (text !== undefined) setDraft({ over: stored, text });
+    setDraft(text === undefined ? undefined : { over: stored, text });
     box.current?.focus();
   };
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -71,6 +71,9 @@ export function QuestionDialog({
         <Textarea
           maxLength={PROMPT_MAX}
           onChange={(event) => setDraft({ over: draft?.over ?? stored, text: event.target.value })}
+          // As in the comment editor, the box waits for the person's choice, so no typing can stand
+          // beside the kept text and be dropped by either choice.
+          readOnly={kept.length > 0}
           ref={box}
           rows={6}
           value={draft?.text ?? stored}

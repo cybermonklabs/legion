@@ -107,6 +107,46 @@ test("a draft typed while the question changed elsewhere is kept, and Save waits
   view.unmount();
 });
 
+test("typing while the notice stands cannot reach Save after Keep the new text", async () => {
+  const { box, closed, read, saved, user, view } = drawDialog(DEFAULT_PROMPT);
+  await user.type(box, "Name the pull requests.");
+  read("Say what shipped.");
+  const readOnly = box.readOnly;
+  await user.type(box, " And more.");
+  const typedInto = box.value;
+  await user.click(screen.getByRole("button", { name: "Keep the new text" }));
+  const kept = { box: box.value, readOnly: box.readOnly };
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect({ closed: closed(), kept, readOnly, saved, typedInto }).toEqual({
+    closed: 1,
+    kept: { box: "Say what shipped.", readOnly: false },
+    readOnly: true,
+    saved: [],
+    typedInto: "Say what shipped.",
+  });
+  view.unmount();
+});
+
+test("typing while the notice stands is not dropped unseen by Use my text", async () => {
+  const { box, closed, read, saved, user, view } = drawDialog(DEFAULT_PROMPT);
+  await user.type(box, "Name the pull requests.");
+  read("Say what shipped.");
+  await user.type(box, " And more.");
+  const typedInto = box.value;
+  const notice = screen.getByRole("alert", { name: "Question, changed elsewhere" }).textContent;
+  await user.click(screen.getByRole("button", { name: "Use my text" }));
+  const used = { box: box.value, readOnly: box.readOnly };
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect({ closed: closed(), notice, saved, typedInto, used }).toEqual({
+    closed: 0,
+    notice: expect.stringContaining("Your text:Name the pull requests."),
+    saved: ["Name the pull requests."],
+    typedInto: "Say what shipped.",
+    used: { box: "Name the pull requests.", readOnly: false },
+  });
+  view.unmount();
+});
+
 test("keeping the new question drops the draft, and Save then writes nothing", async () => {
   const { box, closed, read, saved, user, view } = drawDialog("Name the pull requests.");
   await user.type(box, " Give links.");
