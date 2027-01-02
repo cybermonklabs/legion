@@ -226,6 +226,18 @@ test("it draws More only while it holds an action", () => {
   }
 });
 
+test("by touch each slot of the bar is as high as the design's press square, so the main action's press area stays in its line", () => {
+  const view = render(<Bar actions={[]} main={pressAction("New thread")} />);
+  try {
+    const slot = within(row()).getByRole("button", { name: "New thread" }).parentElement;
+    expect(slot?.dataset.rowSlot).toBe("");
+    expect(slot?.classList.contains("any-pointer-coarse:min-h-11")).toBe(true);
+    expect(slot?.classList.contains("items-center")).toBe(true);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("an action the page keeps in More is an item of More at every width", async () => {
   const user = userEvent.setup();
   for (const width of [1280, 640, 390]) {

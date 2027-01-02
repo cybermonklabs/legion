@@ -78,7 +78,7 @@ function Slot({
   if (children === undefined || children === null) return null;
   return (
     <div
-      className={`shrink-0 ${stacked ? STACK : "flex flex-nowrap items-center gap-2"}`}
+      className={`shrink-0 ${stacked ? STACK : "flex flex-nowrap items-center gap-2 any-pointer-coarse:min-h-11"}`}
       data-row-slot=""
     >
       {children}
