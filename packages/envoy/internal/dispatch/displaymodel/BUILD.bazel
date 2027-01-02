@@ -31,5 +31,8 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/displaymodel",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/dispatch/model"],
+    deps = [
+        "//packages/envoy/dispatchwire/search",
+        "//packages/envoy/internal/dispatch/model",
+    ],
 )

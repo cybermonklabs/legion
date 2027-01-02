@@ -1,4 +1,27 @@
-load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "corecmd",
+    srcs = [
+        "related.go",
+        "related_declaration.go",
+        "related_run.go",
+        "search.go",
+        "search_declaration.go",
+        "search_run.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatchcli/corecmd",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clikit",
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/issues",
+        "//packages/envoy/dispatchwire/search",
+        "//packages/envoy/dispatchwire/tools",
+        "//packages/envoy/internal/dispatchcli",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)
 
 go_test(
     name = "corecmd_test",
@@ -10,6 +33,7 @@ go_test(
         "related_test.go",
         "search_test.go",
     ],
+    embed = [":corecmd"],
     deps = [
         "//packages/envoy/clikit",
         "//packages/envoy/dispatchwire/tools",
