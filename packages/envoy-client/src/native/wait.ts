@@ -3,6 +3,9 @@ const QUIET_MS = 60_000;
 export const NAMED_MIN_MS = 1_000;
 const NAMED_MAX_MS = 24 * 60 * 60_000;
 
+/** A claim that no service takes counts as put off this long: before the leases are live nobody serves claims. */
+export const UNSERVED_CLAIM_MS = 60_000;
+
 /** @internal A call without an answer goes again after `first`, and then after twice as long each time, up to `most`. */
 export interface Pauses {
   readonly first: number;

@@ -4,6 +4,7 @@ import {
   type NatsConnection,
   PermissionViolationError,
   type Status,
+  headers as statusHeaders,
 } from "@nats-io/nats-core";
 import type { NativeClock } from "../../src/native/clock";
 
@@ -16,10 +17,16 @@ export class MemoryHub {
   readonly #clock: NativeClock;
   readonly #connections = new Set<MemoryConnection>();
   refuses: (subject: string) => boolean = () => false;
+  answersNoResponders = false;
   dials = 0;
   mostBytes = Number.POSITIVE_INFINITY;
-  readonly published: { subject: string; data: Uint8Array; reply?: string; headers?: MsgHdrs }[] =
-    [];
+  readonly published: {
+    at: number;
+    subject: string;
+    data: Uint8Array;
+    reply?: string;
+    headers?: MsgHdrs;
+  }[] = [];
 
   constructor(clock: NativeClock) {
     this.#clock = clock;
@@ -48,8 +55,15 @@ export class MemoryHub {
     this.#connections.delete(connection);
   }
 
-  deliver(subject: string, data: Uint8Array, reply?: string, headers?: MsgHdrs): void {
+  deliver(
+    subject: string,
+    data: Uint8Array,
+    reply?: string,
+    headers?: MsgHdrs,
+    from?: MemoryConnection
+  ): void {
     this.published.push({
+      at: this.#clock.now(),
       subject,
       data,
       ...(reply === undefined ? {} : { reply }),
@@ -57,8 +71,9 @@ export class MemoryHub {
     });
     const parts = subject.split(".");
     this.later(() => {
+      let isTaken = false;
       for (const connection of this.#connections) {
-        connection.take(parts, {
+        const taken = connection.take(parts, {
           subject,
           data,
           ...(reply === undefined ? {} : { reply }),
@@ -68,7 +83,14 @@ export class MemoryHub {
             return reply !== undefined;
           },
         } as Msg);
+        isTaken ||= taken;
       }
+      if (isTaken || reply === undefined || !this.answersNoResponders) return;
+      from?.take(reply.split("."), {
+        subject: reply,
+        data: new Uint8Array(),
+        headers: statusHeaders(503, "No Responders"),
+      } as Msg);
     });
   }
 }
@@ -94,7 +116,7 @@ export class MemoryConnection {
     if (!this.#isUp) return;
     const data = typeof payload === "string" ? new TextEncoder().encode(payload) : payload;
     if (data.length > this.#hub.mostBytes) throw new Error("the payload is too large");
-    this.#hub.deliver(subject, data, options?.reply, options?.headers);
+    this.#hub.deliver(subject, data, options?.reply, options?.headers, this);
   }
 
   subscribe(subject: string, { callback }: Pick<Subscription, "callback">) {
@@ -119,11 +141,15 @@ export class MemoryConnection {
     return [...this.#subscriptions].some(({ parts }) => matches(parts, subject.split(".")));
   }
 
-  take(parts: readonly string[], message: Msg): void {
-    if (!this.#isUp || this.#isClosed) return;
+  take(parts: readonly string[], message: Msg): boolean {
+    if (!this.#isUp || this.#isClosed) return false;
+    let isTaken = false;
     for (const subscription of this.#subscriptions) {
-      if (matches(subscription.parts, parts)) subscription.callback(null, message);
+      if (!matches(subscription.parts, parts)) continue;
+      subscription.callback(null, message);
+      isTaken = true;
     }
+    return isTaken;
   }
 
   break(): void {

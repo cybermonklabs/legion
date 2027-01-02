@@ -2,6 +2,11 @@ import type { Msg, NatsConnection, Subscription } from "@nats-io/nats-core";
 
 type Take = (body: Uint8Array) => unknown;
 
+interface Open {
+  readonly take: Take;
+  readonly unserved?: (() => unknown) | undefined;
+}
+
 export class Listener {
   readonly #connection: Pick<NatsConnection, "subscribe">;
   readonly #subject: string;
@@ -39,18 +44,25 @@ export class Listener {
 export class ReplyInbox {
   readonly #prefix: string;
   readonly #listener: Listener;
-  readonly #open = new Map<string, Take>();
+  readonly #open = new Map<string, Open>();
 
   constructor(connection: Pick<NatsConnection, "subscribe">, prefix: string) {
     this.#prefix = prefix;
     this.#listener = new Listener(connection, `${prefix}.*`, (message) => {
-      if (message.headers?.hasError) return;
       const word = message.subject.slice(prefix.length + 1);
-      const take = this.#open.get(word);
-      if (take === undefined) return;
+      const open = this.#open.get(word);
+      if (open === undefined) return;
+      const { data, headers } = message;
+      const isNoResponders = data.length === 0 && headers?.code === 503;
+      const said = isNoResponders
+        ? open.unserved
+        : headers?.hasError
+          ? undefined
+          : () => open.take(data);
+      if (said === undefined) return;
       queueMicrotask(() => {
-        if (this.#open.get(word) !== take) return;
-        if (take(message.data) !== false) this.#open.delete(word);
+        if (this.#open.get(word) !== open) return;
+        if (said() !== false) this.#open.delete(word);
       });
     });
   }
@@ -59,11 +71,17 @@ export class ReplyInbox {
     this.#listener.listen();
   }
 
-  request(word: string, take: Take, publish: (address: string) => void): () => void {
+  /** `unserved` answers where NATS says that no subscriber took the request; without it that says nothing. */
+  request(
+    word: string,
+    take: Take,
+    publish: (address: string) => void,
+    unserved?: () => unknown
+  ): () => void {
     const drop = () => {
       this.#open.delete(word);
     };
-    this.#open.set(word, take);
+    this.#open.set(word, { take, unserved });
     try {
       publish(`${this.#prefix}.${word}`);
     } catch (error) {

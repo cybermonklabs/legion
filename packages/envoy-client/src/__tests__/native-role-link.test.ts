@@ -10,6 +10,7 @@ import {
   sessionServiceReplyPrefix,
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
+import { headers } from "@nats-io/nats-core";
 import { rightsTo, SESSION } from "../../test/native/hub-bench";
 import { MemoryHub } from "../../test/native/memory-nats";
 import { Timeline } from "../../test/native/role-mail-runs/timeline";
@@ -126,6 +127,28 @@ test("rule 1: unreadable answers are ignored and the next valid reply is accepte
   r.connection.publish(reply, encodeRoleClaimAnswer({ result: "held", holder_epoch: 7n }));
   await r.clock.runUntil(20);
   expect(answers).toEqual([{ result: "held", holder_epoch: 7n }]);
+  await r.link.close();
+});
+
+test("a claim that no service takes is unavailable for a minute; no other status answers a call", async () => {
+  const r = rig();
+  r.hub.answersNoResponders = true;
+  const answers: [string, unknown][] = [];
+  for (const request of REQUESTS)
+    r.link.send(request, (answer) => answers.push([request.verb, answer]));
+  await r.clock.runUntil(30);
+  expect(answers).toEqual([["claim", { result: "unavailable", retry_after_ms: 60_000 }]]);
+
+  r.hub.answersNoResponders = false;
+  const claim = REQUESTS[0];
+  if (claim === undefined) throw new Error("no claim");
+  r.link.send(claim, (answer) => answers.push(["late claim", answer]));
+  const reply = r.hub.published.at(-1)?.reply;
+  if (reply === undefined) throw new Error("no reply address");
+  r.connection.publish(reply, "", { headers: headers(408, "Request Timeout") });
+  r.connection.publish(reply, "not empty", { headers: headers(503, "No Responders") });
+  await r.clock.runUntil(60);
+  expect(answers).toHaveLength(1);
   await r.link.close();
 });
 

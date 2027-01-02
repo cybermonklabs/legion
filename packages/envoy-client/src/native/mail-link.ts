@@ -38,6 +38,7 @@ import type { FittedPresence } from "./presence";
 import { Listener, ReplyInbox, randomToken } from "./reply-inbox";
 import type { RoleAnswer, RoleRequest } from "./role";
 import type { SessionAnswer, SessionEvent, SessionRequest } from "./session";
+import { UNSERVED_CLAIM_MS } from "./wait";
 
 export interface MailLinkEvents {
   readonly up: () => void;
@@ -99,7 +100,10 @@ export class MailLink {
         connection.publish(roleCallSubject(call.verb, session, this.#context), bodyOf(call), {
           reply,
           headers: this.#authority,
-        })
+        }),
+      call.verb === "claim"
+        ? () => answer({ result: "unavailable", retry_after_ms: UNSERVED_CLAIM_MS })
+        : undefined
     );
   }
 

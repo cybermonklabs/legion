@@ -1,4 +1,5 @@
 import type { CanonicalScope, EnvoyPresence } from "@legion/contracts/envoy-native";
+import type { NatsConnection } from "@nats-io/nats-core";
 import type { MailHost } from "../../src/native/host";
 import type { SignedIn } from "../../src/native/mail-connection";
 import { MailLinks, type MailLinksOptions } from "../../src/native/mail-links";
@@ -26,9 +27,12 @@ export class Bench {
   readonly hub = new MemoryHub(this.clock);
   #mark = 0;
 
-  constructor() {
+  constructor(calls: (connection: NatsConnection) => NatsConnection = (connection) => connection) {
     const hub = this.hub.connect();
-    this.service = new StandInRoleService({ calls: hub, pushes: hub, heartbeats: hub }, this.clock);
+    this.service = new StandInRoleService(
+      { calls: calls(hub), pushes: hub, heartbeats: hub },
+      this.clock
+    );
   }
 
   async run(seconds: number): Promise<void> {
