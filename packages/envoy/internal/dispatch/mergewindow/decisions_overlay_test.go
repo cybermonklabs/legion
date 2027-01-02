@@ -1044,6 +1044,121 @@ func excludedOlderPlacesStack(take2 mergewindow.BotTake) mergewindow.Snapshot {
 	return s
 }
 
+// TestAStackNamesItsLowerLayersQueuePlacesWhileTheBotIsNotAskedAboutTheUpperLayer: the stack of
+// excludedOlderPlacesStack, but GitHub read #2's required checks at an older commit, so the window
+// has not asked the merge bot about #2. Once the checks are read and the bot says yes, #2 still
+// waits on both lower queue places, so #1's check names them now beside #2's checks, whether the
+// worker answered the conflict or not. A bot answer that declines #2 frees #1.
+func TestAStackNamesItsLowerLayersQueuePlacesWhileTheBotIsNotAskedAboutTheUpperLayer(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		upper     *mergewindow.BotTake
+		oldChecks bool
+		conflict  bool
+		kind      mergewindow.VerdictKind
+		facts     []string
+	}{
+		{
+			name: "checks not read and conflict confirmed", oldChecks: true, conflict: true,
+			kind: mergewindow.NotJudged, facts: []string{"the required checks of #2", "the queue of #3", "the queue of #4"},
+		},
+		{
+			name: "checks not read and conflict unanswered", oldChecks: true,
+			kind: mergewindow.NotJudged, facts: []string{"the required checks of #2", "the queue of #3", "the queue of #4"},
+		},
+		{
+			name: "control with checks and a take read", upper: &mergewindow.BotTake{Take: true}, conflict: true,
+			kind: mergewindow.NotJudged, facts: []string{"the queue of #3", "the queue of #4"},
+		},
+		{
+			name: "control with checks unread and a decline read", upper: &mergewindow.BotTake{}, oldChecks: true, conflict: true,
+			kind: mergewindow.Free,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := excludedOlderPlacesStack(mergewindow.BotTake{})
+			if row.upper == nil {
+				delete(s.Bot.Takes, 2)
+			} else {
+				s.Bot.Takes[2] = *row.upper
+			}
+			if row.oldChecks {
+				checksReadAtOlderHead(&s.PullRequests[1])
+			}
+			a := answer(s, conflictEdges(headOf(1), headOf(2))...)
+			if !row.conflict {
+				a = withoutConflictOf(a, headOf(1), headOf(2))
+			}
+			h, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 1)
+			if v.Kind != row.kind {
+				t.Fatalf("#1 = kind %v, title %q, line %q, want kind %v", v.Kind, h.Title, v.Line, row.kind)
+			}
+			for _, fact := range row.facts {
+				requireHolderOrFact(t, row.name, h, v, row.kind, 2, fact)
+			}
+			if row.kind == mergewindow.Free && len(v.Unread) != 0 {
+				t.Errorf("free #1 still names %q", v.Unread)
+			}
+		})
+	}
+}
+
+// TestALowerLayersQueuePlaceKeepsItsReadCause: the stack of excludedOlderPlacesStack, with the bot
+// taking #2, and each lower queue read failed for a recorded cause. #1's line names each lower
+// queue place with its cause, as it names a pull request's own unread place.
+func TestALowerLayersQueuePlaceKeepsItsReadCause(t *testing.T) {
+	t.Parallel()
+	const (
+		thirdCause  = "the queue read failed"
+		fourthCause = "the queue observation timed out"
+	)
+	s := excludedOlderPlacesStack(mergewindow.BotTake{Take: true})
+	s.PullRequests[2].UnreadCauses = map[string]string{mergewindow.UnreadQueue: thirdCause}
+	s.PullRequests[3].UnreadCauses = map[string]string{mergewindow.UnreadQueue: fourthCause}
+	h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(1), headOf(2))...)).Heads, 1)
+	for _, want := range []string{"the queue of #3 (" + thirdCause + ")", "the queue of #4 (" + fourthCause + ")"} {
+		if !strings.Contains(v.Line, want) {
+			t.Errorf("#1's line = %q, want %q (title %q)", v.Line, want, h.Title)
+		}
+	}
+}
+
+// TestALowerLayerWhoseRankIsUnreadStaysAPossibleHolder: the stack of excludedOlderPlacesStack, with
+// the bot taking #2, and #4 also conflicts with #1. Where #4 ranks below #1, only #2 may hold #1,
+// and both lower queue places are #2's. Where #4 ranks above #1, #4 may hold #1 itself, and its
+// queue place is #4's. Where #4's rank is unread, every reading of it leaves #1 Not judged, and
+// #4 stays a possible holder with its own queue place.
+func TestALowerLayerWhoseRankIsUnreadStaysAPossibleHolder(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		rank mergewindow.DeliveryRank
+		want int
+	}{
+		{"control with known lower rank", issueAt("ACME", 50), 2},
+		{"control with known higher rank", issueAt("ACME", 20), 4},
+		{"unread rank may put the lower layer ahead", mergewindow.DeliveryRank{}, 4},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := excludedOlderPlacesStack(mergewindow.BotTake{Take: true})
+			s.PullRequests[3].Rank = row.rank
+			a := answer(s, append(conflictEdges(headOf(1), headOf(2)), conflictEdges(headOf(1), headOf(4))...)...)
+			if replayed := mergewindow.ReplayedFacts(s, a, 1); !row.rank.Known && !slices.Contains(replayed, "the delivery rank of #4") {
+				t.Fatalf("the replay of #1 should try #4's rank, tries %q", replayed)
+			}
+			h, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 1)
+			requireHolderOrFact(t, row.name, h, v, mergewindow.NotJudged, 2, "the queue of #3")
+			requireHolderOrFact(t, row.name, h, v, mergewindow.NotJudged, row.want, "the queue of #4")
+			if row.want == 4 && !strings.Contains(v.Line, "whether #2 or #4 holds it") {
+				t.Errorf("#1's line = %q, want #2 and #4 named as possible holders", v.Line)
+			}
+		})
+	}
+}
+
 // TestAStackNamesItsLowerLayersQueuePlacesBesideTheUpperLayersUnreadAnswer: #2 ranks above #1 and
 // conflicts with it, and #2 is stacked on #4 and #4 on #3. The queue has #3 and #4 at older
 // commits, and the merge bot excluded both their heads. While the bot's own answer for #2 waits on
