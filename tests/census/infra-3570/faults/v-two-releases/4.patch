@@ -1,0 +1,17 @@
+Fault: part b no longer runs the earlier client's claims register, one operation the inventory lists for part b
+Expect: the run lacks operation legion-claims-register \(POST /legion/v1/claims/register register of pi-shared daemon-client @sjawhar/pi-legion@18\.14\.1\) against daemon "B": an incomplete comparison cannot qualify
+diff --git a/packages/daemon/internal/daemon/two_releases_b_live_test.go b/packages/daemon/internal/daemon/two_releases_b_live_test.go
+--- a/packages/daemon/internal/daemon/two_releases_b_live_test.go
++++ b/packages/daemon/internal/daemon/two_releases_b_live_test.go
+@@ -94,11 +94,6 @@
+ 	})
+ 	l.check("earlier-backward-move", func() {
+ 		r.earlierBackward(l, architect, worker)
+-	})
+-	l.check("earlier-claims-register", func() {
+-		registered := l.older(architect, "register", map[string]any{"bootToken": architect.bootToken, "sessionId": architect.session,
+-			"ompSessionFile": "/sessions/" + architect.session + ".jsonl", "agentId": architect.session, "pluginContract": twoReleasesContract}, nil)
+-		r.record(twoReleasesOp{ID: "legion-claims-register", Daemon: "B", Outcome: earlierOutcome(registered), Detail: registered.String()})
+ 	})
+ }
+ 

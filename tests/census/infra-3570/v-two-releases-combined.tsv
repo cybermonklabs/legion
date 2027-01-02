@@ -9,5 +9,17 @@ check_sha256	runner	target	test	subtests	role	fault_id	patch
 424bf70ac7fe14262ad939650917db945395f4d0f0fafb5cc98da3799a1b5399	bazel	//packages/envoy/internal/dispatch/model:model_check_states_test	TestCheckStateChangedEventPayloadGolden	-	control	2	tests/census/infra-3570/faults/v-two-releases/2.patch
 424bf70ac7fe14262ad939650917db945395f4d0f0fafb5cc98da3799a1b5399	bazel	//packages/daemon/internal/api:api_test_shard_6	TestRegisterPlanJudgesAgainstTheServersDeployment	unresolved_role	control	3.1	tests/census/infra-3570/faults/v-two-releases/3.1.patch
 424bf70ac7fe14262ad939650917db945395f4d0f0fafb5cc98da3799a1b5399	bazel	//packages/daemon/internal/api:api_test_shard_5	TestRegisterPlanWithholdsTokenShapedConfiguredModels	-	control	3.2	tests/census/infra-3570/faults/v-two-releases/3.2.patch
-424bf70ac7fe14262ad939650917db945395f4d0f0fafb5cc98da3799a1b5399	none	the comparison harness and the scripts/e2e inventory the approved run names do not exist at the base	-	-	control_case	4	-
-424bf70ac7fe14262ad939650917db945395f4d0f0fafb5cc98da3799a1b5399	none	the comparison harness and the scripts/e2e inventory the approved run names do not exist at the base	-	-	control_case	5	-
+424bf70ac7fe14262ad939650917db945395f4d0f0fafb5cc98da3799a1b5399	bazel	//scripts:two_releases_a_test	TestTwoReleasesLive	a	treatment	-	-
+424bf70ac7fe14262ad939650917db945395f4d0f0fafb5cc98da3799a1b5399	bazel	//scripts:two_releases_b_test	TestTwoReleasesLive	b	treatment	-	-
+424bf70ac7fe14262ad939650917db945395f4d0f0fafb5cc98da3799a1b5399	bazel	//scripts:two_releases_routes_test	TestTwoReleasesLive	routes	treatment	-	-
+424bf70ac7fe14262ad939650917db945395f4d0f0fafb5cc98da3799a1b5399	bazel	//scripts:two_releases_imported_test	TestTwoReleasesLive	imported	treatment	-	-
+424bf70ac7fe14262ad939650917db945395f4d0f0fafb5cc98da3799a1b5399	bazel	//scripts:two_releases_imported_steps_test	TestTwoReleasesLive	imported-steps	treatment	-	-
+424bf70ac7fe14262ad939650917db945395f4d0f0fafb5cc98da3799a1b5399	bazel	//scripts:two_releases_events_test	TestTwoReleasesLive	events	treatment	-	-
+424bf70ac7fe14262ad939650917db945395f4d0f0fafb5cc98da3799a1b5399	bazel	//scripts:two_releases_roles_test	TestTwoReleasesLive	roles	treatment	-	-
+424bf70ac7fe14262ad939650917db945395f4d0f0fafb5cc98da3799a1b5399	bazel	//scripts:two_releases_earlier_refusals_test	scripts/e2e/two-releases-earlier-refusals.sh	-	treatment	-	-
+424bf70ac7fe14262ad939650917db945395f4d0f0fafb5cc98da3799a1b5399	bazel	//scripts:two_releases_a_test	TestTwoReleasesLive	a	control	1	tests/census/infra-3570/faults/v-two-releases/1-joined.patch
+424bf70ac7fe14262ad939650917db945395f4d0f0fafb5cc98da3799a1b5399	bazel	//scripts:two_releases_events_test	TestTwoReleasesLive	events	control	2	tests/census/infra-3570/faults/v-two-releases/2-joined.patch
+424bf70ac7fe14262ad939650917db945395f4d0f0fafb5cc98da3799a1b5399	bazel	//scripts:two_releases_roles_test	TestTwoReleasesLive	roles	control	3.1	tests/census/infra-3570/faults/v-two-releases/3.1-joined.patch
+424bf70ac7fe14262ad939650917db945395f4d0f0fafb5cc98da3799a1b5399	bazel	//scripts:two_releases_roles_test	TestTwoReleasesLive	roles	control	3.2	tests/census/infra-3570/faults/v-two-releases/3.2-joined.patch
+424bf70ac7fe14262ad939650917db945395f4d0f0fafb5cc98da3799a1b5399	bazel	//scripts:two_releases_b_test	TestTwoReleasesLive	b	control	4	tests/census/infra-3570/faults/v-two-releases/4.patch
+424bf70ac7fe14262ad939650917db945395f4d0f0fafb5cc98da3799a1b5399	bazel	//scripts:two_releases_b_test	TestTwoReleasesLive	b	control	5	tests/census/infra-3570/faults/v-two-releases/5.patch
