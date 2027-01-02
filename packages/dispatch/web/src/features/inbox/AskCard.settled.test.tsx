@@ -108,7 +108,10 @@ for (const [state, ask] of [
     const { view } = renderCard(
       <AskCard
         ask={ask}
-        decisionDocument={{ drawn: <div ref={holdBlock} />, slots: { footer, header } }}
+        decisionDocument={{
+          drawn: <div ref={holdBlock} />,
+          slots: { footer, header, question: undefined },
+        }}
         headFrame={AskCardHeadFrame}
         head={HEAD}
         initialThread={thread(ask)}

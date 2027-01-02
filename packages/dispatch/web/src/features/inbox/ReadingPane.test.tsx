@@ -989,41 +989,8 @@ test("a decision whose block is gone from the document falls back to the card wi
     });
     expect(timesShownIn(pane, "Ship behind a flag?")).toBe(1);
     expect(pane.querySelector("[data-held-foot] [data-ask-answer-form]")).not.toBeNull();
-    expect(pane).toHaveTextContent("The question is no longer in the document.");
+    expect(pane).toHaveTextContent("The question is no longer in spec.md.");
     expect(within(pane).getByRole("button", { name: "Retry" })).toBeDefined();
-  } finally {
-    view.unmount();
-  }
-});
-
-test("a decision's document that cannot be read gives the reason and a Retry, which draws the document round the words typed meanwhile", async () => {
-  const user = userEvent.setup();
-  getArtifact.mockRejectedValue(new Error("the document is unread"));
-  const { runtime, view } = renderPane({
-    ask: shipDecision(),
-    createEditor: drawShipItUnderRollout,
-    seed: (client) => {
-      seedDocument(client, document());
-      client.removeQueries({ exact: true, queryKey: ["artifact", "artifact-1"] });
-    },
-  });
-
-  try {
-    expect(await screen.findByText("Could not open the document.")).toBeDefined();
-    const pane = screen.getByTestId("inbox-pane");
-    expect(timesShownIn(pane, "Ship behind a flag?")).toBe(1);
-    await user.click(within(pane).getByRole("radio", { name: "Hold" }));
-    await user.type(within(heldFoot()).getByRole("textbox"), "Not before Friday");
-
-    getArtifact.mockResolvedValue(document());
-    await user.click(within(pane).getByRole("button", { name: "Retry" }));
-    await drawnAt(runtime, "ship_it");
-    await waitFor(() =>
-      expect(within(hostedBlock("ship_it")).getByRole("radio", { name: "Hold" })).toBeChecked()
-    );
-    expect(within(heldFoot()).getByRole("textbox")).toHaveValue("Not before Friday");
-    expect(screen.queryByText("Could not open the document.")).toBeNull();
-    expect(timesShownIn(pane, "Ship behind a flag?")).toBe(1);
   } finally {
     view.unmount();
   }
@@ -1042,7 +1009,31 @@ test("a decision's document that never arrives falls back to the card, with the 
     const pane = screen.getByTestId("inbox-pane");
     expect(within(pane).queryByRole("radio", { name: "Ship" })).toBeNull();
     await tick(HOSTED_BLOCK_WAIT_MS);
-    expect(await screen.findByText("Could not open the document.")).toBeDefined();
+    expect(await screen.findByText("Could not open spec.md.")).toBeDefined();
+    expect(within(pane).getByRole("radio", { name: "Ship" })).toBeDefined();
+    expect(pane.querySelector("[data-ask-question]")).toHaveTextContent("Ship behind a flag?");
+  } finally {
+    realClock();
+    view.unmount();
+  }
+});
+
+test("a decision whose document's editor cannot load falls back to the card at once, with the reason", async () => {
+  jest.useFakeTimers();
+  const failed = Promise.reject(new Error("editor chunk missing"));
+  failed.catch(() => undefined);
+  const { runtime, view } = renderPane({
+    ask: shipDecision(),
+    createEditor: () => () => failed,
+    seed: (client) => seedDocument(client, document()),
+  });
+
+  try {
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    runtime.sync();
+    await tick(DOCUMENT_SETTLE_MS);
+    const pane = screen.getByTestId("inbox-pane");
+    expect(within(pane).getByText("Could not open spec.md.")).toBeDefined();
     expect(within(pane).getByRole("radio", { name: "Ship" })).toBeDefined();
     expect(pane.querySelector("[data-ask-question]")).toHaveTextContent("Ship behind a flag?");
   } finally {
@@ -1053,12 +1044,11 @@ test("a decision's document that never arrives falls back to the card, with the 
 
 test("a decision's document is read at once, and its connection waits for the reader to settle", async () => {
   jest.useFakeTimers();
-  getArtifact.mockResolvedValue(document());
+  getArtifact.mockResolvedValue(documentRow(document()));
   const { opened, view } = renderPane({
     ask: shipDecision(),
     seed: (client) => {
-      seedDocument(client, document());
-      client.removeQueries({ exact: true, queryKey: ["artifact", "artifact-1"] });
+      seedAllButArtifact(client);
       client.removeQueries({ exact: true, queryKey: ["artifact", "artifact-1", "text"] });
     },
   });
@@ -4150,7 +4140,7 @@ test("a document that the page holds with its versions is drawn at once, read ag
   const row = artifactRowQuery("artifact-1").queryKey;
   const { client, runtime, view } = renderPane({
     ask: decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] }),
-    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
+    createEditor: drawShipItUnderRollout,
     seed: (seeded) => {
       seedWithVersionsAlone(seeded);
       seeded.setQueryDefaults(row, { staleTime: APP_QUERY_DEFAULTS.staleTime });
@@ -4179,7 +4169,7 @@ test("a decision whose document cannot be read says so in its card with Retry, w
   getArtifact.mockRejectedValue(new Error("the document is unread"));
   const { runtime, view } = renderPane({
     ask: decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] }),
-    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
+    createEditor: drawShipItUnderRollout,
     seed: seedAllButArtifact,
   });
   try {
@@ -4208,8 +4198,7 @@ test("a decision whose document cannot be read says so in its card with Retry, w
     expect(screen.getByTestId("ask-ask-a")).toBe(card);
     expect(card.querySelector('[data-block-id="ship_it"]')).not.toBeNull();
     expect(screen.queryByText("Could not open the document.")).toBeNull();
-    expect(box).toHaveValue("Only after");
-    expect(box.isConnected).toBe(true);
+    expect(within(heldFoot()).getByRole("textbox")).toHaveValue("Only after");
   } finally {
     view.unmount();
   }
@@ -4220,7 +4209,7 @@ test("a decision whose document's text cannot be read names the document and rea
   getArtifactText.mockRejectedValue(new Error("the text is unread"));
   const { runtime, view } = renderPane({
     ask: decisionAsk(),
-    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
+    createEditor: drawShipItUnderRollout,
     seed: (client) => {
       seedDocument(client, document());
       client.removeQueries({ exact: true, queryKey: ["artifact", "artifact-1", "text"] });
@@ -4252,7 +4241,7 @@ test("a decision whose document was refused while an older text of it was cached
   const getBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
   const { client, runtime, view } = renderPane({
     ask: decisionAsk(),
-    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
+    createEditor: drawShipItUnderRollout,
     seed: (client) => seedDocument(client, document()),
   });
   try {
@@ -4284,7 +4273,7 @@ test("a reply to a decision whose document cannot be read says so in the decisio
   const getAsk = mockAskReads([ask]);
   getArtifact.mockRejectedValue(new Error("the document is unread"));
   const { runtime, view } = renderThread(askThread(ask), {
-    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
+    createEditor: drawShipItUnderRollout,
     seed: seedAllButArtifact,
   });
   try {

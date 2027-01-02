@@ -971,6 +971,7 @@ export function AskBody({
   ) : null;
   const inQuestionBlock = (slots: AskBlockSlots, block: ReactNode, foot: ReactNode) => (
     <>
+      {decisionQuestion}
       {createPortal(
         <div className="@container/ask-body">
           {byline}

@@ -42,6 +42,7 @@ import {
 } from "../doc/scroll-block";
 import type { AskBlockSlots } from "../doc/typed-block-drawing";
 import { useProjectKeys } from "../refs/project-keys";
+import type { DocumentFailure } from "./AskCard";
 import { DOCUMENT_SETTLE_MS, HOSTED_BLOCK_WAIT_MS, REFERENCE_NAMES_WAIT_MS } from "./column-limit";
 import { failedUnread } from "./first-read";
 import { holdSection, recordSectionPlacement, type SectionHold } from "./pane-placement";
@@ -202,13 +203,6 @@ export class KeptPaneFocus extends Component<PaneFocusProps, object, PaneFocus |
   render(): ReactNode {
     return this.props.children;
   }
-}
-
-export interface DocumentFailure {
-  readonly error: unknown;
-  readonly reason: string;
-  readonly retry: () => void;
-  readonly retrying: boolean;
 }
 
 export interface DocumentAtBlock {
@@ -426,11 +420,13 @@ function useDocumentAtBlock({
     return () => window.clearTimeout(wait);
   }, [visit, waitsForBlock]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `visit` is what this effect is of - it holds the placement for as long as that visit to the item is the open one - and the release below reads only refs and the setter of `busy`.
   useEffect(() => {
+    const opened = visit;
     return () => {
-      placement.current?.hold.release();
-      placement.current = undefined;
+      if (placement.current?.visit === opened) {
+        placement.current.hold.release();
+        placement.current = undefined;
+      }
       cancelBlockScroll();
       setBusy(undefined);
     };
@@ -444,18 +440,21 @@ function useDocumentAtBlock({
     }
   }, [blockId]);
 
-  const { refetch: readArtifact } = artifactQuery;
-  const { refetch: readText } = textQuery;
+  const { isError: artifactFailed, refetch: readArtifact } = artifactQuery;
+  const { isError: textFailed, refetch: readText } = textQuery;
   const retry = useCallback(() => {
     setBusy(undefined);
     setRetrying(artifactId);
-    void Promise.all([readArtifact(), readText()]).then(([, text]) => {
+    void Promise.all([
+      artifactFailed ? readArtifact() : undefined,
+      textFailed ? readText() : undefined,
+    ]).then(([, text]) => {
       setRetrying((current) => (current === artifactId ? undefined : current));
-      if (text.isError) return;
+      if (text?.isError === true) return;
       setUnavailable(undefined);
       setAttempt((count) => count + 1);
     });
-  }, [artifactId, readArtifact, readText]);
+  }, [artifactFailed, artifactId, readArtifact, readText, textFailed]);
 
   const name = artifact?.name ?? loadingName;
   return {
@@ -534,7 +533,7 @@ function PaneDocument({
 
 function noVersionChange(): void {}
 
-export function DocumentLoading({ name }: { name: string }): ReactNode {
+function DocumentLoading({ name }: { name: string }): ReactNode {
   return (
     <div data-inbox-document-loading="">
       <LoadingSkeleton label={`Opening ${name}`} />
