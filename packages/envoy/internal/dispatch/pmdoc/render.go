@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 )
 
-const RendererVersion = 15
+const RendererVersion = 14
 
 type renderer struct {
 	renderCounts
@@ -451,7 +451,7 @@ func typedFence(n *Node, column int) int {
 
 func (r *renderer) heading(n *Node, prefix string) {
 	level := HeadingLevel(n)
-	if !spansLines(n.Children) {
+	if !holdsHardBreak(n.Children) {
 		r.writeSyntax(strings.Repeat("#", level) + " ")
 		r.headingInline(n.Children, prefix)
 		return
@@ -508,9 +508,6 @@ func (r *renderer) list(n *Node, prefix string) {
 			children = children[1:]
 		}
 		r.enterItem(item, indent, readsLoose)
-		if marker == "- " && nestsEmptyBullets(item) {
-			r.writeSyntax("\n" + indent)
-		}
 		r.itemBlocks(children, listSpread(item).Value(), prefix, indent, skipped && marker != "* ")
 		r.leave()
 	}
@@ -538,15 +535,6 @@ func itemWritesOnly(item, block *Node) bool {
 
 func opensWithUnwrittenParagraph(item *Node) bool {
 	return len(item.Children) > 1 && opensWithEmptyParagraph(item)
-}
-
-func nestsEmptyBullets(item *Node) bool {
-	levels := 0
-	for opensWithUnwrittenParagraph(item) && item.Children[1].Type == "bullet_list" {
-		item = item.Children[1].Children[0]
-		levels++
-	}
-	return levels > 1 && holdsOnlyAnEmptyParagraph(item)
 }
 
 func opensWithEmptyParagraph(item *Node) bool {
@@ -906,10 +894,13 @@ func writeEscapedFootnoteLabel(out *strings.Builder, label string, left *int) bo
 	return true
 }
 
-func spansLines(nodes []*Node) bool {
-	return slices.ContainsFunc(nodes, func(node *Node) bool {
-		return node.Type == "hardbreak" || strings.Contains(node.Text, "\n") || node.Type == "html" && strings.Contains(attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value(), "\n")
-	})
+func holdsHardBreak(nodes []*Node) bool {
+	for _, n := range nodes {
+		if n.Type == "hardbreak" {
+			return true
+		}
+	}
+	return false
 }
 
 func hardBreaksAsSpaces(nodes []*Node) []*Node {
