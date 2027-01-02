@@ -126,7 +126,7 @@ func (r *upgradeRun) bootNative(s *upgradeStep, path, dir, image string) {
 		}
 		return false
 	})
-	process.Env = sharedScratchBroker().withDaemonIdentity(append(environ,
+	process.Env = r.dispatchIdentity(append(environ,
 		"LEGION_LISTEN_FD=3", "HTTPS_PROXY="+native.proxy, "HTTP_PROXY="+native.proxy,
 		"NO_PROXY="+native.direct, "SSL_CERT_FILE="+native.ca))
 	process.ExtraFiles = []*os.File{r.apiSocket}

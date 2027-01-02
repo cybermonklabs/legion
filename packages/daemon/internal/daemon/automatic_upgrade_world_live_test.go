@@ -335,8 +335,15 @@ func (m *upgradeModel) command(act upgradeAction) string {
 		}
 		if act.dispatchURL != "" {
 			lines = append(lines,
-				fmt.Sprintf(`test "${DISPATCH_URL:-}" = %s || exit 1`, shellQuote(act.dispatchURL)),
-				fmt.Sprintf(`dispatch ask --issue %s --question %s >/dev/null || exit 1`, shellQuote(m.issue), shellQuote(upgradeAskQuestion)),
+				fmt.Sprintf(`if [ "${DISPATCH_URL:-}" != %s ]; then echo UPGRADE-ASK-ENDPOINT-MISMATCH; exit 1; fi`, shellQuote(act.dispatchURL)),
+				fmt.Sprintf(`if output=$(dispatch ask --issue %s --question %s 2>&1); then :; else
+  status=$?
+  for reason in BROKER_TOKEN_NOT_ACTIVE DPOP_PROOF_REQUIRED invalid_grant invalid_scope; do
+    case "$output" in *"$reason"*) printf 'UPGRADE-ASK-REFUSAL %%s\n' "$reason" ;; esac
+  done
+  printf 'UPGRADE-ASK-COMMAND-FAILED %%s\n' "$status"
+  exit "$status"
+fi`, shellQuote(m.issue), shellQuote(upgradeAskQuestion)),
 				`printf 'UPGRADE-ASK-OPENED\n'`)
 		}
 	case "successor":

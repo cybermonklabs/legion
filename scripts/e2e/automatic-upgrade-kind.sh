@@ -218,6 +218,10 @@ CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" .
 build_scratch_dispatch "$work/bin/dispatch" || fail "the scratch Dispatch service did not build with testhooks"
 CGO_ENABLED=0 go -C "$root/packages/envoy" build "${nats_flags[@]}" -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
   fail "fixturebuckets did not build"
+if [ "$test_name" = "$upgrade_test" ]; then
+  CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/cipherd" ./cmd/cipherd ||
+    fail "the Kind Dispatch credential broker did not build"
+fi
 CGO_ENABLED=0 build_nats_server "$root/packages/envoy" "$nats_version" "$work/bin/nats-server" ||
   fail "could not build nats-server $nats_version"
 note "the driver, built with cgo, and the static listener, fixturebuckets and nats-server $nats_version in $work"
@@ -256,10 +260,6 @@ fi
 kind_sandbox_internal_kubeconfig "$work/kubeconfig-internal"
 pass
 
-begin broker
-kind_broker_start "$root" "$work" "$image"
-pass
-
 begin upgrade-image
 if [ "$released" -eq 1 ]; then
   new_image=$image
@@ -296,6 +296,30 @@ pg_ip=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}
 note "Postgres $pg at $pg_ip on the kind network: the daemon's store by its name, the pods' session database by its address"
 pass
 
+begin broker
+broker_driver_env=()
+if [ "$test_name" = "$upgrade_test" ]; then
+  upgrade_project=KIND
+  docker exec "$pg" createdb -U postgres broker || fail "could not create the broker's database"
+  (
+    umask 077
+    {
+      printf 'BROKER_DATABASE_URL=postgres://postgres:p@%s:5432/broker?sslmode=disable\n' "$pg_ip"
+      printf 'BROKER_EXCHANGE_ACCOUNTS=%s=%s=kind-proof-operator@example.com=legion-daemon:%s system:serviceaccount:legion:legion-worker=%s=kind-proof-operator@example.com\n' \
+        "$kind_broker_registrar" "$upgrade_project" "$upgrade_project" "$upgrade_project"
+    } >"$work/broker-settings.env"
+  )
+  kind_broker_start_cipherd "$root" "$work" "$image" "$work/bin/cipherd" "$work/broker-settings.env"
+  broker_driver_env=(
+    -e "LEGION_E2E_UPGRADE_PROJECT=$upgrade_project"
+    -e "LEGION_E2E_BROKER_EXCHANGE_TOKEN_FILE=$kind_broker_exchange_token_file"
+    -e "LEGION_E2E_BROKER_DISPATCH_TOKEN_FILE=$kind_broker_dispatch_token_file"
+  )
+else
+  kind_broker_start "$root" "$work" "$image"
+fi
+pass
+
 run_driver() {
   local name=$1 control='' published=0 out status host missing binary="$work/automatic-upgrade.test"
   local candidate="$work/bin/legiond"
@@ -316,8 +340,12 @@ run_driver() {
   esac
   out=$evidence/$name
   mkdir -p "$out"
-  kind_k delete sandboxes --all -n legion --wait=true --timeout=300s >/dev/null 2>&1 || true
-  kind_k delete pods,pvc --all -n legion --wait=true --timeout=300s >/dev/null 2>&1 || true
+  kind_k delete sandboxes --all -n legion --wait=true --timeout=300s >/dev/null ||
+    fail "could not remove the previous run's Sandboxes"
+  kind_k delete pods -l legion.dev/project -n legion --wait=true --timeout=300s >/dev/null ||
+    fail "could not remove the previous run's workload Pods"
+  kind_k delete pvc --all -n legion --wait=true --timeout=300s >/dev/null ||
+    fail "could not remove the previous run's local volume claims"
   driver=$cluster-$name
   docker run -d --name "$driver" --cpus 4 --memory 6g --network kind --user "$(id -u):$(id -g)" \
     -v "$work:$work" -v "$evidence:$evidence" -v "$root:$root:ro" -w "$work" -e HOME=/tmp -e TMPDIR="$work/tmp" \
@@ -339,6 +367,7 @@ run_driver() {
     -e LEGION_E2E_TESTED_SHA="$head" \
     --env-file "$work/driver.env" \
     -e LEGION_E2E_BROKER_URL="$kind_broker_url" -e LEGION_E2E_BROKER_TOKEN_FILE="$kind_broker_token_file" -e SSL_CERT_DIR="$kind_broker_ca_dir" \
+    "${broker_driver_env[@]}" \
     -e LEGION_E2E_NATS_BIN="$work/bin/nats-server" -e LEGION_E2E_LISTENER_BIN="$work/bin/envoy-listener" \
     -e LEGION_E2E_PREBUILT_ENVOY="$work/bin" -e LEGION_E2E_REPO_ROOT="$root" \
     "$driver" "$binary" -test.count=1 -test.timeout=150m -test.v -test.run "^$test_name\$" 2>&1 |

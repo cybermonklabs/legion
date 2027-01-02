@@ -46,6 +46,7 @@ const (
 	upgradeControlEnv   = "LEGION_E2E_UPGRADE_CONTROL"
 	upgradePublishedEnv = "LEGION_E2E_UPGRADE_ALL_PUBLISHED"
 	upgradeNewImageEnv  = "LEGION_E2E_IMAGE_NEW"
+	upgradeProjectEnv   = "LEGION_E2E_UPGRADE_PROJECT"
 )
 
 var upgradeControls = map[string]string{
@@ -247,7 +248,7 @@ func newUpgradeRun(t *testing.T) *upgradeRun {
 	if r.native == nil {
 		migrateTestStore(t, ctx, r.dsn, r.st)
 	}
-	r.project = "U" + strings.ToUpper(upgradeHex(t, 4))
+	r.project = roleProfileEnv(t, upgradeProjectEnv)
 	if r.ptoken, err = claim.ProjectToken(r.project); err != nil {
 		t.Fatal(err)
 	}
@@ -426,6 +427,7 @@ func (r *upgradeRun) boot(s *upgradeStep, image string) {
 	r.d = startDaemonLoggingFor(t, t, r.cfg, overrides{
 		listen: upgradeSocketListen(r.apiSocket, r.apiPort), streamListen: upgradeSocketListen(r.streamSocket, r.streamPort),
 		workflowTokens: roleProfileTokens{&workflowTokenRecorder{}}, githubAPI: r.github, idleTick: upgradeTick, orphanSweep: upgradeTick,
+		environ: r.dispatchIdentity(os.Environ()),
 	}, log)
 	s.note("boot %d serves at %s on the worker image %s, its file %s and its log %s", r.boots, r.cfg.DaemonURL, image, path, filepath.Join(dir, "daemon.log"))
 }

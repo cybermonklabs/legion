@@ -27,6 +27,7 @@ import (
 
 const upgradeTaskName = "implementer"
 const upgradeAskQuestion = "May the automatic upgrade proof leave this request open?"
+const upgradeBrokerOperator = "kind-proof-operator@example.com"
 
 type upgradeTask struct {
 	Task    string `json:"task"`
@@ -59,15 +60,33 @@ func upgradeNATSURL(t *testing.T, raw, host string) string {
 	return address.String()
 }
 
+func (r *upgradeRun) dispatchIdentity(environ []string) []string {
+	if r.broker.URL == "" {
+		return sharedScratchBroker().withDaemonIdentity(environ)
+	}
+	tokenFile := roleProfileEnv(r.t, "LEGION_E2E_BROKER_EXCHANGE_TOKEN_FILE")
+	return issueCreateDaemonIdentity(environ, r.broker.URL, tokenFile)
+}
+
 func (r *upgradeRun) startDispatch() {
 	t := r.t
 	t.Helper()
+	env := []string{"DISPATCH_CREATE_HELD_PLAN_FIELDS=on"}
+	if r.broker.URL != "" {
+		env = append(env, "DISPATCH_AGENT_SECRETS_URL="+r.broker.URL,
+			"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="+roleProfileEnv(t, "LEGION_E2E_BROKER_DISPATCH_TOKEN_FILE"))
+	}
 	board := startScratchDispatchOn(t, scratchDispatchOptions{
 		natsURL: upgradeNATSURL(t, r.natsURL, "127.0.0.1"),
-		env:     []string{"DISPATCH_CREATE_HELD_PLAN_FIELDS=on"},
+		env:     env,
 	})
 	r.dispatchURL = podURLForward(t, r.host, board.base)
 	board.acceptProofsAt(r.dispatchURL)
+	if r.broker.URL != "" {
+		if _, err := personGet(scratchDispatchClient, board.base, upgradeBrokerOperator, "/api/v1/whoami"); err != nil {
+			t.Fatalf("register the Kind test operator in scratch Dispatch: %v", err)
+		}
+	}
 	dispatchCall(t, board.base, http.MethodPost, "/api/v2/projects", map[string]string{"key": r.project, "name": "Automatic upgrade proof"}, nil)
 	dispatchCall(t, board.base, http.MethodPatch, "/api/v2/projects/"+r.project, map[string]string{"default_repository": upgradeRepository.String()}, nil)
 	var issue scratchIssue
@@ -77,7 +96,7 @@ func (r *upgradeRun) startDispatch() {
 	if issue.Key != r.issue {
 		t.Fatalf("scratch Dispatch created issue %s, want %s", issue.Key, r.issue)
 	}
-	identity := sharedScratchBroker().withDaemonIdentity(nil)
+	identity := r.dispatchIdentity(nil)
 	cfg := config.Config{Project: r.project, DispatchURL: board.base, DispatchTokenBroker: true}
 	transport, err := settledDispatch(t.Context(), cfg, func(key string) string {
 		value, _ := envValue(identity, key)
