@@ -379,10 +379,6 @@ func (c *Branches) CommitHolds(
 	return holdAnswerOf(holds), nil
 }
 
-func pairFailure(err error) bool {
-	return errors.Is(err, githubapp.ErrCompareNotFound)
-}
-
 func storeCommitHolds(ctx context.Context, pool *store.Pool, repoFull, commit, merge string, holds bool, now time.Time) {
 	if err := execDiscoveryWrite(ctx, pool, `
 		insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at)

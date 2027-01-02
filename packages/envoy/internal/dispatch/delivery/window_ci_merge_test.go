@@ -56,7 +56,7 @@ func TestAWindowSettlementSharesItsTransactionAndRespectsServingMode(t *testing.
 			} else if _, err := pool.Exec(ctx, `alter table merge_window_events add constraint test_no_legacy_check check (kind <> 'check_run')`); err != nil {
 				t.Fatal(err)
 			}
-			_, _ = in.route(ctx, nil, settlement)
+			_ = in.route(ctx, settlement)
 			if got := journalRowsSince(t, ctx, pool, since); got != "" {
 				t.Fatalf("legacy settlement journalled %q, want no row", got)
 			}
@@ -71,7 +71,7 @@ func TestAWindowSettlementSharesItsTransactionAndRespectsServingMode(t *testing.
 				if _, err := pool.Exec(ctx, `alter table merge_window_events drop constraint test_no_legacy_check`); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := in.route(ctx, nil, settlement); err != nil {
+				if err := in.route(ctx, settlement); err != nil {
 					t.Fatal(err)
 				}
 				if want := repo + " #7 check_run head=" + head + " github:700 at=2026-01-01T00:17:00Z"; journalRowsSince(t, ctx, pool, since) != want {
@@ -224,7 +224,7 @@ func TestAnIneligibleWindowSettlementReadsNoLegacyRecords(t *testing.T) {
 			}
 			ctx = withDeliveryID(ctx, "ineligible-settlement")
 			completes := row != "a bad number"
-			_, failures := in.route(ctx, nil, &contracts.Envelope{SourceEventID: "ineligible-settlement", Payload: string(raw)})
+			failures := in.route(ctx, &contracts.Envelope{SourceEventID: "ineligible-settlement", Payload: string(raw)})
 			if completes && len(failures) != 0 {
 				t.Fatalf("the ineligible settlement answered %v, want ordinary completion", failures)
 			}
@@ -337,7 +337,7 @@ func TestALegacySettlementReadsItsRecordsWithNoTransactionOpen(t *testing.T) {
 	since := journalLastID(t, ctx, pool)
 	probe := &transactionProbe{t: t, pool: pool, records: records}
 	in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: []string{repo}, windowCI: probe, heldDurable: heldDurable{tuning: tuningFor(t)}}
-	if _, err := in.route(ctx, nil, &contracts.Envelope{SourceEventID: "legacy-check-700", Payload: string(raw)}); err != nil {
+	if err := in.route(ctx, &contracts.Envelope{SourceEventID: "legacy-check-700", Payload: string(raw)}); err != nil {
 		t.Fatalf("the settlement answered %v", err)
 	}
 	if probe.asked != 1 {

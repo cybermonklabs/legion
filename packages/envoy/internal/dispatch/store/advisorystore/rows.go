@@ -145,7 +145,7 @@ var Rows = []*Row{
 	&OwnerIssue, &OwnerArtifact, &OwnerProject, &SessionOwner, &SessionTie, &MachineLoginApprovals,
 	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies, &LensKind,
 	&DeploymentIssueDependencies, &DependencyTree, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
-	&StoretestTemplateHold, &StoretestRun, &DashboardAssets, &DeployProgramSet, &DeployProgram, &DeliverySessionGroups,
+	&StoretestTemplateHold, &StoretestRun, &DashboardAssets, &DeployProgramSet, &DeployProgram,
 	&ProjectCopies,
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &SearchCoverageIssue, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,

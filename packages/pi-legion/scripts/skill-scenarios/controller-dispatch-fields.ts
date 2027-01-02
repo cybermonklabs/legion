@@ -43,12 +43,12 @@ function importedAttempt(attempt: string): (readonly [fields: string, reason: st
 
 const BODY = exclusions(
   [
-    "actor agent architect_session assignee default_assignee owner session sessions.[] session_ids.[] step_session",
+    "actor agent architect_session assignee default_assignee owner session session_ids.[] step_session",
     "attribution or recipients",
   ],
   [under("actor", ACTOR_MEMBERS), "writer identity and origin"],
   [
-    "add.[] remove.[] asked_of holders.[].claim holders.[].role holders.[].session mentions.[].target target",
+    "asked_of holders.[].claim holders.[].role holders.[].session mentions.[].target target",
     "routing or membership",
   ],
   [
@@ -89,10 +89,7 @@ const BODY = exclusions(
     "answers.[].model design_gates.[].artifact_id experiment fix_check gates.[].artifact_id model set_model task tasks.[].id tasks.[].needs.[] tasks.[].steps.[] variant",
     "model, check, task and experiment identifiers or settings",
   ],
-  [
-    "deploy_repo deploy_workflow_path excluded_repos.[] population_authors.[] pr_checks_rollup_job_name pr_checks_workflow_path production_apply_step_name production_job_names.[] staging_apply_job_name staging_e2e_job_name state_url",
-    "deployment configuration selectors",
-  ]
+  ["state_url", "deployment configuration selectors"]
 );
 
 const EDIT_OPERATIONS = exclusions([

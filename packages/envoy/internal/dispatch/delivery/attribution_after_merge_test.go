@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
-func TestAnEditAfterTheMergeMovesTheDeliveryRowWithTheHeadRow(t *testing.T) {
+func TestAnEditAfterTheMergeMovesTheHeadRow(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issues := seedFirstSourceIssues(t, ctx, pool)
@@ -23,24 +23,14 @@ func TestAnEditAfterTheMergeMovesTheDeliveryRowWithTheHeadRow(t *testing.T) {
 	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/gadgets", number, time.Now()); err != nil {
 		t.Fatalf("read #%d: %v", number, err)
 	}
-	storeFirstSourceDelivery(t, ctx, pool, number, pull, &issues.bystander)
 
 	pull.body, pull.updated = "Dispatch: "+issues.own, "2026-11-28T13:30:00Z"
-	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), nil, NewAttributor())
-	if _, err := intake.handlePullRequestEnvelope(ctx, nil, firstSourceEnvelope(t, number, "edited", pull)); err != nil {
+	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), NewAttributor())
+	if err := intake.handlePullRequestEnvelope(ctx, firstSourceEnvelope(t, number, "edited", pull)); err != nil {
 		t.Fatalf("handle the edited envelope of #%d: %v", number, err)
 	}
 
-	reconcile := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
-	if err := reconcile.reconcileAttributionInputs(ctx); err != nil {
-		t.Fatalf("read the unread attribution inputs: %v", err)
-	}
-	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch); err != nil {
-		t.Fatalf("attribute the stored rows: %v", err)
-	}
-	head := creditedTo(readHead(t, ctx, pool, "acme/gadgets", number).IssueKey)
-	if delivery := storedIssueKey(t, ctx, pool, "acme/gadgets", number); head != issues.own || delivery != issues.own {
-		t.Fatalf("after the edit and a pass #%d's head row is credited to %q and its delivery row to %q, want both %s, the issue the edited trailer names",
-			number, head, delivery, issues.own)
+	if head := creditedTo(readHead(t, ctx, pool, "acme/gadgets", number).IssueKey); head != issues.own {
+		t.Fatalf("after the edit #%d's head row is credited to %q, want %s, the issue the edited trailer names", number, head, issues.own)
 	}
 }

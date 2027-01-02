@@ -225,20 +225,16 @@ const storeWindowClaim = `
 //
 // The events are appended only where this write may replace the row's issue (AttributionComplete
 // above), and only where it did: the row's issue is read under its own lock before the write, and
-// the two are compared after it. A pull request without a head row is credited to the issue of its
-// delivery row, also where no read had that row's attribution inputs, since nothing else holds the
-// issue then (attributionBefore). The write first inserts a row with that issue, dated before every
-// event, so that its own event counts as newer than what stood before it. An incomplete write
+// the two are compared after it. A pull request without a head row is credited to no issue. The
+// write first inserts a row with none, dated before every event, so that its own event counts as
+// newer than what stood before it. An incomplete write
 // cannot move an attribution, a write the event-time guard refused changed no row, and a write that
 // stores the issue the row already held moved nothing — none of the three appends anything.
 //
 // An applied upsert batches its commit-key/read-input metadata, any attribution-effect claim,
-// sorted primary owner locks, event appends and the unpark of the owed link read. A complete one
-// then writes the head row's issue to the pull request's delivery row (followHeadIssue) in a
-// statement of its own, after that batch and every other write, as the last statement before the
-// commit. An issue PATCH locks its owner before writing that same owed row, and
-// RecordDeployedEvents locks its owner before it writes the delivery row, so the head write
-// takes its sorted primary owner locks before the appends and unpark execute.
+// sorted primary owner locks, event appends and the unpark of the owed link read. An issue PATCH
+// locks its owner before writing that same owed row, so the head write takes its sorted primary
+// owner locks before the appends and unpark execute.
 //
 // An event, a refresh or a results read-through also supplies the attribution inputs it read. After
 // taking the row lock, the write checks those inputs against Dispatch again, with no GitHub call. A
@@ -374,19 +370,14 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		return headWritten{}, err
 	}
 	if !stored {
-		before, err := attributionBefore(ctx, tx, head.Repo, head.Number)
-		if err != nil {
-			return headWritten{}, err
-		}
-		left = before.issue
 		if !head.AttributionComplete {
-			head.IssueKey, head.AttributionSource = before.issue, before.source
+			head.IssueKey, head.AttributionSource = nil, string(sourceNone)
 		}
 		if head.attributionCheck != nil {
 			credited, uncredited := head.attributionRules()
 			if _, err := tx.Exec(ctx, insertHeadForAttribution,
 				head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.State,
-				head.CheckedAt, credited, left, before.source, uncredited, head.EventAt != nil); err != nil {
+				head.CheckedAt, credited, left, string(sourceNone), uncredited, head.EventAt != nil); err != nil {
 				return headWritten{}, err
 			}
 			if left, _, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
@@ -488,19 +479,6 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	}
 	if seedsBranch {
 		if err := writeBranchCommit(ctx, tx, head.Repo, head.BaseRef, head.MergeCommitSHA, true, time.Now()); err != nil {
-			return headWritten{}, err
-		}
-	}
-	if head.Reopened && head.EventAt != nil {
-		if _, err := tx.Exec(ctx, `
-			delete from delivery_pull_requests
-			where lower(repo) = lower($1) and number = $2
-				and coalesce(merge_event_at, merged_at) < $3
-		`, head.Repo, head.Number, head.EventAt); err != nil {
-			return headWritten{}, err
-		}
-	} else if applied && head.AttributionComplete {
-		if _, err := tx.Exec(ctx, followHeadIssue, head.Repo, head.Number, head.IssueKey); err != nil {
 			return headWritten{}, err
 		}
 	}

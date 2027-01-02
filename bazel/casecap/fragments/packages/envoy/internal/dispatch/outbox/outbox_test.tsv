@@ -171,13 +171,13 @@
 ["TestRunPublishesADeletedCommentsCreateAsRecordedAndItsDeleteAfterIt"]	300
 ["TestRunPublishesAStandInForAPlanNATSRefuses"]	300
 ["TestRunPublishesAStandInForAnEventNATSRefuses"]	300
+["TestRunPublishesASystemEventOnTheIssueSubject"]	300
 ["TestRunPublishesAskAnswerEnvelope"]	300
 ["TestRunPublishesEveryEventButRoutesOnlyNotifyingEvents"]	300
 ["TestRunPublishesPersistedAskOpenedEventID"]	300
 ["TestRunPublishesQuietAnchorRefreshEventsOnlyToTheIssueTopic"]	300
 ["TestRunPublishesSubscriptionRemovedAndRoutesItDirectlyToTheUnsubscribedSession"]	300
 ["TestRunPublishesTargetedMessageToIssueSubscribersOnly"]	300
-["TestRunPublishesTheDeployedEventOnTheIssueSubject"]	300
 ["TestRunRecordsTheClaimantRouteSoARetryDoesNotRepublishIt"]	300
 ["TestRunReplacesOverflowedSubscriptionWithoutBusyLoop"]	300
 ["TestRunRetriesARoleForwardNATSDenies"]	300

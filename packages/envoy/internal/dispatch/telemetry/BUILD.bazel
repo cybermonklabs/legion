@@ -891,7 +891,6 @@ go_test(
         "one_snapshot_test.go",
         "prerequisite_edges_test.go",
         "project_deploys_test.go",
-        "project_window_reads_test.go",
         "projection_by_kind_time_test.go",
         "public_view_isolation_derived_test.go",
         "public_view_isolation_test.go",

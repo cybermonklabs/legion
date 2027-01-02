@@ -37,7 +37,7 @@ const (
 
 var proxyTitles = map[int]string{
 	801: "narwhal export", 802: "plum jam", 803: "wombat import", 804: "fig repair", 805: "cherry index",
-	807: "tapir report", 808: "tapir branch", 809: "quince report", 811: "dingo audit",
+	807: "tapir report", 808: "tapir branch", 809: "quince report",
 	812: "UTF-8 and HUB-99 in medlar names", 813: "VAULT-99: civet draft", 815: "VAULT-1: civet patch", 816: "gharial branch",
 	817: "VAULT-1: civet report", 818: "gharial draft", 819: "HUB-1: quince draft", 820: "heron draft",
 	822: "okapi report", 823: "tanager draft", 824: "VAULT-1: numbat report", 825: "siskin report", 826: "VAULT-1: tamarin draft",
@@ -218,7 +218,6 @@ func TestTheGitHubProxyReadsAPullRequestOfAPrivateProjectAsMissing(t *testing.T)
 	seedProxyHead(t, database, 802, "HUB-1", true)
 	seedProxyHead(t, database, 803, "VAULT-1", false)
 	seedProxyHead(t, database, 804, "", true)
-	seedProxyHead(t, database, 811, "VAULT-1", true)
 	formerHead := map[int]string{801: "beef" + strings.Repeat("1", 36), 802: "beef" + strings.Repeat("2", 36)}
 	for number, commit := range formerHead {
 		proxyExec(t, database, fmt.Sprintf("store a former head of acme/web#%d", number),
@@ -232,7 +231,6 @@ func TestTheGitHubProxyReadsAPullRequestOfAPrivateProjectAsMissing(t *testing.T)
 		{"repos/acme/web/pulls/801", githubapi.SourceGitHub},
 		{"repos/acme/web/issues/801", ""},
 		{"repos/acme/web/pulls/803", ""},
-		{"repos/acme/web/pulls/811", ""},
 		{"repos/acme/web/commits/" + formerHead[801] + "/check-runs", ""},
 	}
 	open := []proxyRead{
@@ -279,7 +277,7 @@ func TestTheGitHubProxyReadsAPullRequestOfAPrivateProjectAsMissing(t *testing.T)
 	outside := answers(proxyOutside, hidden)
 	for _, read := range hidden {
 		answer := outside[read]
-		if missing := answer[:4]; missing != "404 " && missing != "422 " || slices.ContainsFunc([]string{"narwhal", "wombat", "dingo", "the check of", "VAULT"}, func(word string) bool { return strings.Contains(answer, word) }) {
+		if missing := answer[:4]; missing != "404 " && missing != "422 " || slices.ContainsFunc([]string{"narwhal", "wombat", "the check of", "VAULT"}, func(word string) bool { return strings.Contains(answer, word) }) {
 			t.Errorf("the outsider's read of %s, VAULT's, answers %q, want GitHub's 404 or 422 without a word of it", read, answer)
 		}
 	}

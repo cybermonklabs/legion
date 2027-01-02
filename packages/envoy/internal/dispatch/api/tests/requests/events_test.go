@@ -36,7 +36,7 @@ func TestEventPayloadsAreServedAsStoredForEveryEventKind(t *testing.T) {
 	}](t, created)
 
 	eventTypes := []string{
-		"issue.created", "issue.updated", "issue.closed", "issue.reopened", "issue.claimed", "issue.released", "issue.deployed",
+		"issue.created", "issue.updated", "issue.closed", "issue.reopened", "issue.claimed", "issue.released",
 		"issue.pull_request_attribution_changed", "issue.pull_request_closed", "issue.role_holders_changed",
 		"child.added", "child.removed", "child.status",
 		"artifact.created", "artifact.version", "artifact.human_edited", "artifact.approved", "artifact.changes_requested",
@@ -52,6 +52,8 @@ func TestEventPayloadsAreServedAsStoredForEveryEventKind(t *testing.T) {
 		"settings.project_default_assignee.updated", "settings.spec_source.updated",
 		"architecture.synced", "architecture.sync_failed", "user_state.updated", "user_agent_state.updated",
 		"user_thread_state.updated", "decision.kept", "priority.updated",
+		// No build writes this type any more, and the rows that an earlier one wrote are still served.
+		"issue.deployed",
 	}
 	askEventTypes := map[string]bool{
 		"ask.opened": true, "ask.anchor_refreshed": true, "ask.answered": true, "ask.resolved": true,

@@ -404,7 +404,7 @@ func TestAPushToTheDefaultBranchKeepsTheLastConflictResultOutsideALanding(t *tes
 	maps.Copy(pull, readinessTestPull("CONFLICTING", "base-2"))
 	pull["baseRef"] = map[string]any{"target": map[string]any{"oid": "base-2"}}
 	fake.mu.Unlock()
-	if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "base-push", "push.branch.main", "push", windowPushBody("base", "base-2", "unrelated.txt"))); err != nil {
+	if err := in.route(ctx, windowBodyEnvelope(t, "base-push", "push.branch.main", "push", windowPushBody("base", "base-2", "unrelated.txt"))); err != nil {
 		t.Fatal(err)
 	}
 	reads := readinessReadsOfSeven(fake)

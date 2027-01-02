@@ -98,7 +98,7 @@ func TestReadinessFenceCoversAppliedDismissal(t *testing.T) {
 			"repository": map[string]any{"nameWithOwner": "acme/widgets"}}}
 	primeReadiness(t, r)
 	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
-	if _, err := in.route(ctx, nil, readinessDismissal(t)); err != nil {
+	if err := in.route(ctx, readinessDismissal(t)); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["review"] != "" {
@@ -124,8 +124,8 @@ func TestADismissalWhoseEventNamesAnotherHeadIsHeld(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			r, _, _, _ := earlierApprovalReadiness(t)
-			if _, err := readinessIntake(t, r).route(ctx, nil, readinessDismissalAt(t, "approved-7", tc.head)); err != nil {
-				t.Fatal(err)
+			if failures := readinessIntake(t, r).route(ctx, readinessDismissalAt(t, "approved-7", tc.head)); joined(failures) != nil {
+				t.Fatal(joined(failures))
 			}
 			if held := readinessFenceDismissals(t, r); !slices.Contains(held, windowReadinessReviewRef{Node: "review-701", Commit: "approved-7"}) {
 				t.Fatalf("the fence holds dismissals %v, want Alice's", held)
@@ -172,7 +172,7 @@ func TestReadinessFenceCoversEventsBeforeTheFirstObservation(t *testing.T) {
 			}
 			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 			e := readinessDismissal(t)
-			if _, err := in.route(ctx, nil, e); err != nil {
+			if err := in.route(ctx, e); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := r.storeReadinessSubject(ctx, scope, p, started, o, nil); err != nil {
@@ -229,7 +229,7 @@ func TestReadinessFenceRefusesRulesReadBeforeARulesetWake(t *testing.T) {
 	wake := readinessDelivery(t, "repository_ruleset", map[string]any{"action": "edited",
 		"repository_ruleset": map[string]any{"id": 71, "target": "branch"},
 		"repository":         map[string]any{"full_name": "acme/widgets", "name": "widgets", "owner": map[string]any{"login": "acme"}}})
-	if _, err := in.route(ctx, nil, wake); err != nil {
+	if err := in.route(ctx, wake); err != nil {
 		t.Fatal(err)
 	}
 	// Past the settle margin, the wake's own invalidation of the facts refuses the read.
@@ -271,7 +271,7 @@ func rulesetWake(t *testing.T, r *WindowReconcile) func(context.Context) error {
 		"repository_ruleset": map[string]any{"id": 71, "target": "branch"},
 		"repository":         map[string]any{"full_name": "acme/widgets", "name": "widgets", "owner": map[string]any{"login": "acme"}}})
 	return func(ctx context.Context) error {
-		_, failures := in.route(ctx, nil, wake)
+		failures := in.route(ctx, wake)
 		return joined(failures)
 	}
 }
@@ -885,7 +885,7 @@ func TestReadinessKeepsANewlyRequiredStatusAfterARulesetWake(t *testing.T) {
 	}
 	deliverRulesetWake(t, r)
 	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
-	if _, err := in.route(ctx, nil, readinessQueuedRun(t, 41, "new-check", 15368)); err != nil {
+	if err := in.route(ctx, readinessQueuedRun(t, 41, "new-check", 15368)); err != nil {
 		t.Fatal(err)
 	}
 	var statuses []windowReadinessStatus
@@ -906,7 +906,7 @@ func TestReadinessFenceRetiresStatusOnlyAfterAValidatedTestMergeReplacement(t *t
 	primeReadiness(t, r)
 	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 	e := readinessDelivery(t, "status", map[string]any{"id": 31, "sha": "test-merge", "context": "ci-ok", "state": "pending", "created_at": "2026-09-03T12:03:00Z", "repository": map[string]any{"full_name": "acme/widgets"}})
-	if _, err := in.route(ctx, nil, e); err != nil {
+	if err := in.route(ctx, e); err != nil {
 		t.Fatal(err)
 	}
 	p := readinessTestPull("MERGEABLE", "base")
@@ -956,7 +956,7 @@ func TestReadinessFenceUsesChecksOfAnUnobservedTestMerge(t *testing.T) {
 			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 			e := readinessDelivery(t, "check_run", map[string]any{"action": "created", "repository": map[string]any{"full_name": "acme/widgets"},
 				"check_run": map[string]any{"id": 20, "head_sha": sha, "name": "ci-ok", "status": "queued", "app": map[string]any{"id": 15368}}})
-			if _, err := in.route(ctx, nil, e); err != nil {
+			if err := in.route(ctx, e); err != nil {
 				t.Fatal(err)
 			}
 			err := r.sweepGitHubReadiness(ctx)
@@ -1416,7 +1416,7 @@ func TestReadinessFenceAcceptsReplacementReviewWithoutReadingNegativeFirst(t *te
 		key := fmt.Sprintf("review-%d", id)
 		body := windowReviewBody(7, id, login, state, "head-7", "head-7", at)
 		body["review"].(map[string]any)["node_id"] = key
-		if _, err := in.route(ctx, nil, windowBodyEnvelope(t, key, "pr.7.review", "pull_request_review", body)); err != nil {
+		if err := in.route(ctx, windowBodyEnvelope(t, key, "pr.7.review", "pull_request_review", body)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1477,7 +1477,7 @@ func TestReadinessFenceReadsReplacementApprovalPages(t *testing.T) {
 			review := body["review"].(map[string]any)
 			review["node_id"] = "review-701"
 			review["user"].(map[string]any)["node_id"] = "user-alice"
-			if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "review-701", "pr.7.review", "pull_request_review", body)); err != nil {
+			if err := in.route(ctx, windowBodyEnvelope(t, "review-701", "pr.7.review", "pull_request_review", body)); err != nil {
 				t.Fatal(err)
 			}
 			approval := map[string]any{"databaseId": 702, "state": "APPROVED", "submittedAt": "2026-09-03T12:02:00Z",
@@ -1526,7 +1526,7 @@ func TestReadinessFenceDoesNotPinBaseToOutOfOrderPush(t *testing.T) {
 	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 	for _, move := range [][2]string{{"base-1", "base-2"}, {"base", "base-1"}} {
 		e := windowBodyEnvelope(t, "push-"+move[1], "push.branch.main", "push", windowPushBody(move[0], move[1], "file.txt"))
-		if _, err := in.route(ctx, nil, e); err != nil {
+		if err := in.route(ctx, e); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1574,7 +1574,7 @@ func TestReadinessFenceSkipsCheckTrafficOnNonCandidates(t *testing.T) {
 		if i%2 == 0 {
 			name = fmt.Sprintf("optional-%d", i)
 		}
-		if _, err := in.route(ctx, nil, readinessQueuedRun(t, i+1, name, 15368)); err != nil {
+		if err := in.route(ctx, readinessQueuedRun(t, i+1, name, 15368)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1617,7 +1617,7 @@ func TestReadinessFenceKeepsUnreadCandidateChecksWithoutSchedulingRepair(t *test
 		readinessQueuedRun(t, 32, "pr-title", 12345),
 		readinessQueuedRun(t, 33, "pr-title", 15368),
 	} {
-		if _, err := in.route(ctx, nil, e); err != nil {
+		if err := in.route(ctx, e); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1677,7 +1677,7 @@ func TestReadinessFenceUsesRepositoryRulesBeforeFirstObservation(t *testing.T) {
 		readinessQueuedRun(t, 32, "pr-title", 12345),
 		readinessQueuedRun(t, 33, "pr-title", 15368),
 	} {
-		if _, err := in.route(ctx, nil, e); err != nil {
+		if err := in.route(ctx, e); err != nil {
 			t.Fatal(err)
 		}
 	}

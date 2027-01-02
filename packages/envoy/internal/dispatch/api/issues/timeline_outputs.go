@@ -3,14 +3,12 @@ package issues
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/swaggest/jsonschema-go"
 
-	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -85,14 +83,13 @@ const timelinePulls = `
 	with pull_keys as (
 		select repo, number, false as credited from unnest($2::text[], $3::int[]) as refs(repo, number)
 		union all select lower(h.repo), h.number, true from pull_request_heads h where h.issue_key = $1 and ` + delivery.HeadWinsItsSpellings + `
-		union all select lower(d.repo), d.number, true from delivery_pull_requests d where d.issue_key = $1
 	), wanted as (
 		select repo, number, bool_or(credited) as credited from pull_keys group by repo, number
 	)
-	select coalesce(h.repo, d.repo), w.number, coalesce(nullif(h.title, ''), d.title, ''),
-		coalesce(nullif(h.url, ''), nullif(d.url, ''), 'https://github.com/' || coalesce(h.repo, d.repo) || '/pull/' || w.number),
-		coalesce(h.state, 'merged'), ` + timelinePullDraft + `,
-		coalesce(d.created_at, h.opened_at),
+	select h.repo, w.number, coalesce(h.title, ''),
+		coalesce(nullif(h.url, ''), 'https://github.com/' || h.repo || '/pull/' || w.number),
+		h.state, ` + timelinePullDraft + `,
+		h.opened_at,
 		least(f.first_review_at, cf.first_review_at),
 		coalesce(h.state = 'open' and config.repo is not null
 			and not ` + timelinePullDraft + `
@@ -102,30 +99,18 @@ const timelinePulls = `
 			and not exists (
 				select 1 from pull_request_reviews r where r.repo = any(array[w.repo, config.repo]) and r.number = w.number
 			), false),
-		coalesce(h.merged_at, d.merged_at), h.closed_at, w.credited, archive.ties, archive.titles
+		h.merged_at, h.closed_at, w.credited
 	from wanted w
-	left join lateral (
+	join lateral (
 		select repo, title, url, state, opened_at, merged_at, closed_at, head_sha from pull_request_heads h
 		where lower(h.repo) = w.repo and h.number = w.number order by h.repo limit 1
 	) h on true
-	left join lateral (
-		select repo, title, url, created_at, merged_at from delivery_pull_requests d
-		where lower(d.repo) = w.repo and d.number = w.number order by d.repo limit 1
-	) d on true
-	left join lateral (
-		select coalesce(array_agg(distinct tie.key) filter (where tie.key <> ''), '{}') as ties,
-			coalesce(array_agg(distinct a.title) filter (where a.title <> ''), '{}') as titles
-		from delivery_pull_requests a
-		cross join lateral (select a.issue_key union all select unnest(a.attribution_branch_keys)) as tie(key)
-		where lower(a.repo) = w.repo and a.number = w.number
-	) archive on true
 	left join lateral (
 		select repo from unnest($4::text[]) with ordinality as configured(repo, position)
 		where lower(repo) = w.repo order by position limit 1
 	) config on true
 	left join pull_request_window_facts f on f.repo = w.repo and f.number = w.number
 	left join pull_request_window_facts cf on cf.repo = config.repo and cf.number = w.number and config.repo <> w.repo
-	where h.repo is not null or d.repo is not null
 	order by w.repo, w.number`
 
 func (answer *issueTimeline) readPulls(ctx context.Context, q store.Queryer, viewer model.Viewer, tasks map[delivery.PullRequestKey]map[int]bool, reviewRepos []string) (map[int]timelineTaskPulls, error) {
@@ -146,42 +131,27 @@ func (answer *issueTimeline) readPulls(ctx context.Context, q store.Queryer, vie
 	type heldPull struct {
 		timelinePullRequest
 		credited bool
-		archive  []string
 	}
 	pulls, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (heldPull, error) {
 		var pull heldPull
-		var titles []string
 		err := row.Scan(&pull.Repo, &pull.Number, &pull.Title, &pull.URL, &pull.State, &pull.Draft,
-			&pull.OpenedAt, &pull.FirstReviewAt, &pull.AwaitsFirstReview, &pull.MergedAt, &pull.ClosedAt, &pull.credited,
-			&pull.archive, &titles)
-		for _, title := range titles {
-			pull.archive = append(pull.archive, attributiontext.Keys(title)...)
-		}
+			&pull.OpenedAt, &pull.FirstReviewAt, &pull.AwaitsFirstReview, &pull.MergedAt, &pull.ClosedAt, &pull.credited)
 		return pull, err
 	})
 	if err != nil {
 		return nil, err
 	}
 	keys := make([]delivery.PullRequestKey, len(pulls))
-	var archived []string
 	for i, pull := range pulls {
 		keys[i] = delivery.PullRequestKey{Repo: pull.Repo, Number: pull.Number}
-		archived = append(archived, pull.archive...)
 	}
 	sights, err := core.PullRequestSights(ctx, q, viewer, keys)
 	if err != nil {
 		return nil, err
 	}
-	// PullRequestSights reads only stored heads and links. The timeline also shows pull requests that
-	// only the delivery record holds, so the issue that a record of any spelling ties and the issues
-	// its title or branch names hide it too.
-	seen, err := core.SeenIssues(ctx, q, archived)
-	if err != nil {
-		return nil, err
-	}
 	for i, pull := range pulls {
 		owners := tasks[delivery.PullRequestKey{Repo: strings.ToLower(pull.Repo), Number: pull.Number}]
-		visible := !sights[keys[i]].Hidden && !slices.ContainsFunc(pull.archive, func(key string) bool { return !seen[key] })
+		visible := !sights[keys[i]].Hidden
 		output := timelineOutput{Kind: "pull_request", timelinePullRequest: &pull.timelinePullRequest}
 		credited := pull.credited
 		for i, showAssociation := range owners {

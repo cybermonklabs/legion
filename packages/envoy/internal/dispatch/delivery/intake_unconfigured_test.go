@@ -33,19 +33,15 @@ func headRows(t *testing.T, ctx context.Context, pool *store.Pool, number int) i
 	return rows
 }
 
-func TestAnIntakeWithNoDeliverySettingsRecordsAPullRequestsHead(t *testing.T) {
+func TestAnIntakeRecordsAPullRequestsHead(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	key := seedHeadIssue(t, ctx, pool, 58)
-	settings := loadedSettingsCache(t, ctx, pool)
-	if held := settings.Load(); held != nil {
-		t.Fatalf("the settings cache holds %+v in a database with no delivery_settings row, want nothing", held)
-	}
 	fake := newFakeGitHub(t)
 	natsClient := intakeTestClient(t)
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), settings, NewAttributor())
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), NewAttributor())
 	startIntake(t, intake)
-	awaitPushBound(t, natsClient, "", "the intake of a deployment with no delivery settings did not bind its durable")
+	awaitPushBound(t, natsClient, "", "the intake did not bind its durable")
 
 	const number = 5801
 	sha := "5801580158015801580158015801580158015801"
@@ -67,23 +63,12 @@ func TestAnIntakeWithNoDeliverySettingsRecordsAPullRequestsHead(t *testing.T) {
 	mergedEnvelope := openedForKey(merged, key, "5802580258025802580258025802580258025802")
 	mergedEnvelope["action"], mergedEnvelope["merged"], mergedEnvelope["author"] = "closed", "true", "octocat"
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", merged, mergedEnvelope)
-	publishWorkflowEnvelope(t, natsClient, "acme", "widgets", ".github/workflows/deploy.yml", 9101)
 	awaitAcknowledged(t, natsClient)
 	if rows := headRows(t, ctx, pool, merged); rows != 1 {
-		t.Fatalf("%s#%d, merged with no delivery settings, has %d head rows, want 1", deliveryRepo, merged, rows)
-	}
-	var delivered int
-	if err := pool.QueryRow(ctx, `select count(*) from delivery_pull_requests`).Scan(&delivered); err != nil {
-		t.Fatalf("count the delivery rows: %v", err)
-	}
-	if delivered != 0 {
-		t.Fatalf("delivery_pull_requests rows = %d after a merge with no delivery settings, want 0", delivered)
-	}
-	if runs := countRuns(t, ctx, pool); runs != 0 {
-		t.Fatalf("delivery_runs rows = %d after a workflow run with no delivery settings, want 0", runs)
+		t.Fatalf("%s#%d, merged, has %d head rows, want 1", deliveryRepo, merged, rows)
 	}
 	if mints := fake.tokenMints.Load(); mints != 0 {
-		t.Fatalf("minted %d installation tokens, want none: the branch attributes the pull requests, and with no settings a merge and a workflow run fetch nothing", mints)
+		t.Fatalf("minted %d installation tokens, want none: the branch attributes the pull requests", mints)
 	}
 }
 
@@ -98,7 +83,7 @@ func TestAFirstBindStartsAtTheStreamsNextMessageAndATakeOverKeepsThatStart(t *te
 	stored := publishPullRequestEnvelope(t, publisher, "acme", "widgets", before, openedForKey(before, key, "5901590159015901590159015901590159015901"))
 
 	firstClient := intakeTestClient(t)
-	first := newIntake(tuningFor(t), firstClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	first := newIntake(tuningFor(t), firstClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), NewAttributor())
 	firstCtx, stopFirst := context.WithCancel(t.Context())
 	firstDone := make(chan struct{})
 	go func() {
@@ -117,7 +102,7 @@ func TestAFirstBindStartsAtTheStreamsNextMessageAndATakeOverKeepsThatStart(t *te
 	stopFirst()
 	<-firstDone
 
-	second := newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	second := newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), NewAttributor())
 	startIntake(t, second)
 	awaitPushBound(t, publisher, bound.Config.DeliverSubject, "the take-over did not bind the durable afresh")
 	publishPullRequestEnvelope(t, publisher, "acme", "widgets", after, openedForKey(after, key, "5902590259025902590259025902590259025902"))
@@ -127,26 +112,5 @@ func TestAFirstBindStartsAtTheStreamsNextMessageAndATakeOverKeepsThatStart(t *te
 	}
 	if rows := headRows(t, ctx, pool, before); rows != 0 {
 		t.Fatalf("%s#%d, opened before the first bind, has %d head rows, want 0: the take-over replayed the stream from before the durable's start", deliveryRepo, before, rows)
-	}
-}
-
-// A reload that finds no delivery_settings row holds no settings: a test restore to a snapshot with
-// no row, or a delete, must not leave the intakes routing by the settings read before it.
-func TestASettingsReloadWithTheRowGoneHoldsNoSettings(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
-	settings := loadedSettingsCache(t, ctx, pool)
-	if settings.Load() == nil {
-		t.Fatal("control: the settings cache holds no settings in a database where a row is saved")
-	}
-	if _, err := pool.Exec(ctx, `delete from delivery_settings`); err != nil {
-		t.Fatalf("delete the delivery settings: %v", err)
-	}
-	if !settings.reload(ctx) {
-		t.Fatal("the reload after the delete failed")
-	}
-	if held := settings.Load(); held != nil {
-		t.Fatalf("after the delivery_settings row is gone, the settings cache holds %+v, want nothing", held)
 	}
 }

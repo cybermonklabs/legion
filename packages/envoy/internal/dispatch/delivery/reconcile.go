@@ -1,15 +1,11 @@
-// Reconcile refreshes stored delivery facts and imports pull-request check runs whose webhooks
-// are not relayed. The webhook redelivery sweep recovers missed merge and deploy-run deliveries.
+// Reconcile refreshes the stored pull request heads and does the work of the events that the intake
+// kept. The webhook redelivery sweep recovers missed deliveries.
 package delivery
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
-	"strconv"
-	"strings"
-	"sync"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -22,17 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // ReconcileInterval bounds the wait between delivery reconcile passes.
 const ReconcileInterval = 5 * time.Minute
-
-// BackfillWindow bounds the history a pull-request checks listing imports.
-const BackfillWindow = 28 * 24 * time.Hour
-
-const reconcileOverlap = time.Hour
 
 // PullRequestCloses is the close of stale pull requests (package prclose), which a pass runs after its head refresh.
 type PullRequestCloses interface {
@@ -40,8 +30,7 @@ type PullRequestCloses interface {
 }
 
 // Reconcile wires the reconcile ticker (five minutes unless TickEvery shortens it) to the
-// database, the GitHub App client and the event broker the issue.deployed events go through
-// (RecordDeployedEvents). A worker without an App can replay kept events through its reader,
+// database, the GitHub App client and the event broker. A worker without an App can replay kept events through its reader,
 // or replay only the pull request heads it can store without one.
 type Reconcile struct {
 	pool            *store.Pool
@@ -63,7 +52,6 @@ type Reconcile struct {
 	clock           reconcileClock
 	parentReadEvery time.Duration
 	buildCommit     string
-	warnedRuns      map[warnedProductionRun]struct{}
 	log             *slog.Logger
 	jobConsumer     *jobConsumerRemoval
 }
@@ -213,108 +201,29 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	coverageCtx, cancelCoverage := context.WithTimeout(githubrate.WithCaller(ctx, AppCoverageCaller), time.Minute)
 	r.appCoverage.Check(coverageCtx, now, r.pool, r.github, r.logger(), "dispatch delivery")
 	cancelCoverage()
-	_, replayErr := r.replayOwedDeliveries(ctx, nil, kindsThatUse(settingsUnused), now, false, nil)
-	logEarlyFailures := func() {
-		for _, step := range [...]struct {
-			name string
-			err  error
-		}{
-			{"reconcile pull request heads", headErr},
-			{"reconcile parent pull requests", parentErr},
-			{"close pull requests", closeErr},
-			{"replay owed deliveries", replayErr},
-		} {
-			if step.err != nil {
-				slog.Error("dispatch delivery: "+step.name, "error", step.err)
-				githubreads.NoteFailuref(ctx, "%s: %w", step.name, step.err)
-			}
+	replayErr := r.replayOwedDeliveries(ctx, now)
+	for _, step := range [...]struct {
+		name string
+		err  error
+	}{
+		{"reconcile pull request heads", headErr},
+		{"reconcile parent pull requests", parentErr},
+		{"close pull requests", closeErr},
+		{"replay owed deliveries", replayErr},
+	} {
+		if step.err != nil {
+			slog.Error("dispatch delivery: "+step.name, "error", step.err)
+			githubreads.NoteFailuref(ctx, "%s: %w", step.name, step.err)
 		}
-	}
-	settings, err := GetSettings(ctx, r.pool)
-	waiting, headsErr := r.replayOwedDeliveries(ctx, nil, kindsThatUse(settingsForTimeline), now, !errors.Is(err, ErrNoSettings), nil)
-	replayErr = errors.Join(replayErr, headsErr)
-	endEarly := func(cause error) {
-		replayErr = errors.Join(replayErr, r.oweTimelines(ctx, cause, waiting))
-		logEarlyFailures()
-	}
-	if err != nil {
-		endEarly(err)
-		if errors.Is(err, ErrNoSettings) {
-			slog.Info("dispatch delivery: delivery is not configured — its steps are idle and the pull request head pass has run")
-			return
-		}
-		slog.Error("dispatch delivery: read settings for reconcile", "error", err)
-		return
-	}
-	owner, repo, err := refs.SplitGitHubRepo(settings.DeployRepo)
-	if err != nil {
-		endEarly(err)
-		slog.Error("dispatch delivery: deploy_repo setting", "error", err)
-		r.fail(ctx, err)
-		return
-	}
-
-	if _, err := r.github.DeliveryPermissions(ctx, owner, repo); err != nil {
-		endEarly(err)
-		slog.Error("dispatch delivery: GitHub App permission check", "error", err)
-		githubreads.NoteFailure(ctx, err)
-		r.fail(ctx, err)
-		return
-	}
-
-	var failures []string
-	record := func(step string, err error) {
-		if err == nil {
-			return
-		}
-		slog.Error("dispatch delivery: "+step, "error", err)
-		failures = append(failures, fmt.Sprintf("%s: %s", step, err))
-	}
-	recordRead := func(step string, err error) {
-		if err != nil {
-			githubreads.NoteFailuref(ctx, "%s: %w", step, err)
-		}
-		record(step, err)
-	}
-
-	recordRead("reconcile partial pull requests", r.reconcilePartialPullRequests(ctx))
-	recordRead("reconcile pull request heads", headErr)
-	recordRead("reconcile parent pull requests", parentErr)
-	recordRead("close pull requests", closeErr)
-	recordRead("reconcile PR-checks workflow runs", r.reconcileChecksWorkflow(ctx, owner, repo, settings, now))
-	r.backfillChecksRuns(ctx, owner, repo, settings, now)
-	recordRead("read attribution inputs of stored pull requests", r.reconcileAttributionInputs(ctx))
-	if changed, err := r.attributor.AttributePullRequests(ctx, r.pool, r.events, AttributionResolveBatch); err != nil {
-		record("attribute stored pull requests", err)
-	} else if changed > 0 {
-		slog.Info("dispatch delivery: attributed stored pull requests", "changed", changed)
-	}
-	_, timelineErr := r.replayOwedDeliveries(ctx, &settings, kindsThatUse(settingsForTimeline, settingsRequired), now, false, waiting)
-	recordRead("replay owed deliveries", errors.Join(replayErr, timelineErr))
-	if _, err := RecordProductionDeploys(ctx, r.pool, r.events, settings); err != nil {
-		record("record production deploys", err)
-	}
-	record("warn of deploy runs that count as no deploy", r.warnOfRunsThatCountAsNoDeploy(ctx, settings, now))
-	recordRead("attribute merged pull requests to deploys", r.reconcileDeployAttribution(ctx))
-	recordRead("move attributions to earlier deploys", r.reconcileDeployAttributionRepair(ctx))
-	if written, err := RecordDeployedEvents(ctx, r.pool, settings, r.events); err != nil {
-		record("record issue.deployed events", err)
-	} else if written > 0 {
-		slog.Info("dispatch delivery: recorded issue.deployed", "events", written, "by", "reconcile")
-	}
-
-	if len(failures) > 0 {
-		r.fail(ctx, errors.New(strings.Join(failures, "; ")))
-		return
-	}
-	if err := RecordReconcileSuccess(ctx, r.pool, now); err != nil {
-		slog.Error("dispatch delivery: record reconcile success", "error", err)
 	}
 }
 
 func (r *Reconcile) pruneDeliveries(ctx context.Context, now time.Time) {
 	if _, err := PruneAppliedDeliveries(ctx, r.pool, now.Add(-AppliedDeliveriesKept)); err != nil {
 		slog.Error("dispatch delivery: prune the applied deliveries", "error", err)
+	}
+	if _, err := duty.ExecFenced(ctx, r.pool, `delete from delivery_owed_envelopes where kind = 'workflow'`); err != nil {
+		r.logger().Error("dispatch delivery: clear the owed workflow runs", "error", err)
 	}
 	if err := r.expireOwedDeliveries(ctx, now.Add(-owedEnvelopeLifetime)); err != nil {
 		r.logger().Error("dispatch delivery: expire owed deliveries", "error", err)
@@ -340,7 +249,7 @@ func (r *Reconcile) passWithoutApp(ctx context.Context, now time.Time) {
 			)`, effectPullRequestEvent, now.Add(-AppliedDeliveriesKept)); err != nil {
 			r.logger().Error("dispatch delivery: prune applied pull request events", "error", err)
 		}
-		if err := r.expireOwedDeliveries(ctx, now.Add(-BackfillWindow)); err != nil {
+		if err := r.expireOwedDeliveries(ctx, now.Add(-owedEnvelopeLifetime)); err != nil {
 			r.logger().Error("dispatch delivery: expire owed pull request events", "error", err)
 		}
 		if err := r.replayOwedPullHeads(ctx, now); err != nil {
@@ -351,71 +260,9 @@ func (r *Reconcile) passWithoutApp(ctx context.Context, now time.Time) {
 	r.pruneDeliveries(ctx, now)
 	r.retireJobConsumer(ctx)
 	r.pruneReceipts(ctx, now)
-	_, replayErr := r.replayOwedDeliveries(ctx, nil, kindsThatUse(settingsUnused), now, false, nil)
-	settings, err := GetSettings(ctx, r.pool)
-	switch {
-	case err == nil:
-		_, err = r.replayOwedDeliveries(ctx, &settings, kindsThatUse(settingsForTimeline, settingsRequired), now, false, nil)
-		_, deploysErr := RecordProductionDeploys(ctx, r.pool, r.events, settings)
-		_, deployedErr := RecordDeployedEvents(ctx, r.pool, settings, r.events)
-		err = errors.Join(err, deploysErr, deployedErr)
-	case errors.Is(err, ErrNoSettings):
-		_, err = r.replayOwedDeliveries(ctx, nil, kindsThatUse(settingsForTimeline), now, false, nil)
-	default:
-		waiting, headsErr := r.replayOwedDeliveries(ctx, nil, kindsThatUse(settingsForTimeline), now, true, nil)
-		err = errors.Join(err, headsErr, r.oweTimelines(ctx, err, waiting))
-	}
-	if err := errors.Join(replayErr, err); err != nil {
+	if err := r.replayOwedDeliveries(ctx, now); err != nil {
 		slog.Error("dispatch delivery: replay owed deliveries", "error", err)
 	}
-}
-
-const maxLastErrorLength = 4000
-
-func (r *Reconcile) fail(ctx context.Context, cause error) {
-	message := cause.Error()
-	if len(message) > maxLastErrorLength {
-		message = message[:maxLastErrorLength] + fmt.Sprintf(" ... (truncated from %d bytes)", len(message))
-	}
-	if err := RecordReconcileError(ctx, r.pool, message); err != nil {
-		slog.Error("dispatch delivery: record reconcile error", "error", err)
-	}
-}
-
-func runsProgressScope(repoFull, workflowPath string) string {
-	return repoFull + " " + workflowPath
-}
-
-func runsStepScope(repoFull, workflowPath string, production Production) string {
-	applyStep := "none"
-	if production.ApplyStep != nil {
-		applyStep = strconv.Quote(*production.ApplyStep)
-	}
-	return fmt.Sprintf("%s production=%q apply=%s", runsProgressScope(repoFull, workflowPath), production.JobNames, applyStep)
-}
-
-func sinceThrough(through, now time.Time) time.Time {
-	floor := now.Add(-BackfillWindow)
-	if through.IsZero() {
-		return floor
-	}
-	if since := through.Add(-reconcileOverlap); since.After(floor) {
-		return since
-	}
-	return floor
-}
-
-func (r *Reconcile) runsStepSince(ctx context.Context, kind DeliveryRunKind, repoFull, workflowPath, scope string, now time.Time) (time.Time, error) {
-	through, err := ReconcileProgressThrough(ctx, r.pool, checksRunsStep, scope)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("read %s progress: %w", checksRunsStep, err)
-	}
-	if through.IsZero() {
-		if through, err = previousRunsProgress(ctx, r.pool, kind, repoFull, runsProgressScope(repoFull, workflowPath), now); err != nil {
-			return time.Time{}, fmt.Errorf("read %s progress: %w", previousRunsStep(kind), err)
-		}
-	}
-	return sinceThrough(through, now), nil
 }
 
 func boundedFanOut[T any](ctx context.Context, concurrency int, items []T, fn func(ctx context.Context, item T) error) error {
@@ -433,22 +280,7 @@ func boundedFanOut[T any](ctx context.Context, concurrency int, items []T, fn fu
 	return group.Wait()
 }
 
-const reconcilePartialConcurrency = 8
-
-func (r *Reconcile) reconcilePartialPullRequests(ctx context.Context) error {
-	now := r.clock.Now()
-	partials, err := ListPartialPullRequests(ctx, r.pool, now)
-	if err != nil {
-		return fmt.Errorf("list partial pull requests: %w", err)
-	}
-	complete := func(ctx context.Context, pr DeliveryPullRequest) error {
-		return r.completePartialPullRequest(ctx, pr, now)
-	}
-	if err := boundedFanOut(ctx, reconcilePartialConcurrency, partials, complete); err != nil {
-		return fmt.Errorf("rate-limited completing partial pull requests: %w", err)
-	}
-	return nil
-}
+const reconcileHeadConcurrency = 8
 
 func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time) error {
 	stale, err := StalePullRequestHeads(ctx, r.pool, PullRequestHeadBatch, now, now.Add(-r.tickInterval()/2))
@@ -478,282 +310,8 @@ func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time
 		githubreads.NoteFailuref(ctx, "re-read the head of %s PR #%d: %w", head.Repo, head.Number, err)
 		return nil
 	}
-	if err := boundedFanOut(ctx, reconcilePartialConcurrency, stale, refresh); err != nil {
+	if err := boundedFanOut(ctx, reconcileHeadConcurrency, stale, refresh); err != nil {
 		return fmt.Errorf("rate-limited re-reading pull request heads: %w", err)
 	}
 	return nil
-}
-
-const attributionBackfillCalls = 120
-
-const maxAttributionCalls = 1 + maxCommitPages
-
-const attributionBackfillRows = attributionBackfillCalls / 2
-
-type callBudget struct {
-	mu       sync.Mutex
-	changed  *sync.Cond
-	left     int
-	reserved int
-	spent    int
-}
-
-func newCallBudget(calls int) *callBudget {
-	budget := &callBudget{left: calls}
-	budget.changed = sync.NewCond(&budget.mu)
-	return budget
-}
-
-func (b *callBudget) reserve(n int) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	for b.left < n && b.reserved > 0 {
-		b.changed.Wait()
-	}
-	if b.left < n {
-		return false
-	}
-	b.left -= n
-	b.reserved += n
-	return true
-}
-
-func (b *callBudget) settle(reserved, used int) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.left += reserved - used
-	b.reserved -= reserved
-	b.spent += used
-	b.changed.Broadcast()
-}
-
-func (r *Reconcile) reconcileAttributionInputs(ctx context.Context) error {
-	unread, err := ListUnreadAttributionPullRequests(ctx, r.pool, attributionBackfillRows)
-	if err != nil {
-		return fmt.Errorf("list pull requests with unread attribution inputs: %w", err)
-	}
-	budget := newCallBudget(attributionBackfillCalls)
-	err = boundedFanOut(ctx, reconcilePartialConcurrency, unread, func(ctx context.Context, pr DeliveryPullRequest) error {
-		return r.readAttributionInputs(ctx, pr, budget)
-	})
-	if len(unread) > 0 {
-		slog.Info("dispatch delivery: read attribution inputs", "listed", len(unread), "calls", budget.spent)
-	}
-	if err != nil {
-		return fmt.Errorf("rate-limited reading attribution inputs: %w", err)
-	}
-	return nil
-}
-
-func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRequest, budget *callBudget) error {
-	owner, repo, err := refs.SplitGitHubRepo(pr.Repo)
-	if err != nil {
-		slog.Warn("dispatch delivery: read attribution inputs", "repo", pr.Repo, "number", pr.Number, "error", err)
-		return nil
-	}
-	if !budget.reserve(maxAttributionCalls) {
-		return nil
-	}
-	facts, headRepo, calls, err := fetchAttributionFacts(ctx, r.clock, r.github, owner, repo, pr.Repo, pr.Number)
-	budget.settle(maxAttributionCalls, calls)
-	if err != nil {
-		if limited, ok := githubapp.AsRateLimit(err); ok {
-			slog.Warn("dispatch delivery: stopped reading attribution inputs: rate limit", "repo", pr.Repo, "number", pr.Number, "error", err)
-			return limited
-		}
-		if errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, githubapp.ErrNoInstallation) {
-			if pr.Attribution != nil {
-				inputs := *pr.Attribution
-				if inputs.HeadRepo == nil {
-					headRepo, err := goneHeadRepository(ctx, r.pool, pr.Repo, pr.Number)
-					if err != nil {
-						slog.Warn("dispatch delivery: read the head row of a gone pull request", "repo", pr.Repo, "number", pr.Number, "error", err)
-						return nil
-					}
-					inputs.HeadRepo = &headRepo
-				}
-				if storeErr := StoreGoneAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt, inputs, pr.Sessions); storeErr != nil {
-					slog.Warn("dispatch delivery: store back the attribution inputs of a gone pull request", "repo", pr.Repo, "number", pr.Number, "error", storeErr)
-				}
-				return nil
-			}
-			if markErr := MarkPullRequestUnfetchable(ctx, r.pool, pr.Repo, pr.Number, err.Error()); markErr != nil {
-				slog.Warn("dispatch delivery: mark pull request unfetchable", "repo", pr.Repo, "number", pr.Number, "error", markErr)
-			}
-			return nil
-		}
-		slog.Warn("dispatch delivery: read attribution inputs", "repo", pr.Repo, "number", pr.Number, "error", err)
-		githubreads.NoteFailuref(ctx, "read attribution inputs of %s PR #%d: %w", pr.Repo, pr.Number, err)
-		return nil
-	}
-	inputs := attributionInputsFrom(facts)
-	inputs.HeadRepo = &headRepo
-	if err := StoreAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt, inputs, sessionTrailers(facts.CommitMessages)); err != nil {
-		slog.Warn("dispatch delivery: store attribution inputs", "repo", pr.Repo, "number", pr.Number, "error", err)
-	}
-	return nil
-}
-
-func (r *Reconcile) completePartialPullRequest(ctx context.Context, pr DeliveryPullRequest, now time.Time) error {
-	owner, repo, err := refs.SplitGitHubRepo(pr.Repo)
-	if err != nil {
-		slog.Warn("dispatch delivery: partial pull request", "repo", pr.Repo, "number", pr.Number, "error", err)
-		return nil
-	}
-	fetched, err := FetchPullRequest(ctx, r.clock, r.github, owner, repo, pr.Number)
-	if err != nil {
-		if limited, ok := githubapp.AsRateLimit(err); ok {
-			slog.Warn("dispatch delivery: stopped completing partial pull request: rate limit", "repo", pr.Repo, "number", pr.Number, "error", err)
-			return limited
-		}
-		if errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, githubapp.ErrNoInstallation) {
-			if markErr := MarkPullRequestUnfetchable(ctx, r.pool, pr.Repo, pr.Number, err.Error()); markErr != nil {
-				slog.Warn("dispatch delivery: mark pull request unfetchable", "repo", pr.Repo, "number", pr.Number, "error", markErr)
-			}
-			return nil
-		}
-		slog.Warn("dispatch delivery: complete partial pull request", "repo", pr.Repo, "number", pr.Number, "error", err)
-		githubreads.NoteFailuref(ctx, "complete partial pull request %s #%d: %w", pr.Repo, pr.Number, err)
-		r.backOffPartial(ctx, pr, now)
-		return nil
-	}
-	if fetched.MergedAt == nil {
-		r.backOffPartial(ctx, pr, now)
-		return nil
-	}
-	if _, err := r.attributor.completePullRequest(ctx, r.clock, r.pool, r.github, owner, repo, pr.Repo, pr.Number, fetched, nil, nil); err != nil {
-		if limited, ok := githubapp.AsRateLimit(err); ok {
-			slog.Warn("dispatch delivery: stopped completing partial pull requests: rate limit", "repo", pr.Repo, "number", pr.Number, "error", err)
-			return limited
-		}
-		slog.Warn("dispatch delivery: complete partial pull request; it stays partial, read again after a back-off", "repo", pr.Repo, "number", pr.Number, "error", err)
-		githubreads.NoteFailuref(ctx, "complete partial pull request %s #%d: %w", pr.Repo, pr.Number, err)
-		r.backOffPartial(ctx, pr, now)
-	}
-	return nil
-}
-
-func (r *Reconcile) backOffPartial(ctx context.Context, pr DeliveryPullRequest, now time.Time) {
-	if ctx.Err() != nil {
-		return
-	}
-	if err := backOffPartialPullRequest(ctx, r.pool, pr.Repo, pr.Number, now); err != nil {
-		slog.Warn("dispatch delivery: back off a partial pull request", "repo", pr.Repo, "number", pr.Number, "error", err)
-	}
-}
-
-const runsWindow = 100
-
-const checksRunsStep = "runs/pr_checks/production"
-
-func previousRunsStep(kind DeliveryRunKind) string {
-	return "runs/" + string(kind)
-}
-
-type jobReads struct {
-	read, skipped int
-}
-
-func (r *Reconcile) reconcileChecksWorkflow(ctx context.Context, owner, repo string, settings DeliverySettings, until time.Time) error {
-	repoFull, workflowPath := settings.DeployRepo, settings.PRChecksWorkflowPath
-	if sameWorkflow(workflowPath, settings.DeployWorkflowPath) {
-		return nil
-	}
-	var reads jobReads
-	defer func() {
-		slog.Info("dispatch delivery: reconcile workflow run jobs", "jobs_read", reads.read, "jobs_skipped", reads.skipped)
-	}()
-	production := settings.Production()
-	scope := runsStepScope(repoFull, workflowPath, production)
-	since, err := r.runsStepSince(ctx, DeliveryRunKindPRChecks, repoFull, workflowPath, scope, until)
-	if err != nil {
-		return err
-	}
-
-	var failures []string
-	attempted := 0
-	blocked := false
-
-	visit := func(windowUntil time.Time, runs []FetchedRun) error {
-		skipJobs, err := ListRunIDsSkippingJobs(ctx, r.pool, repoFull, runs)
-		if err != nil {
-			blocked = true
-			return fmt.Errorf("list PR-checks runs whose jobs the pass skips: %w", err)
-		}
-		windowFailed := false
-		for _, run := range runs {
-			attempted++
-			err := r.storeListedCheckRun(ctx, owner, repo, repoFull, production, run, skipJobs, &reads)
-			if err == nil {
-				continue
-			}
-			slog.Warn("dispatch delivery: reconcile run", "repo", repoFull, "run_id", run.RunID, "error", err)
-			failures = append(failures, fmt.Sprintf("run %d: %s", run.RunID, err))
-			windowFailed = true
-			if limited, ok := githubapp.AsRateLimit(err); ok {
-				blocked = true
-				return fmt.Errorf("%d of %d PR-checks runs attempted before a rate limit stopped the rest: %s: %w",
-					len(failures), attempted, strings.Join(failures, "; "), limited)
-			}
-		}
-		if windowFailed {
-			blocked = true
-		}
-		if blocked {
-			return nil
-		}
-		if err := RecordReconcileProgress(ctx, r.pool, checksRunsStep, scope, windowUntil); err != nil {
-			blocked = true
-			failures = append(failures, fmt.Sprintf("record PR-checks progress: %s", err))
-		}
-		return nil
-	}
-
-	if listErr := ListWorkflowRuns(githubapp.Unconditional(ctx), r.clock, r.github, owner, repo, workflowPath, since, until, runsWindow, githubapp.WorkflowRunsPageSize, visit); listErr != nil {
-		return fmt.Errorf("list PR-checks workflow runs: %w", listErr)
-	}
-	if len(failures) > 0 {
-		return fmt.Errorf("%d of %d PR-checks runs failed: %s", len(failures), attempted, strings.Join(failures, "; "))
-	}
-	return nil
-}
-
-func (r *Reconcile) storeListedCheckRun(ctx context.Context, owner, repo, repoFull string, production Production, run FetchedRun, skipJobs map[int64]bool, reads *jobReads) error {
-	if err := UpsertRun(ctx, r.pool, StoredRun(repoFull, DeliveryRunKindPRChecks, run)); err != nil {
-		return fmt.Errorf("upsert run: %w", err)
-	}
-	if run.CompletedAt == nil {
-		return nil
-	}
-	if skipJobs[run.RunID] {
-		if reads != nil {
-			reads.skipped++
-		}
-		return nil
-	}
-	if superseded, err := runSuperseded(ctx, r.pool, repoFull, run.RunID, run.RunAttempt); err != nil || superseded {
-		return err
-	}
-	if reads != nil {
-		reads.read++
-	}
-	fetchedJobs, whole, err := ListWorkflowRunJobs(ctx, r.clock, r.github, owner, repo, run.RunID)
-	if err != nil {
-		if errors.Is(err, ErrRunNotFound) || errors.Is(err, githubapp.ErrNoInstallation) {
-			if markErr := MarkRunJobsUnfetchable(ctx, r.pool, repoFull, run.RunID, err.Error()); markErr != nil {
-				slog.Warn("dispatch delivery: mark run jobs unfetchable", "repo", repoFull, "run_id", run.RunID, "error", markErr)
-			}
-			return nil
-		}
-		return fmt.Errorf("list jobs: %w", err)
-	}
-	jobs := RunJobs(repoFull, run.RunID, fetchedJobs, production)
-	return UpsertRunJobs(ctx, r.pool, repoFull, run.RunID, run.RunAttempt, jobs, listedAfterEnd(run.RunAttempt, whole).withJobAttempts(fetchedJobs))
-}
-
-func mapRunConclusionPtr(raw *string) *DeliveryRunConclusion {
-	if raw == nil {
-		return nil
-	}
-	return mapRunConclusion(*raw)
 }

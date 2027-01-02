@@ -21,7 +21,7 @@ func TestAStopAfterTheConnectionWasReplacedDrainsTheRestoredSubscription(t *test
 	t.Parallel()
 	logs, logger := captureTestLogs(t)
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	seedDeliveryProject(t, ctx, pool)
 	fake := newFakeGitHub(t)
 	held := holdPullRequestOne(fake)
 	github := fake.newHoldingClient()
@@ -32,7 +32,7 @@ func TestAStopAfterTheConnectionWasReplacedDrainsTheRestoredSubscription(t *test
 		return nil
 	})
 	ackWaitPastTheRun(t)
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), NewAttributor())
 	intake.clock = fakeIntakeClock()
 	stop := runIntake(t, intake)
 	t.Cleanup(held.release)
@@ -114,7 +114,7 @@ func TestAStopAfterTheConnectionWasReplacedDrainsTheRestoredSubscription(t *test
 	})
 
 	tries := newHoldTries()
-	replacement := newIntake(tuningFor(t), intakeTestClient(t, envoybustest.WithLogger(logger)), pool, dayLongHoldRows{deliveryTestLeases(t, pool)}, github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	replacement := newIntake(tuningFor(t), intakeTestClient(t, envoybustest.WithLogger(logger)), pool, dayLongHoldRows{deliveryTestLeases(t, pool)}, github, events.NewBroker(), NewAttributor())
 	tries.on(replacement)
 	t.Cleanup(func() {
 		finalized := make(chan struct{})

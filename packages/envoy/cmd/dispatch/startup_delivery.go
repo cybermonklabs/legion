@@ -25,7 +25,7 @@ func (state *startupState) startDelivery() {
 	broker, attributor, boot := state.broker, state.attributor, state.boot
 	recordGitHubRead := state.recordGitHubRead
 	leases, wakes, runner := state.leases, state.wakes, &state.runner
-	settingsWake, legionSettingsWake, deployFanOutWake := wakes.settings, wakes.legionSettings, wakes.deployFanOut
+	legionSettingsWake, deployFanOutWake := wakes.legionSettings, wakes.deployFanOut
 	cancel := state.cancel
 	hasIntakes := state.startsIntakes()
 	intakeGitHub := state.deliveryGitHubReader()
@@ -71,19 +71,18 @@ func (state *startupState) startDelivery() {
 		var started []stopStep
 		if runner.allows(jobDeliveryIntakes) {
 			stop, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
-				Connect:      connectIntake,
-				Pool:         database.Pool,
-				Leases:       leases.deliveryIntakes,
-				GitHub:       intakeGitHub,
-				Broker:       broker,
-				SettingsWake: settingsWake,
-				Pushes:       appCtx.Architecture(),
-				Attributor:   attributor,
-				WindowRepos:  state.mergeWindow,
-				WindowCI:     state.windowRecords,
-				Cancels:      boot.MergeGroupCancels,
-				Projections:  projections,
-				Outcomes:     outcomes,
+				Connect:     connectIntake,
+				Pool:        database.Pool,
+				Leases:      leases.deliveryIntakes,
+				GitHub:      intakeGitHub,
+				Broker:      broker,
+				Pushes:      appCtx.Architecture(),
+				Attributor:  attributor,
+				WindowRepos: state.mergeWindow,
+				WindowCI:    state.windowRecords,
+				Cancels:     boot.MergeGroupCancels,
+				Projections: projections,
+				Outcomes:    outcomes,
 			}, append(testHookIntakeOptions(boot, state.holds),
 				delivery.WithIntakeRepository(boot.ResultsGitHubRepository),
 				delivery.WithMetrics(state.met),

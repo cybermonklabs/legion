@@ -233,7 +233,7 @@ func TestReadsKeepARepairAfterBasePush(t *testing.T) {
 			pull["baseRef"] = map[string]any{"target": map[string]any{"oid": "base"}}
 			push := windowBodyEnvelope(t, "push-during-read", "push.branch.main", "push", windowPushBody("base", "base-2", "a.go"))
 			move := sync.OnceFunc(func() {
-				if _, err := in.route(ctx, nil, push); err != nil {
+				if err := in.route(ctx, push); err != nil {
 					t.Errorf("apply the push during the pull request read: %v", err)
 				}
 			})
@@ -1348,7 +1348,7 @@ func TestAFailedReadOfACaughtUpRepositoryStillMovesReadAt(t *testing.T) {
 		{"the complete read a push to the base owes, the push applied, a retained pull request refused", true, true, func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ context.CancelFunc) {
 			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"},
 				heldDurable: heldDurable{tuning: tuningFor(t)}}
-			if _, err := in.route(t.Context(), nil, windowBodyEnvelope(t, "delivery-push-main", "push.branch.main", "push", windowPushBody("base", "base-2", "a.go"))); err != nil {
+			if err := in.route(t.Context(), windowBodyEnvelope(t, "delivery-push-main", "push.branch.main", "push", windowPushBody("base", "base-2", "a.go"))); err != nil {
 				t.Fatalf("route the push to main: %v", err)
 			}
 			fake.mu.Lock()

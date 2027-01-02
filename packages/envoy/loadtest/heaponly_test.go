@@ -775,7 +775,7 @@ func TestTheHeapOnlyTablesGiveEachPhasesRecordsByRelation(t *testing.T) {
 			{"heap-only-head-1", "append", "12", "2"},
 			{"heap-only-base-1", "create", "8", "0"},
 			{"heap-only-base-2", "create", "not read", "-"},
-			{"quiet", "`delivery_reconcile_progress`", "`Heap/HOT_UPDATE`", "6", "6", "6", "6"},
+			{"quiet", "`duty_passes`", "`Heap/HOT_UPDATE`", "6", "6", "6", "6"},
 			{"append", "`events`", "`Heap2/VISIBLE`", "0 / 0.00", "0 / 0.00", "200 / 1.00", "200 / 1.00"},
 			{"append", "`events` (TOAST)", "`Heap/INSERT`", "0 / 0.00", "0 / 0.00", "2 / 0.01", "2 / 0.01"},
 			{"append", "`issue_last_event`", "`Heap/UPDATE`", "0 / 0.00", "0 / 0.00", "200 / 1.00", "200 / 1.00"},

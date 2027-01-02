@@ -47,7 +47,7 @@ var (
 	bootReadsGapLine          = logLine("dispatch ci intake: messages left the stream before Dispatch read them")
 	bootReadsWindowPassLine   = logLine("dispatch: merge window reconcile pass")
 	bootReadsDeliverySkipLine = logLine("dispatch duty: leased pass skipped", "lease", deliveryReconcileLeaseName)
-	bootReadsDeliveryPassLine = logLineStarting("dispatch delivery: delivery is not configured")
+	bootReadsDeliveryPassLine = deliveryReconcilePassLine
 )
 
 const bootReadsVerification = ":::check{#k1 negative_control=\"A head whose unit run failed.\" ci_check=\"unit\"}\n" +

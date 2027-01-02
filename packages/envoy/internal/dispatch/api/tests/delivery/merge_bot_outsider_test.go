@@ -52,7 +52,6 @@ var outsiderLeftPulls = []outsiderLeftPull{
 	{number: 907105, word: "ocelot", head: "VAULT-3", rank: "VAULT-3", title: "feat: kakapo census", namesVault: true},
 	{number: 907106, word: "plum_lint", title: "chore: kiwi bump"},
 	{number: vaultRankOnlyPull, word: "gharial", rank: "VAULT-1", namesVault: true},
-	{number: 907110, word: "dingo", head: "VAULT-1", namesVault: true},
 	{number: vaultTitlePull, word: "tayra", head: "HUB-1", title: "fix: HUB-1 and the wording of VAULT-1", namesVault: true},
 	{number: vaultBranchPull, word: "fossa", branch: "legion/VAULT-1-export", namesVault: true},
 	{number: hubBesideVault, word: "lychee", head: "HUB-1"},
@@ -246,7 +245,7 @@ func mergeBotOutsiderHandler(t *testing.T, broker *ciphertokentest.StubBroker) (
 }
 
 // TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages: a batch holds a pull request of
-// VAULT's and one of HUB's, and leaves out eleven more that VAULT hides: one source is enough, be it
+// VAULT's and one of HUB's, and leaves out ten more that VAULT hides: one source is enough, be it
 // the stored head's issue, the rank's own one, an issue's link to it, to its files, to a comment or to
 // a review of it, or a key in the title or the branch of the stored head. It also leaves out three of
 // HUB's, one of which ranks by an issue of VAULT's and stays visible all the same, as does one whose

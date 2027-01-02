@@ -135,7 +135,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "merge-window-github-readiness-repair", unitTest: "TestAReadinessRepairASiblingHoldsRunsOnceTheLeaseIsFree"},
 	{name: "merge-window-github-readiness-sweep", unitTest: "TestAReadinessSweepASiblingHoldsRunsOnceTheLeaseIsFree"},
 	{name: "merge-window", unitTest: "TestALostPublicationLeaseCannotOverwriteItsSuccessor"},
-	{name: "delivery-reconcile", fenced: true, doneSQL: `select exists (select from delivery_settings where last_reconcile_at is not null and last_error is null)`},
+	{name: "delivery-reconcile", fenced: true, doneSQL: `select exists (select from pull_request_heads where repo = 'acme/deploy' and number = 10 and state = 'merged')`},
 	{name: "delivery-pull-replay", otherTest: pullTakeoverTest},
 	{name: "delivery-consumer-" + consumernames.DispatchDeliveryDurable},
 	{name: "delivery-intake-" + consumernames.DispatchDeliveryDurable, fenced: true, durable: consumernames.DispatchDeliveryDurable,
@@ -606,13 +606,13 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobArchitectureImport, seed: (*workerAloneRig).seedArchitecture, check: (*workerAloneRig).checkArchitecture},
 	{job: jobGitHubRateReading, check: (*workerAloneRig).checkRateReading},
 	{job: jobHorizonObserver, check: (*workerAloneRig).checkHorizonObserver, unitTests: []string{"TestHorizonLagRisesWhileAnOlderWriterHoldsAndClears"}},
-	{job: jobDeliveryReconcile, seed: (*workerAloneRig).seedDeliverySettings, check: (*workerAloneRig).checkDeliveryReconcile},
+	{job: jobDeliveryReconcile, seed: (*workerAloneRig).seedUnreadHead, check: (*workerAloneRig).checkDeliveryReconcile},
 	{job: jobDeployFanOut, seed: (*workerAloneRig).seedDeployFanOut, check: workerAloneSQL(`select
 		(select count(*) from events where type = 'deploy.recorded' and issue_key = 'ACME-9'
 			and payload->>'repo' = 'acme/fan-out' and payload->>'program' = 'worker-alone') = 1
 		and exists (select from deploys where repo = 'acme/fan-out' and program = 'worker-alone'
 			and fanned_out_at is not null and fan_out_cursor is null)`)},
-	{job: jobDeliveryIntakes, wait: 5 * time.Second,
+	{job: jobDeliveryIntakes, wait: 5 * time.Second, seed: (*workerAloneRig).seedPullRequestRepository,
 		after: (*workerAloneRig).publishDelivery, check: (*workerAloneRig).checkDeliveryIntakes},
 	{job: jobLegionIntake, wait: 5 * time.Second, seed: (*workerAloneRig).seedLegionIntake,
 		after: (*workerAloneRig).publishLegion, check: (*workerAloneRig).checkLegionIntake},

@@ -1,21 +1,20 @@
 package delivery
 
 import (
-	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/cirecord"
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -41,44 +40,22 @@ func oweEventCase(t *testing.T, pool *store.Pool, name string, number int) {
 	oweEnvelope(t, t.Context(), pool, envelope.SourceEventID, envelope.Topic, envelope.Payload, "the database was away")
 }
 
-func storeSettings(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) {
-	t.Helper()
-	seedDeliverySettings(t, ctx, pool)
-}
-
-func refuseTheAccessCheck(t *testing.T, ctx context.Context, pool *store.Pool, fake *fakeGitHub) {
-	t.Helper()
-	seedDeliverySettings(t, ctx, pool)
-	fake.permissions["actions"] = "none"
-}
-
-func storeHalfADeployRepository(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) {
-	t.Helper()
-	seedDeliverySettings(t, ctx, pool)
-	if _, err := pool.Exec(ctx, `update delivery_settings set deploy_repo = 'widgets'`); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func takeTheSettingsAway(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) {
-	t.Helper()
-	seedDeliverySettings(t, ctx, pool)
-	if _, err := pool.Exec(ctx, `alter table delivery_settings rename to delivery_settings_away`); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestEachKeptKindIsReplayedByTheSettingsThatExist(t *testing.T) {
+func TestEachKeptKindIsReplayedInOnePass(t *testing.T) {
 	t.Parallel()
 	const pushed, settled = firstEventNumber, firstEventNumber + 1
-	kinds := []struct{ kind, stored string }{
-		{"pr", `select format('head %s, timeline row %s',
-			coalesce((select state from pull_request_heads where number = 42), 'none'),
-			exists (select from delivery_pull_requests where number = 42))`},
-		{"push", `select format('importer told %s', exists (select from pushed_branches_test))`},
-		{"checks", fmt.Sprintf(`select format('states owed %%s', exists (select from check_states_owed where issue_key = 'HEAD-%d'))`, settled)},
-		{"workflow", `select format('run stored %s, deploy recorded %s', exists (select from delivery_runs where run_id = 900),
-			exists (select from deploys where source = 'delivery_run' and run_id = 900))`},
+	merge := withTestIDs(deployMergePayload(42), deliveryRepo, 42)
+	merge["head_repo"] = deliveryRepo
+	mergePayload, err := json.Marshal(merge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := []struct{ kind, stored, want string }{
+		{"pr", `select 'head ' || coalesce((select state || ' at ' || head_sha from pull_request_heads where number = 42), 'none')`,
+			"head merged at " + merge["head_sha"]},
+		{"push", `select 'importer told of ' || coalesce((select string_agg(repo || ' ' || branch, ', ') from pushed_branches_test), 'none')`,
+			"importer told of " + deliveryRepo + " " + eventBranch(pushed)},
+		{"checks", fmt.Sprintf(`select format('states owed %%s', exists (select from check_states_owed where issue_key = 'HEAD-%d'))`, settled),
+			"states owed t"},
 	}
 	var listed []string
 	for _, row := range kinds {
@@ -88,53 +65,26 @@ func TestEachKeptKindIsReplayedByTheSettingsThatExist(t *testing.T) {
 	if table := slices.Sorted(maps.Keys(keptKinds)); !slices.Equal(listed, table) {
 		t.Fatalf("the test replays the kinds %v, want each kind that can be kept: %v", listed, table)
 	}
-	all := map[string]string{
-		"pr":       "head merged, timeline row t; event kept f",
-		"push":     "importer told t; event kept f",
-		"checks":   "states owed t; event kept f",
-		"workflow": "run stored t, deploy recorded t; event kept f",
-	}
-	withoutSettings := map[string]string{
-		"pr":       "head merged, timeline row f; event kept f",
-		"push":     "importer told t; event kept f",
-		"checks":   "states owed t; event kept f",
-		"workflow": "run stored f, deploy recorded f; event kept t",
-	}
-	whileTheTimelineWaits := map[string]string{
-		"pr":       "head merged, timeline row f; event kept t",
-		"push":     "importer told t; event kept f",
-		"checks":   "states owed t; event kept f",
-		"workflow": "run stored f, deploy recorded f; event kept t",
-	}
-	noSettings := func(*testing.T, context.Context, *store.Pool, *fakeGitHub) {}
 	for _, state := range []struct {
-		name    string
-		noApp   bool
-		prepare func(t *testing.T, ctx context.Context, pool *store.Pool, fake *fakeGitHub)
-		want    map[string]string
+		name  string
+		noApp bool
 	}{
-		{"no settings are stored", false, noSettings, withoutSettings},
-		{"the access check fails", false, refuseTheAccessCheck, whileTheTimelineWaits},
-		{"the access check passes", false, storeSettings, all},
-		{"the name of the deploy repository is not whole", false, storeHalfADeployRepository, whileTheTimelineWaits},
-		{"the read of the settings fails", false, takeTheSettingsAway, whileTheTimelineWaits},
-		{"no App, and no settings are stored", true, noSettings, withoutSettings},
-		{"no App, and settings are stored", true, storeSettings, all},
-		{"no App, and the read of the settings fails", true, takeTheSettingsAway, whileTheTimelineWaits},
+		{"with an App", false},
+		{"with only a reader", true},
 	} {
 		t.Run(state.name, func(t *testing.T) {
 			t.Parallel()
 			pool, ctx := deliveryTestPool(t)
 			createEventTables(t, pool)
 			fake := newFakeGitHub(t)
-			answerGitHub(t, fake, nil)
-			answerMergedPullForReplay(t, fake, 42, "2024-01-01T02:00:00Z")
-			answerDeployRun900(t, fake)
-			state.prepare(t, ctx, pool, fake)
-			oweEnvelope(t, ctx, pool, "a merge", "notifications.github.acme.widgets.pr.42", mergeOf42Payload, "the database was away")
+			var commitReads atomic.Int32
+			fake.handle("GET /repos/acme/widgets/pulls/42/commits", func(w http.ResponseWriter, _ *http.Request) {
+				commitReads.Add(1)
+				mustEncode(t, w, []any{})
+			})
+			oweEnvelope(t, ctx, pool, "a merge", "notifications.github.acme.widgets.pr.42", string(mergePayload), "the database was away")
 			oweEventCase(t, pool, "push that deletes a branch", pushed)
 			oweEventCase(t, pool, "settlement of an open pull request", settled)
-			oweEnvelope(t, ctx, pool, "a deploy run", deployRun900Subject, deployRun900Payload, "the database was away")
 
 			var calls sync.Mutex
 			callers, counter := map[string]int{}, githubrate.NewCounter()
@@ -152,6 +102,9 @@ func TestEachKeptKindIsReplayedByTheSettingsThatExist(t *testing.T) {
 
 			calls.Lock()
 			defer calls.Unlock()
+			if reads := commitReads.Load(); reads != 1 {
+				t.Errorf("the pass read the merge's commits from GitHub %d times, want once", reads)
+			}
 			for caller, sent := range callers {
 				if caller != string(githubreads.DeliveryReconcile) && caller != AppCoverageCaller {
 					t.Errorf("the pass sent GitHub %d requests as %q, want each as %q or %q", sent, caller, githubreads.DeliveryReconcile, AppCoverageCaller)
@@ -165,8 +118,8 @@ func TestEachKeptKindIsReplayedByTheSettingsThatExist(t *testing.T) {
 						Scan(&stored, &kept); err != nil {
 						t.Fatal(err)
 					}
-					if got := fmt.Sprintf("%s; event kept %.1s", stored, fmt.Sprint(kept)); got != state.want[row.kind] {
-						t.Errorf("after the pass: %s\nwant: %s", got, state.want[row.kind])
+					if stored != row.want || kept {
+						t.Errorf("after the pass: %s; event kept %t\nwant: %s; event kept false", stored, kept, row.want)
 					}
 				})
 			}
@@ -174,55 +127,166 @@ func TestEachKeptKindIsReplayedByTheSettingsThatExist(t *testing.T) {
 	}
 }
 
-func TestMoreKeptHeadsThanABatchEachGetTheirTurnWhileTheTimelineWaits(t *testing.T) {
+func TestAKeptWorkflowEventIsDeletedAndNotApplied(t *testing.T) {
 	t.Parallel()
 	for _, state := range []struct {
-		name    string
-		prepare func(t *testing.T, ctx context.Context, pool *store.Pool, fake *fakeGitHub)
+		name  string
+		noApp bool
 	}{
-		{"the access check fails", refuseTheAccessCheck},
-		{"the name of the deploy repository is not whole", storeHalfADeployRepository},
-		{"the read of the settings fails", takeTheSettingsAway},
+		{"with an App", false},
+		{"with only a reader", true},
 	} {
 		t.Run(state.name, func(t *testing.T) {
 			t.Parallel()
 			pool, ctx := deliveryTestPool(t)
+			for _, guid := range []string{"a run", "a run that is too old"} {
+				oweEnvelope(t, ctx, pool, guid, deployRun900Subject, deployRun900Payload, "the database was away")
+			}
+			if _, err := pool.Exec(ctx, `update delivery_owed_envelopes set owed_since = now() - interval '28 days 1 minute' where delivery_guid = 'a run that is too old'`); err != nil {
+				t.Fatal(err)
+			}
 			fake := newFakeGitHub(t)
-			answerGitHub(t, fake, nil)
-			state.prepare(t, ctx, pool, fake)
-			const merges, last = owedDeliveryBatch / 2, firstEventNumber + owedDeliveryBatch
-			for number := firstEventNumber; number <= last; number++ {
-				name := "pull request opened"
-				if number < firstEventNumber+merges {
-					name = "pull request merged"
-				}
-				oweEventCase(t, pool, name, number)
+			var calls sync.Mutex
+			var asked []string
+			app, reader := newAppClient(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+				calls.Lock()
+				asked = append(asked, r.Method+" "+r.URL.Path)
+				calls.Unlock()
+				fake.mux.ServeHTTP(w, r)
+			}}), (*githubapp.Client)(nil)
+			if state.noApp {
+				app, reader = nil, app
 			}
 			var logs logtest.Buffer
-			reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+			outcomes := NewEventOutcomes(metrics.New())
+			reconcile := NewReconcile(pool, app, events.NewBroker(), NewAttributor()).ReadWithoutApp(reader).CountOutcomes(outcomes)
 			reconcile.log = slog.New(slog.NewJSONHandler(&logs, nil))
 			reconcile.runOnce(ctx)
-			if stored := count(t, ctx, pool, `select count(*) from pull_request_heads where number = $1`, last); stored != 0 {
-				t.Fatal("the first pass reached the last event, so the test does not fill a batch")
-			}
-			reconcile.runOnce(ctx)
 
-			if stored := count(t, ctx, pool, `select count(*) from pull_request_heads where number = $1`, last); stored != 1 {
-				t.Errorf("after two passes the head of #%d is stored %d times, want once: the %d events before it held its place", last, stored, owedDeliveryBatch)
+			if saved := owedCount(t, ctx, pool); saved != 0 {
+				t.Errorf("after the pass %d workflow events are kept, want none", saved)
 			}
-			if saved := owedCount(t, ctx, pool); saved != merges {
-				t.Errorf("after two passes %d events are kept, want the %d merges whose timeline waits", saved, merges)
+			if stored := count(t, ctx, pool, `select (select count(*) from delivery_runs) + (select count(*) from delivery_run_jobs)
+				+ (select count(*) from deploys) + (select count(*) from applied_deliveries)`); stored != 0 {
+				t.Errorf("the pass stored %d rows for the workflow events, want none", stored)
 			}
-			if moved := count(t, ctx, pool, `select count(*) from delivery_owed_envelopes
-				where attempts = 1 and next_attempt_at > now() and last_error like 'the merge is stored, and its timeline row waits: %'`); moved != merges {
-				t.Errorf("%d merges wait for a later attempt with what they wait for, want %d", moved, merges)
+			calls.Lock()
+			defer calls.Unlock()
+			if len(asked) != 0 {
+				t.Errorf("the pass asked GitHub %v, want nothing", asked)
 			}
-			for _, line := range messagesOf(loggedRecords(&logs), "dispatch delivery: an owed envelope is still owed") {
-				if line["error"] == nil || line["error"] == "" {
-					t.Errorf("the line %v names no cause", line)
-				}
+			if got := outcomes.counts(); len(got) != 0 {
+				t.Errorf("the counts of what was not applied are %v, want none", got)
+			}
+			if lines := messagesOf(loggedRecords(&logs), eventTooOldLine); len(lines) != 0 {
+				t.Errorf("the lines that say an event is too old are %v, want none", lines)
 			}
 		})
+	}
+}
+
+//nolint:paralleltest // logtest.SetDefault replaces the process's logger.
+func TestAPassWhoseReplayFailsNamesTheStep(t *testing.T) {
+	var logs logtest.Buffer
+	logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
+	pool, ctx := deliveryTestPool(t)
+	if _, err := pool.Exec(ctx, `alter table delivery_owed_envelopes rename to delivery_owed_envelopes_away`); err != nil {
+		t.Fatal(err)
+	}
+	reads := &readRecorder{}
+	NewReconcile(pool, newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor()).RecordGitHubReads(reads.record).runOnce(ctx)
+
+	lines := messagesOf(loggedRecords(&logs), "dispatch delivery: replay owed deliveries")
+	if len(lines) != 1 || lines[0]["level"] != "ERROR" || !strings.Contains(fmt.Sprint(lines[0]["error"]), "delivery_owed_envelopes") {
+		t.Errorf("the lines of the failed replay are %v, want one ERROR with the error of its read\n%s", lines, logs.String())
+	}
+	got := reads.take()
+	if len(got) != 1 || got[0].read != githubreads.DeliveryReconcile || got[0].succeeded || !strings.HasPrefix(got[0].failure.Cause, "replay owed deliveries: ") {
+		t.Errorf("the pass recorded %+v, want one failed %s attempt whose cause names the replay", got, githubreads.DeliveryReconcile)
+	}
+}
+
+func TestAFullBatchOfOneKindLeavesTheLaterKindsTheirPlaces(t *testing.T) {
+	t.Parallel()
+	for _, batch := range []struct {
+		name, kind, subject string
+		later               func(t *testing.T, pool *store.Pool)
+	}{
+		{"older heads, then a push and a settlement", "pr", "notifications.github.acme.widgets.pr.42", func(t *testing.T, pool *store.Pool) {
+			oweEventCase(t, pool, "push that deletes a branch", firstEventNumber)
+			oweEventCase(t, pool, "settlement of an open pull request", firstEventNumber+1)
+		}},
+		{"older pushes, then a merge", "push", "notifications.github.acme.widgets.push.main", func(t *testing.T, pool *store.Pool) {
+			merge := withTestIDs(deployMergePayload(42), deliveryRepo, 42)
+			merge["head_repo"] = deliveryRepo
+			payload, err := json.Marshal(merge)
+			if err != nil {
+				t.Fatal(err)
+			}
+			oweEnvelope(t, t.Context(), pool, "a merge", "notifications.github.acme.widgets.pr.42", string(payload), "the database was away")
+		}},
+	} {
+		t.Run(batch.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			if _, err := pool.Exec(ctx, `
+				insert into delivery_owed_envelopes (delivery_guid, subject, payload, kind, action, owed_since, next_attempt_at)
+					select 'older-' || n, $2, jsonb_build_object('kind', $3::text), $3, 'older', now() - interval '1 hour', now() - interval '1 hour'
+					from generate_series(1, $1::integer + 1) n`, owedDeliveryBatch, batch.subject, batch.kind); err != nil {
+				t.Fatal(err)
+			}
+			batch.later(t, pool)
+			fake := newFakeGitHub(t)
+			fake.handle("GET /repos/acme/widgets/pulls/42/commits", func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, []any{}) })
+			NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
+
+			if older := count(t, ctx, pool, `select count(*) from delivery_owed_envelopes where delivery_guid like 'older-%'`); older != 1 {
+				t.Fatalf("the pass left %d older events, want 1: the test does not fill a batch", older)
+			}
+			if later := count(t, ctx, pool, `select count(*) from delivery_owed_envelopes where delivery_guid not like 'older-%'`); later != 0 {
+				t.Errorf("the pass left %d later events of the other kinds behind a full batch, want none", later)
+			}
+		})
+	}
+}
+
+func TestMoreKeptHeadsThanABatchEachGetTheirTurn(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const refused, last = owedDeliveryBatch / 2, firstEventNumber + owedDeliveryBatch
+	for number := firstEventNumber; number <= last; number++ {
+		name := "pull request opened"
+		if number < firstEventNumber+refused {
+			name = "pull request merged"
+		}
+		oweEventCase(t, pool, name, number)
+	}
+	if _, err := pool.Exec(ctx, `alter table pull_request_heads add constraint refuse_merges check (state <> 'merged') not valid`); err != nil {
+		t.Fatal(err)
+	}
+	var logs logtest.Buffer
+	reconcile := NewReconcile(pool, newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor())
+	reconcile.log = slog.New(slog.NewJSONHandler(&logs, nil))
+	reconcile.runOnce(ctx)
+	if stored := count(t, ctx, pool, `select count(*) from pull_request_heads where number = $1`, last); stored != 0 {
+		t.Fatal("the first pass reached the last event, so the test does not fill a batch")
+	}
+	reconcile.runOnce(ctx)
+
+	if stored := count(t, ctx, pool, `select count(*) from pull_request_heads where number = $1`, last); stored != 1 {
+		t.Errorf("after two passes the head of #%d is stored %d times, want once: the %d events before it held its place", last, stored, owedDeliveryBatch)
+	}
+	if saved := owedCount(t, ctx, pool); saved != refused {
+		t.Errorf("after two passes %d events are kept, want the %d merges whose head write is refused", saved, refused)
+	}
+	if moved := count(t, ctx, pool, `select count(*) from delivery_owed_envelopes
+		where attempts = 1 and next_attempt_at > now() and last_error like '%refuse_merges%'`); moved != refused {
+		t.Errorf("%d merges wait for a later attempt with the error of their write, want %d", moved, refused)
+	}
+	for _, line := range messagesOf(loggedRecords(&logs), "dispatch delivery: an owed envelope is still owed") {
+		if line["error"] == nil || line["error"] == "" {
+			t.Errorf("the line %v names no cause", line)
+		}
 	}
 }
 
@@ -289,7 +353,7 @@ func TestAKeptEventTooOldIsCountedAndNamed(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	createEventTables(t, pool)
-	tooOld := map[string]eventPart{"pr": partPullRequest, "push": partPush, "checks": partChecks, "workflow": partDeployRun}
+	tooOld := map[string]eventPart{"pr": partPullRequest, "push": partPush, "checks": partChecks}
 	for kind := range tooOld {
 		oweEnvelope(t, ctx, pool, "old "+kind, "notifications.github.acme.widgets."+kind, fmt.Sprintf(`{"kind":%q}`, kind), "the database was away")
 	}
@@ -326,7 +390,7 @@ func TestAKeptEventTooOldIsCountedAndNamed(t *testing.T) {
 		t.Errorf("the counts of what was not applied are %v, want %v", got, wantCounts)
 	}
 	if saved := owedCount(t, ctx, pool); saved != 0 {
-		t.Errorf("%d events are kept, want none: four are too old, and the one that is a minute younger is applied", saved)
+		t.Errorf("%d events are kept, want none: three are too old, and the one that is a minute younger is applied", saved)
 	}
 	if told := count(t, ctx, pool, `select count(*) from pushed_branches_test`); told != 1 {
 		t.Errorf("the importer was told of %d pushes, want the one that is not too old", told)
@@ -337,33 +401,13 @@ func TestAKeptMergeWhoseHeadCannotBeStoredIsGivenUp(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	createEventTables(t, pool)
-	seedDeliverySettings(t, ctx, pool)
-	fake := newFakeGitHub(t)
-	answerGitHub(t, fake, nil)
-	answerMergedPullForReplay(t, fake, 42, "2024-01-01T02:00:00Z")
 	oweEnvelope(t, ctx, pool, eventGUID(firstEventNumber), "notifications.github.acme.widgets.pr.42", mergeOf42Payload, "the database was away")
 	refuseHeadValues(t, pool, 42)
 
-	var pullRefused atomic.Bool
-	gitHub := newAppClient(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
-		if pullRefused.Load() && req.URL.Path == "/repos/acme/widgets/pulls/42" {
-			http.Error(w, "the test refuses the read", http.StatusBadGateway)
-			return
-		}
-		fake.mux.ServeHTTP(w, req)
-	}})
 	var logs logtest.Buffer
 	outcomes := NewEventOutcomes(metrics.New())
-	reconcile := NewReconcile(pool, gitHub, events.NewBroker(), NewAttributor()).CountOutcomes(outcomes)
+	reconcile := NewReconcile(pool, newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor()).CountOutcomes(outcomes)
 	reconcile.log = slog.New(slog.NewJSONHandler(&logs, nil))
-	pullRefused.Store(true)
-	reconcile.runOnce(ctx)
-	if saved, counted := owedCount(t, ctx, pool), outcomes.counts(); saved != 1 || len(counted) != 0 {
-		t.Fatalf("while GitHub refuses the read of the merge, %d events are kept and the counts of what was not applied are %v; want the merge kept and no count\n%s", saved, counted, logs.String())
-	}
-
-	pullRefused.Store(false)
-	replayAtOnce(t, pool)
 	reconcile.runOnce(ctx)
 	if saved := owedCount(t, ctx, pool); saved != 0 {
 		t.Errorf("%d events are kept, want none", saved)
@@ -376,9 +420,6 @@ func TestAKeptMergeWhoseHeadCannotBeStoredIsGivenUp(t *testing.T) {
 	if len(lines) != 1 || lines[0]["level"] != "ERROR" || lines[0]["part"] != string(partPullRequest) ||
 		lines[0]["delivery_guid"] != eventGUID(firstEventNumber) || lines[0]["error"] == nil {
 		t.Errorf("the lines of what was given up are %v, want one ERROR of part %s that names %q and the error\n%s", lines, partPullRequest, eventGUID(firstEventNumber), logs.String())
-	}
-	if !mergeOf42Stored(t, ctx, pool) {
-		t.Error("the merge's timeline row is not stored, want it stored beside the head that was given up")
 	}
 }
 
@@ -460,194 +501,5 @@ func TestAReaderlessReplayReachesNewHeadsPastRefusedOlderOnes(t *testing.T) {
 	if got, kept := stored(), owedCount(t, ctx, pool); got != 1 || kept != owedDeliveryBatch+1 {
 		t.Errorf("the second readerless pass stored %d newer merged heads and kept %d envelopes, want one stored and %d kept",
 			got, kept, owedDeliveryBatch+1)
-	}
-}
-
-func replayAtOnce(t *testing.T, pool *store.Pool) {
-	t.Helper()
-	if _, err := pool.Exec(t.Context(), `update delivery_owed_envelopes set next_attempt_at = now()`); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func interceptedClient(t *testing.T, fake *fakeGitHub, intercept func(w http.ResponseWriter, r *http.Request) bool) *githubapp.Client {
-	t.Helper()
-	return newAppClient(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		if !intercept(w, r) {
-			fake.mux.ServeHTTP(w, r)
-		}
-	}})
-}
-
-func startIntakeWithSettings(t *testing.T, github *githubapp.Client) (*store.Pool, *envoybustest.Client, *EventOutcomes) {
-	t.Helper()
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
-	client, tuning := intakeTestClient(t), tuningFor(t)
-	tuning.headWriteRedeliverAfter, tuning.headWriteMaxDeliveries = 20*time.Millisecond, 2
-	intake := newIntake(tuning, client, pool, deliveryTestLeases(t, pool), github, events.NewBroker(),
-		loadedSettingsCache(t, ctx, pool), NewAttributor())
-	intake.outcomes = NewEventOutcomes(metrics.New())
-	startIntake(t, intake)
-	awaitBoundDurable(t, client)
-	return pool, client, intake.outcomes
-}
-
-func TestAnEventWhoseObjectGitHubDoesNotShowIsKeptUntilGitHubShowsIt(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name, path, subject, payload string
-		part                         eventPart
-		answer                       func(t *testing.T, fake *fakeGitHub)
-		stored                       string
-	}{
-		{"a merged pull request", "/repos/acme/widgets/pulls/42", "notifications.github.acme.widgets.pr.42", mergeOf42Payload, partPullRequest,
-			func(t *testing.T, fake *fakeGitHub) { answerMergedPullForReplay(t, fake, 42, "2024-01-01T02:00:00Z") },
-			`select count(*) from delivery_pull_requests where number = 42`},
-		{"a deploy run", "/repos/acme/widgets/actions/runs/900", deployRun900Subject, deployRun900Payload, partDeployRun, answerDeployRun900,
-			`select count(*) from delivery_run_jobs where run_id = 900`},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			fake := newFakeGitHub(t)
-			answerGitHub(t, fake, nil)
-			row.answer(t, fake)
-			var shown atomic.Bool
-			var reads atomic.Int64
-			github := interceptedClient(t, fake, func(w http.ResponseWriter, r *http.Request) bool {
-				matches := r.URL.Path == row.path
-				if matches {
-					reads.Add(1)
-				}
-				hidden := matches && !shown.Load()
-				if hidden {
-					w.WriteHeader(http.StatusNotFound)
-				}
-				return hidden
-			})
-			pool, client, outcomes := startIntakeWithSettings(t, github)
-			publishGitHubEnvelope(t, client, row.subject, row.payload)
-			awaitAcknowledged(t, client)
-			want := map[string]int64{string(row.part) + " kept": 1}
-			if saved, counted := owedCount(t, t.Context(), pool), outcomes.counts(); saved != 1 || !maps.Equal(counted, want) {
-				t.Errorf("after GitHub's 404 %d events are kept and the counts of what was not applied are %v; want one kept and %v", saved, counted, want)
-			}
-			replayAtOnce(t, pool)
-			retryState := func() (attempts int, next time.Time) {
-				t.Helper()
-				if err := pool.QueryRow(t.Context(), `select attempts, next_attempt_at from delivery_owed_envelopes`).Scan(&attempts, &next); err != nil {
-					t.Fatalf("read the kept event's retry state: %v", err)
-				}
-				return attempts, next
-			}
-			attempts, next := retryState()
-			due := time.Now()
-			leases := deliveryTestLeases(t, pool)
-			NewReconcile(pool, nil, events.NewBroker(), NewAttributor()).ReplayPullRequestsWithoutReader(true).leasedPass(t.Context(), leases, due)
-			if gotAttempts, gotNext := retryState(); gotAttempts != attempts || !gotNext.Equal(next) {
-				t.Errorf("the pass without a reader changed the timeline retry: got attempts=%d due=%s, want attempts=%d due=%s", gotAttempts, gotNext, attempts, next)
-			}
-			if count(t, t.Context(), pool, row.stored) != 0 {
-				t.Error("the pass without a reader wrote a timeline row")
-			}
-			reconcile := NewReconcile(pool, github, events.NewBroker(), NewAttributor())
-			beforeReader := reads.Load()
-			reconcile.leasedPass(t.Context(), leases, due)
-			if reads.Load() == beforeReader {
-				t.Error("the pass without a reader prevented the reader from fetching its kept object in the same period")
-			}
-			if saved := owedCount(t, t.Context(), pool); saved != 1 {
-				t.Errorf("after a pass that GitHub answered with 404 too, %d events are kept, want one", saved)
-			}
-			shown.Store(true)
-			replayAtOnce(t, pool)
-			reconcile.runOnce(t.Context())
-			if saved, stored := owedCount(t, t.Context(), pool), count(t, t.Context(), pool, row.stored); saved != 0 || stored != 1 {
-				t.Errorf("once GitHub shows it, %d events are kept and %d rows are stored, want none and one", saved, stored)
-			}
-		})
-	}
-}
-
-func TestADeployRunIsReadUntilAllItsJobsAreListedAndEnded(t *testing.T) {
-	t.Parallel()
-	list := func(jobs ...map[string]any) map[string]any { return map[string]any{"total_count": 2, "jobs": jobs} }
-	job := func(name string) map[string]any {
-		return listedJob(name, "2024-01-01T02:00:00Z", "2024-01-01T02:10:00Z", "success")
-	}
-	running := job("notify")
-	running["completed_at"], running["conclusion"] = nil, nil
-	whole := list(job("widgets-release / widgets-release"), job("notify"))
-	for _, first := range []struct {
-		name string
-		list map[string]any
-	}{
-		{"a job has not ended", list(job("widgets-release / widgets-release"), running)},
-		{"the list is not whole", list(job("widgets-release / widgets-release"))},
-	} {
-		for _, row := range []struct {
-			name        string
-			reads, kept int
-		}{
-			{"the next delivery reads them", 1, 0},
-			{"the event is kept and the replay reads them", 2, 1},
-		} {
-			t.Run(first.name+", "+row.name, func(t *testing.T) {
-				t.Parallel()
-				fake := newFakeGitHub(t)
-				answerGitHub(t, fake, nil)
-				answerDeployRun900(t, fake)
-				var reads atomic.Int32
-				github := interceptedClient(t, fake, func(w http.ResponseWriter, r *http.Request) bool {
-					if r.URL.Path != "/repos/acme/widgets/actions/runs/900/jobs" {
-						return false
-					}
-					answer := whole
-					if int(reads.Add(1)) <= row.reads {
-						answer = first.list
-					}
-					mustEncode(t, w, answer)
-					return true
-				})
-				pool, client, _ := startIntakeWithSettings(t, github)
-				publishGitHubEnvelope(t, client, deployRun900Subject, deployRun900Payload)
-				awaitAcknowledged(t, client)
-				if saved := owedCount(t, t.Context(), pool); saved != row.kept {
-					t.Errorf("after %d reads the database keeps %d events, want %d", reads.Load(), saved, row.kept)
-				}
-				NewReconcile(pool, github, events.NewBroker(), NewAttributor()).runOnce(t.Context())
-				var ended int
-				var complete bool
-				if err := pool.QueryRow(t.Context(), `select jobs_complete, (select count(*) from delivery_run_jobs j where j.run_id = r.run_id and j.completed_at is not null)
-					from delivery_runs r where run_id = 900`).Scan(&complete, &ended); err != nil {
-					t.Fatal(err)
-				}
-				if saved := owedCount(t, t.Context(), pool); saved != 0 || ended != 2 || !complete || int(reads.Load()) != row.reads+1 {
-					t.Errorf("after %d reads %d jobs have ended, the jobs are complete %t and %d events are kept; want 2 jobs, complete, none kept, after %d reads",
-						reads.Load(), ended, complete, saved, row.reads+1)
-				}
-			})
-		}
-	}
-}
-
-func TestADeployRunDeliveredAgainWritesItsJobsOnce(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	settings := seedDeliverySettings(t, ctx, pool)
-	fake := newFakeGitHub(t)
-	answerDeployRun900(t, fake)
-	in := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
-	for range 2 {
-		if _, failures := in.route(ctx, &settings, &contracts.Envelope{SourceEventID: "the run's end", Topic: deployRun900Subject, Payload: deployRun900Payload}); failures != nil {
-			t.Fatalf("route returned the failures %v", failures)
-		}
-		if _, err := pool.Exec(ctx, `update delivery_run_jobs set apply_step = coalesce(apply_step, '') || 'left' where run_id = 900`); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var step string
-	if err := pool.QueryRow(ctx, `select apply_step from delivery_run_jobs where run_id = 900`).Scan(&step); err != nil || step != "leftleft" {
-		t.Errorf("after the same delivery twice the job's row holds %q, %v; want what the test wrote into it: the second delivery wrote the job again", step, err)
 	}
 }

@@ -77,7 +77,6 @@ func TestAStartChosenAfterARealLossOutlivesTheAttemptWhoseDeleteFails(t *testing
 			ackWaitPastTheRun(t)
 			logs := captureIntakeLogs(t)
 			pool, ctx := deliveryTestPool(t)
-			seedDeliverySettings(t, ctx, pool)
 			publisher := intakeTestClient(t)
 			const handled, since = 12, 3
 			for number := 1; number <= since; number++ {
@@ -137,7 +136,6 @@ func TestAStartAtTheStreamsEndOutlivesTheAttemptWhoseCreateFails(t *testing.T) {
 	ackWaitPastTheRun(t)
 	logs := captureIntakeLogs(t)
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	publisher := intakeTestClient(t)
 	want := publishMergedPullRequest(t, publisher, 1) + 1
 	var failing atomic.Bool

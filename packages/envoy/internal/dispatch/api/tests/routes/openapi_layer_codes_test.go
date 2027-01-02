@@ -275,10 +275,10 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 			},
 		},
 		{
-			layer: "the as_of gate of a row that no query decoder reads", method: http.MethodGet, pattern: "/settings/delivery",
+			layer: "the as_of gate of a row that no query decoder reads", method: http.MethodGet, pattern: "/projects/{key}/legion/daemon",
 			code: apicode.AsOfNotServed.Name(),
-			request: func(*testing.T) *http.Request {
-				return asPerson(httptest.NewRequest(http.MethodGet, "/api/v2/settings/delivery?as_of=2026-01-01T00:00:00Z", nil))
+			request: func(t *testing.T) *http.Request {
+				return asPerson(httptest.NewRequest(http.MethodGet, "/api/v2/projects/"+tour.Project(t)+"/legion/daemon?as_of=2026-01-01T00:00:00Z", nil))
 			},
 		},
 		{

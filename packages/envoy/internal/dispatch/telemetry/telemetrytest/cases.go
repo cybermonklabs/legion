@@ -64,7 +64,9 @@ func (p Publish) Messages() ([]Message, error) {
 		if err != nil {
 			return nil, err
 		}
-		if event.Payload, err = model.DecodeEventPayload(event.Type, payload); err != nil {
+		if !model.DeclaresEventPayload(event.Type) {
+			event.Payload = model.UndecodedEventPayload(payload)
+		} else if event.Payload, err = model.DecodeEventPayload(event.Type, payload); err != nil {
 			return nil, fmt.Errorf("dispatch-outbox: read the payload: %w", err)
 		}
 		item, subjects, err := OutboxEnvelope(event, p.Slug)

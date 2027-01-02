@@ -40,7 +40,6 @@ const expiryReadSlack = time.Millisecond
 func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
 
@@ -218,7 +217,6 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 //nolint:paralleltest // it counts every goroutine of the process (runtime.NumGoroutine, awaitGoroutinesBackTo), which the goroutines of a test beside it would change.
 func TestAStandbyThatStopsLeavesNoLapseTimerToFire(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	holdElsewhere(t, ctx, pool, heldElsewhereFor)
 	tries := newHoldTries()
@@ -255,7 +253,6 @@ func TestAStandbyThatStopsLeavesNoLapseTimerToFire(t *testing.T) {
 func TestAStandbyWhosePollTakesTheHoldLeavesNoLapseTimerToFire(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	bindAsPreviousBuild(t, intakeTestClient(t))
 

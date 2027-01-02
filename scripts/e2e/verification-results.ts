@@ -439,7 +439,6 @@ async function seedRepositories(
         installation_id: 258,
         pull_requests: "read",
         pulls: pullsWithBases(sweepRepo, sweepGithubPulls),
-        workflows: [".github/workflows/deploy.yml", ".github/workflows/checks.yml"],
       },
     }),
     headers: { "Content-Type": "application/json" },
@@ -1457,76 +1456,11 @@ async function recordProof(key: string, check: string, sha: string): Promise<voi
   });
 }
 
-let deliveryConfigured = false;
-async function enableProofDelivery(number: number, pull: FakePullRequest): Promise<void> {
-  if (deliveryConfigured) return;
-  await asPerson("PUT", "/api/v2/settings/delivery", {
-    deploy_repo: sweepRepo,
-    deploy_workflow_path: ".github/workflows/deploy.yml",
-    production_job_names: ["release"],
-    pr_checks_workflow_path: ".github/workflows/checks.yml",
-    population_authors: ["octocat"],
-  });
-  const deadline = Date.now() + headWaitMs;
-  const intakeHandledOne = "select last_event_at is not null from delivery_settings";
-  for (let sent = 1; (await sql(intakeHandledOne)) !== "t"; sent += 1) {
-    requireProof(Date.now() < deadline, "the intake handled no event under the saved settings");
-    await deliverProof(number, pull, `proof-${number}-settings-${sent}`);
-  }
-  deliveryConfigured = true;
-}
-
-function fixtureKeys(...texts: readonly string[]): string[] {
-  return [
-    ...new Set(texts.flatMap((text) => text.match(/\b[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*\b/g) ?? [])),
-  ];
-}
-
-function fixtureInputs(pull: FakePullRequest): Record<string, string[]> {
-  const trailers = (text: string) =>
-    fixtureKeys(
-      ...Array.from(text.matchAll(/^[ \t]*dispatch:[ \t]+(.*)$/gim), (match) => match[1] ?? "")
-    );
-  const messages = pull.messages ?? [];
-  return {
-    attribution_title_only_keys: fixtureKeys(pull.title),
-    attribution_title_keys: fixtureKeys(pull.title, pull.body ?? ""),
-    attribution_cited_issues: [
-      ...new Set(
-        Array.from(
-          (pull.body ?? "").matchAll(/#([1-9][0-9]*)/g),
-          (match) => `https://github.com/${repo}/issues/${match[1]}`
-        )
-      ),
-    ],
-    attribution_branch_keys: fixtureKeys((pull.head_ref ?? "").toUpperCase()),
-    attribution_commit_keys: fixtureKeys(...messages),
-    attribution_body_trailer_keys: trailers(pull.body ?? ""),
-    attribution_commit_trailer_keys: [
-      ...new Set(messages.flatMap((message) => trailers(message.slice(message.indexOf("\n") + 1)))),
-    ],
-  };
-}
-
-async function deliveryRow(number: number): Promise<Json> {
-  const raw = await sql(
-    `select row_to_json(d) from delivery_pull_requests d where repo = ${sqlText(repo)} and number = ${number}`
-  );
-  requireProof(raw !== "", `#${number} has no delivery row`);
-  note(`stored delivery row ${raw}`);
-  return JSON.parse(raw) as Json;
-}
-
-const MERGED_ENVELOPE_PATH = "delivery merged-envelope completePullRequest";
-
-async function deliveryProof(
+async function mergedEnvelopeProof(
   number: number,
   pull: FakePullRequest,
-  oldOwner: string,
-  want: string | null,
-  observe: (path: string, body: () => Promise<void>) => Promise<void>
+  want: string | null
 ): Promise<void> {
-  await enableProofDelivery(number, pull);
   const merged: FakePullRequest = {
     ...pull,
     merged: true,
@@ -1536,66 +1470,10 @@ async function deliveryProof(
     updated_at: proofTime(),
   };
   await seedRepositories({ [number]: merged });
-  const inputs = fixtureInputs(merged);
-  note(`#${number} fixture input lists ${JSON.stringify(inputs)}`);
-  const assertDelivery = async () => {
-    const row = await deliveryRow(number);
-    requireProof(
-      row.issue_key === want,
-      `delivery #${number} owner ${String(row.issue_key)}, want ${want ?? "nobody"}`
-    );
-    for (const [column, values] of Object.entries(inputs)) {
-      requireProof(
-        JSON.stringify(row[column]) === JSON.stringify(values),
-        `delivery #${number} ${column} differs from fixture input ${JSON.stringify(values)}`
-      );
-    }
-  };
-  await observe(MERGED_ENVELOPE_PATH, async () => {
-    await withoutDeliveryReconcile(async () => {
-      await deliverProof(number, merged, `proof-${number}-merge`, "closed");
-      await awaitSQL(
-        `select count(*) from applied_deliveries where delivery_id = 'proof-${number}-merge' and effect = 'pull_request'`,
-        (value) => value === "1"
-      );
-      await assertDelivery();
-    });
+  await withoutDeliveryReconcile(async () => {
+    await deliverProof(number, merged, `proof-${number}-merge`, "closed");
+    await expectProofOwner(number, want);
   });
-  for (const path of [
-    "partial completion",
-    "single input backfill",
-    "bulk stored inputs",
-  ] as const) {
-    await observe(`delivery ${path} (no event writer)`, async () => {
-      const before = await sql(
-        `select count(*) from events where type = 'issue.pull_request_attribution_changed' and payload->>'repo' = ${sqlText(repo)} and payload->>'number' = '${number}'`
-      );
-      const assignments = Object.entries(inputs)
-        .map(
-          ([column, values]) =>
-            `${column} = ${path === "bulk stored inputs" ? sqlTexts(values) : "null"}`
-        )
-        .join(", ");
-      await sql(`select ${takeDeliveryLease};
-        update delivery_pull_requests set issue_key = ${sqlText(oldOwner)},
-        ${assignments}, partial = ${path === "partial completion"}, attribution_inputs_stale = false,
-        attribution_checked_at = null
-        where repo = ${sqlText(repo)} and number = ${number}`);
-      await awaitSQL(
-        `select not partial and attribution_title_keys is not null and attribution_checked_at is not null
-        from delivery_pull_requests where repo = ${sqlText(repo)} and number = ${number}`,
-        (value) => value === "t"
-      );
-      await assertDelivery();
-      const after = await sql(
-        `select count(*) from events where type = 'issue.pull_request_attribution_changed' and payload->>'repo' = ${sqlText(repo)} and payload->>'number' = '${number}'`
-      );
-      requireProof(
-        after === before,
-        `delivery ${path} emitted an attribution move (${before} -> ${after})`
-      );
-    });
-  }
 }
 
 await runCase("k-explicit-trailer-ownership", async () => {
@@ -1679,65 +1557,54 @@ await runCase("k-explicit-trailer-ownership", async () => {
     pullRequest: number,
     merged: false,
   });
-  const failures: string[] = [];
-  await deliveryProof(number, pull, b, a, async (path, body) => {
-    note(`path ${path}`);
-    try {
-      await body();
-      await expectProofOwner(number, a);
-      await standingProof(a, "head", pull.head_sha, {
-        stands: "at_basis",
-        pullRequest: number,
-        merged: true,
-      });
-    } catch (error) {
-      const failure = `${path}: ${error instanceof Error ? error.message : error}`;
-      note(`failed path ${failure}`);
-      failures.push(failure);
-      if (path === MERGED_ENVELOPE_PATH) {
-        for (const snapshot of [
-          async () => {
-            note(
-              `failed merge state ${await sql(`select jsonb_build_object(
-                'observed_at', clock_timestamp(),
-                'effects', (select coalesce(jsonb_agg(to_jsonb(a)), '[]'::jsonb) from applied_deliveries a where delivery_id = 'proof-${number}-merge'),
-                'head', (select to_jsonb(h) from pull_request_heads h where repo = ${sqlText(repo)} and number = ${number}),
-                'delivery', (select to_jsonb(d) from delivery_pull_requests d where repo = ${sqlText(repo)} and number = ${number}),
-                'settings', (select jsonb_build_object('last_event_at', last_event_at, 'last_reconcile_at', last_reconcile_at, 'last_error', last_error) from delivery_settings where singleton),
-                'owed', (select coalesce(jsonb_agg(jsonb_build_object('attempts', attempts, 'last_error', last_error, 'next_attempt_at', next_attempt_at)), '[]'::jsonb) from delivery_owed_envelopes where delivery_guid = 'proof-${number}-merge')
-              )`)}`
-            );
-          },
-          async () => {
-            const response = await fetch(new URL("/__fixture/requests", githubUrl));
-            note(`failed merge GitHub ${response.status} ${await response.text()}`);
-          },
-          async () => {
-            const manager = await jetstreamManager(nats);
-            const consumer = await manager.consumers.info("ENVOY_NOTIFICATIONS", "delivery-events");
-            note(
-              `failed merge consumer ${JSON.stringify({
-                ack_floor: consumer.ack_floor,
-                delivered: consumer.delivered,
-                num_ack_pending: consumer.num_ack_pending,
-                num_pending: consumer.num_pending,
-                num_redelivered: consumer.num_redelivered,
-                push_bound: consumer.push_bound,
-              })}`
-            );
-          },
-        ]) {
-          try {
-            await snapshot();
-          } catch (snapshotError) {
-            note(`merge snapshot failed: ${String(snapshotError)}`);
-          }
-        }
-        throw error;
+  try {
+    await mergedEnvelopeProof(number, pull, a);
+    await standingProof(a, "head", pull.head_sha, {
+      stands: "at_basis",
+      pullRequest: number,
+      merged: true,
+    });
+  } catch (error) {
+    note(`failed merged envelope ${error instanceof Error ? error.message : error}`);
+    for (const snapshot of [
+      async () => {
+        note(
+          `failed merge state ${await sql(`select jsonb_build_object(
+            'observed_at', clock_timestamp(),
+            'effects', (select coalesce(jsonb_agg(to_jsonb(a)), '[]'::jsonb) from applied_deliveries a where delivery_id = 'proof-${number}-merge'),
+            'head', (select to_jsonb(h) from pull_request_heads h where repo = ${sqlText(repo)} and number = ${number}),
+            'owed', (select coalesce(jsonb_agg(jsonb_build_object('attempts', attempts, 'last_error', last_error, 'next_attempt_at', next_attempt_at)), '[]'::jsonb) from delivery_owed_envelopes where delivery_guid = 'proof-${number}-merge')
+          )`)}`
+        );
+      },
+      async () => {
+        const response = await fetch(new URL("/__fixture/requests", githubUrl));
+        note(`failed merge GitHub ${response.status} ${await response.text()}`);
+      },
+      async () => {
+        const manager = await jetstreamManager(nats);
+        const consumer = await manager.consumers.info("ENVOY_NOTIFICATIONS", "delivery-events");
+        note(
+          `failed merge consumer ${JSON.stringify({
+            ack_floor: consumer.ack_floor,
+            delivered: consumer.delivered,
+            num_ack_pending: consumer.num_ack_pending,
+            num_pending: consumer.num_pending,
+            num_redelivered: consumer.num_redelivered,
+            push_bound: consumer.push_bound,
+          })}`
+        );
+      },
+    ]) {
+      try {
+        await snapshot();
+      } catch (snapshotError) {
+        note(`merge snapshot failed: ${String(snapshotError)}`);
       }
     }
-  });
-  return failures.length === 0 ? undefined : failures.join("; ");
+    throw error;
+  }
+  return undefined;
 });
 
 await runCase("k-quoted-evidence-moves-nothing", async () => {
@@ -1843,8 +1710,6 @@ await runCase("k-quoted-evidence-moves-nothing", async () => {
     messages: shape.messages.map(mapText),
   }));
   note(`mapped observed metadata ${JSON.stringify(shapes)}`);
-  for (const [index, shape] of shapes.entries())
-    note(`shape ${index + 1} key lists ${JSON.stringify(fixtureInputs(shape))}`);
   const unknown = await sql(`select count(*) from issues where key in ('TEXT-8', 'TEXT-256')`);
   const cited = Array.from(
     { length: 11 },
@@ -1940,15 +1805,9 @@ await runCase("k-quoted-evidence-moves-nothing", async () => {
     await observe(`shape ${index + 1} complete refresh`, async () => {
       await refreshProof(number, shape);
     });
-    try {
-      await deliveryProof(number, shape, quoted[index] as string, null, async (path, body) => {
-        await observe(`shape ${index + 1} ${path}`, body);
-      });
-    } catch (error) {
-      failures.push(
-        `shape ${index + 1} delivery setup: ${error instanceof Error ? error.message : error}`
-      );
-    }
+    await observe(`shape ${index + 1} merged envelope`, async () => {
+      await mergedEnvelopeProof(number, shape, null);
+    });
   }
   for (const failure of failures) note(`quoted failure: ${failure}`);
   return failures.length === 0 ? undefined : failures.join("; ");

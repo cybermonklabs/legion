@@ -138,7 +138,7 @@ func TestARepairRecordsAParkedPushAtItsPushTime(t *testing.T) {
 	}
 	envelope, _ := pushEnvelopeOf(t, "acme", "widgets", "refs/heads/main", windowTestPush("base-1", "base-0", "true", now.Add(-5*time.Minute)))
 	in := &Intake{pool: r.pool, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
-	_, failures := in.route(ctx, nil, &envelope)
+	failures := in.route(ctx, &envelope)
 	err := joined(failures)
 	var window *windowDeliveryError
 	if !errors.As(err, &window) {

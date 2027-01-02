@@ -629,8 +629,8 @@ func TestProjectShowsTheOpenProductionCheckOnItsIssue(t *testing.T) {
 		},
 		checks: []record.ProductionCheck{
 			{Issue: "LEGION-208", Repo: "acme/widgets", Number: 42, MergeSHA: "merge-208", OpenedAt: opened, BoundAt: bound,
-				Role: claim.RoleTester, Looks: 2, LookOpen: true, LookWakeAt: &woke, LastWakeKind: "issue.deployed",
-				LastWakeDetail: "run 7 completed 2026-09-22T23:00:00Z", LastWakeAt: &woke, WakeAt: &named, Last: true},
+				Role: claim.RoleTester, Looks: 2, LookOpen: true, LookWakeAt: &woke, LastWakeKind: "check wake",
+				LastWakeDetail: "the tester's own wake", LastWakeAt: &woke, WakeAt: &named, Last: true},
 			{Issue: "LEGION-209", Repo: "acme/widgets", Number: 43, OpenedAt: opened, BoundAt: bound, Role: claim.RoleImplementer},
 		},
 	}
@@ -640,7 +640,7 @@ func TestProjectShowsTheOpenProductionCheckOnItsIssue(t *testing.T) {
 	}
 	want := &api.CheckView{
 		Repo: "acme/widgets", PullRequest: 42, MergeCommit: "merge-208", OpenedAt: opened, Role: "tester", Looks: 2, LookOpen: true,
-		LastWake:   &api.CheckWakeView{Kind: "issue.deployed", Detail: "run 7 completed 2026-09-22T23:00:00Z", At: woke},
+		LastWake:   &api.CheckWakeView{Kind: "check wake", Detail: "the tester's own wake", At: woke},
 		NextWakeAt: named, Last: true,
 	}
 	if check := got.Issues["LEGION-208"].Check; !reflect.DeepEqual(check, want) {

@@ -377,17 +377,6 @@ func TestTheHoldTable(t *testing.T) {
 				r.t.Errorf("lock takes inside SQL exposed metrics:\n%s", text)
 			}
 		}},
-		{"batched Go change log take is timed through commit", func(r timerTest) {
-			tx := r.tx()
-			var batch pgx.Batch
-			var locks Batch
-			locks.Queue(&batch, TakeOf(&DeliveryChangeLog, Exclusive, Transaction))
-			batch.Queue(`insert into delivery_session_groups (name,created_by,updated_by) values ('go take', '{}', '{}')`)
-			must(r.t, locks.Send(r.ctx, tx, &batch).Close())
-			r.counts(&DeliveryChangeLog, 1, 0)
-			must(r.t, tx.Commit(r.ctx))
-			r.counts(&DeliveryChangeLog, 1, 1)
-		}},
 		{"no tracer mark keeps no holds", func(r timerTest) {
 			config := r.pool.Config()
 			config.ConnConfig.Tracer = nil

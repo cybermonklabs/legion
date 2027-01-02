@@ -254,7 +254,7 @@ func (r *recordWatchRig) startKeyedIntake() *envoybustest.Client {
 	}
 	r.t.Cleanup(client.Close)
 	r.keyed = newIntake(tuningFor(r.t), client, r.pool, deliveryTestLeases(r.t, r.pool), newFakeGitHub(r.t).newTestClient(),
-		events.NewBroker(), loadedSettingsCache(r.t, r.ctx, r.pool), NewAttributor())
+		events.NewBroker(), NewAttributor())
 	startIntake(r.t, r.keyed)
 	return client
 }
@@ -373,7 +373,6 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 	t.Run("with the App key and no bucket at the start", func(t *testing.T) {
 		t.Parallel()
 		r := newRecordWatchRig(t, testnats.URL(t))
-		seedDeliverySettings(t, r.ctx, r.pool)
 		clearMarks(t, r.ctx, r.pool)
 		logs := captureIntakeLogs(t)
 		client := r.startKeyedIntake()
@@ -760,7 +759,6 @@ func (r *recordWatchRig) watchHolder() string {
 func TestAWatchOnlyReplicaDoesNotBlockAKeyedReplicaFromDelivery(t *testing.T) {
 	t.Parallel()
 	r := newRecordWatchRig(t, testnats.URL(t))
-	seedDeliverySettings(t, r.ctx, r.pool)
 	r.openBucket()
 	r.startWatchOnly(r.pool, r.url)
 	r.awaitAttaches(1)

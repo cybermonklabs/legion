@@ -3,8 +3,6 @@
 package routes_test
 
 import (
-	"net/http"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -30,19 +28,5 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 	"GET /api/v2/repositories/{owner}/{repo}/forward-merge": {
 		{Name: "an owner that is no GitHub owner", Change: refusalPath("owner", "bad owner"), Code: apicode.InvalidRepository},
 		{Name: "a from commit that is no full SHA", Change: refusalQueryReplaced("from", "not-a-sha"), Code: apicode.InvalidQuery},
-	},
-})
-
-var _ = everySettingsWriteByModule.Add("everySettingsWriteByModule", map[string]func(project string) []settingsWrite{
-	"delivery": func(project string) []settingsWrite {
-		actor := settingsActor()
-		delivery := map[string]any{
-			"deploy_repo": "legion/arch", "deploy_workflow_path": ".github/workflows/deploy.yaml",
-			"production_job_names": []string{"deploy"}, "pr_checks_workflow_path": ".github/workflows/ci.yaml",
-			"population_authors": []string{apitest.BrokerTestPerson}, "actor": actor,
-		}
-		return []settingsWrite{
-			{"v2 delivery settings", http.MethodPut, "/api/v2/settings/delivery", delivery, http.StatusOK},
-		}
 	},
 })

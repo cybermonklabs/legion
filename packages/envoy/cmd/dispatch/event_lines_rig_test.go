@@ -144,7 +144,6 @@ func newEventLinesRig(t *testing.T, clickHouse bool) *eventLinesRig {
 	watch := watchInfoAnswers(t, natsURL, proxy)
 
 	rig.database = storetest.Open(t)
-	seedDeliverySettings(t, rig.database)
 	rig.refuseHeadWrites(t)
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

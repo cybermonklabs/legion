@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -80,11 +82,6 @@ type owedDelivery struct {
 	ReceivedAt time.Time
 }
 
-type owedAttempt struct {
-	delivery owedDelivery
-	err      error
-}
-
 type owedPullPosition struct {
 	since time.Time
 	guid  string
@@ -105,7 +102,7 @@ func (r *Reconcile) replayOwedPullHeads(ctx context.Context, now time.Time) erro
 		where o.kind = 'pr' and o.owed_since >= $1 and (o.owed_since, o.delivery_guid) > ($2, $3)
 		  and not exists (select from applied_deliveries a where a.delivery_id = o.delivery_guid and a.effect in ($4, $5))
 		order by o.owed_since, o.delivery_guid limit $6`,
-		now.Add(-BackfillWindow), r.pullReplayAfter.since, r.pullReplayAfter.guid, effectPullRequestEvent, effectPullRequestHead, owedDeliveryBatch)
+		now.Add(-owedEnvelopeLifetime), r.pullReplayAfter.since, r.pullReplayAfter.guid, effectPullRequestEvent, effectPullRequestHead, owedDeliveryBatch)
 	if err != nil {
 		return err
 	}
@@ -119,7 +116,7 @@ func (r *Reconcile) replayOwedPullHeads(ctx context.Context, now time.Time) erro
 		}
 		delivery := owedDelivery{GUID: pull.GUID, Kind: "pr", Payload: pull.Payload, ReceivedAt: pull.ReceivedAt}
 		readCtx := withReceivedAt(withDeliveryID(ctx, pull.GUID), pull.ReceivedAt)
-		if _, _, err := r.replayOwedDelivery(readCtx, nil, delivery); err != nil {
+		if _, err := r.replayOwedDelivery(readCtx, delivery); err != nil {
 			r.logger().Warn("dispatch delivery: the saved pull request head is still owed", "delivery_guid", pull.GUID, "error", githubapp.ShownErr(err))
 		}
 		r.pullReplayAfter = owedPullPosition{since: pull.OwedSince, guid: pull.GUID}
@@ -130,86 +127,71 @@ func (r *Reconcile) replayOwedPullHeads(ctx context.Context, now time.Time) erro
 	return nil
 }
 
-func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *DeliverySettings, kinds []string, now time.Time, settingsFollow bool, waiting []owedAttempt) ([]owedAttempt, error) {
-	waitingGUIDs := make([]string, 0, len(waiting))
-	for _, attempt := range waiting {
-		waitingGUIDs = append(waitingGUIDs, attempt.delivery.GUID)
-	}
+func (r *Reconcile) replayOwedDeliveries(ctx context.Context, now time.Time) error {
+	others := slices.DeleteFunc(slices.Collect(maps.Keys(keptKinds)), func(kind string) bool { return kind == "pr" })
+	return errors.Join(r.replayOwedKinds(ctx, now, others), r.replayOwedKinds(ctx, now, []string{"pr"}))
+}
+
+func (r *Reconcile) replayOwedKinds(ctx context.Context, now time.Time, kinds []string) error {
 	rows, err := r.pool.Query(ctx, `
 		select delivery_guid, kind, payload, attempts, received_at from delivery_owed_envelopes
-		where (owed_since >= $1 and next_attempt_at <= $2 and kind = any($4)) or delivery_guid = any($5)
+		where owed_since >= $1 and next_attempt_at <= $2 and kind = any($4)
 		order by next_attempt_at, owed_since, delivery_guid limit $3`,
-		now.Add(-owedEnvelopeLifetime), now, owedDeliveryBatch+len(waitingGUIDs), kinds, waitingGUIDs)
+		now.Add(-owedEnvelopeLifetime), now, owedDeliveryBatch, kinds)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	owed, err := pgx.CollectRows(rows, pgx.RowToStructByPos[owedDelivery])
-	if err != nil || len(owed) == 0 {
-		return nil, err
+	if err != nil {
+		return err
 	}
-	waiting = nil
 	deadline := time.Now().Add(intakeMessageTimeout)
 	for _, delivery := range owed {
 		if time.Now().After(deadline) {
 			break
 		}
 		readCtx, cancel := context.WithTimeout(ctx, intakeMessageTimeout)
-		merge, final, err := r.replayOwedDelivery(withReceivedAt(withDeliveryID(readCtx, delivery.GUID), delivery.ReceivedAt), settings, delivery)
+		final, err := r.replayOwedDelivery(withReceivedAt(withDeliveryID(readCtx, delivery.GUID), delivery.ReceivedAt), delivery)
 		cancel()
-		_, limited := githubapp.AsRateLimit(err)
-		switch {
-		case settingsFollow && (merge || err != nil && !final):
-			waiting = append(waiting, owedAttempt{delivery: delivery, err: err})
-		case err == nil || final:
-			if _, err := duty.ExecFenced(ctx, r.pool, `delete from delivery_owed_envelopes where delivery_guid = $1`, delivery.GUID); err != nil {
-				return waiting, fmt.Errorf("clear owed delivery %s: %w", delivery.GUID, err)
+		if err != nil && !final {
+			if err := r.oweAgain(ctx, delivery, err); err != nil {
+				return err
 			}
-			if err == nil {
-				r.logger().Info("dispatch delivery: applied an owed envelope", "delivery_guid", delivery.GUID)
-			} else {
-				part := keptKinds[delivery.Kind].part
-				r.logger().Error(eventGivenUpLine, "delivery_guid", delivery.GUID, "part", part, "error", githubapp.ShownErr(err))
-				r.outcomes.count(part, outcomeGaveUp)
+			if _, limited := githubapp.AsRateLimit(err); limited {
+				break
 			}
-		default:
-			if err := r.oweAgain(ctx, owedAttempt{delivery: delivery, err: err}); err != nil {
-				return waiting, err
-			}
+			continue
 		}
-		if limited {
-			break
+		if _, err := duty.ExecFenced(ctx, r.pool, `delete from delivery_owed_envelopes where delivery_guid = $1`, delivery.GUID); err != nil {
+			return fmt.Errorf("clear owed delivery %s: %w", delivery.GUID, err)
 		}
+		if err == nil {
+			r.logger().Info("dispatch delivery: applied an owed envelope", "delivery_guid", delivery.GUID)
+			continue
+		}
+		part := keptKinds[delivery.Kind].part
+		r.logger().Error(eventGivenUpLine, "delivery_guid", delivery.GUID, "part", part, "error", githubapp.ShownErr(err))
+		r.outcomes.count(part, outcomeGaveUp)
 	}
-	return waiting, nil
+	return nil
 }
 
-func (r *Reconcile) oweTimelines(ctx context.Context, cause error, waiting []owedAttempt) error {
-	for i := range waiting {
-		if waiting[i].err == nil {
-			waiting[i].err = fmt.Errorf("the merge is stored, and its timeline row waits: %w", cause)
-		}
+func (r *Reconcile) oweAgain(ctx context.Context, delivery owedDelivery, cause error) error {
+	_, limited := githubapp.AsRateLimit(cause)
+	made, wait := delivery.Attempts, 2*r.tickInterval()
+	if !limited {
+		made++
+		wait = r.owedBackoff(made)
 	}
-	return r.oweAgain(ctx, waiting...)
-}
-
-func (r *Reconcile) oweAgain(ctx context.Context, attempts ...owedAttempt) error {
-	for _, attempt := range attempts {
-		_, limited := githubapp.AsRateLimit(attempt.err)
-		made, wait := attempt.delivery.Attempts, 2*r.tickInterval()
-		if !limited {
-			made++
-			wait = r.owedBackoff(made)
-		}
-		next := r.clock.Now().Add(wait)
-		shown := githubapp.ShownErr(attempt.err)
-		if _, err := duty.ExecFenced(ctx, r.pool, `
-			update delivery_owed_envelopes set last_error = $2, next_attempt_at = $3, attempts = $4 where delivery_guid = $1`,
-			attempt.delivery.GUID, shown.Error(), next, made); err != nil {
-			return fmt.Errorf("retain owed delivery %s: %w", attempt.delivery.GUID, err)
-		}
-		r.logger().Warn("dispatch delivery: an owed envelope is still owed", "delivery_guid", attempt.delivery.GUID,
-			"attempts", made, "next_attempt_at", next, "error", shown)
+	next := r.clock.Now().Add(wait)
+	shown := githubapp.ShownErr(cause)
+	if _, err := duty.ExecFenced(ctx, r.pool, `
+		update delivery_owed_envelopes set last_error = $2, next_attempt_at = $3, attempts = $4 where delivery_guid = $1`,
+		delivery.GUID, shown.Error(), next, made); err != nil {
+		return fmt.Errorf("retain owed delivery %s: %w", delivery.GUID, err)
 	}
+	r.logger().Warn("dispatch delivery: an owed envelope is still owed", "delivery_guid", delivery.GUID,
+		"attempts", made, "next_attempt_at", next, "error", shown)
 	return nil
 }
 
@@ -217,21 +199,20 @@ func (r *Reconcile) owedBackoff(attempts int64) time.Duration {
 	return retry.Backoff{Base: min(2*r.tickInterval(), maxOwedBackoff), Cap: maxOwedBackoff}.Ceiling(int(attempts))
 }
 
-func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings *DeliverySettings, delivery owedDelivery) (merge, final bool, err error) {
+func (r *Reconcile) replayOwedDelivery(ctx context.Context, delivery owedDelivery) (final bool, err error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(delivery.Payload, &fields); err != nil {
-		return false, false, err
+		return false, err
 	}
-	payload := flatPayload(fields)
 	apply := eventApply{pullRequestWriter: pullRequestWriter{
 		pool: r.pool, github: cmp.Or(r.github, r.withoutApp), events: r.events, attributor: r.attributor,
 		clock: r.clock, deadlines: clock.Real(), log: r.logger(),
 	}, pushes: r.pushes}
 	work := keptKinds[delivery.Kind]
-	_, errs := work.apply(apply, ctx, settings, payload)
+	errs := work.apply(apply, ctx, flatPayload(fields))
 	final = true
 	for _, err := range errs {
 		final = final && fateOf(partFailure{work.part, err}, true) == giveUp
 	}
-	return isMerge(payload), final, errors.Join(errs...)
+	return final, errors.Join(errs...)
 }

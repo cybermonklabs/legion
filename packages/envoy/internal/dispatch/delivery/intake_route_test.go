@@ -7,16 +7,13 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -24,22 +21,10 @@ import (
 func TestIntakeDedupesAMergedPullRequestEnvelope(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	settings := seedDeliverySettings(t, ctx, pool)
+	issue := seedHeadIssue(t, ctx, pool, 42)
 
 	fake := newFakeGitHub(t)
-	fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, map[string]any{
-			"number": 42, "title": "feat: a widget", "html_url": "https://github.com/acme/widgets/pull/42",
-			"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": "non-task"}},
-			"created_at": "2024-01-01T00:00:00Z", "merged_at": "2024-01-01T02:00:00Z",
-			"merge_commit_sha": "abc123", "additions": 10, "deletions": 2, "body": "",
-		})
-	})
-	fake.handle("GET /repos/acme/widgets/pulls/42/commits", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("page") == "2" {
-			mustEncode(t, w, []any{})
-			return
-		}
+	fake.handle("GET /repos/acme/widgets/pulls/42/commits", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, []any{
 			map[string]any{"commit": map[string]any{"message": "feat: a widget\n\nOmp-Session: 01a1-test-session", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}},
 		})
@@ -48,56 +33,36 @@ func TestIntakeDedupesAMergedPullRequestEnvelope(t *testing.T) {
 
 	natsClient := intakeTestClient(t)
 
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), NewAttributor())
 	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
 
-	envelopeFields := map[string]string{
-		"kind": "pr", "action": "closed", "repo": "acme/widgets", "number": "42",
-		"title": "feat: a widget", "author": "octocat", "url": "https://github.com/acme/widgets/pull/42",
-		"merged": "true", "merge_commit_sha": "abc123", "updated_at": "2024-01-01T02:00:00Z",
-	}
+	envelopeFields := mergedPullRequest(42)
+	envelopeFields["title"], envelopeFields["url"] = issue+": a widget", "https://github.com/acme/widgets/pull/42"
+	envelopeFields["merge_commit_sha"], envelopeFields["updated_at"] = fmt.Sprintf("%040x", 43), "2024-01-01T02:00:00Z"
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, envelopeFields)
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, envelopeFields)
 
 	awaitAcknowledged(t, natsClient)
-	var count int
-	if err := pool.QueryRow(ctx, "select count(*) from delivery_pull_requests where repo = $1 and number = $2", "acme/widgets", 42).Scan(&count); err != nil {
-		t.Fatalf("count rows: %v", err)
+	if rows := count(t, ctx, pool, `select count(*) from pull_request_heads`); rows != 1 {
+		t.Fatalf("pull_request_heads holds %d rows after two envelopes for the merge of acme/widgets#42, want exactly 1 (they must dedupe through the shared upsert)", rows)
 	}
-	if count != 1 {
-		t.Fatalf("delivery_pull_requests row count for acme/widgets#42 = %d, want exactly 1 (two envelopes for the same merge must dedupe through the shared upsert)", count)
+	head := readHead(t, ctx, pool, "acme/widgets", 42)
+	if head.State != "merged" || head.HeadSHA != envelopeFields["head_sha"] || head.IssueKey == nil || *head.IssueKey != issue {
+		t.Errorf("the head row of acme/widgets#42 is %s at %s and credits %q, want merged at %s and %s", head.State, head.HeadSHA, creditedTo(head.IssueKey), envelopeFields["head_sha"], issue)
 	}
-
-	pr, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where repo = $1 and number = $2`, "acme/widgets", 42))
-	if err != nil {
-		t.Fatalf("scan pull request: %v", err)
+	if moved := attributionEvents(t, ctx, pool, issue); len(moved) != 1 {
+		t.Errorf("%s carries %d attribution events after two envelopes for one merge, want 1: %+v", issue, len(moved), moved)
 	}
-	if pr.Partial {
-		t.Error("pr.Partial = true, want false (the completing fetch succeeded)")
-	}
-	if pr.Additions == nil || *pr.Additions != 10 {
-		t.Errorf("pr.Additions = %v, want 10", pr.Additions)
-	}
-	if len(pr.Sessions) != 1 || pr.Sessions[0] != "01a1-test-session" {
-		t.Errorf("pr.Sessions = %v, want [01a1-test-session]", pr.Sessions)
-	}
-
-	got, err := GetSettings(ctx, pool)
-	if err != nil || got.LastEventAt == nil {
-		t.Errorf("settings.LastEventAt not recorded after intake processed an event: %+v, %v", got, err)
-	}
-	_ = settings
 }
 
 func TestIntakeAcksAKindItDoesNotRecordWithoutLoggingOrWriting(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	logs := captureIntakeLogs(t)
 	fake := newFakeGitHub(t)
 	natsClient := intakeTestClient(t)
-	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
 
 	const checks = `{"kind":"checks","repo":"acme/widgets","number":"7","sha":"abc123","check_runs":[{"name":"test","id":11}],` +
@@ -114,19 +79,8 @@ func TestIntakeAcksAKindItDoesNotRecordWithoutLoggingOrWriting(t *testing.T) {
 			t.Errorf("intake logged an ERROR for a kind it does not record: %v", record)
 		}
 	}
-	settings, err := GetSettings(ctx, pool)
-	if err != nil {
-		t.Fatalf("read settings: %v", err)
-	}
-	if settings.LastEventAt != nil {
-		t.Errorf("last_event_at = %v, want null: a kind intake does not record writes nothing", *settings.LastEventAt)
-	}
-	var prs int
-	if err := pool.QueryRow(ctx, "select count(*) from delivery_pull_requests").Scan(&prs); err != nil {
-		t.Fatalf("count pull requests: %v", err)
-	}
-	if runs := countRuns(t, ctx, pool); prs != 0 || runs != 0 {
-		t.Errorf("stored %d pull requests and %d runs, want none", prs, runs)
+	if heads := count(t, ctx, pool, `select count(*) from pull_request_heads`); heads != 0 {
+		t.Errorf("stored the heads of %d pull requests, want none: a kind intake does not record writes nothing", heads)
 	}
 	if mints := fake.tokenMints.Load(); mints != 0 {
 		t.Errorf("minted %d installation tokens, want none: a kind intake does not record calls no GitHub", mints)
@@ -136,11 +90,10 @@ func TestIntakeAcksAKindItDoesNotRecordWithoutLoggingOrWriting(t *testing.T) {
 func TestIntakeAcksAnEnvelopeWithNoPayloadSilently(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	logs := captureIntakeLogs(t)
 	fake := newFakeGitHub(t)
 	natsClient := intakeTestClient(t)
-	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
 
 	publishGitHubEnvelope(t, natsClient, contracts.GithubSubject("unknown", "unknown", "comment"), "")
@@ -151,40 +104,18 @@ func TestIntakeAcksAnEnvelopeWithNoPayloadSilently(t *testing.T) {
 			t.Errorf("intake logged an ERROR for an envelope with no payload: %v", record)
 		}
 	}
-	settings, err := GetSettings(ctx, pool)
-	if err != nil {
-		t.Fatalf("read settings: %v", err)
-	}
-	if settings.LastEventAt != nil || fake.tokenMints.Load() != 0 {
-		t.Errorf("an envelope with no payload wrote or fetched: last_event_at %v, %d token mints", settings.LastEventAt, fake.tokenMints.Load())
+	if heads := count(t, ctx, pool, `select count(*) from pull_request_heads`); heads != 0 || fake.tokenMints.Load() != 0 {
+		t.Errorf("an envelope with no payload wrote or fetched: %d head rows, %d token mints", heads, fake.tokenMints.Load())
 	}
 }
 
 func TestIntakeHandlesAMergedPullRequestEnvelopeWithAMemberItDoesNotRead(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	logs := captureIntakeLogs(t)
 	fake := newFakeGitHub(t)
-	fake.handle("GET /repos/acme/widgets/pulls/7", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, map[string]any{
-			"number": 7, "title": "feat: a widget", "html_url": "https://github.com/acme/widgets/pull/7",
-			"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": "non-task"}},
-			"created_at": "2024-01-01T00:00:00Z", "merged_at": "2024-01-01T02:00:00Z",
-			"merge_commit_sha": "abc123", "additions": 10, "deletions": 2, "body": "",
-		})
-	})
-	fake.handle("GET /repos/acme/widgets/pulls/7/commits", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("page") == "2" {
-			mustEncode(t, w, []any{})
-			return
-		}
-		mustEncode(t, w, []any{
-			map[string]any{"commit": map[string]any{"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}},
-		})
-	})
 	natsClient := intakeTestClient(t)
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), NewAttributor())
 	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
 
@@ -199,19 +130,8 @@ func TestIntakeHandlesAMergedPullRequestEnvelopeWithAMemberItDoesNotRead(t *test
 			t.Errorf("intake logged an ERROR for a pull request with a member it does not read: %v", record)
 		}
 	}
-	pr, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where repo = $1 and number = $2`, "acme/widgets", 7))
-	if err != nil {
-		t.Fatalf("read the stored pull request acme/widgets#7: %v", err)
-	}
-	if pr.Partial || pr.Additions == nil || *pr.Additions != 10 {
-		t.Errorf("stored pull request = %+v, want the completed fetch (not partial, 10 additions)", pr)
-	}
-	settings, err := GetSettings(ctx, pool)
-	if err != nil {
-		t.Fatalf("read settings: %v", err)
-	}
-	if settings.LastEventAt == nil {
-		t.Error("last_event_at = null, want the handled envelope's time recorded")
+	if head := readHead(t, ctx, pool, "acme/widgets", 7); head.State != "merged" {
+		t.Errorf("the stored head of acme/widgets#7 = %+v, want it merged", head)
 	}
 }
 
@@ -219,29 +139,26 @@ func TestIntakeHandlesAMergedPullRequestEnvelopeWithAMemberItDoesNotRead(t *test
 func TestIntakeGivesUpAWorkflowRunWhoseRunIDIsNotAString(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	logs := captureIntakeLogs(t)
 	fake := newFakeGitHub(t)
 	natsClient := intakeTestClient(t)
-	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), NewAttributor())
+	intake.cancels = cancelTestEntries
+	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
 
-	topic := contracts.GithubWorkflowSubject("acme", "widgets", "deploy_yml", "completed")
+	topic := contracts.GithubWorkflowSubject("acme", "widgets", "ci.yaml", "completed")
 	publishGitHubEnvelope(t, natsClient, topic,
-		`{"kind":"workflow","action":"completed","repo":"acme/widgets","path":".github/workflows/deploy.yml","run_id":["1"]}`)
+		`{"kind":"workflow","action":"completed","repo":"acme/widgets","path":".github/workflows/ci.yaml","run_id":["1"],`+
+			`"head_branch":"gh-readonly-queue/main/pr-7-h1","run_attempt":"1","updated_at":"2024-01-01T00:00:00Z"}`)
 	awaitAcknowledged(t, natsClient)
 
-	if lost := messagesOf(logs(), eventGivenUpLine); len(lost) != 1 || lost[0]["level"] != "ERROR" || lost[0]["part"] != string(partDeployRun) || lost[0]["subject"] != topic ||
-		!strings.HasPrefix(fmt.Sprint(lost[0]["error"]), errMalformedPayload.Error()+": the run_id of a workflow run of acme/widgets: ") {
-		t.Errorf("the lines of what was given up are %v, want one ERROR of the deploy run that names %s and the malformed run_id; logged %v", lost, topic, logs())
+	if lost := messagesOf(logs(), eventGivenUpLine); len(lost) != 1 || lost[0]["level"] != "ERROR" || lost[0]["part"] != string(partMergeGroup) || lost[0]["subject"] != topic ||
+		!strings.HasPrefix(fmt.Sprint(lost[0]["error"]), errMalformedPayload.Error()+": a workflow run of acme/widgets names no run, attempt or update time ") {
+		t.Errorf("the lines of what was given up are %v, want one ERROR of the merge group that names %s and the malformed run_id; logged %v", lost, topic, logs())
 	}
-	settings, err := GetSettings(ctx, pool)
-	if err != nil {
-		t.Fatalf("read settings: %v", err)
-	}
-	if settings.LastEventAt != nil || countRuns(t, ctx, pool) != 0 || fake.tokenMints.Load() != 0 {
-		t.Errorf("a run with no run_id wrote or fetched: last_event_at %v, %d runs, %d token mints",
-			settings.LastEventAt, countRuns(t, ctx, pool), fake.tokenMints.Load())
+	if runs := count(t, ctx, pool, `select count(*) from merge_group_cancel_runs`); runs != 0 || fake.tokenMints.Load() != 0 {
+		t.Errorf("a run with no run_id wrote or fetched: %d runs, %d token mints", runs, fake.tokenMints.Load())
 	}
 }
 
@@ -255,11 +172,10 @@ func TestIntakeLogsAMalformedEnvelopePayload(t *testing.T) {
 	} {
 		t.Run(envelope.name, func(t *testing.T) {
 			pool, ctx := deliveryTestPool(t)
-			seedDeliverySettings(t, ctx, pool)
 			logs := captureIntakeLogs(t)
 			fake := newFakeGitHub(t)
 			natsClient := intakeTestClient(t)
-			startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+			startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), NewAttributor()))
 			awaitBoundDurable(t, natsClient)
 
 			publishGitHubEnvelope(t, natsClient, topic, envelope.payload)
@@ -274,13 +190,8 @@ func TestIntakeLogsAMalformedEnvelopePayload(t *testing.T) {
 			if !logged {
 				t.Errorf("no ERROR %q of the envelope for %s; logged %v", eventGivenUpLine, topic, logs())
 			}
-			settings, err := GetSettings(ctx, pool)
-			if err != nil {
-				t.Fatalf("read settings: %v", err)
-			}
-			if settings.LastEventAt != nil || countRuns(t, ctx, pool) != 0 || fake.tokenMints.Load() != 0 {
-				t.Errorf("a malformed envelope wrote or fetched: last_event_at %v, %d runs, %d token mints",
-					settings.LastEventAt, countRuns(t, ctx, pool), fake.tokenMints.Load())
+			if heads := count(t, ctx, pool, `select count(*) from pull_request_heads`); heads != 0 || fake.tokenMints.Load() != 0 {
+				t.Errorf("a malformed envelope wrote or fetched: %d head rows, %d token mints", heads, fake.tokenMints.Load())
 			}
 		})
 	}
@@ -289,7 +200,6 @@ func TestIntakeLogsAMalformedEnvelopePayload(t *testing.T) {
 func TestIntakeDiscardsAnEnvelopeItDoesNotWantWithoutCallingGitHub(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 
 	fake := newFakeGitHub(t)
 	fake.handle("GET /repos/{owner}/{repo}/actions/runs/{run_id}", func(w http.ResponseWriter, r *http.Request) {
@@ -297,17 +207,16 @@ func TestIntakeDiscardsAnEnvelopeItDoesNotWantWithoutCallingGitHub(t *testing.T)
 	})
 
 	natsClient := intakeTestClient(t)
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), NewAttributor())
+	intake.windowRepos, intake.cancels = []string{"acme/widgets"}, cancelTestEntries
 	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
 
-	const unwanted = 8
-	for i := range unwanted {
-		workflowPath, owner, repo := ".github/workflows/unrelated.yml", "acme", "widgets"
-		if i%2 == 1 {
-			workflowPath, owner, repo = ".github/workflows/deploy.yml", "other-org", "other-repo"
-		}
-		publishWorkflowEnvelope(t, natsClient, owner, repo, workflowPath, int64(7000+i))
+	workflows := []string{"deploy.yml", "pr-checks.yml", "ci.yaml", "unrelated.yml"}
+	for i, file := range workflows {
+		workflowPath := ".github/workflows/" + file
+		publishWorkflowEnvelope(t, natsClient, "acme", "widgets", workflowPath, int64(7000+2*i))
+		publishWorkflowEnvelope(t, natsClient, "other-org", "other-repo", workflowPath, int64(7001+2*i))
 	}
 
 	var info *natsgo.ConsumerInfo
@@ -327,97 +236,14 @@ func TestIntakeDiscardsAnEnvelopeItDoesNotWantWithoutCallingGitHub(t *testing.T)
 		return fmt.Sprintf("the intake did not acknowledge every envelope it discarded\n%s", intakeStateReport(t, natsClient))
 	})
 	t.Logf("discarded %d envelopes: ack_floor=%d last_seq=%d redelivered=%d",
-		unwanted, info.AckFloor.Stream, lastSeq, info.NumRedelivered)
-	if stored := countRuns(t, ctx, pool); stored != 0 {
-		t.Fatalf("delivery_runs rows = %d, want 0 (a discarded envelope stores no run)", stored)
-	}
-}
-
-func TestIntakeRoutesByTheSettingsInForceWhenAnEnvelopeArrives(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	settings := seedDeliverySettings(t, ctx, pool)
-	oldPath, newPath := settings.DeployWorkflowPath, ".github/workflows/release.yml"
-
-	var mu sync.Mutex
-	fetched := map[int64]bool{}
-	created := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
-	rerun := created.Add(30 * time.Minute)
-	fake := newFakeGitHub(t)
-	fake.handle("GET /repos/acme/widgets/actions/runs/{run_id}", func(w http.ResponseWriter, r *http.Request) {
-		id, err := strconv.ParseInt(r.PathValue("run_id"), 10, 64)
-		if err != nil {
-			t.Errorf("parse run id %q: %v", r.PathValue("run_id"), err)
-		}
-		mu.Lock()
-		fetched[id] = true
-		mu.Unlock()
-		served := smallRun(id, created)
-		served["run_started_at"] = rerun.Format(time.RFC3339)
-		mustEncode(t, w, served)
-	})
-
-	natsClient := intakeTestClient(t)
-	wake := settingsWake(t, pool)
-	var settingsCache *SettingsCache
-	waits := recordSettingsWaits(t, wake, func() bool {
-		held := settingsCache.Load()
-		return held != nil && held.DeployWorkflowPath == newPath
-	})
-	settingsCache = newSettingsCache(pool, wake, tuningFor(t))
-	runSettingsCache(t, settingsCache)
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), settingsCache, NewAttributor())
-	startIntake(t, intake)
-	awaitBoundDurable(t, natsClient)
-	testwait.Until(t, "the settings cache to wait after its first two reads with no retry armed and no wake pending", func() ([]settingsWait[bool], bool) {
-		seen := waits.all()
-		if len(seen) < 2 {
-			return seen, false
-		}
-		last := seen[len(seen)-1]
-		return seen, !last.retrying && last.pending == 0
-	})
-
-	settings.DeployWorkflowPath = newPath
-	if _, err := PutSettings(ctx, pool, settings, model.Actor{Kind: "system", ID: "delivery-test"}); err != nil {
-		t.Fatalf("change the deploy workflow path: %v", err)
-	}
-	waitFor(t, func() bool {
-		held := settingsCache.Load()
-		return held != nil && held.DeployWorkflowPath == newPath
-	}, func() string {
-		return fmt.Sprintf("the running intake's settings = %+v after the write, want deploy workflow path %s", settingsCache.Load(), newPath)
-	})
-	seen := waits.all()
-	for i, wait := range seen {
-		if wait.seen {
-			break
-		}
-		if wait.retrying {
-			t.Fatalf("the settings cache's wait %d of %+v had its retry armed before it took the new path: the change did not come by the write's wake alone", i+1, seen)
+		2*len(workflows), info.AckFloor.Stream, lastSeq, info.NumRedelivered)
+	for _, table := range []string{"delivery_runs", "delivery_run_jobs", "pull_request_heads", "merge_group_cancel_runs", "merge_window_event_positions", "applied_deliveries"} {
+		if stored := count(t, ctx, pool, `select count(*) from `+table); stored != 0 {
+			t.Errorf("%s holds %d rows, want 0 (a discarded envelope stores nothing)", table, stored)
 		}
 	}
-
-	const onNewPath, onOldPath = int64(8001), int64(8002)
-	publishWorkflowEnvelope(t, natsClient, "acme", "widgets", newPath, onNewPath)
-	awaitRuns(t, ctx, pool, natsClient, 1)
-	publishWorkflowEnvelope(t, natsClient, "acme", "widgets", oldPath, onOldPath)
-
-	awaitAcknowledged(t, natsClient)
-	mu.Lock()
-	defer mu.Unlock()
-	if !fetched[onNewPath] {
-		t.Fatalf("the run on the new deploy workflow path %s was never fetched", newPath)
-	}
-	if fetched[onOldPath] {
-		t.Fatalf("the run on the old deploy workflow path %s was fetched after the settings moved off it", oldPath)
-	}
-	if stored := countRuns(t, ctx, pool); stored != 1 {
-		t.Fatalf("delivery_runs rows = %d, want 1 (only the new path's run)", stored)
-	}
-	run, err := ScanRun(pool.QueryRow(ctx, `select `+RunColumns+` from delivery_runs where repo = 'acme/widgets' and run_id = $1`, onNewPath))
-	if err != nil || run.CreatedAt == nil || !run.CreatedAt.Equal(created) || !run.StartedAt.Equal(rerun) {
-		t.Fatalf("stored run = %+v, %v: want created_at %v beside started_at %v", run, err, created, rerun)
+	if mints := fake.tokenMints.Load(); mints != 0 {
+		t.Errorf("minted %d installation tokens, want none: a discarded envelope calls no GitHub", mints)
 	}
 }
 
@@ -440,7 +266,6 @@ func TestReviewIntakeRecordsTheSameDeliveryOnlyForAnEnrolledRepository(t *testin
 	} {
 		t.Run(arm.name, func(t *testing.T) {
 			pool, ctx := deliveryTestPool(t)
-			seedDeliverySettings(t, ctx, pool)
 			if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
 				Repo: repo, Number: number, HeadSHA: head, HeadRef: "branch-7", BaseRef: "main", State: "open",
 			}); err != nil {
@@ -448,7 +273,7 @@ func TestReviewIntakeRecordsTheSameDeliveryOnlyForAnEnrolledRepository(t *testin
 			}
 			client := intakeTestClient(t)
 			intake := newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), noGitHubRequests(t),
-				events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+				events.NewBroker(), NewAttributor())
 			intake.windowRepos = arm.repositories
 			startIntake(t, intake)
 			awaitBoundDurable(t, client)
@@ -569,8 +394,8 @@ func TestTheRouteRecordsWindowFacts(t *testing.T) {
 			`{"kind":"checks","repo":"acme/widgets","number":"7","sha":"h1","failed":{"checks":["ci-ok"]}}`,
 			`{"kind":"merge_group","action":"checks_requested","repo":"acme/widgets","head_sha":"group","head_ref":"queue","base_sha":"base"}`,
 		} {
-			if handled, err := in.route(ctx, nil, &contracts.Envelope{Payload: payload}); err != nil || handled {
-				t.Fatalf("route(%s) with window repositories %v = %t, %v; want not handled and no error", payload, repos, handled, err)
+			if err := in.route(ctx, &contracts.Envelope{Payload: payload}); err != nil {
+				t.Fatalf("route(%s) with window repositories %v = %v; want no error", payload, repos, err)
 			}
 		}
 		want := ""
@@ -589,8 +414,8 @@ func TestAMalformedWindowEventReturnsItsSourceWithoutParking(t *testing.T) {
 	in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 	envelope := &contracts.Envelope{SourceEventID: "delivery-no-review-id", Payload: `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","state":"approved","author":"alice"}`}
 	for range 2 {
-		if handled, failures := in.route(ctx, nil, envelope); !errors.Is(joined(failures), errWindowMalformed) || handled {
-			t.Fatalf("route of a review the window cannot record = %t, %v; want not handled and malformed", handled, failures)
+		if failures := in.route(ctx, envelope); !errors.Is(joined(failures), errWindowMalformed) {
+			t.Fatalf("route of a review the window cannot record = %v; want malformed", failures)
 		}
 	}
 	var gaps int

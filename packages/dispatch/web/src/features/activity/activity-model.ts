@@ -194,8 +194,6 @@ function describe(
         ? "released the claim"
         : ["released ", { actor: released }, "'s claim"];
     }
-    case "issue.deployed":
-      return `deployed ${event.payload.repo}#${event.payload.number} to production (run ${event.payload.run_id})`;
     case "issue.stopped": {
       const { by = "an issue", cause } = event.payload;
       const write =

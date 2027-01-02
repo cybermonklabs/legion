@@ -12,7 +12,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,9 +22,7 @@ import (
 
 // ErrRunNotFound is a 404 from GitHub reading a specific run (FetchWorkflowRun) or listing its
 // jobs, one attempt's jobs or its artifacts: the run or its repository no longer exists, or no
-// longer reaches this token. The reconcile takes it as permanent, unlike every other failure of
-// those reads (a transient 5xx, a rate limit): storeListedCheckRun marks the run's pending jobs
-// unfetchable rather than retrying this refusal indefinitely. fateOf keeps the work of an event here too.
+// longer reaches this token.
 var ErrRunNotFound = errors.New("workflow run not found or gone")
 
 // ErrRunRefused is GitHub's 403 that is no rate limit to a read of a run, a listing of its jobs,
@@ -53,14 +50,11 @@ var (
 
 // FetchedRun is one workflow run's GitHub facts.
 //
-// Conclusion carries GitHub's raw conclusion verbatim. A run stores it only where delivery_runs'
-// check constraint accepts it (mapRunConclusionPtr), so a conclusion GitHub adds is stored as none
-// rather than refused.
+// Conclusion carries GitHub's raw conclusion verbatim.
 type FetchedRun struct {
 	RunID        int64
 	RunAttempt   *int
 	HeadSHA      string
-	HeadCommitAt time.Time
 	StartedAt    time.Time
 	RunStartedAt *time.Time
 	CreatedAt    time.Time
@@ -77,8 +71,7 @@ type FetchedRun struct {
 	Actor        string
 }
 
-// FetchedJob is one job of a FetchedRun, with its steps: the apply step's result is what tells a
-// production job that applied from one that stood down (Production.Conclusion).
+// FetchedJob is one job of a FetchedRun, with its steps.
 //
 // CheckRunID is the id of the job's check run, read from the check_run_url GitHub gives each job
 // (`…/check-runs/<id>`), and zero where that URL names none: GitHub does not document that a job's
@@ -133,9 +126,6 @@ type workflowRunItem struct {
 	PullRequests []struct {
 		Number int `json:"number"`
 	} `json:"pull_requests"`
-	HeadCommit *struct {
-		Timestamp time.Time `json:"timestamp"`
-	} `json:"head_commit"`
 	Actor *struct {
 		Login string `json:"login"`
 	} `json:"actor"`
@@ -171,11 +161,6 @@ func fetchedRunFromItem(item workflowRunItem) FetchedRun {
 	if item.Actor != nil {
 		run.Actor = item.Actor.Login
 	}
-	if item.HeadCommit != nil {
-		run.HeadCommitAt = item.HeadCommit.Timestamp
-	} else {
-		run.HeadCommitAt = item.CreatedAt
-	}
 	if item.RunStartedAt != nil {
 		run.StartedAt = *item.RunStartedAt
 		run.RunStartedAt = item.RunStartedAt
@@ -198,26 +183,10 @@ func nonEmpty(s string) *string {
 	return &s
 }
 
-// ListWorkflowRuns walks every run of the workflow at workflowPath in owner/repo created in
-// [since, until], oldest window first, via GET
-// /repos/{owner}/{repo}/actions/workflows/{workflow_path}/runs?created=ISO..ISO (GitHub accepts
-// the workflow file's URL-encoded path in place of its numeric ID). It splits windows to stay
-// under the Actions API's 1,000-result cap.
-//
-// visit is called once per window with that window's own upper bound and its runs, so the caller
-// can record how far it has imported after each one rather than only at the end: maxRuns bounds
-// how much work one window is, and so how much a failed pass redoes. Every completed run whose jobs
-// the caller has not stored (ListRunIDsSkippingJobs) costs its own jobs request, so a window read
-// for the first time is far more work than its listing pages alone.
-func ListWorkflowRuns(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, workflowPath string, since, until time.Time, maxRuns, perPage int, visit func(windowUntil time.Time, runs []FetchedRun) error) error {
-	scope := fmt.Sprintf("%s workflow runs for %s/%s", workflowPath, owner, repo)
-	return walkWindowed(since, until, scope, maxRuns, workflowRunsWindows(ctx, client, pageRetry(waits), owner, repo, workflowPath, "", maxRuns, perPage), visit)
-}
-
 // ListWorkflowEventRuns answers every run of the workflow at workflowPath in owner/repo that event
 // started (GitHub's event filter: merge_group, push, ...) and that was created in [since, until],
-// both ends included, oldest window first and in GitHub's order within a window. It walks the
-// range as ListWorkflowRuns does (walkWindowed, windows of at most githubResultCap runs), and it
+// both ends included, oldest window first and in GitHub's order within a window. It splits the
+// range (walkWindowed, windows of at most githubResultCap runs), and it
 // refuses a window whose pages end before the runs GitHub named for it, so a reader that judges a
 // day by its runs reads every one of them or none. A range that ends before the request is made
 // is a closed listing: a run created later is outside it, so no page moves under the walk. Its
@@ -277,14 +246,9 @@ func workflowRunsWindows(ctx context.Context, client *githubapp.Client, askPage 
 	}
 }
 
-// FetchWorkflowRun fetches one run by id via GET /repos/{owner}/{repo}/actions/runs/{run_id} --
-// the same object shape as one element of ListWorkflowRuns' workflow_runs array, decoded with the
-// same workflowRunItem/fetchedRunFromItem. Used by intake.go to re-verify a live NATS
-// workflow-run envelope's run_id against GitHub's own answer before trusting anything about it:
-// an Envoy /v1 bearer can publish an arbitrary envelope naming any repo/run_id/conclusion, so the
-// envelope is only ever used to know which run to look up, never to supply the facts stored. A
-// 404 is ErrRunNotFound and a 403 that is no rate limit ErrRunRefused (checkActionsAnswer). The
-// read waits between its tries on waits.
+// FetchWorkflowRun fetches one run by id via GET /repos/{owner}/{repo}/actions/runs/{run_id}, whose
+// answer has the form of one element of a run list. A 404 is ErrRunNotFound and a 403 that is no rate
+// limit ErrRunRefused (checkActionsAnswer). The read waits between its tries on waits.
 func FetchWorkflowRun(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, runID int64) (FetchedRun, error) {
 	token, err := client.RepositoryToken(ctx, owner, repo)
 	if err != nil {
@@ -344,47 +308,6 @@ type stepItem struct {
 	Name       string  `json:"name"`
 	Status     string  `json:"status"`
 	Conclusion *string `json:"conclusion"`
-}
-
-// ListWorkflowRunJobs lists every job of one run's latest attempt via GET
-// /repos/{owner}/{repo}/actions/runs/{run_id}/jobs?filter=latest, and reports whether the listing
-// is whole: every page states the total the first states, and the jobs listed are as many distinct
-// ones as that total counts. A job is told from another by its check run, and by its name where
-// GitHub names no check run, because two jobs of one run can have one name. So a page that repeats
-// another's jobs, one that comes back empty or short, or a last page with no link to the next leaves
-// the listing not whole. A listing that is not whole is taken as it stands. Unlike store.go's
-// ListRunJobs, this reads from GitHub. Each page waits between its tries on waits.
-func ListWorkflowRunJobs(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, runID int64) ([]FetchedJob, bool, error) {
-	total, oneTotal := -1, true
-	decode := func(body []byte) ([]FetchedJob, int, error) {
-		page, pageTotal, err := DecodeJobsPage(body)
-		if err == nil {
-			if total < 0 {
-				total = pageTotal
-			}
-			oneTotal = oneTotal && pageTotal == total
-		}
-		return page, pageTotal, err
-	}
-	jobs, err := readActionsItems(decode, func(decode githubapp.ActionsPageDecode) error {
-		return client.ListWorkflowRunJobs(ctx, owner, repo, runID, runJobsPageSize, pageRetry(waits), decode)
-	})
-	if err != nil {
-		return nil, false, err
-	}
-	type identity struct {
-		checkRun int64
-		name     string
-	}
-	distinct := make(map[identity]struct{}, len(jobs))
-	for _, job := range jobs {
-		key := identity{checkRun: job.CheckRunID}
-		if key.checkRun == 0 {
-			key.name = job.Name
-		}
-		distinct[key] = struct{}{}
-	}
-	return jobs, oneTotal && len(distinct) >= total, nil
 }
 
 // ListWorkflowRunAttemptJobs lists every job of one attempt of a run, whichever attempt is the
@@ -663,37 +586,4 @@ func zipFile(what string, zipped []byte, name string, limit int64) ([]byte, erro
 		return nil, fmt.Errorf("%s: %w: %q does not end as its zip entry says: %v", what, ErrArtifactShape, name, err)
 	}
 	return content, nil
-}
-
-// StoredRun is a fetched run as intake, the reconcile and its backfills store it (UpsertRun), its
-// GitHub conclusion mapped to the schema's (mapRunConclusionPtr).
-func StoredRun(repo string, kind DeliveryRunKind, run FetchedRun) DeliveryRun {
-	createdAt := run.CreatedAt
-	return DeliveryRun{
-		Repo: repo, RunID: run.RunID, Kind: kind, PRNumber: run.PRNumber, HeadSHA: run.HeadSHA,
-		HeadCommitAt: run.HeadCommitAt, StartedAt: run.StartedAt, CreatedAt: &createdAt, CompletedAt: run.CompletedAt,
-		Conclusion: mapRunConclusionPtr(run.Conclusion), URL: run.URL,
-		HeadBranch: run.HeadBranch, Event: run.Event, RunAttempt: run.RunAttempt,
-	}
-}
-
-func RunJobs(repo string, runID int64, fetched []FetchedJob, production Production) []DeliveryRunJob {
-	jobs := make([]DeliveryRunJob, len(fetched))
-	for i, job := range fetched {
-		jobs[i] = DeliveryRunJob{
-			Repo: repo, RunID: runID, Name: job.Name, StartedAt: job.StartedAt,
-			CompletedAt: job.CompletedAt, Conclusion: mapJobConclusion(job.Conclusion),
-		}
-		if production.ApplyStep == nil || !slices.Contains(production.JobNames, job.Name) {
-			continue
-		}
-		jobs[i].ApplyStep = production.ApplyStep
-		for _, step := range job.Steps {
-			if step.Name == *production.ApplyStep {
-				jobs[i].ApplyStepConclusion = mapJobConclusion(step.Conclusion)
-				break
-			}
-		}
-	}
-	return jobs
 }

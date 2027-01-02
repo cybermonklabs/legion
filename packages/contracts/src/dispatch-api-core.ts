@@ -36,7 +36,6 @@ export type DispatchSetting =
       readonly shape: "object";
       readonly list?: never;
       readonly fields: readonly string[];
-      readonly requiredStringFields?: readonly string[];
       readonly unset: "delete";
     });
 
@@ -121,7 +120,6 @@ export const DISPATCH_SETTINGS = {
     write: "/api/v2/settings/new-issue",
     shape: "object",
     fields: ["label", "session"],
-    requiredStringFields: ["label", "session"],
     unset: "delete",
     noContentOnDelete: true,
   },

@@ -2518,8 +2518,8 @@ test("a read refused with a Retry-After waits it out, and a failure without one 
 });
 
 test(
-  "isRetryableQueryError exempts an auth outcome (401), a credential-feature-off 404, an " +
-    "unconfigured delivery timeline and a document outside the schema, but retries a transient 5xx",
+  "isRetryableQueryError exempts an auth outcome (401), a credential-feature-off 404 and a " +
+    "document outside the schema, but retries a transient 5xx",
   async () => {
     const unauthorized = createApiClient(
       stubFetch(() => new Response(null, { status: 401 })).fetch

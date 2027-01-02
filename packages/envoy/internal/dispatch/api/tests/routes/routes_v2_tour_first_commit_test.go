@@ -429,19 +429,6 @@ func preparedFirstCommitWrites() map[string]prepareFirstCommit {
 				Body: body(tour.ProjectOf(t, made), time.Now().UTC().Format(time.RFC3339Nano))}, alice)
 		}
 	}
-	onDeliverySettings := func(target string) prepare {
-		return func(t *testing.T, _ *testserver.RouteTour) (*testserver.RouteTour, firstCommitWrite) {
-			options := testserver.ArchitectureAppOptions(t, apitest.DeliverySettingsGitHub())
-			options.TestHooks = true
-			handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
-			return &testserver.RouteTour{Handler: handler, Database: database, Served: served}, firstCommitSend(callerfixture.CallerSend{
-				Method: http.MethodPut, Target: target, Body: map[string]any{
-					"deploy_repo": "acme/widgets", "deploy_workflow_path": "deploy.yml", "production_job_names": []string{"release"},
-					"pr_checks_workflow_path": ".github/workflows/pr-checks.yml", "population_authors": []string{"octocat"},
-				},
-			}, alice)
-		}
-	}
 	onATourSource := func(path string) prepare {
 		return func(t *testing.T, tour *testserver.RouteTour) (*testserver.RouteTour, firstCommitWrite) {
 			project, _ := tour.ArchitectureSource(t)
@@ -487,8 +474,6 @@ func preparedFirstCommitWrites() map[string]prepareFirstCommit {
 				}}
 		},
 		"PUT /api/v1/issues/{key}/design-gates": byItsDaemon("PUT /api/v1/issues/{key}/design-gates"),
-		"PUT /api/v1/settings/delivery":         onDeliverySettings("/api/v1/settings/delivery"),
-		"PUT /api/v2/settings/delivery":         onDeliverySettings("/api/v2/settings/delivery"),
 	}
 	maps.Copy(writes, firstCommitsBesideTheTour())
 	return writes

@@ -44,11 +44,8 @@ var (
 	// or "none". Read and write both satisfy read.
 	ErrNoContentsRead = githubreads.OfKind(githubreads.Refused, errors.New("the installation lacks Contents: read"))
 	// ErrNoActionsRead is an installation whose Actions permission is missing or
-	// "none" (LEGION-567's reconcile needs it to list workflow runs and jobs).
+	// "none".
 	ErrNoActionsRead = githubreads.OfKind(githubreads.Refused, errors.New("the installation lacks Actions: read"))
-	// ErrNoPullRequestsRead is an installation whose Pull requests permission is
-	// missing or "none" (LEGION-567's reconcile needs it to read merged PRs).
-	ErrNoPullRequestsRead = githubreads.OfKind(githubreads.Refused, errors.New("the installation lacks Pull requests: read"))
 	// ErrNoBranch is GitHub's 422 for a configured branch that does not exist,
 	// or its 404 for a repository it cannot find or the installation cannot see;
 	// Branch also answers it for a name that is not exactly a branch's (see Branch).

@@ -45,7 +45,7 @@ func newStateIntake(t *testing.T) stateIntake {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
 	return stateIntake{t: t, ctx: ctx, pool: pool,
-		inner: newIntake(tuningFor(t), nil, pool, nil, newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, NewAttributor())}
+		inner: newIntake(tuningFor(t), nil, pool, nil, newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor())}
 }
 
 func (s stateIntake) deliver(number int, body map[string]any) {
@@ -55,7 +55,7 @@ func (s stateIntake) deliver(number int, body map[string]any) {
 
 func (s stateIntake) deliverPayload(number int, payload map[string]string) {
 	s.t.Helper()
-	if _, err := s.inner.recordPullRequestHead(s.ctx, payload, number); err != nil {
+	if err := s.inner.recordPullRequestHead(s.ctx, payload, number); err != nil {
 		s.t.Fatalf("record the %s envelope of #%d: %v", payload["action"], number, err)
 	}
 }

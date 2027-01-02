@@ -27,9 +27,6 @@ func TestASettingNamesAHiddenAgentWithoutItsOrigin(t *testing.T) {
 	f := routedrives.SightFixtureOn(t, rig, func(*routedrives.SightFixture) {
 		apitest.SeedExec(t, rig.Database, "SEEN's architecture source", `insert into architecture_sources (project_key, repo, branch, installation_id, created_by) values ($1, 'acme/seen', 'main', 7, $2)`, apitest.SightSeen, settingsAgent)
 		apitest.SeedExec(t, rig.Database, "SEEN's Legion daemon", `insert into legion_settings (project, state_url, created_by) values ($1, 'https://daemon.example.com', $2)`, apitest.SightSeen, settingsAgent)
-		apitest.SeedExec(t, rig.Database, "the delivery settings", `
-			insert into delivery_settings (deploy_repo, deploy_workflow_path, production_job_names, pr_checks_workflow_path, population_authors, updated_by)
-			values ('acme/seen', '.github/workflows/deploy.yaml', array['deploy'], '.github/workflows/ci.yaml', array['alice'], $1)`, settingsAgent)
 	})
 	hide := func() {
 		apitest.AccessWrite(t, rig.Database, "make HIDDEN private again", func(tx pgx.Tx) error {
@@ -72,8 +69,6 @@ func TestASettingNamesAHiddenAgentWithoutItsOrigin(t *testing.T) {
 	reads := map[string]string{
 		"the Legion setting of v1": "/api/v1/projects/" + apitest.SightSeen + "/legion/daemon",
 		"the Legion setting of v2": "/api/v2/projects/" + apitest.SightSeen + "/legion/daemon",
-		"the delivery settings v1": "/api/v1/settings/delivery",
-		"the delivery settings v2": "/api/v2/settings/delivery",
 	}
 	for what, target := range reads {
 		require("while HIDDEN is private", what, apitest.SightControl, read(target), true, false)

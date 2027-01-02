@@ -246,11 +246,11 @@ func readsStore(t *testing.T) (*telemetrytest.Store, *telemetry.Reader) {
 }
 
 // figure is a number as the tests below write it: rounded to a tenth, NULL for none.
-func figure[N float64 | uint64](value *N) string {
+func figure(value *float64) string {
 	if value == nil {
 		return "NULL"
 	}
-	return strconv.FormatFloat(math.Round(float64(*value)*10)/10, 'f', -1, 64)
+	return strconv.FormatFloat(math.Round(*value*10)/10, 'f', -1, 64)
 }
 
 // moment is a time as the tests below write it, NULL for none.
@@ -267,10 +267,10 @@ func TestDispatchReads(t *testing.T) {
 		dispatchIssueFigures(t, reader)
 	})
 	t.Run("TestTheProjectCIViewsCountEachRunAndJobByItsNewestAction", func(t *testing.T) {
-		dispatchProjectCIViews(t, reader)
+		dispatchProjectCIViews(t, store)
 	})
 	t.Run("TestTheLeadTimesRunFromEachCreditedPullRequestsOpeningToItsMerge", func(t *testing.T) {
-		dispatchLeadTimes(t, reader)
+		dispatchLeadTimes(t, store)
 	})
 	t.Run("TestLegionReaderReadsNoDispatchNumberOfAPrivateProject", func(t *testing.T) {
 		dispatchPublicReads(t, store)
@@ -350,17 +350,10 @@ func dispatchIssueFigures(t *testing.T, reader *telemetry.Reader) {
 // and a repository the project's snapshot does not name count nowhere. Runs give a row for each day
 // of their starts and one for the window; jobs one for each workflow and job name, with the newest
 // failure and its run.
-func dispatchProjectCIViews(t *testing.T, reader *telemetry.Reader) {
-	scope := telemetry.Scope{Project: readsProject, Visible: []string{readsProject, hiddenProject}}
-	runs, err := reader.CIRuns(t.Context(), scope, readsSince, readsUntil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	for _, row := range runs {
-		got = append(got, fmt.Sprintf("%s %s %s %s %s %d %d %d %d %s %s %s", row.Period, row.PeriodStart, row.Repository, row.Workflow, row.Event,
-			row.Runs, row.Success, row.Failure, row.Cancelled, figure(row.SuccessRate), figure(row.P50Minutes), figure(row.P90Minutes)))
-	}
+func dispatchProjectCIViews(t *testing.T, store *telemetrytest.Store) {
+	got := projectView(t, store, "project_ci_runs",
+		"period, period_start, repository, workflow, event, runs, success, failure, cancelled, round(success_rate, 1), round(p50_minutes, 1), round(p90_minutes, 1)",
+		"period, period_start, repository, workflow, event")
 	want := []string{
 		"day 2026-12-15 acme/app CI pull_request 2 1 1 0 0.5 20 28",
 		"day 2026-12-15 acme/lib Lint push 1 1 0 0 1 4 4",
@@ -370,51 +363,48 @@ func dispatchProjectCIViews(t *testing.T, reader *telemetry.Reader) {
 		"window 2026-12-14 acme/lib Lint push 1 1 0 0 1 4 4",
 		"window 2026-12-14 acme/shared Deploy push 1 1 0 0 1 15 15",
 	}
-	if strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Errorf("events.project_ci_runs of DR gives\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	if got != strings.Join(want, "\n") {
+		t.Errorf("events.project_ci_runs of DR gives\n%s\nwant\n%s", got, strings.Join(want, "\n"))
 	}
 
-	jobs, err := reader.CIJobs(t.Context(), scope, readsSince, readsUntil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got = nil
-	for _, row := range jobs {
-		got = append(got, fmt.Sprintf("%s %s %s %d %d %d %d %s %s %s %s", row.Repository, row.Workflow, row.Job, row.Results, row.Success, row.Failure, row.Cancelled,
-			figure(row.P50Minutes), figure(row.P90Minutes), moment(row.LastFailedAt), figure(row.LastFailedRunID)))
-	}
+	got = projectView(t, store, "project_ci_jobs",
+		"repository, workflow, job, results, success, failure, cancelled, round(p50_minutes, 1), round(p90_minutes, 1), "+
+			"substring(toString(last_failed_at), 6, 11), last_failed_run_id",
+		"repository, workflow, job")
 	want = []string{
 		"acme/app CI build 4 2 2 0 13 48 12-16 14:00 105",
 		"acme/app CI test 2 0 1 1 28 28 12-15 12:29 102",
 		"acme/lib Lint lint 1 1 0 0 3 3 NULL NULL",
 		"acme/shared Deploy deploy 1 1 0 0 10 10 NULL NULL",
 	}
-	if strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Errorf("events.project_ci_jobs of DR gives\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	if got != strings.Join(want, "\n") {
+		t.Errorf("events.project_ci_jobs of DR gives\n%s\nwant\n%s", got, strings.Join(want, "\n"))
 	}
+}
+
+// projectView is what the project view of that name gives the board's login for DR over the
+// fixture's window: a line for each row, its columns parted by a space, NULL for none.
+func projectView(t *testing.T, store *telemetrytest.Store, view, columns, order string) string {
+	t.Helper()
+	rows := store.Query(t, telemetrytest.DispatchReader, "SELECT "+columns+" FROM events."+view+"(project = '"+readsProject+"', "+readsWindow+") ORDER BY "+order)
+	return strings.NewReplacer("\t", " ", `\N`, "NULL").Replace(rows)
 }
 
 // The lead times run from each pull request credited to the project's issues to its merge, as
 // events.issue_pull_requests dates them: the opening by its earliest copy, the merge by its
 // merged_at; a pull request merged before the window or not merged counts nowhere, and another
 // project's pull request is not the project's. A row for each merge day and one for the window.
-func dispatchLeadTimes(t *testing.T, reader *telemetry.Reader) {
-	rows, err := reader.LeadTimes(t.Context(), telemetry.Scope{Project: readsProject, Visible: []string{readsProject}}, readsSince, readsUntil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	for _, row := range rows {
-		got = append(got, fmt.Sprintf("%s %s %s %d %s %s %s", row.Project, row.Period, row.PeriodStart, row.Merged, figure(row.P50Minutes), figure(row.P90Minutes), figure(row.MaxMinutes)))
-	}
+func dispatchLeadTimes(t *testing.T, store *telemetrytest.Store) {
+	got := projectView(t, store, "project_lead_times",
+		"project, period, period_start, merged, round(p50_minutes, 1), round(p90_minutes, 1), round(max_minutes, 1)", "period, period_start")
 	want := []string{
 		"DR day 2026-12-15 1 120 120 120",
 		"DR day 2026-12-16 1 2880 2880 2880",
 		"DR day 2026-12-17 1 60 60 60",
 		"DR window 2026-12-14 3 120 2328 2880",
 	}
-	if strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Errorf("events.project_lead_times of DR gives\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	if got != strings.Join(want, "\n") {
+		t.Errorf("events.project_lead_times of DR gives\n%s\nwant\n%s", got, strings.Join(want, "\n"))
 	}
 }
 
@@ -585,15 +575,6 @@ func TestTheReadersStatementsKeepTheViewersProjects(t *testing.T) {
 	if _, err := reader.TypeSummaries(ctx, scope, since, until); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := reader.CIRuns(ctx, scope, since, until); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := reader.CIJobs(ctx, scope, since, until); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := reader.LeadTimes(ctx, scope, since, until); err != nil {
-		t.Fatal(err)
-	}
 	const (
 		viewer = "project = 'DR' AND has(CAST(['DR', 'DH'] AS Array(String)), project)"
 		window = "since = '2026-12-14 00:00:00.000', until = '2026-12-21 00:00:00.000')"
@@ -603,9 +584,6 @@ func TestTheReadersStatementsKeepTheViewersProjects(t *testing.T) {
 		"FROM events.issue_segment_figures\nWHERE " + viewer + " AND issue_key IN ('DR-1', 'DR-10')\n",
 		"FROM events.stage_stats(issues = 'DR-%', " + window + "\nWHERE " + viewer + "\n",
 		"FROM events.issue_type_summaries(issues = 'DR-%', " + window + "\nWHERE " + viewer + "\n",
-		"FROM events.project_ci_runs(project = 'DR', " + window + "\nWHERE " + viewer + "\n",
-		"FROM events.project_ci_jobs(project = 'DR', " + window + "\nWHERE " + viewer + "\n",
-		"FROM events.project_lead_times(project = 'DR', " + window + "\nWHERE " + viewer + "\n",
 	}
 	mu.Lock()
 	sent := slices.Clone(statements)
@@ -624,7 +602,7 @@ func TestTheReadersStatementsKeepTheViewersProjects(t *testing.T) {
 		read func() error
 	}{
 		{"a project that is no project key", func() error {
-			_, err := reader.CIRuns(ctx, telemetry.Scope{Project: "D'R", Visible: []string{"D'R"}}, since, until)
+			_, err := reader.StageStats(ctx, telemetry.Scope{Project: "D'R", Visible: []string{"D'R"}}, since, until)
 			return err
 		}},
 		{"a visible project that is no project key", func() error {

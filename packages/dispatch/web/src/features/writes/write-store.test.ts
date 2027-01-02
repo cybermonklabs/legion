@@ -3414,7 +3414,7 @@ test("a write learns from its request whether it goes under its key, and one tol
         .catch(() => {});
     try {
       press("access", access);
-      press("delivery", { ...access, path: "/api/v2/settings/delivery" });
+      press("daemon", { ...access, path: "/api/v2/projects/CORE/legion/daemon" });
       press("state", put);
       void writes
         .run({
@@ -3436,7 +3436,7 @@ test("a write learns from its request whether it goes under its key, and one tol
         Object.fromEntries(writes.rows().map((write) => [write.label, keyedOf(write)]))
       ).toEqual({
         access: { kept: true, shown: true },
-        delivery: { kept: false, shown: false },
+        daemon: { kept: false, shown: false },
         "sign out": { kept: false, shown: false },
         state: { kept: false, shown: false },
       });

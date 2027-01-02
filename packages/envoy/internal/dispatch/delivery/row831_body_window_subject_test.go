@@ -107,7 +107,7 @@ func TestABodyBearingWindowEventOrdersTheExactRepositoryObservation(t *testing.T
 				(repo, number, head_sha, event_at, cross_repository) values ($1,$2,$3,$4,false)`, repo, number, head, providerAt); err != nil {
 				t.Fatal(err)
 			}
-			intake := newIntake(tuningFor(t), nil, r.pool, deliveryTestLeases(t, r.pool), fake.app.newTestClient(), events.NewBroker(), nil, NewAttributor())
+			intake := newIntake(tuningFor(t), nil, r.pool, deliveryTestLeases(t, r.pool), fake.app.newTestClient(), events.NewBroker(), NewAttributor())
 			intake.windowRepos = []string{repo}
 			repository := map[string]any{"id": repoID, "full_name": repo, "name": "widgets", "owner": map[string]any{"login": "acme"}}
 			envelope := func(received time.Time, deleted, projected bool) contracts.Envelope {
@@ -142,7 +142,7 @@ func TestABodyBearingWindowEventOrdersTheExactRepositoryObservation(t *testing.T
 			}
 			received := time.Now().UTC().Add(time.Second)
 			deleted := envelope(received, true, true)
-			if _, err := intake.route(ctx, nil, &deleted); err != nil {
+			if err := intake.route(ctx, &deleted); err != nil {
 				t.Fatalf("route the ordinary body-bearing deletion: %v", err)
 			}
 			if !tc.positiveBeforeDeletion {

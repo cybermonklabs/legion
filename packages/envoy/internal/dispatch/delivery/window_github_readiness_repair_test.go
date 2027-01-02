@@ -284,7 +284,7 @@ func TestAPushKeepsItsReadinessReadWhenALinkReadMovesTheHeadRowInThePass(t *test
 	fake.mu.Unlock()
 	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"},
 		heldDurable: heldDurable{tuning: tuningFor(t)}}
-	if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "delivery-push-7", "pr.7", "pull_request",
+	if err := in.route(ctx, windowBodyEnvelope(t, "delivery-push-7", "pr.7", "pull_request",
 		windowPullRequestBody("synchronize", 7, "head-7b", "2026-12-31T12:00:00Z", 1, 1, 0))); err != nil {
 		t.Fatalf("route #7's synchronize: %v", err)
 	}

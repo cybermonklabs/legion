@@ -180,7 +180,7 @@ func TestACutEnvelopeOfAForksPullRequestIsComplete(t *testing.T) {
 		t.Errorf("#%s's commit messages were paged; a cut envelope reads none", r.PathValue("number"))
 		mustEncode(t, w, []any{})
 	})
-	intake := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), nil, nil, NewAttributor())
+	intake := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), nil, NewAttributor())
 	for _, row := range []struct {
 		name     string
 		number   int
@@ -192,7 +192,7 @@ func TestACutEnvelopeOfAForksPullRequestIsComplete(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			// Not parallel: the rows share the test's one database and its one issue.
-			if _, err := intake.recordPullRequestHead(ctx, map[string]string{
+			if err := intake.recordPullRequestHead(ctx, map[string]string{
 				"kind": "pr", "action": "opened", "merged": "false", "repo": "acme/widgets",
 				"number": strconv.Itoa(row.number), "title": issue + " the work",
 				"body": "The work, described at length.", "body_truncated": "true",

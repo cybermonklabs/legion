@@ -4,7 +4,6 @@ package delivery
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -70,24 +69,6 @@ func TestTheOtherWritersOfAHeadWaitForItWithNoConnection(t *testing.T) {
 				})
 			},
 			stored: `select count(*) from pull_request_heads where number = any($1) and checked_at is null`,
-			want:   func(_ bool, numbers int) int { return numbers },
-		},
-		{
-			name: "a completed pull request",
-			write: func(_ *testing.T, pool *store.Pool, numbers []int) []func(ctx context.Context) error {
-				merged := time.Now()
-				return eachPull(numbers, func(ctx context.Context, number int) error {
-					stored, err := NewAttributor().storeCompletedPullRequest(ctx, pool, DeliveryPullRequest{
-						Repo: deliveryRepo, Number: number, Title: "feat: a widget", URL: urls([]int{number})[0],
-						Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: &AttributionInputs{},
-					}, nil)
-					if err == nil && !stored {
-						err = errors.New("the completed pull request is not stored")
-					}
-					return err
-				})
-			},
-			stored: `select count(*) from delivery_pull_requests where number = any($1)`,
 			want:   func(_ bool, numbers int) int { return numbers },
 		},
 		{

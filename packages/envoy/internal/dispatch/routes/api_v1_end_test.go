@@ -97,6 +97,7 @@ func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
 		{"a lens, which /api/v2 takes", http.MethodPost, "/api/v1/issues/CORE-1/lenses"},
 		{"a new priority, which /api/v2 takes", http.MethodPost, "/api/v1/priorities"},
 		{"a method that a served path lacks", http.MethodPatch, "/api/v1/comments/5a660655-04ad-4ce0-8a9b-93dd03c412b7/direct-replies"},
+		{"the old read of the delivery settings", http.MethodGet, "/api/v1/settings/delivery"},
 		{"the old write of the delivery settings", http.MethodPut, "/api/v1/settings/delivery"},
 		{"the old write of the new-issue settings", http.MethodPut, "/api/v1/settings/new-issue"},
 		{"the old removal of the new-issue settings", http.MethodDelete, "/api/v1/settings/new-issue"},

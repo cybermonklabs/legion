@@ -120,7 +120,7 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	cieventstest.ServeForTest(t, database.Pool)
-	seedDeliverySettings(t, database)
+	seedUnreadHead(t, database, 12)
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into projects (key, name, default_assignee) values ('ARCH', 'ARCH', 'alice');
 		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)

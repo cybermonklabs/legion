@@ -236,10 +236,10 @@ func TestAnOlderEventCannotReplaceACompletedLinkRead(t *testing.T) {
 			release := sync.OnceFunc(func() { close(tracer.release) })
 			t.Cleanup(release)
 			traced := storetest.Traced(t, pool, tracer, nil)
-			intake := newIntake(tuningFor(t), nil, traced, nil, r.github, row.broker, nil, r.attributor)
+			intake := newIntake(tuningFor(t), nil, traced, nil, r.github, row.broker, r.attributor)
 			done := make(chan error, 1)
 			go func() {
-				_, err := intake.recordPullRequestHead(ctx, payload, 20)
+				err := intake.recordPullRequestHead(ctx, payload, 20)
 				done <- err
 			}()
 			testwait.Receive(t, "the older event's attribution of #20 before publication", tracer.paused)

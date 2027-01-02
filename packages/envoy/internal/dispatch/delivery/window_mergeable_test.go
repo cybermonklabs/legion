@@ -165,7 +165,7 @@ func TestTheRollbackRecordAnswersForNoHeadItWasNotReadAt(t *testing.T) {
 	fake.direct[7]["mergeable"] = "MERGEABLE"
 	fake.rest[7] = windowRESTPullAt(7, "a change", "main", "head-7b")
 	fake.mu.Unlock()
-	if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "delivery-push-7", "pr.7", "pull_request",
+	if err := in.route(ctx, windowBodyEnvelope(t, "delivery-push-7", "pr.7", "pull_request",
 		windowPullRequestBody("synchronize", 7, "head-7b", "2026-12-31T12:00:00Z", 1, 1, 0))); err != nil {
 		t.Fatalf("route #7's synchronize: %v", err)
 	}
