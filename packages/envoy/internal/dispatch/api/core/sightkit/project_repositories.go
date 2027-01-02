@@ -48,7 +48,7 @@ func ServesServiceToken(served ServiceList, lists ServiceSubjectLists, issuer, s
 }
 
 func (list ServiceSubjectList) Names(subject ServiceSubject) bool {
-	return slices.Contains(list.Entries, subject) || list.Stores[subject] != ""
+	return slices.ContainsFunc(list.Entries, func(entry ServiceSubject) bool { return entry.Subject == subject.Subject }) || list.Stores[subject] != ""
 }
 
 func ServiceSubjectOf(caller model.Actor) (subject ServiceSubject, proved bool) {
