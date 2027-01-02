@@ -2290,6 +2290,91 @@ describe("the order before the agent", () => {
     expect(world.read).toEqual([`${MAY_BE_A_REPEAT}\nhello`]);
   });
 
+  describe("a person's message that an earlier process had", () => {
+    const TRIES = [
+      { first: "was handed over and has no end", isBegun: true, isRepeat: true },
+      { first: "Dispatch gave, or says nothing of", mayHaveTaken: true, isRepeat: true },
+      { first: "Dispatch never gave", isRepeat: false },
+      { first: "a Stop took back", isBegun: true, outcome: "withdrawn", isRepeat: false },
+      { first: "was refused", isBegun: true, outcome: "refused", isRepeat: false },
+    ] as const;
+    const triedBefore = async (tried: {
+      readonly isBegun?: boolean;
+      readonly mayHaveTaken?: boolean;
+      readonly outcome?: "withdrawn" | "refused";
+    }): Promise<World> => {
+      const world = new World();
+      world.isBusy = true;
+      (await world.start()).give(personsMessage("m-1", "look"));
+      await world.settle();
+      const [first = expect.unreachable()] = (await world.view()).attempts.values();
+      const { identity } = first.payload;
+      if (tried.isBegun) world.seed({ kind: "hand-over", payload: { identity } });
+      if (tried.outcome !== undefined)
+        world.seed({
+          kind: "completion",
+          payload: {
+            identity,
+            confirmation: "confirmed",
+            outcome: { kind: tried.outcome, shown: false, reason: "the end of the first" },
+          },
+        });
+      world.launch();
+      await world.pass(1_000);
+      world.mayHaveTaken = tried.mayHaveTaken ?? false;
+      return world;
+    };
+    const retry = (mode: "btw" | "steer" = "steer") =>
+      personsMessage("m-2", "look", {}, { attempt: 2, mode });
+
+    test.each(TRIES)(
+      "and that $first: its Retry says that it may be a repeat, and a Stop does not know of it, only where the first may have run",
+      async ({ isRepeat, ...tried }) => {
+        const shown = await triedBefore(tried);
+        shown.isBusy = false;
+        await (await shown.start()).handle(retry());
+        expect(shown.read).toEqual([isRepeat ? `${MAY_BE_A_REPEAT}\nturn: look` : "turn: look"]);
+
+        const stopped = await triedBefore(tried);
+        const process = await stopped.start();
+        process.give(retry());
+        await stopped.settle();
+        expect((await process.mail.stop()).map(({ end }) => end)).toEqual([
+          isRepeat ? "not-known" : "not-run",
+        ]);
+      }
+    );
+
+    test("comes again with the same words, and a Stop does not say that it did not run", async () => {
+      const shown = await triedBefore({ mayHaveTaken: true });
+      shown.isBusy = false;
+      await (await shown.start()).handle(personsMessage("m-1", "look"));
+      expect(shown.read).toEqual([`${MAY_BE_A_REPEAT}\nturn: look`]);
+
+      const stopped = await triedBefore({ mayHaveTaken: true });
+      const process = await stopped.start();
+      process.give(personsMessage("m-1", "look"));
+      await stopped.settle();
+      expect((await process.mail.stop()).map(({ end }) => end)).toEqual(["not-known"]);
+    });
+
+    test("is not known at a Stop while Dispatch does not say whether it gave the first", async () => {
+      const world = await triedBefore({});
+      world.mayHaveTaken = new Promise(() => undefined);
+      const process = await world.start();
+      process.give(retry());
+      await world.settle();
+      expect((await process.mail.stop()).map(({ end }) => end)).toEqual(["not-known"]);
+    });
+
+    test("is a side question in its Retry, and runs", async () => {
+      const world = await triedBefore({ isBegun: true, mayHaveTaken: true });
+      world.isBusy = false;
+      await (await world.start()).handle(retry("btw"));
+      expect(world.asked).toEqual(["look"]);
+    });
+  });
+
   test("a message that another session handled is a card, and one that it may have handled says so", async () => {
     const world = new World();
     const process = await world.start();
@@ -3811,6 +3896,39 @@ describe("a person's message", () => {
       }
     });
   });
+
+  const ANSWERED = [{ id: POST, result: { body: "ran !deploy", command_outcome: "ran" } }];
+  test.each([
+    { where: "waits in the program's queue", queuesCommands: true, leaves: false, end: "not-run" },
+    { where: "has left that queue", queuesCommands: true, leaves: true, end: "not-known" },
+    { where: "runs without a queue", queuesCommands: false, leaves: false, end: "not-known" },
+  ])(
+    "a Stop says of a command whose start is saved and that $where that it is $end, and the command runs once and has one answer",
+    async ({ queuesCommands, leaves, end }) => {
+      const world = new World();
+      const running = Promise.withResolvers<void>();
+      world.queuesCommands = queuesCommands;
+      world.isBusy = queuesCommands;
+      if (end === "not-known") world.slow.set("!deploy", running.promise);
+      const process = await world.start();
+      const key = process.give(personsMessage("m-1", "!deploy"));
+      await world.settle();
+      if (leaves) await world.becomeFree();
+      expect([...(await world.view()).commands.values()].map(({ state }) => state)).toEqual([
+        "started",
+      ]);
+      const ends = await process.mail.stop();
+      expect(ends.map((each) => each.end)).toEqual([end]);
+      expect(world.posts).toEqual([]);
+      running.resolve();
+      await world.becomeFree();
+      await world.settle();
+      expect(process.answerTo(key)).toMatch(/^handled/);
+      expect(world.posts).toEqual(end === "not-run" ? [] : ANSWERED);
+      await process.handle(personsMessage("m-2", "!deploy", {}, { attempt: 2 }));
+      expect(world.commands).toEqual(["!deploy"]);
+    }
+  );
 
   test("a Stop does not say of a command that ran that it did not, and its answer stays owed", async () => {
     for (const isAway of [false, true]) {

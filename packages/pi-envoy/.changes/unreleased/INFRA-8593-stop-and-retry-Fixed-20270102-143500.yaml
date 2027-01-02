@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A Stop takes a slash command that still waits in Oh My Pi's queue back out, so it no longer runs in the next turn, and its person reads that it was withdrawn. This was wrong for sessions on the new message path.
+
+  Where an earlier process of the session may have given the agent a person's message before it was killed, a Stop on the new path now says that the outcome is not known, and no longer that the message was withdrawn. A Retry of such a message carries the line "This may be a repeat" again.
+time: 2027-01-02T14:35:00Z
+custom:
+    Issue: INFRA-8593

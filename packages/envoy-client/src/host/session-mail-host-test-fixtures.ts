@@ -393,6 +393,8 @@ export class World {
   readonly rejectsOnce = new Set<string>();
   readonly drops = new Map<string, Promise<void>>();
   mayHaveSeen: boolean | Promise<boolean> = false;
+  mayHaveTaken: boolean | Promise<boolean> = false;
+  queuesCommands = false;
   knowsHandOver = false;
   isUnread = false;
   savesHandOver = false;
@@ -840,14 +842,16 @@ export class Process {
         }
         const free = Promise.withResolvers<void>();
         let isTaken = false;
+        const started = world.queuesCommands ? begin(delivery.body) : undefined;
         world.whenFree(() => {
           if (this.#isAlive && !isTaken) free.resolve();
         });
         return {
           admitted: world.hasQueue ? Promise.resolve() : free.promise,
           effect: free.promise.then(async () => {
-            await begin(delivery.body);
+            await (started ?? begin(delivery.body));
             world.commands.push(delivery.body);
+            await world.slow.get(delivery.body);
             return {
               kind: "answered-command" as const,
               result: { body: `ran ${delivery.body}`, command_outcome: "ran" as const },
@@ -856,6 +860,11 @@ export class Process {
           takeBack: async () => {
             isTaken = true;
             return "taken";
+          },
+          takeUnrun: async () => {
+            if (!world.queuesCommands || !world.isBusy) return false;
+            isTaken = true;
+            return true;
           },
         };
       },
@@ -881,6 +890,7 @@ export class Process {
       },
       knowsHandOver: () => world.knowsHandOver,
       mayHaveSeen: async () => world.mayHaveSeen,
+      mayHaveTaken: async () => world.mayHaveTaken,
       isUnread: async () => world.isUnread,
       stillHandling: (identity) => world.stillHandling(identity),
       takeOver: (identity) => world.takeOver(identity),

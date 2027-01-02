@@ -118,6 +118,78 @@ describe("a person's message at a Stop on the native path", () => {
   );
 
   test(
+    "one that the run had taken when the process was killed is told as not known by a Stop in the next process",
+    inRow(async () => {
+      const { host, raw } = await queuedInATurn("stop-after-kill");
+      host.takeIntoRun(RECORDED_MESSAGE);
+      const { host: back, envoy: later } = await startAgain("stop-after-kill-back", host);
+      await back.startTurn();
+      const given = later.library.give("m-1", raw);
+      await until(
+        "Oh My Pi to queue the message again",
+        rowProbe(() => back.queued(RECORDED_MESSAGE))
+      );
+      const withdrawn = await back.pressStop();
+      await back.abortTurn();
+      await until(
+        "the Stop's answer",
+        rowProbe(() => back.stopAnswers().length > 0)
+      );
+      await back.beat();
+      expect(withdrawn()).toEqual([]);
+      expect(await given).toBe("handled");
+      expect(recorded(back.journal())).toBe("stop-not-known");
+      expect(told(back)).toEqual([[1, OMP_STOP_NOT_KNOWN]]);
+    })
+  );
+
+  test(
+    "one that the run had taken when the process was killed says in its Retry that it may be a repeat",
+    inRow(async () => {
+      const { host } = await queuedInATurn("retry-after-kill");
+      host.takeIntoRun(RECORDED_MESSAGE);
+      const { host: back, envoy: later } = await startAgain("retry-after-kill-back", host);
+      const retry = personMail({ attempt: 2 });
+      back.dispatch.stores(retry);
+      expect(await later.library.give("m-2", retry)).toBe("handled");
+      expect(back.typed.map(({ text }) => text)).toEqual([
+        expect.stringContaining("This may be a repeat"),
+      ]);
+    })
+  );
+
+  test(
+    "a slash command that Oh My Pi has queued is taken back, named and ended, and only its Retry is typed",
+    inRow(async () => {
+      const body = "/review the plan";
+      const { host, envoy } = await start("stop-slash");
+      await host.startTurn();
+      const raw = personMail({ body });
+      host.dispatch.stores(raw);
+      const given = envoy.library.give("m-1", raw);
+      await until(
+        "Oh My Pi to queue the command",
+        rowProbe(() => host.queued(RECORDED_MESSAGE))
+      );
+      const withdrawn = await host.pressStop();
+      await host.abortTurn();
+      await until(
+        "the Stop's answer",
+        rowProbe(() => host.stopAnswers().length > 0)
+      );
+      expect(withdrawn()).toEqual([RECORDED_MESSAGE]);
+      expect(await given).toBe("handled");
+      expect(host.queued(RECORDED_MESSAGE)).toBe(false);
+      expect(recorded(host.journal())).toBe("withdrawn");
+
+      const retry = personMail({ attempt: 2, body });
+      host.dispatch.stores(retry);
+      await envoy.library.give("m-2", retry);
+      expect(host.typed.map(({ text }) => text)).toEqual([body, body]);
+    })
+  );
+
+  test(
     "one that Oh My Pi lost is told once as not known, and does not come back",
     inRow(async () => {
       const { host, raw } = await queuedInATurn("stop-lost");
