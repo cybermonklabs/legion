@@ -83,8 +83,11 @@ function clipboardTable(
         : order.flatMap((index) => node.maybeChild(index + 1) ?? []);
   } else {
     const rows = projected.hidden
-      ? Array.from(contentDOM.rows).slice(1, isFirstPage(frame) ? frame.pageSize + 1 : undefined)
-      : Array.from(projected.rows);
+      ? Array.from(contentDOM.children).slice(
+          1,
+          isFirstPage(frame) ? frame.pageSize + 1 : undefined
+        )
+      : Array.from(projected.children);
     selected = rows.flatMap((row, index) => {
       if (!range.intersectsNode(row)) return [];
       return node.maybeChild(Number(row.getAttribute(PROJECTED_INDEX) ?? index) + 1) ?? [];

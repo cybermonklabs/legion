@@ -376,7 +376,7 @@ class TableFrameView implements NodeView, EditorTableFrame {
   }
 
   get headers(): readonly TableFrameHeader[] {
-    return Array.from(this.contentDOM.rows[0]?.cells ?? []).flatMap(
+    return Array.from(this.contentDOM.firstElementChild?.children ?? []).flatMap(
       (cell) => headers.get(cell) ?? []
     );
   }
@@ -418,8 +418,10 @@ class TableFrameView implements NodeView, EditorTableFrame {
     const button = target.closest(`[${SORT}]`);
     if (button === null) return;
     const cell = button.closest<HTMLTableCellElement>("th");
-    if (cell !== null && cell.closest(FRAME) === this.dom) {
-      this.frames.options.onPress(this, { kind: "sort", column: cell.cellIndex });
+    const row = this.contentDOM.firstElementChild;
+    if (cell !== null && row !== null && cell.parentElement === row) {
+      const column = Array.from(row.children).indexOf(cell);
+      this.frames.options.onPress(this, { kind: "sort", column });
     }
   };
 

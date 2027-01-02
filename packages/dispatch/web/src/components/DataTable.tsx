@@ -45,7 +45,7 @@ import { Pager, type PagerOptions } from "./Pager";
 import { type FocusRow, type RowKeymap, useRowKeymap } from "./table-keys";
 import { reorder, type TableLayoutModel } from "./table-layout";
 
-export { getCoreRowModel, getFilteredRowModel, getSortedRowModel, useReactTable };
+export { flexRender, getCoreRowModel, getFilteredRowModel, getSortedRowModel, useReactTable };
 
 const EMPTY_COUNTS: ReadonlyMap<string, number> = new Map();
 const NO_SELECTION: RowSelectionState = {};
