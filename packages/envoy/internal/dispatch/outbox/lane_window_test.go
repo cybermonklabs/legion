@@ -295,7 +295,7 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 		const role, holder = "lane-reviewer", "lane-holder"
 		rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 		roleDeps := rig.deps()
-		scene.outbox.deps.RoleClaims, scene.outbox.deps.Sessions = roleDeps.RoleClaims, roleDeps.Sessions
+		scene.outbox.deps.RoleClaims, scene.outbox.deps.Sessions, scene.outbox.deps.RoleSender = roleDeps.RoleClaims, roleDeps.Sessions, roleDeps.RoleSender
 		if _, err := scene.database.Pool.Exec(t.Context(), `update issues set route = $1 where key = 'T-1'`, "role:"+role); err != nil {
 			t.Fatal(err)
 		}

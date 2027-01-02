@@ -486,7 +486,7 @@ func TestASessionsRunHoldsNoForwardAndNoCopyAMentionDecides(t *testing.T) {
 			rig := newRoleRigOn(t, scene.url, scene.client, scene.conn)
 			rig.claim(t, role, laneReader, roleresolution.SessionEntry{SelfSubscribed: true})
 			roleDeps := rig.deps()
-			scene.outbox.deps.RoleClaims, scene.outbox.deps.Sessions = roleDeps.RoleClaims, roleDeps.Sessions
+			scene.outbox.deps.RoleClaims, scene.outbox.deps.Sessions, scene.outbox.deps.RoleSender = roleDeps.RoleClaims, roleDeps.Sessions, roleDeps.RoleSender
 
 			lane := make([]model.Event, 10)
 			for index := range lane {

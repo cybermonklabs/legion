@@ -146,6 +146,7 @@ func startDispatch(t *testing.T, d *onceDatabase) *onceDispatch {
 	sender := dispatchenvoy.NewRoleSender(caller, dispatch.service, clock.Real(), logger)
 	handler, background := relayAPI(t, d.store, dispatch.broker, startCutListener(t, told.Listener, dispatch.losing), func(input *api.DepsInput) {
 		input.EnvoyAccountTokenFile, input.AgentPublisher, input.RoleSender = told.ListenerToken, client, sender
+		input.RoleHolders = dispatchenvoy.NewRoleReader(caller, dispatch.service, clock.Real(), logger)
 	})
 	dispatch.handler = handler
 	holders := roleresolution.NewBuckets(client, roleresolution.Windows{})

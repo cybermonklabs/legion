@@ -36,12 +36,16 @@ func (s *rigRoleSends) Send(ctx context.Context, request rolesend.Request) roles
 	s.mu.Lock()
 	s.asked = append(s.asked, request)
 	s.mu.Unlock()
-	held, err := roleresolution.ResolveHolder(ctx, s.holders, s.holders, request.Role)
+	return answerAsService(ctx, Deps{Publisher: s.publisher, RoleClaims: s.holders, Sessions: s.holders}, request)
+}
+
+func answerAsService(ctx context.Context, deps Deps, request rolesend.Request) rolesend.Answer {
+	held, err := roleresolution.ResolveHolder(ctx, deps.RoleClaims, deps.Sessions, request.Role)
 	switch {
 	case err != nil:
 		return rolesend.Answer{Outcome: rolesend.Unavailable}
 	case held.State == roleresolution.Live:
-		return forwardAsService(ctx, s.publisher, held.Holder, request)
+		return forwardAsService(ctx, deps.Publisher, held.Holder, request)
 	case request.ConnectedOnly:
 		return rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.SessionStopped}
 	}
@@ -49,7 +53,7 @@ func (s *rigRoleSends) Send(ctx context.Context, request rolesend.Request) roles
 	if id == request.Envelope.DedupeKey {
 		id = envoybustest.KeptMsgID(id, request.Role)
 	}
-	window := s.publisher.WindowUntil(request.Deadline)
+	window := deps.Publisher.WindowUntil(request.Deadline)
 	return serviceAnswerOf(ctx, window.PublishStoredAsync(envoybustest.KeptRoleSubject(request.Role), request.Envelope, id, nil),
 		rolesend.Answer{Outcome: rolesend.Stored, EventID: request.Envelope.EventID})
 }
@@ -76,13 +80,7 @@ func withRoleService(deps Deps) Deps {
 }
 
 func (s claimedRoleSends) Send(ctx context.Context, request rolesend.Request) rolesend.Answer {
-	switch held, err := roleresolution.ResolveHolder(ctx, s.deps.RoleClaims, s.deps.Sessions, request.Role); {
-	case err != nil:
-		return rolesend.Answer{Outcome: rolesend.Unavailable}
-	case held.State == roleresolution.Live:
-		return forwardAsService(ctx, s.deps.Publisher, held.Holder, request)
-	}
-	return rolesend.Answer{Outcome: rolesend.Stored, EventID: request.Envelope.EventID}
+	return answerAsService(ctx, s.deps, request)
 }
 
 func serviceAnswerOf(ctx context.Context, stored <-chan error, taken rolesend.Answer) rolesend.Answer {
