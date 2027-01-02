@@ -115,7 +115,7 @@ export function SubagentTranscript({
   const retry = useReadButton({
     reads: [ownRead(transcript.retrying, failed ? READ_FAILED : undefined)],
     ref: againLeft,
-    start: transcript.retry,
+    start: () => transcript.retry?.(),
     words: { busy: "Trying again…", idle: "Try again" },
   });
   return (
@@ -202,7 +202,7 @@ export function SubagentTranscript({
             <kbd className="font-sans">Esc</kbd> goes back
           </span>
         )}
-        {failed || transcript.retrying ? (
+        {(failed || transcript.retrying) && transcript.retry !== undefined ? (
           <Button {...retry.props} pending={retry.out} variant="link">
             {retry.label}
           </Button>

@@ -1429,6 +1429,7 @@ function pagedRead(client: DispatchQueryClient) {
   return {
     failed: () => failedRead(client, queryKey),
     pages: () => client.getQueryData<{ pages: number[] }>(queryKey)?.pages,
+    stale: () => client.getQueryState(queryKey)?.isInvalidated,
     read: async (what: "next page" | "whole list", failsWith?: Error) => {
       failure = failsWith;
       await (what === "next page" ? list.fetchNextPage() : list.refetch());
@@ -1446,11 +1447,18 @@ test("the next page of a list, loaded or not, leaves the failure of the list's l
   expect(list.failed()).toEqual({ error: refresh, nextPage: false, refused: false });
   await list.read("next page");
   expect(list.pages()).toEqual([0, 1]);
+<<<<<<< db616a0bcd0d98aaca3948d8afaca4383c175885
   expect(list.failed()).toEqual({ error: refresh, nextPage: false, refused: false });
+=======
+  expect(list.failed()).toEqual({ error: refresh, gone: false, nextPage: false });
+  expect(list.stale(), "the page made the list read as fresh").toBe(true);
+>>>>>>> 1e738c0c6c4c3f242c259d56a37a986543453c16
   await list.read("next page", new Error("the page failed"));
   expect(list.failed()).toEqual({ error: refresh, nextPage: false, refused: false });
   await list.read("whole list");
   expect(list.failed()).toBeUndefined();
+  await list.read("next page");
+  expect(list.stale()).toBe(false);
 });
 
 test("the failure of a next page ends with that page, and gives way to the failure of a refresh", async () => {

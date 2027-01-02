@@ -1,3 +1,4 @@
+<<<<<<< db616a0bcd0d98aaca3948d8afaca4383c175885
 import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { onlineManager, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
@@ -224,4 +225,32 @@ test("Retry loading versions retries a next-page-only failure at its offset", as
     expect(screen.queryByRole("button", { name: "Retry loading versions" }) === null).toBe(true)
   );
   expect(read.mock.calls.map(([id, offset]) => [id, offset])).toEqual([[artifact.id, 2]]);
+=======
+import { expect, spyOn, test } from "bun:test";
+import type { Version } from "@legion/contracts";
+import { screen } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { renderWithQueries } from "../../__tests__/query-provider";
+import { ApiError, api } from "../../api/client";
+import { useVersionPages } from "./useVersionPages";
+
+const NONE: readonly Version[] = [];
+
+function Versions(): ReactNode {
+  return useVersionPages("spec", 2, NONE, true).afterOptions;
+}
+
+test("older versions that Dispatch refuses are named, with no Retry", async () => {
+  const read = spyOn(api, "listArtifactVersions").mockRejectedValue(
+    new ApiError(403, { code: "FORBIDDEN", error: "no" })
+  );
+  const view = renderWithQueries(<Versions />);
+  try {
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not load older versions.");
+    expect(screen.queryByText("Retry loading versions")).toBeNull();
+  } finally {
+    view.unmount();
+    read.mockRestore();
+  }
+>>>>>>> 1e738c0c6c4c3f242c259d56a37a986543453c16
 });

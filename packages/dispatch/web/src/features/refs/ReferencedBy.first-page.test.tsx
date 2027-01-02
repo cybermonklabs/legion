@@ -4,6 +4,7 @@ import { onlineManager } from "@tanstack/react-query";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
+import { ApiError } from "../../api/client";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import {
   COUNT_KEY,
@@ -159,6 +160,7 @@ for (const form of FORMS) {
 }
 
 for (const form of FORMS) {
+<<<<<<< db616a0bcd0d98aaca3948d8afaca4383c175885
   test(`${form.name}: Retry of a first page, pressed with no network, keeps the focus, says that it is busy and takes no second press until the page is read`, async () => {
     const user = userEvent.setup();
     const reads = stubReads();
@@ -182,6 +184,15 @@ for (const form of FORMS) {
     } finally {
       act(() => onlineManager.setOnline(true));
     }
+=======
+  test(`${form.name}: a first page that Dispatch refuses draws the failure line with no Retry`, async () => {
+    const reads = stubReads();
+    reads.page.mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "no" }));
+    openList(form, reads);
+
+    expect(await within(panel()).findByText("Referenced by unavailable.")).toBeInTheDocument();
+    expect(within(panel()).queryByRole("button", { name: "Retry" })).toBeNull();
+>>>>>>> 1e738c0c6c4c3f242c259d56a37a986543453c16
   });
 }
 

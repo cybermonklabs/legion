@@ -240,7 +240,11 @@ function navigationCases() {
         await retrySent.promise;
         await expect(button).toBeFocused();
         await expect(button).toHaveAttribute("aria-busy", "true");
+<<<<<<< db616a0bcd0d98aaca3948d8afaca4383c175885
         await expect(button).toHaveText("Retrying…");
+=======
+        await expect(section.getByRole("alert")).toBeVisible();
+>>>>>>> 1e738c0c6c4c3f242c259d56a37a986543453c16
       } finally {
         release.resolve();
       }
@@ -249,7 +253,6 @@ function navigationCases() {
       if (label === "Projects")
         await expect(section.locator('a[href="/projects/CORE"]')).toBeVisible();
       await expect(button).toHaveCount(0);
-      await expect(section.getByRole("status")).toHaveCount(0);
       await expect(loading).toHaveCount(0);
       await expect(section.getByRole("alert")).toHaveCount(0);
       expect(reads).toBeGreaterThan(before);

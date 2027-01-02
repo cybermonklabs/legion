@@ -21,6 +21,7 @@ import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { TABLE_FRAME_MARK } from "../../components/table-keys";
 import { type LayoutColumns, useTableLayout } from "../../components/table-layout";
+import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { issueStatuses, statusText } from "../../lib/issue-status";
 import { issuePriority } from "../issue/issue-priority";
 import type { IssueListQuery } from "../refs/routes";
@@ -106,6 +107,7 @@ export function IssueQueryTable({
     ? priorityFilter.filter((value: string) => priorityValues.includes(value))
     : [];
   const sectionRef = useRef<HTMLElement>(null);
+  const retryGoes = useFocusHandOff((left) => stopUnlessPressed(left, sectionRef.current));
   const [readyAt, setReadyAt] = useState(0);
   const settled = readAfter === 0 || readyAt === readAfter;
   useLayoutEffect(() => {
@@ -273,16 +275,15 @@ export function IssueQueryTable({
         </div>
       )}
       {replaced ? (
-        <div className="any-pointer-coarse:[&_button]:min-h-11">
-          <QueryError
-            error={read.error}
-            errorControl={errorControl}
-            message="Could not load issues."
-            onRetry={() => void read.refetch()}
-            reads={[read]}
-            retryLabel="Retry loading issues"
-          />
-        </div>
+        <QueryError
+          error={read.error}
+          errorControl={errorControl}
+          message="Could not load issues."
+          onRetry={() => void read.refetch()}
+          reads={[read]}
+          retryRef={retryGoes}
+          retryWhat="issues"
+        />
       ) : null}
       <RefreshFailed drawn={settled} reads={[read]} retryWhat="issues" what="the issues" />
       <DataTable

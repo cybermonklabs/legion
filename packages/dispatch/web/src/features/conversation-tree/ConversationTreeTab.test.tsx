@@ -1499,7 +1499,57 @@ for (const [named, failure, retries] of [
   });
 }
 
+<<<<<<< db616a0bcd0d98aaca3948d8afaca4383c175885
 test("an open question whose answer box could not be read says so where the box stands, with Retry, and Retry draws the box and keeps the focus in the question", async () => {
+=======
+test("a later read of the tree that fails keeps every row and says so in one line with Retry above them; Retry reads the tree and the line leaves", async () => {
+  const given = server();
+  await withTree(given, async ({ client, row, user }) => {
+    const rows = drawnRows();
+    const first = row(R1);
+    expect(
+      document.querySelector("[data-tree-refresh]"),
+      "a line stood before any read failed"
+    ).toBeNull();
+    given.refuseRead = new Error("the tree read failed");
+    await act(async () => {
+      await client.refetchQueries({ queryKey: conversationTreeKey(KEY) });
+    });
+    expect(client.getQueryState(conversationTreeKey(KEY))?.status, "the read did not fail").toBe(
+      "error"
+    );
+    const line = await waitFor(() => {
+      const found = screen
+        .queryByText(TREE_WORDS.refreshFailed)
+        ?.closest<HTMLElement>("[role=alert]");
+      if (found == null) throw new Error("no line says that the tree could not be refreshed");
+      return found;
+    });
+    expect(screen.queryByText(TREE_WORDS.failed)).toBeNull();
+    expect(drawnRows()).toEqual(rows);
+    expect(row(R1)).toBe(first);
+    const nextTo = line.closest("[data-tree-refresh]")?.nextElementSibling;
+    expect(nextTo?.getAttribute("role"), "the line does not stand right above the rows").toBe(
+      "tree"
+    );
+    const reads = given.reads;
+    given.refuseRead = undefined;
+    await user.click(
+      within(line.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+    );
+    await waitFor(() => expect(screen.queryByText(TREE_WORDS.refreshFailed)).toBeNull());
+    expect(given.reads).toBe(reads + 1);
+    expect(
+      document.querySelector("[data-tree-refresh]"),
+      "the line stayed after the read"
+    ).toBeNull();
+    expect(drawnRows()).toEqual(rows);
+    expect(row(R1)).toBe(first);
+  });
+});
+
+test("an open question whose answer box could not be read says so where the box stands, with Retry, and Retry draws the box", async () => {
+>>>>>>> 1e738c0c6c4c3f242c259d56a37a986543453c16
   const given = server();
   given.refuseAsks = true;
   await withTree(given, async ({ row, user }) => {
@@ -1512,6 +1562,7 @@ test("an open question whose answer box could not be read says so where the box 
       return found;
     });
     expect(question.querySelector("[data-tree-answering]")).toBeNull();
+<<<<<<< db616a0bcd0d98aaca3948d8afaca4383c175885
     const retry = within(line).getByRole("button", { name: "Retry" });
     const answer = Promise.withResolvers<void>();
     const stopFixup = emulateChromiumFocusFixup();
@@ -1531,6 +1582,14 @@ test("an open question whose answer box could not be read says so where the box 
       answer.resolve();
       stopFixup();
     }
+=======
+    given.refuseAsks = false;
+    await user.click(
+      within(line.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+    );
+    await waitFor(() => expect(question.querySelector("[data-tree-answering]")).not.toBeNull());
+    expect(within(question).queryByText(TREE_WORDS.answerFailed)).toBeNull();
+>>>>>>> 1e738c0c6c4c3f242c259d56a37a986543453c16
   });
 });
 
@@ -1558,7 +1617,9 @@ test("an open question that came after the questions were read says so where its
       return found;
     });
     given.refuseAsks = false;
-    await user.click(within(line).getByRole("button", { name: "Retry" }));
+    await user.click(
+      within(line.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+    );
     await waitFor(() => expect(question.querySelector("[data-tree-answering]")).not.toBeNull());
     expect(within(question).queryByText(TREE_WORDS.answerFailed)).toBeNull();
   });

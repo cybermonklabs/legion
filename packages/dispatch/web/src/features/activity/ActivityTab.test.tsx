@@ -642,8 +642,12 @@ test("an event arriving while the reader is in the history leaves their row wher
 
 async function withOlderRead(
   use: (tab: {
+<<<<<<< db616a0bcd0d98aaca3948d8afaca4383c175885
     fail: () => Promise<void>;
     getIssueEvents: Mock<typeof api.getIssueEvents>;
+=======
+    fail: (error?: Error) => Promise<void>;
+>>>>>>> 1e738c0c6c4c3f242c259d56a37a986543453c16
     land: (...rows: readonly DispatchEvent[]) => Promise<void>;
     pinOf: (seq: number) => HTMLElement | null;
     queryClient: QueryClient;
@@ -694,8 +698,12 @@ async function withOlderRead(
       expect(loading).toHaveFocus();
     }
     await use({
+<<<<<<< db616a0bcd0d98aaca3948d8afaca4383c175885
       fail: () => act(async () => older.reject(new Error("offline"))),
       getIssueEvents,
+=======
+      fail: (error = new Error("offline")) => act(async () => older.reject(error)),
+>>>>>>> 1e738c0c6c4c3f242c259d56a37a986543453c16
       land: (...rows) => act(async () => older.resolve([...rows])),
       pinOf,
       queryClient,
@@ -769,6 +777,15 @@ test("Load older retains its focus when the older read fails and the control bec
     await fail();
     expect(await screen.findByText("Could not load older activity.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
+  });
+});
+
+test("a page of older events that Dispatch refuses offers no Retry, and Load older hands its focus to the last row", async () => {
+  await withOlderRead(async ({ fail, pinOf }) => {
+    await fail(new ApiError(403, { code: "FORBIDDEN", error: "no" }));
+    expect(await screen.findByText("Could not load older activity.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^(?:Load older|Retry)$/ })).toBeNull();
+    expect(pinOf(1)).toHaveFocus();
   });
 });
 

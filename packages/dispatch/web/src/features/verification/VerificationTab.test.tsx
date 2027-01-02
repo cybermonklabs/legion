@@ -15,7 +15,10 @@ import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { expectWords, pressHeld } from "../../__tests__/held-press";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
+<<<<<<< db616a0bcd0d98aaca3948d8afaca4383c175885
 import { checkHistoryQuery } from "../../api/queries";
+=======
+>>>>>>> 1e738c0c6c4c3f242c259d56a37a986543453c16
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { VerificationTab } from "./VerificationTab";
 
@@ -188,6 +191,7 @@ test("the check reads only its own history when an older server returns all chec
 });
 
 test.each([
+<<<<<<< db616a0bcd0d98aaca3948d8afaca4383c175885
   ["a list that had loaded", 2],
   ["a list whose first read got no answer", 1],
 ] as const)(
@@ -196,6 +200,16 @@ test.each([
     const newest = result();
     const older = result({ created_at: "2026-10-19T10:00:00Z", id: "older-result" });
     const { client, getIssueResults, view } = renderTab(
+=======
+  { offers: false, status: 403 },
+  { offers: true, status: 503 },
+])(
+  "earlier results that Dispatch answers with $status offer Retry: $offers",
+  async ({ offers, status }) => {
+    const newest = result({ observed: "Newest evidence" });
+    const older = result({ id: "older-result", observed: "Older evidence" });
+    const { getIssueResults, view } = renderTab(
+>>>>>>> 1e738c0c6c4c3f242c259d56a37a986543453c16
       verification,
       [{ ...check("c1", [newest]), result_count: 2 }],
       [check("c1", [newest, older])]
@@ -204,6 +218,7 @@ test.each([
       getIssueResults.mockRestore();
       view.unmount();
     };
+<<<<<<< db616a0bcd0d98aaca3948d8afaca4383c175885
     const unread = () => new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
     const user = userEvent.setup();
     const show = await screen.findByRole("button", { name: "Show 1 earlier result" });
@@ -231,6 +246,21 @@ test.each([
     await act(async () => answer.reject(unread()));
     expect(control).not.toHaveAttribute("aria-disabled");
     expectWords(control, { words: "Retry earlier results" });
+=======
+    const user = userEvent.setup();
+    const disclosure = await screen.findByRole("button", { name: "Show 1 earlier result" });
+    getIssueResults.mockRejectedValueOnce(new ApiError(status, { code: "TEST", error: "no" }));
+    await user.click(disclosure);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not load the earlier results."
+    );
+    const retry = screen.queryByRole("button", { name: "Retry earlier results" });
+    expect(retry === null).toBe(!offers);
+    if (retry === null) return;
+    await user.click(retry);
+    expect(await screen.findByText("Older evidence")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+>>>>>>> 1e738c0c6c4c3f242c259d56a37a986543453c16
   }
 );
 
