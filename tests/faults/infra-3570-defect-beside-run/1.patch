@@ -1,5 +1,5 @@
 Product fault 1
-Expect: Dispatch refused the defect report that a's merger sent after the merge of a
+Expect: the work this merger merges is no longer current and passing, so it has no unmerged work to return
 
 diff --git a/packages/envoy/internal/dispatch/api/issues/task_reports.go b/packages/envoy/internal/dispatch/api/issues/task_reports.go
 --- a/packages/envoy/internal/dispatch/api/issues/task_reports.go
