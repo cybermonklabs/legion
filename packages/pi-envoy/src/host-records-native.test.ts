@@ -1560,6 +1560,39 @@ describe("a topic followed before Envoy has given a list", () => {
 });
 
 describe("a move from the relay to the native path", () => {
+  const lost = hostRecord(
+    { sessionId: RECORDED_SESSION, journalId: RECORDED_SESSION },
+    "native-session",
+    { recordLostAt: 1 },
+    1
+  );
+  test.each([
+    { of: "followed nothing", records: [], given: [] },
+    { of: "lost its records", records: [lost], given: "not-known" as const },
+  ])(
+    "the whole list of a session that $of is $given",
+    async ({ of, records, given }) =>
+      await inRow(async () => {
+        const earlier = new ConfirmedJournal([
+          earlierRow("custom", { customType: HOST_RECORD_ENTRY, data: { records } }),
+        ]);
+        earlier.append("message", { message: { role: "user", content: "earlier words" } });
+        const envoy = new StandInEnvoy("legacy");
+        const { host } = await start(of.replaceAll(" ", "-"), envoy, {}, earlier.reopened("all"));
+        await settlement(host, host.relay(1, sessionMail("from the relay")));
+        await until(
+          "the record to hold the relay's position",
+          rowProbe(() => host.journal().rows.some((row) => names(row, '"kind":"relay-position"')))
+        );
+        await envoy.moveToNative();
+        await until(
+          "the session to open its mail",
+          rowProbe(() => envoy.libraries.length > 0)
+        );
+        expect(await envoy.library.options.host.wholeList()).toEqual(given);
+      })()
+  );
+
   const runsAcrossTheMove = [
     { kind: "a side question", mail: { mode: "btw", body: "Which branch is this?" }, reports: 0 },
     {
