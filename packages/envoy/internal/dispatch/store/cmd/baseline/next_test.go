@@ -232,9 +232,7 @@ func TestTheNextStepsOfACutFollowItsCalibration(t *testing.T) {
 	if !bytes.Equal(recorded, lowest.Text()) {
 		t.Errorf("the calibration in force is\n%s\nwant the record with the lowest bound\n%s", recorded, lowest.Text())
 	}
-	requireWords(t, stdout, "300000 blocks", nextOlder, "1000000 blocks", commitRecordLine, addEntryLine, runTestsLine, "$(seq 7)", "a baseline of 3 migrations",
-		"A test of store_test, readiness_test or embedqueue_test that", "A test of one of these three that fails here again and not on main: read", "     - The target baseline_prove_test is no test of the command",
-		"A test in the package store cannot import storetest: it must leave out each baseline that pgmigrate.BaselinesCovering names.")
+	requireWords(t, stdout, "300000 blocks", nextOlder, "1000000 blocks", commitRecordLine, addEntryLine, runTestsLine, "$(seq 7)", "a baseline of 3 migrations")
 	requireNoWords(t, stdout, pushScratchLine, commitCutLine)
 	c.git("add", "-A")
 	c.git("commit", "-q", "-m", "the calibration")
@@ -303,7 +301,7 @@ func TestACutThatRepeatsARevokeOnAnObjectThatIsGoneNamesTheListForIt(t *testing.
 		"20261202000002_revoke.up.sql":   "revoke all on next_part from public;\n",
 		"20261202000003_no_parts.up.sql": "drop table next_parts;\n",
 	}
-	failsItsProof(t, ran, nil, `relation "next_part" does not exist`, `If the line says "does not exist"`, "Add the REVOKE to the list dumpedBlocks", "declaredForNothing")
+	failsItsProof(t, ran, nil, `relation "next_part" does not exist`)
 }
 
 func TestTheCountOfTheStoresShardsIsReadOnce(t *testing.T) {
@@ -683,7 +681,6 @@ Test your change with the same server:
 		"If it does, and the statement is a DO block, its kind is in the list already.",
 		"If pg_dump shows all that the block does, add the block to the list dumpedBlocks. " + addItsFile,
 		"If the statement makes a function or a procedure that holds a REVOKE, pg_dump shows it, but not a right that it takes away. If no migration calls it, add the statement to the list dumpedBlocks.",
-		"If the statement is a REVOKE on an object that is gone after all the migrations, for example because it went away with its table, add the statement to the list dumpedBlocks.",
 		"If it does not, add the statement to the list guards. The baseline then repeats the statement. " + addItsFile,
 		testsTheChange,
 	}

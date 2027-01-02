@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration/calibration"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -126,13 +127,17 @@ func (p *proof) baselines(ctx context.Context) ([]pgmigrate.Migration, error) {
 	if len(baselines) == 0 {
 		return nil, errNothingCompared
 	}
+	remedy := fetchAgain
+	if p.drivers != "" {
+		remedy = fmt.Sprintf("this proof has only the commits that %s names, so run %s from the root of the checkout, which writes that file", pinsPath, calibration.CutCommand)
+	}
 	for _, baseline := range baselines {
-		if err := onMain(ctx, p.repo, baseline.Baseline.From); err != nil {
+		if err := onMain(ctx, p.repo, baseline.Baseline.From, remedy); err != nil {
 			return nil, fmt.Errorf("the source commit of %s: %w", baseline.Name, err)
 		}
 	}
 	newest := baselines[len(baselines)-1]
-	if err := onMain(ctx, p.repo, newest.Baseline.Release); err != nil {
+	if err := onMain(ctx, p.repo, newest.Baseline.Release, remedy); err != nil {
 		return nil, fmt.Errorf("the release of %s: %w", newest.Name, err)
 	}
 	return baselines, nil

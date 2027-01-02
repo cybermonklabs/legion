@@ -136,7 +136,7 @@ Delete no row of a version that the newest baseline names: the next start then r
 The `issues.search` rollback, `20261231101500_issues_search_spec_trigger_off.down.sql`, commits inside its `DO` block, which PostgreSQL refuses inside a transaction: run it with the command its header gives, without `--single-transaction`.
 A run of it that stops keeps what it committed and leaves its version row, so run it again until that row is gone.
 
-**A cold migration of the whole set stays under 40 s.**
+**A cold migration of the whole set stays under `calibration.Limit`.**
 `cmd/coldmigration/calibration/calibration.go` holds that time (`Limit`) and the time at which a new baseline is due (`Mark`).
 `//packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test` counts the shared-buffer blocks that the migration of an empty database hits or reads; it times nothing, and its result is cached on its inputs.
 It fails above the bound, which is the figure of the recorded calibration (`cmd/coldmigration/calibration/calibration.json`) for that time, rounded down to a thousand.

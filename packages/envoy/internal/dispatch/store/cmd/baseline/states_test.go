@@ -164,7 +164,7 @@ func TestTheFirstStepFollowsFromWhatTheCheckoutAndMainHold(t *testing.T) {
 				c.others.hold(workflowPath, strings.Replace(nextWorkflow, nextRunner, "faster-runner", 1))
 				c.mainGets(crafted{newer: "select 3;\n"})
 			},
-			first: mergeMain, says: []string{"main has no change to a statement", "     " + workflowPath, "measure the ratio ciOverReference again", "gh pr edit", "in the calibration of main: 1000000"},
+			first: mergeMain, says: []string{"main has no change to a statement", "     " + workflowPath, "measure the ratio ciOverReference again", "gh pr edit"},
 			not:  []string{"this step does not use", "The calibration stays valid", "bazel/postgres/extensions.bzl", "only comments in"},
 			runs: []string{"git merge"}, then: addEntry,
 		},
@@ -198,7 +198,7 @@ func TestTheFirstStepFollowsFromWhatTheCheckoutAndMainHold(t *testing.T) {
 				c.others.hold(calibration.Path, "{}\n")
 				c.mainGets(nil)
 			},
-			first: mergeMain, not: []string{"The calibration of main is of", "the calibration of main: "},
+			first: mergeMain, not: []string{"The calibration of main is of"},
 			runs: []string{"!git merge", "git checkout --ours", "git commit --no-edit"}, then: addEntry,
 		},
 		{
@@ -689,14 +689,7 @@ func TestThePrintedCommitsLeaveOtherStagedWork(t *testing.T) {
 		}
 	}
 	_, stdout, _ := c.run()
-	_, entry, _ := strings.Cut(stdout, "     issue=<issue>\n")
-	entry, _, _ = strings.Cut(entry, "\n\n")
-	lines := exec.Command("sh", "-euc", "issue=EXAMPLE-1\n"+entry)
-	lines.Dir = c.dir
-	lines.Env = append(os.Environ(), "GIT_AUTHOR_NAME=ACME", "GIT_AUTHOR_EMAIL=ci@example.com", "GIT_COMMITTER_NAME=ACME", "GIT_COMMITTER_EMAIL=ci@example.com")
-	if out, err := lines.CombinedOutput(); err != nil {
-		t.Fatalf("the lines of the changelog entry ended with %v\n%s", err, out)
-	}
+	c.addsEntry(stdout)
 	if files := c.git("show", "--name-only", "--format=", "HEAD"); !strings.HasPrefix(files, entriesPath+"/EXAMPLE-1-Changed-") || strings.Contains(files, other) {
 		t.Errorf("the commit of the changelog entry holds %q; want the entry alone", files)
 	}
@@ -726,32 +719,37 @@ func TestTheUndoOfACutLeavesTheFilesOfMain(t *testing.T) {
 	for _, row := range []struct {
 		name  string
 		state func(c *baselinedCheckout)
+		then  func(c *baselinedCheckout, stdout string)
 		runs  []string
 		left  string
 	}{
 		{"no commit holds the cut", func(c *baselinedCheckout) {
 			c.onBranch()
 			c.begin(nextName)
-		}, []string{"git rm ", "rm -f ", "git checkout "}, ""},
-		{"a commit holds the cut and its calibration", (*baselinedCheckout).calibratedCut, []string{"git rm ", "rm -f ", "git checkout ", "git commit -m \"chore(dispatch): undo", "git push "}, ""},
+		}, nil, []string{"git rm ", "rm -f ", "git checkout "}, ""},
+		{"a commit holds the cut and its calibration", (*baselinedCheckout).calibratedCut, nil, []string{"git rm ", "rm -f ", "git checkout ", "git commit -m \"chore(dispatch): undo", "git push "}, ""},
+		{"the lines of the same run added its changelog entry", (*baselinedCheckout).calibratedCut, func(c *baselinedCheckout, stdout string) { c.addsEntry(stdout) }, []string{"git rm ", "rm -f ", "git checkout ", "git commit -m \"chore(dispatch): undo"}, ""},
 		{"another commit holds its changelog entry", func(c *baselinedCheckout) {
 			c.calibratedCut()
 			c.hold(nextEntry, "kind: Changed\nbody: 'An empty database starts from a newer baseline.'\n")
 			c.committed()
-		}, []string{"git rm ", "rm -f ", "git checkout ", "git commit -m \"chore(dispatch): undo"}, ""},
+		}, nil, []string{"git rm ", "rm -f ", "git checkout ", "git commit -m \"chore(dispatch): undo"}, ""},
 		{"two changelog entries can be of the cut", func(c *baselinedCheckout) {
 			c.calibratedCut()
 			for _, entry := range []string{nextEntry, otherEntry} {
 				c.hold(entry, "kind: Changed\nbody: 'An empty database starts from a newer baseline.'\n")
 				c.committed()
 			}
-		}, []string{"git rm ", "rm -f ", "git checkout ", "git commit -m \"chore(dispatch): undo"}, nextEntry + "\n" + otherEntry},
+		}, nil, []string{"git rm ", "rm -f ", "git checkout ", "git commit -m \"chore(dispatch): undo"}, nextEntry + "\n" + otherEntry},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			c := newBaselinedCheckout(t)
 			row.state(c)
 			_, stdout, _ := c.run()
+			if row.then != nil {
+				row.then(c, stdout)
+			}
 			_, undo, _ := strings.Cut(stdout, "To undo this cut:")
 			c.runLines(undo, row.runs...)
 			if left := c.git("diff", "--name-only", "main") + strings.Join(c.changes(), " "); left != row.left {

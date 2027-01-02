@@ -377,7 +377,7 @@ Test your change with the same server:
 }
 
 func linesThatFind(commits []string) string {
-	return fmt.Sprintf(`These lines also read the files that main no longer holds, from older commits. The first line finds each file that holds a name. Put the name in place of <name>. The answer can hold a baseline too, and no list takes the name of a baseline. The second line shows a file. Put the name of the file, the part after the last slash, in place of <file>:
+	return fmt.Sprintf(`These lines also read the files that main no longer holds, from older commits. The first line finds each file that holds a name. Put only the last part of the name in place of <name>, without its schema, its quotes and its arguments in parentheses. The answer can hold a baseline too, and no list takes the name of a baseline. The second line shows a file. Put the name of the file, the part after the last slash, in place of <file>:
      git grep -l "<name>" %[1]s -- '%[2]s/*.up.sql'
      for commit in %[1]s; do git show "$commit:%[2]s/<file>" 2> /dev/null && break; done`, strings.Join(commits, " "), migrationsPath)
 }

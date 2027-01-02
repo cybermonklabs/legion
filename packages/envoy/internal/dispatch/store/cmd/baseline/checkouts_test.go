@@ -356,6 +356,15 @@ func (r *scratchRepo) runLines(text string, commands ...string) (printed string)
 	return printed
 }
 
+func (r *scratchRepo) addsEntry(text string) {
+	r.t.Helper()
+	_, lines, _ := strings.Cut(text, "     issue=<issue>\n")
+	lines, _, _ = strings.Cut(lines, "\n\n")
+	if out, err := r.shell(r.t.TempDir(), "issue=EXAMPLE-1\n"+lines); err != nil {
+		r.t.Fatalf("the lines of the changelog entry ended with %v\n%s", err, out)
+	}
+}
+
 func (r *scratchRepo) findsFile(printed, held, file, text string) {
 	r.t.Helper()
 	tmp := r.t.TempDir()

@@ -56,11 +56,8 @@ func measure(ctx context.Context, serverURL string) (record calibration.Record, 
 	if err != nil {
 		return record, nil, fmt.Errorf("the embedded set: %w", err)
 	}
-	baseline, ok := pgmigrate.NewestBaseline(set)
-	if !ok {
-		return record, nil, errors.New("the set holds no baseline")
-	}
-	if err := refuseLackingSet(set, baseline); err != nil {
+	baseline, err := baselineToMeasure(set)
+	if err != nil {
 		return record, nil, err
 	}
 	record.Baseline = baseline.Name
@@ -117,14 +114,18 @@ func measure(ctx context.Context, serverURL string) (record calibration.Record, 
 	return record, files[len(files)-tailFiles:], nil
 }
 
-func refuseLackingSet(set []pgmigrate.Migration, baseline pgmigrate.Migration) error {
+func baselineToMeasure(set []pgmigrate.Migration) (pgmigrate.Migration, error) {
+	baseline, ok := pgmigrate.NewestBaseline(set)
+	if !ok {
+		return baseline, errors.New("the set holds no baseline")
+	}
 	gone := pgmigrate.CoveredWithoutFile(set)
 	if len(gone) == 0 {
-		return nil
+		return baseline, nil
 	}
 	covers := baseline.Baseline.Covers
 	first := covers[slices.IndexFunc(covers, func(c pgmigrate.Covered) bool { return c.Version == gone[0] })]
-	return fmt.Errorf("the set lacks %d of the %d files that its newest baseline %s covers, the first of them %s, and a calibration replays each of them: `%s --calibrate` prints the lines that put them on the scratch branch", len(gone), len(covers), baseline.Name, first.Identity.Name, calibration.CutCommand)
+	return baseline, fmt.Errorf("the set lacks %d of the %d files that its newest baseline %s covers, the first of them %s, and a calibration replays each of them: `%s --calibrate` prints the lines that put them on the scratch branch", len(gone), len(covers), baseline.Name, first.Identity.Name, calibration.CutCommand)
 }
 
 func onScratch(ctx context.Context, serverURL string, use func(testdb.Scratch) error) (err error) {

@@ -61,16 +61,26 @@ func TestACalibrationNeedsEachFileThatTheNewestBaselineCovers(t *testing.T) {
 	older := pgmigrate.Migration{Version: 10, Name: "0010_baseline.up.sql", Baseline: &pgmigrate.Baseline{Covers: covered("0001_a.up.sql")}}
 	newest := pgmigrate.Migration{Version: 20, Name: "0020_baseline.up.sql", Baseline: &pgmigrate.Baseline{Covers: covered("0001_a.up.sql", "0002_b.up.sql", "0003_c.up.sql")}}
 	a, b, c := pgmigrate.Migration{Version: 1}, pgmigrate.Migration{Version: 2}, pgmigrate.Migration{Version: 3}
-	if err := refuseLackingSet([]pgmigrate.Migration{a, b, c, older, newest}, newest); err != nil {
-		t.Errorf("a set with each covered file is refused: %v", err)
+	if baseline, err := baselineToMeasure([]pgmigrate.Migration{a, b, c, older, newest}); err != nil || baseline.Name != newest.Name {
+		t.Errorf("a set with each covered file gives the baseline %q, %v; want %s", baseline.Name, err, newest.Name)
 	}
-	err := refuseLackingSet([]pgmigrate.Migration{a, older, newest}, newest)
-	if err == nil {
-		t.Fatal("a set without two covered files is not refused")
-	}
-	for _, word := range []string{"lacks 2 of the 3 files", newest.Name, "the first of them 0002_b.up.sql", calibration.CutCommand + " --calibrate"} {
-		if !strings.Contains(err.Error(), word) {
-			t.Errorf("the refusal %q does not hold %q", err, word)
+	for _, row := range []struct {
+		name string
+		set  []pgmigrate.Migration
+		says []string
+	}{
+		{"without two covered files", []pgmigrate.Migration{a, older, newest}, []string{"lacks 2 of the 3 files", newest.Name, "the first of them 0002_b.up.sql", calibration.CutCommand + " --calibrate"}},
+		{"with no baseline", []pgmigrate.Migration{a, b, c}, []string{"no baseline"}},
+	} {
+		baseline, err := baselineToMeasure(row.set)
+		if err == nil {
+			t.Errorf("a set %s gives the baseline %q; want a refusal", row.name, baseline.Name)
+			continue
+		}
+		for _, word := range row.says {
+			if !strings.Contains(err.Error(), word) {
+				t.Errorf("the refusal of a set %s is %q, and it does not hold %q", row.name, err, word)
+			}
 		}
 	}
 }

@@ -16,7 +16,7 @@ import (
 const recordedQuery = "COPY (SELECT version, name, checksum, applied_checksum FROM schema_migrations ORDER BY version) TO STDOUT"
 
 const (
-	notPrivate  = "so do not name a private server, a login or a private storage bucket"
+	notPrivate  = "so do not name a private server, a login or a private storage bucket (the releases and the commits of this repository are public)"
 	newBranch   = `git switch --create "next-baseline-$(date -u +%Y%m%d%H%M%S)"`
 	needsBranch = `The checkout is not on a branch for the pull request, and the steps use the name of that branch. If you made the branch before, go to it with git switch. If not, make it now:
      ` + newBranch
@@ -229,7 +229,9 @@ func (c *nextCut) needs(main *trunk, needs []string) int {
 		about = fmt.Sprintf(`
 The newest baseline of main is %s. It covers %d files. This list begins a new cut.
 If you came to finish the cut that made this baseline, that cut is on main, and nothing is left to do.
-If an earlier session started another cut, go to the branch that holds it. Then run this command again.
+If an earlier session started another cut, go to the branch that holds it. Then run this command again. These lines list the branches with the name of a cut:
+     git ls-remote origin 'refs/heads/next-baseline-*'
+     git branch --list 'next-baseline-*'
 `, main.newest.Name, len(main.newest.Baseline.Covers))
 	}
 	if main == nil || main.unfinished == "" {
@@ -316,21 +318,23 @@ The baseline that failed is %s
 }
 
 func undoOf(name, base string, entries []string) string {
-	added, which := migrationsPath+"/"+name, ""
+	file, entry, which := migrationsPath+"/"+name, "", ""
 	switch {
+	case len(entries) == 0:
+		entry = " $(git log --format= --name-only --diff-filter=A --grep '" + entryOf + name + "' " + base + "..HEAD)"
 	case len(entries) == 1:
-		added += " " + quoted(entries[0])[0]
+		entry = " " + quoted(entries[0])[0]
 	case len(entries) > 1:
 		which = "\n   More than one changelog entry of the branch tells of a new baseline. Delete the one of this cut too, and commit that: " + strings.Join(entries, ", ") + "."
 	}
 	return fmt.Sprintf(`   These lines delete the new baseline. If you want to read it later to find a cause, first commit it or copy it to another place.%[6]s
-     git rm --quiet --force --ignore-unmatch %[1]s
+     git rm --quiet --force --ignore-unmatch %[1]s%[7]s
      rm -f %[1]s
      git checkout %[2]s -- %[3]s %[4]s
    If a commit holds the cut, commit the undo too:
-     git commit -m "chore(dispatch): undo the cut of %[5]s" -- %[1]s %[3]s %[4]s
+     git commit -m "chore(dispatch): undo the cut of %[5]s" -- %[1]s%[7]s %[3]s %[4]s
    If the branch is on origin, push the undo. Then keep the draft pull request for the next cut, or close it:
-     git push origin HEAD`, added, base, pinsPath, calibration.Path, name, which)
+     git push origin HEAD`, file, base, pinsPath, calibration.Path, name, which, entry)
 }
 
 var mergeText = steps(`
@@ -354,7 +358,7 @@ func mergeSteps(conflict bool, again string) string {
 const commitTheCut = `{{if .baselineCommitted}}Commit the pins of the baselines, and each other file that you changed for this cut:
      git add {{.directory}}{{.also}}
      git commit -m "chore(dispatch): the pins and the command of {{.name}}" -- {{.directory}}{{.also}}
-{{- else}}Commit the new files, and each other file that you changed for this cut. The message takes the text that you wrote about the reads. If its file is absent, write it first: how you found each deployed database, when you read it, and each line of the cut that is for its reviewer. The commit is public, ` + notPrivate + `:
+{{- else}}Commit the new files, and each other file that you changed for this cut. The message takes the text that you wrote about the reads. If its file is absent, write it first: how you found each deployed database, when you read it, and each line of the cut with the words "for the reviewer of the cut", if it printed one. The commit is public, ` + notPrivate + `:
      git add {{.migrations}}/{{.name}} {{.directory}}{{.also}}
      reads=$(cat {{.reads}}) &&
        git commit -m "feat(dispatch): an empty database starts from a baseline of {{.files}} migrations" -m "$reads" -- {{.migrations}}/{{.name}} {{.directory}}{{.also}}
@@ -422,7 +426,7 @@ After the commit of step 1, nothing uses the PostgreSQL server or the files of t
 
 3. Read the state and the conclusion of the run:
      gh run list --branch {{.scratch}}
-   The three jobs take 7 to 12 minutes. If the answer is empty, the run did not start yet. If the run is not "completed", it continues. In both cases, read it again later. You can also stop here. This command prints these steps again:
+   The three jobs take 7 to 12 minutes. If the answer is empty, the run did not start yet. If the run is not "completed", it continues. In both cases, read it again later. If the checkout got a commit after step 2, the answer stays empty: do step 2 again. You can also stop here. This command prints these steps again:
      {{.again}}
    When the run is "completed" with the conclusion "success", go to step 4.
    When it is "completed" with another conclusion, a job made no record. Find the cause:
@@ -527,7 +531,7 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
 {{- end}}
 
 {{if .committed}}1. This step is done. A commit holds the calibration and the pins of the baselines.
-{{- else}}1. Commit the calibration and the pins of the baselines, with each change that you made to the command for this cut:
+{{- else}}1. Commit the calibration and the pins of the baselines, with each change that you made to the command for this cut. If only {{.record}} changed, nothing is missing, because an earlier commit holds the pins:
      git add {{.migrations}}/{{.name}} {{.directory}} {{.record}}
      git commit -m "test(dispatch): the calibration and the pins of {{.name}}" -- {{.migrations}}/{{.name}} {{.directory}} {{.record}}
 {{- end}}
@@ -575,17 +579,28 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
 
 4. Open the pull request as a draft. First see if it is open:
      gh pr list --head "$(git branch --show-current)"
-   If the answer holds a pull request, read its title and its body. Correct each point that is of an older cut, and add each point of the list below that the body does not give. Put the key of your issue in place of <issue>, and the name of the file with the new body in place of <body>. Then go to step 5:
+   If the answer holds a pull request, read its title and its body. Correct each point that is of an older cut, and add each point of the list below that the body does not give. Put the key of your issue in place of <issue>, and the name of the file with the new body in place of <body>:
      gh pr view --json title,body --jq '.title, .body'
      gh pr edit --title "feat(dispatch): an empty database starts from a baseline of {{.files}} migrations (<issue>)" --body-file <body>
-   If it holds none, write the body in a file. The pull request is public, ` + notPrivate + `. The body must give:
+   Then go to step 5.
+   If the answer holds none, write the body in a file. The pull request is public, ` + notPrivate + `. The body must give:
      - each database, how you found it, and when you read it. The commit of the cut gives them:
          git log -1 --diff-filter=A --format=%b -- {{.migrations}}/{{.name}}
      - the source commit: {{.from}}
      - the calibration: {{.job}}
-     - the count of blocks of a cold migration before the cut. The same commit gives it if a failed coldmigration_test started the cut{{with .older}}. If it does not, give the count in the calibration of main: {{.blocks}}{{end}}
+     - the count of blocks of a cold migration before the cut. The same commit gives it if a failed coldmigration_test started the cut. If it does not, run that test at the commit of main from which the cut started. Its log gives the count: "hit or read <count> blocks on an empty database"
+         before=$(git merge-base "$(git log -1 --diff-filter=A --format=%H -- {{.migrations}}/{{.name}})" refs/remotes/origin/main)
+         atmain=$(mktemp -d) &&
+           git worktree add --detach "$atmain" "$before" &&
+           (cd "$atmain" && bazel test --test_output=all {{.cold}})
+         git worktree remove --force "$atmain"
+       In a Legion pod, use these lines in place of the last two commands:
+         log=$(mktemp)
+         "$LEGION_REMOTE_TEST" --ref "$before" --bazel {{.cold}} --out "$log"
+         gcloud storage cat "$(grep -ao 'gs://[^ ,]*/artifacts.tar.gz' "$log" | tail -1)" |
+           tar -xzO --wildcards '*/test.log' | grep -ao 'cold migration: .* blocks on an empty database'
      - the count of blocks after the cut: {{.blocks}}
-     - each line of the cut that is for its reviewer. The same commit gives them. The reviewer reads in the file that the line names if the function is gone, or if the file takes the same right from its new form
+     - each line of the cut with the words "for the reviewer of the cut", if it printed one. The same commit gives them. The reviewer reads in the file that the line names if the function is gone, or if the file takes the same right from its new form
 {{- if or .statements .calibratedOn}}
      - your decision on each file that step 2 names, and its reason
 {{- end}}
@@ -676,8 +691,8 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
              { echo "The tests of the new baseline need a decision at $(git rev-parse HEAD). For each test below: is the test wrong, or the baseline?"; cat <message>; } | gh pr comment --body-file -
      - A target of these three that fails and names no failed test must pass when it runs again.
      - Each other target must pass at this commit, in the first run or in the second. If it fails on main too, correct the cause on main first. This does not hold for coldmigration_test: it fails on main above the bound, and the cut must repair that.
-     - If another target fails here again and not on main, the cut is the cause. If the failed test is about the pins, the calibration or the command, correct that file. In each other case, the baseline is wrong: undo the cut, correct the cause, and make a new cut.
-     - The target baseline_prove_test is no test of the command: it proves the new baseline again. If it fails here again, do not edit the command. If its message says that the upgrade differs, and a migration of main after the cut is the cause, correct that migration on main first. In each other case, the baseline is wrong.
+     - If another target fails here again and not on main, the cut is the cause. If the failed test is about the pins or the calibration, do not edit their files by hand. For the pins, run this command again, which writes them. For the calibration, run it with --calibrate, and do the steps that it prints. If the failed test is about the command, correct its code. In each other case, the baseline is wrong: undo the cut, correct the cause, and make a new cut.
+     - The target baseline_prove_test is no test of the command: it proves the new baseline again. If it fails here again, do not edit the command. If its message names {{.pins}}, the pins are old: write them again, as the line above says. If its message says that the upgrade differs, and a migration of main after the cut is the cause, correct that migration on main first. In each other case, the baseline is wrong.
    When the baseline is wrong, write that on the pull request before you undo the cut, so that a later session does not run the tests again. Put the cause in place of <cause>:
      gh pr comment --body "The tests of the new baseline found it wrong at $(git rev-parse HEAD): <cause>"
    After a correction, commit it and push the branch. Then run all tests of this step again.
@@ -687,20 +702,26 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
 6. Push the branch, and mark the pull request ready for review:
      git push origin HEAD
      gh pr ready
+   CI runs no test on a draft, so its tests start now. When CI has ended, read its result:
+     gh pr checks
+   If CI fails in a test that step 5 did not run, use the lines of step 5 for a test of store_test.
 
 To undo this cut:
 {{.undo}}
 {{- end}}
 `)
 
-const storeTest = "//packages/envoy/internal/dispatch/store:store_test"
+const (
+	storeTest = "//packages/envoy/internal/dispatch/store:store_test"
+	coldTest  = "//packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test"
+)
 
 const minutesOfTheTests = 35
 
 var testsOfACut = []string{
 	"//packages/envoy:edited_migrations",
 	"//packages/envoy/internal/dispatch/store/cmd/baseline:baseline_prove_test",
-	"//packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test",
+	coldTest,
 	"//packages/envoy/cmd/dispatch:dispatch_previous_schema_test",
 	"//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_documents_test",
 	"//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",
@@ -733,6 +754,7 @@ func lastSteps(baseline pgmigrate.Migration, record calibration.Record, done pro
 		"statements":   covered.statements,
 		"comments":     covered.comments,
 		"tests":        testsOfACut,
+		"cold":         coldTest,
 		"shard":        storeTest + "_shard_",
 		"shards":       shards,
 		"minutes":      minutesOfTheTests,

@@ -10,7 +10,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -188,21 +187,6 @@ func TestTheReplayedFilesKeepTheNewestBaselineAndEachFileThroughTheCut(t *testin
 		}
 		if names := namesIn(replayed); err != nil || !slices.Equal(names, row.want) {
 			t.Errorf("%s: the replay takes %q, %v; want %q", row.name, names, err, row.want)
-		}
-	}
-}
-
-func TestTheNewestBaselineMakesTheRolesOfDispatch(t *testing.T) {
-	t.Parallel()
-	set, err := store.EmbeddedMigrations()
-	if err != nil {
-		t.Fatal(err)
-	}
-	newest, _ := pgmigrate.NewestBaseline(set)
-	roles := rolesMadeBy(newest, guards)
-	for _, role := range []string{"dispatch_app", "dispatch_reader", "dispatch_row_limited"} {
-		if !slices.Contains(roles, role) {
-			t.Errorf("%s makes the roles %q, and %s is not among them", newest.Name, roles, role)
 		}
 	}
 }

@@ -54,8 +54,17 @@ func TestTheProveRefusesItsInputs(t *testing.T) {
 	}
 	baseline := pgmigrate.Baseline{From: side, Release: onMain, Covers: []pgmigrate.Covered{pgmigrate.CoveredRecord(loaded[0])}}.Header() +
 		"create table a (id integer primary key);\n"
-	if code, out := prove(t, set.with(crafted{"0002_baseline.up.sql": baseline})); code != exitNoAnswer || !strings.Contains(out, side) || !strings.Contains(out, fetchOfMain) {
+	withSide := set.with(crafted{"0002_baseline.up.sql": baseline})
+	if code, out := prove(t, withSide); code != exitNoAnswer || !strings.Contains(out, side) || !strings.Contains(out, fetchOfMain) {
 		t.Errorf("a proof of a baseline cut from a side branch exited %d; want %d, naming %s and %s", code, exitNoAnswer, side, fetchOfMain)
+	}
+	head, err := craftedHead(t, withSide)()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ofThePins := &proof{repo: repo.dir, head: head, drivers: t.TempDir()}
+	if _, err := ofThePins.baselines(context.Background()); err == nil || !strings.Contains(err.Error(), side) || !strings.Contains(err.Error(), pinsPath) || strings.Contains(err.Error(), fetchOfMain) {
+		t.Errorf("a proof over the history of the pins, which lacks %s, ends with %v; want the file %s, and no fetch of main", side, err, pinsPath)
 	}
 }
 

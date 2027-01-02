@@ -231,7 +231,7 @@ func commitOfMain(ctx context.Context, repo, what, commit string) (string, error
 	if err != nil {
 		return "", err
 	}
-	if err := onMain(ctx, repo, resolved); err != nil {
+	if err := onMain(ctx, repo, resolved, fetchAgain); err != nil {
 		return "", fmt.Errorf("%s: %w", what, err)
 	}
 	return resolved, nil
