@@ -25,6 +25,8 @@ type searchBM25Read struct {
 	path              string
 }
 
+type searchPick func(ctx context.Context, tx pgx.Tx, dropped searchDropped) (searchBM25Read, error)
+
 func searchBM25CountArguments(parameters SearchParameters, engine searchEngine) []any {
 	return append(searchBM25FilterArguments(parameters, engine), refs.VisibilityArg(parameters.Who), access.VisibilityArgument(parameters.Viewer))
 }
@@ -76,15 +78,21 @@ func readBM25By(ctx context.Context, tx pgx.Tx, parameters SearchParameters, dea
 		}
 		reset = searchKeywordListFirstBatchReset + "; " + reset
 	}
-	read, ran, err := readBM25As(ctx, tx, parameters, engine, deadline)
+	read, again, err := readBM25As(ctx, tx, parameters, engine, deadline)
+	if err == nil {
+		read, err = keepCallerCandidates(ctx, tx, parameters, read, again, deadline)
+	}
 	if err != nil {
 		return read, err
 	}
-	if broadened, ok := engine.broadened(); ok && ran && len(read.ids) == 0 {
+	if broadened, ok := engine.broadened(); ok && again != nil && len(read.ids) == 0 {
 		if err := setSearchRemainingBound(ctx, tx, parameters, deadline, 0); err != nil {
 			return searchBM25Read{path: read.path}, err
 		}
-		wider, _, err := readBM25As(ctx, tx, parameters, broadened, deadline)
+		wider, again, err := readBM25As(ctx, tx, parameters, broadened, deadline)
+		if err == nil {
+			wider, err = keepCallerCandidates(ctx, tx, parameters, wider, again, deadline)
+		}
 		if err != nil {
 			return searchBM25Read{path: cmp.Or(wider.path, read.path)}, err
 		}
@@ -100,33 +108,40 @@ func readBM25By(ctx context.Context, tx pgx.Tx, parameters SearchParameters, dea
 	return read, nil
 }
 
-func readBM25As(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine, deadline time.Time) (read searchBM25Read, ran bool, err error) {
+func readBM25As(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine, deadline time.Time) (read searchBM25Read, again searchPick, err error) {
 	matched, err := countAuthorFirst(ctx, tx, parameters, engine, deadline)
 	if err != nil {
-		return searchBM25Read{}, false, err
+		return searchBM25Read{}, nil, err
 	}
 	ranked, statement, names, err := parameters.candidateRead(ctx, tx, engine, matched, deadline)
 	if err != nil {
-		return searchBM25Read{}, false, err
+		return searchBM25Read{}, nil, err
 	}
 	read = searchBM25Read{engine: engine, path: parameters.readPathName(ranked), matched: matched}
 	if statement == "" {
-		return read, false, nil
+		return read, nil, nil
 	}
 	if parameters.lists == SearchOneKeywordList {
-		read, err = readKeywordList(ctx, tx, parameters, read, ranked, statement, names, deadline)
-		return read, true, err
+		return readKeywordList(ctx, tx, parameters, read, ranked, statement, names, deadline)
 	}
-	rows, err := tx.Query(ctx, statement, searchBM25ReadArguments(parameters, engine, names)...)
-	if err != nil {
-		return searchBM25Read{path: read.path}, true, err
+	arguments, path := searchBM25ReadArguments(parameters, engine, names), read.path
+	pick := func(ctx context.Context, tx pgx.Tx, statement string, arguments []any) (searchBM25Read, error) {
+		rows, err := tx.Query(ctx, statement, arguments...)
+		if err != nil {
+			return searchBM25Read{path: path}, err
+		}
+		answered, err := scanBM25Read(rows, engine)
+		if err != nil {
+			return searchBM25Read{path: path}, err
+		}
+		answered.path, answered.matched = path, matched
+		return answered, nil
 	}
-	answered, err := scanBM25Read(rows, engine)
-	if err != nil {
-		return searchBM25Read{path: read.path}, true, err
+	again = func(ctx context.Context, tx pgx.Tx, dropped searchDropped) (searchBM25Read, error) {
+		return pick(ctx, tx, parameters.bm25ReadWithout(ranked, len(arguments)), dropped.after(arguments))
 	}
-	answered.path, answered.matched = read.path, matched
-	return answered, true, nil
+	read, err = pick(ctx, tx, statement, arguments)
+	return read, again, err
 }
 
 func (p SearchParameters) candidateRead(ctx context.Context, tx pgx.Tx, engine searchEngine, matched *int64, deadline time.Time) (path searchBM25Path, read string, names bool, err error) {
@@ -144,7 +159,7 @@ func (p SearchParameters) candidateRead(ctx context.Context, tx pgx.Tx, engine s
 
 func (p SearchParameters) bm25Read(path searchBM25Path, parts SearchQueryParts) (read string, names bool) {
 	if p.lists == SearchOneKeywordList && (parts != SearchWordsAlone || p.listDepths != nil || p.liveMean) {
-		return p.keywordListRead(path, p.keywordListDepths(), parts)
+		return p.keywordListRead(path, p.keywordListDepths(), parts, 0)
 	}
 	statements := p.statements()
 	read = statements.bm25Read[path]
@@ -157,6 +172,15 @@ func (p SearchParameters) bm25Read(path searchBM25Path, parts SearchQueryParts) 
 		read = statements.bm25ReadUntil[path]
 	}
 	return read, statements.bm25ReadNames[path]
+}
+
+func (p SearchParameters) bm25ReadWithout(path searchBM25Path, without int) string {
+	if p.builtin {
+		read, _ := searchBuiltinReadSQL(p.projectScope(), p.conditionWindow(), p.Kinds.candidateKinds(), p.missingIndexes, without)
+		return read
+	}
+	read, _ := searchBM25ReadSQL(p.projectScope(), p.conditionWindow(), p.Kinds.candidateKinds(), p.missingIndexes, path, searchBM25ProductionDepths, without)
+	return read
 }
 
 func searchBM25PathFor(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine, matched *int64, deadline time.Time) (searchBM25Path, error) {

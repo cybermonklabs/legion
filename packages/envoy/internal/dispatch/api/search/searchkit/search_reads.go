@@ -26,7 +26,11 @@ type searchReads struct {
 	clock    clock.Clock
 }
 
-func (s *Server) SearchReads(parameters SearchParameters) searchReads {
+func (s *Server) SearchReads(ctx context.Context, parameters SearchParameters) searchReads {
+	return searchReads{pool: s.StoreOf(ctx).Pool, deadline: parameters.Deadline, clock: parameters.boundClock()}
+}
+
+func (s *Server) serverSearchReads(parameters SearchParameters) searchReads {
 	return searchReads{pool: s.Deps.Store.Pool, deadline: parameters.Deadline, clock: parameters.boundClock()}
 }
 

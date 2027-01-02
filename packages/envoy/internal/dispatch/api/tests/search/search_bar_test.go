@@ -573,7 +573,7 @@ func TestSearchHitOfAPostDeletedSinceCarriesItsDeleteMark(t *testing.T) {
 		}
 	}
 	marks := searchkit.SearchParameters{Viewer: apitest.EveryProjectViewer}
-	if err := searchkit.ServerReadAfterPageForTest(served.Server, core.WithHeldViewerForTest(context.Background(), apitest.EveryProjectViewer), searchkit.SearchReadsAfterPageForTest(searchkit.Of(served.Server).SearchReads(marks)), marks, page.Results); err != nil {
+	if err := searchkit.ServerReadAfterPageForTest(served.Server, core.WithHeldViewerForTest(context.Background(), apitest.EveryProjectViewer), searchkit.SearchReadsAfterPageForTest(searchkit.Of(served.Server).SearchReads(context.Background(), marks)), marks, page.Results); err != nil {
 		t.Fatalf("stamp the page answered before the delete: %v", err)
 	}
 	for _, want := range []struct {

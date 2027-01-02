@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The search routes (`GET /api/v1/search`, `GET /api/v1/search/results`, `GET /api/v2/search-results`, `POST /api/v2/projects/{key}/related-searches` and `POST /api/v1/projects/{key}/related`) read what they read for their caller on the request pool, so the row policies hold those reads.
+time: 2027-01-02T09:32:31Z
+custom:
+  Issue: INFRA-8556

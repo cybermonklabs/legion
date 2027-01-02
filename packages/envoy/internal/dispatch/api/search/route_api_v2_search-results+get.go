@@ -12,7 +12,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/search-results", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight:       routing.SightFiltered,
+		Sight: routing.SightFiltered, OnRequestPool: true,
 		Read:        s.DeclaredRead("GET /api/v1/search/results"),
 		Description: searchResultsV2Description,
 		Handler:     (&Server{Server: s}).searchResultsV2,

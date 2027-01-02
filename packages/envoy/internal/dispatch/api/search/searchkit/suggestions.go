@@ -453,9 +453,9 @@ func (s *Server) ResolveSuggestionProject(ctx context.Context, source Suggestion
 	var err error
 	switch {
 	case source.IssueKey != "":
-		project, err = issues.ProjectOf(ctx, s.Deps.Store.Pool, source.IssueKey)
+		project, err = issues.ProjectOf(ctx, s.StoreOf(ctx).Pool, source.IssueKey)
 	case source.ArtifactID != "":
-		err = s.Deps.Store.Pool.QueryRow(ctx, `select coalesce(project_key, '') from artifacts where id = $1`, source.ArtifactID).Scan(&project)
+		err = s.StoreOf(ctx).Pool.QueryRow(ctx, `select coalesce(project_key, '') from artifacts where id = $1`, source.ArtifactID).Scan(&project)
 	}
 	return project, err
 }

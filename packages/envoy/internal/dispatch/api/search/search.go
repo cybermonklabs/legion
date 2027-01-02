@@ -230,7 +230,7 @@ func (s *Server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 	if err != nil {
 		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, span, err)
 	}
-	reads := searchkit.Of(s.Server).SearchReads(parameters)
+	reads := searchkit.Of(s.Server).SearchReads(ctx, parameters)
 	engine, err := searchkit.Of(s.Server).ReadSearchEngineOf(asof.WithoutCut(ctx), reads, parameters)
 	if searchQueryTooComplex(err) {
 		return displaymodel.SearchResponse{}, core.Errorf(apicode.InvalidQuery,
