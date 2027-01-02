@@ -201,6 +201,9 @@ func (in *sightInside) pastUnseenParents(timeline map[string]any) map[string]any
 		})
 	}
 	past["child_issues"] = children
+	if slices.ContainsFunc(sightListed(timeline, "child_issues"), func(child any) bool { return slices.Contains(cut, sightText(child, "key")) }) {
+		delete(past, "folded_outside_writes")
+	}
 	past["tasks"] = slices.DeleteFunc(sightListed(timeline, "tasks"), func(task any) bool { return slices.Contains(cut, sightText(task, "issue_key")) })
 	return past
 }
@@ -342,6 +345,10 @@ func TestAReaderOfHiddenLacksOnlyWhatIsSomebodyElses(t *testing.T) {
 		return `{"key":"HIDDEN-2","timeline":{"child_issues":[` + children + `],"tasks":[` + tasks + `]}}`
 	}
 	child := func(key, parent string) string { return `{"key":"` + key + `","parent":"` + parent + `"}` }
+	folded := func(children, writes string) string {
+		return `{"key":"HIDDEN-2","timeline":{"child_issues":[` + children + `],"folded_outside_writes":[` + writes + `]}}`
+	}
+	const joined = `{"session_id":"` + others + `","from":"now","to":"now"}`
 	task := func(issue string) string { return `{"key":"build","issue_key":"` + issue + `","label":"planted"}` }
 	works := func(agent, reasons, legion string) string {
 		return `{"kind":"session","session_id":"` + agent + `","reasons":[` + reasons + `],"legion":` + legion + `}`
@@ -403,6 +410,10 @@ func TestAReaderOfHiddenLacksOnlyWhatIsSomebodyElses(t *testing.T) {
 		{"the title of the reader's agent", "/api/v2/issues/HIDDEN-1/collaborators", page(titled(own, `"planted"`)), guest, 200, page(titled(own, `null`)), []string{"planted"}},
 		{"the title of somebody else's agent that wrote to an issue", "/api/v2/issues/HIDDEN-2", wrote(others, `"planted"`), guest, 200, wrote(others, `null`), nil},
 		{"the title of the reader's agent that wrote to an issue", "/api/v2/issues/HIDDEN-2", wrote(own, `"planted"`), guest, 200, wrote(own, `null`), []string{"planted"}},
+		{"the joined writes to children of which one is of SEEN", "/api/v2/issues/HIDDEN-2",
+			folded(child("HIDDEN-1", "HIDDEN-2")+","+child("SEEN-1", "HIDDEN-2"), joined), guest, 200, folded(child("HIDDEN-1", "HIDDEN-2"), ``), nil},
+		{"the joined writes to children of HIDDEN alone", "/api/v2/issues/HIDDEN-2",
+			folded(child("HIDDEN-1", "HIDDEN-2"), joined), guest, 200, folded(child("HIDDEN-1", "HIDDEN-2"), ``), []string{others, "session_id " + others}},
 		{"somebody else's agent that only holds a role", "/api/v2/issues/HIDDEN-1/collaborators", page(works(others, ``, role)), guest, 200, page(), nil},
 		{"somebody else's agent that holds a role and has posted", "/api/v2/issues/HIDDEN-1/collaborators", page(works(others, `"posted"`, role)), guest, 200, page(),
 			[]string{others, "session_id " + others}},
