@@ -12,6 +12,7 @@ import (
 
 type RecordedUnsubscribeRequest struct {
 	ID          int64
+	Owner       Owner
 	SessionID   string
 	Topics      []string
 	RequestedAt time.Time
@@ -21,7 +22,7 @@ type RecordedUnsubscribeRequest struct {
 func UnsubscribeRequests(ctx context.Context, q Queryer, column string, value any) ([]RecordedUnsubscribeRequest, error) {
 	rows, err := q.Query(ctx, `
 		with subscription as (
-			select id, type, payload, created_at,
+			select id, issue_key, artifact_id, type, payload, created_at,
 				type = 'subscription.removed'
 					and payload -> 'reported' is not distinct from 'true'::jsonb as is_report,
 				type = 'subscription.remove_requested'
@@ -30,7 +31,7 @@ func UnsubscribeRequests(ctx context.Context, q Queryer, column string, value an
 			where `+column+` = $1
 			  and type in ('subscription.removed', 'subscription.remove_requested')
 		)
-		select request.id, request.payload ->> 'session_id', request.payload -> 'topics', request.created_at,
+		select request.id, request.issue_key, request.artifact_id::text, request.payload ->> 'session_id', request.payload -> 'topics', request.created_at,
 			not exists (
 				select 1 from subscription answer
 				where answer.type = 'subscription.removed'
@@ -46,7 +47,7 @@ func UnsubscribeRequests(ctx context.Context, q Queryer, column string, value an
 	}
 	requests, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (RecordedUnsubscribeRequest, error) {
 		var request RecordedUnsubscribeRequest
-		err := row.Scan(&request.ID, &request.SessionID, &request.Topics, &request.RequestedAt, &request.Open)
+		err := row.Scan(&request.ID, &request.Owner.IssueKey, &request.Owner.ArtifactID, &request.SessionID, &request.Topics, &request.RequestedAt, &request.Open)
 		return request, err
 	})
 	if err != nil {

@@ -293,8 +293,7 @@ func loadLookups(ctx context.Context, db store.Queryer, relaying *relayingIntent
 // each once. Every other id is recorded in failed under kind, with the error format names it by -
 // except a thread's, which commentRecipients and threadLeaves both read: one that is no uuid names
 // no thread, so it reaches no session and nobody left it, and it is neither read nor failed (both
-// answer it no session and no error, and the event holds nothing back). format is unused for those
-// two kinds.
+// answer it no session and no error). format is unused for those two kinds.
 func validIDs(set map[string]struct{}, kind, format string, failed map[string]error) []string {
 	canonical := map[string]struct{}{}
 	for id := range set {

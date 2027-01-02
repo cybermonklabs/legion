@@ -2,7 +2,7 @@ package core
 
 import (
 	"cmp"
-
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,15 +15,33 @@ import (
 )
 
 func (s *Server) RequireSeenIssue(w http.ResponseWriter, r *http.Request, key string) (string, bool) {
-	caller, _, ok := s.AdmittedCaller(w, r)
-	if !ok {
-		return "", false
+	project, err := s.SeenIssueProject(r.Context(), key)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 	}
-	project, ok := s.SubscriberIssueProject(w, r, key)
+	return project, err == nil
+}
+
+// SeenIssueProject reads the project of an issue that the request's caller may read. Each other issue is not found.
+func (s *Server) SeenIssueProject(ctx context.Context, key string) (string, error) {
+	caller, _, ok := AdmittedCallerIn(ctx)
 	if !ok {
-		return "", false
+		return "", ErrNoAdmittedCaller
 	}
-	return project, s.requireSeenProject(w, r, caller, project, Errorf(apicode.IssueNotFound, "no issue %s", key))
+	project, err := s.issueProjectOf(ctx, key)
+	if err != nil {
+		return "", err
+	}
+	if project != "" {
+		viewer, err := s.ViewerAt(ctx, caller)
+		if err != nil {
+			return "", err
+		}
+		if viewer.Reads(project) {
+			return project, nil
+		}
+	}
+	return "", Errorf(apicode.IssueNotFound, "no issue %s", key)
 }
 
 type SeenIssueKey struct{}
@@ -33,40 +51,39 @@ type SeenIssueRow struct {
 }
 
 func (s *Server) SubscriberIssueProject(w http.ResponseWriter, r *http.Request, key string) (string, bool) {
-	project, _, err := IssueProject(r.Context(), s.Deps.Store.Pool, key)
+	project, err := s.issueProjectOf(r.Context(), key)
 	if err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("read the issue's project: %w", err))
-		return "", false
+		s.WriteHandlerError(w, r, err)
 	}
-	return project, true
+	return project, err == nil
+}
+
+func (s *Server) issueProjectOf(ctx context.Context, key string) (string, error) {
+	project, _, err := IssueProject(ctx, s.StoreOf(ctx).Pool, key)
+	if err != nil {
+		return "", fmt.Errorf("read the issue's project: %w", err)
+	}
+	return project, nil
 }
 
 func (s *Server) PathDocument(w http.ResponseWriter, r *http.Request) (model.Artifact, bool) {
-	artifact, err := LoadArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
+	artifact, err := s.StandingDocument(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return model.Artifact{}, false
 	}
-	if refusal := ArtifactDeletedError(artifact); refusal != nil {
-		s.WriteHandlerError(w, r, refusal)
-		return model.Artifact{}, false
-	}
-	return artifact, true
+	return artifact, err == nil
 }
 
-func (s *Server) requireSeenProject(w http.ResponseWriter, r *http.Request, caller model.Actor, project string, missing error) bool {
-	if project != "" {
-		viewer, err := s.ViewerAt(r.Context(), caller)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return false
-		}
-		if viewer.Reads(project) {
-			return true
-		}
+// StandingDocument reads the document id, and refuses one that is deleted.
+func (s *Server) StandingDocument(ctx context.Context, id string) (model.Artifact, error) {
+	artifact, err := LoadArtifactRowByID(ctx, s.StoreOf(ctx).Pool, id)
+	if err != nil {
+		return model.Artifact{}, err
 	}
-	s.WriteHandlerError(w, r, missing)
-	return false
+	if refusal := ArtifactDeletedError(artifact); refusal != nil {
+		return model.Artifact{}, refusal
+	}
+	return artifact, nil
 }
 
 func SubscriptionOwnerColumn(own Owner) (column string, value any, err error) {

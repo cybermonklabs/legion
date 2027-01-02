@@ -362,12 +362,13 @@ func refuseRemovalOfAnotherSession(_ *Server, w http.ResponseWriter, r *http.Req
 		r.PathValue(CallerKindFactsOf(rule.Kind).Path), model.ScopePerson))
 }
 
-func refuseUnprovenRemover(w http.ResponseWriter, r *http.Request, named string) {
+// UnprovenRemoverError refuses the end of a subscription to a credential that does not prove the session it names.
+func UnprovenRemoverError(named string) *apicode.Refused {
 	why := "This credential proves no session"
 	if named != "" {
 		why = fmt.Sprintf("Session %s is only named by this credential and not proven by it", named)
 	}
-	RefuseMissingScope(w, r, model.ScopePerson, why+", so this removal is refused. "+
+	return MissingScopeError(model.ScopePerson, why+", so this removal is refused. "+
 		"End the subscription in the agent's own program, or ask a person to unsubscribe the agent on the page.")
 }
 

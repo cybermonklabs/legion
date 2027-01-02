@@ -92,7 +92,7 @@ func (k AskKit) ChargeWriter(r *http.Request, session string, supplied *model.Ac
 }
 
 func (k AskKit) ChargeActing(r *http.Request, session string) error {
-	return k.ActThroughSession(r, session)
+	return k.ActThroughSession(r.Context(), session)
 }
 
 func (k AskKit) UnderReader(r *http.Request) (model.Actor, error) {
@@ -108,7 +108,7 @@ func (k AskKit) MayNameSession(ctx context.Context, person model.Actor, session 
 }
 
 func (k AskKit) MayFollow(r *http.Request, session string) error {
-	return RefuseUnreachedFollower(r, k.Database(), session, requestkit.Of(k.Server).ProjectOfAsk)
+	return RefuseUnreachedFollower(r.Context(), k.Database(), session, r, requestkit.Of(k.Server).ProjectOfAsk)
 }
 
 func (k AskKit) Viewer(ctx context.Context, caller model.Actor) (model.Viewer, error) {

@@ -518,7 +518,7 @@ func (s *Server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Req
 	if !ok || !s.requireProjectDocument(w, r, artifact) {
 		return
 	}
-	conversationkit.Of(s.Server).UnsubscribeSession(w, r, actor, core.DocumentOwner(artifact.ID), documentSubject(artifact.Project, artifact.Slug))
+	conversationkit.Of(s.Server).UnsubscribeSession(w, r, actor, core.DocumentOwner(artifact.ID), DocumentSubject(artifact.Project, artifact.Slug))
 }
 
 type artifactVersionsV2Query struct {

@@ -156,14 +156,17 @@ func KeptCut(stored, cut []byte) []byte {
 
 // OutlivingTheClient is a context that a caller who leaves doesn't end. It ends where the server
 // refused the request's body.
-func OutlivingTheClient(r *http.Request) context.Context {
-	if _, keyed := r.Context().Value(RequestKeyClaimKey{}).(RequestKeyClaim); keyed {
-		return r.Context()
+func OutlivingTheClient(r *http.Request) context.Context { return OutlivingTheClientOf(r.Context()) }
+
+// OutlivingTheClientOf is OutlivingTheClient for the request whose context is ctx.
+func OutlivingTheClientOf(ctx context.Context) context.Context {
+	if _, keyed := ctx.Value(RequestKeyClaimKey{}).(RequestKeyClaim); keyed {
+		return ctx
 	}
-	if BodyRefused(context.Cause(r.Context())) {
-		return r.Context()
+	if BodyRefused(context.Cause(ctx)) {
+		return ctx
 	}
-	return context.WithoutCancel(r.Context())
+	return context.WithoutCancel(ctx)
 }
 
 func KeptRefusalCode(body []byte) string {

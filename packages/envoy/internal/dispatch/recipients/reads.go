@@ -218,9 +218,19 @@ func Recipients(comments string) string {
 
 // Leaves reads, for each thread of threads (a uuid[] expression), the sessions whose leave of it
 // stands; each row is the thread's id and a session's id. An ask's id names the ask's thread
-// (askLeaves), and a comment's id the thread that the comment is in, to MaxDepth. For a comment the
-// walk up (up) finds each comment's thread root, as Recipients' does, and a leave is a session's
-// link from that root (ThreadFollows, the DELETE of
+// (AskLeaves), and a comment's id the thread that the comment is in, to MaxDepth
+// (commentLeaves).
+func Leaves(threads string) string {
+	return `
+	select key, session_id from (` + commentLeaves(threads) + `) left_comment
+	union all
+	select key, session_id from (` + AskLeaves(`(`+threads+`)::text[]`) + `) left_ask
+`
+}
+
+// commentLeaves reads the sessions that left the thread of each comment of comments (a uuid[] expression):
+// each row is the comment's id and a session's id. The walk up (up) finds each comment's thread root, as
+// Recipients' does, and a leave is a session's link from that root (ThreadFollows, the DELETE of
 // /api/v1/comments/{id}/followers/{session_id}) that no comment of the session in the thread, read
 // down from the root to the same depth, is later than: such a comment rejoins the thread, as a
 // reply to an ask follows the ask. The walk down (below) and the read of its comments (written)
@@ -230,14 +240,6 @@ func Recipients(comments string) string {
 // one clock (clock_timestamp()), and a tie keeps the leave, as the API reads it
 // (threadFollowState.LeaveStands). It reads no document credit, so no row a credit read refuses
 // can fail it.
-func Leaves(threads string) string {
-	return `
-	select key, session_id from (` + commentLeaves(threads) + `) left_comment
-	union all
-	select key, session_id from (` + askLeaves(`(`+threads+`)::text[]`) + `) left_ask
-`
-}
-
 func commentLeaves(comments string) string {
 	return `
 	with recursive
@@ -273,10 +275,10 @@ func commentLeaves(comments string) string {
 `
 }
 
-// askLeaves reads the sessions that left the thread of each ask of asks (a text[] expression of ids): each row is
+// AskLeaves reads the sessions that left the thread of each ask of asks (a text[] expression of ids): each row is
 // the ask's id and a session's id. A leave is the session's newest followed_by link from the ask, taken back. To
 // write in the thread, or to follow the ask again, makes a newer link.
-func askLeaves(asks string) string {
+func AskLeaves(asks string) string {
 	return `
 	select asked.id as key, f.session_id
 	from unnest(` + asks + `) as asked(id)

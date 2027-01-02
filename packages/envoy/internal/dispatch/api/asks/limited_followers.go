@@ -1,8 +1,8 @@
 package asks
 
 import (
+	"context"
 	"fmt"
-	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -16,17 +16,17 @@ const LimitedFollowerDescription = "A limited member, or an agent of theirs, can
 var FollowerUnreachedRefusal = apicode.Refusal{Condition: apicode.FollowerUnreached, Code: apicode.FollowerInput}
 
 // RefuseUnreachedFollower refuses a new follower that what its limited writer says does not reach (access.WriterReachesSession).
-// of reads the project of the question or the thread that the path of r names, and is asked for a limited member alone.
-func RefuseUnreachedFollower(r *http.Request, q core.Queryer, session string, of core.ProjectResolver) error {
-	viewer, limited := core.RestrictedPersonViewer(r.Context())
+// of reads the project of the question or the thread that path names, and is asked for a limited member alone.
+func RefuseUnreachedFollower(ctx context.Context, q core.Queryer, session string, path core.PathValues, of core.ProjectResolver) error {
+	viewer, limited := core.RestrictedPersonViewer(ctx)
 	if !limited {
 		return nil
 	}
-	project, _, err := of(r.Context(), q, r)
+	project, _, err := of(ctx, q, path)
 	if err != nil {
-		return fmt.Errorf("read the project of %s: %w", r.URL.Path, err)
+		return fmt.Errorf("read the project that session %s is to hear of: %w", session, err)
 	}
-	reaches, err := access.WriterReachesSession(r.Context(), q, viewer, session, project)
+	reaches, err := access.WriterReachesSession(ctx, q, viewer, session, project)
 	if err != nil {
 		return err
 	}

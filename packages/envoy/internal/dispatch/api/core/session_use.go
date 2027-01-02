@@ -38,13 +38,13 @@ func (s *Server) WriteAsSession(r *http.Request, caller model.Actor, session str
 	return s.recordNamedSession(r.Context(), caller, session)
 }
 
-func (s *Server) ActThroughSession(r *http.Request, session string) error {
-	caller, _, ok := AdmittedCallerOf(r)
+func (s *Server) ActThroughSession(ctx context.Context, session string) error {
+	caller, _, ok := AdmittedCallerIn(ctx)
 	if !ok {
 		return ErrNoAdmittedCaller
 	}
-	accesslog.NoteActingSession(r.Context(), session)
-	return s.recordNamedSession(r.Context(), caller, session)
+	accesslog.NoteActingSession(ctx, session)
+	return s.recordNamedSession(ctx, caller, session)
 }
 
 // ReadThroughSession records a read that names session as a use of it: only where a personal token
