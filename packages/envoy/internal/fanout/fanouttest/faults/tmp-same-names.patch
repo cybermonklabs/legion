@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/fanout/fanouttest/load.go
++++ b/packages/envoy/internal/fanout/fanouttest/load.go
+@@ -166,7 +166,6 @@
+ }
+ 
+ func (l *loader) share() {
+-	l.named = "-" + strconv.FormatUint(l.loaded.LastSeq, 36)
+ 	l.loaded.Shared, l.loaded.FirstSeq = true, 0
+ }
+ 

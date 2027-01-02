@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/load.go
++++ b/packages/envoy/internal/fanout/fanouttest/load.go
+@@ -526,7 +526,7 @@
+ 	if m.DeadLetter {
+ 		envelope.DedupeKey = deadLetterKeyPrefix + id
+ 	}
+-	if m.Source == "dispatch" {
++	if false {
+ 		var err error
+ 		if envelope.Payload, err = dispatchEvent(m.Subject); err != nil {
+ 			return nil, false, err
