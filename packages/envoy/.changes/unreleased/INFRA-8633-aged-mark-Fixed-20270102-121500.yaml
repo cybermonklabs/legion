@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A session whose oldest owed message has left the log still gets the mail behind it. Where the list that
+  counted there had left the log too, fan-out copied nothing up to the session's next list. Now the list
+  before it goes on until the next one, with its topics. If the session changed its topics in between,
+  some mail of a topic that it left comes along, and some of one that it took up is missing.
+
+  Fan-out also names two kinds of session in its log that get no mail while nothing else shows it: one whose
+  next copy the mailboxes' server refuses for more than 10 seconds, and one whose newest list is of an
+  earlier stay than a copy in its mailbox.
+time: 2027-01-02T12:15:00Z
+custom:
+  Issue: INFRA-8633

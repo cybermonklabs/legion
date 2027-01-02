@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -625,7 +625,6 @@ func (w *Writer) write(req request, pos position) (Result, position) {
+ 			wait.Missed(sent, err)
+ 		}
+ 		if !told && wrongLast(err) && time.Since(began) >= w.cfg.RefusedLong {
+-			told = true
+ 			slog.WarnContext(w.ctx, "fanout: the mailboxes' server refuses a session's next copy again and again", "session", req.copy.Session, "copy", pos.seq, "log_seq", req.message.Seq, "error", err)
+ 		}
+ 		failed = err

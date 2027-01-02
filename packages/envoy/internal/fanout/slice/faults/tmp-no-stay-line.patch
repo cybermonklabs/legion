@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/fanout/slice/session.go
++++ b/packages/envoy/internal/fanout/slice/session.go
+@@ -190,7 +190,6 @@ func (c *core) send(s *session) {
+ 		case contradicted, unproved:
+ 			return
+ 		case given:
+-			c.tellEarlierStay(s)
+ 			s.open = s.open[1:]
+ 			s.gapFirst = s.gapFirst && !o.own
+ 			c.r.count.covered.Add(1)

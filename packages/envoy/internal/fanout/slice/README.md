@@ -231,7 +231,7 @@ A full mailbox store therefore stops no slice, and a session without mail stays 
 A copy that is slow, or that the copy writer still repeats for want of an answer, puts its session behind when the slice has read its whole look-ahead.
 The mark names the first message whose copy is not stored, and the list that counts there.
 A mark's number never moves without its list.
-Where the slice does not know the list that counts at the new number, a lowered mark goes no lower than its own list counts, and a raised one names the next list that the slice knows, from which the pass finds the one that counts.
+Where the slice does not know the list that counts at the new number, a lowered mark goes no lower than its own list counts, and a raised one keeps its own list.
 The place passes that message only after the mark is stored.
 Later mail of the session is not copied live, since the mark owes it.
 When owed copies fail, the pass hears of the same mark again and starts again from it.

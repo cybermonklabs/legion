@@ -815,6 +815,7 @@ go_test(
         "//packages/envoy/internal/fanout/route",
         "//packages/envoy/internal/fanout/state",
         "//packages/envoy/internal/id",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",

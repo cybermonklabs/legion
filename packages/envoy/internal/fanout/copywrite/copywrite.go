@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -90,6 +91,8 @@ type Config struct {
 	RequestTimeout time.Duration
 	Owned          func(session string) error
 	Noted          func(session string, note unanswered.Note)
+	// RefusedLong is how long the server refuses one copy again and again before the log names its session: 10 seconds.
+	RefusedLong time.Duration
 }
 
 // Result is the settled result of one queued copy. Damaged is the number of an entry that the session's copies
@@ -181,6 +184,9 @@ func New(js jetstream.JetStream, cfg Config) *Writer {
 	}
 	if cfg.RequestTimeout <= 0 {
 		cfg.RequestTimeout = js.Options().DefaultTimeout
+	}
+	if cfg.RefusedLong <= 0 {
+		cfg.RefusedLong = 10 * time.Second
 	}
 	if cfg.Stream == "" {
 		cfg.Stream = "ENVOY_MAILBOXES"
@@ -555,6 +561,7 @@ func (w *Writer) write(req request, pos position) (Result, position) {
 		wait.Note = func(n unanswered.Note) { w.cfg.Noted(req.copy.Session, n) }
 	}
 	defer wait.End()
+	began, told := time.Now(), false
 	var failed error
 	for {
 		if covered, ok := pos.read.covering(req); ok {
@@ -616,6 +623,10 @@ func (w *Writer) write(req request, pos position) (Result, position) {
 		}
 		if unanswered.Is(err) {
 			wait.Missed(sent, err)
+		}
+		if !told && wrongLast(err) && time.Since(began) >= w.cfg.RefusedLong {
+			told = true
+			slog.WarnContext(w.ctx, "fanout: the mailboxes' server refuses a session's next copy again and again", "session", req.copy.Session, "copy", pos.seq, "log_seq", req.message.Seq, "error", err)
 		}
 		failed = err
 		read, cause, err := answered(w, &wait, req.copy.Session, func() (entries, error) { return w.settle(req.copy.Session, &pos, failed) })

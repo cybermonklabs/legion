@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/slice/place.go
++++ b/packages/envoy/internal/fanout/slice/place.go
+@@ -477,6 +477,8 @@ func (c *core) markMoved(s *session, mark native.FanoutBehind, seq uint64) nativ
+ 	ok = ok && list.Raw != nil && list.Entry.Change == mark.Change
+ 	if !ok && seq <= mark.LogSeq {
+ 		seq = max(seq, min(mark.LogSeq, mark.ListCountFrom))
++	} else if !ok && len(s.lists) > 0 && s.lists[0].Entry.WriteBefore != mark.ListWriteID && s.lists[0].Entry.Change == mark.Change {
++		list, ok = s.lists[0], true
+ 	}
+ 	mark.LogSeq, mark.LogAt = seq, 0
+ 	switch {
