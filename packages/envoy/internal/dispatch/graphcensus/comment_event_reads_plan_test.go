@@ -20,29 +20,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The seed of TestTheBackfillsEventReadsProbeTheirIndexes: eventPlanIssues issues, each with one
-// document at eventPlanVersions versions and eventPlanBlocksPerVersion block rows naming no node
-// changed at each version, and the artifact.version event of each version; eventPlanComments
-// comments naming no node, each with the comment.created event that stored it, and
-// eventPlanEditedRoles of them edited to mention a role of their own, with the comment.edited
-// event of each edit, the one event that names that role; eventPlanMovedPosts comments the copy
-// carried from a message, naming no node, each with the message.created event of its message; and
-// eventPlanFiller events of another type. The blocks and the comments each fit in one batch
-// (backfillBatch), so the first batch of each read reaches every one of them, and the filler makes
-// a read of events whole cost the planner more than a probe of an index's key, as it does on any
-// deployment's events.
+// The seed of TestTheCommentPassesEventReadsProbeTheirIndexes: eventPlanIssues issues;
+// eventPlanComments comments on them naming no node, each with the comment.created event that
+// stored it; eventPlanMovedPosts comments the copy carried from a message, naming no node, each
+// with the message.created event of its message; and eventPlanFiller events of another type. The
+// comments fit in one batch (commentBatch), so the first batch reaches every one of them, and the
+// filler makes a read of events whole cost the planner more than a probe of an index's key, as it
+// does on any deployment's events.
 const (
-	eventPlanIssues           = 20
-	eventPlanVersions         = 3
-	eventPlanBlocksPerVersion = 2
-	eventPlanComments         = 50
-	eventPlanEditedRoles      = 3
-	eventPlanMovedPosts       = 20
-	eventPlanFiller           = 5000
+	eventPlanIssues     = 20
+	eventPlanComments   = 50
+	eventPlanMovedPosts = 20
+	eventPlanFiller     = 5000
 )
-
-// eventPlanEditedRole begins the name of each role an edit of the seed mentions.
-const eventPlanEditedRole = "bev-edited-"
 
 type eventPlanRead struct {
 	name      string
@@ -50,52 +40,26 @@ type eventPlanRead struct {
 	statement explaintest.Statement
 }
 
-// TestTheBackfillsEventReadsProbeTheirIndexes holds the reads of events the backfill makes for each
-// batch to a probe of an index of their own: the block batch's read of the artifact.version event
-// of each (document, version) of its rows (BlockRowsStatement, through
-// events_artifact_version_number, migration 20261119020700), and the comment batch's read of the
-// comment.created event of each of its comments (CommentRowsStatement, through
-// events_comment_created_id, migration 20261119020800) and of the message.created event of each
-// moved post among them (through events_message_state, migration 20261120140004). Without them
-// each such read is a read of events whole, once per document version or comment of the run, which
-// took the block pass 43.9 minutes over a seeded database of 270,529 blocks and 64,460 events,
-// against 20.7 seconds over a tenth of that.
+// TestTheCommentPassesEventReadsProbeTheirIndexes holds the reads of events the comment pass makes for
+// each batch to a probe of an index of their own: the read of the comment.created event of each of
+// the batch's comments (CommentRowsStatement, through events_comment_created_id, migration
+// 20261119020800) and of the message.created event of each moved post among them (through
+// events_message_state, migration 20261120140004). Without them each such read is a read of events
+// whole, once per comment of the run.
 //
-// The seed is read first, and each read must answer every block and comment it seeded with the
-// event that recorded it, so the plans below are of reads that find their events. So must the role
-// pass's read of the roles the log addressed (readRoleRows), which shares the census's row side
-// (addressedRoles) and reads every event of the types that name a role, the comment.edited of an
-// edit that adds a mention among them (dispatch://INFRA-7343, plan v9, W3's edit): it must answer
-// each role an edit of the seed mentioned with that edit's event. No index narrows that read, so
-// it has no plan held below. Then, with hash and merge joins off and under each plan-cache mode,
-// every read of events in the analyzed plan must be a probe of one of the read's indexes by its
-// first key, each run once for each row it reads an event for (relationReads). The control is the
-// same read with each of those indexes dropped in turn inside the explaining transaction, as the
-// database stood before its migration: it must plan, run, and fail the check under both modes with
-// a read of events that ran. The block batch is explained from the empty address, as the backfill
-// starts it, which explaintest once wrote as null, an empty batch whose events read never ran: the
-// count of probes is what tells the two apart.
-func TestTheBackfillsEventReadsProbeTheirIndexes(t *testing.T) {
+// The seed is read first, and the read must answer every comment it seeded with the event that
+// recorded it, so the plans below are of reads that find their events. Then, with hash and merge
+// joins off and under each plan-cache mode, every read of events in the analyzed plan must be a
+// probe of one of the read's indexes by its first key, each run once for each row it reads an event
+// for (relationReads). The control is the same read with each of those indexes dropped in turn
+// inside the explaining transaction, as the database stood before its migration: it must plan, run,
+// and fail the check under both modes with a read of events that ran.
+func TestTheCommentPassesEventReadsProbeTheirIndexes(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	facts.LetRowsDiffer(t, database.Pool)
 	pool := database.Pool
 	seedEventPlan(t, pool)
-
-	wantBlockEvents := eventsByKey(t, pool, `
-		select d.artifact_id::text || ' ' || d.block_id, e.id
-		from document_blocks d
-		join events e on e.type = 'artifact.version' and e.payload->>'artifact_id' = d.artifact_id::text
-			and e.payload->'version'->>'number' = d.changed_version::text`)
-	blocks, err := readBlockRows(ctx, database, "")
-	if err != nil {
-		t.Fatalf("read the first block batch: %v", err)
-	}
-	gotBlockEvents := map[string]int64{}
-	for _, row := range blocks {
-		gotBlockEvents[row.artifactID+" "+row.blockID] = row.event
-	}
-	requireSameEvents(t, "the block batch", gotBlockEvents, wantBlockEvents, eventPlanIssues*eventPlanVersions*eventPlanBlocksPerVersion)
 
 	wantCommentEvents := eventsByKey(t, pool, `
 		select payload->>'id', id from events where type in ('comment.created', 'message.created')`)
@@ -109,32 +73,14 @@ func TestTheBackfillsEventReadsProbeTheirIndexes(t *testing.T) {
 	}
 	requireSameEvents(t, "the comment batch", gotCommentEvents, wantCommentEvents, eventPlanComments+eventPlanMovedPosts)
 
-	wantRoleEvents := eventsByKey(t, pool, `
-		select substring(payload->'mentions'->0->>'target' from 6), id from events where type = 'comment.edited'`)
-	roles, err := readRoleRows(ctx, database)
-	if err != nil {
-		t.Fatalf("read the role pass's rows: %v", err)
-	}
-	gotRoleEvents := map[string]int64{}
-	for _, row := range roles {
-		if strings.HasPrefix(row.name, eventPlanEditedRole) {
-			gotRoleEvents[row.name] = row.event
-		}
-	}
-	requireSameEvents(t, "the role pass", gotRoleEvents, wantRoleEvents, eventPlanEditedRoles)
-
 	keys := explaintest.NewIndexKeys(pool)
 	for _, read := range []eventPlanRead{{
-		name:      "the block batch's read of each version's artifact.version event",
-		probes:    map[string]float64{"events_artifact_version_number": eventPlanIssues * eventPlanVersions},
-		statement: explaintest.Statement{SQL: BlockRowsStatement, Args: []any{"", backfillBatch, graphstore.NoEvent}},
-	}, {
 		name: "the comment batch's read of each comment's comment.created event and each moved post's message.created event",
 		probes: map[string]float64{
 			"events_comment_created_id": eventPlanComments + eventPlanMovedPosts,
 			"events_message_state":      eventPlanMovedPosts,
 		},
-		statement: explaintest.Statement{SQL: CommentRowsStatement, Args: []any{zeroUUID, backfillBatch, graphstore.NoEvent}},
+		statement: explaintest.Statement{SQL: CommentRowsStatement, Args: []any{zeroUUID, commentBatch, graphstore.NoEvent}},
 	}} {
 		indexes := slices.Sorted(maps.Keys(read.probes))
 		t.Run(strings.Join(indexes, ","), func(t *testing.T) {
@@ -220,13 +166,13 @@ func relationReads(t *testing.T, keys *explaintest.IndexKeys, plan json.RawMessa
 	return reads
 }
 
-// seedEventPlan writes the seed TestTheBackfillsEventReadsProbeTheirIndexes reads (the constants
+// seedEventPlan writes the seed TestTheCommentPassesEventReadsProbeTheirIndexes reads (the constants
 // above say what it holds) and analyzes the tables its reads plan over.
 func seedEventPlan(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	ctx := context.Background()
 	if _, err := pool.Exec(ctx, `
-		insert into projects (key, name, default_assignee) values ('BEV', 'Backfill events', 'alice')
+		insert into projects (key, name, default_assignee) values ('BEV', 'Comment events', 'alice')
 	`); err != nil {
 		t.Fatalf("seed project BEV: %v", err)
 	}
@@ -236,39 +182,6 @@ func seedEventPlan(t *testing.T, pool *store.Pool) {
 		from generate_series(1, $1::int) i
 	`, eventPlanIssues); err != nil {
 		t.Fatalf("seed the issues: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `
-		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-		select key, 'BEV', 'spec', 'spec.md', 'doc', false, '{"kind":"user","id":"alice"}'
-		from issues where project_key = 'BEV'
-	`); err != nil {
-		t.Fatalf("seed each issue's document: %v", err)
-	}
-	for version := 1; version <= eventPlanVersions; version++ {
-		if _, err := pool.Exec(ctx, `
-			insert into artifact_versions (artifact_id, number, markdown, authors)
-			select id, $1::int, 'Version ' || $1::int || '.', '[{"kind":"user","id":"alice"}]'
-			from artifacts where project_key = 'BEV'
-		`, version); err != nil {
-			t.Fatalf("write version %d of each document: %v", version, err)
-		}
-	}
-	if _, err := pool.Exec(ctx, `
-		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
-		select a.id, 'b' || v || '-' || k, a.ref_key || '#b' || v || '-' || k, 'paragraph', '', 'Block ' || v || '-' || k, v, now()
-		from artifacts a cross join generate_series(1, $1::int) v cross join generate_series(1, $2::int) k
-		where a.project_key = 'BEV'
-	`, eventPlanVersions, eventPlanBlocksPerVersion); err != nil {
-		t.Fatalf("write the block rows naming no node: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `
-		insert into events (issue_key, seq, type, actor, payload, notify)
-		select a.issue_key, v, 'artifact.version', '{"kind":"user","id":"alice"}',
-		       jsonb_build_object('artifact_id', a.id::text, 'version', jsonb_build_object('number', v)), false
-		from artifacts a cross join generate_series(1, $1::int) v
-		where a.project_key = 'BEV'
-	`, eventPlanVersions); err != nil {
-		t.Fatalf("record each version's artifact.version event: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `
 		insert into comments (issue_key, author, body)
@@ -284,18 +197,6 @@ func seedEventPlan(t *testing.T, pool *store.Pool) {
 		from comments c where c.issue_key like 'BEV-%'
 	`); err != nil {
 		t.Fatalf("record each comment's comment.created event: %v", err)
-	}
-	// The edits, each adding a mention of a role of its own, which only its comment.edited names:
-	// the comment's mentions after the edit, as the edit's event lists them.
-	if _, err := pool.Exec(ctx, `
-		insert into events (issue_key, seq, type, actor, payload, notify)
-		select c.issue_key, 900 + row_number() over (partition by c.issue_key order by c.id), 'comment.edited',
-		       '{"kind":"user","id":"alice"}',
-		       jsonb_build_object('id', c.id::text, 'mentions', jsonb_build_array(jsonb_build_object(
-		           'target', 'role:' || $2::text || c.id::text, 'delivery', 'steer', 'session_id', null))), false
-		from (select id, issue_key from comments where issue_key like 'BEV-%' order by id limit $1) c
-	`, eventPlanEditedRoles, eventPlanEditedRole); err != nil {
-		t.Fatalf("record the comment.edited event of each edit that adds a role's mention: %v", err)
 	}
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `select set_config('dispatch.mirroring', 'on', true)`); err != nil {
@@ -325,7 +226,7 @@ func seedEventPlan(t *testing.T, pool *store.Pool) {
 	`, eventPlanFiller, eventPlanIssues); err != nil {
 		t.Fatalf("record the filler events: %v", err)
 	}
-	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze events, document_blocks, artifacts, comments, issues`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze events, comments, issues`); err != nil {
 		t.Fatalf("analyze the seeded tables: %v", err)
 	}
 }

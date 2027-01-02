@@ -106,11 +106,11 @@ func deleteBaseMessage(t *testing.T, q movedExecer, id string) {
 
 func reconcileMovedPosts(t *testing.T, service *Service) int {
 	t.Helper()
-	owed, err := service.ReconcileMovedPosts(context.Background())
+	tick, err := service.ReconcileMovedPosts(context.Background())
 	if err != nil {
 		t.Fatalf("moved posts' tick: %v", err)
 	}
-	return owed
+	return tick.WindowsOwed
 }
 
 func secondSectionText(t *testing.T, q store.Queryer, post string, revision int) *string {

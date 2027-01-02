@@ -3,10 +3,8 @@ package docs
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -29,14 +27,7 @@ func TestALinkThePreviousReleaseAddsBeforeThisBuildsNextVersionReachesTheStore(t
 	`); err != nil {
 		t.Fatalf("seed the comments and the route: %v", err)
 	}
-	drainBlockIndex(t, service, "seed")
-	takeTheStoreOff(t, database)
-	if _, err := graphcensus.Backfill(ctx, database, io.Discard); err != nil {
-		t.Fatalf("backfill the store: %v", err)
-	}
-	drainBlockIndex(t, service, "the backfill's mark")
-	requireCensusReadsZero(t, database, "after this build drained the backfill's mark, before any version of the previous release")
-	awaitedBlockIndexTick(t, service)
+	storeSeededRows(t, database, service)
 
 	registerProcess(t, database, "")
 	previousLeaves := registerProcess(t, database, previousReleaseCommit)
@@ -103,5 +94,5 @@ func TestALinkThePreviousReleaseAddsBeforeThisBuildsNextVersionReachesTheStore(t
 		t.Errorf("the store asserts no %s %s:%s out of block %s (%v), want the link the previous release added stated",
 			added.kind, added.toKind, added.toID, added.blockID, err)
 	}
-	requireCensusReadsZero(t, database, "after this build wrote the version after the previous release's and ticked, with no second backfill")
+	requireCensusReadsZero(t, database, "after this build wrote the version after the previous release's and ticked")
 }

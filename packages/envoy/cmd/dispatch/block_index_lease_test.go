@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var passLeases = []string{docs.BlockIndexLease, docs.MovedPostsLease, docs.ObjectNodesLease}
+var passLeases = []string{docs.BlockIndexLease, docs.MovedPostsLease}
 
 const freePassLeases = `select bool_and(pg_advisory_unlock($1, hashtext(name))) from unnest($2::text[]) as name`
 

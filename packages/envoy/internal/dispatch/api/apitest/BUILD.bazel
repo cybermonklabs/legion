@@ -380,7 +380,6 @@ go_library(
         "object_node_address.go",
         "object_node_lock_steps.go",
         "object_node_orphan.go",
-        "object_node_orphan_lenses.go",
         "oidc_actor.go",
         "openapi.go",
         "openapi_serve.go",

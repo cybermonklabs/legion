@@ -148,58 +148,32 @@ To run the fill, as the tables' owner:
 
 5. Once every table has its `done_at`, set `paused = false` on `meaning_vectors_fill` if step 2 paused it.
 
-### Backfilling the node and tuple store
+### Marking documents for the node and tuple store
 
-Before its passes `envoy-dispatch backfill-graph-store` analyzes `node_kind` of `comments`, `document_blocks` and `block_refs` (`TestTheBackfillAnalyzesTheColumnsItsWalksReadBy`): with no statistics of those columns the planner guesses that a fraction of a percent of the rows name no node and reads every such row through a bitmap for each batch instead of one batch through the index.
-That analysis has the migration runner's bound, not the role's default: nothing has measured it at production's size, and a failed backfill costs more than a slow analysis.
-A block-reference batch's read again under its locks checks each row's block node by that node's key, a subquery Postgres runs for each row (`TestTheHeldBlockRefReadProbesEachRowsBlockNode`): as a join, right after the block pass wrote the block nodes and before any analysis counted them, the plan read every block node once per batch.
-Without the four indexes that the command requires, a seeded block pass took 43.9 minutes over 270,529 blocks and 64,460 events, against 20.7 seconds over a tenth of that: repeated full scans made the cost grow with the square of the data.
-The block and block-reference walks need ordered indexes because their hash indexes cannot support a key-ordered batch.
-If `envoy-dispatch backfill-graph-store` refuses an absent or invalid index, it prints `backfill-graph-store: refused: the index(es) … are absent or invalid` and its remedy, and exits 1 before it writes any node or tuple.
-The newest baseline makes each of these indexes, so the background index build of a serving Dispatch process builds none of them again ([Background index builds](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/background-index-builds.md)).
-The remedy is to drop an INVALID index of the name, to build the index by its definition in that baseline, and to run the backfill again once the catalog reads the index valid.
-
-A block's parent comes from the document's rendered nesting, which its stored markdown cannot identify for an untyped paragraph.
-The backfill therefore leaves placement to block-index reconciliation.
-A block can differ in `census --store` until reconciliation drains its document's mark; this alone does not mean the backfill failed.
+A block's parent comes from the document's rendered nesting, which its stored markdown cannot identify for an untyped paragraph, so block-index reconciliation places the blocks.
+A block can differ in `census --store` until reconciliation drains its document's mark.
 The newest log line `dispatch: block index` counts those documents as `owed_documents` and gives the age of the oldest as `oldest_owed_age_seconds`; a loop that is only slow logs no error.
-A kind reads `complete=true` once every row that it counts names its node, so a row whose party the store refuses keeps it `false`; the block and block-reference rows of a document retired before the run reads them stay unnamed, outside `remaining=` and `skipped=`.
-The run also marks a document that is not retired and whose `store_version` is below its `version`, because an earlier build deletes the rows of dropped blocks, states nothing and leaves no row to read.
 Store debt uses `store_owed_at` rather than a null `version`, so a build that knows only `version` cannot consume that debt without writing the store.
 
-Use the backfill to repair a disagreement between a marked projection row and the store only where the census prints it as the cure, and not for a `missing` comment or block whose row already names a node, or a `missing` block of a retired document: it leaves other marked rows alone, so the census must expose that drift.
-Its reads of a document node's state cause and newest statement time distinguish reused addresses and preserve append order in past-time reads; neither supplies replacement projection content.
-A block-reference row must stay unmarked while its source node is missing or gone, because marking it would hide its link from both `graph_edges` arms.
-The command can be rerun after an interruption or rollback because its markers commit with its writes.
-Run it after a roll that crossed its release, then `envoy-dispatch census --store`: no tick does all of this work.
 The outbox writes a role's node only when it settles an event that names the role or that it routes to the role.
-Run the backfill before you judge a census difference of `kind=role` or `kind=page`.
-It exits 1 when a kind prints `skipped=` or `remaining=` above 0.
+A role and its page can therefore differ in `census --store`, as `kind=role` and `kind=page`, until the outbox settles that event.
 
-Raise `refs.BlockIndexMarkingRule` when what a pass or its tick owes changes (which documents a build marks, which comments its tick writes), so a build with an older rule cannot clear newer work.
+Raise `refs.BlockIndexMarkingRule` when what the block-index tick owes changes (which documents a build marks, which comments its tick writes), so a build with an older rule cannot clear newer work.
+A build of a higher rule starts at its own safe horizon and marks nothing that an older rule left before it, so a change that owes older documents work needs its own pass.
 Block-index event reads stop at the safe horizon because event ids are not commit order and an uncapped cursor can pass an event that is still committing.
 Every tick with a proven safe horizon reads its events, also with no other build live, because an earlier build writes rows with no node and sets no mark.
-Events also owe the object pass, because that build can hold every period of the shared lease while it serves.
-The object pass runs in a loop of its own, under the lease `object-nodes`: it reads three tables (the issues, the documents and the asks) and every document node to their end, which takes more than a minute at ten times production's rows, and large documents wait for the block index's lease.
-For the comments the pass reads no table whole (`graphcensus.writeCommentPass`): it takes the comments naming no node through an index of those alone (`comments_naming_no_node`), and one batch of 200 direct posts a run from a cursor.
-One process of a build runs it ten minutes after the build's last pass ended (`block_index_event_cursors.object_nodes_finished_at`), at each tick while another build serves, and once events owe it.
-It logs `dispatch: object pass` when it wrote something.
 The tick takes document revision rows before nodes, matching the block writers' lock order to avoid a cycle.
-Use a cursor or backfill horizon only from the same marking rule, because another rule proves only its own work.
-The run records its horizon before it reads any row, once every event at or below it is final, so every event that the run cannot have seen is above it.
-The document backfill locks the owner and rechecks the row's UUID before writing, so replacing a document at the same address cannot revive its predecessor's node.
+Use a cursor only from the same marking rule, because another rule proves only its own work.
 A lens records its document's row id, so that no read answers a removed document's lenses, whatever reused its address.
-The block scope fill takes the document revision fence before node locks to keep the same order as other block writers.
-The comment backfill locks the owner and rereads the row, so that a cached batch skips a comment that another write has marked since it was listed.
-
-An eventless conversation upload from a build that writes no node can appear as `missing` in the census until the periodic object pass reaches it.
-The orphan sweep leaves a document's block descendants alone because physical removal accepts no stored writing.
 
 Release 1, which makes every stored message a comment with the same id, gives its block-index loop a second tick, the moved posts' tick (`docs.Service.ReconcileMovedPosts`).
-It marks the copied posts owed their embedding windows (`oweMovedWindows`), 32 at a time in id order from the cursor `moved_posts_copy.windows_cursor`, which is null once every post has been reached.
+It gives each comment that names no node its node (`graphcensus.WriteOwedCommentNodes`), since the copy of the messages and the bridge of an older build's messages make only the comment's row.
+It finds those comments through an index of them alone (`comments_naming_no_node`), writes at most four batches of 200 a tick, and comes again after two seconds while it left one.
+It also reads one batch of 200 direct posts a tick from a cursor, and gives each whose node has no parties its parties.
+The tick also marks the copied posts owed their embedding windows (`oweMovedWindows`), 32 at a time in id order from the cursor `moved_posts_copy.windows_cursor`, which is null once every post has been reached.
 That tick runs in a process whose roles include `worker`, on the lease connection of the job `block index reconciliation`.
 Its lease is its own, `moved-posts`, which the release before never takes, so a process of that release that serves each period of the shared `block-index` lease first does not hold it back.
-A tick that marked any logs `dispatch: moved posts` with `windows_owed`, the copied posts it marked.
+A tick that wrote anything logs `dispatch: moved posts` with `comment_nodes`, the comments it gave a node or parties, and `windows_owed`, the copied posts it marked.
 The block-index tick's window arm and the embedding queue then window and embed an old post as they do any comment.
 It marks a group only while no embedding waits and fewer than 32 comments wait for windows, so an issue, document or comment written now waits behind one group at most, and nobody waits for the old posts.
 They are done at about one group a minute at best, some 25 hours for 49,000, and on a server whose writes keep the queue filled they can take days.

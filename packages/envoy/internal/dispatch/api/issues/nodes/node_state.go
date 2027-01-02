@@ -312,7 +312,7 @@ func moveRule(asked string) nodeStateRule {
 				return err
 			}
 			return core.Errorf(apicode.NodeStateNotWritable,
-				"the %s %s is %s and takes no %s yet: the store holds no row of it, which envoy-dispatch backfill-graph-store writes",
+				"the %s %s is %s and takes no %s: the store holds no node of it, and no command writes one",
 				target.kind, target.address, graphstore.StateLive, asked)
 		},
 	}

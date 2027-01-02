@@ -16,36 +16,26 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// CurrentPreventionsSQL is the read of every prevented_by tuple the store asserts now at a block
-// whose id is one of the SQL array blocks, each a check that covers a risk, as checked: the newest
-// tuple of each relation into those blocks, kept while it asserts (graphstore.CurrentTupleRead).
-// columns is what it answers, written over checked's from_kind, from_id, kind, to_kind and to_id.
-// Every retraction of such a tuple reads them through PreventionRetractions.
-func CurrentPreventionsSQL(columns, blocks string) string {
-	return `select ` + columns + `
-		from (
-			` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id, t.kind, t.from_kind, t.from_id`,
-		`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id, t.asserted`,
-		`t.to_kind = '`+BlockNodeKind+`' and t.to_id = any(`+blocks+`) and t.kind = '`+graphstore.TuplePreventedBy+`'`) + `
-		) checked
-		where checked.asserted`
-}
-
 // PreventionRetractions is the retraction of every prevented_by tuple the store asserts now at a
-// block of the SQL array blocks, whose parameters are args (CurrentPreventionsSQL), read through
+// block of the SQL array blocks, whose parameters are args, read through
 // q before its writer's write phase: each dated at, signed by writer and caused by no event
 // (graphstore.NoEvent), in the order of its check and then of its risk. A writer that states them
 // under an event causes them by it with the rest of its facts (graphstore.Caused,
 // graphstore.QueueCaused). It is a writer's read, which answers no reader and so binds no
-// visibility predicate: the one read of the three writers that retract such tuples, each under the
+// visibility predicate: the one read of the two writers that retract such tuples, each under the
 // owner lock (store.LockOwner) of the checks' document it took first - the index pass at the
-// blocks a version drops (retractGonePointers, through the plan's own reader), a retirement at the
-// blocks of the document it retires (docs' retiredPreventions, in its transaction), and the
-// backfill at the checks a process of the release before dropped or retired without retracting
-// them (graphcensus' writeEndedPreventions, in its transaction). Each logs what it retracts in its
-// own words, and appends the retractions in its write phase, after the read.
+// blocks a version drops (retractGonePointers, through the plan's own reader), and a retirement at
+// the blocks of the document it retires (docs' retiredPreventions, in its transaction). Each logs
+// what it retracts in its own words, and appends the retractions in its write phase, after the
+// read.
 func PreventionRetractions(ctx context.Context, q store.Queryer, blocks string, args []any, at time.Time, writer model.Actor) ([]graphstore.Tuple, error) {
-	rows, err := queryAsOwner(ctx, q, store.OwnerStatesDerivedGraph, CurrentPreventionsSQL(`checked.from_kind, checked.from_id, checked.to_id`, blocks)+`
+	rows, err := queryAsOwner(ctx, q, store.OwnerStatesDerivedGraph, `select checked.from_kind, checked.from_id, checked.to_id
+		from (
+			`+graphstore.CurrentTupleRead(`t.to_kind, t.to_id, t.kind, t.from_kind, t.from_id`,
+		`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id, t.asserted`,
+		`t.to_kind = '`+BlockNodeKind+`' and t.to_id = any(`+blocks+`) and t.kind = '`+graphstore.TuplePreventedBy+`'`)+`
+		) checked
+		where checked.asserted
 		order by checked.to_id, checked.from_kind, checked.from_id`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read the prevented_by tuples at the checks: %w", err)

@@ -125,13 +125,9 @@ const (
 	classOrphaned = "orphaned"
 )
 
-var orphanKindList = func() string {
-	kinds := make([]string, len(objectKinds))
-	for index, kind := range objectKinds {
-		kinds[index] = kind.kind
-	}
-	return store.QuoteLiterals(kinds)
-}()
+var orphanKindList = store.QuoteLiterals([]string{
+	graphstore.KindIssue, graphstore.KindArtifact, graphstore.KindAsk,
+})
 
 func ownLiveStatement(node, rowID, ownerKey string) string {
 	noCreateEvent := `not exists (
@@ -242,10 +238,10 @@ func writeProjectCensus(w io.Writer, kinds []ProjectKindReport) {
 }
 
 const (
-	backfillCure = "; run envoy-dispatch backfill-graph-store"
+	writerCure   = "; no command cures it: find the write that left the node this way"
 	differsCure  = "; no command cures it: compare the row with its node"
 	refusedCure  = "; no command cures it: the row names a party the store refuses, one empty or holding white space"
-	orphanedCure = "; no in-band cure, unless an older build's removal made it during a two-build roll: this build's object pass then states that node gone"
+	orphanedCure = "; no command cures it: the row is gone and its node does not say so"
 )
 
 // ProjectIncomplete names each row whose node lacks the row's project or parties, with its cure: the
@@ -274,7 +270,7 @@ func ProjectIncomplete(ctx context.Context, q store.Queryer, limit *int) ([]stri
 		case refused:
 			line += refusedCure
 		default:
-			line += backfillCure
+			line += writerCure
 		}
 		incomplete = append(incomplete, line)
 		return nil

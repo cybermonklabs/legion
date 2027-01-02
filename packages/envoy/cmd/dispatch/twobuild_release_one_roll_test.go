@@ -447,7 +447,7 @@ func releaseOneParties(t *testing.T, database *store.Store, id string) ([]string
 
 func runReleaseOneCensusTick(t *testing.T, database *store.Store) {
 	t.Helper()
-	if _, err := graphcensus.WriteOwedObjectNodes(testwait.Context(t), database, 8); err != nil {
+	if _, _, err := graphcensus.WriteOwedCommentNodes(testwait.Context(t), database, 8); err != nil {
 		t.Fatalf("the head's census tick: %v", err)
 	}
 }
