@@ -437,23 +437,25 @@ func typedFence(n *Node, column int) int {
 
 func (r *renderer) heading(n *Node, prefix string) {
 	level := HeadingLevel(n)
-	if !spansLines(n.Children) {
-		r.writeSyntax(strings.Repeat("#", level) + " ")
-		r.headingInline(n.Children, prefix)
-		return
-	}
-	switch level {
-	case 1, 2:
+	if underlined(n) {
 		underline := "---"
 		if level == 1 {
 			underline = "==="
 		}
 		r.setextInline(n.Children, prefix)
 		r.writeSyntax("\n" + prefix + underline)
-	default:
-		r.writeSyntax(strings.Repeat("#", level) + " ")
-		r.headingInline(onOneLine(n.Children), prefix)
+		return
 	}
+	r.writeSyntax(strings.Repeat("#", level) + " ")
+	r.headingInline(onOneLine(n.Children), prefix)
+}
+
+func underlined(heading *Node) bool {
+	return HeadingLevel(heading) <= 2 && spansLines(heading.Children) && !opensHTMLBlock(heading.Children[0])
+}
+
+func opensHTMLBlock(first *Node) bool {
+	return first.Type == "html" && htmlBlockStart(attrsOf[HTMLAttrs](first.Attrs.Core).Value.Value(), true)
 }
 
 func (r *renderer) list(n *Node, prefix string) {
@@ -885,6 +887,9 @@ func spansLines(nodes []*Node) bool {
 }
 
 func onOneLine(nodes []*Node) []*Node {
+	if !spansLines(nodes) {
+		return nodes
+	}
 	out := make([]*Node, len(nodes))
 	for index, n := range nodes {
 		switch {

@@ -24,10 +24,12 @@ func TestWritesReadBack(t *testing.T) {
 		{"five nested empty bullets", []*Node{nested(5)}},
 		{"three nested empty bullets after a paragraph of an item", []*Node{bulletList(false, listItem(true, paragraph("a"), nested(3)))}},
 		{"two nested empty bullets after a paragraph of an item", []*Node{bulletList(false, listItem(true, paragraph("a"), nested(2)))}},
+		{"an item whose text opens with a tab in brackets", []*Node{bulletList(false, listItem(false, paragraph("[\t] a")))}},
 		{"a heading holding a comment over two lines", []*Node{heading(1, plainText("a "), comment)}},
 		{"a quoted heading holding a comment over two lines", []*Node{{Type: "blockquote", Children: []*Node{heading(2, plainText("a "), comment)}}}},
 		{"code holding a run of two backticks on its second line", []*Node{paragraphOf(code("b\n``a"), plainText(" c"))}},
 		{"code holding a run of two backticks after a line of several words", []*Node{paragraphOf(code(" para\nInternal ``a"), plainText(" b"))}},
+		{"code holding a run of three backticks before bold code", []*Node{paragraphOf(code(" ``` \n"), typedText("y", Mark{Type: "strong"}, Mark{Type: "inlineCode"}))}},
 		{"code holding a run of three backticks on its second line", []*Node{paragraphOf(code("b\n```a"), plainText(" c"))}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

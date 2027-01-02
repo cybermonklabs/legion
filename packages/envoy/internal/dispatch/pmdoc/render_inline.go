@@ -565,12 +565,13 @@ func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone, op
 		r.writeSyntax(openMark(mark))
 		return
 	}
-	if alone {
-		nodes, index = nodes[index:index+1], 0
+	end := index + 1
+	for !alone && end < len(nodes) && isCodeText(nodes[end]) {
+		end++
 	}
-	r.inlineCodeFence, r.inlineCodePadded = inlineCodeFence(nodes, index)
-	if len(r.inlineCodeFence) > 2 && opensCodeBlock(nodes, index, opensLine) {
-		r.inlineCodeFence = shortestCodeFence(inlineCodeText(nodes, index))
+	r.inlineCodeFence, r.inlineCodePadded = inlineCodeFence(nodes[:end], index)
+	if value := inlineCodeText(nodes[:end], index); len(r.inlineCodeFence) > 2 && opensCodeBlock(value, nodes[end:], opensLine) {
+		r.inlineCodeFence = shortestCodeFence(value)
 	}
 	r.writeSyntax(r.inlineCodeFence)
 	if r.inlineCodePadded {
@@ -611,8 +612,7 @@ func isCodeText(node *Node) bool {
 	return node.Type == "text" && HasMark(node, "inlineCode")
 }
 
-func opensCodeBlock(nodes []*Node, index int, opensLine bool) bool {
-	value := inlineCodeText(nodes, index)
+func opensCodeBlock(value string, after []*Node, opensLine bool) bool {
 	first := strings.IndexByte(value, '\n')
 	if first < 0 {
 		return false
@@ -620,16 +620,14 @@ func opensCodeBlock(nodes []*Node, index int, opensLine bool) bool {
 	if opensLine && !strings.Contains(value[:first], "`") {
 		return true
 	}
-	if len(strings.Trim(value[strings.LastIndexByte(value, '\n')+1:], " ")) > 0 {
+	if strings.Trim(value[strings.LastIndexByte(value, '\n')+1:], " ") != "" {
 		return false
 	}
-	for _, node := range nodes[index:] {
-		switch {
-		case isCodeText(node) && value != "":
-			value = value[len(node.Text):]
-		case node.Type == "hardbreak":
+	for _, node := range after {
+		if node.Type == "hardbreak" {
 			return true
-		case isCodeText(node) || strings.Contains(node.Text, "`"):
+		}
+		if isCodeText(node) || strings.Contains(node.Text, "`") {
 			return false
 		}
 	}

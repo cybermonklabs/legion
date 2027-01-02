@@ -224,7 +224,7 @@ func continuesTable(block *Node) bool {
 	case "paragraph", "table":
 		return true
 	case "heading":
-		return spansLines(block.Children) && HeadingLevel(block) <= 2
+		return underlined(block)
 	case "ordered_list":
 		return IntOr(attrsOf[OrderedListAttrs](block.Attrs.Core).Order, 1) != 1
 	}

@@ -406,15 +406,20 @@ func (taskMarkerParser) Parse(parent ast.Node, block gmtext.Reader, pc parser.Co
 	if kind := parent.Kind(); kind != ast.KindParagraph && kind != ast.KindTextBlock {
 		return nil
 	}
-	if _, ok := parent.Parent().(*ast.ListItem); !ok || parent.Parent().FirstChild() != parent || parent.HasChildren() {
+	item, ok := parent.Parent().(*ast.ListItem)
+	if !ok || item.FirstChild() != parent || parent.HasChildren() {
 		return nil
 	}
 	row, start := block.Position()
 	line, segment := block.PeekLine()
-	if len(line) < 2 || !strings.ContainsRune(" \t\nxX", rune(line[1])) || opensIndented(segment, pc) {
+	if len(line) < 2 || !strings.ContainsRune(" \t\nxX", rune(line[1])) || opensIndented(segment, pc) ||
+		opensBelowMarkerAndBlank(item, block.Source(), segment.Start) {
 		return nil
 	}
 	mark, closed := line[1], 2
+	if mark == '\t' && columnOf(block.Source()[lineStart(block.Source(), segment.Start):segment.Start+1])%4 != 3 {
+		return nil
+	}
 	if mark == '\n' {
 		block.AdvanceLine()
 		line, segment = block.PeekLine()
@@ -436,6 +441,11 @@ func opensIndented(line gmtext.Segment, pc parser.Context) bool {
 	read, _ := pc.Get(untrimmedLinesKey).(map[int]gmtext.Segment)
 	untrimmed, recorded := read[line.Start]
 	return recorded && (untrimmed.Start < line.Start || untrimmed.Padding > 0)
+}
+
+func opensBelowMarkerAndBlank(item *ast.ListItem, source []byte, start int) bool {
+	marker, _, below := bytes.Cut(source[item.Pos():start], []byte("\n"))
+	return below && len(bytes.TrimRight(marker, " \t")) < len(marker)
 }
 
 func taskMarkerWidth(line []byte, end int, block gmtext.Reader) int {
