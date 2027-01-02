@@ -211,7 +211,7 @@ func (c *campaign) readCatalogSnapshot(ctx context.Context, source, name string)
 	return store.object(ctx, &http.Client{Timeout: campaignStoreTimeout}, c.storage, tokens, store.snapshots()+name)
 }
 
-var campaignFileFlags = []string{"--mix", "--phase-mix", headroomMixFlag, "--mix-top-up", "--search-profile", "--edit-documents", "--schedule", "--reuse-copy", "--chat-sample", "--gateway-sample", "--merge-window-sample", "--identity-sample", "--broker-sample",
+var campaignFileFlags = []string{"--mix", "--phase-mix", headroomMixFlag, headroomEditsFlag, "--mix-top-up", "--search-profile", "--edit-documents", "--schedule", "--reuse-copy", "--chat-sample", "--gateway-sample", "--merge-window-sample", "--identity-sample", "--broker-sample",
 	"--embed-sample", "--legion-sample", "--file-store-sample", "--github-fake-graphql-costs", "--webhook-rates", "--background-base", "--hot-set-relations", "--graph-kinds",
 	"--embed-query-delays", "--production-answers", "--production-tables", "--before-multiply-sql", "--scope-questions-sql", "--neighbour-profile", "--neighbour-schema", "--instance-file", "--command-file", "--check-input", "--mark-sql", "--guard-sql", "--copy-check-sql", "--graph-reads",
 	"--seed-manifest", "--prepare-record", "--production-flags", "--public-projects", "--accept-private-projects", "--ci-backfill-check"}
@@ -245,7 +245,7 @@ func keepArgFiles(dir string, args []string) error {
 		}
 		i++
 		factor, path := "", args[i]
-		if args[i-1] == headroomMixFlag {
+		if slices.Contains(campaignStepFlags, args[i-1]) {
 			factor, path, _ = strings.Cut(args[i], "=")
 			factor += "="
 		}

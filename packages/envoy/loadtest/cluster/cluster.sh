@@ -1417,6 +1417,7 @@
 #                  [--keep-instance] [--base-build] [--dispatch-env NAME=VALUE]... [--graph-bound KIND>N|KIND>=N]... [--graph-kinds FILE]
 #                  [--production-env NAME=VALUE]...
 #                  [--prewarm-log-pattern TEXT] [--headroom F[,F...]] [--headroom-mix F=FILE]...
+#                  [--headroom-edit-documents F-HH=FILE]...
 #                  [--connection-memory-split] [--headroom-duration D]
 #                  [--prewarm STEP[,STEP...] --prewarm-duration D --prewarm-at OFFSET
 #                   [--prewarm-past-60 ID [--prewarm-past-60-size D] --prewarm-scope-bytes N]
@@ -1552,7 +1553,8 @@
 #       that file's own multiple. It holds no merges, so the step takes --merges-per-day times F here
 #       too. Any other file is refused before the clone. A factor F-HH (F from 1 on), such as 1-07, is a step
 #       with the load of the hour that begins at HH:00Z on --mix's day: its --headroom-mix F-HH=FILE has --mix's
-#       week, and that hour.
+#       week, and that hour. --headroom-edit-documents F-HH=FILE gives that step the edited documents of its own
+#       hour; without it the step takes those of --edit-documents.
 #       The measured step also records what one of Dispatch's database sessions takes of the instance's
 #       memory, and only looks: loadgen connection-memory-states counts Dispatch's sessions by pool once,
 #       as the drain starts, and connection-memory-states.json holds that count, the drain until the
@@ -1993,8 +1995,9 @@
 #       --neighbour-schema and --github-fake-graphql-costs, and each file named *.gz, go in data as
 #       base64; other inputs go in stringData. Files over
 #       1 MiB, alone or together before base64 encoding, are refused, since Kubernetes holds one
-#       Secret's decoded data to 1 MiB. Where --mix is a load by agents, it, --phase-mix and
-#       --headroom-mix go in compressed, and the Job writes each out again with the caller's bytes.
+#       Secret's decoded data to 1 MiB. Where --mix is a load by agents, it, --phase-mix,
+#       --edit-documents and the files of the headroom steps go in compressed, and the Job writes each out
+#       again with the caller's bytes.
 #       The args take --private-projects none alone, and a project's key is refused before a manifest
 #       is printed. A command that starts from production's data takes --public-projects FILE, checked
 #       here as in the Job (copy): its age, and the projects that --reuse-copy's copy.json records.
@@ -2911,7 +2914,7 @@ SHAPE_BASE_BUILD_NOTE="the base's build has no meaning-vector reach, prewarm or 
 REPLAY_START_S=0 REPLAY_LOAD_S=0 REPLAY_WINDOW_START_S=0 REPLAY_WINDOW_END_S=0 REPLAY_STARTED_AT="" REPLAY_RUNS="" REPLAY_WINDOW_POLL_SECONDS=10
 PREWARM_STEP="" PREWARM_AT=0 PREWARM_REQUESTED_AT="" PREWARM_ACCEPTING_AT="" PREWARM_FIRST_ACCEPTING_AT="" PREWARM_DATABASE_START="" PREWARM_STARTS=0 PREWARM_READY_AT="" PREWARM_STEPS_JSON='[]' PREWARM_SET=""
 PREWARM_YIELD_AT="" PREWARM_FIX_ROOM_AT="" PREWARM_CUT_WHY="" PREWARM_WRC=""
-declare -A PREWARM_KIND=() PREWARM_SETTING=() PREWARM_ITEM=() HEADROOM_MIX=()
+declare -A PREWARM_KIND=() PREWARM_SETTING=() PREWARM_ITEM=() HEADROOM_MIX=() HEADROOM_EDITS=()
 SHAPE_PAST_60="" SHAPE_PAST_60_SIZE_SECONDS=0 SHAPE_SCOPE_BYTES=0 SHAPE_PAST_60_LIFE_END=0 SHAPE_PAST_60_DURATION=""
 SHAPE_PAST_60_ENDED="" SHAPE_PAST_60_AT="" SHAPE_PAST_60_WRC=null REPLAY_WINDOW_END_FILE=""
 SHAPE_PAUSE_SKIP_WHY="the measured step replayed nothing (void or late), so the run hosts no recall check"
@@ -3222,7 +3225,7 @@ parse() {
   [ -n "${OPT[namespace]:-}" ] || die "$CMD: --namespace is required: name the copy's namespace (there is no default; a Legion pod's own namespace is builds)"
   valid namespace "${OPT[namespace]}" || die "$CMD: --namespace '${OPT[namespace]}' is not a namespace name"
   NS=${OPT[namespace]}
-  for flag in mix phase-mix; do
+  for flag in mix phase-mix edit-documents; do
     [[ ${OPT[$flag]:-} != *.gz ]] || OPT[$flag]=$(load_file_unpack "$flag" "${OPT[$flag]}") || exit 1
   done
   accept_private_check
@@ -11616,16 +11619,16 @@ cmd_run_job() {
       --check-binary)
         die "run-job: recall's --check-binary is a test binary, over the 1 MiB one Secret holds, so no Job of run-job carries it; run cluster.sh recall --check-binary where the binary is"
         ;;
-      --mix | --schedule | --phase-mix | --headroom-mix | --mix-top-up | --search-profile | --edit-documents | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | \
+      --mix | --schedule | --phase-mix | --headroom-mix | --headroom-edit-documents | --mix-top-up | --search-profile | --edit-documents | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | \
         --hot-set-relations | --graph-kinds | --embed-query-delays | --production-answers | --production-tables | --before-multiply-sql | --scope-questions-sql | --neighbour-profile | --neighbour-schema | --instance-file | --command-file | --check-input | \
         --mark-sql | --guard-sql | --copy-check-sql | --graph-reads | --seed-manifest | --prepare-record | --production-flags | --public-projects | --accept-private-projects | --ci-backfill-check)
         flag=${inner[i]#--}
         ((i + 1 < ${#inner[@]})) || die "run-job: ${inner[i]} at the end of the cluster.sh args names no file"
         f=${inner[i + 1]} factor=""
-        [ "$flag" != headroom-mix ] || factor=${f%%=*}= f=${f#*=}
+        [[ $flag != headroom-* ]] || factor=${f%%=*}= f=${f#*=}
         [ -f "$f" ] || die "run-job: ${inner[i]} '$f' is not a file; run-job carries the local file the cluster.sh args name into the Job's Secret"
         path=$flag/${f##*/}
-        if [ -n "$by_agents" ] && [[ " mix phase-mix headroom-mix " == *" $flag "* ]]; then
+        if [ -n "$by_agents" ] && [[ " mix phase-mix headroom-mix edit-documents headroom-edit-documents " == *" $flag "* ]]; then
           runjob_staging
           gzip -n9c -- "$f" >"$RUNJOB_SAMPLE_SCRATCH/load-$i.gz" || die "run-job: compressing ${inner[i]} '$f' failed; no manifest was printed"
           f=$RUNJOB_SAMPLE_SCRATCH/load-$i.gz path+=.gz

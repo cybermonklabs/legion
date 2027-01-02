@@ -251,6 +251,64 @@ func TestStepAfterTheHourTakesTheLoadOfAnotherHourOfTheDay(t *testing.T) {
 	}
 }
 
+func TestStepOfAnotherHourTakesEditedDocumentsOfItsOwn(t *testing.T) {
+	t.Parallel()
+	a := testAgentsLoad(10).Agents
+	write := func(hour time.Time) string {
+		file := editDocumentsFile{Schema: editDocumentsSchema, Hour: hour, Documents: slices.Repeat([]editedDocument{{Kind: "file", Open: true, Hour: 20, HourFirst: 5, Day: 20, DayFirst: 5}}, 50)}
+		b, err := json.Marshal(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "edits.json")
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	own, factors := write(a.Hour.Add(-time.Hour)), []string{"1.2", "1-21"}
+	for name, tc := range map[string]struct {
+		given   string
+		refused string
+	}{
+		"no file of its own":              {},
+		"its hour's file":                 {given: "1-21=" + own},
+		"the measured hour's file":        {given: "1-21=" + write(a.Hour), refused: "and its step of"},
+		"a file for the measured hour":    {given: "1.2=" + own, refused: "is for a step of another hour"},
+		"a file for a step not asked for": {given: "1-07=" + own, refused: "names no factor of -headroom"},
+	} {
+		var args []string
+		if tc.given != "" {
+			args = []string{headroomMixFlag, "1-21=mix.json", headroomEditsFlag, tc.given}
+		}
+		sums, err := readHeadroomEdits(a, factors, args)
+		if tc.refused != "" && (err == nil || !strings.Contains(err.Error(), tc.refused)) {
+			t.Errorf("%s gave %v, want a refusal that names %q", name, err, tc.refused)
+		}
+		if tc.refused == "" && (err != nil || (sums["1-21"] != "") != (tc.given != "")) {
+			t.Errorf("%s gave %v and %v, want it taken and its sum recorded", name, sums, err)
+		}
+	}
+	rest, step := splitHeadroomMixes([]string{"--mix", "mix.json", headroomEditsFlag, "1-21=" + own})
+	if !slices.Equal(rest, []string{"--mix", "mix.json"}) {
+		t.Errorf("a run without headroom steps takes %v", rest)
+	}
+	dir := t.TempDir()
+	if err := keepArgFiles(dir, step); err != nil || !strings.HasPrefix(step[1], "1-21="+dir) {
+		t.Errorf("the campaign gives its runs %v (%v), want its own copy of the step's file", step, err)
+	}
+	info, err := os.Stat(own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := campaignConfig{Loads: &campaignLoads{Agents: 1}}
+	for _, flag := range []string{"--" + editDocumentsFlag, headroomEditsFlag} {
+		if size, err := cfg.carriedSize(flag, own); err != nil || size >= info.Size() {
+			t.Errorf("%s counts %d bytes of a Job's Secret (%v), want its %d bytes compressed", flag, size, err, info.Size())
+		}
+	}
+}
+
 const (
 	testHandedOver = "steps/prewarm-stop/prewarm-rate-stop.json"
 	testOwnFile    = "search-records.csv"

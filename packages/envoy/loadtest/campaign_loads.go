@@ -16,25 +16,33 @@ import (
 	"time"
 )
 
-const headroomMixFlag = "--headroom-mix"
+const (
+	headroomMixFlag   = "--headroom-mix"
+	headroomEditsFlag = "--headroom-edit-documents"
+)
 
-var campaignLoadFlags = []string{"--mix", "--phase-mix", headroomMixFlag}
+// campaignStepFlags each give one headroom step a file, as F=FILE.
+var campaignStepFlags = []string{headroomMixFlag, headroomEditsFlag}
+
+// campaignLoadFlags name the files that run-job compresses where --mix is a load by agents.
+var campaignLoadFlags = []string{"--mix", "--phase-mix", headroomMixFlag, "--" + editDocumentsFlag, headroomEditsFlag}
 
 // campaignLoads names what the runs of a campaign send, so that its record tells the files of one
 // campaign from another's.
 type campaignLoads struct {
-	MixSHA256         string            `json:"mix_sha256"`
-	PhaseMixSHA256    string            `json:"phase_mix_sha256,omitempty"`
-	HeadroomMixSHA256 map[string]string `json:"headroom_mix_sha256,omitempty"`
-	Agents            int               `json:"agents,omitempty"`
-	Share             float64           `json:"share,omitempty"`
+	MixSHA256           string            `json:"mix_sha256"`
+	PhaseMixSHA256      string            `json:"phase_mix_sha256,omitempty"`
+	HeadroomMixSHA256   map[string]string `json:"headroom_mix_sha256,omitempty"`
+	HeadroomEditsSHA256 map[string]string `json:"headroom_edit_documents_sha256,omitempty"`
+	Agents              int               `json:"agents,omitempty"`
+	Share               float64           `json:"share,omitempty"`
 }
 
-// splitHeadroomMixes takes the headroom steps' loads out of the replay's arguments, since a run
+// splitHeadroomMixes takes the headroom steps' own files out of the replay's arguments, since a run
 // without headroom steps refuses them.
 func splitHeadroomMixes(args []string) (rest, mixes []string) {
 	for i := 0; i < len(args); i++ {
-		if args[i] == headroomMixFlag && i+1 < len(args) {
+		if slices.Contains(campaignStepFlags, args[i]) && i+1 < len(args) {
 			mixes = append(mixes, args[i], args[i+1])
 			i++
 			continue
@@ -84,7 +92,7 @@ func (cfg *campaignConfig) readLoads() error {
 			return fmt.Errorf("--mix %s has schema %d, a day's capture, and -floors %s holds each run to the planned load of a file of schema %d: give the file that loadgen mix-agents -target %d writes",
 				path, head.Schema, floorsTenfold, mixAgentsSchema, tenfoldLiveSessions)
 		case len(cfg.HeadroomMix) > 0:
-			return fmt.Errorf("%s is for a load by agents, and --mix %s has schema %d: its headroom steps take its rate multiple times the factor", headroomMixFlag, path, head.Schema)
+			return fmt.Errorf("%s is for a load by agents, and --mix %s has schema %d: its headroom steps take its rate multiple times the factor", cfg.HeadroomMix[0], path, head.Schema)
 		}
 		return nil
 	}
@@ -111,7 +119,10 @@ func (cfg *campaignConfig) readLoads() error {
 			return fmt.Errorf("--mix %s is a load by agents that the schedule of SHA-256 %s shapes, and -schedule %q is not that file", path, want, cfg.Schedule)
 		}
 	}
-	loads.HeadroomMixSHA256, err = readHeadroomMixes(path, mix.Agents, cfg.Headroom, cfg.HeadroomMix)
+	if loads.HeadroomMixSHA256, err = readHeadroomMixes(path, mix.Agents, cfg.Headroom, cfg.HeadroomMix); err != nil {
+		return err
+	}
+	loads.HeadroomEditsSHA256, err = readHeadroomEdits(mix.Agents, cfg.Headroom, cfg.HeadroomMix)
 	return err
 }
 
@@ -128,22 +139,76 @@ func headroomFactor(s string) (by float64, hour string, err error) {
 	return by, m[2], err
 }
 
+// stepHour is the hour HH of the measured load's day, or the measured hour for a step that names none.
+func (a *mixAgents) stepHour(hour string) (time.Time, error) {
+	at := a.Hour.UTC()
+	if hour == "" {
+		return at, nil
+	}
+	of, err := strconv.Atoi(hour)
+	return time.Date(at.Year(), at.Month(), at.Day(), of, 0, 0, 0, time.UTC), err
+}
+
+// stepFiles reads the files that one of campaignStepFlags gives to the headroom steps, by their factors.
+func stepFiles(flag string, factors, args []string) (map[string]string, error) {
+	files := map[string]string{}
+	for i := 1; i < len(args); i += 2 {
+		if args[i-1] != flag {
+			continue
+		}
+		factor, file, ok := strings.Cut(args[i], "=")
+		switch {
+		case !ok || file == "":
+			return nil, fmt.Errorf("%s %q is not F=FILE, a factor of -headroom and the file that its step takes", flag, args[i])
+		case !slices.Contains(factors, factor):
+			return nil, fmt.Errorf("%s %s names no factor of -headroom %q", flag, args[i], strings.Join(factors, ","))
+		case files[factor] != "":
+			return nil, fmt.Errorf("%s names the factor %s twice", flag, factor)
+		}
+		files[factor] = file
+	}
+	return files, nil
+}
+
+// readHeadroomEdits holds the edited documents that a step of another hour has of its own to that hour. A step
+// without such a file takes those of the measured hour.
+func readHeadroomEdits(a *mixAgents, factors, args []string) (map[string]string, error) {
+	files, err := stepFiles(headroomEditsFlag, factors, args)
+	if err != nil || len(files) == 0 {
+		return nil, err
+	}
+	sums := map[string]string{}
+	for factor, file := range files {
+		_, hour, err := headroomFactor(factor)
+		if err != nil {
+			return nil, err
+		}
+		if hour == "" {
+			return nil, fmt.Errorf("%s %s=%s is for a step of another hour, and this one has the measured hour, whose file --%s names", headroomEditsFlag, factor, file, editDocumentsFlag)
+		}
+		edited, err := readEditDocuments(file)
+		if err != nil {
+			return nil, fmt.Errorf("%s %s: %w", headroomEditsFlag, factor, err)
+		}
+		at, err := a.stepHour(hour)
+		if err != nil {
+			return nil, err
+		}
+		if !edited.File.Hour.Equal(at) {
+			return nil, fmt.Errorf("%s %s=%s is of the hour %s, and its step of %s", headroomEditsFlag, factor, file, stampUTC(edited.File.Hour), stampUTC(at))
+		}
+		sums[factor] = edited.SHA256
+	}
+	return sums, nil
+}
+
 // readHeadroomMixes holds each headroom step's load to the same week and hour as the measured one, or to the hour
 // of the same day that its factor names, for the factor times its agents: no multiple or share takes a load by
 // agents above its own file.
 func readHeadroomMixes(path string, a *mixAgents, factors, args []string) (map[string]string, error) {
-	files := map[string]string{}
-	for i := 1; i < len(args); i += 2 {
-		factor, file, ok := strings.Cut(args[i], "=")
-		switch {
-		case !ok || file == "":
-			return nil, fmt.Errorf("%s %q is not F=FILE, a factor of -headroom and the load by agents that its step sends", headroomMixFlag, args[i])
-		case !slices.Contains(factors, factor):
-			return nil, fmt.Errorf("%s %s names no factor of -headroom %q", headroomMixFlag, args[i], strings.Join(factors, ","))
-		case files[factor] != "":
-			return nil, fmt.Errorf("%s names the factor %s twice", headroomMixFlag, factor)
-		}
-		files[factor] = file
+	files, err := stepFiles(headroomMixFlag, factors, args)
+	if err != nil {
+		return nil, err
 	}
 	sums := map[string]string{}
 	for _, factor := range factors {
@@ -168,17 +233,17 @@ func readHeadroomMixes(path string, a *mixAgents, factors, args []string) (map[s
 			name      string
 			mix, step any
 		}
-		at, same := a.Hour.UTC(), "the same week and hour"
+		at, err := a.stepHour(hour)
+		if err != nil {
+			return nil, err
+		}
+		same := "the same week and hour"
 		parts := []part{{"week_sha256", a.WeekSHA256, b.WeekSHA256}, {"capture_sha256", a.CaptureSHA256, b.CaptureSHA256}}
 		if hour == "" {
 			parts = append(parts, part{"hour_sha256", a.HourSHA256, b.HourSHA256}, part{"schedule_sha256", a.ScheduleSHA256, b.ScheduleSHA256},
 				part{"registered", a.Registered, b.Registered}, part{"closes", a.Closes, b.Closes}, part{"chosen_by", a.ChosenBy, b.ChosenBy})
 		} else {
-			of, err := strconv.Atoi(hour)
-			if err != nil {
-				return nil, err
-			}
-			at, same = time.Date(at.Year(), at.Month(), at.Day(), of, 0, 0, 0, time.UTC), "the same week from "+hour+":00Z of the same day on"
+			same = "the same week from " + hour + ":00Z of the same day on"
 		}
 		for _, p := range append([]part{{"hour", at, b.Hour.UTC()}}, parts...) {
 			if !reflect.DeepEqual(p.mix, p.step) {

@@ -14378,7 +14378,7 @@ pass "shape refuses before its clone a neighbour start minute other than the sch
 
 part_shape_headroom_mix() {
 
-local bad flags image doc carried job mountdir got step_mix=$tmp/mix-agents-1.2.json other_hour=$tmp/mix-agents-other-hour.json hour_mix=$tmp/mix-agents-21.json run_mixes prev args a
+local bad flags image doc carried job mountdir got step_mix=$tmp/mix-agents-1.2.json other_hour=$tmp/mix-agents-other-hour.json hour_mix=$tmp/mix-agents-21.json hour_edits=$tmp/edits-21.json run_mixes prev args a
 jq '.agents |= (.target = 27468 | .multiple = 15)' "$agents_mix_file" >"$step_mix"
 jq '.agents.hour = "2026-11-30T21:00:00Z"' "$step_mix" >"$other_hour"
 jq '.agents |= (.hour = "2026-11-30T21:00:00Z" | .hour_sha256 = "another" | .schedule_sha256 = "another" | .registered += 1)' "$agents_mix_file" >"$hour_mix"
@@ -14386,6 +14386,7 @@ shape_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-headroom-mix
 printf 'no JSON\n' >"$tmp/mix-broken.json"
+printf '{"hour": "2026-11-30T21:00:00Z"}\n' >"$hour_edits"
 for bad in "$agents_mix_file|--headroom 1.2 --headroom-duration 1m|--headroom 1.2 needs --headroom-mix 1.2=FILE|-target 27468" \
   "$agents_mix_file|--headroom 1.2 --headroom-duration 1m --headroom-mix 1.2=$other_hour|has agents.hour \"2026-11-30T21:00:00Z\", and --mix \"2026-11-30T22:00:00Z\"" \
   "$agents_mix_file|--headroom 1.2 --headroom-duration 1m --headroom-mix 1.2=$agents_mix_file|is a load of 22890 agents, and not of 27468" \
@@ -14400,6 +14401,9 @@ for bad in "$agents_mix_file|--headroom 1.2 --headroom-duration 1m|--headroom 1.
   "$agents_mix_file|--headroom 1.2 --headroom-duration 1m --headroom-mix 1.2=$step_mix --headroom-mix 1.5=$step_mix|--headroom-mix 1.5='$step_mix' names no factor of --headroom '1.2'" \
   "$agents_mix_file|--headroom 1.2 --headroom-duration 1m --headroom-mix $step_mix|is not F=FILE" \
   "$agents_mix_file|--headroom-mix 1.2=$step_mix|--headroom-mix belongs to --headroom" \
+  "$agents_mix_file|--headroom-edit-documents 1-21=$hour_edits|--headroom-edit-documents belongs to --headroom" \
+  "$agents_mix_file|--headroom 1.2 --headroom-duration 1m --headroom-mix 1.2=$step_mix --headroom-edit-documents 1.2=$hour_edits|--headroom-edit-documents 1.2='$hour_edits' names no step of another hour" \
+  "$agents_mix_file|--headroom 1-21 --headroom-duration 1m --headroom-mix 1-21=$hour_mix --headroom-edit-documents 1-21=$tmp/no-edits.json|--headroom-edit-documents 1-21='$tmp/no-edits.json' is not a file" \
   "$replay_mix_file|--headroom 1.2 --headroom-duration 1m --headroom-mix 1.2=$step_mix|--headroom-mix is for a load by agents (schema 2)"; do
   IFS='|' read -r got flags job doc <<<"$bad"
   read -r -a flags <<<"$flags"
@@ -14430,6 +14434,16 @@ printf '#!/bin/sh\necho "$*" >>%q\n' "$tmp/step-plans" >"$tmp/step-plan" && chmo
 ) || fail "the plans of the steps after the hour were not checked"
 [ "$(grep -c -- '-edit-documents edits.json' "$tmp/step-plans")" = 3 ] && [ "$(grep -- '-edit-documents-any-hour' "$tmp/step-plans" | grep -cF -- "-mix $hour_mix ")" = 1 ] &&
   [ "$(grep -c -- '-edit-documents-any-hour' "$tmp/step-plans")" = 1 ] || fail "the step of another hour alone does not take the edited documents of the measured hour: $(cat "$tmp/step-plans")"
+rm "$tmp/step-plans"
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  CMD=shape OPT[mix]=$agents_mix_file OPT[schedule]=$replay_schedule_file OPT[mix-hour]=peak OPT[edit-documents]=edits.json OPT[rate-multiple]=12.5 OPT[session-multiple]=12.5
+  HEADROOM_LIST=(1.2 1-21) HEADROOM_MIX=([1.2]=$step_mix [1-21]=$hour_mix) HEADROOM_EDITS=([1-21]=$hour_edits) SHAPE_HEADROOM_DURATION=1m PREWARM_LIST=()
+  shape_later_plans_check "$tmp/step-plan" copy.json
+) || fail "the plans of the steps with edited documents of their own were not checked"
+[ "$(grep -c -- '-edit-documents edits.json' "$tmp/step-plans")" = 2 ] && grep -F -- "-mix $hour_mix " "$tmp/step-plans" | grep -qF -- "-edit-documents $hour_edits" &&
+  ! grep -q -- '-edit-documents-any-hour' "$tmp/step-plans" || fail "the step of another hour does not take its own edited documents, or another step takes them: $(cat "$tmp/step-plans")"
 got=$(
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
   source "$cluster"
@@ -14445,7 +14459,7 @@ image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'a%.0s' {1..64})
 for bad in "$agents_mix_file|.gz" "$replay_mix_file|"; do
   got=${bad%|*}
   run_mixes=(--mix "$got" --phase-mix "$replay_mix_file")
-  [ -z "${bad#*|}" ] || run_mixes+=(--headroom-mix "1.2=$step_mix")
+  [ -z "${bad#*|}" ] || run_mixes+=(--headroom-mix "1.2=$step_mix" --edit-documents "$tmp/mix-broken.json" --headroom-edit-documents "1-21=$hour_edits")
   run_cluster run-job --name lt-20261222t010101-ab12 --namespace dispatch-scratch --image "$image" --active-deadline-seconds 14400 -- shape \
     --private-projects none --public-projects "$public_projects" "${run_mixes[@]}"
   ((RC == 0)) || fail "run-job with ${run_mixes[*]} exited $RC: $(cat "$tmp/out")"
@@ -14460,7 +14474,9 @@ for bad in "$agents_mix_file|.gz" "$replay_mix_file|"; do
   jq -e --arg d "$mountdir" --arg m "${got##*/}" --arg h "${step_mix##*/}" --arg p "${replay_mix_file##*/}" '.spec.template.spec.containers[0].args
     | .[index("--mix") + 1] == "\($d)/mix/\($m).gz" and .[index("--headroom-mix") + 1] == "1.2=\($d)/headroom-mix/\($h).gz" and .[index("--phase-mix") + 1] == "\($d)/phase-mix/\($p).gz"' <<<"$job" >/dev/null ||
     fail "the Job's loads are not the mounted, compressed files: $(jq -c '.spec.template.spec.containers[0].args' <<<"$job")"
-  for flags in "mix $got" "headroom-mix $step_mix" "phase-mix $replay_mix_file"; do
+  jq -e --arg d "$mountdir" --arg h "${hour_edits##*/}" '.spec.template.spec.containers[0].args | .[index("--headroom-edit-documents") + 1] == "1-21=\($d)/headroom-edit-documents/\($h).gz"' <<<"$job" >/dev/null ||
+    fail "the Job does not name the edited documents of the step at 21:00Z: $(jq -c '.spec.template.spec.containers[0].args' <<<"$job")"
+  for flags in "mix $got" "headroom-mix $step_mix" "phase-mix $replay_mix_file" "edit-documents $tmp/mix-broken.json" "headroom-edit-documents $hour_edits"; do
     mkdir -p "$tmp/mounted/${flags%% *}"
     jq -er --arg k "${flags%% *}" '.data[$k]' <<<"$carried" | base64 -d >"$tmp/mounted/${flags%% *}/${flags##*/}.gz" || fail "the Job's Secret does not carry --${flags%% *} compressed"
     got=$(
