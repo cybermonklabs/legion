@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A large upload no longer holds up the search by meaning of text that is written after it. Dispatch embedded the queued texts only in the order in which they fell due, so a comment written after an upload of 410 documents waited for every text of that upload.
+
+  Now each second batch is for the other texts. It takes the texts of comments, questions, messages and issues first, the longest waiting before the others, and fills up with the newest texts of documents. It passes over a text whose issue or document another write holds, so that such texts do not keep the ones behind them waiting.
+
+  The process that embeds the texts also no longer takes its own write for another one's. Where all waiting texts belonged to one issue, it passed over them while it stored the batch before, and it could send a text to the model and then not store the vector, so that the text went to the model again later.
+time: 2027-01-02T05:34:00Z
+custom:
+  Issue: INFRA-7301
