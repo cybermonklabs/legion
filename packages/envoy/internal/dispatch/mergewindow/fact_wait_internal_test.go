@@ -180,7 +180,9 @@ func TestAHeadWaitsFromTheFirstPassThatFoundItWaiting(t *testing.T) {
 }
 
 // A head that waits for young facts and has waited the bound in a row, whichever facts, is marked
-// so; the window wakes when the next one reaches the bound.
+// so; the window wakes when the next one reaches the bound. A queue stay's head is marked and woken
+// for so too, though it waits for no fact, so that where no run is published there it gets one at
+// the bound (TestAQueueStayWithNoRunPostsNotJudgedOnceItHasWaitedTheBound).
 func TestAHeadThatWaitsReachesTheBoundWhicheverFacts(t *testing.T) {
 	t.Parallel()
 	start := time.Unix(1_700_000_000, 0).UTC()
@@ -190,21 +192,29 @@ func TestAHeadThatWaitsReachesTheBoundWhicheverFacts(t *testing.T) {
 		name      string
 		since     time.Time
 		waits     bool
+		stay      bool
 		reached   bool
 		wakeAfter time.Duration
 	}{
 		{name: "waited the bound", since: start, waits: true, reached: true},
 		{name: "waited ten minutes", since: now.Add(-10 * time.Minute), waits: true, wakeAfter: 5 * time.Minute},
 		{name: "no young fact left to wait for", since: start},
+		{name: "a queue stay, the bound waited", since: start, stay: true, reached: true},
+		{name: "a queue stay, ten minutes waited", since: now.Add(-10 * time.Minute), stay: true, wakeAfter: 5 * time.Minute},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := HeadVerdict{Head: "h", Conclusion: "action_required", PullRequests: []PullRequestVerdict{{Kind: NotJudged, Unread: []string{young}}}}
+			var stays map[string][]int
+			if row.stay {
+				h = HeadVerdict{Head: "h", Conclusion: "success", PullRequests: []PullRequestVerdict{{Number: 1, Kind: Free}}}
+				stays = map[string][]int{"h": {1}}
+			}
 			if row.waits {
 				h.waitsFor = []string{young}
 			}
 			v := Evaluation{Heads: []HeadVerdict{h}}
-			wake := v.boundHeadWaits(map[string]time.Time{"h": row.since}, now, GitHubReadBound)
+			wake := v.boundHeadWaits(map[string]time.Time{"h": row.since}, stays, now, GitHubReadBound)
 			var want time.Time
 			if row.wakeAfter > 0 {
 				want = now.Add(row.wakeAfter)

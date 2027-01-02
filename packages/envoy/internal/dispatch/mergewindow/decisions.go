@@ -110,13 +110,14 @@ func (e *Evaluator) waitForFacts(ctx context.Context, lease *pgxpool.Conn, m *me
 	if now.Sub(stored.JudgedAt) > 2*GitHubReadBound {
 		prior, priorHeads = nil, nil
 	}
+	stays := queueStays(s)
 	missing, waiting := missingSince(s, v, prior, now), waitingSince(s, v, priorHeads, now)
 	if err == nil && len(stored.Since)+len(stored.Heads)+len(missing)+len(waiting) > 0 {
 		_, err = lease.Exec(ctx, `update merge_window_passes set missing_facts = $2 where repo = $1`, m.repo, missingFacts{JudgedAt: now, Since: missing, Heads: waiting})
 	}
 	wait := cmp.Or(e.FactWait, GitHubReadBound)
 	wake := v.waitForFacts(missing, now, wait)
-	wake = sooner(wake, v.boundHeadWaits(waiting, now, wait))
+	wake = sooner(wake, v.boundHeadWaits(waiting, stays, now, wait))
 	if err != nil {
 		m.log.Error("dispatch: merge window: keep the times facts are missing from", "error", err)
 		wake = sooner(wake, now.Add(time.Minute))
@@ -162,11 +163,9 @@ func waitingSince(s Snapshot, v Evaluation, prior map[string]time.Time, now time
 	if s.Unread != "" || s.Bot != nil && s.Bot.Unread != "" {
 		maps.Copy(waiting, prior)
 	}
-	if s.GiveWay {
-		return waiting
-	}
+	stays := queueStays(s)
 	for _, h := range v.Heads {
-		if len(h.onlyLacks()) == 0 {
+		if len(stays[h.Head]) == 0 && (s.GiveWay || len(h.onlyLacks()) == 0) {
 			continue
 		}
 		since, known := prior[h.Head]
@@ -194,12 +193,12 @@ func (v Evaluation) waitForFacts(missing map[string]time.Time, now time.Time, wa
 	return wake
 }
 
-func (v Evaluation) boundHeadWaits(waiting map[string]time.Time, now time.Time, wait time.Duration) time.Time {
+func (v Evaluation) boundHeadWaits(waiting map[string]time.Time, stays map[string][]int, now time.Time, wait time.Duration) time.Time {
 	var wake time.Time
 	for i := range v.Heads {
 		h := &v.Heads[i]
 		since, ok := waiting[h.Head]
-		if !ok || len(h.waitsFor) == 0 {
+		if !ok || len(h.waitsFor) == 0 && len(stays[h.Head]) == 0 {
 			continue
 		}
 		if h.waitedBound = now.Sub(since) >= wait; !h.waitedBound {

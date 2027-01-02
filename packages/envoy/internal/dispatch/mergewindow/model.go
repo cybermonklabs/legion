@@ -121,7 +121,9 @@ type StackPlace struct {
 // QueueStay marks an unread queue place that the last complete read confirmed at the same
 // head and base, including a layer in a stack that targets the default branch. A pending
 // queue move clears the stay. The verdict does not treat an unread place as queued or ready.
-// The evaluator keeps the published run at Head and posts no new one.
+// The evaluator keeps the run published at Head and posts no new one there; where none is
+// published, Head waits as a head with no run does, and once it has waited GitHubReadBound it
+// gets a Not judged run.
 //
 // CrossRepository is whether its head branch is in another repository than its base, a fork, as
 // GitHub's isCrossRepository or a pull_request event's head repository last said it. It is false

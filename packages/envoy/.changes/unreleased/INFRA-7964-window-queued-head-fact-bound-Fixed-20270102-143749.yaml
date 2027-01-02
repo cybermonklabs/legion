@@ -1,0 +1,5 @@
+kind: Fixed
+body: A queued pull request whose merge queue place Dispatch cannot read again no longer goes without a `merge-window` run while the queue stays unread, where no run was posted at its head; after 15 minutes it gets its `Not judged` run, as `Not judged: #N waits for its place in the merge queue` where the verdict judged without that place is a pass or a hold. A queue stay with a posted run keeps it, as before.
+time: 2027-01-02T14:37:49Z
+custom:
+    Issue: INFRA-7964

@@ -207,10 +207,11 @@ func TestAQueuedRequestKeepsItsPublishedSuccessWhileTheQueueIsUnread(t *testing.
 		s.h.Pass()
 		s.w.require(t, "after a read that finds P out of the queue", create(s.p, "failure", "Held by #2"))
 	})
-	t.Run("no success published at the head", func(t *testing.T) {
+	// With no run published at P's head, the head waits the bound of a head with no run, so this
+	// case keeps that bound (TestAQueuedHeadWithNoRunGetsANotJudgedRunAtTheBound has the run at it).
+	t.Run("no success published at the head, before the bound", func(t *testing.T) {
 		t.Parallel()
 		x := newPair(t)
-		x.h.Evaluator.FactWait = -1
 		group := x.h.Enqueue(1)
 		x.h.Approve(2, x.q)
 		s := &stay{pair: x}

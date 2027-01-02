@@ -166,7 +166,8 @@ func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[
 		retain := v.Kept || len(numbers) > 0
 		legacy := row.legacyGiveWay()
 		stale := legacy || row.gaveWay()
-		if retain && !stale {
+		bounded := len(numbers) > 0 && !ok && !unread[v.Head] && v.waitedBound
+		if retain && !stale && !bounded {
 			if !ok {
 				withheld++
 				continue
@@ -181,7 +182,8 @@ func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[
 			}
 			continue
 		}
-		if retain && stale && v.Conclusion == "success" && !slices.ContainsFunc(v.PullRequests, func(r PullRequestVerdict) bool {
+		replaced := retain && stale && v.Conclusion == "success" || bounded && v.Conclusion != unreadConclusion
+		if replaced && !slices.ContainsFunc(v.PullRequests, func(r PullRequestVerdict) bool {
 			return r.Kind == Queued || r.Kind == MergeGroup
 		}) {
 			v.Conclusion = unreadConclusion
@@ -192,8 +194,12 @@ func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[
 				n = v.PullRequests[0].Number
 			}
 			v.Title = fmt.Sprintf("%s#%d waits for its place in the merge queue", notJudgedPrefix, n)
-			v.Summary = settlementNotice + "The previous check passed while the window could not judge this commit. The current queue place has not been confirmed."
-			if !legacy {
+			switch {
+			case bounded:
+				v.Summary = settlementNotice + "No check was posted at this commit while its place in the merge queue was not read, and the window waited 15 minutes for that read. The current queue place has not been confirmed."
+			case legacy:
+				v.Summary = settlementNotice + "The previous check passed while the window could not judge this commit. The current queue place has not been confirmed."
+			default:
 				v.Summary = settlementNotice + "The previous check could not judge this commit while GitHub was not read. The current queue place has not been confirmed."
 			}
 		}
