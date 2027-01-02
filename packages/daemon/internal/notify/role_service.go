@@ -32,7 +32,6 @@ var ErrNoAnswer = errors.New("no answer came")
 type RoleServiceClient struct {
 	connection func() *nats.Conn
 	project    string
-	session    string
 	authority  native.RoleRequestAuthority
 	stated     string
 	send       string
@@ -51,7 +50,7 @@ func NewRoleService(project string, connection func() *nats.Conn) (*RoleServiceC
 	if err != nil {
 		return nil, err
 	}
-	c := &RoleServiceClient{connection: connection, project: strings.ToUpper(token), session: dispatch.DaemonSession(project), waiting: map[string]chan *nats.Msg{}}
+	c := &RoleServiceClient{connection: connection, project: strings.ToUpper(token), waiting: map[string]chan *nats.Msg{}}
 	c.authority.Scope = &native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{c.project},
 		OnBehalfOf: native.RoleServiceOnBehalfOf(native.RoleCallerDaemon, token)}
 	stated, err := native.EncodeRoleRequestAuthority(c.authority)
@@ -125,7 +124,7 @@ func (c *RoleServiceClient) request(topic, message string, payload any, dedupeKe
 		return nil, err
 	}
 	envelope, err := json.Marshal(listenerwire.Envelope{
-		EventID: uuid.NewString(), Source: "agent", SourceSession: c.session,
+		EventID: uuid.NewString(), Source: "agent", SourceSession: dispatch.DaemonSession(c.project),
 		SourceEventID: uuid.NewString(), TraceID: uuid.NewString(),
 		Topic: topic, DedupeKey: dedupeKey, IssuedAt: time.Now().UnixMilli(),
 		PayloadSummary: rolecaller.OneLineSummary(message), Payload: string(encoded),
