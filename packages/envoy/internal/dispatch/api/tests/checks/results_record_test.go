@@ -65,6 +65,9 @@ func storedResults(t *testing.T, database *store.Store, issue string) []string {
 	if err != nil {
 		t.Fatalf("read the results of %s: %v", issue, err)
 	}
+	for index, row := range stored {
+		stored[index] = strings.ReplaceAll(row, issue, "the issue")
+	}
 	return stored
 }
 
@@ -86,7 +89,7 @@ func TestAResultThatNamesItsIssueInItsBodyIsStoredAsAtTheIssuesAddress(t *testin
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	written, lines := map[bool][]string{}, map[bool][]string{}
 	for at, address := range resultAddresses {
-		issue := issueWithChecks(t, handler, []string{"PATH", "BODY"}[at], "Results at "+address.name)
+		issue := issueWithChecks(t, handler, []string{"PATH", "BODY"}[at], "Recorded results")
 		for index, fields := range []map[string]any{
 			{"surface": "cli", "run": "go test ./...\r\n", "observed": "It passed.\r\nEach case ran."},
 			{"verdict": "fail", "failed": 2, "skipped": 1, "excluded": 3, "observed": "Two cases failed.", "request_id": "step/abc-1"},

@@ -3,12 +3,14 @@
 package sight_test
 
 import (
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -19,7 +21,6 @@ func resultWriteAt(inBody bool, issue, check string) (path string, sent map[stri
 	if !inBody {
 		return "/api/v2/issues/" + issue + "/results", sent
 	}
-	sent = maps.Clone(sent)
 	sent["issue"] = issue
 	return "/api/v2/results", sent
 }
@@ -97,4 +98,94 @@ func TestAResultWriteOnAnIssueHiddenFromItsPersonAnswersAsOnAMissingOne(t *testi
 		t.Errorf("the refused writes stored %d results, want none", got)
 	}
 	apitest.WantStatus(t, "the same token's write on an issue that its person sees", write(shown, "k1", true, false), http.StatusCreated)
+}
+
+func requireAnswerNotKept(t *testing.T, what string, again *httptest.ResponseRecorder, status int, without ...string) {
+	t.Helper()
+	if code, _ := testserver.RefusalOf(t, again); again.Code != status || code != contracts.IdempotencyAnswerNotKept || !apitest.Replayed(again) {
+		t.Errorf("%s repeats: %d %s, want %d %s", what, again.Code, again.Body, status, contracts.IdempotencyAnswerNotKept)
+	}
+	for _, words := range without {
+		if strings.Contains(again.Body.String(), words) {
+			t.Errorf("%s repeats, and the answer holds %q: %s", what, words, again.Body)
+		}
+	}
+}
+
+func TestTheRepeatOfAResultIsForWhoSeesTheIssueOfItsCheck(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
+	parent := rig.Issue(t, apitest.PrivateTestProject, "Holds the checks", nil)
+	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+parent, "verification.md", apitest.TwoChecks)
+	own := rig.Issue(t, apitest.BrokerTestProject, "Records on a check of its parent", map[string]any{"parent": parent})
+	write := func(inBody bool, login, check, verdict, key string) *httptest.ResponseRecorder {
+		path, sent := resultWriteAt(inBody, own, check)
+		delete(sent, "actor")
+		sent["verdict"] = verdict
+		return apitest.KeyedRequest(t, rig.Handler, http.MethodPost, path, sent, login, key)
+	}
+	type repeat struct {
+		inBody                      bool
+		login, recorded, refused    string
+		firstRecorded, firstRefusal string
+	}
+	var repeats []repeat
+	for _, inBody := range []bool{false, true} {
+		for _, login := range []string{apitest.BrokerTestPerson, apitest.UnlistedPerson} {
+			sent := repeat{inBody: inBody, login: login, recorded: uuid.NewString(), refused: uuid.NewString()}
+			sent.firstRecorded = apitest.WantStatus(t, login+" records", write(inBody, login, "k1", "pass", sent.recorded), http.StatusCreated).Body.String()
+			sent.firstRefusal = apitest.WantStatus(t, login+" is refused", write(inBody, login, "k1", "maybe", sent.refused), http.StatusBadRequest).Body.String()
+			repeats = append(repeats, sent)
+		}
+	}
+	rig.MakePrivate(t)
+	for _, sent := range repeats {
+		recorded, refused := write(sent.inBody, sent.login, "k1", "pass", sent.recorded), write(sent.inBody, sent.login, "k1", "maybe", sent.refused)
+		what := map[bool]string{true: "/results", false: "the issue's address"}[sent.inBody] + ", " + sent.login
+		if sent.login == apitest.UnlistedPerson {
+			requireAnswerNotKept(t, what+", the result", recorded, http.StatusCreated, parent)
+			requireAnswerNotKept(t, what+", the refusal", refused, http.StatusBadRequest, parent)
+			continue
+		}
+		if !apitest.Replayed(recorded) || recorded.Body.String() != sent.firstRecorded || !apitest.Replayed(refused) || refused.Body.String() != sent.firstRefusal {
+			t.Errorf("%s repeats: %s and %s, want the first answers %s and %s", what, recorded.Body, refused.Body, sent.firstRecorded, sent.firstRefusal)
+		}
+	}
+	dry := func(login, check string) *httptest.ResponseRecorder {
+		_, sent := resultWriteAt(true, own, check)
+		delete(sent, "actor")
+		return apitest.KeyedRequest(t, rig.Handler, http.MethodPost, "/api/v2/results?dry_run=true", sent, login, uuid.NewString())
+	}
+	apitest.WantStatus(t, "the dry run of who sees the check", dry(apitest.BrokerTestPerson, "k1"), http.StatusOK)
+	apitest.RequireRefused(t, dry(apitest.UnlistedPerson, "k1"), http.StatusBadRequest, "UNKNOWN_CHECK")
+	for _, difference := range apitest.AnswerDifferences(dry(apitest.UnlistedPerson, "k1"), dry(apitest.UnlistedPerson, "k9"), strings.NewReplacer("k9", "k1")) {
+		t.Errorf("the dry run of a check on a hidden issue %s", difference)
+	}
+}
+
+func TestTheRepeatOfACarriedPassIsForWhoSeesThePassThatItRepeats(t *testing.T) {
+	t.Parallel()
+	results := newHiddenResults(t, testserver.TestServerOptions{})
+	results.record(t, results.child, "hidden", hiddenResultRun)
+	apitest.WriteHeadOf(t, results.Rig.Database, hiddenResultsRepo, 7, results.parent, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+	results.HiddenNoLonger(t)
+	carry, first := map[string]func() *httptest.ResponseRecorder{}, map[string]string{}
+	for _, reader := range []string{apitest.SightControl, apitest.SightOutsider} {
+		key := uuid.NewString()
+		carry[reader] = func() *httptest.ResponseRecorder {
+			return apitest.KeyedRequest(t, results.Rig.Handler, http.MethodPost, "/api/v2/results", map[string]any{
+				"issue": results.parent, "check": "hidden", "commit": apitest.FormerB, "carried_from": apitest.FormerA, "reason": "The push changes a comment alone.",
+			}, reader, key)
+		}
+		first[reader] = apitest.WantStatus(t, reader+" carries the pass", carry[reader](), http.StatusCreated).Body.String()
+		if !strings.Contains(first[reader], hiddenResultRun) {
+			t.Fatalf("the carry by %s answers %s, want the run of the pass that it repeats", reader, first[reader])
+		}
+	}
+	apitest.SeedExec(t, results.Rig.Database, "make HIDDEN private again", `update projects set visibility = 'private' where key = $1`, apitest.SightHidden)
+	if member := carry[apitest.SightControl](); !apitest.Replayed(member) || member.Body.String() != first[apitest.SightControl] {
+		t.Errorf("a member of HIDDEN repeats: %d %s, want the first answer %s", member.Code, member.Body, first[apitest.SightControl])
+	}
+	requireAnswerNotKept(t, "an outsider", carry[apitest.SightOutsider](), http.StatusCreated, hiddenResultRun)
 }
