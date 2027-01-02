@@ -336,12 +336,12 @@ In the release of that code, do not drop or rename a table or column, change a c
 - Keep `embeddings_cosine_issue`, `embeddings_cosine_ask_part` and `embeddings_cosine_message_block` valid and maintained while a search can walk them: this release does while `DISPATCH_MEANING_VECTOR_ARMS` is off or the `meaning_vectors` fill is not done, and so does the release before it.
   Retire them no earlier than the release after the one that drops that way of searching ([Retired indexes](#retired-indexes)).
 
-- Nothing reads or writes `route_roster_session_projects`, and the function `record_project_made_private` with its trigger `projects_made_private_reached` on `projects` does nothing.
-  Drop all three in the release after the one with `20270101080200_listed_projects_unused`, when no server of an earlier release still reads the table.
-
 - Nothing fills or reads the columns of `search_items` that hold keys (`subject_project`, `owner`, `parties`, and those that begin with `target_` or `copied_`).
   Drop them in a release after the one with `20270102084100_search_items_unstamped`.
   Take the branch for a key fill out of `note_search_items_unwritten()` with them, because no key fill writes the table any more.
+
+- Nothing reads or writes `route_roster_session_projects`, and the function `record_project_made_private` with its trigger `projects_made_private_reached` on `projects` does nothing.
+  Drop all three in the release after the one with `20270101080200_listed_projects_unused`, when no server of an earlier release still reads the table.
 
 - A table that only database triggers write may become a same-name view in one release if running builds neither write it nor take row locks on it.
   Replace the table and remove or update every database function that uses the physical table in one transaction that refuses a held lock.
