@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A request that the listener or Dispatch sends over NATS no longer allocates 512 KiB to hold one or two answers.
+  It makes room for 64 answers, which takes 512 bytes, so a busy listener spends less processor time and memory.
+time: 2027-01-02T07:30:00Z
+custom:
+    Issue: INFRA-7159

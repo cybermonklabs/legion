@@ -15,6 +15,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -386,11 +387,13 @@ func requestCoreClient(t *testing.T) (*Client, *nats.Conn) {
 }
 
 //nolint:paralleltest // it counts the bytes the process allocated per request (runtime.ReadMemStats around them), which a test beside it would be counted into.
-func TestARequestCoreAllocatesNoSubscriptionChannelOfTheDefaultSize(t *testing.T) {
+func TestARequestAllocatesNoSubscriptionChannelOfTheDefaultSize(t *testing.T) {
 	client, responder := requestCoreClient(t)
-	subject := DeliverSubject("ses_allocation")
-	if _, err := responder.Subscribe(subject, func(msg *nats.Msg) { _ = msg.Respond(nil) }); err != nil {
-		t.Fatalf("subscribe: %v", err)
+	subject, holder := DeliverSubject("ses_allocation"), contracts.LegacyAgentSubject("ses_allocation")
+	for _, answered := range []string{subject, holder} {
+		if _, err := responder.Subscribe(answered, func(msg *nats.Msg) { _ = msg.Respond([]byte(storedAck)) }); err != nil {
+			t.Fatalf("subscribe: %v", err)
+		}
 	}
 	if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
@@ -413,20 +416,41 @@ func TestARequestCoreAllocatesNoSubscriptionChannelOfTheDefaultSize(t *testing.T
 		runtime.ReadMemStats(&after)
 		return (after.TotalAlloc - before.TotalAlloc) / requests
 	}
-	probe := perRequest(func(ctx context.Context) error {
-		_, err := client.RequestCore(ctx, subject, SessionReplySubject(nats.NewInbox(), "ses_allocation"), probeHeader)
-		return err
+	control := perRequest(func(context.Context) error {
+		replies, err := client.Connection().SubscribeSync(nats.NewInbox())
+		if err != nil {
+			return err
+		}
+		return replies.Unsubscribe()
 	})
-	confirmed := perRequest(func(ctx context.Context) error {
-		_, err := client.requestConfirmed(ctx, subject, nil)
-		return err
-	})
-	t.Logf("bytes allocated per request: RequestCore %d, requestConfirmed %d", probe, confirmed)
-	if confirmed < 512<<10 {
-		t.Fatalf("requestConfirmed allocated %d bytes per request, under its 512 KiB channel, so this measurement cannot see the channel", confirmed)
+	if control < 512<<10 {
+		t.Fatalf("a subscription of nats.go's default size allocated %d bytes, under its 512 KiB channel, so this measurement cannot see the channel", control)
 	}
-	if probe > 64<<10 {
-		t.Fatalf("RequestCore allocated %d bytes per request, want at most 64 KiB", probe)
+	for name, request := range map[string]func(ctx context.Context) error{
+		"RequestCore": func(ctx context.Context) error {
+			_, err := client.RequestCore(ctx, subject, SessionReplySubject(nats.NewInbox(), "ses_allocation"), probeHeader)
+			return err
+		},
+		"requestConfirmed": func(ctx context.Context) error {
+			_, err := client.requestConfirmed(ctx, subject, nil)
+			return err
+		},
+		"a request on its own reply": func(ctx context.Context) error {
+			_, err := TransferReads(client).Requests.RequestWithContext(ctx, subject, nil)
+			return err
+		},
+		"a stored forward": func(ctx context.Context) error {
+			forward, err := client.StartRequestStoredWithin(ctx, holder, contracts.Envelope{EventID: "evt-allocation", Topic: holder}, "allocation", Keep{})
+			if err != nil {
+				return err
+			}
+			_, err = forward.Wait()
+			return err
+		},
+	} {
+		if allocated := perRequest(request); allocated > 64<<10 {
+			t.Errorf("%s allocated %d bytes per request, want at most 64 KiB", name, allocated)
+		}
 	}
 }
 
