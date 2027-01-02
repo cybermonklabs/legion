@@ -1,5 +1,5 @@
 Fault: the daemon also keeps an overdue-turn notice for the controller's own turn
-Expect: 3 rows wait in the outbox, want the 2 notices alone
+Expect: cancelled_call_test.go:84: 3 rows wait in the outbox, want the 2 notices alone
 diff --git a/packages/daemon/internal/daemon/cancelled_call.go b/packages/daemon/internal/daemon/cancelled_call.go
 index a5a812e5eaae..282e026b54bb 100644
 --- a/packages/daemon/internal/daemon/cancelled_call.go

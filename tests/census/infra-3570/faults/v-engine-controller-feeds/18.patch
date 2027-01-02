@@ -1,5 +1,5 @@
 Fault: the daemon tells the architect again of the same agent's unsaved conversation within the hour
-Expect: the architect of LEGION-209 has 2 notices, want 1
+Expect: unsaved_conversation_test.go:152: the architect of LEGION-209 has 2 notices, want 1
 diff --git a/packages/daemon/internal/daemon/unsaved_conversation.go b/packages/daemon/internal/daemon/unsaved_conversation.go
 index 85c6c8d564fd..3c78b9d10228 100644
 --- a/packages/daemon/internal/daemon/unsaved_conversation.go
