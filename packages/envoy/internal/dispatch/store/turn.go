@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -362,9 +363,11 @@ func (w *turnWriter) begin(ctx context.Context) (_ pgx.Tx, err error) {
 	} else {
 		w.turn = w.queue.join(w.request, kept, w.load)
 	}
+	DiagTurn("begins", w.turn.order)
 	granted := false
 	defer func() {
 		took := time.Since(w.started)
+		DiagTurn("begun", took, granted, w.waited)
 		if !granted {
 			w.end(false)
 		}
@@ -425,6 +428,7 @@ func (w *turnWriter) await(ctx context.Context, elsewhere turnLock) (inLine bool
 		return w.awaitStep(ctx, elsewhere)
 	}
 	w.waited = true
+	DiagTurn("waits", elsewhere)
 	defer w.onLine.AwaitTurn()()
 	if lock, admitted := w.queue.admit(w.turn); !admitted {
 		return false, &TurnRefusedError{Owner: lock.owner, Full: true, Limit: w.limits}
@@ -904,4 +908,16 @@ func (t *turnTx) tryAndRead(ctx context.Context, q pgx.Tx, locks []turnLock, mod
 		return read.scan(results)
 	}
 	return results.Close()
+}
+
+// DiagTurn is for one run alone.
+func DiagTurn(what string, about ...any) {
+	var path []string
+	for _, line := range strings.Split(string(debug.Stack()), "\n") {
+		if strings.HasPrefix(line, "github.com/sjawhar/envoy/internal/dispatch") && !strings.Contains(line, "DiagTurn") {
+			name, _, _ := strings.Cut(strings.TrimPrefix(line, "github.com/sjawhar/envoy/internal/dispatch/"), "(0x")
+			path = append(path, name)
+		}
+	}
+	fmt.Printf("TURNDIAG %s %s %v | %s\n", time.Now().Format("05.000"), what, about, strings.Join(path[:min(len(path), 14)], " < "))
 }

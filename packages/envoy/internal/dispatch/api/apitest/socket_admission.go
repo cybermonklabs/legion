@@ -5,6 +5,7 @@ package apitest
 import (
 	"context"
 	"fmt"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"strings"
 	"sync"
 
@@ -25,6 +26,11 @@ func (c *StatementCounter) Record(statements ...SentStatement) {
 	c.Mu.Lock()
 	defer c.Mu.Unlock()
 	c.Sent = append(c.Sent, statements...)
+	for _, statement := range statements {
+		if IsViewerResolve(statement.Sql) {
+			store.DiagTurn("reads the caller")
+		}
+	}
 }
 
 type StatementCounterHookKey struct{}
