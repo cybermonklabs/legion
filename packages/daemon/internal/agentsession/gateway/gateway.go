@@ -45,6 +45,7 @@ type Log interface {
 	Head(ctx context.Context, sid uuid.UUID) (sessionlog.Head, error)
 	TurnAt(ctx context.Context, sid uuid.UUID, seq int64) (int, error)
 	Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error)
+	Children(ctx context.Context, parent uuid.UUID) ([]uuid.UUID, error)
 	Follow(ctx context.Context, subscriber string) (<-chan sessionlog.Notice, error)
 	ListSessions(ctx context.Context, actor event.Actor, dir string, before *sessionlog.SessionCursor) (sessionlog.SessionPage, error)
 	PutAgentDefinition(ctx context.Context, name string, body []byte) (digest string, err error)

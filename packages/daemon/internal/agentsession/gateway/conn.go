@@ -38,7 +38,8 @@ type conn struct {
 	mine        []string
 	actor       event.Actor
 	grant       access.Grant
-	legion      bool
+	caps        ClientCaps
+	announced   map[uuid.UUID]bool
 	arrivals    int64
 	uncommitted map[string]map[int64]*pendingPrompt
 	promptIDs   map[string]promptRef
@@ -98,9 +99,13 @@ func (c *conn) isMine(deliveryID string) bool {
 }
 
 func (c *conn) optedIn() bool {
+	return c.clientCaps().LegionExt
+}
+
+func (c *conn) clientCaps() ClientCaps {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.legion
+	return c.caps
 }
 
 const arrivalKey = "dev.theorem.legion.gateway/arrival"
@@ -247,12 +252,17 @@ func (c *conn) reserveLive(bytes int64) bool {
 func (c *conn) releaseLive(bytes int64) { c.liveBytes.Add(-bytes) }
 
 func (c *conn) stream(sid uuid.UUID, next int64) *stream {
+	return c.openStream(sid, next, uuid.Nil)
+}
+
+func (c *conn) openStream(sid uuid.UUID, next int64, parent uuid.UUID) *stream {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if s, ok := c.streams[sid]; ok {
 		return s
 	}
 	s := newStream(c, sid, next)
+	s.parent = parent
 	c.streams[sid] = s
 	c.g.attach(s)
 	go s.pump()
@@ -267,9 +277,9 @@ func (c *conn) stream(sid uuid.UUID, next int64) *stream {
 // none is sent.
 func (c *conn) Initialize(_ context.Context, params acp.InitializeRequest) (_ acp.InitializeResponse, err error) {
 	defer c.asRefusal(&err)
-	_, optedIn := params.ClientCapabilities.Meta[legionacp.KeyExtensions]
+	client := capsFrom(params)
 	c.mu.Lock()
-	c.legion = optedIn
+	c.caps = client
 	c.mu.Unlock()
 	caps := acp.AgentCapabilities{
 		LoadSession:         true,
@@ -391,6 +401,9 @@ func (c *conn) NewSession(ctx context.Context, params acp.NewSessionRequest) (_ 
 	if err != nil && snap.Head.QuarantineReason == "" {
 		return acp.NewSessionResponse{}, logError(sid, err)
 	}
+	if err := c.advertiseCommands(ctx, sid); err != nil {
+		return acp.NewSessionResponse{}, err
+	}
 	c.stream(sid, snap.Head.HeadSeq+1)
 	return acp.NewSessionResponse{SessionId: acp.SessionId(sid.String())}, nil
 }
@@ -417,6 +430,12 @@ func (c *conn) LoadSession(ctx context.Context, params acp.LoadSessionRequest) (
 		return acp.LoadSessionResponse{}, logError(sid, err)
 	}
 	if err := refuseClientServers(params.McpServers); err != nil {
+		return acp.LoadSessionResponse{}, err
+	}
+	if err := c.advertiseCommands(ctx, sid); err != nil {
+		return acp.LoadSessionResponse{}, err
+	}
+	if err := c.announceChildren(ctx, sid, false); err != nil {
 		return acp.LoadSessionResponse{}, err
 	}
 	snap, err := c.g.log.Load(ctx, sid)
@@ -489,7 +508,7 @@ func replayPlan(snap sessionlog.Snapshot, afterSeq *int64) replay {
 	if afterSeq != nil && *afterSeq >= covers {
 		var evs []event.Event
 		for _, ev := range snap.Tail {
-			if ev.Seq > *afterSeq && ev.Kind != event.KindCheckpoint {
+			if ev.Seq > *afterSeq {
 				evs = append(evs, ev)
 			}
 		}
@@ -525,6 +544,9 @@ func (c *conn) Prompt(ctx context.Context, params acp.PromptRequest) (_ acp.Prom
 	sid, err := sessionID(params.SessionId)
 	if err != nil {
 		return acp.PromptResponse{}, err
+	}
+	if resp, ok, err := c.slashCommand(ctx, actor, sid, params); ok {
+		return resp, err
 	}
 	meta, err := readPromptMeta(params.Meta)
 	if err != nil {

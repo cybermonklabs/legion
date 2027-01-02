@@ -91,6 +91,9 @@ func TestPromptAnswersAtTheEndOfTheTurnThatTookIt(t *testing.T) {
 		t.Fatalf("a client that did not opt in got %d Legion notifications", n)
 	}
 	for _, n := range plain.notifications() {
+		if n.Update.AvailableCommandsUpdate != nil {
+			continue
+		}
 		var seq int64
 		if err := n.Meta.Get(legionacp.KeySeq, &seq); err != nil || seq == 0 {
 			t.Fatalf("the update %+v names no seq (%v)", n, err)

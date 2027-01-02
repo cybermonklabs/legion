@@ -6,6 +6,7 @@ load("//packages/daemon/internal/agentsession/credentialtest:defs.bzl", "CREDENT
 
 # keep
 E2E_PARTS = {
+    "e2e_projection_test": ["TestStockClientProjection"],
     "e2e_recovery_test": [
         "TestAnExecutorThatIsGoneEndsItsCalls",
         "TestChildResumesOnAnotherDriver",
@@ -259,6 +260,9 @@ go_test(
         "actors_test.go",
         "footprint_test.go",
         "model_test.go",
+        "projection_cases_test.go",
+        "projection_client_test.go",
+        "projection_test.go",
         "recovery_test.go",
         "rig_test.go",
         "smoke_live_test.go",

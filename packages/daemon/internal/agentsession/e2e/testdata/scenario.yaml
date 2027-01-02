@@ -435,3 +435,25 @@ rules:
     match: e2e-stock-own-turn
     steps:
       - text: The resumed connection's turn answered.
+  - name: projection-parent
+    match: e2e-projection-parent
+    steps:
+      - calls:
+          - name: task
+            input: {agent: worker, task: "e2e-projection-child: reply and end."}
+      - text: The parent started its subagent.
+  - name: projection-child-end
+    match: e2e-projection-child-end
+    steps:
+      - text: The parent read its subagent's end.
+  - name: projection-child
+    match: "e2e-projection-child:"
+    steps:
+      - text: "e2e-projection-child-end: the child is done."
+  - name: projection-big-output
+    match: e2e-projection-big-output
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "head -c 1048576 /dev/zero | tr '\\0' x"}
+      - text: The long line is printed.

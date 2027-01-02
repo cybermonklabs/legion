@@ -35,6 +35,7 @@ const (
 	KeyDeliveryID = Namespace + "/deliveryId"
 	KeyWake       = Namespace + "/wake"
 	KeySource     = Namespace + "/source"
+	KeySender     = Namespace + "/sender"
 	// KeyMessageID holds a UUID in session/prompt and _session/steering of an agent program that a launcher
 	// runs: the ID under which the program saves the message. The program's answer to initialize has true
 	// under it in its _meta when the program reads it.
@@ -126,7 +127,7 @@ func Extensions() ExtensionSet {
 		Prompt:        []string{KeyDeliveryID, KeyWake, KeySource},
 		NewSession:    []string{KeyAgent, KeyAgentDefinition, KeyWorkspace, KeyTools, KeyDeliveryID},
 		LoadSession:   []string{KeyAfterSeq},
-		Update:        []string{KeySeq, KeyDelta, KeyTurn, KeyStep, KeyDeliveryID, KeySource, KeyCheckpoint},
+		Update:        []string{KeySeq, KeyDelta, KeyTurn, KeyStep, KeyDeliveryID, KeySource, KeySender, KeyCheckpoint},
 		Methods:       []string{MethodSubmit, MethodState, MethodCompact, MethodHistory, MethodClose, MethodWorkspace, MethodSteering},
 		Notifications: []string{MethodTurnEnded},
 	}

@@ -163,6 +163,9 @@ func callUpdate(ev event.Event) (acp.SessionUpdate, bool) {
 		if err != nil {
 			return acp.SessionUpdate{}, false
 		}
+		if r.Status == event.StatusMayHaveRun {
+			return mayHaveRunUpdate(r), true
+		}
 		status := acp.ToolCallStatusCompleted
 		if r.Status != event.StatusOK || r.Result.IsError {
 			status = acp.ToolCallStatusFailed
@@ -277,6 +280,7 @@ type updateMeta struct {
 	delta      *legionacp.Delta
 	turn, step int
 	source     string
+	sender     string
 	deliveryID string
 	checkpoint bool
 }
@@ -286,7 +290,7 @@ func (m updateMeta) meta() (acp.Meta, error) {
 	values := map[string]any{}
 	if m.delta != nil {
 		values[legionacp.KeyDelta] = m.delta
-	} else {
+	} else if m.seq != 0 {
 		values[legionacp.KeySeq] = m.seq
 	}
 	if m.turn != 0 {
@@ -294,6 +298,9 @@ func (m updateMeta) meta() (acp.Meta, error) {
 	}
 	if m.source != "" {
 		values[legionacp.KeySource] = m.source
+	}
+	if m.sender != "" {
+		values[legionacp.KeySender] = m.sender
 	}
 	if m.deliveryID != "" {
 		values[legionacp.KeyDeliveryID] = m.deliveryID
@@ -314,7 +321,21 @@ func (c *conn) sendUpdate(ctx context.Context, sid uuid.UUID, update acp.Session
 	if err != nil {
 		return err
 	}
-	return c.client().SessionUpdate(ctx, acp.SessionNotification{Meta: meta, SessionId: acp.SessionId(sid.String()), Update: update})
+	for _, piece := range chunkUpdate(update) {
+		if err := c.client().SessionUpdate(ctx, acp.SessionNotification{Meta: meta, SessionId: acp.SessionId(sid.String()), Update: piece}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *conn) sendLegion(ctx context.Context, sid uuid.UUID, updates []legionUpdate) error {
+	for _, u := range updates {
+		if err := c.sendUpdate(ctx, sid, u.update, u.meta); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type replayer struct {
@@ -327,6 +348,13 @@ func (c *conn) newReplay(sid uuid.UUID) replayer { return replayer{c: c, sid: si
 func (r replayer) checkpoint(ctx context.Context, ev event.Event) error {
 	cp, err := event.Decode[event.Checkpoint](ev.Body)
 	if err != nil {
+		return err
+	}
+	entity, err := compactionEntity(ev, r.c.clientCaps())
+	if err != nil {
+		return err
+	}
+	if err := r.c.sendLegion(ctx, r.sid, entity); err != nil {
 		return err
 	}
 	for _, u := range windowUpdates(cp.WindowItems) {
@@ -344,13 +372,12 @@ func (r replayer) event(ctx context.Context, ev event.Event) error {
 	var updates []acp.SessionUpdate
 	meta := updateMeta{seq: ev.Seq}
 	switch ev.Kind {
-	case event.KindInput:
-		in, err := event.Decode[event.Input](ev.Body)
+	case event.KindInput, event.KindCheckpoint, event.KindCompactionFailed, event.KindTurnEnded:
+		legion, err := projectLegion(ev, r.c.clientCaps())
 		if err != nil {
 			return err
 		}
-		meta.source, meta.deliveryID = string(in.Source), in.DeliveryID
-		updates = inputUpdates(in.Items)
+		return r.c.sendLegion(ctx, r.sid, legion)
 	case event.KindModelReply:
 		reply, err := event.Decode[event.ModelReply](ev.Body)
 		if err != nil {
@@ -359,10 +386,6 @@ func (r replayer) event(ctx context.Context, ev event.Event) error {
 		meta.turn, meta.step = reply.Turn, reply.Step
 		updates = replyUpdates(reply.Items, false)
 		if u, ok := historyFailureUpdate(reply); ok {
-			updates = append(updates, u)
-		}
-	case event.KindCompactionFailed:
-		if u, ok := historyRepairFailureUpdate(ev); ok {
 			updates = append(updates, u)
 		}
 	default:

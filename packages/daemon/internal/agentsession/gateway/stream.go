@@ -50,6 +50,7 @@ type stream struct {
 	unreadableAt int64
 	lived        chan struct{}
 	held         []live
+	parent       uuid.UUID
 
 	mu           sync.Mutex
 	queued       []live
@@ -59,6 +60,7 @@ type stream struct {
 	liveBoundary bool
 	next         int64
 	waiters      map[int64][]*waiter
+	outcomes     []*outcomeWaiter
 	quarantine   string
 	streamed     map[step]bool
 	dropped      map[step]bool
@@ -427,14 +429,12 @@ func waitText(until time.Time, why string) string {
 }
 
 func (s *stream) send(ctx context.Context, ev event.Event) {
+	s.childState(ctx, ev)
 	switch ev.Kind {
 	case event.KindInput:
 		in, err := event.Decode[event.Input](ev.Body)
 		if err == nil && !s.c.isMine(in.DeliveryID) {
-			meta := updateMeta{seq: ev.Seq, source: string(in.Source), deliveryID: in.DeliveryID}
-			for _, u := range inputUpdates(in.Items) {
-				s.notify(ctx, u, meta)
-			}
+			s.notifyLegion(ctx, ev)
 		}
 	case event.KindModelReply:
 		reply, err := event.Decode[event.ModelReply](ev.Body)
@@ -454,6 +454,7 @@ func (s *stream) send(ctx context.Context, ev event.Event) {
 			}
 		}
 	case event.KindCheckpoint:
+		s.notifyLegion(ctx, ev)
 		type recovery struct {
 			HistoryRefusalSeq int64 `json:"history_refusal_seq"`
 		}
@@ -461,18 +462,23 @@ func (s *stream) send(ctx context.Context, ev event.Event) {
 			s.notify(ctx, acp.UpdateAgentMessageText("\n["+event.HistoryRecoveryNotice+"]\n"), updateMeta{seq: ev.Seq, checkpoint: true})
 		}
 	case event.KindCompactionFailed:
-		if u, ok := historyRepairFailureUpdate(ev); ok {
-			s.notify(ctx, u, updateMeta{seq: ev.Seq})
-		}
+		s.notifyLegion(ctx, ev)
 	case event.KindTurnEnded:
 		if end, err := event.Decode[event.TurnEnded](ev.Body); err == nil {
+			s.notifyLegion(ctx, ev)
 			s.endTurn(ctx, ev.Seq, end)
 			return
 		}
 	case event.KindSessionEnded:
 		s.endSession(ev.Seq)
+		s.resolveOutcomes(ev)
 		return
 	default:
+		if ev.Kind == event.KindToolResult {
+			if err := s.c.announceChildren(ctx, s.sid, true); err != nil && ctx.Err() == nil {
+				s.c.g.opts.Logger.Warn("gateway: announce a session's subagents", "session", s.sid, "error", err)
+			}
+		}
 		if u, ok := callUpdate(ev); ok {
 			s.notify(ctx, u, updateMeta{seq: ev.Seq})
 		}
@@ -480,6 +486,7 @@ func (s *stream) send(ctx context.Context, ev event.Event) {
 	s.mu.Lock()
 	s.next = ev.Seq + 1
 	s.mu.Unlock()
+	s.resolveOutcomes(ev)
 }
 
 func (s *stream) endTurn(ctx context.Context, seq int64, end event.TurnEnded) {

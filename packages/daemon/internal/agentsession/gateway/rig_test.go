@@ -151,6 +151,11 @@ func (l *outsideBubbleLog) ListSessions(_ context.Context, actor event.Actor, di
 	return
 }
 
+func (l *outsideBubbleLog) Children(_ context.Context, parent uuid.UUID) (ids []uuid.UUID, err error) {
+	l.call(func() { ids, err = l.inner.Children(l.ctx, parent) })
+	return
+}
+
 // This test drives the connection, not the commit listener. The stream still
 // reads from PostgreSQL when it starts.
 func (*outsideBubbleLog) Follow(context.Context, string) (<-chan sessionlog.Notice, error) {
