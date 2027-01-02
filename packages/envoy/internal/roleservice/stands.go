@@ -14,9 +14,9 @@ var errEnded = fmt.Errorf("%w: a connection to a store has ended, and what the c
 // It asks the connections of the stores alone, and not those of the calls, since no act reads anything on these.
 func (e *Engine) Stands() bool { return e.stores.Stands == nil || e.stores.Stands() }
 
-type standing func() bool
+type stillStanding func() bool
 
-func (s standing) orEnded() error {
+func (s stillStanding) orEnded() error {
 	if !s() {
 		return errEnded
 	}
@@ -27,7 +27,7 @@ func whileTheyStand(stores Stores) Stores {
 	if stores.Stands == nil {
 		return stores
 	}
-	stands := standing(stores.Stands)
+	stands := stillStanding(stores.Stands)
 	stores.Leases = standingBucket{stores.Leases, stands}
 	stores.Links = standingBucket{stores.Links, stands}
 	stores.Outcomes = standingBucket{stores.Outcomes, stands}
@@ -39,7 +39,7 @@ func whileTheyStand(stores Stores) Stores {
 
 type standingBucket struct {
 	Bucket
-	stands standing
+	stands stillStanding
 }
 
 func (b standingBucket) Write(ctx context.Context, key string, value []byte, read uint64) (bool, error) {
@@ -58,7 +58,7 @@ func (b standingBucket) Delete(ctx context.Context, key string, read uint64) (bo
 
 type standingMail struct {
 	rolemailbox.Store
-	stands standing
+	stands stillStanding
 }
 
 func (m standingMail) Put(ctx context.Context, subject string, meta map[string]string, body []byte, read rolemailbox.Cutoff) error {
@@ -84,7 +84,7 @@ func (m standingMail) EndStray(ctx context.Context, part int, subject string, ke
 
 type standingGroups struct {
 	GroupRecords
-	stands standing
+	stands stillStanding
 }
 
 func (g standingGroups) MakeWhole(ctx context.Context) error {
@@ -96,7 +96,7 @@ func (g standingGroups) MakeWhole(ctx context.Context) error {
 
 type standingNotices struct {
 	Notices
-	stands standing
+	stands stillStanding
 }
 
 func (n standingNotices) Store(ctx context.Context, subject, id string, body []byte) error {

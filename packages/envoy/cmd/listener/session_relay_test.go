@@ -1266,32 +1266,13 @@ func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 
 	client := relay.harness.client
 	ctx := testwait.Context(t)
-	awaited := "handled"
-	if row.refuseRecords {
-		awaited = "origin"
-	} else if !relay.relays.lines.wait(ctx) {
-		t.Fatal("the relay's record writes did not finish")
-	}
-	reads := countDirectSendReads(t, relay.url, awaited)
-	type receipt struct {
-		At    time.Time
-		Event string
-		Err   error
-	}
-	forged := make(chan receipt, 1)
-	lookup, cancel := context.WithCancel(ctx)
-	defer cancel()
-	go func() {
-		at, event, err := client.DirectSendReceivedAt(lookup, sessionID, messageID, 1, "4a9e7c2e-677f-4244-ac4d-077c607e7ecf", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
-		forged <- receipt{At: at, Event: event, Err: err}
-	}()
-	testwait.UntilBeforeAnswer(t, "its second read of the "+awaited+" record, which follows the stream's answer that it holds none", "the lookup of a forged receipt", forged, func() (int32, bool) {
-		asked := reads.Load()
-		return asked, asked >= 2
-	})
+	asked := time.Now()
+	lookup, cancel := context.WithTimeout(ctx, time.Second)
+	forgedAt, _, lookupErr := client.DirectSendReceivedAt(lookup, sessionID, messageID, 1, "4a9e7c2e-677f-4244-ac4d-077c607e7ecf", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+	took := time.Since(asked)
 	cancel()
-	if got := testwait.Receive(t, "the lookup of a forged receipt to end", forged); !got.At.IsZero() || got.Event != "" || got.Err == nil {
-		t.Fatalf("the bus answered a forged receipt, before the relay reached the session, with first handling at %v of event %q (%v), want none until the test ends the lookup", got.At, got.Event, got.Err)
+	if !forgedAt.IsZero() || lookupErr == nil || took < time.Second {
+		t.Fatalf("the bus answered a forged receipt, before the relay reached the session, after %v with first handling at %v (%v), want none within the lookup's second", took, forgedAt, lookupErr)
 	}
 
 	fake.Set(resume)

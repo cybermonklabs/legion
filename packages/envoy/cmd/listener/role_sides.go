@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/rolestore"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -156,8 +155,7 @@ type roleKey struct {
 }
 
 type roleSides struct {
-	service  *roleService
-	sessions *session.SessionRegistry
+	service *roleService
 
 	read   func(ctx context.Context, key string) (rolestore.GroupRead, error)
 	others func(ctx context.Context) (bool, error)
@@ -170,7 +168,7 @@ type roleSides struct {
 
 	tryAgain  *metrics.Counter
 	elsewhere *metrics.Counter
-	connected map[string]chan struct{}
+	atOnce    map[string]chan struct{}
 
 	mu      sync.Mutex
 	keys    map[string]roleKey
@@ -274,9 +272,13 @@ func (s *roleSides) note(key string, next roleKey, err error) {
 		s.tellWaiting()
 	}
 	cameBack := s.cameBack
+	other := s.withoutService()
 	s.mu.Unlock()
 	if cameBack != nil && next.answer && next.group.Side == roles.GroupListener && next.group.Number != before.group.Number {
 		cameBack()
+	}
+	if err == nil && !stays && !next.none && other != "" {
+		s.lookAtOnce(other)
 	}
 	switch {
 	case why != "" && (before.why != why || before.saidToGoOn != next.saidToGoOn):
@@ -306,6 +308,24 @@ func (s *roleSides) onWayBack(cameBack func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cameBack = cameBack
+}
+
+func (s *roleSides) withoutService() string {
+	small, rest := s.keys[bus.RoleGroupSmall], s.keys[bus.RoleGroupRest]
+	switch {
+	case small.none && rest.answer && !rest.none:
+		return bus.RoleGroupSmall
+	case rest.none && small.answer && !small.none:
+		return bus.RoleGroupRest
+	}
+	return ""
+}
+
+func (s *roleSides) lookAtOnce(key string) {
+	select {
+	case s.atOnce[key] <- struct{}{}:
+	default:
+	}
 }
 
 func (k roleKey) follows(before roleKey) bool {
@@ -362,7 +382,7 @@ func (s *roleSides) follow(ctx context.Context) <-chan struct{} {
 				case <-ctx.Done():
 					next.Stop()
 					return
-				case <-s.connected[key]:
+				case <-s.atOnce[key]:
 					next.Stop()
 				case <-next.C():
 				}
@@ -390,7 +410,11 @@ type roleKeysNow struct {
 func (s *roleSides) now() roleKeysNow {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return roleKeysNow{small: s.keys[bus.RoleGroupSmall], rest: s.keys[bus.RoleGroupRest], at: s.clk.Now()}
+	now := roleKeysNow{small: s.keys[bus.RoleGroupSmall], rest: s.keys[bus.RoleGroupRest], at: s.clk.Now()}
+	if s.withoutService() == bus.RoleGroupSmall {
+		now.small.none, now.small.stop = false, roles.StopMissing
+	}
+	return now
 }
 
 func (s *roleSides) with(key string, next roleKey) roleKeysNow {
@@ -533,18 +557,14 @@ func newRoleSides(client *bus.Client, machineID string, projects []string, met *
 			return client.StoredMessageAt(ctx, contracts.RoleTopicPrefix+">", sequence)
 		},
 		link: func() rolePassLifetime { return rolePassLifetimeOf(client) },
-		keys: map[string]roleKey{},
+		keys: map[string]roleKey{}, atOnce: map[string]chan struct{}{},
 	}
-	s.connected = map[string]chan struct{}{}
 	for _, key := range roleKeys {
-		s.connected[key] = make(chan struct{}, 1)
+		s.atOnce[key] = make(chan struct{}, 1)
 	}
 	client.AddReconnectHook(func(context.Context, *nats.Conn) error {
-		for _, connected := range s.connected {
-			select {
-			case connected <- struct{}{}:
-			default:
-			}
+		for _, key := range roleKeys {
+			s.lookAtOnce(key)
 		}
 		return nil
 	})

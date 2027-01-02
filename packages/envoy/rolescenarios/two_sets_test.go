@@ -314,7 +314,8 @@ func (c *contest) goesOn(when string) {
 		c.s.t.Fatalf("%s the service serves %d calls in %v, and keeps %d sends of today's servers and %d of the new ones",
 			when, c.served.Load()-served, time.Since(began), c.keptOnLog.Load()-onLog, c.keptOnNative.Load()-onNative)
 	}
-	c.s.t.Logf("%s 50 calls are served after %v, and a send on each set of servers is kept", when, time.Since(began))
+	c.s.t.Logf("%s %d calls are served after %v, and of the new messages %d of the daemon and %d of the session are accepted",
+		when, c.served.Load()-served, time.Since(began), c.keptOnLog.Load()-onLog, c.keptOnNative.Load()-onNative)
 }
 
 func (c *contest) ends() {

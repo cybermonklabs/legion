@@ -49,6 +49,7 @@ import (
 type listenerDeps struct {
 	sides             *roleSides
 	lists             *roleLists
+	roleCleanup       *roleCleanup
 	roleSendsTooLarge *metrics.Counter
 
 	client                       *bus.Client
@@ -1213,9 +1214,6 @@ func main() {
 			return session.OpenSessionRegistry(starting, conn, sessionOptions...)
 		})
 	})
-	if sides != nil {
-		sides.sessions = sessions
-	}
 
 	logger.Info("session record lifetime resolved; a session record is dropped this long after its last write",
 		slog.String("ttl", sessions.TTL().String()),
@@ -1596,7 +1594,8 @@ func main() {
 	kvLoopsDone := []<-chan struct{}{startKeptRoleWalks(passesCtx, walksDelivery, roleWakeInterval,
 		sweepPhase(sweepPhaseSeed("kept role sweep"), roleWakeInterval))}
 	if sides != nil {
-		kvLoopsDone = append(kvLoopsDone, sides.follow(passesCtx))
+		ready.roleCleanup = newRoleCleanup(ready, logger)
+		kvLoopsDone = append(kvLoopsDone, sides.follow(passesCtx), ready.roleCleanup.start(passesCtx))
 	}
 	if ciStore != nil {
 		kvLoopsDone = append(kvLoopsDone, startCIRepairs(passesCtx, client, ciStore, webhookCfg.GitHub.VerdictAppID, logger.Slog()))
