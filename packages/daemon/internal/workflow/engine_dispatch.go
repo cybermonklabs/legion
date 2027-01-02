@@ -440,13 +440,16 @@ func parkStopActor(fact intake.DispatchIssue) string {
 	return record.StopActorUnnamed
 }
 
-// TodoMoveClearsStop reports whether an issue's own move to Todo can clear its stop.
-// A stopped root requires a direct status change by a person.
+// TodoMoveClearsStop is an authorized move of issue back to todo: the issue's own status change to
+// todo, or the daemon's own write that proves that move, by a person, by the daemon for a person who
+// asked (the approval write the outbox matched to the person's current approval of the root's
+// primary spec), or by the controller for a child. A retitle, label or other edit while at todo is
+// none. The native custody write clears a stop only on such a move, and the workflow re-enters a
+// child on it though the record already shows todo, so a stop the custody write clears re-enters.
 func TodoMoveClearsStop(issue record.Issue, fact intake.DispatchIssue) bool {
 	return fact.Status == "todo" && !fact.Observed && fact.OutdatedBy == 0 && !staleOwnEcho(fact) &&
 		(fact.StatusChanged || statusMoved(&issue, fact)) &&
-		(fact.DispatchUser() != "" || !claim.IsTreeRoot(issue.Key, issue.Tree) &&
-			(fact.PersonAskedOwnStatus() || controllerStatusWrite(fact)))
+		(fact.DispatchUser() != "" || fact.PersonAskedOwnStatus() || !claim.IsTreeRoot(issue.Key, issue.Tree) && controllerStatusWrite(fact))
 }
 
 // authorizedStoppedTodo is a todo that clears a stop: an authorized move back to todo of a stopped
@@ -456,14 +459,10 @@ func authorizedStoppedTodo(issue record.Issue, fact intake.DispatchIssue) bool {
 	return issue.StoppedBy != "" && TodoMoveClearsStop(issue, fact)
 }
 
-// RequiresTodoEvent reports whether a listing must apply the authorized Todo from the issue's event log.
-func RequiresTodoEvent(issue record.Issue) bool {
-	return issue.StoppedBy != "" || parkedVerificationRoot(issue)
-}
-
-// StoppedTodoEvent identifies the issue's own authorized Todo in its event log.
+// StoppedTodoEvent identifies a decoded Dispatch event of a stopped issue that resumes it when its
+// handlers apply it: the event shows its own status change, so no earlier move stands in for it.
 func StoppedTodoEvent(issue record.Issue, fact intake.DispatchIssue) bool {
-	return RequiresTodoEvent(issue) && fact.StatusChanged && TodoMoveClearsStop(issue, fact)
+	return fact.StatusChanged && authorizedStoppedTodo(issue, fact)
 }
 
 // listedTodoTaken says the workflow takes an event the record already passed as the issue's own
@@ -536,9 +535,6 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 		_, err := e.ApplyStop(ctx, tx, issue, in)
 		return true, err
 	case resumesPark(issue, fact):
-		if parkedVerificationRoot(issue) && !TodoMoveClearsStop(issue, fact) {
-			return true, e.keepStatus(ctx, tx, issue, fact)
-		}
 		issue.Status = fact.Status
 		if status := PhaseStatus(phase.Verifying); fact.Status == "todo" && status != "" {
 			issue.Status = status
