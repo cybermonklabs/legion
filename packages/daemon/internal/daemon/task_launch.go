@@ -62,6 +62,14 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 	if allowed, err := w.taskLaunchAllowed(ctx, snapshot.Issue); !allowed || err != nil {
 		return err
 	}
+	behind := false
+	intake.PendingFirstMessages.Range(func(key, _ any) bool {
+		behind = strings.HasSuffix(key.(string), "-"+strings.ToLower(snapshot.Issue)+"-"+slot.ID)
+		return !behind
+	})
+	if behind {
+		return nil
+	}
 	saved, pending, err := w.bootStore.PendingTaskTake(ctx, snapshot.Issue, slot.Key)
 	if err != nil {
 		return err
