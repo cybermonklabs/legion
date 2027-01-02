@@ -120,7 +120,8 @@ func (e *ConversationMoveError) Error() string {
 
 // ConversationLinkError refuses a part_of or a serves from a node IsConversationKind names to a node
 // it may not name. A supersession's part_of names its head, and a criterion's the post it stands
-// under, an ask or a comment of its issue. Any other part_of names a source, an ask a person
+// under, an ask or a comment of its issue that every reader of the issue sees (SeenByEveryReaderSQL),
+// whether a create, a move or a restore places it. Any other part_of names a source, an ask a person
 // answered, a person's comment, an agent's that a person replied to, a constraint every reader of
 // the issue sees, for a requirement a criterion of the issue that is not gone, or, for a check, a
 // requirement of the issue; a serves names a requirement of the issue that is not gone. A comment on
@@ -625,6 +626,23 @@ func personAuthoredSQL(author string) string {
 		and coalesce(` + author + `->'act'->>'agent', '') = '')`
 }
 
+// SeenByEveryReaderSQL is whether every reader of its issue sees the node of the kind and the id that
+// the two expressions name: its graph row is of the project's visibility, with no parties, and its
+// state is none that states names. A comment with no graph row is seen, as refs.VisibleKind reads
+// one: the copy of the moved posts writes comments before their nodes, and every comment that only
+// some readers see is written with its node. It reads no post: whether the node is there, is of the
+// issue and is not deleted, the caller asks.
+func SeenByEveryReaderSQL(kind, id, states string) string {
+	return `coalesce((select n.visibility = '` + VisibilityProject + `' and coalesce(cardinality(n.parties), 0) = 0
+		and n.state not in (` + states + `) from graph_nodes n where n.kind = ` + kind + ` and n.id = ` + id + `), ` + kind + ` = '` + KindComment + `')`
+}
+
+const postOfLinkedIssueSQL = `case
+			when linked.to_kind = '` + KindAsk + `' then exists (select 1 from asks a where a.id = linked.to_id::uuid and a.issue_key = issue.key)
+			when linked.to_kind in ('` + KindComment + `', '` + KindMessage + `') then exists (
+				select 1 from comments c where c.id = linked.to_id::uuid and c.issue_key = issue.key and c.deleted_at is null)
+		end`
+
 // RequirementsOfIssues answers which of ids name a requirement that is not deleted of the
 // conversation tree of one of issues: one of that issue's project, which every reader of the project
 // sees, whose newest of_issue to that issue is asserted.
@@ -677,11 +695,9 @@ func conversationLinksFrom(linked string) string {
 			order by o.seq desc limit 1)) as key
 	) issue
 	where not coalesce(case
-		when linked.kind in ('` + KindSupersession + `', '` + KindCriterion + `') then case
-			when linked.to_kind = '` + KindAsk + `' then exists (select 1 from asks a where a.id = linked.to_id::uuid and a.issue_key = issue.key)
-			when linked.to_kind in ('` + KindComment + `', '` + KindMessage + `') then exists (
-				select 1 from comments c where c.id = linked.to_id::uuid and c.issue_key = issue.key and c.deleted_at is null)
-		end
+		when linked.kind = '` + KindSupersession + `' then ` + postOfLinkedIssueSQL + `
+		when linked.kind = '` + KindCriterion + `' then ` + postOfLinkedIssueSQL + `
+			and ` + SeenByEveryReaderSQL(PostKindSQL(`linked.to_kind`), `linked.to_id`, `'`+StateGone+`'`) + `
 		when linked.link = '` + TupleServes + `' or linked.to_kind = '` + KindRequirement + `' then ` + nodeOfIssueSQL(KindRequirement) + `
 		when linked.to_kind = '` + KindCriterion + `' then ` + nodeOfIssueSQL(KindCriterion) + `
 		when linked.to_kind = '` + KindAsk + `' then exists (

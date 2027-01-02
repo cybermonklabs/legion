@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func (r nodeOperationsRig) conversationRead(login string, criteria bool) *httptest.ResponseRecorder {
@@ -311,6 +312,56 @@ func TestACriterionIsEditedMovedDeletedAndRestoredAsARequirementIs(t *testing.T)
 	restored := rig.write("alice restores the criterion and then the requirement", "alice", nodeOp("restore", gone), nodeOp("restore", withdrawn))
 	if restored[0].State != graphstore.StateSettled || restored[1].State != graphstore.StateSettled {
 		t.Errorf("the restores leave %s and %s, want both settled as before", restored[0].State, restored[1].State)
+	}
+}
+
+// A criterion stands under no post that only some readers of its issue see: a create and a move
+// under a comment only its author reads, and a restore under a comment only its author reads now
+// or a move to another place under it, are each 400 NODE_NEEDS_SOURCE, and each stores no
+// criterion row or tuple, publishes no node.changed and leaves the moved criterion under its post.
+func TestACriterionIsNotCreatedMovedOrRestoredUnderAPostOnlyItsAuthorSees(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	private := "dispatch://" + rig.issue + "/comment/" +
+		testserver.SeedAuthorOnlyComment(t, rig.database, rig.issue, model.Actor{Kind: "user", ID: "alice"}, "A remark alice keeps for herself.")
+	public := rig.comment("alice", map[string]any{"body": "Every write keeps its order."})
+	hidden := rig.comment("alice", map[string]any{"body": "Reloads keep it too."})
+	standing := rig.criterion("alice", public, "Writes keep their order.")
+	gone := rig.write("alice deletes her criterion under the second comment", "alice",
+		nodeOp("delete", rig.criterion("alice", hidden, "A reload keeps the order.")))[0]
+	rig.criterion("alice", hidden, "A reload reads the same.")
+	last := rig.criterion("alice", hidden, "A reload reads it fast.")
+	apitest.SeedExec(t, rig.database, "keep the second comment for alice alone",
+		`update graph_nodes set visibility = $2 where kind = 'comment' and id = $1`, lastID(hidden), graphstore.VisibilityAuthor)
+	if kept := apitest.CountRows(t, rig.database, `select count(*) from graph_nodes where kind = 'comment' and id = $1 and visibility = $2`,
+		lastID(hidden), graphstore.VisibilityAuthor); kept != 1 {
+		t.Fatalf("%d graph rows keep the second comment for alice alone, want 1", kept)
+	}
+	stored := func() [3]int64 {
+		t.Helper()
+		return [3]int64{
+			apitest.CountRows(t, rig.database, `select count(*) from graph_nodes where kind = 'criterion'`),
+			apitest.CountRows(t, rig.database, `select count(*) from graph_nodes where kind = 'criterion' and state = $1`, graphstore.StateGone),
+			apitest.CountRows(t, rig.database, `select count(*) from graph_tuples where from_kind = 'criterion'`),
+		}
+	}
+	before, events := stored(), len(nodeChangedEvents(t, rig.database, rig.issue))
+	rig.refused("alice writes a criterion under her own comment", rig.send("alice",
+		map[string]any{"op": "create", "kind": "criterion", "text": "A rule.", "under": private}), http.StatusBadRequest, "NODE_NEEDS_SOURCE")
+	rig.refused("alice moves her criterion under her own comment", rig.send("alice",
+		map[string]any{"op": "move", "node": standing.Address, "under": private, "revision": standing.Revision}), http.StatusBadRequest, "NODE_NEEDS_SOURCE")
+	rig.refused("alice restores her criterion under the comment she alone reads now", rig.send("alice", nodeOp("restore", gone)),
+		http.StatusBadRequest, "NODE_NEEDS_SOURCE")
+	rig.refused("alice moves her last criterion first under the comment she alone reads now", rig.send("alice",
+		map[string]any{"op": "move", "node": last.Address, "under": hidden, "after": hidden, "revision": last.Revision}), http.StatusBadRequest, "NODE_NEEDS_SOURCE")
+	if after := stored(); after != before {
+		t.Errorf("the refused writes leave %v criteria, gone criteria and criterion tuples, want %v", after, before)
+	}
+	if after := len(nodeChangedEvents(t, rig.database, rig.issue)); after != events {
+		t.Errorf("the refused writes publish %d node.changed events, want none", after-events)
+	}
+	if parent := listedNode(t, rig.conversationNodes("alice", true), graphstore.KindCriterion, lastID(standing.Address)).Parent; parent == nil || parent.ID != lastID(public) {
+		t.Errorf("after the refused move the criterion stands under %+v, want the public comment", parent)
 	}
 }
 

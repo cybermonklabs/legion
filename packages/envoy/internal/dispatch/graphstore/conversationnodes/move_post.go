@@ -15,8 +15,8 @@ import (
 )
 
 var (
-	postSeenSQL  = seenByEveryReaderSQL(`$2::text`, `p.id::text`, `''`)
-	postShownSQL = seenByEveryReaderSQL(`$2::text`, `p.id::text`, `'`+graphstore.StateGone+`'`)
+	postSeenSQL  = graphstore.SeenByEveryReaderSQL(`$2::text`, `p.id::text`, `''`)
+	postShownSQL = graphstore.SeenByEveryReaderSQL(`$2::text`, `p.id::text`, `'`+graphstore.StateGone+`'`)
 )
 
 var movedPostSQL = map[string]string{

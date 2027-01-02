@@ -524,6 +524,15 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 			if there, err := b.standsThere(ctx, key, parent, op.Under, op.After); err != nil || there {
 				return err
 			}
+			if key.kind == graphstore.KindCriterion {
+				shown, err := treeParentShown(ctx, b.tx, b.issue, parent)
+				if err != nil {
+					return err
+				}
+				if !shown {
+					return needsSource(key, op.Under)
+				}
+			}
 		}
 		position, err := b.place(ctx, key, parent, op.Under, op.After)
 		if err != nil {
