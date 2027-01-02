@@ -844,7 +844,7 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 		}
 		if byteOffset == 0 && context.flankFirst || byteOffset+width == len(value) && context.flankLast {
 			r.writeText(value[segmentStart:byteOffset])
-			if (context.pairBackslash || char == byteOrderMark) && escapedByBackslashes(r.b.Bytes(), r.b.Len()) {
+			if context.pairBackslash && escapedByBackslashes(r.b.Bytes(), r.b.Len()) {
 				r.writeSyntax(`\`)
 			}
 			r.writeSyntax(numericEntity(char))
