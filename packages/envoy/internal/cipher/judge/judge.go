@@ -194,6 +194,10 @@ func combine(calls []keyCall) (Verdict, agentloop.Usage, string, error) {
 	if len(calls) == 0 {
 		return Verdict{Word: Deny}, usage, "", errors.New("the request named no key for the model to decide")
 	}
+	// Each call's reason was redacted where the model gave it (Model.Ask). The names joined to
+	// them here are the broker's own, and a secret's name before a colon (SHORT_JUDGE_KEY: the
+	// reason …) reads to the detector as a name a credential is assigned to, so the joined text
+	// is held to a request's rules (record.Sanitize) and not read for a credential again.
 	said := func(c keyCall) string {
 		if len(calls) == 1 {
 			return c.verdict.Reason
@@ -439,7 +443,7 @@ func (v verdictRow) detail(modelID string) map[string]any {
 		for _, c := range v.calls {
 			call := map[string]any{"key": c.key, "verdict": c.did(), "reason": c.verdict.Reason}
 			if c.err != nil {
-				call["error"] = record.Sanitize(c.err.Error(), maxRawAnswer)
+				call["error"] = requests.SanitizeRedacted(c.err.Error(), maxRawAnswer)
 			}
 			if c.raw != "" {
 				call["raw_answer"] = c.raw
@@ -452,7 +456,7 @@ func (v verdictRow) detail(modelID string) map[string]any {
 		detail["raw_answer"] = v.raw
 	}
 	if v.err != nil {
-		detail["error"] = record.Sanitize(v.err.Error(), maxRawAnswer)
+		detail["error"] = requests.SanitizeRedacted(v.err.Error(), maxRawAnswer)
 	}
 	if v.notPending != "" {
 		detail["not_pending"] = v.notPending
@@ -462,7 +466,7 @@ func (v verdictRow) detail(modelID string) map[string]any {
 		if errors.Is(v.notApplied, requests.ErrCommitUncertain) {
 			detail["applied"] = requests.AppliedUnknown
 		}
-		detail["not_applied"] = record.Sanitize(v.notApplied.Error(), maxRawAnswer)
+		detail["not_applied"] = requests.SanitizeRedacted(v.notApplied.Error(), maxRawAnswer)
 	}
 	return detail
 }
@@ -610,13 +614,14 @@ func (r *Runner) refusalNotApplied(p requests.PendingRequest, modelID string, er
 
 // refusalOf is the judge's refusal as the request's detail holds it: requests.JudgeRefusalLead, the
 // reason cut to requests.JudgeRefusalReasonRunes, and requests.JudgeRefusalEnd, which the grant
-// log reads the reason back by.
+// log reads the reason back by. The model's reason was redacted where the model gave it (combine);
+// a failed check's detail, which can quote an error, is redacted here (requests.SanitizeRedacted).
 func refusalOf(row verdictRow) string {
-	why := row.verdict.Reason
+	why := record.Sanitize(row.verdict.Reason, requests.JudgeRefusalReasonRunes)
 	if failed := decidingFailure(row.checks); failed != nil && failed.Final {
-		why = failed.Detail
+		why = requests.SanitizeRedacted(failed.Detail, requests.JudgeRefusalReasonRunes)
 	}
-	return requests.JudgeRefusalLead + record.Sanitize(why, requests.JudgeRefusalReasonRunes) + requests.JudgeRefusalEnd
+	return requests.JudgeRefusalLead + why + requests.JudgeRefusalEnd
 }
 
 func (r *Runner) logged(p requests.PendingRequest, row verdictRow) {

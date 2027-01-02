@@ -160,9 +160,9 @@ func (m Model) Ask(ctx context.Context, data Data) (Verdict, agentloop.Usage, st
 	})
 	switch {
 	case err != nil:
-		return Verdict{Word: Deny}, result.Usage, record.Sanitize(result.Text, maxRawAnswer), err
+		return Verdict{Word: Deny}, result.Usage, requests.SanitizeRedacted(result.Text, maxRawAnswer), err
 	case result.Fault != "":
-		return Verdict{Word: Deny}, result.Usage, record.Sanitize(result.Text, maxRawAnswer),
+		return Verdict{Word: Deny}, result.Usage, requests.SanitizeRedacted(result.Text, maxRawAnswer),
 			fmt.Errorf("the model run ended in %s: %s", result.Fault, result.Detail)
 	}
 	var answer struct {
@@ -170,12 +170,12 @@ func (m Model) Ask(ctx context.Context, data Data) (Verdict, agentloop.Usage, st
 		Reason  string `json:"reason"`
 	}
 	if err := json.Unmarshal(result.Value, &answer); err != nil {
-		return Verdict{Word: Deny}, result.Usage, record.Sanitize(string(result.Value), maxRawAnswer),
+		return Verdict{Word: Deny}, result.Usage, requests.SanitizeRedacted(string(result.Value), maxRawAnswer),
 			fmt.Errorf("the model's answer could not be read: %w", err)
 	}
 	if answer.Verdict != Grant && answer.Verdict != Deny {
-		return Verdict{Word: Deny}, result.Usage, record.Sanitize(string(result.Value), maxRawAnswer),
+		return Verdict{Word: Deny}, result.Usage, requests.SanitizeRedacted(string(result.Value), maxRawAnswer),
 			fmt.Errorf("the model answered the verdict %q, which is neither grant nor deny", record.ClampRunes(answer.Verdict, 20))
 	}
-	return Verdict{Word: answer.Verdict, Reason: record.Sanitize(answer.Reason, maxReasonRunes)}, result.Usage, "", nil
+	return Verdict{Word: answer.Verdict, Reason: requests.SanitizeRedacted(answer.Reason, maxReasonRunes)}, result.Usage, "", nil
 }

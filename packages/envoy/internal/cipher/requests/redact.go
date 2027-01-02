@@ -3,9 +3,11 @@ package requests
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -159,11 +161,101 @@ func redactedText(text string) string {
 	return credentialform.Replace(text, detectedSpans(text, credentials.Spans))
 }
 
+// SanitizeRedacted is text as the broker writes a free text that nothing refused: with each
+// credential in it replaced by credentialform.Mark (redactedText), and then held to a request's
+// own rules and cut to limit runes by record.Sanitize. The detector reads the text whole, before
+// the cut, as given, since deleting its line breaks and tabs joins a credential or a curl command
+// to the word before it, where a rule that starts at a word boundary no longer finds it; with the
+// runes Sanitize deletes gone, since a credential that an invisible rune (U+200B) split is whole
+// only then; and with its escapes read (escapedSpans), since an error that quotes the text it
+// could not parse writes a line break before a credential as \n and an invisible rune inside one
+// as \u200b. A credential that runs over the cut is whole in each read, where the cut would leave
+// a piece no rule finds.
+func SanitizeRedacted(text string, limit int) string {
+	text = credentialform.Replace(text, escapedSpans(text, func(view string) []credentialform.Span {
+		return detectedSpans(view, credentials.Spans)
+	}))
+	whole := record.Sanitize(redactedText(text), math.MaxInt)
+	return record.Sanitize(redactedText(whole), limit)
+}
+
+// escapedSpans are the spans of text that find reads as a credential once each escape in it is
+// read as the rune it stands for (Go's and JSON's \n, \t, \", \\, \u200b, \x41 and the like,
+// strconv.UnquoteChar): an error quotes a text it could not parse with strconv.Quote, so a line
+// break before a credential is written \n, whose n joins the credential to a word, and an
+// invisible rune inside one \u200b, which record.Sanitize does not delete. find reads the text
+// with its escapes read, and again with the runes Sanitize deletes gone from that, and each span
+// it finds comes back as the bytes of text it was read from, escapes and all. A text with no
+// backslash has no span.
+func escapedSpans(text string, find func(string) []credentialform.Span) []credentialform.Span {
+	if !strings.Contains(text, `\`) {
+		return nil
+	}
+	view, at := unescaped(text)
+	found := spansIn(find(view), at)
+	kept, keptAt := withoutRefused(view, at)
+	return append(found, spansIn(find(kept), keptAt)...)
+}
+
+// unescaped is text with each escape strconv.UnquoteChar reads replaced by the rune or byte it
+// stands for, and at, where each byte of it comes from: at[i] is the byte of text that byte i
+// starts at or was read from, and at[len] is len(text). A backslash that starts no escape stays.
+func unescaped(text string) (string, []int) {
+	var view []byte
+	at := make([]int, 0, len(text)+1)
+	for i := 0; i < len(text); {
+		if text[i] == '\\' {
+			if r, multibyte, tail, err := strconv.UnquoteChar(text[i:], '"'); err == nil {
+				before := len(view)
+				if multibyte {
+					view = utf8.AppendRune(view, r)
+				} else {
+					view = append(view, byte(r))
+				}
+				for range len(view) - before {
+					at = append(at, i)
+				}
+				i = len(text) - len(tail)
+				continue
+			}
+		}
+		view = append(view, text[i])
+		at = append(at, i)
+		i++
+	}
+	return string(view), append(at, len(text))
+}
+
+// withoutRefused is view with each rune record.ReasonRefuses gone, and where each of its bytes
+// comes from in the text at maps view's bytes to, as unescaped answers it.
+func withoutRefused(view string, at []int) (string, []int) {
+	var kept []byte
+	keptAt := make([]int, 0, len(at))
+	for i := 0; i < len(view); {
+		r, size := utf8.DecodeRuneInString(view[i:])
+		if !record.ReasonRefuses(r) {
+			kept = append(kept, view[i:i+size]...)
+			keptAt = append(keptAt, at[i:i+size]...)
+		}
+		i += size
+	}
+	return string(kept), append(keptAt, at[len(view)])
+}
+
+// spansIn is spans, each a span of a view, as the bytes of the text at maps the view's bytes to.
+func spansIn(spans []credentialform.Span, at []int) []credentialform.Span {
+	out := make([]credentialform.Span, 0, len(spans))
+	for _, span := range spans {
+		out = append(out, credentialform.Span{From: at[span.From], To: at[span.To]})
+	}
+	return out
+}
+
 // The model judge's texts as the broker writes them (package judge): it cuts a model's answer and
 // an error it met to JudgeAnswerRunes and a model's reason to record.MaxReasonRunes, and it writes
 // its refusal of a request as JudgeRefusalLead, the reason cut to JudgeRefusalReasonRunes, and
-// JudgeRefusalEnd. They are here rather than in judge so that the grant log reads those texts back
-// (redactedFreeText) by the numbers the judge writes them with.
+// JudgeRefusalEnd, each through SanitizeRedacted. They are here rather than in judge so that the
+// grant log reads those texts back (redactedFreeText) by the numbers the judge writes them with.
 const (
 	JudgeAnswerRunes        = 2000
 	JudgeRefusalLead        = "the model judge refused this request: "
@@ -182,11 +274,14 @@ var (
 )
 
 // redactedStored is a stored free text with each credential in it replaced by
-// credentialform.Mark, and, where the text is exactly as long as one of cuts, its last word too
-// (credentials.CutSpans): a cut may have run through a credential there that no rule finds until
-// it is whole, as a GitHub token cut to 35 characters after its prefix is no longer a form
-// credentialform names. A text of that length that no cut ended loses its last word as well, which
-// hides more and never less.
+// credentialform.Mark, read by credentials.Spans and credentials.JoinedSpans, since the broker's
+// writer deleted its line breaks and may have joined a credential to the word before it, and read
+// so again with its escapes read (escapedSpans), since an error the writer stored may quote a text
+// with a credential in it escaped; and, where the text is exactly as long as one of cuts, its last
+// word too (credentials.CutSpans): a cut may have run through a credential there that no rule
+// finds until it is whole, as a GitHub token cut to 35 characters after its prefix is no longer a
+// form credentialform names. A text of that length that no cut ended loses its last word as well,
+// which hides more and never less.
 func redactedStored(text string, cuts []int) string {
 	if text == "" {
 		return text
@@ -195,7 +290,12 @@ func redactedStored(text string, cuts []int) string {
 	if slices.Contains(cuts, utf8.RuneCountInString(text)) {
 		spans = credentials.CutSpans
 	}
-	return credentialform.Replace(text, detectedSpans(text, spans))
+	read := func(text string) []credentialform.Span {
+		return detectedSpans(text, func(text string) [][]int {
+			return append(spans(text), credentials.JoinedSpans(text)...)
+		})
+	}
+	return credentialform.Replace(text, append(read(text), escapedSpans(text, read)...))
 }
 
 // redactedFreeText is a free text as the grant log answers it: read by the lengths the broker cuts

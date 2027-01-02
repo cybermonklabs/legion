@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  The broker's model judge no longer writes a credential that the model quoted. It passes each
+  text the model gave (its answer when the judge cannot read it, and its reason), each error the
+  judge met and each check's detail in a refusal through the credential detector whole: as given,
+  with the runes the broker deletes gone, and with the escapes of a quoted text read (an error
+  quotes an answer it could not parse with `\n` for a line break and `\u200b` for an invisible
+  character). Then it cleans and cuts the text. Deleting a line break had joined a key on its own
+  line to the word before it (`DENY` and then `sk_live_…`), where a rule that starts at a word
+  boundary no longer found it. The grant log (GET /v1/grant-log) also reads each stored text for
+  such a joined or escaped credential, so rows written before this change answer none either. The
+  judge's verdict does not change, and its refusal keeps the name of a secret before the model's
+  reason for it readable (`SHORT_JUDGE_KEY: the reason …`).
+time: 2027-01-02T09:51:56Z
+custom:
+  Issue: INFRA-7964

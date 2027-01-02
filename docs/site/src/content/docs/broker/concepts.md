@@ -3850,10 +3850,16 @@ of its detail, the judge's raw answers, errors and checks, why the judge wrote n
 (`not_pending`, `not_applied`, `applied_unknown`), a call's reason and a release's command. A
 text exactly as long as the broker cuts one to (400 characters for a reason, 2,000 for the
 judge's answers and errors) also loses its last word, since the cut may have run through a
-credential that no rule finds until it is whole. A denial the policy made keeps each secret's
-name readable (`LISTED_KEY: requester-not-listed`). Each event's `redacted` is `true` where this
-read hid text in it and `false` where it hid none, which includes a text the write already
-replaced, as a release does in a call's reason. The `audit` rows stay as written, so
+credential that no rule finds until it is whole. Since the broker deletes the line breaks of
+each such text before it writes it, the grant log also reads a credential that the deletion
+joined to the word before it (`DENY` and then `sk_live_…` on the next line, stored as one word),
+and a credential inside an error that quotes a text with escapes (a line break written `\n`, an
+invisible character written `\u200b`). The judge now passes the model's texts and its errors
+through the detector before it deletes anything, so the rows it writes hold none. A denial the
+policy made keeps each secret's name readable (`LISTED_KEY: requester-not-listed`). Each event's
+`redacted` is `true` where this read hid text in it and `false` where it hid none, which
+includes a text the write already replaced, as a release does in a call's reason. The `audit`
+rows stay as written, so
 the detector's rules of the day also read rows written before them; a backup of the database and
 the `broker: grant log` lines hold the rows as written. A period's end must be at least an hour
 ago, so that every row of it has committed before the review reads it. Each decision and each

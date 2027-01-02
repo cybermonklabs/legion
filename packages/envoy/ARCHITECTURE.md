@@ -487,9 +487,10 @@ The six share one module, which pins their dependency versions, and one image; t
 - `dispatchlog` reads the log lines of Dispatch's server in each form that a build of it writes: slog's text, slog's JSON and the JSON that Cloud Logging reads.
   The daemon's tests and the tools of this module share it, so it sits at the module's root too, and it imports no package of this module.
 
-- `internal/redact/credentials` finds the credentials in a text that a writer publishes or records: the result lines that Dispatch answers for a check, a recorded result's and ci's (`internal/dispatch/api/core/checkkit`), and, in the secrets broker (`internal/cipher/requests`), the command and the reason of its own call that a release records and the free text of each audit row that the grant log answers.
+- `internal/redact/credentials` finds the credentials in a text that a writer publishes or records: the result lines that Dispatch answers for a check, a recorded result's and ci's (`internal/dispatch/api/core/checkkit`), and, in the secrets broker (`internal/cipher/requests`), the command and the reason of its own call that a release records, the texts the model judge writes, and the free text of each audit row that the grant log answers.
   It runs gitleaks' default rules and the rules of its own `credentials.toml` through the gitleaks engine, and reads curl's options in Go, so it also finds a secret of no fixed form, such as a password in a URL, a value assigned to a name that holds a secret or a curl cookie.
   That costs about the findings times the text, so it reads at most the first 4 KiB of a text (`ScanBytes`) and hides the rest.
+  For a stored text whose line breaks the broker deleted, `JoinedSpans` also finds a token that the deletion joined to the word before it; the broker also reads a text with its escapes read, for an error that quotes another text.
   `internal/credentialform` differs in what it finds and where it runs: it holds the fixed forms of the tokens that Legion and its vendors issue, imports the standard library alone, and masks them in each line of the listener's, Dispatch's and the broker's logs, at a cost that every line can bear.
   It cannot find a secret that no form names, so each writer that runs the detector applies both.
 

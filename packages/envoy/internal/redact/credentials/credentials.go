@@ -112,7 +112,23 @@ var detector = sync.OnceValue(func() *detect.Detector {
 	return d
 })
 
+// joinedDetector is the detector with each rule that starts a token at openStart starting one at
+// joinedStart instead (JoinedSpans).
+var joinedDetector = sync.OnceValue(func() *detect.Detector {
+	d, err := detectorStarting(extraRules, joinedStart)
+	if err != nil {
+		panic("credentials: the rules do not compile: " + err.Error())
+	}
+	return d
+})
+
 func newDetector(extra string) (*detect.Detector, error) {
+	return detectorStarting(extra, openStart)
+}
+
+// detectorStarting is the detector of gitleaks' rules and extra, each rule opened (opened) with
+// start in the place of the \b before a token.
+func detectorStarting(extra, start string) (*detect.Detector, error) {
 	cfg, err := gitleaksConfig(extra)
 	if err != nil {
 		return nil, err
@@ -123,7 +139,7 @@ func newDetector(extra string) (*detect.Detector, error) {
 	for id, rule := range cfg.Rules {
 		rule.Allowlists = nil
 		if rule.Regex != nil {
-			if rule.Regex, err = opened(id, rule.Regex); err != nil {
+			if rule.Regex, err = opened(id, rule.Regex, start); err != nil {
 				return nil, fmt.Errorf("rule %s: %w", id, err)
 			}
 		}
@@ -180,14 +196,31 @@ func gitleaksConfig(extra string) (config.Config, error) {
 // first needs that blank left to its start. This end stops a secret that ends in a - . or ~ before
 // a blank before that mark, and finds none of the shortest length, which has no character to give
 // back, so credentials.toml's azure-ad-client-secret-mark-end reads such a secret whole. openStart,
-// which openEnded puts in the place of a \b before a token, also starts one after a _.
+// which openEnded puts in the place of a \b before a token, also starts one after a _. joinedStart,
+// which joinedDetector puts in the place of openStart, starts one anywhere: after a letter or a
+// digit too, where a deleted line break joined the token to the word before it (JoinedSpans).
+// azureStart is how the Azure client secret rules start a secret: after the text's start, a blank,
+// a quote or an assignment's mark.
 const (
 	gitleaksEnd  = `(?:[\x60'"\s;]|\\[nr]|$)`
 	azureEnd     = `(?:$|[\\'"\x60\s<),])`
 	openEnd      = `(?:[^0-9A-Za-z]|$)`
 	azureOpenEnd = `(?:\b|$|[^0-9A-Za-z\s])`
 	openStart    = `(?:\b|_)`
+	joinedStart  = ``
+	azureStart   = `(?:^|[\\'"\x60\s>=:(,)])`
 )
+
+// markStarts are the rules that start a token after a mark group of their own rather than at
+// openStart (TestEachRuleThatKeepsAStartOrAnEndIsListed), each with that group as the rule writes
+// it. joinedDetector drops the group, so a deleted line break that joined one of their tokens to
+// the word before it hides it no more than it hides the others. A release that writes one of them
+// otherwise fails detectorStarting.
+var markStarts = map[string]string{
+	"azure-ad-client-secret":          azureStart,
+	"azure-ad-client-secret-mark-end": azureStart,
+	"dispatch-agent-token":            `(?:^|[^0-9A-Za-z_-])`,
+}
 
 // closingEnd is where gitleaks' generic-api-key rule ends a value in the detector: where gitleaks
 // ends it, and also before a run of the ASCII marks that close a word in prose or Markdown (a
@@ -213,8 +246,10 @@ var rewritten = map[string]struct{ from, to string }{
 }
 
 // opened is the regex the detector runs for the rule id, which gitleaks writes as expr: the rule of
-// rewritten, generic-api-key with closingEnd at its end, and each other rule openEnded.
-func opened(id string, expr *regexp.Regexp) (*regexp.Regexp, error) {
+// rewritten, generic-api-key with closingEnd at its end, and each other rule openEnded, with start
+// in the place of openStart; where start is joinedStart, a rule of markStarts also without its
+// mark group.
+func opened(id string, expr *regexp.Regexp, start string) (*regexp.Regexp, error) {
 	source := expr.String()
 	body := source
 	if r, ok := rewritten[id]; ok {
@@ -230,6 +265,15 @@ func opened(id string, expr *regexp.Regexp) (*regexp.Regexp, error) {
 		body = rest + closingEnd
 	} else {
 		body = openEnded(source, unnamedGroups(expr) > 0)
+	}
+	body = strings.ReplaceAll(body, openStart, start)
+	if mark, ok := markStarts[id]; ok {
+		if strings.Count(body, mark) != 1 {
+			return nil, fmt.Errorf("it does not start its token after %s once: read the release's rule again", mark)
+		}
+		if start == joinedStart {
+			body = strings.Replace(body, mark, "", 1)
+		}
 	}
 	if body == source {
 		return expr, nil
@@ -367,9 +411,16 @@ func CutSpans(text string) [][]int {
 	return withLastWord(text, Spans(text))
 }
 
-// JoinedSpans is the span of each credential a word before it hides from Spans. It finds none yet.
+// JoinedSpans is the span of each credential in text that a word before it may hide from Spans,
+// as Spans answers spans, for a reader of text that a writer cleaned by deleting its line breaks
+// (the broker's record.Sanitize). The deletion joins a token on its own line to the word before it
+// (DENY, a line break, then sk_live_… is stored as DENYsk_live_…), and a rule that starts a token
+// at a word boundary or a _ (openStart), or after a mark of its own (markStarts), does not find it
+// there. This detector (joinedDetector) starts such a token anywhere. It reads the first ScanBytes of text, as Spans does, and Spans
+// answers the rest of a longer one, so a reader takes both. A token can now start inside a longer
+// word (the rk_test_… of work_test_…), which hides more and never less.
 func JoinedSpans(text string) [][]int {
-	return nil
+	return spans(joinedDetector(), text[:min(len(text), ScanBytes)])
 }
 
 func withLastWord(text string, found [][]int) [][]int {
