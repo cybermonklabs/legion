@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/login/people/rights"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -162,9 +163,11 @@ func TestATokenRequestThatSaysWhatItsProgramRunsIsToldThePath(t *testing.T) {
 func TestATokenThatLetsItsSessionInOnNativeSaysThatTheSessionStoresItsOwnMessages(t *testing.T) {
 	t.Parallel()
 	var question pathQuestion
+	var member rights.Member
 	f := newExchangeFixture(t, func(c *oauth.Config) {
 		question.configure(c)
 		c.Paths.OwnSends = true
+		c.Exchange.Member = func(context.Context, string) (rights.Member, error) { return member, nil }
 	})
 	f.registers(t, account, "pod-uid-1", "implementer-g2")
 	key := newKey(t)
@@ -172,16 +175,19 @@ func TestATokenThatLetsItsSessionInOnNativeSaysThatTheSessionStoresItsOwnMessage
 		name   string
 		told   sessionpath.Told
 		asks   []string
+		member rights.Member
 		answer map[string]any
 	}{
-		{"native", sessionpath.Told{Path: sessionpath.Native}, []string{"true"}, map[string]any{"envoy_path": "native", "envoy_sends": "own"}},
-		{"legacy", sessionpath.Told{Path: sessionpath.Legacy}, []string{"true"}, map[string]any{"envoy_path": "legacy"}},
-		{"too_old", sessionpath.Told{Path: sessionpath.Native, Problem: sessionpath.ProgramTooOld}, []string{"true"},
+		{"native", sessionpath.Told{Path: sessionpath.Native}, []string{"true"}, rights.MemberFull, map[string]any{"envoy_path": "native", "envoy_sends": "own"}},
+		{"legacy", sessionpath.Told{Path: sessionpath.Legacy}, []string{"true"}, rights.MemberFull, map[string]any{"envoy_path": "legacy"}},
+		{"too_old", sessionpath.Told{Path: sessionpath.Native, Problem: sessionpath.ProgramTooOld}, []string{"true"}, rights.MemberFull,
 			map[string]any{"envoy_path": "native", "envoy_path_problem": "program_too_old"}},
-		{"a program that does not ask whether its person is a full member", sessionpath.Told{Path: sessionpath.Native}, nil, map[string]any{"envoy_path": "native"}},
+		{"a limited member", sessionpath.Told{Path: sessionpath.Native}, []string{"true"}, rights.MemberLimited, map[string]any{"envoy_path": "native"}},
+		{"a program that does not ask whether its person is a full member", sessionpath.Told{Path: sessionpath.Native}, nil, rights.MemberFull, map[string]any{"envoy_path": "native"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			question.answers(row.told, nil)
+			member = row.member
 			status, body := f.exchange(t, f.podPathForm(t, "pod-uid-1", "implementer-g2", url.Values{"envoy_paths": {"legacy native"}, "envoy_member": row.asks}), key)
 			accessTokenOf(t, status, body)
 			answersPath(t, body, row.answer)
@@ -192,9 +198,14 @@ func TestATokenThatLetsItsSessionInOnNativeSaysThatTheSessionStoresItsOwnMessage
 func TestANarrowedTokenCarriesItsSessionsPath(t *testing.T) {
 	t.Parallel()
 	var question pathQuestion
-	f := newNarrowingFixture(t, question.configure)
+	f := newNarrowingFixture(t, func(c *oauth.Config) {
+		question.configure(c)
+		c.Paths.OwnSends = true
+		c.Exchange.Member = func(context.Context, string) (rights.Member, error) { return rights.MemberFull, nil }
+	})
 	tr := narrowingRows["pod-entry"].trade(t, f)
 	tr.form.Set("envoy_paths", "native")
+	tr.form.Set("envoy_member", "true")
 	question.answers(sessionpath.Told{Path: sessionpath.Native}, nil)
 	status, body := f.send(t, tr, oauthwire.ScopeRead, "")
 	token := accessTokenOf(t, status, body)

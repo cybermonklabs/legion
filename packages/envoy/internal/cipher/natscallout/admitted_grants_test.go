@@ -165,7 +165,7 @@ func catchupSessionPublishes(grant natsgrant.Permissions) []string {
 // its own context, and no other.
 func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
 	t.Parallel()
-	contextID := roleContextID(t, newSession(t, "ses_a", time.Hour))
+	contextID := roleContextID(t, newSession(t, "ses_a", time.Hour).saysMember(t, native.TokenMemberFull))
 	allowed := map[string][]string{
 		admittedOnNative: {
 			"envoy.catchup.v1.heartbeat.session.ses_a." + contextID,
