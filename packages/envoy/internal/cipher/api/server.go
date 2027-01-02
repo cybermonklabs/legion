@@ -250,8 +250,6 @@ type Deps struct {
 	// as the App BROKER_GITHUB_APP_OPERATIONS binds its caller to (appops.Executor). Nil binds no
 	// caller, so that route refuses every operation 503 APP_OPERATIONS_UNBOUND.
 	AppOperations *appops.Executor
-	// OrdinaryGrades is the optional broker-owned ordinary grade service.
-	OrdinaryGrades *OrdinaryGrades
 	// Clock is the clock the server arms its request timers on. The server's clock and the answer
 	// recorder's (answer.MiddlewareOn) are one clock; nil is clock.Real().
 	Clock clock.Clock

@@ -3,12 +3,12 @@
 # must fail: TestAnUnknownStoreStopsTheNativeLayout/a-publish
 --- a/packages/envoy/natslayout/native.go
 +++ b/packages/envoy/natslayout/native.go
-@@ -306,7 +306,7 @@
- var subjectsWithoutAStore = append(natsgrant.CatchupOperatorCalls(), liveMailOfTheRoleServicesStoreLogin, natsgrant.LoginSubject, natsgrant.CatchupMoveEnds)
+@@ -304,7 +304,7 @@
+ var subjectsWithoutAStore = append(natsgrant.CatchupOperatorCalls(), natsgrant.LoginSubject, natsgrant.CatchupMoveEnds)
  
  func todaysSubjects(stores []nativeStore) []string {
--	subjects := []string{native.SessionListPrefix + ">", native.DeadLetterPrefix + ">", bus.PrivateLegionWakeSubjects(), native.RoleMailboxPrefix + "*.*.*"}
-+	subjects := []string{native.SessionListPrefix + ">", native.DeadLetterPrefix + ">", bus.PrivateLegionWakeSubjects(), bus.NotificationTopicPrefix + ">", native.RoleMailboxPrefix + "*.*.*"}
+-	subjects := []string{native.SessionListPrefix + ">", native.DeadLetterPrefix + ">", bus.PrivateLegionWakeSubjects()}
++	subjects := []string{native.SessionListPrefix + ">", native.DeadLetterPrefix + ">", bus.PrivateLegionWakeSubjects(), bus.NotificationTopicPrefix + ">"}
  	captures := declaredCaptures(Inputs{})
  	for _, stream := range slices.Sorted(maps.Keys(captures)) {
  		if !slices.ContainsFunc(stores, func(st nativeStore) bool { return st.stream == stream }) {
