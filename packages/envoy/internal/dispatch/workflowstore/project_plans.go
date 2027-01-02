@@ -28,7 +28,7 @@ import (
 // one the window and PlannedOrRated keep, and every finished issue of the window.
 //
 // An attempt ends at the first event that accepted its standing report, else at the end of that
-// report's launch. With no standing report the latest launch supplies the end.
+// report's launch. With no standing report the latest launch with a session supplies the end.
 //
 // It is one statement for the whole project, whatever the number of issues, and the statement
 // keeps and bounds the issues itself, so it answers the rows of the issues it lists and no others:
@@ -146,7 +146,7 @@ func plansStatement(listed, counts, visible string) string {
 			left join workflow_run_reports r on ` + plansStandingReport + `
 			join lateral (
 				select bool_or(` + launchStarted("launch") + `) as started,
-					(array_agg(launch.ended_at order by launch.launch desc))[1] as newest_end,
+					(array_agg(launch.ended_at order by launch.launch desc) filter (where ` + launchStarted("launch") + `))[1] as newest_end,
 					max(launch.ended_at) filter (where launch.launch = r.launch) as reported_end,
 					(array_agg(launch.agent_key order by launch.launch desc)
 						filter (where ` + launchStarted("launch") + ` and launch.agent_key <> ''))[1] as agent

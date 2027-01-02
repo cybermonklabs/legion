@@ -333,8 +333,8 @@ func TestEachReaderFindsEachRunOnce(t *testing.T) {
 					t.Errorf("the workflow for the %s shows the run %q %d times, want once", reader.name, name, found)
 				}
 			}
-			if len(workflow.Attempts) != 13 {
-				t.Errorf("the workflow for the %s has %d attempts, want 13", reader.name, len(workflow.Attempts))
+			if len(workflow.Attempts) != 14 {
+				t.Errorf("the workflow for the %s has %d attempts, want 14", reader.name, len(workflow.Attempts))
 			}
 			for _, name := range []string{"acceptance", "merge", "step"} {
 				run := f.hidden[name]

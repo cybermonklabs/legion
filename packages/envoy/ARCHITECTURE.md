@@ -117,6 +117,10 @@ The six share one module, which pins their dependency versions, and one image; t
 - The read service (`cmd/catchup`, `internal/catchup`) takes the heartbeats of the sessions of the native path, which store nothing themselves, and writes each process's presence.
   It also takes the calls by which a session says what it follows (`list`), gets the mail that it lacks (`mail`), says up to where it has handled all (`receipt`), turns down a copy that its host can never take (`refuse`) and looks at stored messages that it need not follow (`read`).
   It tells a heartbeat that carries a `mail` part how the session's list and its newest copy stand.
+  A program of which one copy at a time does the work can ask in its heartbeat whether a newer copy runs.
+  The service writes the copy's own presence first and then reads the others under the same name, so the newer of two never hears of the older, and the older hears of the newer at its next heartbeat.
+  It keeps nothing for that answer: a copy counts by its id, which begins with the time of its start, and for 300 seconds after its last heartbeat.
+  The answer is no lock, and a clock that runs ahead makes its copy the newer one.
   For the operator it says how a session's mail stands (`report`), gives handled mail once more (`give_again`) and repairs a place that lies above every copy (`set_place`).
   For the tool that moves a session back to the old path it ends the session's list (`move_end`), and counts what of its mail stays on the new one.
   Several replicas share the heartbeats through one queue group.
@@ -240,6 +244,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Under the log's own id fan-out writes such a number only once it has seen that the newest message of its places still stands.
   A session that was away for two changes names neither of the two, and the first can have been a real loss, so it hears the longer gap.
   A number of a store counts only under the identity of the store under which it was read.
+  A recovery gives the mailboxes their new identity before the log gets its own, and a log that lost nothing keeps its identity.
   One of the log counts under the identity just before the present one too, up to the last number that both hold (`forms.CountedIn`): for what a session or its reader has handled, for a CI event that a session asks for by its number, and for the message of a copy that is refused without its text.
   Fan-out's row names two identities of the log, its own and that of its list, and the number of the list counts under the second alone.
   After a loss in the log fan-out stores the row of a session only once it owes that session something.
@@ -1366,6 +1371,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Versioned or fingerprint-driven fills that can become owed again keep their runtime code.
 
 - A lock-only wait through the store's lock-wait helpers, or through a take of the advisory-lock registry (`internal/dispatch/store/advisorystore`), lifts the session's default statement timeout and keeps any other bound its transaction set; a bound equal to the session's default reads as none and is lifted.
+  The lift also has the wait check each second that its client is still connected, where no `client_connection_check_interval` is in force, so a wait whose cancel is lost ends once its connection closes and gives back its transaction's locks; the statements after the wait keep the check they had before it.
   A statement that takes a lock and also reads or writes rows keeps the bound it runs under, unless it goes through a helper, as the read of a pull request's kept attribution (`keptHeadRead` in `internal/dispatch/delivery`) and the touch of a search upkeep slot (`search_upkeep_touch_slots`) do.
   A lock that a trigger takes keeps the bound of its statement.
   A batch prepares under that lift unless a closed scalar expression or a complete reviewed query template proves preparation relation-free; spelling a schema alone does not prove which overload PostgreSQL selects.
@@ -1391,7 +1397,8 @@ The six share one module, which pins their dependency versions, and one image; t
   A load is no wait, so no limit ends it, and the wait's measure leaves it out.
   A load error ends the turn and is the edit's answer.
   An open document that holds an update which waits for a missing one is copied under the lock, because only the document itself can take the missing one.
-  Where the stored history of a closed document holds such an update, or too many items for an edit to own, the edit folds that history before its lock (`foldedDocument`).
+  Where the stored rows of a closed document give more items than an edit can own, the edit's load answers a clone that joins them (`editDocument`).
+  Where the history holds such an update, or the clone still has too many items, the edit folds that history before its lock (`foldedDocument`).
   No copy holds a page's update that waits for a missing one, because the store keeps it apart as a guarded range (`doc_guarded_ranges`), and a newer row brings it once the missing one is stored.
   So such an update makes an edit load again under its lock only where it was stored after the edit's load.
   A copy whose room keeps no rendering under the served block schema is rendered before the lock too.
@@ -1421,8 +1428,10 @@ The six share one module, which pins their dependency versions, and one image; t
   The edit reads the position of the text's authors under the lock, before it takes the later changes, because text typed after its copy must still be credited to the person who typed it.
 
 - An edit that takes its document past the number of items which one update can hold is judged on a clone of its own document (`liveWrite.joinTypedText`).
-  A document that took in text one letter at a time holds one item for each letter, and its clone holds one for each run of letters that still stands.
-  A load joins the stored rows' text in the same way (`fold`), so text that still stands counts the same for the edit and for the next load.
+  A document that took in text one letter at a time holds one item for each letter, and that clone holds one for each run of letters that still stands.
+  Where the clone still holds too many items, its deleted text is joined too (`joinedCopy`).
+  It is joined only there, because compaction reads a history before and after it joins the deleted text, and keeps the join only where both read the same (`mergeDeleted`).
+  A load joins the stored rows' text in the same way (`fold`), so the items of an edit are counted as the next load counts them.
   So neither a load nor another copy of the open document is needed for that decision, and what a page typed after the edit's copy does not get the edit refused.
 
 - A committed fork supplies a loss verdict only when no room shadow measured an update on it, none can any more, and the stored generation, head and delete count still match; otherwise the verdict reads the current room or stored document.
@@ -1435,7 +1444,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Under its lock an edit loads its document, copies the open one or renders the whole of it in the six cases of `accesslog.EditCase` alone.
   Its request line names the case, so a way to that work that names none hides a slow edit from whoever reads the log.
   An edit whose transaction PostgreSQL ended for another write runs again, and its line names the case of its last run, since an earlier one stored nothing (`accesslog.StartEdit`).
-  Each case costs at most one load or one copy and one render, and a second load only where a replaced or compacted history itself holds a waiting update or too many items, or where a second case follows the first.
+  Each case costs at most one load or one copy and one render, and a second load only where the history that it loads there holds a waiting update, or too many items also once they are joined, or where a second case follows the first.
 
 - Before an edit copies an open document, that document takes the rows stored after its own (`internal/dispatch/docs/room_door.go`), which cost the edit only their bytes.
   An open document whose history was replaced is passed over, and its close is asked for after the edit, since a close under way refuses writes.
@@ -2140,9 +2149,12 @@ The six share one module, which pins their dependency versions, and one image; t
   They keep the same two rules.
   An attempt is a run from its first start that has a session.
   Only `GET /api/v2/issues/{key}/runs` and `GET /api/v2/issues/{key}/workflow` also give an attempt that no session took up yet, from the moment the attempt is taken.
-  A run that both forms hold is its step node, and the attempt fills what the node leaves open, such as its end.
-  Where the attempt gives the end, the agent, the session, the type, the model, the first commit and the pull request of the start that ended the run take the place of the node's.
-  `workflowstore.OverNode` makes that one run for every reader but the changes of a day, whose SQL statement keeps the two rules for the acceptances, the list of finished tasks, whose SQL statement leaves out an attempt that has a step node, and a read of an issue's runs at a past time, where the run is its step node alone.
+  A start that has no session yet changes nothing of the run: the newest start that has one, or the one that the run's report came from, gives the run its agent, its end and the result `stopped`.
+  A run that both forms hold is its step node until the attempt ends it, and a node that has an end of its own stays as it is.
+  Where the attempt gives the end, each fact that the attempt names takes the place of the node's: the agent, the session, the type, the model and the pull request of the start that ended the run, the two commits, the report and the rating.
+  The starts of such a run and their pull requests come from the attempt at once, so a rule finds the sessions and the pull requests of a run through them, not through the one that the run shows.
+  `workflowstore.OverNode` makes that one run for every reader but the changes of a day, whose SQL statement keeps the two rules for the acceptances, and the list of finished tasks, whose SQL statement leaves out an attempt that has a step node.
+  At a past time, a run that a continued import brought is its step node until the time holds its accepted report, since no record dates that import.
   The step nodes alone answer the events of a step's writes, the rules of an import, and the acceptance of a pull request (`IssueSteps`).
   A write of a step is answered from them too, but a write that would make the node of an attempt is taken only from the daemon of the project that runs the attempt, because each reader takes the identity of the run from its node, and its end too where the node has one.
   After it imported the run, that daemon can still deliver a step of it.
@@ -2944,8 +2956,9 @@ The six share one module, which pins their dependency versions, and one image; t
   `event_delivery_queue` holds only outstanding events and their owner, feed lane, creation time and retry time.
   `event_delivery_publications` holds the publication keys of people's words for recipient catch-up and session-answer cursors.
   Readers use `event_delivery`, `event_delivery_outstanding` and `event_delivery_published`, which take every delivery value from those tables.
-  Pending commands stay outside the queue, and an event that is complete on insert has no row there once its insert ends.
-  The append writes state in its statement, and a trigger on `events`, the bridge, gives an event that the database writes itself its state in that same transaction.
+  Pending commands stay outside the queue, and so do events whose append writes them as published.
+  The append writes state in its statement.
+  Two triggers on `events` keep the queue in step: one queues a new event, and gives an event that the database writes itself its state, in that same transaction, and one reschedules an event whose payload, type, author, owner or time changes.
   Settlement locks its events in id order and then their state, and changes the state alone.
   One settlement writes every owner whose last answer is in by then, and the answers that arrive while it runs are taken before the next one.
   Its state, queue, recipient and graph changes share one SQL statement, so a failed settlement records none of them.
@@ -2954,12 +2967,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Single acknowledgements and refusals can be recorded after a lost take; batched acknowledgements, scheduling and owed snapshots require the current take.
   A settlement accepts a late recipient row only while the event remains unpublished, so it cannot appear below the recipient catch-up cursor.
   The row of a session's late copy is the exception: `internal/dispatch/outbox/late_copies.go` writes it once the event is published.
-  That write names the session among the event's destinations.
-  It locks the events' delivery state alone, in the order in which a settlement locks it, and schedules nothing again.
-  `events` still has the eight old delivery columns, which nothing in this release writes, and the bridge refuses a change of one.
-  Beside the bridge, only the SQL function `dispatch_person_words_event_keys` reads one of them, `published_destinations`.
-  The release before this one runs beside it and can be gone back to without a step, since it asks `event_delivery_rollout.legacy_writes` before it writes an old column.
-  A later release drops the columns, their indexes, the bridge and `event_delivery_rollout`.
+  That write locks the events' state rows alone, in id order as a settlement does, names the session among the event's destinations, and schedules nothing again.
 
 - The counts of what the outbox owes by destination come from the resolution its batches send by, never from a second rule or from `owed_keys`, which can be older than a change of a dependency, of a role's holder or of the recipients of an unmarked event (`internal/dispatch/outbox/owed.go`).
   The count and the read of the oldest item list owed events from `event_delivery_outstanding`, as the publisher does, and take their delivery values from `event_delivery`.
@@ -4984,6 +4992,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A second such page before a read has got to its end has the next read wait like a call without an answer.
   If the connection breaks before that read is answered, a gap that is not saved waits for its old place as always, so a host that had no room for it gets new messages first: no page tells a restore from a message that expired.
 
+- A session of `nativeclient` whose program runs in several copies says through `NewerCopy` whether a newer one runs, and the host decides what it does with that.
+  The library holds back no message for it: which messages a stood-back copy may still hand on depends on what it follows, which the host knows.
+  For a fresh word it sends its ordinary heartbeat early, with the presence and the mail part whole, since each heartbeat writes the presence anew.
+  It sends none early while it pauses after a refused or unanswered one: the service named that pause, or is not there.
+  A word stays until another comes, so a copy that was told of a newer one does not wake up because the service is silent.
+
 - A connection never reconnects by itself, since nats.go would subscribe the subjects of the old rights again: the session dials a new one with `natsdial`, whose only bound is the caller's context, claims, and reads from the first copy.
   Its heartbeat names no address for the answer: the read service works it out from the session and the request's id, so no request can have an answer sent elsewhere.
   Once the host has heard that no heartbeat stands, the session reads the mail of each role that it holds as after a push, 90 seconds after its last read, until one stands: the service pushes only to a holder that it counts as live.
@@ -5907,6 +5921,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - Requests that make or end a login at the secrets broker take the locks that they need in one order: the row of the person's sign-in, the lock of the key (`oauthstore.LockKey`), the row of the login, and then the tokens in the order of their signatures.
   So two of them at the same moment never wait for each other in a circle.
+  Where the login comes from a pod or a Google account, the lock of that pod or account goes before all of these (`serviceends.Admit`).
   One path goes the other way: a read trade of a sign-in locks its login and then the key that its token is bound to.
   That makes no circle, because this key is never the login's own: the exchange refuses a `DPoP-Holder` proof by the key that proves the sign-in.
 
@@ -5963,12 +5978,56 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A look that fails ends no call, so a failover of the database cuts none.
   A call whose grant could not be read for ten minutes ends (`lostContact`), since nobody can say any longer whether it may go on.
 
-- A service's sign-in asks whether the operator has ended its pod or its account, and is refused where that cannot be read.
+- The operator's end of a pod or of a Google account is stored twice, and each half has one owner.
+  `internal/cipher/store/serviceends` has the broker's half, in the broker's database: each HTTP route that takes a platform token asks it, and so does each read of a token of the broker.
+  `internal/cipher/ends` has the login's half, in the login's database: the sign-in at the hub asks it, and its row has the connections cut.
+  One store alone would tie the two together: in the login's database, each HTTP request would fail while that one is away, and in the broker's, each sign-in of a service at the hub would.
+  `POST /v1/nats/ends` tries both writes, the broker's first, each with a time limit of its own.
+  It checks its caller and stores the end over a connection beside the broker's pool (`Store.Aside`), since requests of the ended one can hold each connection of the pool.
+  No other route uses that connection, so nothing stands in front of an end.
+  No transaction spans both and no queue brings a missing half: the call answers 503 and says what is not confirmed, and the operator sends it again.
+  Where the broker cuts no connection, nobody reads the login's half, so the call stores the broker's alone and answers 409.
+
+- The broker's half takes with it what the ended pod or account was given: its machine logins with their tokens, and each enrollment of the pod or each session that the account's logins enrolled.
+  The end is stored first, and waits for no lock that a request can hold: the ended one can keep its own row busy, and a renewal that waits for that row has the lock of the end already.
+  From then on a new request of the ended one is refused right after it has asked, and holds the lock of the end no longer than that.
+  So what follows waits only for requests that were let in before, which get nothing, and for whoever else holds one of the rows: a pod that an ended account started can keep the row of its login busy.
+  An account's end is stored twice in a row: a session that is let in beside the first time can look younger than that, and is older than the second.
+  Each request of an enrollment asks for the end too (`enroll.EndTakes`): where its key is checked, and again after the lock under which it gets a grant or a secret, so one that was under way gets nothing either.
+  A registration of a pane or of a pod asks again right before it commits (`serviceends.RefuseEnded`), since the key that it stores goes on without who stored it.
+  A call through the airlock goes by a password alone, so the read of its grant asks for the end as well: at the start of each call, and at each look at an open one.
+  A session of an account is asked about by when it was enrolled, since the time of its login moves on with each new token.
+  The clean-up begins with what waits for nobody (`cutOff`): it lets the lease of each enrollment run out (`LeaseCut`), except where somebody holds its row, and deletes the airlock passwords of its grants, since a session that enrolls again takes its grants over with them.
+  The ended one gets nothing more, and its open calls close, even where nothing is ever cleaned up: where the process dies right after the commit, or the clean-up waits for a row, runs out of time and is never sent again.
+  One limit stays: an open call ends at a look that could read, so where the process that carries it gets no connection from its own pool, it goes on until the first look that does, for ten minutes at most (`lostContact`).
+  The sweep of lapsed leases ends the enrollments whose leases the clean-up cut.
+  One whose row stays held all that time keeps its lease until the call is sent again or the lease runs out, since no renewal is let in after the end.
+
+- The enrollments that an end takes at the broker follow in transactions of 25, from a list that is read right after the end has committed.
+  They wait for no lock of the end, so that one request that was let in keeps none of the others alive.
+  Then the call waits for that lock, and with it for each request that was let in, reads the list again and ends what is new in it the same way: a new enrollment can have taken over grants with their airlock passwords.
+  A transaction that runs out of time ends none of its own, so each is small enough to finish on a slow database, and the next call gets further.
+  Before each of them, `cutOff` runs once more for its enrollments and waits for the rows that it passed over.
+  At most four of them run side by side and never on more than half the pool (`endedAtATime`), since each enrollment takes several trips to the database.
+  The logins come last, in one transaction, which sends the same few statements for any number of them, since no index finds the access tokens of one login.
+  The routes refuse them from the first commit on, so somebody who holds one of them keeps no session alive.
+  One call goes on with that for 2 seconds after the end has committed (`endingLimit`), so that its caller soon hears what is left.
+  Where the time runs out or a transaction fails, the call answers 503, and the same call again ends what is left.
+  A pod's enrollments end for ever, since the pod does, and from the first commit on they hand no grant and no request to the next pod of their session or claim (`ofEndedPod`).
+  That pod only learns what a person withheld from the session, so that it gets none of it without asking again.
+  An account's sessions end as if their leases had run out, since the account goes on with newer tokens: the same session, enrolled again, gets back what it held.
+  The airlock's passwords of its grants do not come back: the end deletes them, also those of a session that was dormant before, since a password opens its grant without any token.
+  A token says in its stored request where it comes from (`oauthstore.Origin`): the pod, the account with the second in which Google made its token, or a word for an authority that no end can name, such as a person's sign-in.
+  Each read of a token puts that beside the stored ends, so an end writes to no token that hangs on no login.
+  Each write of a new right from a pod or an account shares an advisory lock with the others, before every other lock, and then asks for the end.
+  The end takes that lock alone once it is stored, so a right is there by then and ends with it, or is refused.
+
+- A sign-in at the hub asks whether the operator has ended its pod or its account, a service's by its own token and a session's by where its token comes from, and is refused where that cannot be read.
   The operator and `connection-cut` are let in then: an end that cannot be read would otherwise keep the connections of the ended ones.
   Such a login lasts one minute at most, so that the next sign-in asks again: the row that ended the pod can be finished by then, and finds no connection that came later.
   Sign-ins that ask at the same moment share one read (`logindb.Together`), and so do those that read the writer hold, since each of these reads has few connections and a crowd of services would run out of its time in the wait for one.
   None takes the answer of a read that began before it asked: the pod can have ended since.
-  The HTTP routes of the operator and of the move tool ask the same, and answer 503 where it cannot be read.
+  The HTTP routes of the operator and of the move tool ask the same beside the broker's half, and answer 503 where one of the two cannot be read.
   A broker pod that is known to have ended gets no login by `connection-cut` either, and another process cuts the one that it has.
   A pod ends for ever, since Kubernetes goes on giving it new tokens, and a Google account up to a time; a Kubernetes account does not end, since its good pods would stay out with the bad one.
 

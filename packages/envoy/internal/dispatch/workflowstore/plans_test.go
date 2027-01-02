@@ -1431,8 +1431,9 @@ func TestPlansOfIssuesReadsTheStartsOfARunOnce(t *testing.T) {
 		runs     int
 		end      *time.Time
 	}{
-		{"the newest start has no session and goes on", []seededLaunch{{session: "one", ended: first}, {}}, nil, 1, nil},
-		{"the newest start has no session and ended", []seededLaunch{{session: "one", ended: first}, {ended: second}}, nil, 1, second},
+		{"the newest start has no session and goes on", []seededLaunch{{session: "one", ended: first}, {}}, nil, 1, first},
+		{"the newest start has no session and ended", []seededLaunch{{session: "one", ended: first}, {ended: second}}, nil, 1, first},
+		{"the newest start with a session goes on", []seededLaunch{{session: "one", ended: first}, {session: "two"}}, nil, 1, nil},
 		{"a start before the newest one reported", []seededLaunch{{session: "one", ended: first}, {ended: second}},
 			&seededReport{launch: 1, decision: report.TaskPass}, 1, first},
 		{"no start has a session", []seededLaunch{{ended: first}, {ended: second}}, nil, 0, nil},

@@ -80,6 +80,7 @@ type formCase struct {
 	roleType  string
 	firstType string
 	running   bool
+	waiting   bool
 	failed    bool
 	passed    bool
 }
@@ -145,6 +146,7 @@ func (f *runsOfBothForms) cases() []formCase {
 		{name: "planning", form: newForm, key: "@plan", run: planning},
 		{name: "running merge", form: newForm, key: "generated/merger/1/default/running", run: merge("running", 15), running: true},
 		{name: "running step", form: newForm, key: "default/running", run: step("running", "builder"), roleType: "implementation", running: true},
+		{name: "step whose next start has no session yet", form: newForm, key: "default/waiting", run: step("waiting", "fitter"), roleType: "implementation", waiting: true},
 	}
 }
 
@@ -168,7 +170,7 @@ func (f *runsOfBothForms) takeSilent(t *testing.T) {
 		select repo, number, head_sha, event_at, $4, true, pull_repository_id, pull_request_id from named`, formRepo, personPull, personBranch, f.Issue.Key)
 	f.SetPlan(t, authored("older", "drafter", "implementation"), authored("imported", "porter", "implementation"),
 		authored("ended", "prober", "testing"), authored("lent", "mason", "implementation"),
-		authored("lent-older", "scribe", "implementation"), authored("running", "builder", "implementation"), authored("disputed", "arbiter", "review"), audit)
+		authored("lent-older", "scribe", "implementation"), authored("running", "builder", "implementation"), authored("waiting", "fitter", "implementation"), authored("disputed", "arbiter", "review"), audit)
 	team := uuid.NewString()
 	f.silent.id = f.Take(t, "audit", team)
 	f.silentLaunch = map[string]any{
@@ -201,14 +203,17 @@ func (f *runsOfBothForms) seed(t *testing.T, one formCase, hour time.Time) {
 	}
 	run.sessions = []string{"session-" + label}
 	run.start, run.roleType = hour.Add(10*time.Minute), one.roleType
-	if !one.running {
-		ended := hour.Add(40 * time.Minute)
+	ended := hour.Add(40 * time.Minute)
+	switch {
+	case one.running:
+	case one.waiting:
+		run.end, run.result = &ended, "stopped"
+	case one.failed:
+		run.end, run.result = &ended, "failed"
+	default:
 		run.end, run.result = &ended, "passed"
-		if one.failed {
-			run.result = "failed"
-		}
 	}
-	if one.form != olderForm && !one.running {
+	if one.form != olderForm && !one.running && !one.waiting {
 		run.commit, run.report = run.revision(), uuid.NewString()
 	}
 	apitest.SeedSession(t, f.Database, run.session(), project)
@@ -217,7 +222,7 @@ func (f *runsOfBothForms) seed(t *testing.T, one formCase, hour time.Time) {
 	}
 	if one.form != olderForm {
 		run.model, run.startCommit = "model-of-the-"+run.role, run.revision()
-		if one.name == "imported step" {
+		if one.name == "imported step" || one.name == "running step" {
 			run.agent += "-2"
 			run.sessions = append(run.sessions, run.session()+"-2")
 			apitest.SeedSession(t, f.Database, run.session(), project)
@@ -304,16 +309,13 @@ func (f *runsOfBothForms) seedAttempt(t *testing.T, one formCase, run formRun, p
 			values ($1, $2::uuid, $3, $2, 'task', 0, $3, $4, gen_random_uuid(), $5, $6, $7, $8, $9)`,
 			f.Issue.Key, run.id, number, session, run.agent, placement, ended, retired, run.model)
 	}
-	if one.name == "running step" {
-		stopped := run.start.Add(20 * time.Minute)
-		launch(1, run.session(), &stopped, true)
-		launch(2, "", nil, false)
-		return
-	}
 	for i, session := range run.sessions {
-		launch(i+1, session, run.end, i+1 < len(run.sessions))
+		launch(i+1, session, run.end, one.waiting || i+1 < len(run.sessions))
 	}
-	if run.end == nil {
+	if one.waiting {
+		launch(2, "", nil, false)
+	}
+	if run.report == "" {
 		return
 	}
 	receipt, decision := uuid.NewString(), report.TaskPass

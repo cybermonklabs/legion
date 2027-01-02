@@ -708,10 +708,9 @@ func TestTaskCutoverKeepsTheEarlierStepRecordsReadable(t *testing.T) {
 			"launches": []map[string]any{{"number": 1, "session": worker.Token, "binding_id": uuid.NewString(),
 				"placement": map[string]any{"workspace": "issue", "place_key": "default/" + reviewTask}}}}},
 	}), importID, planID, 1)
-	before[1].Session, beforeV2[1].Session = worker.Token, worker.Token
 	after, afterV2 := steps("read the steps after the import")
 	if !reflect.DeepEqual(after, before) || !reflect.DeepEqual(afterV2, beforeV2) {
-		t.Fatalf("the import did more to the earlier step records than name the session of the running review:\nbefore %+v\nafter  %+v\nv2 before %+v\nv2 after  %+v", before, after, beforeV2, afterV2)
+		t.Fatalf("the import changed the earlier step records:\nbefore %+v\nafter  %+v\nv2 before %+v\nv2 after  %+v", before, after, beforeV2, afterV2)
 	}
 }
 

@@ -129,8 +129,8 @@ var estimateClockSQL = `
 	union all
 	select k.issue, k.task, k.id::text, shown.kind, coalesce(k.definition->>'role', ''),
 		coalesce(nullif(k.definition->'launch_role_types'->>(shown.launch::text), ''), k.definition->>'type', ''),
-		k.started_at, coalesce(accepted.at, last.ended_at),
-		case when r.task_decision in ('pass', 'fail') then r.task_decision when r.id is null and last.retired then 'stopped' else '' end,
+		k.started_at, coalesce(accepted.at, shown.ended_at),
+		case when r.task_decision in ('pass', 'fail') then r.task_decision when r.id is null and shown.retired then 'stopped' else '' end,
 		true, k.task_key
 	from attempts k
 	left join lateral (
@@ -139,15 +139,10 @@ var estimateClockSQL = `
 		order by r.seq desc limit 1
 	) r on true
 	cross join lateral (
-		select l.kind, l.launch from workflow_run_launches l
+		select l.kind, l.launch, l.ended_at, l.retired from workflow_run_launches l
 		where (l.issue_key, l.run_id) = (k.issue, k.id) and l.session <> ''
 		order by l.launch = r.launch desc nulls last, l.launch desc limit 1
 	) shown
-	cross join lateral (
-		select l.ended_at, l.retired from workflow_run_launches l
-		where (l.issue_key, l.run_id) = (k.issue, k.id)
-		order by l.launch = r.launch desc nulls last, l.launch desc limit 1
-	) last
 	left join lateral (
 		select min(e.created_at) as at from events e
 		where e.issue_key = k.issue and e.type = 'workflow.report.accepted' and e.payload->>'receipt' = r.id::text

@@ -127,12 +127,12 @@ func OverNodes(nodes, attempts []StepRead) (runs, native []StepRead) {
 	return runs, native
 }
 
-// OverNode gives the one run that a node and the attempt of its id make. The node holds, and the
-// attempt fills what the import left open: the start, the agent with its session, the pull request,
-// the rating, and the end with its result. Where the attempt gives the end, it also gives the commit
-// and the report that the node lacks, and the agent, the session, the type, the model, the first
-// commit and the pull request of the start that ended the run take the place of the node's. The
-// attempt alone names the document of its plan.
+// OverNode gives the one run that a node and the attempt of its id make. The node holds until the
+// attempt ends the run, and a node with an end of its own always holds. The end of the attempt then
+// takes the place of the node's open end with its result, and each fact that the attempt names takes
+// the place of the node's: the commits, the report, the rating, and the agent, the session, the type,
+// the model and the pull request of the start that ended the run. The attempt alone names the starts
+// of the run, their pull requests and the document of its plan, and a start time that the node lacks.
 func OverNode(node, attempt StepRead) StepRead {
 	node.Starts = slices.Clone(attempt.Starts)
 	for i := range node.Starts {
@@ -142,27 +142,20 @@ func OverNode(node, attempt StepRead) StepRead {
 	}
 	node.TeamProject, node.PullRequests, node.Document = attempt.TeamProject, attempt.PullRequests, attempt.Document
 	node.StartedAt = cmp.Or(node.StartedAt, attempt.StartedAt)
-	node.Agent, node.Session = cmp.Or(node.Agent, attempt.Agent), cmp.Or(node.Session, attempt.Session)
-	node.PullRequest, node.Rating = cmp.Or(node.PullRequest, attempt.PullRequest), cmp.Or(node.Rating, attempt.Rating)
-	if node.EndedAt != nil {
+	if node.Ended() || !attempt.Ended() {
 		return node
 	}
-	node.EndedAt, node.Returned = attempt.EndedAt, attempt.Returned
-	node.Result = cmp.Or(attempt.Result, node.Result)
-	node.EndCommit, node.Report = cmp.Or(node.EndCommit, attempt.EndCommit), cmp.Or(node.Report, attempt.Report)
-	if attempt.EndedAt != nil || attempt.Result != "" {
-		node.Agent, node.Session = cmp.Or(attempt.Agent, node.Agent), cmp.Or(attempt.Session, node.Session)
-		node.Type, node.Model = cmp.Or(attempt.Type, node.Type), cmp.Or(attempt.Model, node.Model)
-		node.StartCommit = cmp.Or(attempt.StartCommit, node.StartCommit)
-		node.PullRequest = cmp.Or(attempt.PullRequest, node.PullRequest)
-	}
+	node.EndedAt, node.Result, node.Returned = attempt.EndedAt, attempt.Result, attempt.Returned
+	node.Agent, node.Session = cmp.Or(attempt.Agent, node.Agent), cmp.Or(attempt.Session, node.Session)
+	node.Type, node.Model = cmp.Or(attempt.Type, node.Type), cmp.Or(attempt.Model, node.Model)
+	node.StartCommit, node.EndCommit = cmp.Or(attempt.StartCommit, node.StartCommit), cmp.Or(attempt.EndCommit, node.EndCommit)
+	node.PullRequest, node.Report = cmp.Or(attempt.PullRequest, node.PullRequest), cmp.Or(attempt.Report, node.Report)
+	node.Rating = cmp.Or(attempt.Rating, node.Rating)
 	return node
 }
 
-func (node StepRead) whole() bool {
-	return node.StartedAt != nil && node.EndedAt != nil && node.PullRequest != nil && node.Agent != "" && node.Session != "" &&
-		(node.Kind != StepKindRetro || node.Rating != nil)
-}
+// Ended answers whether the run has an end or a result.
+func (run StepRead) Ended() bool { return run.EndedAt != nil || run.Result != "" }
 
 func taskResult(decision report.TaskDecision) string {
 	switch decision {
@@ -198,7 +191,7 @@ func (stored *storedTaskRun) run() (StepRead, bool) {
 func (stored *storedTaskRun) taken(letGo bool) StepRead {
 	a := &stored.attempt
 	var run StepRead
-	var shown *AttemptLaunch
+	shown := cmp.Or(a.LatestLaunch(), &AttemptLaunch{Retired: letGo})
 	names := func(pull StepPullRequest) {
 		if !slices.Contains(run.PullRequests, pull) {
 			run.PullRequests = append(run.PullRequests, pull)
@@ -219,14 +212,9 @@ func (stored *storedTaskRun) taken(letGo bool) StepRead {
 		}
 		run.Starts = append(run.Starts, RunStart{Session: launch.Session, Type: stored.startType(launch), PullRequest: pull, EndedAt: launch.EndedAt})
 	}
-	last := cmp.Or(a.LatestLaunch(), &AttemptLaunch{Retired: letGo})
-	shown = cmp.Or(shown, last)
 	if a.Report != nil {
 		if at := slices.IndexFunc(a.Launches, func(launch AttemptLaunch) bool { return uint64(launch.Number) == a.Report.Launch }); at >= 0 {
-			last = &a.Launches[at]
-			if last.Session != "" {
-				shown = last
-			}
+			shown = &a.Launches[at]
 		}
 	}
 	kind, place := nativeStepPlacement(a.TaskKey)
@@ -234,7 +222,7 @@ func (stored *storedTaskRun) taken(letGo bool) StepRead {
 		ID: a.ID, Issue: stored.issue, Project: stored.project, Task: a.Task, Place: place, Kind: kind,
 		Role: a.Definition.Role, Type: stored.startType(shown), SetModel: a.Definition.Model,
 		Agent: shown.Agent, Session: shown.Session, PullRequest: placedPull(shown),
-		StartedAt: a.StartedAt, EndedAt: last.EndedAt, Generation: runGeneration(stored.generation, a.TaskKey), FixCheck: a.FixCheck,
+		StartedAt: a.StartedAt, EndedAt: shown.EndedAt, Generation: runGeneration(stored.generation, a.TaskKey), FixCheck: a.FixCheck,
 	}
 	run.TeamProject, run.Document = a.TeamProject, stored.document
 	if shown.ExecutionModel != nil {
@@ -245,12 +233,12 @@ func (stored *storedTaskRun) taken(letGo bool) StepRead {
 	}
 	receipt := a.Report
 	if receipt == nil {
-		if last.Retired {
+		if shown.Retired {
 			run.Result = ResultStopped
 		}
 		return run
 	}
-	run.EndedAt = cmp.Or(stored.accepted, last.EndedAt)
+	run.EndedAt = cmp.Or(stored.accepted, shown.EndedAt)
 	run.Report, run.EndCommit = receipt.HandoffID, receipt.Commit
 	if receipt.Rating != nil && receipt.RatingReason != nil {
 		run.Rating = &StepRating{Rating: *receipt.Rating, Reason: *receipt.RatingReason}
