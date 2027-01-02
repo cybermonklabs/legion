@@ -13,7 +13,7 @@ import { expectInboxCount } from "./inbox-threads";
 import { expect, test } from "./test";
 import { asUser, withAlice } from "./users";
 
-const deadline = new Date(Date.now() - 3_600_000).toISOString();
+const deadline = new Date(Math.floor((Date.now() - 3_600_000) / 1000) * 1000 + 970).toISOString();
 const askedAt = new Date(Date.now() - 2 * 3_600_000).toISOString();
 const pendingUntil = new Date(Date.now() + 3_600_000).toISOString();
 
