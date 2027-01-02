@@ -1,4 +1,4 @@
--- 20270102040954_event_recipients_holder.up.sql
+-- 20270102115117_event_recipients_holder.up.sql
 --
 -- event_recipients.holder is the session that an event's copy for a role reached: the holder the outbox
 -- forwarded it to, or the one the role service named (recordBatch). Only a role's row has one, and only
