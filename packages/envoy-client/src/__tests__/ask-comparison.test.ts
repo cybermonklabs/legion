@@ -780,4 +780,40 @@ describe("a picture in the question", () => {
     ]);
     expect(asked.creates[0]?.body["question"]).not.toBe(args.question);
   });
+
+  // An ask with pictures keeps INFRA-10401's unread create and --force (INFRA-10262): its pictures
+  // are then checked only as they upload and as the ask is written.
+  test.each([
+    ["a 503", refused(503, "SHUTTING_DOWN"), 0],
+    ["no answer", silence, ASK_COMPARISON_WAIT_MS],
+  ] satisfies [string, Answer, number][])(
+    "whose comparison ended with %s is uploaded, and the question is created unread",
+    async (_what, compare, at) => {
+      const asked = await asking(
+        { compare, create: created({ outcome: "not_made", reason: "unread" }) },
+        args
+      );
+      const uploads = asked.sent.filter(({ path: target }) => target.endsWith("/artifacts"));
+      expect(asked.tries).toHaveLength(1);
+      expect(uploads).toHaveLength(1);
+      expect(asked.creates.map((sent) => sent.at)).toEqual([at]);
+      expect(newFields(asked.creates[0]?.body)).toEqual({
+        comparison: asked.tries[0]?.body["comparison"],
+        unread: true,
+      });
+    }
+  );
+
+  test("with --force is uploaded with no comparison, and a refusal of the create names the stored picture", async () => {
+    const asked = await asking(
+      { create: refused(409, "ISSUE_CLOSED", "DSP-1 is closed") },
+      { ...args, force: true }
+    );
+    const uploads = asked.sent.filter(({ path: target }) => target.endsWith("/artifacts"));
+    expect(asked.tries).toEqual([]);
+    expect(uploads).toHaveLength(1);
+    expect(asked.creates).toHaveLength(1);
+    expect(String(asked.error)).toContain("DSP-1 is closed");
+    expect(String(asked.error)).toContain("/artifact/shot-png@v1");
+  });
 });
