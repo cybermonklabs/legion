@@ -37,3 +37,9 @@
 - 2 (requests 209 and 210) come from the scratch base's own refusal at the old address; 8be6fca640 takes that away.
 So no request that the base accepts differs, but for the `revision` that is no number, which the scratch base refuses on purpose: the pull request states it beside the run.
 Run it once more at the final head of the writes, with the new scratch base.
+
+## After the callers' handover (2 January, 10:50 UTC)
+
+- `writes7` passes: the lost answer of an outage, with both controls red, tests/legion:all and the side-by-side program's tests.
+- The callers (1312523ae3) are joined into the writes without a conflict: df66ce9fd6 on INFRA-10582/project-writes-build. Not built yet. The next run on the cluster builds and vets it, best after the kit's new head is in.
+- The draft of the description: pr/writes.md. Open places: @@SBS@@, @@NOT@@, @@CHAIN@@, @@RUNS@@, @@HEAD@@.
