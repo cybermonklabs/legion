@@ -96,7 +96,7 @@ describe("a person's end of a subscription on native", () => {
     const world = new World(REMOVED.seed);
     const killed = await opened(world, new RemovalAgent(...topics, team));
     const agent = new RemovalAgent(...topics, team);
-    const other = await world.openBeside({ removals: agent.removals });
+    const other = await world.openBeside({ removals: agent.removals, handOn: agent.handOn });
     world.holdWrite = (batch) => {
       if (batch.some(({ kind }) => kind === "removal"))
         world.kill = { at: world.writes + 1, when: "after" };
