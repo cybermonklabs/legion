@@ -35,9 +35,6 @@ type recordedReach struct {
 	account, repo  string
 }
 
-// recordingPushes stands for the architecture importer: it records each push the intake hands it
-// (Pushed), each import the intake starts for one (the start Pushed answers), and each source a
-// grant reaches (MarkGranted), whose mark fails with markError when that is set.
 type recordingPushes struct {
 	mu        sync.Mutex
 	pushes    []recordedPush
@@ -425,7 +422,6 @@ func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 			}
 			var heldAsked []string
 			if row.oldBaseHeld {
-				// The shared fake answers GET /repos/{owner}/{repo}/commits/{sha}; record which commits were asked.
 				fake.mu.Lock()
 				fake.recordRequest = func(req *http.Request) {
 					if sha, ok := strings.CutPrefix(req.URL.Path, "/repos/acme/widgets/commits/"); ok && req.Method == http.MethodGet && !strings.Contains(sha, "/") {

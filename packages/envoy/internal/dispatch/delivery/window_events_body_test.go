@@ -205,7 +205,6 @@ func TestAPushWithoutItsBodyMarksTheBaseOfABranchAndNoneForATag(t *testing.T) {
 					head = ""
 					body["deleted"], body["head_commit"], body["commits"] = true, nil, []any{}
 				}
-				// A decoded body holds its numbers as float64, the type the envelope reads a push time from.
 				body["repository"].(map[string]any)["pushed_at"] = float64(pushedAt)
 				if !tc.keepFlag {
 					delete(body, contracts.GithubPushForcedField)

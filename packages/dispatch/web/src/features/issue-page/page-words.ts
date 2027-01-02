@@ -207,10 +207,8 @@ export type StatementState = keyof typeof VERIFICATION_WORDS.states;
 export const PLAN_WORDS = joinWords("PLAN_WORDS", {
   chart: "Timeline",
   cycle: "Steps that need each other",
-  /** Before the date of the due mark: the end of the issue's due day. */
   due: "Due",
   no_estimate: "No estimate",
-  /** The line that marks now on the chart's axis. */
   now: "Now",
   tasks: "Tasks",
 } as const);

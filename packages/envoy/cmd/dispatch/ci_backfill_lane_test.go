@@ -195,8 +195,6 @@ func TestTheFullRunPermitsServingOnceTheOpenHeadsAreRead(t *testing.T) {
 	}
 }
 
-// Production starts its full backfill right after the activation, so nothing that a commit's record
-// holds yet proves it whole.
 func (r *backfillRig) activatedElevenMinutesAgo() {
 	r.t.Helper()
 	r.exec(`update ci_lane_controls set recorded_at = clock_timestamp() - interval '11 minutes'`)
@@ -233,7 +231,6 @@ func TestARunThatWasStartedAgainIsReadWhole(t *testing.T) {
 	}
 }
 
-// startedAgainHead is a commit whose one run failed at its first attempt and passed at its second.
 func startedAgainHead(sha string) *fakeHead {
 	failed := fakeCheckRun(101, 11, sha, "build", "completed", "failure")
 	passed := fakeCheckRun(102, 11, sha, "build", "completed", "success")

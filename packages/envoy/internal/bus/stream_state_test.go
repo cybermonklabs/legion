@@ -124,7 +124,6 @@ func createBehindALostStreamRead(t *testing.T, sessionIDs ...string) (reads int6
 	for i := range creating {
 		creating[i] = fmt.Sprintf("goroutine %d [", testwait.Receive(t, "a create to start", ids))
 	}
-	// A create that joined only once the overlap had passed would take a stream read of its own.
 	testwait.UntilBeforeAnswer(t, fmt.Sprintf("all %d creates to wait on the stream read behind the lost one", len(sessionIDs)), "a create", created, func() (int, bool) {
 		waiting := 0
 		for _, trace := range goroutinetest.Traces() {

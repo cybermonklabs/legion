@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// The copy of the merge-window check run: its titles, and each pull request's line of its
-// summary. skills and role prompts read the titles' prefixes (heldPrefix, notJudgedPrefix,
-// queueCapPrefix, layerWaitPrefix and gaveWayPrefix, action_required as notJudgedPrefix is).
 const (
 	heldPrefix      = "Held by "
 	notJudgedPrefix = "Not judged: "
@@ -33,26 +30,10 @@ const (
 // MaxSummaryBytes bounds a check run's summary, below GitHub's 65,535 characters.
 const MaxSummaryBytes = 60_000
 
-// maxTitleBytes bounds a check run's title, which GitHub shows on one line.
 const maxTitleBytes = 255
 
-// maxCauseRunes bounds the answer a line names for an unread fact (unreadText): the reconcile's
-// log line holds it whole.
 const maxCauseRunes = 200
 
-// headTitle is the title for a head with no queued pull request: a hold names every holder, also
-// where the pull request may have more of them (PullRequestVerdict.confirmed);
-// else the first pull request Not judged with an unread fact names itself and then one fact it
-// waits for, a fact of its own before a fact of another pull request (waitFact), and the pull
-// request whose hold that fact decides where a judgement recorded one (holderWords); else a
-// give-way names its first unread fact; else the first pull request that waits
-// gives the title, naming the layer below it in its stack where it waits for that layer, and itself
-// and the cap where it waits for the queue cap; else a pass names a pull request, preferring a top
-// one. No wait's title names anything that moves as the queue does, so while a head's conclusion
-// and title stay the same, a change to any figure of its wait (CapWait) patches only the summary
-// and creates no run that wakes a merger. A change of the pull requests at the head can change
-// both its places needed and its title; a new title with the same conclusion patches a confirmed
-// run too (planPosts), so it creates no run either.
 func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) string {
 	var holders []int
 	for _, v := range verdicts {
@@ -229,8 +210,6 @@ func quotedSegment(segment string) string {
 	return quoted[1 : len(quoted)-1]
 }
 
-// clipTitle is prefix and names joined, within maxTitleBytes: the names that fit, then how many
-// more there are.
 func clipTitle(prefix string, names []string) string {
 	title := prefix + strings.Join(names, ", ")
 	if len(title) <= maxTitleBytes {
@@ -246,7 +225,6 @@ func clipTitle(prefix string, names []string) string {
 	return title
 }
 
-// pullNames formats pull request numbers, mapping window places to numbers when prs is set.
 func pullNames(numbers []int, prs []PullRequest) []string {
 	names := make([]string, len(numbers))
 	for k, n := range numbers {
@@ -258,7 +236,6 @@ func pullNames(numbers []int, prs []PullRequest) []string {
 	return names
 }
 
-// entriesText is n queue entries in words.
 func entriesText(n int) string {
 	if n == 1 {
 		return "1 entry"
@@ -266,7 +243,6 @@ func entriesText(n int) string {
 	return fmt.Sprintf("%d entries", n)
 }
 
-// placesText is n queue places in words.
 func placesText(n int) string {
 	if n == 1 {
 		return "1 place"
@@ -274,8 +250,6 @@ func placesText(n int) string {
 	return fmt.Sprintf("%d places", n)
 }
 
-// aboveText is how many pull requests wait above one for the queue cap, as the subject and verb
-// of a clause.
 func aboveText(n int) string {
 	switch n {
 	case 0:
@@ -286,8 +260,6 @@ func aboveText(n int) string {
 	return fmt.Sprintf("%d pull requests wait", n)
 }
 
-// capWaitText names the queue's length and cap, the places taken first and their pull requests,
-// the places given to earlier heads in this pass, the places this head needs, and the waits above.
 func capWaitText(w CapWait) string {
 	takenBy := ""
 	if len(w.Taken) > 0 {
@@ -297,18 +269,10 @@ func capWaitText(w CapWait) string {
 		entriesText(w.Length), w.Cap, placesText(len(w.Taken)), takenBy, placesText(w.Given), placesText(w.Needed), aboveText(w.Above))
 }
 
-// layerWaitText is what a pull request that waits for below, a layer below it in its stack, waits
-// for, as its line and its admission say it after "waits for ": that layer, and that it cannot
-// enter the merge queue before that layer. It names no queue length, cap or count above: the wait
-// is not for the cap, and a line with no number that moves is never patched as the queue moves.
 func layerWaitText(below int) string {
 	return fmt.Sprintf("#%d, a layer below it, to enter first: that layer of its stack is neither in the merge queue nor freed, and it cannot enter the merge queue before that layer", below)
 }
 
-// summary is the lines of a head's pull requests, one each, within MaxSummaryBytes. Where every
-// line fits, each pull request's information (PullRequestVerdict.Information) follows its line as
-// far as room is left: in full, else in brief, else not at all, so information never pushes a line
-// out. Otherwise it is the lines that fit whole, then how many were left out.
 func summary(verdicts []PullRequestVerdict) string {
 	return summaryWithin(verdicts, MaxSummaryBytes)
 }
@@ -356,10 +320,6 @@ func summaryWithin(verdicts []PullRequestVerdict, limit int) string {
 	return b.String()
 }
 
-// queueStaySummary is the summary of the run a head keeps while the queue place of each pull
-// request of stays, queued at the head when the queue was last read, is not read again
-// (PullRequest.QueueStay): why the run stays as it was published, then v's lines, the verdict as
-// judged with those queue places unread, within MaxSummaryBytes.
 func queueStaySummary(v HeadVerdict, stays []int) string {
 	who := strings.Join(pullNames(stays, nil), " and ")
 	head := fmt.Sprintf("The merge queue could not be read again, and its last read found %s queued at this commit, with no queue move recorded since. "+
@@ -373,19 +333,6 @@ func queueStaySummary(v HeadVerdict, stays []int) string {
 	return result
 }
 
-// rankText is a rank as a line prints it, private saying whether the repository is private: its
-// issue at its board rank, and, where the issue inherits a higher rank from an unfinished issue
-// that waits on it through blocked_by, that issue at its board rank, as in "ACME-3 at board rank V,
-// inheriting the rank of ACME-1 at board rank A, which waits on it through blocked_by"; "no
-// Dispatch issue"; or the fact not read. GitHub shows the run to every reader of the repository,
-// so it names nothing of an issue of a private project, neither its key nor its board rank: "an
-// issue of a private project, inheriting the rank of ACME-1 at board rank A, which waits on it
-// through blocked_by" where the pull request's own issue is of one, and "ACME-3 at board rank V,
-// inheriting a higher rank from an unfinished issue that waits on it through blocked_by" where the
-// issue it inherits from is. On a public repository, whose run anyone may read, a pull request
-// whose own issue is of a private project and one with no Dispatch issue both print
-// noPublicIssue, true of both and the same bytes for both; the pass's log names the issue
-// (admissionRank).
 func rankText(r DeliveryRank, private bool) string {
 	if readsAsNoPublicIssue(r, private) {
 		return noPublicIssue
@@ -393,18 +340,12 @@ func rankText(r DeliveryRank, private bool) string {
 	return rankWords(r, func(b deliveryrank.Base) (string, bool) { return "board rank " + b.Board, !b.Private })
 }
 
-// noPublicIssue is the rank text of a public repository's pull request that has no Dispatch issue
-// a reader of the repository may see (rankText).
 const noPublicIssue = "no public Dispatch issue"
 
-// readsAsNoPublicIssue says whether rankText writes r as noPublicIssue: on a public repository, a
-// rank read with no issue or with an own issue of a private project.
 func readsAsNoPublicIssue(r DeliveryRank, private bool) bool {
 	return !private && r.Known && (!r.HasIssue || r.Ranked.Own.Private)
 }
 
-// rankWords is rankText with each place written by place, which answers false for an issue whose
-// place the text must not name, and the text then names nothing of that issue.
 func rankWords(r DeliveryRank, place func(deliveryrank.Base) (string, bool)) string {
 	switch {
 	case !r.Known:
@@ -426,9 +367,6 @@ func rankWords(r DeliveryRank, place func(deliveryrank.Base) (string, bool)) str
 	return words + ", inheriting a higher rank from an unfinished issue that waits on it through blocked_by"
 }
 
-// effectiveRankText is pull request i's rank as a line prints it: its own (rankText), then each
-// ready layer above it in its stack whose rank it also counts at, as in "ACME-3 at board rank V,
-// at the rank of #2 above it".
 func (w *window) effectiveRankText(i int, ranks []int) string {
 	text := rankText(w.prs[i].Rank, w.s.Private)
 	lenders := ranks[1:]
@@ -439,9 +377,6 @@ func (w *window) effectiveRankText(i int, ranks []int) string {
 	return text + ", at the rank of " + strings.Join(names, " and ") + " above it"
 }
 
-// admissionRank is pull request i's effective rank as the pass's log carries it: each rank it
-// counts at (sources), its own first, each place with its board rank and its issue's creation
-// time, so the log alone orders two of them. Only operators read the log, so it names every issue.
 func (w *window) admissionRank(i int) string {
 	place := func(b deliveryrank.Base) (string, bool) {
 		return "board rank " + b.Board + " made " + b.CreatedAt.UTC().Format(time.RFC3339), true
@@ -456,8 +391,6 @@ func (w *window) admissionRank(i int) string {
 	return strings.Join(ranks, "; ")
 }
 
-// basisText is a pull request's readiness as a line prints it: the basis it holds others on
-// ("approved at <sha7>", "queued"), the fact its readiness could not read, or why it is not ready.
 func basisText(r Readiness) string {
 	switch {
 	case r.Ready:
@@ -470,9 +403,6 @@ func basisText(r Readiness) string {
 	return "not ready"
 }
 
-// unreadText is v's unread facts as its line names them, in order, each followed by the answer
-// of the read that left it unread where one is recorded (PullRequestVerdict.Causes), on one line
-// and cut at maxCauseRunes.
 func unreadText(v PullRequestVerdict) string {
 	named := make([]string, len(v.Unread))
 	for k, fact := range v.Unread {
@@ -510,8 +440,6 @@ func (n *lineNames) besides(own int) []int {
 	return slices.DeleteFunc(slices.Compact(named), func(number int) bool { return number == own })
 }
 
-// line is pull request i's line of its head's summary, for its verdict v; tops are the numbers of
-// the head's top ready pull requests, at whose rank the head is judged.
 func (w *window) line(i int, v PullRequestVerdict, tops []int, names *lineNames) string {
 	p := w.prs[i]
 	name := fmt.Sprintf("#%d (%s; %s)", p.Number, w.effectiveRankText(i, w.sources[i].judged), basisText(w.readiness[i]))
@@ -528,10 +456,6 @@ func (w *window) line(i int, v PullRequestVerdict, tops []int, names *lineNames)
 		names.add(tops...)
 		notes = fmt.Sprintf(" It shares its head with %s, so the head is judged at that rank.", strings.Join(others, " and "))
 	}
-	// Naming no issue here keeps the check from disclosing a foreign issue that did not supply a rank.
-	// A line whose rank reads noPublicIssue gets the advice too, so on a public repository a pull
-	// request whose own issue is of a private project reads the same, byte for byte, as one with no
-	// issue, and the check does not tell a reader which of the two it is.
 	if p.Rank.Known && !p.Rank.HasIssue || readsAsNoPublicIssue(p.Rank, w.s.Private) {
 		notes += fmt.Sprintf(" If the issue belongs to a repository other than %s, add #%d's URL as an external link on the Dispatch issue. "+
 			"Use `dispatch issue-update --issue KEY --external-link URL`.", w.s.Repo, p.Number)
@@ -600,7 +524,6 @@ func (w *window) heldSentences(p PullRequest, holders []Holder) string {
 	return strings.Join(sentences, " ")
 }
 
-// heldSentence is the sentences of one holder h in a held line of p.
 func (w *window) heldSentence(p PullRequest, h Holder) string {
 	q := w.byNumber(h.Number)
 	basis := basisText(w.readiness[q])
@@ -731,8 +654,6 @@ func (w *window) runningSentence(q int) string {
 		n, strings.Join(shown, "; "), n, w.running[q].ends.UTC().Format(time.RFC3339))
 }
 
-// pathCode makes author-controlled paths inert Markdown. A delimiter longer than any run of
-// backticks preserves the literal path; whitespace cannot escape onto another summary line.
 func pathCode(path string) string {
 	path = strings.Map(func(r rune) rune {
 		if r == '\n' || r == '\r' || r == '\t' {
@@ -756,7 +677,6 @@ func pathCode(path string) string {
 	return delimiter + path + delimiter
 }
 
-// byNumber is the place of pull request n, or -1.
 func (w *window) byNumber(n int) int {
 	k, ok := slices.BinarySearchFunc(w.prs, n, func(p PullRequest, n int) int { return p.Number - n })
 	if !ok {
@@ -765,7 +685,6 @@ func (w *window) byNumber(n int) int {
 	return k
 }
 
-// headOfNumber is pull request n's head, or "" where the snapshot holds no n.
 func (w *window) headOfNumber(n int) string {
 	if k := w.byNumber(n); k >= 0 {
 		return w.prs[k].Head
@@ -773,8 +692,6 @@ func (w *window) headOfNumber(n int) string {
 	return ""
 }
 
-// mergeGroupVerdict is a merge group's commit's verdict: GitHub holds each merge-group commit to
-// every required check, and queued work lands, so it passes with no read of anything.
 func mergeGroupVerdict(head string) HeadVerdict {
 	return HeadVerdict{
 		Head: head, Conclusion: "success", Title: mergeGroupTitle,

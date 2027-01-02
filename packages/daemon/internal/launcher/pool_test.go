@@ -26,12 +26,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// poolRoles are the roles the tests' warm pod runs.
 var poolRoles = []string{"architect", "tester"}
 
-// poolRolesDir is a warm pod's roles directory as its roles container mounts it: each role's
-// launcher, gh, private and state directories, the pool token's directory and the store-token
-// directory, every one empty but the pool token.
 func poolRolesDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -53,9 +49,6 @@ func poolRolesDir(t *testing.T) string {
 	return dir
 }
 
-// testAdoption is an adoption of issue for the warm pod whose roles directory is dir: its
-// provision writes `provisioned <issue>` to dir/provisioned, and every secret it carries names
-// the issue, so a file one adoption wrote is told from another's.
 func testAdoption(dir, issue string) shimwire.LauncherAdopt {
 	roles := map[string]shimwire.LauncherAdoptRole{}
 	for _, role := range poolRoles {
@@ -74,7 +67,6 @@ func testAdoption(dir, issue string) shimwire.LauncherAdopt {
 	}
 }
 
-// filesUnder is every regular file under dir, by its path relative to dir, with what it holds.
 func filesUnder(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	files := map[string]string{}
@@ -273,8 +265,6 @@ func TestPoolLauncherRetriesAFailedProvision(t *testing.T) {
 	<-link.ready
 }
 
-// fakePoolDaemon is the daemon's side of a warm pod's launcher stream for Run: it answers every
-// hello, sends the pool hello's connection one adoption, and keeps each role hello's token.
 type fakePoolDaemon struct {
 	listener net.Listener
 	adoption shimwire.LauncherAdopt
@@ -302,9 +292,6 @@ func newFakePoolDaemon(t *testing.T, adoption shimwire.LauncherAdopt) *fakePoolD
 	return d
 }
 
-// newFakeTLSPoolDaemon is newFakePoolDaemon behind the daemon's TLS worker stream: it answers the
-// launcher's connections on wss://<its address>/stream, and writes the CA file a launcher trusts
-// it by.
 func newFakeTLSPoolDaemon(t *testing.T, adoption shimwire.LauncherAdopt) (d *fakePoolDaemon, address, caFile string) {
 	t.Helper()
 	d = &fakePoolDaemon{adoption: adoption, hellos: make(chan shimwire.LauncherHello, 16), answers: make(chan shimwire.LauncherAdoptResult, 4)}

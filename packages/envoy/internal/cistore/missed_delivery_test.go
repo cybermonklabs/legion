@@ -66,9 +66,6 @@ func (r *missedRig) job(h head, id uint64, n int) {
 	}
 }
 
-// answer folds a repair answer, which names no pull request, onto the records of its commit. The
-// store finds those in its copy of the bucket, so answer first waits for the copy to hold the record
-// that the bucket holds: an answer that came before it would change nothing.
 func (r *missedRig) answer(observation contracts.CIObservation) []contracts.CIHead {
 	r.t.Helper()
 	h := head{observation.Owner, observation.Repo, observation.Number, observation.SHA}

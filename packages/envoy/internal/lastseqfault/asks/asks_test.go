@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/natsversion"
 )
 
-// seenLine is what a line of the fault report (lastseqfault.Outcome) says of one run: the row, by
-// label and writer, the trial and the head it ran at, and the harms it showed.
 type seenLine struct {
 	Row            string `json:"row"`
 	Writer         string `json:"writer"`
@@ -42,9 +40,6 @@ func (l seenLine) harms() []string {
 	return harms
 }
 
-// seenProblem is why the file d.SeenIn names in fsys does not show that d's trial varies, or nil:
-// the file must hold the report lines of two runs of d's trial of Envoy's code at one head, one
-// with harm only of kinds d.Varies names and one with no harm.
 func seenProblem(d Declaration, fsys fs.FS) error {
 	if d.SeenIn == "" {
 		return errors.New("it names no file of recorded runs")

@@ -24,10 +24,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// warmRepo is the repository of the tests' issues, whose warm pool the tests configure.
 var warmRepo = ghrepo.MustParse("sjawhar/legion-smoke")
 
-// withWarmPool is a microVM project whose virtual block names warmRepo, with a warm pool of size.
 func withWarmPool(size int) rigOption {
 	return withOptions(func(o *Options) {
 		o.Sandbox = virtualSandbox(&Virtual{
@@ -37,15 +35,12 @@ func withWarmPool(size int) rigOption {
 	})
 }
 
-// newWarmRig is a rig of a warm pool of size, whose cluster holds the git cache's CA.
 func newWarmRig(t *testing.T, size int, options ...rigOption) *rig {
 	t.Helper()
 	ca := gitCacheClient(map[string]string{gitCacheCAKey: string(newGitCacheCA(t))})
 	return newRig(t, []k8sruntime.Object{ca}, append([]rigOption{withWarmPool(size)}, options...)...)
 }
 
-// awaitReadyGuests waits until at least n warm pods of warmRepo an issue may adopt (readyGuests)
-// are there, none of uid not, and answers them.
 func (g *rig) awaitReadyGuests(n int, not ...types.UID) []*sandbox {
 	g.t.Helper()
 	var ready []*sandbox
@@ -116,7 +111,6 @@ func TestAProcessInAnAdoptedPodThatIsGoneHasEnded(t *testing.T) {
 	if err := g.r.Stop(g.ctx, loc); err != nil {
 		t.Errorf("the adopted pod is gone, and the stop of its process says %v", err)
 	}
-	// The connection of a pod's launcher ends with the pod.
 	if session := launcherSessionOf(g, loc.Claim); session != nil && session.PodUID == loc.Sandbox.PodUID {
 		session.Close()
 	}
@@ -250,10 +244,6 @@ func TestAdoptionLabelsBeforeLauncherAdopt(t *testing.T) {
 	}
 }
 
-// adoptionSecretsHeld fails unless every secret of frame is what a Secret the Sandbox s owns
-// holds: the store-token files its provisioning Secret's, and each role's launcher token and gh
-// files that role's Secret's, each at the path the issue pod's projection would give it. It is the
-// check that a warm pod is given only its own issue's secrets.
 func adoptionSecretsHeld(g *rig, s *sandbox, frame shimwire.LauncherAdopt) error {
 	owned := func(name string) (*corev1.Secret, error) {
 		secret := g.secret(name)
@@ -369,15 +359,8 @@ func TestAdoptedPodClosesAsAnIssuePod(t *testing.T) {
 	}
 }
 
-// issueKeyShape is an issue key of the tests' project as the issue label's admission policy holds
-// the label value to it: LEGION-<number>, the number in Dispatch's form.
 var issueKeyShape = regexp.MustCompile(`^LEGION-[1-9][0-9]*$`)
 
-// daemonPodWriteAdmitted is the namespace's admission policy of the issue label
-// (legion-issue-label-pods) read for an update of a pod by its own project's daemon, from
-// old to updated: the pod runs as the daemon's own project's pod or controller account, its spec,
-// every other label, its annotations, finalizers and owner references are as they were, and the
-// issue label it carries, if any, is an issue key of the project.
 func daemonPodWriteAdmitted(old, updated *corev1.Pod, accounts []string) error {
 	switch {
 	case !slices.Contains(accounts, old.Spec.ServiceAccountName):
@@ -404,9 +387,6 @@ func daemonPodWriteAdmitted(old, updated *corev1.Pod, accounts []string) error {
 	return nil
 }
 
-// sandboxIssueLabelAdmitted is the same policy's rule for a Sandbox a daemon writes
-// (legion-issue-label-sandboxes): its issue label and its pod template's, where it holds one,
-// are issue keys of the project whose account the template runs as.
 func sandboxIssueLabelAdmitted(s *sandbox, accounts []string) error {
 	if !slices.Contains(accounts, s.Spec.PodTemplate.Spec.ServiceAccountName) {
 		return fmt.Errorf("the template runs as %q, no account of the daemon's project", s.Spec.PodTemplate.Spec.ServiceAccountName)
@@ -419,8 +399,6 @@ func sandboxIssueLabelAdmitted(s *sandbox, accounts []string) error {
 	return nil
 }
 
-// applyPodPatch is pod with the JSON patch body applied, as the API server applies a daemon's
-// patch of it.
 func applyPodPatch(t *testing.T, pod *corev1.Pod, body string) *corev1.Pod {
 	t.Helper()
 	patch, err := jsonpatch.DecodePatch([]byte(body))
@@ -532,9 +510,6 @@ func TestAdoptionPatchesChangeOnlyTheIssueLabel(t *testing.T) {
 	}
 }
 
-// storeTokenMountsOutsideVws are the mounts of the store-token volume in spec that neither the vws
-// sidecar makes nor sit under the roles directory, which role-init covers in every role's
-// namespace.
 func storeTokenMountsOutsideVws(spec corev1.PodSpec) []string {
 	var outside []string
 	for _, c := range slices.Concat(spec.InitContainers, spec.Containers) {

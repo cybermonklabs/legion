@@ -184,8 +184,6 @@ func checkChurnQuestionCount(t *testing.T) {
 	}
 	s := windowAt(strings.Repeat("b", 40), prs...)
 	s.Repo, s.Bot = mergewindowtest.Repo, bot
-	// Everyone asks about each other in-flight head. Lower-ranked subjects ask about all the
-	// ranked holders, and each pair of ranked holders contributes one more question.
 	const want = inFlight*(open-1) + (top-holders)*holders + holders*(holders-1)/2
 	if n := len(mergewindow.Needed(s)); n != want {
 		t.Fatalf("a pass for %d open pull requests asks %d questions, want %d", open, n, want)
@@ -510,7 +508,6 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 					default:
 					}
 					t.Logf("pass %d: independent comparison finished before its lazy fetch stalled", pass)
-					// Keep the first request paused for the second move; another can now fetch.
 					close(p.startFetch)
 				}
 				if !bothBefore(hold, p.paused, done) {
@@ -753,7 +750,7 @@ func waitForChurnPass(watchdog context.Context, done <-chan struct{}, advanceClo
 
 type pausedWork struct {
 	base       string
-	startFetch chan struct{} // if set, later requests wait here before starting the held fetch
+	startFetch chan struct{}
 	paused     chan struct{}
 	release    chan struct{}
 }

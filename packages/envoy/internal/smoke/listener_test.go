@@ -47,9 +47,6 @@ func bridgeNATS(name string) (string, bool) {
 	return "", false
 }
 
-// failInContainer ends the test with the container's state and output beside its message: an exec
-// into a container that stopped answers only that it stopped, and those say why. It reads them past
-// ctx's end, since the test's deadline can be what ended the exec.
 func failInContainer(t *testing.T, ctx context.Context, c testcontainers.Container, format string, args ...any) {
 	t.Helper()
 	read, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -395,8 +392,6 @@ func startSmokeListener(t *testing.T, net *testcontainers.DockerNetwork, image s
 	return baseURL, listenerC
 }
 
-// awaitHealthy keeps the bounds of testcontainers' wait.ForHTTP, which cannot ask a container on a Docker
-// network: it sends each request to the proxy that the environment names, and no proxy reaches that network.
 func awaitHealthy(ctx context.Context, direct http.RoundTripper, address func(context.Context) (string, error), state func(context.Context) (*container.State, error)) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()

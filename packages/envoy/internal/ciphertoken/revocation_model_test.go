@@ -5,8 +5,6 @@
 // did not sample.
 package ciphertoken_test
 
-//ci:reads packages/envoy/internal/ciphertoken/revocation.qnt TestTheRevocationModelHoldsItsBound and TestAModelCountingFromTheAnswerBreaksTheBound pass it to Quint to generate ITF traces
-
 import (
 	"context"
 	"errors"

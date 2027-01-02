@@ -1021,7 +1021,6 @@ func TestTheAskOrderServesEverySubjectOfRandomWindowsPart4(t *testing.T) {
 	runRandomAskWindows(t, 3)
 }
 
-// Each part draws every window, so a window is the same whichever part runs it.
 func runRandomAskWindows(t *testing.T, part int) {
 	t.Helper()
 	rng := rand.New(rand.NewPCG(12464, 7964))

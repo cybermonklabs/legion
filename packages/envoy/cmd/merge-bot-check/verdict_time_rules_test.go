@@ -97,7 +97,6 @@ func contexts(required requiredSet) []string {
 func TestHoldsLeavesOutExactlyTheMergeOutputChecks(t *testing.T) {
 	cases := []struct {
 		name string
-		// held says the journal records a required run of this check as a fact of a verdict.
 		held bool
 	}{
 		{"ci-ok", true},
@@ -105,7 +104,6 @@ func TestHoldsLeavesOutExactlyTheMergeOutputChecks(t *testing.T) {
 		{checknames.DispatchVerificationCheck, true},
 		{checknames.LegionVerificationCheck, true},
 		{checknames.LegionVerdictCheck, true},
-		// The window writes these three itself, so they are its output, not its input.
 		{checknames.MergeOrderCheck, false},
 		{checknames.MergeWindowCheck, false},
 		{checknames.MergeBotCheck, false},
@@ -266,7 +264,6 @@ func TestOnBranchAppliesTheConditions(t *testing.T) {
 				`"wid**"`},
 		}
 		if branch.name == "main" {
-			// Character sets, read against main's own name.
 			cases = append(cases, []onBranchCase{
 				{"a negated set includes main", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/[!z]ain"}, nil)}}, true, ""},
 				{"a negated set excludes main", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/[!m]ain"}, nil)}}, false, ""},

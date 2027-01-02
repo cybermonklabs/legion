@@ -487,13 +487,11 @@ func (h *Hooks) Fail(point Point, err error, match ...Match) *Failure {
 
 // Failure is one armed failure.
 type Failure struct {
-	hooks   *Hooks
-	point   Point
-	match   []Match
-	err     error
-	reached chan struct{}
-	// fired, event and disarmed are written under the Hooks' lock; event is read after reached is
-	// closed.
+	hooks    *Hooks
+	point    Point
+	match    []Match
+	err      error
+	reached  chan struct{}
 	fired    bool
 	event    Event
 	disarmed bool

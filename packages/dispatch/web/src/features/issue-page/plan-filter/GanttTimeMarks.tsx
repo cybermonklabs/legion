@@ -21,36 +21,18 @@ export interface FinishMark {
   readonly words: string;
 }
 
-/**
- * The Gantt chart's time marks (`GanttChart.tsx`), each placed on the chart's one axis: the
- * axis's lines (`AxisGrid`), the head row's axis with its words (`AxisHead`), and a row's now
- * line and due mark (`TimeMarks`).
- */
-
-/** An instant as the chart's marks write it. */
 export function iso(at: number): string {
   return new Date(at).toISOString();
 }
 
-/** Where `at` stands on `axis`, as a percentage of the column that holds it. */
 function placeOn(axis: GanttAxis, at: number): number {
   return ((at - axis.from) / (axis.to - axis.from)) * 100;
 }
 
-/** The narrowest a shape is drawn, so a shape of no length is still seen: an actual bar whose
- *  end `planChart` holds at its start (a server clock ahead of the browser's, or a close before
- *  the task's first record). */
 export const SHAPE_MIN_WIDTH = "4px";
 
-/** The share of the axis, in percent, that can be narrower than `SHAPE_MIN_WIDTH`: the narrowest
- *  track, at 761 px and on a 320 px phone, is about 280 px wide, of which 2% is 5.6 px. */
 const SHORT = 2;
 
-/** A shape from `span.from` to `span.to` on `axis`, cut at the axis's ends, never narrower than
- *  `SHAPE_MIN_WIDTH`, and none where the span lies wholly outside the axis. It is placed by its
- *  start, and grows to the right where it is shorter than that; a short shape that ends in the
- *  axis's last `SHORT` percent is placed by its end, and grows to the left, so it stays inside
- *  the column. */
 export function spanStyle(axis: GanttAxis, span: GanttSpan): CSSProperties | undefined {
   if (span.to < axis.from || span.from > axis.to) return undefined;
   const left = Math.max(0, placeOn(axis, span.from));
@@ -69,13 +51,10 @@ function lineStyle(axis: GanttAxis, at: number): CSSProperties {
   return { left: `min(${placeOn(axis, at)}%, calc(100% - 1px))` };
 }
 
-/** Words that end at `at` on `axis`, so two of them stand apart wherever their lines do. */
 function endsAt(axis: GanttAxis, at: number): CSSProperties {
   return { right: `${100 - placeOn(axis, at)}%` };
 }
 
-/** The axis's faint lines, one at each tick, across a row's track and the head row: decoration,
- *  not drawn at 760 px and below, where a card's track is a strip. */
 export const AxisGrid = memo(function AxisGrid({
   axis,
   strong = false,
@@ -96,15 +75,6 @@ export const AxisGrid = memo(function AxisGrid({
   );
 });
 
-/** The head row's axis (the prototype's `.grid-l`): its lines; the words of each tick, a tick at
- *  the start of a day by its date (`Nov 25`) and each other by its hour (`12:00`) in the reader's
- *  zone, along its foot; the due mark's words, "Due" and the date of the day it ends, along its
- *  top; "Now" under them; and the expected finish under "Now", where the caller gives one. Each is
- *  a line of its own, and each word ends at its line, so no two words stand on one another: the
- *  caller lays the ticks as far apart as the words (`wordsOf`) need. A due mark or a finish past
- *  the axis's end stands at that end as a button that shows all the time (`onShowAll`). A date and
- *  an hour are values the browser writes in the reader's locale, not the page's own words, so they
- *  carry `authorText`, and "Due" and "Now" `pageChrome`. */
 export const AxisHead = memo(function AxisHead({
   axis,
   due,
@@ -117,7 +87,6 @@ export const AxisHead = memo(function AxisHead({
 }: {
   axis: GanttAxis;
   due: number | undefined;
-  /** The date of the day the due mark ends, which `GanttChart` writes once for every row too. */
   dueDate: string | undefined;
   finish?: FinishMark | undefined;
   now: number;
@@ -215,9 +184,6 @@ export const AxisHead = memo(function AxisHead({
   );
 });
 
-/** A row's now line, due mark and finish line across its track; at 760 px and below, where no
- *  head row names the due mark, its words stand in a band of their own under the bars, so no bar
- *  covers them, unless the caller leaves the band out (`band`). */
 export function TimeMarks({
   axis,
   band = true,
