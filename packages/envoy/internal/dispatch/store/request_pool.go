@@ -298,42 +298,6 @@ func (s *transactionState) runUnder(request *requestPart, viewer *viewerSettings
 	s.observer = request.observer(viewer, s.role)
 }
 
-func restartingViewer[T any](ctx context.Context, source TransactionViewerSource, attempt func(context.Context, TransactionViewerSource) (T, error)) (T, error) {
-	if ctx.Value(transactionViewerAttemptKey{}) != nil {
-		ctx = context.WithValue(ctx, transactionViewerAttemptKey{}, struct{}{})
-	}
-	opened, err := attempt(ctx, source)
-	var restart *TransactionViewerRestartError
-	if !errors.As(err, &restart) {
-		return opened, err
-	}
-	var none T
-	work, cancel := context.WithDeadlineCause(ctx, restart.Deadline, restart.Expired)
-	defer cancel()
-	ended := func() bool { return ctx.Err() == nil && work.Err() != nil }
-	for {
-		if work.Err() != nil {
-			return none, context.Cause(work)
-		}
-		if err := restart.AfterRollback(work); err != nil {
-			if ended() {
-				return none, context.Cause(work)
-			}
-			return none, err
-		}
-		sourceContext := context.WithValue(ctx, transactionViewerAttemptKey{}, work)
-		opened, err = attempt(work, func(_ context.Context, tx pgx.Tx, options pgx.TxOptions) (context.Context, *PreparedViewer, error) {
-			return source(sourceContext, tx, options)
-		})
-		if err != nil && ended() {
-			return none, context.Cause(work)
-		}
-		if !errors.As(err, &restart) {
-			return opened, err
-		}
-	}
-}
-
 func (t *classedTx) takeViewer(ctx context.Context, options pgx.TxOptions, installed *viewerSettings, source TransactionViewerSource) error {
 	if source != nil {
 		if err := t.resolveViewer(ctx, options, installed, source); err != nil {
