@@ -64,7 +64,7 @@ func TestPinnedProductionTesterLeavesIncompatibleReviewerPodUnread(t *testing.T)
 					t.Fatalf("ordinary launch did not replace the old Pod through the disk path: reads %d to %d, replacements %+v, locator %+v, error %v",
 						baseline, reads, replacements, loc, err)
 				}
-				want := takenBy(worker, oldPod, runtime.VolumeAct("uid-sandbox-superseded"), "")
+				want := takenBy(worker, oldPod, runtime.VolumeAct("uid-sandbox-superseded"), "sjawhar/legion-smoke")
 				want.WithPod = true
 				taken.want(t, want, "disk shape")
 				return

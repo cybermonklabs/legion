@@ -1027,6 +1027,7 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 	for _, client := range []*k8stesting.Fake{&g.dyn.Fake, &g.kube.Fake} {
 		client.PrependReactor("*", "*", g.record)
 	}
+	answerEvictions(g)
 	opts := testOptions()
 	opts.BootTimeout = 0
 	opts.Conns = g.conns
@@ -1417,6 +1418,9 @@ func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services
 		owned := ownedBy(pod, s.UID)
 		switch {
 		case owned && pod.DeletionTimestamp != nil:
+			if _, ok := terminating[pod.UID]; !ok && s.Annotations[roundDisplacedAnnotation] == string(pod.UID) {
+				terminating[pod.UID] = time.Now()
+			}
 			if started, ok := terminating[pod.UID]; ok && time.Since(started) >= time.Duration(g.suspendDelay.Load()) {
 				_ = g.kube.Tracker().Delete(podsGVR, testNamespace, pod.Name)
 			}
@@ -1844,9 +1848,9 @@ func answerGeneration(command shimwire.Frame, running *uint64) (answers []shimwi
 		*running = 0
 		state := shimwire.LauncherState{}
 		if stopped != 0 {
-			state.LastExit = &shimwire.LauncherExit{Generation: stopped, Code: 143, Signal: "terminated"}
+			state.LastExit = &shimwire.LauncherExit{Generation: stopped, Code: 143, Signal: "terminated", ScopeEnded: command.ProveScope}
 		}
-		return []shimwire.Frame{shimwire.LauncherStopResult{ID: command.ID, OK: true}, state}, false
+		return []shimwire.Frame{shimwire.LauncherStopResult{ID: command.ID, OK: true, ScopeEnded: command.ProveScope}, state}, false
 	case shimwire.LauncherRefreshGitHub:
 		return []shimwire.Frame{shimwire.LauncherRefreshGitHubResult{ID: command.ID, OK: true}}, false
 	}
@@ -1885,6 +1889,7 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 		}
 		checks := map[string]map[int]bool{}
 		installed := g.leakCheckInstalled
+		var lastExit *shimwire.LauncherExit
 		reader := bufio.NewReader(client)
 		for {
 			line, err := reader.ReadBytes('\n')
@@ -1925,6 +1930,13 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 				}
 				answers, _ := answerGeneration(frame, &running)
 				for _, answer := range answers {
+					if state, ok := answer.(shimwire.LauncherState); ok {
+						if state.LastExit != nil {
+							lastExit = state.LastExit
+						}
+						state.LastExit = lastExit
+						answer = state
+					}
 					_ = writer.WriteFrame(answer)
 				}
 			case shimwire.LauncherLeakCheck:

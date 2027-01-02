@@ -527,7 +527,7 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		agent, rolestart.InstallLockWait(r.bootTimeout, r.registrationIntervals))
 	command := shimwire.LauncherStart{
 		ID: "start-" + fmt.Sprint(l.spec.Generation), Generation: l.spec.Generation, Claim: string(l.spec.Claim),
-		TaskScope: l.spec.TaskScope,
+		TaskScope: true,
 		Argv:      append(shim, append([]string{"--"}, agentArgv...)...), Env: values, Files: files,
 		GitHubCredential: l.gitHubCredential,
 	}

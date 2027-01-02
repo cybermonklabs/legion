@@ -413,8 +413,12 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		return observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d failed to prepare the role before its agent started; last lines of %s:\n%s",
 			name, pod.UID, role, state.LastExit.Generation, role, r.roleLog(ctx, name, container, role, builtRoles(pod.Spec)))
 	case exited:
-		return observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d exited (code %d, signal %s)",
+		gone := observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d exited (code %d, signal %s)",
 			name, pod.UID, role, state.LastExit.Generation, state.LastExit.Code, state.LastExit.Signal)
+		if !state.LastExit.ScopeEnded || state.Child != nil {
+			gone.Detail += ". The launcher has not confirmed that the process scope ended"
+		}
+		return gone
 	case state.LastExit != nil:
 		return observe(runtime.NotRecordedProcess, "pod %s (uid %s) role %s last exited generation %d, not the recorded %d",
 			name, pod.UID, role, state.LastExit.Generation, loc.Sandbox.Generation)

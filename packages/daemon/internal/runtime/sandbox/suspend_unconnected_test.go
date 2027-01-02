@@ -47,14 +47,14 @@ func TestSuspendOfAPodWhoseLauncherNeverConnectedReturnsAtOnce(t *testing.T) {
 			began := time.Now()
 			err := g.r.Stop(g.ctx, loc)
 			took := time.Since(began)
-			if err != nil {
-				t.Fatalf("Stop of a role whose launcher never connected = %v after %s, want nil at once", err, took)
+			if err == nil {
+				t.Fatal("Stop treated an init failure as proof that the recorded scope ended")
 			}
 			if took >= g.opts.BootTimeout {
 				t.Fatalf("Stop of a role whose launcher never connected took %s, want an answer before the boot timeout %s", took, g.opts.BootTimeout)
 			}
-			if _, ok := g.r.recorded(workerToken); ok {
-				t.Fatal("Stop returned with the tester still in the watch")
+			if watched, ok := g.r.recorded(workerToken); !ok || watched.Incarnation != loc.Incarnation {
+				t.Fatal("Stop lost the watch without proof of closure")
 			}
 			if frames := g.sent(workerToken); len(frames) != 0 {
 				t.Fatalf("Stop sent %v, want nothing: no launcher connected", frames)

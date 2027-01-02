@@ -160,7 +160,7 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 	for _, agent := range slices.Sorted(maps.Keys(l.agentRoles)) {
 		l.roles = append(l.roles, launcherOf(agent))
 	}
-	if own := l.slot(); !slices.Contains(l.roles, launcherOf(own)) {
+	if own := l.slot(); own != "" && !slices.Contains(l.roles, launcherOf(own)) {
 		if names, err := r.namesApp(reading, l.spec.Issue, l.spec.Role); err != nil || names {
 			l.roles = append(l.roles, launcherOf(own))
 		}
@@ -296,7 +296,7 @@ func (issuePod) disk(r *Runtime, l launch) ([]volumeClaimTemplate, corev1.Volume
 			templates[0].Metadata.Labels[labelScopedVolume] = "true"
 		}
 		return templates, corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
-			ClaimName: IssueClaimName(l.spec.Claim),
+			ClaimName: issueClaimName(l.name),
 		}}
 	}
 	disk := r.diskSpec(l)
@@ -702,46 +702,54 @@ func ghAgentEnv(l launch) []corev1.EnvVar {
 }
 
 func (issuePod) provision(ctx context.Context, r *Runtime, l *launch, s *sandbox) error {
-	branches, err := r.store.RunningTaskBranches(ctx, r.project, l.spec.Issue)
+	secret, err := r.provisionSecret(ctx, l, s)
 	if err != nil {
 		return err
+	}
+	if err := r.upsertSecret(ctx, secret); err != nil {
+		return fmt.Errorf("write its provisioning secret: %w", err)
+	}
+	return nil
+}
+
+func (r *Runtime) provisionSecret(ctx context.Context, l *launch, s *sandbox) (corev1.Secret, error) {
+	branches, err := r.store.RunningTaskBranches(ctx, r.project, l.spec.Issue)
+	if err != nil {
+		return corev1.Secret{}, err
 	}
 	l.taskBranches = branches
 	minting, cancel := call(ctx)
 	token, err := r.tokens.Token(minting, l.spec.Repository)
 	cancel()
 	if err != nil {
-		return fmt.Errorf("mint the provisioning token for %s: %w", l.spec.Repository, err)
+		return corev1.Secret{}, fmt.Errorf("mint the provisioning token for %s: %w", l.spec.Repository, err)
 	}
 	var data map[string][]byte
 	if l.virtual != nil {
 		ca, err := r.gitCacheCA(ctx)
 		if err != nil {
-			return err
+			return corev1.Secret{}, err
 		}
 		data = r.withGitOriginCA(map[string][]byte{provisionTokenKey: []byte(token), gitCacheCASecretKey: ca})
 	} else {
 		cache, err := r.ensureRepositoryCache(ctx, l.spec.Repository)
 		if err != nil {
-			return err
+			return corev1.Secret{}, err
 		}
 		if err := r.awaitCacheService(ctx, l.spec.Repository, cache); err != nil {
-			return err
+			return corev1.Secret{}, err
 		}
 		bearer := r.cacheBearer(cache.Name)
 		if bearer == "" {
-			return fmt.Errorf("the repository cache %s of %s holds no token", cache.Name, l.spec.Repository)
+			return corev1.Secret{}, fmt.Errorf("the repository cache %s of %s holds no token", cache.Name, l.spec.Repository)
 		}
 		data = r.provisionData(token, bearer)
 	}
-	if err := r.upsertSecret(ctx, corev1.Secret{
+	return corev1.Secret{
 		ObjectMeta: r.secretMeta(s, *l, secretName(s.Name)),
 		Type:       corev1.SecretTypeOpaque,
 		Data:       data,
-	}); err != nil {
-		return fmt.Errorf("write its provisioning secret: %w", err)
-	}
-	return nil
+	}, nil
 }
 
 type controllerPod struct{}

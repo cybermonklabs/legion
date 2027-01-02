@@ -20,9 +20,10 @@ import (
 )
 
 type evictions struct {
-	mu     sync.Mutex
-	sent   []policyv1.Eviction
-	answer error
+	mu          sync.Mutex
+	sent        []policyv1.Eviction
+	answer      error
+	afterDelete func(*corev1.Pod) error
 }
 
 func (e *evictions) refuse(err error) {
@@ -62,7 +63,16 @@ func answerEvictions(g *rig) *evictions {
 			return true, nil, apierrors.NewConflict(corev1.Resource("pods"), eviction.Name, errors.New("the UID in the precondition does not match the UID in the object"))
 		}
 		g.update(pod, func(p *corev1.Pod) { now := metav1.Now(); p.DeletionTimestamp = &now })
-		_ = g.kube.Tracker().Delete(podsGVR, testNamespace, eviction.Name)
+		if e.afterDelete == nil {
+			return true, &policyv1.Eviction{}, nil
+		}
+		if err := g.kube.Tracker().Delete(podsGVR, testNamespace, eviction.Name); err != nil {
+			return true, nil, err
+		}
+		if err := e.afterDelete(pod); err != nil {
+			g.t.Errorf("after evicting %s: %v", pod.UID, err)
+			return true, nil, err
+		}
 		return true, &policyv1.Eviction{}, nil
 	})
 	return e
@@ -90,6 +100,66 @@ func podAndSandboxWrites(g *rig, name string) []action {
 	return of
 }
 
+func TestAnAcceptedEvictionLeavesTheSuccessorBeforeSuspension(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"sweep", "launch", "sweep during publication", "launch during publication"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			var asked []roundAsk
+			g := newRig(t, nil, withRoundPodEnds(true, nil, &asked), withTestBootTimeout())
+			sent := answerEvictions(g)
+			spec := workerSpec(t)
+			loc := g.spawn(spec)
+			g.setHold(true)
+			g.clearActions()
+			const successor = "successor-after-eviction"
+			next := g.pod(loc.Sandbox.Name).DeepCopy()
+			publish := func() error {
+				next.UID, next.ResourceVersion, next.DeletionTimestamp = successor, nextRigVersion(), nil
+				return g.kube.Tracker().Create(podsGVR, next, testNamespace)
+			}
+			racing := path == "launch during publication" || path == "sweep during publication"
+			if racing {
+				var published bool
+				g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+					if !published && a.(k8stesting.PatchAction).GetName() == loc.Sandbox.Name && len(sent.all()) > 0 {
+						published = true
+						if err := g.kube.Tracker().Delete(podsGVR, testNamespace, next.Name); err != nil {
+							return true, nil, err
+						}
+						if err := publish(); err != nil {
+							return true, nil, err
+						}
+					}
+					return false, nil, nil
+				})
+			} else {
+				sent.afterDelete = func(*corev1.Pod) error { return publish() }
+			}
+			if path == "launch" || path == "launch during publication" {
+				spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-tester-g2", resumeSession
+				_, err := g.r.Resume(g.ctx, &loc, spec)
+				var held *runtime.AwaitingPodRound
+				if !errors.As(err, &held) || held.Pod.Incarnation != runtime.SandboxIncarnation(loc.Sandbox.PodUID, spec.Generation) {
+					t.Errorf("launch after replacement returned %v, want the round of %s held for another read", err, loc.Sandbox.PodUID)
+				}
+			} else if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &loc}, stillDue); err != nil {
+				t.Fatal(err)
+			}
+			if got := evictedUIDs(sent.all()); !slices.Equal(got, []types.UID{types.UID(loc.Sandbox.PodUID)}) {
+				t.Fatalf("evicted %v, want only %s", got, loc.Sandbox.PodUID)
+			}
+			if pod := g.pod(loc.Sandbox.Name); pod == nil || pod.UID != successor || pod.DeletionTimestamp != nil ||
+				g.sandbox(loc.Sandbox.Name).mode() != modeRunning || !racing && len(podAndSandboxWrites(g, loc.Sandbox.Name)) != 1 {
+				t.Fatalf("the successor changed after eviction of %s, writes %v", loc.Sandbox.PodUID, g.writes())
+			}
+			if got := commandsOf(g.sent(workerToken)); got != "start 1" {
+				t.Fatalf("commands across the replacement = %s, want only the original start", got)
+			}
+		})
+	}
+}
+
 func TestADueReplacementEvictsItsPodByUIDBeforeItSuspendsTheSandbox(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -109,15 +179,15 @@ func TestADueReplacementEvictsItsPodByUIDBeforeItSuspendsTheSandbox(t *testing.T
 	}
 	writes := podAndSandboxWrites(g, name)
 	evicted := slices.IndexFunc(writes, func(w action) bool { return w.resource == "pods" && w.subresource == "eviction" })
-	suspended := slices.IndexFunc(writes, func(w action) bool { return w.resource == "sandboxes" && w.verb == "patch" })
-	if evicted < 0 || suspended < evicted {
-		t.Fatalf("the replacement wrote %v, want the eviction of the pod before the Sandbox's suspension", writes)
+	published := slices.IndexFunc(writes, func(w action) bool { return w.resource == "sandboxes" && templatePatched(w.patch) })
+	if evicted < 0 || published <= evicted {
+		t.Fatalf("the replacement wrote %v, want eviction before the new template", writes)
 	}
 	if slices.ContainsFunc(writes, func(w action) bool { return w.verb == "delete" }) {
 		t.Fatalf("the replacement wrote %v, want no delete", writes)
 	}
-	if mode := g.sandbox(name).mode(); mode != modeSuspended {
-		t.Fatalf("the Sandbox is %s after the eviction landed, want it suspended", mode)
+	if mode := g.sandbox(name).mode(); mode != modeRunning || g.pod(name) == nil || g.pod(name).UID == uid {
+		t.Fatalf("the Sandbox is %s after eviction, want it running with a successor", mode)
 	}
 }
 
@@ -129,11 +199,13 @@ func TestADisruptionBudgetRefusalKeepsThePodUntilTheRetryEvictsTheSameUID(t *tes
 	name, uid := loc.Sandbox.Name, types.UID(loc.Sandbox.PodUID)
 	known := runtime.Known{Claim: workerToken, Locator: &loc}
 	sent.refuse(apierrors.NewTooManyRequests("Cannot evict pod as it would violate the pod's disruption budget.", 10))
+	g.clearActions()
 
 	err := g.r.ReplacePod(g.ctx, known, stillDue)
 	if !errors.Is(err, runtime.ErrEvictionRefused) {
 		t.Fatalf("ReplacePod under a disruption budget = %v, want %v", err, runtime.ErrEvictionRefused)
 	}
+	expectSteps(t, steps(t, g.writes(), name), "evict pod")
 	if mode := g.sandbox(name).mode(); mode == modeSuspended {
 		t.Fatal("the Sandbox is suspended after the disruption budget refused the eviction")
 	}
@@ -148,8 +220,8 @@ func TestADisruptionBudgetRefusalKeepsThePodUntilTheRetryEvictsTheSameUID(t *tes
 	if got := evictedUIDs(sent.all()); !slices.Equal(got, []types.UID{uid, uid}) {
 		t.Fatalf("the evictions carried UIDs %q, want the original %s twice", got, uid)
 	}
-	if mode := g.sandbox(name).mode(); mode != modeSuspended {
-		t.Fatalf("the Sandbox is %s after the retried eviction landed, want it suspended", mode)
+	if mode := g.sandbox(name).mode(); mode != modeRunning || g.pod(name) == nil || g.pod(name).UID == uid {
+		t.Fatalf("the Sandbox is %s after the retried eviction, want it running with a successor", mode)
 	}
 }
 
