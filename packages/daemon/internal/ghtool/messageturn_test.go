@@ -38,6 +38,7 @@ func TestAMessageTurnRunsOnlyReadsOfTheClaimsRepository(t *testing.T) {
 		{"api", "repos/acme/claim/pulls", "-q", ".[] | .number; .title"},
 		{"api", "repos/acme/claim/pulls", "-q.[]|.number"},
 		{"pr", "list", "-R", "acme/claim", "--template", "{{range .}}{{.number}}|{{end}}"},
+		{"pr", "list", "-R", "acme/claim", "--search", "is:open review:required"},
 		{"search", "issues", "--repo", "acme/claim", "is:open label:bug"},
 		{"search", "prs", "-R", "acme/claim", "--review", "required"},
 	}
@@ -72,6 +73,8 @@ func TestAMessageTurnRunsOnlyReadsOfTheClaimsRepository(t *testing.T) {
 		{[]string{"search", "issues", "is:open"}, "names no repository"},
 		{[]string{"search", "issues", "--repo", "acme/claim", "repo:acme/other is:open"}, "in the search's text"},
 		{[]string{"search", "code", "--owner", "acme", "secret"}, "--owner"},
+		{[]string{"pr", "list", "-R", "acme/claim", "--search", "repo:acme/other is:open"}, "in the search's text"},
+		{[]string{"issue", "list", "-R", "acme/claim", "-S", "org:acme bug"}, "in the search's text"},
 		{[]string{"pr", "view", "https://github.com/acme/other/pull/1", "-R", "acme/claim"}, "more than one repository"},
 		{[]string{"api", "repos/acme/claim/issues?q=$(id)"}, "shell syntax"},
 		{[]string{"api", "repos/acme/claim/issues?q=${HOME}"}, "shell syntax"},

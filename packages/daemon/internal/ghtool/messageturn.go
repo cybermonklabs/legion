@@ -127,6 +127,11 @@ func namedRepository(parsed parsedArgs, key string) (string, string) {
 	if len(parsed.given("owner")) > 0 {
 		return "", "--owner searches every repository of an owner; name the repository with -R <owner>/<repo>"
 	}
+	for _, o := range parsed.given("search") {
+		if searchScope.MatchString(o.value) {
+			return "", fmt.Sprintf("%q names a repository, owner or organization in the search's text; the search runs in its -R repository alone", o.value)
+		}
+	}
 	start := 2
 	switch {
 	case key == "api":
