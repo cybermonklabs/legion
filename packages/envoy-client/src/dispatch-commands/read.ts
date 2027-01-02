@@ -383,10 +383,7 @@ export async function readCommand(
   }
   const projectOwner = documentOwner();
   if (projectOwner.kind === "project" && optionalString(args, "artifact") === undefined) {
-    const documents =
-      cut === undefined
-        ? await client.listProjectDocuments(projectOwner.project)
-        : await client.listProjectArtifacts(projectOwner.project, true, cut);
+    const documents = await client.listProjectDocuments(projectOwner.project, {}, cut);
     return {
       text: [
         `Project: ${projectOwner.project}`,

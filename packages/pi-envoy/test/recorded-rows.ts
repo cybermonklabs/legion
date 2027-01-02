@@ -74,7 +74,7 @@ export function holdRequest(dispatch: RecordedDispatch, part: string) {
   const held = Promise.withResolvers<void>();
   let isAsked = false;
   dispatch.answer = (url, init) => {
-    if (!url.pathname.includes(part)) return answer(url, init);
+    if (!`${url.pathname}${url.search}`.includes(part)) return answer(url, init);
     isAsked = true;
     const missing = { code: "NOT_FOUND", error: "no artifact" };
     return held.promise.then(() => answer(url, init) ?? Response.json(missing, { status: 404 }));
@@ -190,7 +190,7 @@ export async function bringTo(
   id: string
 ) {
   const picture =
-    place === "queued by Oh My Pi" ? undefined : holdRequest(host.dispatch, "/artifacts/");
+    place === "queued by Oh My Pi" ? undefined : holdRequest(host.dispatch, "/artifacts");
   const inbox = host.relay(sequence, raw);
   await until(
     `the message to be ${place}`,

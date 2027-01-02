@@ -246,11 +246,9 @@ async function harness(input: {
         },
         ...(input.servesPicture === true
           ? {
-              getAgentArtifact: async () => ({
-                id: "pic-1",
-                name: "blue.png",
-                kind: "image",
-                versions: [{ number: 1, mime: "image/png", size: PNG.length }],
+              getAgentArtifact: async () => ({ id: "pic-1", name: "blue.png", kind: "image" }),
+              artifactVersion: async () => ({
+                selected_version: { number: 1, mime: "image/png", size: PNG.length },
               }),
               fileVersion: async () => ({ mime: "image/png", bytes: PNG }),
             }

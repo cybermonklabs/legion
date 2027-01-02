@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The bundled `dispatch` command lists the documents, files and pictures of an issue, and reads one of them or one of a project's by its name, at Dispatch's `GET /api/v2/issues/{key}/artifacts` and `GET /api/v2/projects/{key}/artifacts`. It reads an agent's picture by its name at `GET /api/v2/agents/{session_id}/artifacts`. Before, it read them at addresses under `/api/v1`.
+  Where a post shows a picture that Dispatch does not hold, the line under `Pictures:` says that it is not found and no longer adds the names of other documents.
+time: 2027-01-02T04:30:00Z
+custom:
+  Issue: INFRA-10464

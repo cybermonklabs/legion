@@ -7,7 +7,7 @@ import type {
   DispatchEvent,
 } from "@legion/contracts";
 import { SESSION_ID_PATTERN } from "@legion/contracts";
-import type { ArtifactUploadV2 } from "@legion/contracts/dispatch-api-v2";
+import type { ArtifactUploadV2, Version } from "@legion/contracts/dispatch-api-v2";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
 import { bodyWasCut, carriedItem, type WholeBody, wholeCarriedBody } from "./delivery";
 import { leftOutWords } from "./dispatch-commands/as-of";
@@ -18,6 +18,7 @@ import {
   DispatchServiceError,
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
+  type DocumentArtifact,
 } from "./dispatch-http";
 import { parseDispatchRef } from "./dispatch-owner";
 import {
@@ -267,8 +268,22 @@ export function shownPictureAddresses(texts: Iterable<string>): string[] {
 
 interface PictureTarget {
   readonly key: string;
-  readonly read: (client: DispatchClient, read: AsOfRead) => Promise<Artifact>;
+  readonly read: (client: DispatchClient, read: AsOfRead) => Promise<DocumentArtifact>;
   readonly version: number;
+}
+
+async function versionOf(
+  client: DispatchClient,
+  id: string,
+  number: number,
+  read: AsOfRead
+): Promise<Version | undefined> {
+  try {
+    return (await client.artifactVersion(id, number, read)).selected_version;
+  } catch (error) {
+    if (error instanceof DispatchServiceError && error.code === "NOT_FOUND") return undefined;
+    throw error;
+  }
 }
 
 function pictureTarget(address: string): PictureTarget | undefined {
@@ -323,7 +338,7 @@ export async function readPictures(
   read: AsOfRead = {}
 ): Promise<PicturesRead> {
   if (addresses.length === 0) return { lines: [], images: [], shown: [] };
-  const artifacts = new Map<string, Promise<Artifact>>();
+  const artifacts = new Map<string, Promise<DocumentArtifact>>();
   const images: ToolImage[] = [];
   const showing: string[] = [];
   const lines = ["Pictures:"];
@@ -351,14 +366,12 @@ export async function readPictures(
         artifacts.set(target.key, artifactRead);
       }
       const artifact = await artifactRead;
-      const version = (artifact.versions ?? []).find(
-        (candidate) => candidate.number === target.version
-      );
+      const version = await versionOf(client, artifact.id, target.version, read);
       if (version === undefined) {
         skip(`${artifact.name} has no version ${target.version}`);
         continue;
       }
-      const kind: Artifact["kind"] | undefined = artifact.kind;
+      const kind: Artifact["kind"] | undefined = artifact.kind as Artifact["kind"];
       if (kind !== "image") {
         skip(
           kind === undefined

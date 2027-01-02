@@ -42,8 +42,8 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   listIssuePage: (client) => client.listIssuePage({}, { limit: 1, offset: 0 }, AT),
   listAllIssues: (client) => client.listAllIssues({}, AT),
   projectIssues: (client) => client.projectIssues("DSP", "todo"),
-  listProjectArtifacts: (client) => client.listProjectArtifacts("DSP", false, AT),
-  listProjectDocuments: (client) => client.listProjectDocuments("DSP", { reference: "notes.md" }),
+  listProjectDocuments: (client) =>
+    client.listProjectDocuments("DSP", { reference: "notes.md" }, AT),
   listIssueArtifacts: (client) => client.listIssueArtifacts("DSP-1", AT),
   markdownRoundTrip: (client) => client.markdownRoundTrip("# Notes\n", false),
   fileRoundTrip: (client) => client.fileRoundTrip(new TextEncoder().encode("# Notes\n"), false),

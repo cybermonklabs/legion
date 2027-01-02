@@ -1,6 +1,7 @@
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { artifactListAnswer, listsArtifacts } from "../../test/artifact-list";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 
@@ -56,7 +57,7 @@ const server = Bun.serve({
         artifacts: ARTIFACTS,
       });
     }
-    if (url.pathname === "/api/v1/issues/ACME-5/artifacts") return Response.json(ARTIFACTS);
+    if (listsArtifacts(url)) return artifactListAnswer(url, ARTIFACTS);
     const form = url.pathname.match(/^\/api\/v2\/artifacts\/([^/]+)\/spec-form$/);
     if (form?.[1] !== undefined) {
       const artifact = ARTIFACTS.find((each) => each.id === form[1]);
