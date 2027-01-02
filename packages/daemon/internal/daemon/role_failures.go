@@ -71,7 +71,7 @@ func roleFailureRefused(err error) bool {
 	case http.StatusNotFound:
 		return refusal.Code == dispatch.IssueNotFound
 	case http.StatusBadRequest, http.StatusForbidden:
-		return true
+		return refusal.Code != "INVALID_INPUT"
 	}
 	return false
 }

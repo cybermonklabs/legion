@@ -1206,7 +1206,7 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		return errors.Is(err, errAttestationNoStep) || recordRefused(err)
 	case record.OutboxKindTaskLaunchExecution:
 		var refusal *dispatch.Error
-		return errors.As(err, &refusal) && (refusal.Status == http.StatusBadRequest || refusal.Status == http.StatusConflict)
+		return errors.As(err, &refusal) && (refusal.Status == http.StatusBadRequest || refusal.Status == http.StatusConflict) && refusal.Code != "INVALID_INPUT"
 	case record.OutboxKindRoleFailure:
 		return roleFailureRefused(err)
 	case record.OutboxKindHookPrompt:
@@ -2559,7 +2559,7 @@ func recordRefused(err error) bool {
 		return refusal.Code == dispatch.IssueNotFound || refusal.Code == dispatch.StepNotFound
 	case http.StatusBadRequest:
 		_, permanent := dispatch.PermanentRefusal(err)
-		return permanent
+		return permanent && refusal.Code != "INVALID_INPUT"
 	case http.StatusForbidden:
 		return refusal.Code == steprecord.CodeWriter
 	case http.StatusConflict:
