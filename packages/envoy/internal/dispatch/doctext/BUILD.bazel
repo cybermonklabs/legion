@@ -15,8 +15,12 @@ go_test(
     name = "doctext_test",
     size = "small",
     timeout = "short",
-    srcs = ["gocopy_test.go"],
+    srcs = [
+        "gocopy_test.go",
+        "server_fixtures_test.go",
+    ],
     data = [
+        "testdata/server-text.json",
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_errors_any_md",  # keep
     ],
@@ -24,4 +28,11 @@ go_test(
         ":doctext",
         "//packages/envoy/internal/dispatch/pmdoc",
     ],
+)
+
+# keep
+filegroup(
+    name = "reads_proof_editor",
+    srcs = ["testdata/server-text.json"],
+    visibility = ["//packages/proof-editor:__pkg__"],
 )

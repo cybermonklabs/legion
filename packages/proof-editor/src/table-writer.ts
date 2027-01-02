@@ -19,14 +19,16 @@ function lineAbove(node: Table, parent: Parent | undefined, state: State, info: 
   return written.slice(Math.max(written.lastIndexOf("\n"), written.lastIndexOf("\r")) + 1);
 }
 
-function tableHandler(node: Table, parent: Parent | undefined, state: State, info: Info): string {
-  const written = writeTable(node, parent, state, info);
-  const [heading = ""] = written.split("\n", 1);
-  if (!DASHED_ROW.test(heading)) return written;
-  const above = lineAbove(node, parent, state, info);
-  return above !== "" && changesParagraph(heading, above, false)
-    ? heading.replace("-", "\\-") + written.slice(heading.length)
-    : written;
+export function tableHandler(write: Handle): Handle {
+  return (node: Table, parent, state, info) => {
+    const written = write(node, parent, state, info);
+    const [heading = ""] = written.split("\n", 1);
+    if (!DASHED_ROW.test(heading)) return written;
+    const above = lineAbove(node, parent, state, info);
+    return above !== "" && changesParagraph(heading, above, false)
+      ? heading.replace("-", "\\-") + written.slice(heading.length)
+      : written;
+  };
 }
 
-export const tableHandlers = { table: tableHandler };
+export const tableHandlers = { table: tableHandler(writeTable) };

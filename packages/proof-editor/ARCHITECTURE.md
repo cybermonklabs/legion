@@ -26,6 +26,15 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 - The headless engine (`./headless`): parse and serialize with no DOM, for the web app's Markdown rendering and the Go parser's fixture generator.
   It builds a prosemirror-model schema from plain specs and parses and writes through `@milkdown/transformer`, and loads neither `@milkdown/core`, `@milkdown/utils` nor a Milkdown preset, so a page that draws Markdown takes no prosemirror-view.
 
+- The engine's file (`src/engine-bundle.ts`): the headless engine as one script for a bare JavaScript engine inside another process, such as V8 in a Go server.
+  It needs no global of a browser or of Node, and no program in this repository runs it.
+  It sets the global `dispatchEngine`, whose `install` takes the block schema, whose `ready` says when the engine is built, and whose `call` takes one request and gives its answer, both as JSON.
+  The operations come from the modules that it lists in `MODULES`; `src/engine-host.ts` reads, writes and changes blocks.
+
+- The server's reader and writer (`src/server-text.ts`): `createServerText` builds one headless engine with the writing settings of the server (`src/server-writing.ts`) and answers in the engine's nodes.
+  `writeRuns` writes blocks that stand one after the other, says at which byte each block stands, and reads its own text back to say whether that gives the same blocks (`src/read-back.ts`).
+  `src/engine-host.ts` takes the same writing settings and the same reading of a part (`src/part-reading.ts`).
+
 - The undo history of a native text box (`./textarea-history`), which the web app's textareas keep in place of the browser's: prosemirror-history over a state that mirrors the box's text, and the key rule by which both a box and the editor read Undo and Redo.
   It loads neither prosemirror-view nor Milkdown nor Yjs, which `.` loads, so a textarea takes it with no editor and no collaboration library.
 
@@ -36,6 +45,11 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 - Edit a copied file only as little as the change needs; put new behaviour in a module of legion's own that the copy imports.
 
 - The live editor and the headless engine take their remark plugins from one list (`src/remark-plugins.ts`), so a body reads alike wherever it is parsed.
+
+- The live editor and the headless engine take their Markdown writer's settings from one object (`markdownWriterSettings`, `src/markdown-writer.ts`), so a document is written alike wherever it is written, and neither names a handler of its own.
+  A paragraph, a heading or a table cell is written in two spellings: the plain one, which leaves text that ends in a space before a mark as it is, and the one with every escape.
+  The plain one goes out where the engines read both alike, because stored texts hold it and the server's own spelling is nearer to it, and the escaped one everywhere else.
+  The two are read in their place alone (`src/engine-reader.ts`), a list item, a table cell and the footnotes they name, since a write reads no more of the document than that.
 
 - The editor and the headless engine share one spec object for each node and mark of Dispatch's own (`src/editor/schema/`, `src/block-schema.ts`, `src/dispatch-marks.ts`, `src/empty-list-paragraph.ts`, `src/covered-cells.ts`); the editor wraps them in `src/milkdown-plugins.ts`.
   The headless engine's copies of the Milkdown preset specs (`src/editor/schema/headless-schemas.ts`) must equal the presets, which `tests/headless-schemas.test.ts` checks.
@@ -53,6 +67,17 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 
 - The editor and the Go parser follow one rule for the ends of lines (`src/line-feeds.ts`), for the link definitions that stay as text because nothing uses them, and for the spacing of a list item that holds a definition (both in `src/link-definitions.ts`).
   The server reads what the editor wrote and the editor reads what the server stored, so a change to one of these rules changes both sides.
+- The engine's file makes no block id.
+  A typed block's Markdown holds its id, so a typed block that brings none takes the next of the request's `ids`, and a call whose list is too short fails.
+  Every other block without an id comes back without one.
+
+- A position that the server's reader and writer answer counts the bytes of UTF-8 (`src/utf8-offsets.ts`), because Go counts bytes and JavaScript does not.
+  The writer takes each position while it writes (`src/written-blocks.ts`), so it holds where the text reads back otherwise too.
+
+- A change inside a long block costs what its piece costs, and gives what the whole block gives.
+  `src/engine-piece.ts` cuts one piece for each change that stands apart from the others, at spaces that the block's stored Markdown shows as they are, and the engine reads the written pieces back.
+  Where it finds no such space, or a piece reads otherwise, it takes the whole block.
+  `tests/engine-piece.test.ts` holds the two against each other.
 
 - The block-id plugin and the Go document service keep a duplicated block id by one rule, which the shared corpus (`packages/envoy/internal/dispatch/pmdoc/testdata/block-id-corpus.json`) holds: `tests/block-id-corpus.test.ts` runs each of its browser forms as real editor transactions, and Go's docs package runs its Go forms, each side making the change with its own edits and reading the same answer.
   A change to the rule changes the corpus and both runners in one change.
@@ -194,7 +219,8 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 
 ## Build and deploy
 
-There is no build step: `exports` serves `src/*.ts`, which Bun runs and Vite bundles into the web app.
+The entries have no build step: `exports` serves `src/*.ts`, which Bun runs and Vite bundles into the web app.
+`bun run build-engine-bundle --out <path>` builds the engine's file, which `exports` does not serve.
 The package is private.
 
 ## Where to start

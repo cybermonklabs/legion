@@ -13,7 +13,7 @@ import (
 
 var orderedMarker = regexp.MustCompile(`(?m)^\d+\.\s*`)
 var spanTag = regexp.MustCompile(`</?span(?:\s[^>]*)?>`)
-var linkDestination = regexp.MustCompile(`\]\([^)]*\)`)
+var linkDestination = regexp.MustCompile(`\]\\?\([^)]*\)`)
 var setextEquals = regexp.MustCompile(`(?m)^([ >]*)=+[ \t]*$`)
 var emptyAttribute = regexp.MustCompile(`(\s[A-Za-z][\w-]*)=""`)
 

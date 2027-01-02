@@ -1,26 +1,22 @@
 import type { Node as ProseMirrorNode, Schema } from "@milkdown/prose/model";
-import { ParserState, SerializerState } from "@milkdown/transformer";
+import { ParserState, type RemarkParser, SerializerState } from "@milkdown/transformer";
 import remarkParse from "remark-parse";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
 import remarkStringify from "remark-stringify";
 import { unified } from "unified";
-import { autolinkHandlers } from "./autolink-address.js";
 import type { BlockSchema, HostBlockRenderer } from "./block-schema.js";
-import { dispatchMarkHandler } from "./dispatch-marks.js";
-import { type BlockIdGenerator, mintBlockId, withBlockIds } from "./editor/schema/block-ids";
+import { mintBlockId, type TypedBlockIdGenerator, withBlockIds } from "./editor/schema/block-ids";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
 import { withoutRefusedMarks } from "./editor/schema/refused-marks";
-import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
-import { footnoteHandlers } from "./footnote-writer.js";
-import { hardBreakHandlers } from "./hard-break-before-html.js";
 import { lineFeedText } from "./line-feeds.js";
 import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
-import { proofMarkHandler } from "./proof-mark-writer.js";
-import { createProofSchema, type MarkdownParsedSpec } from "./proof-schema.js";
+import { markdownWriterSettings } from "./markdown-writer.js";
+import {
+  createProofSchema,
+  type MarkdownParsedSpec,
+  type ProofSchemaOptions,
+} from "./proof-schema.js";
 import { applyParseRemarkPlugins, applySerializerRemarkPlugins } from "./remark-plugins.js";
-import { rootHandlers } from "./root-writer.js";
-import { tableHandlers } from "./table-writer.js";
-import { remarkWithoutEmptyTexts } from "./without-empty-texts.js";
 
 export type { RawHtml, SoftBreaks } from "./markdown-policies.js";
 
@@ -31,10 +27,14 @@ export interface HeadlessProofEditor {
 }
 
 export interface HeadlessProofOptions {
-  blockId?: BlockIdGenerator;
+  blockId?: TypedBlockIdGenerator | "as written";
   blockSchema?: BlockSchema;
   renderBlock?: HostBlockRenderer;
   readOnly?: boolean;
+  writing?: (editor: RemarkStringifyOptions) => RemarkStringifyOptions;
+  wrapSpec?: ProofSchemaOptions["wrapSpec"];
+  wrapRemark?: (own: RemarkParser) => RemarkParser;
+  placedBlocksAtTop?: boolean;
 }
 
 let markOpens = 0;
@@ -75,10 +75,12 @@ function withCountedRunner<Spec extends MarkdownParsedSpec>(spec: Spec): Spec {
 export async function createHeadlessProof(
   options: HeadlessProofOptions = {}
 ): Promise<HeadlessProofEditor> {
+  const { wrapSpec = (spec) => spec, wrapRemark = (own) => own } = options;
   const schema = createProofSchema({
     blockSchema: options.blockSchema,
     renderBlock: options.renderBlock,
-    wrapSpec: withCountedRunner,
+    placedBlocksAtTop: options.placedBlocksAtTop,
+    wrapSpec: (spec) => wrapSpec(withCountedRunner(spec)),
   });
 
   const buildParser = (
@@ -94,13 +96,16 @@ export async function createHeadlessProof(
           ? { mode: "strict", blockSchema: options.blockSchema, getSchema: () => schema }
           : { mode: "none" },
     });
-    return ParserState.create(schema as never, parseProcessor as never) as unknown as (
+    const remark = wrapRemark(parseProcessor as never);
+    return ParserState.create(schema as never, remark) as unknown as (
       markdown: string
     ) => ProseMirrorNode;
   };
 
   const parsers = new Map<`${SoftBreaks} ${RawHtml}`, (markdown: string) => ProseMirrorNode>();
-  const mint = options.blockId ?? mintBlockId;
+  const { blockId = mintBlockId } = options;
+  const identified = (doc: ProseMirrorNode) =>
+    blockId === "as written" ? doc : withBlockIds(doc, blockId);
   const parseMarkdown = (
     markdown: string,
     softBreaks: SoftBreaks = "space",
@@ -113,33 +118,31 @@ export async function createHeadlessProof(
       parsers.set(policy, parse);
     }
     try {
-      return withoutLeafMarks(
-        withoutRefusedMarks(withBlockIds(parse(lineFeedText(markdown).text), mint))
-      );
+      return withoutLeafMarks(withoutRefusedMarks(identified(parse(lineFeedText(markdown).text))));
     } catch (error) {
       parsers.delete(policy);
       throw error;
     }
   };
 
-  const serializeProcessor = applySerializerRemarkPlugins(unified())
-    .use(remarkStringify, {
-      handlers: {
-        proofMark: proofMarkHandler,
-        dispatchMark: dispatchMarkHandler,
-        ...hardBreakHandlers,
-        ...autolinkHandlers,
-        ...footnoteHandlers,
-        ...rootHandlers,
-        ...tableHandlers,
-      },
-      join: [nonInterruptingSublistJoin],
-    } as RemarkStringifyOptions)
-    .use(remarkWithoutEmptyTexts);
-  const serializeMarkdown = SerializerState.create(
-    schema as never,
-    serializeProcessor as never
-  ) as unknown as (doc: ProseMirrorNode) => string;
+  const { writing = (editor) => editor } = options;
+  const serializeProcessor = applySerializerRemarkPlugins(unified()).use(
+    remarkStringify,
+    writing(markdownWriterSettings)
+  );
+  const buildSerializer = () =>
+    SerializerState.create(schema as never, serializeProcessor as never) as unknown as (
+      doc: ProseMirrorNode
+    ) => string;
+  let serialize = buildSerializer();
+  const serializeMarkdown = (doc: ProseMirrorNode): string => {
+    try {
+      return serialize(doc);
+    } catch (error) {
+      serialize = buildSerializer();
+      throw error;
+    }
+  };
 
   return { schema, parseMarkdown, serializeMarkdown };
 }

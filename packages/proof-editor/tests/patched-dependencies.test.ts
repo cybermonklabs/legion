@@ -1,10 +1,14 @@
 import { expect, test } from "bun:test";
 import { baseKeymap } from "@milkdown/kit/prose/commands";
 import { keymap } from "@milkdown/kit/prose/keymap";
-import { DOMParser, DOMSerializer } from "@milkdown/kit/prose/model";
+import { DOMParser, DOMSerializer, type Schema } from "@milkdown/kit/prose/model";
 import { EditorState, TextSelection, type Transaction } from "@milkdown/kit/prose/state";
 import { CellSelection, fixTables } from "@milkdown/kit/prose/tables";
 import { EditorView } from "@milkdown/kit/prose/view";
+import { ParserState, SerializerState } from "@milkdown/transformer";
+import remarkParse from "remark-parse";
+import remarkStringify from "remark-stringify";
+import { unified } from "unified";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { withDomWindow } from "./dom-window";
 import { withMarksEditor } from "./marks-editor";
@@ -58,6 +62,25 @@ test("@milkdown/preset-gfm tablePasteRule preserves a pasted table whose last ro
 
     expect(tableRows(view.state.doc)[0]).toEqual(["table_header:a", "table_header:b"]);
   });
+});
+
+test("@milkdown/transformer lists a schema's types once to read a document and once to write it", async () => {
+  const { schema } = await createHeadlessProof();
+  let lists = 0;
+  const counted: Schema = Object.create(schema, {
+    marks: {
+      get: () => {
+        lists += 1;
+        return schema.marks;
+      },
+    },
+  });
+  const markdown = "a **b** `c` d\n\n- e\n- f\n";
+  const remark = unified().use(remarkParse).use(remarkStringify, { bullet: "-" });
+  const doc = ParserState.create(counted, remark)(markdown);
+  expect([doc.childCount, lists]).toEqual([2, 1]);
+  const written = SerializerState.create(counted, remark);
+  expect([written(doc), lists]).toEqual([markdown, 2]);
 });
 
 test("prosemirror-tables fixTables fills an empty table_header_row with table_header nodes in one pass", async () => {

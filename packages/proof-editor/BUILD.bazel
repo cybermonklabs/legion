@@ -101,6 +101,7 @@ bun_test_parts(
             "tests/whole-text-input-fixture.ts",
         ] + _MARKDOWN_ONLY_HELPERS,
     ) + [
+        "scripts/build-engine-bundle.ts",
         "src/tests/harness.ts",
         "tests/fixtures/receipt-pairing.json",
         ":sdk_tarballs",
@@ -108,6 +109,7 @@ bun_test_parts(
         "//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json",
         "//packages/envoy/cmd/dispatch:reads_proof_editor",
         "//packages/envoy/going:reads_proof_editor",
+        "//packages/envoy/internal/dispatch/doctext:reads_proof_editor",
     ],
     parts = [
         [path for path in _MAIN_TESTS if path.startswith("tests/") and path[6] < "c"],
