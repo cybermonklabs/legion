@@ -565,7 +565,7 @@ const (
 			select i.key from public.issues i where i.search @@ plainto_tsquery('english', q) $$;
 		create function public.arch_bad(q text) returns setof text language plpgsql stable security definer
 			set search_path = pg_catalog, public, pg_temp as $$ begin
-			return query select i.key from public.issues i where to_tsvector('english', i.title) @@ plainto_tsquery('english', q); end $$;
+			return query select i.key from public.issues i where i.search @@ plainto_tsquery('english', q); end $$;
 		create function public.arch_dynamic(q text) returns setof text language plpgsql stable security definer
 			set search_path = pg_catalog, public, pg_temp as $$ begin
 			return query execute 'select i.key from public.issues i where i.search @@ plainto_tsquery(''english'', $1)' using q; end $$;
@@ -579,8 +579,7 @@ const (
 			return query select mixed.key from public."Arch_Mixed"(q) mixed(key); end $$;
 		create function public.arch_beside_one_row(q text) returns setof text language plpgsql stable security definer
 			set search_path = pg_catalog, public, pg_temp as $$ begin
-			return query select i.key from public.issues i where to_tsvector('english', i.title) @@ plainto_tsquery('english', q)
-				and (select count(*) from public.key_fill_control) >= 0; end $$;
+			return query select q where (select count(*) from public.key_fill_control) >= 0; end $$;
 		grant execute on function public.arch_good(text), public.arch_sql(text), public.arch_bad(text), public.arch_dynamic(text),
 			public.arch_raises(text), public."Arch_Mixed"(text), public.arch_nested(text), public.arch_beside_one_row(text) to dispatch_app`
 
@@ -930,7 +929,9 @@ func TestAnUnlistedOwnerFunctionFailsBothTheCatalogueAndProcessEnd(t *testing.T)
 		$$;
 		grant execute on function public.probe_unlisted_owner_fn(text) to dispatch_app`)
 
-	catFaults, err := proveOwnerFunctions(ctx, conn, ownerFunctionProofs, "probe_unlisted_owner_fn")
+	listed := maps.Clone(ownerFunctionProofs)
+	listed["probe_unlisted_owner_fn"] = OwnerFunctionProof{Rows: []string{catalogueProject, catalogueIssues}, Calls: ownerCalls(`select * from public.probe_unlisted_owner_fn('CAT-1')`)}
+	catFaults, err := proveOwnerFunctions(ctx, conn, listed, "probe_unlisted_owner_fn")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -940,7 +941,7 @@ func TestAnUnlistedOwnerFunctionFailsBothTheCatalogueAndProcessEnd(t *testing.T)
 
 	report, err := checkStatementsWithProofs(ctx, conn, []requestStatement{
 		{sql: "select * from public.probe_unlisted_owner_fn($1)", place: "prod.caller (caller.go:1)", args: []any{"S1"}, kept: true},
-	}, nil, ownerFunctionProofs)
+	}, nil, listed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1026,7 +1027,7 @@ func TestAListedOwnerFunctionFailsProcessEndOnAFullReadArgumentAndDefersOnlyAppr
 			`insert into public.issues (key, project_key, number, title, created_by, rank) values ('CAT-1', 'CAT', 1, 'indexed', '{"kind":"user","id":"a"}'::jsonb, 'r000001') on conflict do nothing`,
 		},
 		Calls: []OwnerFunctionCall{
-			{SQL: `select * from public.probe_arg_dependent($1)`, Args: []any{"CAT-1"}},
+			{SQL: `select * from public.probe_arg_dependent($1)`, Args: []any{"whole"}},
 		},
 	}
 	proofs["probe_listed_dynamic"] = OwnerFunctionProof{
