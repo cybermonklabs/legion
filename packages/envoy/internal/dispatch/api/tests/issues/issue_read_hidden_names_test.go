@@ -18,7 +18,8 @@ import (
 
 // TestAnIssueReadLeavesOutWhatRestsOnAnUnseenProject: a design gate of a visible issue can rest on a
 // document, and its start can wait for an issue, of a project that the reader does not see. A hold is told only where the
-// reader sees what it rests on: an unmet blocker, a child that the daemon waits for, or every issue above.
+// reader sees what it rests on: a blocker or a child that the daemon names, else an unmet blocker or an open child, or every
+// issue above.
 func TestAnIssueReadLeavesOutWhatRestsOnAnUnseenProject(t *testing.T) {
 	t.Parallel()
 	serving := testserver.TestServerOptions{}
@@ -100,26 +101,29 @@ func TestAnIssueReadLeavesOutWhatRestsOnAnUnseenProject(t *testing.T) {
 	for _, round := range []struct {
 		around string
 		change func()
+		heldBy string
 		told   string
 	}{
 		{"its blocker and the child it waits for are of HIDDEN", func() {
 			file(apitest.SightHidden, "Under a visible issue", map[string]any{"parent": child})
 			patch(child, map[string]any{"needs_add": []string{fixture.Hidden.Issue}})
 			patch(file(apitest.SightSeen, "A child in the icebox", map[string]any{"parent": child}), map[string]any{"status": "icebox"})
-		}, alone + above},
+		}, "", alone + above},
 		{"one blocker and one child are visible", func() {
 			file(apitest.SightSeen, "Another child of the issue", map[string]any{"parent": child})
 			patch(child, map[string]any{"needs_add": []string{file(apitest.SightSeen, "Holds the issue", map[string]any{})}})
-		}, alone + above + blocked + children},
+		}, "", alone + above + blocked + children},
+		{"the daemon names one of HIDDEN alone", func() {}, fmt.Sprintf("%q", fixture.Hidden.Issue), alone + above},
+		{"the daemon names one of HIDDEN and a visible one", func() {}, fmt.Sprintf("%q,%q", fixture.Hidden.Issue, parent), alone + above + blocked + children},
 		{"its tree stands under HIDDEN", func() {
 			patch(parent, map[string]any{"parent": file(apitest.SightHidden, "Stands over the tree", map[string]any{})})
-		}, alone + blocked + children},
+		}, "", alone + blocked + children},
 	} {
 		round.change()
 		for phase, unheld := range map[string]string{"unrecorded": "awaiting_daemon", "held": "held"} {
 			observe(child, legion.FieldPhase, fmt.Sprintf("%q", phase))
 			for _, reason := range reasons {
-				observe(legion.AdmissionKey, legion.FieldAdmission, fmt.Sprintf(`{"held":[{"issue":%q,"reason":%q}]}`, child, reason))
+				observe(legion.AdmissionKey, legion.FieldAdmission, fmt.Sprintf(`{"held":[{"issue":%q,"reason":%q,"heldBy":[%s]}]}`, child, reason, round.heldBy))
 				whole := "held " + reason
 				if reason == legion.HoldDesignGate {
 					whole = "approval " + reason

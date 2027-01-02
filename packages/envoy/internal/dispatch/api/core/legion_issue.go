@@ -131,7 +131,7 @@ func (s *Server) ReadLegionIssue(ctx context.Context, content *store.Pool, key s
 			} else if blockers, err = legionBlockersSeen(ctx, tx, blockers); err != nil {
 				return LegionIssueResponse{}, err
 			}
-			reason, err := seenHoldReason(ctx, tx, detail, current.Admission.HoldReasonOf(key))
+			reason, err := seenHoldReason(ctx, tx, detail, current.Admission.HoldOf(key))
 			if err != nil {
 				return LegionIssueResponse{}, err
 			}
@@ -179,29 +179,34 @@ func childStartWait(answer *LegionIssueResponse, admission *legion.Admission, bl
 	}
 }
 
-func seenHoldReason(ctx context.Context, q store.Queryer, issue *model.Issue, reason string) (string, error) {
+func seenHoldReason(ctx context.Context, q store.Queryer, issue *model.Issue, hold legion.HeldIssue) (string, error) {
 	if !ViewerHidesRows(ctx) {
-		return reason, nil
+		return hold.Reason, nil
 	}
 	var told bool
 	var keys, seen []string
 	var err error
-	switch reason {
+	switch hold.Reason {
 	case "label_off", "task_stopped", "close_waits", "at_work", "unclassified":
 		told = true
-	case "dispatch_blocker":
-		told = len(issue.UnmetBlockers) != 0
-	case "children_first", "awaiting_children":
-		_, seen, err = issuesAroundSeen(ctx, q, issue.Key, openChildrenOf)
+	case "dispatch_blocker", "children_first", "awaiting_children":
+		holders := openChildrenOf
+		if len(hold.HeldBy) != 0 {
+			holders = func(context.Context, store.Queryer, string) ([]string, error) { return hold.HeldBy, nil }
+		} else if hold.Reason == "dispatch_blocker" {
+			told = len(issue.UnmetBlockers) != 0
+			break
+		}
+		_, seen, err = issuesAroundSeen(ctx, q, issue.Key, holders)
 		told = len(seen) != 0
 	case legion.HoldDesignGate, "tree_closed", "tree_parked", "ancestry", "root_awaiting_person":
 		keys, seen, err = issuesAroundSeen(ctx, q, issue.Key, refs.IssueAncestors)
 		told = len(seen) == len(keys)
 	}
 	if !told {
-		reason = ""
+		return "", err
 	}
-	return reason, err
+	return hold.Reason, err
 }
 
 func issuesAroundSeen(ctx context.Context, q store.Queryer, key string, around func(context.Context, store.Queryer, string) ([]string, error)) (keys, seen []string, err error) {
