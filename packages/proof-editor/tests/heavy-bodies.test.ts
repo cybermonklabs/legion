@@ -69,6 +69,14 @@ const shapes: HeavyShape[] = [
     },
   },
   {
+    name: "signs that close nothing",
+    grow: (size) => "a* b~~ ".repeat(size),
+    full: 4_500,
+    expectDoc: (doc) => {
+      expect(doc.textContent.length).toBe(31_499);
+    },
+  },
+  {
     name: "49 items nested by indentation then blank lines",
     grow: (size) => nest49 + "\n".repeat(size),
     full: bodyCap - nest49.length,

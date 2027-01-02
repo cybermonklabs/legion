@@ -440,6 +440,7 @@
     "prosemirror-view@1.42.3": "patches/prosemirror-view@1.42.3.patch",
     "@nats-io/nats-core@3.5.0": "patches/@nats-io%2Fnats-core@3.5.0.patch",
     "micromark-extension-gfm-footnote@2.1.0": "patches/micromark-extension-gfm-footnote@2.1.0.patch",
+    "micromark-extension-gfm-strikethrough@2.1.0": "patches/micromark-extension-gfm-strikethrough@2.1.0.patch",
     "@milkdown/prose@7.22.1": "patches/@milkdown%2Fprose@7.22.1.patch",
     "yjs@13.6.32": "patches/yjs@13.6.32.patch",
     "prosemirror-tables@1.8.5": "patches/prosemirror-tables@1.8.5.patch",
