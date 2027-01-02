@@ -3,9 +3,11 @@
 package sight_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -85,11 +87,12 @@ func TestAPrivateProjectsDaemonReadsItsProjectAndItsEventsForAPersonWhoDoesNotSe
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	const project, repository = apitest.PrivateTestProject, "example/the-private-repository"
-	apitest.SeedExec(t, rig.Database, "the project's default repository", `update projects set default_repo = $2 where key = $1`, project, repository)
+	testserver.SetDefaultRepository(t, rig.Handler, project, repository)
 	issue := rig.Issue(t, project, "An issue of the private project", nil)
-	var event int64
-	if err := rig.Database.Pool.QueryRow(t.Context(), `select max(id) from events where issue_key = $1`, issue).Scan(&event); err != nil {
-		t.Fatalf("read the issue's newest event: %v", err)
+	var ofIssue, ofProject int64
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select max(id) filter (where issue_key = $1), max(id) filter (where type = 'project.updated' and project_key = $2) from events`,
+		issue, project).Scan(&ofIssue, &ofProject); err != nil {
+		t.Fatalf("read the newest event of the issue and of the project: %v", err)
 	}
 	minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens",
 		map[string]any{"name": "lists the project", "scopes": []string{model.ScopePerson}, "projects": []string{project}}, apitest.UnlistedPerson)
@@ -122,14 +125,32 @@ func TestAPrivateProjectsDaemonReadsItsProjectAndItsEventsForAPersonWhoDoesNotSe
 				return rig.Send(t, reader.token, http.MethodGet, path, nil)
 			}
 		}
-		events := fmt.Sprintf("?after=%d&limit=1", event-1)
-		for path, tells := range map[string]string{
-			"/api/v1/projects": repository, "/api/v2/projects": repository,
-			"/api/v1/events/log" + events: issue, "/api/v2/events" + events: issue,
-		} {
+		for _, path := range []string{"/api/v1/projects", "/api/v2/projects"} {
 			answer := read(path)
-			if told := strings.Contains(answer.Body.String(), tells); answer.Code != http.StatusOK || told != reader.sees {
-				t.Errorf("%s reads %s: %d, told of %s %t, want %t: %.400s", reader.name, path, answer.Code, tells, told, reader.sees, answer.Body)
+			if told := strings.Contains(answer.Body.String(), repository); answer.Code != http.StatusOK || told != reader.sees {
+				t.Errorf("%s reads %s: %d, told of %s %t, want %t: %.400s", reader.name, path, answer.Code, repository, told, reader.sees, answer.Body)
+			}
+		}
+		for event, of := range map[int64]string{ofIssue: issue, ofProject: repository} {
+			for _, path := range []string{"/api/v1/events/log", "/api/v2/events"} {
+				path += fmt.Sprintf("?after=%d&limit=1", event-1)
+				answer := read(path)
+				apitest.RequireTaken(t, reader.name+" reads "+path, answer, http.StatusOK)
+				listed := json.RawMessage(answer.Body.Bytes())
+				if strings.HasPrefix(path, "/api/v2/") {
+					listed = apitest.DecodeBody[struct {
+						Items json.RawMessage `json:"items"`
+					}](t, answer).Items
+				}
+				type told struct {
+					ID      int64  `json:"id"`
+					Project string `json:"project"`
+				}
+				events := apitest.DecodeAnswer[[]told](t, listed)
+				named := slices.Equal(events, []told{{event, project}}) && strings.Contains(string(listed), of)
+				if named != reader.sees || !reader.sees && (strings.Contains(string(listed), of) || slices.ContainsFunc(events, func(one told) bool { return one.ID == event || one.Project == project })) {
+					t.Errorf("%s reads %s: that event alone, with %s: %t, want %t: %.400s", reader.name, path, of, named, reader.sees, answer.Body)
+				}
 			}
 		}
 	}
