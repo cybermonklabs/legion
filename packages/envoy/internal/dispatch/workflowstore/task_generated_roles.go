@@ -75,6 +75,8 @@ func (w *TaskWorkflow) generatedTasks() []generatedTask {
 		}
 		duty.role = generatedRetro
 		generated = append(generated, duty)
+		duty.role = generatedProduction
+		generated = append(generated, duty)
 	}
 	return generated
 }
@@ -119,6 +121,9 @@ func (w *TaskWorkflow) generatedPlanTask(id string) *PlanTask {
 	if duty.role == generatedProduction {
 		if attempt := w.ReleaseOwner(slot); attempt != nil {
 			return (*PlanTask)(&attempt.Definition)
+		}
+		if _, source := w.generatedSource(duty); source != nil && source.Delivered {
+			return &PlanTask{ID: id, BlockID: id, Role: "tester"}
 		}
 		return nil
 	}
@@ -215,7 +220,7 @@ func (w *TaskWorkflow) VisibleTaskSlots(includeTakeRepository bool) []TaskSlot {
 	for _, slot := range w.Tasks {
 		duty, generated := generatedTaskOf(slot.Key)
 		if generated {
-			if duty.role == generatedProduction && w.ReleaseOwner(&slot) == nil {
+			if duty.role == generatedProduction && w.ReleaseOwner(&slot) == nil && w.generatedPlanTask(slot.ID) == nil {
 				continue
 			}
 			if duty.role != generatedProduction && slot.Attempt == "" && !slot.Ready && slot.ClosedAt == nil &&
