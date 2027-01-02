@@ -324,6 +324,9 @@ func (c *Codex) Background() []agentrun.Job { return c.jobs.background() }
 // Keeps is false: Codex forgets what a stop left unread.
 func (c *Codex) Keeps() bool { return false }
 
+// Joins is false: Codex keeps each block of a request, and sends a message again under the ID of its item.
+func (c *Codex) Joins() bool { return false }
+
 // Busy is false: Background gives each job of Codex that runs.
 func (c *Codex) Busy() bool { return false }
 

@@ -1,6 +1,8 @@
 package acpview
 
 import (
+	"cmp"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -11,7 +13,7 @@ import (
 // "Background job <id> finished after 31.7s: <label>". The view shows it as the page shows Oh My Pi's background
 // results elsewhere: an event whose ID starts with e:omp: and that lists the jobs. The line of a subagent's job also
 // ends the subagent, which Oh My Pi reports no other way.
-var jobEndLine = regexp.MustCompile(`^Background job (\S+) (finished|failed(?: \(exit code -?\d+\))?|was cancelled)(?: after (\d[0-9.hms]*))?(?:: (.*))?$`)
+var jobEndLine = regexp.MustCompile(`^Background job (\S+) (finished|failed(?: \(exit code -?\d+\))?|was cancelled)(?: after (\d[0-9.dhms]*))?(?:: (.*))?$`)
 
 const (
 	jobEndHeading = "Oh My Pi background result:"
@@ -20,9 +22,44 @@ const (
 
 type shownJob struct {
 	ID         string `json:"jobId"`
+	Tool       string `json:"toolName,omitempty"`
 	Status     string `json:"status"`
 	DurationMs int64  `json:"durationMs,omitempty"`
 	label      string
+}
+
+const subagentTool = "task"
+
+type job struct {
+	tool   string
+	ended  int64
+	output string
+	took   int64
+}
+
+func (f *fold) jobSaid(l line, c *call, output toolOutput) {
+	said := output.Details.Async
+	if said.JobID == "" {
+		return
+	}
+	known := job{tool: said.Type}
+	if said.State == "completed" || said.State == "failed" || said.State == "cancelled" {
+		known.ended, known.output, known.took = l.number, c.output, int64(math.Round(output.Details.WallTimeMs))
+	}
+	if f.jobs == nil {
+		f.jobs = map[string]job{}
+	}
+	f.jobs[said.JobID] = known
+}
+
+func jobTook(words string) time.Duration {
+	days, rest, found := strings.Cut(words, "d")
+	if !found {
+		days, rest = "0", words
+	}
+	count, _ := strconv.Atoi(days)
+	took, _ := time.ParseDuration(rest)
+	return time.Duration(count)*24*time.Hour + took
 }
 
 // endedJobs reads the jobs that a message reports as ended, or nil unless every line of it reports one.
@@ -40,22 +77,32 @@ func endedJobs(text string) []shownJob {
 		case found[2] == "was cancelled":
 			status = "cancelled"
 		}
-		// A duration of days, or none, leaves the job without one.
-		took, _ := time.ParseDuration(found[3])
-		jobs = append(jobs, shownJob{ID: found[1], Status: status, DurationMs: took.Milliseconds(), label: found[4]})
+		jobs = append(jobs, shownJob{ID: found[1], Status: status, DurationMs: jobTook(found[3]).Milliseconds(), label: found[4]})
 	}
 	return jobs
 }
 
 func (f *fold) jobsEnded(l line, text string, jobs []shownJob) *row {
-	r := f.event(l, "", "", jobEndHeading, text)
+	lines := strings.Split(text, "\n")
+	for i := range jobs {
+		known := f.jobs[jobs[i].ID]
+		delete(f.jobs, jobs[i].ID)
+		jobs[i].Tool, jobs[i].DurationMs = known.tool, cmp.Or(known.took, jobs[i].DurationMs)
+		if known.output != "" {
+			lines[i] += "\n" + known.output
+		}
+	}
+	r := f.event(l, "", "", jobEndHeading, strings.Join(lines, "\n"))
 	r.id, r.jobs = jobEventID+strconv.FormatInt(l.number, 10), jobs
 	changed := false
-	for _, job := range jobs {
+	for i, job := range jobs {
 		// A subagent's job has the subagent's ID as its label, and as its own ID unless that ID was taken.
 		kid := f.kid(job.ID)
 		if kid == nil && strings.HasPrefix(job.ID, job.label+"-") {
 			kid = f.kid(job.label)
+		}
+		if kid != nil && !kid.own {
+			jobs[i].Tool = cmp.Or(jobs[i].Tool, subagentTool)
 		}
 		if kid == nil || kid.own || kid.ended() {
 			continue

@@ -5,6 +5,7 @@ package acpview
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -478,6 +479,7 @@ type shownFrame struct {
 		} `json:"images"`
 		Jobs []struct {
 			ID         string `json:"jobId"`
+			Tool       string `json:"toolName"`
 			Status     string `json:"status"`
 			DurationMs int64  `json:"durationMs"`
 		} `json:"backgroundJobs"`
@@ -613,7 +615,7 @@ func (s *screen) text() string {
 			fmt.Fprintf(&out, "  picture %s %d\n", image.MimeType, image.Bytes)
 		}
 		for _, job := range m.Jobs {
-			fmt.Fprintf(&out, "  job %s %s %dms\n", job.ID, job.Status, job.DurationMs)
+			fmt.Fprintf(&out, "  job %s %s %s %dms\n", cmp.Or(job.Tool, "?"), job.ID, job.Status, job.DurationMs)
 		}
 	}
 	ids := make([]string, 0, len(s.results))

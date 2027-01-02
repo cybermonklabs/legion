@@ -61,6 +61,12 @@ type update struct {
 	Meta updateMeta `json:"_meta"`
 }
 
+type sending struct{ message, delivery, writer string }
+
+func (u update) sending() sending {
+	return sending{u.MessageID, u.Meta.DeliveryID, u.Meta.ActingFor}
+}
+
 type updateMeta struct {
 	ActingFor  string   `json:"dev.theorem.legion/actingFor"`
 	DeliveryID string   `json:"dev.theorem.legion/deliveryId"`
@@ -217,6 +223,12 @@ type toolOutput struct {
 	Details struct {
 		Progress []taskProgress `json:"progress"`
 		Jobs     []taskProgress `json:"jobs"`
+		Async    struct {
+			JobID string `json:"jobId"`
+			Type  string `json:"type"`
+			State string `json:"state"`
+		} `json:"async"`
+		WallTimeMs float64 `json:"wallTimeMs"`
 	} `json:"details"`
 }
 

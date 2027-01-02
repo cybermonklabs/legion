@@ -30,7 +30,9 @@ const Model = "claude-scripted-1"
 // codex-acp 2.18.0 does. Steered can give the outcome of such a message in the agent's place. The message
 // is then only in the queue, as with Codex until its next request to the model, and Turn.Write puts it
 // into the conversation. Keeps leaves it in that queue when its turn is stopped or fails, and takes
-// one during a turn that the agent started itself too, as Oh My Pi does.
+// one during a turn that the agent started itself too, as Oh My Pi does. With Joins, session/load sends each
+// message as Oh My Pi does: its texts as one and then its pictures, under a new ID, and in the _meta of each update the ID
+// that the client gave it and the time at which it came into the conversation.
 // Each message stands there under the ID that the client gave it. Unchanged is an
 // adapter as its makers publish it: it takes no such ID, and does not say that it takes one.
 // Aside takes the prompts and the steered messages in the agent's place, with their IDs, and answers when it likes: a
@@ -66,6 +68,7 @@ type Agent struct {
 	Steered   func(message string) (outcome string)
 	Unshown   bool
 	Keeps     bool
+	Joins     bool
 	Commands  []string
 	Hang      func() <-chan struct{}
 	Answer    func() *acp.RequestError
@@ -692,6 +695,18 @@ func (l *live) cursor(message string, anchor map[string]any) {
 	}
 }
 
+func (l *live) sendAgain(message string, at time.Time, blocks ...acp.ContentBlock) (id string) {
+	id, params := message, map[string]any{"sessionId": l.store.conversation}
+	if l.agent.Joins {
+		id, params["_meta"] = uuid.NewString(), map[string]any{legionacp.KeyMessageID: message, legionacp.KeyAt: at.UnixMilli()}
+	}
+	for _, block := range blocks {
+		params["update"] = map[string]any{"sessionUpdate": "user_message_chunk", "messageId": id, "content": block}
+		l.send(map[string]any{"method": acp.ClientMethodSessionUpdate, "params": params})
+	}
+	return id
+}
+
 func (l *live) replay(row row) {
 	switch {
 	case row.Type == "user" && row.Parent != "":
@@ -700,14 +715,18 @@ func (l *live) replay(row row) {
 			"_meta": map[string]any{"claudeCode": map[string]any{"parentToolUseId": row.Parent}},
 		})
 	case row.Type == "user" && row.Origin.Kind == "human":
-		for _, part := range row.parts() {
-			if part.Type == "text" {
-				l.update(map[string]any{"sessionUpdate": "user_message_chunk", "messageId": row.ID, "content": acp.TextBlock(part.Text)})
+		var blocks []acp.ContentBlock
+		if l.agent.Joins {
+			blocks = row.joined()
+		} else {
+			for _, text := range row.texts() {
+				blocks = append(blocks, acp.TextBlock(text))
 			}
 		}
-		l.cursor(row.ID, map[string]any{"type": "user_message", "messageId": row.ID, "position": "before"})
+		id := l.sendAgain(row.ID, row.At, blocks...)
+		l.cursor(row.ID, map[string]any{"type": "user_message", "messageId": id, "position": "before"})
 	case row.Attachment.Type == "queued_command":
-		l.update(map[string]any{"sessionUpdate": "user_message_chunk", "messageId": row.Attachment.ID, "content": acp.TextBlock(textOf(row.Attachment.Prompt))})
+		l.sendAgain(row.Attachment.ID, row.At, acp.TextBlock(textOf(row.Attachment.Prompt)))
 	case row.Type == "user":
 		for _, part := range row.parts() {
 			if part.Type == "tool_result" {

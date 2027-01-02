@@ -289,22 +289,30 @@ func TestNoCommandStartsWhileTurnAdmissionIsClosed(t *testing.T) {
 }
 
 func TestAMessageThatCarriedACommandKeepsItsWriter(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		r := start(t)
-		r.host.shell = prints("ok\n", nil)
-		writer := r.viewAs(ana, "write")
-		writer.asksShell("m-1", "true")
-		writer.prompt("m-2", "Do it.")
-		pass(time.Second)
-		writer.saw("m-2: Do it., by "+ana, "m-2 is saved")
-		if err := r.end(); err != nil {
-			t.Fatal(err)
-		}
-		r.launch()
-		if got, want := r.viewAs(ana, "write").earlier(), "in from "+ana+": Do it."; !slices.Contains(got, want) {
-			t.Errorf("after a new start the clients have %q, want %q", got, want)
-		}
-	})
+	for name, joins := range map[string]bool{"with a block for each": false, "in one text with it": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				if joins {
+					r.joinsTexts()
+				}
+				r.launch()
+				r.host.shell = prints("ok\n", nil)
+				writer := r.viewAs(ana, "write")
+				writer.asksShell("m-1", "true")
+				writer.prompt("m-2", "Do it.")
+				pass(time.Second)
+				writer.saw("m-2: Do it., by "+ana, "m-2 is saved")
+				if err := r.end(); err != nil {
+					t.Fatal(err)
+				}
+				r.launch()
+				if got, want := r.viewAs(ana, "write").earlier(), "in from "+ana+": Do it."; !slices.Contains(got, want) {
+					t.Errorf("after a new start the clients have %q, want %q", got, want)
+				}
+			})
+		})
+	}
 }
 
 func TestAnotherConversationDoesNotReadOfACommand(t *testing.T) {
@@ -323,44 +331,52 @@ func TestAnotherConversationDoesNotReadOfACommand(t *testing.T) {
 }
 
 func TestAMessageThatCarriedACommandGoesInOnceOverARestart(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		r := start(t)
-		writer := r.viewAs(ana, "write")
-		r.host.shell = prints("ok\n", nil)
-		writer.asksShell("m-1", "true")
-		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-			if !strings.Contains(turn.Text(), "Do it.") {
-				return turn.Reply("OK")
-			}
-			time.Sleep(10 * time.Millisecond)
-			turn.Show()
-			return turn.Hold()
-		}
-		writer.prompt("m-2", "Do it.")
-		pass(50 * time.Millisecond)
-		r.dies()
-		pass(time.Minute)
-		writer = r.viewAs(ana, "write")
-		writer.ended(writer.prompt("m-2", "Do it."), `{"stopReason":"_interrupted"}`)
-		if got := r.prompts(); len(got) != 2 || strings.Contains(got[1], "Do it.") || strings.Contains(got[1], "!true") {
-			t.Fatalf("the program got %q, want m-2 and the command once, and then the interrupted work", got)
-		}
-		wantReasons(t, r, launcherwire.EndReasonInterrupted, launcherwire.EndReasonCompleted)
-		pass(time.Second)
-		if err := r.end(); err != nil {
-			t.Fatal(err)
-		}
-		r.launch()
-		said := r.view("watch").earlier()
-		for _, line := range said {
-			if strings.HasPrefix(line, "in from "+ana) && strings.Contains(line, "!true") {
-				t.Errorf("after a new start the command stands as the person's own words: %s", line)
-			}
-		}
-		if !slices.Contains(said, "in from "+ana+": Do it.") {
-			t.Errorf("after a new start the clients have %q, want the person's message", said)
-		}
-	})
+	for name, joins := range map[string]bool{"with a block for each": false, "in one text with it": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				if joins {
+					r.joinsTexts()
+				}
+				r.launch()
+				writer := r.viewAs(ana, "write")
+				r.host.shell = prints("ok\n", nil)
+				writer.asksShell("m-1", "true")
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					if !strings.Contains(turn.Text(), "Do it.") {
+						return turn.Reply("OK")
+					}
+					time.Sleep(10 * time.Millisecond)
+					turn.Show()
+					return turn.Hold()
+				}
+				writer.prompt("m-2", "Do it.")
+				pass(50 * time.Millisecond)
+				r.dies()
+				pass(time.Minute)
+				writer = r.viewAs(ana, "write")
+				writer.ended(writer.prompt("m-2", "Do it."), `{"stopReason":"_interrupted"}`)
+				if got := r.prompts(); len(got) != 2 || strings.Contains(got[1], "Do it.") || strings.Contains(got[1], "!true") {
+					t.Fatalf("the program got %q, want m-2 and the command once, and then the interrupted work", got)
+				}
+				wantReasons(t, r, launcherwire.EndReasonInterrupted, launcherwire.EndReasonCompleted)
+				pass(time.Second)
+				if err := r.end(); err != nil {
+					t.Fatal(err)
+				}
+				r.launch()
+				said := r.view("watch").earlier()
+				for _, line := range said {
+					if strings.HasPrefix(line, "in from "+ana) && strings.Contains(line, "!true") {
+						t.Errorf("after a new start the command stands as the person's own words: %s", line)
+					}
+				}
+				if !slices.Contains(said, "in from "+ana+": Do it.") {
+					t.Errorf("after a new start the clients have %q, want the person's message", said)
+				}
+			})
+		})
+	}
 }
 
 func TestAMessageThatCarriedACommandAndIsFoundLateTellsItOnce(t *testing.T) {
