@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -112,7 +114,9 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 // url.ParseQuery drops: such a row refuses every as_of, whatever its value. A row whose query the
 // decoder reads (apiRoute.decoded) and that answers no past time declares no as_of: it answers as_of
 // 400 QUERY_KEY_UNKNOWN, as it answers every key it does not declare, and a query that does not
-// decode 400 INVALID_QUERY, and its handler never runs. Every row of kind answers runs its handler
+// decode 400 INVALID_QUERY, and its handler never runs. A row whose request Huma reads
+// (ApiRoute.HumaReads) answers the same, and keeps its own handler in the walk, since Huma refuses
+// the query inside it. Every row of kind answers runs its handler
 // once, with the cut on its context, rounded down to the microsecond; sent again with no as_of, it
 // runs its handler with no cut. The test identity records the person it resolves, a write, and the
 // cut decorator refuses every write under a cut, so a row whose caller rule implies a scope
@@ -130,12 +134,17 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 		Register:  apptest.RegisterModules,
 		TestHooks: true, Oidc: issuer.Verifier(t), ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
 		ExclusionRosterReaders: map[string]string{"x": apitest.ExclusionRosterService},
+		SessionMoveConsumers:   []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
 		BrokerTokens:           apitest.StubBrokerTokens(t, broker),
 	})
 	reader := issuer.MintAs(t, apitest.ProjectRepositoryReader)
 	probeOf := func(route core.ApiRouteForTest, query string) *http.Request {
 		if route.Caller.Kind != core.CallerNoticeDaemonForTest {
-			return testserver.AsOfProbe(route, query, reader)
+			probe := testserver.AsOfProbe(route, query, reader)
+			if route.HumaReads {
+				probe.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+			}
+			return probe
 		}
 		request := daemon.Presenting(t, route.Method, testserver.ReadOnlyProbePath(route.Pattern), daemonToken, testserver.RouteProbeBodyValue(route))
 		request.URL.RawQuery = query
@@ -157,7 +166,9 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	for _, route := range rows {
 		name := route.Method + " " + route.Pattern
 		recorder := &apitest.CutRecorder{}
-		route.Handler = recorder.Handler
+		if !route.HumaReads {
+			route.Handler = recorder.Handler
+		}
 		chain := api.ServerRouteHandlerForTest(served, route)
 
 		response := httptest.NewRecorder()
