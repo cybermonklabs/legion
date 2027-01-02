@@ -276,104 +276,137 @@ func (r *stoppedWaiters) wakesNoMore(worker supervise.Claim) {
 	}
 }
 
-func TestTheEndOfAWorkersWaitReachesAStoppedWorkerOnceItIsRetried(t *testing.T) {
+// A stopped worker hears of the end of its wait once it is retried. Each case runs a daemon rig of its own, side
+// by side, and as one test of twelve cases they took up to 59.4 s in a shard of daemon_test. So for each end of
+// the wait, the stops before its word and the stops around its word are a test of their own, in a part of its own.
+func TestAWaitWhoseTimeComesReachesAStoppedWorkerOnceItIsRetried(t *testing.T) {
 	t.Parallel()
-	for name, c := range map[string]struct {
-		blocked bool
-		ends    func(*stoppedWaiters)
-		text    string
-	}{
-		"its time comes": {ends: (*stoppedWaiters).timeComes, text: "The time of your wait " + waiterWait + " came."},
-		"its blocker finishes": {blocked: true, ends: (*stoppedWaiters).blockerFinishes,
-			text: "Every issue that yours needed when you declared your wait " + waiterWait + " is done"},
-	} {
-		for _, restarts := range []bool{false, true} {
-			t.Run(name+map[bool]string{true: ", and the daemon starts again"}[restarts], func(t *testing.T) {
-				t.Parallel()
-				r, workers := newStoppedWaiters(t, 1, c.blocked)
-				worker := workers[0]
-				r.stops(worker)
-				c.ends(r)
-				r.staysStopped(worker, 0)
-				if wait := r.waitOf(worker); wait == nil || wait.EndedAt != nil {
-					t.Fatalf("the wait of the stopped implementer is %+v, want it standing", wait)
-				}
-				if restarts {
-					r.restart()
-					r.staysStopped(worker, 0)
-				}
-				r.heardOnce(worker, r.retries(worker, false), c.text)
-				r.wakesNoMore(worker)
-			})
-		}
-		t.Run(name+", and the retry asks for a fresh session", func(t *testing.T) {
+	requireAWaitReachesAStoppedWorker(t, aWaitsTimeComes)
+}
+
+func TestAWaitWhoseBlockerFinishesReachesAStoppedWorkerOnceItIsRetried(t *testing.T) {
+	t.Parallel()
+	requireAWaitReachesAStoppedWorker(t, aWaitsBlockerFinishes)
+}
+
+func TestAWaitWhoseTimeComesReachesAWorkerStoppedAroundItsWordOnceItIsRetried(t *testing.T) {
+	t.Parallel()
+	requireAWaitReachesAWorkerStoppedAroundItsWord(t, aWaitsTimeComes)
+}
+
+func TestAWaitWhoseBlockerFinishesReachesAWorkerStoppedAroundItsWordOnceItIsRetried(t *testing.T) {
+	t.Parallel()
+	requireAWaitReachesAWorkerStoppedAroundItsWord(t, aWaitsBlockerFinishes)
+}
+
+// stoppedWaitEnd is one way a worker's wait ends. Its name begins the name of each case of it.
+type stoppedWaitEnd struct {
+	name    string
+	blocked bool
+	ends    func(*stoppedWaiters)
+	text    string
+}
+
+var (
+	aWaitsTimeComes       = stoppedWaitEnd{name: "its time comes", ends: (*stoppedWaiters).timeComes, text: "The time of your wait " + waiterWait + " came."}
+	aWaitsBlockerFinishes = stoppedWaitEnd{name: "its blocker finishes", blocked: true, ends: (*stoppedWaiters).blockerFinishes,
+		text: "Every issue that yours needed when you declared your wait " + waiterWait + " is done"}
+)
+
+func requireAWaitReachesAStoppedWorker(t *testing.T, c stoppedWaitEnd) {
+	t.Helper()
+	name := c.name
+	for _, restarts := range []bool{false, true} {
+		t.Run(name+map[bool]string{true: ", and the daemon starts again"}[restarts], func(t *testing.T) {
 			t.Parallel()
 			r, workers := newStoppedWaiters(t, 1, c.blocked)
 			worker := workers[0]
 			r.stops(worker)
 			c.ends(r)
 			r.staysStopped(worker, 0)
-			for _, heard := range r.retries(worker, true) {
-				if strings.Contains(heard, c.text) {
-					t.Errorf("an agent in a fresh session heard of the wait of the session before: %q", heard)
-				}
+			if wait := r.waitOf(worker); wait == nil || wait.EndedAt != nil {
+				t.Fatalf("the wait of the stopped implementer is %+v, want it standing", wait)
 			}
+			if restarts {
+				r.restart()
+				r.staysStopped(worker, 0)
+			}
+			r.heardOnce(worker, r.retries(worker, false), c.text)
 			r.wakesNoMore(worker)
 		})
-		t.Run(name+", and the stop comes while its word waits for the agent", func(t *testing.T) {
-			t.Parallel()
-			r, workers := newStoppedWaiters(t, 1, c.blocked)
-			worker := workers[0]
-			r.deliver(worker.Token, waiterTask)
-			c.ends(r)
-			r.eventually("the word of the wait behind the task that the agent has not taken", func() bool {
-				r.rowsDue(worker)
-				return len(r.startRows(worker.Issue, claim.RoleImplementer)) == 1
-			})
-			if held := r.claim(worker.Token); held.Pending == nil || held.Pending.WaitID != "" {
-				t.Fatalf("UNKNOWN: the implementer holds %+v, want the task that keeps the word waiting", held.Pending)
-			}
-			r.stops(worker)
-			r.staysStopped(worker, 0)
-			r.heardOnce(worker, r.retries(worker, false), c.text)
-		})
-		t.Run(name+", and the stop comes once its word has passed the check of the stop", func(t *testing.T) {
-			t.Parallel()
-			r, workers := newStoppedWaiters(t, 1, c.blocked)
-			worker := workers[0]
-			stopped := make(chan string, 1)
-			stop := func(issue string) {
-				r.handle(worker.Token, supervise.RequestStop{Claim: worker.Token, By: supervise.AskedByOperator, Asked: true})
-				stopped <- issue
-			}
-			r.wordPassed.Store(&stop)
-			c.ends(r)
-			r.eventually("the stop of the implementer, whose word passed the check", func() bool {
-				r.rowsDue(worker)
-				held := r.claim(worker.Token)
-				return held.State == supervise.StateQueued && held.StopHolds()
-			})
-			if issue := testwait.Receive(t, "the start that passed the check", stopped); issue != worker.Issue {
-				t.Fatalf("UNKNOWN: a start of %s passed the check first, want the word of the implementer of %s", issue, worker.Issue)
-			}
-			r.staysStopped(worker, 0)
-			r.heardOnce(worker, r.retries(worker, false), c.text)
-		})
-		t.Run(name+", and the stop comes while the agent holds its word", func(t *testing.T) {
-			t.Parallel()
-			r, workers := newStoppedWaiters(t, 1, c.blocked)
-			worker := workers[0]
-			c.ends(r)
-			r.eventually("the claim to hold the word of the wait", func() bool {
-				r.rowsDue(worker)
-				held := r.claim(worker.Token)
-				return held.Pending != nil && held.Pending.WaitID == waiterWait
-			})
-			r.stops(worker)
-			r.staysStopped(worker, 0)
-			r.heardOnce(worker, r.retries(worker, false), c.text)
-		})
 	}
+	t.Run(name+", and the retry asks for a fresh session", func(t *testing.T) {
+		t.Parallel()
+		r, workers := newStoppedWaiters(t, 1, c.blocked)
+		worker := workers[0]
+		r.stops(worker)
+		c.ends(r)
+		r.staysStopped(worker, 0)
+		for _, heard := range r.retries(worker, true) {
+			if strings.Contains(heard, c.text) {
+				t.Errorf("an agent in a fresh session heard of the wait of the session before: %q", heard)
+			}
+		}
+		r.wakesNoMore(worker)
+	})
+}
+
+func requireAWaitReachesAWorkerStoppedAroundItsWord(t *testing.T, c stoppedWaitEnd) {
+	t.Helper()
+	name := c.name
+	t.Run(name+", and the stop comes while its word waits for the agent", func(t *testing.T) {
+		t.Parallel()
+		r, workers := newStoppedWaiters(t, 1, c.blocked)
+		worker := workers[0]
+		r.deliver(worker.Token, waiterTask)
+		c.ends(r)
+		r.eventually("the word of the wait behind the task that the agent has not taken", func() bool {
+			r.rowsDue(worker)
+			return len(r.startRows(worker.Issue, claim.RoleImplementer)) == 1
+		})
+		if held := r.claim(worker.Token); held.Pending == nil || held.Pending.WaitID != "" {
+			t.Fatalf("UNKNOWN: the implementer holds %+v, want the task that keeps the word waiting", held.Pending)
+		}
+		r.stops(worker)
+		r.staysStopped(worker, 0)
+		r.heardOnce(worker, r.retries(worker, false), c.text)
+	})
+	t.Run(name+", and the stop comes once its word has passed the check of the stop", func(t *testing.T) {
+		t.Parallel()
+		r, workers := newStoppedWaiters(t, 1, c.blocked)
+		worker := workers[0]
+		stopped := make(chan string, 1)
+		stop := func(issue string) {
+			r.handle(worker.Token, supervise.RequestStop{Claim: worker.Token, By: supervise.AskedByOperator, Asked: true})
+			stopped <- issue
+		}
+		r.wordPassed.Store(&stop)
+		c.ends(r)
+		r.eventually("the stop of the implementer, whose word passed the check", func() bool {
+			r.rowsDue(worker)
+			held := r.claim(worker.Token)
+			return held.State == supervise.StateQueued && held.StopHolds()
+		})
+		if issue := testwait.Receive(t, "the start that passed the check", stopped); issue != worker.Issue {
+			t.Fatalf("UNKNOWN: a start of %s passed the check first, want the word of the implementer of %s", issue, worker.Issue)
+		}
+		r.staysStopped(worker, 0)
+		r.heardOnce(worker, r.retries(worker, false), c.text)
+	})
+	t.Run(name+", and the stop comes while the agent holds its word", func(t *testing.T) {
+		t.Parallel()
+		r, workers := newStoppedWaiters(t, 1, c.blocked)
+		worker := workers[0]
+		c.ends(r)
+		r.eventually("the claim to hold the word of the wait", func() bool {
+			r.rowsDue(worker)
+			held := r.claim(worker.Token)
+			return held.Pending != nil && held.Pending.WaitID == waiterWait
+		})
+		r.stops(worker)
+		r.staysStopped(worker, 0)
+		r.heardOnce(worker, r.retries(worker, false), c.text)
+	})
 }
 
 // Two workers wait for one blocker. A stop of the one does not keep the other from its work.
