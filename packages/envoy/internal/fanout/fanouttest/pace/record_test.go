@@ -186,8 +186,8 @@ func TestADriversRecordThatDisagreesWithThePlayGivesNoTimeAfterTheReturn(t *test
 		if err := rec.ReadHosts([]string{driversRecord(t, 10, rec.Stored, time.Minute, c.back(rec.Loaded.Ended))}); err != nil {
 			t.Fatal(err)
 		}
-		if summary, err := rec.Judge(runProcesses, t.TempDir()); err == nil || rec.Result.Outcome != NoResult || !strings.Contains(summary, c.says) {
-			t.Errorf("%s: %v with the outcome %q, want no result and %q:\n%s", c.name, err, rec.Result.Outcome, c.says, summary)
+		if summary, err := rec.Judge(runProcesses, t.TempDir()); err == nil || !strings.Contains(summary, "pace "+strings.ToUpper(NoResult)+" ") || !strings.Contains(summary, c.says) {
+			t.Errorf("%s: %v, want no result and %q:\n%s", c.name, err, c.says, summary)
 		}
 	}
 }
