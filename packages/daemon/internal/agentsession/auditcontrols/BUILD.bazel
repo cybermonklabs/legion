@@ -243,6 +243,13 @@ _CORE = "//packages/daemon/internal/core/agentsession"
             "a service's message to a pre-migration session was refused",
         ),
         (
+            "hook-ran-reads-only-the-list",
+            _HARNESS + "sessionlog",
+            "sessionlog",
+            "TestHookRanAndAWrappedKindApplyInEitherOrder",
+            ["TestHookRanAndAWrappedKindApplyInEitherOrder/rewind_requested_first\ta kind-check migration dropped a kind the other added"],
+        ),
+        (
             "drop-definition-origin",
             _HARNESS + "gateway",
             "gateway",
