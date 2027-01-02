@@ -115,7 +115,9 @@ func (s *server) replayDecision(
 			if sent, present, unreadable := core.RequestKeyHeader(r); present && unreadable == nil {
 				sent.Echo(w)
 			}
-			w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+			if kept {
+				w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+			}
 			return err
 		}, s.answersBrokerLookup)
 		if allowed && kept {
