@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMergeBotRehearsalBuildJournal(t *testing.T) {
@@ -21,6 +22,13 @@ func TestMergeBotRehearsalBuildJournal(t *testing.T) {
 	runtimeLiveRequireDatabase(t)
 	h := startMergeBotRuntime(t, mergebot.ModeStage, runtimeScenario{Name: "started-build-journal", Pulls: 1, OneCIJob: true})
 	records := mergebotstore.New(h.database.Pool)
+	testwait.Until(t, "the live pull to have readable rules before storing the build fixture", func() (withOutput[mergebot.Group], bool) {
+		group, found, err := records.LastGroup(t.Context(), runtimeRepo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return readWith(group, h.process.Output), found && len(group.Members) == 1 && group.Members[0].Head == h.pulls[0].Head
+	})
 	appendEvent := func(id uuid.UUID, e mergebot.BuildEvent) {
 		e.Repo, e.Staging, e.Push = runtimeRepo, id, 1
 		if err := records.AppendBuildEvent(t.Context(), e); err != nil {
