@@ -545,8 +545,7 @@ storeTest(
       issued: [],
       refused: false,
     });
-  },
-  30_000
+  }
 );
 
 function states(ranges: readonly [string, number, number][]) {
