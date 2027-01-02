@@ -85,21 +85,24 @@ func TestAMissingCheckoutGivesDispatchTheEndOfTheProcessItTookBack(t *testing.T)
 		}
 		requireOneBoundEnd(t, st, worker, saved, at(7))
 	})
-	t.Run("checkout mismatch", func(t *testing.T) {
+	t.Run("checkout mismatch without an observation", func(t *testing.T) {
 		t.Parallel()
-		st, worker, saved, loc := boundSandboxTaskLaunch(t, supervise.StateLaunching, false)
-		ctx := t.Context()
-		worker.State, worker.Locator = supervise.StateIdle, &loc
-		worker.ProcessEnded = supervise.EndedProcess{At: at(8), Generation: worker.Generation, Incarnation: loc.Incarnation}
-		worker.EndedWork = supervise.EndedWork{At: at(8), Cause: "the task checkout was missing",
-			Death: runtime.DeathMissingCheckout, Generation: worker.Generation}
-		if _, err := st.PutClaim(ctx, worker); err != nil {
+		st, worker, saved := mismatchedSandboxTaskLaunch(t, at(8), time.Time{})
+		if err := st.RecordTaskCheckoutMismatch(t.Context(), saved, worker.Generation); err != nil {
 			t.Fatal(err)
 		}
-		if ends := queuedLaunchExecutions(t, st); len(ends) != 0 {
-			t.Fatalf("the claim write without an observation queued %v", ends)
+		after, err := st.ReadTaskLaunch(t.Context(), saved.TaskLaunch, saved.TeamRun)
+		if err != nil || after.EndedAt == nil || after.ProcessGeneration != 0 {
+			t.Fatalf("the launch reads %+v, %v, want it ended with its process generation taken back", after, err)
 		}
-		if err := st.RecordTaskCheckoutMismatch(ctx, saved, worker.Generation); err != nil {
+		if ends := queuedLaunchExecutions(t, st); len(ends) != 0 {
+			t.Fatalf("a checkout mismatch that the runtime did not observe queued %+v, want no end: the daemon's clock is no observed end", ends)
+		}
+	})
+	t.Run("checkout mismatch after an observed exit", func(t *testing.T) {
+		t.Parallel()
+		st, worker, saved := mismatchedSandboxTaskLaunch(t, at(9), at(8))
+		if err := st.RecordTaskCheckoutMismatch(t.Context(), saved, worker.Generation); err != nil {
 			t.Fatal(err)
 		}
 		requireOneBoundEnd(t, st, worker, saved, at(8))
@@ -189,6 +192,25 @@ func boundSandboxTaskLaunch(t *testing.T, state supervise.ClaimState, prepared b
 		t.Fatalf("the bound launch reads %+v, %v", bound, err)
 	}
 	return st, worker, bound, loc
+}
+
+func mismatchedSandboxTaskLaunch(t *testing.T, marked, observed time.Time) (*Store, supervise.Claim, SavedTaskLaunch) {
+	t.Helper()
+	st, worker, saved, loc := boundSandboxTaskLaunch(t, supervise.StateLaunching, false)
+	worker.State, worker.Locator = supervise.StateIdle, &loc
+	worker.ProcessEnded = supervise.EndedProcess{At: marked, ObservedAt: observed, Generation: worker.Generation, Incarnation: loc.Incarnation}
+	worker.EndedWork = supervise.EndedWork{At: marked, Cause: "the task checkout was missing",
+		Death: runtime.DeathMissingCheckout, Generation: worker.Generation}
+	if _, err := st.PutClaim(t.Context(), worker); err != nil {
+		t.Fatal(err)
+	}
+	ends := queuedLaunchExecutions(t, st)
+	end, count := lastEndOf(ends, saved.BindingID)
+	if observed.IsZero() && len(ends) != 0 ||
+		!observed.IsZero() && (count != 1 || len(ends) != 1 || end.Execution.EndedAt == nil || !end.Execution.EndedAt.Equal(observed)) {
+		t.Fatalf("the claim write with the runtime's observation %v queued %+v", observed, ends)
+	}
+	return st, worker, saved
 }
 
 func requireOneBoundEnd(t *testing.T, st *Store, worker supervise.Claim, saved SavedTaskLaunch, ended time.Time) {

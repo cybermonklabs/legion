@@ -887,9 +887,7 @@ func EndUnstartedOutsideTaskLaunches(ctx context.Context, tx pgx.Tx, issue strin
 
 func (s *Store) RecordTaskCheckoutMismatch(ctx context.Context, saved SavedTaskLaunch, generation uint64) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var ran bool
-		var ended *time.Time
-		err := tx.QueryRow(ctx, `update task_agent_launches l set ended_at = coalesce(l.ended_at, c.process_ended_at, now()),
+		tag, err := tx.Exec(ctx, `update task_agent_launches l set ended_at = coalesce(l.ended_at, c.process_ended_at, now()),
 			process_generation = 0, prepared_pod = null
 			from claims c join task_issue_custody team on team.issue = c.issue
 			where c.token = l.claim_token and c.generation = $6 and team.team_run = l.team_run
@@ -898,17 +896,13 @@ func (s *Store) RecordTaskCheckoutMismatch(ctx context.Context, saved SavedTaskL
 			  and (c.locator is null and l.process_locator is null or
 			       (c.issue = l.issue or l.ended_at is not null) and c.locator = l.process_locator and c.process_ended_generation = $6 and
 			       c.process_ended_at is not null and l.process_locator->>'incarnation' = c.process_ended_incarnation
-			       and c.ended_work->>'death' = $9 and c.ended_work->'generation' = to_jsonb(c.generation))
-			returning l.process_locator is not null, c.process_ended_at`,
+			       and c.ended_work->>'death' = $9 and c.ended_work->'generation' = to_jsonb(c.generation))`,
 			saved.Issue, saved.Task, saved.Attempt, saved.Launch, saved.BindingID, generation, saved.TeamRun, saved.Claim,
-			runtime.DeathMissingCheckout).Scan(&ran, &ended)
-		if errors.Is(err, pgx.ErrNoRows) {
+			runtime.DeathMissingCheckout)
+		if err == nil && tag.RowsAffected() != 1 {
 			return ErrTaskCustodyChanged
 		}
-		if err != nil || !ran || ended == nil {
-			return err
-		}
-		return recordBoundExecutionEnd(ctx, tx, saved.BindingID, *ended)
+		return err
 	})
 }
 
