@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -194,8 +195,98 @@ func requireWaitingTextLookedUpByKey(tb testing.TB, what string, plan json.RawMe
 	}
 }
 
-// TestAMeaningItemLooksAWaitingTextUpByItsKey reads the plans of the items of each arm over an
-// embedding_queue of 100 waiting texts, before anything has analyzed it and after. Each copy an item
+func (w *vectorArmWorld) candidatesOf(t *testing.T, parameters searchkit.SearchParameters, arm *searchkit.MeaningVectorArmKindForTest, project string) (explaintest.Statement, []string, int) {
+	t.Helper()
+	walk, settings := w.meaningItemOf(t, parameters, arm, searchkit.MeaningWalkItemForTest, project)
+	_, rows := runMeaningItem(t, w.database, walk, settings)
+	ids, owners := make([]string, len(rows)), make([]string, len(rows))
+	for index, row := range rows {
+		ids[index], owners[index] = row.ID, row.Owner
+	}
+	item, settings := w.meaningItemOf(t, parameters, arm, searchkit.MeaningCandidatesItemForTest, project)
+	item.Args = append(item.Args, slices.Repeat([]string{project}, len(rows)), ids, owners, []string{project},
+		[]string{}, []string{}, []string{}, []float64{})
+	return item, settings, len(rows)
+}
+
+// TestAWalkLooksUpNoSourceOfItsRows holds a walk to the rows of meaning_vectors and of their owners:
+// it looks up neither a row's source in embeddings nor its waiting text in embedding_queue, since the
+// candidates' statement tests both for each row that it keeps. The control is that statement over the
+// walk's rows, which looks up both.
+func TestAWalkLooksUpNoSourceOfItsRows(t *testing.T) {
+	t.Parallel()
+	const project = "VSRC"
+	w := newWaitingTextWorld(t, project)
+	parameters := searchkit.SearchParameters{Text: searchAtCutQuery, Project: project, Limit: searchkit.SearchDefaultLimit, Viewer: apitest.EveryProjectViewer}
+	lookups := func(item explaintest.Statement, settings []string) map[string]float64 {
+		t.Helper()
+		reads := map[string]float64{}
+		for _, node := range explaintest.Nodes(t, explaintest.AnalyzedPlanUnder(t, t.Context(), w.database.Pool, item.SQL, settings, item.Args...)) {
+			if (node.Relation == "embeddings" || node.Relation == "embedding_queue") && node.Loops > 0 {
+				reads[node.Relation] += node.Loops
+			}
+		}
+		return reads
+	}
+	for _, arm := range *searchkit.MeaningVectorArmKindsForTest() {
+		graph := searchkit.MeaningVectorArmKindGraphForTest(arm).Key
+		walk, settings := w.meaningItemOf(t, parameters, arm, searchkit.MeaningWalkItemForTest, project)
+		if reads := lookups(walk, settings); len(reads) != 0 {
+			t.Errorf("the %s walk looks up the sources of its rows, by table %v", graph, reads)
+		}
+		candidates, settings, walked := w.candidatesOf(t, parameters, arm, project)
+		if reads := lookups(candidates, settings); walked == 0 || len(reads) != 2 {
+			t.Errorf("control: the %s candidates look up the sources of %d walked rows by table %v, want both tables", graph, walked, reads)
+		}
+	}
+}
+
+// TestAPresentTextIsFoundBehindManyWaitingOnes puts 150 windows of a comment and 150 of a document
+// nearer the query than the world's own comment and document, all with a text that waits for its
+// vector. The walk hands them up, and they take places among the rows whose full vectors a search
+// reads; the search must still answer the world's own two alone. The controls are the same search
+// before the texts wait, which finds all four, and a walk of 100 rows, fewer than wait, which finds
+// none: so the waiting windows do stand before the present ones.
+func TestAPresentTextIsFoundBehindManyWaitingOnes(t *testing.T) {
+	t.Parallel()
+	const project, waiting = "VMNY", 150
+	w := newVectorArmWorld(t, project)
+	comment := w.searchAtCutWorld.Comment(t, "A remark about the halyards.")
+	document := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "halyards.md", "# Halyards\n\nThe halyard list.\n").ID
+	testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.served)))
+	w.embedPost(t, "comment", comment, apitest.AngledVector(0.99, 5))
+	apitest.EmbedWindowsAs(t, w.database, w.embedder, "document_block", document, apitest.AngledVector(0.99, 6))
+	apitest.ProcessAllPending(t, w.database, w.embedder)
+	const crowd = `(kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1 or kind = 'document_block' and split_part(id, '#', 1) = $2)`
+	apitest.SeedExec(t, w.database, "give both their windows", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at, covers, project_key)
+		select e.kind, e.id || '~' || g, e.text_snapshot, e.content_hash, e.embedded_hash, e.embedding, e.model, now(), e.covers, e.project_key
+		  from embeddings e cross join generate_series(2, $3::int) g where `+crowd, comment, document, waiting)
+	graphs(t, w.database)
+	w.prewarm(t, project)
+	target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {project}}.Encode()
+	require := func(what string, comments, documents []string) {
+		t.Helper()
+		foundComments, foundDocuments, shape := w.meaningHits(t, target)
+		slices.Sort(foundComments)
+		slices.Sort(foundDocuments)
+		if !slices.Equal(foundComments, slices.Sorted(slices.Values(comments))) || !slices.Equal(foundDocuments, slices.Sorted(slices.Values(documents))) ||
+			!strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) {
+			t.Errorf("%s: the search finds the comments %v and documents %v with the shape %q, want %v and %v by the arms", what, foundComments, foundDocuments, shape, comments, documents)
+		}
+	}
+	require("control: before the texts wait", []string{w.comment, comment}, []string{w.document, document})
+	apitest.SeedExec(t, w.database, "another text waiting for each of their windows", `insert into embedding_queue (kind, id, text_snapshot, content_hash, covers, project_key)
+		select kind, id, 'A waiting text', md5('another text'), covers, project_key from embeddings where `+crowd, comment, document)
+	require("with the texts waiting", []string{w.comment}, []string{w.document})
+	w.served.Hooks.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
+		kind.OneProjectDepth = min(kind.OneProjectDepth, 100)
+		return kind
+	}
+	require("control: a walk of fewer rows than wait", nil, nil)
+}
+
+// TestAMeaningItemLooksAWaitingTextUpByItsKey reads the plans of the items of each arm that test a
+// waiting text, over an embedding_queue of 100 of them, before anything has analyzed it and after. Each copy an item
 // reads takes one lookup there. A queue of so few pages looks cheapest to the planner read whole, and
 // without statistics by the index of the owners, and then each copy would read all of it, or all of
 // its kind.
@@ -209,14 +300,18 @@ func TestAMeaningItemLooksAWaitingTextUpByItsKey(t *testing.T) {
 		select (array['issue', 'document_block', 'comment_block', 'ask_part', 'message_block'])[1 + n % 5], 'waiting/' || n || '#w1', repeat('waiting ', 40), md5(n::text)
 		from generate_series(1, 100) n`)
 	parameters := searchkit.SearchParameters{Text: searchAtCutQuery, Project: project, Limit: searchkit.SearchDefaultLimit, Viewer: apitest.EveryProjectViewer}
-	kinds := map[string]core.MeaningItemKind{"walk": searchkit.MeaningWalkItemForTest, "exact": searchkit.MeaningExactItemForTest}
 	require := func(statistics string) {
 		t.Helper()
-		for name, kind := range kinds {
-			for _, arm := range *searchkit.MeaningVectorArmKindsForTest() {
-				item, settings := w.meaningItemOf(t, parameters, arm, kind, project)
-				requireWaitingTextLookedUpByKey(t, "the "+searchkit.MeaningVectorArmKindGraphForTest(arm).Key+" arm's "+name+" item "+statistics,
-					explaintest.AnalyzedPlanUnder(t, t.Context(), w.database.Pool, item.SQL, settings, item.Args...))
+		for _, arm := range *searchkit.MeaningVectorArmKindsForTest() {
+			exact, exactSettings := w.meaningItemOf(t, parameters, arm, searchkit.MeaningExactItemForTest, project)
+			candidates, candidatesSettings, _ := w.candidatesOf(t, parameters, arm, project)
+			for _, item := range []struct {
+				name      string
+				statement explaintest.Statement
+				settings  []string
+			}{{"exact", exact, exactSettings}, {"candidates", candidates, candidatesSettings}} {
+				requireWaitingTextLookedUpByKey(t, "the "+searchkit.MeaningVectorArmKindGraphForTest(arm).Key+" arm's "+item.name+" item "+statistics,
+					explaintest.AnalyzedPlanUnder(t, t.Context(), w.database.Pool, item.statement.SQL, item.settings, item.statement.Args...))
 			}
 		}
 	}

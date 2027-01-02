@@ -250,13 +250,13 @@ func TestAVectorArmFindsACommentAndADocumentByMeaningAlone(t *testing.T) {
 	}
 }
 
-// TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow holds each test the arms apply inside
-// their walk, the defence behind the writes that keep a walked partition's copies readable: a
-// window whose source text changed since it was embedded (embedded_hash is not content_hash), whose
-// owner moved to another project after its vector was copied, and of a project the reader may not
-// read (the arms' access test, held here at the walk item, since the reach reads no project the
-// reader may not read). A text change hides no owner, so its copy stays walked until
-// its new vector replaces it. No route moves an item between projects; a move made by hand queues
+// TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow holds each test of the arms, the defence
+// behind the writes that keep a walked partition's copies readable: a window whose source text
+// changed since it was embedded (embedded_hash is not content_hash), which the candidates' statement
+// leaves out, and, inside the walk, a window whose owner moved to another project after its vector
+// was copied, and of a project the reader may not read (the arms' access test, held here at the walk
+// item, since the reach reads no project the reader may not read). A text change hides no owner, so
+// its copy stays walked until its new vector replaces it. No route moves an item between projects; a move made by hand queues
 // the owner repair that removes the copies (meaning_vectors_owner_changed), so the moved subtest
 // disables the repair's triggers, as a write they missed would leave the copies walked; each of
 // the two holds its search to the walk (+vectors). Each has a control: the same read before the
@@ -347,6 +347,7 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 		movedMessage := apitest.DecodeBody[model.Message](t, apitest.AsOfWrite(t, w.handler, "POST", "/api/v1/issues/"+moved+"/messages",
 			map[string]any{"body": "The hawser is frayed."}, "alice")).ID
 		coveringDocument := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "ballast.md", "# Ballast\n\nThe ballast list.\n")
+		besideDocument := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "cargo.md", "# Cargo\n\nThe cargo list.\n")
 		deletedComment := w.searchAtCutWorld.Comment(t, "The deck is wet.")
 		deletedMessage := w.Message(t, "The anchor is aweigh.")
 		testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.served)))
@@ -398,11 +399,13 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback(context.Background()) }()
-		if err := graphseedtest.SeedRow(t.Context(), tx, refs.BlockNodeKind, "block", graphstore.Node{
-			ID: coveringDocument.RefKey + "#" + block, Visibility: graphstore.VisibilityAuthor, State: graphstore.StateLive,
-			MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent,
-		}); err != nil {
-			t.Fatalf("reserve the block for alice: %v", err)
+		for _, document := range []model.Artifact{coveringDocument, besideDocument} {
+			if err := graphseedtest.SeedRow(t.Context(), tx, refs.BlockNodeKind, "block", graphstore.Node{
+				ID: document.RefKey + "#" + block, Visibility: graphstore.VisibilityAuthor, State: graphstore.StateLive,
+				MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent,
+			}); err != nil {
+				t.Fatalf("reserve the block of %s for alice: %v", document.RefKey, err)
+			}
 		}
 		if err := tx.Commit(t.Context()); err != nil {
 			t.Fatal(err)
@@ -416,9 +419,14 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 				}
 			})
 		}
-		for kind, owner := range map[string]string{"issue": w.issue, "comment": w.comment, "document": w.document} {
-			if !slices.Contains(after[kind], owner) {
-				t.Errorf("control: after the writes the %s walk found %v, without the world's own %s", kind, after[kind], owner)
+		for _, kept := range []struct{ name, kind, owner string }{
+			{"the world's own issue", "issue", w.issue},
+			{"the world's own comment", "comment", w.comment},
+			{"the world's own document", "document", w.document},
+			{"a document whose reserved block no window covers", "document", besideDocument.ID},
+		} {
+			if !slices.Contains(after[kept.kind], kept.owner) {
+				t.Errorf("control: after the writes the %s walk found %v, without %s, %s", kept.kind, after[kept.kind], kept.owner, kept.name)
 			}
 		}
 	})
@@ -483,7 +491,7 @@ func TestAProjectWithNoWarmGraphKeepsItsMeaningHalfBesideOneWithIt(t *testing.T)
 // The comment and the notes hold the query's words, and their windows mean the query. Before any
 // change the arm finds both, and each has one meaning row, the arm's: the legs give neither one. In
 // "text changed" their windows' text changes after they were embedded, which hides no owner, so the
-// graph stays walked and the walk leaves the windows out (embedded_hash is not content_hash). In
+// graph stays walked and the arm leaves the windows out (embedded_hash is not content_hash). In
 // "moved in" the issue and the notes move from another warm project into the searched one, whose
 // partition holds no copy of them until their repair, which no loop runs here, copies them. The
 // issue's move queues its comments', messages' and asks' rows of search_items in its own

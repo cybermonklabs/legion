@@ -383,11 +383,11 @@ select ` + searchkit.MeaningVectorGraphsGateForTest + `, array(select id from pr
 
 // TestVectorArmCandidatesRunsItsGeneratedWalk runs the items a meaning queue sends for a test-only
 // arm (vectorPartsProbeArm), each a statement of its own over one slice: the walk of VLKA's issue
-// graph hands up its windows whose source holds the vector of its current text, nearest first, and
-// a walk of a project with no graph answers its gate closed and hands up nothing; the exact read of
-// VLKA answers the same windows; and the candidate statement, reading each kept walk row's full
-// vector by key, keeps the window nearer by the full vector over the one nearer by the prefix the
-// walk ordered by.
+// graph hands up its windows, nearest first, and among them the one whose text has changed since it
+// was embedded, and a walk of a project with no graph answers its gate closed and hands up nothing;
+// the exact read of VLKA answers the windows of present texts alone; and the candidate statement,
+// reading each kept walk row's full vector by key, leaves the changed text out before its cut, and
+// keeps the window nearer by the full vector over the one nearer by the prefix the walk ordered by.
 func TestVectorArmCandidatesRunsItsGeneratedWalk(t *testing.T) {
 	db := vectorPartsDatabase(t)
 	ctx := t.Context()
@@ -418,8 +418,8 @@ func TestVectorArmCandidatesRunsItsGeneratedWalk(t *testing.T) {
 		return vectorPartsRun(t, vectorPartsTx(t, db, "set local enable_sort = off"),
 			vectorPartsItem(t, arm, searchkit.MeaningWalkItemForTest, vectorPartsModel, vectorPartsWalk(project, 10)...))
 	}
-	if gate, got := walk("VLKA"); !gate || !slices.Equal(got, []string{"near", "far"}) {
-		t.Fatalf("the walk of VLKA answered its gate %t and %v, want it open and near then far, and no stale source", gate, got)
+	if gate, got := walk("VLKA"); !gate || !slices.Equal(got, []string{"stale", "near", "far"}) {
+		t.Fatalf("the walk of VLKA answered its gate %t and %v, want it open and stale, near and far", gate, got)
 	}
 	if gate, got := walk("MISSING"); gate || len(got) != 0 {
 		t.Errorf("the walk of a project with no graph answered its gate %t and %v, want it closed and no rows", gate, got)
@@ -432,11 +432,19 @@ func TestVectorArmCandidatesRunsItsGeneratedWalk(t *testing.T) {
 	limit := *searchkit.SearchWindowLimitForTest()
 	*searchkit.SearchWindowLimitForTest() = "limit 1"
 	testcleanup.Add(t, func() { *searchkit.SearchWindowLimitForTest() = limit })
-	candidates := vectorPartsItem(t, arm, searchkit.MeaningCandidatesItemForTest, vectorPartsModel,
-		[]string{"VLKB", "VLKB"}, []string{"wide", "narrow"}, []string{"wide", "narrow"}, []string{"VLKB"},
-		[]string{}, []string{}, []string{}, []float64{})
-	if _, got := vectorPartsRun(t, vectorPartsTx(t, db), candidates); !slices.Equal(got, []string{"narrow"}) {
-		t.Errorf("the rerank kept %v, want narrow, the nearer window by the full vector", got)
+	for _, row := range []struct {
+		name, project, want string
+		ids                 []string
+	}{
+		{"the nearer window by the full vector", "VLKB", "narrow", []string{"wide", "narrow"}},
+		{"the nearest window of a present text", "VLKA", "near", []string{"stale", "near", "far"}},
+	} {
+		projects := slices.Repeat([]string{row.project}, len(row.ids))
+		candidates := vectorPartsItem(t, arm, searchkit.MeaningCandidatesItemForTest, vectorPartsModel,
+			projects, row.ids, row.ids, []string{row.project}, []string{}, []string{}, []string{}, []float64{})
+		if _, got := vectorPartsRun(t, vectorPartsTx(t, db), candidates); !slices.Equal(got, []string{row.want}) {
+			t.Errorf("the rerank of %v kept %v, want %s, %s", row.ids, got, row.want, row.name)
+		}
 	}
 }
 
@@ -737,8 +745,9 @@ func vectorPartsShortWalk(t *testing.T, db *store.Store) (walked, kept []string)
 
 // TestAWalkThatComesBackShortIsReadExactly holds the short item (meaningShortItem) to reading a
 // slice exactly where its walk came back with fewer windows than its limit. The walk keeps one
-// candidate with no iterative scan, and that candidate's text has changed since it was embedded, so the
-// walk hands up nothing; the two windows of present texts must still be the slice's rows, each once.
+// candidate with no iterative scan, whose text has changed since it was embedded; the one window of a
+// present text must still be the slice's row. The count that finds the walk short counts what a walk
+// hands up, so the changed text that it holds does not stand for the window that it missed.
 func TestAWalkThatComesBackShortIsReadExactly(t *testing.T) {
 	t.Parallel()
 	db := vectorPartsDatabase(t)
@@ -746,13 +755,13 @@ func TestAWalkThatComesBackShortIsReadExactly(t *testing.T) {
 		id     string
 		cosine float64
 		stale  bool
-	}{{"stale", 0.99, true}, {"near", 0.7, false}, {"nearby", 0.6, false}})
+	}{{"stale", 0.99, true}, {"near", 0.7, false}})
 	walked, kept := vectorPartsShortWalk(t, db)
-	if len(walked) >= 2 {
-		t.Fatalf("control: the walk of one candidate handed up %v, want fewer than its limit of 2", walked)
+	if !slices.Equal(walked, []string{"stale"}) {
+		t.Fatalf("control: the walk of one candidate handed up %v, want stale alone, fewer than its limit of 2", walked)
 	}
-	if !slices.Equal(kept, []string{"near", "nearby"}) {
-		t.Fatalf("the slice whose walk came back short keeps %v, want near then nearby, read exactly", kept)
+	if !slices.Equal(kept, []string{"near"}) {
+		t.Fatalf("the slice whose walk came back short keeps %v, want near, read exactly", kept)
 	}
 }
 
