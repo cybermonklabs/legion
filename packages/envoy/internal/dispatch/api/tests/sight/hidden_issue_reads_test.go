@@ -264,30 +264,28 @@ func TestARefusalOfAParentOrAPriorityNamesNoHiddenIssue(t *testing.T) {
 func TestTheIssueMapEndsAtAHiddenIssue(t *testing.T) {
 	t.Parallel()
 	reads := newHiddenIssueReads(t)
-	for _, version := range []string{"v1", "v2"} {
-		target := "/api/" + version + "/issues/" + reads.Seen.Issue + "/map"
-		if every := reads.read(t, target, apitest.SightControl); !strings.Contains(every, reads.HiddenChild) || !strings.Contains(every, reads.belowHiddenChild) ||
-			!strings.Contains(every, `"`+reads.Hidden.Issue+`"`) {
-			t.Fatalf("GET %s answers a member of HIDDEN without the hidden child, what is below it, or the hidden blocker: %s", target, every)
-		}
-		body := reads.read(t, target, apitest.SightOutsider)
-		reads.requireNothingHidden(t, target, body)
-		if strings.Contains(body, reads.belowHiddenChild) {
-			t.Errorf("GET %s draws %s, which an outsider reaches through a hidden issue alone: %s", target, reads.belowHiddenChild, body)
-		}
-		if !strings.Contains(body, reads.waitingChild) {
-			t.Errorf("GET %s leaves out %s, a child that an outsider sees: %s", target, reads.waitingChild, body)
-		}
+	target := "/api/internal/issues/" + reads.Seen.Issue + "/map"
+	if every := reads.read(t, target, apitest.SightControl); !strings.Contains(every, reads.HiddenChild) || !strings.Contains(every, reads.belowHiddenChild) ||
+		!strings.Contains(every, `"`+reads.Hidden.Issue+`"`) {
+		t.Fatalf("GET %s answers a member of HIDDEN without the hidden child, what is below it, or the hidden blocker: %s", target, every)
+	}
+	body := reads.read(t, target, apitest.SightOutsider)
+	reads.requireNothingHidden(t, target, body)
+	if strings.Contains(body, reads.belowHiddenChild) {
+		t.Errorf("GET %s draws %s, which an outsider reaches through a hidden issue alone: %s", target, reads.belowHiddenChild, body)
+	}
+	if !strings.Contains(body, reads.waitingChild) {
+		t.Errorf("GET %s leaves out %s, a child that an outsider sees: %s", target, reads.waitingChild, body)
+	}
 
-		inherited := "/api/" + version + "/issues/" + reads.belowHidden + "/map"
-		if every := reads.read(t, inherited, apitest.SightControl); !strings.Contains(every, `"priority_from":"`+reads.Hidden.Issue+`"`) {
-			t.Fatalf("GET %s names no hidden source of a priority to a member of HIDDEN: %s", inherited, every)
-		}
-		body = reads.read(t, inherited, apitest.SightOutsider)
-		reads.requireNothingHidden(t, inherited, body)
-		if !strings.Contains(body, reads.belowHiddenLeaf) || !strings.Contains(body, `"resolved_priority":1`) {
-			t.Errorf("GET %s loses the child or the priority that it inherits: %s", inherited, body)
-		}
+	inherited := "/api/internal/issues/" + reads.belowHidden + "/map"
+	if every := reads.read(t, inherited, apitest.SightControl); !strings.Contains(every, `"priority_from":"`+reads.Hidden.Issue+`"`) {
+		t.Fatalf("GET %s names no hidden source of a priority to a member of HIDDEN: %s", inherited, every)
+	}
+	body = reads.read(t, inherited, apitest.SightOutsider)
+	reads.requireNothingHidden(t, inherited, body)
+	if !strings.Contains(body, reads.belowHiddenLeaf) || !strings.Contains(body, `"resolved_priority":1`) {
+		t.Errorf("GET %s loses the child or the priority that it inherits: %s", inherited, body)
 	}
 }
 
@@ -417,7 +415,7 @@ func TestAProjectsDaemonReadsItsHiddenProjectForAPersonWhoDoesNotSeeIt(t *testin
 		{waiting + "?" + past, reads.Hidden.Issue},
 		{"/api/v2/issues/" + reads.Seen.Issue + "?include=children", reads.HiddenChild},
 		{"/api/v2/issues/" + reads.Seen.Issue + "?include=children", reads.Hidden.Issue},
-		{"/api/v1/issues/" + reads.Seen.Issue + "/map", reads.HiddenChild},
+		{"/api/internal/issues/" + reads.Seen.Issue + "/map", reads.HiddenChild},
 		{"/api/v2/issues", reads.HiddenChild},
 		{"/api/v2" + secondAlone, second[1]},
 		{"/api/v2/issues?project=" + apitest.SightSeen, reads.Hidden.Issue},

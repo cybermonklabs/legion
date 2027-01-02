@@ -34,7 +34,7 @@ func TestActiveAtOfAVisibleChildTakesNoTimeFromAHiddenIssue(t *testing.T) {
 		`update projects set owner = 'alice', visibility = 'private' where key = 'ACTSEC'`)
 	settle()
 
-	forms := []string{"/api/v2/issues/" + top + "?include=children", "/api/v2/issues/" + top + "/tree?kind=issue", "/api/v2/issues/" + top + "/map", "/api/v1/issues/" + top}
+	forms := []string{"/api/v2/issues/" + top + "?include=children", "/api/v2/issues/" + top + "/tree?kind=issue", "/api/internal/issues/" + top + "/map", "/api/v1/issues/" + top}
 	read := func(login, target string) childRollup {
 		t.Helper()
 		answer := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, login)

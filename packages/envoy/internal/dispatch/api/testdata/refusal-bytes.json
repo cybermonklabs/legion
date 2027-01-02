@@ -1,4 +1,10 @@
 {
+  "internal/map-too-large": {
+    "status": 422,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#map_too_large\",\"title\":\"Unprocessable Entity\",\"status\":422,\"detail\":\"issue map walk found 2 issues, above the limit of 1\",\"code\":\"MAP_TOO_LARGE\",\"error\":\"issue map walk found 2 issues, above the limit of 1\",\"found\":2,\"limit\":1}\n"
+  },
   "v1/agent-no-answer": {
     "status": 409,
     "content_type": "application/json",
@@ -997,14 +1003,6 @@
       "kind": "fixed message in place of upstream error text",
       "pull_request": 16247
     }
-  },
-  "v1/map-too-large": {
-    "status": 422,
-    "content_type": "application/json",
-    "headers": {
-      "Link": ["\u003c/api/v2/issues/MAP-1/map\u003e; rel=\"successor-version\""]
-    },
-    "body": "{\"code\":\"MAP_TOO_LARGE\",\"error\":\"issue map walk found 2 issues, above the limit of 1\",\"found\":2,\"limit\":1}\n"
   },
   "v1/message-reply-role-envoy-unavailable": {
     "status": 503,
@@ -2036,12 +2034,6 @@
     "content_type": "application/problem+json",
     "headers": {},
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#key_reused\",\"title\":\"Unprocessable Entity\",\"status\":422,\"detail\":\"Idempotency-Key \\\"fixed-v2-reused-key\\\" was already used for a different request; this request was not run: a changed request needs a new key\",\"code\":\"KEY_REUSED\",\"error\":\"Idempotency-Key \\\"fixed-v2-reused-key\\\" was already used for a different request; this request was not run: a changed request needs a new key\"}\n"
-  },
-  "v2/map-too-large": {
-    "status": 422,
-    "content_type": "application/problem+json",
-    "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#map_too_large\",\"title\":\"Unprocessable Entity\",\"status\":422,\"detail\":\"issue map walk found 2 issues, above the limit of 1\",\"code\":\"MAP_TOO_LARGE\",\"error\":\"issue map walk found 2 issues, above the limit of 1\",\"found\":2,\"limit\":1}\n"
   },
   "v2/mark-stale": {
     "status": 409,

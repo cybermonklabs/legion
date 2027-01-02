@@ -163,7 +163,7 @@ var (
 )
 
 var (
-	MapTooLarge = both("MAP_TOO_LARGE", http.StatusUnprocessableEntity, "The issue map's walk found more issues than its limit; the answer gives the count and the limit.")
+	MapTooLarge = internalOnly("MAP_TOO_LARGE", http.StatusUnprocessableEntity, "The issue map's walk found more issues than its limit; the answer gives the count and the limit.")
 )
 
 var (

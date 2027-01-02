@@ -1,0 +1,12 @@
+kind: Removed
+body: |-
+  Dispatch no longer serves the map of an issue at its two old addresses. `GET
+  /api/v2/issues/{key}/map` answers `410 API_ROUTE_ENDED` and `GET /api/v1/issues/{key}/map` answers
+  `410 API_V1_ENDED`. The web page's code for the map, which no page draws today, reads `GET
+  /api/internal/issues/{key}/map`, which answers as before. The OpenAPI documents of `/api/v1` and
+  `/api/v2` no longer have the map, its `IssueMap` schemas or the refusal code `MAP_TOO_LARGE`; the
+  document of the internal calls keeps them. A person or an agent reads an issue's tree with `GET
+  /api/v2/issues/{key}/tree`.
+time: 2027-01-02T09:30:00Z
+custom:
+    Issue: INFRA-10569

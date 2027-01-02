@@ -5,7 +5,7 @@ body: |-
   `POST /api/v2/search-records/{id}/opened-hits`, and sends its browser monitoring to
   `POST /api/internal/rum/forward`, no longer to `POST /api/v2/rum/forward`. Its code for the map of
   an issue, which no page draws today, reads `GET /api/internal/issues/{key}/map`. The old addresses
-  still answer.
+  of the first two calls still answer.
 time: 2027-01-02T06:00:00Z
 custom:
     Issue: INFRA-10569

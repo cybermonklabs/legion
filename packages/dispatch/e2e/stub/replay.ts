@@ -6,10 +6,10 @@ import { type HarLookup, harLookup, type LookedUp } from "./har-lookup";
 import { HELD_ANSWER, HELD_WRITE } from "./held-writes";
 import type { SentRequest } from "./known-misses";
 import {
-  FETCHED_ROUTES,
   type Har,
   type HarHeader,
   READS_ROUTE,
+  REPLAYED_ROOTS,
   REPLAYED_ROUTES,
   type ReplayedAnswer,
   readAloneFromItsBatch,
@@ -286,9 +286,9 @@ export async function replayByFetch(
     }
   });
   await session.send("Fetch.enable", {
-    patterns: FETCHED_ROUTES.map((urlPattern) => ({
+    patterns: REPLAYED_ROOTS.map((root) => ({
       requestStage: "Request" as const,
-      urlPattern,
+      urlPattern: `*${root}*`,
     })),
   });
   return async () => {

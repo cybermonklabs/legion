@@ -112,8 +112,7 @@ func TestIssuePolicyKeepsOwnerConnectedPreviousBuildWorking(t *testing.T) {
 		"/api/v2/issues/" + root + "?exclude=artifacts",
 		"/api/v1/issues/" + child.Key,
 		"/api/v2/issues/" + child.Key,
-		"/api/v1/issues/" + root + "/map",
-		"/api/v2/issues/" + root + "/map",
+		"/api/internal/issues/" + root + "/map",
 		"/api/v1/issues/" + root + "/summary",
 		"/api/v2/issues/" + root + "/tree",
 	} {
