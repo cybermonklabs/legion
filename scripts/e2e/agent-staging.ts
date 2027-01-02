@@ -1945,12 +1945,14 @@ function targetsIn(processes: Process[], { who, role, agents }: Target): number[
       ? each.name === "legion" && each.word === "launcher"
       : each.name === "envoy-agent" && ofRole(each);
   if (who !== "agent") return processes.filter(wanted).map(({ pid }) => pid);
-  const real = processes.filter(({ name }) => name === "omp" || name === "claude");
+  const runsAgent = (top: number): boolean =>
+    processes.some(
+      ({ pid, parent, name }) =>
+        (pid === top && ["omp", "claude"].includes(name)) || (parent === top && runsAgent(pid))
+    );
   return programsIn(processes)
-    .filter(({ agent }) => agents.includes(agent))
-    .map(({ pids }) => pids)
-    .filter((pids) => real.some(({ pid }) => pids.includes(pid)))
-    .flat();
+    .filter(({ agent, pids }) => agents.includes(agent) && pids.some(runsAgent))
+    .flatMap(({ pids }) => pids);
 }
 async function targetOf(issue: string, who: string, role: string): Promise<Target> {
   if (!["agent", "envoy-agent", "launcher", "daemon"].includes(who))
@@ -2958,8 +2960,9 @@ async function selfTest() {
       ),
       targets("agent", [tree(5, 2, "git", plain)]),
       targets("agent", [tree(5, 2, "bash")]),
+      targets("agent", [tree(5, 2, "legion"), tree(6, 5, "node"), tree(7, 6, "claude")]),
     ],
-    [[5], [3], [2], [], [], []]
+    [[5], [3], [2], [], [], [], [5]]
   );
 
   const launched = (...launches: Workflow["attempts"][number]["launches"]): Workflow => ({
