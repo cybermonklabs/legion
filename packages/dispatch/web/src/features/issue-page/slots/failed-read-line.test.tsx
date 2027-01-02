@@ -11,8 +11,8 @@ import {
 } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
-import { KeymapProvider } from "../../shell/KeymapProvider";
-import { focusPageMain } from "../../shell/roving";
+import { KeymapProvider } from "../../../components/KeymapProvider";
+import { focusPageMain } from "../../../lib/roving";
 import { presetPath } from "../issue-address";
 import { NoTooltips } from "../NoTooltips";
 import { framesByHand } from "../outline-fixtures";

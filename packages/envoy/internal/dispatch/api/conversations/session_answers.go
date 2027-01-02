@@ -41,6 +41,13 @@ const sessionAnswersReadAccess = "Items from a project are included only if the 
 	"as one Dispatch holds nothing for, and every Legion daemon's session, known or not; the deployment's shared token and a " +
 	"service-account token name no person and are not judged so."
 
+const targetedCommentsText = "targeted_comments=true gives each item that the session's own attempt reached, sent or queued to the session or, with " +
+	"command_outcomes, a failed accepted command, or that its own write's delivery to the session lists until that delivery's receipt, " +
+	"as a comment marked targeted. Without it, a post that reached the session in a message frame, as Dispatch sent posts before it " +
+	"stored messages as comments, comes as a message marked targeted, and every other post as a comment with no mark, one whose " +
+	"delivery has no receipt yet among them: once its receipt tells of a message frame, an after read names it changed as a message " +
+	"and removed as a comment. A value other than one true or false is 400 INVALID_QUERY."
+
 // sessionAnswersAtACut is what both versions say of a read at a past time; start is the version's name
 // for the start of the window.
 func sessionAnswersAtACut(start string) string {
@@ -191,6 +198,11 @@ func (s *Server) ListSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidQuery, "command_outcomes must be true or false")
 		return
 	}
+	targetedComments, declared, valid := apiform.QueryBool(query, "targeted_comments", false, false)
+	if declared && !valid {
+		core.WriteError(w, r, apicode.InvalidQuery, "targeted_comments must be true or false")
+		return
+	}
 	if !s.recordAnswersRead(w, r, session, hidden) {
 		return
 	}
@@ -228,14 +240,14 @@ func (s *Server) ListSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		}
 		cursor = position.Cursor()
 	case proven:
-		position, read, err := sessionanswers.ListAsOf(r.Context(), s.Deps.Store.Pool, viewer, session, horizon, since, now.Add(-sessionAnswersOldest), commandOutcomes)
+		position, read, err := sessionanswers.ListAsOf(r.Context(), s.Deps.Store.Pool, viewer, session, horizon, since, now.Add(-sessionAnswersOldest), commandOutcomes, targetedComments)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
 		cursor, items = position.Cursor(), read
 	case listed:
-		if items, err = sessionanswers.List(r.Context(), s.Deps.Store.Pool, viewer, session, since, commandOutcomes); err != nil {
+		if items, err = sessionanswers.List(r.Context(), s.Deps.Store.Pool, viewer, session, since, commandOutcomes, targetedComments); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -299,6 +311,11 @@ func (s *Server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		core.WriteError(w, r, apicode.InvalidQuery, "command_outcomes must be true or false")
 		return
 	}
+	targetedComments, declared, valid := apiform.QueryBool(query, "targeted_comments", false, false)
+	if declared && !valid {
+		core.WriteError(w, r, apicode.InvalidQuery, "targeted_comments must be true or false")
+		return
+	}
 	if !s.recordAnswersRead(w, r, session, hidden) {
 		return
 	}
@@ -326,7 +343,7 @@ func (s *Server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	change, err := sessionanswers.Changes(r.Context(), s.Deps.Store.Pool, viewer, session, hidden, after, horizon, since, commandOutcomes)
+	change, err := sessionanswers.Changes(r.Context(), s.Deps.Store.Pool, viewer, session, hidden, after, horizon, since, commandOutcomes, targetedComments)
 	if errors.Is(err, sessionanswers.ErrCursorStale) {
 		core.WriteError(w, r, apicode.AnswersCursorStale, sessionAnswersCursorRecovery)
 		return

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"sync"
 
@@ -147,19 +148,29 @@ func (s *Server) meaningVectorsFillOn(ctx context.Context, q store.Queryer) core
 
 const MeaningVectorArmsHeader = "Dispatch-Meaning-Vector-Arms"
 
-func (s *Server) meaningVectorArmsFill(ctx context.Context, q store.Queryer, asked bool) core.FillState {
-	if !s.Deps.MeaningVectorArms && !asked {
+// MeaningVectorArmsAsked reads MeaningVectorArmsHeader: a value other than on and all asks for nothing.
+func MeaningVectorArmsAsked(header http.Header) core.MeaningVectorArms {
+	switch header.Get(MeaningVectorArmsHeader) {
+	case "on":
+		return core.MeaningVectorArmsOn
+	case "all":
+		return core.MeaningVectorArmsAll
+	}
+	return core.MeaningVectorArmsOff
+}
+
+func (s *Server) meaningVectorArms(asked core.MeaningVectorArms) core.MeaningVectorArms {
+	return max(s.Deps.MeaningVectorArms, asked)
+}
+
+func (s *Server) meaningVectorArmsFill(ctx context.Context, q store.Queryer, asked core.MeaningVectorArms) core.FillState {
+	if s.meaningVectorArms(asked) == core.MeaningVectorArmsOff {
 		return core.FillNotDone
 	}
 	return s.meaningVectorsFillOn(ctx, q)
 }
 
 const meaningVectorsFillReadFailedLine = "dispatch search: read whether the meaning vector fill is finished; until a read answers, a search leaves its meaning half out, marked degraded"
-
-func meaningVectorReached(arm *meaningVectorArmKind, project string, p meaningVectorParams) string {
-	return "((coalesce(" + project + " = any(" + searchParam(p.walked(arm)) + "::text[]), false) and " + meaningVectorGraphsGate + ")" +
-		" or coalesce(" + project + " = any(" + searchParam(p.exact(arm)) + "::text[]), false))"
-}
 
 const meaningVectorReadFailedLine = "dispatch search: reading how the meaning arms reach their projects failed, so the search ranks without them, marked degraded"
 
@@ -253,7 +264,7 @@ func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatemen
 	case meaningExactItem, meaningShortItem:
 		projects := ` = any(` + param(0) + `::text[])`
 		own = 1
-		copies := `select v.project_key, v.kind, v.id, v.owner_id, v.model, v.embedding <=> $9::vector::halfvec(1536) as distance
+		copies := `select v.project_key, v.kind, v.id, v.owner_id, v.model, coalesce(v.item_vector, v.embedding) <=> $9::vector::halfvec(1536) as distance
             from meaning_vectors v
            where v.project_key` + projects + scope
 		flag, where := "true", "true"
@@ -286,7 +297,7 @@ func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatemen
 		body = `meaning_keyed as (
   select w.project_key, w.id, w.owner_id, m.embedding <=> $9::vector::halfvec(1536) as distance
     from unnest(` + param(0) + `::text[], ` + param(1) + `::text[], ` + param(2) + `::text[]) as w(project_key, id, owner_id)
-    cross join lateral (select m.embedding from meaning_vectors m
+    cross join lateral (select coalesce(m.item_vector, m.embedding) as embedding from meaning_vectors m
                          where m.project_key = w.project_key and m.project_key = any(` + param(3) + `::text[])
                            and m.kind = '` + k.kind + `' and m.id = w.id
                         offset 0) m

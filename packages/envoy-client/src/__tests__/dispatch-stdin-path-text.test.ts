@@ -620,7 +620,7 @@ describe("the command against a server that records every request", () => {
         ["edit-ask", "--ask", ASK_ID, "--question", prose],
       ],
       [
-        ["POST /api/v1/issues/INFRA-6037/comments"],
+        ["POST /api/v2/issues/INFRA-6037/comments"],
         "body",
         ["comment", "--issue", "INFRA-6037", "--body", prose],
       ],
@@ -631,7 +631,7 @@ describe("the command against a server that records every request", () => {
       ],
       [["GET /api/v1/search"], "q", ["search", "--query", prose]],
       [
-        [`POST /api/v1/artifacts/${ARTIFACT_ID}/approval-requests`],
+        [`POST /api/v2/artifacts/${ARTIFACT_ID}/approval-requests`],
         "summary",
         ["request-approval", "--issue", "INFRA-6037", "--summary", prose],
       ],

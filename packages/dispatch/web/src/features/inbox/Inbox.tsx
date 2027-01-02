@@ -14,7 +14,7 @@ import {
 import { flushSync } from "react-dom";
 import { useCredentialRequests } from "../../api/credential-pending";
 import { askThreadQuery, inboxKey, inboxThreadsKey, whoAmIQuery } from "../../api/queries";
-import { type ItemQuery, useWithdrawnItems } from "../../api/withdrawn-items";
+import { useWithdrawnItems } from "../../api/withdrawn-items";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
 import { type ControlSize, controlPadding } from "../../components/control-names";
 import { EmptyState } from "../../components/EmptyState";
@@ -33,6 +33,8 @@ import { PeopleReads } from "../../components/people-read";
 import { SearchBox, type SearchBoxProps } from "../../components/SearchBox";
 import type { SegmentedControlProps } from "../../components/SegmentedControl";
 import { focusListStop, SelectionBar, type SelectionOverflow } from "../../components/SelectionBar";
+import { DIALOG_SCOPE, type KeyBinding, type KeymapScope, takesText } from "../../hooks/keymap";
+import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
 import { useFocusHandOff, useLeavingWatch } from "../../hooks/useFocusHandOff";
 import {
   capSearchQuery,
@@ -40,6 +42,7 @@ import {
   useNavigationState,
   usePageAddress,
 } from "../../lib/page-address";
+import { focusIsLoose } from "../../lib/roving";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   dangerText,
@@ -57,9 +60,6 @@ import { useAgentRegistry } from "../refs/agent-registry";
 import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
 import { IndependentReadTogether } from "../refs/reference-reads-together";
 import { INBOX_ANSWERED_BY, type InboxAnsweredBy, type InboxShow } from "../refs/routes";
-import { DIALOG_SCOPE, type KeyBinding, type KeymapScope, takesText } from "../shell/keymap";
-import { focusIsLoose } from "../shell/roving";
-import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { useThreadOrder } from "../threads/thread-order";
 import { useWriteSelection, useWrites } from "../writes/useWrites";
 import { pressStillReaders } from "../writes/write-store";
@@ -1462,7 +1462,7 @@ function InboxBody({
   );
   const { hold: holdWithdrawn, withdrawn } = useWithdrawnItems({
     idOf: rowId,
-    itemQuery: inboxItemQuery,
+    itemQuery: listRowItemQuery,
     lists: INBOX_LISTS,
   });
   const listPane = {
@@ -2434,8 +2434,4 @@ function InboxBody({
       place={placeBands}
     />
   );
-}
-
-function inboxItemQuery(row: InboxListRow): ItemQuery | undefined {
-  return listRowItemQuery(row, undefined);
 }

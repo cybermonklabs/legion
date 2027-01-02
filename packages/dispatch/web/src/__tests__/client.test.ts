@@ -336,7 +336,7 @@ test("a write given a deadline is held to it", async () => {
     const api = createApiClient(stub.fetch);
 
     const sent = outcome(
-      api.createAgentMessage(
+      api.createDirectPost(
         "planner-session",
         { body: "Ready?", delivery: "btw" },
         { ...keyed("send-1"), deadlineMs: 15_000 }
@@ -2808,13 +2808,12 @@ test("API client reaches every remaining documented endpoint", async () => {
     "steer",
     keyed("write-7")
   );
-  await api.createMessage("CORE-1", { body: "Ready" }, keyed("write-8"));
-  await api.createAgentMessage(
+  await api.createDirectPost(
     "planner-session",
     { body: "Ready?", delivery: "btw" },
     keyed("send-1")
   );
-  await api.listAgentMessages("planner-session");
+  await api.listAgentComments("planner-session");
   await api.listArtifacts("CORE-1");
   await api.listAgents();
   await api.listAgentStates(["planner-session", "reviewer-session"], ["implementer"]);
@@ -2880,9 +2879,8 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["POST", "/api/v1/comments/comment-1/accept"],
     ["POST", "/api/v1/comments/comment-1/reject"],
     ["POST", "/api/v1/comments/comment-1/deliveries"],
-    ["POST", "/api/v1/issues/CORE-1/messages"],
-    ["POST", "/api/v1/agents/planner-session/messages"],
-    ["GET", "/api/v1/agents/planner-session/messages"],
+    ["POST", "/api/v2/agents/planner-session/comments"],
+    ["GET", "/api/v2/agents/planner-session/comments"],
     ["GET", "/api/v1/issues/CORE-1/artifacts"],
     ["GET", "/api/v1/agents"],
     ["GET", "/api/v2/agents/states?id=planner-session&id=reviewer-session&role=implementer"],
@@ -3279,6 +3277,7 @@ test("API client sends each DELETE to v2 under its key, and one to v1 without on
   await api.removeAskFollower("ask-1", "planner/1", keyed("press-3"));
   await api.disconnectGitHubAccount(keyed("press-4"));
   await api.revokeAgentToken("token-1", keyed("press-5"));
+  await api.releaseIssueClaim("CORE-1", keyed("press-6"));
 
   expect(
     stub.requests.map(({ init, path }) => ({
@@ -3302,9 +3301,9 @@ test("API client sends each DELETE to v2 under its key, and one to v1 without on
     },
     {
       keepalive: true,
-      key: null,
+      key: "press-3",
       method: "DELETE",
-      path: "/api/v1/asks/ask-1/followers/planner%2F1",
+      path: "/api/v2/asks/ask-1/followers/planner%2F1",
     },
     { keepalive: true, key: "press-4", method: "DELETE", path: "/api/v2/me/github-account" },
     {
@@ -3313,6 +3312,7 @@ test("API client sends each DELETE to v2 under its key, and one to v1 without on
       method: "DELETE",
       path: "/api/v2/tokens/token-1",
     },
+    { keepalive: true, key: null, method: "DELETE", path: "/api/v1/issues/CORE-1/claim" },
   ]);
 });
 

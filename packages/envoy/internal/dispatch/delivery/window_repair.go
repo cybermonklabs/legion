@@ -508,8 +508,10 @@ func markWindowOwedBaseMoves(ctx context.Context, pool *store.Pool, repo string)
 	return errors.Join(append(failed, tx.Commit(ctx))...)
 }
 
+const windowLockWait = `set local lock_timeout = '2s'`
+
 func limitWindowLockWaits(ctx context.Context, tx pgx.Tx) error {
-	_, err := tx.Exec(ctx, `set local lock_timeout = '2s'`)
+	_, err := tx.Exec(ctx, windowLockWait)
 	return err
 }
 

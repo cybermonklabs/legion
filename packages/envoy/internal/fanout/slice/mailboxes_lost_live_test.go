@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -181,6 +182,14 @@ func TestOnlyASliceThatWasBehindGoesBackToItsOwnCopy(t *testing.T) {
 	old, earlier := now.Add(-time.Hour), strings.Replace(r.logID, r.stores.Log.Now.Loss, strings.Repeat("e", 32), 1)
 	stores := r.stores
 	stores.Log.LossBefore, stores.Log.LossThrough = strings.Repeat("e", 32), 60
+	var leavesOut atomic.Int64
+	d := r.takeover("reads")
+	d.Mailboxes = r.readsOfMailboxes("leaves-out", func(_ uint64, answer []byte) []byte {
+		if leavesOut.Add(-1) >= 0 {
+			return unreadable
+		}
+		return answer
+	})
 	for _, tc := range []struct {
 		what   string
 		copies func()
@@ -195,6 +204,11 @@ func TestOnlyASliceThatWasBehindGoesBackToItsOwnCopy(t *testing.T) {
 		}, 0},
 		{"copies of old messages", func() { r.namedAs(r.name(0), 50, old); r.namedAs(r.name(1), 40, old) }, 49},
 		{"such copies below one of another slice", func() { r.namedAs(r.foreign(), 95, now) }, 49},
+		{"such copies below a hundred gaps in a row", func() {
+			for range 100 {
+				r.storedGap(r.name(0), 0, native.FanoutGap{Reason: native.FanoutGapStoodStill, LastLostLogSeq: 1, Since: 1})
+			}
+		}, 49},
 		{"an old message too large to copy, under the log's earlier identity", func() {
 			r.storedAs(r.name(0), native.CopyHeader{
 				MailboxID: r.mailboxID, LogSeq: 70, LogID: earlier, ListSeq: 1, MessageID: messageID, Kind: native.SessionMailCopyKindTooLarge, LogTime: old.UnixNano(), Change: 1,
@@ -204,6 +218,11 @@ func TestOnlyASliceThatWasBehindGoesBackToItsOwnCopy(t *testing.T) {
 			r.namedAs(r.name(0), 80, now)
 			r.namedAs(r.name(1), 45, old)
 		}, math.MaxUint64},
+		{"the slice's only copy, of an old message, which the server holds and gives out only when it is asked again", func() {
+			r.endMailboxes()
+			r.namedAs(r.name(0), 50, old)
+			leavesOut.Store(2)
+		}, 49},
 	} {
 		tc.copies()
 		mailboxes := &lossOf{leader: look.NewStreamLeader(r.js, native.MailboxStream)}
@@ -211,7 +230,7 @@ func TestOnlyASliceThatWasBehindGoesBackToItsOwnCopy(t *testing.T) {
 			t.Fatal(err)
 		}
 		stores.Mailboxes.LossThrough = mailboxes.info.Last
-		l := &losses{cfg: Config{Slice: r.slice, LossMargin: look.LossMargin}, d: r.takeover("reads"), mailboxes: mailboxes}
+		l := &losses{cfg: Config{Slice: r.slice, LossMargin: look.LossMargin}, d: d, mailboxes: mailboxes}
 		if behind, err := l.behindAt(r.ctx, stores); err != nil || behind != tc.want {
 			t.Errorf("%s: the slice goes back to %d, want %d (%v)", tc.what, behind, tc.want, err)
 		}

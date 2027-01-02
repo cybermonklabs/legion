@@ -355,6 +355,30 @@ test("the client's printed JSON must be the consumed answer", () => {
   ]);
 });
 
+test("the checks the client read as a page are judged as the answer it prints, and a read of the route keeps its page", () => {
+  const check = { block_id: "h-selectors", pass_stands: { answer: "no" } };
+  const around = { issue: "K-1", verification_artifact_id: "doc-1" };
+  const page = { ...around, items: [check], limit: 200, offset: 0, total: 1 };
+  const body = JSON.stringify(page);
+  const bytes = Buffer.byteLength(body);
+  const sha256 = createHash("sha256").update(body).digest("hex");
+  const captured = {
+    ...capturedRead(),
+    answers: [{ ...completeAttempt, bytes }],
+    consumed: [{ ...receipt, bytes, sha256 }],
+  };
+  const pages = new Map([[1, body]]);
+  const printed = { ...around, checks: [check] };
+
+  const json = consumedResponseOf({ ...captured, form: "json" }, pages, JSON.stringify(printed));
+  expect(json).toMatchObject({ answer: printed, problems: [] });
+  expect(consumedResponseOf({ ...captured, form: "json" }, pages, wrong).problems).toEqual([
+    "the client's printed JSON differs from its consumed response",
+  ]);
+  expect(consumedResponseOf({ ...captured, form: "full" }, pages).answer).toEqual(printed);
+  expect(consumedResponseOf({ ...captured, form: "v2" }, pages).answer).toEqual(page);
+});
+
 test("a later successful attempt does not restart the logical deadline", () => {
   const captured = { ...capturedRead(), wall_ms: 60_001 };
   const selected = consumedResponseOf(captured, bodies);

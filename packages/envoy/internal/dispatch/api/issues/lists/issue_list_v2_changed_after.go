@@ -290,7 +290,7 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		s.writeChangedAfterPageV2(w, r, read, items, through, complete)
+		s.writeChangedAfterPageV2(w, r.WithContext(ctx), read, items, through, complete)
 		return
 	}
 
@@ -334,5 +334,5 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 	if !ok {
 		return
 	}
-	s.writeChangedAfterPageV2(w, r, read, items, through, complete)
+	s.writeChangedAfterPageV2(w, r.WithContext(ctx), read, items, through, complete)
 }

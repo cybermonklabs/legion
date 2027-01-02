@@ -24,7 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"being written is 409 DELETE_CONTENDED with Retry-After: 1 and nothing written: send the delete again " +
 			"under a new Idempotency-Key, since the key keeps this 409. A message of a closed issue is deleted too. A " +
 			"message of a conversation with no issue is 409 NOT_AN_ISSUE_MESSAGE, and a second delete is 409 " +
-			"POST_DELETED. Answers the message as the delete leaves it and appends message.deleted. 404 " +
+			"POST_DELETED. Answers the message as the delete leaves it and appends comment.deleted. 404 " +
 			"MESSAGE_NOT_FOUND for an id no message has and, before every rule above, for a message the caller may not " +
 			"read: one of a project it does not read, or a message of a conversation with no issue that the " +
 			"conversation's rule does not let it read.",
@@ -38,7 +38,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			(&Server{Server: s}).rereadMessage(arg0, arg1, arg2, arg3, arg4)
 		},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, conversationkit.MessageMissingRefusal, core.NotAuthorRefusal, correctionOfDirectRefusal, core.PostDeletedRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, conversationkit.MessageMissingRefusal, core.NotAuthorRefusal, CorrectionOfDirectRefusal, core.PostDeletedRefusal,
 			deleteRacedSendRefusal,
 		},
 	}

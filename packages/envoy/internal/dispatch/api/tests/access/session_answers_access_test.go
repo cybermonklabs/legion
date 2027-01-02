@@ -99,7 +99,7 @@ func TestSessionAnswersKeepPrivateProjectRowsFromNonmembers(t *testing.T) {
 							t.Errorf("comment lost its text: %+v", item)
 						}
 					case message:
-						f.IssuePlace(t, item, "message")
+						f.IssuePlace(t, item, "comment")
 						if item.Text != "The private queue needs a vacuum." {
 							t.Errorf("message lost its text: %+v", item)
 						}
@@ -252,7 +252,7 @@ func TestASessionOfAPrivateProjectListsItsPublicItemsToNoNonmember(t *testing.T)
 			t.Fatalf("resolve the viewer of %s: %v", login, err)
 		}
 		t.Run("the list itself judges the session "+login, func(t *testing.T) {
-			items, err := sessionanswers.List(t.Context(), f.Database.Pool, viewer, apitest.AnswersSession, time.Now().Add(-time.Hour), false)
+			items, err := sessionanswers.List(t.Context(), f.Database.Pool, viewer, apitest.AnswersSession, time.Now().Add(-time.Hour), false, false)
 			if err != nil || len(items) != want {
 				t.Fatalf("the list gives %s %d items (%v), want %d: %+v", login, len(items), err, want, items)
 			}
@@ -263,7 +263,7 @@ func TestASessionOfAPrivateProjectListsItsPublicItemsToNoNonmember(t *testing.T)
 				t.Fatalf("parse the cursor %q: %v", cursor, err)
 			}
 			newest, _ := f.NewestEvent(t)
-			change, err := sessionanswers.Changes(t.Context(), f.Database.Pool, viewer, apitest.AnswersSession, false, after, newest, time.Now().Add(-conversations.SessionAnswersOldestForTest), false)
+			change, err := sessionanswers.Changes(t.Context(), f.Database.Pool, viewer, apitest.AnswersSession, false, after, newest, time.Now().Add(-conversations.SessionAnswersOldestForTest), false, false)
 			if err != nil || len(change.Changed) != want {
 				t.Fatalf("the changes give %s %d items (%v), want %d: %+v", login, len(change.Changed), err, want, change.Changed)
 			}
