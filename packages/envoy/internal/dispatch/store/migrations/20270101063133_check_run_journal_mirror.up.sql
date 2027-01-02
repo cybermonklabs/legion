@@ -5,16 +5,12 @@
 -- The release before this one writes the merge_window_* pair, and this release writes the check_run_*
 -- pair. Triggers copy each write into the other pair, so each build reads what the other one wrote.
 --
---   - Order of writes: a write of an attempt, in either table, takes one advisory lock
---     (check-run-journal) before it locks a row, so two builds that write one attempt do not wait for
---     each other. The lock is one for every installation, so PostgreSQL ends a transaction that took it
---     and then sends nothing for a second. A process that stops can have two connections at the lock,
---     the merge window's and the merge bot's, and each gets its second in turn.
---   - No lock for GitHub's answer: a write of a verdict, and one that changes only an attempt's
---     unresolved, take no lock and so get no such second. A build stores GitHub's answer with these two,
---     in one transaction. If it were ended there, the next pass could post the same verdict again. They
---     need no lock: each build writes the merge window's verdicts only on the session that holds the
---     window's lease, and until that transaction commits, no other write takes its unresolved attempt.
+--   - Order of writes: the first write of a transaction to one of the four tables takes one advisory
+--     lock (check-run-journal), before it locks a row. So two transactions never wait for each other
+--     here, whichever pair each of them writes first. The lock is one for every installation, so
+--     PostgreSQL ends a transaction that took it and then sends nothing for a second. A process that
+--     stops can have two connections at the lock, the merge window's and the merge bot's, and each
+--     gets its second in turn.
 --   - Numbers: GitHub holds an attempt's id in its run's external_id, so each row keeps its id. Both
 --     tables take new ids from one sequence, which starts above the last id of either.
 --   - Budget: a build before this release adds the attempts of both tables for an installation. The
@@ -194,16 +190,14 @@ revoke execute on function public.check_run_journal_lock(), public.merge_window_
   public.merge_window_verdicts_mirror(), public.check_run_verdicts_mirror(),
   public.merge_window_post_attempts_mirror(), public.check_run_post_attempts_mirror() from public;
 
-create trigger merge_window_post_attempts_journal_lock
-  before insert or delete or update of installation, attempted_at, repo, head_sha, creates_run, received_run_id,
-    observe_after, success_held_until
-  on public.merge_window_post_attempts
-  for each statement when (pg_trigger_depth() = 0) execute function public.check_run_journal_lock();
-create trigger check_run_post_attempts_journal_lock
-  before insert or delete or update of installation, attempted_at, repo, head_sha, check_name, creates_run,
-    received_run_id, observe_after, success_held_until
-  on public.check_run_post_attempts
-  for each statement when (pg_trigger_depth() = 0) execute function public.check_run_journal_lock();
+create trigger merge_window_verdicts_journal_lock before insert or update or delete
+  on public.merge_window_verdicts for each statement execute function public.check_run_journal_lock();
+create trigger merge_window_post_attempts_journal_lock before insert or update or delete
+  on public.merge_window_post_attempts for each statement execute function public.check_run_journal_lock();
+create trigger check_run_verdicts_journal_lock before insert or update or delete
+  on public.check_run_verdicts for each statement execute function public.check_run_journal_lock();
+create trigger check_run_post_attempts_journal_lock before insert or update or delete
+  on public.check_run_post_attempts for each statement execute function public.check_run_journal_lock();
 
 create trigger merge_window_post_attempts_number before insert on public.merge_window_post_attempts
   for each row when (pg_trigger_depth() = 0) execute function public.merge_window_post_attempts_number();
