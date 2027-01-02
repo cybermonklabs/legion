@@ -263,6 +263,136 @@ for (const [width, height] of [
   });
 }
 
+const UNSHOWN =
+  "something that the suggestion does not show, such as other words or a picture, stands between its words, and accepting it would remove that";
+const PARAGRAPH = "The harbour office moved its closing hour last spring. ".repeat(8).trim();
+
+async function expectUncovered(part: Locator, what: string) {
+  await expect
+    .poll(
+      () =>
+        part.evaluate((element) => {
+          const lines = [...element.getClientRects()];
+          return (
+            lines.length > 0 &&
+            lines.every(({ height, left, top, width }) =>
+              element.contains(document.elementFromPoint(left + width / 2, top + height / 2))
+            )
+          );
+        }),
+      `${what} lies on the screen with nothing over it`
+    )
+    .toBe(true);
+}
+
+async function refuse(page: Page, id: string, act: "accept" | "reject", error: string) {
+  await page.route(`**/api/v1/comments/${id}/${act}`, (route) =>
+    route.fulfill({ json: { code: "CONFLICT", error }, status: 409 })
+  );
+}
+
+for (const [width, height] of [
+  [1440, 900],
+  [390, 844],
+] as const) {
+  // SLOW(>=2s): three suggestions open in turn, and two acts on each are refused.
+  test(`in the Threads tab the note of a refused Accept or Reject stands under the sentence, covers and moves none of it, at ${width} px`, async ({
+    browser,
+  }) => {
+    const { key, others, suggestion } = await seedSuggestion(
+      "The port closes early. The boat is red. The pier is short.\n",
+      ["early", "at noon", "Suggested replacement."],
+      ["red", "blue", "Say when."],
+      ["short", "long", PARAGRAPH]
+    );
+    const alice = await asUser(browser, "alice", {
+      hasTouch: width < 600,
+      viewport: { height, width },
+    });
+    const page = await alice.newPage();
+    for (const { id } of [suggestion, ...others]) {
+      await refuse(page, id, "accept", UNSHOWN);
+      await refuse(page, id, "reject", "The comment changed.");
+      await page.goto(`${buildIssuePath({ key, kind: "threads", record: id })}?threads=1`);
+      const turn = page.locator(`[data-inbox-thread-turn="${id}"]`);
+      const sentence = turn.locator("[data-inbox-thread-suggestion]");
+      await expect(turn.getByRole("button", ACCEPT)).toBeVisible();
+      const places = async () => {
+        await nextFrames(page);
+        const top = (await turn.boundingBox())?.y ?? Number.NaN;
+        const parts = [
+          turn.getByRole("button", ACCEPT),
+          turn.getByRole("button", REJECT),
+          sentence,
+        ];
+        const boxes = await Promise.all(parts.map((part) => part.boundingBox()));
+        return boxes.map((box) => box && { ...box, y: box.y - top });
+      };
+      const still = await places();
+      for (const [named, said, retried] of [
+        [ACCEPT, UNSHOWN, "Retry accepting the suggestion"],
+        [REJECT, "The comment changed.", "Retry rejecting the suggestion"],
+      ] as const) {
+        await turn.getByRole("button", named).click();
+        const note = turn.locator("[data-inbox-turn-refusal]");
+        await expect(note.getByRole("alert")).toHaveText(said);
+        await expectUncovered(turn.locator("del"), "the word that goes");
+        await expectUncovered(turn.locator("ins"), "the word that comes");
+        await expectUncovered(note.getByRole("alert"), "the note");
+        await expectUncovered(note.getByRole("button", { name: retried }), "Retry");
+        expect(await places(), `${named.name} refused`).toEqual(still);
+        await note.getByRole("button", { exact: true, name: "Discard" }).click();
+        await expect(note).toHaveCount(0);
+        await expect(sentence).toBeInViewport({ ratio: 1 });
+        expect(await places(), `${named.name} discarded`).toEqual(still);
+      }
+    }
+    await alice.close();
+  });
+}
+
+// SLOW(>=2s): the document opens, and the window takes the height that leaves no room under the sentence.
+test("at 390 px the note of a refused Accept that would lie behind the reply box scrolls into view with the sentence", async ({
+  browser,
+}) => {
+  const { key, suggestion } = await seedSuggestion("The port closes early.\n", [
+    "early",
+    "at noon",
+    PARAGRAPH,
+  ]);
+  const width = 390;
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 844, width },
+  });
+  const page = await alice.newPage();
+  await refuse(page, suggestion.id, "accept", UNSHOWN);
+  await page.goto(`${buildIssuePath({ key, kind: "threads", record: suggestion.id })}?threads=1`);
+  const turn = page.locator(`[data-inbox-thread-turn="${suggestion.id}"]`);
+  const sentence = turn.locator("[data-inbox-thread-suggestion]");
+  const pane = page.getByTestId("inbox-pane-scroller");
+  await expect(turn.getByRole("button", ACCEPT)).toBeVisible();
+  const roomUnder = async () => {
+    await nextFrames(page);
+    const [port, words] = await Promise.all([pane.boundingBox(), sentence.boundingBox()]);
+    if (port === null || words === null) throw new Error("the pane or the sentence is not drawn");
+    return Math.round(port.y + port.height - words.y - words.height);
+  };
+  await page.setViewportSize({ height: 844 - (await roomUnder()) + 4, width });
+  expect(await roomUnder(), "the sentence ends at the reply box").toBe(4);
+
+  await turn.getByRole("button", ACCEPT).click();
+  const note = turn.locator("[data-inbox-turn-refusal]");
+  await expect(note.getByRole("alert")).toHaveText(UNSHOWN);
+  await expect(note).toBeInViewport({ ratio: 1 });
+  await expect(sentence).toBeInViewport({ ratio: 1 });
+  await expectUncovered(note.getByRole("button", { exact: true, name: "Discard" }), "Discard");
+  await note.getByRole("button", { exact: true, name: "Discard" }).click();
+  await expect(note).toHaveCount(0);
+  await expect(sentence).toBeInViewport({ ratio: 1 });
+  await alice.close();
+});
+
 // SLOW(>=2s): the document opens, and its sheet opens at four heights of the window.
 test("at 390 px the sheet opens where its list ends just below the text's own place, and its card stands at the top of the list", async ({
   page,

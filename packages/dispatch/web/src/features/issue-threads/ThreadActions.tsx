@@ -23,6 +23,7 @@ import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { dangerText } from "../../theme/shell-classes";
 import { ComposerHeader } from "../conversation/ComposerHeader";
 import { MentionComposer } from "../conversation/MentionComposer";
+import { placeInView, placingRoom } from "../doc/readers-place";
 import { PaneFrame } from "../inbox/PaneDocument";
 import type { ThreadTurn, TurnActions } from "../inbox/ThreadBody";
 import { PaneCard } from "../inbox/ThreadPane";
@@ -122,21 +123,42 @@ export function ConversationPin({
   );
 }
 
-function RefusedAct({
-  controlLeft,
-  failure,
-  onDiscard,
-  onRetry,
-}: {
+interface Refusal {
+  readonly box: RefObject<HTMLElement | null>;
   readonly controlLeft: RefCallback<HTMLElement>;
-  readonly failure: CommentActionFailure;
-  readonly onDiscard: (discard: HTMLElement) => void;
+  readonly onDiscard: () => void;
   readonly onRetry: () => void;
+  readonly shown: boolean;
+}
+
+function RefusedAct({
+  failure,
+  refusal: { box, controlLeft, onDiscard, onRetry, shown },
+  underSuggestion = false,
+}: {
+  readonly failure: CommentActionFailure | undefined;
+  readonly refusal: Refusal;
+  readonly underSuggestion?: boolean;
 }): ReactNode {
+  if (failure === undefined || !shown) return null;
+  const discard = (pressed: HTMLElement) => {
+    const act = (named: string) => box.current?.querySelector<HTMLElement>(named);
+    const own = act(`[data-thread-act="${failure.kind}"]`);
+    const turn = failure.kind === "accept" ? turnAround(box.current) : undefined;
+    if (own == null && turn != null) focusOwnStop(turn);
+    else {
+      (
+        own ??
+        act("[data-thread-act]") ??
+        pressed.closest<HTMLElement>(PANE_SCROLLER_SELECTOR)
+      )?.focus();
+    }
+    onDiscard();
+  };
   return (
     <span
-      // biome-ignore lint/plugin/literal-style: a refused act's note lies over the first words of its turn, never in flow, so nothing moves with it; z-10 keeps it over those words and under the head's notes (z-20) and its More menu (z-30)
-      className={`absolute top-full right-0 z-10 flex w-max max-w-64 flex-wrap items-center gap-x-2 rounded-md border px-2 py-1 md:max-w-96 ${pageHairBorder} ${pagePaperBg}`}
+      // biome-ignore lint/plugin/literal-style: a refused act's note lies over the first words of its turn, so nothing moves with it, except under a suggestion, whose words it must leave uncovered; z-10 keeps it over the first words and under the head's notes (z-20) and its More menu (z-30)
+      className={`flex flex-wrap items-center gap-x-2 rounded-md border px-2 py-1 ${underSuggestion ? "mt-2 w-fit" : "absolute top-full right-0 z-10 w-max max-w-64 md:max-w-96"} ${pageHairBorder} ${pagePaperBg}`}
       data-inbox-turn-refusal=""
       ref={controlLeft}
     >
@@ -156,7 +178,7 @@ function RefusedAct({
           Retry
         </Button>
       ) : null}
-      <Button onClick={(event) => onDiscard(event.currentTarget)} variant="link">
+      <Button onClick={(event) => discard(event.currentTarget)} variant="link">
         {DISCARD_LABEL}
       </Button>
     </span>
@@ -167,6 +189,7 @@ interface OpenedThread {
   readonly actable: boolean;
   readonly failure: CommentActionFailure | undefined;
   readonly pending: PendingAction | undefined;
+  readonly refusal: Refusal;
   readonly sentenceId: string;
 }
 
@@ -175,25 +198,17 @@ const turnAround = (box: HTMLElement | null) =>
 
 function ThreadActs({
   actable,
-  box,
-  controlLeft,
   failure,
   onAct,
-  onDiscard,
-  onRetry,
   pending,
-  refusalShown,
+  refusal,
   root,
   sentenceId,
 }: OpenedThread & {
-  readonly box: RefObject<HTMLElement | null>;
-  readonly controlLeft: RefCallback<HTMLElement>;
   readonly onAct: (kind: CommentAction) => void;
-  readonly onDiscard: () => void;
-  readonly onRetry: () => void;
-  readonly refusalShown: boolean;
   readonly root: Comment;
 }): ReactNode {
+  const { box, controlLeft } = refusal;
   const offer = useOfferedActions(root, failure, pending, actable);
   const { actions } = offer;
   const decisions = useRef<HTMLSpanElement>(null);
@@ -234,27 +249,7 @@ function ThreadActs({
       ) : (
         actions.map(button)
       )}
-      {offer.failure === undefined || !refusalShown ? null : (
-        <RefusedAct
-          failure={offer.failure}
-          controlLeft={controlLeft}
-          onDiscard={(discard) => {
-            const act = (named: string) => box.current?.querySelector<HTMLElement>(named);
-            const own = act(`[data-thread-act="${failure?.kind}"]`);
-            const turn = failure?.kind === "accept" ? turnAround(box.current) : undefined;
-            if (own == null && turn != null) focusOwnStop(turn);
-            else {
-              (
-                own ??
-                act("[data-thread-act]") ??
-                discard.closest<HTMLElement>(PANE_SCROLLER_SELECTOR)
-              )?.focus();
-            }
-            onDiscard();
-          }}
-          onRetry={onRetry}
-        />
-      )}
+      {root.suggestion === null ? <RefusedAct failure={offer.failure} refusal={refusal} /> : null}
     </>
   );
 }
@@ -265,25 +260,48 @@ function OpenedSuggestion({
   failure,
   issueKey,
   pending,
+  refusal,
   sentenceId,
 }: OpenedThread & { readonly comment: CommentWithTrees; readonly issueKey: string }): ReactNode {
-  const { acceptInDocument, sentence } = useOfferedActions(comment, failure, pending, actable);
+  const offer = useOfferedActions(comment, failure, pending, actable);
+  const words = useRef<HTMLDivElement>(null);
+  const told = useRef(failure);
+  useLayoutEffect(() => {
+    if (told.current === failure) return;
+    told.current = failure;
+    const note = words.current?.nextElementSibling;
+    if (words.current === null || !(note instanceof HTMLElement)) return;
+    const { bottom, top } = words.current.getBoundingClientRect();
+    const room = placingRoom(words.current);
+    if (bottom > room.top && top < room.bottom) placeInView(note, { block: "nearest" });
+  }, [failure]);
   if (comment.suggestion === null) return null;
-  if (sentence !== undefined) {
-    return (
-      <div className="mt-2" data-inbox-thread-suggestion="">
-        <SuggestionSentence id={sentenceId} sentence={sentence} suggestion={comment.suggestion} />
-      </div>
-    );
-  }
   return (
     <>
-      <TurnSuggestion comment={comment} />
-      {acceptInDocument ? (
-        <div className="mt-2 empty:hidden">
-          <SuggestionDocumentLink comment={comment} owner={{ key: issueKey, kind: "issue" }} />
-        </div>
-      ) : null}
+      <div ref={words}>
+        {offer.sentence === undefined ? (
+          <>
+            <TurnSuggestion comment={comment} />
+            {offer.acceptInDocument ? (
+              <div className="mt-2 empty:hidden">
+                <SuggestionDocumentLink
+                  comment={comment}
+                  owner={{ key: issueKey, kind: "issue" }}
+                />
+              </div>
+            ) : null}
+          </>
+        ) : (
+          <div className="mt-2" data-inbox-thread-suggestion="">
+            <SuggestionSentence
+              id={sentenceId}
+              sentence={offer.sentence}
+              suggestion={comment.suggestion}
+            />
+          </div>
+        )}
+      </div>
+      <RefusedAct failure={offer.failure} refusal={refusal} underSuggestion />
     </>
   );
 }
@@ -330,8 +348,20 @@ export function useThreadActions(
   const failure = root === undefined ? undefined : queue.actionFailures.get(root.id);
   const [discarded, setDiscarded] = useState<CommentActionFailure>();
   const opened = useMemo(
-    () => ({ actable: !closed && !unread, failure, pending, sentenceId }),
-    [closed, failure, pending, sentenceId, unread]
+    () => ({
+      actable: !closed && !unread,
+      failure,
+      pending,
+      refusal: {
+        box,
+        controlLeft,
+        onDiscard: () => setDiscarded(failure),
+        onRetry: () => latest.current.retryItem(),
+        shown: !closed && failure !== discarded,
+      },
+      sentenceId,
+    }),
+    [closed, controlLeft, discarded, failure, pending, sentenceId, unread]
   );
   const acts = useCallback(
     (turn: ThreadTurn): ReactNode => {
@@ -342,20 +372,15 @@ export function useThreadActions(
           {root === undefined || closed || turn.id !== root.id ? null : (
             <ThreadActs
               {...opened}
-              box={box}
-              controlLeft={controlLeft}
               key={root.id}
               onAct={(kind) => latest.current.mutateItem({ id: root.id, kind })}
-              onDiscard={() => setDiscarded(opened.failure)}
-              onRetry={() => latest.current.retryItem()}
-              refusalShown={opened.failure !== discarded}
               root={root}
             />
           )}
         </span>
       );
     },
-    [closed, controlLeft, discarded, opened, pinId, pinned, root, thread?.thread_id, togglePin]
+    [closed, opened, pinId, pinned, root, thread?.thread_id, togglePin]
   );
   const suggestion = useCallback(
     (comment: CommentWithTrees): ReactNode => (

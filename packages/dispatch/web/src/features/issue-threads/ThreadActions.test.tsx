@@ -6,7 +6,7 @@ import type {
   MyReplyRow,
   MyReplyThreadRow,
 } from "@legion/contracts";
-import { onlineManager, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a paste of a file, which user-event's paste cannot carry
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -95,6 +95,22 @@ function seeded(root: Comment, issue?: Partial<IssueDetails>): DispatchQueryClie
   return client;
 }
 
+function DrawnTurn({
+  actions,
+  turn,
+}: {
+  readonly actions: ReturnType<typeof useThreadActions>;
+  readonly turn: ThreadTurn;
+}): ReactNode {
+  const comment = useQuery({ ...commentQuery(turn.id), enabled: false }).data?.comment;
+  return (
+    <>
+      {actions?.acts(turn)}
+      {comment === undefined ? null : actions?.suggestion(comment)}
+    </>
+  );
+}
+
 function Actions({
   thread,
   turn,
@@ -103,7 +119,11 @@ function Actions({
   readonly turn: ThreadTurn;
 }): ReactNode {
   const actions = useThreadActions(ISSUE, thread);
-  return <div data-testid="actions">{actions === undefined ? "none" : actions.acts(turn)}</div>;
+  return (
+    <div data-testid="actions">
+      {actions === undefined ? "none" : <DrawnTurn actions={actions} turn={turn} />}
+    </div>
+  );
 }
 
 function drawActions(client: DispatchQueryClient, turn = turnOf(ROOT), thread = THREAD) {
@@ -254,7 +274,7 @@ function RevisitedActions({
   const actions = useThreadActions(ISSUE, THREAD);
   return (
     <section data-testid="inbox-pane-scroller" tabIndex={-1}>
-      <div key={visit}>{actions?.acts(turn)}</div>
+      <DrawnTurn actions={actions} key={visit} turn={turn} />
     </section>
   );
 }
@@ -314,7 +334,7 @@ function SwitchedActions({ root }: { readonly root: Comment }): ReactNode {
   const actions = useThreadActions(ISSUE, { kind: "comment", thread_id: root.id } as MyReplyRow);
   return (
     <section data-testid="inbox-pane-scroller" tabIndex={-1}>
-      <div key={root.id}>{actions?.acts(turnOf(root))}</div>
+      <DrawnTurn actions={actions} key={root.id} turn={turnOf(root)} />
     </section>
   );
 }
@@ -328,9 +348,11 @@ test("Discard of a Reject refused while a Resolve of another thread waited behin
   spyOn(api, "rejectComment").mockReturnValue(refused.promise);
   spyOn(api, "resolveComment").mockResolvedValue({ ...other, resolved: true });
   const drawn = (root: Comment) => (
-    <QueryClientProvider client={client}>
-      <SwitchedActions root={root} />
-    </QueryClientProvider>
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <SwitchedActions root={root} />
+      </QueryClientProvider>
+    </MemoryRouter>
   );
   const view = render(drawn(ANCHORED));
   await user.click(screen.getByRole("button", { name: "Reject suggestion" }));
@@ -529,6 +551,29 @@ test("an Accept refused in the Threads tab because the suggestion was already de
   expect(screen.queryByRole("button", { name: "Resolve" })).toBeNull();
   expect(accept).toHaveBeenCalledTimes(1);
 });
+
+test.each([
+  ["Accept suggestion", ANCHORED, "acceptComment", "under the suggestion"],
+  ["Reject suggestion", ANCHORED, "rejectComment", "under the suggestion"],
+  ["Resolve", ROOT, "resolveComment", "in the head"],
+] as const)(
+  "the note of a refused %s stands where it covers no suggestion",
+  async (name, root, write, where) => {
+    const user = userEvent.setup();
+    spyOn(api, "getComment").mockResolvedValue({ ...READ, comment: root });
+    spyOn(api, write).mockRejectedValue(new ApiError(409, { error: "The comment changed." }));
+    openWithSentences(ANCHORED);
+    drawPane(seeded(root, { closed_at: null }));
+    await user.click(await screen.findByRole("button", { name }));
+    const note = (await screen.findByRole("alert")).closest("[data-inbox-turn-refusal]");
+    const inHead = note?.closest("[data-inbox-turn-actions]") != null;
+    const underSuggestion = note?.previousElementSibling?.querySelector("del, ins") != null;
+    expect({ inHead, underSuggestion }).toEqual({
+      inHead: where === "in the head",
+      underSuggestion: where === "under the suggestion",
+    });
+  }
+);
 
 test("a read that shows what a stopped Accept left open takes its line away, and a focus on its Retry goes to the turn", async () => {
   const client = seeded(ANCHORED, { closed_at: null });
