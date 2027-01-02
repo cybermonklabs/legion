@@ -41,7 +41,15 @@ const documentsOfIssues = `
 		select id, split_part(issue_key, '-', 2)::int as n from document
 	), deleted as (
 		insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
-		select id, now(), '{"kind":"user","id":"alice"}', 1 from numbered where n % 5 = 2
+		select id, $3, '{"kind":"user","id":"alice"}', 1 from numbered where n % 5 = 2
+		returning artifact_id
+	), told_deleted as (
+		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		select document.issue_key, 2, 'artifact.removed', '{"kind":"user","id":"alice"}', jsonb_build_object('artifact', jsonb_build_object('id', document.id)), false, $3
+		from deleted join document on document.id = deleted.artifact_id
+		returning id, created_at
+	), told_deleted_delivery as (
+		insert into event_delivery_state (id, published_at) select id, created_at from told_deleted
 	)
 	insert into artifact_versions (artifact_id, number, markdown, created_at)
 	select id, 1, case when n % 5 = 0 then 'Anchor, beacon, buoy, compass, lantern, sextant. ' else '' end
@@ -134,4 +142,31 @@ func TestASearchAtACutDoesNoStepAgainForEachDocument(t *testing.T) {
 			}
 		}
 	}
+}
+
+func armsOfTheDocuments(tree apitest.SearchPlanTree) map[int]struct{} {
+	arms := map[int]struct{}{}
+	for at, node := range tree.Nodes {
+		if node.Relation != "document_search" {
+			continue
+		}
+		from := at
+		tree.Above(at, func(above int) bool {
+			if tree.Nodes[above].SubplanName != "CTE hits" {
+				return false
+			}
+			from = tree.Nodes[above].Parent
+			return true
+		})
+		for arm, input := from, from; tree.Nodes[arm].Parent >= 0 && tree.Nodes[arm].SubplanName == ""; arm, input = tree.Nodes[arm].Parent, arm {
+			if parent := tree.Nodes[tree.Nodes[arm].Parent].Type; parent == "Append" || parent == "Merge Append" {
+				if tree.Nodes[arm].Type == "Subquery Scan" {
+					arm = input
+				}
+				arms[arm] = struct{}{}
+				break
+			}
+		}
+	}
+	return arms
 }

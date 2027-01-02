@@ -846,10 +846,11 @@ func TestASearchByMeaningAtACutFindsItsDocumentsByTheWordIndex(t *testing.T) {
 		}
 		var opened float64
 		var opens []string
-		for _, read := range explaintest.ScanReads(t, searchPlanAtTheCut(t, w.database, sent, nil, "analyze")) {
-			if read.Relation == "artifacts" && strings.Contains(read.Node.Filter, "'doc'") {
-				opened += read.Node.Loops
-				opens = append(opens, fmt.Sprintf("%s, %.0f times", read.Node, read.Node.Loops))
+		tree := apitest.NewSearchPlanTree(t, searchPlanAtTheCut(t, w.database, sent, nil, "analyze"))
+		for at, node := range tree.Nodes {
+			if node.Relation == "artifacts" && tree.Above(at, func(above int) bool { return tree.Nodes[above].SubplanName == "CTE hits" }) {
+				opened += node.Loops
+				opens = append(opens, fmt.Sprintf("%s, %.0f times", node, node.Loops))
 			}
 		}
 		if opened == 0 || opened > 20 {
