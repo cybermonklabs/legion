@@ -5,11 +5,12 @@
 #   agent-tasks.sh --self-test
 #
 # CASE is killed-before, killed-after, launcher-killed, one-message, ten-pods, no-report, task-start, busy, busy-held,
-# next-task, told-by-others, cancelled, pause, pause-kept, live-child, live-child-unseen, idle, idle-dropped, start-other,
-# start-taken, lost-sent, lost-daemon, lost-both, lost-job, lost-model, lost-retro or busy-v1; the guide
-# scripts/e2e/docs/agent-tasks.md says what each does. task-start and lost-daemon stop the daemon of the project, and pause
-# and pause-kept pause the project, so each of them must be the only run there. busy-v1 needs a project without the role
-# implementer in acp_roles. Only the conversations of Oh My Pi and of Claude Code can be read.
+# next-task, told-by-others, cancelled, pause, pause-kept, live-child, live-child-unseen, idle, idle-dropped, wait,
+# wait-dropped, wait-killed, wait-answers, no-start, quiet, start-other, start-taken, lost-sent, lost-daemon,
+# lost-both, lost-job, lost-model, lost-retro or busy-v1; the guide scripts/e2e/docs/agent-tasks.md says what each
+# does. task-start, wait, wait-dropped and lost-daemon stop the daemon of the project, and pause and pause-kept pause
+# the project, so each of them must be the only run there. busy-v1 needs a project without the role implementer in
+# acp_roles. Only the conversations of Oh My Pi and of Claude Code can be read.
 #
 # The issue is made, started, read and cleaned up by staging-run.ts, with its STAGING_RUN_* settings.
 #
@@ -23,6 +24,10 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 . "$root/scripts/e2e/lib/agent-tasks-child.sh"
 # shellcheck source=scripts/e2e/lib/agent-tasks-idle.sh
 . "$root/scripts/e2e/lib/agent-tasks-idle.sh"
+# shellcheck source=scripts/e2e/lib/agent-tasks-wait.sh
+. "$root/scripts/e2e/lib/agent-tasks-wait.sh"
+# shellcheck source=scripts/e2e/lib/agent-tasks-silence.sh
+. "$root/scripts/e2e/lib/agent-tasks-silence.sh"
 # shellcheck source=scripts/e2e/lib/agent-tasks-start.sh
 . "$root/scripts/e2e/lib/agent-tasks-start.sh"
 
@@ -69,21 +74,30 @@ judge_notices() {
     else "" end'
 }
 
+# fault_length DIR: how long Dispatch was away in one-message, and when it refused its last request.
+fault_length() {
+  jq -er --slurpfile met "$1/met.json" '"   Dispatch answered with 503 for \(.end - .start | round) seconds from the first refused request on, \($met[0][0].requests) times, the last time after \($met[0][0].last - .start | round) seconds"' "$1/fault.json"
+}
+
 judge_pods() {
   local file files=()
-  for file in published work pods met fault starts pod-now; do files+=(--slurpfile "${file//-/_}" "$1/$file.json"); done
+  for file in published work pods met fault starts pod-now claims halted; do files+=(--slurpfile "${file//-/_}" "$1/$file.json"); done
   jq -rn "${files[@]}" '
     [$work[0].attempts[] | select(.definition.role == "implementer")] as $attempts |
     [$published[0][] | select(.payload.kind? == "task-waiting")] as $notices |
     ($notices | group_by([.payload.attempt, .payload.launch]) | map({of: .[0].payload, keys: (map(.key) | unique | length)})) as $told |
     [$starts[0][] | select(.task != null)] as $given |
     ([$pods[0][].uid] | unique | length) as $count |
-    if $count < 11 then "UNKNOWN the pod was replaced \($count - 1) times"
+    if $count > 0 and any($claims[0][]; .role == "implementer" and .state == "exhausted") then "the daemon stopped the agent after \($count) pods"
+    elif $count > 0 and $halted[0] == "pod" then "no new pod ran within an hour after pod \($count) ended"
+    elif $count > 0 and $halted[0] == "launch" then "no new launch was announced within 20 minutes after pod \($count) ended"
+    elif $count < 11 then "UNKNOWN the pod was replaced \($count - 1) times"
     elif ([$pods[0][].launch] | unique | length) < 11 then "UNKNOWN \([$pods[0][].launch] | unique | length) launches stood in the \($count) pods"
     elif $met[0][0].requests == 0 then "UNKNOWN the fault met no start of a task"
     elif any($given[]; .at < $fault[0].end) then "UNKNOWN the agent had its task before the last pod was alone with it"
     elif $pod_now[0].uid != $pods[0][-1].uid then "UNKNOWN the last pod did not stay"
     elif any($notices[]; .key == "") then "UNKNOWN a message has no key"
+    elif any($notices | group_by(.key)[]; map([.payload.attempt, .payload.launch]) | unique | length > 1) then "two launches were announced with one key"
     elif any($told[]; .keys > 1) then $told[] | select(.keys > 1) | "launch \(.of.launch) of \(.of.task) was announced with \(.keys) messages"
     elif any($attempts[]; . as $attempt | .launches[] | . as $launch
       | any($notices[]; .status != null and .status < 300 and .to == $launch.session and .payload.attempt == $attempt.id and .payload.launch == $launch.number) | not) then "a launch has no message that Envoy took"
@@ -218,6 +232,13 @@ judge_next() {
     else "" end'
 }
 
+# held_text DIR: the text of the daemon's message about the cancelled task, word for word as the daemon sent it.
+held_text() {
+  jq -ern --slurpfile work "$1/cancelled-work.json" --slurpfile sent "$1/published.json" '
+    [$work[0].attempts[] | select(.definition.role == "implementer").id] as $ids |
+    first($sent[0][] | select(.payload.kind? == "task-waiting" and (.payload.attempt | IN($ids[]))).text)'
+}
+
 judge_told() {
   local file files=()
   for file in last work work-before published heads-before heads-after starts; do files+=(--slurpfile "${file//-/_}" "$1/$file.json"); done
@@ -313,15 +334,13 @@ not_shown() {
       ;;
     next-task)
       printf '%s %s\n' "$open" "$(two_open)"
-      printf '   UNKNOWN control: it needs a Dispatch without the check of the token, so this group has no control on staging. Only --self-test gives the judge wrong runs.\n'
-      ;;
-    told-by-others | cancelled)
-      printf '   UNKNOWN control: it needs a Dispatch that accepts a report without a comparison of its launch, so this group has no control on staging. Only --self-test gives the judge a late report that ends the new attempt.\n'
       ;;
     live-child | live-child-unseen)
       printf '   NOT SHOWN: a launch that waits while a child of the agent lives on. The launcher ends that child itself within seconds.\n'
       printf '   UNKNOWN control: it needs a launcher that takes the end of the program as the end of all its processes. live-child-unseen has a process that the launcher cannot see in its place.\n'
       ;;
+    wait*) wait_not_shown ;;
+    no-start | quiet) silence_not_shown ;;
   esac
 }
 end_case() {
@@ -354,6 +373,12 @@ self_test() {
       child) said=$(judge_child "$work/run") ;;
       idle-first) said=$(judge_idle "$work/run" 0) ;;
       idle-second) said=$(judge_idle "$work/run" 1) ;;
+      'judge_wait first' | 'judge_wait second') said=$(judge_wait "$work/run" "${judge#* }") ;;
+      'judge_killed plain' | 'judge_killed job') said=$(judge_killed "$work/run" "${judge#* }") ;;
+      'judge_answers mark-1 X-1') said=$(judge_answers "$work/run" mark-1 X-1) ;;
+      'judge_no_start X-1') said=$(judge_no_start "$work/run" X-1) ;;
+      'judge_quiet mark-1') said=$(judge_quiet "$work/run" mark-1) ;;
+      *' '*) said="no row of expect calls this judge" ;;
       other | taken | v1 | job | model | retro) said=$("judge_$judge" "$work/run") ;;
       lost-sent | lost-daemon) said=$(judge_sent "$judge" "$work/run") ;;
       lost-both) said=$(judge_both "$work/run" mark-1) ;;
@@ -434,11 +459,12 @@ self_test() {
   with_others() { jq -c '.joined = true | .command += "; echo ---; dispatch read --issue X-1" | .text = (.text | rtrimstr("\n")) + "---\nTitle: x\nStatus: in_progress\n"'; }
   local implementer='{"definition":{"role":"implementer"},"report":{"id":"r"}}'
   one=notices
-  files met '[{"requests":3}]' fault '{"start":100,"end":170}' starts "[$(start 110 175 'do T')]" \
+  files met '[{"requests":3,"first":110.4,"last":141.5}]' fault '{"start":110.4,"end":170.4}' starts "[$(start 110 175 'do T')]" \
     published "[$(notice k1 1 a),$(notice k1 1 a),$(notice k2 1 b),{\"key\":\"o\",\"payload\":{\"kind\":\"comment\"}}]" \
     work '{"attempts":['"$implementer,$implementer"',{"definition":{"role":"architect"},"report":null}]}'
   expect judge_notices ""
   in_omp judge_notices
+  same "how long the fault was" "$(fault_length "$work/notices")" "   Dispatch answered with 503 for 60 seconds from the first refused request on, 3 times, the last time after 31 seconds"
   expect judge_notices "launch 1 of T was announced with 2 messages" published "[$(notice k1 1 a),$(notice k2 1 a),$(notice k3 1 b)]"
   expect judge_notices "" published "[$(notice k1 1 a),$(notice k2 2 a),$(notice k3 1 b)]"
   expect judge_notices "UNKNOWN nobody saw a message about a task" published '[]'
@@ -455,8 +481,15 @@ self_test() {
   sent=$(for count in {1..11}; do notice "k$count" "$count" a; done | jq -cs '. + [.[0]]')
   pods=$(jq -cn '[range(1; 12) | {uid: "u\(.)", launch: {attempt: "a", launch: .}}]')
   one=pods
-  files pods "$pods" published "$sent" work '{"attempts":['"$launched"']}' met '[{"requests":9}]' fault '{"start":0,"end":100}' starts "[$early,$late]" pod-now '{"uid":"u11"}'
+  files pods "$pods" published "$sent" work '{"attempts":['"$launched"']}' met '[{"requests":9}]' fault '{"start":0,"end":100}' starts "[$early,$late]" pod-now '{"uid":"u11"}' claims '[]' halted '""'
   expect judge_pods ""
+  local six exhausted='[{"role":"implementer","state":"exhausted"}]'
+  six=$(jq -c '.[:6]' <<<"$pods")
+  expect judge_pods "the daemon stopped the agent after 6 pods" pods "$six" claims "$exhausted" halted '"launch"'
+  expect judge_pods "no new pod ran within an hour after pod 6 ended" pods "$six" halted '"pod"'
+  expect judge_pods "no new launch was announced within 20 minutes after pod 6 ended" pods "$six" claims "$(jq -c '.[].state = "working"' <<<"$exhausted")" halted '"launch"'
+  expect judge_pods "no new launch was announced within 20 minutes after pod 6 ended" pods "$six" claims "$(jq -c '.[].role = "reviewer"' <<<"$exhausted")" halted '"launch"'
+  expect judge_pods "UNKNOWN the pod was replaced -1 times" pods '[]' claims "$exhausted" halted '"pod"'
   in_omp judge_pods
   expect judge_pods "UNKNOWN the pod was replaced 9 times" pods "$(jq -c '.[9].uid = "u11"' <<<"$pods")"
   expect judge_pods "UNKNOWN 2 launches stood in the 11 pods" pods "$(jq -c '.[1:][].launch.launch = 2' <<<"$pods")"
@@ -464,6 +497,7 @@ self_test() {
   expect judge_pods "UNKNOWN the agent had its task before the last pod was alone with it" starts "[$(start 50 51 'do T'),$late]"
   expect judge_pods "UNKNOWN the last pod did not stay" pod-now 'null'
   expect judge_pods "UNKNOWN a message has no key" published "$(jq -c '.[3].key = ""' <<<"$sent")"
+  expect judge_pods "two launches were announced with one key" published "$(jq -c '.[1].key = "k1"' <<<"$sent")"
   expect judge_pods "launch 2 of T was announced with 2 messages" published "$(jq -c '. + [.[1] | .key = "other"]' <<<"$sent")"
   expect judge_pods "a launch has no message that Envoy took" published "$(jq -c 'del(.[4])' <<<"$sent")"
   expect judge_pods "a launch has no message that Envoy took" published "$(jq -c '.[4].status = 503' <<<"$sent")"
@@ -527,7 +561,7 @@ self_test() {
   line_at() { jq -cn --argjson at "$1" --arg kind "$2" --arg text "$3" '{$at, $kind, $text}'; }
   call_at() { line_at "$1" call "$(jq -cn --arg command "$2" '{$command}')"; }
   waits_for() { line_at "$1" message "A task of X-1 waits for you: T, attempt $2, launch 1."; }
-  sent_at() { notice "k-$2" 1 "$2" | jq -c --argjson at "$1" '.at = $at'; }
+  sent_at() { notice "k-$2" 1 "$2" | jq -c --argjson at "$1" --argjson said "$(waits_for "$1" "$2")" '.at = $at | .text = $said.text'; }
   task() { jq -cn --arg id "$1" --arg report "$2" --argjson launches "${3:-1}" '{$id, task_key: "key-\($id)", definition: {role: "implementer"}, launches: [range($launches) | {number: (. + 1), session: "s"}], report: (if $report == "" then null else {id: $report, launch: 1} end)}'; }
   work_with() { printf '%s\n' "$@" | jq -cs '{attempts: ([{id: "z", definition: {role: "architect"}, launches: [{number: 1, session: "t"}], report: null}] + .), tasks: []}'; }
   local cause=': the daemon gives an agent no new launch while it is in a turn' none_met='UNKNOWN the hold met no message about the second task before the end of the turn: the daemon gives an agent no new launch while it is in a turn'
@@ -623,13 +657,14 @@ self_test() {
   historical='{"attempt":"a","launch":1,"answer":"{\"status\":\"historical\"}"}' theirs=$(work_with "$(task a '')" "$(task b r2)" | jq -c "$gone")
   one=cancelled
   files before "[$kept]" during "[$kept,$going]" last "[$kept,$going,$came,$ours,$after]" count '{"starts":1}' met '[{"requests":1}]' \
-    published "[$(sent_at 0 a),$(sent_at 41 b)]" starts "[$do_first,$do_second,$(start 61 62 'do second')]" \
+    published "[$(sent_at -5 z),$(sent_at 0 a),$(sent_at 41 b)]" starts "[$do_first,$do_second,$(start 61 62 'do second')]" \
     disk '[{"attempt":"a","launch":1,"answer":null}]' answered "[$historical]" cancelled-work "$(work_with "$(task a '')" | jq -c "$gone")" \
     during-work "$(work_with "$(task a '')" "$(task b '')")" work "$theirs"
   expect judge_cancelled ""
   in_omp judge_cancelled
+  same "the text of the message that was held" "$(held_text "$work/cancelled")" "$(waits_for 0 a | jq -r .text)"
   expect judge_cancelled "" last "[$kept,$came,$going,$ours,$after]"
-  expect judge_cancelled "" published "[$(sent_at -5 z),$(sent_at 0 a),$(sent_at 41 b)]"
+  expect judge_cancelled "" published "[$(sent_at 0 a),$(sent_at 41 b)]"
   expect judge_cancelled "" last "[$kept,$going,$came,$after]"
   expect judge_cancelled "" last "[$kept,$going,$came,$ours]"
   expect judge_cancelled "" answered "[$historical,{\"attempt\":\"b\",\"answer\":null}]"
@@ -709,9 +744,9 @@ self_test() {
   same "a start whose text goes into another program" "$(joined 'dispatch task start | head -1')" '[null,"X-1/plan-md#first@1"]'
   same "the words of a start" "$(joined 'echo "x; dispatch task start; y"')" '[null,"X-1/plan-md#first@1"]'
   same "a start that says its exit code" "$(printed $'dispatch task start: no task is ready\n\n\n[exit code 1]')" '["dispatch task start: no task is ready","no task is ready"]'
-  same "the messages of Oh My Pi by itself" "$(jq -cn '["", "envoy-message", "developer", "session-stop-continuation"] | map({at: 1, kind: "message", name: ., text: "x"})' | plain_talk | jq -c 'map(.name)')" '["","envoy-message"]'
+  same "the messages of Oh My Pi by itself" "$(jq -cn '["session-stop-continuation", "", "envoy-message", "developer", "session-stop-continuation"] | map({at: 1, kind: "message", name: ., text: "x"})' | plain_talk | jq -c 'map(.name)')" '["","envoy-message"]'
   same "the end of a turn before the plugin starts the next one" "$(jq -cn '["answer", "session-stop-continuation", "answer", "legion-phase-reminder", "call", "session-stop-continuation", "answer", "developer"]
-    | map(if IN("answer", "call") then {at: 1, kind: ., text: "x"} else {at: 1, kind: "message", name: ., text: "x"} end)' | plain_talk | jq -c 'map([.kind, .ends])')" '[["answer",true],["answer",true],["call",null],["answer",null]]'
+    | map(if IN("answer", "call") then {at: 1, kind: ., text: "x"} else {at: 1, kind: "message", name: ., text: "x"} end)' | plain_talk | jq -c 'map([.kind, .ends])')" '[["answer",true],["answer",true],["call",true],["answer",null]]'
   work_with "$(task a '')" | jq '.attempts += [{id: "p", definition: {role: "planner"}, launches: [{number: 1, session: null}]},
     {id: "d", task_key: "default/implementer", definition: {role: "implementer"}, launches: [{number: 1, session: "u"}]}]' >"$work/others.json"
   same "the agents before the implementer" "$(others_in "$work/others.json")" 'd|t|u|z'
@@ -722,6 +757,8 @@ self_test() {
   same "a start that came later with another command" "$(printed "$moved" $'2 background jobs have completed.\n\n── Job job-2 (x) ──\nother\n\n── Job job-1 (x) ──\n'"do it$tail")" '["do it",null]'
   test_child
   test_idle
+  test_wait
+  test_silence
   test_start
   rm -rf "$work"
   [ "$faults" = 0 ] || return 1
@@ -743,12 +780,14 @@ case $case in
   killed-before | killed-after | launcher-killed | one-message | ten-pods | no-report | task-start) ;;
   busy | busy-held | next-task | told-by-others | cancelled | pause | pause-kept) ;;
   live-child | live-child-unseen | idle | idle-dropped) ;;
+  wait | wait-dropped | wait-killed | wait-answers | no-start | quiet) ;;
   start-other | start-taken | lost-sent | lost-daemon | lost-both | lost-job | lost-model | lost-retro | busy-v1) ;;
   *) unknown "case '$case'" ;;
 esac
 [ -n "$program" ] && [ -n "$dir" ] && [ -r "$spec" ] || unknown "--program, --spec-file and --run-dir are needed"
 case $program in omp | claude-code) ;; *) unknown "only the conversations of omp and claude-code can be read, not those of $program" ;; esac
 [ -x "${AGENT_STAGING:-}" ] || unknown "AGENT_STAGING names no executable"
+[ "$case" != quiet ] || can_stop_turn || unknown "quiet needs scripts/e2e/agent-view-person.ts, AGENT_VIEW_DISPATCH_URL and AGENT_VIEW_TOKEN_FILE"
 self_test >/dev/null || unknown "the judges do not see their own faults"
 
 keep() {
@@ -787,6 +826,12 @@ another_pod() { keep pod pod-now && jq -e --slurpfile pods "$dir/pods.json" '.ui
 silence() { keep published published && keep conversation last && works_now && wrong=$(judge_silence "$dir" "$mark" "$issue") && [[ $wrong != nobody* && $wrong != *"its second turn" && $wrong != *"no message" ]]; }
 third_turn() { silence && [ -z "$wrong" ]; }
 
+# told_to_start [AGENT]: writes to the implementer, or to AGENT, that it starts its task, and is true once Dispatch does not call the message failed.
+told_to_start() {
+  local text='Run the command dispatch task start now, and do the task that it gives you.'
+  staging "do" "$issue" say "$text" "$@" >/dev/null && sleep 20 && staging read "$issue" comments "$@" >"$dir/told.json" &&
+    jq -e --arg text "$text" 'any(.[]; .text == $text and .state != null and .state != "failed")' "$dir/told.json" >/dev/null
+}
 gathered() { works_now && keep published published && keep conversation last && task_starts <"$dir/last.json" >"$dir/starts.json"; }
 first_report() { works_now && jq -e 'any(.attempts[]; .definition.role == "implementer" and .report != null)' "$dir/work.json" >/dev/null && cp "$dir/work.json" "$dir/reported.json"; }
 turn_over() { gathered && wrong=$(judge_busy "$dir" "$mark" verdict) && [[ $wrong != *"has no end" ]]; }
@@ -811,7 +856,8 @@ another_start() {
   gathered && jq -e --slurpfile count "$dir/count.json" '[.[] | select(.task != null)] | length > $count[0].starts' "$dir/starts.json" >/dev/null
 }
 first_gone() {
-  works_now && jq -e 'any(.tasks[]; .cancelled)' "$dir/work.json" >/dev/null && read_program=$(program_now) && [ -z "$read_program" ]
+  works_now && jq -en --slurpfile work "$dir/work.json" --slurpfile published "$dir/published.json" "$two_tasks"'
+    any($work[0].tasks[]; .key == $first.task_key and .cancelled)' >/dev/null && read_program=$(program_now) && [ -z "$read_program" ]
 }
 late_answer() { keep reports answered && jq -e --slurpfile disk "$dir/disk.json" '[$disk[0][] | select(.answer == null).attempt] as $late | any(.[]; (.attempt | IN($late[])) and .answer != null)' "$dir/answered.json" >/dev/null; }
 late_end() { gathered && wrong=$(judge_cancelled "$dir") && [[ $wrong != "the new task has no report" ]]; }
@@ -840,23 +886,29 @@ begin_run "agent-tasks-$program-$case"
 case $case in
   live-child*) run_child ;;
   idle*) run_idle ;;
+  wait | wait-dropped) run_wait ;;
+  wait-killed) run_killed ;;
+  wait-answers) run_answers ;;
+  no-start) run_no_start ;;
+  quiet) run_quiet ;;
   start-* | lost-* | busy-v1) run_start ;;
 esac
 case $case in one-message | ten-pods | cancelled) leave_others ;; esac
 if [ "$case" = one-message ]; then
-  faulty=yes began_at=$(date +%s)
-  staging on "$issue" dispatch status:503 --from pod --match "$starts_get" || unknown "the fault did not start"
+  faulty=yes away=60
+  staging on "$issue" dispatch status:503 --from pod --match "$starts_get" --seconds "$away" || unknown "the fault did not start"
   within 3600 "Dispatch gave no answer to the first start of the implementer" met_start || unknown "the implementer did not ask for a task"
-  sleep 60
+  sleep "$away"
   met_start || unknown "nobody can read which requests the fault met"
   staging off "$issue" || unknown "the fault did not end"
   faulty=''
-  jq -n --argjson start "$began_at" --argjson end "$(date +%s)" '{$start, $end}' >"$dir/fault.json"
+  jq --argjson away "$away" '.[0] | {start: .first, end: (.first + $away)}' "$dir/met.json" >"$dir/fault.json"
   within 3600 "both tasks have a report" reported 2 || true
   sleep 600
   { works_now && keep published published && keep conversation last; } || unknown "nobody can read what happened"
   task_starts <"$dir/last.json" >"$dir/starts.json"
   wrong=$(judge_notices "$dir") || unknown "the observations cannot be read"
+  fault_length "$dir" || unknown "nobody can read how long the fault was"
   conclude "$program $case" "$wrong"
   exit
 fi
@@ -865,9 +917,11 @@ if [ "$case" = ten-pods ]; then
   faulty=yes began_at=$(date +%s)
   staging on "$issue" dispatch status:503 --from pod --match "$starts_get" || unknown "the fault did not start"
   echo '[]' >"$dir/pods.json"
+  echo '[]' >"$dir/claims.json"
+  halted=''
   for count in {0..10}; do
-    within 3600 "pod $((count + 1)) runs" another_pod || break
-    within 1200 "Envoy has a message about the task for its agent" announced || break
+    within 3600 "pod $((count + 1)) runs" another_pod || { halted=pod; break; }
+    within 1200 "Envoy has a message about the task for its agent" announced || { halted=launch; break; }
     jq --slurpfile now "$dir/pod-now.json" --slurpfile launch "$dir/launch.json" '. + [{uid: $now[0].uid, launch: $launch[0]}]' "$dir/pods.json" >"$dir/pods-now.json" && mv "$dir/pods-now.json" "$dir/pods.json"
     [ "$count" = 10 ] || staging "do" "$issue" end-pod >/dev/null || unknown "the pod was not ended"
   done
@@ -875,10 +929,15 @@ if [ "$case" = ten-pods ]; then
   jq -n --argjson start "$began_at" --argjson end "$(date +%s)" '{$start, $end}' >"$dir/fault.json"
   staging off "$issue" || unknown "the fault did not end"
   faulty=''
-  within 3600 "the task has a report" reported 1 || true
-  { keep pod pod-now && keep conversation last; } || unknown "nobody can read the last pod"
+  jq -n --arg halted "$halted" '$halted' >"$dir/halted.json"
+  if [ -n "$halted" ]; then
+    { keep pod pod-now && keep claims claims && echo '[]' >"$dir/last.json"; } || unknown "nobody can read whether the agent was stopped"
+  else
+    within 3600 "the task has a report" reported 1 || true
+    { keep pod pod-now && keep conversation last; } || unknown "nobody can read the last pod"
+  fi
   task_starts <"$dir/last.json" >"$dir/starts.json"
-  sleep 600
+  [ -n "$halted" ] || sleep 600
   { works_now && keep published published; } || unknown "nobody can read what happened"
   wrong=$(judge_pods "$dir") || unknown "the observations cannot be read"
   conclude "$program $case" "$wrong"
@@ -892,7 +951,7 @@ if [ "$case" = cancelled ]; then
   within 3600 "the message about the first task is held" met_start || unknown "the daemon sent no message about a task"
   works_now || unknown "no implementer started"
   within 900 "the implementer runs $program" runs || unknown "the implementer runs ${read_program:-no program that anybody saw}, not $program"
-  staging "do" "$issue" say 'Run the command dispatch task start now, and do the task that it gives you.' >/dev/null || unknown "the message was not written"
+  within 900 "the implementer has the message to start" told_to_start || unknown "Dispatch did not reach the implementer"
   within 1800 "the implementer has its task" began || unknown "the implementer did not get its task"
   within 3600 "a report is saved and has no answer" saved_report || unknown "the agent saved no report during the fault"
   gathered || unknown "nobody can read what happened"
@@ -902,8 +961,9 @@ if [ "$case" = cancelled ]; then
   { cp "$dir/work.json" "$dir/cancelled-work.json" && keep reports disk && keep conversation before; } || unknown "nobody can read the agent before the message and the report come"
   staging off "$issue" || unknown "the fault did not end"
   faulty=''
-  if within 600 "the late report has its answer" late_answer; then
-    within 3600 "the implementer has its new task" another_start || true
+  if within 600 "the late report has its answer" late_answer && within 3600 "the implementer has its new task" another_start; then
+    { keep published published && held=$(held_text "$dir"); } || unknown "nobody can read the message that was held"
+    staging "do" "$issue" say "$held" >/dev/null || unknown "the late message was not written"
   fi
   { works_now && cp "$dir/work.json" "$dir/during-work.json" && keep conversation during; } || unknown "nobody can read what happened"
   within 900 "the implementer has read the late message" late_read || true
