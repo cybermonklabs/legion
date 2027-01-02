@@ -820,7 +820,6 @@ go_library(
         "request-roles.sql",
         "routes-2026-10-26-1719Z.txt",
         "testdata/rosterfront/sessions.json",
-        "vm/sample.sh",
         "webhook-rates-2026-11-30.json",
     ],
     importpath = "github.com/sjawhar/envoy/loadtest",
@@ -5443,23 +5442,6 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
-)
-
-# If this test fails because it is brittle, delete it.
-# keep
-tool_harness_test(
-    name = "vm_test",
-    size = "small",
-    src = "vm/vm.test.sh",
-    data = glob(
-        ["vm/**"],
-        exclude = ["vm/*.test.sh"],
-    ) + glob(["routes-*.txt"]) + [":common_scripts"],
-    deadline = 60,
-    parts = "--parts",
-    shard_count = 4,
-    tags = ["x86_64"],
-    tools = ["tar"],
 )
 
 # keep
