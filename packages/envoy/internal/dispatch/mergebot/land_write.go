@@ -134,7 +134,7 @@ type MergeLayer struct {
 // CallEndedAt is the database time at which the merge call that failed returned. CallKind is the
 // kind of a failed merge call that GitHub cannot run later and that the bot calls again after its
 // wait: not_sent where the call never reached GitHub, not_applied where GitHub answered without
-// acting on it, and empty for any other failure. A plan written before CallKind holds only Reason.
+// acting on it, and empty for any other failure. A plan with no CallKind holds only Reason.
 type MergeFailurePlan struct {
 	Heads       []string      `json:"heads,omitempty"`
 	Reason      string        `json:"reason,omitempty"`
@@ -189,18 +189,22 @@ func (a MergeAction) landingStop() string {
 	return ""
 }
 
-// leavesAtOnce holds for a stack merge that GitHub refused or failed with a layer unmerged: a layer
-// leaves the landing at once (LeftRefused), with the layers above it. That is the top where no
-// layer merged, else the first layer that did not merge (refusedLayer). A direct merge that GitHub
-// refused is called once more instead (directRefusalLimit).
-func (a MergeAction) leavesAtOnce() bool {
-	return len(a.Layers) > 1 && a.landingStop() != ""
+func layerMerged(l MergeLayer) bool { return l.ObservedMerged || l.Commit != "" }
+
+func (a MergeAction) everyLayerMerged() bool {
+	return len(a.Layers) > 0 && !slices.ContainsFunc(a.Layers, func(l MergeLayer) bool { return !layerMerged(l) })
 }
 
-// directRefusal holds for a direct merge call, of one pull request, that GitHub refused. The bot
-// waits, as after a failed call, and calls it once more (directRefusalLimit).
+func (a MergeAction) stackMerge() bool {
+	return len(a.Layers) > 1 || a.StackCall || a.Request != ""
+}
+
+func (a MergeAction) leavesAtOnce() bool {
+	return a.stackMerge() && a.landingStop() != ""
+}
+
 func (a MergeAction) directRefusal() bool {
-	return len(a.Layers) == 1 && a.RefusedKind == RefusedByGitHub
+	return !a.stackMerge() && a.RefusedKind == RefusedByGitHub
 }
 
 func (a MergeAction) refusedByGitHub() bool {
@@ -263,8 +267,6 @@ type LandStore interface {
 	// RecordLandingDeparture records each departure from a landing in one transaction, so a
 	// member and the stack layers above it leave together or not at all.
 	RecordLandingDeparture(context.Context, ...StagingLeft) error
-	// LandingDepartures is, by number, the head of each member that left staging's landing, also
-	// after the landing fails.
 	LandingDepartures(ctx context.Context, repo string, staging uuid.UUID) (map[int]string, error)
 	BindLandingTargetChecks(ctx context.Context, staging Staging, push int, checks map[int][]GroupTargetCheck, first bool) (bool, error)
 }

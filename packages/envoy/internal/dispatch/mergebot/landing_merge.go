@@ -194,7 +194,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	}
 	commit, err := l.writes.SquashMerge(send, l.s.Repo, top.Number, top.Head, message, workflows)
 	if err != nil {
-		return l.mergeFailed(ctx, unit, id, mainAt, err)
+		return l.mergeFailed(ctx, unit, id, mainAt, err, false)
 	}
 	if err := l.store.RecordDirectMerge(ctx, id, commit); err != nil {
 		return false, "", err
@@ -322,7 +322,7 @@ func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64,
 		var notSent *MergeNotSent
 		var notApplied *MergeNotApplied
 		if errors.As(err, &refusal) || errors.As(err, &notSent) || errors.As(err, &notApplied) {
-			return l.mergeFailed(ctx, unit, id, mainAt, err)
+			return l.mergeFailed(ctx, unit, id, mainAt, err, true)
 		}
 	}
 	if err != nil {
@@ -340,7 +340,7 @@ func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64,
 		case state == unitStopped:
 			return false, "", nil
 		case state == unitOpen && !answered:
-			return l.mergeFailed(ctx, unit, id, mainAt, err)
+			return l.mergeFailed(ctx, unit, id, mainAt, err, true)
 		}
 		return false, "", l.failFrom(ctx, fmt.Sprintf("the stack merge of #%d has no recorded request", top.Number), err)
 	}
@@ -373,14 +373,13 @@ func (l *landing) leaveRefused(ctx context.Context, refused []MergeAction) error
 }
 
 func refusedLayer(layers []MergeLayer) int {
-	merged := func(layer MergeLayer) bool { return layer.ObservedMerged || layer.Commit != "" }
-	if !slices.ContainsFunc(layers, merged) {
+	if !slices.ContainsFunc(layers, layerMerged) {
 		return len(layers) - 1
 	}
-	return slices.IndexFunc(layers, func(layer MergeLayer) bool { return !merged(layer) })
+	return slices.IndexFunc(layers, func(layer MergeLayer) bool { return !layerMerged(layer) })
 }
 
-func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, mainAt string, err error) (bool, string, error) {
+func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, mainAt string, err error, stack bool) (bool, string, error) {
 	ctx, cancel := unitContext(ctx)
 	defer cancel()
 	var refusal *MergeRefusal
@@ -426,18 +425,36 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 		}
 		log("dispatch: merge bot: "+reason+"; the unit is called again after its wait",
 			"repo", l.s.Repo, "staging", l.s.ID, "number", unit[len(unit)-1].Number, "reason", detail)
-		return false, "", l.revoke(ctx, id, reason, call, nil)
+		if err := l.revoke(ctx, id, reason, call, nil); err != nil {
+			return false, "", err
+		}
+		_, since, sinceCommit, sinceErr := l.landedSince(ctx, unit, id, mainAt)
+		if sinceErr != nil || since != unitLanded {
+			return false, "", sinceErr
+		}
+		return true, sinceCommit, nil
 	}
 	if recordErr := l.store.RefuseMerge(ctx, id, RefusedByGitHub, refusal.Reason); recordErr != nil {
 		return false, "", recordErr
 	}
+	if stack {
+		if markErr := l.store.MarkStackCall(ctx, id); markErr != nil {
+			return false, "", markErr
+		}
+	}
 	if revokeErr := l.revokeAfter(ctx, id, "GitHub refused the merge: "+refusal.Reason, nil); revokeErr != nil {
 		return false, "", revokeErr
 	}
-	if merges, readErr = l.store.Merges(ctx, l.s.Repo, l.s.ID); readErr != nil {
-		return false, "", readErr
+	merges, since, sinceCommit, sinceErr := l.landedSince(ctx, unit, id, mainAt)
+	switch {
+	case sinceErr != nil:
+		return false, "", sinceErr
+	case since == unitLanded:
+		return true, sinceCommit, nil
+	case since == unitStopped:
+		return false, "", nil
 	}
-	if len(unit) == 1 {
+	if !stack {
 		if refusals, last := directRefusals(merges, unit); refusals >= directRefusalLimit {
 			return false, "", memberLeft(l.leaveNotReady(ctx, unit[0], unit[0].Head, refusedTwice(last), nil))
 		}
@@ -454,12 +471,17 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 	return false, "", errMembersLeft
 }
 
-// directRefusalLimit is how many times GitHub may refuse a unit's direct merge call. The bot calls
-// a refused direct merge once more after its wait; after the second refusal the member leaves as
-// not ready (LeftNotReady). A stack merge that GitHub refuses or fails leaves at once (LeftRefused).
+func (l *landing) landedSince(ctx context.Context, unit []Member, id int64, mainAt string) ([]MergeAction, unitState, string, error) {
+	merges, err := l.store.Merges(ctx, l.s.Repo, l.s.ID)
+	if err != nil || !slices.ContainsFunc(merges, func(a MergeAction) bool { return a.ID == id && a.everyLayerMerged() }) {
+		return merges, unitOpen, "", err
+	}
+	state, commit, _, err := l.landed(ctx, merges, unit, mainAt)
+	return merges, state, commit, err
+}
+
 const directRefusalLimit = 2
 
-// directRefusals counts the direct merge calls of unit that GitHub refused, and answers the last.
 func directRefusals(merges []MergeAction, unit []Member) (int, MergeAction) {
 	var last MergeAction
 	refusals := 0
@@ -472,8 +494,6 @@ func directRefusals(merges []MergeAction, unit []Member) (int, MergeAction) {
 	return refusals, last
 }
 
-// refusalEnded is when GitHub's refusal of a direct merge returned: the recorded end of the call,
-// else the refusal's record, else the failure post, else the merge's intent.
 func refusalEnded(a MergeAction) time.Time {
 	switch {
 	case a.FailurePlan.CallEndedAt != nil:
@@ -486,8 +506,6 @@ func refusalEnded(a MergeAction) time.Time {
 	return a.IntendedAt
 }
 
-// refusedTwice is the Test of the departure of a pull request whose direct merge GitHub refused
-// twice: the number, and GitHub's reason of the last refusal.
 func refusedTwice(last MergeAction) string {
 	return fmt.Sprintf("GitHub refused the merge of #%d twice: %s", last.top().Number, last.Refused)
 }
@@ -520,7 +538,7 @@ func (l *landing) revoke(ctx context.Context, id int64, reason, call string, cau
 		return errors.Join(cause, err)
 	}
 	if len(unmerged) > 0 {
-		if _, err := l.b.failUnmerged(ctx, l.store, l.reads, l.writes, l.s.Repo, a.ID, layers, reason, call, sentByThisPass); err != nil {
+		if _, _, err := l.b.failUnmerged(ctx, l.store, l.reads, l.writes, l.s.Repo, a.ID, layers, reason, call, sentByThisPass); err != nil {
 			return errors.Join(cause, err)
 		}
 	}
