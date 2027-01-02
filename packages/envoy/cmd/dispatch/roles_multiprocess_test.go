@@ -512,6 +512,9 @@ var workerAloneWork = []workerAloneRow{
 		`select count(*) filter (where done_at > started_at) > 0 and bool_and(done_at is not null) from key_fills`)},
 	{job: jobSessionTuples, wait: 5 * time.Second, seed: (*workerAloneRig).seedSessionTuples, check: workerAloneSQL(
 		`select not exists (select from session_tuple_marks)`)},
+	{job: jobItemClaimMarks, seed: (*workerAloneRig).seedItemClaimMarks, check: workerAloneSQL(`select
+		exists (select from pull_request_heads where repo = 'acme/alone' and number = 41 and item_claims_unread is false)
+		and not exists (select from pull_request_item_claim_marks where repo = 'acme/alone' and number = 41)`)},
 	{job: jobMeaningVectorsFill, seed: (*workerAloneRig).seedMeaningVectorsFill, check: workerAloneSQL(`select done from meaning_vectors_fill`)},
 	{job: jobMeaningVectorIndexBuild, unitTests: []string{
 		"TestMeaningVectorIndexPassBuildsAfterPartitionListFailure",
