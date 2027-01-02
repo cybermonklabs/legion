@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -105,8 +106,8 @@ func newCredentialDispatch(t *testing.T, whoami map[string]any) *credentialDispa
 			_ = json.NewEncoder(w).Encode(d.whoami)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
 			_ = json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []any{}))
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v2/projects/") && strings.HasSuffix(r.URL.Path, "/legion/daemon"):
-			_, _ = io.WriteString(w, "null")
+		case r.Method == http.MethodGet && path.Dir(r.URL.Path) == "/api/v2/projects":
+			_ = json.NewEncoder(w).Encode(map[string]any{"key": path.Base(r.URL.Path)})
 		default:
 			_, _ = io.WriteString(w, "{}")
 		}
@@ -339,7 +340,7 @@ func TestTheDaemonsClientStatesItsContractOnEveryRequest(t *testing.T) {
 			t.Errorf("%s %s states %s %q, want the daemon's contract %s", request.method, request.target, dispatch.DaemonContractHeader, got, want)
 		}
 	}
-	for _, request := range []string{"GET /api/v2/me", "GET /api/v2/projects/EXAMPLE/legion/daemon", "GET /api/v2/artifacts/doc-1/versions/2?include=blocks", "GET /api/v2/artifacts/doc-1", "POST /api/v2/issues/EXAMPLE-1/comments"} {
+	for _, request := range []string{"GET /api/v2/me", "GET /api/v2/projects/EXAMPLE", "GET /api/v2/artifacts/doc-1/versions/2?include=blocks", "GET /api/v2/artifacts/doc-1", "POST /api/v2/issues/EXAMPLE-1/comments"} {
 		if !sent[request] {
 			t.Errorf("Dispatch received no %s; it received %v", request, slices.Sorted(maps.Keys(sent)))
 		}
@@ -363,7 +364,7 @@ func TestTheDaemonDeclaresItsContractAgainEachPeriod(t *testing.T) {
 	for i, request := range requests {
 		wantRequest := "GET /api/v2/me"
 		if i == 1 {
-			wantRequest = "GET /api/v2/projects/EXAMPLE/legion/daemon"
+			wantRequest = "GET /api/v2/projects/EXAMPLE"
 		}
 		if request.method+" "+request.target != wantRequest {
 			t.Errorf("Dispatch request %d was %s %s, want %s", i, request.method, request.target, wantRequest)

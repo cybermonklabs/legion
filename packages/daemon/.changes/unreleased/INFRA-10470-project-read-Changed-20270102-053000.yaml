@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The daemon learns at each boot whether it may read its project from `GET /api/v2/projects/{key}`, in
+  place of `GET /api/v2/projects/{key}/legion/daemon`. An answer that does not name the project, also
+  an empty one, stops the boot. It needs a Dispatch that serves `GET /api/v2/projects/{key}`.
+time: 2027-01-02T05:30:00Z
+custom:
+  Issue: INFRA-10470

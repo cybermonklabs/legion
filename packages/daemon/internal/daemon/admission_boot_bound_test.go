@@ -144,7 +144,7 @@ func TestBootRefusesAProjectTheBrokerPersonCannotRead(t *testing.T) {
 			key := project + "-1"
 			w.Header().Set("Content-Type", "application/json")
 			switch {
-			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/projects/"+project+"/legion/daemon":
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/projects/"+project:
 				caller, minted := sharedScratchBroker().presented(r)
 				if !minted || caller.Person != scratchBrokerOperator {
 					t.Error("project read did not carry the daemon's broker credential")
@@ -197,9 +197,16 @@ func TestBootChecksDispatchProjectResponseBeforeListingIssues(t *testing.T) {
 		omitInError  string
 	}{
 		{name: "HTML", body: "<html>Proxy page</html>", contentType: "text/html", wantError: "decode Dispatch GET"},
-		{name: "another project", body: `{"project":"OTHER"}`, wantError: "setting names", omitInError: "OTHER"},
+		{name: "another project", body: `{"key":"OTHER"}`, wantError: "does not name this project", omitInError: "OTHER"},
+		{name: "null", body: "null", wantError: "does not name this project"},
+		{name: "an object without a key", body: "{}", wantError: "does not name this project"},
 		{name: "matching project", matchProject: true},
-		{name: "two outages then no setting", body: "null", unavailable: 2},
+		{name: "two outages then the project", matchProject: true, unavailable: 2},
+		{
+			name: "a Dispatch without the address", status: http.StatusNotFound,
+			body:      `{"code":"NO_ROUTE","error":"no route for GET /api/v2/projects/EXAMPLE"}`,
+			wantError: "check read access to Dispatch project", omitInError: "BROKER_EXCHANGE_ACCOUNTS",
+		},
 		{
 			name: "outage then project not found", unavailable: 1, status: http.StatusNotFound,
 			body: `{"code":"PROJECT_NOT_FOUND","error":"project not found"}`, wantError: "BROKER_EXCHANGE_ACCOUNTS",
@@ -211,7 +218,7 @@ func TestBootChecksDispatchProjectResponseBeforeListingIssues(t *testing.T) {
 			cfg := workflowConfigOn(t, workflowNATS(t), func(t *testing.T, project string) string {
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					switch {
-					case r.Method == http.MethodGet && r.URL.Path == "/api/v2/projects/"+project+"/legion/daemon":
+					case r.Method == http.MethodGet && r.URL.Path == "/api/v2/projects/"+project:
 						w.Header().Set("Content-Type", "application/json")
 						if projectReads.Add(1) <= tc.unavailable {
 							w.WriteHeader(http.StatusServiceUnavailable)
@@ -223,7 +230,7 @@ func TestBootChecksDispatchProjectResponseBeforeListingIssues(t *testing.T) {
 						}
 						body := tc.body
 						if tc.matchProject {
-							body = fmt.Sprintf(`{"project":%q,"state_url":"https://daemon.example.test"}`, project)
+							body = fmt.Sprintf(`{"key":%q,"name":"Example"}`, project)
 						}
 						if tc.status != 0 {
 							w.WriteHeader(tc.status)
@@ -251,9 +258,9 @@ func TestBootChecksDispatchProjectResponseBeforeListingIssues(t *testing.T) {
 					t.Fatalf("boot returned %v, want a project read failure containing %q", err, tc.wantError)
 				}
 				if tc.omitInError != "" && strings.Contains(err.Error(), tc.omitInError) {
-					t.Errorf("boot error contains the returned project key: %v", err)
+					t.Errorf("boot error contains %q: %v", tc.omitInError, err)
 				}
-				if tc.status == http.StatusNotFound &&
+				if tc.wantError == "BROKER_EXCHANGE_ACCOUNTS" &&
 					(!strings.Contains(err.Error(), cfg.Project) || !strings.Contains(err.Error(), scratchBrokerOperator)) {
 					t.Fatalf("boot returned %v, want a refusal naming %s and %s", err, cfg.Project, scratchBrokerOperator)
 				}
