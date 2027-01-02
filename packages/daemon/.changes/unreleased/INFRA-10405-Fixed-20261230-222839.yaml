@@ -1,8 +1,11 @@
 kind: Fixed
 body: |-
   A question that the architect opens or hands back to a person no longer starts a wait on that person, whether the daemon reads it live or at boot. Only a wait the architect declares with declare_wait defers its start. The daemon still records the question, its replies and its close. An approval request that the architect hands back still starts the daemon's wait.
-  The answer that a current declared wait owns reaches the architect once, as the saved task of that wait. It answers no other wait of the root. A wait the root recorded before this change on the same question ends without a resume of its own.
-  A person's answer to a question that an earlier session of the architect's claim asked, with no wait declared on it, reaches the architect once, if the answer came after a later session took the claim.
+  When the item a wait is on leaves the person, the wait moves only to the design gate's approval request, never to a question.
+  A wait on a question that the daemon recorded before this change ends at the first pass after the upgrade. Its resume task lists the questions still with the person and tells the architect to declare, with declare_wait, the wait it still needs.
+  The answer that a current declared wait owns reaches the architect once, as the saved task of that wait. It answers no other wait of the root.
+  A person's answer to a question that an earlier session of the architect's claim asked reaches the architect once, if the answer came after a later session took the claim and no declared wait took that answer. An answer to a later revision of the question than the one a wait was declared on counts as such an answer. So does a person's reply that hands the question back to the agent. This holds after a second replacement of the architect's session too.
+  Such a task that a stop of the architect ends before the architect takes it is queued again once the stop is lifted.
   The resume task tells the architect that a question it hands back starts no wait by itself, and names declare_wait.
 time: 2026-12-30T22:28:39Z
 custom:
