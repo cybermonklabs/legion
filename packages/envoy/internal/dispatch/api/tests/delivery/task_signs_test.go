@@ -186,7 +186,7 @@ func TestIssueTaskSignsPullRequests(t *testing.T) {
 	}{
 		{"use the growing repository for every fit", []string{"from sized s join models m using (repo, repository_id)", "from sized s join models m on m.repo = 'sample/growing'"}, 1, true},
 		{"omit file counts", []string{" * h.file_counts[3]", "", " * f.changed_files", "", " * d.changed_files", ""}, 0, false},
-		{"sign a merged pull request", []string{"h.number = w.number and h.state = 'open'", "h.number = w.number"}, 2, true},
+		{"sign a merged pull request", []string{") h on h.state = 'open'", ") h on true"}, 2, true},
 		{"accept counts without the observed pair", []string{
 			"where (h.file_counts_head_sha, h.file_counts_base_ref) = (h.head_sha, h.base_ref)", "where true",
 		}, 12, true},
