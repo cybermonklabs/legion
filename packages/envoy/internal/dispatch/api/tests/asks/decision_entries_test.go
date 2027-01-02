@@ -938,6 +938,82 @@ func TestADecisionsReadingsComeInTheOrderTheyWereMadeEachWithItsTime(t *testing.
 	}
 }
 
+func TestAReadingsTextAndTreeHoldOnlyItsOwnWords(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	apitest.CreateReferenceAPIProject(t, handler, "CORE")
+	issue := apitest.CreateSpecIssue(t, handler, "CORE", "A spec.\n")
+	const (
+		fridayWords = "The agent reads it as **Friday**.\n\nIt ships that day."
+		mondayWords = "The agent reads it as *Monday* in the quote."
+	)
+	apitest.AgentUploadAs(t, handler, issue.Key, "choices.md",
+		"::::decision{#d1}\nWe ship on Friday.\n\n:::reading{#g1}\n"+fridayWords+"\n:::\n::::\n\n"+
+			"> ::::decision{#d2}\n> We ship on Monday.\n>\n> :::reading{#g2}\n> "+mondayWords+"\n> :::\n> ::::\n", nil)
+	choices := apitest.ReadDecisionDocument(t, database, issue.Key, "choices-md")
+	for _, want := range []struct {
+		decision, words string
+		tree            []string
+	}{
+		{"d1", fridayWords, []string{"paragraph: The agent reads it as <strong>Friday</strong>.", "paragraph: It ships that day."}},
+		{"d2", mondayWords, []string{"paragraph: The agent reads it as <emphasis>Monday</emphasis> in the quote."}},
+	} {
+		node := refs.BlockNodeKind + ":" + choices.Address(want.decision)
+		for _, target := range []string{"/api/v1/issues/" + issue.Key + "/decisions", "/api/v2/issues/" + issue.Key + "/decisions?include=entries"} {
+			for _, trees := range []bool{false, true} {
+				answer := apitest.DecodeBody[struct {
+					Entries []nodes.DecisionEntryForTest `json:"entries"`
+				}](t, apitest.TreesRequest(t, handler, target, trees))
+				what := fmt.Sprintf("GET %s (trees=%t) answers the reading of %s", target, trees, want.decision)
+				entry := testserver.RequireEntry(t, answer.Entries, what, node)
+				if len(entry.Readings) != 1 || entry.Readings[0].Text == nil {
+					t.Fatalf("%s as %s, want one reading with its text", what, apitest.AsJSON(t, entry.Readings))
+				}
+				reading := entry.Readings[0]
+				if *reading.Text != want.words {
+					t.Errorf("%s with the text %q, want only its own words %q", what, *reading.Text, want.words)
+				}
+				switch {
+				case !trees && len(reading.TextTree) != 0:
+					t.Errorf("%s with the text_tree %s, want none for a caller that sent no Dispatch-Trees", what, reading.TextTree)
+				case trees && len(reading.TextTree) == 0:
+					t.Errorf("%s with no text_tree, want the tree of its own words", what)
+				case trees:
+					if got := readingTreeBlocks(t, json.RawMessage(reading.TextTree)); !slices.Equal(got, want.tree) {
+						t.Errorf("%s with a text_tree whose blocks read %q, want %q: its own words with their marks, and no fence", what, got, want.tree)
+					}
+				}
+			}
+		}
+	}
+}
+
+func readingTreeBlocks(t *testing.T, tree json.RawMessage) []string {
+	t.Helper()
+	var root apitest.SnippetNode
+	if err := json.Unmarshal(tree, &root); err != nil {
+		t.Fatalf("decode the text_tree %s: %v", tree, err)
+	}
+	blocks := make([]string, 0, len(root.Content))
+	for _, block := range root.Content {
+		var written strings.Builder
+		var walk func(node apitest.SnippetNode)
+		walk = func(node apitest.SnippetNode) {
+			words := node.Text
+			for _, mark := range node.Marks {
+				words = "<" + mark.Type + ">" + words + "</" + mark.Type + ">"
+			}
+			written.WriteString(words)
+			for _, child := range node.Content {
+				walk(child)
+			}
+		}
+		walk(block)
+		blocks = append(blocks, block.Type+": "+written.String())
+	}
+	return blocks
+}
+
 func withAskReading(t *testing.T, markdown, blockID, readingID, words string) string {
 	t.Helper()
 	at := strings.Index(markdown, "ask{#"+blockID+" ")
