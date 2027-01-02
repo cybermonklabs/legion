@@ -2,6 +2,8 @@
 
 package graph
 
+import "github.com/sjawhar/envoy/internal/dispatch/refs"
+
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
@@ -26,7 +28,7 @@ type MarkdownRoundTripResponseForTest = MarkdownRoundTripResponse
 
 type PersonNodeForTest = PersonNode
 
-const PersonNodeTitleRunesForTest = personNodeTitleRunes
+const PersonNodeTitleRunesForTest = refs.TitleRunesForTest
 
 type PersonNodesForTest = PersonNodes
 

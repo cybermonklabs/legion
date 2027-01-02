@@ -8,6 +8,7 @@ const (
 	answer410 deletedDocumentAnswer = iota + 1
 	answerLive
 	answerListed
+	answerNodeDeleted
 )
 
 var deletedDocumentAnswers = map[string]deletedDocumentAnswer{

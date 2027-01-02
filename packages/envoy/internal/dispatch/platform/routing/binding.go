@@ -159,8 +159,8 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 // Recovery answers the repeat of a write that was committed and whose answer was lost. A binding without
 // one has such a repeat refused, since the server knows only that the write stands.
 //
-// WithholdsStoredSuccess gets the stored body before AuthorizeStoredSuccess does, and says whether it names something
-// that the caller cannot read now. Where it does, the server answers that the write stands and gives no part of that body, and the
+// WithholdsStoredSuccess gets the stored body before AuthorizeStoredSuccess does, and after it where the policy states
+// KeptJudged. It says whether the body names something that the caller cannot read now. Where it does, the server answers that the write stands and gives no part of that body, and the
 // write does not run again. An error refuses the request: one of package api or of the store, since any other, a ready
 // *Problem too, is answered as a 500. The server keeps no 4xx answer of an operation with this hook under the key,
 // since a refusal can name the same thing, so a repeat of a refused write runs again.

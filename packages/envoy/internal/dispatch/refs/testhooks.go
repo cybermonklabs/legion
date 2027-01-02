@@ -20,6 +20,9 @@ import (
 // once for a process, so a test sets it for a child process.
 const GateKeepsKindsEnvForTest = "DISPATCH_TEST_GATE_KEEPS_KINDS"
 
+// TitleRunesForTest is how many characters of its first line the title of a node holds.
+const TitleRunesForTest = excerptRunes
+
 func init() {
 	named := strings.Fields(os.Getenv(GateKeepsKindsEnvForTest))
 	if len(named) == 0 {

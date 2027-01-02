@@ -66,6 +66,7 @@ go_library(
         "named_people_payload.go",
         "node_state.go",
         "opening_pull_request.go",
+        "operation_callers.go",
         "owner.go",
         "p0_scope.go",
         "parent_status_reopen_authority.go",
