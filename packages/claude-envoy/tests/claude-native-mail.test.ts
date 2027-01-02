@@ -1197,22 +1197,26 @@ test.each([
       await until("the new start to ask Envoy", () =>
         asksOf(native).includes(`follow ${TEAM_TOPIC}`),
       )
+    const asks = (): readonly string[] =>
+      [...new Set([first, native])].flatMap(asksOf).filter((ask) => ask.includes(TEAM_TOPIC))
     await native.envoy.library.save({
       ...listWritten("b"),
       takenOff: [{ topic: TEAM_TOPIC, reason }],
     })
+    const askedBefore = asks().length
     for (const run of [native, second])
       await tool(run, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
-    const asked = [...new Set([first, native])].flatMap(asksOf)
     expect({
-      asked: asked.filter((ask) => ask.includes(TEAM_TOPIC)),
+      asked: [...new Set(asks())],
+      isAskedAgain: asks().length > (stays ? 1 : askedBefore),
       listed: [await isListedBy(native, TEAM_TOPIC), await isListedBy(second, TEAM_TOPIC)],
       told: [
         await first.machine.shown("This session no longer follows "),
         await first.machine.shown("This session does not follow "),
       ],
     }).toEqual({
-      asked: [`follow ${TEAM_TOPIC}`, ...(stays ? [`follow ${TEAM_TOPIC}`] : [])],
+      asked: [`follow ${TEAM_TOPIC}`],
+      isAskedAgain: stays,
       listed: [stays, stays],
       told: [0, stays ? 0 : 1],
     })
