@@ -171,7 +171,7 @@ jobs:
       tested_sha: ${{ inputs.tested_sha || github.sha }}
       labels: >-
         //packages/daemon/internal/daemon:daemon_automatic_upgrade_authority_test
-        //packages/daemon/internal/runtime/sandbox:sandbox_test_shard_1
+        //packages/daemon/internal/runtime/sandbox:sandbox_automatic_upgrade_eviction_test
       evidence: go-cases
       request_id: ${{ format('automatic-upgrade-{0}-{1}', github.run_id, github.run_attempt) }}
 
@@ -185,7 +185,7 @@ jobs:
       KIND_ARTIFACT: automatic-upgrade-kind-${{ github.run_id }}-${{ github.run_attempt }}
       WORKER_IMAGE: ${{ needs.worker.outputs.image }}
       DAEMON_LABEL: //packages/daemon/internal/daemon:daemon_automatic_upgrade_authority_test
-      EVICTION_LABEL: //packages/daemon/internal/runtime/sandbox:sandbox_test_shard_1
+      EVICTION_LABEL: //packages/daemon/internal/runtime/sandbox:sandbox_automatic_upgrade_eviction_test
     steps:
       - name: Require this attempt’s jobs
         env:

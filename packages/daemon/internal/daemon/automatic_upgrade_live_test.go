@@ -433,6 +433,7 @@ func (r *upgradeRun) boot(s *upgradeStep, image string) {
 }
 
 func (r *upgradeRun) startTask(s *upgradeStep) {
+	defer r.noteFailedStart(s)
 	read := s.await(20*time.Minute, "the implementer's first turn and its two commits", func() (bool, string) {
 		turns := r.model.since(0, "implementer")
 		for _, req := range turns {
@@ -479,6 +480,60 @@ func (r *upgradeRun) startTask(s *upgradeStep) {
 	s.note("Dispatch task %s attempt %s launch %d binding %s runs in pod %s (%s), process %d started %s, session %s, with question %s open",
 		r.taskRef.Task, r.taskRef.Attempt, r.taskRef.Launch, r.taskRef.Binding, r.pod1.Name, r.pod1.UID,
 		r.process1.PID, r.process1.Started, r.session, r.ask)
+}
+
+func (r *upgradeRun) noteFailedStart(s *upgradeStep) {
+	if !r.t.Failed() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.t.Context(), 10*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, r.d.base+"/healthz", nil)
+	if err == nil {
+		response, err := r.d.client.Do(request)
+		if err == nil {
+			_ = response.Body.Close()
+			s.note("startup daemon health: HTTP %d", response.StatusCode)
+		} else {
+			s.note("startup daemon health unavailable: %T", err)
+		}
+	}
+	var issuePhase, status string
+	var handedOver, slotted, claimed bool
+	err = r.st.Pool().QueryRow(ctx, `select phase, dispatch_status, handed_over,
+		exists(select from slots where issue = $1), exists(select from claims where token = $2)
+		from issues where key = $1`, r.issue, string(r.implementer)).Scan(&issuePhase, &status, &handedOver, &slotted, &claimed)
+	if err == nil {
+		s.note("startup daemon record: phase=%s status=%s handed-over=%t slot=%t claim=%t", issuePhase, status, handedOver, slotted, claimed)
+	} else {
+		s.note("startup daemon record unavailable: %T", err)
+	}
+	view, err := r.tasks.WorkflowSnapshot(ctx, r.issue)
+	if err == nil {
+		s.note("startup Dispatch workflow: %d attempts", len(view.Attempts))
+		for _, attempt := range view.Attempts {
+			if attempt.Current && attempt.Definition.Role == upgradeTaskName {
+				s.note("startup Dispatch implementer: started=%t launches=%d", attempt.StartedAt != nil, len(attempt.Launches))
+			}
+		}
+	} else {
+		s.note("startup Dispatch workflow unavailable: %T", err)
+	}
+	pods, err := r.kube.CoreV1().Pods(roleProfileNamespace).List(ctx, metav1.ListOptions{LabelSelector: "legion.dev/project"})
+	if err != nil {
+		s.note("startup workload Pods unavailable: %T", err)
+		return
+	}
+	s.note("startup workload Pods: %d", len(pods.Items))
+	for _, pod := range pods.Items {
+		s.note("startup workload Pod: issue=%t phase=%s", pod.Labels["legion.dev/issue"] == r.issue, pod.Status.Phase)
+		for _, condition := range pod.Status.Conditions {
+			if condition.Type == corev1.PodScheduled && condition.Status == corev1.ConditionFalse {
+				s.note("startup workload Pod scheduling: reason=%s insufficient-cpu=%t insufficient-memory=%t",
+					condition.Reason, strings.Contains(condition.Message, "Insufficient cpu"), strings.Contains(condition.Message, "Insufficient memory"))
+			}
+		}
+	}
 }
 
 func (r *upgradeRun) awaitControllerMinute(s *upgradeStep) {

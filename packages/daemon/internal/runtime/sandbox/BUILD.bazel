@@ -442,6 +442,20 @@ go_test(
 
 # keep
 go_test_part(
+    name = "sandbox_automatic_upgrade_eviction_test",
+    of = "sandbox_test",
+    args = [
+        "-test.run",
+        anchored(["TestADueReplacementEvictsItsPodByUIDBeforeItSuspendsTheSandbox"]),
+    ],
+    data = [],
+    deadline = 60,
+    env = {},
+    services = [],
+)
+
+# keep
+go_test_part(
     name = "sandbox_postgres_test",
     of = "sandbox_test",
     args = [

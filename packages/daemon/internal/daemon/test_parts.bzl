@@ -577,10 +577,11 @@ def daemon_test_parts(daemon_test_env):
             "-test.run",
             anchored(_AUTOMATIC_UPGRADE),
         ],
+        data = [],
         deadline = 60,
+        env = {"LEGION_TEST_BUILD_BAZEL": "1"},
         images = [],
         services = ["postgres"],
-        shared = True,
         tags = ["x86_64"],
         tools = ["jj"],
     )
