@@ -51,13 +51,37 @@ var proxyIssueTitles = map[int]string{823: "VAULT-1: tanager draft"}
 var proxyPullBranches = map[int]string{818: "vault-1-gharial", 819: "hub-1-quince"}
 
 const (
-	proxyUnreadPull  = 820
-	proxyTransferred = 821
+	proxyUnreadPull    = 820
+	proxyTransferred   = 821
+	proxyTransferredTo = 825
 )
 
 var proxyIssuesAlone = []int{809, 824, 825}
 
-var proxyRenamed = map[string]string{"acme/old-web": "acme/web", "acme/old-vault": "acme/vault"}
+var (
+	proxyRenamed = map[string]string{"acme/old-web": "7001", "acme/old-vault": "7002"}
+	proxyNamed   = map[string]string{"7001": "acme/web", "7002": "acme/vault"}
+)
+
+func proxyRedirects(mux http.Handler, answer func(w http.ResponseWriter, status int, body string)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		pieces := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/"), "/", 4)
+		if id := pieces[1]; pieces[0] == "repositories" && len(pieces) == 2 {
+			answer(w, http.StatusOK, fmt.Sprintf(`{"id":%s,"full_name":%q}`, id, proxyNamed[id]))
+			return
+		}
+		if pieces[0] == "repositories" {
+			r.URL.Path = "/repos/" + proxyNamed[pieces[1]] + "/" + strings.Join(pieces[2:], "/")
+		} else if id, renamed := proxyRenamed[strings.Join(pieces[1:min(3, len(pieces))], "/")]; renamed && pieces[3] != "installation" {
+			to := *r.URL
+			to.Path = "/repositories/" + id + "/" + strings.Replace(pieces[3], strconv.Itoa(proxyTransferred), strconv.Itoa(proxyTransferredTo), 1)
+			w.Header().Set("Location", githubtest.URL(r, to.RequestURI()))
+			answer(w, http.StatusMovedPermanently, `{"message":"Moved Permanently"}`)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}
+}
 
 func proxyGitHub(t *testing.T) (*auth.AppConfig, string) {
 	t.Helper()
@@ -69,12 +93,6 @@ func proxyGitHub(t *testing.T) (*auth.AppConfig, string) {
 	numbered := func(w http.ResponseWriter, r *http.Request) {
 		number, _ := strconv.Atoi(r.PathValue("number"))
 		repository := r.PathValue("owner") + "/" + r.PathValue("repo")
-		if now, renamed := proxyRenamed[repository]; renamed {
-			repository = now
-			if number == proxyTransferred {
-				number = 825
-			}
-		}
 		title, ok := proxyTitles[number]
 		asPull := strings.Contains(r.URL.Path, "/pulls/")
 		if asPull && number == proxyUnreadPull {
@@ -128,7 +146,7 @@ func proxyGitHub(t *testing.T) (*auth.AppConfig, string) {
 		answer(w, http.StatusOK, fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"check_suite_id":1,"event":"push","path":"%s.yaml"}]}`, r.URL.Query().Get("head_sha")))
 	})
 	_, key := githubtest.Key(t)
-	return &auth.AppConfig{ID: 4242, Slug: "test-app", ClientID: "Iv1.test", PEM: key}, githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	return &auth.AppConfig{ID: 4242, Slug: "test-app", ClientID: "Iv1.test", PEM: key}, githubtest.Server(t, githubtest.Spec{Handle: proxyRedirects(mux, answer)})
 }
 
 func proxyExec(t *testing.T, database *store.Store, what, statement string, args ...any) {

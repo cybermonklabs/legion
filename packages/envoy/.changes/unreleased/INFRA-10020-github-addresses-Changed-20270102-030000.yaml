@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The GitHub proxy judges a read that GitHub redirects, such as one under a repository's old name or an issue's old number, by the address that answered, whatever that address answered.
+  A forward-merge read of a repository that only projects hidden from the caller name answers as for a repository without the GitHub App, and asks neither GitHub nor the conflict worker.
+time: 2027-01-02T03:00:00Z
+custom:
+  Issue: INFRA-10020
