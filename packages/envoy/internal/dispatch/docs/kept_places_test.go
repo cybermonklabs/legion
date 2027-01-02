@@ -287,6 +287,7 @@ func TestAMarkOverTwoBlocksGoesBackOnAllItsWordsOrOnNone(t *testing.T) {
 		{name: "the words of one block are gone, and the other is written again", texts: [2]string{"Nothing of it.", "The pot sings. Yes."}},
 		{name: "the words of one block stand twice", texts: [2]string{"The dog barks. The dog barks.", "The pot sings. Yes."}},
 		{name: "the blocks change places", texts: [2]string{"So. The dog barks.", "The pot sings. Yes."}, turned: true},
+		{name: "the blocks change places, and one of them keeps its mark", texts: [2]string{"So. The dog barks.", "+ Yes."}, turned: true, want: whole[1:]},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -304,7 +305,11 @@ func TestAMarkOverTwoBlocksGoesBackOnAllItsWordsOrOnNone(t *testing.T) {
 			for index, text := range test.texts {
 				if text != "" {
 					block := *before.Children[index]
-					block.Children = []*pmdoc.Node{{Type: "text", Text: text}}
+					more, kept := strings.CutPrefix(text, "+")
+					if !kept {
+						block.Children = nil
+					}
+					block.Children = append(slices.Clone(block.Children), &pmdoc.Node{Type: "text", Text: more})
 					after.Children[index] = &block
 				}
 			}
