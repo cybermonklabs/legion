@@ -82,6 +82,7 @@ func TestComposedWorkflowsLive(t *testing.T) {
 }
 
 func composedViews(t *testing.T) {
+	t.Log("workflow views: fixture entered")
 	const work, review, delegated = "parser", "inspect-parser", "parser-workflow"
 	const check = "parser-production"
 	github := new(swapPullGitHub)
@@ -117,6 +118,7 @@ Check the actual parser output.
 	f.admitWithApprovedSpec(f.home, parent)
 	f.admitPlannedChild(f.home, child)
 	first := r.startSelected(work, claim.RoleImplementer, false)
+	t.Log("workflow views: original child worker started")
 
 	type browserRequest struct {
 		phase  string
@@ -201,7 +203,7 @@ Check the actual parser output.
 	view := r.requireDecision(pass, "pass", 0)
 	r.requireReturnCount(view, work, 1)
 	landed := f.landDeliveryPull(r.listener, "protected-containing-merge", pull, true)
-	composedHTTP(t, f.home, "views-parser-deployment.json", http.MethodPost, "/api/v1/deploys",
+	composedHTTP(t, f.home, "views-parser-deployment.json", http.MethodPost, "/api/v2/deploys",
 		map[string]string{"repo": landed.Repository, "program": "parser", "commit": landed.Merge}, http.StatusCreated)
 	close := f.readClose("pending-parser-production", child.Key)
 	if close.State != "open" || !slices.ContainsFunc(close.Blockers, func(blocker composedCloseBlocker) bool {
@@ -212,6 +214,7 @@ Check the actual parser output.
 	if slot := f.workflow("parent-after-child-work", parent.Key).slot(t, delegated); slot.Attempt != "" {
 		t.Fatalf("the parent executed a second copy of the child's work: %+v", slot)
 	}
+	t.Log("workflow views: pending production check observed")
 	completeStage <- composedViewStarts(t, r, parent.Key, "complete", first.start, reviewer.start, retry.start, secondReview.start)
 	select {
 	case err := <-done:
