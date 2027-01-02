@@ -301,14 +301,18 @@ type TaskPlanHolder struct {
 	Recorded        bool
 }
 
+// ReadTaskPlanHolder answers who holds the planning task of issue, or an empty TaskPlanHolder where issue has no such task. It reads as the
+// tables' owner, so its caller decides what of the answer a request may learn.
 func ReadTaskPlanHolder(ctx context.Context, q store.Queryer, issue string) (TaskPlanHolder, error) {
 	var held TaskPlanHolder
-	err := q.QueryRow(ctx, `select coalesce(a.id::text, ''), coalesce(a.task->>'team_issue', s.issue_key),
-		coalesce(a.team_project, ''), coalesce(a.team_run::text, ''), coalesce(a.task->>'team_plan_attempt', ''),
-		(s.closed_at is null and not s.cancelled and a.id is not null and a.task->'revoked_by_fold' is distinct from 'true'::jsonb)
-		from workflow_task_slots s left join workflow_task_attempts a on a.issue_key = s.issue_key and a.id = s.attempt
-		where s.issue_key = $1 and s.task_key = $2`, issue, workflowstore.PlanningTaskKey).
-		Scan(&held.Attempt, &held.TeamIssue, &held.TeamProject, &held.TeamRun, &held.TeamPlanAttempt, &held.Current)
+	err := store.AsOwnerIn(ctx, q, store.OwnerReadsPlanHolder, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `select coalesce(a.id::text, ''), coalesce(a.task->>'team_issue', s.issue_key),
+			coalesce(a.team_project, ''), coalesce(a.team_run::text, ''), coalesce(a.task->>'team_plan_attempt', ''),
+			(s.closed_at is null and not s.cancelled and a.id is not null and a.task->'revoked_by_fold' is distinct from 'true'::jsonb)
+			from workflow_task_slots s left join workflow_task_attempts a on a.issue_key = s.issue_key and a.id = s.attempt
+			where s.issue_key = $1 and s.task_key = $2`, issue, workflowstore.PlanningTaskKey).
+			Scan(&held.Attempt, &held.TeamIssue, &held.TeamProject, &held.TeamRun, &held.TeamPlanAttempt, &held.Current)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TaskPlanHolder{}, nil
 	}

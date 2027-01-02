@@ -21,6 +21,12 @@ const OwnerJudgesSpecForm ownerrule.Rule = "judge a document's form by the whole
 // OwnerFiltersIssueKeys distinguishes hidden keys from nonexistent keys without returning hidden content.
 const OwnerFiltersIssueKeys ownerrule.Rule = "withhold the issue keys a caller cannot see"
 
+// OwnerReadsPlanHolder reads who holds the planning task of one issue: the attempt, and the issue, project and run of its team. A request asks
+// it of the issue that it writes about, and twice of an issue that its caller may not see: a plan that drops a task asks it of each issue that
+// waits on the task, to find where the notice goes, and a result asks it of its check's issue, to decide whether to read pull requests at GitHub.
+// No answer and no refusal holds what it read there.
+const OwnerReadsPlanHolder ownerrule.Rule = "read who holds an issue's planning task"
+
 // OwnerPlacesIssueRanks preserves global implicit adjacency and tied-rank rewrites; named targets remain caller-authorized.
 const OwnerPlacesIssueRanks ownerrule.Rule = "place issue ranks in the global order"
 
