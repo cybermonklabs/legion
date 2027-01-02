@@ -118,6 +118,24 @@ test.each([
   expect(await report(running)).toEqual({ checked: 1, offContract: [], unanswered: [] });
 });
 
+test.each([
+  ["CORE-12", "Lease handover"],
+  ["CORE-40", "Readable sync log"],
+])("the check-in reminders read for %s gives no reminder, and no check-in", async (key, title) => {
+  const running = documentPanelFake();
+  const read = await call(
+    running,
+    "GET",
+    `/api/v2/issues/${key}?include=check_in_reminders&exclude=artifacts`
+  );
+
+  expect(read.status).toBe(200);
+  expect(read.body).toMatchObject({ check_in_reminders: [], key, title });
+  expect(read.body).not.toHaveProperty("artifacts");
+  expect(read.body).not.toHaveProperty("check_in");
+  expect(await report(running)).toEqual({ checked: 1, offContract: [], unanswered: [] });
+});
+
 test("the issue check-in read leaves unsupported forms in the fake report", async () => {
   const { running } = shell();
   const path = `/api/v2/issues/CORE-12${CHECK_IN_QUERY}&unsupported_check_in_probe=1`;
@@ -129,7 +147,7 @@ test("the issue check-in read leaves unsupported forms in the fake report", asyn
 
   const unsupportedPaths = [
     "/api/v2/issues/CORE-12?include=check_in",
-    "/api/v2/issues/CORE-12?include=check_in_reminders&exclude=artifacts",
+    "/api/v2/issues/CORE-12?include=check_in_reminders",
     `/api/v2/issues/CORE-12${CHECK_IN_QUERY}&include=check_in`,
     `/api/v2/issues/CORE-40${CHECK_IN_QUERY}`,
   ];

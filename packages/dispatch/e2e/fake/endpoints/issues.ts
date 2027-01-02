@@ -263,11 +263,18 @@ const issueRead: Endpoint = {
 const issueCheckIn: Endpoint = getEndpoint(
   "/api/v2/issues/{key}",
   (world, ask) => {
-    if (singleQuery(ask, "include") !== "check_in" || singleQuery(ask, "exclude") !== "artifacts") {
-      throw new UnmodelledQuery("expected include=check_in and exclude=artifacts");
+    const include = singleQuery(ask, "include");
+    if (
+      (include !== "check_in" && include !== "check_in_reminders") ||
+      singleQuery(ask, "exclude") !== "artifacts"
+    ) {
+      throw new UnmodelledQuery(
+        "expected include=check_in or include=check_in_reminders, and exclude=artifacts"
+      );
     }
     const issue = heldIssue(world, named(issueCheckIn, ask).key);
-    return { ...patchAnswer(world, issue, stateOf(world, issue)), check_in: null };
+    const part = include === "check_in" ? { check_in: null } : { check_in_reminders: [] };
+    return { ...patchAnswer(world, issue, stateOf(world, issue)), ...part };
   },
   ["include", "exclude"]
 );
