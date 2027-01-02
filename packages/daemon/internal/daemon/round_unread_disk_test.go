@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"errors"
 	"testing"
 	"time"
 
@@ -12,8 +11,6 @@ import (
 )
 
 const roundSweeps = 3
-
-var errRoundRead = errors.New("Kubernetes did not return the pod's state")
 
 func (r *podUpdateRig) answerRound(drift string, answering ...claim.Role) {
 	r.t.Helper()

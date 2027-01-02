@@ -1,12 +1,10 @@
 package daemon
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"maps"
@@ -790,132 +788,5 @@ func (s *controllerSandboxShim) connect() error {
 	s.conn = conn
 	s.mu.Unlock()
 	defer conn.Close()
-	writer := shimwire.NewWriter(conn)
-	lines := bufio.NewReader(conn)
-	if err := writer.WriteFrame(shimwire.Hello2{BootToken: s.bootToken}); err != nil {
-		return fmt.Errorf("send the hello: %w", err)
-	}
-	if err := conn.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
-		return err
-	}
-	for {
-		line, err := lines.ReadBytes('\n')
-		if err != nil {
-			return fmt.Errorf("the stream closed before its hello_ack: %w", err)
-		}
-		if frame, err := shimwire.Decode(line); err == nil && frame.FrameType() == shimwire.TypeHelloAck {
-			break
-		}
-	}
-	if err := conn.SetReadDeadline(time.Time{}); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	s.acks++
-	first := !s.registered
-	s.mu.Unlock()
-	if first {
-		if err := s.register(); err != nil {
-			return err
-		}
-	}
-	for {
-		line, err := lines.ReadBytes('\n')
-		if err != nil {
-			return err
-		}
-		frame, err := shimwire.Decode(line)
-		if err != nil {
-			continue
-		}
-		if err := s.answer(writer, frame); err != nil {
-			return err
-		}
-	}
-}
-
-func (s *controllerSandboxShim) register() error {
-	if _, err := s.pods.pool.Exec(context.Background(),
-		`insert into omp_session_files (path, mtime_ms) values ($1, $2)
-		 on conflict (path) do update set mtime_ms = excluded.mtime_ms`,
-		controllerSandboxSessionFile, time.Now().UnixMilli()); err != nil {
-		return fmt.Errorf("write the session's row: %w", err)
-	}
-	var registration api.ControllerRegisterResponse
-	var status int
-	var err error
-	asked, ended := false, false
-	if !testwait.Holds(time.Minute, 200*time.Millisecond, func() bool {
-		if ended = asked && s.isEnded(); ended {
-			return true
-		}
-		asked = true
-		status, err = s.post("/legion/v1/claims/register", claim.RegisterRequest{
-			BootToken: s.bootToken, SessionID: controllerSandboxSession, OmpSessionFile: controllerSandboxSessionFile,
-			AgentID: controllerSandboxSession, PluginContract: api.DaemonAPIVersion(),
-		}, &registration)
-		return err == nil && status == http.StatusOK
-	}) {
-		return fmt.Errorf("register generation %d: %d %v", s.generation, status, err)
-	}
-	if ended {
-		return fmt.Errorf("register generation %d: the shim has ended: %d %v", s.generation, status, err)
-	}
-	status, err = s.post("/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: registration.ClaimToken, SessionID: controllerSandboxSession, Secret: registration.Secret, Generation: s.generation,
-	}, nil)
-	if err != nil || status != http.StatusNoContent {
-		return fmt.Errorf("report generation %d ready: %d %v", s.generation, status, err)
-	}
-	s.mu.Lock()
-	s.registered = true
-	s.mu.Unlock()
-	return nil
-}
-
-func (s *controllerSandboxShim) post(path string, body, answer any) (int, error) {
-	encoded, err := json.Marshal(body)
-	if err != nil {
-		return 0, err
-	}
-	response, err := s.client.Post(s.pods.daemonURL+path, "application/json", strings.NewReader(string(encoded)))
-	if err != nil {
-		return 0, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode >= 300 {
-		refusal, _ := io.ReadAll(io.LimitReader(response.Body, 1<<16))
-		return response.StatusCode, fmt.Errorf("%s answered %d %s", path, response.StatusCode, strings.TrimSpace(string(refusal)))
-	}
-	if answer == nil {
-		return response.StatusCode, nil
-	}
-	return response.StatusCode, json.NewDecoder(response.Body).Decode(answer)
-}
-
-func (s *controllerSandboxShim) answer(writer *shimwire.Writer, frame shimwire.Frame) error {
-	switch f := frame.(type) {
-	case shimwire.NegotiateProtocol:
-		return writer.WriteFrame(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
-	case shimwire.GetState:
-		streaming := false
-		data, err := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
-		if err != nil {
-			return err
-		}
-		return writer.WriteFrame(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
-	case shimwire.Prompt:
-		for _, reply := range []shimwire.Frame{
-			shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true},
-			shimwire.AgentStart{}, shimwire.AgentEnd{},
-			shimwire.PromptResult{ID: f.ID, AgentInvoked: true},
-		} {
-			if err := writer.WriteFrame(reply); err != nil {
-				return err
-			}
-		}
-	case shimwire.Shutdown:
-		return s.pods.die(s.generation)
-	}
-	return nil
+	return errors.New("the stand-in of an agent is not ported to the orders of the launcher")
 }

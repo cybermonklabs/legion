@@ -19,7 +19,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -50,8 +49,6 @@ type stepRecordsRig struct {
 	claims           map[claim.Token]*stepClaimant
 	sessions         atomic.Uint64
 	reviews          int
-	waits            chan claim.Token
-	held             atomic.Pointer[heldAnswer]
 	waited           bool
 	logTo            io.Writer
 	logs             *syncBuffer
@@ -61,7 +58,6 @@ type stepRecordsRig struct {
 	heldOutbox       outboxHold
 	apply            func(context.Context, string, string, intake.Fact) (intake.Result, error)
 	resumeHold       atomic.Pointer[func(ctx context.Context) error]
-	confirmations    taskConfirmations
 	clock            supervise.Clock
 	environ          []string
 	tune             func(*overrides)
@@ -73,42 +69,6 @@ func (r *stepRecordsRig) stepWait() time.Duration {
 		return stepRecordsWait
 	}
 	return testwait.Bounded(r.t, r.waitBound, testwait.Margin())
-}
-
-type taskConfirmations struct {
-	mu      sync.Mutex
-	applied map[confirmedDelivery]int
-	failed  map[confirmedDelivery]error
-}
-
-type confirmedDelivery struct {
-	token    claim.Token
-	delivery string
-}
-
-func (c *taskConfirmations) add(token claim.Token, delivery string, err error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.applied == nil {
-		c.applied, c.failed = map[confirmedDelivery]int{}, map[confirmedDelivery]error{}
-	}
-	key := confirmedDelivery{token: token, delivery: delivery}
-	c.applied[key]++
-	c.failed[key] = err
-}
-
-func (c *taskConfirmations) read(token claim.Token, delivery string) (int, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	key := confirmedDelivery{token: token, delivery: delivery}
-	return c.applied[key], c.failed[key]
-}
-
-type heldAnswer struct {
-	token   claim.Token
-	model   string
-	reached chan struct{}
-	release chan struct{}
 }
 
 type walkIssue struct {
@@ -235,25 +195,11 @@ func (r *stepRecordsRig) boot() {
 	o.environ = r.environ
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
-	o.streamWaitBegan = func(token claim.Token) {
-		select {
-		case r.waits <- token:
-		default:
-		}
-	}
-	o.beforeDecision = func(token claim.Token, ev supervise.Event) {
-		held := r.held.Load()
-		if answered, ok := ev.(supervise.StreamAnswered); ok && held != nil && token == held.token && answered.Model == held.model {
-			close(held.reached)
-			<-held.release
-		}
-	}
 	o.totalsRead = func(agents []claim.Token, reads workflow.FactReads) {
 		if hook := r.readHook.Load(); hook != nil {
 			(*hook)(agents, reads)
 		}
 	}
-	o.taskConfirmedApplied = r.confirmations.add
 	o.totalsClock = r.readClock
 	if r.clock != nil {
 		o.clock = r.clock
@@ -359,7 +305,6 @@ func (r *stepRecordsRig) reboot() {
 	r.t.Helper()
 	for _, c := range r.claims {
 		if !c.exited.Load() && r.letGo(c.token) {
-			c.closeConn()
 			c.exited.Store(true)
 		}
 	}
@@ -924,18 +869,6 @@ type stepOwner struct {
 	agent, session, model string
 }
 
-func withOwners(t *testing.T, want []stepWant, owners ...*stepOwner) []stepWant {
-	t.Helper()
-	if len(owners) != len(want) {
-		t.Fatalf("%d owners for %d records, want one for each, owners[i] want[i]'s", len(owners), len(want))
-	}
-	owned := slices.Clone(want)
-	for i := range owned {
-		owned[i].owner = owners[i]
-	}
-	return owned
-}
-
 func stepsHold(read stepRecordsRead, want []stepWant) error {
 	return taskStepsHold(read, "default", want)
 }
@@ -966,46 +899,16 @@ func taskStepsHold(read stepRecordsRead, task string, want []stepWant) error {
 }
 
 type stepClaimant struct {
-	r              *stepRecordsRig
-	token          claim.Token
-	issue          string
-	tree           string
-	role           claim.Role
-	session        string
-	secret         string
-	bootToken      string
-	prompts        chan shimwire.Prompt
-	mu             sync.Mutex
-	model          string
-	sh             *shim
-	dedupe         *shimwire.Dedupe
-	order          sync.Mutex
-	open           []string
-	inTurn         bool
-	busyTurn       bool
-	busied         int
-	startMark      int
-	alone          []string
-	aloneTurns     aloneTurnQueue
-	setModel       string
-	counts         map[string]uint64
-	outsideForm    uint64
-	overflowed     bool
-	read           uint64
-	holdReads      atomic.Bool
-	holdNextRead   atomic.Pointer[chan shimwire.ModelTotalsResult]
-	totalsRequests atomic.Uint64
-	harnessExits   atomic.Bool
-	finalSent      bool
-	hold           atomic.Bool
-	held           chan struct{}
-	cut            atomic.Pointer[shim]
-	walksSteps     atomic.Bool
-	turnsAtArrival atomic.Bool
-	begun          map[string]int
-	exited         atomic.Bool
-
-	holdArchitectPrompt func(shimwire.Prompt) bool
+	r          *stepRecordsRig
+	token      claim.Token
+	issue      string
+	tree       string
+	role       claim.Role
+	session    string
+	model      string
+	bootToken  string
+	generation uint64
+	exited     atomic.Bool
 }
 
 func (r *stepRecordsRig) worker(role claim.Role) *stepClaimant {
@@ -1019,481 +922,54 @@ func (r *stepRecordsRig) workerOf(issue string, role claim.Role) *stepClaimant {
 	if c, ok := r.claims[token]; ok {
 		return c
 	}
-	return r.launched(token, issue, role, false)
-}
-
-func (r *stepRecordsRig) workerInATurn(role claim.Role) *stepClaimant {
-	r.t.Helper()
-	token := r.tokenOf(r.key, role)
-	if _, ok := r.claims[token]; ok {
-		r.t.Fatalf("%s is registered already, so its agent cannot be in a turn of its own as it says ready", token)
-	}
-	return r.launched(token, r.key, role, true)
-}
-
-func (r *stepRecordsRig) launched(token claim.Token, issue string, role claim.Role, busyTurn bool) *stepClaimant {
-	t := r.t
-	t.Helper()
 	r.awaitLaunch(token)
-	launch := lastLaunch(t, r.rt, token)
-	r.built.mu.Lock()
-	address := r.built.address
-	r.built.mu.Unlock()
+	launch := lastLaunch(r.t, r.rt, token)
 	model := launch.Model
 	if model == "" {
 		model = stepRecordsModel
 	}
 	c := &stepClaimant{r: r, token: token, issue: issue, tree: launch.Tree, role: role, session: r.newSession(string(role)), model: model,
-		setModel: model, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8), busyTurn: busyTurn}
-	c.secret = c.register(launch.BootToken)
-	sh, d := c.sh, r.d
-	sh.serve(func() { c.serve(sh, d) })
-	c.ready(launch.Generation)
+		bootToken: launch.BootToken, generation: launch.Generation}
 	r.claims[token] = c
+	c.reconnect()
 	return c
 }
 
 func (c *stepClaimant) reconnect() {
-	c.r.built.mu.Lock()
-	address := c.r.built.address
-	c.r.built.mu.Unlock()
-	sh, err := ackedHello(c.r.t, address, countingHello(c.bootToken))
-	if err != nil {
-		c.r.t.Fatal(c.refusedHello(err))
-	}
-	c.mu.Lock()
-	c.sh = sh
-	c.mu.Unlock()
-	d := c.r.d
-	sh.serve(func() { c.serve(sh, d) })
+	c.r.t.Helper()
+	c.r.d.answers(c.token, c.generation, c.session)
 }
 
 func (c *stepClaimant) attach(launch runtime.SpawnSpec) {
 	c.r.t.Helper()
-	session := c.session
-	if launch.ResumeSessionFile != sessionFile(session) {
-		session = c.r.newSession(string(c.role))
+	if launch.ResumeSession != c.session {
+		c.session = c.r.newSession(string(c.role))
 	}
-	c.attachLaunch(launch, session, nil)
-}
-
-func (c *stepClaimant) attachLaunch(launch runtime.SpawnSpec, session string, registered *string) {
-	t := c.r.t
-	t.Helper()
-	c.r.built.mu.Lock()
-	address := c.r.built.address
-	c.r.built.mu.Unlock()
-	c.closeConn()
-	sh := dialCountingShim(t, address, launch.BootToken)
-	var secret string
-	if registered != nil {
-		secret = *registered
-	} else {
-		secret, _ = c.registerSession(launch.BootToken, session, false)
-	}
-	c.mu.Lock()
-	c.session = session
-	c.sh, c.dedupe, c.bootToken, c.secret, c.open, c.inTurn = sh, nil, launch.BootToken, secret, nil, false
-	c.counts, c.outsideForm, c.overflowed, c.read = nil, 0, false, 0
-	c.mu.Unlock()
+	c.bootToken, c.generation = launch.BootToken, launch.Generation
 	c.exited.Store(false)
-	d := c.r.d
-	sh.serve(func() { c.serve(sh, d) })
-	c.ready(launch.Generation)
+	c.reconnect()
 }
 
-func (c *stepClaimant) refusedHello(last error) string {
+func (c *stepClaimant) relaunched() {
 	c.r.t.Helper()
-	held := c.r.d.claim(c.token)
-	launch := "this boot made no launch of it under another boot token, so the daemon's log says why it refused the pane's (worker-stream: rejected hello)"
-	for _, call := range slices.Backward(c.r.rt.Calls()) {
-		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == c.token {
-			if call.Spec.BootToken != c.bootToken {
-				launch = fmt.Sprintf("this boot launched it again (%s at generation %d) under a boot token of its own, so the pane's is one the daemon no longer knows",
-					call.Method, call.Spec.Generation)
-			}
-			break
-		}
-	}
-	return fmt.Sprintf("the daemon at contract %d acknowledged no hello of %s's pane, whose claim records plugin contract %d: the daemon holds the claim %s at generation %d, and %s; the pane holds boot token %s, and the shim's last refusal was %v",
-		api.DaemonAPIVersion(), c.token, held.PluginContract, held.State, held.Generation, launch, c.bootToken, last)
+	c.attach(lastLaunch(c.r.t, c.r.rt, c.token))
 }
 
-func (c *stepClaimant) serve(sh *shim, d *daemon) {
-	c.mu.Lock()
-	dedupe := c.dedupeLocked()
-	c.mu.Unlock()
-	written := func(frame shimwire.Frame, err error) {
-		if err != nil && !d.stopped.Load() && c.cut.Load() != sh {
-			c.r.t.Errorf("send %s for %s: %v", frame.FrameType(), c.token, err)
-		}
-	}
-	reply := func(frame shimwire.Frame) { written(frame, c.write(sh, dedupe, frame)) }
-	reader := sh.lines
-	for {
-		line, err := reader.ReadBytes('\n')
-		if err != nil {
-			return
-		}
-		frame, err := shimwire.Decode(line)
-		if err != nil {
-			continue
-		}
-		switch f := frame.(type) {
-		case shimwire.NegotiateProtocol:
-			reply(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
-		case shimwire.GetState:
-			c.mu.Lock()
-			streaming := len(c.open) > 0 || c.aloneTurns.streaming() || c.busyTurn
-			c.mu.Unlock()
-			data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
-			reply(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
-			if c.hold.CompareAndSwap(true, false) {
-				c.holdSocket(sh)
-				return
-			}
-		case shimwire.ModelTotals:
-			c.totalsRequests.Add(1)
-			if held := c.holdNextRead.Swap(nil); held != nil {
-				*held <- c.readTotals(f.ID)
-				continue
-			}
-			if c.harnessExits.Load() {
-				reply(shimwire.ModelTotalsResult{ID: f.ID, Error: shimwire.ModelTotalsExited})
-				c.mu.Lock()
-				send := !c.finalSent
-				c.finalSent = true
-				var final shimwire.ModelTotalsFinal
-				if send {
-					c.read++
-					final.Totals = c.totalsLocked()
-				}
-				c.mu.Unlock()
-				if send {
-					reply(final)
-				}
-				continue
-			}
-			if !c.holdReads.Load() {
-				reply(c.readTotals(f.ID))
-			}
-		case shimwire.Prompt:
-			c.order.Lock()
-			forward, replies := dedupe.DaemonFrame(f)
-			for _, replay := range replies {
-				written(replay, sh.writer.WriteFrame(replay))
-			}
-			c.order.Unlock()
-			if !forward {
-				continue
-			}
-			c.mu.Lock()
-			busy := c.busyTurn
-			if busy {
-				c.busied++
-			}
-			c.mu.Unlock()
-			if busy {
-				reply(busyAnswer(f))
-				continue
-			}
-			reply(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
-			if c.workAlone(sh, d, reply, f) {
-				continue
-			}
-			c.mu.Lock()
-			c.open = append(c.open, f.ID)
-			begin := c.turnsAtArrival.Load() && !c.inTurn && f.DeliveryID != ""
-			if begin {
-				if c.begun == nil {
-					c.begun = map[string]int{}
-				}
-				c.begun[f.ID], _ = c.r.confirmations.read(c.token, f.DeliveryID)
-				c.inTurn = true
-			}
-			c.mu.Unlock()
-			if begin {
-				sh.serving.Add(1)
-				go func() {
-					defer sh.serving.Done()
-					if !sh.ending() {
-						c.beginAtArrival(f)
-					}
-				}()
-			}
-			select {
-			case c.prompts <- f:
-			case <-sh.stopping:
-				return
-			}
-		}
-	}
-}
-
-func (c *stepClaimant) workAlone(sh *shim, d *daemon, reply func(shimwire.Frame), prompt shimwire.Prompt) bool {
-	if c.role != claim.RoleArchitect || c.holdArchitectPrompt != nil && c.holdArchitectPrompt(prompt) {
-		return false
-	}
-	if _, step := taskStepOf(prompt); step && c.walksSteps.Load() {
-		return false
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.inTurn {
-		return false
-	}
-	c.alone = append(c.alone, prompt.DeliveryID)
-	c.aloneTurns.queue(sh, &c.mu, func(beforeEnd func()) {
-		c.turnAlone(sh, d, reply, prompt, beforeEnd)
-	})
-	return true
-}
-
-func (c *stepClaimant) turnAlone(sh *shim, d *daemon, reply func(shimwire.Frame), prompt shimwire.Prompt, beforeEnd func()) {
-	mark := c.r.logs.Len()
-	reply(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
-	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return c.startLoggedSince(mark) || c.cutShort(sh, d) }) {
-		c.r.t.Errorf("the daemon logged no start of %s's turn on delivery %s within %s of its agent_start", c.token, prompt.DeliveryID, stepRecordsWait)
-	}
-	c.reportActivity(d, sh, claim.BackgroundWork{})
-	beforeEnd()
-	reply(shimwire.AgentEnd{})
-	reply(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
-}
-
-func (c *stepClaimant) startLoggedSince(mark int) bool {
-	for line := range strings.Lines(c.r.logs.String()[mark:]) {
-		var entry struct{ Msg, Claim string }
-		if strings.Contains(line, turnStartedLine()) && json.Unmarshal([]byte(line), &entry) == nil &&
-			entry.Msg == turnStartedLine() && entry.Claim == string(c.token) {
-			return true
-		}
-	}
-	return false
-}
-
-func (c *stepClaimant) reportActivity(d *daemon, sh *shim, background claim.BackgroundWork) {
-	c.mu.Lock()
-	secret := c.secret
-	c.mu.Unlock()
-	if err := d.reportActivity(c.token, c.session, secret, background); err != nil && !c.cutShort(sh, d) {
-		c.r.t.Errorf("%v", err)
-	}
-}
-
-func (c *stepClaimant) cutShort(sh *shim, d *daemon) bool {
-	return sh.ending() || d.stopped.Load() || c.cut.Load() == sh
-}
-
-func (c *stepClaimant) workedAlone() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return len(c.alone)
-}
-
-func (c *stepClaimant) awaitAlone(n int) {
+func (c *stepClaimant) startTurn() {
 	c.r.t.Helper()
-	var worked []string
-	var unapplied string
-	var open bool
-	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool {
-		c.mu.Lock()
-		worked, open = slices.Clone(c.alone), c.aloneTurns.open() != nil
-		c.mu.Unlock()
-		unapplied = ""
-		for _, delivery := range worked {
-			if applied, _ := c.r.confirmations.read(c.token, delivery); applied == 0 {
-				unapplied = delivery
-				return false
-			}
-		}
-		return len(worked) >= n && !open
-	}) {
-		c.r.t.Fatalf("%s took %d tasks to work alone within %s, want %d, the daemon applied the fact of each but %q, and a turn of its own is still open: %t",
-			c.token, len(worked), stepRecordsWait, n, unapplied, open)
-	}
-	for _, delivery := range worked {
-		if _, err := c.r.confirmations.read(c.token, delivery); err != nil {
-			c.r.t.Fatalf("the fact that %s took delivery %s failed: %v", c.token, delivery, err)
-		}
-	}
-}
-
-func (c *stepClaimant) send(frame shimwire.Frame) {
-	_, starts := frame.(shimwire.AgentStart)
-	_, ends := frame.(shimwire.AgentEnd)
-	c.mu.Lock()
-	for last := c.aloneTurns.open(); starts && last != nil; last = c.aloneTurns.open() {
-		c.mu.Unlock()
-		select {
-		case <-last:
-		case <-testwait.Context(c.r.t).Done():
-			return
-		}
-		c.mu.Lock()
-	}
-	if starts {
-		c.startMark = c.r.logs.Len()
-		if c.inTurn {
-			c.startMark = -1
-		}
-	}
-	c.inTurn = c.inTurn || starts
-	sh, dedupe := c.sh, c.dedupeLocked()
-	c.mu.Unlock()
-	if err := c.write(sh, dedupe, frame); err != nil {
-		c.r.t.Errorf("send %s for %s: %v", frame.FrameType(), c.token, err)
-	}
-	if ends {
-		c.mu.Lock()
-		c.inTurn = false
-		c.mu.Unlock()
-	}
-}
-
-func (c *stepClaimant) dedupeLocked() *shimwire.Dedupe {
-	if c.dedupe == nil {
-		c.dedupe = &shimwire.Dedupe{}
-	}
-	return c.dedupe
-}
-
-func (c *stepClaimant) write(sh *shim, dedupe *shimwire.Dedupe, frame shimwire.Frame) error {
-	c.order.Lock()
-	defer c.order.Unlock()
-	owed := dedupe.AgentFrame(frame)
-	if err := sh.writer.WriteFrame(frame); err != nil {
-		return err
-	}
-	for _, f := range owed {
-		if err := sh.writer.WriteFrame(f); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (c *stepClaimant) take() shimwire.Prompt {
-	c.r.t.Helper()
-	prompt := c.receive()
-	c.answer()
-	c.startTurn(prompt)
-	return prompt
-}
-
-func (c *stepClaimant) takeQuietly() shimwire.Prompt {
-	c.r.t.Helper()
-	prompt := c.receive()
-	c.startTurn(prompt)
-	return prompt
-}
-
-func (c *stepClaimant) startTurn(prompt shimwire.Prompt) {
-	c.r.t.Helper()
-	before, _ := c.r.confirmations.read(c.token, prompt.DeliveryID)
-	c.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
-	c.awaitTurn(prompt, before)
-}
-
-func (c *stepClaimant) awaitTurn(prompt shimwire.Prompt, before int) {
-	c.r.t.Helper()
+	c.r.d.tells(c.token, supervise.StreamTurnStart{Claim: c.token, Generation: c.generation})
 	c.waitState(supervise.StateWorking)
-	var applied int
-	var err error
-	bound := c.r.stepWait()
-	if !testwait.Holds(bound, 20*time.Millisecond, func() bool {
-		applied, err = c.r.confirmations.read(c.token, prompt.DeliveryID)
-		return applied > before || c.tookTaskLaunch(prompt.DeliveryID)
-	}) {
-		c.r.t.Fatalf("the daemon applied no fact and stored no task launch confirmation that %s took delivery %s within %s of the turn's start",
-			c.token, prompt.DeliveryID, bound)
-	}
-	if err != nil {
-		c.r.t.Fatalf("the fact that %s took delivery %s failed: %v", c.token, prompt.DeliveryID, err)
-	}
 }
 
-func (c *stepClaimant) tookTaskLaunch(delivery string) bool {
-	stored, found, err := c.r.st.ReadClaim(context.Background(), c.token)
-	if err != nil || !found {
-		return false
-	}
-	p := stored.Pending
-	return p != nil && p.ID == delivery && p.TaskLaunch != nil && !p.ConfirmedAt.IsZero()
-}
-
-func (c *stepClaimant) beginAtArrival(prompt shimwire.Prompt) {
-	c.answer()
-	c.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
-}
-
-func (c *stepClaimant) begunAt(prompt shimwire.Prompt) (int, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	before, begun := c.begun[prompt.ID]
-	return before, begun
-}
-
-func (c *stepClaimant) receive() shimwire.Prompt {
+func (c *stepClaimant) endTurn() {
 	c.r.t.Helper()
-	select {
-	case prompt := <-c.prompts:
-		return prompt
-	case <-time.After(stepRecordsWait):
-		c.r.t.Fatalf("%s was prompted with no task within %s", c.token, stepRecordsWait)
-		return shimwire.Prompt{}
-	}
-}
-
-func (c *stepClaimant) receiveWithin(bound time.Duration, relaunched func(*stepClaimant)) (shimwire.Prompt, bool) {
-	t := c.r.t
-	t.Helper()
-	var prompt shimwire.Prompt
-	told := testwait.Holds(bound, 50*time.Millisecond, func() bool {
-		select {
-		case prompt = <-c.prompts:
-			return true
-		default:
-		}
-		if lastLaunch(t, c.r.rt, c.token).BootToken != c.bootToken {
-			relaunched(c)
-		}
-		return false
-	})
-	return prompt, told
-}
-
-func (c *stepClaimant) endTurnUnseen() {
-	c.mu.Lock()
-	c.open, c.inTurn = nil, false
-	c.mu.Unlock()
+	c.r.d.tells(c.token, supervise.StreamTurnEnd{Claim: c.token, Generation: c.generation})
 }
 
 func (c *stepClaimant) ownTurn() {
 	c.r.t.Helper()
-	c.send(shimwire.AgentStart{})
-	c.ownTurnStarted()
-	c.waitState(supervise.StateWorking)
-	c.answer()
-	c.mu.Lock()
-	sh := c.sh
-	c.mu.Unlock()
-	c.reportActivity(c.r.d, sh, claim.BackgroundWork{})
-	c.send(shimwire.AgentEnd{})
-	c.waitState(supervise.StateIdle)
-}
-
-func (c *stepClaimant) ownTurnStarted() {
-	c.r.t.Helper()
-	c.mu.Lock()
-	mark := c.startMark
-	c.mu.Unlock()
-	if mark < 0 {
-		return
-	}
-	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return c.startLoggedSince(mark) }) {
-		c.r.t.Fatalf("the daemon logged no start of %s's own turn within %s of its agent_start", c.token, stepRecordsWait)
-	}
+	c.startTurn()
+	c.endTurn()
 }
 
 func (c *stepClaimant) waitState(state supervise.ClaimState) {
@@ -1509,247 +985,8 @@ func (c *stepClaimant) waitState(state supervise.ClaimState) {
 	}
 }
 
-func (c *stepClaimant) answer() {
-	t := c.r.t
-	t.Helper()
-	provider, model, named := strings.Cut(c.model, "/")
-	if !named {
-		provider, model = "", c.model
-	}
-	frame, err := json.Marshal(map[string]any{"type": "message_end", "message": map[string]any{"role": "assistant", "provider": provider, "model": model}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.count(provider, model)
-	c.send(shimwire.Raw{Type: "message_end", JSON: frame})
-}
-
-func (c *stepClaimant) endTurn() {
-	c.mu.Lock()
-	open, sh := len(c.open) > 0, c.sh
-	c.mu.Unlock()
-	if !open {
-		return
-	}
-	c.reportActivity(c.r.d, sh, claim.BackgroundWork{})
-	c.mu.Lock()
-	ended := c.open
-	c.open = nil
-	c.mu.Unlock()
-	c.send(shimwire.AgentEnd{})
-	for _, id := range ended {
-		c.send(shimwire.PromptResult{ID: id, AgentInvoked: true, Status: "completed"})
-	}
-}
-
-func (c *stepClaimant) endBusyTurn() {
-	c.mu.Lock()
-	busy, sh := c.busyTurn, c.sh
-	c.mu.Unlock()
-	if !busy {
-		c.r.t.Fatalf("%s's agent is in no turn of its own to end", c.token)
-	}
-	c.reportActivity(c.r.d, sh, claim.BackgroundWork{})
-	c.mu.Lock()
-	c.busyTurn = false
-	c.mu.Unlock()
-	c.send(shimwire.AgentEnd{})
-}
-
-func (c *stepClaimant) busyRefusals() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.busied
-}
-
-func (c *stepClaimant) grant() string {
-	t := c.r.t
-	t.Helper()
-	status, body := c.r.d.request(http.MethodPost, "/legion/v1/grants",
-		api.GrantRequest{SessionID: c.session, Secret: c.secret, Tree: c.tree, Issue: c.issue}, false)
-	if status != http.StatusOK {
-		t.Fatalf("the grant of %s = %d %s, want 200", c.token, status, body)
-	}
-	var granted api.GrantResponse
-	if err := json.Unmarshal(body, &granted); err != nil {
-		t.Fatalf("decode the grant of %s: %v", c.token, err)
-	}
-	return granted.GrantID
-}
-
-func (c *stepClaimant) register(bootToken string) string {
-	c.r.t.Helper()
-	secret, _ := c.registerSession(bootToken, c.session, false)
-	return secret
-}
-
-func (c *stepClaimant) registerSession(bootToken, session string, deferQueued bool) (string, bool) {
-	t := c.r.t
-	t.Helper()
-	asked := time.Now()
-	status, body := c.r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: bootToken, SessionID: session, OmpSessionFile: sessionFile(session),
-		AgentID: session, PluginContract: api.DaemonAPIVersion(),
-	}, false)
-	if deferQueued && status == http.StatusConflict {
-		var refusal struct {
-			Error string `json:"error"`
-		}
-		if json.Unmarshal(body, &refusal) == nil && refusal.Error == "register refused: the claim is queued (no launch has minted a boot token)" {
-			return "", false
-		}
-	}
-	if status != http.StatusOK {
-		held, found, err := c.r.st.ReadClaim(t.Context(), c.token)
-		if err != nil {
-			t.Fatalf("read the claim after the registration of %s was refused with %d %s: %v", c.token, status, body, err)
-		}
-		if deferQueued && status == claim.InvalidBootToken.Status && found && launchRetiredBefore(asked, held, bootToken) {
-			return "", false
-		}
-		t.Fatalf("register %s = %d %s, want 200; its claim is %s in generation %d, last ended by %+v",
-			c.token, status, body, held.State, held.Generation, held.EndCause)
-	}
-	var registered claim.RegisterResponse
-	if err := json.Unmarshal(body, &registered); err != nil {
-		t.Fatalf("decode the registration of %s: %v", c.token, err)
-	}
-	return registered.Secret, true
-}
-
-func launchRetiredBefore(asked time.Time, held supervise.Claim, bootToken string) bool {
-	return held.State == supervise.StateQueued && bytes.Equal(held.BootTokenHash, supervise.HashBootToken(bootToken)) &&
-		held.EndCause.Kind == supervise.EndRequested && held.EndCause.Generation == held.Generation && held.EndCause.At.Before(asked)
-}
-
-func sessionFile(session string) string { return "/sessions/" + session + ".jsonl" }
-
 func (r *stepRecordsRig) newSession(name string) string {
 	return fmt.Sprintf("ses_%s_%d_%s", name, r.sessions.Add(1), randomSuffix(r.t)[:6])
-}
-
-func (c *stepClaimant) ready(generation uint64) {
-	t := c.r.t
-	t.Helper()
-	if status, body := c.requestReady(generation); status != http.StatusNoContent {
-		t.Fatalf("ready %s = %d %s, want 204", c.token, status, body)
-	}
-}
-
-func (c *stepClaimant) requestReady(generation uint64) (int, []byte) {
-	c.r.t.Helper()
-	return c.r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: c.token, SessionID: c.session, Secret: c.secret, Generation: generation,
-	}, false)
-}
-
-func (c *stepClaimant) count(provider, model string) {
-	if model == "" || model == shimwire.SyntheticModel {
-		return
-	}
-	name := shimwire.ModelName(provider, model)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if !steprecord.AgentTextHolds(name) {
-		c.outsideForm++
-		return
-	}
-	if _, counted := c.counts[name]; !counted && len(c.counts) >= shimwire.MaxTotalsModels {
-		c.overflowed = true
-		return
-	}
-	if c.counts == nil {
-		c.counts = map[string]uint64{}
-	}
-	c.counts[name]++
-}
-
-func (c *stepClaimant) readTotals(id string) shimwire.ModelTotalsResult {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.read++
-	totals := c.totalsLocked()
-	return shimwire.ModelTotalsResult{ID: id, OK: true, Totals: &totals}
-}
-
-func (c *stepClaimant) totalsLocked() shimwire.Totals {
-	counts := make([]shimwire.ModelCount, 0, len(c.counts))
-	for model, calls := range c.counts {
-		counts = append(counts, shimwire.ModelCount{Model: model, Calls: calls})
-	}
-	slices.SortFunc(counts, func(a, b shimwire.ModelCount) int { return strings.Compare(a.Model, b.Model) })
-	return shimwire.Totals{Read: c.read, SetModel: c.setModel, Counts: counts, OutsideForm: c.outsideForm, Overflowed: c.overflowed}
-}
-
-func (c *stepClaimant) exit(final bool) {
-	t := c.r.t
-	t.Helper()
-	before := c.r.d.claim(c.token).Generation
-	if final {
-		c.mu.Lock()
-		c.read++
-		totals := c.totalsLocked()
-		c.mu.Unlock()
-		c.send(shimwire.ModelTotalsFinal{Totals: totals})
-	}
-	rt := c.r.rt
-	rt.ScriptProbeOf(c.token, fake.ProbeResult{Kind: runtime.Gone})
-	c.closeConn()
-	c.exited.Store(true)
-	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, fmt.Sprintf("the launch of %s past generation %d", c.token, before), func() bool {
-		return slices.ContainsFunc(rt.Calls(), func(call fake.Call) bool {
-			return (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == c.token && call.Spec.Generation > before
-		})
-	})
-}
-
-func (c *stepClaimant) relaunched() {
-	c.r.t.Helper()
-	c.attach(lastLaunch(c.r.t, c.r.rt, c.token))
-}
-
-func (c *stepClaimant) disconnect() {
-	t := c.r.t
-	t.Helper()
-	c.closeConn()
-	testwait.WithinPolling(t, stepRecordsWait, 20*time.Millisecond, "the daemon's drop of the connection of "+string(c.token), func() bool {
-		return !c.r.built.connected(c.token)
-	})
-}
-
-func (c *stepClaimant) closeConn() {
-	c.mu.Lock()
-	sh := c.sh
-	c.mu.Unlock()
-	c.cut.Store(sh)
-	_ = sh.conn.Close()
-}
-
-func (c *stepClaimant) holdTheSocket() {
-	c.mu.Lock()
-	c.held = make(chan struct{})
-	c.mu.Unlock()
-	c.hold.Store(true)
-}
-
-func (c *stepClaimant) holdSocket(sh *shim) {
-	c.mu.Lock()
-	held := c.held
-	c.mu.Unlock()
-	if _, err := io.ReadFull(sh.lines, make([]byte, 4096)); err != nil {
-		return
-	}
-	close(held)
-	<-sh.stopping
-}
-
-func dialCountingShim(t *testing.T, address, bootToken string) *shim {
-	t.Helper()
-	return dialHelloUntilAcked(t, address, countingHello(bootToken))
-}
-
-func countingHello(bootToken string) shimwire.Hello2 {
-	return shimwire.Hello2{BootToken: bootToken, ModelTotals: true}
 }
 
 type stepRecordsGitHub struct {

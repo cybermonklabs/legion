@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
@@ -15,13 +14,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/alertline"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testgolden"
 )
 
@@ -133,9 +129,6 @@ func TestAnAlertWithAnAlertTopicReachesNoController(t *testing.T) {
 			if got := messages[0]["key"]; got != "legion/LEGION/"+key {
 				t.Errorf("the alert topic's message has the key %v, want legion/LEGION/%s: the row's id and created_at", got, key)
 			}
-			if kept, found, err := store.PublishedControllerNotice(context.Background(), runner.pool, "LEGION", id, time.Now()); err != nil || found {
-				t.Fatalf("the read-back of row %d = %s, %t, %v; want no notice recorded for the controller", id, kept.Payload, found, err)
-			}
 			lines := alertLines(t, &logged)
 			if len(lines) != 1 {
 				t.Fatalf("logged the alert lines %v, want one", lines)
@@ -175,15 +168,11 @@ func TestARebuiltProjectsAlertWithNoAlertTopicReachesNoOneAndSaysSo(t *testing.T
 			}
 			runner.alerts = route
 			enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-208", notice, time.Now()))
-			id := noticeRowID(t, runner.pool)
 			if err := runner.RunOnce(context.Background()); err != nil {
 				t.Fatalf("run the outbox: %v", err)
 			}
 			if got := listener.attemptedTopics(); len(got) != 0 {
 				t.Fatalf("published to %v, want a rebuilt project's alert to reach no controller", got)
-			}
-			if kept, found, err := store.PublishedControllerNotice(context.Background(), runner.pool, "LEGION", id, time.Now()); err != nil || found {
-				t.Fatalf("the read-back of row %d = %s, %t, %v; want no notice recorded for the controller", id, kept.Payload, found, err)
 			}
 			lines := alertLines(t, &logged)
 			if len(lines) != 1 || lines[0]["kind"] != string(notice.Kind) {
@@ -237,7 +226,6 @@ func TestARebuiltProjectsControllerIsToldItsWakesAndEscalations(t *testing.T) {
 					runner.alerts = route
 				}
 				enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, tc.issue, tc.notice, time.Now()))
-				id := noticeRowID(t, runner.pool)
 				if err := runner.RunOnce(context.Background()); err != nil {
 					t.Fatalf("run the outbox: %v", err)
 				}
@@ -255,9 +243,6 @@ func TestARebuiltProjectsControllerIsToldItsWakesAndEscalations(t *testing.T) {
 				if tc.notice.Reason != "" && payload["reason"] != tc.notice.Reason {
 					t.Fatalf("published reason %q, want the stored reason %q", payload["reason"], tc.notice.Reason)
 				}
-				if kept, found, err := store.PublishedControllerNotice(context.Background(), runner.pool, "LEGION", id, time.Now()); err != nil || !found || kept.Key != published[0].DedupeKey {
-					t.Fatalf("the read-back of row %d is found %t under %q, %v; want the published notice recorded under %s", id, found, kept.Key, err, published[0].DedupeKey)
-				}
 				if lines := alertLines(t, &logged); len(lines) != 0 {
 					t.Fatalf("logged the alert lines %v for a %s, want none", lines, tc.class)
 				}
@@ -266,75 +251,5 @@ func TestARebuiltProjectsControllerIsToldItsWakesAndEscalations(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-func TestControllerNoticeReadReturnsOnlyTheDaemonsOwnProjectNotice(t *testing.T) {
-	t.Parallel()
-	clock := time.Now().UTC()
-	runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return clock })
-	const reason = "Review the next admission batch"
-	enqueueOutbox(t, runner.pool, runner.records, datedOutboxRow(t, "LEGION",
-		record.ControllerNotice{Kind: record.TickNotice, Reason: reason}, time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)))
-	if err := runner.RunOnce(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	published := listener.publishes()
-	if len(published) != 1 {
-		t.Fatalf("outbox published %d notices, want one", len(published))
-	}
-	for _, tc := range []struct {
-		name, project string
-		at            time.Time
-		want          int
-	}{
-		{"same project", "LEGION", clock, http.StatusOK},
-		{"another project", "ACME", clock, http.StatusNotFound},
-		{"expired", "LEGION", clock.Add(73 * time.Hour), http.StatusNotFound},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			grants := credential.New(nil)
-			grant, err := grants.MintController("ses_controller", 1)
-			if err != nil {
-				t.Fatal(err)
-			}
-			handler := api.NewServer("127.0.0.1", 0, api.Options{
-				Pool: runner.pool, Project: strings.ToLower(tc.project), DispatchProject: tc.project,
-				Grants: grants, Now: func() time.Time { return tc.at },
-			}).Handler
-			body, err := json.Marshal(api.ControllerNoticeRequest{GrantID: grant.ID, Key: published[0].DedupeKey})
-			if err != nil {
-				t.Fatal(err)
-			}
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodPost,
-				"/legion/v1/controller/notice", bytes.NewReader(body)))
-			if response.Code != tc.want {
-				t.Fatalf("read notice: got %d %s, want %d", response.Code, response.Body, tc.want)
-			}
-			if tc.want == http.StatusOK {
-				var answer api.ControllerNoticeResponse
-				var notice markedNotice
-				if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
-					t.Fatal(err)
-				}
-				if err := json.Unmarshal(answer.Notice, &notice); err != nil {
-					t.Fatal(err)
-				}
-				if answer.Issue != "LEGION" || notice.Reason != reason {
-					t.Fatalf("read notice: got issue %q and reason %q", answer.Issue, notice.Reason)
-				}
-				testgolden.Check(t, filepath.Join("..", "..", "..", "contracts", "fixtures", "daemon-api", "controller-notice.json"),
-					answer, *updateStateFixtures, "go test ./internal/daemon -run ControllerNoticeReadReturnsOnly -update")
-			} else {
-				var failure api.Failure
-				if err := json.Unmarshal(response.Body.Bytes(), &failure); err != nil {
-					t.Fatal(err)
-				}
-				if failure.Code != "NOTICE_NOT_FOUND" {
-					t.Fatalf("read notice: got refusal %q", failure.Code)
-				}
-			}
-		})
 	}
 }

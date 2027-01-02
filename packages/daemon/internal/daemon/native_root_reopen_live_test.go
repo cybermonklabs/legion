@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -67,14 +66,10 @@ func exerciseBoardReopen(t *testing.T, endRetro, viaBacklog bool, exit string) {
 	var listener *idleRigListener
 	var workflowReads, closeReads, closeRechecks atomic.Uint64
 	checkQuiet := endRetro && !viaBacklog && exit == ""
-	nextChange := func(prompt shimwire.Prompt) bool {
-		return strings.Contains(prompt.Message, "is open again. Record the next change")
-	}
 	r, client := newConfiguredAttestationRig(t, func(r *tasksRig) {
 		listener = startIdleRigListener(t, r.cfg.NatsURLs[0], "root-reopen", "ENVOY_WEBHOOKS=github",
 			"ENVOY_GITHUB_WEBHOOK_SECRET="+reopenMergeSecret, "ENVOY_REVIEWER_APP_ID=1")
 		r.cfg.EnvoyURL = listener.url
-		r.holdArchitectPrompt = nextChange
 		if exit == "architect-died" {
 			r.cfg.LaunchFailureLimit = 2
 		}
@@ -114,7 +109,6 @@ func exerciseBoardReopen(t *testing.T, endRetro, viaBacklog bool, exit string) {
 	})
 	issue := r.key
 	architect := r.worker(claim.RoleArchitect)
-	r.keepSessionFile(issue, architect.session)
 	branch, base := claim.IssueBranch(issue), r.repo.Head(t, "main")
 	head := r.repo.Commit(t, branch, map[string]string{"change.txt": "change\n"}, "Implement the change")
 	provider, pull := attestationPull(r, branch, head, base)
@@ -168,10 +162,9 @@ Review the change.
 		root := r.d.claim(architect.token)
 		return root.Locator == nil && (!endRetro || r.d.claim(retro.worker.token).Locator == nil)
 	})
-	if held := r.d.claim(retro.worker.token); !endRetro && (held.Locator == nil || held.Pending == nil || held.Pending.ID != retro.saved.BindingID) {
-		t.Fatalf("the bound retro was not working just before the board move: state=%s, pending=%+v", held.State, held.Pending)
+	if held := r.d.claim(retro.worker.token); !endRetro && (held.Locator == nil || held.State != string(supervise.StateWorking)) {
+		t.Fatalf("the bound retro was not working just before the board move: %+v", held)
 	}
-	architect.closeConn()
 	r.ended[architect.token] = true
 	t.Logf("verified close at revision %d in generation %d; retro ended=%t", closed.Revision, oldGeneration, endRetro)
 	var since int64
@@ -222,39 +215,19 @@ Review the change.
 		}
 		return !found || held.Locator == nil || held.Generation > retro.saved.ProcessGeneration
 	})
-	retro.worker.closeConn()
 	r.ended[retro.worker.token] = true
-	var prompt shimwire.Prompt
 	var reopened *stepClaimant
-	testwait.WithinPolling(t, 12*time.Second, testwait.Poll, "the reopened architect's turn", func() bool {
+	testwait.WithinPolling(t, 12*time.Second, testwait.Poll, "the reopened architect's process", func() bool {
 		assertNoClose()
 		r.attach()
-		local := recordOf(t, r.st.Pool(), r.records, issue)
-		if local.Generation <= oldGeneration {
+		if local := recordOf(t, r.st.Pool(), r.records, issue); local.Generation <= oldGeneration {
 			return false
 		}
 		reopened = r.worker(claim.RoleArchitect)
-		select {
-		case seen := <-reopened.prompts:
-			if nextChange(seen) {
-				prompt = seen
-				return true
-			}
-			if begun, ok := reopened.begunAt(seen); ok {
-				reopened.awaitTurn(seen, begun)
-			} else {
-				reopened.startTurn(seen)
-			}
-			reopened.endTurn()
-		default:
-		}
-		return false
+		held := r.d.claim(reopened.token)
+		return !r.ended[reopened.token] && held.Locator != nil && reopened.generation == held.Generation && supervise.SaidReady(supervise.ClaimState(held.State))
 	})
-	if begun, ok := reopened.begunAt(prompt); ok {
-		reopened.awaitTurn(prompt, begun)
-	} else {
-		reopened.startTurn(prompt)
-	}
+	reopened.startTurn()
 	t.Logf("the reopened architect %s reached its next-change turn", reopened.session)
 	var touched scratchIssue
 	r.person(http.MethodPatch, "/api/v1/issues/"+issue, map[string]string{"title": "Next change to the widget"}, http.StatusOK, &touched)
@@ -480,33 +453,4 @@ func finishReopenMerge(r *tasksRig, listener *idleRigListener, client *dispatch.
 		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: number, MergeCommit: merged}})
 	merger.worker.endTurn()
 	return merged
-}
-
-func TestTheRigDefersARefusedBootTokenOnlyForALaunchThatEndedBeforeItAsked(t *testing.T) {
-	t.Parallel()
-	const bootToken = "boot-token"
-	asked := time.Now()
-	retired := supervise.Claim{State: supervise.StateQueued, Generation: 2, BootTokenHash: supervise.HashBootToken(bootToken),
-		EndCause: supervise.EndCause{Kind: supervise.EndRequested, Generation: 2, At: asked.Add(-time.Millisecond)}}
-	for _, tc := range []struct {
-		name   string
-		change func(*supervise.Claim)
-		want   bool
-	}{
-		{"its launch was ended before it asked", func(*supervise.Claim) {}, true},
-		{"its launch goes on", func(c *supervise.Claim) { c.State, c.EndCause = supervise.StateLaunching, supervise.EndCause{} }, false},
-		{"its launch goes on after an earlier one was ended", func(c *supervise.Claim) { c.State, c.Generation = supervise.StateLaunching, 3 }, false},
-		{"its launch was ended only after it asked", func(c *supervise.Claim) { c.EndCause.At = asked.Add(time.Millisecond) }, false},
-		{"its launch failed and nobody ended it", func(c *supervise.Claim) { c.EndCause.Kind = supervise.EndFailedStart }, false},
-		{"its claim waits for a start, and the end was of an earlier launch", func(c *supervise.Claim) { c.Generation = 3 }, false},
-		{"its claim holds the token of another launch", func(c *supervise.Claim) { c.BootTokenHash = supervise.HashBootToken("another") }, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			held := retired
-			tc.change(&held)
-			if got := launchRetiredBefore(asked, held, bootToken); got != tc.want {
-				t.Errorf("deferred=%t, want %t", got, tc.want)
-			}
-		})
-	}
 }

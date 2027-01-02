@@ -188,9 +188,9 @@ func TestComposedWorkflowsCaptureWriter(t *testing.T) {
 				parentTitle, childTitle = "Queue tuning", "Storage encoding"
 			}
 			parent := r.create(asSession, parentTitle, map[string]any{"labels": []string{"legion"}})
-			grant := r.admit(parent.Key)
+			r.admit(parent.Key)
 			r.ready(parent.Key)
-			r.registerGate(parent.Key, parent.PrimaryArtifactID, grant)
+			r.registerGate(parent.Key, parent.PrimaryArtifactID)
 			operations := []string{
 				"POST /api/v1/issues (project ACME, labels [legion], actor session-smoke)",
 				"PATCH /api/v1/issues/" + parent.Key + " (status todo, person smoke)",

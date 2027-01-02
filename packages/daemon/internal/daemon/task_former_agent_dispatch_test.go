@@ -1,11 +1,9 @@
 package daemon
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -14,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The review fails while the task's agent is still in the turn that sent its report, and the plan
@@ -60,46 +57,9 @@ Review the change.
 	}
 }
 
-// takeFormerAgentTask waits for the prompt of a task's next attempt after before, and starts its turn.
 func takeFormerAgentTask(r *tasksRig, client *dispatch.HTTPClient, task, before string) attestationTask {
-	t := r.t
-	t.Helper()
-	var got attestationTask
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the prompt of task "+task, func() bool {
-		r.attach()
-		for _, c := range r.claims {
-			if c.issue != r.key || c.role == claim.RoleArchitect {
-				continue
-			}
-			select {
-			case p := <-c.prompts:
-				_, body, ok := strings.Cut(p.Message, "\n\nTask report identity: ")
-				var start reportTaskIdentity
-				if !ok || json.Unmarshal([]byte(body), &start) != nil {
-					t.Fatalf("%s got a prompt with no task: %+v", c.token, p)
-				}
-				if start.Run == before || attestationAttempt(t, readTypedPlan(t, client, r.key), start.Run).Definition.ID != task {
-					c.prompts <- p
-					continue
-				}
-				if turn, begun := c.begunAt(p); begun {
-					c.awaitTurn(p, turn)
-				} else {
-					c.startTurn(p)
-				}
-				got = attestationTask{worker: c, start: start, message: p.Message}
-				return true
-			default:
-			}
-		}
-		return false
+	r.t.Helper()
+	return takeNativeTask(r, client, "the next attempt of the task "+task, nil, func(attempt dispatch.WorkflowAttempt) bool {
+		return attempt.Definition.ID == task && attempt.ID != before
 	})
-	view := readTypedPlan(t, client, r.key)
-	saved, found, err := r.st.LatestTaskLaunch(t.Context(), r.key, typedPlanSlot(t, view, task).Key, got.start.Run)
-	if err != nil || !found || saved.Claim != got.worker.token || saved.ProcessLocator == nil {
-		t.Fatalf("the prompt of task %s has no saved process: %+v (found %t, %v)", task, saved, found, err)
-	}
-	got.saved = saved
-	got.placement = *attestationAttempt(t, view, got.start.Run).Launches[0].Placement
-	return got
 }

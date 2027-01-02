@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -80,7 +79,7 @@ func taskRenderings(t *testing.T, document liveDocument) ([]string, map[string]s
 	var ids []string
 	renderings := map[string]string{}
 	for _, block := range document.Blocks {
-		if block.Type != planwords.TaskBlockType {
+		if block.Type != "plan_task" {
 			continue
 		}
 		if block.From < 0 || block.From > block.To || block.To > len(document.Markdown) {
@@ -135,7 +134,7 @@ func (r *ownerStepsRig) readPlan(artifact, owner string) plannersPlan {
 	read := plannersPlan{blocks: map[string]string{}, approved: r.approval(artifact).version, served: map[string]int{}}
 	document := r.live(artifact)
 	_, renderings := taskRenderings(r.t, document)
-	at := slices.IndexFunc(document.Blocks, func(block liveBlock) bool { return block.Type == planwords.TaskBlockType && block.ID == owner })
+	at := slices.IndexFunc(document.Blocks, func(block liveBlock) bool { return block.Type == "plan_task" && block.ID == owner })
 	if at < 0 {
 		r.t.Fatalf("plan.md of %s holds no task block %s, the owner's: %+v", r.key, owner, document.Blocks)
 	}
@@ -145,7 +144,7 @@ func (r *ownerStepsRig) readPlan(artifact, owner string) plannersPlan {
 			continue
 		}
 		entry := block.Type + " " + block.Token + " comments " + strconv.Itoa(block.References.Comments)
-		if block.Type == planwords.TaskBlockType {
+		if block.Type == "plan_task" {
 			read.tasks = append(read.tasks, block.ID)
 			entry += " " + strconv.Quote(renderings[block.ID])
 		}

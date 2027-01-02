@@ -1,19 +1,15 @@
 package daemon
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -64,16 +60,6 @@ func (r *ownerStepsRig) taskLaunchOf(issue string, role claim.Role, from int) cl
 	return token
 }
 
-func taskPhaseOf(t *testing.T, prompt shimwire.Prompt) phase.Phase {
-	t.Helper()
-	_, body, ok := strings.Cut(prompt.Message, "\n\nTask report identity: ")
-	var identity reportTaskIdentity
-	if !ok || json.Unmarshal([]byte(body), &identity) != nil {
-		t.Fatalf("the prompt %q starts no task with a report identity", prompt.Message)
-	}
-	return identity.Phase
-}
-
 func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesOwnTodo(t *testing.T) {
 	t.Parallel()
 	natsURL := workflowNATS(t)
@@ -83,10 +69,10 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 		t.Fatalf("register_plan of %s's task-form plan = %d %s, want 200", root, status, body)
 	}
 	r.openTaskGate()
-	implementer := r.launched(r.taskLaunchOf(root, claim.RoleImplementer, 0), root, claim.RoleImplementer, false)
-	if first := taskPhaseOf(t, implementer.take()); first != phase.Implementing {
-		t.Fatalf("%s's gate opened and its first task runs in %s, want %s", root, first, phase.Implementing)
-	}
+	r.taskLaunchOf(root, claim.RoleImplementer, 0)
+	implementer := r.workerOf(root, claim.RoleImplementer)
+	implementer.attach(lastLaunch(t, r.rt, implementer.token))
+	implementer.startTurn()
 	child, childArchitect := r.childAtWork(root, "A child at work under the root")
 	grandchild, grandchildArchitect := r.childAtWork(child, "A grandchild at work under the child")
 	agents := []*stepClaimant{implementer, childArchitect, grandchildArchitect}
@@ -101,11 +87,6 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 	}
 	r.waitPhaseOf(child, phase.Done)
 	r.waitPhaseOf(grandchild, phase.Done)
-	if status, body := r.d.request(http.MethodPost, "/legion/v1/grants",
-		api.GrantRequest{SessionID: implementer.session, Secret: implementer.secret, Tree: implementer.tree, Issue: implementer.issue}, false); status != http.StatusForbidden {
-		t.Fatalf("the stopped implementer's late report asked for a grant and got %d %s, want 403: an ended launch reports nothing", status, body)
-	}
-
 	r.d.stop()
 	r.person(http.MethodPatch, "/api/v1/issues/"+root, map[string]any{"status": "todo"}, http.StatusOK, nil)
 	r.reboot()
@@ -121,40 +102,6 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 	}
 	architect := r.worker(claim.RoleArchitect)
 	architect.attach(lastLaunch(t, r.rt, architect.token))
-	status, answer := r.d.request(http.MethodPost, "/legion/v1/roots/close",
-		map[string]any{"grantId": architect.grant(), "issue": root, "reason": "the change is moot"}, false)
-	// close_root queues a verified close request and judges no child itself (contract
-	// 20261225061236). Dispatch is the one judge of the close: it refuses CLOSE_CHILD_OPEN naming the
-	// stopped child, the root stays open, and the outbox tells the root's architect (close-refused).
-	if status != http.StatusOK {
-		t.Fatalf("close_root of %s while its stopped child %s is open = %d %s, want 200: the verified close request is queued and Dispatch decides", root, child, status, answer)
-	}
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "Dispatch's refusal of the verified close of "+root+", told to its architect", func() bool {
-		for _, line := range loggedMessages(t, r.logs.String(), closeRefusedLine) {
-			if line["issue"] == root {
-				return strings.Contains(fmt.Sprint(line["error"]), "CLOSE_CHILD_OPEN")
-			}
-		}
-		return false
-	})
-	var closeState struct {
-		State   string `json:"state"`
-		Request *struct {
-			Outcome string  `json:"outcome"`
-			Code    *string `json:"code"`
-			Reason  string  `json:"reason"`
-		} `json:"request"`
-	}
-	if err := r.personRead("/api/v2/issues/"+root+"/close", &closeState); err != nil {
-		t.Fatalf("read Dispatch's close of %s: %v", root, err)
-	}
-	if closeState.State != "open" || closeState.Request == nil || closeState.Request.Outcome != "refused" || closeState.Request.Code == nil ||
-		*closeState.Request.Code != "CLOSE_CHILD_OPEN" || !strings.Contains(closeState.Request.Reason, child) {
-		t.Fatalf("Dispatch's close of %s while its stopped child %s is open = %+v, want it open and the request refused CLOSE_CHILD_OPEN naming %s", root, child, closeState, child)
-	}
-	if got := r.d.state().Issues[root]; got.Phase == phase.Done {
-		t.Fatalf("%s after Dispatch refused its close stands at done, want it open: nothing closes before Dispatch does", root)
-	}
 	r.openTaskGate()
 	r.taskLaunchOf(root, claim.RoleImplementer, 0)
 	if got := r.d.state().Issues[root]; got.Phase == phase.Done {
@@ -180,9 +127,9 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 			child, child, r.d.state().Issues[child].Phase)
 	}
 	resumed := launchesOf(r.rt, childArchitect.token)[0]
-	if resumed.Method != "Resume" || resumed.Spec.ResumeSessionFile != sessionFile(childArchitect.session) {
-		t.Fatalf("%s's architect was launched by %s with session file %q, want its session %q resumed: the stop kept its work",
-			child, resumed.Method, resumed.Spec.ResumeSessionFile, sessionFile(childArchitect.session))
+	if resumed.Method != "Resume" || resumed.Spec.ResumeSession != childArchitect.session {
+		t.Fatalf("%s's architect was launched by %s with session %q, want its session %q resumed: the stop kept its work",
+			child, resumed.Method, resumed.Spec.ResumeSession, childArchitect.session)
 	}
 	if got := r.d.state().Issues[grandchild]; got.Phase != phase.Done || len(launchesOf(r.rt, grandchildArchitect.token)) != 0 {
 		t.Fatalf("%s after its parent's own todo stands in %s with launches %+v, want it still stopped until its own todo", grandchild, got.Phase,

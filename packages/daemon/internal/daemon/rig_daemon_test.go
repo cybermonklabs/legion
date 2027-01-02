@@ -33,17 +33,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-var rigDaemonSteps = []string{"implementer", "reviewer", "acceptance:owner"}
-
-const (
-	rigStackedIssue = "ACME-0"
-	rigStackedBase  = "legion/" + rigStackedIssue
-	rigStackedPull  = 40
-	rigStackedHead  = "5ac4ed0000000000000000000000000000000000"
-)
-
-const rigDefectRoute = "/legion/v1/defects/report"
-
 type rigDaemonWorld struct {
 	issue, title string
 	ancestors    []*rigDispatchIssue
@@ -83,7 +72,7 @@ func rigDaemonOver(t *testing.T, proof liveProof, dispatch *scratchDispatch, sta
 	}
 	r := &rigDaemon{world: world, doneByChecksRig: &doneByChecksRig{standIn: standIn, stepRecordsRig: &stepRecordsRig{
 		liveProof: proof, dispatch: dispatch, github: &stepRecordsGitHub{t: t, url: standIn.url},
-		claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16),
+		claims: map[claim.Token]*stepClaimant{},
 	}}}
 	r.rt = fake.NewRuntime()
 	r.rt.InPod = true
@@ -125,7 +114,6 @@ func (r *rigDaemon) bootRig(o overrides) {
 	t.Helper()
 	o.workflowTokens = rigAppTokens{&workflowTokenRecorder{}}
 	o.githubAPI = r.github.url
-	o.taskConfirmedApplied = r.confirmations.add
 	log := r.daemonLog
 	if log == nil {
 		log = r.log()
@@ -240,26 +228,8 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 	}
 }
 
-func (r *rigDaemon) signOffTo(next phase.Phase) {
-	t := r.t
-	t.Helper()
-	c := r.worker(claim.RoleArchitect)
-	c.ownTurn()
-	if status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": c.grant(), "issue": r.key}, false); status != http.StatusOK {
-		t.Fatalf("the architect's sign-off of %s = %d %s, want 200", r.key, status, body)
-	}
-	r.waitPhase(next)
-}
-
 func (r *rigDaemon) dispatchAPI() rigDispatch {
 	return rigDispatch{base: r.dispatch.base, token: r.dispatch.token}
-}
-
-func (r *rigDaemon) reportDefect(c *stepClaimant, text string) (int, string) {
-	r.t.Helper()
-	status, body := r.d.request(http.MethodPost, rigDefectRoute,
-		api.DefectReportRequest{GrantID: c.grant(), Issue: r.key, Defect: text, Head: r.world.head}, false)
-	return status, string(body)
 }
 
 func (r *rigDaemon) registerAs(bootToken, session string) (int, string) {
@@ -269,16 +239,6 @@ func (r *rigDaemon) registerAs(bootToken, session string) (int, string) {
 		AgentID: session, PluginContract: api.DaemonAPIVersion(),
 	}, false)
 	return status, string(body)
-}
-
-func refusalOf(body string) string {
-	var refusal struct {
-		Error string `json:"error"`
-	}
-	if json.Unmarshal([]byte(body), &refusal) != nil {
-		return ""
-	}
-	return refusal.Error
 }
 
 func (r *rigDaemon) awaitNewLaunch(token claim.Token, before int, old string) fake.Call {

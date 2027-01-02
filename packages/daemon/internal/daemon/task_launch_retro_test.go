@@ -65,16 +65,7 @@ func checkGeneratedRetroDelivery(t *testing.T) {
 		!strings.Contains(pending.Task, " as retro.") || !strings.Contains(pending.Task, generatedRetroHead) {
 		t.Fatal("the registered worker's task did not carry the exact generated retro attempt and revision")
 	}
-	r.client.launch = r.launch.TaskLaunch
-	request := claim.TaskDeliveryRequest{BootCaller: claim.BootCaller{BootToken: spec.BootToken}, Generation: spec.Generation,
-		DeliveryID: pending.ID, TaskLaunch: r.launch.TaskLaunch}
-	response := r.post("/legion/v1/claims/task", request, http.StatusOK)
-	var authorized api.ClaimTaskResponse
-	if err := json.Unmarshal(response.Body.Bytes(), &authorized); err != nil || authorized.DeliveryID != r.launch.BindingID {
-		t.Fatalf("exact retro delivery authorization = %+v, %v", authorized, err)
-	}
-	request.TaskLaunch.Launch++
-	r.post("/legion/v1/claims/task", request, http.StatusConflict)
+
 }
 
 const (

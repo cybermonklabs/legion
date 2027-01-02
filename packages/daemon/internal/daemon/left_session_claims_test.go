@@ -464,14 +464,13 @@ func leftSessionFile(session string) string { return "/tmp/" + session + ".jsonl
 func (r *leftRig) takeTask(token claim.Token) {
 	r.t.Helper()
 	machine := r.machine(token)
-	pending := machine.Claim().Pending
-	if pending == nil {
+	held := machine.Claim()
+	if held.Pending == nil {
 		return
 	}
 	for _, ev := range []supervise.Event{
-		supervise.StreamTurnStart{Claim: token, DeliveryID: pending.ID},
-		supervise.StreamTurnEnd{Claim: token},
-		supervise.StreamPromptResult{Claim: token, DeliveryID: pending.ID, AgentInvoked: true},
+		supervise.StreamTurnStart{Claim: token, Generation: held.Generation},
+		supervise.StreamTurnEnd{Claim: token, Generation: held.Generation},
 	} {
 		if err := machine.Handle(r.ctx, ev); err != nil {
 			r.t.Fatalf("handle %T for %s: %v", ev, token, err)

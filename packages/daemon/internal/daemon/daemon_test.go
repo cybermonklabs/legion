@@ -1453,37 +1453,6 @@ func operatorStateRequest(target string) *http.Request {
 	return request
 }
 
-func TestRigActivityRefusalMatchesTheWorkerClient(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		status int
-		body   string
-		ok     bool
-	}{
-		{"accepted", 204, "", true},
-		{"retired", 409, `{"code":"CLAIM_RETIRED","error":"the claim is retired"}`, true},
-		{"missing sentence", 409, `{"code":"CLAIM_RETIRED"}`, false},
-		{"empty sentence", 409, `{"code":"CLAIM_RETIRED","error":""}`, false},
-		{"wrong code", 409, `{"code":"OTHER","error":"the claim is retired"}`, false},
-		{"wrong status", 403, `{"code":"CLAIM_RETIRED","error":"the claim is retired"}`, false},
-		{"malformed", 409, `{`, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(tc.status)
-				_, _ = io.WriteString(w, tc.body)
-			}))
-			defer server.Close()
-			d := &daemon{t: t, client: server.Client(), base: server.URL}
-			err := d.reportActivity("token", "session", "secret", claim.BackgroundWork{})
-			if (err == nil) != tc.ok {
-				t.Fatalf("reportActivity error = %v, want success %t", err, tc.ok)
-			}
-		})
-	}
-}
-
 const stateChangedWhileReading = `{"error":"state changed while reading"}`
 
 func TestAStateReadThatAChangeCutShortIsTakenAgain(t *testing.T) {
@@ -1740,54 +1709,6 @@ type shim struct {
 	inTurn   atomic.Bool
 	stopping chan struct{}
 	serving  sync.WaitGroup
-}
-
-type aloneTurnQueue struct {
-	last  chan struct{}
-	turns int
-}
-
-func (q *aloneTurnQueue) queue(sh *shim, mu *sync.Mutex, turn func(beforeEnd func())) {
-	before, done := q.last, make(chan struct{})
-	q.last = done
-	q.turns++
-	sh.serving.Add(1)
-	go func() {
-		defer sh.serving.Done()
-		defer close(done)
-		beforeEnd := sync.OnceFunc(func() {
-			mu.Lock()
-			q.turns--
-			mu.Unlock()
-		})
-		defer beforeEnd()
-		if before != nil {
-			select {
-			case <-before:
-			case <-sh.stopping:
-				return
-			}
-		}
-		if !sh.ending() {
-			turn(beforeEnd)
-		}
-	}()
-}
-
-func (q *aloneTurnQueue) open() <-chan struct{} {
-	if q.last == nil {
-		return nil
-	}
-	select {
-	case <-q.last:
-		return nil
-	default:
-		return q.last
-	}
-}
-
-func (q *aloneTurnQueue) streaming() bool {
-	return q.turns > 0
 }
 
 func dialShim(t *testing.T, address, bootToken string) *shim {

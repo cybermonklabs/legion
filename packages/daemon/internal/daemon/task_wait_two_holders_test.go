@@ -15,14 +15,11 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/listenerwire"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -97,8 +94,6 @@ func TestTwoNativeWaitingParentsKeepTheirAdmissionSlots(t *testing.T) {
 	type parent struct {
 		issue, child, childTitle, reason string
 		fixture                          *acceptedTaskWaits
-		shim                             *shim
-		promptID                         string
 		wait                             report.TaskWait
 	}
 	parents := [2]parent{
@@ -179,7 +174,7 @@ func TestTwoNativeWaitingParentsKeepTheirAdmissionSlots(t *testing.T) {
 	for i := range parents {
 		p := &parents[i]
 		activate(p.issue)
-		worker, sh, prompt := startNativeTaskWaitWorker(t, client, d, mounted, rt, p.issue, taskID)
+		worker := startWaitWorker(t, client, d, mounted, rt, p.issue, taskID)
 		view := readTypedPlan(t, client, p.issue)
 		if view.Project != cfg.Project || view.Status != "in_progress" || view.Parent != nil || view.Plan == nil || view.PositionalPlan() ||
 			!slices.ContainsFunc(view.Children, func(child dispatch.WorkflowChild) bool { return child.Issue == p.child }) {
@@ -187,7 +182,6 @@ func TestTwoNativeWaitingParentsKeepTheirAdmissionSlots(t *testing.T) {
 				p.issue, p.child, view.Project, view.Status, view.Parent, view.Plan, view.Children)
 		}
 		p.fixture = &acceptedTaskWaits{t: t, d: d, client: client, pool: pool, issue: p.issue, workers: map[string]waitWorker{taskID: worker}}
-		p.shim, p.promptID = sh, prompt.ID
 	}
 	a, b := parents[0], parents[1]
 	if a.fixture.workers[taskID].launch.Session == b.fixture.workers[taskID].launch.Session {
@@ -238,8 +232,7 @@ func TestTwoNativeWaitingParentsKeepTheirAdmissionSlots(t *testing.T) {
 	for i := range parents {
 		p := &parents[i]
 		p.wait = p.fixture.declare(taskID, p.reason, deadline)
-		p.shim.send(shimwire.AgentEnd{})
-		p.shim.send(shimwire.PromptResult{ID: p.promptID, AgentInvoked: true})
+		p.fixture.agentTurn(taskID, false)
 	}
 	for _, p := range parents {
 		bound := p.fixture.workers[taskID].launch
@@ -287,12 +280,12 @@ func TestTwoNativeWaitingParentsKeepTheirAdmissionSlots(t *testing.T) {
 		if launch.Number != bound.Launch || launch.Session != bound.Session || launch.Retired {
 			t.Fatalf("wake changed the bound launch for %s: %+v, want launch %d in %s", p.issue, launch, bound.Launch, bound.Session)
 		}
-		stillHeld, err := store.TaskDeliveryHeld(ctx, mounted.store.Pool(), bound.TaskLaunch, bound.TaskLaunchProof,
-			bound.Claim, bound.ProcessGeneration, bound.Session)
-		if err != nil || !stillHeld {
-			t.Fatalf("the original native launch lost its live session after waking %s: held %t, error %v", p.issue, stillHeld, err)
+		kept, found, err := mounted.store.LatestTaskLaunch(ctx, p.issue, bound.Task, bound.Attempt)
+		if err != nil || !found || kept.Launch != bound.Launch || kept.Session != bound.Session || kept.Claim != bound.Claim ||
+			kept.ProcessGeneration != bound.ProcessGeneration || kept.EndedAt != nil {
+			t.Fatalf("the original native launch lost its live session after waking %s: %+v (found %t, %v), want %+v", p.issue, kept, found, err, bound)
 		}
-		p.shim.send(shimwire.AgentStart{})
+		p.fixture.agentTurn(taskID, true)
 		testwait.Eventually(t, "the same tester session to start its next turn for "+p.issue, func() bool {
 			worker, found, err := mounted.store.ReadClaim(ctx, bound.Claim)
 			if err != nil {
@@ -300,7 +293,7 @@ func TestTwoNativeWaitingParentsKeepTheirAdmissionSlots(t *testing.T) {
 			}
 			return found && worker.Session == bound.Session && worker.Generation == bound.ProcessGeneration && worker.State == supervise.StateWorking
 		})
-		p.shim.send(shimwire.AgentEnd{})
+		p.fixture.agentTurn(taskID, false)
 		assertRetained("after waking " + p.issue)
 		t.Logf("delivered wait %s to %s in original slot %d of %s", p.wait.ID, message.TargetSession, original[p.issue].index, p.issue)
 	}
@@ -325,56 +318,4 @@ func TestTwoNativeWaitingParentsKeepTheirAdmissionSlots(t *testing.T) {
 		t.Fatalf("after the stop, committed slots were written for %v, want one each for %v", grants, wantGrants)
 	}
 	t.Logf("stopping %s gave its slot %d to %s and kept %s's row", a.issue, aSlot.index, competitor, b.issue)
-}
-
-func startNativeTaskWaitWorker(t *testing.T, client *dispatch.HTTPClient, d *daemon, mounted *built, rt *fake.Runtime, issue, id string) (waitWorker, *shim, shimwire.Prompt) {
-	t.Helper()
-	ctx := t.Context()
-	var saved store.SavedTaskLaunch
-	testwait.Eventually(t, "a real launch for task "+id+" of "+issue, func() bool {
-		slot := typedPlanSlot(t, readTypedPlan(t, client, issue), id)
-		if slot.Attempt == "" {
-			return false
-		}
-		launch, found, err := mounted.store.LatestTaskLaunch(ctx, issue, slot.Key, slot.Attempt)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !found || launch.ProcessGeneration == 0 {
-			return false
-		}
-		saved = launch
-		return slices.ContainsFunc(rt.CallsOf("Spawn"), func(call fake.Call) bool { return call.Spec.Claim == launch.Claim })
-	})
-	launch := lastLaunch(t, rt, saved.Claim)
-	sh := dialShim(t, mounted.address, launch.BootToken)
-	session, secret := registerLaunch(t, d, launch)
-	status, body := d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: saved.Claim, SessionID: session, Secret: secret, Generation: launch.Generation,
-	}, false)
-	if status != http.StatusNoContent {
-		t.Fatalf("ready %s = %d %s", saved.Claim, status, body)
-	}
-	prompt := sh.prompt()
-	sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
-	sh.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
-	testwait.Eventually(t, "the original claim and task launch to bind "+session, func() bool {
-		worker, found, err := mounted.store.ReadClaim(ctx, saved.Claim)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !found || worker.State != supervise.StateWorking || worker.Session != session {
-			return false
-		}
-		bound, found, err := mounted.store.LatestTaskLaunch(ctx, issue, saved.Task, saved.Attempt)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !found || bound.Session != session || bound.BindingID != saved.BindingID || bound.Launch != saved.Launch || bound.EndedAt != nil {
-			return false
-		}
-		saved = bound
-		return true
-	})
-	return waitWorker{launch: saved, request: api.WaitRequest{ClaimToken: saved.Claim, SessionID: session, Secret: secret}}, sh, prompt
 }

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -20,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -49,8 +47,8 @@ func TestAnIssueThatRunsAtTheReleaseKeepsItsWorkingCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !slices.ContainsFunc(source.Phases, func(row retainedPhase) bool {
-		step, ok := taskStepOf(shimwire.Prompt{Message: row.Task})
-		return ok && row.Role == claim.RoleTester && step.phase == string(phase.Testing) && step.place == 2 && step.copy() == want
+		return row.Role == claim.RoleTester && strings.Contains(row.Task, "Phase: "+string(phase.Testing)+".") && strings.Contains(row.Task, " Step 2 of ") &&
+			strings.Contains(row.Task, fmt.Sprintf("branch %s, directory %s.", want.branch, want.dir))
 	}) {
 		t.Fatalf("the import did not retain the predecessor tester's exact entry on %+v: %+v", want, source.Phases)
 	}
@@ -126,11 +124,7 @@ func TestAnIssueOfOneTaskGoesOnAcrossTheRelease(t *testing.T) {
 							worker.Session, len(launches), err)
 					}
 				}
-				_, step := r.nextStep("the first resumed step of " + r.key)
-				if tc.left.role() == claim.RoleReviewer &&
-					(strings.Contains(step.text, "Assigned pull request:") || strings.Contains(step.text, "#0")) {
-					t.Fatalf("the review run of %s recorded no pull request, but its resumed brief names one: %q", r.key, step.text)
-				}
+				r.nextStep("the first resumed step of " + r.key)
 			}
 			r.wentOnFromItsStep(by)
 			if tc.left.failed {
@@ -198,9 +192,9 @@ func TestBootResumesAnImportedFailedTaskAfterTheRequeueWasCommitted(t *testing.T
 	r.resumedInItsSession(claim.RoleTester)
 	r.nextStep("the tester's imported task after the restart")
 	made := launchesOf(r.rt, token)
-	wantFile := sessionFile(r.sessions[claim.RoleTester])
-	if len(made) != 1 || made[0].Method != "Resume" || made[0].Spec.Generation != 2 || made[0].Spec.ResumeSessionFile != wantFile {
-		t.Fatalf("the second boot made %+v, want one resume of %s at generation 2", made, wantFile)
+	wantSession := r.sessions[claim.RoleTester]
+	if len(made) != 1 || made[0].Method != "Resume" || made[0].Spec.Generation != 2 || made[0].Spec.ResumeSession != wantSession {
+		t.Fatalf("the second boot made %+v, want one resume of %s at generation 2", made, wantSession)
 	}
 	if c := readClaim(); c.Locator == nil || c.Generation != 2 {
 		t.Fatalf("the second boot did not retain the resumed tester's process: %+v", c)
@@ -241,19 +235,9 @@ func TestAnImportedTesterEndsItsOwnAttemptAndStartsTheReviewer(t *testing.T) {
 	if plan == nil || len(plan.Tasks) != 3 || plan.Tasks[1].Role != "tester" || plan.Tasks[2].Role != "reviewer" {
 		t.Fatalf("the import of %s did not keep its testing and review: %+v", r.key, plan)
 	}
-	identityOf := func(step walkedStep) reportTaskIdentity {
-		t.Helper()
-		got := taskIdentityPattern.FindStringSubmatch(step.text)
-		var identity reportTaskIdentity
-		if got == nil || json.Unmarshal([]byte(got[1]), &identity) != nil || identity.Run == "" ||
-			identity.BindingID == "" || identity.Launch == 0 || identity.ReportWriteRoute != report.DurableWriteRoute {
-			t.Fatalf("task for %s has no durable report identity: %s", step.token, step.text)
-		}
-		return identity
-	}
 	r.resumedStep("the imported tester's task")
 	r.wentOnFromItsStep(tester.token)
-	start := identityOf(r.walked[0])
+	start := r.walked[0].run
 	attempt, found := r.importedAttempt(start.Run)
 	if !found || attempt.LegacyTask != defaultStepsAtTesting.task || attempt.LegacyPlace != defaultStepsAtTesting.place {
 		t.Fatalf("the tester received attempt %+v (found %t), want its imported step %d of %s", attempt, found, defaultStepsAtTesting.place, defaultStepsAtTesting.task)
@@ -312,13 +296,13 @@ Verify the change the earlier release left on the issue branch.
 	}
 	tester.endTurn()
 	r.resumedStep("the reviewer after the imported test passed")
-	reviewer := identityOf(r.walked[1])
+	reviewer := r.walked[1].run
 	snapshot := readTypedPlan(t, client, r.key)
 	after := attestationAttempt(t, snapshot, start.Run)
 	review := typedPlanSlot(t, snapshot, plan.Tasks[2].ID)
 	if after.Decision != "pass" || after.Report == nil || after.Report.ID != receipt.ID ||
 		!after.Report.ForLaunch(r.key, start.Run, start.Launch, tester.session) || !after.Report.Facts.SameAs(facts) ||
-		reviewer.Run == start.Run || review.Attempt != reviewer.Run || reviewer.Phase != phase.Reviewing {
+		reviewer.Run == start.Run || review.Attempt != reviewer.Run {
 		t.Fatalf("report %s left the tester on %+v and gave the distinct reviewer task %+v for slot %+v", receipt.ID, after, reviewer, review)
 	}
 }
@@ -327,31 +311,20 @@ Verify the change the earlier release left on the issue branch.
 // agent the brief of the step the walk took again.
 const stepStartsQuiet = 5 * time.Second
 
-// briefedOnce fails when, within quiet, an agent of the issue is given the brief of the step the walk took
-// again: a second delivery of the imported attempt, to the worker that took it or to another, with or
-// without a new process. Other prompts stay queued for the walk.
+// briefedOnce fails when, within quiet, the boot starts the worker of the step the walk took again, or gives that step
+// another launch.
 func (r *leftIssueRig) briefedOnce(quiet time.Duration) {
 	r.t.Helper()
 	first := r.walked[0]
-	var again []string
-	testwait.Holds(quiet, 50*time.Millisecond, func() bool {
-		r.attach()
-		for token, c := range r.claims {
-			select {
-			case prompt := <-c.prompts:
-				if step, ok := r.briefStepOf(prompt); ok && step.task == first.task && step.phase == first.phase && step.place == first.place {
-					again = append(again, string(token)+" in delivery "+prompt.DeliveryID)
-				} else {
-					r.queue = append(r.queue, takenPrompt{agent: c, prompt: prompt})
-				}
-			default:
-			}
-		}
-		return len(again) > 0
-	})
-	if len(again) > 0 {
-		r.t.Fatalf("after the walk the boot gave the brief of %s step %d of task %s again: to %v, want it given once, to %s",
-			first.phase, first.place, first.task, again, first.token)
+	starts := len(launchesOf(r.rt, first.token))
+	if testwait.Holds(quiet, 50*time.Millisecond, func() bool { return len(launchesOf(r.rt, first.token)) != starts }) {
+		r.t.Fatalf("after the walk the boot started the worker of %s step %d of task %s again: %+v, want it started once, as %s",
+			first.phase, first.place, first.task, launchesOf(r.rt, first.token), first.token)
+	}
+	view := readTypedPlan(r.t, typedPlanDispatchClient(r.t, r.cfg), r.key)
+	if attempt := attestationAttempt(r.t, view, first.run.Run); len(attempt.Launches) == 0 || attempt.Launches[len(attempt.Launches)-1].Number != first.run.Launch {
+		r.t.Fatalf("after the walk the boot launched %s step %d of task %s again: %+v, want launch %d as its last",
+			first.phase, first.place, first.task, attempt.Launches, first.run.Launch)
 	}
 }
 
@@ -390,54 +363,23 @@ func (r *leftIssueRig) startedOnceByANewWorker(role claim.Role, quiet time.Durat
 	return start.Spec.Claim
 }
 
-var (
-	taskBriefPattern    = regexp.MustCompile(`\AWork on task (\S+) of (\S+) as (\S+)\.`)
-	taskIdentityPattern = regexp.MustCompile(`(?m)^Task report identity: (\{.*\})$`)
-)
-
-// resumedStep takes the first task a role gets after the boot. The task workflow sends it as the
-// Dispatch task brief (renderTaskLaunchBrief), and its report identity names the attempt. The
+// resumedStep takes the first task a role gets after the boot, as Dispatch holds its launch. The
 // import made that attempt from a run of the release before, so the attempt names the run's task
 // and place.
 func (r *leftIssueRig) resumedStep(what string) {
 	r.t.Helper()
-	bound := r.stepWait()
-	end := time.Now().Add(bound)
-	for {
-		left := time.Until(end)
-		if left <= 0 {
-			r.t.Fatalf("no agent of %s was given %s within %s; the prompts before it: %v", r.key, what, bound, r.prompts)
-		}
-		c, prompt := r.nextPromptWithin(what, left)
-		step, ok := r.briefStepOf(prompt)
-		if !ok {
-			r.passOver(c, prompt)
-			continue
-		}
-		r.take(c, prompt, step)
-		return
-	}
-}
-
-func (r *leftIssueRig) briefStepOf(prompt shimwire.Prompt) (taskStep, bool) {
-	r.t.Helper()
-	brief := taskBriefPattern.FindStringSubmatch(prompt.Message)
-	identity := taskIdentityPattern.FindStringSubmatch(prompt.Message)
-	if brief == nil || identity == nil || brief[2] != r.key {
-		return taskStep{}, false
-	}
-	var told struct {
-		Run   string `json:"run"`
-		Phase string `json:"phase"`
-	}
-	if err := json.Unmarshal([]byte(identity[1]), &told); err != nil {
-		r.t.Fatalf("read the report identity of the brief %q: %v", prompt.Message, err)
-	}
-	step := taskStep{text: prompt.Message, task: brief[1], phase: told.Phase}
-	if attempt, found := r.importedAttempt(told.Run); found {
+	task := takeNativeTask(r.tasksRig, typedPlanDispatchClient(r.t, r.cfg), what, nil, func(dispatch.WorkflowAttempt) bool { return true })
+	step := taskStep{task: task.saved.Task, phase: string(stepPhaseOf(task.worker.role))}
+	if attempt, found := r.importedAttempt(task.start.Run); found {
 		step.task, step.place = attempt.LegacyTask, attempt.LegacyPlace
 	}
-	return step, true
+	r.keeps(task, step)
+}
+
+// stepPhaseOf is the phase in which the release before ran a role.
+func stepPhaseOf(role claim.Role) phase.Phase {
+	return map[claim.Role]phase.Phase{claim.RolePlanner: phase.Planning, claim.RoleImplementer: phase.Implementing,
+		claim.RoleTester: phase.Testing, claim.RoleReviewer: phase.Reviewing}[role]
 }
 
 func (r *leftIssueRig) importedAttempt(id string) (dispatch.TaskImportAttempt, bool) {

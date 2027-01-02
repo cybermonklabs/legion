@@ -97,7 +97,7 @@ func (r *personHandoverRig) launchedArchitect(key string) storedTask {
 	token := r.architectToken(key)
 	testwait.Eventually(t, "the daemon to launch the architect of "+key, func() bool { return r.launches(string(token)) > 0 })
 	launch := lastLaunch(t, r.rt, token)
-	session, secret := registerLaunch(t, r.d, launch)
-	r.architects[key] = rigArchitect{launch: launch, session: session, secret: secret}
+	session := registerLaunch(t, r.d, launch)
+	r.architects[key] = rigArchitect{launch: launch, session: session}
 	return r.heldStartTask(key)
 }

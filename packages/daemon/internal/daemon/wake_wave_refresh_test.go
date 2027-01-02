@@ -1,14 +1,9 @@
 package daemon
 
 import (
-	"bufio"
-	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"slices"
-	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -16,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -52,107 +46,22 @@ func startRefreshWaveDaemon(t *testing.T, cfg config.Config, clock *waveClock, r
 	})
 }
 
-func waveStreamAddress(t *testing.T, logged *syncBuffer) string {
-	t.Helper()
-	for line := range strings.Lines(logged.String()) {
-		entry := map[string]any{}
-		if err := json.Unmarshal([]byte(line), &entry); err != nil {
-			t.Fatalf("decode log line %q: %v", line, err)
-		}
-		if entry["msg"] != "legion daemon started" {
-			continue
-		}
-		address, named := entry["workerStream"].(string)
-		if !named || address == "" {
-			t.Fatalf("the daemon's start line names the worker stream %v, want an address a shim can dial: %v", entry["workerStream"], entry)
-		}
-		return address
-	}
-	t.Fatal("the daemon wrote no start line, so this test cannot find the worker stream to drive a turn over")
-	return ""
-}
-
 type waveTurn struct {
-	t       *testing.T
-	token   claim.Token
-	conn    net.Conn
-	lines   *bufio.Reader
-	mu      sync.Mutex
-	writer  *shimwire.Writer
-	running bool
+	d          *daemon
+	token      claim.Token
+	generation uint64
 }
 
-func dialWaveTurn(t *testing.T, address, bootToken string, token claim.Token) *waveTurn {
-	t.Helper()
-	network, socket := "tcp", strings.TrimPrefix(address, "tcp://")
-	if path, isUnix := strings.CutPrefix(address, "unix://"); isUnix {
-		network, socket = "unix", path
-	}
-	conn, err := net.Dial(network, socket)
-	if err != nil {
-		t.Fatalf("dial the worker stream %s for %s: %v", address, token, err)
-	}
-	t.Cleanup(func() { conn.Close() })
-	w := &waveTurn{t: t, token: token, conn: conn, lines: bufio.NewReader(conn), writer: shimwire.NewWriter(conn), running: true}
-	w.send(shimwire.Hello2{BootToken: bootToken})
-	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
-		t.Fatalf("set the read deadline of %s: %v", token, err)
-	}
-	line, err := w.lines.ReadBytes('\n')
-	if err != nil {
-		t.Fatalf("read the daemon's answer to the hello of %s: %v", token, err)
-	}
-	frame, err := shimwire.Decode(line)
-	if err != nil {
-		t.Fatalf("decode the daemon's answer to the hello of %s: %v", token, err)
-	}
-	if frame.FrameType() != shimwire.TypeHelloAck {
-		t.Fatalf("the daemon answered the hello of %s with %#v, want hello_ack", token, frame)
-	}
-	if err := conn.SetReadDeadline(time.Time{}); err != nil {
-		t.Fatalf("clear the read deadline of %s: %v", token, err)
-	}
-	go w.serve()
-	return w
-}
-
-func (w *waveTurn) serve() {
-	for {
-		line, err := w.lines.ReadBytes('\n')
-		if err != nil {
-			return
-		}
-		frame, err := shimwire.Decode(line)
-		if err != nil {
-			continue
-		}
-		switch f := frame.(type) {
-		case shimwire.NegotiateProtocol:
-			w.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
-		case shimwire.GetState:
-			w.mu.Lock()
-			streaming := w.running
-			w.mu.Unlock()
-			data, err := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
-			if err != nil {
-				return
-			}
-			w.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
-		}
-	}
-}
-
-func (w *waveTurn) send(frame shimwire.Frame) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	_ = w.writer.WriteFrame(frame)
+func startWaveTurn(d *daemon, token claim.Token) *waveTurn {
+	d.t.Helper()
+	generation := d.claim(token).Generation
+	d.tells(token, supervise.StreamHello{Claim: token, Generation: generation}, supervise.StreamTurnStart{Claim: token, Generation: generation})
+	return &waveTurn{d: d, token: token, generation: generation}
 }
 
 func (w *waveTurn) endTurn() {
-	w.mu.Lock()
-	w.running = false
-	w.mu.Unlock()
-	w.send(shimwire.AgentEnd{})
+	w.d.t.Helper()
+	w.d.tells(w.token, supervise.StreamTurnEnd{Claim: w.token, Generation: w.generation})
 }
 
 func settledRefreshes(t *testing.T, d *daemon, what string) []api.WakeWaiting {
@@ -335,10 +244,9 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 
 	d := startRefreshWaveDaemon(t, cfg, clock, rt, logged)
 
-	address := waveStreamAddress(t, logged)
 	turns := make([]*waveTurn, 0, refreshWaveTurns)
 	for i := 1; i <= refreshWaveTurns; i++ {
-		turns = append(turns, dialWaveTurn(t, address, bootTokenOf(i), stale[i-1]))
+		turns = append(turns, startWaveTurn(d, stale[i-1]))
 	}
 	for _, turn := range turns {
 		testwait.Eventually(t, fmt.Sprintf("%s to stand in its turn with its agent connected", turn.token), func() bool {

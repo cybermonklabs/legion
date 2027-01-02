@@ -15,13 +15,11 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/listenerwire"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -78,8 +76,6 @@ const twoParentsTask = "check"
 type waitingParent struct {
 	issue, child, reason string
 	fixture              *acceptedTaskWaits
-	shim                 *shim
-	promptID             string
 	wait                 report.TaskWait
 }
 
@@ -209,7 +205,7 @@ func newTwoWakingParents(t *testing.T) *twoWakingParents {
 		setDispatchStatus(t, r.board.base, p.issue, "todo")
 	}
 	for _, p := range r.parents {
-		worker, sh, prompt := startWaitingParentWorker(t, r.client, d, r.mounted, r.rt, p.issue, twoParentsTask)
+		worker := startWaitWorker(t, r.client, d, r.mounted, r.rt, p.issue, twoParentsTask)
 		view := readTypedPlan(t, r.client, p.issue)
 		if view.Project != cfg.Project || view.Status != "in_progress" || view.Parent != nil || view.Plan == nil || view.PositionalPlan() ||
 			!slices.ContainsFunc(view.Children, func(child dispatch.WorkflowChild) bool { return child.Issue == p.child }) {
@@ -217,7 +213,6 @@ func newTwoWakingParents(t *testing.T) *twoWakingParents {
 				p.issue, p.child, view.Project, view.Status, view.Parent, view.Plan, view.Children)
 		}
 		p.fixture = &acceptedTaskWaits{t: t, d: d, client: r.client, pool: r.pool, issue: p.issue, workers: map[string]waitWorker{twoParentsTask: worker}}
-		p.shim, p.promptID = sh, prompt.ID
 	}
 	a, b := r.parents[0], r.parents[1]
 	if aHolder, bHolder := a.fixture.workers[twoParentsTask].launch, b.fixture.workers[twoParentsTask].launch; aHolder.Session == bHolder.Session ||
@@ -313,8 +308,7 @@ func (r *twoWakingParents) declareWaits() {
 	deadline := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Minute)
 	for _, p := range r.parents {
 		p.wait = p.fixture.declare(twoParentsTask, p.reason, deadline)
-		p.shim.send(shimwire.AgentEnd{})
-		p.shim.send(shimwire.PromptResult{ID: p.promptID, AgentInvoked: true})
+		p.fixture.agentTurn(twoParentsTask, false)
 	}
 	for _, p := range r.parents {
 		bound := p.fixture.workers[twoParentsTask].launch
@@ -375,56 +369,4 @@ func (r *twoWakingParents) wake(i int) {
 	}
 	r.assertRetained("after waking " + p.issue)
 	t.Logf("delivered wait %s to %s in original slot %d of %s", p.wait.ID, message.TargetSession, r.original[p.issue].index, p.issue)
-}
-
-func startWaitingParentWorker(t *testing.T, client *dispatch.HTTPClient, d *daemon, mounted *built, rt *fake.Runtime, issue, id string) (waitWorker, *shim, shimwire.Prompt) {
-	t.Helper()
-	ctx := t.Context()
-	var saved store.SavedTaskLaunch
-	testwait.Eventually(t, "a real launch for task "+id+" of "+issue, func() bool {
-		slot := typedPlanSlot(t, readTypedPlan(t, client, issue), id)
-		if slot.Attempt == "" {
-			return false
-		}
-		launch, found, err := mounted.store.LatestTaskLaunch(ctx, issue, slot.Key, slot.Attempt)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !found || launch.ProcessGeneration == 0 {
-			return false
-		}
-		saved = launch
-		return slices.ContainsFunc(rt.CallsOf("Spawn"), func(call fake.Call) bool { return call.Spec.Claim == launch.Claim })
-	})
-	launch := lastLaunch(t, rt, saved.Claim)
-	sh := dialShim(t, mounted.address, launch.BootToken)
-	session, secret := registerLaunch(t, d, launch)
-	status, body := d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: saved.Claim, SessionID: session, Secret: secret, Generation: launch.Generation,
-	}, false)
-	if status != http.StatusNoContent {
-		t.Fatalf("ready %s = %d %s", saved.Claim, status, body)
-	}
-	prompt := sh.prompt()
-	sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
-	sh.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
-	testwait.Eventually(t, "the original claim and task launch to bind "+session, func() bool {
-		worker, found, err := mounted.store.ReadClaim(ctx, saved.Claim)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !found || worker.State != supervise.StateWorking || worker.Session != session {
-			return false
-		}
-		bound, found, err := mounted.store.LatestTaskLaunch(ctx, issue, saved.Task, saved.Attempt)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !found || bound.Session != session || bound.BindingID != saved.BindingID || bound.Launch != saved.Launch || bound.EndedAt != nil {
-			return false
-		}
-		saved = bound
-		return true
-	})
-	return waitWorker{launch: saved, request: api.WaitRequest{ClaimToken: saved.Claim, SessionID: session, Secret: secret}}, sh, prompt
 }

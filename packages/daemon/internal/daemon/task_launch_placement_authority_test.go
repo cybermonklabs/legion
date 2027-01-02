@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -391,70 +388,7 @@ func checkReconnectedTaskPane(t *testing.T, w *workflowRuntime, r *issueRig, loc
 		before.Pending.ID != held.BindingID || before.Pending.TaskLaunchProof != held.TaskLaunchProof || before.Pending.Prompted {
 		t.Fatalf("the first delivery was not held unsent under the exact process and binding: launch=%+v pending=%+v error=%v", held, before.Pending, err)
 	}
-	snapshot.Attempts[0].Launches[0].Session = session
-	authority := reconnectTaskAuthority{snapshot: snapshot, held: held}
-	server := httptest.NewServer(api.NewServer("127.0.0.1", 0, api.Options{Supervisor: r.sup, BootTokens: api.NewBootTokens(st), Project: r.project,
-		DispatchProject: "LEGION", Pool: st.Pool(), Record: record.NewStore(), Trees: st, Dispatch: authority,
-		Pause: retroLaunchPause{store: st}, Log: quietLogger()}).Handler)
-	t.Cleanup(server.Close)
-	boot, err := os.ReadFile(filepath.Join(runtime.SecretsDir(stateDir), string(loc.Claim)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn := &deliveryCheckedConn{Conn: fake.NewConn(), mayRun: func(ctx context.Context, send runtime.Send) error {
-		if send.TaskLaunch == nil {
-			return errors.New("the reconnect did not send a task launch")
-		}
-		return (claim.TaskDeliveryRequest{BootCaller: claim.BootCaller{BootToken: strings.TrimSpace(string(boot))},
-			Generation: generation, DeliveryID: send.Delivery, TaskLaunch: *send.TaskLaunch}).Check(ctx, http.DefaultClient, server.URL)
-	}}
-	wantPrompts := 1
-	if displace != nil {
-		wantPrompts = 0
-		if err := displace(dir); err != nil {
-			t.Fatal(err)
-		}
-	}
-	physical, err = os.Readlink(cwd)
-	if err != nil || physical != wantPhysical {
-		t.Fatalf("pane %s before reconnect is at %q (%v), want %q", loc.Tmux.Pane, physical, err, wantPhysical)
-	}
-	r.conns.Register(loc.Claim, conn)
-	if err := m.Handle(ctx, supervise.StreamHello{Claim: loc.Claim, Generation: generation, TurnEnds: true}); err != nil {
-		t.Fatal(err)
-	}
-	testwait.Returns(t, "the reconnected pane's first delivery", m.Wait)
-	prompts, refused := conn.Prompts(), int(conn.refused.Load())
-	after := m.Claim()
-	observed, err := r.sup.deps.Runtime.Probe(ctx, loc)
-	if err != nil || observed.Kind != runtime.Alive || after.Locator == nil || after.Locator.Incarnation != loc.Incarnation ||
-		after.Generation != before.Generation || after.Session != before.Session || after.Budgets != before.Budgets {
-		t.Errorf("reconnect disturbed the original pane, session, generation or budgets: observation=%+v (%v), claim=%+v", observed, err, after)
-	}
-	if len(prompts) != wantPrompts || refused != 1-wantPrompts {
-		t.Errorf("first reconnect delivery sent %d prompts and got %d refusals, want %d and %d", len(prompts), refused, wantPrompts, 1-wantPrompts)
-	}
-	if len(prompts) == 1 && prompts[0].DeliveryID != held.BindingID {
-		t.Errorf("the reconnect sent %q, want binding %q", prompts[0].DeliveryID, held.BindingID)
-	}
-}
 
-type reconnectTaskAuthority struct {
-	dispatch.Client
-	dispatch.TaskWorkflowClient
-	snapshot dispatch.WorkflowSnapshot
-	held     store.SavedTaskLaunch
-}
-
-func (a reconnectTaskAuthority) WorkflowSnapshot(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
-	if issue != a.snapshot.Issue {
-		return dispatch.WorkflowSnapshot{}, fmt.Errorf("unexpected workflow read of %s", issue)
-	}
-	return a.snapshot, nil
-}
-
-func (a reconnectTaskAuthority) TaskLaunchEligible(_ context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof) (bool, error) {
-	return launch == a.held.TaskLaunch && session == a.held.Session && proof == a.held.TaskLaunchProof, nil
 }
 
 func nativeTaskPlacementTmux(t *testing.T, st *store.Store, r *issueRig, layout *fixturegit.IssueLayout, writer string) runtime.Runtime {
@@ -517,7 +451,11 @@ done
 		made, err := workspace.ProvisionTaskAt(ctx, runner, located, task.Name, task.Revision, func(string) {}, nil, workspace.ReviewOrigin{})
 		return made.Dir, err
 	}
-	started, err := openSupervision(t.Context(), cfg, log, *p, st, liveClaimsOf(t, st, p.project), nil, appauth.RoleApps{}, nil, nil, 0, supervise.NewRefreshGate(0), nil)
+	liveClaims, err := st.LiveClaims(t.Context(), p.project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, err := openSupervision(t.Context(), cfg, log, *p, st, liveClaims, nil, appauth.RoleApps{}, nil, nil, 0, supervise.NewRefreshGate(0), nil)
 	if err != nil {
 		t.Fatalf("open tmux supervision: %v", err)
 	}

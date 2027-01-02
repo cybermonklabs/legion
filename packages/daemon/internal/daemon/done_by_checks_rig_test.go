@@ -47,17 +47,6 @@ const (
 const doneByChecksVerification = "# Verification\n\n:::check{#" + doneByChecksCheck +
 	` surface="cli" when="after_merge" run="go test ./internal/widgets/"}` + "\nThe widgets report their merge once it reaches main.\n:::\n"
 
-type doneByChecksOptions struct {
-	production          claim.Role
-	controllerWake      time.Duration
-	issues              []doneByChecksIssueSpec
-	tune                func(*overrides)
-	dispatchURL         func(scratch string) string
-	githubURL           func(primary string) string
-	seedStagedDocuments bool
-	beforeBoot          func(*doneByChecksRig, []madeIssue)
-}
-
 type doneByChecksIssueSpec struct {
 	title        string
 	verification string
@@ -614,15 +603,6 @@ func mainMergeCommit(block dispatch.CheckBlock) string {
 	return ""
 }
 
-func subjectAt(subjects []dispatch.PassStandsSubject, commit string) (dispatch.PassStandsSubject, bool) {
-	for _, subject := range subjects {
-		if subject.Basis.Commit == commit {
-			return subject, true
-		}
-	}
-	return dispatch.PassStandsSubject{}, false
-}
-
 func (r *doneByChecksRig) awaitCloseRead(issue, what string, after time.Time, hold func(doneByChecksRead) error) doneByChecksRead {
 	r.t.Helper()
 	return r.awaitCloseReadSince(issue, what, "read_at", "began", after, hold)
@@ -795,10 +775,6 @@ func (r *doneByChecksRig) awaitCloseWaitDocument(issue, what string, values ...s
 	}
 	t.Logf("close-wait.md of %s at %s, version %d:\n%s", issue, what, len(versions), versions[len(versions)-1])
 	return versions
-}
-
-func closeWaitTime(at time.Time) string {
-	return at.UTC().Format("2006-01-02 15:04:05 UTC")
 }
 
 func (r *doneByChecksRig) daemonNotices(issue string) ([]string, error) {

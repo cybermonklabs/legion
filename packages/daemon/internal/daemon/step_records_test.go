@@ -36,51 +36,7 @@ const (
 	stepRecordsWait   = 2 * time.Minute
 )
 
-var stepRecordsTen = []stepWant{
-	{kind: "step", step: 1, attempt: 1, role: "planner", typ: "planning", result: "passed"},
-	{kind: "step", step: 2, attempt: 1, role: "implementer", typ: "implementation", result: "passed"},
-	{kind: "step", step: 2, attempt: 2, role: "implementer", typ: "implementation", result: "passed"},
-	{kind: "step", step: 3, attempt: 1, role: "tester", typ: "testing", result: "passed"},
-	{kind: "step", step: 3, attempt: 2, role: "tester", typ: "testing", result: "passed"},
-	{kind: "step", step: 4, attempt: 1, role: "reviewer", typ: "review", result: "failed", returnedTo: new(2)},
-	{kind: "step", step: 4, attempt: 2, role: "reviewer", typ: "review", result: "passed"},
-	{kind: "step", step: 5, attempt: 1, role: "acceptance", typ: "review", result: "passed"},
-	{kind: "merge", step: 0, attempt: 1, role: "merger", result: "passed"},
-	{kind: "retro", step: 0, attempt: 1, role: "implementer", result: "passed"},
-}
-
 var stepRecordsRating = record.PlanRating{Rating: 4, Reason: "The plan fit the work."}
-
-func besideTheMerge(read stepRecordsRead, rating record.PlanRating) error {
-	acceptance, merge, retro := read.find("step", 5, 1), read.find("merge", 0, 1), read.find("retro", 0, 1)
-	for _, got := range []stepRecordRead{acceptance, merge, retro} {
-		if got.StartedAt == nil || got.EndedAt == nil {
-			return fmt.Errorf("the %s record of step %d started %v and ended %v, want both", got.Kind, got.Step, got.StartedAt, got.EndedAt)
-		}
-	}
-	signedOff := acceptance.EndedAt.Truncate(time.Microsecond)
-	switch {
-	case !retro.EndedAt.After(*merge.StartedAt):
-		return fmt.Errorf("the retro ended at %s, before the merge started at %s: the merge waited for the retro", retro.EndedAt, merge.StartedAt)
-	case merge.StartedAt.Before(signedOff) || retro.StartedAt.Before(signedOff):
-		return fmt.Errorf("the merge started at %s and the retro at %s, before the acceptance ended at %s", merge.StartedAt, retro.StartedAt, acceptance.EndedAt)
-	case !retro.StartedAt.Before(*merge.EndedAt):
-		return fmt.Errorf("the retro started at %s, once the merge had ended at %s, want it started beside the merge", retro.StartedAt, merge.EndedAt)
-	case retro.Rating == nil || retro.RatingReason == nil || *retro.Rating != rating.Rating || *retro.RatingReason != rating.Reason:
-		return fmt.Errorf("the retro's record names the rating %v with the reason %v, want %d %q", retro.Rating, retro.RatingReason, rating.Rating, rating.Reason)
-	}
-	return nil
-}
-
-var stepRecordsSeven = []stepWant{
-	{kind: "step", step: 1, attempt: 1, role: "planner", typ: "planning", result: "passed"},
-	{kind: "step", step: 2, attempt: 1, role: "implementer", typ: "implementation", result: "passed"},
-	{kind: "step", step: 3, attempt: 1, role: "tester", typ: "testing", result: "passed"},
-	{kind: "step", step: 4, attempt: 1, role: "reviewer", typ: "review", result: "passed"},
-	{kind: "step", step: 5, attempt: 1, role: "acceptance", typ: "review", result: "passed"},
-	{kind: "merge", step: 0, attempt: 1, role: "merger", result: "passed"},
-	{kind: "retro", step: 0, attempt: 1, role: "implementer", result: "passed"},
-}
 
 func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	t.Parallel()

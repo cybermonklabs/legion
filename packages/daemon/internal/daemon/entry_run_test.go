@@ -56,18 +56,6 @@ func restartRun(ctx context.Context, tx pgx.Tx, records record.Store, run record
 		}})
 }
 
-func roleRowNowTx(ctx context.Context, tx pgx.Tx, records record.Store, issue string, role claim.Role) (record.PhaseRow, []record.Run, error) {
-	rows, err := records.Phases(ctx, tx, issue)
-	if err != nil {
-		return record.PhaseRow{}, nil, err
-	}
-	runs, err := records.EntryRuns(ctx, tx, []string{issue})
-	if err != nil {
-		return record.PhaseRow{}, nil, err
-	}
-	return recordtest.RowNow(rows, runs, issue, role), runs, nil
-}
-
 func seedRunningPlan(ctx context.Context, tx pgx.Tx, records record.Store, version record.PlanVersion,
 	tasks []record.PlanTask, steps []record.PlanStep, entries map[string]record.RunEntry, workers map[string]claim.Token,
 ) error {

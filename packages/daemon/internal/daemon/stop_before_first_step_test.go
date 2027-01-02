@@ -17,50 +17,11 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/roundtrip"
-	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
-
-func TestTheFormerStopLeavesTheSelectedDispatchTaskUnchangedBeforeLaunch(t *testing.T) {
-	t.Parallel()
-	r, client := newTypedPlanRig(t)
-	const task = "document"
-	artifact := r.document("plan.md", ":::plan_task{#document role=\"implementer\" merges=\"false\"}\nDocument the widget.\n:::\n")
-	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
-		t.Fatalf("register the typed plan = %d %s, want 200", status, body)
-	}
-	view := func() dispatch.WorkflowSnapshot { return readTypedPlan(t, client, r.key) }
-	before := view()
-	tasks := slices.DeleteFunc(slices.Clone(before.Tasks), func(slot dispatch.WorkflowTaskSlot) bool {
-		return slot.Cancelled
-	})
-	if before.Plan == nil || before.Plan.ArtifactID == nil || *before.Plan.ArtifactID != artifact ||
-		before.Plan.Version == nil || *before.Plan.Version != 1 || len(tasks) != 1 ||
-		tasks[0].ID != task || tasks[0].Attempt != "" || tasks[0].ClosedAt != nil {
-		t.Fatalf("the selected workflow = %+v, want the document task selected with no attempt", before)
-	}
-	stop := func(id string) (int, []byte) {
-		t.Helper()
-		return r.d.request(http.MethodPost, "/legion/v1/tasks/stop", api.TaskStopRequest{
-			GrantID: r.worker(claim.RoleArchitect).grant(), Issue: r.key, Task: id,
-		}, false)
-	}
-	for _, id := range []string{"obsolete", task, task} {
-		status, body := stop(id)
-		var refusal api.Failure
-		if err := json.Unmarshal(body, &refusal); err != nil || status != http.StatusGone || refusal.Code != "ROUTE_REMOVED" {
-			t.Errorf("stop of %s = %d %s, %v, want 410 ROUTE_REMOVED", id, status, body, err)
-		}
-		after := view()
-		if !reflect.DeepEqual(before.Plan, after.Plan) || !reflect.DeepEqual(before.Tasks, after.Tasks) {
-			t.Fatalf("stop of %s changed the plan or its selected tasks: before %+v, after %+v", id, before, after)
-		}
-	}
-}
 
 func TestTheAuthorizedBacklogMoveEndsTheOriginalTaskLaunch(t *testing.T) {
 	t.Parallel()

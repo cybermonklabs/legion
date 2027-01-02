@@ -43,7 +43,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
@@ -242,82 +241,6 @@ type goalLive struct {
 	artifactReadFailedAt                       time.Time
 	apply                                      func(context.Context, string, string, intake.Fact) (intake.Result, error)
 	architect                                  claim.Token
-}
-
-func TestGoalCheckLive(t *testing.T) {
-	mode, part, control := os.Getenv("GOAL_CHECK_MODE"), os.Getenv("GOAL_CHECK_PART"), os.Getenv("GOAL_CHECK_CONTROL")
-	if mode == "" {
-		t.Skip("use scripts/e2e/goal-check-live.sh")
-	}
-	arms := []string{"faulty", "clean"}
-	if part == "role" {
-		arms = []string{"role"}
-	}
-	if part == "faulty" || part == "clean" {
-		arms = []string{part}
-	}
-	if control != "" {
-		arms = []string{control}
-	}
-	for _, arm := range arms {
-		staged := false
-		passed := t.Run(arm, func(t *testing.T) {
-			model := rigModelGateway
-			if mode == "stage" {
-				model = rigModelStandin
-			}
-			r := &goalLive{}
-			rig := startRig(t, rigOptions{
-				script: "scripts/e2e/goal-check-live.sh", model: model,
-				supervising: func(_ *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
-					r.apply = apply
-				},
-			})
-			r.archWorld = &archWorld{rig: rig}
-			root := filepath.Join(r.evidence, arm)
-			if err := os.MkdirAll(root, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			r.evidence = root
-			files := map[string]string{"README.md": "# Report exports\n"}
-			if part == "role" {
-				files[".legion/roles/architect.md"] = "---\nmode: replace\n---\n" + goalLiveRoleFile
-			}
-			r.opts = archOptions{repos: []archRepoSpec{{name: goalLiveRepo, files: files}}}
-			r.setupRepositories()
-			r.setupDispatch(filepath.Dir(r.home))
-			if mode != "stage" {
-				r.configureTimer()
-			}
-			r.cfg.Gates.Design = []record.DesignStep{record.DesignStepSpec}
-			r.cfg.Projects = map[string]config.Project{r.cfg.Project: {}}
-			r.client = dispatch.New(r.scratch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(r.scratch.token, nil))
-			r.cfg.DispatchTokenBroker = true
-			r.board = typedPlanDispatchClient(t, r.cfg)
-			t.Setenv("JJ_CONFIG", "")
-			t.Setenv("XDG_CONFIG_HOME", filepath.Join(r.home, ".config"))
-			r.stage(arm == "clean" || part == "role")
-			staged = true
-			if mode == "stage" {
-				if arm == "faulty" {
-					r.approveChangedSpec()
-				}
-				return
-			}
-			switch control {
-			case "summary-only":
-				r.summaryControl()
-				return
-			case "false-link":
-				r.run("faulty", part, control)
-				return
-			}
-			r.run(arm, part, control)
-		})
-		if passed && !staged {
-			t.Errorf("%s did not stage any records", arm)
-		}
-	}
 }
 
 func (r *goalLive) configureTimer() {
@@ -4082,69 +4005,6 @@ func TestGoalLiveHoldStartsAtTheLastEventThatAddedTheBlocker(t *testing.T) {
 				t.Fatalf("the hold starts at %s (%v), want %s", since.Format(time.RFC3339Nano), err, tc.want)
 			}
 		})
-	}
-}
-
-// TestGoalLivePlanChangesOfTheRevisedFixturePlan: read as the daemon parses it, the plan the faulty
-// arm's architect is to register changes each task of the plan Legion runs before the goal check
-// that the revision edits or adds, the tester and reviewer tasks of the added task among them, and
-// no other. The same tasks read again change nothing, and a task the plan drops reads as removed.
-func TestGoalLivePlanChangesOfTheRevisedFixturePlan(t *testing.T) {
-	t.Parallel()
-	const root = "EXPORT-1"
-	reference := "dispatch://" + root + "/artifact/plan-md"
-	read := func(version int, tasks []goalLiveTask) goalLivePlanRead {
-		t.Helper()
-		serves := make(map[string]string, len(tasks))
-		for _, task := range tasks {
-			serves[task.id] = task.serves
-		}
-		var blocks []dispatch.DocumentBlock
-		for _, task := range goalLiveNativeTasks(tasks, false) {
-			attributes := map[string]string{"role": task.Role, "merges": strconv.FormatBool(*task.Merges)}
-			if requirement := serves[task.ID]; requirement != "" {
-				attributes["serves"] = "dispatch://" + root + "/spec#b-" + requirement
-			}
-			for name, ids := range map[string][]string{"needs": task.Needs, "attests": task.Attests} {
-				refs := make([]string, 0, len(ids))
-				for _, id := range ids {
-					refs = append(refs, reference+"#b-"+id)
-				}
-				if len(refs) != 0 {
-					attributes[name] = strings.Join(refs, " ")
-				}
-			}
-			blocks = append(blocks, dispatch.DocumentBlock{ID: task.ID, BlockID: task.ID + "@1", Type: planmodel.TaskBlockType,
-				Attributes: attributes, Text: task.Text})
-		}
-		parsed, err := goalLiveReadPlan(dispatch.DocumentVersion{ArtifactID: "5d2e8b41-0c9f-4a37-b6e2-1f8a3c7d9e06", IssueKey: root,
-			Version: version, Blocks: blocks}, reference)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return parsed
-	}
-	before := read(2, goalLivePlan(false, false, false))
-	if changes, err := goalLivePlanChanges(before, read(3, goalLivePlan(false, false, false))); err != nil || len(changes) != 0 {
-		t.Fatalf("the same tasks read again change %q (%v), want nothing", changes, err)
-	}
-	want := []goalLivePlanChange{
-		{"stamp", `needs changed from ["redact"] to null`},
-		{"retry", "text changed"},
-		{"redact", "text changed"},
-		{"error-help", `serves changed from "" to "dispatch://EXPORT-1/spec#b-r-errors"`},
-		{"json", "added"},
-		{"json-test", "added"},
-		{"json-review", "added"},
-		{"join", `needs changed from ["stamp","retry","redact","error-help"] to ["stamp","retry","redact","error-help","json"]`},
-	}
-	if got, err := goalLivePlanChanges(before, read(3, goalLivePlan(false, true, false))); err != nil || !slices.Equal(got, want) {
-		t.Fatalf("the revised plan changes %q (%v), want %q", got, err, want)
-	}
-	withoutRedact := slices.DeleteFunc(goalLivePlan(false, false, false), func(task goalLiveTask) bool { return task.id == "redact" })
-	dropped, err := goalLivePlanChanges(before, read(3, withoutRedact))
-	if err != nil || !slices.Contains(dropped, goalLivePlanChange{"redact", "removed"}) {
-		t.Fatalf("a dropped task reads as %q (%v), want redact removed among the changes", dropped, err)
 	}
 }
 

@@ -35,20 +35,6 @@ func (r *stepRecordsRig) asLegacyTranscript(token claim.Token, generation uint64
 	}
 }
 
-func (r *stepRecordsRig) plannerTakes() (*stepClaimant, uint64) {
-	r.t.Helper()
-	planner := r.worker(claim.RolePlanner)
-	first := lastLaunch(r.t, r.rt, planner.token).Generation
-	planner.take()
-	return planner, first
-}
-
-func (r *stepRecordsRig) relaunchTakes(c *stepClaimant) {
-	r.t.Helper()
-	c.relaunched()
-	c.take()
-}
-
 func (r *stepRecordsRig) launchCallOf(token claim.Token, generation uint64) fake.Call {
 	r.t.Helper()
 	for _, call := range r.rt.Calls() {
@@ -57,16 +43,6 @@ func (r *stepRecordsRig) launchCallOf(token claim.Token, generation uint64) fake
 		}
 	}
 	return fake.Call{}
-}
-
-func (r *stepRecordsRig) wantResumedOn(c *stepClaimant) uint64 {
-	r.t.Helper()
-	spec := lastLaunch(r.t, r.rt, c.token)
-	if call := r.launchCallOf(c.token, spec.Generation); call.Method != "Resume" || spec.ResumeSessionFile != sessionFile(c.session) || spec.RoleProfile() != "rebuilt" {
-		r.t.Fatalf("the relaunch of %s was a %s of file %q on %q; want a rebuilt Resume of %s",
-			c.token, call.Method, spec.ResumeSessionFile, spec.RoleProfile(), sessionFile(c.session))
-	}
-	return spec.Generation
 }
 
 func (r *stepRecordsRig) awaitResumePast(token claim.Token, generation uint64) uint64 {
@@ -99,19 +75,6 @@ func (r *stepRecordsRig) awaitActualLaunch(token claim.Token, generation uint64)
 		return true
 	})
 	return loc
-}
-
-func (r *stepRecordsRig) exitsAtOnce(c *stepClaimant, launch runtime.SpawnSpec) {
-	r.t.Helper()
-	r.built.mu.Lock()
-	address := r.built.address
-	r.built.mu.Unlock()
-	sh := dialCountingShim(r.t, address, launch.BootToken)
-	sh.send(shimwire.ModelTotalsFinal{Totals: shimwire.Totals{Read: 1, SetModel: c.setModel, Counts: []shimwire.ModelCount{}}})
-	testwait.WithinPolling(r.t, stepRecordsWait, 20*time.Millisecond, fmt.Sprintf("the row of %s's launch %d from its final totals", c.token, launch.Generation), func() bool {
-		return slices.ContainsFunc(r.launchRows(c.token), func(row string) bool { return row == launchAt(launch.Generation, "rebuilt") })
-	})
-	_ = sh.conn.Close()
 }
 
 func (r *stepRecordsRig) asTheReleaseBefore(token claim.Token, generation uint64) {

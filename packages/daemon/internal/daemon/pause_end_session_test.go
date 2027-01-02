@@ -125,7 +125,7 @@ func checkPauseAndBacklog(t *testing.T, controllerActs bool) {
 	r.seed(r.root(active, phase.Implementing), worker)
 	r.seed(r.root(parked, phase.Implementing), backlog)
 	r.boot()
-	_, secret := r.controllerUpWithSecret()
+	r.controllerUp()
 	controller := r.claim(r.controller())
 
 	w := &workflowRuntime{bootStore: r.st, dispatchProject: r.cfg.Project, projectID: r.project}
@@ -135,7 +135,7 @@ func checkPauseAndBacklog(t *testing.T, controllerActs bool) {
 	actor := api.PauseActorView{Kind: "operator"}
 	if controllerActs {
 		status, body := r.d.request(http.MethodPost, "/legion/v1/grants", api.GrantRequest{
-			SessionID: controller.Session, Secret: secret,
+			Secret: controllerLaunched(t, r.rt.Runtime, r.controller()).BootToken,
 		}, false)
 		var grant api.GrantResponse
 		if err := json.Unmarshal(body, &grant); err != nil || status != http.StatusOK || grant.GrantID == "" {

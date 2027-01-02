@@ -1010,7 +1010,7 @@ func TestEveryEventOnAWaitingClaimIsDecidedWhileTheWakesStillWait(t *testing.T) 
 	if stopped == "" || len(roots) < 2 {
 		t.Fatalf("the queue holds %d roots and the stoppable claim %q, want two roots and one claim that is not a root", len(roots), stopped)
 	}
-	closed, delivered := roots[0], roots[1]
+	closed := roots[0]
 
 	for _, each := range []struct {
 		token claim.Token

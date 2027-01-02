@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -74,14 +73,6 @@ func (r *ownerStepsRig) storedPlan(issue string, generation uint64) *record.Stor
 	return stored
 }
 
-func stepRoles(steps []record.PlanStep) string {
-	roles := make([]string, len(steps))
-	for i, step := range steps {
-		roles[i] = step.Role
-	}
-	return strings.Join(roles, " ")
-}
-
 func (r *stepRecordsRig) waitLingerEnded(generation uint64) {
 	r.t.Helper()
 	r.closeAsAPerson(r.key)
@@ -94,29 +85,6 @@ func (r *stepRecordsRig) waitLingerEnded(generation uint64) {
 		}
 		return applied == 1
 	})
-}
-
-func (r *stepRecordsRig) waitTreeCleaned() {
-	r.t.Helper()
-	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the cleanup of the tree of "+r.key, func() bool {
-		var cleaned bool
-		if err := r.st.Pool().QueryRow(context.Background(), `select exists (select 1 from tree_lifecycles
-			where project = $1 and tree = $2 and cleanup_confirmed_at is not null)`, r.project, r.key).Scan(&cleaned); err != nil {
-			r.t.Fatalf("read the lifecycle of the tree of %s: %v", r.key, err)
-		}
-		return cleaned
-	})
-	for _, c := range r.claims {
-		if c.tree != r.key {
-			continue
-		}
-		if !r.letGo(c.token) {
-			r.t.Fatalf("the cleanup of the tree of %s was confirmed while the daemon still holds the process of %s: since its last launch "+
-				"the runtime was asked for no stop and no release of it, or the store still records a process of it", r.key, c.token)
-		}
-		c.closeConn()
-		c.exited.Store(true)
-	}
 }
 
 func (r *stepRecordsRig) todoAgain() {

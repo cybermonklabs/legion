@@ -7,9 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"sync"
 	"sync/atomic"
-	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -19,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -37,105 +34,6 @@ type parentWaitsCloseLive struct {
 	tune            func(*overrides)
 	appliers        chan func(context.Context, string, string, intake.Fact) (intake.Result, error)
 	ticks           int
-}
-
-func newParentWaitsCloseLive(t *testing.T) *parentWaitsCloseLive {
-	t.Helper()
-	p := &parentWaitsLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/parent-waits.sh", parentWaitsBase, "the parent whose child's close is not echoed yet")}
-	p.child, p.childPR, p.seq = p.cfg.Project+"-2", p.number+1, 1
-	p.serveGitHub(&liveGitHub{sha: parentWaitsHead, also: map[string]any{}})
-	p.seed()
-	ctx := context.Background()
-	var mergeRun record.Run
-	var childPull *record.PullRequest
-	p.board.place(p.child, "retro", p.key, false)
-	p.write("the child merging with its merger row, open pull request and slot", func(tx pgx.Tx) error {
-		child, err := seedIssueAt(ctx, tx, p.records, record.Issue{
-			Key: p.child, Repo: liveRepo, DefaultBranch: parentWaitsBase, GitHubRepo: liveRepo,
-			Tree: p.key, Parent: record.ParentOf(p.key), Project: p.cfg.Project, Title: p.child,
-			Phase: phase.Merging, Generation: 1, Status: "retro", DispatchStatus: "retro", Rank: "V", LastDispatchSeq: 1,
-		}, phase.Merging)
-		if err != nil {
-			return err
-		}
-		runs, err := p.records.OpenRuns(ctx, tx, []string{child.Key})
-		if err != nil {
-			return err
-		}
-		var found bool
-		mergeRun, found = recordtest.RunOfRole(runs, child.Key, claim.RoleMerger)
-		if !found || mergeRun.Ref.Generation() != child.Generation || mergeRun.Ref.Kind() != record.PlaceMerge {
-			return fmt.Errorf("the merging child has no current merger run: %+v", mergeRun)
-		}
-		if err := p.records.PutPhase(ctx, tx, record.PhaseRow{
-			Issue: child.Key, Role: claim.RoleMerger, Claim: mergeRun.Claim, HandoffCommit: parentWaitsChildHead,
-			StepTask: mergeRun.Ref.Task().String(), StepPlace: mergeRun.Ref.Position(),
-		}); err != nil {
-			return err
-		}
-		if err := p.records.PutPullRequest(ctx, tx, record.PullRequest{
-			State: record.PullRequestOpen, Issue: child.Key, Repo: liveRepo, Number: p.childPR,
-			Branch: mergeRun.Branch, HeadSHA: parentWaitsChildHead, Base: parentWaitsBase, Failing: []string{},
-		}); err != nil {
-			return err
-		}
-		childPull, err = p.records.PullRequestOfRun(ctx, tx, mergeRun.Ref)
-		if err != nil {
-			return err
-		}
-		if childPull == nil || childPull.Number != p.childPR || childPull.Task != mergeRun.Ref.Task().String() {
-			return fmt.Errorf("the child's merger run names pull request %+v, want its task's pull request #%d", childPull, p.childPR)
-		}
-		return p.admit(ctx, tx, child.Key)
-	})
-	p.github.mu.Lock()
-	path := fmt.Sprintf("/pulls/%d", childPull.Number)
-	p.github.also[path] = map[string]any{
-		"number": childPull.Number, "state": "open", "mergeable": true,
-		"base": map[string]string{"ref": childPull.Base, "sha": liveBaseSHA},
-		"head": map[string]string{"ref": childPull.Branch, "sha": childPull.HeadSHA},
-	}
-	p.github.also["/git/ref/heads/"+childPull.Branch] = map[string]any{
-		"ref": "refs/heads/" + childPull.Branch, "object": map[string]string{"sha": childPull.HeadSHA},
-	}
-	p.github.mu.Unlock()
-	writePrompt(t, p.cfg, mergeRun.Claim)
-	p.note("seeded: %s merging on open pull request #%d at %s under %s; no close result is seeded",
-		p.child, p.childPR, parentWaitsChildHead, p.key)
-	r := &parentWaitsCloseLive{parentWaitsLive: p, closeBlocked: make(chan struct{}, 1), controllerTicks: make(chan time.Time)}
-	r.holdReads.Store(true)
-	release := make(chan struct{})
-	r.releaseClose = sync.OnceFunc(func() { close(release) })
-	r.appliers = make(chan func(context.Context, string, string, intake.Fact) (intake.Result, error), 1)
-	recordOutboxWrites(t, r.st.Pool())
-	r.tune = func(o *overrides) {
-		o.controllerTicks = r.controllerTicks
-		o.holdOutbox = func(row record.OutboxRow) bool {
-			if row.Issue != r.child {
-				return false
-			}
-			write, ok := statusWriteOf(row)
-			return ok && r.holdDone.Load() && write.Status == "done"
-		}
-		o.beforeOutboxStatusWrite = func(row record.OutboxRow) {
-			write, ok := statusWriteOf(row)
-			if row.Issue != r.child || !ok || write.Status != "done" {
-				return
-			}
-			select {
-			case r.closeBlocked <- struct{}{}:
-			default:
-			}
-			<-release
-		}
-		o.supervising = func(_ *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
-			r.appliers <- apply
-		}
-	}
-	r.boot(r.tune)
-	t.Cleanup(r.releaseClose)
-	r.apply = <-r.appliers
-	return r
 }
 
 type parentWaitsWork struct {
@@ -398,16 +296,4 @@ func (r *parentWaitsCloseLive) unreleasedChildHolds() {
 			r.t.Fatalf("the never-released control changed: record %+v, mirror %+v; want no record or worker start", child, mirror)
 		}
 	}
-}
-
-func statusWriteOf(row record.OutboxRow) (record.StatusWrite, bool) {
-	if row.Kind != record.OutboxKindDispatchStatus {
-		return record.StatusWrite{}, false
-	}
-	payload, err := record.DecodeOutboxPayload(row)
-	if err != nil {
-		return record.StatusWrite{}, false
-	}
-	write, ok := payload.(record.StatusWrite)
-	return write, ok
 }

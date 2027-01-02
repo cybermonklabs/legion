@@ -43,7 +43,7 @@ type waitingStepRig struct {
 // of step 3, which waits for that.
 func newWaitingStepRig(t *testing.T) *waitingStepRig {
 	t.Helper()
-	r := &waitingStepRig{newsRuleRig: newNewsRuleRig(t, false)}
+	r := &waitingStepRig{newsRuleRig: newNewsRuleRig(t)}
 	r.step(heldStepAsk)
 	r.runs(record.OutboxKindSupervise)
 	if held := r.machine.Claim(); held.Pending == nil || !held.Pending.ConfirmedAt.IsZero() || held.GivenEntryOf(claim.RoleArchitect) != 2 {

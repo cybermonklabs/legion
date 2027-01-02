@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -155,38 +154,6 @@ func (r *rigDaemon) configureMoment(o *overrides, file rigWorldFile) {
 	r.releaseRetroStart = func() { released.Store(true) }
 }
 
-func (r *rigDaemon) freshRigMoment(role claim.Role, switchMoment func()) string {
-	r.t.Helper()
-	old := r.worker(role)
-	var served api.OperatorClaim
-	var stored supervise.ClaimState
-	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool {
-		served, stored = r.d.claim(old.token), storedClaimState(r.t, r.st.Pool(), old.token)
-		read := func() supervise.ClaimState { return stored }
-		return claimHeldIn(served, supervise.StateReady, read) || claimHeldIn(served, supervise.StateIdle, read)
-	}) {
-		r.t.Fatalf("%s is served %s (inTurn %t), and %s in the store, want ready or idle in both before its fresh session",
-			old.token, served.State, served.InTurn, stored)
-	}
-	before := len(launchesSince(r.rt, old.token, 0))
-	if switchMoment != nil {
-		switchMoment()
-	}
-	if r.controllerSession == "" {
-		r.registerController()
-	}
-	if status, body := r.freshSession(role); status != http.StatusOK || strings.Contains(body, `"phaseNotRestarted"`) {
-		r.t.Fatalf("the controller's fresh session of %s = %d %s, want 200 with no phaseNotRestarted", old.token, status, body)
-	}
-	old.closeConn()
-	delete(r.claims, old.token)
-	if switchMoment == nil {
-		r.awaitNewLaunch(old.token, before, old.bootToken)
-		r.worker(role)
-	}
-	return old.session
-}
-
 func (r *rigDaemon) passRetro() {
 	r.t.Helper()
 	r.stepOn(claim.RoleImplementer, "", r.retroAt(r.world.head), phase.Merging)
@@ -216,45 +183,6 @@ func (r *rigDaemon) moveMomentIssue(issue, status, wantStatus string, want phase
 		row := r.issueRow(issue)
 		return row.LastDispatchSeq >= changed.LastSeq && row.Status == wantStatus && row.Phase == want
 	})
-}
-
-func fakeMomentFile(name string) rigWorldFile {
-	file := rigWorldFile{
-		Daemon: "label", Issue: doneByChecksIssue, Title: doneByChecksTitle, Pull: doneByChecksPull,
-		Repository: liveRepo, Steps: []string{"implementer", "reviewer", "acceptance:owner"},
-		Case: &rigWorldCase{HeadCommit: stepRecordsHead, BaseBranch: "main"},
-	}
-	switch name {
-	case "notice-merging":
-		file.Moment, file.Phase = "notice", phase.Merging
-	case "accept-unmet":
-		file.Moment = "accepting"
-		file.MergeHolds = true
-	case "word-test-broken":
-		file.Moment = "implementing"
-	case "planned-implementing":
-		file.Moment = "implementing"
-		file.Steps = []string{"planner", "implementer", "reviewer", "acceptance:owner"}
-	case "word-test-new":
-		file.Moment = "reviewing"
-	case "retro-closed", "retro-merged":
-		file.Moment = name
-		file.Parent = doneByChecksProject + "-0"
-		if name == "retro-closed" {
-			file.RootIssue = doneByChecksProject + "-89"
-		}
-	case "child-in-retro", "child-in-merging":
-		file.Moment = "child-status"
-		file.RootPhase = phase.Phase(strings.TrimPrefix(name, "child-in-"))
-		file.Child = &rigWorldChild{
-			Issue: doneByChecksProject + "-91", Title: "Add a test child",
-		}
-		if file.RootPhase == phase.Retro {
-			file.Child.Comment = fmt.Sprintf("[@architect](dispatch://role/legion-acme-%s-architect) Please start the child.", strings.ToLower(file.Issue))
-		}
-	}
-	file.Role = string(rigMomentRoles[file.Moment])
-	return file
 }
 
 func (r *rigDaemon) wantChildCommentAfterMove(issue string) {

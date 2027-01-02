@@ -504,12 +504,6 @@ func (m *projectMove) raiseEntry(t *testing.T, issue idleRigIssue) {
 	}); err != nil {
 		t.Fatalf("raise the entry of %s's %s: %v", issue.key, issue.role, err)
 	}
-	agent := r.agents.role(issue.key, string(issue.role))
-	status, body := r.api.request(http.MethodPost, "/legion/v1/claims/task",
-		api.ClaimTaskRequest{ClaimToken: claim.Token(agent.Claim), SessionID: agent.Session, Secret: agent.Secret}, false)
-	if status != http.StatusOK {
-		t.Fatalf("%s's %s asking claims/task after its entry was raised = %d %s, want 200", issue.key, issue.role, status, body)
-	}
 }
 
 func (m *projectMove) giveTaskWork(t *testing.T, issue idleRigIssue) (string, string) {

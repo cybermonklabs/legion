@@ -181,13 +181,6 @@ func (p *liveProof) publishEnvelope(subject, source, eventID, payload string) {
 	}
 }
 
-func publishEnvelopeOn(t testing.TB, js jetstream.JetStream, subject, source, eventID, payload string) {
-	t.Helper()
-	if err := putEnvelopeOn(js, subject, source, eventID, payload); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func (p *liveProof) putEnvelope(subject, source, eventID, payload string) error {
 	return putEnvelopeOn(p.js, subject, source, eventID, payload)
 }

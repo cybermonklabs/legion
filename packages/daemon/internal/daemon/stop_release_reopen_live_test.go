@@ -31,8 +31,10 @@ func checkStoppedTaskReopens(t *testing.T, restart bool) {
 		t.Fatalf("register_plan of %s's task-form plan = %d %s, want 200", root, status, body)
 	}
 	r.openTaskGate()
-	implementer := r.launched(r.taskLaunchOf(root, claim.RoleImplementer, 0), root, claim.RoleImplementer, false)
-	implementer.take()
+	r.taskLaunchOf(root, claim.RoleImplementer, 0)
+	implementer := r.workerOf(root, claim.RoleImplementer)
+	implementer.attach(lastLaunch(t, r.rt, implementer.token))
+	implementer.startTurn()
 	held := r.taskSlotOf(root, "a")
 	if held.Attempt == "" {
 		t.Fatalf("premise: %s's task a must be held by its implementer's attempt: %+v", root, held)

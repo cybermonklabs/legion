@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/taskbranch"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -47,11 +48,7 @@ Review the change.
 	approveTypedPlan(r)
 
 	work := takeAttestationTask(r, client, "work", claim.RoleImplementer, base, 0)
-	branchMatch := briefBranch.FindStringSubmatch(work.message)
-	if len(branchMatch) != 2 {
-		t.Fatalf("the implementer's prompt names no branch: %q", work.message)
-	}
-	branch := branchMatch[1]
+	branch := taskbranch.Of(r.key, "work", readTypedPlan(t, client, r.key).Plan.Generation)
 	head := r.repo.Commit(t, branch, map[string]string{"change.txt": "the change\n"}, "Implement the change")
 	_, pull := attestationPull(r, branch, head, base)
 	if _, err := provider.Exec(t.Context(), `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
@@ -190,7 +187,6 @@ Review the change.
 	merger.worker.endTurn()
 	endedAt := time.Now().UTC().Truncate(time.Microsecond)
 	r.rt.Emit(runtime.Observation{Locator: *merger.saved.ProcessLocator, Kind: runtime.Gone, At: endedAt})
-	merger.worker.closeConn()
 
 	var settled dispatch.WorkflowSnapshot
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to record the merger's exact launch end and return its work", func() bool {

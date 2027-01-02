@@ -51,10 +51,8 @@ func TestAPodPlacementTheRuntimeCannotGiveIsRefusedToTheArchitect(t *testing.T) 
 				repository: func(context.Context, string) (launchRepository, error) {
 					return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, nil
 				}}
-			programRole := func(claim.Role) bool { return false }
 			if tc.agentProgram {
-				programRole = func(role claim.Role) bool { return role == claim.RoleImplementer }
-				factory.commandPrompts, factory.agentRole, factory.appOwners = composer, programRole, noAppOwners
+				factory.appOwners = noAppOwners
 				factory.backendFor = func(claim.Role) runtime.Backend { return runtime.BackendClaude }
 			}
 			r.sup.deps.Specs = factory

@@ -207,7 +207,7 @@ func TestATmuxBrokerBootWithoutTheMachineIdentityRefusesBeforeItBuildsTheRuntime
 			}
 			record.mu.Lock()
 			defer record.mu.Unlock()
-			if record.conns != nil {
+			if record.address != "" {
 				t.Errorf("the boot without %s built its runtime before it refused", missing)
 			}
 			if trades := broker.trades.Load(); trades != 0 {

@@ -1,10 +1,11 @@
 package daemon
 
 import (
-	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -21,20 +22,17 @@ func TestCarrierAuthoredPlanCancellationStoresItsReasonInDispatch(t *testing.T) 
 	rig.cfg.Projects[rig.cfg.Project] = config.Project{Experiments: []config.Experiment{planningExperiment(config.ExperimentOn, "a")}}
 	rig.boot()
 	issue := rig.create(asSession, "Carry an authored cancellation disposition", map[string]any{"labels": []string{"legion"}})
-	grant := rig.admit(issue.Key)
+	rig.admit(issue.Key)
 	rig.ready(issue.Key)
 	artifact := rig.uploadDocument(issue.Key, "plan.md", ":::plan_task{#keep role=\"implementer\" merges=\"false\"}\nKeep the implementation.\n:::\n\n"+
 		":::plan_task{#drop role=\"implementer\" merges=\"false\"}\nBuild the duplicate fixture.\n:::\n")
-	if answer := rig.givePlan(issue.Key, artifact, grant); answer.status != http.StatusOK {
+	if answer := rig.givePlan(issue.Key, artifact); answer.status != http.StatusOK {
 		t.Fatalf("select the original plan: %d %+v", answer.status, answer.failure)
 	}
 	revision := rig.editDocument(artifact, map[string]string{"op": "delete", "block": "drop"})
 	const reason = "Retire the duplicate check. Keep its previous report."
 	put := func(task, why string) (int, []byte) {
-		return rig.d.request(http.MethodPost, "/legion/v1/plans/register", map[string]any{
-			"grantId": grant(), "issue": issue.Key, "artifactId": artifact, "version": revision,
-			"cancellations": []map[string]string{{"task": task, "reason": why}},
-		}, false)
+		return writeOwnerPlan(t, rig.scratch, issue.Key, artifact, revision, report.PlanTaskCancellation{Task: task, Reason: why})
 	}
 	if status, body := put("drop", reason); status != http.StatusOK {
 		t.Fatalf("the authored cancellation returned %d %s", status, body)
@@ -43,17 +41,8 @@ func TestCarrierAuthoredPlanCancellationStoresItsReasonInDispatch(t *testing.T) 
 		t.Fatalf("identical replay returned %d %s", status, body)
 	}
 	status, body := put("drop", "Different reason.")
-	var refusal struct {
-		Code    string `json:"code"`
-		Reasons []struct {
-			Task   string `json:"task"`
-			Reason string `json:"reason"`
-		} `json:"reasons"`
-	}
-	if err := json.Unmarshal(body, &refusal); status != http.StatusConflict || err != nil || refusal.Code != "PLAN_REFUSED" ||
-		len(refusal.Reasons) != 1 || refusal.Reasons[0].Task != "" ||
-		refusal.Reasons[0].Reason != "this plan version already recorded a different disposition write" {
-		t.Fatalf("changed replay returned %d %s, want 409 PLAN_REFUSED for the different disposition write", status, body)
+	if status != http.StatusConflict || !strings.Contains(string(body), "different disposition write") {
+		t.Fatalf("changed replay returned %d %s, want 409 for the different disposition write", status, body)
 	}
 	var snapshot dispatch.WorkflowSnapshot
 	dispatchCallAs(t, rig.baseURL, http.MethodGet, "/api/v2/issues/"+issue.Key+"/workflow", nil, &snapshot, asPerson)

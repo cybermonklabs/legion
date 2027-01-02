@@ -1,16 +1,12 @@
 package daemon
 
 import (
-	"bytes"
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -18,7 +14,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -256,110 +251,6 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 					bound, current, err, len(conn.Prompts()), len(fresh.Prompts()))
 			}
 		})
-	}
-}
-
-func TestTheAskOfAKeyedAgentIsAnsweredItsNextTasksDelivery(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	const model, repo, agent = "test-provider/model", "acme/widgets", "same-worker"
-	const task, brief = "next", "Build the next part of the widget."
-	const session, secret = "ses-keyed-implementer", "the keyed worker's test capability"
-	st := taskCustodyTestStore(t)
-	r := newIssueRig(t)
-	r.sup.store, r.sup.deps.Store = st, st
-	r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
-	r.sup.deps.Specs = reuseModelSpecs{specs{models: []string{model}}}
-	_, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
-	if err != nil {
-		t.Fatal(err)
-	}
-	worker, err := claim.AgentToken(r.project, custodyTestIssue, agent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: worker, Project: r.project, Issue: custodyTestIssue,
-		Tree: custodyTestIssue, Role: claim.RoleImplementer, State: supervise.StateQueued})
-	if err != nil {
-		t.Fatal(err)
-	}
-	placement := report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue, Repository: repo}
-	priorTask := dispatch.WorkflowTask{ID: "previous", Role: "implementer", Type: "implementation", Agent: agent, Model: model, Repository: repo}
-	if err := m.Handle(withTaskLaunch(ctx, taskLaunchSpec{Definition: priorTask, Placement: placement}), supervise.RequestSpawn{Claim: worker}); err != nil {
-		t.Fatal(err)
-	}
-	generation, hash := m.Claim().Generation, sha256.Sum256([]byte(secret))
-	for _, event := range []supervise.Event{
-		supervise.RequestRegister{Claim: worker, Generation: generation, Session: session, SessionFile: "/sessions/keyed.jsonl",
-			CapabilityHash: hash[:], PluginContract: api.DaemonAPIVersion()},
-		supervise.RequestReady{Claim: worker, Generation: generation, Session: session},
-		supervise.StreamAnswered{Claim: worker, Generation: generation, Model: model},
-	} {
-		if err := m.Handle(ctx, event); err != nil {
-			t.Fatalf("prepare the named worker with %T: %v", event, err)
-		}
-	}
-	previous := recordReadyTaskLaunch(t, st, m.Claim(), priorTask, &placement)
-	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, task, 5)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
-		t.Fatal(err)
-	}
-	definition := dispatch.WorkflowTask{ID: task, Role: "implementer", Type: "implementation", Agent: agent, Model: model, Repository: repo, Text: brief}
-	next := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun, Definition: definition, Current: true}
-	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{next, previous}}
-	slot := dispatch.WorkflowTaskSlot{ID: task, Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, ReadinessRevision: 6, LaunchReady: true}
-	client := &retroLaunchAuthority{taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6}}
-	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project, outbox: &outbox{supervisor: r.sup}}
-	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
-		t.Fatal(err)
-	}
-	testwait.Returns(t, "the next task delivery to settle", m.Wait)
-	held := m.View().Claim
-	pending := held.Pending
-	expectedLaunch := claim.TaskLaunch{Issue: custodyTestIssue, Task: task, Attempt: custodyTestAttempt, Launch: 1}
-	if held.Session != session || pending == nil || pending.TaskLaunch == nil || *pending.TaskLaunch != expectedLaunch ||
-		!pending.ConfirmedAt.IsZero() || client.binding.Session != session || pending.ID != client.binding.BindingID || !strings.Contains(pending.Task, brief) {
-		t.Fatalf("worker before polling holds %+v, want session %s with its unconfirmed next task and exact launch", held, session)
-	}
-	conn := fake.NewConn()
-	r.conns.Register(worker, conn)
-	var logs syncBuffer
-	handler := api.NewServer("127.0.0.1", 0, api.Options{Supervisor: r.sup, Project: r.project, DispatchProject: "LEGION",
-		Pool: st.Pool(), Record: record.NewStore(), Trees: st, Dispatch: client, Pause: retroLaunchPause{store: st}, Log: jsonLogger(&logs)}).Handler
-	body, err := json.Marshal(api.ClaimTaskRequest{ClaimToken: worker, SessionID: session, Secret: secret})
-	if err != nil {
-		t.Fatal(err)
-	}
-	poll := func() api.ClaimTaskResponse {
-		t.Helper()
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/legion/v1/claims/task", bytes.NewReader(body)))
-		var answer api.ClaimTaskResponse
-		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || response.Code != http.StatusOK {
-			t.Fatalf("task poll = %d %s (%v), want a successful task response", response.Code, response.Body, err)
-		}
-		return answer
-	}
-	if denied := poll(); denied.DeliveryID != "" || denied.Task != "" {
-		t.Fatalf("poll before exact Dispatch authority delivered %+v", denied)
-	}
-	client.launch = expectedLaunch
-	if answer := poll(); answer.DeliveryID != pending.ID || answer.Task != pending.Task {
-		t.Fatalf("task poll answered %+v, want delivery %q with the authorized next task", answer, pending.ID)
-	}
-	lines := loggedMessages(t, logs.String(), "api: answered a claim's ask for its task")
-	if len(lines) != 1 || lines[0]["rule"] != "D3" || lines[0]["claim"] != string(worker) ||
-		lines[0]["session"] != session || lines[0]["delivery"] != pending.ID {
-		t.Fatalf("task poll logged %+v, want one D3 decision for %s, session %s, delivery %s", lines, worker, session, pending.ID)
-	}
-	if got := m.View().Claim; got.Session != session || got.Generation != generation || got.Pending == nil ||
-		got.Pending.ID != pending.ID || !got.Pending.ConfirmedAt.IsZero() || len(conn.Prompts()) != 0 ||
-		len(r.rt.CallsOf("Spawn")) != 1 || len(r.rt.CallsOf("Resume")) != 0 || len(r.rt.CallsOf("Stop")) != 0 {
-		t.Fatalf("poll changed the existing session or started a process: claim %+v, prompts %d, spawns %d, resumes %d",
-			got, len(conn.Prompts()), len(r.rt.CallsOf("Spawn")), len(r.rt.CallsOf("Resume")))
 	}
 }
 

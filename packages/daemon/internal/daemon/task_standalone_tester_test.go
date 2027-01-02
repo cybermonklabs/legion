@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -94,9 +93,9 @@ Test the implementation.
 	preflight.worker.endTurn()
 
 	again := takeAttestationTask(r, client, "preflight", claim.RoleTester, base, 0)
-	if again.start.Run != retried || again.worker.session != preflight.worker.session || !strings.Contains(again.message, failed.Summary) {
-		t.Fatalf("the preflight's retry is not attempt %s in the same session with the failed report: %+v, session %s, prompt %q",
-			retried, again.start, again.worker.session, again.message)
+	if again.start.Run != retried || again.worker.session != preflight.worker.session {
+		t.Fatalf("the preflight's retry is not attempt %s in the same session with the failed report: %+v, session %s",
+			retried, again.start, again.worker.session)
 	}
 	requireTaskNotStarted(r, readTypedPlan(t, client, r.key), "work")
 	r.person(http.MethodPost, "/api/v1/results/"+failedResult+"/retract",
@@ -110,9 +109,6 @@ Test the implementation.
 	view = readTypedPlan(t, client, r.key)
 	requireAttestationResult(t, view, "preflight", passed)
 	requireAttestationInputs(t, view, work.start.Run, []dispatch.WorkflowInput{{Attempt: passed.Run}})
-	if !strings.Contains(work.message, passed.Summary) {
-		t.Fatalf("the implementation's prompt lacks the preflight's report %s: %q", passed.ID, work.message)
-	}
 	head := r.repo.Commit(t, branch, map[string]string{"work.txt": "the change\n"}, "Implement the change")
 	_, pull := attestationPull(r, branch, head, base)
 	// Until Dispatch publishes the check sets again for the new pull, the preflight's pass reads as
@@ -144,8 +140,8 @@ Test the implementation.
 	}
 	tester.worker.endTurn()
 	fixer := takeAttestationTask(r, client, "work", claim.RoleImplementer, base, 0)
-	if fixer.start.Run != fix || !strings.Contains(fixer.message, failedTest.Summary) {
-		t.Fatalf("the implementation's return is not attempt %s with the tester's report: %+v, prompt %q", fix, fixer.start, fixer.message)
+	if fixer.start.Run != fix {
+		t.Fatalf("the implementation's return is not attempt %s with the tester's report: %+v", fix, fixer.start)
 	}
 }
 
@@ -185,9 +181,9 @@ Review the implementation.
 	planner.worker.endTurn()
 
 	again := takeAttestationTask(r, client, "prepare", claim.RolePlanner, base, 0)
-	if again.start.Run != retried || again.worker.session != planner.worker.session || !strings.Contains(again.message, failed.Summary) {
-		t.Fatalf("planner retry = %s in session %s with prompt %q, want attempt %s in session %s with the failed report",
-			again.start.Run, again.worker.session, again.message, retried, planner.worker.session)
+	if again.start.Run != retried || again.worker.session != planner.worker.session {
+		t.Fatalf("planner retry = %s in session %s, want attempt %s in session %s",
+			again.start.Run, again.worker.session, retried, planner.worker.session)
 	}
 	view = readTypedPlan(t, client, r.key)
 	requireTaskNotStarted(r, view, "work")
@@ -199,9 +195,6 @@ Review the implementation.
 	view = readTypedPlan(t, client, r.key)
 	requireAttestationResult(t, view, "prepare", passed)
 	requireAttestationInputs(t, view, work.start.Run, []dispatch.WorkflowInput{{Attempt: passed.Run}})
-	if !strings.Contains(work.message, passed.Summary) {
-		t.Fatalf("the implementation's prompt lacks the passing plan: %q", work.message)
-	}
 	if planners, implementers := taskAttempts(view, "prepare"), taskAttempts(view, "work"); len(planners) != 2 || len(implementers) != 1 {
 		t.Fatalf("expected one planner return and one implementation start, got %d planner and %d implementation attempts", len(planners), len(implementers))
 	}

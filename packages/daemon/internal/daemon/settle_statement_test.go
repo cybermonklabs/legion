@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -145,7 +144,7 @@ func TestAWrongSettleRunIsUndoneByTheDocumentedSteps(t *testing.T) {
 	}
 	operator(wrong, "retry", nil)
 	testwait.Eventually(t, "the wrong claim to resume the session", func() bool { return resumes(wrong) == 1 })
-	readyUnder(t, d, rt, wrong, shared, files[wrong])
+	readyUnder(t, d, rt, wrong, shared)
 
 	operator(wrong, "stop", nil)
 	undo := "update claim_sessions set claim = '" + string(rightful) + "' where project = '" + project +
@@ -169,23 +168,8 @@ func TestAWrongSettleRunIsUndoneByTheDocumentedSteps(t *testing.T) {
 	}
 }
 
-func readyUnder(t *testing.T, d *daemon, rt *fake.Runtime, token claim.Token, session, file string) {
+func readyUnder(t *testing.T, d *daemon, rt *fake.Runtime, token claim.Token, session string) {
 	t.Helper()
 	launch := lastLaunch(t, rt, token)
-	status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: file,
-		AgentID: "agent", PluginContract: api.DaemonAPIVersion(),
-	}, false)
-	if status != http.StatusOK {
-		t.Fatalf("register %s under %s = %d; body %s", token, session, status, body)
-	}
-	var registered claim.RegisterResponse
-	if err := json.Unmarshal(body, &registered); err != nil {
-		t.Fatalf("decode the registration: %v", err)
-	}
-	if status, body := d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: token, SessionID: session, Secret: registered.Secret, Generation: launch.Generation,
-	}, false); status != http.StatusNoContent {
-		t.Fatalf("ready %s = %d; body %s", token, status, body)
-	}
+	d.answers(token, launch.Generation, session)
 }

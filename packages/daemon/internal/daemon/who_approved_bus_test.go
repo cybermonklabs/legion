@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"fmt"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -11,18 +10,6 @@ import (
 
 func (r *busRig) refusals(issue, artifact string) []map[string]any {
 	return r.lines(intake.NotAPersonsApprovalLine, map[string]any{"issue": issue, "artifact": artifact})
-}
-
-func assertRefused(t *testing.T, lines []map[string]any, version int, actor, kind string, carries any) {
-	t.Helper()
-	if len(lines) != 1 {
-		t.Fatalf("lines %q = %v, want exactly one naming the review", intake.NotAPersonsApprovalLine, lines)
-	}
-	line := lines[0]
-	if fmt.Sprint(line["version"]) != fmt.Sprint(version) || fmt.Sprint(line["actor"]) != actor || fmt.Sprint(line["review_kind"]) != kind ||
-		fmt.Sprint(line["carries_version"]) != fmt.Sprint(carries) {
-		t.Fatalf("line %q = %v, want version %d, actor %q, review_kind %q, carries_version %v", intake.NotAPersonsApprovalLine, line, version, actor, kind, carries)
-	}
 }
 
 func (r *busRig) parkedRoot(key, primary string) {

@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -25,50 +23,6 @@ const (
 	predecessorRunClaim   = claim.Token("legion-legion-legion-209-planner")
 	predecessorRunSession = "session-predecessor-planner"
 )
-
-func TestABootOpensTheRunTheReleaseBeforeStartedSoItsAgentsCompletionWaitsForItsStream(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name        string
-		starts      int
-		runState    string
-		runID       string
-		wantAttempt string
-	}{
-		{name: "the release recorded a counted run", starts: 1, runState: "open", runID: predecessorRunID, wantAttempt: predecessorRunID},
-		{name: "an earlier boot opened the run at count zero", runState: "open", runID: predecessorRunID, wantAttempt: predecessorRunID},
-		{name: "the release left an uncounted entry", runState: "uncounted", wantAttempt: "9a5d2fbe-af03-5013-bfbc-dd5abd7147b2"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool, _ := seedPredecessorRunImport(t, tc.starts, tc.runState, tc.runID)
-			ctx := t.Context()
-			stage, err := store.ReadTaskWorkflowImport(ctx, pool, predecessorRunIssue)
-			if err != nil || stage.ID == "" || stage.Imported {
-				t.Fatalf("read the staged predecessor run: %+v, %v", stage, err)
-			}
-			var source legacyTaskWorkflow
-			if err := json.Unmarshal(stage.Legacy, &source); err != nil || len(source.Runs) != 1 {
-				t.Fatalf("read the old entry, including uncounted entries: %+v, %v", source.Runs, err)
-			}
-			if run := source.Runs[0]; run.Record.ID != tc.runID || run.Starts != int64(tc.starts) || run.State != tc.runState {
-				t.Fatalf("staged entry = %+v, want state %q at count %d with record %q", run, tc.runState, tc.starts, tc.runID)
-			}
-			facts := report.Facts{Summary: "The predecessor finished planning.", Body: "{}"}
-			matched, err := store.StageLegacyTaskWorkflowReport(ctx, pool, predecessorRunIssue, predecessorRunClaim, predecessorRunSession, 3, facts)
-			if err != nil || !matched {
-				t.Fatalf("retain predecessor report = %t, %v", matched, err)
-			}
-			queued, err := store.ReadTaskWorkflowReports(ctx, pool, predecessorRunIssue)
-			if err != nil || len(queued) != 1 {
-				t.Fatalf("retained reports = %+v, %v, want one", queued, err)
-			}
-			got := queued[0]
-			if got.Attempt != tc.wantAttempt || got.Launch != 3 || got.Session != predecessorRunSession || !got.Facts.SameAs(facts) {
-				t.Fatalf("retained report = %+v, want attempt %s, launch 3, session %s and original facts", got, tc.wantAttempt, predecessorRunSession)
-			}
-		})
-	}
-}
 
 func TestABootThatRunsAgainCountsNothingAgain(t *testing.T) {
 	t.Parallel()

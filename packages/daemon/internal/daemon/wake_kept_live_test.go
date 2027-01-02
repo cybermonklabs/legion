@@ -185,7 +185,7 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	}
 	catchChild := r.catchUpFamily(601, 602, ordinary)
 	r.boot()
-	refreshTurn := dialWaveTurn(t, waveStreamAddress(t, r.logs), heldBootToken, heldRefresh.Token)
+	refreshTurn := startWaveTurn(r.d, heldRefresh)
 	r.awaitClaimState(heldRefresh.Token, supervise.StateWorking)
 	bootEstimates := r.checkpoint("the full line before controller actions")
 	controller := &p0StartLive{liveProof: r.liveProof}

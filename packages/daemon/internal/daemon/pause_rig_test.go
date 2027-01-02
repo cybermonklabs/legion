@@ -1,13 +1,11 @@
 package daemon
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -30,7 +28,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -879,80 +876,14 @@ func (r *pauseDaemonRig) linesAfter(mark int, msg string) []map[string]any {
 	return found
 }
 
-func (r *pauseDaemonRig) dialShim(bootToken string) *shim {
-	r.t.Helper()
-	r.built.mu.Lock()
-	address := r.built.address
-	r.built.mu.Unlock()
-	conn, err := net.Dial("tcp", strings.TrimPrefix(address, "tcp://"))
-	if err != nil {
-		r.t.Fatalf("dial the worker stream %s: %v", address, err)
-	}
-	r.t.Cleanup(func() { _ = conn.Close() })
-	s := &shim{t: r.t, conn: conn, lines: bufio.NewReader(conn), writer: shimwire.NewWriter(conn)}
-	s.send(shimwire.Hello2{BootToken: bootToken})
-	if frame := s.next(); frame.FrameType() != shimwire.TypeHelloAck {
-		r.t.Fatalf("the daemon answered the hello with %#v, want hello_ack", frame)
-	}
-	return s
-}
-
-func (r *pauseDaemonRig) controllerUp() *shim {
-	sh, _ := r.controllerUpWithSecret()
-	return sh
-}
-
-func (r *pauseDaemonRig) controllerUpWithSecret() (*shim, string) {
+func (r *pauseDaemonRig) controllerUp() {
 	r.t.Helper()
 	token := r.controller()
 	launch := controllerLaunched(r.t, r.rt.Runtime, token)
-	sh := r.dialShim(launch.BootToken)
-	r.awaitState(token, supervise.StateShimConnected, "the controller's shim said hello")
-	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: launch.BootToken, SessionID: "ses_controller", OmpSessionFile: "/sessions/ses_controller.jsonl",
-		AgentID: "ses_controller", PluginContract: api.DaemonAPIVersion(),
-	}, false)
-	if status != http.StatusOK {
-		r.t.Fatalf("register the controller = %d; body %s", status, body)
-	}
-	var registration api.ControllerRegisterResponse
-	if err := json.Unmarshal(body, &registration); err != nil {
-		r.t.Fatalf("decode the controller's registration %s: %v", body, err)
-	}
-	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: token, SessionID: "ses_controller", Secret: registration.Secret, Generation: launch.Generation,
-	}, false); status != http.StatusNoContent {
-		r.t.Fatalf("the controller's ready = %d; body %s", status, body)
-	}
-	r.takeTurn(sh, ControllerStartMessage)
+	r.d.answers(token, launch.Generation, "ses_controller")
+	r.d.tells(token, supervise.StreamTurnStart{Claim: token, Generation: launch.Generation},
+		supervise.StreamTurnEnd{Claim: token, Generation: launch.Generation})
 	r.awaitState(token, supervise.StateIdle, "the controller's start turn has ended")
-	return sh, registration.Secret
-}
-
-func (r *pauseDaemonRig) takeTurn(sh *shim, want string) {
-	r.t.Helper()
-	prompt := r.startTurn(sh, want)
-	sh.send(shimwire.AgentEnd{})
-	sh.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
-}
-
-func (r *pauseDaemonRig) startTurn(sh *shim, want string) shimwire.Prompt {
-	r.t.Helper()
-	prompt := sh.prompt()
-	if !strings.HasSuffix(prompt.Message, want) {
-		r.t.Fatalf("the agent was prompted %q, want a prompt ending %q", prompt.Message, want)
-	}
-	sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
-	sh.send(shimwire.AgentStart{})
-	return prompt
-}
-
-func (r *pauseDaemonRig) deliver(token claim.Token, task string) {
-	r.t.Helper()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver", api.DeliverRequest{Task: task}, true)
-	if status != http.StatusOK && status != http.StatusAccepted {
-		r.t.Fatalf("the operator's delivery to %s = %d; body %s", token, status, body)
-	}
 }
 
 func (r *pauseDaemonRig) state() api.State {

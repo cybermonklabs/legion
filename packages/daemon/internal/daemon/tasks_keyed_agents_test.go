@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -13,15 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
-
-var keyedAgentsPlan = tasksPlan{order: []string{"c", "d", "a", "x", "y", "e"},
-	needs: map[string][]string{"c": nil, "d": {"c"}, "a": nil, "x": nil, "y": nil, "e": {"a", "d", "x", "y"}},
-	steps: map[string]string{"c": "implementer:cd reviewer:r", "d": "implementer:cd reviewer:r", "a": "implementer reviewer",
-		"x": "implementer:k reviewer", "y": "implementer:k reviewer", "e": "implementer input-check"}}
 
 func (r *tasksRig) took(task string, at phase.Phase) int {
 	count := 0
@@ -81,16 +73,6 @@ func (r *tasksRig) branchesOfTasks() map[string]string {
 		r.t.Fatal(err)
 	}
 	return branches
-}
-
-func (r *tasksRig) loseSession(c *stepClaimant) {
-	r.t.Helper()
-	if err := os.Remove(r.local(c.issue, sessionFile(c.session))); err != nil {
-		r.t.Fatalf("delete the session file of %s: %v", c.token, err)
-	}
-	r.ended[c.token] = true
-	r.rt.ScriptProbeOf(c.token, fake.ProbeResult{Kind: runtime.Gone})
-	c.closeConn()
 }
 
 func (r *tasksRig) lostSessionNotices(session string) []record.Notice {

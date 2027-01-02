@@ -199,7 +199,7 @@ func TestTheDaemonSaysWhenItsOwnControllerIsNotRegistered(t *testing.T) {
 				if got := strings.Count(logs.String(), notRegisteredLine); got != 0 {
 					t.Fatalf("%q was logged %d times while the recorded session held the role, want 0\n%s", notRegisteredLine, got, logs.String())
 				}
-				registeredLaunch(t, d, &record, launch, session)
+				registeredLaunch(d, launch, session)
 				seen := lookups.Load()
 				testwait.Eventually(t, "a whole sweep after the registration", func() bool { return lookups.Load() >= seen+2 })
 				logs.Reset()

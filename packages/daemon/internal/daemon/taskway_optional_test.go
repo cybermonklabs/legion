@@ -44,7 +44,11 @@ func TestAnEmptySettingWithNoRecordedRunAddsNoAgentBootRequirements(t *testing.T
 	if err := st.RecordTaskwayRun(t.Context(), store.TaskwayRun{Claim: token, Generation: 1}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := prepareAgentRuns(t.Context(), cfg, &p, st, liveClaimsOf(t, st, p.project), quietLogger()); err != nil {
+	liveClaims, err := st.LiveClaims(t.Context(), p.project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareAgentRuns(t.Context(), cfg, &p, st, liveClaims, quietLogger()); err != nil {
 		t.Fatal(err)
 	}
 	if p.agentRuns == nil || p.agentRegistry == nil || runtimeRuns == nil {

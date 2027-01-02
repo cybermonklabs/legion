@@ -27,6 +27,10 @@ type fixedClaimStore struct {
 	found bool
 }
 
+func (s fixedClaimStore) ClaimByBootTokenHash(context.Context, []byte) (supervise.Claim, bool, error) {
+	return s.claim, s.found, nil
+}
+
 func TestHelloResolverRejectsAnUnknownTokenAtOnceDuringTheBootWait(t *testing.T) {
 	t.Parallel()
 	sup := newSupervisor(context.Background(), nil, "PROJECT", "PROJECT", "", quietLogger())
@@ -99,16 +103,6 @@ func TestHelloResolverReleasesAKnownTokenWhenTheBootGivesUpRatherThanBecomingRea
 	case <-time.After(time.Second):
 		t.Fatal("the resolver never returned after the boot's context was cancelled; a held hello would pin a goroutine and a connection forever")
 	}
-}
-
-func (s *flakyClaimStore) ClaimByBootTokenHash(context.Context, []byte) (supervise.Claim, bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reads++
-	if s.reads == 1 {
-		return supervise.Claim{}, false, errors.New("read claim: context deadline exceeded")
-	}
-	return s.claim, true, nil
 }
 
 type relaunchingStore struct {

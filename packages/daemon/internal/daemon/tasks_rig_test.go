@@ -12,11 +12,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -34,9 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -56,8 +52,7 @@ type tasksRig struct {
 	unserved                  []string
 	attestationCompareControl string
 
-	queue           []takenPrompt
-	prompts         []string
+	launchesTaken   map[string]uint64
 	told            map[string]toldCopy
 	firstRunning    map[string]map[string]record.TaskState
 	together        map[string]record.TaskState
@@ -74,8 +69,6 @@ type tasksRig struct {
 	stoppedStarts   []string
 	done            bool
 	tune            func(*overrides)
-
-	holdArchitectPrompt func(shimwire.Prompt) bool
 }
 
 type toldCopy struct {
@@ -87,6 +80,7 @@ type walkedStep struct {
 	token   claim.Token
 	session string
 	tasks   map[string]taskRow
+	run     reportTaskIdentity
 }
 
 type taskRow struct {
@@ -95,11 +89,6 @@ type taskRow struct {
 	wait         record.StepWait
 	open         bool
 	implementing bool
-}
-
-type takenPrompt struct {
-	agent  *stepClaimant
-	prompt shimwire.Prompt
 }
 
 type tasksPlan struct {
@@ -133,7 +122,6 @@ func (r *tasksRig) boot() {
 	o.podLoadSettle = tasksRigLoadSettle
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.githubURL
-	o.taskConfirmedApplied = r.confirmations.add
 	o.totalsClock = r.readClock
 	logger := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
 	if r.tune != nil {
@@ -559,21 +547,6 @@ var (
 	inputRevisionPattern   = regexp.MustCompile("((?:work:)?[a-z0-9-]+) at `([0-9a-f]{40})`")
 )
 
-func taskStepOf(prompt shimwire.Prompt) (taskStep, bool) {
-	step := taskStep{text: prompt.Message}
-	copyLine := workingCopyLinePattern.FindStringSubmatch(prompt.Message)
-	phaseLine := phaseLinePattern.FindStringSubmatch(prompt.Message)
-	taskLine := taskLinePattern.FindStringSubmatch(prompt.Message)
-	if copyLine == nil || phaseLine == nil || taskLine == nil {
-		return step, false
-	}
-	step.branch, step.dir, step.phase, step.task = copyLine[1], copyLine[2], phaseLine[1], taskLine[1]
-	if place := stepLinePattern.FindStringSubmatch(prompt.Message); place != nil {
-		step.place, _ = strconv.Atoi(place[1])
-	}
-	return step, true
-}
-
 func (s taskStep) copy() toldCopy {
 	return toldCopy{branch: s.branch, dir: s.dir}
 }
@@ -606,33 +579,23 @@ func (r *tasksRig) attach(roles ...claim.Role) {
 		if ok && c.bootToken == spec.BootToken || slices.Contains(r.stoppedStarts, spec.BootToken) {
 			continue
 		}
-		// The fake runtime records a call even when its process never becomes attachable.
 		agent := r.newTaskAgent(spec)
-		secret, registered := agent.registerSession(spec.BootToken, agent.session, true)
-		if !registered {
+		if !r.d.joins(token, spec.Generation, agent.session) {
+			if r.taskAgentStopped(spec) {
+				r.stoppedStarts = append(r.stoppedStarts, spec.BootToken)
+			}
 			continue
 		}
-		switch {
-		case !ok || r.ended[token]:
-			if !r.joinTaskAgent(spec, agent, &secret) {
-				r.stoppedStarts = append(r.stoppedStarts, spec.BootToken)
-				continue
-			}
-			if ok {
-				delete(r.ended, token)
-				c.closeConn()
-			}
-			r.claims[token] = agent
-		case restartsReviewer(calls, c, spec):
-			c.attachLaunch(spec, agent.session, &secret)
-		default:
+		if ok && !r.ended[token] && !restartsReviewer(calls, c, spec) {
 			r.t.Fatalf("the daemon launched %s again (generation %d) after the rig met its agent", token, spec.Generation)
 		}
+		delete(r.ended, token)
+		r.claims[token] = agent
 	}
 }
 
 func reviewerRestart(session string, from, spec runtime.SpawnSpec) bool {
-	return spec.Role == claim.RoleReviewer && resumedSession(spec) == session && spec.ReviewHead != from.ReviewHead
+	return spec.Role == claim.RoleReviewer && spec.ResumeSession == session && spec.ReviewHead != from.ReviewHead
 }
 
 func restartsReviewer(calls []fake.Call, c *stepClaimant, spec runtime.SpawnSpec) bool {
@@ -642,129 +605,26 @@ func restartsReviewer(calls []fake.Call, c *stepClaimant, spec runtime.SpawnSpec
 	return i >= 0 && reviewerRestart(c.session, calls[i].Spec, spec)
 }
 
-func (r *tasksRig) paneAgain(c *stepClaimant) {
-	r.t.Helper()
-	c.closeConn()
-	c.relaunched()
-}
-
-func resumedSession(spec runtime.SpawnSpec) string {
-	if spec.ResumeSessionFile == "" {
-		return ""
-	}
-	return strings.TrimSuffix(path.Base(spec.ResumeSessionFile), ".jsonl")
-}
-
-func (r *tasksRig) agentOf(spec runtime.SpawnSpec) *stepClaimant {
-	c := r.newTaskAgent(spec)
-	r.joinTaskAgent(spec, c, nil)
-	r.claims[spec.Claim] = c
-	return c
-}
-
 func (r *tasksRig) newTaskAgent(spec runtime.SpawnSpec) *stepClaimant {
 	r.t.Helper()
-	session := resumedSession(spec)
+	session := spec.ResumeSession
 	if session == "" {
 		_, name, _ := spec.Claim.Cut()
 		session = r.newSession(string(name))
 	}
-	c := &stepClaimant{r: r.stepRecordsRig, token: spec.Claim, issue: spec.Issue, tree: spec.Tree, role: spec.Role,
-		session: session, model: stepRecordsModel, setModel: stepRecordsModel,
-		bootToken: spec.BootToken, prompts: make(chan shimwire.Prompt, 8)}
-	c.holdArchitectPrompt = r.holdArchitectPrompt
-	c.walksSteps.Store(spec.Role == claim.RoleArchitect)
-	c.turnsAtArrival.Store(true)
-	return c
+	return &stepClaimant{r: r.stepRecordsRig, token: spec.Claim, issue: spec.Issue, tree: spec.Tree, role: spec.Role,
+		session: session, model: stepRecordsModel, bootToken: spec.BootToken, generation: spec.Generation}
 }
 
-func (r *tasksRig) joinTaskAgent(spec runtime.SpawnSpec, c *stepClaimant, registered *string) bool {
-	r.t.Helper()
-	r.built.mu.Lock()
-	address := r.built.address
-	r.built.mu.Unlock()
-	r.keepSessionFile(spec.Issue, c.session)
-	c.sh = dialCountingShim(r.t, address, spec.BootToken)
-	if registered != nil {
-		c.secret = *registered
-	} else {
-		c.secret = c.register(spec.BootToken)
-	}
-	sh, d := c.sh, r.d
-	sh.serve(func() { c.serve(sh, d) })
-	status, body := c.requestReady(spec.Generation)
-	if status == http.StatusNoContent {
-		return true
-	}
-	if registered != nil && (status == http.StatusForbidden || status == http.StatusConflict) && r.taskAgentStopped(spec, c.session) {
-		c.closeConn()
-		return false
-	}
-	r.t.Fatalf("ready %s = %d %s, want 204", c.token, status, body)
-	return false
-}
-
-func (r *tasksRig) taskAgentStopped(spec runtime.SpawnSpec, session string) bool {
+func (r *tasksRig) taskAgentStopped(spec runtime.SpawnSpec) bool {
 	r.t.Helper()
 	held, found, err := r.st.ReadClaim(r.t.Context(), spec.Claim)
 	if err != nil {
-		r.t.Fatalf("read the claim after readiness was refused for %s: %v", spec.Claim, err)
+		r.t.Fatalf("read the claim after the daemon refused the agent of %s: %v", spec.Claim, err)
 	}
-	return found && held.State == supervise.StateQueued && held.Generation == spec.Generation && held.Session == session &&
+	return found && held.State == supervise.StateQueued && held.Generation == spec.Generation &&
 		bytes.Equal(held.BootTokenHash, supervise.HashBootToken(spec.BootToken)) && !held.ProcessEndedAt().IsZero() &&
 		held.EndCause.Kind == supervise.EndRequested && held.EndCause.Generation == spec.Generation
-}
-
-func (r *tasksRig) keepSessionFile(issue, session string) {
-	r.t.Helper()
-	file := r.local(issue, sessionFile(session))
-	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-		r.t.Fatal(err)
-	}
-	if err := os.WriteFile(file, []byte(`{"type":"session","id":"`+session+`"}`+"\n"), 0o644); err != nil {
-		r.t.Fatal(err)
-	}
-}
-
-func (r *tasksRig) nextPrompt(what string) (*stepClaimant, shimwire.Prompt) {
-	r.t.Helper()
-	return r.nextPromptWithin(what, r.stepWait())
-}
-
-func (r *tasksRig) nextPromptWithin(what string, bound time.Duration) (*stepClaimant, shimwire.Prompt) {
-	r.t.Helper()
-	if len(r.queue) > 0 {
-		next := r.queue[0]
-		r.queue = r.queue[1:]
-		return next.agent, next.prompt
-	}
-	var got takenPrompt
-	wait := testwait.Bounded(r.t, bound, testwait.Margin())
-	if !testwait.Holds(wait, 100*time.Millisecond, func() bool {
-		r.attach()
-		r.observe()
-		tokens := make([]claim.Token, 0, len(r.claims))
-		for token := range r.claims {
-			tokens = append(tokens, token)
-		}
-		slices.Sort(tokens)
-		for _, token := range tokens {
-			select {
-			case prompt := <-r.claims[token].prompts:
-				got = takenPrompt{agent: r.claims[token], prompt: prompt}
-				return true
-			default:
-			}
-		}
-		return false
-	}) {
-		r.t.Fatalf("no agent of %s was given %s within %s", r.key, what, wait.Round(time.Millisecond))
-	}
-	first, _, _ := strings.Cut(got.prompt.Message, "\n")
-	step, _ := taskStepOf(got.prompt)
-	r.prompts = append(r.prompts, fmt.Sprintf("%s: task %s, %s step %d (%s)", got.agent.token, step.task, step.phase, step.place, first))
-	r.observe()
-	return got.agent, got.prompt
 }
 
 func (r *tasksRig) taskStates() map[string]record.TaskState {
@@ -829,23 +689,6 @@ func (r *tasksRig) observe() {
 	}
 }
 
-func (r *tasksRig) take(c *stepClaimant, prompt shimwire.Prompt, step taskStep) {
-	r.t.Helper()
-	if before, begun := c.begunAt(prompt); begun {
-		c.awaitTurn(prompt, before)
-	} else {
-		c.answer()
-		c.startTurn(prompt)
-	}
-	r.walked = append(r.walked, walkedStep{taskStep: step, token: c.token, session: c.session, tasks: r.taskRows()})
-	r.startChange(c, step)
-	if step.place == 1 && step.phase != string(phase.Retro) && step.phase != string(phase.Merging) {
-		if _, ok := r.told[step.task]; !ok {
-			r.told[step.task] = step.copy()
-		}
-	}
-}
-
 func workingCopyStart(task string) (branch, from string, ok bool) {
 	_, rest, found := strings.Cut(task, "`\"$(which legion)\" working-copy --branch ")
 	if !found {
@@ -902,38 +745,9 @@ func (r *tasksRig) startChange(c *stepClaimant, step taskStep) {
 	}
 }
 
-func (r *tasksRig) passOver(c *stepClaimant, prompt shimwire.Prompt) {
-	r.t.Helper()
-	if _, begun := c.begunAt(prompt); !begun {
-		c.answer()
-		c.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
-	}
-	c.waitState(supervise.StateWorking)
-	c.endTurn()
-}
-
 func (r *tasksRig) nextStep(what string) (*stepClaimant, taskStep) {
 	r.t.Helper()
 	return r.stepWhere(what, func(taskStep) bool { return true })
-}
-
-func (r *tasksRig) stepWhere(what string, want func(taskStep) bool) (*stepClaimant, taskStep) {
-	r.t.Helper()
-	var held []takenPrompt
-	for {
-		c, prompt := r.nextPrompt(what)
-		step, ok := taskStepOf(prompt)
-		switch {
-		case !ok:
-			r.passOver(c, prompt)
-		case want(step):
-			r.queue = append(held, r.queue...)
-			r.take(c, prompt, step)
-			return c, step
-		default:
-			held = append(held, takenPrompt{agent: c, prompt: prompt})
-		}
-	}
 }
 
 func (r *tasksRig) workOf(task string) map[string]string {
@@ -1130,7 +944,6 @@ func (r *tasksRig) diagnose() string {
 	r.githubMu.Lock()
 	fmt.Fprintf(&out, "the requests GitHub had no route for: %v\n", r.unserved)
 	r.githubMu.Unlock()
-	fmt.Fprintf(&out, "the prompts:\n  %s\n", strings.Join(r.prompts, "\n  "))
 	fmt.Fprintf(&out, "the steps the walk took:\n")
 	for _, step := range r.walked {
 		fmt.Fprintf(&out, "  task %s, %s step %d on %s in %s, taken by %s in session %s; the tasks then: %v\n",
@@ -1144,20 +957,6 @@ func (r *tasksRig) diagnose() string {
 		fmt.Fprintf(&out, "the daemon's log, its last %d lines:\n%s\n", len(lines), strings.Join(lines, "\n"))
 	}
 	return out.String()
-}
-
-func newTasksRig(t *testing.T, conflicting bool) *tasksRig {
-	t.Helper()
-	proof := newLiveProofOn(t, workflowNATS(t))
-	r := newTasksPodRig(t, &proof, conflicting)
-	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{}, nil)
-	r.boot()
-	r.registerArchitects()
-	architect := r.worker(claim.RoleArchitect)
-	architect.walksSteps.Store(true)
-	architect.turnsAtArrival.Store(true)
-	r.keepSessionFile(r.key, architect.session)
-	return r
 }
 
 func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig {

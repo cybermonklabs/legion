@@ -139,8 +139,6 @@ type oldPodRig struct {
 
 func onClaudeCode(claim.Role) runtime.Backend { return runtime.BackendClaude }
 
-func everyRoleOnClaudeCode(claim.Role) string { return shimwire.AgentProgramClaudeCode }
-
 func newOldPodRig(t *testing.T) *oldPodRig {
 	t.Helper()
 	return newOldPodRigOn(t, onClaudeCode)

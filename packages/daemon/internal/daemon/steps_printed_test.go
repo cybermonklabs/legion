@@ -4,7 +4,6 @@ package daemon
 
 import (
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -62,96 +61,7 @@ func parseSteps(key, out string) (stepsPrinted, error) {
 	return printed, nil
 }
 
-func holdsTen(printed stepsPrinted) error {
-	if err := holdsLines(printed.lines, stepRecordsTen, true); err != nil {
-		return err
-	}
-	if printed.steps != len(stepRecordsTen) || printed.tasks != 1 {
-		return fmt.Errorf("the header says %d steps in %d tasks, want %d steps in 1 tasks", printed.steps, printed.tasks, len(stepRecordsTen))
-	}
-	return nil
-}
-
-func holdsLines(lines []stepLine, want []stepWant, exact bool) error {
-	for _, w := range want {
-		got, name, typ := findLine(lines, w), lineName(w), printedType(w)
-		setModel, answered := printedModels(w)
-		switch {
-		case got.text == "":
-			return fmt.Errorf("no line of %s", name)
-		case got.task != "default" || got.role != w.role || got.typ != typ || got.agent == "-":
-			return fmt.Errorf("%s prints %q: want task default, role %s, type %s and an agent", name, got.text, w.role, typ)
-		case got.started == "-" || !printedMoment(got.ended) || got.result != w.result:
-			return fmt.Errorf("%s prints %q: want a start, an end and result %s", name, got.text, w.result)
-		case w.kind == "step" && got.model != stepRecordsModel:
-			return fmt.Errorf("%s prints %q: want the model %s", name, got.text, stepRecordsModel)
-		case got.setModel != setModel || got.answered != answered:
-			return fmt.Errorf("%s prints %q: want set %s answered %s", name, got.text, setModel, answered)
-		case !slices.Contains(printedProfiles(w), got.profile):
-			return fmt.Errorf("%s prints %q: want profile %s, the profile of its agent's launch", name, got.text, stepRecordsProfile)
-		}
-	}
-	if exact && len(lines) != len(want) {
-		return fmt.Errorf("%d lines of runs, want %d", len(lines), len(want))
-	}
-	return nil
-}
-
-const stepRecordsProfile = "rebuilt"
-
-func printedProfiles(w stepWant) []string {
-	if w.kind == "merge" {
-		return []string{"", stepRecordsProfile}
-	}
-	return []string{stepRecordsProfile}
-}
-
 func printedMoment(s string) bool {
 	_, err := time.Parse(time.RFC3339Nano, s)
 	return err == nil
-}
-
-func findLine(lines []stepLine, w stepWant) stepLine {
-	for _, line := range lines {
-		if line.kind == w.kind && line.step == w.step && line.attempt == w.attempt {
-			return line
-		}
-	}
-	return stepLine{}
-}
-
-func printedType(w stepWant) string {
-	if w.typ == "" {
-		return "-"
-	}
-	return w.typ
-}
-
-func printedModels(w stepWant) (setModel, answered string) {
-	if w.kind == "merge" {
-		return "-", "unknown"
-	}
-	return stepRecordsModel, stepRecordsModel + "=1(100%)"
-}
-
-func lineName(w stepWant) string {
-	return fmt.Sprintf("%d %s %s %s attempt %d … %s", w.step, w.kind, w.role, printedType(w), w.attempt, w.result)
-}
-
-func holdsRebuiltProfileRun(lines []stepLine) error {
-	var runs []stepLine
-	for _, line := range lines {
-		if line.kind == "step" && line.step == 1 {
-			runs = append(runs, line)
-		}
-	}
-	if len(runs) != 1 {
-		return fmt.Errorf("planning has %d runs, want one rebuilt run", len(runs))
-	}
-	got := runs[0]
-	if got.task != "default" || got.role != "planner" || got.attempt != 1 || got.profile != "rebuilt" ||
-		got.result != "passed" || !printedMoment(got.ended) || got.answered != stepRecordsModel+"=3(100%)" {
-		return fmt.Errorf("planning prints %q: want one passed rebuilt run with three answers", got.text)
-	}
-	return nil
 }

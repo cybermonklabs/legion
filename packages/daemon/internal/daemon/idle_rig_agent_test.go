@@ -606,75 +606,7 @@ func (p *idleRigRoleProcess) run() error {
 		return err
 	}
 	p.boot = bootToken
-	if err := p.dial(context.Background()); err != nil {
-		return err
-	}
-	reading, stopReading := context.WithCancel(context.Background())
-	var readDone chan struct{}
-	var end func()
-	closeReader := func() {
-		stopReading()
-		p.hangUp()
-		if readDone != nil {
-			<-readDone
-		}
-	}
-	defer func() {
-		closeReader()
-		if end != nil {
-			end()
-		}
-	}()
-	if err := p.openDelivery(); err != nil {
-		return err
-	}
-	defer p.bus.Close()
-	if err := p.register(bootToken); err != nil {
-		return err
-	}
-	plan, err := p.plan()
-	if err != nil {
-		return err
-	}
-	if err := p.subscribe(plan.Topics); err != nil {
-		return err
-	}
-	if !plan.WithholdRole {
-		if err := p.claimRole(); err != nil {
-			return err
-		}
-		p.roleHeld = true
-	}
-	if plan.ExitBeforeReady {
-		return fmt.Errorf("the rig's role process exits before readiness")
-	}
-	readDone = make(chan struct{})
-	served := make(chan error, 1)
-	go func() { served <- p.serve(reading, readDone) }()
-	if err := p.ready(); err != nil {
-		return err
-	}
-	if err := p.reportActivity(); err != nil {
-		return err
-	}
-	go p.watchActivity()
-	end = p.unregister
-	if plan.ExitsAsReleasedInProduction {
-		go p.refreshRegistration(plan.Topics)
-		end = p.stopRefreshing
-	}
-	close(serving)
-	select {
-	case err := <-served:
-		return err
-	case <-stopped:
-	}
-	if held, err := p.plan(); err == nil && held.HoldsStop {
-		p.holdStop()
-		closeReader()
-		os.Exit(0)
-	}
-	return nil
+	return errors.New("the stand-in of an agent is not ported to the orders of the launcher")
 }
 
 func (p *idleRigRoleProcess) holdStop() {

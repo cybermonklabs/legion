@@ -35,24 +35,9 @@ func controllerLaunched(t *testing.T, rt *fake.Runtime, token claim.Token) runti
 	return lastLaunch(t, rt, token)
 }
 
-func registeredLaunch(t *testing.T, d *daemon, record *built, launch runtime.SpawnSpec, session string) (*shim, api.ControllerRegisterResponse) {
-	t.Helper()
-	sh := dialShimUntilAcked(t, record.address, launch.BootToken)
-	testwait.Eventually(t, "the hello to reach the controller's machine", func() bool {
-		return claimHeldIn(d.claim(launch.Claim), supervise.StateShimConnected, d.stored(launch.Claim))
-	})
-	status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
-		AgentID: session, PluginContract: api.DaemonAPIVersion(),
-	}, false)
-	if status != http.StatusOK {
-		t.Fatalf("register the controller's launch as %s = %d; body %s", session, status, body)
-	}
-	var registration api.ControllerRegisterResponse
-	if err := json.Unmarshal(body, &registration); err != nil {
-		t.Fatalf("decode %s as the controller's registration: %v", body, err)
-	}
-	return sh, registration
+func registeredLaunch(d *daemon, launch runtime.SpawnSpec, session string) {
+	d.t.Helper()
+	d.answers(launch.Claim, launch.Generation, session)
 }
 
 func TestTheOperatorsDaemonLaunchesNoController(t *testing.T) {
@@ -362,7 +347,7 @@ func TestASwitchedBackDaemonWhoseStopFailsLeavesItsControllerRegistered(t *testi
 		t.Fatal(err)
 	}
 	token := claim.ControllerToken(project)
-	_, registration := registeredLaunch(t, d, &record, controllerLaunched(t, rt, token), "ses_pod")
+	registeredLaunch(d, controllerLaunched(t, rt, token), "ses_pod")
 	d.stop()
 
 	rebindHeldPorts(t, &cfg)
@@ -381,10 +366,6 @@ func TestASwitchedBackDaemonWhoseStopFailsLeavesItsControllerRegistered(t *testi
 	if locator := d.state().ControllerLocator; locator == nil || locator.SessionID != "ses_pod" {
 		t.Errorf("controllerLocator = %+v after the refused switch back, want the re-adopted pod's session ses_pod", locator)
 	}
-	if status, body := d.request(http.MethodPost, "/legion/v1/grants",
-		api.GrantRequest{SessionID: "ses_pod", Secret: registration.Secret}, false); status != http.StatusOK {
-		t.Errorf("the re-adopted controller's grant = %d %s, want 200", status, body)
-	}
 	if c := d.claim(token); claimHeldIn(c, supervise.StateQueued, nil) {
 		t.Errorf("the controller's claim is %s after the refused switch back, want it re-adopted", c.State)
 	}
@@ -398,10 +379,6 @@ func TestASwitchedBackDaemonWhoseStopFailsLeavesItsControllerRegistered(t *testi
 	}
 	if locator := d.state().ControllerLocator; locator != nil {
 		t.Errorf("controllerLocator = %+v once the operator's daemon stopped the controller, want none", locator)
-	}
-	if status, body := d.request(http.MethodPost, "/legion/v1/grants",
-		api.GrantRequest{SessionID: "ses_pod", Secret: registration.Secret}, false); status != http.StatusForbidden {
-		t.Errorf("the stopped controller's grant = %d %s, want 403", status, body)
 	}
 }
 
@@ -419,7 +396,7 @@ func TestASwitchedBackDaemonEndsOnlyItsStoppedControllersRegistration(t *testing
 		t.Fatal(err)
 	}
 	token := claim.ControllerToken(project)
-	_, registration := registeredLaunch(t, d, &record, controllerLaunched(t, rt, token), "ses_pod")
+	registeredLaunch(d, controllerLaunched(t, rt, token), "ses_pod")
 	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil, true); status != http.StatusOK {
 		t.Fatalf("stop the controller's claim = %d; body %s", status, body)
 	}
@@ -430,10 +407,6 @@ func TestASwitchedBackDaemonEndsOnlyItsStoppedControllersRegistration(t *testing
 	d = startDaemon(t, cfg, o)
 	if locator := d.state().ControllerLocator; locator != nil {
 		t.Errorf("controllerLocator = %+v once the operator's daemon booted, want the stopped controller's registration ended", locator)
-	}
-	if status, body := d.request(http.MethodPost, "/legion/v1/grants",
-		api.GrantRequest{SessionID: "ses_pod", Secret: registration.Secret}, false); status != http.StatusForbidden {
-		t.Errorf("the stopped controller's grant = %d %s, want 403", status, body)
 	}
 	status, body := d.request(http.MethodPost, "/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion()}, true)
 	if status != http.StatusOK {

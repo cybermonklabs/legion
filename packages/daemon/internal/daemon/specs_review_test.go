@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -354,44 +353,7 @@ func newSelectedReviewRangeInFormat(t *testing.T, hostWorkspaces bool, format st
 	}
 }
 
-func requirePlanCriticLaunch(t *testing.T, what string, spec runtime.SpawnSpec, marker string) {
-	t.Helper()
-	if spec.Model != "m-plan" || !spec.PlanRole {
-		t.Errorf("%s launches on the model %q as the plan's role %t, want m-plan as the plan's role", what, spec.Model, spec.PlanRole)
-	}
-	composed, err := runtime.ComposePrompt(spec.Prompt)
-	if err != nil {
-		t.Fatalf("%s: compose the launch prompt: %v", what, err)
-	}
-	if !strings.Contains(composed, marker) {
-		t.Errorf("%s's launch prompt holds no marker %q of the plan's prompt", what, marker)
-	}
-}
-
-const (
-	assignedHead      = "a5519e0d0000000000000000000000000000a5ed"
-	assignedMovedHead = "a5519e0d0000000000000000000000000000b0ed"
-	ownHead           = "0b0e000000000000000000000000000000000001"
-	assignedBase      = "ba5e000000000000000000000000000000000042"
-	ownPullRequest    = 86
-	ownBase           = "ba5e000000000000000000000000000000000086"
-)
-
 type recordWrite func(ctx context.Context, tx pgx.Tx, records record.Store) error
-
-func seedAssignedReview(t *testing.T, pool *store.Pool, writes ...recordWrite) {
-	t.Helper()
-	issues := func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-		for _, key := range []string{"CAPTURE-1", "CAPTURE-2"} {
-			if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Tree: key, Project: "CAPTURE", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Reviewing); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	writeRecords(t, pool, append([]recordWrite{issues}, writes...)...)
-}
 
 func writeRecords(t *testing.T, pool *store.Pool, writes ...recordWrite) {
 	t.Helper()
@@ -406,21 +368,4 @@ func writeRecords(t *testing.T, pool *store.Pool, writes ...recordWrite) {
 	}); err != nil {
 		t.Fatalf("write the record: %v", err)
 	}
-}
-
-type commitsBetweenReads struct {
-	record.Store
-	t      *testing.T
-	pool   *store.Pool
-	writes []recordWrite
-	done   bool
-}
-
-func (c *commitsBetweenReads) MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*record.PullRequest, error) {
-	pr, err := c.Store.MergePullRequestRow(ctx, tx, issue)
-	if !c.done && len(c.writes) > 0 {
-		c.done = true
-		writeRecords(c.t, c.pool, c.writes...)
-	}
-	return pr, err
 }

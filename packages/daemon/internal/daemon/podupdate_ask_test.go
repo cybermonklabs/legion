@@ -73,12 +73,9 @@ func TestPodUpdateAskReachesEachRoleOnItsOwnTopic(t *testing.T) {
 			if got := published[0]; got.topic != topic || got.message != askedText || got.payload != any(askedText) {
 				t.Fatalf("the ask went as %#v, want %q on %s", got, askedText, topic)
 			}
-			other := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 			key := published[0].key
-			_, ownKey := record.CanonicalUpdateAskKey(token, key)
-			_, otherKey := record.CanonicalUpdateAskKey(other, key)
-			if key != record.UpdateAskKey(token, row.ID, row.CreatedAt) || !ownKey || otherKey {
-				t.Fatalf("the ask went under the key %q, want the %s's update-ask key of row %d, %q, which the implementer's claim does not read as its own",
+			if key != record.UpdateAskKey(token, row.ID, row.CreatedAt) {
+				t.Fatalf("the ask went under the key %q, want the %s's update-ask key of row %d, %q",
 					key, role, row.ID, record.UpdateAskKey(token, row.ID, row.CreatedAt))
 			}
 			lines := loggedLines(t, logs.String(), `"msg":"`+askPublishedLine+`"`)
@@ -366,7 +363,7 @@ func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
 	if err := runner.execute(context.Background(), row); err != nil {
 		t.Fatalf("the attempt of row %d once the publish goes through = %v, want the row finished", row.ID, err)
 	}
-	token, tester := mustClaimToken(t, "LEGION-208", claim.RoleImplementer), mustClaimToken(t, "LEGION-208", claim.RoleTester)
+	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	keys := publisher.keys()
 	if len(keys) != 5 {
 		t.Fatalf("the attempts published under the keys %q, want five: row %d's four and row %d's one", keys, row.ID, second.ID)
@@ -375,11 +372,7 @@ func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
 		t.Fatalf("the attempts published under the keys %q, want row %d's one key on each of its attempts and row %d's own key",
 			keys, row.ID, second.ID)
 	}
-	for _, key := range []string{keys[0], keys[3]} {
-		_, ownKey := record.CanonicalUpdateAskKey(token, key)
-		_, otherKey := record.CanonicalUpdateAskKey(tester, key)
-		if !ownKey || otherKey {
-			t.Fatalf("the key %q is not the implementer's update-ask key alone", key)
-		}
+	if want := record.UpdateAskKey(token, row.ID, row.CreatedAt); keys[0] != want {
+		t.Fatalf("the ask went under the key %q, want the implementer's %q", keys[0], want)
 	}
 }

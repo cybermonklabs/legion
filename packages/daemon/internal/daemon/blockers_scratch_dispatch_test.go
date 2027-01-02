@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -937,39 +939,60 @@ func childStatusNotices(t *testing.T, pool *store.Pool, issue string) []string {
 	return reasons
 }
 
-func sessionGrants(t *testing.T, d *daemon, session, secret, tree string) func() string {
+func writeOwnerPlan(t *testing.T, board *scratchDispatch, issue, artifact string, version int, cancellations ...report.PlanTaskCancellation) (int, []byte) {
 	t.Helper()
-	return func() string {
+	call := func(method, path string, body any) (int, []byte) {
 		t.Helper()
-		status, body := d.request(http.MethodPost, "/legion/v1/grants", api.GrantRequest{
-			SessionID: session, Secret: secret, Tree: tree, Issue: tree,
-		}, false)
-		if status != http.StatusOK {
-			t.Fatalf("the architect's grant on %s = %d; body %s", tree, status, body)
+		sent, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
 		}
-		var minted api.GrantResponse
-		if err := json.Unmarshal(body, &minted); err != nil {
-			t.Fatalf("decode the architect's grant %s: %v", body, err)
+		request, err := http.NewRequestWithContext(t.Context(), method, board.base+path, bytes.NewReader(sent))
+		if err != nil {
+			t.Fatal(err)
 		}
-		return minted.GrantID
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Authorization", "Bearer "+board.token)
+		response, err := scratchDispatchClient.Do(request)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		defer response.Body.Close()
+		answer, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		return response.StatusCode, answer
 	}
+	status, body := call(http.MethodGet, "/api/v2/issues/"+issue+"/workflow", nil)
+	var held struct {
+		Plan *struct {
+			ID         string `json:"id"`
+			Generation int64  `json:"generation"`
+			Group      string `json:"plan_group"`
+		} `json:"plan"`
+	}
+	if err := json.Unmarshal(body, &held); status != http.StatusOK || err != nil {
+		t.Fatalf("read the workflow of %s = %d %s (%v)", issue, status, body, err)
+	}
+	id, generation, group := workflow.PlanID(issue, 1), int64(1), "owner"
+	if held.Plan != nil {
+		id, generation, group = held.Plan.ID, held.Plan.Generation, held.Plan.Group
+	}
+	plan := map[string]any{
+		"source": "owner", "generation": generation, "plan_group": group, "artifact_id": artifact, "version": version, "tasks_from_document": true,
+	}
+	if len(cancellations) != 0 {
+		plan["cancellations"] = cancellations
+	}
+	return call(http.MethodPut, "/api/v2/issues/"+issue+"/plans/"+url.PathEscape(id), plan)
 }
 
-func registerLaunch(t *testing.T, d *daemon, launch runtime.SpawnSpec) (string, string) {
+func registerLaunch(t *testing.T, d *daemon, launch runtime.SpawnSpec) string {
 	t.Helper()
 	session := "ses_" + string(launch.Claim)
-	status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
-		AgentID: "agent", PluginContract: api.DaemonAPIVersion(),
-	}, false)
-	if status != http.StatusOK {
-		t.Fatalf("register the session of %s = %d; body %s", launch.Claim, status, body)
-	}
-	var registered claim.RegisterResponse
-	if err := json.Unmarshal(body, &registered); err != nil {
-		t.Fatalf("decode the registration of %s from %s: %v", launch.Claim, body, err)
-	}
-	return session, registered.Secret
+	d.registers(launch.Claim, launch.Generation, session)
+	return session
 }
 
 func blockersDatabase(t *testing.T) string {

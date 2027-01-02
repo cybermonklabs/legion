@@ -329,20 +329,6 @@ func assertOutsideTaskQueueSnapshot(t *testing.T, snapshot dispatch.WorkflowSnap
 	}
 }
 
-func assertOutsideTaskQueueAdmission(t *testing.T, r *busRig, team string) {
-	t.Helper()
-	var slots, sourceIssues, sourceClaims int
-	err := r.st.Pool().QueryRow(t.Context(), `select (select count(*) from slots where issue = $1),
-		(select count(*) from issues where key like 'SOURCE-%'), (select count(*) from claims where issue like 'SOURCE-%')`, team).
-		Scan(&slots, &sourceIssues, &sourceClaims)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if slots != 1 || sourceIssues != 0 || sourceClaims != 0 {
-		t.Fatalf("executing team slots=%d, source admission records=%d, source claims=%d", slots, sourceIssues, sourceClaims)
-	}
-}
-
 func TestScopedTeamWakeDiscoversACommittedOutsideGrant(t *testing.T) {
 	t.Parallel()
 	r := newBusRig(t)

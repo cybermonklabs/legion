@@ -153,7 +153,6 @@ func TestOperatorRequestsMatchBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []operatorParityCase{
 		{name: "stop"},
-		{name: "deliver", body: api.DeliverRequest{Task: "fixed task"}},
 		{name: "retry"}, {name: "compact"}, {name: "release-names"}, {name: "close"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

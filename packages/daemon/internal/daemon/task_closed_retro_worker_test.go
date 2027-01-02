@@ -523,8 +523,7 @@ func TestEachEndOfTheRetroAfterTheCloseEndsItsWorkersKeep(t *testing.T) {
 }
 
 // TestTheFailureOfTheRetroAgentsClaimReleasesItsTask: the claim of the retro's agent fails through its machine,
-// by a provider error that cannot clear in a turn the agent ran with no prompt of the daemon's (supervise's
-// unpromptedTurnEnded, providerErrorTurnEnded, then fail). The rig wires no workflow engine, so the retro after the
+// at its launch limit. The rig wires no workflow engine, so the retro after the
 // close stays open here. In production the claim's failure reaches the workflow only to end that retro, as a
 // ClaimFailed marked RetroOnly (claimDurableState, failsAnOpenRetro): its task observation handles the rest. The
 // test hands the failed claim to claimDurableState, as the supervisor does after the durable
@@ -536,11 +535,12 @@ func TestTheFailureOfTheRetroAgentsClaimReleasesItsTask(t *testing.T) {
 	rig := newRetroWorkerRig(t, nil)
 	launched := rig.launched[workerTask.key]
 	worker := launched.machine.Claim()
-	answer, err := launched.machine.HandleTurnOutcome(t.Context(), supervise.RequestTurnOutcome{Claim: worker.Token,
-		Generation: worker.Generation, Sequence: 1, Refused: true, HTTPStatus: http.StatusBadRequest, Unprompted: true,
-		Message: "the provider refused the turn for good"})
-	if err != nil || !answer.Failed {
-		t.Fatalf("setup: the unprompted turn's permanent provider error answered %+v, %v; want the claim failed", answer, err)
+	if err := store.Transact(t.Context(), rig.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update claims set state = $2, failure = $3, failure_cause = $4, failed_at = now() where token = $1`,
+			string(worker.Token), string(supervise.StateFailed), "the launches of the retro's agent ran out", string(supervise.CauseLaunchRefused))
+		return err
+	}); err != nil {
+		t.Fatalf("setup: fail the worker's claim: %v", err)
 	}
 	failed, found, err := rig.st.ReadClaim(t.Context(), worker.Token)
 	if err != nil || !found || !supervise.IsGone(failed.State) {

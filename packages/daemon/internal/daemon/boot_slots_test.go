@@ -195,30 +195,7 @@ const workerEventsFenceMigration = 20261223023410
 
 const flowRunsMigration = 20261223063823
 
-const idleReleaseRemovedMigration = 20261225235258
-
 const issueStoppedByMigration = 20261228153509
-
-func withheldWithTheFence(version int) bool {
-	return version == treeFenceMigration || version == sharedReturnReportsFenceMigration ||
-		version == blockerMergeReadsMigration || version == workerEventsFenceMigration || version == flowRunsMigration ||
-		version >= idleReleaseRemovedMigration
-}
-
-func namesWithheldWithTheFence(t *testing.T) []string {
-	t.Helper()
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	var names []string
-	for _, migration := range all {
-		if withheldWithTheFence(migration.Version) {
-			names = append(names, migration.Name)
-		}
-	}
-	return names
-}
 
 const bootFixtureLastMigration = 20261223125516
 

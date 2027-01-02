@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-const replacedDraft = 301
-
 func (r *stepRecordsRig) seedReplaced(draft int, created createdIssue, spec string) {
 	r.t.Helper()
 	ctx := context.Background()

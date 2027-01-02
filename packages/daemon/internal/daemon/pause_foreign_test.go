@@ -78,11 +78,4 @@ func TestAPauseKeepsAClaimOfAnotherProjectsIssueAndHoldsItsNewWork(t *testing.T)
 	}) {
 		t.Fatalf("%d launches after the refused spawn (%+v), want none while the project is paused", len(got), got)
 	}
-
-	status, body = r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(foreign)+"/deliver", api.DeliverRequest{Task: "while paused"}, true)
-	refusal.Code = ""
-	_ = json.Unmarshal(body, &refusal)
-	if status != http.StatusConflict || refusal.Code != "PROJECT_PAUSED" {
-		t.Fatalf("a delivery to the live claim of another project's issue while paused = %d %s, want 409 PROJECT_PAUSED", status, strings.TrimSpace(string(body)))
-	}
 }

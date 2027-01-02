@@ -1,12 +1,9 @@
 package daemon
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"log/slog"
-	"net"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -14,22 +11,14 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 var replayLimits = supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2}
@@ -234,175 +223,4 @@ func TestAReplayOfHundredsOfUnappliedFactsBesideLiveFailuresOutlastsItsBudget(t 
 			t.Fatalf("live %#v was applied %d times, want once", fact, handler.applied(fact))
 		}
 	}
-}
-
-type bootReconcileHeld struct {
-	*fake.Runtime
-	once  sync.Once
-	hello <-chan struct{}
-}
-
-func (r *bootReconcileHeld) ReconcileOrphans(ctx context.Context, known []runtime.Known, grace time.Duration) error {
-	r.once.Do(func() {
-		select {
-		case <-r.hello:
-		case <-ctx.Done():
-		}
-	})
-	return r.Runtime.ReconcileOrphans(ctx, known, grace)
-}
-
-func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
-	t.Parallel()
-	const n = 200
-	cfg := workflowConfig(t, workflowNATS(t))
-	project, err := claim.ProjectToken(cfg.Project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
-	if err != nil {
-		t.Fatalf("open the store: %v", err)
-	}
-	defer st.Close()
-	migrateTestStore(t, ctx, cfg.PostgresDSN, st)
-	bootTokens := make([]string, n)
-	events := make([]string, n)
-	for i := range n {
-		issue := fmt.Sprintf("%s-%d", cfg.Project, i+1)
-		token, err := claim.NewToken(project, issue, claim.RoleImplementer)
-		if err != nil {
-			t.Fatal(err)
-		}
-		bootTokens[i] = "live-" + randomSuffix(t)
-		c := supervise.Claim{
-			Token: token, Project: project, Tree: issue, Issue: issue, Role: claim.RoleImplementer, Generation: 1,
-			State: supervise.StateReady, Session: "ses_" + string(token), SessionFile: "/sessions/" + string(token) + ".jsonl",
-			PluginContract: api.DaemonAPIVersion(), BootTokenHash: supervise.HashBootToken(bootTokens[i]),
-			Locator: &runtime.Locator{
-				Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: fmt.Sprintf("4242:%d", i+1),
-				Tmux: &runtime.TmuxLocator{Window: fmt.Sprintf("@%d", i+1), Pane: fmt.Sprintf("%%%d", i+1)},
-			},
-		}
-		if _, err := st.OpenTreeLifecycle(ctx, project, issue, treelifecycle.AuthorityOperator); err != nil {
-			t.Fatalf("open the tree of %s: %v", token, err)
-		}
-		if _, err := st.AdmitClaim(ctx, c); err != nil {
-			t.Fatalf("put %s: %v", token, err)
-		}
-		events[i] = terminalEventID(c, c.State)
-	}
-
-	counting, err := pgxpool.ParseConfig(cfg.PostgresDSN)
-	if err != nil {
-		t.Fatal(err)
-	}
-	counting.MaxConns = 4
-	reader, err := pgxpool.NewWithConfig(ctx, counting)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reader.Close()
-
-	hello := make(chan struct{})
-	var record built
-	o := fakeRuntime(&bootReconcileHeld{Runtime: fake.NewRuntime(), hello: hello}, &record)
-	o.workflowTokens = &workflowTokenRecorder{}
-	streamBuilt := make(chan string, 1)
-	build := o.runtime
-	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
-		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository,
-		held func() bool) (runtime.Runtime, error) {
-		rt, err := build(ctx, listener, address, apps, roleApps, repository, st, cached, held)
-		streamBuilt <- address
-		return rt, err
-	}
-	type acked struct {
-		conn    net.Conn
-		applied int
-		err     error
-	}
-	results := make(chan acked, n)
-	rem := testwait.Remaining(t)
-	answerBy := time.Now().Add(rem / 2)
-	var said sync.WaitGroup
-	said.Add(n)
-	go func() {
-		said.Wait()
-		close(hello)
-	}()
-	go func() {
-		var address string
-		select {
-		case address = <-streamBuilt:
-		case <-time.After(time.Until(answerBy)):
-			return
-		}
-		for _, bootToken := range bootTokens {
-			go func() {
-				conn, applied, err := helloCountingApplied(address, bootToken, &said, reader, events, answerBy)
-				results <- acked{conn: conn, applied: applied, err: err}
-			}()
-		}
-	}()
-
-	startDaemonLogging(t, cfg, o, quietLogger())
-
-	var conns []net.Conn
-	t.Cleanup(func() {
-		for _, conn := range conns {
-			conn.Close()
-		}
-	})
-	var early []int
-	for range n {
-		got := testwait.Receive(t, "a shim's hello answered", results)
-		if got.conn != nil {
-			conns = append(conns, got.conn)
-		}
-		if got.err != nil {
-			t.Fatalf("a shim's hello: %v", got.err)
-		}
-		if got.applied != n {
-			early = append(early, got.applied)
-		}
-	}
-	if len(early) != 0 {
-		t.Fatalf("%d of %d hellos were acknowledged before the boot replayed every terminal fact (facts applied at each of those acks: %v), want none",
-			len(early), n, early)
-	}
-}
-
-func helloCountingApplied(address, bootToken string, said *sync.WaitGroup, reader *pgxpool.Pool, events []string, answerBy time.Time) (net.Conn, int, error) {
-	conn, err := net.Dial("unix", strings.TrimPrefix(address, "unix://"))
-	if err != nil {
-		said.Done()
-		return nil, 0, fmt.Errorf("dial the worker stream %s: %w", address, err)
-	}
-	err = shimwire.NewWriter(conn).WriteFrame(shimwire.Hello2{BootToken: bootToken})
-	said.Done()
-	if err != nil {
-		return conn, 0, fmt.Errorf("say hello: %w", err)
-	}
-	if err := conn.SetReadDeadline(answerBy); err != nil {
-		return conn, 0, err
-	}
-	line, err := bufio.NewReader(conn).ReadBytes('\n')
-	if err != nil {
-		return conn, 0, fmt.Errorf("read the hello's answer: %w", err)
-	}
-	frame, err := shimwire.Decode(line)
-	if err != nil {
-		return conn, 0, fmt.Errorf("decode %q: %w", line, err)
-	}
-	if frame.FrameType() != shimwire.TypeHelloAck {
-		return conn, 0, fmt.Errorf("the daemon answered the hello with %#v, want hello_ack", frame)
-	}
-	var applied int
-	if err := reader.QueryRow(context.Background(), `select count(*) from processed_events where source = $1 and event_id = any($2::text[])`,
-		terminalSource, events).Scan(&applied); err != nil {
-		return conn, 0, fmt.Errorf("count the applied terminal facts: %w", err)
-	}
-	return conn, applied, nil
 }

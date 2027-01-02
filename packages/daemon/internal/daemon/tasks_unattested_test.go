@@ -2,13 +2,11 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -62,7 +60,7 @@ Check the implementation.
 	agent, start := takeTypedPlanTask(r, "a")
 	architect := r.token(claim.RoleArchitect)
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/agents/stop", api.ClaimRequest{
-		GrantID: (&handoffRow{t: t, d: r.d}).controllerGrant(), Issue: r.key, Role: string(claim.RoleArchitect),
+		GrantID: operatorControllerGrant(t, r.d), Issue: r.key, Role: string(claim.RoleArchitect),
 	}, false); status != http.StatusOK {
 		t.Fatalf("stop the architect of %s = %d %s, want 200", r.key, status, body)
 	}
@@ -177,33 +175,53 @@ func approveTypedPlan(r *tasksRig) {
 
 func takeTypedPlanTask(r *tasksRig, id string) (*stepClaimant, reportTaskIdentity) {
 	r.t.Helper()
-	var agent *stepClaimant
-	var message string
-	testwait.Eventually(r.t, "the implementer's typed task "+id, func() bool {
-		r.attach()
-		for _, worker := range r.claims {
-			if worker.issue != r.key || worker.role != claim.RoleImplementer {
+	task := takeNativeTask(r, typedPlanDispatchClient(r.t, r.cfg), "the implementer's typed task "+id, nil, func(attempt dispatch.WorkflowAttempt) bool {
+		return attempt.Definition.ID == id && attempt.Definition.Role == string(claim.RoleImplementer)
+	})
+	return task.worker, task.start
+}
+
+func takeNativeTask(r *tasksRig, client *dispatch.HTTPClient, what string, attach []claim.Role, wanted func(dispatch.WorkflowAttempt) bool) attestationTask {
+	t := r.t
+	t.Helper()
+	var task attestationTask
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, what, func() bool {
+		r.attach(attach...)
+		view := readTypedPlan(t, client, r.key)
+		for _, attempt := range view.Attempts {
+			if !attempt.Current || !wanted(attempt) {
 				continue
 			}
-			select {
-			case prompt := <-worker.prompts:
-				agent, message = worker, prompt.Message
-				return true
-			default:
+			slot := typedPlanSlot(t, view, attempt.Definition.ID)
+			saved, found, err := r.st.LatestTaskLaunch(t.Context(), r.key, slot.Key, attempt.ID)
+			if err != nil {
+				t.Fatalf("read the launch of %s: %v", what, err)
+			}
+			if slot.Attempt != attempt.ID || !found || saved.ProcessLocator == nil || saved.ProcessGeneration == 0 ||
+				r.launchesTaken[attempt.ID] == saved.Launch {
+				continue
+			}
+			worker := r.claims[saved.Claim]
+			if worker == nil || worker.session != saved.Session || worker.generation != saved.ProcessGeneration {
+				continue
+			}
+			for _, launch := range attempt.Launches {
+				if launch.Number == saved.Launch && !launch.Retired && launch.Session == worker.session && launch.Placement != nil {
+					task = attestationTask{worker: worker, saved: saved, placement: *launch.Placement, start: reportTaskIdentity{
+						Issue: r.key, Run: attempt.ID, Launch: saved.Launch, BindingID: saved.BindingID,
+					}}
+					return true
+				}
 			}
 		}
 		return false
 	})
-	start, body, ok := strings.Cut(message, "\n\nTask report identity: ")
-	if !ok || !strings.HasPrefix(start, "Work on task ") || !strings.Contains(start, " of "+r.key+" as implementer.") {
-		r.t.Fatalf("unexpected prompt for implementation %s: %s", id, message)
+	if r.launchesTaken == nil {
+		r.launchesTaken = map[string]uint64{}
 	}
-	var identity reportTaskIdentity
-	if err := json.Unmarshal([]byte(body), &identity); err != nil || identity.Run == "" || identity.Launch == 0 ||
-		identity.BindingID == "" || identity.Phase != phase.Implementing {
-		r.t.Fatalf("prompt for %s has invalid execution identity %+v: %v", id, identity, err)
-	}
-	return agent, identity
+	r.launchesTaken[task.start.Run] = task.start.Launch
+	task.worker.startTurn()
+	return task
 }
 
 func submitTypedPlanReport(t *testing.T, client *dispatch.HTTPClient, agent *stepClaimant, start reportTaskIdentity, facts report.Facts) report.Receipt {
@@ -257,15 +275,6 @@ func updateTypedPlan(r *tasksRig, artifact string, version int, body string, wan
 		r.t.Fatalf("register plan version %d = %d %s, want %d", version, status, response, wantStatus)
 	}
 	return response
-}
-
-func independentReaderPlan() tasksPlan {
-	return tasksPlan{
-		order: []string{"a", "c", "m"},
-		needs: map[string][]string{"c": {"a"}, "m": {"c"}},
-		steps: map[string]string{"a": "implementer", "c": "input-check", "m": "implementer tester"},
-		text:  map[string]string{"c": "Check a's committed work and report pass or fail."},
-	}
 }
 
 func (r *tasksRig) runAttests() bool {

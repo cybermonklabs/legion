@@ -36,9 +36,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/taskbranch"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -385,9 +385,6 @@ Test the joined A and C at D's head.
 	const joinedBranch = "joined-d"
 	view = readTypedPlan(t, client, r.key)
 	requireAttestationInputs(t, view, d.start.Run, []dispatch.WorkflowInput{{Attempt: resultA.Run}, {Attempt: resultC.Run}})
-	if !strings.Contains(d.message, resultA.Commit) || !strings.Contains(d.message, resultC.Commit) {
-		t.Fatalf("D's task prompt lacks the reported revisions of A and C: %q", d.message)
-	}
 	requireTaskNotStarted(r, view, "review-d")
 	requireTaskNotStarted(r, view, "test-d")
 	reviewInput("review-c", resultC)
@@ -713,9 +710,8 @@ Review the exact tested joined head.
 	tester.worker.endTurn()
 	fixer := takeAttestationTask(r, client, "a", claim.RoleImplementer, base, 0)
 	if fixer.start.Run != fixRun || fixer.worker.token != a.worker.token ||
-		fixer.worker.session != a.worker.session || !strings.Contains(fixer.message, failed.Summary) {
-		t.Fatalf("A did not resume its original implementation session with the failed finding: old %+v, fix %+v, prompt %q",
-			a.saved, fixer.saved, fixer.message)
+		fixer.worker.session != a.worker.session {
+		t.Fatalf("A did not resume its original implementation session: old %+v, fix %+v", a.saved, fixer.saved)
 	}
 	r.restartAttestation()
 	replayed, err := tester.send(t, client, failed)
@@ -731,7 +727,6 @@ Review the exact tested joined head.
 	if err := r.rt.Stop(t.Context(), *tester.saved.ProcessLocator); err != nil {
 		t.Fatalf("end the first tester process: %v", err)
 	}
-	tester.worker.closeConn()
 	r.rt.Emit(runtime.Observation{Kind: runtime.Gone, Locator: *tester.saved.ProcessLocator})
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the daemon to observe the first tester process end", func() bool {
 		c, found, err := r.st.ReadClaim(t.Context(), tester.worker.token)
@@ -845,7 +840,6 @@ type attestationTask struct {
 	start     reportTaskIdentity
 	saved     store.SavedTaskLaunch
 	placement report.Placement
-	message   string
 }
 
 func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, role claim.Role, head string, pulls ...int) attestationTask {
@@ -855,78 +849,24 @@ func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, ro
 	if role == "acceptance" {
 		processRole = claim.RoleArchitect
 	}
-	var task attestationTask
-	var received shimwire.Prompt
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the native "+id+" prompt", func() bool {
-		r.attach(processRole)
-		for _, c := range r.claims {
-			if c.issue != r.key || c.role != processRole {
-				continue
-			}
-			select {
-			case p := <-c.prompts:
-				text, body, ok := strings.Cut(p.Message, "\n\nTask report identity: ")
-				if !ok || !strings.HasPrefix(text, "Work on task ") {
-					// The daemon's own delivery, such as what a relaunch ended, holds the claim's turn
-					// until the agent ends it; the task's prompt comes after.
-					if before, begun := c.begunAt(p); begun {
-						c.awaitTurn(p, before)
-					} else {
-						c.startTurn(p)
-					}
-					c.endTurn()
-					continue
-				}
-				body, _, _ = strings.Cut(body, "\n")
-				var identity reportTaskIdentity
-				if err := json.Unmarshal([]byte(body), &identity); err != nil || identity.Run == "" ||
-					identity.Launch == 0 || identity.BindingID != p.DeliveryID {
-					t.Fatalf("native %s delivery lacks its launch identity: %+v (%v)", id, p, err)
-				}
-				view := readTypedPlan(t, client, r.key)
-				attempt := attestationAttempt(t, view, identity.Run)
-				if attempt.Definition.ID != id {
-					c.prompts <- p
-					continue
-				}
-				slot := typedPlanSlot(t, view, id)
-				if !attempt.Current || slot.Attempt != identity.Run || attempt.Definition.Role != string(role) {
-					t.Fatalf("the %s prompt names a different selected attempt: %+v, slot %+v", id, attempt, slot)
-				}
-				for _, launch := range attempt.Launches {
-					if launch.Number != identity.Launch {
-						continue
-					}
-					if launch.Retired || launch.BindingID != "" || launch.Session != c.session ||
-						launch.ReportWriteRoute != report.DurableWriteRoute || launch.Placement == nil ||
-						!strings.EqualFold(launch.Placement.Repository, liveRepo) ||
-						head != "" && launch.Placement.Revision != head || !slices.Contains(pulls, launch.Placement.PullRequest) {
-						t.Fatalf("the %s prompt lacks the exact durable binding for %s at %s, pulls %v: launch %+v, placement %+v", id, liveRepo, head, pulls, launch, launch.Placement)
-					}
-					task.placement = *launch.Placement
-					requireAttestationDispatchBinding(r, identity, c.session)
-					break
-				}
-				if task.placement.Repository == "" {
-					t.Fatalf("the %s prompt names no confirmed launch: %+v", id, attempt)
-				}
-				saved, found, err := r.st.LatestTaskLaunch(t.Context(), r.key, slot.Key, identity.Run)
-				if err != nil || !found || saved.Launch != identity.Launch || saved.BindingID != identity.BindingID ||
-					saved.Claim != c.token || saved.Session != c.session || saved.ProcessLocator == nil || saved.ProcessGeneration == 0 {
-					t.Fatalf("the %s prompt lacks its exact saved process: %+v (%v)", id, saved, err)
-				}
-				task.worker, task.start, task.saved, task.message, received = c, identity, saved, p.Message, p
-				return true
-			default:
-			}
-		}
-		return false
+	task := takeNativeTask(r, client, "the native task "+id, []claim.Role{processRole}, func(attempt dispatch.WorkflowAttempt) bool {
+		return attempt.Definition.ID == id && attempt.Definition.Role == string(role)
 	})
-	if before, begun := task.worker.begunAt(received); begun {
-		task.worker.awaitTurn(received, before)
-	} else {
-		task.worker.startTurn(received)
+	if task.worker.role != processRole {
+		t.Fatalf("the task %s of the role %s runs as %s", id, role, task.worker.token)
 	}
+	attempt := attestationAttempt(t, readTypedPlan(t, client, r.key), task.start.Run)
+	for _, launch := range attempt.Launches {
+		if launch.Number != task.start.Launch {
+			continue
+		}
+		if launch.BindingID != "" || launch.ReportWriteRoute != report.DurableWriteRoute ||
+			!strings.EqualFold(task.placement.Repository, liveRepo) ||
+			head != "" && task.placement.Revision != head || !slices.Contains(pulls, task.placement.PullRequest) {
+			t.Fatalf("the task %s lacks the exact durable binding for %s at %s, pulls %v: launch %+v, placement %+v", id, liveRepo, head, pulls, launch, task.placement)
+		}
+	}
+	requireAttestationDispatchBinding(r, task.start, task.worker.session)
 	return task
 }
 
@@ -1067,11 +1007,7 @@ Implement the dependent change.
 	approveTypedPlan(r)
 
 	input := takeAttestationTask(r, client, "input", claim.RoleImplementer, base, 0)
-	inputName := briefBranch.FindStringSubmatch(input.message)
-	if len(inputName) != 2 {
-		t.Fatalf("the input launch names no branch: %q", input.message)
-	}
-	inputBranch := inputName[1]
+	inputBranch := taskbranch.Of(r.key, "input", readTypedPlan(t, client, r.key).Plan.Generation)
 	inputHead := r.repo.Commit(t, inputBranch, map[string]string{"prerequisite.txt": "first\n"}, "Implement the prerequisite")
 	provider, inputPull := attestationPull(r, inputBranch, inputHead, base)
 	input.submit(t, client, report.Facts{Summary: "Implemented the prerequisite.", Commit: inputHead, Body: "{}",
@@ -1110,12 +1046,7 @@ Implement the dependent change.
 	}
 
 	follow := takeAttestationTask(r, client, "follow", claim.RoleImplementer, landed, 0)
-	followName := briefBranch.FindStringSubmatch(follow.message)
-	if len(followName) != 2 || followName[1] == inputBranch ||
-		!strings.Contains(follow.message, "Use "+liveRepo+" at revision "+landed+".") {
-		t.Fatalf("the dependent did not get its own branch at the protected revision %s: %q", landed, follow.message)
-	}
-	branch := followName[1]
+	branch := taskbranch.Of(r.key, "follow", readTypedPlan(t, client, r.key).Plan.Generation)
 	r.git.Run(r.repo.Dir(), "git", "update-ref", "refs/heads/"+branch, follow.placement.Revision)
 	if err := r.pod.runWorkingCopy(follow.worker.token, branch, false); err != nil {
 		t.Fatal(err)
@@ -1226,8 +1157,8 @@ func dependencySwapKeepsAttestationTargets(t *testing.T, onA, onM string) {
 		t.Helper()
 		task := takeAttestationTask(r, client, id, claim.RoleImplementer, revision, 0)
 		requireAttestationInputs(t, view(), task.start.Run, []dispatch.WorkflowInput{{Attempt: input.Run}})
-		if task.start.Launch != 1 || !strings.Contains(task.message, input.Commit) {
-			t.Fatalf("%s did not get a first assignment with the report at %s: %q", id, input.Commit, task.message)
+		if task.start.Launch != 1 {
+			t.Fatalf("%s did not get a first assignment: %+v", id, task.start)
 		}
 		t.Logf("%s first assignment %s at %s used report %s at %s", id, task.start.Run, task.placement.Revision, input.ID, input.Commit)
 		return task
@@ -1348,10 +1279,6 @@ func TestUnplannedIssueRunsTheDefaultTasksInOrder(t *testing.T) {
 		if view := readTypedPlan(t, typedPlanDispatchClient(t, r.cfg), r.key); view.Plan != nil {
 			t.Fatalf("the issue already has a selected plan: %+v", view.Plan)
 		}
-		r.holdArchitectPrompt = func(p shimwire.Prompt) bool {
-			line, _, _ := strings.Cut(p.Message, "\n")
-			return strings.HasPrefix(line, "Work on task ") && strings.HasSuffix(line, " of "+r.key+" as acceptance.")
-		}
 	})
 	base := r.repo.Head(t, "main")
 	approveTypedPlan(r)
@@ -1425,11 +1352,6 @@ func TestUnplannedIssueRunsTheDefaultTasksInOrder(t *testing.T) {
 	accept := takeAttestationTask(r, client, "acceptance", "acceptance", "", 0)
 	if accept.worker.token != r.token(claim.RoleArchitect) {
 		t.Fatalf("acceptance went to %s, want the architect", accept.worker.token)
-	}
-	for _, prerequisite := range []report.Receipt{testPass, reviewPass} {
-		if !strings.Contains(accept.message, prerequisite.Facts.Summary) {
-			t.Fatalf("the architect's assignment omits input %s: %q", prerequisite.Run, accept.message)
-		}
 	}
 	requireAttestationInputs(t, view(), accept.start.Run, []dispatch.WorkflowInput{{Attempt: testPass.Run}, {Attempt: reviewPass.Run}})
 	requireHeld(view(), claim.RoleMerger, claim.RoleRetro)
@@ -1557,12 +1479,7 @@ func newAttestationRigOn(t *testing.T, nats string, configure func(*tasksRig), o
 	}
 	client := typedPlanDispatchClient(t, r.cfg)
 	r.boot()
-	if r.holdArchitectPrompt != nil {
-		r.awaitLaunch(r.token(claim.RoleArchitect))
-		r.attach()
-	} else {
-		r.registerArchitects()
-	}
+	r.registerArchitects()
 	return r, client
 }
 

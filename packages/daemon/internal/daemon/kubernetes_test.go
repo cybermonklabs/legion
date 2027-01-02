@@ -41,7 +41,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
-	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
@@ -66,7 +65,7 @@ func TestControllerDeletesOnlyTheIssuesPodThroughTheDaemonAPI(t *testing.T) {
 	deletePod := func(d *daemon, issue string) (int, []byte) {
 		d.t.Helper()
 		return d.request(http.MethodPost, "/legion/v1/issues/pod-delete",
-			api.PodDeleteRequest{GrantID: (&handoffRow{t: d.t, d: d}).controllerGrant(), Issue: issue, Reason: "retire its node"}, false)
+			api.PodDeleteRequest{GrantID: operatorControllerGrant(d.t, d), Issue: issue, Reason: "retire its node"}, false)
 	}
 	t.Run("sandbox", func(t *testing.T) {
 		kube := newIssueSandboxAPI()

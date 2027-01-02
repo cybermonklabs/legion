@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -511,23 +510,4 @@ func waitShown(root record.Issue) string {
 		return fmt.Sprintf("phase=%s, no wait", root.Phase)
 	}
 	return fmt.Sprintf("phase=%s, waiting on ask %q answered=%t by %q", root.Phase, root.Awaiting.Ask, root.Awaiting.AnsweredAt != nil, root.Awaiting.AnsweredBy)
-}
-
-func issueInStore(t *testing.T, dsn, key string) *record.Issue {
-	t.Helper()
-	ctx := context.Background()
-	st, err := testpg.OpenStore(ctx, dsn)
-	if err != nil {
-		t.Fatalf("open the daemon's store: %v", err)
-	}
-	defer st.Close()
-	var issue *record.Issue
-	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		issue, err = record.NewStore().Issue(ctx, tx, key)
-		return err
-	}); err != nil {
-		t.Fatalf("read %s: %v", key, err)
-	}
-	return issue
 }

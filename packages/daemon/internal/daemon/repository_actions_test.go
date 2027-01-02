@@ -127,10 +127,3 @@ func TestEachIssuesActionsActOnTheRepositoryItsRecordNames(t *testing.T) {
 		t.Fatalf("removed %v, want each issue's clone in its own repository, %v", removed, wantRemoved)
 	}
 }
-
-func newRepositoryGitHubFor(t *testing.T, fullName, defaultBranch string) string {
-	t.Helper()
-	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, `{"full_name":"`+fullName+`","default_branch":"`+defaultBranch+`"}`)
-	}})
-}

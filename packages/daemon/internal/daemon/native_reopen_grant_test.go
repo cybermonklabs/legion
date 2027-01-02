@@ -1,20 +1,16 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -26,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -283,11 +278,7 @@ func checkNativeReopenGrant(t *testing.T, door string) {
 		t.Fatalf("the new change holds x at %+v, want the same waiting task", got)
 	}
 	if door == "controller todo" {
-		checkScratchRequestWithdrawal(t, pool, records, queue.work.engine, started, claim.RoleController)
 		return
-	}
-	if door == "live then boot" {
-		checkScratchRequestWithdrawal(t, pool, records, queue.work.engine, started, record.RequesterPerson)
 	}
 	setDispatchStatus(t, board.base, issue, "in_progress")
 	runnable := readTypedPlan(t, client, issue)
@@ -431,58 +422,6 @@ func reopenByScratchController(t *testing.T, board *scratchDispatch, daemon *dis
 		})
 	if status != http.StatusOK {
 		t.Fatalf("the controller's todo returned %d %s, want 200", status, body)
-	}
-}
-
-func checkScratchRequestWithdrawal(t *testing.T, pool *store.Pool, records record.Store, engine *workflow.Engine, started record.Issue, requester claim.Role) {
-	t.Helper()
-	ctx := t.Context()
-	requestsOf := func() []record.Defect {
-		t.Helper()
-		var defects []record.Defect
-		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			defects, err = records.Defects(ctx, tx, started.Key)
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-		return defects
-	}
-	before := requestsOf()
-	if len(before) != 1 || before[0].Role != requester || before[0].CarriedBy != started.Generation || !before[0].Open() {
-		t.Fatalf("the change carries %+v, want one open request from the %s", before, requester)
-	}
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	grants := credential.New(nil)
-	grant := noticeGrant(t, ctx, sup, grants, started, claim.RoleArchitect)
-	handler := api.NewServer("127.0.0.1", 0, api.Options{Supervisor: sup, Project: "legion", DispatchProject: "LEGION",
-		Pool: pool, Record: records, Handlers: []intake.Handler{engine}, Grants: grants, Log: quietLogger()}).Handler
-	const reason = "The earlier delivery already handles this case."
-	body, err := json.Marshal(api.DefectWithdrawRequest{GrantID: grant, Issue: started.Key,
-		Defect: strconv.FormatInt(before[0].ID, 10), Reason: reason})
-	if err != nil {
-		t.Fatal(err)
-	}
-	answer := httptest.NewRecorder()
-	handler.ServeHTTP(answer, httptest.NewRequestWithContext(ctx, http.MethodPost, "/legion/v1/defects/withdraw", bytes.NewReader(body)))
-	after := requestsOf()
-	if requester == record.RequesterPerson {
-		var refusal api.Failure
-		if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil || answer.Code != http.StatusConflict ||
-			refusal.Code != "DEFECT_REQUEST_OF_A_PERSON" || !reflect.DeepEqual(after, before) {
-			t.Fatalf("withdrawing the person's request: HTTP %d %s, requests %+v, want refusal with the request still open", answer.Code, answer.Body, after)
-		}
-		if got := recordOf(t, pool, records, started.Key); got.NextChange != started.NextChange {
-			t.Fatalf("the refused withdrawal closed the person's change: %+v", got)
-		}
-		return
-	}
-	var response api.DefectWithdrawResponse
-	if err := json.Unmarshal(answer.Body.Bytes(), &response); err != nil || answer.Code != http.StatusOK || response.State != "withdrawn" ||
-		len(after) != 1 || after[0].ID != before[0].ID || after[0].WithdrawnAt == nil || after[0].WithdrawReason != reason {
-		t.Fatalf("withdrawing the controller's request: HTTP %d %s, requests %+v, want withdrawal of %d with its reason",
-			answer.Code, answer.Body, after, before[0].ID)
 	}
 }
 

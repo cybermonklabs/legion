@@ -155,8 +155,8 @@ func TestAChildsPlanGivenBeforeItStartsYieldsToItsGroup(t *testing.T) {
 			r.boot()
 			recordOutboxWrites(t, r.pool)
 			parent := r.create(asSession, experimentTitles[0], map[string]any{"labels": []string{"legion"}})
-			grant := r.admit(parent.Key)
-			r.registerGate(parent.Key, parent.PrimaryArtifactID, grant)
+			r.admit(parent.Key)
+			r.registerGate(parent.Key, parent.PrimaryArtifactID)
 			r.approve(parent.PrimaryArtifactID)
 			settled(t, r.d, "the approval of "+parent.Key+"'s gate before its child starts", func(s api.State) bool {
 				gate := s.Issues[parent.Key].DesignGate
@@ -165,7 +165,7 @@ func TestAChildsPlanGivenBeforeItStartsYieldsToItsGroup(t *testing.T) {
 			child := r.create(asPerson, experimentTitles[1], map[string]any{"labels": []string{"legion"}, "parent": parent.Key})
 			r.setStatus(child.Key, "backlog")
 			document := r.uploadDocument(child.Key, "plan.md", ownersPlan(child.Key))
-			if given := r.givePlan(child.Key, document, grant); given.status != http.StatusOK {
+			if given := r.givePlan(child.Key, document); given.status != http.StatusOK {
 				t.Fatalf("register_plan of %s's plan before it starts = %d %+v, want 200", child.Key, given.status, given.failure)
 			}
 			r.setStatus(child.Key, "todo")
@@ -542,17 +542,16 @@ func issuesUnder(t *testing.T, titles []string, experiments []config.Experiment,
 			r.recorded(created[i].Key)
 		}
 	}
-	grants := make([]func() string, len(created))
 	documents := make([]string, len(created))
 	for i, issue := range created {
-		grants[i] = r.admitted(issue.Key)
+		r.admitted(issue.Key)
 		documents[i] = r.uploadDocument(issue.Key, "plan.md", ownersPlan(issue.Key))
 	}
 	for i, issue := range created {
-		issues[i].answers = []planAnswer{r.givePlan(issue.Key, documents[i], grants[i]), r.givePlan(issue.Key, documents[i], grants[i])}
+		issues[i].answers = []planAnswer{r.givePlan(issue.Key, documents[i]), r.givePlan(issue.Key, documents[i])}
 	}
-	for i, issue := range created {
-		r.registerGate(issue.Key, issue.PrimaryArtifactID, grants[i])
+	for _, issue := range created {
+		r.registerGate(issue.Key, issue.PrimaryArtifactID)
 		r.approve(issue.PrimaryArtifactID)
 	}
 	for i := range issues {
@@ -586,21 +585,15 @@ func childrenUnder(t *testing.T, declared config.Experiment) []drawnIssue {
 	return issues
 }
 
-func (r *personHandoverRig) givePlan(key, document string, grant func() string) planAnswer {
+func (r *personHandoverRig) givePlan(key, document string) planAnswer {
 	r.t.Helper()
-	var answer planAnswer
-	testwait.Eventually(r.t, "Dispatch to show version 1 of "+document+" to register_plan on "+key, func() bool {
-		status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
-			GrantID: grant(), Issue: key, ArtifactID: document, Version: 1,
-		}, false)
-		answer = planAnswer{status: status}
-		if status != http.StatusOK {
-			if err := json.Unmarshal(body, &answer.failure); err != nil {
-				r.t.Fatalf("decode the refusal of the plan of %s from %s: %v", key, body, err)
-			}
+	status, body := writeOwnerPlan(r.t, r.scratch, key, document, 1)
+	answer := planAnswer{status: status}
+	if status != http.StatusOK {
+		if err := json.Unmarshal(body, &answer.failure); err != nil {
+			r.t.Fatalf("decode the refusal of the plan of %s from %s: %v", key, body, err)
 		}
-		return answer.failure.Code != "VERSION_NOT_IN_DISPATCH"
-	})
+	}
 	return answer
 }
 

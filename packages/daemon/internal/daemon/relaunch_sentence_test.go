@@ -16,14 +16,12 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -280,79 +278,6 @@ func TestARelaunchSentenceGivesWayToTheAbandonedSessionInTheCatchUp(t *testing.T
 	}
 }
 
-func controllerReady(t *testing.T, d *daemon, record *built, launch runtime.SpawnSpec, session string) *shim {
-	t.Helper()
-	sh, registration := registeredLaunch(t, d, record, launch, session)
-	if status, body := d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: launch.Claim, SessionID: session, Secret: registration.Secret, Generation: launch.Generation,
-	}, false); status != http.StatusNoContent {
-		t.Fatalf("ready = %d; body %s", status, body)
-	}
-	return sh
-}
-
-func workTurn(sh *shim, prompt shimwire.Prompt) {
-	sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
-	sh.send(shimwire.AgentStart{})
-	sh.send(shimwire.AgentEnd{})
-	sh.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
-}
-
-func TestARelaunchSentenceGoesInFrontOfTheDaemonLaunchedControllersStartMessage(t *testing.T) {
-	t.Parallel()
-	cfg := testConfig(t)
-	cfg.ControllerLaunch = config.ControllerLaunchDaemon
-	rt := fake.NewRuntime()
-	var record built
-	d := startDaemon(t, cfg, fakeRuntime(rt, &record))
-	project, err := claim.ProjectToken(cfg.Project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	token := claim.ControllerToken(project)
-	first := controllerLaunched(t, rt, token)
-	sh := controllerReady(t, d, &record, first, "ses_controller")
-	start := sh.prompt()
-	if start.Message != ControllerStartMessage {
-		t.Fatalf("the controller's first launch was prompted %q, want the start message alone", start.Message)
-	}
-	workTurn(sh, start)
-	testwait.Eventually(t, "the start turn to end", func() bool {
-		c := d.claim(token)
-		return claimHeldIn(c, supervise.StateIdle, nil) && c.Pending == nil
-	})
-
-	sh.conn.Close()
-	rt.Emit(runtime.Observation{Locator: *d.claim(token).Locator, Kind: runtime.Gone})
-	testwait.Eventually(t, "the controller's relaunch", func() bool {
-		return lastLaunch(t, rt, token).Generation > first.Generation
-	})
-	sh = controllerReady(t, d, &record, lastLaunch(t, rt, token), "ses_controller")
-
-	prompt := sh.prompt()
-	if strings.HasPrefix(prompt.DeliveryID, relaunchDeliveryPrefix) {
-		t.Fatalf("the relaunched controller was sent the daemon's own delivery %s, want its start message", prompt.DeliveryID)
-	}
-	if !strings.HasPrefix(prompt.Message, "Your previous process ended because the process died") ||
-		!strings.Contains(prompt.Message, "The daemon has no report of the background work of your last turn.") ||
-		!strings.HasSuffix(prompt.Message, "\n\n"+ControllerStartMessage) {
-		t.Fatalf("the relaunched controller was prompted %q, want its start message behind the relaunch's sentence", prompt.Message)
-	}
-	if stored := storedClaim(t, cfg, token); stored.Pending == nil || stored.Pending.Task != ControllerStartMessage || !stored.EndedWork.Tells() {
-		t.Fatalf("the relaunched controller's claim holds %+v with record %+v, want the start message pending and the record untold",
-			stored.Pending, stored.EndedWork)
-	}
-
-	workTurn(sh, prompt)
-	testwait.Eventually(t, "the start turn to end with nothing left pending", func() bool {
-		c := d.claim(token)
-		return claimHeldIn(c, supervise.StateIdle, nil) && c.Pending == nil
-	})
-	if !storedClaim(t, cfg, token).EndedWork.Told {
-		t.Fatal("the start turn left the record untold, want it told by the turn that took the start message")
-	}
-}
-
 func stepGuidanceAfterMarker(t *testing.T, role claim.Role, at phase.Phase, sections int) string {
 	t.Helper()
 	const issue, task = "LEGION-208", "task-guidance-control"
@@ -475,34 +400,6 @@ func TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask(t *testing.T) 
 	if c := rig.claim(); !c.EndedWork.Told {
 		t.Fatalf("after the sentence's turn the tester holds the record %+v, want it told", c.EndedWork)
 	}
-	rig.offerAlone(next)
-}
-
-func TestARelaunchSentenceDeliveryAnsweredBusyGoesAgainBeforeAPhaseWorkersTask(t *testing.T) {
-	t.Parallel()
-	rig := newTaskReadyWorkerRig(t)
-	rig.workTheLaunch("completed")
-	rig.report("subagent")
-
-	next := rig.relaunchedAfterDeath()
-	rig.conn.FailPrompt(keptBusy)
-	rig.boot()
-	rig.conn.FailPrompt(nil)
-
-	relaunch := rig.claim().Pending
-	if relaunch == nil || !relaunch.Relaunch() || !relaunch.DeliveredAt.IsZero() {
-		t.Fatalf("the relaunched tester holds %+v, want the daemon's own delivery of the relaunch's sentence, answered busy", relaunch)
-	}
-	rig.offerBehind(relaunch, next)
-
-	sentBefore := len(rig.conn.Prompts())
-	rig.handle(supervise.StreamTurnEnd{Claim: rig.token})
-	testwait.Eventually(t, "the relaunch's sentence to go again once the busy turn ended", func() bool { return len(rig.conn.Prompts()) > sentBefore })
-	if sent := rig.conn.Prompts()[sentBefore:]; len(sent) != 1 || sent[0].DeliveryID != relaunch.ID ||
-		sent[0].Message != supervise.RelaunchSentence(rig.claim().EndedWork) {
-		t.Fatalf("the tester was sent %+v once the busy turn ended, want the relaunch's sentence alone under %s", sent, relaunch.ID)
-	}
-	rig.retireNotice()
 	rig.offerAlone(next)
 }
 

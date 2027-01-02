@@ -452,7 +452,7 @@ func TestTheClaimIndexBuildsWhileTheDaemonServes(t *testing.T) {
 		t.Logf("the daemon's log:\n%s", logged.String())
 		t.FailNow()
 	}
-	grant := (&handoffRow{t: t, d: d}).controllerGrant()
+	grant := operatorControllerGrant(t, d)
 	r.phase("waiting for writers before build", holder)
 	r.row(d, 1, builder, false, grant)
 	next, nextHolder := r.hold(false)

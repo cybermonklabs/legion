@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -23,9 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -69,11 +66,10 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 		BackgroundWork: claim.BackgroundWork{Running: true, Kinds: []string{"async-job"}}}); err != nil || !known {
 		t.Fatalf("record A's report of background work = %v, %v", known, err)
 	}
-	controllerShim := r.controllerUp()
+	r.controllerUp()
 
-	dShim := r.dialShim(pauseRigBootToken(D))
-	given := r.claim(D).Pending.Task
-	dPrompt := r.startTurn(dShim, given)
+	dTurn := r.claim(D).Generation
+	r.d.tells(D, supervise.StreamHello{Claim: D, Generation: dTurn}, supervise.StreamTurnStart{Claim: D, Generation: dTurn})
 	r.awaitState(D, supervise.StateWorking, "D's turn has started")
 	r.parkRelaunch(E)
 	if started := r.linesOf(turnStartedLine(), A); len(started) != 0 {
@@ -115,8 +111,6 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	r.board.show(Z, "todo")
 	r.applyFact("dispatch", "issue-z", intake.DispatchIssue{Key: Z, Seq: 1, Type: "task", Status: "todo", Title: Z, Rank: "U",
 		HandedOver: true, ResolvedRepo: liveRepo})
-	r.deliver(controller, "Read the state and report.")
-	r.noPrompt(controllerShim, "the controller is sent nothing while an operator's pause holds it")
 
 	implementerOfX := r.token(X, claim.RoleImplementer)
 	letOut := func() string {
@@ -173,32 +167,18 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	})
 
 	r.handle(A, supervise.StreamTurnEnd{Claim: A})
-	if a := r.claim(A); a.State != supervise.StateIdle || a.Pending == nil || a.Pending.ID != planning.ID {
-		t.Fatalf("A after its turn's end = %s holding %+v, want idle holding %s until its result comes",
-			a.State, a.Pending, planning.ID)
+	if a := r.claim(A); a.State != supervise.StateIdle {
+		t.Fatalf("A after its turn's end = %s, want idle", a.State)
 	}
-	r.handle(A, supervise.StreamPromptResult{Claim: A, DeliveryID: planning.ID, AgentInvoked: true})
 	if background := r.count(`select count(*) from claims where token = $1 and activity_background`, string(A)); background != 1 {
 		t.Fatalf("A's claim records no background work, want the report its session made")
 	}
 	r.handle(D, supervise.StreamTurnEnd{Claim: D})
-	dDelivery := runtime.SendDelivery(dPrompt.ID)
-	r.handle(D, supervise.StreamPromptResult{Claim: D, DeliveryID: dDelivery, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529})
-	d := r.claim(D)
-	if d.ProviderErrorRun != 1 {
-		t.Fatalf("D's claim counts %d provider errors after its turn ended in a 529, want its one failed turn", d.ProviderErrorRun)
-	}
-	if d.Pending == nil || d.Pending.TaskLaunch == nil || d.Pending.Task != given {
-		t.Fatalf("D after its turn failed holds %+v, want its task launch's brief", d.Pending)
+	if d := r.claim(D); d.State != supervise.StateIdle {
+		t.Fatalf("D is %s after its turn ended under the pause, want it idle", d.State)
 	}
 
-	r.advanceTicked(trace, 20*time.Minute, func() string {
-		if later := r.claim(D); later.Pending == nil || later.Pending.Task != d.Pending.Task {
-			return fmt.Sprintf("D holds %+v thirty minutes into the pause, want the task its failed turn left it, %q", later.Pending, d.Pending.Task)
-		}
-		return letOut()
-	})
-	r.noPrompt(dShim, "D is sent nothing while the project is paused")
+	r.advanceTicked(trace, 20*time.Minute, letOut)
 
 	if fault := letOut(); fault != "" {
 		t.Fatal(fault)
@@ -986,30 +966,6 @@ func (r *pauseDaemonRig) pullRequest(issue string, number int, head string) {
 			Branch: "legion/" + issue, HeadSHA: head, HeadUpdatedAt: r.clock.Now().Add(-time.Hour).UTC(), State: record.PullRequestOpen})
 	}); err != nil {
 		r.t.Fatalf("record the pull request of %s: %v", issue, err)
-	}
-}
-
-func (r *pauseDaemonRig) noPrompt(sh *shim, why string) {
-	r.t.Helper()
-	deadline := time.Now().Add(time.Second)
-	for {
-		if err := sh.conn.SetReadDeadline(deadline); err != nil {
-			r.t.Fatalf("set the read deadline: %v", err)
-		}
-		line, err := sh.lines.ReadBytes('\n')
-		if errors.Is(err, os.ErrDeadlineExceeded) {
-			return
-		}
-		if err != nil {
-			r.t.Fatalf("%s: the connection ended before the second was out: %v", why, err)
-		}
-		frame, err := shimwire.Decode(line)
-		if err != nil {
-			r.t.Fatalf("decode %q: %v", line, err)
-		}
-		if prompt, ok := frame.(shimwire.Prompt); ok {
-			r.t.Fatalf("%s: the daemon prompted %q", why, prompt.Message)
-		}
 	}
 }
 

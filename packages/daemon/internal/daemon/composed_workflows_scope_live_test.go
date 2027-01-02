@@ -92,23 +92,6 @@ func (f *composedOutside) sourceApp(rigs ...*personHandoverRig) *composedSourceA
 	return access
 }
 
-func (f *composedOutside) requireDaemonPlanSelection(label string, team composedTeam, issue, artifact string) {
-	f.t.Helper()
-	architect, ok := team.rig.architects[team.issue]
-	if !ok || architect.session == "" || architect.secret == "" {
-		f.t.Fatalf("UNKNOWN: no authenticated architect for %s", team.issue)
-	}
-	status, body := team.rig.d.request(http.MethodPost, "/legion/v1/plans/register", map[string]any{
-		"grantId": sessionGrants(f.t, team.rig.d, architect.session, architect.secret, team.issue)(),
-		"issue":   issue, "artifactId": artifact, "version": 1,
-	}, false)
-	var registered api.PlanRegisterResponse
-	if status != http.StatusOK || json.Unmarshal(body, &registered) != nil || registered.Plan.Version != 1 || len(registered.Plan.Tasks) == 0 {
-		f.t.Fatalf("%s: the architect could not register %s's plan: HTTP %d %s", label, issue, status, body)
-	}
-	composedCapture(f.t, f.name+"-"+label+".json", registered)
-}
-
 func (f *composedOutside) requestDaemonTake(label string, team composedTeam, issue string, task composedOutsideSlot) (int, []byte, []proxyRecord) {
 	f.t.Helper()
 	architect, ok := team.rig.architects[team.issue]

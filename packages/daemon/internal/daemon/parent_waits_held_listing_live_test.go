@@ -3,19 +3,11 @@
 package daemon
 
 import (
-	"os"
-	"slices"
-	"strings"
-	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
-
-const heldListingLine = "admission reconcile: the stream may still hold or redeliver an event for this issue; holding it for the consumer to catch up"
-
-const retryCommittedLine = "workflow: the retry after the boot took the issues a listing left out through admission, or owes them no read, but for each it left out again"
 
 func (r *parentWaitsCloseLive) listVerifyingChild(personRoundTrip bool, dispatchURL string) {
 	r.t.Helper()
@@ -50,30 +42,4 @@ func (r *parentWaitsCloseLive) holdFirstListingRetry() func() {
 		r.note("the repository refresher armed its first listing retry; advancing its clock by %s", delay)
 		clock.Set(due)
 	}
-}
-
-func daemonLogged(t *testing.T) string {
-	t.Helper()
-	path := os.Getenv(liveDaemonLogEnv)
-	if path == "" {
-		t.Fatal("the held-listing proof needs its runner's daemon log")
-	}
-	logged, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(logged)
-}
-
-func logLineWithFields(text, message string, fields ...string) string {
-	for line := range strings.SplitSeq(text, "\n") {
-		if !strings.Contains(line, message) {
-			continue
-		}
-		words := strings.Fields(line)
-		if !slices.ContainsFunc(fields, func(field string) bool { return !slices.Contains(words, field) }) {
-			return line
-		}
-	}
-	return ""
 }

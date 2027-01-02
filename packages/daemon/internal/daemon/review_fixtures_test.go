@@ -1,51 +1,14 @@
 package daemon
 
 import (
-	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"strings"
 	"sync"
-	"testing"
 	"time"
-
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 const reviewReadApp = "legion-reviewer[bot]"
-
-func listedReview(id int64, login, state, commit, submitted string) string {
-	when := ""
-	if submitted != "" {
-		when = fmt.Sprintf(`,"submitted_at":%q`, submitted)
-	}
-	return fmt.Sprintf(`{"id":%d,"user":{"login":%q},"body":%q,"state":%q,"commit_id":%q%s}`, id, login, fmt.Sprintf("review %d", id), state, commit, when)
-}
-
-func seedReviewerSession(t *testing.T, pool *store.Pool, project, issue, session string) {
-	t.Helper()
-	projectToken, err := claim.ProjectToken(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	token, err := claim.NewToken(projectToken, issue, claim.RoleReviewer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sessionFile := ""
-	if session != "" {
-		sessionFile = "/sessions/" + session + ".jsonl"
-	}
-	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, $2, $3, $3, 'reviewer', 1, $4, $5, 'working', 0, 0, 0, 0)
-		on conflict (token) do update set session = excluded.session, session_file = excluded.session_file`,
-		string(token), project, issue, session, sessionFile); err != nil {
-		t.Fatalf("seed the reviewer's claim session: %v", err)
-	}
-}
 
 type githubReviews struct {
 	mu    sync.Mutex

@@ -474,10 +474,6 @@ Build the change.
 			if launch.Model != listed || err != nil || !strings.Contains(prompt, wantPrompt) {
 				t.Fatalf("%s model = %q and prompt = %q (%v), want %q and %q", tc.role, launch.Model, prompt, err, listed, wantPrompt)
 			}
-			if !strings.Contains(check.message, " of "+r.key+" as "+string(tc.role)+".") ||
-				!strings.Contains(check.message, taskText) || !strings.Contains(check.message, finished.Summary) {
-				t.Fatalf("%s task prompt lacks the issue, task text or implementation report: %q", tc.role, check.message)
-			}
 			facts := report.Facts{Summary: "The implementation passes", Commit: head, Verdict: "pass"}
 			if tc.repoType == "implementation" {
 				saved, found, err := r.st.ReadClaim(t.Context(), check.worker.token)

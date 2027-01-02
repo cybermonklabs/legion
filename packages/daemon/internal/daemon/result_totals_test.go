@@ -5,18 +5,13 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
-
-const resultTotalsFailCommit = "c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5"
 
 var resultTotalsFactEvents = []string{"issue.created", "issue.updated", "issue.closed", "artifact.version",
 	"result.recorded", "result.retracted", "issue.pull_request_attribution_changed"}
@@ -31,47 +26,6 @@ func (r *doneByChecksRig) newestSeq() int64 {
 		r.t.Fatalf("read the events of %s: %v", r.key, err)
 	}
 	return newest
-}
-
-func (r *doneByChecksRig) holdTheIssue(held *issueRowsHold, since int64) *heldClock {
-	t := r.t
-	t.Helper()
-	r.atRest(since)
-	held.hold(r.key)
-	clock := holdReadClock(r.stepRecordsRig)
-	for _, c := range r.claims {
-		c.holdReads.Store(true)
-	}
-	t.Cleanup(func() {
-		r.readClock.use(supervise.RealClock{})
-		for _, c := range r.claims {
-			c.holdReads.Store(false)
-		}
-		held.release()
-		clock.fire(streamDrainBound)
-	})
-	t.Logf("%s is at rest: its outbox rows are held, and %d agents answer no read of their calls", r.key, len(r.claims))
-	return clock
-}
-
-func (r *doneByChecksRig) atRest(since int64) {
-	t := r.t
-	t.Helper()
-	var why error
-	calm := 0
-	if !testwait.Holds(stepRecordsWait, 200*time.Millisecond, func() bool {
-		if why = r.restless(since); why != nil {
-			calm = 0
-			return false
-		}
-		calm++
-		return calm == 2
-	}) {
-		t.Fatalf("%s came to no rest within %s: %v", r.key, stepRecordsWait, why)
-	}
-	for _, c := range r.claims {
-		c.awaitAlone(c.workedAlone())
-	}
 }
 
 func (r *doneByChecksRig) restless(since int64) error {
@@ -155,46 +109,4 @@ func (r *doneByChecksRig) resultWithoutARead(clock *heldClock, result string) ti
 	t.Logf("the DispatchResultChanged fact of result %s applied (processed_events row %s, processed_at %s) with no bound of a read of the agents' calls armed on the held clock",
 		result, event.factID(), at.UTC().Format(time.RFC3339Nano))
 	return at
-}
-
-func namesResult(check, result string) func(doneByChecksRead) error {
-	return func(read doneByChecksRead) error {
-		block, held := read.check(check)
-		if !held || !slices.Contains(block.PassStands.Results, result) {
-			return fmt.Errorf("%s answers %+v, want %s among the results that decide it", check, block.PassStands, result)
-		}
-		return nil
-	}
-}
-
-type issueRowsHold struct {
-	mu      sync.Mutex
-	issue   string
-	through map[record.OutboxKind]bool
-}
-
-func (h *issueRowsHold) hold(issue string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.issue, h.through = issue, map[record.OutboxKind]bool{}
-}
-
-func (h *issueRowsHold) letThrough(kind record.OutboxKind) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.through != nil {
-		h.through[kind] = true
-	}
-}
-
-func (h *issueRowsHold) release() {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.issue, h.through = "", nil
-}
-
-func (h *issueRowsHold) holds(row record.OutboxRow) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.issue != "" && row.Issue == h.issue && !h.through[row.Kind]
 }

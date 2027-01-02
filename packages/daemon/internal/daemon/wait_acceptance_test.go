@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/envoy/listenerwire"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -54,8 +53,7 @@ type acceptedWaitDelivery struct {
 }
 
 type waitWorker struct {
-	request api.WaitRequest
-	launch  store.SavedTaskLaunch
+	launch store.SavedTaskLaunch
 }
 
 func newAcceptedTaskWaits(t *testing.T, ids ...string) *acceptedTaskWaits {
@@ -136,74 +134,91 @@ func newAcceptedTaskWaitsWithClock(t *testing.T, now func() time.Time, ids ...st
 	recordOutboxWrites(t, walk.pool)
 	setDispatchStatus(t, board.base, walk.issue, "todo")
 	for _, id := range ids {
-		var saved store.SavedTaskLaunch
-		testwait.Eventually(t, "confirmed Dispatch custody and a live process for task "+id, func() bool {
-			snapshot, err := walk.client.WorkflowSnapshot(ctx, walk.issue)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, slot := range snapshot.Tasks {
-				if slot.ID != id || slot.Attempt == "" {
-					continue
-				}
-				launch, found, err := mounted.store.LatestTaskLaunch(ctx, walk.issue, slot.Key, slot.Attempt)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if found && launch.ProcessGeneration != 0 && slices.ContainsFunc(rt.CallsOf("Spawn"), func(call fake.Call) bool { return call.Spec.Claim == launch.Claim }) {
-					saved = launch
-					return true
-				}
-			}
-			return false
-		})
-		launch := lastLaunch(t, rt, saved.Claim)
-		sh := dialShim(t, mounted.address, launch.BootToken)
-		session, secret := registerLaunch(t, walk.d, launch)
-		status, body := walk.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-			ClaimToken: saved.Claim, SessionID: session, Secret: secret, Generation: launch.Generation,
-		}, false)
-		if status != http.StatusNoContent {
-			t.Fatalf("ready %s = %d %s", saved.Claim, status, body)
-		}
-		prompt := sh.prompt()
-		sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
-		sh.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
-		testwait.Eventually(t, "the working claim of task "+id, func() bool {
-			worker, found, err := mounted.store.ReadClaim(ctx, saved.Claim)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return found && worker.State == supervise.StateWorking
-		})
-		saved.Session = session
-		walk.workers[id] = waitWorker{launch: saved, request: api.WaitRequest{ClaimToken: saved.Claim, SessionID: session, Secret: secret}}
+		walk.workers[id] = startWaitWorker(t, walk.client, walk.d, mounted, rt, walk.issue, id)
 	}
 	return walk
+}
+
+func startWaitWorker(t *testing.T, client *dispatch.HTTPClient, d *daemon, mounted *built, rt *fake.Runtime, issue, id string) waitWorker {
+	t.Helper()
+	ctx := t.Context()
+	var saved store.SavedTaskLaunch
+	testwait.Eventually(t, "confirmed Dispatch custody and a live process for task "+id+" of "+issue, func() bool {
+		slot := typedPlanSlot(t, readTypedPlan(t, client, issue), id)
+		if slot.Attempt == "" {
+			return false
+		}
+		launch, found, err := mounted.store.LatestTaskLaunch(ctx, issue, slot.Key, slot.Attempt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !found || launch.ProcessGeneration == 0 {
+			return false
+		}
+		saved = launch
+		return slices.ContainsFunc(rt.CallsOf("Spawn"), func(call fake.Call) bool { return call.Spec.Claim == launch.Claim })
+	})
+	generation, session := lastLaunch(t, rt, saved.Claim).Generation, "ses_"+string(saved.Claim)
+	d.answers(saved.Claim, generation, session)
+	d.tells(saved.Claim, supervise.StreamTurnStart{Claim: saved.Claim, Generation: generation})
+	testwait.Eventually(t, "the original claim and task launch to bind "+session, func() bool {
+		worker, found, err := mounted.store.ReadClaim(ctx, saved.Claim)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !found || worker.State != supervise.StateWorking || worker.Session != session {
+			return false
+		}
+		bound, found, err := mounted.store.LatestTaskLaunch(ctx, issue, saved.Task, saved.Attempt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !found || bound.Session != session || bound.BindingID != saved.BindingID || bound.Launch != saved.Launch || bound.EndedAt != nil {
+			return false
+		}
+		saved = bound
+		return true
+	})
+	return waitWorker{launch: saved}
+}
+
+// declareTaskWait has the agent of a launch declare a wait of its task at Dispatch.
+func declareTaskWait(t *testing.T, client *dispatch.HTTPClient, launch store.SavedTaskLaunch, reason string, deadline time.Time) report.TaskWait {
+	t.Helper()
+	wait, err := client.DeclareTaskWait(t.Context(), launch.Issue, uuid.NewString(), report.TaskWaitDeclaration{
+		TaskWaitProof: launch.TaskWaitProof(), WaitingOn: reason, WakeAt: deadline,
+	})
+	if err != nil {
+		t.Fatalf("declare the wait of %s: %v", launch.Claim, err)
+	}
+	return wait
+}
+
+// taskTurn says for the launcher of a launch that its agent started or ended a turn.
+func taskTurn(d *daemon, launch store.SavedTaskLaunch, starts bool) {
+	d.t.Helper()
+	if starts {
+		d.tells(launch.Claim, supervise.StreamTurnStart{Claim: launch.Claim, Generation: launch.ProcessGeneration})
+		return
+	}
+	d.tells(launch.Claim, supervise.StreamTurnEnd{Claim: launch.Claim, Generation: launch.ProcessGeneration})
 }
 
 func (w *acceptedTaskWaits) declare(worker, reason string, deadline time.Time) report.TaskWait {
 	t := w.t
 	t.Helper()
-	holder := w.workers[worker]
-	req := holder.request
-	req.WaitingOn, req.WakeAt = reason, deadline.Format(time.RFC3339Nano)
-	status, body := w.d.request(http.MethodPost, "/legion/v1/claims/wait", req, false)
-	var response api.WaitResponse
-	if err := json.Unmarshal(body, &response); err != nil || status != http.StatusOK || response.Wait == nil {
-		t.Fatalf("declare %s's wait = %d %s (%v)", worker, status, body, err)
-	}
-	wait := response.Wait
-	if _, err := uuid.Parse(wait.ID); err != nil || wait.Kind != "task" || wait.Issue != w.issue || wait.Claim != holder.launch.Claim ||
-		wait.Task != holder.launch.Task || wait.TaskAttempt != holder.launch.Attempt || wait.TaskLaunch != holder.launch.Launch ||
-		wait.WaitingOn != reason || !wait.WakeAt.Equal(deadline) {
-		t.Fatalf("wait declaration = %+v, want %s's exact launch and deadline %s", wait, worker, deadline)
+	launch := w.workers[worker].launch
+	wait, err := w.client.DeclareTaskWait(t.Context(), w.issue, uuid.NewString(), report.TaskWaitDeclaration{
+		TaskWaitProof: launch.TaskWaitProof(), WaitingOn: reason, WakeAt: deadline,
+	})
+	if err != nil {
+		t.Fatalf("declare %s's wait: %v", worker, err)
 	}
 	standing := w.read(wait.ID)
-	if !standing.Current || standing.EndedAt != nil || standing.Session != req.SessionID || standing.Task != wait.Task ||
-		standing.Attempt != wait.TaskAttempt || standing.Launch != wait.TaskLaunch || standing.WaitingOn != reason ||
+	if !standing.Current || standing.EndedAt != nil || standing.Session != launch.Session || standing.Task != launch.Task ||
+		standing.Attempt != launch.Attempt || standing.Launch != launch.Launch || standing.WaitingOn != reason ||
 		!standing.WakeAt.Equal(deadline) || !standing.DeclaredAt.Equal(wait.DeclaredAt) {
-		t.Fatalf("Dispatch's wait = %+v, want its current declaration %+v for %s", standing, wait, req.SessionID)
+		t.Fatalf("Dispatch's wait = %+v, want its current declaration %+v for %s", standing, wait, launch.Session)
 	}
 	var timers int
 	var due *time.Time
@@ -220,16 +235,23 @@ func (w *acceptedTaskWaits) declare(worker, reason string, deadline time.Time) r
 	return standing
 }
 
-func (w *acceptedTaskWaits) news(worker, id string, want bool) {
-	t := w.t
-	t.Helper()
-	req := w.workers[worker].request
-	status, body := w.d.request(http.MethodPost, "/legion/v1/claims/wait-news", api.WaitNewsRequest{
-		ClaimToken: req.ClaimToken, SessionID: req.SessionID, Secret: req.Secret, WaitID: id,
-	}, false)
-	var response api.WaitNewsResponse
-	if err := json.Unmarshal(body, &response); err != nil || status != http.StatusOK || response.Ended != want {
-		t.Fatalf("news from %s for wait %q = %d %s (%v), want ended %t", worker, id, status, body, err, want)
+func (w *acceptedTaskWaits) agentTurn(worker string, starts bool) {
+	w.t.Helper()
+	launch := w.workers[worker].launch
+	if starts {
+		w.d.tells(launch.Claim, supervise.StreamTurnStart{Claim: launch.Claim, Generation: launch.ProcessGeneration})
+		return
+	}
+	w.d.tells(launch.Claim, supervise.StreamTurnEnd{Claim: launch.Claim, Generation: launch.ProcessGeneration})
+}
+
+func (w *acceptedTaskWaits) turnEnds(worker string, number uint64, saved ...string) {
+	w.t.Helper()
+	launch, turn := w.workers[worker].launch, fmt.Sprintf("turn-%d", number)
+	end := shimwire.LauncherTurnEnded{ID: turn, Generation: launch.ProcessGeneration, Session: launch.Session,
+		End: shimwire.LauncherTurnEnd{Turn: turn, Number: number, Reason: launcherwire.EndReasonCompleted, At: w.now(), Saved: saved}}
+	if fresh, err := w.d.st.SaveTurnEnd(w.t.Context(), launch.Claim, end, w.now()); !fresh || err != nil {
+		w.t.Fatalf("keep %s of %s = %t, %v", turn, worker, fresh, err)
 	}
 }
 
@@ -431,18 +453,16 @@ func TestADelayedTaskWaitCommitIsInterruptedBeforeItsDeadline(t *testing.T) {
 	w.noDelivery()
 }
 
-func TestNewsAndTheTimeOfAWaitWhoseIDHoldsASlashEndExactlyThatWait(t *testing.T) {
+func TestALaterTurnAndTheTimeOfAWaitEndExactlyThatWait(t *testing.T) {
 	t.Parallel()
 	w := newAcceptedTaskWaits(t, "news", "timer")
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	news := w.declare("news", "the result that will be brought to the session", now.Add(12*time.Second))
 	timer := w.declare("timer", "the result due earlier", now.Add(5*time.Second))
-	for _, id := range []string{news.ID[:8], news.ID + "/other", "news/for-a"} {
-		w.news("news", id, false)
-		w.standing(news)
-		w.standing(timer)
-	}
-	w.news("news", news.ID, true)
+	w.turnEnds("news", 1, news.ID)
+	w.standing(news)
+	w.standing(timer)
+	w.turnEnds("news", 2)
 	w.endedByNews(news)
 	w.standing(timer)
 	w.noDelivery()
@@ -451,23 +471,22 @@ func TestNewsAndTheTimeOfAWaitWhoseIDHoldsASlashEndExactlyThatWait(t *testing.T)
 	w.noDelivery()
 }
 
-func TestAnotherClaimsNewsAndTimeEndAndDeliverNothingOfAWaitTheirKeysCouldBeConfusedWith(t *testing.T) {
+func TestAnotherClaimsTurnsAndTimeEndAndDeliverNothingOfAWait(t *testing.T) {
 	t.Parallel()
 	w := newAcceptedTaskWaits(t, "ci", "other")
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	first := w.declare("ci", "the first continuous integration run", now.Add(5*time.Second))
 	second := w.declare("other", "the other check's continuous integration run", now.Add(12*time.Second))
-	for _, id := range []string{"2/ci", second.ID} {
-		w.news("ci", id, false)
-		w.standing(first)
-		w.standing(second)
-	}
+	w.turnEnds("other", 1, second.ID)
+	w.standing(first)
+	w.standing(second)
 	w.noDelivery()
 	w.applyTimer(first)
 	w.standing(second)
-	w.news("ci", first.ID, false)
+	w.turnEnds("ci", 1, first.ID)
+	w.turnEnds("ci", 2)
 	w.standing(second)
-	w.news("other", second.ID, true)
+	w.turnEnds("other", 2)
 	w.endedByNews(second)
 	w.timerFinished(second)
 	w.noDelivery()

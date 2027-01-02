@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -66,9 +67,6 @@ func proveNativeFinding(t *testing.T, name string) {
 
 	root := r.key
 	architect := r.worker(claim.RoleArchitect)
-	if name == "closed-root-retro" {
-		r.keepSessionFile(root, architect.session)
-	}
 	rootTopic := notify.RoleTopicPrefix + string(architect.token)
 	inbox, relay := findingInbox(t, listener, bus, architect)
 	var childInbox <-chan idleRigEnvelope
@@ -153,13 +151,7 @@ Review the change.
 	offline := name == "offline-architect"
 	if offline {
 		before := r.d.claim(architect.token)
-		status, body := r.d.request(http.MethodPost, "/legion/v1/claims/exit", claim.ExitRequest{
-			ClaimToken: architect.token, SessionID: architect.session, Secret: architect.secret,
-			Generation: before.Generation, Reason: "the architect ended its session",
-		}, false)
-		if status != http.StatusNoContent {
-			t.Fatalf("end the architect = %d %s", status, body)
-		}
+		r.rt.Emit(runtime.Observation{Locator: *before.Locator, Kind: runtime.Gone, At: time.Now(), Detail: "the architect ended its session"})
 		if err := relay.Unsubscribe(); err != nil {
 			t.Fatal(err)
 		}
@@ -315,9 +307,6 @@ func startFindingRepair(r *tasksRig, client *dispatch.HTTPClient, received idleR
 	t := r.t
 	t.Helper()
 	repair := takeAttestationTask(r, client, "repair", claim.RoleImplementer, head, 0)
-	if !strings.Contains(repair.message, received.text()) {
-		t.Fatalf("new task did not carry the received evidence: %q", repair.message)
-	}
 	t.Logf("new task repair started on %s in session %s attempt %s launch %d at %s",
 		r.key, repair.saved.Session, repair.start.Run, repair.start.Launch, head)
 	return repair

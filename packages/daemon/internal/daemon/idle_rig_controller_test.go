@@ -22,143 +22,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
-
-var idleRigControllerListenerEnv = []string{
-	"ENVOY_SESSION_LIVE_WINDOW=10s",
-	"ENVOY_SESSION_GONE_HORIZON=12s",
-	"ENVOY_ROLE_CLAIM_REAP_INTERVAL=1s",
-	"ENVOY_SESSION_REAP_INTERVAL=1s",
-}
 
 const (
 	idleRigControllerHeartbeat  = 2 * time.Second
 	idleRigControllerNoticeWait = 3 * time.Minute
 )
 
-const idleRigHeld = "issue escalated to the controller"
-
 const idleRigSender = "idle-rig-sender"
-
-func TestIdleRigAControllerAwayUntilItsClaimIsFreedIsGivenTheHoldOnceItClaimsItsRole(t *testing.T) {
-	t.Parallel()
-	rig := newIdleRigControllerRig(t)
-	issue := rig.issue(idleRigHeld)
-	controller := rig.startController("ses-idle-rig-controller-a", true)
-	controller.registerWithDaemon()
-	controller.holdRole()
-
-	controller.silence()
-	rig.awaitControllerRoleFree()
-	rig.escalateIssue(issue)
-	rig.awaitControllerNoticeTried(issue)
-
-	controller.beat(nil)
-	after := "sent to the controller after the escalation"
-	status, body := rig.listener.send(map[string]any{
-		"target_session": controller.session, "message": after,
-		"source": "agent", "source_session": idleRigSender, "idempotency_key": "controller-after-hold",
-	})
-	if status/100 != 2 {
-		t.Fatalf("send the controller a message after the hold = %d %s, want it stored", status, body)
-	}
-	idleRigEventually(t, "the controller reading its backlog to the message sent after the hold", func() bool {
-		return controller.given(after) == 1
-	})
-	controller.holdRole()
-
-	controller.awaitGivenOnce(issue)
-}
-
-func TestIdleRigAControllerThatReadsNoFrameAndEndsIsGivenTheHoldOnceWhenItComesBack(t *testing.T) {
-	t.Parallel()
-	rig := newIdleRigControllerRig(t)
-	issue := rig.issue(idleRigHeld)
-	controller := rig.startController("ses-idle-rig-controller-b", false)
-	controller.registerWithDaemon()
-	controller.holdRole()
-
-	rig.escalateIssue(issue)
-	idleRigEventually(t, "the daemon's escalation publish answered 200 while the controller reads no frame", func() bool {
-		return rig.controllerEscalationPublished(issue)
-	})
-	controller.end()
-	rig.awaitControllerRoleFree()
-
-	controller = rig.startController(controller.session, true)
-	controller.beat(nil)
-	controller.holdRole()
-
-	controller.awaitGivenOnce(issue)
-}
-
-func TestIdleRigANewControllerSessionIsGivenTheHoldItsPredecessorWasAwayFor(t *testing.T) {
-	t.Parallel()
-	rig := newIdleRigControllerRig(t)
-	issue := rig.issue(idleRigHeld)
-	old := rig.startController("ses-idle-rig-controller-c-old", true)
-	old.registerWithDaemon()
-	old.holdRole()
-
-	old.silence()
-	rig.awaitControllerRoleFree()
-	rig.escalateIssue(issue)
-	rig.awaitControllerNoticeTried(issue)
-	old.end()
-
-	successor := rig.startController("ses-idle-rig-controller-c-new", true)
-	successor.registerWithDaemon()
-	successor.beat(nil)
-	successor.holdRole()
-
-	successor.awaitGivenOnce(issue)
-	if n := old.given("architect-escalation on " + issue.key); n != 0 {
-		t.Fatalf("the controller session that went away was given the escalation %d times, want none", n)
-	}
-}
-
-func newIdleRigControllerRig(t *testing.T) *idleWakeRig {
-	t.Helper()
-	return newIdleWakeRigWith(t, idleRigOptions{ListenerEnv: idleRigControllerListenerEnv, Clock: supervise.RealClock{}}, map[string]idleRigPlan{
-		idleRigHeld: {TakeTurn: true, ExitsAsReleasedInProduction: true},
-	}, idleRigHeld)
-}
 
 func (r *idleWakeRig) controllerRole() string { return string(claim.ControllerToken(r.project)) }
 
 func (r *idleWakeRig) controllerNoticeTopic() string {
 	return "notifications.legion." + r.project + ".controller"
-}
-
-func (r *idleWakeRig) escalateIssue(issue idleRigIssue) {
-	r.t.Helper()
-	r.agents.setPlan(issue.key, string(claim.RoleArchitect), idleRigPlan{ExitsAsReleasedInProduction: true})
-	architect := r.startArchitect(issue)
-	seen := r.agents.role(architect.key, string(architect.role))
-	status, body := r.api.request(http.MethodPost, "/legion/v1/grants",
-		api.GrantRequest{SessionID: seen.Session, Secret: seen.Secret, Tree: issue.tree, Issue: issue.key}, false)
-	if status != http.StatusOK {
-		r.t.Fatalf("mint the architect's grant for %s = %d, want 200", issue.key, status)
-	}
-	var grant api.GrantResponse
-	if err := json.Unmarshal(body, &grant); err != nil || grant.GrantID == "" {
-		r.t.Fatalf("decode the architect's grant for %s: %v", issue.key, err)
-	}
-	status, body = r.api.request(http.MethodPost, "/legion/v1/escalations", api.EscalateRequest{
-		GrantID: grant.GrantID, RequestID: "0b6f3c1e-4a2d-4f8b-9c7e-1d2a3b4c5d6e",
-		Reason: "the architect asks the controller to inspect the implementer's failed launches",
-	}, false)
-	if status != http.StatusOK {
-		r.t.Fatalf("escalate %s = %d %s, want 200", issue.key, status, body)
-	}
-	var current string
-	if err := r.pool.QueryRow(r.t.Context(), "select phase from issues where key = $1", issue.key).Scan(&current); err != nil || current != string(phase.Implementing) {
-		r.t.Fatalf("%s after escalation is in %q (%v), want it still implementing", issue.key, current, err)
-	}
 }
 
 func (r *idleWakeRig) controllerEscalationPublished(issue idleRigIssue) bool {

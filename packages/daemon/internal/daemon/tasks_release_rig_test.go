@@ -22,7 +22,6 @@ import (
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -88,7 +87,7 @@ func seedLeftIssueRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, 
 		t.Fatal(err)
 	}
 	tr.ownerStepsRig = &ownerStepsRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: dispatch,
-		claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16), waitBound: leftIssueWait}, specs: map[string]string{}}
+		claims: map[claim.Token]*stepClaimant{}, waitBound: leftIssueWait}, specs: map[string]string{}}
 	r := &leftIssueRig{tasksRig: tr, left: left, sessions: map[claim.Role]string{}}
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
@@ -285,7 +284,7 @@ func (r *leftIssueRig) seedLeft(created, parent createdIssue, spec string) {
 		}
 		token := r.token(role)
 		session := "ses_" + string(role) + "_" + strings.ToLower(key)
-		file := sessionFile(session)
+		file := "/sessions/" + session + ".jsonl"
 		if role == working && left.failed {
 			session, file = "", ""
 		}
@@ -296,9 +295,6 @@ func (r *leftIssueRig) seedLeft(created, parent createdIssue, spec string) {
 			string(token), r.project, tree, key, string(role), session, file, string(state), failures,
 			supervise.HashBootToken("interrupted-"+string(token)), contract, failure, string(cause), failedAt)
 		writePrompt(t, r.cfg, token)
-		if session != "" {
-			r.keepSessionFile(key, session)
-		}
 	}
 }
 
@@ -332,64 +328,27 @@ func (r *leftIssueRig) releaseBeforeTask() string {
 		claim.IssueBranch(r.key), dir, releaseTitle, r.key, left.stands(), left.task, left.place, len(left.steps), left.role(), strings.Join(steps, ", "))
 }
 
-// nextStep takes the imported task brief the daemon sent to the resumed agent.
-// A positional brief from the predecessor carries no Dispatch attempt or launch identity.
+// nextStep takes the imported task as the resumed agent of the issue: the attempt that the release before named for the
+// step it left running.
 func (r *leftIssueRig) nextStep(what string) (*stepClaimant, taskStep) {
 	r.t.Helper()
-	bound := testwait.Bounded(r.t, r.stepWait(), testwait.Margin())
-	end := time.Now().Add(bound)
-	for {
-		left := time.Until(end)
-		if left <= 0 {
-			r.t.Fatalf("no agent of %s was given %s within %s; the prompts before it: %v", r.key, what, bound, r.prompts)
-		}
-		c, prompt := r.nextPromptWithin(what, left)
-		if _, ok := taskStepOf(prompt); ok {
-			// The import carried the issue's running step over to Dispatch; the task engine briefs it.
-			r.t.Fatalf("the resumed agent of %s took the release before's positional brief, want the task engine's: %q", r.key, prompt.Message)
-		}
-		step, ok := r.importedStepOf(prompt)
-		if !ok {
-			r.passOver(c, prompt)
-			continue
-		}
-		r.take(c, prompt, step)
-		return c, step
-	}
+	want := releaseBeforeStepID(r.key, 1, r.left.task, "step", r.left.place, 0)
+	task := takeNativeTask(r.tasksRig, typedPlanDispatchClient(r.t, r.cfg), what, nil, func(attempt dispatch.WorkflowAttempt) bool { return attempt.ID == want })
+	step := r.importedStepOf(task)
+	r.keeps(task, step)
+	return task.worker, step
 }
 
-// importedStepOf reads a task brief of the issue's resumed agent. A task brief names its task by the
-// key Dispatch selected and its role (renderTaskLaunchBrief), and ends with the run's report identity.
-// The run must be the attempt the release before named for the step it left running, the StepID of
-// its issue, generation, task, place and start 0 (releaseBeforeStepID), at an unretired launch the
-// import wrote for that step's claim in its kept session (spec R20: "Running agents finish under their
-// original attempts"). Dispatch must hold that attempt under the brief's key and no attempt the import
-// did not carry over ("Migration does not rerun or readmit work"). A review left at its step takes
-// the walked implementation, at the head the issue's pull request stood at, as its attested input. The
-// release before recorded no pull request for that review's run (no start counted it, and its entry
-// names only the issue's branch), so its brief is not held to name one. The step is the one the
-// carried attempt names as the release before's.
-func (r *leftIssueRig) importedStepOf(prompt shimwire.Prompt) (taskStep, bool) {
+// keeps adds a taken step to the walk.
+func (r *leftIssueRig) keeps(task attestationTask, step taskStep) {
+	r.walked = append(r.walked, walkedStep{taskStep: step, token: task.worker.token, session: task.worker.session, run: task.start})
+}
+
+// importedStepOf is the step of the release before that a taken task goes on with. The import must have carried its
+// attempt and its unretired launch for that step's claim in its kept session, and Dispatch must hold no attempt the
+// import did not carry over. A review left at its step takes the walked implementation as its attested input.
+func (r *leftIssueRig) importedStepOf(task attestationTask) taskStep {
 	r.t.Helper()
-	first, _, _ := strings.Cut(prompt.Message, "\n")
-	if !strings.HasPrefix(first, "Work on task ") {
-		return taskStep{}, false
-	}
-	key, role, named := strings.Cut(strings.TrimPrefix(first, "Work on task "), " of "+r.key+" as ")
-	role, ended := strings.CutSuffix(role, ".")
-	at := strings.LastIndex(prompt.Message, "\n\nTask report identity: ")
-	if !named || !ended || key == "" || at < 0 {
-		r.t.Fatalf("the task brief of %s names no task, role and report identity: %q", r.key, prompt.Message)
-	}
-	var identity reportTaskIdentity
-	if err := json.NewDecoder(strings.NewReader(prompt.Message[at+len("\n\nTask report identity: "):])).Decode(&identity); err != nil ||
-		identity.Run == "" || identity.Phase == "" || identity.Launch == 0 || identity.BindingID == "" {
-		r.t.Fatalf("the task brief of %s names no run, launch, binding and phase: %+v, %v: %q", r.key, identity, err, prompt.Message)
-	}
-	if want := releaseBeforeStepID(r.key, 1, r.left.task, "step", r.left.place, 0); identity.Run != want {
-		r.t.Fatalf("the task brief of %s runs attempt %s, want %s, the run the release before left at step %d of task %s",
-			r.key, identity.Run, want, r.left.place, r.left.task)
-	}
 	stage, err := store.ReadTaskWorkflowImport(context.Background(), r.st.Pool(), r.key)
 	if err != nil || stage.ID == "" {
 		r.t.Fatalf("read the staged import of %s: %+v, %v", r.key, stage, err)
@@ -404,51 +363,41 @@ func (r *leftIssueRig) importedStepOf(prompt shimwire.Prompt) (taskStep, bool) {
 	var original *dispatch.TaskImportAttempt
 	for i := range payload.Attempts {
 		carried[payload.Attempts[i].ID] = true
-		if payload.Attempts[i].ID == identity.Run {
+		if payload.Attempts[i].ID == task.start.Run {
 			original = &payload.Attempts[i]
 		}
 	}
-	if original == nil || original.Role != role || !slices.ContainsFunc(original.Launches, func(l dispatch.TaskImportLaunch) bool {
-		return l.Number == identity.Launch && l.BindingID == identity.BindingID && !l.Retired &&
-			l.Session == r.sessions[claim.Role(role)] && l.Agent == string(r.token(claim.Role(role)))
+	role := r.left.role()
+	if original == nil || original.Role != string(role) || !slices.ContainsFunc(original.Launches, func(l dispatch.TaskImportLaunch) bool {
+		return l.Number == task.start.Launch && l.BindingID == task.start.BindingID && !l.Retired &&
+			l.Session == r.sessions[role] && l.Agent == string(r.token(role))
 	}) {
-		r.t.Fatalf("the task brief of %s runs task %s as %s in attempt %s, launch %d, binding %s: want an attempt of that role and a launch the import carried over from the release before: %+v",
-			r.key, key, role, identity.Run, identity.Launch, identity.BindingID, payload.Attempts)
+		r.t.Fatalf("the task of %s runs attempt %s, launch %d, binding %s: want an attempt of the %s and a launch the import carried over from the release before: %+v",
+			r.key, task.start.Run, task.start.Launch, task.start.BindingID, role, payload.Attempts)
 	}
 	view := readTypedPlan(r.t, typedPlanDispatchClient(r.t, r.cfg), r.key)
-	held := false
 	for _, attempt := range view.Attempts {
-		if attempt.ID == identity.Run && (attempt.TaskKey != key || attempt.Task != original.Task) {
-			r.t.Fatalf("Dispatch holds attempt %s of %s as task %s (key %s), want task %s, the import's, under the brief's key %s",
-				attempt.ID, r.key, attempt.Task, attempt.TaskKey, original.Task, key)
-		}
 		if !carried[attempt.ID] {
 			r.t.Fatalf("Dispatch holds attempt %s of task %s of %s, which the import did not carry over: the upgrade admitted the step again",
 				attempt.ID, attempt.TaskKey, r.key)
 		}
-		if attempt.ID == identity.Run && r.left.role() == claim.RoleReviewer {
+		if attempt.ID != task.start.Run {
+			continue
+		}
+		if attempt.Task != original.Task {
+			r.t.Fatalf("Dispatch holds attempt %s of %s as task %s, want task %s, the import's", attempt.ID, r.key, attempt.Task, original.Task)
+		}
+		if role == claim.RoleReviewer {
 			implemented := releaseBeforeStepID(r.key, 1, r.left.task, "step", 1, 0)
 			if want := []dispatch.WorkflowInput{{Attempt: implemented, Attests: true}}; !slices.Equal(attempt.Inputs, want) {
 				r.t.Fatalf("Dispatch holds the review %s of %s with the inputs %+v, want %+v, the walked implementation it attests", attempt.ID, r.key, attempt.Inputs, want)
 			}
-			source, _ := taskAttemptOf(view, implemented)
-			head := r.repo.Head(r.t, "legion/"+r.key)
-			if part := fmt.Sprintf("\n\nInput %s at %s:", source.TaskKey, head); source.TaskKey == "" || !strings.Contains(prompt.Message, part) {
-				r.t.Fatalf("the review brief of %s lacks %q: %q", r.key, part, prompt.Message)
-			}
 		}
-		if attempt.TaskKey != key {
-			continue
-		}
-		held = held || attempt.ID == identity.Run
-	}
-	if !held {
-		r.t.Fatalf("Dispatch holds no attempt %s of task %s of %s: %+v", identity.Run, key, r.key, view.Attempts)
 	}
 	if original.LegacyTask == "" || original.LegacyPlace == 0 {
 		r.t.Fatalf("the carried attempt %s of %s names no step of the release before: %+v", original.ID, r.key, *original)
 	}
-	return taskStep{text: prompt.Message, task: original.LegacyTask, phase: string(identity.Phase), place: original.LegacyPlace}, true
+	return taskStep{task: original.LegacyTask, phase: string(r.left.stands()), place: original.LegacyPlace}
 }
 
 func (r *leftIssueRig) watchOutbox() {
@@ -506,10 +455,10 @@ func (r *leftIssueRig) resumedInItsSession(role claim.Role) {
 	var first string
 	for _, call := range r.rt.Calls() {
 		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token {
-			first = call.Method + " of " + call.Spec.ResumeSessionFile
-			if call.Method != "Resume" || call.Spec.ResumeSessionFile != sessionFile(recorded) {
+			first = call.Method + " of " + call.Spec.ResumeSession
+			if call.Method != "Resume" || call.Spec.ResumeSession != recorded {
 				r.t.Fatalf("the boot's first launch of %s, which the release before recorded in the session %s, is a %s, want a Resume of %s",
-					token, recorded, first, sessionFile(recorded))
+					token, recorded, first, recorded)
 			}
 			break
 		}

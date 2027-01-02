@@ -6,16 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -24,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -35,8 +30,6 @@ func TestScopedAwaitedOnlyRepositoryCorrectionOpensWhenTheDestinationCacheIsRead
 	const role = claim.RoleArchitect
 	rig := newPodUpdateRig(t, readyWorker(role))
 	token := rig.tokens[role]
-	keepPodUpdateCodexAdmission(t, rig.s, podUpdateIssue)
-	setPodUpdateCodexIssues(t, rig.s, podUpdateIssue)
 	rig.corrects(podUpdateCorrectedRepo, podUpdateCorrectedBranch)
 	rig.refuseUntilReplaced(role)
 	rig.diesRefused(role)
@@ -138,294 +131,6 @@ func scopedReviewPodAPI(t *testing.T, object map[string]any, uid, repository str
 	return cluster
 }
 
-func TestScopedAdmissionMismatchStillReportsAConfirmedGonePodsStorage(t *testing.T) {
-	t.Parallel()
-	const role = claim.RoleArchitect
-	const waiting = "LEGION-485"
-	const waitingPod = "2e7c9a41-6b0d-4f58-a3c2-91d4e8b07f63"
-	for _, tc := range []struct {
-		name        string
-		kept        bool
-		gone        bool
-		failed      bool
-		terminating bool
-		unread      bool
-		retryNotice bool
-		foreign     bool
-	}{
-		{name: "newly listed with missing ephemeral pod", gone: true},
-		{name: "removed with missing pod and retained disk", kept: true, gone: true},
-		{name: "newly listed with terminal ephemeral pod", failed: true},
-		{name: "removed with terminal pod and retained disk", kept: true, failed: true},
-		{name: "removed with terminating pod and retained disk", kept: true, terminating: true},
-		{name: "removed with original pod still live", kept: true},
-		{name: "removed with unread pod", kept: true, unread: true},
-		{name: "retry lost work report after enqueue fails", gone: true, retryNotice: true},
-		{name: "retry retained work report after enqueue fails", kept: true, gone: true, retryNotice: true},
-		{name: "foreign issue has no message writer", kept: true, gone: true, foreign: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			unanswered := readyWorker(role)
-			unanswered.round, unanswered.reasons = podUpdateRound, podUpdateDrift
-			rig := newPodUpdateRig(t, unanswered).restart()
-			token := rig.tokens[role]
-			stored, found, err := rig.st.ReadClaim(rig.ctx, token)
-			if err != nil || !found || stored.UpdateRound != podUpdateRound || stored.UpdateOpenedAt == nil || stored.UpdateSignalledAt != nil {
-				t.Fatalf("restore the unanswered round: claim=%+v found=%t err=%v", stored, found, err)
-			}
-			name := sandbox.SandboxName(token)
-			object := scopedRoundSandbox(name, podUpdateIssue, stored.UpdateOpenedAt.Add(-time.Minute))
-			if !tc.kept {
-				delete(object["spec"].(map[string]any), "volumeClaimTemplates")
-			}
-			cluster := scopedReviewPodAPI(t, object, podUpdatePod, "")
-			if tc.gone && tc.kept {
-				cluster.mu.Lock()
-				cluster.deleteLocked("pods", name)
-				cluster.mu.Unlock()
-			} else if tc.gone {
-				cluster.deleteEverySandbox()
-			}
-			if tc.failed {
-				cluster.mu.Lock()
-				pod := kubeClone(cluster.objects["pods"][name])
-				pod["status"].(map[string]any)["phase"] = "Failed"
-				cluster.putLocked("pods", name, pod)
-				cluster.mu.Unlock()
-				seen, found := cluster.controllerSandboxPodOf(name)
-				if !found || seen.uid != podUpdatePod || string(seen.pod.Status.Phase) != "Failed" {
-					t.Fatal("fixture must hold the original failed pod in the Sandbox API")
-				}
-			}
-			if tc.terminating {
-				cluster.mu.Lock()
-				pod := kubeClone(cluster.objects["pods"][name])
-				meta := pod["metadata"].(map[string]any)
-				meta["deletionTimestamp"] = meta["creationTimestamp"]
-				meta["finalizers"] = []any{"example.com/observe-termination"}
-				cluster.putLocked("pods", name, pod)
-				cluster.mu.Unlock()
-				if seen, found := cluster.controllerSandboxPodOf(name); !found || seen.uid != podUpdatePod ||
-					seen.pod.Status.Phase != corev1.PodRunning || seen.pod.DeletionTimestamp == nil || len(seen.pod.Finalizers) == 0 {
-					t.Fatal("fixture must hold the original Running pod with deletion pending")
-				}
-			}
-			if tc.kept {
-				keepPodUpdateCodexAdmission(t, rig.s, podUpdateIssue)
-				setPodUpdateCodexIssues(t, rig.s)
-			} else {
-				setPodUpdateCodexIssues(t, rig.s, podUpdateIssue)
-			}
-			var mismatch *codexAdmissionMismatch
-			if _, err := rig.s.plan.codexIssues.admitted(rig.ctx, podUpdateIssue); !errors.As(err, &mismatch) {
-				t.Fatalf("fixture should have the real admission conflict, got %v", err)
-			}
-			other := rig.driftingIssue(waiting, waitingPod)
-			rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
-			var kubeURL string
-			var assertBound func()
-			if tc.failed && !tc.kept {
-				kubeURL, assertBound = scopedReviewBoundEphemeralClaim(t, cluster, name)
-				assertBound()
-			} else {
-				kubeURL = cluster.serve(t)
-			}
-			actual := scopedRoundDiskRuntimeAt(t, rig.st, kubeURL, "1Gi")
-			rt := &scopedRoundReplacementRuntime{Runtime: rig.rt, issue: podUpdateIssue, target: token, actual: actual}
-			rig.s.runtime = rt
-			if tc.unread {
-				rig.s.runtime = &unreadScopedReviewPodRuntime{rt}
-			}
-			pod, read := actual.IssuePod(podUpdateIssue)
-			if !read || tc.gone && pod != "" || !tc.gone && pod != podUpdatePod {
-				t.Fatalf("fixture identity pod=%q read=%t absent=%t failed=%t terminating=%t", pod, read, tc.gone, tc.failed, tc.terminating)
-			}
-			_, groups := rig.sup.podUpdateGroups(rig.snapshot())
-			if lost := roundWorkers(groups[podUpdateIssue], podUpdateRound); len(lost) != 1 || lost[0].Token != token {
-				t.Fatalf("fixture has no role in the pod to report: %+v", lost)
-			}
-			if tc.foreign {
-				rig.s.plan.enqueue = (&workflowRuntime{pool: rig.pool, records: rig.records, dispatchProject: "EXAMPLE", log: rig.log}).enqueueOutbox
-			}
-			if tc.retryNotice {
-				rig.refuseFirstGonePodMessage()
-				rig.sweepsSettled(1)
-				var called bool
-				var attempts int64
-				if err := rig.pool.QueryRow(rig.ctx, `select last_value, is_called from refuse_first_gone_pod_message`).Scan(&attempts, &called); err != nil || !called || attempts != 1 {
-					t.Fatalf("the first sweep must exercise one refused enqueue, called=%t attempts=%d err=%v", called, attempts, err)
-				}
-				if messages := rig.messages(); len(messages) != 0 {
-					t.Fatalf("the refused enqueue left a message in the outbox: %q", messages)
-				}
-				held, found, err := rig.st.ReadClaim(rig.ctx, token)
-				if err != nil || !found || held.UpdateRound != podUpdateRound || held.UpdateOpenedAt == nil || held.UpdateSignalledAt != nil {
-					t.Errorf("the failed enqueue dropped the stored unanswered round: found=%t round=%q opened=%v answered=%v err=%v",
-						found, held.UpdateRound, held.UpdateOpenedAt, held.UpdateSignalledAt, err)
-				}
-				_, groups := rig.sup.podUpdateGroups(rig.snapshot())
-				lost := roundWorkers(groups[podUpdateIssue], podUpdateRound)
-				if len(lost) != 1 || lost[0].Token != token {
-					t.Errorf("the failed enqueue erased the role in the pod: %+v", lost)
-				}
-			}
-
-			rig.sweepsSettled(1)
-			if tc.unread {
-				if round := rig.storedRound(role); round != podUpdateRound || len(rig.messages()) != 0 {
-					t.Errorf("an unread original must leave the round and loss report undecided, round=%q messages=%q", round, rig.messages())
-				}
-				if rt.due || rt.err != nil || len(rig.replacements()) != 0 || rig.replacementRecords() != 0 {
-					t.Fatal("the unread original triggered or recorded a replacement")
-				}
-				cluster.requireServed(t)
-				return
-			}
-			if round := rig.storedRound(role); round != "" {
-				t.Errorf("the conflicted issue still records update round %q", round)
-			}
-			messages := rig.messages()
-			if tc.foreign {
-				if len(messages) != 0 {
-					t.Errorf("the foreign issue unexpectedly received a message: %q", messages)
-				}
-			} else if tc.failed && !tc.kept {
-				if len(messages) != 1 {
-					t.Fatalf("the terminal pod with a bound ephemeral claim must produce one durable report, got %q", messages)
-				}
-				text := strings.ToLower(messages[0])
-				if !strings.Contains(messages[0], string(token)) || !strings.Contains(text, "disk") ||
-					(!strings.Contains(text, "unknown") && !strings.Contains(text, "cannot confirm") && !strings.Contains(text, "cannot determine")) ||
-					strings.Contains(text, "went with the pod") || strings.Contains(text, "disk was deleted") ||
-					strings.Contains(text, "is lost") || strings.Contains(text, "are lost") {
-					t.Errorf("the report should say the scratch disk's status is unverified: %s", messages[0])
-				}
-			} else if tc.gone || tc.failed || tc.terminating {
-				wantDisk := "The pod's disk went with the pod. Work that these roles did not push is lost."
-				if tc.kept {
-					wantDisk = "The pod's disk is a kept volume, and the volume is still there."
-				}
-				if len(messages) != 1 || !strings.Contains(messages[0], wantDisk) || !strings.Contains(messages[0], string(token)) {
-					t.Errorf("the confirmed gone pod's report should name its unanswered claim and %q, got %q", wantDisk, messages)
-				}
-				if tc.kept && len(messages) == 1 {
-					text := strings.ToLower(messages[0])
-					if !strings.Contains(text, "selection") || !strings.Contains(text, "restart") ||
-						!strings.Contains(text, "until") || strings.Contains(text, "the daemon starts each role again") ||
-						strings.Contains(text, "the next pod of this issue mounts the volume") {
-						t.Errorf("the retained-disk report must explain the selection conflict that holds restart: %s", messages[0])
-					}
-				}
-			} else if len(messages) != 0 || !cluster.pod(name) || !cluster.disk(name) {
-				t.Errorf("the live-original conflict should only cancel, messages=%q pod=%t disk=%t", messages, cluster.pod(name), cluster.disk(name))
-			}
-			rig.tick()
-			testwait.Eventually(t, "the waiting issue's round to be recorded after cancellation", func() bool {
-				c, found, err := rig.st.ReadClaim(rig.ctx, other)
-				return err == nil && found && c.UpdateRound == supervise.PodRound(waitingPod)
-			})
-			if tc.retryNotice {
-				var attempts int64
-				if err := rig.pool.QueryRow(rig.ctx, `select last_value from refuse_first_gone_pod_message`).Scan(&attempts); err != nil || attempts != 2 {
-					t.Errorf("the failed enqueue should be retried exactly once, attempts=%d err=%v", attempts, err)
-				}
-				if messages := rig.messages(); len(messages) != 1 {
-					t.Errorf("later sweeps should leave exactly one durable gone-pod report, got %q", messages)
-				}
-			}
-			if rt.due || rt.err != nil || len(rig.replacements()) != 0 || rig.replacementRecords() != 0 {
-				t.Fatal("the admission conflict attempted or recorded a replacement")
-			}
-			if tc.failed {
-				seen, found := cluster.controllerSandboxPodOf(name)
-				if !found || seen.uid != podUpdatePod || string(seen.pod.Status.Phase) != "Failed" {
-					t.Fatal("reporting the terminal pod changed or replaced it")
-				}
-			}
-			if tc.terminating {
-				seen, found := cluster.controllerSandboxPodOf(name)
-				if !found || seen.uid != podUpdatePod || seen.pod.DeletionTimestamp == nil ||
-					seen.pod.Status.Phase != corev1.PodRunning || len(seen.pod.Finalizers) == 0 {
-					t.Fatal("reporting the terminating pod changed or replaced it")
-				}
-			}
-			if assertBound != nil {
-				assertBound()
-			}
-			cluster.requireServed(t)
-		})
-	}
-}
-
-func scopedReviewBoundEphemeralClaim(t *testing.T, cluster *issueSandboxAPI, name string) (string, func()) {
-	t.Helper()
-	const volume = "issue"
-	cluster.mu.Lock()
-	pod := kubeClone(cluster.objects["pods"][name])
-	spec := pod["spec"].(map[string]any)
-	volumes, _ := spec["volumes"].([]any)
-	spec["volumes"] = append(volumes, map[string]any{
-		"name": volume,
-		"ephemeral": map[string]any{"volumeClaimTemplate": map[string]any{"spec": map[string]any{
-			"accessModes": []any{"ReadWriteOnce"},
-			"resources":   map[string]any{"requests": map[string]any{"storage": "1Gi"}},
-		}}},
-	})
-	cluster.putLocked("pods", name, pod)
-	cluster.mu.Unlock()
-
-	original, found := cluster.controllerSandboxPodOf(name)
-	if !found || original.uid != podUpdatePod || original.pod.Status.Phase != corev1.PodFailed {
-		t.Fatal("the Bound claim fixture must refer to the original failed pod")
-	}
-	claim := corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: name + "-" + volume, Namespace: sandboxNamespace, UID: "ephemeral-issue-pvc",
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: "v1", Kind: "Pod", Name: name, UID: original.pod.UID, Controller: new(true),
-			}},
-		},
-		Spec:   corev1.PersistentVolumeClaimSpec{VolumeName: cluster.diskID(name)},
-		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
-	}
-	path := "/api/v1/namespaces/" + sandboxNamespace + "/persistentvolumeclaims/" + claim.Name
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != path {
-			cluster.ServeHTTP(w, r)
-			return
-		}
-		if !cluster.pod(name) || cluster.diskID(name) != claim.Spec.VolumeName {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(claim)
-	}))
-	t.Cleanup(server.Close)
-	return server.URL, func() {
-		t.Helper()
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+path, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp, err := server.Client().Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		var got corev1.PersistentVolumeClaim
-		if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&got) != nil {
-			t.Fatalf("read the pod-owned claim from the fixture API: HTTP %d", resp.StatusCode)
-		}
-		owner := metav1.GetControllerOf(&got)
-		if owner == nil || owner.Kind != "Pod" || owner.UID != original.pod.UID ||
-			got.UID != claim.UID || got.Status.Phase != corev1.ClaimBound ||
-			got.Spec.VolumeName == "" || got.Spec.VolumeName != claim.Spec.VolumeName {
-			t.Fatalf("the original pod's ephemeral claim is no longer bound: %+v", got)
-		}
-	}
-}
-
 func (r *podUpdateRig) refuseFirstGonePodMessage() {
 	r.t.Helper()
 	if _, err := r.pool.Exec(r.ctx, `
@@ -481,8 +186,6 @@ func TestScopedControllerChecksTheRecordedPodWhenTheRestoredRoundHasNoLocators(t
 			}
 			rig := newPodUpdateRig(t, roles...).restart()
 			token := rig.tokens[role]
-			keepPodUpdateCodexAdmission(t, rig.s, podUpdateIssue)
-			setPodUpdateCodexIssues(t, rig.s, podUpdateIssue)
 			claims := rig.snapshot()
 			claimPod, split := groupPod(claims)
 			if openPodRound(claims) != podUpdateRound || split != tc.split || !tc.split && claimPod != "" {
@@ -566,18 +269,6 @@ func TestScopedPodUpdateReportsVolumeRecovery(t *testing.T) {
 				t.Fatalf("fixture must hold an unanswered persisted round: round=%s, opened=%v, asked=%v, answered=%v",
 					stored.UpdateRound, stored.UpdateOpenedAt, stored.UpdateTaskedAt, stored.UpdateSignalledAt)
 			}
-			rig.s.cfg.CodexIssues = []string{podUpdateIssue}
-			if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-				_, err := rig.records.MarkProcessed(ctx, tx, CodexAdmissionSource(rig.s.cfg.Project), podUpdateIssue)
-				return err
-			}); err != nil {
-				t.Fatalf("seed the recorded scoped admission: %v", err)
-			}
-			policy, err := readCodexIssuePolicy(rig.ctx, rig.s.cfg, rig.pool)
-			if err != nil {
-				t.Fatal(err)
-			}
-			rig.s.plan.codexIssues = policy
 
 			name := sandbox.SandboxName(token)
 			object := keptIssueSandbox(name, "sandbox-with-retained-volume", podUpdateIssue, podUpdateIssue, "Running")
@@ -692,8 +383,6 @@ func newScopedRoundFleet(t *testing.T, adapt ...func(*fleetIssue)) scopedRoundFl
 	rig.drifts(selected, limitDrift)
 	rig.drifts(fleetIssueB, limitDrift)
 	rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
-	keepPodUpdateCodexAdmission(t, rig.s, selected)
-	setPodUpdateCodexIssues(t, rig.s, selected)
 	return scopedRoundFleet{fleetRig: rig, cluster: cluster, name: name, uid: uid, disk: disk}
 }
 
@@ -907,7 +596,6 @@ func TestScopedControllerPodUpdateChecksTheDiskOfARestoredRound(t *testing.T) {
 			rig.drain(selected)
 
 			rig.fleetRig = rig.restart()
-			setPodUpdateCodexIssues(t, rig.s, selected)
 			round := rig.round(selected)
 			if got := rig.storedRound(selected)[role]; got != round {
 				t.Fatalf("the restored claim records %q, want the existing round %q", got, round)
@@ -1329,10 +1017,7 @@ func TestScopedUnavailableRoundReportsStorageAndOriginalCheckoutBeforeSettling(t
 			rig := newPodUpdateRigWith(t, opts, unanswered).restart()
 			t.Cleanup(held.let)
 			token := rig.tokens[role]
-			keepPodUpdateCodexAdmission(t, rig.s, podUpdateIssue)
-			setPodUpdateCodexIssues(t, rig.s, podUpdateIssue)
 			if tc.selection {
-				setPodUpdateCodexIssues(t, rig.s)
 			}
 			rig.corrects(podUpdateCorrectedRepo, podUpdateCorrectedBranch)
 			before, found, err := rig.st.ReadClaim(rig.ctx, token)

@@ -24,12 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const reconcileMerged = "CAPTURE-962"
-
-const mergedLink = "https://github.com/acme/widgets/pull/7"
-
-const levelServerErrorLine = "workflow: the issue reconcile leaves out of admission a level issue whose Dispatch event log read Dispatch answered with a server error"
-
 func (r *issueReconcileRig) envelopeOf(t *testing.T, event intake.DispatchIssue) (subject string, envelope []byte, eventID string) {
 	t.Helper()
 	id := 1000 + event.Seq

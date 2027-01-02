@@ -45,8 +45,6 @@ type retainedLaunch struct {
 	launch  uint64
 }
 
-const lateRetainedProvider = "retainedpane"
-
 const lateRetainedTurn = "Say ok."
 
 var lateRetainedSteps = []string{"implementer", "tester", "reviewer"}

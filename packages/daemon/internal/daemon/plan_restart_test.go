@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"reflect"
 	"slices"
@@ -25,115 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
-
-type restartedStepStartsMismatch struct {
-	issue     string
-	got, want []string
-}
-
-func (m *restartedStepStartsMismatch) Error() string {
-	return fmt.Sprintf("after the restart %s's step starts read %v, want %v", m.issue, m.got, m.want)
-}
-
-func (r *ownerStepsRig) restartBetweenStartAndCompletion(between func()) error {
-	t := r.t
-	t.Helper()
-	r.givePlan("implementer", "reviewer")
-	r.openGate(phase.Implementing)
-	implementer := r.worker(claim.RoleImplementer)
-	implementer.take()
-	var started stepRecordRead
-	r.waitSteps("the start of task a's step 1", func(got stepRecordsRead) error {
-		started = got.find("step", 1, 1)
-		if started.ID == "" || started.Task != "a" || started.Role != "implementer" || started.StartedAt == nil || started.EndedAt != nil {
-			return fmt.Errorf("task a's step 1 reads %+v, want the implementer's run started and not ended", started)
-		}
-		return nil
-	})
-	oneStart := []string{"a step 1 starts 1 run open"}
-	if launches, starts := r.launchesOfRole(claim.RoleImplementer), r.stepStarts(); len(launches) != 1 || !reflect.DeepEqual(starts, oneStart) {
-		t.Fatalf("before the restart %s's implementer was launched %v and its step starts read %v, want one launch and %v", r.key, launches, starts, oneStart)
-	}
-	runOf := func() record.Run {
-		t.Helper()
-		var run record.Run
-		if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			stored, found, err := r.records.LatestRun(ctx, tx, r.key, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1})
-			if err != nil {
-				return err
-			}
-			if !found {
-				return fmt.Errorf("task a's first step has no run")
-			}
-			run = stored
-			return nil
-		}); err != nil {
-			t.Fatalf("read the implementer's stored run: %v", err)
-		}
-		return run
-	}
-	beforeRun := runOf()
-	if beforeRun.Entry.Entry < 1 || beforeRun.Claim != implementer.token {
-		t.Fatalf("before the restart the implementer's run is %+v, want its exact claim and raised entry", beforeRun)
-	}
-
-	startedBefore := r.lastStartRows(r.key, claim.RoleImplementer)
-	r.restartWith(between)
-	r.waitBootsRepaired(2)
-	if queued := r.startsQueued(r.key, claim.RoleImplementer); queued != 0 {
-		return fmt.Errorf("the second boot queued %d starts of %s's implementer, want none of a step whose run had started", queued, r.key)
-	}
-	if started := r.lastStartRows(r.key, claim.RoleImplementer); !maps.Equal(started, startedBefore) {
-		return fmt.Errorf("the second boot ran a start of %s's implementer (newest start rows %v, before %v), want none of a step whose run had started",
-			r.key, started, startedBefore)
-	}
-	if launches := r.launchesOfRole(claim.RoleImplementer); len(launches) != 0 {
-		return fmt.Errorf("the second boot launched %s's implementer again (%v), want no launch of a step whose run had started", r.key, launches)
-	}
-	if starts := r.stepStarts(); !reflect.DeepEqual(starts, oneStart) {
-		return &restartedStepStartsMismatch{issue: r.key, got: starts, want: oneStart}
-	}
-	if after := runOf(); after.Ref != beforeRun.Ref || after.Entry != beforeRun.Entry || after.Claim != beforeRun.Claim {
-		return fmt.Errorf("after the restart %s's implementer run is %+v, want the same reference, claim and entry as %+v", r.key, after, beforeRun)
-	}
-
-	r.github.open("legion/"+r.key, r.number)
-	if status, body := r.complete(implementer, api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead,
-		Report: r.report(implementer.session, "implement")}); status != http.StatusOK {
-		t.Fatalf("the implementer's completion after the restart = %d %s, want 200", status, body)
-	}
-	implementer.endTurn()
-	var stands string
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, r.key+" to leave implementing", r.d.stateMeets(func(s api.State) bool {
-		stands = string(s.Issues[r.key].Phase)
-		return stands != string(phase.Implementing)
-	}))
-	if stands != string(phase.Reviewing) {
-		return fmt.Errorf("after the implementer's completion %s stands in %s, want reviewing, the step after the implementer in its owner's plan", r.key, stands)
-	}
-	r.awaitLaunch(r.token(claim.RoleReviewer))
-	if launches := r.launchesOfRole(claim.RoleReviewer); len(launches) != 1 {
-		return fmt.Errorf("%s's reviewer was launched %v, want once", r.key, launches)
-	}
-	if testers := r.launchesOfRole(claim.RoleTester); len(testers) != 0 {
-		return fmt.Errorf("%s's tester was launched %v, want none: the plan names no tester", r.key, testers)
-	}
-	r.waitSteps("the end of task a's step 1 under the id its start wrote", func(got stepRecordsRead) error {
-		if ended := got.find("step", 1, 1); ended.ID != started.ID || ended.EndedAt == nil || ended.Result != "passed" {
-			return fmt.Errorf("task a's step 1 reads %+v, want %s ended passed", ended, started.ID)
-		}
-		return nil
-	})
-	var keyed int
-	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from processed_events where source = 'api' and event_id like $1`,
-		"handoff:"+r.key+":%:implementing:a:0:%").Scan(&keyed); err != nil {
-		t.Fatal(err)
-	}
-	if keyed != 1 {
-		return fmt.Errorf("the record holds %d completions of %s's implementing keyed with task a and pass 0, want 1", keyed, r.key)
-	}
-	return nil
-}
 
 func (r *ownerStepsRig) waitBoots(count int) {
 	r.t.Helper()

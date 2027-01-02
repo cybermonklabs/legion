@@ -13,10 +13,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
-	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -65,24 +63,6 @@ type archWorld struct {
 	architectModel      string
 	mu                  sync.Mutex
 	routes              map[claim.Token]string
-}
-
-func startArchWorld(t *testing.T, opts archOptions) *archWorld {
-	t.Helper()
-	r := startRig(t, rigOptions{script: opts.script, model: rigModelStandin})
-	w := &archWorld{rig: r, opts: opts, arm: os.Getenv(opts.armEnv), routes: map[claim.Token]string{}}
-	if !slices.Contains(opts.arms, w.arm) {
-		t.Fatalf("%s is %q: it takes one of %v, and %s sets it", opts.armEnv, w.arm, opts.arms, opts.script)
-	}
-	work := filepath.Dir(w.home)
-	w.stand = newArchStandin(t, filepath.Join(w.evidence, "model-requests"))
-	w.setupRepositories()
-	w.setupDispatch(work)
-	w.setupModels(work)
-	w.cfg.AdmissionCap = 4
-	w.note("arm %s; project %s; the architect's pane runs on %s; repositories %v; GitHub %s; Dispatch %s, its person %s signed in through %s",
-		w.arm, w.cfg.Project, w.architectModel, w.repoNames(), w.github, w.scratch.base, archPersonEmail, w.issuer)
-	return w
 }
 
 func (w *archWorld) repoNames() []string {
@@ -523,13 +503,6 @@ func (w *archWorld) keepSession(token claim.Token, label string) {
 	}); err != nil {
 		w.t.Errorf("keep the subagents' transcripts of %s from %s: %v", token, dir, err)
 	}
-}
-
-func archTool(tool string, input map[string]any) archAnswer {
-	if _, ok := input["i"]; !ok {
-		input["i"] = "Running the scratch check's step"
-	}
-	return archAnswer{tool: tool, input: input}
 }
 
 func repoShow(repo *archRepo, ref, file string) ([]byte, error) {

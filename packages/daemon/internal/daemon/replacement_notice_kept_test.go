@@ -179,7 +179,6 @@ func TestScopedControllerRefusalPreservesALegacyKeptVolumeCutoff(t *testing.T) {
 
 	next := rig.restart()
 	next.s.log = next.log
-	setPodUpdateCodexIssues(t, next.s, podUpdateIssue)
 	next.corrects(podUpdateCorrectedRepo, podUpdateCorrectedBranch)
 	actual := newRuntime(next)
 	if state := actual.IssuePodProcess(podUpdateIssue, podUpdatePod); state != runtime.IssuePodProcessAbsent {

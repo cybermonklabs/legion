@@ -2,76 +2,19 @@ package daemon
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
-
-func (r *ownerStepsRig) implementAfterTheTestersFail() {
-	t := r.t
-	t.Helper()
-	tested := r.phaseOf(claim.RoleTester)
-	if tested.HandoffRecord == "" || tested.Verdict != "fail" {
-		t.Fatalf("%s's tester row holds the handoff record %q and the verdict %q after it failed the task, want a record and fail: this check proves nothing",
-			r.key, tested.HandoffRecord, tested.Verdict)
-	}
-	implementer := r.worker(claim.RoleImplementer)
-	told := implementer.take().Message
-	testwait.Eventually(t, "the send-back event of the tester's failed handoff", func() bool {
-		for _, publish := range r.notices.acceptedOn("notifications.legion." + r.project + ".worker") {
-			var message struct {
-				Events []struct {
-					Kind, Issue, Role, From, To, Reason string
-					TextSHA256                          string `json:"text_sha256"`
-				} `json:"events"`
-			}
-			if err := json.Unmarshal([]byte(publish.Payload), &message); err != nil {
-				t.Fatal(err)
-			}
-			for _, event := range message.Events {
-				if event.Kind != "send_back" || event.Issue != r.key {
-					continue
-				}
-				if event.Role != "tester" || event.From != "testing" || event.To != "implementing" ||
-					event.Reason != "tester_failed" || event.TextSHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(told))) {
-					t.Fatalf("send-back = %+v, want tester's move from testing to implementing and digest of the actual prompt", event)
-				}
-				return true
-			}
-		}
-		return false
-	})
-	for _, want := range []string{
-		fmt.Sprintf("Handoff: test version %d (dispatch handoff-read --issue %s --phase test --version %d), written for the tester's session %s.",
-			tested.HandoffVersion, r.key, tested.HandoffVersion, tested.HandoffSession),
-		"Tester's verdict: fail.",
-	} {
-		if !strings.Contains(told, want) {
-			t.Fatalf("%s's implementer was told %q after the tester failed the task, want the tester's report %q", r.key, told, want)
-		}
-	}
-	if launches := r.launchesOfRole(claim.RoleImplementer); len(launches) != 1 {
-		t.Fatalf("%s's implementer was launched %v by the time it took the task again, want its first launch alone: it starts again in its session", r.key, launches)
-	}
-	if got := r.d.claim(implementer.token).Session; got != implementer.session {
-		t.Fatalf("%s's implementer holds the session %q when it takes the task again, want %q, the one it implemented in", r.key, got, implementer.session)
-	}
-	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Reviewing)
-}
 
 func (r *ownerStepsRig) launchedInOrder(steps []claim.Role) error {
 	r.t.Helper()
@@ -121,21 +64,4 @@ func (r *ownerStepsRig) pullRequest() *record.PullRequest {
 		r.t.Fatalf("read the pull request of %s: %v", r.key, err)
 	}
 	return pr
-}
-
-const releaseBeforeTaskText = "Make the change the issue asks for."
-
-func (r *inFlightRig) seedPlanInReviewing(issue *inFlightIssue) {
-	r.t.Helper()
-	key := issue.key
-	r.exec(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
-		values ($1, 1, 1, 'owner', $2, $3, now() - interval '4 hours')`, key, uuid.NewSHA1(uuid.NameSpaceURL, []byte("plan-"+key)).String(),
-		string(r.tokenOf(key, claim.RoleArchitect)))
-	r.exec(`insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position, pass, rounds, backward_moves)
-		values ($1, 1, 'a', 1, $2, 'running', 'step', 2, 1, 1, '{"reviewing-implementing": 1}')`, key, releaseBeforeTaskText)
-	r.exec(`insert into plan_steps (issue, generation, task, position, role, type)
-		values ($1, 1, 'a', 1, 'implementer', 'implementation'), ($1, 1, 'a', 2, 'reviewer', 'review')`, key)
-	r.exec(`update phases set step_task = 'a', step_place = case role when 'implementer' then 1 else 2 end, pass = 0, rounds = 0
-		where issue = $1`, key)
-	r.exec(`update claims set plugin_contract = $2 where issue = $1`, key, api.OwnerPlanContract)
 }

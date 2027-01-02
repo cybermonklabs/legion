@@ -296,27 +296,6 @@ func TestPodUpdateTheControllerAsksForIsRefusedWhereNoRoundCanOpen(t *testing.T)
 	}
 }
 
-func keepPodUpdateCodexAdmission(t *testing.T, s *supervision, issue string) {
-	t.Helper()
-	ctx := t.Context()
-	if err := store.Transact(ctx, s.supervisor.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.NewStore().MarkProcessed(ctx, tx, CodexAdmissionSource(s.cfg.Project), issue)
-		return err
-	}); err != nil {
-		t.Fatalf("record scoped Codex admission for %s: %v", issue, err)
-	}
-}
-
-func setPodUpdateCodexIssues(t *testing.T, s *supervision, issues ...string) {
-	t.Helper()
-	s.cfg.CodexIssues = issues
-	policy, err := readCodexIssuePolicy(t.Context(), s.cfg, s.supervisor.store.Pool())
-	if err != nil {
-		t.Fatalf("read scoped Codex admissions: %v", err)
-	}
-	s.plan.codexIssues = policy
-}
-
 func TestPodUpdateControllerListedIssueWithoutAClaim(t *testing.T) {
 	t.Parallel()
 	const listed = "LEGION-599"
@@ -328,7 +307,6 @@ func TestPodUpdateControllerListedIssueWithoutAClaim(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("record the Dispatch issue in triage: %v", err)
 	}
-	setPodUpdateCodexIssues(t, rig.s, listed)
 	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
 
 	route.refused("LEGION-598", http.StatusNotFound, "NO_CLAIM")
@@ -342,8 +320,6 @@ func TestPodUpdateControllerScopedIssueWithoutAPod(t *testing.T) {
 	role.inPod = false
 	role.state = supervise.StateQueued
 	rig := newPodUpdateRig(t, role)
-	keepPodUpdateCodexAdmission(t, rig.s, podUpdateIssue)
-	setPodUpdateCodexIssues(t, rig.s, podUpdateIssue)
 	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
 
 	route.refused(podUpdateIssue, http.StatusNotFound, "NO_POD")
@@ -363,10 +339,7 @@ func TestPodUpdateControllerScopedAdmissionConflict(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
 			if tc.admitted {
-				keepPodUpdateCodexAdmission(t, rig.s, podUpdateIssue)
-				setPodUpdateCodexIssues(t, rig.s)
 			} else {
-				setPodUpdateCodexIssues(t, rig.s, podUpdateIssue)
 			}
 			route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
 
@@ -384,8 +357,6 @@ func TestPodUpdateControllerScopedReadFailure(t *testing.T) {
 	for _, table := range []string{"processed_events", "claims"} {
 		t.Run(table, func(t *testing.T) {
 			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
-			setPodUpdateCodexIssues(t, rig.s, podUpdateIssue)
-			keepPodUpdateCodexAdmission(t, rig.s, podUpdateIssue)
 			t.Run("unreadable", func(t *testing.T) {
 				if _, err := rig.pool.Exec(rig.ctx, "alter table "+table+" rename to "+table+"_unreadable"); err != nil {
 					t.Fatalf("hide the test's %s table: %v", table, err)

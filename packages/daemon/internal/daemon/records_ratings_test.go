@@ -2,14 +2,11 @@ package daemon
 
 import (
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -23,35 +20,12 @@ type vRecordsRow struct {
 	retro     *record.PlanRating
 }
 
-var vRecordsRows = []vRecordsRow{
-	{name: "A", steps: []string{"implementer", "reviewer"}},
-	{name: "B", steps: []string{"implementer", "tester"}, ratedStep: "tester",
-		rated: &record.PlanRating{Rating: 2, Reason: "The tester rates a plan it was given no say in."},
-		retro: &record.PlanRating{Rating: 5, Reason: "The plan was the work, step for step."}},
-	{name: "C", fails: "reviewer", retro: &record.PlanRating{Rating: 3, Reason: "The plan fit the work; the review sent it back once."}},
-}
-
 type vRecordsRun struct {
 	word       string
 	place      int
 	attempt    int
 	failed     bool
 	returnedTo int
-}
-
-func vRecordsRuns(steps []string, fails string) []vRecordsRun {
-	var runs []vRecordsRun
-	attempts := make([]int, len(steps))
-	for place := 0; place < len(steps); place++ {
-		attempts[place]++
-		run := vRecordsRun{word: steps[place], place: place + 1, attempt: attempts[place]}
-		if run.word == fails && run.attempt == 1 {
-			run.failed, run.returnedTo = true, slices.Index(steps, "implementer")+1
-			place = run.returnedTo - 2
-		}
-		runs = append(runs, run)
-	}
-	return runs
 }
 
 type vRecordsWalk struct {
@@ -62,56 +36,6 @@ type vRecordsWalk struct {
 	generation uint64
 	runs       []vRecordsRun
 	records    []stepWant
-}
-
-func (r *ownerStepsRig) ratedCompletion(row vRecordsRow, next phase.Phase) {
-	t := r.t
-	t.Helper()
-	role, word, req := vRecordsCompletion(t, row.ratedStep)
-	if role == claim.RoleImplementer && !r.github.opened(r.number) {
-		r.github.open("legion/"+r.key, r.number)
-	}
-	score, reason := row.rated.Rating, row.rated.Reason
-	req.PlanRating, req.PlanReason = &score, &reason
-	c := r.worker(role)
-	c.take()
-	req.Report = r.report(c.session, word)
-	if status, body := r.complete(c, req); status != http.StatusOK {
-		t.Fatalf("row %s (%s): the %s's completion of its step, carrying the rating %d with its reason, = %d %s, want 200: a completion that is no retro takes a rating and drops it",
-			row.name, r.key, c.role, score, status, body)
-	}
-	c.endTurn()
-	r.waitPhase(next)
-}
-
-func vRecordsCompletion(t *testing.T, step string) (claim.Role, string, api.HandoffCompleteRequest) {
-	t.Helper()
-	switch step {
-	case "planner":
-		return claim.RolePlanner, "plan", api.HandoffCompleteRequest{Summary: "planned"}
-	case "implementer":
-		return claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}
-	case "tester":
-		return claim.RoleTester, "test", testCompletion(stepRecordsHead)
-	}
-	t.Fatalf("the step %q ends with no completion of its agent's, so it carries no rating", step)
-	return "", "", api.HandoffCompleteRequest{}
-}
-
-func (r *ownerStepsRig) retroOf(row vRecordsRow) {
-	t := r.t
-	t.Helper()
-	c := r.worker(claim.RoleImplementer)
-	c.take()
-	if status, body := r.complete(c, r.retroCompletion(row.retro)); status != http.StatusOK {
-		gives := "no rating"
-		if row.retro != nil {
-			gives = fmt.Sprintf("the rating %d with its reason", row.retro.Rating)
-		}
-		t.Fatalf("row %s (%s): the implementer's completion of the retro, giving %s, = %d %s, want 200", row.name, r.key, gives, status, body)
-	}
-	c.endTurn()
-	r.waitPhase(phase.Merging)
 }
 
 func (r *ownerStepsRig) vRecordsWant(w vRecordsWalk) []stepWant {

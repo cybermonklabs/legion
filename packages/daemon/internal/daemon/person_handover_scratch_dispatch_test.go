@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -238,7 +239,6 @@ type personHandoverRig struct {
 type rigArchitect struct {
 	launch  runtime.SpawnSpec
 	session string
-	secret  string
 }
 
 type handoverHold struct {
@@ -984,14 +984,14 @@ func (r *personHandoverRig) notQueued(key, status string, lines int) {
 	}
 }
 
-func (r *personHandoverRig) admit(key string) func() string {
+func (r *personHandoverRig) admit(key string) {
 	t := r.t
 	t.Helper()
 	setDispatchStatus(t, r.baseURL, key, "todo")
-	return r.admitted(key)
+	r.admitted(key)
 }
 
-func (r *personHandoverRig) admitted(key string) func() string {
+func (r *personHandoverRig) admitted(key string) {
 	t := r.t
 	t.Helper()
 	settled(t, r.d, "admit "+key+" into a slot", func(s api.State) bool {
@@ -1007,10 +1007,8 @@ func (r *personHandoverRig) admitted(key string) func() string {
 		return false
 	})
 	launch := lastLaunch(t, r.rt, architect)
-	session, secret := registerLaunch(t, r.d, launch)
-	r.architects[key] = rigArchitect{launch: launch, session: session, secret: secret}
+	r.architects[key] = rigArchitect{launch: launch, session: registerLaunch(t, r.d, launch)}
 	awaitDispatchStatus(t, r.baseURL, key, "in_progress")
-	return sessionGrants(t, r.d, session, secret, key)
 }
 
 func (r *personHandoverRig) architectToken(key string) claim.Token {
@@ -1038,18 +1036,13 @@ func (r *personHandoverRig) ready(key string) {
 	if !ok {
 		t.Fatalf("no architect of %s was launched and registered by admit", key)
 	}
-	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: architect.launch.Claim, SessionID: architect.session, Secret: architect.secret, Generation: architect.launch.Generation,
-	}, false); status != http.StatusNoContent {
-		t.Fatalf("the ready of the architect of %s = %d; body %s", key, status, body)
-	}
+	r.d.tells(architect.launch.Claim, supervise.RequestReady{Claim: architect.launch.Claim, Generation: architect.launch.Generation,
+		Session: architect.session, Launcher: true})
 }
 
 // registerGate applies the registration of version 1 of artifactID, key's primary document, to the
-// old phase engine's design gate through the daemon's own fact intake. The grant parameter stays
-// for composed_workflows_capture_test.go, which also compiles in the pinned producer release, where
-// this helper posts the registration as key's architect.
-func (r *personHandoverRig) registerGate(key, artifactID string, _ func() string) {
+// old phase engine's design gate through the daemon's own fact intake.
+func (r *personHandoverRig) registerGate(key, artifactID string) {
 	t := r.t
 	t.Helper()
 	if err := registerGateFact(t.Context(), r.apply, r.baseURL, r.scratch.token, key, record.DesignStepSpec, artifactID, 1); err != nil {

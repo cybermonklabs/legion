@@ -774,7 +774,7 @@ func switchedBackController(t *testing.T, cfg *config.Config) (claim.Token, *fak
 	o.orphanSweep = 50 * time.Millisecond
 	d := startDaemon(t, *cfg, o)
 	token := claim.ControllerToken(claimProjectOf(t, *cfg))
-	registeredLaunch(t, d, &record, controllerLaunched(t, rt, token), "ses_pod")
+	registeredLaunch(d, controllerLaunched(t, rt, token), "ses_pod")
 	d.stop()
 	rebindHeldPorts(t, cfg)
 	cfg.ControllerLaunch = config.ControllerLaunchOperator

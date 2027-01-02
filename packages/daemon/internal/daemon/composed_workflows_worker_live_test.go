@@ -3,7 +3,6 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,11 +13,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -29,13 +26,10 @@ import (
 	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -65,8 +59,6 @@ type composedWorkerStart struct {
 	Checkout            string      `json:"checkout,omitempty"`
 	ChangedArchiveScope bool        `json:"changed_archive_scope,omitempty"`
 }
-
-const composedWorkerObservationsFD = 3
 
 type composedWorker struct {
 	start   composedWorkerStart
@@ -720,265 +712,6 @@ func (f *composedOutside) nextWorkerDelivery(worker composedWorker) composedWork
 	worker.start, worker.reused = *start, true
 	composedCapture(f.t, f.name+"-reused-start-"+start.Attempt+".json", start)
 	return worker
-}
-
-func TestComposedWorkflowWorkerProcess(t *testing.T) {
-	t.Parallel()
-	if os.Getenv("LEGION_E2E_COMPOSED_WORKER") == "" {
-		t.Skip("the composed driver starts this worker only after a daemon launch")
-	}
-	output := json.NewEncoder(os.NewFile(composedWorkerObservationsFD, "worker observations"))
-	if err := composedWorkerProcess(t, output); err != nil {
-		_ = output.Encode(composedWorkerMessage{Error: err.Error()})
-		t.Fail()
-	}
-}
-
-func composedWorkerProcess(t *testing.T, output *json.Encoder) error {
-	input := json.NewDecoder(os.Stdin)
-	var setup composedWorkerInput
-	if err := input.Decode(&setup); err != nil {
-		return err
-	}
-	stream := dialShim(t, setup.Stream, setup.Boot)
-	client := &http.Client{Timeout: 20 * time.Second}
-	daemon := func(path string, body any, out any, want int) error {
-		status, answer := dispatchAnswerWithClient(t, client, setup.Daemon, http.MethodPost, path, body, func(*http.Request) {})
-		if status != want {
-			return fmt.Errorf("worker %s got HTTP %d on %s, want %d", setup.Session, status, path, want)
-		}
-		if out != nil {
-			return json.Unmarshal(answer, out)
-		}
-		return nil
-	}
-	var registration claim.RegisterResponse
-	if err := daemon("/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: setup.Boot, SessionID: setup.Session, AgentID: setup.Session, OmpSessionFile: setup.SessionFile,
-		PluginContract: api.DaemonAPIVersion(),
-	}, &registration, http.StatusOK); err != nil {
-		return err
-	}
-	if registration.ClaimToken != setup.Claim || registration.Generation != setup.Generation || registration.Secret == "" {
-		return errors.New("worker registration identified a different launch")
-	}
-	teamIssue, ok := registration.ClaimToken.Issue()
-	if !ok {
-		return errors.New("the worker's registered claim does not name its executing team issue")
-	}
-	if err := daemon("/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: setup.Claim, SessionID: setup.Session, Secret: registration.Secret, Generation: setup.Generation,
-	}, nil, http.StatusNoContent); err != nil {
-		return err
-	}
-	var next bool
-	runTask := func() error {
-		next = false
-		client := &http.Client{Timeout: 20 * time.Second}
-		driverSpoke := make(chan struct{})
-		go func() {
-			defer close(driverSpoke)
-			if !input.More() {
-				_ = stream.conn.Close()
-			}
-		}()
-		var prompt shimwire.Prompt
-		for prompt.ID == "" {
-			switch frame := stream.nextBefore(time.Time{}).(type) {
-			case shimwire.NegotiateProtocol:
-				stream.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
-			case shimwire.GetState:
-				stream.answerState(frame.ID, false)
-			case shimwire.Prompt:
-				prompt = frame
-			}
-		}
-		launch := prompt.TaskLaunch
-		if launch == nil || launch.Issue == "" || launch.Task == "" || launch.Attempt == "" || launch.Launch == 0 || prompt.DeliveryID == "" {
-			return errors.New("the daemon prompt did not carry the original task launch")
-		}
-		var authorized api.ClaimTaskResponse
-		if err := daemon("/legion/v1/claims/task", claim.TaskDeliveryRequest{
-			BootCaller: claim.BootCaller{BootToken: setup.Boot}, Generation: setup.Generation,
-			DeliveryID: prompt.DeliveryID, TaskLaunch: *launch,
-		}, &authorized, http.StatusOK); err != nil {
-			return err
-		}
-		if authorized.DeliveryID != prompt.DeliveryID {
-			return errors.New("the daemon did not confirm the observed delivery")
-		}
-		stream.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
-		stream.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
-		start := composedWorkerStart{
-			PID: os.Getpid(), Session: setup.Session, Delivery: prompt.DeliveryID,
-			Claim: registration.ClaimToken, Generation: registration.Generation, TeamIssue: teamIssue,
-			Issue: launch.Issue, Task: launch.Task, Attempt: launch.Attempt, Launch: launch.Launch,
-			ChangedArchiveScope: strings.Contains(prompt.Message, frozenV3RecoveryInstructions),
-		}
-		binding, err := composedReportBinding(prompt.Message, start)
-		if err != nil {
-			return err
-		}
-		start.BindingID = binding
-		if setup.ReadCheckout {
-			cmd := exec.CommandContext(t.Context(), "git", "rev-parse", "--verify", "HEAD")
-			checked, err := cmd.Output()
-			if err != nil {
-				return fmt.Errorf("worker %s read HEAD for %s: %w", setup.Session, start.Attempt, err)
-			}
-			start.Checkout = strings.TrimSpace(string(checked))
-		}
-		message := composedWorkerMessage{Start: &start}
-		if setup.CaptureBrief {
-			message.Brief = prompt.Message
-		}
-		if err := output.Encode(message); err != nil {
-			return err
-		}
-		<-driverSpoke
-		var submission composedWorkerReportInput
-		for {
-			submission = composedWorkerReportInput{}
-			if err := input.Decode(&submission); errors.Is(err, io.EOF) {
-				return nil
-			} else if err != nil {
-				return err
-			}
-			if submission.Review == nil {
-				break
-			}
-			status, answer := dispatchAnswerWithClient(t, client, submission.Review.GitHub, http.MethodPost,
-				submission.Review.Path, map[string]string{
-					"commit_id": submission.Review.Head, "event": "APPROVE", "body": submission.Review.Body,
-				}, func(request *http.Request) {
-					request.Header.Set("Authorization", "Bearer "+workflowAppToken)
-				})
-			if status != http.StatusOK {
-				return fmt.Errorf("worker %s could not approve %s: HTTP %d %s", setup.Session, submission.Review.Path, status, answer)
-			}
-			var review githubReviewAnswer
-			if err := json.Unmarshal(answer, &review); err != nil {
-				return fmt.Errorf("read the GitHub review posted by %s: %w", setup.Session, err)
-			}
-			if err := output.Encode(composedWorkerMessage{Review: &review}); err != nil {
-				return err
-			}
-		}
-		runPath := "/api/v2/issues/" + start.Issue + "/runs/" + start.Attempt
-		path := runPath + "/reports"
-		payload, err := json.Marshal(report.Submission{Launch: start.Launch, BindingID: start.BindingID, Facts: submission.Facts})
-		if err != nil {
-			return err
-		}
-		key := uuid.NewString()
-		sendReport := func() (int, http.Header, []byte, error) {
-			ctx, cancel := replyContext(t)
-			defer cancel()
-			req, err := http.NewRequestWithContext(ctx, http.MethodPut, setup.Dispatch+path, bytes.NewReader(payload))
-			if err != nil {
-				return 0, nil, nil, err
-			}
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set(dispatch.IdempotencyKeyHeader, key)
-			res, err := client.Do(req)
-			if err != nil {
-				return 0, nil, nil, err
-			}
-			defer res.Body.Close()
-			body, err := io.ReadAll(res.Body)
-			return res.StatusCode, res.Header, body, err
-		}
-		var refusal *composedWorkerRefusal
-		if submission.OtherSession != "" {
-			wrong, err := composedRoleTransport(setup.Broker, submission.OtherSession, getenvOf(map[string]string{
-				cipherclient.IdentityVar:         cipherclient.IdentityKubernetes,
-				cipherclient.MachineTokenFileVar: submission.OtherSubject, cipherclient.KeyDirVar: submission.OtherKeyDir,
-			}))
-			if err != nil {
-				return err
-			}
-			client.Transport = wrong
-			status, _, answer, err := sendReport()
-			if err != nil {
-				return err
-			}
-			refusal = &composedWorkerRefusal{Status: status, Session: submission.OtherSession}
-			if status != http.StatusForbidden || json.Unmarshal(answer, refusal) != nil || refusal.Code != "RUN_REPORT_FORBIDDEN" {
-				return fmt.Errorf("stale-completion: wrong worker session got HTTP %d instead of an exact worker refusal: %s", status, answer)
-			}
-		}
-		transport, err := composedRoleTransport(setup.Broker, setup.Session, os.Getenv)
-		if err != nil {
-			return err
-		}
-		client.Transport = transport
-		if refusal != nil {
-			status, answer := dispatchAnswerWithClient(t, client, setup.Dispatch, http.MethodGet, runPath+"/report", nil, func(*http.Request) {})
-			var missing composedWorkerRefusal
-			if status != http.StatusNotFound || json.Unmarshal(answer, &missing) != nil || missing.Code != "RUN_REPORT_NOT_FOUND" {
-				return fmt.Errorf("stale-completion: wrong worker write left a report or an unexpected read result: HTTP %d %s", status, answer)
-			}
-		}
-		status, headers, answer, err := sendReport()
-		if err != nil {
-			return err
-		}
-		if status != http.StatusOK {
-			return fmt.Errorf("worker's direct Dispatch report for %s/%s at %s got HTTP %d: %s", start.Issue, start.Task, strconv.FormatUint(start.Launch, 10), status, answer)
-		}
-		if headers.Get(dispatch.IdempotencyKeyHeader) != key || headers.Get(dispatch.IdempotencyReplayedHeader) != "" {
-			return fmt.Errorf("worker %s did not receive a first report answer under key %s", setup.Session, key)
-		}
-		var receipt report.Receipt
-		if err := json.Unmarshal(answer, &receipt); err != nil {
-			return err
-		}
-		var replayed *report.Receipt
-		if submission.Replay {
-			status, headers, repeatedAnswer, err := sendReport()
-			if err != nil {
-				return err
-			}
-			if status != http.StatusOK {
-				return fmt.Errorf("replay of worker %s's report for %s returned HTTP %d: %s", setup.Session, start.Attempt, status, repeatedAnswer)
-			}
-			if headers.Get(dispatch.IdempotencyKeyHeader) != key || headers.Get(dispatch.IdempotencyReplayedHeader) != "?1" ||
-				!bytes.Equal(repeatedAnswer, answer) {
-				return fmt.Errorf("worker %s's keyed replay did not return the original report answer under key %s: %s", setup.Session, key, repeatedAnswer)
-			}
-			var repeated report.Receipt
-			if err := json.Unmarshal(repeatedAnswer, &repeated); err != nil {
-				return err
-			}
-			replayed = &repeated
-		}
-		if submission.WaitForStop {
-			if err := output.Encode(composedWorkerMessage{Receipt: &receipt, ReplayReceipt: replayed, ReportKey: key}); err != nil {
-				return err
-			}
-			_, err := io.Copy(io.Discard, os.Stdin)
-			return err
-		}
-		endErr := stream.writer.WriteFrame(shimwire.AgentEnd{})
-		if submission.ExpectClosedStream {
-			if !errors.Is(endErr, syscall.EPIPE) {
-				return fmt.Errorf("the stopped daemon's old worker stream must refuse AgentEnd: %v", endErr)
-			}
-		} else if endErr != nil {
-			return endErr
-		} else if err := stream.writer.WriteFrame(shimwire.PromptResult{
-			ID: prompt.ID, AgentInvoked: true, Status: shimwire.PromptStatusCompleted,
-		}); err != nil {
-			return err
-		}
-		next = submission.AwaitNextTask
-		return output.Encode(composedWorkerMessage{Receipt: &receipt, Refusal: refusal, ReplayReceipt: replayed, ReportKey: key})
-	}
-	for {
-		if err := runTask(); err != nil || !next {
-			return err
-		}
-	}
 }
 
 func composedReportBinding(prompt string, start composedWorkerStart) (string, error) {

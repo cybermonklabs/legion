@@ -305,7 +305,7 @@ func TestTheEndOfAWaitReachesAnArchitectThatAPersonStoppedOnceItIsRetried(t *tes
 			end := map[bool]string{false: "by an answer", true: "by its deadline"}[deadline]
 			t.Run(name+", "+end, func(t *testing.T) {
 				t.Parallel()
-				r := newEndedWaitRig(t, deadline, false)
+				r := newEndedWaitRig(t, deadline)
 				event(r)
 				for range 2 {
 					r.reads()
@@ -358,7 +358,7 @@ func TestTheEndOfAWaitDoesNotStartAStoppedArchitectOfCommands(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			r := newEndedWaitRig(t, false, true)
+			r := newEndedWaitRig(t, false)
 			event(r)
 			for range 2 {
 				r.reads()

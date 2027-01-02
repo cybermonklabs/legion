@@ -16,13 +16,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/listenerwire"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -32,10 +30,6 @@ import (
 
 // keepsHead is the default branch head that the GitHub stand-in answers.
 const keepsHead = "c0ffee0123456789abcdef0123456789abcdef02"
-
-// keepsControl names the test-side negative control that a run makes, or none: only the review
-// test has one, review-through-daemon.
-var keepsControl = os.Getenv("OUTBOX_KEEPS_CONTROL")
 
 // keepsRig is one daemon against a real Dispatch and a real PostgreSQL with the fake runtime. An
 // Envoy stand-in records each message that the daemon sends, and a GitHub stand-in records each
@@ -155,17 +149,13 @@ func (r *keepsRig) plan(issue string, tasks ...dispatch.WorkflowTask) {
 	}
 }
 
-// keepsAgent is an agent that the daemon launched, as its process runs it: its shim connection,
-// its session and the secret the daemon gave it.
+// keepsAgent is an agent that the daemon launched: its claim, its session and its launch.
 type keepsAgent struct {
-	r               *keepsRig
-	token           claim.Token
-	bootToken       string
-	shim            *shim
-	session, secret string
-	generation      uint64
-	launch          store.SavedTaskLaunch
-	prompt          shimwire.Prompt
+	r          *keepsRig
+	token      claim.Token
+	session    string
+	generation uint64
+	launch     store.SavedTaskLaunch
 }
 
 func (r *keepsRig) answerArchitect(issue string) *keepsAgent {
@@ -179,26 +169,24 @@ func (r *keepsRig) answerArchitect(issue string) *keepsAgent {
 		return fake.Call{}, false
 	})
 	a := r.attach(call.Spec.Claim)
-	a.shim.send(shimwire.AgentEnd{})
-	a.shim.send(shimwire.PromptResult{ID: a.prompt.ID, AgentInvoked: true})
+	a.turn(false)
 	return a
 }
 
 func (r *keepsRig) attach(token claim.Token) *keepsAgent {
 	r.t.Helper()
 	launch := lastLaunch(r.t, r.rt, token)
-	sh := dialShim(r.t, r.built.address, launch.BootToken)
-	session, secret := registerLaunch(r.t, r.d, launch)
-	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: launch.Claim, SessionID: session, Secret: secret, Generation: launch.Generation,
-	}, false); status != http.StatusNoContent {
-		r.t.Fatalf("ready %s = %d %s", token, status, body)
-	}
-	prompt := sh.prompt()
-	sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
-	sh.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
-	return &keepsAgent{r: r, token: token, bootToken: launch.BootToken, shim: sh, session: session, secret: secret,
-		generation: launch.Generation, prompt: prompt}
+	session := "ses_" + string(token)
+	r.d.answers(token, launch.Generation, session)
+	a := &keepsAgent{r: r, token: token, session: session, generation: launch.Generation}
+	a.turn(true)
+	return a
+}
+
+// turn says for the agent's launcher that the agent started or ended a turn.
+func (a *keepsAgent) turn(starts bool) {
+	a.r.t.Helper()
+	taskTurn(a.r.d, store.SavedTaskLaunch{Claim: a.token, ProcessGeneration: a.generation}, starts)
 }
 
 func (r *keepsRig) taskLaunch(issue, id string) store.SavedTaskLaunch {
@@ -233,10 +221,10 @@ func (r *keepsRig) startTask(issue, id string) *keepsAgent {
 	return a
 }
 
-// reconnect dials the restarted daemon again from the agent's process, which kept running.
+// reconnect has the launcher of the agent, which kept running, reach the restarted daemon again.
 func (a *keepsAgent) reconnect() {
 	a.r.t.Helper()
-	a.shim = dialShim(a.r.t, a.r.built.address, a.bootToken)
+	a.r.d.tells(a.token, supervise.StreamHello{Claim: a.token, Generation: a.generation})
 }
 
 func (r *keepsRig) claimIn(token claim.Token, state supervise.ClaimState, what string) {
@@ -250,19 +238,14 @@ func (r *keepsRig) claimIn(token claim.Token, state supervise.ClaimState, what s
 	})
 }
 
-// declareWait has the agent declare a wait of its own task through the daemon and returns its id.
+// declareWait has the agent declare a wait of its own task at Dispatch and returns its id.
 func (a *keepsAgent) declareWait(waitingOn string, wakeAt time.Time) string {
 	a.r.t.Helper()
-	status, body := a.r.d.request(http.MethodPost, "/legion/v1/claims/wait", api.WaitRequest{
-		ClaimToken: a.token, SessionID: a.session, Secret: a.secret, WaitingOn: waitingOn, WakeAt: wakeAt.Format(time.RFC3339),
-	}, false)
-	var declared api.WaitResponse
-	if err := json.Unmarshal(body, &declared); status != http.StatusOK || err != nil || declared.Wait == nil ||
-		declared.Wait.TaskAttempt != a.launch.Attempt || declared.Wait.TaskLaunch != a.launch.Launch || !declared.Wait.WakeAt.Equal(wakeAt) {
-		a.r.t.Fatalf("%s declares its wait = %d %s (%v), want 200 naming attempt %s launch %d at %s",
-			a.token, status, body, err, a.launch.Attempt, a.launch.Launch, wakeAt)
+	wait := declareTaskWait(a.r.t, a.r.client, a.launch, waitingOn, wakeAt)
+	if wait.Attempt != a.launch.Attempt || wait.Launch != a.launch.Launch || !wait.WakeAt.Equal(wakeAt) {
+		a.r.t.Fatalf("Dispatch declared %+v for %s, want attempt %s launch %d at %s", wait, a.token, a.launch.Attempt, a.launch.Launch, wakeAt)
 	}
-	return declared.Wait.ID
+	return wait.ID
 }
 
 type keepsSend struct {

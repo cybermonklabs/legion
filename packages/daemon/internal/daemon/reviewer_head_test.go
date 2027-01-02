@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"sync"
 	"testing"
 	"time"
 
@@ -12,45 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
-
-type pullRequestHead struct {
-	mu   sync.Mutex
-	head string
-}
-
-func (p *pullRequestHead) set(head string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.head = head
-}
-
-func (p *pullRequestHead) read(context.Context, string, claim.Role, claim.Token) (string, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.head, nil
-}
-
-type headSpecs struct {
-	recorded *pullRequestHead
-	commits  stepplan.RoleCommits
-}
-
-func (s headSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
-	spec, err := outboxSpecs{}.SpawnSpec(ctx, c)
-	if err != nil {
-		return spec, err
-	}
-	if reviews, err := s.commits.ReviewsRecordedHead(ctx, c.Issue, c.Role); err != nil || !reviews {
-		return spec, err
-	}
-	spec.ReviewHead, err = s.recorded.read(ctx, c.Issue, c.Role, c.Token)
-	return spec, err
-}
 
 func planRolesFixture(issue string, planned map[claim.Role]stepplan.Type, unread *error) (stepplan.Deployment, planRoleReader) {
 	deployment := config.Config{}.Deployment()
@@ -66,10 +28,6 @@ func planRolesFixture(issue string, planned map[claim.Role]stepplan.Type, unread
 	}
 }
 
-func planCriticCommits(planned stepplan.Type) stepplan.RoleCommits {
-	return roleCommits(planRolesFixture("LEGION-208", map[claim.Role]stepplan.Type{"critic": planned}, nil))
-}
-
 func reviewsOf(t *testing.T, sup *supervisor, issue string, role claim.Role) bool {
 	t.Helper()
 	var commits stepplan.RoleCommits
@@ -81,16 +39,6 @@ func reviewsOf(t *testing.T, sup *supervisor, issue string, role claim.Role) boo
 		t.Fatalf("read whether the %s of %s reviews a recorded head: %v", role, issue, err)
 	}
 	return reviews
-}
-
-type heldReviewMessage struct {
-	sup       *supervisor
-	rt        *fake.Runtime
-	publisher *holderPublisher
-	machine   *supervise.Machine
-	live      supervise.Claim
-	held      heldMessage
-	attempt   func() error
 }
 
 func seedRoleStep(t *testing.T, pool *store.Pool, records record.Store, role claim.Role, typ stepplan.Type) {

@@ -32,13 +32,6 @@ type ownerStepsRig struct {
 	roleFiles map[claim.Role]func() string
 }
 
-type stepAnswer string
-
-const (
-	answerPass stepAnswer = "pass"
-	answerFail stepAnswer = "fail"
-)
-
 func newOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project, configure ...func(*ownerStepsRig)) *ownerStepsRig {
 	t.Helper()
 	r := seededOwnerStepsRig(t, proof, dispatch, issues, project, newStepRecordsGitHub(t))
@@ -64,7 +57,7 @@ func seededOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatc
 		t.Fatal(err)
 	}
 	r := &ownerStepsRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: dispatch, github: github,
-		claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)}, specs: map[string]string{}}
+		claims: map[claim.Token]*stepClaimant{}}, specs: map[string]string{}}
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
@@ -190,8 +183,7 @@ func (r *ownerStepsRig) registerPlan(artifact string, version int) (int, string)
 
 func (r *ownerStepsRig) registerPlanOf(issue, artifact string, version int) (int, string) {
 	r.t.Helper()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
-		GrantID: r.worker(claim.RoleArchitect).grant(), Issue: issue, ArtifactID: artifact, Version: version}, false)
+	status, body := writeOwnerPlan(r.t, r.dispatch, issue, artifact, version)
 	return status, string(body)
 }
 

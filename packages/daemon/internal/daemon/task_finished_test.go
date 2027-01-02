@@ -20,7 +20,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
@@ -29,7 +28,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -222,12 +220,9 @@ Review the work and fail it, naming it, where it is wrong.
 
 	const reason = "Remove the extra check from the plan."
 	doc := r.upload("plan.md", original+attesting, r.live(artifact).Token)
-	request := api.PlanRegisterRequest{
-		GrantID: architect.grant(), Issue: r.key, ArtifactID: doc.id, Version: doc.version,
-		Cancellations: []report.PlanTaskCancellation{{Task: "remove", Reason: reason}},
-	}
+	cancelled := report.PlanTaskCancellation{Task: "remove", Reason: reason}
 	r.notices.refuseFirstOf(topic, noticeSummary(taskFinishedKind, r.key), 1)
-	if status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", request, false); status != http.StatusOK {
+	if status, body := writeOwnerPlan(t, r.dispatch, r.key, doc.id, doc.version, cancelled); status != http.StatusOK {
 		t.Fatalf("select authored plan version %d: %d %s", doc.version, status, body)
 	}
 	after := readTypedPlan(t, client, r.key)
@@ -260,8 +255,7 @@ Review the work and fail it, naming it, where it is wrong.
 	}
 
 	beforeReplay := readTypedPlan(t, client, r.key).Revision
-	request.GrantID = architect.grant()
-	if status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", request, false); status != http.StatusOK {
+	if status, body := writeOwnerPlan(t, r.dispatch, r.key, doc.id, doc.version, cancelled); status != http.StatusOK {
 		t.Fatalf("replay the cancellation write: %d %s", status, body)
 	}
 	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"title": "The original cancellation still stands"}, http.StatusOK, nil)
@@ -350,10 +344,8 @@ Review the work and fail it, naming it, where it is wrong.
 	// attempt is the last task to end.
 	const withdrawn = "The work no longer needs a second review."
 	unreviewed := r.upload("plan.md", original, r.live(artifact).Token)
-	if status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
-		GrantID: architect.grant(), Issue: r.key, ArtifactID: unreviewed.id, Version: unreviewed.version,
-		Cancellations: []report.PlanTaskCancellation{{Task: "attest", Reason: withdrawn}},
-	}, false); status != http.StatusOK {
+	if status, body := writeOwnerPlan(t, r.dispatch, r.key, unreviewed.id, unreviewed.version,
+		report.PlanTaskCancellation{Task: "attest", Reason: withdrawn}); status != http.StatusOK {
 		t.Fatalf("select authored plan version %d that removes the attesting task: %d %s", unreviewed.version, status, body)
 	}
 	unattested := readTypedPlan(t, client, r.key)
@@ -569,57 +561,12 @@ func closeWaitsForTaskFinished(t *testing.T, r *tasksRig, noticeID int64) bool {
 	})
 }
 
-// takePlanTask takes the prompt of plan task id from a worker of role on a typed-plan rig and
-// starts its turn. The prompt must name the slot's current attempt of that role and a live launch
-// on the worker's own session.
 func takePlanTask(r *tasksRig, client *dispatch.HTTPClient, id string, role claim.Role) (*stepClaimant, reportTaskIdentity) {
-	t := r.t
-	t.Helper()
-	var worker *stepClaimant
-	var identity reportTaskIdentity
-	var received shimwire.Prompt
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the "+id+" prompt", func() bool {
-		r.attach()
-		for _, c := range r.claims {
-			if c.issue != r.key || c.role != role {
-				continue
-			}
-			select {
-			case p := <-c.prompts:
-				text, body, ok := strings.Cut(p.Message, "\n\nTask report identity: ")
-				if !ok || !strings.HasPrefix(text, "Work on task ") {
-					continue
-				}
-				var named reportTaskIdentity
-				if err := json.Unmarshal([]byte(body), &named); err != nil || named.Run == "" || named.Launch == 0 || named.BindingID != p.DeliveryID {
-					t.Fatalf("the %s delivery lacks its launch identity: %+v (%v)", id, p, err)
-				}
-				view := readTypedPlan(t, client, r.key)
-				attempt := attestationAttempt(t, view, named.Run)
-				if attempt.Definition.ID != id {
-					c.prompts <- p
-					continue
-				}
-				slot := typedPlanSlot(t, view, id)
-				if !attempt.Current || slot.Attempt != named.Run || attempt.Definition.Role != string(role) ||
-					!slices.ContainsFunc(attempt.Launches, func(l dispatch.WorkflowLaunch) bool {
-						return l.Number == named.Launch && !l.Retired && l.Session == c.session
-					}) {
-					t.Fatalf("the %s prompt names attempt %+v, want the current attempt of slot %+v launched on %s", id, attempt, slot, c.session)
-				}
-				worker, identity, received = c, named, p
-				return true
-			default:
-			}
-		}
-		return false
+	r.t.Helper()
+	task := takeNativeTask(r, client, "the task "+id, nil, func(attempt dispatch.WorkflowAttempt) bool {
+		return attempt.Definition.ID == id && attempt.Definition.Role == string(role)
 	})
-	if before, begun := worker.begunAt(received); begun {
-		worker.awaitTurn(received, before)
-	} else {
-		worker.startTurn(received)
-	}
-	return worker, identity
+	return task.worker, task.start
 }
 
 func testTaskNoticeObservationOrder(t *testing.T, active, cancelled dispatch.WorkflowSnapshot) {
@@ -1485,8 +1432,7 @@ func TestASlotCancelledAgainAfterItsRestorationTellsBothCancellations(t *testing
 			register := func(body string) (int, dispatch.WorkflowSnapshot) {
 				t.Helper()
 				doc := r.upload("plan.md", body, r.live(artifact).Token)
-				request := api.PlanRegisterRequest{GrantID: architect.grant(), Issue: r.key, ArtifactID: doc.id, Version: doc.version}
-				if status, answer := r.d.request(http.MethodPost, "/legion/v1/plans/register", request, false); status != http.StatusOK {
+				if status, answer := writeOwnerPlan(t, r.dispatch, r.key, doc.id, doc.version); status != http.StatusOK {
 					t.Fatalf("register the authored plan version %d: %d %s", doc.version, status, answer)
 				}
 				return doc.version, selected(doc.version)
@@ -2772,9 +2718,7 @@ func TestAnAuthoredRemovalThatNamesNoReasonIsTold(t *testing.T) {
 		t.Fatalf("the registered slot reads %+v, want it live and naming no cancelling write", slot)
 	}
 	doc := r.upload("plan.md", kept, r.live(artifact).Token)
-	if status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
-		GrantID: architect.grant(), Issue: r.key, ArtifactID: doc.id, Version: doc.version,
-	}, false); status != http.StatusOK {
+	if status, body := writeOwnerPlan(t, r.dispatch, r.key, doc.id, doc.version); status != http.StatusOK {
 		t.Fatalf("select the authored plan version %d that removes drop with no cancellation: %d %s", doc.version, status, body)
 	}
 	after := readTypedPlan(t, client, r.key)

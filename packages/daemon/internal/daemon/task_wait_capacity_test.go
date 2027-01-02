@@ -19,11 +19,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/listenerwire"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -1038,10 +1037,7 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 		return dispatch.WorkflowTaskSlot{}
 	}
 	type worker struct {
-		request api.WaitRequest
-		launch  store.SavedTaskLaunch
-		shim    *shim
-		prompt  shimwire.Prompt
+		launch store.SavedTaskLaunch
 	}
 	startWork := func(id string) worker {
 		t.Helper()
@@ -1063,17 +1059,9 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 		})
 		token := saved.Claim
 		launch := lastLaunch(t, rt, token)
-		sh := dialShim(t, built.address, launch.BootToken)
-		session, secret := registerLaunch(t, d, launch)
-		status, body := d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-			ClaimToken: token, SessionID: session, Secret: secret, Generation: launch.Generation,
-		}, false)
-		if status != http.StatusNoContent {
-			t.Fatalf("ready %s = %d %s", token, status, body)
-		}
-		prompt := sh.prompt()
-		sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
-		sh.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
+		session := registerLaunch(t, d, launch)
+		d.tells(token, supervise.RequestReady{Claim: token, Generation: launch.Generation, Session: session, Launcher: true})
+		taskTurn(d, saved, true)
 		testwait.Eventually(t, "the working claim of tester "+id, func() bool {
 			worker, found, err := built.store.ReadClaim(ctx, token)
 			if err != nil {
@@ -1081,20 +1069,19 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 			}
 			return found && worker.State == supervise.StateWorking
 		})
-		t.Logf("task %s has working claim %s, Dispatch attempt %s, delivery %s", id, token, slotOf(id).Attempt, prompt.DeliveryID)
+		t.Logf("task %s has working claim %s, Dispatch attempt %s", id, token, slotOf(id).Attempt)
 		saved.Session = session
-		return worker{launch: saved, shim: sh, prompt: prompt, request: api.WaitRequest{ClaimToken: token, SessionID: session, Secret: secret,
-			WaitingOn: "the check result", WakeAt: time.Now().UTC().Add(time.Hour).Format(time.RFC3339)}}
+		return worker{launch: saved}
 	}
 	a, b := startWork("a"), startWork("b")
-	request := a.request
 	if c := slotOf("c"); c.Ready || c.Attempt != "" {
 		t.Fatalf("task c before its prerequisite report: ready %t, attempt %s", c.Ready, c.Attempt)
 	}
-	wrong := request
-	wrong.SessionID += "-wrong"
-	if status, body := d.request(http.MethodPost, "/legion/v1/claims/wait", wrong, false); status != claim.SameAgentRefusal.Status {
-		t.Fatalf("another session can declare the wait: %d %s", status, body)
+	wrong := a.launch
+	wrong.Session += "-wrong"
+	if _, err := client.DeclareTaskWait(ctx, issue.Key, uuid.NewString(), report.TaskWaitDeclaration{TaskWaitProof: wrong.TaskWaitProof(),
+		WaitingOn: "the check result", WakeAt: time.Now().UTC().Add(time.Hour)}); err == nil {
+		t.Fatal("another session can declare the wait")
 	}
 	prerequisite := startWork("prerequisite")
 	saved := prerequisite.launch
@@ -1105,49 +1092,37 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 	if err != nil || !receipt.ForLaunch(issue.Key, saved.Attempt, saved.Launch, saved.Session) {
 		t.Fatalf("report the prerequisite: receipt %+v, error %v", receipt, err)
 	}
-	prerequisite.shim.send(shimwire.AgentEnd{})
-	prerequisite.shim.send(shimwire.PromptResult{ID: prerequisite.prompt.ID, AgentInvoked: true})
+	taskTurn(d, prerequisite.launch, false)
 	c := testwait.ReceiveWithin(t, taskCutoverObservation, "the real workflow snapshot with C ready", "hold the response before the daemon can take C", ready)
 
-	bClaim, found, err := built.store.ReadClaim(ctx, b.request.ClaimToken)
+	bClaim, found, err := built.store.ReadClaim(ctx, b.launch.Claim)
 	if err != nil || !found || bClaim.State != supervise.StateWorking {
 		t.Fatalf("while C is ready, B claim = %s, found %t, error %v", bClaim.State, found, err)
 	}
 	t.Logf("B remains working on attempt %s while C is ready at revision %d with no attempt", b.launch.Attempt, c.ReadinessRevision)
-	var status int
-	var body []byte
 	var waitID string
 	deadline := clock.Now().UTC().Truncate(time.Second).Add(30 * time.Second)
-	request.WakeAt = deadline.Format(time.RFC3339)
 	if retained {
-		declareRetainedWait(t, built.store.Pool(), apply, issue.Key, generation, request)
+		declareRetainedWait(t, built.store.Pool(), apply, issue.Key, generation, a.launch.Claim, a.launch.Session, "the check result")
 	} else {
-		status, body = d.request(http.MethodPost, "/legion/v1/claims/wait", request, false)
-		if status == http.StatusOK {
-			var declared api.WaitResponse
-			if err := json.Unmarshal(body, &declared); err != nil || declared.Wait == nil || declared.Wait.TaskAttempt != a.launch.Attempt ||
-				declared.Wait.TaskLaunch != a.launch.Launch {
-				t.Fatalf("wait response must name A's exact current launch: %s, error %v", body, err)
-			}
-			snapshot, err := client.WorkflowSnapshot(ctx, issue.Key)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !slices.ContainsFunc(snapshot.TaskWaits(), func(wait report.TaskWait) bool {
-				return wait.ID == declared.Wait.ID && wait.Task == a.launch.Task && wait.Attempt == a.launch.Attempt &&
-					wait.Launch == a.launch.Launch && wait.Session == a.launch.Session && wait.Current
-			}) {
-				t.Fatalf("Dispatch did not record A's exact task wait %s in the current workflow", declared.Wait.ID)
-			}
-			waitID = declared.Wait.ID
-			if !declared.Wait.WakeAt.Equal(deadline) {
-				t.Fatalf("the returned wait deadline %s differs from %s", declared.Wait.WakeAt, deadline)
-			}
-			a.shim.send(shimwire.AgentEnd{})
-			a.shim.send(shimwire.PromptResult{ID: a.prompt.ID, AgentInvoked: true})
+		declared := declareTaskWait(t, client, a.launch, "the check result", deadline)
+		if declared.Attempt != a.launch.Attempt || declared.Launch != a.launch.Launch || !declared.WakeAt.Equal(deadline) {
+			t.Fatalf("Dispatch declared %+v, want A's exact current launch %+v until %s", declared, a.launch, deadline)
 		}
+		snapshot, err := client.WorkflowSnapshot(ctx, issue.Key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(snapshot.TaskWaits(), func(wait report.TaskWait) bool {
+			return wait.ID == declared.ID && wait.Task == a.launch.Task && wait.Attempt == a.launch.Attempt &&
+				wait.Launch == a.launch.Launch && wait.Session == a.launch.Session && wait.Current
+		}) {
+			t.Fatalf("Dispatch did not record A's exact task wait %s in the current workflow", declared.ID)
+		}
+		waitID = declared.ID
+		taskTurn(d, a.launch, false)
 	}
-	if !retained && status == http.StatusOK && os.Getenv("LEGION_TEST_TASK_WAIT_SLOT_REPLACEMENT_CONTROL") == "1" {
+	if !retained && os.Getenv("LEGION_TEST_TASK_WAIT_SLOT_REPLACEMENT_CONTROL") == "1" {
 		records := record.NewStore()
 		if err := store.TransactScoped(ctx, built.store.Pool(), "plant a release and regrant of the identical slot", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 			if err := records.ReleaseSlotForWait(ctx, tx, issue.Key, time.Now()); err != nil {
@@ -1181,11 +1156,7 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 	}
 	t.Logf("C started under the original slot %d from transaction %s", after.index, after.writer)
 	if retained {
-		checkRetainedWaitNews(t, d, built.store.Pool(), issue.Key, cfg.Project, a.request)
 		return
-	}
-	if status != http.StatusOK {
-		t.Fatalf("declare the current task's actual wait: got %d %s, want 200", status, body)
 	}
 	finishWork := func(worker worker) {
 		t.Helper()
@@ -1197,18 +1168,16 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 		if err != nil || !receipt.ForLaunch(issue.Key, saved.Attempt, saved.Launch, saved.Session) {
 			t.Fatalf("record the bound tester report: receipt %+v, error %v", receipt, err)
 		}
-		worker.shim.send(shimwire.AgentEnd{})
-		worker.shim.send(shimwire.PromptResult{ID: worker.prompt.ID, AgentInvoked: true})
+		taskTurn(d, worker.launch, false)
 	}
 	var aState supervise.ClaimState
-	var aPending *supervise.Delivery
 	var aWait *report.TaskWait
 	if !testwait.Holds(taskCutoverObservation, testwait.Poll, func() bool {
-		aClaim, found, err := built.store.ReadClaim(ctx, a.request.ClaimToken)
+		aClaim, found, err := built.store.ReadClaim(ctx, a.launch.Claim)
 		if err != nil || !found {
-			t.Fatalf("read A's claim %s: found %t, error %v", a.request.ClaimToken, found, err)
+			t.Fatalf("read A's claim %s: found %t, error %v", a.launch.Claim, found, err)
 		}
-		aState, aPending = aClaim.State, aClaim.Pending
+		aState = aClaim.State
 		snapshot, err := client.WorkflowSnapshot(ctx, issue.Key)
 		if err != nil {
 			t.Fatalf("read the workflow of %s: %v", issue.Key, err)
@@ -1219,28 +1188,15 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 				aWait = &wait
 			}
 		}
-		return aState == supervise.StateIdle && aPending != nil && aPending.ID == a.prompt.DeliveryID &&
-			!aPending.ConfirmedAt.IsZero() && aPending.Ran &&
-			aWait != nil && aWait.Current && aWait.EndedAt == nil && aWait.Attempt == a.launch.Attempt && aWait.Launch == a.launch.Launch
+		return aState == supervise.StateIdle && aWait != nil && aWait.Current && aWait.EndedAt == nil && aWait.Attempt == a.launch.Attempt && aWait.Launch == a.launch.Launch
 	}) {
-		pending := "none"
-		if aPending != nil {
-			pending = fmt.Sprintf("%s confirmed %s ran %t", aPending.ID, aPending.ConfirmedAt, aPending.Ran)
-		}
-		t.Fatalf("A did not become idle with the result of its delivery %s recorded while its wait %s stands and B works: claim %s, pending delivery %s, wait %+v",
-			a.prompt.DeliveryID, waitID, aState, pending, aWait)
+		t.Fatalf("A did not become idle while its wait %s stands and B works: claim %s, wait %+v", waitID, aState, aWait)
 	}
-	aMachine, found := sup.Machine(a.request.ClaimToken)
+	aMachine, found := sup.Machine(a.launch.Claim)
 	if !found {
-		t.Fatalf("A's claim %s has no machine in the supervisor", a.request.ClaimToken)
+		t.Fatalf("A's claim %s has no machine in the supervisor", a.launch.Claim)
 	}
 	testwait.Returns(t, "A's machine's decisions in flight to end", aMachine.Wait)
-	status, body = d.request(http.MethodPost, "/legion/v1/claims/task",
-		api.ClaimTaskRequest{ClaimToken: a.request.ClaimToken, SessionID: a.request.SessionID, Secret: a.request.Secret}, false)
-	var asked api.ClaimTaskResponse
-	if status != http.StatusOK || json.Unmarshal(body, &asked) != nil || asked.Task != "" || asked.DeliveryID != "" {
-		t.Fatalf("A's ask for its task while its wait %s stands and B still works = %d %s, want 200 with no task and no delivery id", waitID, status, body)
-	}
 	finishWork(b)
 	if held, err := readSlot(); err != nil || held != original {
 		t.Fatalf("ending B while C is working changed the slot from %+v to %+v (%v)", original, held, err)
@@ -1383,7 +1339,7 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 }
 
 func declareRetainedWait(t *testing.T, pool *store.Pool, apply func(context.Context, string, string, intake.Fact) (intake.Result, error),
-	issue string, generation uint64, request api.WaitRequest,
+	issue string, generation uint64, worker claim.Token, session, reason string,
 ) {
 	t.Helper()
 	ctx := t.Context()
@@ -1394,18 +1350,18 @@ func declareRetainedWait(t *testing.T, pool *store.Pool, apply func(context.Cont
 	var run record.Run
 	err := store.TransactScoped(ctx, pool, "seed the retained wait's positional run", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		version := record.PlanVersion{Issue: issue, Generation: generation, Version: 1, ArtifactID: "retained-plan", Source: record.PlanSourceDefault,
-			GivenBy: request.ClaimToken, GivenAt: now}
+			GivenBy: worker, GivenAt: now}
 		tasks := []record.PlanTask{{Issue: issue, Generation: generation, Task: legacyTask, PlanVersion: 1,
 			BlockText: "Retained tester A.", State: record.TaskRunning, Place: place}}
 		steps := []record.PlanStep{{Issue: issue, Generation: generation, Task: legacyTask, Position: 1, Role: "tester", Type: "testing"}}
 		if err := seedRunningPlan(ctx, tx, records, version, tasks, steps,
 			map[string]record.RunEntry{legacyTask: {Entry: 1, Task: "Retained tester A."}},
-			map[string]claim.Token{legacyTask: request.ClaimToken}); err != nil {
+			map[string]claim.Token{legacyTask: worker}); err != nil {
 			return err
 		}
 		var found bool
 		var err error
-		run, found, err = records.RunOfClaim(ctx, tx, issue, generation, request.ClaimToken)
+		run, found, err = records.RunOfClaim(ctx, tx, issue, generation, worker)
 		if err != nil {
 			return err
 		}
@@ -1418,8 +1374,8 @@ func declareRetainedWait(t *testing.T, pool *store.Pool, apply func(context.Cont
 		t.Fatal(err)
 	}
 	result, err := apply(ctx, "api", "wait-declared:retained-a", intake.WaitDeclared{
-		Run: run.Ref, Claim: request.ClaimToken, Session: request.SessionID, ID: "retained-a",
-		WaitingOn: request.WaitingOn, WakeAt: now.Add(time.Hour), At: now, TakenEntry: run.Entry.Entry,
+		Run: run.Ref, Claim: worker, Session: session, ID: "retained-a",
+		WaitingOn: reason, WakeAt: now.Add(time.Hour), At: now, TakenEntry: run.Entry.Entry,
 	})
 	if err != nil || result.Refusal != nil || result.Wait == nil {
 		t.Fatalf("declare the retained positional wait: result %+v, error %v", result, err)
@@ -1428,39 +1384,4 @@ func declareRetainedWait(t *testing.T, pool *store.Pool, apply func(context.Cont
 	if _, err := apply(ctx, "daemon", "task-wait-capacity:retained-pass", intake.ControllerTick{}); err != nil {
 		t.Fatalf("run the admission pass with the retained wait standing: %v", err)
 	}
-}
-
-func checkRetainedWaitNews(t *testing.T, d *daemon, pool *store.Pool, issue, project string, worker api.WaitRequest) {
-	t.Helper()
-	request := api.WaitNewsRequest{ClaimToken: worker.ClaimToken, SessionID: worker.SessionID, Secret: worker.Secret, WaitID: "retained-a"}
-	ask := func() bool {
-		t.Helper()
-		status, body := d.request(http.MethodPost, "/legion/v1/claims/wait-news", request, false)
-		var answer api.WaitNewsResponse
-		if err := json.Unmarshal(body, &answer); err != nil || status != http.StatusOK {
-			t.Fatalf("wait news for %s = %d %s, error %v", request.WaitID, status, body, err)
-		}
-		return answer.Ended
-	}
-	if ask() {
-		t.Fatal("an exact native worker ended a positional wait with no matching Dispatch wait or import record")
-	}
-	if err := store.TransactScoped(t.Context(), pool, "stage the exact retained wait for import", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy, imported_at)
-			select s.issue, $2, gen_random_uuid(), s.generation, '[]'::jsonb,
-			       jsonb_build_object('runs', jsonb_build_array(to_jsonb(s))), now()
-			from step_starts s
-			where s.issue = $1 and s.claim = $3 and s.declared_wait->>'id' = $4 and not (s.declared_wait ? 'endedAt')`,
-			issue, project, worker.ClaimToken, request.WaitID)
-		if err == nil && tag.RowsAffected() != 1 {
-			return errors.New("the original wait was not still standing when its retained import was recorded")
-		}
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if !ask() {
-		t.Fatal("the same worker could not end the exact positional wait backed by its retained import")
-	}
-	t.Log("wait news left the unproved positional wait open and ended it once its exact retained import stood")
 }

@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -68,40 +67,6 @@ func admitted(t *testing.T, machine *supervise.Machine) *supervise.Machine {
 		t.Fatalf("hold the session of %s: %v", machine.Claim().Token, err)
 	}
 	return machine
-}
-
-func TestAnAnswerWithNoModelLeavesTheStepWithNone(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	w := &workflowRuntime{log: quietLogger()}
-	w.attach(&supervision{supervisor: sup, log: quietLogger()})
-	planner := mustClaimToken(t, "LEGION-208", claim.RolePlanner)
-	const generation = 3
-	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: planner, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-		Role: claim.RolePlanner, State: supervise.StateWorking, Session: "ses_planner", Generation: generation})
-	if err != nil {
-		t.Fatalf("create the planner's claim: %v", err)
-	}
-	admitted(t, machine)
-	answered := func(ev stream.Answered) {
-		t.Helper()
-		mapped, err := superviseEvent(ev)
-		if err != nil {
-			t.Fatalf("map %#v: %v", ev, err)
-		}
-		if err := machine.Handle(ctx, mapped); err != nil {
-			t.Fatalf("the answer %#v: %v", ev, err)
-		}
-	}
-	answered(stream.Answered{Claim: planner, Provider: "first", Model: "first-model", Generation: generation})
-	if got := w.stepAgent(ctx, nil, planner); got != (workflow.StepAgent{Session: "ses_planner", Model: "first/first-model"}) {
-		t.Fatalf("the agent read after the first answer = %+v, want its session and first/first-model", got)
-	}
-	answered(stream.Answered{Claim: planner, Generation: generation})
-	if got := w.stepAgent(ctx, nil, planner); got != (workflow.StepAgent{Session: "ses_planner"}) {
-		t.Fatalf("the agent read after an answer naming no model = %+v, want its session and no model: first/first-model did not answer last", got)
-	}
 }
 
 func TestAStepsAgentLeavesOutTextOutsideTheForm(t *testing.T) {

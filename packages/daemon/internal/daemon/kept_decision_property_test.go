@@ -30,9 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
@@ -388,16 +386,6 @@ type keptGate struct {
 	refusal *keptRefusal
 }
 
-const keptBusyRefusal = "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."
-
-var keptBusy = &keptRefusal{reason: keptBusyRefusal, code: shimwire.CodeSessionBusy}
-
-func busyAnswer(prompt shimwire.Prompt) shimwire.Response {
-	return shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: false, Error: keptBusyRefusal, Code: shimwire.CodeSessionBusy}
-}
-
-const keptSendBound = 5 * time.Second
-
 func newKeptConn() *keptConn { return &keptConn{Conn: fake.NewConn()} }
 
 func (c *keptConn) hold(refusal *keptRefusal) *keptGate {
@@ -443,9 +431,6 @@ type keptRefusal struct{ reason, code string }
 func (r keptRefusal) Error() string         { return r.reason + ": " + runtime.ErrPromptRefused.Error() }
 func (r keptRefusal) Is(target error) bool  { return target == runtime.ErrPromptRefused }
 func (r keptRefusal) RefusalReason() string { return r.reason }
-func (r keptRefusal) RefusalOutcome() runtime.Outcome {
-	return stream.PromptRefusalOutcome(r.code)
-}
 
 type keptCounts struct {
 	refusedLaunches      int
@@ -944,12 +929,6 @@ func (r *keptRun) enabled() []func() {
 		}
 		if r.heldTask(tree) {
 			ops = append(ops, func() { r.foreignTurn(tree) }, func() { r.restartStreaming(tree) })
-		}
-		if r.busyRefusalEnabled(tree) {
-			ops = append(ops, func() { r.busyRefusalAfterAConfirmation(tree) })
-		}
-		if r.lateRefusalEnabled(tree) {
-			ops = append(ops, func() { r.lateRefusalAfterAConfirmation(tree) })
 		}
 		if r.deathEnabled(tree) {
 			ops = append(ops, func() { r.deathInTheTasksTurn(tree) })
@@ -2373,40 +2352,6 @@ func (r *keptRun) busyRefusalEnabled(tree *keptTree) bool {
 	return r.heldForItsTree(tree) > 0
 }
 
-func (r *keptRun) busyRefusalAfterAConfirmation(tree *keptTree) {
-	machine, found := r.sup.Machine(tree.token)
-	if !found {
-		r.fatalf("the architect claim of %s is gone", tree.key)
-	}
-	if !r.architectToHear(tree.key) {
-		r.readmit()
-	}
-	gate := tree.conn.hold(keptBusy)
-	r.handle(machine, supervise.StreamTurnStart{Claim: tree.token})
-	r.handle(machine, supervise.StreamTurnEnd{Claim: tree.token})
-	if !keptArrived(gate) {
-		if tree.conn.standDown(gate) {
-			r.waitMachines()
-			r.tracef("busy-refusal tree=%s: nothing was sent, so no prompt met the gate; pending=%s state=%s",
-				tree.key, keptPendingID(machine.Claim()), machine.Claim().State)
-			return
-		}
-		<-gate.arrived
-	}
-	sent := keptPendingID(machine.Claim())
-	r.handle(machine, supervise.StreamTurnStart{Claim: tree.token})
-	confirmed := machine.Claim().Pending != nil && !machine.Claim().Pending.ConfirmedAt.IsZero()
-	close(gate.release)
-	r.waitMachines()
-	r.handle(machine, supervise.StreamTurnEnd{Claim: tree.token})
-	r.waitMachines()
-	if confirmed {
-		r.counts.refusedConfirmations++
-	}
-	r.tracef("busy-refusal tree=%s delivery=%s confirmed-in-flight=%t pending=%s state=%s", tree.key, sent,
-		confirmed, keptPendingID(machine.Claim()), machine.Claim().State)
-}
-
 func (r *keptRun) awaitingItsTurn(tree *keptTree) bool {
 	machine, found := r.sup.Machine(tree.token)
 	if !found {
@@ -2435,30 +2380,6 @@ func (r *keptRun) takenBackOnce(tree *keptTree) bool {
 
 func (r *keptRun) lateRefusalEnabled(tree *keptTree) bool {
 	return r.awaitingItsTurn(tree) && r.connected(tree) && !r.takenBackOnce(tree)
-}
-
-func (r *keptRun) lateRefusalAfterAConfirmation(tree *keptTree) {
-	machine, found := r.sup.Machine(tree.token)
-	if !found {
-		r.fatalf("the architect claim of %s is gone", tree.key)
-	}
-	sent := keptPendingID(machine.Claim())
-	r.handle(machine, supervise.StreamTurnStart{Claim: tree.token})
-	r.waitMachines()
-	if !r.confirmedPending(tree) {
-		r.endTurnUnconfirmed(tree, machine, "late-refusal", sent)
-		return
-	}
-	r.sup.deps.Conns.(*fake.Conns).Register(tree.token, tree.conn)
-	r.handle(machine, supervise.StreamLateRefusal{Claim: tree.token, DeliveryID: sent, Error: keptBusy.reason,
-		Outcome: keptBusy.RefusalOutcome(), Replayed: true, ConnSequence: tree.conn.Sequence()})
-	r.waitMachines()
-	r.noteTakeBack(tree, sent)
-	r.handle(machine, supervise.StreamTurnEnd{Claim: tree.token})
-	r.waitMachines()
-	r.counts.lateRefusals++
-	r.tracef("late-refusal tree=%s delivery=%s pending=%s state=%s", tree.key, sent,
-		keptPendingID(machine.Claim()), machine.Claim().State)
 }
 
 func (r *keptRun) deathEnabled(tree *keptTree) bool {
@@ -2533,15 +2454,6 @@ func (r *keptRun) noteTakeBack(tree *keptTree, before string) {
 	r.takenBack[before] = append(r.takenBack[before], tree.prompts)
 	delete(r.sent, before)
 	r.tracef("take-back tree=%s delivery=%s: the task of row %d, to be sent again", tree.key, before, row)
-}
-
-func keptArrived(gate *keptGate) bool {
-	select {
-	case <-gate.arrived:
-		return true
-	case <-time.After(keptSendBound):
-		return false
-	}
 }
 
 func (r *keptRun) connected(tree *keptTree) bool {

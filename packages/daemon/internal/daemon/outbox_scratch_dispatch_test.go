@@ -1450,15 +1450,6 @@ func startScratchDispatch(t *testing.T) (string, string) {
 	return d.base, d.token
 }
 
-func startScratchDispatchWithNATS(t *testing.T, natsURL string) (string, string) {
-	t.Helper()
-	if natsURL == "" {
-		t.Fatal("startScratchDispatchWithNATS was given no NATS server; use startScratchDispatch for a server with no events")
-	}
-	d := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL})
-	return d.base, d.token
-}
-
 // createsStaged starts a scratch Dispatch that creates what its block schema reads and leaves to the
 // next release, such as a plan task's role.
 var createsStaged = []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1"}

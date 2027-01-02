@@ -60,12 +60,6 @@ func parkedFor(clock supervise.Clock, wait time.Duration) supervise.WakePace {
 	return pace
 }
 
-func lettingOutAtOnce(clock supervise.Clock) supervise.WakePace {
-	pace := wakePaceOf(wakepace.New(0, 1, nil), clock)
-	pace.Interval, pace.Rate, pace.Burst = time.Minute, 1, 1
-	return pace
-}
-
 func testCatchUpPacing(t *testing.T, pool *store.Pool, limiter *wakepace.Limiter, clock *waveClock) *catchUpPacing {
 	t.Helper()
 	return &catchUpPacing{ctx: t.Context(), pool: pool, pacer: wakePaceOf(limiter, clock).Pacer,

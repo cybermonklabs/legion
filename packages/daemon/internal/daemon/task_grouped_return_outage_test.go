@@ -567,58 +567,17 @@ func finishGroupedReturn(t *testing.T, setup groupedReturnSetup, returned string
 func reportGroupedReturnJoin(r *tasksRig, client *dispatch.HTTPClient, head string, pull int, previous, a, b string) report.Receipt {
 	t := r.t
 	t.Helper()
-	var worker *stepClaimant
-	var start reportTaskIdentity
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the joiner's confirmed delivery", func() bool {
-		r.attach(claim.RoleImplementer)
-		view := readTypedPlan(t, client, r.key)
-		id := typedPlanSlot(t, view, "j").Attempt
-		if id == "" || id == previous {
-			return false
-		}
-		attempt := attestationAttempt(t, view, id)
-		for _, launch := range attempt.Launches {
-			if launch.Retired || launch.Session == "" || launch.ReportWriteRoute != report.DurableWriteRoute || launch.Placement == nil {
-				continue
-			}
-			place := launch.Placement
-			if !attempt.Current || attempt.Definition.Role != "joiner" || place.Repository != liveRepo || place.PullRequest != pull || place.Revision != head {
-				t.Fatalf("J lacks its confirmed joined pull #%d at %s: attempt %+v, placement %+v", pull, head, attempt, place)
-			}
-			for _, c := range r.claims {
-				if c.issue != r.key || c.session != launch.Session || c.role != claim.RoleImplementer {
-					continue
-				}
-				select {
-				case prompt := <-c.prompts:
-					text, body, found := strings.Cut(prompt.Message, "\n\nTask report identity: ")
-					if !found || !strings.HasPrefix(text, "Work on task ") || !strings.Contains(text, "as joiner.") {
-						continue
-					}
-					if err := json.Unmarshal([]byte(body), &start); err != nil || start.Run != id ||
-						start.Launch != launch.Number || start.BindingID != prompt.DeliveryID {
-						t.Fatalf("the joined prompt names a different durable launch: %+v (%v)", start, err)
-					}
-					requireAttestationDispatchBinding(r, start, c.session)
-					saved, found, err := r.st.LatestTaskLaunch(t.Context(), r.key, attempt.TaskKey, id)
-					if err != nil || !found || saved.Launch != start.Launch || saved.BindingID != start.BindingID ||
-						saved.Claim != c.token || saved.Session != c.session || saved.ProcessLocator == nil || saved.ProcessGeneration == 0 {
-						t.Fatalf("the joined prompt lacks its exact saved process: %+v (%v)", saved, err)
-					}
-					if before, begun := c.begunAt(prompt); begun {
-						c.awaitTurn(prompt, before)
-					} else {
-						c.startTurn(prompt)
-					}
-					worker = c
-					requireAttestationInputs(t, view, id, []dispatch.WorkflowInput{{Attempt: a}, {Attempt: b}})
-					return true
-				default:
-				}
-			}
-		}
-		return false
+	joined := takeNativeTask(r, client, "the joiner's confirmed launch", []claim.Role{claim.RoleImplementer}, func(attempt dispatch.WorkflowAttempt) bool {
+		return attempt.Definition.ID == "j" && attempt.ID != previous
 	})
+	worker, start := joined.worker, joined.start
+	view := readTypedPlan(t, client, r.key)
+	if role, place := attestationAttempt(t, view, start.Run).Definition.Role, joined.placement; role != "joiner" ||
+		place.Repository != liveRepo || place.PullRequest != pull || place.Revision != head {
+		t.Fatalf("J lacks its confirmed joined pull #%d at %s: role %s, placement %+v", pull, head, role, place)
+	}
+	requireAttestationDispatchBinding(r, start, worker.session)
+	requireAttestationInputs(t, view, start.Run, []dispatch.WorkflowInput{{Attempt: a}, {Attempt: b}})
 	receipt := submitTypedPlanReport(t, client, worker, start, report.Facts{
 		Summary: "Joined the exact reported revisions of A and B.", Commit: head, Body: "{}",
 		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: pull},

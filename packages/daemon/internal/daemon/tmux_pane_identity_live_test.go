@@ -32,10 +32,6 @@ const tmuxPaneProject = "tmuxpane"
 
 const tmuxPaneProof = "pane-proof"
 
-type tmuxPaneNoConns struct{}
-
-func (tmuxPaneNoConns) Conn(claim.Token) (runtime.Conn, bool) { return nil, false }
-
 type tmuxPane struct {
 	t     *testing.T
 	token claim.Token

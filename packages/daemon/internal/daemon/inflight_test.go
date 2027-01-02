@@ -1,19 +1,13 @@
 package daemon
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"net"
 	"net/http"
-	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,8 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	workershim "github.com/sjawhar/legion/daemon/internal/shim"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -457,17 +449,6 @@ func drainListener(t *testing.T, cfg *config.Config, holdRead bool) *listenerRec
 	return envoy
 }
 
-func emptyListener(t *testing.T, cfg *config.Config) {
-	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, `{"error":"no live session"}`)
-	}))
-	t.Cleanup(server.Close)
-	cfg.EnvoyURL = server.URL
-}
-
 func stoppedSessionOf(t *testing.T, envoy *listenerRecorder, token claim.Token, stopLog string) {
 	t.Helper()
 	select {
@@ -724,244 +705,11 @@ func TestRunWaitsForTheCleanStopOfASuspensionDecidedBeforeTheHalt(t *testing.T) 
 	stoppedSessionOf(t, envoy, token, stopLog)
 }
 
-func runShim(t *testing.T, address, bootToken, say string) *syncBuffer {
-	t.Helper()
-	network, path, err := workershim.ParseAddress(address)
-	if err != nil {
-		t.Fatalf("parse the worker stream address %s: %v", address, err)
-	}
-	log := &syncBuffer{}
-	ctx, cancel := context.WithCancel(context.Background())
-	ended := make(chan struct{})
-	go func() {
-		defer close(ended)
-		_, _ = workershim.Run(ctx, workershim.Config{
-			Network: network, Address: path, BootToken: bootToken,
-			Argv: []string{"/bin/sh", "-c", `while [ ! -e "$LEGION_TEST_SAY" ]; do sleep 0.02; done
-printf '{"type":"agent_start"}\n'
-exec sleep 600`},
-			Env: append(os.Environ(), "LEGION_TEST_SAY="+say),
-			Log: log,
-		})
-	}()
-	t.Cleanup(func() {
-		cancel()
-		testwait.Receive(t, "the worker shim to return after its cancel", ended)
-	})
-	return log
-}
-
 func awaitLog(t *testing.T, log *syncBuffer, want string, bound time.Duration, why string) {
 	t.Helper()
 	if !testwait.Holds(bound, testwait.Poll, func() bool { return strings.Contains(log.String(), want) }) {
 		t.Fatalf("%s: no %q within %s; the log holds:\n%s", why, want, bound, log)
 	}
-}
-
-func TestAFrameAShimWritesDuringTheDrainWaitsInItsBacklogForTheNextDaemon(t *testing.T) {
-	t.Parallel()
-	cfg := testConfig(t)
-	emptyListener(t, &cfg)
-	rt := &exitingRelease{Runtime: fake.NewRuntime(), stopping: make(chan claim.Token, 4), exit: make(chan struct{})}
-	rec := &built{}
-	logs := &syncBuffer{}
-	d := startDaemonLogging(t, cfg, fakeRuntime(rt, rec), slog.New(slog.NewJSONHandler(logs, nil)))
-	d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-9", Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."})
-	stopped := d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-11", Role: claim.RoleImplementer, OldPrompt: "Reply ready and wait."})
-	readyClaim(t, d, rt.Runtime, stopped)
-	decided := dialShim(t, rec.address, lastLaunch(t, rt.Runtime, stopped).BootToken)
-	other := d.spawn(api.SpawnRequest{Tree: "LEGION-10", Issue: "LEGION-10", Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."})
-	otherToken := lastLaunch(t, rt.Runtime, other).BootToken
-	say := filepath.Join(t.TempDir(), "say")
-	shimLog := runShim(t, rec.address, otherToken, say)
-	awaitLog(t, shimLog, "[worker-shim] spawned", 10*time.Second, "the shim never spawned its agent")
-	testwait.Eventually(t, "the other claim's shim to connect", func() bool {
-		return claimHeldIn(d.claim(other), supervise.StateShimConnected, d.stored(other))
-	})
-	answered := operatorRequest(d, http.MethodPost, "/legion/v1/operator/claims/"+string(stopped)+"/stop", nil)
-	select {
-	case <-rt.stopping:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("the operator's stop never reached the runtime; log:\n%s", logs)
-	}
-
-	bootSwept(t, logs)
-	d.stopped.Store(true)
-	d.transport.CloseIdleConnections()
-	mark := len(logs.String())
-	d.cancel()
-	testwait.Eventually(t, "the daemon to say it is stopping", func() bool {
-		return strings.Contains(logs.String()[mark:], `"msg":"legion daemon stopping"`)
-	})
-	awaitLog(t, shimLog, "closed (", drainOf(stopBudget)/2, "the daemon kept the connection of a claim no route is deciding open through the drain")
-	if err := decided.conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := decided.lines.ReadBytes('\n'); !errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Errorf("the connection of the claim a route is stopping ended in the drain (%v); its shutdown frame goes over it", err)
-	}
-	if err := os.WriteFile(say, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	awaitLog(t, shimLog, "\nagent_start\n", 5*time.Second, "the agent's frame never reached the shim")
-	close(rt.exit)
-	select {
-	case err := <-d.done:
-		if err != nil {
-			t.Fatalf("run: %v", err)
-		}
-	case <-time.After(stopBound(stopBudget)):
-		t.Fatalf("run had not returned %s after its context was cancelled; it logged:\n%s", stopBound(stopBudget), logs.String()[mark:])
-	}
-	if status := testwait.Receive(t, "the operator's stop to be answered", answered); status != http.StatusOK {
-		t.Errorf("the operator's stop was answered %d, want 200", status)
-	}
-	quietStop(t, logs.String()[mark:])
-
-	next, err := net.Listen("unix", strings.TrimPrefix(rec.address, "unix://"))
-	if err != nil {
-		t.Fatalf("listen where the next daemon would: %v", err)
-	}
-	t.Cleanup(func() { next.Close() })
-	accepted := make(chan net.Conn, 1)
-	go func() {
-		if conn, err := next.Accept(); err == nil {
-			accepted <- conn
-		}
-	}()
-	var conn net.Conn
-	select {
-	case conn = <-accepted:
-	case <-time.After(15 * time.Second):
-		t.Fatalf("the shim never redialled the next daemon; its log:\n%s", shimLog)
-	}
-	t.Cleanup(func() { conn.Close() })
-	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	lines := bufio.NewReader(conn)
-	line, err := lines.ReadBytes('\n')
-	if err != nil {
-		t.Fatalf("read the shim's hello: %v", err)
-	}
-	if frame, err := shimwire.Decode(line); err != nil || frame.(shimwire.Hello2).BootToken != otherToken {
-		t.Fatalf("the shim said %q to the next daemon, want its hello", line)
-	}
-	if err := shimwire.NewWriter(conn).WriteFrame(shimwire.HelloAck{}); err != nil {
-		t.Fatal(err)
-	}
-	line, err = lines.ReadBytes('\n')
-	if err != nil {
-		t.Fatalf("the shim sent the next daemon nothing after its ack (%v): the frame its agent wrote in the drain was not kept; its log:\n%s", err, shimLog)
-	}
-	if frame, err := shimwire.Decode(line); err != nil || frame.FrameType() != shimwire.TypeAgentStart {
-		t.Fatalf("the shim's first frame to the next daemon is %q, want the agent_start its agent wrote in the drain", line)
-	}
-}
-
-type closingRelease struct {
-	*fake.Runtime
-	rec     *built
-	root    claim.Token
-	entered chan struct{}
-	exit    chan struct{}
-	cut     atomic.Bool
-	mu      sync.Mutex
-	hadConn map[claim.Token]bool
-}
-
-func (r *closingRelease) Release(ctx context.Context, k runtime.Known) error {
-	switch {
-	case k.Locator == nil:
-	case k.Claim == r.root:
-		r.entered <- struct{}{}
-		select {
-		case <-ctx.Done():
-			r.cut.Store(true)
-			return fmt.Errorf("release %s: %w", k.Claim, ctx.Err())
-		case <-r.exit:
-		}
-	default:
-		r.rec.mu.Lock()
-		conns := r.rec.conns
-		r.rec.mu.Unlock()
-		_, ok := conns.Conn(k.Claim)
-		r.mu.Lock()
-		r.hadConn[k.Claim] = ok
-		r.mu.Unlock()
-	}
-	return r.Runtime.Release(ctx, k)
-}
-
-func TestAnOperatorsTreeCloseInFlightAtTheStopStopsTheTreesClaimsOverTheirConnections(t *testing.T) {
-	t.Parallel()
-	cfg := testConfig(t)
-	emptyListener(t, &cfg)
-	project, _ := claim.ProjectToken(cfg.Project)
-	root, _ := claim.NewToken(project, "LEGION-9", claim.RoleArchitect)
-	rec := &built{}
-	rt := &closingRelease{Runtime: fake.NewRuntime(), rec: rec, root: root, entered: make(chan struct{}, 1), exit: make(chan struct{}),
-		hadConn: map[claim.Token]bool{}}
-	logs := &syncBuffer{}
-	o := fakeRuntime(rt, rec)
-	machines := machinesContext(&o)
-	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
-	supervising := testwait.Receive(t, "the runtime's machines context", machines)
-	d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-9", Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."})
-	worker := d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-10", Role: claim.RoleImplementer, OldPrompt: "Reply ready and wait."})
-	for _, token := range []claim.Token{root, worker} {
-		readyClaim(t, d, rt.Runtime, token)
-		dialShim(t, rec.address, lastLaunch(t, rt.Runtime, token).BootToken)
-	}
-	answered := operatorRequest(d, http.MethodPost, "/legion/v1/operator/claims/"+string(root)+"/close", nil)
-	select {
-	case <-rt.entered:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("the root's release never reached the runtime; log:\n%s", logs)
-	}
-
-	bootSwept(t, logs)
-	d.stopped.Store(true)
-	d.transport.CloseIdleConnections()
-	mark := len(logs.String())
-	d.cancel()
-	testwait.Eventually(t, "the daemon to say it is stopping", func() bool {
-		return strings.Contains(logs.String()[mark:], `"msg":"legion daemon stopping"`)
-	})
-	testwait.Receive(t, "the halt to end the machines' context", supervising.Done())
-	if testwait.Holds(100*time.Millisecond, testwait.Poll, func() bool {
-		return rt.cut.Load() || !rec.connected(worker) || len(answered) != 0 || len(d.done) != 0
-	}) {
-		t.Errorf("before the root's process exited, the drain cut the operator's close off (%t), left the worker connected (%t), answered the close (%t) or ended the run (%t), want it to wait with the worker connected; it logged:\n%s",
-			rt.cut.Load(), rec.connected(worker), len(answered) != 0, len(d.done) != 0, logs.String()[mark:])
-	}
-	close(rt.exit)
-	select {
-	case err := <-d.done:
-		if err != nil {
-			t.Fatalf("run: %v", err)
-		}
-	case <-time.After(stopBound(stopBudget)):
-		t.Fatalf("run had not returned %s after its context was cancelled; it logged:\n%s", stopBound(stopBudget), logs.String()[mark:])
-	}
-	stopLog := logs.String()[mark:]
-
-	if status := testwait.Receive(t, "the operator's close to be answered", answered); status != http.StatusOK {
-		t.Errorf("the operator's close was answered %d, want 200; the stop logged:\n%s", status, stopLog)
-	}
-	rt.mu.Lock()
-	had, stopped := rt.hadConn[worker]
-	rt.mu.Unlock()
-	if !stopped {
-		t.Fatalf("the worker's stop never reached the runtime; the stop logged:\n%s", stopLog)
-	}
-	if !had {
-		t.Errorf("the worker's stop reached the runtime with no worker stream connection, which under tmux kill-panes its agent without its shutdown frame")
-	}
-	if c := storedClaim(t, cfg, worker); c.State != supervise.StateQueued {
-		t.Errorf("the worker is stored %s, want retired", c.State)
-	}
-	quietStop(t, stopLog)
 }
 
 type bootTokenRead struct {
@@ -1118,60 +866,4 @@ func TestBootTokenReadRequiresTheSuccessfulLookupsOwnCommit(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestAHelloTheBootHoldsWhenTheStopComesClosesUnrefused(t *testing.T) {
-	t.Parallel()
-	cfg := testConfig(t)
-	project, _ := claim.ProjectToken(cfg.Project)
-	token, _ := claim.NewToken(project, "LEGION-3", claim.RolePlanner)
-	bootToken := "held-" + randomSuffix(t)
-	putClaim(t, cfg, supervise.Claim{
-		Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-3", Role: claim.RolePlanner,
-		State: supervise.StateQueued, BootTokenHash: supervise.HashBootToken(bootToken),
-	})
-	writePrompt(t, cfg, token)
-	rt := &bootReconcileStall{stallingRuntime: newStallingRuntime(t, fake.NewRuntime(), false), reconciling: make(chan struct{}, 1)}
-	rec := &built{}
-	o := fakeRuntime(rt, rec)
-	o.stopBudget = time.Second
-	read := &bootTokenRead{hash: supervise.HashBootToken(bootToken), committed: make(chan struct{})}
-	o.storeTracer = read
-	cancel, done, logs := runLogging(t, cfg, o)
-	select {
-	case <-rt.reconciling:
-	case err := <-done:
-		t.Fatalf("run returned %v before its boot reconciled orphans; log:\n%s", err, logs)
-	case <-time.After(30 * time.Second):
-		t.Fatalf("the boot never reconciled orphans; log:\n%s", logs)
-	}
-	rec.mu.Lock()
-	address := rec.address
-	rec.mu.Unlock()
-	conn, err := net.Dial("unix", strings.TrimPrefix(address, "unix://"))
-	if err != nil {
-		t.Fatalf("dial the worker stream: %v", err)
-	}
-	t.Cleanup(func() { conn.Close() })
-	if err := shimwire.NewWriter(conn).WriteFrame(shimwire.Hello2{BootToken: bootToken}); err != nil {
-		t.Fatal(err)
-	}
-	testwait.Receive(t, "the resolver's first read of the hello's boot token to commit", read.committed)
-	if err := conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond)); err != nil {
-		t.Fatal(err)
-	}
-	var early [1]byte
-	if n, err := conn.Read(early[:]); n != 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Fatalf("the boot answered or closed the held hello before the stop: %q, %v", early[:n], err)
-	}
-
-	_, stopLog := stopRun(t, cancel, done, logs, stopBound(o.stopBudget))
-
-	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	if line, err := bufio.NewReader(conn).ReadBytes('\n'); err == nil {
-		t.Errorf("the stopping daemon answered the held hello with %q, want the connection closed unanswered", line)
-	}
-	quietStop(t, stopLog)
 }

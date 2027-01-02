@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -57,19 +56,13 @@ func TestAParentKeepsItsOnlySlotAndGrantAcrossItsArchitectsChildWait(t *testing.
 	s := r.start()
 
 	wakeAt := time.Now().UTC().Truncate(time.Second).Add(parentWaitAhead)
-	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/wait", api.WaitRequest{
-		ClaimToken: s.architect.token, SessionID: s.architect.session, Secret: s.architect.secret,
-		WaitingOn: "child " + r.c1 + " to close", WakeAt: wakeAt.Format(time.RFC3339),
-	}, false)
-	var declared api.WaitResponse
-	if err := json.Unmarshal(body, &declared); status != http.StatusOK || err != nil || declared.Wait == nil ||
-		declared.Wait.TaskAttempt != s.accept.Attempt || declared.Wait.TaskLaunch != s.accept.Launch || !declared.Wait.WakeAt.Equal(wakeAt) {
-		t.Fatalf("P1's architect declares its wait for %s = %d %s (%v), want 200 naming owner attempt %s launch %d at %s",
-			r.c1, status, body, err, s.accept.Attempt, s.accept.Launch, wakeAt)
+	declared := declareTaskWait(t, r.client, s.accept, "child "+r.c1+" to close", wakeAt)
+	if declared.Attempt != s.accept.Attempt || declared.Launch != s.accept.Launch || !declared.WakeAt.Equal(wakeAt) {
+		t.Fatalf("Dispatch declared %+v for P1's architect and %s, want owner attempt %s launch %d at %s",
+			declared, r.c1, s.accept.Attempt, s.accept.Launch, wakeAt)
 	}
-	waitID := declared.Wait.ID
-	s.architect.shim.send(shimwire.AgentEnd{})
-	s.architect.shim.send(shimwire.PromptResult{ID: s.prompt.ID, AgentInvoked: true})
+	waitID := declared.ID
+	taskTurn(r.d, s.accept, false)
 	r.waitStands(waitID, s.accept, s.architect.session)
 	r.eligible()
 	if !time.Now().Before(wakeAt) || len(r.messagesNaming(waitID)) != 0 {
@@ -106,59 +99,6 @@ func TestAParentKeepsItsOnlySlotAndGrantAcrossItsArchitectsChildWait(t *testing.
 	r.mark("the readings at 2T")
 }
 
-// TestAParentClosesOnlyAfterItsChildAndThenFreesItsSlot starts as the wait test does: P4 holds the
-// first slot with its own task working and its child C4 open, and P1 holds the last slot with its
-// own work delivered and its architect on P1's owner task. C1 and a second parent P2 are eligible
-// and get nothing while P1 holds its slot. With P1's check passing, Dispatch refuses the architect's
-// close while C1 is open and keeps P1 open; once C1 is done it commits a verified close. Only then
-// does P2 take the freed slot, while P4's own task still works.
-func TestAParentClosesOnlyAfterItsChildAndThenFreesItsSlot(t *testing.T) {
-	r := newParentWaitRig(t)
-	s := r.start()
-	r.eligible()
-	r.lineUp()
-	r.held(s, "while P1 holds its slot and its child and a second parent are eligible")
-
-	r.passCheck(r.p1, "parent-done")
-	r.onlyChildHolds(r.p1, r.c1)
-	r.mark("P1's check pass stands")
-	grant := sessionGrants(t, r.d, s.architect.session, s.architect.secret, r.p1)
-	r.closeRoot(grant(), "P1's own work and checks are done")
-	refused := r.closeAnswer(r.p1, "")
-	if refused.Request.Code == nil || *refused.Request.Code != "CLOSE_CHILD_OPEN" || !strings.Contains(refused.Request.Reason, r.c1) {
-		t.Fatalf("Dispatch answered P1's close while its child %s is open with %s, want CLOSE_CHILD_OPEN naming %s", r.c1, refused.raw, r.c1)
-	}
-	if refused.State != "open" || r.dispatchStatus(r.p1) != "in_progress" {
-		t.Fatalf("P1 %s closed while its child %s is open: close state %s, status %s", r.p1, r.c1, refused.State, r.dispatchStatus(r.p1))
-	}
-	r.held(s, "after Dispatch refused P1's close while its child is open")
-	r.mark("the close refused while P1's child is open")
-
-	r.status(r.c1, "done")
-	r.closeRoot(grant(), "P1's child is closed and its checks pass")
-	closed := r.closeAnswer(r.p1, refused.Request.RequestID)
-	if closed.Request.Outcome != "closed" || closed.State != "closed" || closed.Disposition == nil || *closed.Disposition != "verified" {
-		t.Fatalf("Dispatch answered P1's close once its child %s was done with %s, want a committed verified close", r.c1, closed.raw)
-	}
-	if got := r.dispatchStatus(r.p1); got != "done" {
-		t.Fatalf("Dispatch committed P1's close %s, but P1 stands %s, want done", closed.raw, got)
-	}
-	if closed.Request.Actor.Kind != "session" || closed.Request.Actor.ID != dispatch.DaemonSession(r.cfg.Project) {
-		t.Fatalf("Dispatch recorded P1's close by %+v, want the daemon's session %s that carries the architect's request",
-			closed.Request.Actor, dispatch.DaemonSession(r.cfg.Project))
-	}
-	r.sameGrants(r.p1, s.p1Grants, "after P1 closed")
-	r.mark("the close committed once P1's child is done")
-
-	testwait.Eventually(t, "the second parent "+r.p2+" to take the slot P1 freed", func() bool {
-		return r.slotted(r.p2) && len(r.grants.distinct(r.p2)) == 1
-	})
-	r.sameSlot(r.p4, s.p4Slot, "after P1 closed and P2 took the freed slot")
-	r.sameGrants(r.p4, s.p4Grants, "after P1 closed and P2 took the freed slot")
-	r.p4Continues(s, "after P2 took the freed slot")
-	r.mark("the second parent in the freed slot")
-}
-
 // parentWaitStart is where both tests begin. P4 holds the first slot with its own task working and
 // its child C4 open. P1 holds the last slot, has delivered its own work, and its architect works on
 // P1's owner task.
@@ -166,7 +106,6 @@ type parentWaitStart struct {
 	side               parentWaitWorker
 	architect          parentWaitArchitect
 	accept             store.SavedTaskLaunch
-	prompt             shimwire.Prompt
 	p1Slot, p4Slot     parentWaitSlot
 	p1Grants, p4Grants []string
 	launches           int
@@ -194,16 +133,13 @@ func (r *parentWaitRig) start() parentWaitStart {
 	if err != nil || !receipt.ForLaunch(r.p1, own.launch.Attempt, own.launch.Launch, own.launch.Session) {
 		r.t.Fatalf("report P1's own work: receipt %+v, error %v", receipt, err)
 	}
-	own.shim.send(shimwire.AgentEnd{})
-	own.shim.send(shimwire.PromptResult{ID: own.prompt.ID, AgentInvoked: true})
+	taskTurn(r.d, own.launch, false)
 
 	s.accept = r.taskLaunch(r.p1, "accept")
 	if s.accept.Claim != s.architect.token {
 		r.t.Fatalf("P1's owner task runs on claim %s, want the architect's claim %s", s.accept.Claim, s.architect.token)
 	}
-	s.prompt = s.architect.shim.prompt()
-	s.architect.shim.send(shimwire.Response{ID: s.prompt.ID, Command: shimwire.TypePrompt, Success: true})
-	s.architect.shim.send(shimwire.AgentStart{DeliveryID: s.prompt.DeliveryID})
+	taskTurn(r.d, s.accept, true)
 	r.claimIn(s.architect.token, supervise.StateWorking, "P1's architect working on its owner task")
 	s.p1Slot = r.slotOf(r.p1, "P1's last slot")
 	if s.p1Grants = r.grants.distinct(r.p1); len(s.p1Grants) != 1 {
@@ -408,10 +344,9 @@ func (r *parentWaitRig) passCheck(issue, check string) {
 }
 
 type parentWaitArchitect struct {
-	token           claim.Token
-	shim            *shim
-	session, secret string
-	generation      uint64
+	token      claim.Token
+	session    string
+	generation uint64
 }
 
 func (r *parentWaitRig) answerArchitect(issue string) parentWaitArchitect {
@@ -425,19 +360,11 @@ func (r *parentWaitRig) answerArchitect(issue string) parentWaitArchitect {
 		return fake.Call{}, false
 	})
 	launch := lastLaunch(r.t, r.rt, call.Spec.Claim)
-	sh := dialShim(r.t, r.built.address, launch.BootToken)
-	session, secret := registerLaunch(r.t, r.d, launch)
-	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: launch.Claim, SessionID: session, Secret: secret, Generation: launch.Generation,
-	}, false); status != http.StatusNoContent {
-		r.t.Fatalf("ready the architect of %s = %d %s", issue, status, body)
-	}
-	first := sh.prompt()
-	sh.send(shimwire.Response{ID: first.ID, Command: shimwire.TypePrompt, Success: true})
-	sh.send(shimwire.AgentStart{DeliveryID: first.DeliveryID})
-	sh.send(shimwire.AgentEnd{})
-	sh.send(shimwire.PromptResult{ID: first.ID, AgentInvoked: true})
-	return parentWaitArchitect{token: launch.Claim, shim: sh, session: session, secret: secret, generation: launch.Generation}
+	session := "ses_" + string(launch.Claim)
+	r.d.answers(launch.Claim, launch.Generation, session)
+	r.d.tells(launch.Claim, supervise.StreamTurnStart{Claim: launch.Claim, Generation: launch.Generation},
+		supervise.StreamTurnEnd{Claim: launch.Claim, Generation: launch.Generation})
+	return parentWaitArchitect{token: launch.Claim, session: session, generation: launch.Generation}
 }
 
 func (r *parentWaitRig) taskLaunch(issue, id string) store.SavedTaskLaunch {
@@ -460,8 +387,6 @@ func (r *parentWaitRig) taskLaunch(issue, id string) store.SavedTaskLaunch {
 
 type parentWaitWorker struct {
 	launch store.SavedTaskLaunch
-	shim   *shim
-	prompt shimwire.Prompt
 }
 
 func (r *parentWaitRig) startTask(issue, id string) parentWaitWorker {
@@ -471,19 +396,12 @@ func (r *parentWaitRig) startTask(issue, id string) parentWaitWorker {
 		return slices.ContainsFunc(r.rt.CallsOf("Spawn"), func(call fake.Call) bool { return call.Spec.Claim == saved.Claim })
 	})
 	launch := lastLaunch(r.t, r.rt, saved.Claim)
-	sh := dialShim(r.t, r.built.address, launch.BootToken)
-	session, secret := registerLaunch(r.t, r.d, launch)
-	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: saved.Claim, SessionID: session, Secret: secret, Generation: launch.Generation,
-	}, false); status != http.StatusNoContent {
-		r.t.Fatalf("ready task %s of %s = %d %s", id, issue, status, body)
-	}
-	prompt := sh.prompt()
-	sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
-	sh.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
+	session := "ses_" + string(saved.Claim)
+	r.d.answers(saved.Claim, launch.Generation, session)
+	taskTurn(r.d, saved, true)
 	r.claimIn(saved.Claim, supervise.StateWorking, "task "+id+" of "+issue+" working")
 	saved.Session = session
-	return parentWaitWorker{launch: saved, shim: sh, prompt: prompt}
+	return parentWaitWorker{launch: saved}
 }
 
 func (r *parentWaitRig) claimIn(token claim.Token, state supervise.ClaimState, what string) {

@@ -116,18 +116,6 @@ func launchedAgainOnItsSession(t *testing.T, rt *fake.Runtime, token claim.Token
 	}
 }
 
-func nothingStartedTheWorker(t *testing.T, pool *store.Pool, rt *fake.Runtime, issue string, token claim.Token, before int, when string) {
-	t.Helper()
-	if owed := startRowsOf(t, pool, issue); len(owed) != 0 {
-		t.Fatalf("%s %s owes the start rows %v, want none: its worker was given the work of the entry its run names, so no admission pass owes it a start",
-			when, issue, owed)
-	}
-	if launches := launchesOf(rt, token); len(launches) != before {
-		t.Fatalf("%s the runtime was asked for %d launches of %s, want the %d it had been asked for before: no pass owes the worker a start",
-			when, len(launches), token, before)
-	}
-}
-
 func theOperatorStops(t *testing.T, d *daemon, token claim.Token) {
 	t.Helper()
 	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil, true); status != http.StatusOK {
@@ -136,17 +124,6 @@ func theOperatorStops(t *testing.T, d *daemon, token claim.Token) {
 	if c := d.claim(token); !claimHeldIn(c, supervise.StateQueued, nil) {
 		t.Fatalf("%s reads %s straight after the stop, want %s: the stop route ends the claim's session and leaves it queued", token, c.State, supervise.StateQueued)
 	}
-}
-
-func stopTheWorker(t *testing.T, pool *store.Pool, rt *fake.Runtime, d *daemon, issue string, token claim.Token) int {
-	t.Helper()
-	launches := len(launchesOf(rt, token))
-	passed(t, pool, "before the stop")
-	nothingStartedTheWorker(t, pool, rt, issue, token, launches, "before the stop")
-	theOperatorStops(t, d, token)
-	passed(t, pool, "after the stop")
-	nothingStartedTheWorker(t, pool, rt, issue, token, launches, "three passes after the stop")
-	return launches
 }
 
 func standsSlotted(t *testing.T, d *daemon, issue string, stands phase.Phase, when string) {
@@ -488,13 +465,4 @@ func routeFact(ctx context.Context, pool store.TxPool, fact intake.HandoffComple
 
 func completionRunner(pool *store.Pool, engine *workflow.Engine) workflowcore.CompletionRunner {
 	return workflowcore.Runner(pool, workflowcore.New(record.NewStore(), engine)).WithClock(engine)
-}
-
-func retriedByTheOperator(t *testing.T, pool store.TxPool, d *daemon, engine *workflow.Engine, issue string, role claim.Role) {
-	t.Helper()
-	stood := d.state().Issues[issue].Phase
-	applyFact(t, pool, "api", "retry:"+issue, intake.RestartPhase{Issue: issue, Role: role}, engine)
-	if stands := d.state().Issues[issue].Phase; stands != stood {
-		t.Fatalf("%s stands at %s after the operator's retry, want %s: the retry starts the worker of the phase it stands in", issue, stands, stood)
-	}
 }

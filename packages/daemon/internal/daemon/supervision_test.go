@@ -36,7 +36,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -790,7 +789,7 @@ func TestRunBootRepairRevokesAStaleSecretBeforeItMintsAGrant(t *testing.T) {
 	rt.FailReconcileOrphans(errors.New("tmux list-panes timed out"))
 	o := fakeRuntime(rt, &built{})
 	o.orphanSweep = 20 * time.Millisecond
-	d := startDaemon(t, cfg, o)
+	startDaemon(t, cfg, o)
 
 	testwait.Eventually(t, "the failed boot reconciliation", func() bool { return len(rt.CallsOf("ReconcileOrphans")) >= 1 })
 	if stored := storedClaim(t, cfg, token); stored.State != supervise.StateLaunching || len(stored.CapabilityHash) != 0 || stored.Enrollment != nil {
@@ -1263,22 +1262,6 @@ func TestTheOwnersPromptListsLegionsBuiltinRoles(t *testing.T) {
 		}
 	}
 }
-
-type heldStepStore struct {
-	*outboxClaimStore
-	entered chan struct{}
-	release chan struct{}
-	began   sync.Once
-	opened  sync.Once
-}
-
-func (s *heldStepStore) PutClaimStep(ctx context.Context, token claim.Token, step supervise.StepRecord) (bool, error) {
-	s.began.Do(func() { close(s.entered) })
-	<-s.release
-	return s.outboxClaimStore.PutClaimStep(ctx, token, step)
-}
-
-func (s *heldStepStore) open() { s.opened.Do(func() { close(s.release) }) }
 
 func TestAnOldClientsSpawnWithAPromptLaunchesOnTheComposedPrompt(t *testing.T) {
 	t.Parallel()

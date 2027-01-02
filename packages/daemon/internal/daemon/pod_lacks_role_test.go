@@ -490,7 +490,6 @@ func TestAStartOfARoleThePodWasBuiltWithoutWaitsAndIsEndedOrToldOnEveryPath(t *t
 		r.handle(worker, supervise.StreamTurnStart{Claim: worker})
 		r.startsTheChecker(http.MethodPost, "/legion/v1/operator/claims/"+string(r.checker())+"/retry", nil)
 		r.wantCheckerWaits("the operator's retry")
-		r.startsTheChecker(http.MethodPost, "/legion/v1/operator/claims/"+string(r.checker())+"/deliver", api.DeliverRequest{Task: lacksRoleTask})
 		r.awaitRound("the retry's wait")
 		r.wantToldNothing("the round opened over the retry's wait")
 		r.endTurnAndAwaitReplacement("the retry's wait")

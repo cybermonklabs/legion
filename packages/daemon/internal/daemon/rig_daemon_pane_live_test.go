@@ -39,21 +39,6 @@ func (r *rigRuntime) switchMoment() {
 	r.switched = true
 }
 
-const rigInterceptedReport = `{"defect": "d-intercepted", "state": "recorded", "nextChange": 1}`
-
-func interceptReport(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method != http.MethodPost || req.URL.Path != rigDefectRoute {
-			next.ServeHTTP(w, req)
-			return
-		}
-		_, _ = io.Copy(io.Discard, req.Body)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, rigInterceptedReport)
-	})
-}
-
 type rigDaemonRequest struct {
 	Moment            string   `json:"moment"`
 	Role              string   `json:"role"`

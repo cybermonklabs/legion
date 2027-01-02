@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -132,18 +131,10 @@ func TestNativeParentResumesBothWaitsInItsOriginalSlot(t *testing.T) {
 		})
 	})
 	launch := lastLaunch(t, rt, started.Claim)
-	sh := dialShim(t, built.address, launch.BootToken)
-	session, secret := registerLaunch(t, d, launch)
+	session := registerLaunch(t, d, launch)
 	listener.holds(string(started.Claim), session)
-	status, body := d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: started.Claim, SessionID: session, Secret: secret, Generation: launch.Generation,
-	}, false)
-	if status != http.StatusNoContent {
-		t.Fatalf("ready native tester = %d %s, want 204", status, body)
-	}
-	prompt := sh.prompt()
-	sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
-	sh.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
+	d.tells(started.Claim, supervise.RequestReady{Claim: started.Claim, Generation: launch.Generation, Session: session, Launcher: true})
+	taskTurn(d, started, true)
 	awaitClaim := func(want supervise.ClaimState) {
 		t.Helper()
 		testwait.Eventually(t, "the original session "+session+" to become "+string(want), func() bool {
@@ -197,17 +188,16 @@ func TestNativeParentResumesBothWaitsInItsOriginalSlot(t *testing.T) {
 	}
 
 	deadline := clock.Now().UTC().Truncate(time.Second).Add(25 * time.Second)
-	status, body = d.request(http.MethodPost, "/legion/v1/claims/wait", api.WaitRequest{
-		ClaimToken: started.Claim, SessionID: session, Secret: secret, WaitingOn: "the native test's retry time", WakeAt: deadline.Format(time.RFC3339),
-	}, false)
-	var declared api.WaitResponse
-	if status != http.StatusOK || json.Unmarshal(body, &declared) != nil || declared.Wait == nil ||
-		declared.Wait.TaskAttempt != started.Attempt || declared.Wait.TaskLaunch != started.Launch || !declared.Wait.WakeAt.Equal(deadline) {
-		t.Fatalf("declare the exact native task's wait = %d %s", status, body)
+	bound, found, err := built.store.LatestTaskLaunch(ctx, parent, started.Task, started.Attempt)
+	if err != nil || !found {
+		t.Fatalf("read the launch that declares the wait: found %t, %v", found, err)
 	}
-	waitID := declared.Wait.ID
-	sh.send(shimwire.AgentEnd{})
-	sh.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
+	declared := declareTaskWait(t, client, bound, "the native test's retry time", deadline)
+	if declared.Attempt != started.Attempt || declared.Launch != started.Launch || !declared.WakeAt.Equal(deadline) {
+		t.Fatalf("Dispatch declared %+v for the exact native task", declared)
+	}
+	waitID := declared.ID
+	taskTurn(d, started, false)
 	awaitClaim(supervise.StateIdle)
 	setDispatchStatus(t, board.base, contender, "todo")
 	setDispatchStatus(t, board.base, child, "todo")
@@ -262,10 +252,10 @@ waitNotice:
 		}
 	}
 	testwait.Eventually(t, "Dispatch to confirm the exact wait ended", func() bool { return readStandingWait(true) })
-	sh.send(shimwire.AgentStart{})
+	taskTurn(d, started, true)
 	awaitClaim(supervise.StateWorking)
 	assertRetained("after a turn resumes on the original session")
-	sh.send(shimwire.AgentEnd{})
+	taskTurn(d, started, false)
 	awaitClaim(supervise.StateIdle)
 	if err := seedTransact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `update issues set phase = $2 where key = $1`, parent, phase.Testing)
@@ -310,10 +300,10 @@ waitNotice:
 	setLink([]string{blocker})
 	assertRetained("while the native link wait stands with no declared wait")
 	setLink([]string{})
-	sh.send(shimwire.AgentStart{})
+	taskTurn(d, started, true)
 	awaitClaim(supervise.StateWorking)
 	assertRetained("after the link clears and the same session resumes")
-	sh.send(shimwire.AgentEnd{})
+	taskTurn(d, started, false)
 	awaitClaim(supervise.StateIdle)
 	assertRetained("before the explicit stop")
 

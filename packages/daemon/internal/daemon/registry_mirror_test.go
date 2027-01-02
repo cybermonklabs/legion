@@ -127,14 +127,7 @@ func TestTheDaemonWritesItsControllersRegistrationToTheAgentRegistry(t *testing.
 	}
 	token := claim.ControllerToken(project)
 	launch := controllerLaunched(t, rt, token)
-	_ = dialShim(t, record.address, launch.BootToken)
-	status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: launch.BootToken, SessionID: "ses_controller", OmpSessionFile: "/sessions/controller.jsonl",
-		AgentID: "ses_controller", PluginContract: api.DaemonAPIVersion(),
-	}, false)
-	if status != http.StatusOK {
-		t.Fatalf("register the controller = %d; body %s", status, body)
-	}
+	d.answers(token, launch.Generation, "ses_controller")
 	testwait.Eventually(t, "the controller's entry in the agent registry", func() bool {
 		_, written := listener.entryOf("ses_controller")
 		return written

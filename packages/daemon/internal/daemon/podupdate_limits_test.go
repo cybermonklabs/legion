@@ -231,8 +231,6 @@ func TestPodUpdateCancelsARestoredRoundWhenScopedSelectionIsRemoved(t *testing.T
 	const role = claim.RoleArchitect
 	rig := newLimitRig(t, selected, waiting)
 	rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
-	keepPodUpdateCodexAdmission(t, rig.s, selected)
-	setPodUpdateCodexIssues(t, rig.s, selected)
 
 	rig.tick()
 	rig.awaitRounds("the sweep while the scoped issue was still selected", selected)
@@ -241,7 +239,6 @@ func TestPodUpdateCancelsARestoredRoundWhenScopedSelectionIsRemoved(t *testing.T
 	rig.answer(selected)
 
 	next := rig.restart()
-	setPodUpdateCodexIssues(t, next.s)
 	next.rt.ScriptIssuePod(selected, next.pods[selected])
 	next.drifts(selected, limitDrift)
 	next.drifts(waiting, limitDrift)

@@ -322,22 +322,21 @@ func TestALaunchStaysOpenForFiveMinutesWhileNobodyKnowsOfAReport(t *testing.T) {
 	r.sup.deps.Runtime = launcher
 	now := time.Now()
 	r.w.now = func() time.Time { return now }
-	waits := func(after time.Duration, byCommand, want bool) {
+	waits := func(after time.Duration, want bool) {
 		t.Helper()
 		now = now.Add(after)
-		if why := r.w.awaitsReport(r.launch, byCommand); (why != "") != want {
+		if why := r.w.awaitsReport(r.launch); (why != "") != want {
 			t.Errorf("the launch waits: %q, want a wait: %t", why, want)
 		}
 	}
-	waits(0, false, false) // No launcher runs this role's agent, so it left no report.
-	waits(0, true, true)
-	waits(runtime.UnknownReportsBound-time.Second, true, true)
-	waits(time.Second, true, false)
-	waits(time.Second, true, false)
+	waits(0, true)
+	waits(runtime.UnknownReportsBound-time.Second, true)
+	waits(time.Second, false)
+	waits(time.Second, false)
 	launcher.known = true
-	waits(0, true, false)
+	waits(0, false)
 	launcher.known = false
-	waits(0, true, true)
+	waits(0, true)
 }
 
 func TestATaskWhoseLauncherIsAwayKeepsItsLaunchOpen(t *testing.T) {

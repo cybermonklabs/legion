@@ -88,7 +88,7 @@ func TestBothWorkerProtocolsResumeAtEachReleasedIssuesPushedRevision(t *testing.
 		sup.deps.AgentRun = runs.ordered
 		sup.deps.Specs = taskLeftSpecs{repository: ghrepo.MustParse(repo), Specs: specs{
 			stateDir: t.TempDir(), project: r.w.projectID, prompts: composer,
-			appOwners: noAppOwners, log: quietLogger(), runtime: pods,
+			appOwners: noAppOwners, log: quietLogger(),
 			backendFor: backendFor,
 		}}
 		return sup
