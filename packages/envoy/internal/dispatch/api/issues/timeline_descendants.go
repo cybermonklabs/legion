@@ -246,6 +246,7 @@ func (answer *issueTimeline) finishTaskRoster() {
 	for i := range answer.Tasks {
 		task := &answer.Tasks[i]
 		issue := cmp.Or(task.IssueKey, answer.IssueKey)
+		task.UnderWay, _ = task.underWay()
 		resolved := task.Needs[:0]
 		add := func(targetIssue, key string) {
 			if key == "" {

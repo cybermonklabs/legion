@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/roundtrip"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -382,7 +383,7 @@ func TestTheV2TenfoldMixNamesEveryFormAtOneASecond(t *testing.T) {
 
 func declaredListKeys(t *testing.T, version int, path string) []string {
 	t.Helper()
-	files, err := dispatchapi.RenderOpenAPI()
+	files, err := app.RenderOpenAPI()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -21,9 +21,9 @@ import (
 
 const Header = "Dispatch-Trees"
 
-func Wanted(r *http.Request) bool {
-	return r.Header.Get(Header) == "1"
-}
+func Wanted(r *http.Request) bool { return WantedBy(r.Header) }
+
+func WantedBy(headers http.Header) bool { return headers.Get(Header) == "1" }
 
 var latestBuilds singleflight.Group
 

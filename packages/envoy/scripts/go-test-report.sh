@@ -36,7 +36,7 @@ jq -nRr --argjson status "$status" '
     else
       "<testsuites>",
       (group_by([.id[0], (.id[1] | split("/")[0])])[]
-       | "\t<testsuite errors=\"\(map(select(.result == null)) | length)\" failures=\"\(map(select(.result == "fail")) | length)\" skipped=\"\(map(select(.result == "skip")) | length)\" tests=\"\(length)\" name=\"\("\(.[0].id[0]).\(.[0].id[1] | split("/")[0])" | xml)\">",
+       | "\t<testsuite errors=\"\(map(select(.result == null)) | length)\" failures=\"\(map(select(.result == "fail")) | length)\" skipped=\"\(map(select(.result == "skip")) | length)\" tests=\"\(length)\" time=\"\(map(.elapsed) | max)\" name=\"\("\(.[0].id[0]).\(.[0].id[1] | split("/")[0])" | xml)\">",
          (.[] | "\t\t<testcase classname=\"\(.id[0] | split("/")[-1] | xml)\" name=\"\(.id[1] | xml)\" time=\"\(.elapsed)\">\(outcome)</testcase>"),
          "\t</testsuite>"),
       "</testsuites>"

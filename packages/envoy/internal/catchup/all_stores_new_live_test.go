@@ -170,10 +170,3 @@ func (h *mailHub) openLists() []string {
 	require.NoError(h.t, err)
 	return duty.Open
 }
-
-func requireHandledElsewhere(t *testing.T, want string, copies []native.SessionMailCopy) {
-	t.Helper()
-	for _, copied := range copies {
-		require.Equal(t, want, copied.HandledElsewhere, "message %d in the mailbox of %s", copied.LogSeq, copied.Session)
-	}
-}

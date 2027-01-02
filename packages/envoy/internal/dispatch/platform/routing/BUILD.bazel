@@ -15,6 +15,9 @@ go_library(
         "doc.go",
         "events.go",
         "input.go",
+        "input_decoder.go",
+        "input_huma.go",
+        "internal_address.go",
         "list_page.go",
         "mount.go",
         "mount_nohooks.go",
@@ -38,7 +41,10 @@ go_library(
         "write.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/platform/routing",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/contracts",

@@ -157,7 +157,7 @@ func (m *Machine) repairRetirement(ctx context.Context) {
 		if c.CompletionWrite.Revision != 0 {
 			m.claim.CompletedPhase = c.CompletionWrite
 		}
-		m.retirementLanded(ctx, c.State)
+		m.retirementLanded(ctx, c.State, c.TurnOutcomes)
 	case errors.Is(err, ErrNoSuchDelivery):
 		m.log.Warn("supervise: the owed retirement's delivery is no longer in the row; the claim write it carried is made alone",
 			"delivery", id, "error", err)

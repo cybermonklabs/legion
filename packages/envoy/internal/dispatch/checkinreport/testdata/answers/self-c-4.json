@@ -1,0 +1,29 @@
+{
+  "report": {
+    "overall": "x",
+    "finished": "",
+    "doing": "",
+    "blocked": [
+      {
+        "what": "mailer",
+        "cause": "ops"
+      }
+    ],
+    "from_you": "",
+    "tasks": [
+      {
+        "task": "export",
+        "line": "test-send next"
+      },
+      {
+        "task": "mailer",
+        "line": "w"
+      },
+      {
+        "task": "docs",
+        "line": "d"
+      }
+    ]
+  },
+  "stray": []
+}

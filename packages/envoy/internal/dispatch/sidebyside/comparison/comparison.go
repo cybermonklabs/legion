@@ -89,6 +89,7 @@ type Context struct {
 	tokens     map[string]string
 	textSizes  map[[2]string]bool
 	movedTexts []movedText
+	pathValues []string
 
 	gitHubTokenKey []byte
 	acceptRow      func(table string, written Change) bool
@@ -111,7 +112,7 @@ func New() *Context {
 
 // SetRequest names the route and the index of the request whose answers, rows and envelopes come next.
 func (c *Context) SetRequest(route string, at int) {
-	c.route, c.request = route, at
+	c.route, c.request, c.pathValues = route, at, nil
 }
 
 // SetGitHubTokenKey gives the key both servers seal the stored GitHub tokens with.
@@ -172,6 +173,12 @@ func (c *Context) HoldsValues(row, given map[string]any) bool {
 // Segment is a part of a text: an id, a page token or a time, by its Kind, or what stands between them.
 type Segment struct {
 	Text, Kind string
+}
+
+// SameForm is false for two ids written in different forms, such as in upper and in lower case, which are two
+// texts to a store. Any other two segments have one form: two times may hold a different number of digits.
+func (s Segment) SameForm(other Segment) bool {
+	return s.Kind != idKind || formOf(s.Text) == formOf(other.Text)
 }
 
 const (

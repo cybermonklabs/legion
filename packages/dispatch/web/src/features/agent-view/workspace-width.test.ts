@@ -9,14 +9,13 @@ import {
   PANE_GAP,
   paneWidths,
   railInsetRoom,
-  WORKSPACE_WIDTH_STEP,
 } from "./workspace-width";
 
-test("the column defaults to 240, moves by 24, and clamps from 200 to 480 pixels", () => {
+test("the column defaults to 240 and clamps from 200 to 480 pixels", () => {
   expect(clampColumnWidth(120)).toBe(200);
   expect(clampColumnWidth(999)).toBe(480);
   expect(clampColumnWidth(DEFAULT_COLUMN_WIDTH)).toBe(240);
-  expect(clampColumnWidth(DEFAULT_COLUMN_WIDTH + WORKSPACE_WIDTH_STEP)).toBe(264);
+  expect(clampColumnWidth(264)).toBe(264);
 });
 
 test("splitting requires 804 pixels in the area and neither pane can be narrower than 390", () => {

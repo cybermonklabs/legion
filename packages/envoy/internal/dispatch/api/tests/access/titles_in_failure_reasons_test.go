@@ -697,6 +697,22 @@ func TestAV2AnswerGivesAFailedDeliverysReasonOnlyToWhoMaySeeItsAgent(t *testing.
 			func(*testing.T) string { return "/api/v2/issues/" + r.SeenWaiting + "/notice-comments" }, map[string]any{
 				"body": "A notice.\n\n<!-- legion-outbox:7 -->", "actor": map[string]any{"kind": "session", "id": daemon.Session},
 			}, r.plantOnComment, reasonsOnComment)
+
+		thread := testserver.SeededID(t, r.Rig, "comment", "/api/v1/issues/"+r.SeenWaiting+"/comments", map[string]any{"body": "Report here."})
+		turned := r.Rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+r.SeenWaiting,
+			map[string]any{"check_in": map[string]any{"thread_id": thread, "session_id": r.own.session}})
+		if turned.Code != http.StatusOK {
+			t.Fatalf("turn on a check-in for the agent itself: %d %s", turned.Code, turned.Body)
+		}
+		checkIn := apitest.DecodeBody[struct {
+			CheckIn struct {
+				ID string `json:"id"`
+			} `json:"check_in"`
+		}](t, turned).CheckIn.ID
+		r.create("POST /api/v2/issues/{key}/check-in/reports", []reasonReader{r.own},
+			func(*testing.T) string { return "/api/v2/issues/" + r.SeenWaiting + "/check-in/reports" }, map[string]any{
+				"check_in_id": checkIn, "fields": testserver.TourCheckInReport("On time."), "actor": map[string]any{"kind": "session", "id": r.own.session},
+			}, r.plantOnComment, reasonsOnComment)
 	})
 }
 

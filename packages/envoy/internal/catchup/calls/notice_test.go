@@ -41,7 +41,7 @@ func TestANoticeSaysNoMoreThanTheSenderKnows(t *testing.T) {
 			require.Equal(t, ownWrite, notice.EventID)
 			require.Equal(t, "envoy", notice.Source)
 			require.Equal(t, "event-1", notice.SourceEventID)
-			require.Equal(t, "notifications.agent.ses_sender", notice.Topic)
+			require.Equal(t, "notifications.agent._.ses_sender", notice.Topic)
 			require.Equal(t, now.UnixMilli(), notice.IssuedAt)
 			require.Nil(t, notice.Sender, "a refusal of the notice itself has nobody to tell")
 			require.Contains(t, notice.Payload, "event-1")

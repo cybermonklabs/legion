@@ -28,7 +28,7 @@ type Priorities struct {
 
 type PriorityRow struct {
 	Priority
-	Work                  model.PriorityWork `json:"work"`
+	Work                  model.PriorityWork `json:"work" doc:"The work under the priority: the issues that state it, and every issue below one of them."`
 	DescriptionReferences []ReferenceTarget  `json:"description_references,omitempty" description:"Each reference description cites, for a caller that sent Dispatch-Trees: 1: one member per distinct reference, in the order the description first cites it, each as GET /api/v1/reference-targets answers it (its ref as the description writes it, or dispatch://<KEY> for an issue key written bare). A reference written in code, a party (a person, a session or a role) and an external URL are left out, and so is each reference past the first 256 distinct ones the listing's descriptions cite. Absent for a description that cites none, and on every row when the references could not be read."`
 }
 
