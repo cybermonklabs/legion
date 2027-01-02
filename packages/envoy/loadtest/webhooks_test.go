@@ -844,12 +844,9 @@ func TestThePeakHourIsSharedByTheWholeDaysCounts(t *testing.T) {
 		{Event: "pull_request", Action: "opened", Count: 500, Hours: mixHours{3: 300, 5: 200}},
 		{Event: "installation", Action: "deleted", Count: 500, Hours: mixHours{5: 400, 16: 100}},
 	}}
-	for hour, want := range map[string]struct {
-		peak *webhooksPeak
-		sent map[string]float64
-	}{
-		"peak": {&webhooksPeak{Hour: "16", Deliveries: 3600}, map[string]float64{"check_run completed": 5, "workflow_run completed": 4, "pull_request opened": 0.5}},
-		"16":   {nil, map[string]float64{"check_run completed": 20_000.0 / 3600, "workflow_run completed": 15_000.0 / 3600}},
+	for hour, want := range map[string]map[string]float64{
+		"peak": {"check_run completed": 5, "workflow_run completed": 4, "pull_request opened": 0.5},
+		"16":   {"check_run completed": 20_000.0 / 3600, "workflow_run completed": 15_000.0 / 3600},
 	} {
 		plan, err := planWebhooks(rates, hour, 10)
 		if err != nil {
@@ -860,12 +857,16 @@ func TestThePeakHourIsSharedByTheWholeDaysCounts(t *testing.T) {
 			got[s.event+" "+s.action] = s.perSecond
 			total += s.perSecond
 		}
-		if !maps.EqualFunc(got, want.sent, mixSame) || !mixSame(plan.total, total) {
-			t.Errorf("ten times the hour %s sends %v, %g a second in all, want %v", hour, got, plan.total, want.sent)
+		if !maps.EqualFunc(got, want, mixSame) || !mixSame(plan.total, total) {
+			t.Errorf("ten times the hour %s sends %v, %g a second in all, want %v", hour, got, plan.total, want)
 		}
-		if shown(plan.peak) != shown(want.peak) {
-			t.Errorf("the plan of the hour %s names the peak %+v, want %+v", hour, shown(plan.peak), shown(want.peak))
+		if p := plan.peak; p == nil || p.Hour != "16" || p.Deliveries != 3600 || !mixSame(p.PerSecond, 0.95) {
+			t.Errorf("the plan of the hour %s names the peak %+v, want hour 16 with 3,600 deliveries, 0.95 a second of the events it sends", hour, shown(p))
 		}
+	}
+	plan, err := planWebhooks(webhookRates{Deliveries: []webhookRate{{Event: "push", Count: 86400}}}, "day", 1)
+	if err != nil || plan.peak != nil {
+		t.Errorf("the plan of rates without hours names the peak %+v (%v), want none", shown(plan.peak), err)
 	}
 }
 

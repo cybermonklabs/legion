@@ -1007,12 +1007,17 @@ func TestTheWebhookSenderFollowsTheMixByAgents(t *testing.T) {
 	}
 
 	out := filepath.Join(dir, "webhooks-peak.json")
-	if err := send("-listener", listener.URL, "-rates", busy, "-heads", heads, "-duration", "300ms", "-hour", "peak", "-rate-multiple", "10", "-out", out); err != nil {
+	if err := send("-listener", listener.URL, "-rates", busy, "-heads", heads, "-duration", "300ms", "-hour", "peak", "-rate-multiple", "10", "-share", "0.5",
+		"-slack-listener", listener.URL, "-slack-secret-file", writeTestJSON(t, "slack-secret", "s"), "-slack-rate", "5", "-out", out); err != nil {
 		t.Fatal(err)
 	}
-	rec, peak := readTestJSON[webhooksSummary](t, out), webhooksPeak{Hour: "14", Deliveries: 2 * inRequestsHour}
-	if rec.Hour != mixHourPeak || rec.RateMultiple != 10 || rec.Peak == nil || *rec.Peak != peak {
-		t.Errorf("ten times the peak hour is recorded as %g times the hour %s with the peak %+v, want %+v", rec.RateMultiple, rec.Hour, rec.Peak, peak)
+	const peakPerSecond = 2 * inRequestsHour / 3600.0
+	rec := readTestJSON[webhooksSummary](t, out)
+	if p := rec.Peak; rec.Hour != mixHourPeak || rec.RateMultiple != 10 || p == nil || p.Hour != "14" || p.Deliveries != 2*inRequestsHour || !mixSame(p.PerSecond, peakPerSecond) {
+		t.Errorf("ten times the peak hour is recorded as %g times the hour %s with the peak %+v, want hour 14 at %g a second", rec.RateMultiple, rec.Hour, shown(p), peakPerSecond)
+	}
+	if !mixSame(rec.PlannedRate, 5*peakPerSecond) {
+		t.Errorf("half of ten times the peak hour, beside Slack's events, is recorded as %g deliveries a second, want %g of GitHub's alone", rec.PlannedRate, 5*peakPerSecond)
 	}
 }
 

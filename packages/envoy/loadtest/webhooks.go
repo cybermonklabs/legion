@@ -327,10 +327,11 @@ type webhookPlan struct {
 type webhooksPeak struct {
 	Hour       string  `json:"hour"`
 	Deliveries float64 `json:"deliveries"`
+	PerSecond  float64 `json:"per_second"`
 }
 
 func (p *webhooksPeak) named(hour string) string {
-	if p == nil {
+	if p == nil || hour != mixHourPeak {
 		return hour
 	}
 	return fmt.Sprintf("%s (%s UTC, %.0f deliveries, shared among the events by the whole day's counts)", hour, p.Hour, p.Deliveries)
@@ -348,14 +349,18 @@ type webhookLeft struct {
 }
 
 func planWebhooks(rates webhookRates, hour string, multiple float64) (webhookPlan, error) {
-	perSecond, peak, err := webhookHour(rates, hour)
-	plan := webhookPlan{peak: peak}
+	var plan webhookPlan
+	peak, atPeak := webhookPeakHour(rates)
+	perSecond, err := webhookHour(hour, atPeak)
 	if err != nil {
 		return plan, err
 	}
 	left := map[string]int{}
 	for _, r := range rates.Deliveries {
 		if _, ok := webhookBodies[r.Event]; ok {
+			if rate := atPeak(r); rate > 0 {
+				peak.PerSecond += rate
+			}
 			if rate := perSecond(r) * multiple; rate > 0 {
 				plan.sent = append(plan.sent, webhookPlanned{event: r.Event, action: r.Action, perSecond: rate})
 				plan.total += rate
@@ -366,6 +371,9 @@ func planWebhooks(rates webhookRates, hour string, multiple float64) (webhookPla
 			return plan, fmt.Errorf("-rates holds %d deliveries of the event %q, which the sender neither sends nor leaves out (webhookBodies, webhookLeftOut)", r.Count, r.Event)
 		}
 		left[r.Event] += r.Count
+	}
+	if peak.PerSecond > 0 {
+		plan.peak = &peak
 	}
 	for _, event := range slices.Sorted(maps.Keys(left)) {
 		plan.leftOut = append(plan.leftOut, webhookLeft{Event: event, Deliveries: left[event], Why: webhookLeftOut[event]})
@@ -379,28 +387,32 @@ func planWebhooks(rates webhookRates, hour string, multiple float64) (webhookPla
 	return plan, nil
 }
 
-func webhookHour(rates webhookRates, hour string) (perSecond func(webhookRate) float64, peak *webhooksPeak, err error) {
+func webhookPeakHour(rates webhookRates) (peak webhooksPeak, perSecond func(webhookRate) float64) {
+	var all mixHours
+	day := 0
+	for _, r := range rates.Deliveries {
+		day += r.Count
+		for h, n := range r.Hours {
+			all[h] += n
+		}
+	}
+	at := busiestHour(all)
+	return webhooksPeak{Hour: fmt.Sprintf("%02d", at), Deliveries: all[at]},
+		func(r webhookRate) float64 { return all[at] / 3600 * float64(r.Count) / float64(day) }
+}
+
+func webhookHour(hour string, atPeak func(webhookRate) float64) (perSecond func(webhookRate) float64, err error) {
 	switch hour {
 	case mixHourDay:
-		return func(r webhookRate) float64 { return float64(r.Count) / 86400 }, nil, nil
+		return func(r webhookRate) float64 { return float64(r.Count) / 86400 }, nil
 	case mixHourPeak:
-		var all mixHours
-		day := 0
-		for _, r := range rates.Deliveries {
-			day += r.Count
-			for h, n := range r.Hours {
-				all[h] += n
-			}
-		}
-		at := busiestHour(all)
-		return func(r webhookRate) float64 { return all[at] / 3600 * float64(r.Count) / float64(day) },
-			&webhooksPeak{Hour: fmt.Sprintf("%02d", at), Deliveries: all[at]}, nil
+		return atPeak, nil
 	}
 	h, err := strconv.Atoi(hour)
 	if err != nil || h < 0 || h > 23 || len(hour) != 2 {
-		return nil, nil, fmt.Errorf("-hour %q is not day, peak or a UTC hour 00 to 23", hour)
+		return nil, fmt.Errorf("-hour %q is not day, peak or a UTC hour 00 to 23", hour)
 	}
-	return func(r webhookRate) float64 { return r.Hours[h] / 3600 }, nil, nil
+	return func(r webhookRate) float64 { return r.Hours[h] / 3600 }, nil
 }
 
 func (p webhookPlan) pick(u float64) webhookPlanned {
@@ -474,6 +486,7 @@ type webhooksRecord struct {
 	Hour          string              `json:"hour"`
 	Peak          *webhooksPeak       `json:"peak,omitempty"`
 	RateMultiple  float64             `json:"rate_multiple"`
+	PlannedRate   float64             `json:"planned_per_second"`
 	Share         float64             `json:"share,omitempty"`
 	Twice         *webhooksTwice      `json:"twice,omitempty"`
 	Large         *webhooksLarge      `json:"large,omitempty"`
@@ -942,11 +955,12 @@ func sendWebhooks(ctx context.Context, args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "Posts GitHub webhook deliveries to the copy's listener, signed with its secret, at the rate of each event and action")
 		_, _ = fmt.Fprintln(fs.Output(), "on the named day of -mix, which -rates must be of, each naming an open pull request head the copy holds. It plans")
 		_, _ = fmt.Fprintln(fs.Output(), "deliveries for -duration or until SIGTERM or SIGINT, waits for the answer of each request in flight, and writes")
-		_, _ = fmt.Fprintln(fs.Output(), `{"from","to","source","hour","rate_multiple","share","copies","started","planned_until","ended","last_sent","sent":[{"event","action","attempts","sent","acked","answered"}],"dropped","max_in_flight","made_up_ids","left_out":[{"event","deliveries","why"}],"attempts","deliveries","acked","answered",`)
+		_, _ = fmt.Fprintln(fs.Output(), `{"from","to","source","hour","peak":{"hour","deliveries","per_second"},"rate_multiple","planned_per_second","share","copies","started","planned_until","ended","last_sent","sent":[{"event","action","attempts","sent","acked","answered"}],"dropped","max_in_flight","made_up_ids","left_out":[{"event","deliveries","why"}],"attempts","deliveries","acked","answered",`)
 		_, _ = fmt.Fprintln(fs.Output(), `"bodies":{"mean_bytes","production_mean_bytes","production_mean_source","events":[{"event","sent","mean_bytes","production":{"median","mean"}}],"events_source"},`)
 		_, _ = fmt.Fprintln(fs.Output(), `"minutes":[{"minute","planned","sent","acked","dropped"}],"waiting":{"not_read","readings":[{"at","consumers":{<consumer>:{"not_delivered","unacknowledged","not_read"}}}]},`)
 		_, _ = fmt.Fprintln(fs.Output(), `"merge_state":{"subscribed","subscribed_trigger_share","base_push_share","subscribed_triggers","base_pushes"}}, the last with -subscribed.`)
-		_, _ = fmt.Fprintln(fs.Output(), `With -hour peak it adds "peak":{"hour","deliveries"}: the hour found, and the deliveries of all events that -rates holds in it, before -rate-multiple and -share.`)
+		_, _ = fmt.Fprintln(fs.Output(), "peak names the hour with the most deliveries over all events, whichever hour -hour sends: deliveries is its total in -rates, and per_second the rate of the events that are sent once that")
+		_, _ = fmt.Fprintln(fs.Output(), "total is shared by the whole day's counts, before -rate-multiple and -share. It is left out when -rates holds no delivery by hour. planned_per_second is the planned rate of GitHub's deliveries, every copy counted.")
 		_, _ = fmt.Fprintln(fs.Output(), `With -twice-share it adds "twice":{"share","planned","sent","answers"}, with -large-share "large":{"share","bytes","planned","acked"}, and with -accepted`)
 		_, _ = fmt.Fprintln(fs.Output(), `"answers":{"ms":{"n","p50","p90","p95","p99","max"},"without_2xx":[{"second","answers"}]}: the times of the first posts that got an answer, and the deliveries`)
 		_, _ = fmt.Fprintln(fs.Output(), "without a 2xx on any post, in the second they were planned for, by the first post's status, error or dropped. Neither share changes which deliveries a seed sends, or when.")
@@ -1027,6 +1041,7 @@ func sendWebhooks(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	planned := plan.total
 	if *slackRate > 0 {
 		plan.sent = append(plan.sent, webhookPlanned{event: webhookSlackEvent, action: "message", perSecond: *slackRate})
 		plan.total += *slackRate
@@ -1091,7 +1106,7 @@ func sendWebhooks(ctx context.Context, args []string) error {
 		twiceShare: *twiceShare, largeShare: *largeShare, largeBytes: *largeBytes, accepted: accepted,
 		poster: webhookPoster{client: client, listener: *listener, secret: secret, slack: *slackURL, slackSecret: slackSecret, receipts: receipts, bodies: bodies}, sleep: sleepUntil}
 	record := &webhooksRecord{From: rates.From, To: rates.To, Source: rates.Source, Split: rates.Split, Hour: *hour, Peak: plan.peak, RateMultiple: *rateMultiple, Share: doc.recordedShare(*share),
-		Copies: sends, MaxInFlight: *maxInFlight, LeftOut: plan.leftOut, Answered: map[string]int{}, MergeState: mergeState, statuses: map[string]*webhooksSent{}}
+		PlannedRate: planned * float64(sends), Copies: sends, MaxInFlight: *maxInFlight, LeftOut: plan.leftOut, Answered: map[string]int{}, MergeState: mergeState, statuses: map[string]*webhooksSent{}}
 	if *twiceShare > 0 {
 		record.Twice = &webhooksTwice{Share: *twiceShare, Answers: map[string]int{}}
 	}

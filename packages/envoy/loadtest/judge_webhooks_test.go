@@ -72,25 +72,75 @@ func TestTheJudgeHoldsTheSenderToTheWindowAndToItsPlan(t *testing.T) {
 	}
 }
 
+func recordedWindow(t *testing.T, rec *webhooksRecord) judgeInput {
+	t.Helper()
+	return sentWindow(func(w *webhooksSummary) {
+		rec.Started, rec.PlannedUntil, rec.Minutes, rec.Copies = w.Started, *w.PlannedUntil, w.Minutes, 1
+		b, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(b, w); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestTheTenfoldFloorsHoldTheSendersRateToTenTimesItsPeakHour(t *testing.T) {
+	t.Parallel()
+	rates := webhookRates{Deliveries: []webhookRate{
+		{Event: "check_run", Action: "completed", Count: 250_000, Hours: mixHours{0: 110_000, 16: 140_000}},
+		{Event: "workflow_job", Action: "queued", Count: 130_000, Hours: mixHours{0: 60_000, 16: 70_000}},
+		{Event: "pull_request", Action: "opened", Count: 20_000, Hours: mixHours{0: 20_000}},
+		{Event: "installation", Action: "deleted", Count: 10_000, Hours: mixHours{16: 10_000}},
+	}}
+	recordOf := func(hour string, multiple, share float64) *webhooksRecord {
+		plan, err := planWebhooks(rates, hour, multiple*share)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &webhooksRecord{Hour: hour, RateMultiple: multiple, Share: share, Peak: plan.peak, PlannedRate: plan.total}
+	}
+	for name, c := range map[string]struct {
+		rec      *webhooksRecord
+		runShare float64
+		want     measureState
+		says     string
+	}{
+		"the peak hour once":                         {recordOf("peak", 1, 1), 1, measureFail, "hour 16 UTC holds 220000 deliveries"},
+		"the peak hour ten times":                    {recordOf("peak", 10, 1), 1, measurePass, "hour 16 UTC holds 220000 deliveries"},
+		"hour 00 at the requests' multiple":          {recordOf("00", 20.1752, 1), 1, measurePass, "hour 16 UTC holds 220000 deliveries"},
+		"hour 00 ten times":                          {recordOf("00", 10, 1), 1, measureFail, "hour 16 UTC holds 220000 deliveries"},
+		"the peak hour ten times at the run's share": {recordOf("peak", 10, 0.3), 0.3, measurePass, "at the run's share of 0.3"},
+		"a share in a run of the whole load":         {recordOf("peak", 10, 0.3), 1, measureFail, "at the run's share of 1"},
+		"an older program's record":                  {&webhooksRecord{Hour: "00", RateMultiple: 20.1752, Share: 1}, 1, measureUnmeasured, "the record of an older program"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			in := recordedWindow(t, c.rec)
+			in.Load.Share = c.runShare
+			m := measureByID(t, runJudgeMeasures(in), measureLoadWebhooksRate)
+			if !m.Gated || m.State != c.want || (m.Value == nil) != (c.want == measureUnmeasured) || !strings.Contains(m.Reason, c.says) {
+				t.Errorf("the line is %+v (value %v, limit %v), want a gated %s that says %q", m, shown(m.Value), shown(m.Limit), c.want, c.says)
+			}
+			in.Floors = ""
+			if m := measureByID(t, runJudgeMeasures(in), measureLoadWebhooksRate); m.Gated || m.State != c.want || !strings.Contains(m.Reason, floorsReportedReason) {
+				t.Errorf("without the floors the line is %+v, want %s reported and not gated", m, c.want)
+			}
+		})
+	}
+}
+
 func TestTheJudgeHoldsTheSenderToItsOwnMultipleAndHour(t *testing.T) {
 	t.Parallel()
 	const requests = 20.1752
 	loadOf := func(rec *webhooksRecord) []measure {
-		in := sentWindow(func(w *webhooksSummary) {
-			rec.Started, rec.PlannedUntil, rec.Minutes, rec.Copies, rec.Share = w.Started, *w.PlannedUntil, w.Minutes, 1, 1
-			b, err := json.Marshal(rec)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := json.Unmarshal(b, w); err != nil {
-				t.Fatal(err)
-			}
-		})
+		in := recordedWindow(t, rec)
 		in.Load.RateMultiple, in.Load.SessionMultiple, in.Load.MixHour, in.Load.BusiestHour = requests, requests, "00", 0
 		in.Plan.Doc = agentsMix(requests)
 		return slices.DeleteFunc(runJudgeMeasures(in), func(m measure) bool { return !strings.HasPrefix(m.ID, "load.") })
 	}
-	own := loadOf(&webhooksRecord{Hour: "peak", Peak: &webhooksPeak{Hour: "16", Deliveries: 226_619}, RateMultiple: 10})
+	own := loadOf(&webhooksRecord{Hour: "peak", Peak: &webhooksPeak{Hour: "16", Deliveries: 226_619}, RateMultiple: 10, Share: 1})
 	for _, id := range []string{measureLoadRateMultiple, measureLoadShare, measureLoadWebhooksMissed, measureLoadWebhooksSent} {
 		if m := measureByID(t, own, id); !m.Gated || m.State != measurePass {
 			t.Errorf("with deliveries at ten times their peak hour beside requests at %g times the hour 00, %s is %+v, want a gated pass", requests, id, m)
@@ -100,7 +150,7 @@ func TestTheJudgeHoldsTheSenderToItsOwnMultipleAndHour(t *testing.T) {
 	if m := measureByID(t, own, measureLoadWebhooksSent); !strings.Contains(m.Reason, plan) {
 		t.Errorf("%s gives the reason %q, want the sender's own plan, %q", measureLoadWebhooksSent, m.Reason, plan)
 	}
-	same := loadOf(&webhooksRecord{Hour: "00", RateMultiple: requests})
+	same := loadOf(&webhooksRecord{Hour: "00", RateMultiple: requests, Share: 1})
 	if len(own) != len(same) {
 		t.Errorf("the judge gives %d load lines for a sender with its own multiple and hour and %d for one with the requests', want as many", len(own), len(same))
 	}
@@ -125,7 +175,7 @@ func TestTheJudgeLeavesASenderItCannotReadUnmeasured(t *testing.T) {
 	}
 
 	none := runJudgeMeasures(tenfoldLoad())
-	for _, id := range []string{measureLoadWebhooksMissed, measureLoadWebhooksSent} {
+	for _, id := range []string{measureLoadWebhooksMissed, measureLoadWebhooksSent, measureLoadWebhooksRate} {
 		if hasMeasure(none, id) {
 			t.Errorf("a run without the webhook sender has the line %s", id)
 		}

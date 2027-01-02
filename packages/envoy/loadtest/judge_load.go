@@ -18,6 +18,7 @@ const (
 	measureLoadSentOverOffered   = "load.sent_over_offered"
 	measureLoadWebhooksMissed    = "load.webhooks_window_missed"
 	measureLoadWebhooksSent      = "load.webhooks_sent_over_planned"
+	measureLoadWebhooksRate      = "load.webhooks_planned_rate"
 	measureLoadLiveSessions      = "load.live_sessions"
 	measureLoadSessionsScheduled = "load.live_sessions_over_scheduled"
 	measureLoadSessionsOff       = "load.live_sessions_off_schedule"
@@ -26,6 +27,7 @@ const (
 	floorsTenfold                = "tenfold"
 	tenfoldSentOverOffered       = 0.95
 	tenfoldWebhooksSent          = 0.95
+	tenfoldWebhooksMultiple      = 10
 	tenfoldLiveSessions          = 22890
 	tenfoldRegisteredSessions    = 2289
 	tenfoldSessionsOffSchedule   = 0.05
@@ -35,6 +37,7 @@ const (
 	unitMinutes                  = "min"
 	unitSessions                 = "sessions"
 	unitMultiple                 = "multiple"
+	unitDeliveriesPerSecond      = "deliveries/s"
 	floorsReportedReason         = "reported; held to its limit under loadgen judge -floors tenfold"
 )
 
@@ -170,6 +173,24 @@ func (w *webhooksSummary) sentInWindow(window reportWindow) (*float64, string) {
 	return &share, reason
 }
 
+func (in judgeInput) webhookRateMeasure(sender *webhooksSummary, line loadLine) measure {
+	peak, planned := sender.Peak, sender.PlannedRate
+	if peak == nil || peak.PerSecond <= 0 || planned <= 0 {
+		m := line(measureLoadWebhooksRate, unitDeliveriesPerSecond, "", 0, nil,
+			fmt.Sprintf("%s holds no peak hour of the sender's rates file or no planned rate, as the record of an older program holds neither, so whether the sender planned %d times that hour is unknown", webhooksFile, tenfoldWebhooksMultiple))
+		m.Limit = nil
+		return m
+	}
+	share := cmp.Or(in.Load.Share, 1)
+	fewest := tenfoldWebhooksMultiple * peak.PerSecond * share
+	if mixSame(planned, fewest) {
+		planned = fewest
+	}
+	return line(measureLoadWebhooksRate, unitDeliveriesPerSecond, compareAtLeast, fewest, &planned,
+		fmt.Sprintf("the sender planned %.6g deliveries/s; the fewest is %d times the peak hour of its rates file, at the run's share of %g: hour %s UTC holds %.0f deliveries, %.6g/s of the events that it sends",
+			planned, tenfoldWebhooksMultiple, share, peak.Hour, peak.Deliveries, peak.PerSecond))
+}
+
 func (in judgeInput) webhookMeasures(line loadLine) []measure {
 	sender := in.Background.Webhooks
 	if sender == nil {
@@ -180,6 +201,7 @@ func (in judgeInput) webhookMeasures(line loadLine) []measure {
 	return []measure{
 		line(measureLoadWebhooksMissed, unitSeconds, compareAtMost, 0, missed, missedReason),
 		line(measureLoadWebhooksSent, unitRatio, compareAtLeast, tenfoldWebhooksSent, share, shareReason),
+		in.webhookRateMeasure(sender, line),
 	}
 }
 

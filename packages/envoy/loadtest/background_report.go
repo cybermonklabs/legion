@@ -51,6 +51,7 @@ type webhooksSummary struct {
 	Hour          string              `json:"hour"`
 	Peak          *webhooksPeak       `json:"peak,omitempty"`
 	RateMultiple  float64             `json:"rate_multiple"`
+	PlannedRate   float64             `json:"planned_per_second,omitempty"`
 	Share         float64             `json:"share,omitempty"`
 	Copies        int                 `json:"copies"`
 	Started       time.Time           `json:"started"`
