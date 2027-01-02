@@ -675,10 +675,15 @@ A concluded non-incomplete run that passed, or a red run whose cause lets the gr
 the members' readiness before its verdict. A red run's other verdicts (a member leaves, the group
 runs again or splits, or the cause is unknown) need no readiness and go first. The bot works out
 and records a red run's cause before it checks readiness; the first cause recorded for a run
-stays. While a red run whose recorded cause lets the group land waits for readiness, each later
-step takes that cause and does not read the run's failed targets from GitHub again, unless the
-run's jobs now show a job that exceeded its execution time limit, which makes the cause unknown.
-Where the bot cannot record the cause, a wait for a conflict answer still holds the run.
+stays. While a red run whose recorded cause lets the group land waits for readiness, a later step
+takes that cause and does not work it out again from the run's failed targets, where neither the
+staging's stored timeout nor the run's current jobs show a job that exceeded its execution time
+limit. The checks that come before the cause still run at each step: a job that failed in a setup
+step makes the bot read the run's failures, and a run that needs a restart is cancelled. Where a
+job exceeded its time limit, the bot works out the cause again and the timeout makes it unknown,
+while the cause first recorded for the run stays in the store. Where the bot cannot record a cause
+that lets the group land and readiness waits for an answer (a conflict answer or a peer's read),
+the run still waits, and the bot logs the failed write.
 [readinessAtConclusion](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_readiness.go)
 judges readiness with the bot's latest judged window evaluation. It uses that evaluation when the
 window began to read its facts at or after the run's completion, both in database time, and the
@@ -727,10 +732,11 @@ read as a draft whose state is not read now leaves the same way too, with the fa
 A member read not ready at a run's conclusion takes the issue claim of the evaluation that judged
 readiness. A member that the window's latest group holds, makes a draft again or finds on a fork
 leaves at once and takes that group's claim. Each takes the claim only where it is known at the
-staged head. At any other departure, including a landing's and those at a red run's verdict or at
-an unknown or stalled ending, the bot uses the evaluated issue claim only if it is known at the
+staged head. At any other departure, including those at a red run's verdict, at an unknown or
+stalled ending and at a landing, the bot uses the evaluated issue claim only if it is known at the
 staged head and the evaluation read its input at or after the staging started. Otherwise the bot
-keeps the claim recorded at staging.
+keeps the claim recorded at staging. One exception: where a landing finds a member's check not
+proved, a layer above that member leaves with it and keeps the claim recorded at staging.
 If that rule selects no issue, the bot records the notice without posting a comment.
 
 ## Cancelled-group and setup recovery
