@@ -12,7 +12,3 @@
 --
 -- The way back is an image rollback alone: the release before reads no owed mark of the writer.
 set local lock_timeout = '3s';
-
-create trigger verification_owe_events_finalized after insert on events
-  for each row when (new.type = 'pull_request.finalized')
-  execute function verification_owe_on_finalized_event();
