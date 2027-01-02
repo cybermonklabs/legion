@@ -10,7 +10,6 @@ _PROGRAMS = [
     "cmd/architecture-check",
     "cmd/ci-report",
     "cmd/dispatch",
-    "cmd/event-jobs",
     "cmd/merge-bot-check",
     "cmd/merge-groups",
     "cmd/merge-window",
