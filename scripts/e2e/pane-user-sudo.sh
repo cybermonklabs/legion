@@ -219,7 +219,7 @@ the_run() {
     "worker_stop_timeout_seconds: $stop_grace"
 
   begin the-panes
-  pane_rig_reads "$work/legion.yaml" "$work/operator-token" "$nats_seed" "$pgpass" "$client_key" \
+  pane_rig_reads "$work/legion.yaml" "$work/operator-token" "$nats_token" "$pgpass" "$client_key" \
     "/proc/$daemon_pid/environ"
   pane_rig_ignores_sigterm "$second_issue"
   pane_rig_ignores_sigterm "$third_issue"

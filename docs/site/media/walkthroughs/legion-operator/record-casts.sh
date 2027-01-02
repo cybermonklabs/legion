@@ -101,6 +101,7 @@ cleanup() {
   TMUX_TMPDIR=$work/tmux tmux -L cast kill-server >/dev/null 2>&1
   stop_pid "$daemon_pid"
   TMUX_TMPDIR=$work/tmux tmux -L legion-shop kill-server >/dev/null 2>&1
+  stop_pid "${daemon_needs_pid:-}"
   stop_pid "$listener_pid"
   stop_pid "$model_pid"
   stop_pid "$daemon_keeper_pid"
@@ -136,6 +137,7 @@ printf '#!/bin/sh\nexec %q "$@"\n' "$(mise where "$pin")/bin/omp" >"$work/bin/om
 chmod +x "$work/bin/omp"
 (cd "$root/packages/daemon" && nice -n 19 go build -o "$work/bin/legion" ./cmd/legion)
 (cd "$root/packages/daemon" && nice -n 19 go build -o "$work/bin/legiond" ./cmd/legiond)
+(cd "$root/packages/daemon" && nice -n 19 go build -o "$work/daemonneeds" ./internal/daemonneeds/cmd/daemonneeds)
 (cd "$root/packages/envoy" && nice -n 19 go build -o "$work/envoy-listener" ./cmd/listener &&
   nice -n 19 go build $(scripts/nats-server-stamp.sh) -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
 
@@ -168,6 +170,8 @@ envoy_up() {
     curl -fsS -H @- "http://127.0.0.1:$envoy_port/v1/sessions"
 }
 until_true 60 "the Envoy listener" envoy_up
+daemon_needs_serve "$work/daemonneeds" "$work/needs" -nats "$nats_url" \
+  -envoy "http://127.0.0.1:$envoy_port" -envoy-token-file "$operator/envoy-token" SHOP
 start_process model bun -e \
   "const s = Bun.serve({ hostname: '127.0.0.1', port: 0, idleTimeout: 0, fetch: () => new Promise(() => {}) }); console.log('model listening port=' + s.port)"
 await_start model "$model_pid" 30 "the example model listener to report its port" report_port "$evidence/logs/model.log" 'model listening port='
@@ -216,8 +220,6 @@ postgres_dsn: postgres://legion:legion@127.0.0.1:$pg_port/legion?sslmode=disable
 state_dir: $work/state
 operator_token_file: ./operator-token
 envoy_url: http://127.0.0.1:$envoy_port
-nats_urls:
-  - $nats_url
 envoy_token_file: ./envoy-token
 probe_interval_seconds: 5
 runtime:
@@ -229,6 +231,7 @@ runtime:
       XDG_DATA_HOME: "$work/state/home/.local/share"
       XDG_STATE_HOME: "$work/state/home/.local/state"
 EOF
+cat "$work/needs/SHOP.yaml" >>"$operator/legion.yaml"
 cat >"$operator/controller.yaml" <<EOF
 project: SHOP
 daemon_url: http://127.0.0.1:$daemon_port
@@ -249,7 +252,7 @@ run_env=("HOME=$omp_home" "OMP_PROFILE=$profile" "TERM=xterm-256color"
   "MISE_DATA_DIR=$MISE_DATA_DIR" "JJ_CONFIG=$JJ_CONFIG" "LEGION_OMP_PATH=$work/bin/omp"
   "LEGION_GH_PATH=$legion_gh_path" "LEGION_E2E_RUN=$work")
 shell_env=(env -i "PATH=$work/bin:$PATH" "${run_env[@]}")
-daemon_env=(env -i "PATH=$(legion_path "$work/state" "$work/bin:$PATH")" "${run_env[@]}")
+daemon_env=(env -i "PATH=$(legion_path "$work/state" "$work/bin:$PATH")" "${run_env[@]}" "${daemon_needs_environment[@]}")
 legion() { (cd "$operator" && "${shell_env[@]}" "$work/bin/legion" "$@"); }
 
 check=daemon

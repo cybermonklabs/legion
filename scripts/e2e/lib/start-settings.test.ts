@@ -2569,7 +2569,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         refused: [
           "scripts/e2e/claude-backend-tmux.sh:879: sh \"'$work/legion' state --json --config '$work/legion.yaml' | jq -e --arg issue '$issue' '.admission.active == [\\$issue]' >/dev/null\": a command string that is not literal text, which this reader does not read",
           "scripts/e2e/claude-backend-tmux.sh:1019: sh \"'$work/legion' claims list --json --config '$work/legion.yaml' --operator-token-file '$work/operator-token' |\n    jq -e --arg token '$token' --argjson gen '$generation' '.claims[] | select(.token == \\$token) | .generation > \\$gen' >/dev/null\": a command string that is not literal text, which this reader does not read",
-          'scripts/e2e/clean-session-stop-tmux.sh:302: sh "$record_pid_sh": a command string that is not literal text, which this reader does not read',
           "scripts/e2e/dispatch-session-settings.sh:320: sh \"curl -fsS http://127.0.0.1:$dispatch_port/healthz | jq -e '.ok and .nats'\": a command string that is not literal text, which this reader does not read",
           ...[1244, 372].map(
             (line) =>
@@ -2851,9 +2850,9 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "The fail functions' $* joins diagnostic messages. The names CLEAN_SESSION_STOP_PG_DSN, LEGION_TEST_PG_DSN and ENVOY_SESSION_STATES_PG_DSN are the variable names that require_loopback_env and require_loopback_dsn take, not their DSN values.",
+        why: "The fail functions' $* joins diagnostic messages. The names LEGION_TEST_PG_DSN and ENVOY_SESSION_STATES_PG_DSN are the variable names that require_loopback_env and require_loopback_dsn take, not their DSN values.",
         refused: [
-          'scripts/e2e/nats-callout-sessions.sh:236: "$*": a join by IFS\'s first character after a secret-named name (CLEAN_SESSION_STOP_PG_DSN LEGION_TEST_PG_DSN ENVOY_SESSION_STATES_PG_DSN), which may supply its `=`',
+          'scripts/e2e/nats-callout-sessions.sh:236: "$*": a join by IFS\'s first character after a secret-named name (LEGION_TEST_PG_DSN ENVOY_SESSION_STATES_PG_DSN), which may supply its `=`',
         ],
       },
       {

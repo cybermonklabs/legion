@@ -365,6 +365,14 @@ start_process() {
   record_start "$!" || started_at[$!]=gone
 }
 
+daemon_needs_serve() {
+  local program=$1 dir=$2
+  mkdir -p "$dir"
+  start_process daemon_needs "$program" -dir "$dir" "${@:3}"
+  await_start daemon_needs "$daemon_needs_pid" 60 "the services that a daemon needs" test -e "$dir/ready"
+  mapfile -t daemon_needs_environment <"$dir/environment"
+}
+
 start_event_bus() {
   local log=$evidence/logs/nats.log bus_address
   start_process nats "$1" -envoy-stream -p -1 -store_dir "$2"

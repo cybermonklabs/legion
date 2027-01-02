@@ -1845,10 +1845,14 @@ An earlier broker still lets a daemon at `-` read `legion-go-<project>-github`.
 An earlier daemon can open that consumer at its start, or read the info of `ENVOY_NOTIFICATIONS`.
 At `-`, a broker of `legion-envoy-v74.0.0` or later refuses it the consumer, and one whose scoped grant does not hold `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` refuses it the info too.
 A daemon that is refused either does not start, so upgrade the daemon before the broker.
-With `role_service: true`, the daemon starts only with `scoped_nats_intake: true` and its own service token, and its error names the setting that is missing: only a `daemon/-/-` entry lets it send to the role service.
-So to bring a daemon back to an earlier release, first take `role_service` out of its `legion.yaml`, then set its entry to `daemon/-/*`, then bring the daemon back.
+The daemon sends its messages to roles to the role service, and only a `daemon/-/-` entry lets it do so.
+So it starts only with `scoped_nats_intake: true` and its own service token, and its error names the setting that is missing.
+Under a `daemon/-/*` entry the role service never gets its question, so the daemon waits at its start and is not ready.
+An earlier release that reads `role_service` runs under either entry where its `legion.yaml` does not have that key.
+So to bring a daemon back to a release that does not know `scoped_nats_intake`, go through such a release: start it without `role_service`, set the entry to `daemon/-/*`, and then bring the daemon back.
 
-Where the daemon already runs on the hub, keep the broker entry at `*` while enabling `scoped_nats_intake` on the daemon release.
+Where the daemon already runs on the hub under an entry that is still `*`, do these steps on an earlier release that reads `role_service`, without that key, and only then take this one.
+Keep the broker entry at `*` while enabling `scoped_nats_intake` on the daemon release.
 Once it runs with the new calls, and the broker runs an Envoy release that lists each consumer of that daemon release, switch the broker entry to `-` and restart the daemon to replace its existing grants.
 A project whose daemon does not run on the hub needs none of the steps under an entry that is still `*`.
 Give the broker the entry `daemon/-/-` first, with the broker and the daemon at the releases above, and the broker on an Envoy release that lists each consumer of the daemon's release.

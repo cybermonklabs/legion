@@ -942,7 +942,6 @@ filegroup(
         "host-tools.sh",
         "loopback-dsn.py",
         "loopback-dsn.sh",
-        "nats-server.sh",
         "pane-rig.sh",
         "pane-stub.py",
         "port-file.sh",

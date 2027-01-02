@@ -129,7 +129,7 @@ func tmuxCheckEnviron(stateDir string, values map[string]string) []string {
 func bootEnviron(t testing.TB, cfg config.Config, o overrides) overrides {
 	t.Helper()
 	if cfg.DispatchURL != "" && len(cfg.NatsURLs) != 0 {
-		rolestandin.Through(t, cfg.NatsURLs[0], cfg.Project, rigListener(t, cfg))
+		rolestandin.Through(t, cfg.NatsURLs[0], cfg.Project, listenerOf(t, cfg))
 	}
 	if o.environ == nil && cfg.Runtime.Name == "tmux" {
 		o.environ = tmuxBootEnviron(cfg.StateDir)
@@ -147,7 +147,7 @@ func bootEnviron(t testing.TB, cfg config.Config, o overrides) overrides {
 	return o
 }
 
-func rigListener(t testing.TB, cfg config.Config) *notify.HTTPPublisher {
+func listenerOf(t testing.TB, cfg config.Config) *notify.HTTPPublisher {
 	t.Helper()
 	bearer := ""
 	if cfg.EnvoyTokenFile != "" {

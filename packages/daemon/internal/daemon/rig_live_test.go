@@ -506,7 +506,7 @@ func (r *rig) restartDaemon() (stopped, serving time.Time) {
 }
 
 func (r *rig) overrides() overrides {
-	rolestandin.ThroughBy(r.root, r.nats.admin, r.cfg.NatsURLs[0], r.cfg.Project, rigListener(r.root, r.cfg))
+	rolestandin.ThroughBy(r.root, r.nats.admin, r.cfg.NatsURLs[0], r.cfg.Project, listenerOf(r.root, r.cfg))
 	o := r.rt.daemonOverrides(r.rt)
 	build := o.runtime
 	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,

@@ -80,10 +80,6 @@ single_node_acceptance() {
   lines_run single-node-acceptance.sh 'teardown cleanup' single-node-acceptance.sh \
     single-node-acceptance.sh '^if \[ "$model_route" = key-file \]; then$' '^fi$'
 }
-clean_session_stop_tmux() {
-  lines_run none 'cleanup' clean-session-stop-tmux.sh \
-    clean-session-stop-tmux.sh '^host_bin=' '^  "LEGION_E2E_MODEL_KEY_FILE'
-}
 envoy_session_states() {
   lines_run none cleanup envoy-session-states.sh \
     envoy-session-states.sh '^if \[ -n "$needs_model" \]; then$' '^fi$'
@@ -169,12 +165,12 @@ ANSWER
   : >"$watch/given/refuse-unsigned"
 }
 
-for run in claude_backend_tmux multi_task_release single_node_acceptance clean_session_stop_tmux \
-  envoy_session_states nats_callout_sessions envoy_session_delivery approved_version_news operator_dispatch forward_count; do
+for run in claude_backend_tmux multi_task_release single_node_acceptance envoy_session_states \
+  nats_callout_sessions envoy_session_delivery approved_version_news operator_dispatch forward_count; do
   for code in 200 401; do count watched_run "$run" "$code" folder "$run"; done
 done
-for run in claude_backend_tmux multi_task_release single_node_acceptance clean_session_stop_tmux \
-  envoy_session_states nats_callout_sessions envoy_session_delivery multi_repo_state; do
+for run in claude_backend_tmux multi_task_release single_node_acceptance envoy_session_states \
+  nats_callout_sessions envoy_session_delivery multi_repo_state; do
   count watched_run "$run" TERM folder "$run"
 done
 count watched_run multi_repo_state 200 folder multi_repo_state

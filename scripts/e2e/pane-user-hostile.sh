@@ -212,7 +212,6 @@ the_run() {
   local manifest_offset contract_offset manifest_sha held longest
   local clones fixup_offset fixup_shown launched served_after served_by probe_offset probe_op
   local probed_claim killed
-  pane_rig_with_project=1
   pane_user_box_daemon pane-user-hostile pane-user-hostile "${PANE_USER_HOSTILE_EVIDENCE_DIR:-}" \
     "slow_command_timeout_seconds: $slow_command" "launch_failure_limit: $launch_failures"
   gate_shown=$(go_duration "$gate_bound")

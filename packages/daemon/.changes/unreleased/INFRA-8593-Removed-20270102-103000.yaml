@@ -1,0 +1,21 @@
+kind: Removed
+body: |-
+  The daemon always sends its messages to roles to Envoy's role service, and asks that service who holds a role.
+  The setting `role_service` no longer chooses this: `role_service: true` changes nothing, and the daemon refuses a file with `role_service: false`.
+  `legion stop`, `legion state` and `legion status` refuse such a file too, so remove the key before you update.
+
+  Before you update, make sure that the daemon has all of these, since it does not start without one of them, and names the one that is missing:
+
+  - `dispatch_url`.
+  - `scoped_nats_intake: true`.
+  - Its own NATS service token, by `nats_daemon_service_token_file` or `NATS_DAEMON_SERVICE_TOKEN_FILE`.
+    The daemon no longer starts with an nkey seed of its own (`nats_daemon_nkey_seed_file`, `NATS_DAEMON_NKEY_SEED`).
+
+  Also make sure that the daemon's entry in the broker's `BROKER_NATS_SERVICES` is `daemon/-/-`.
+  An entry `daemon/-/*` gives no right to the role service, and a daemon with such an entry waits and is not ready.
+
+  The daemon no longer sends a role message through the Envoy listener, and no longer ends the session of a role at the listener when the role stops.
+  The alert `role_send_overdue` is gone, since only the sends through the listener opened it.
+time: 2027-01-02T10:30:00Z
+custom:
+  Issue: INFRA-8593

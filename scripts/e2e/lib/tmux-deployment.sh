@@ -164,6 +164,7 @@ start_dispatch() {
 start_daemon() {
   local -a daemon=(env "${dispatch_broker_daemon_env[@]}" "$work/legion" start --config "$work/legion.yaml")
   keep_port daemon_keeper port_daemon
+  scratch_role_service
   write_legion_config
   if [ "$github_route" = proxy ]; then
     airlock_daemon_run "${role_issue:+$role_issue: }$deployment_label runs its Legion daemon as the implement App on $repo through the airlock proxy"

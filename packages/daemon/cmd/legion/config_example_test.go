@@ -8,9 +8,11 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
+	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -55,10 +57,11 @@ func stageShippedExample(t *testing.T, edit func(string) string) string {
 	dir := t.TempDir()
 	config := filepath.Join(dir, "legion.yaml")
 	for name, contents := range map[string]string{
-		config:           edit(string(example)),
-		"operator-token": "operator\n",
-		"dispatch-token": "dispatch\n",
-		"envoy-token":    "envoy\n",
+		config:               edit(string(example)),
+		"operator-token":     "operator\n",
+		"dispatch-token":     "dispatch\n",
+		"envoy-token":        "envoy\n",
+		"nats-service-token": testnkeys.ServiceToken("system:serviceaccount:legion:daemon", time.Now().Add(time.Hour)) + "\n",
 		"kubeconfig": `apiVersion: v1
 kind: Config
 clusters: [{name: example, cluster: {server: "https://192.0.2.20:6443"}}]

@@ -37,7 +37,7 @@ and the daemon in the driver's process, booted through `run` with `dispatch_url`
 Dispatch judges a session's claim by that session's record in the Envoy registry, which it reads from the listener by id, and refuses to judge one whose listener does not answer (`ClaimBlockedBy` and `FetchHolderLiveness` in `packages/envoy/internal/dispatch/api/issues/issuekit/issue_claim.go`).
 So the driver starts the Envoy listener `packages/envoy` builds on the same broker first (`startSessionsListener`, as [`approved-version-news.sh`](./approved-version-news.md#approved-version-newssh)'s part two starts it), and starts Dispatch with `ENVOY_URL` at it.
 A session comes up as a pane's plugins bring it up: registered with the daemon (`POST /legion/v1/claims/register`) under a session the step names, then with the listener (`POST /v1/interests/subscribe`, asking for its own consumer), which then reads it `live`.
-Its process ends with that registration: `DELETE /v1/sessions/<id>`, which a plugin sends at its stop and the daemon's clean stop sends for a role whose process it found gone, after which `GET /v1/registry/<id>?include=unresponsive`, the read Dispatch makes, answers 404, and Dispatch reads the session gone.
+Its process ends with that registration: `DELETE /v1/sessions/<id>`, which a plugin sends at its stop, after which `GET /v1/registry/<id>?include=unresponsive`, the read Dispatch makes, answers 404, and Dispatch reads the session gone.
 Each claim of a session is the real `dispatch` CLI (`bun packages/envoy-client/bin/dispatch.ts`) run as that session, as [`handoff-records.sh`](./handoff-records.md#handoff-recordssh) runs it;
 a person's claim and each move are Dispatch's own routes under the trusted identity header, the person `smoke`;
 the controller's `fresh_session` is `POST /legion/v1/claims/fresh-session` under a controller grant minted with the operator's bearer.
@@ -51,7 +51,7 @@ Each step runs as a subtest of its own, so a step that fails ends there, printin
 
 What the proof stands in for lies outside the release:
 GitHub is one REST stand-in (`blockersGitHub`), the Apps' tokens are placeholders, and the package's fake runtime launches every claim, so no agent runs.
-The daemon's own Envoy address is the rig's default, not the run's listener, so its notices and clean stops are no part of what Dispatch reads here.
+The daemon's own Envoy address is the rig's default, not the run's listener, so its notices are no part of what Dispatch reads here.
 
 `--base-commit <rev>` runs the negative control.
 Use a checkout that contains that commit.

@@ -4,7 +4,7 @@
 #
 # Every value but bind is a placeholder; replace each with yours. bind: 0.0.0.0 is real: a daemon
 # whose own pod restarts onto a new IP binds every interface (below). As written, the file passes
-# `legion config check` once the three token files and the kubeconfig it names exist and
+# `legion config check` once the four token files and the kubeconfig it names exist and
 # LEGION_POSTGRES_DSN (or postgres_dsn below) names a Postgres.
 # Every example.com host is a documentation domain (RFC 2606) and legion-daemon-widgets.legion.svc
 # the Service name this example's convention gives (below); the App ids are made up; the image
@@ -69,6 +69,10 @@ dispatch_token_broker: true           # required beside dispatch_url: the daemon
 envoy_url: http://envoy.example.com:9020
 envoy_token_file: ./envoy-token
 nats_urls: [nats://nats.example.com:4222]
+scoped_nats_intake: true               # required: the daemon reads only its own project's messages
+nats_daemon_service_token_file: ./nats-service-token # required: the daemon's own NATS service token. The
+                                       # secrets broker's entry for this daemon must be daemon/-/-:
+                                       # the right to Envoy's role service comes with it
 # native_nats_urls: [wss://nats.example.com:443]  # optional: the servers an agent's session mail comes
 #                                      # from on the native path; the daemon itself never connects to
 #                                      # them. Where one set of servers carries both paths, name it in

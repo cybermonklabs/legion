@@ -62,7 +62,7 @@ func (r *busRig) boot(tune ...func(*overrides)) {
 		change(&o)
 	}
 	if r.serves != nil {
-		rolestandin.ThroughBy(r.t, r.serves, r.cfg.NatsURLs[0], r.cfg.Project, rigListener(r.t, r.cfg))
+		rolestandin.ThroughBy(r.t, r.serves, r.cfg.NatsURLs[0], r.cfg.Project, listenerOf(r.t, r.cfg))
 	}
 	r.d = startDaemonLogging(r.t, r.cfg, o, slog.New(slog.NewJSONHandler(r.logs, nil)))
 }

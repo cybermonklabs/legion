@@ -332,7 +332,7 @@ func bootOnHub(t *testing.T, cfg config.Config, hub *testnatscallout.Hub, token 
 	t.Helper()
 	cfg, admin, _ := scopedOn(t, cfg, hub)
 	cfg.NatsDaemonServiceTokenFile = tokenFile(t, token)
-	rolestandin.ThroughBy(t, admin, hub.URL(), cfg.Project, rigListener(t, cfg))
+	rolestandin.ThroughBy(t, admin, hub.URL(), cfg.Project, listenerOf(t, cfg))
 	return cfg
 }
 

@@ -38,12 +38,10 @@ func (s *server) stopRefusal(request string) string {
 // again where its task is owed. A claim which that read has started keeps running under the pause,
 // and the pause holds the start of each claim still marked until Resume.
 //
-// Without role_service, a row of the daemon's own messages to a role that a project release holds
-// waits unrun until the release finishes and spends no attempt, and nothing ends it while the
-// release holds it. From then, a row for a role the release stopped waits for that role's next
-// start, which the finish's read of the task roster or the daemon's next boot gives, until its
-// session holds the role again; the hour cannot end it while that start is coming, and then runs
-// from that session's ready.
+// A row of the daemon's own messages to a role that a project release holds waits unrun until the
+// release finishes and spends no attempt, and nothing ends it while the release holds it. From
+// then, a row for a role the release stopped waits for that role's next start, which the finish's
+// read of the task roster or the daemon's next boot gives.
 const ProjectReleaseHeldSentence = "the project release holds every start until it finishes"
 
 const projectReleased = "PROJECT_RELEASED"

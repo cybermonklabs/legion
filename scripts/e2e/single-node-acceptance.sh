@@ -372,6 +372,7 @@ teardown() {
   stop_pid "$dispatch_github_pid"
   stop_pid "$dispatch_identity_issuer_pid"
   stop_pid "$dispatch_broker_pid"
+  stop_pid "${daemon_needs_pid:-}"
   stop_pid "$daemon_keeper_pid"
 
 
@@ -694,6 +695,7 @@ write_legion_config() {
 
 start_daemon() {
   keep_port daemon_keeper port_daemon
+  scratch_role_service
   write_legion_config
   launch_daemon
   await_daemon_health

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"sync"
 	"testing"
@@ -55,14 +56,6 @@ func serveThrough(t testing.TB, url, project string, roles Roles, connection fun
 	if err != nil {
 		t.Fatal(err)
 	}
-	send, err := native.RoleSendSubject(native.RoleCallerDaemon, token, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	read, err := rolecaller.QuestionSubject(native.RoleCallerDaemon, token)
-	if err != nil {
-		t.Fatal(err)
-	}
 	key := servedKey(url, token)
 	served.Lock()
 	defer served.Unlock()
@@ -75,26 +68,56 @@ func serveThrough(t testing.TB, url, project string, roles Roles, connection fun
 		return
 	}
 	s := &through{roles: roles}
-	conn := connection()
-	for subject, answer := range map[string]func(Roles, *nats.Msg) *nats.Msg{send: throughSend, read: throughQuestion} {
-		subscription, err := conn.Subscribe(subject, func(msg *nats.Msg) {
-			go func() {
-				s.mu.Lock()
-				roles := s.roles
-				s.mu.Unlock()
-				_ = msg.RespondMsg(answer(roles, msg))
-			}()
-		})
-		if err != nil {
-			t.Fatalf("serve %s: %v", subject, err)
-		}
-		t.Cleanup(func() { _ = subscription.Unsubscribe() })
+	stop, err := Serve(connection(), project, s.now)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := conn.Flush(); err != nil {
-		t.Fatalf("serve the role service's subjects: %v", err)
-	}
+	t.Cleanup(stop)
 	served.by[key] = s
 	t.Cleanup(func() { forgetServed(key) })
+}
+
+func (s *through) now() Roles {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.roles
+}
+
+// Serve answers the daemon of project on conn until stop: what roles gives at each call decides about it.
+func Serve(conn *nats.Conn, project string, roles func() Roles) (stop func(), err error) {
+	token, err := listenerwire.LegionProjectToken(project)
+	if err != nil {
+		return nil, err
+	}
+	send, err := native.RoleSendSubject(native.RoleCallerDaemon, token, "")
+	if err != nil {
+		return nil, err
+	}
+	read, err := rolecaller.QuestionSubject(native.RoleCallerDaemon, token)
+	if err != nil {
+		return nil, err
+	}
+	var subscriptions []*nats.Subscription
+	stop = func() {
+		for _, subscription := range subscriptions {
+			_ = subscription.Unsubscribe()
+		}
+	}
+	for subject, answer := range map[string]func(Roles, *nats.Msg) *nats.Msg{send: throughSend, read: throughQuestion} {
+		subscription, err := conn.Subscribe(subject, func(msg *nats.Msg) {
+			go func() { _ = msg.RespondMsg(answer(roles(), msg)) }()
+		})
+		if err != nil {
+			stop()
+			return nil, fmt.Errorf("serve %s: %w", subject, err)
+		}
+		subscriptions = append(subscriptions, subscription)
+	}
+	if err := conn.Flush(); err != nil {
+		stop()
+		return nil, fmt.Errorf("serve the role service's subjects: %w", err)
+	}
+	return stop, nil
 }
 
 func keepServed(t testing.TB, url, token string) {

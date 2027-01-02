@@ -2208,10 +2208,6 @@ A refusal of the scrub names names alone and never a value.
 A pane reads the operator's own configuration home, so a few things a pane uses are the
 operator's to provision on the machine rather than Legion's to write.
 
-- A deployment with no `dispatch_url` tells a pane no Dispatch URL and no token, and the pane's
-  Envoy client reads the `envoy.json` of the profile and `XDG_CONFIG_HOME` it inherits, which are
-  the operator's own.
-
 - A daemon with no GitHub Apps writes a pane no gh bundle and tells it no gh variable, and the
   pane does not inherit the operator's own `GH_CONFIG_DIR`, which the runtime keeps out of every
   pane.
@@ -2428,7 +2424,7 @@ These are the steps of the boot that read such a directory, and none of them sto
   It reads nothing inside a clone, so an empty `.git` or a broken `.git/config` is a clone to it.
 
 - The boot's read of whether the host's Oh My Pi falls back to another model (`retry.modelFallback`, run as the pane user through `run` after supervision opens) runs under a deadline of its own, one minute, apart from the boot's budget.
-  The boot makes a fresh budget for the steps after it — recording the boot and starting supervision among them — once the read returns; where the read fails or reaches its bound, the boot logs one warning, reports the `model-fallback` capability unread, and goes on, so a pane that stops the read's helper or hangs the profile stops no boot even with no `dispatch_url`.
+  The boot makes a fresh budget for the steps after it — recording the boot and starting supervision among them — once the read returns; where the read fails or reaches its bound, the boot logs one warning, reports the `model-fallback` capability unread, and goes on, so a pane that stops the read's helper or hangs the profile stops no boot.
 
 Each of these steps that passes over or renames aside entries names the first ten of them with a line each, and counts the rest in one more line, whose `unnamed_entries` says how many: a pane that fills a directory with names adds no more lines than that to a boot's log, and the step still passes over or renames aside every one of them.
 The read for an earlier daemon's clone counts each of its two directories on its own, and the fix-up counts the clones it rewrote, with or without a pane user, apart from the entries it passed over.
@@ -2549,9 +2545,8 @@ The self-test's helper then waits for one reply from the daemon, and before the 
 A read that fails stops no boot, since a pane can make it fail by ending the helper first.
 A host that hides the pane user's processes from the daemon while `/proc/self/mountinfo` shows no `hidepid` option, such as one whose Linux security module refuses the read, makes it fail too.
 Where the self-test proves the setup, it then asks that user, through `legion pane-host can-read`, which of the daemon's own
-keys it can read — the `legion.yaml` that holds `postgres_dsn` or an inline `private_key`, each
-of the daemon's own NATS seed and service token files (`nats_daemon_nkey_seed_file` or
-`NATS_DAEMON_NKEY_SEED_FILE`, `nats_daemon_service_token_file` or
+keys it can read — the `legion.yaml` that holds `postgres_dsn` or an inline `private_key`, the
+daemon's own NATS service token file (`nats_daemon_service_token_file` or
 `NATS_DAEMON_SERVICE_TOKEN_FILE`; the pane seed is every pane's and no key of the daemon's),
 `operator_token_file`, either role's `github_apps.<role>.app_operations_token_file`, the machine
 identity token file the daemon trades at the secrets broker (`AGENT_SECRETS_MACHINE_TOKEN_FILE` in
