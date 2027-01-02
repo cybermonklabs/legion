@@ -459,6 +459,42 @@ func TestTheStateBesideTheConversation(t *testing.T) {
 	}
 }
 
+func TestTheDefaultChoiceSaysWhatItRuns(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ model, effort, want string }{
+		"described": {
+			model:  `{"value":"default","name":"Default (recommended)","description":"Sonnet 5.6"}`,
+			effort: `{"value":"default","name":"Default","description":"medium"}`,
+			want:   `["default",["default","opus"],{"default":"default (Sonnet 5.6)"},"default",["default","high"],{"default":"default (medium)"}]`,
+		},
+		"described with more after the name": {
+			model:  `{"value":"default","name":"Default (recommended)","description":"Opus 5.6 · For your toughest challenges"}`,
+			effort: `{"value":"default","name":"Default"}`,
+			want:   `["default",["default","opus"],{"default":"default (Opus 5.6)"},"default",["default","high"],null]`,
+		},
+		"not described": {
+			model:  `{"value":"default","name":"Default","description":null}`,
+			effort: `{"value":"default","name":"Default","description":"Default"}`,
+			want:   `["default",["default","opus"],null,"default",["default","high"],null]`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			l := startLauncher(t)
+			l.say(programSession, `{"sessionUpdate":"config_option_update","configOptions":[`+
+				`{"id":"mode","category":"mode","type":"select","currentValue":"default","options":[{"value":"default","name":"Default","description":"Standard mode"}]},`+
+				`{"id":"model","category":"model","type":"select","currentValue":"default","options":[`+c.model+`,{"value":"opus","name":"Opus 5.6","description":"Opus 5.6 · Most able"}]},`+
+				`{"id":"effort","category":"thought_level","type":"select","currentValue":"default","options":[`+c.effort+`,{"value":"high","name":"High"}]}]}`)
+			settings := newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).state["settings"]
+			thinking, _ := settings["thinking"].(map[string]any)
+			got, _ := json.Marshal([]any{settings["model"], settings["models"], settings["modelLabels"], thinking["level"], thinking["levels"], thinking["labels"]})
+			if string(got) != c.want {
+				t.Errorf("model, models, their labels, level, levels, their labels = %s, want %s", got, c.want)
+			}
+		})
+	}
+}
+
 func TestAViewThatDoesNotReadAllLinesStillHasTheState(t *testing.T) {
 	t.Parallel()
 	l := startLauncher(t)
