@@ -23,8 +23,8 @@ func TestYattrToMarkNameDropsARecordMarksDigest(t *testing.T) {
 		{name: "\xff--abcdefgh", want: "\xff"},
 		{name: "", want: ""},
 	} {
-		if got := yattrToMarkName(test.name); got != test.want {
-			t.Errorf("yattrToMarkName(%q) = %q, want %q", test.name, got, test.want)
+		if got := MarkTypeOf(test.name); got != test.want {
+			t.Errorf("MarkTypeOf(%q) = %q, want %q", test.name, got, test.want)
 		}
 		if oracle := yattrMarkSuffixOracle.ReplaceAllString(test.name, "$1"); oracle != test.want {
 			t.Errorf("the pattern reads %q as %q, the table wants %q", test.name, oracle, test.want)
@@ -37,8 +37,8 @@ func FuzzYattrToMarkName(f *testing.F) {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, name string) {
-		if got, want := yattrToMarkName(name), yattrMarkSuffixOracle.ReplaceAllString(name, "$1"); got != want {
-			t.Fatalf("yattrToMarkName(%q) = %q, the pattern reads %q", name, got, want)
+		if got, want := MarkTypeOf(name), yattrMarkSuffixOracle.ReplaceAllString(name, "$1"); got != want {
+			t.Fatalf("MarkTypeOf(%q) = %q, the pattern reads %q", name, got, want)
 		}
 	})
 }

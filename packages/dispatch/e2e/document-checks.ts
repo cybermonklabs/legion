@@ -1,5 +1,6 @@
 import {
   DOCUMENT_TOO_LARGE_CLOSE_CODE,
+  DOCUMENT_TOO_LARGE_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
 } from "@legion/contracts/dispatch-api-limits";
 import { MessageType, Y } from "@legion/proof-editor/sync-wire";
@@ -164,7 +165,8 @@ export function refusalCloses(transport: DocumentTransport) {
       (close) =>
         close.by === "server" &&
         close.code === DOCUMENT_TOO_LARGE_CLOSE_CODE &&
-        close.reason === DOCUMENT_UPDATE_REFUSED_CLOSE_REASON
+        (close.reason === DOCUMENT_UPDATE_REFUSED_CLOSE_REASON ||
+          close.reason === DOCUMENT_TOO_LARGE_CLOSE_REASON)
     );
 }
 

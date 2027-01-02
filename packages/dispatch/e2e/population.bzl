@@ -56,6 +56,7 @@ _LANE_PROJECTS = {
 
 _RUNNER_PROJECTS = {
     "e2e/cross-build-run.sh": ["chromium"],
+    "e2e/edit-size-previous-run.sh": ["chromium"],
     "e2e/going-card-ci.sh": ["chromium"],
     "e2e/multiprocess-run.sh": ["chromium"],
     "e2e/multiprocess-witness-run.sh": ["chromium"],

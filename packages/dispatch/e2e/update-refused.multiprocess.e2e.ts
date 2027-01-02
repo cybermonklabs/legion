@@ -34,6 +34,7 @@ import {
   type DocumentTransport,
   documentEditor,
   editorMemory,
+  insertRefusedList,
   lastFrameIndex,
   memoryHolds,
   typeAtEnd,
@@ -818,40 +819,7 @@ test("a second tab restores the first tab's stored refused row, sends it once, s
         (clocks) => clocks.client === client && clocks.to > from
       )
     );
-    const to = await documentEditor(first.page).evaluate((dom, text) => {
-      const handle = window.__dispatchEditorHandles?.get(dom);
-      const state = handle?.view.state as unknown as
-        | Record<string, { doc: Y.Doc; type: Y.XmlFragment } | undefined>
-        | undefined;
-      const sync = state?.["y-sync$"];
-      if (sync === undefined) throw new Error("no editor document");
-      const requirement = sync.type
-        .toArray()
-        .find((node) => (node as Y.XmlElement).nodeName === "requirement") as
-        | Y.XmlElement
-        | undefined;
-      const paragraph = requirement?.get(0) as Y.XmlElement | undefined;
-      const words = paragraph?.get(0) as Y.XmlText | undefined;
-      if (requirement === undefined || paragraph === undefined || words === undefined) {
-        throw new Error("the document holds no requirement paragraph");
-      }
-      const Element = paragraph.constructor as new (name: string) => Y.XmlElement;
-      const Text = words.constructor as new () => Y.XmlText;
-      sync.doc.transact(() => {
-        const list = new Element("bullet_list");
-        requirement.insert(requirement.length, [list]);
-        const item = new Element("list_item");
-        list.insert(0, [item]);
-        const line = new Element("paragraph");
-        item.insert(0, [line]);
-        const listed = new Text();
-        line.insert(0, [listed]);
-        listed.insert(0, text);
-      });
-      const structs = sync.doc.store.clients.get(sync.doc.clientID) ?? [];
-      const last = structs.at(-1);
-      return last === undefined ? 0 : last.id.clock + last.length;
-    }, WORDS.listed);
+    const to = await insertRefusedList(first.page, "requirement", WORDS.listed);
     const range = { client, from, to };
     await expect
       .poll(

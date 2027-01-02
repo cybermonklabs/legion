@@ -172,6 +172,7 @@ export function ArtifactDocument({
         closeComparison={closeComparison}
         factsInHeader={factsInHeader}
         firstTextTiming={firstTextTiming}
+        hasConnectionDot={onToolbarChange !== undefined}
         onEditorHandle={onEditorHandle}
         onFirstText={onFirstText}
         highlight={highlight}

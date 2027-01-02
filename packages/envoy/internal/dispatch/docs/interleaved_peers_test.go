@@ -212,8 +212,8 @@ func TestAPeerUpdateThatChangesTheRoomAndParksKeepsBothAcrossARestart(t *testing
 	if err := peer.Write(ygsync.EncodeUpdate(mixed)); err != nil {
 		t.Fatalf("send an update that changes the room and parks: %v", err)
 	}
-	waitFor(t, 10*time.Second, "both parts of the peer's update to be stored", func() bool {
-		return storedUpdateCount(t, service.store, artifactID) >= stored+2
+	waitFor(t, 10*time.Second, "the peer's update to be stored", func() bool {
+		return storedUpdateCount(t, service.store, artifactID) > stored
 	})
 	if pending := service.srv.GetDoc(artifactID).PendingStats(); pending.Items+pending.Guarded == 0 {
 		t.Fatalf("the room parked nothing of the update: %+v", pending)

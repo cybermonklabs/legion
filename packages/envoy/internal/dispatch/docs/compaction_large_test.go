@@ -34,7 +34,7 @@ func TestACompactionBesideALargeWaitingPartLeavesTheDocumentAsItIs(t *testing.T)
 	room := createDocument(t, database, "Earlier.")
 	p, f := NewPgVersioned(database), makeGuardedHistory(t, false)
 	appendUpdates(t, p, room, f.base, f.predecessor)
-	if _, _, err := p.AppendGuardedUpdate(ctx, room, lettersBehindAMissingOne(73, maxUpdateItems-1)); err != nil {
+	if _, _, err := p.AppendGuardedUpdate(ctx, room, lettersBehindAMissingOne(73, maxUpdateItems-1), nil); err != nil {
 		t.Fatalf("store the part that waits: %v", err)
 	}
 	stored := storedRows(t, database, room)
@@ -53,7 +53,7 @@ func TestACompactionBesideALargeWaitingPartLeavesTheDocumentAsItIs(t *testing.T)
 	if err != nil {
 		t.Fatalf("read the document after the compaction: %v", err)
 	}
-	if !bytes.Equal(after.Update, before.Update) || !bytes.Equal(after.guarded, before.guarded) {
+	if !bytes.Equal(after.Update, before.Update) || !bytes.Equal(after.guarded.update, before.guarded.update) {
 		t.Error("the compaction changed the document or the part that waits")
 	}
 }
