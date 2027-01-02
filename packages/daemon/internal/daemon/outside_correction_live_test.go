@@ -12,6 +12,8 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -57,6 +59,11 @@ func testIndependentSignedOutsideCorrection(t *testing.T, producerOnly bool) {
 	defer retirementGate.release()
 	defer releaseGate.release()
 	listener := f.deliveryListener()
+	dispatchLog := filepath.Join(composedEvidence(t), f.name+"-dispatch.log")
+	testwait.WithinPolling(t, 45*time.Second, testwait.Poll, "Dispatch's CI record watch to attach before any pull request opens", func() bool {
+		body, err := os.ReadFile(dispatchLog)
+		return err == nil && bytes.Contains(body, []byte("dispatch delivery: the CI record watch attached"))
+	})
 	f.home.boot()
 	f.other.boot()
 	outside643Stage("two_daemons_booted")
