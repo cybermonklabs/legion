@@ -5,7 +5,8 @@ body: |-
   address. `issue=` lists an issue's nodes of one `kind` (`constraint`, `decision`, `risk`,
   `finding` or `lens`), or with `state=proposed` the ones that wait to be settled. `on=` lists the
   lenses on a node, and `person=` the nodes of a person. A request that names none of the four, or
-  two of them, is `400 INVALID_INPUT`. `include=made_by` adds who wrote each node, whole.
+  two of them, is `400 INVALID_INPUT`. An address in `on=` that names no node is
+  `404 NODE_NOT_FOUND`. `include=made_by` adds who wrote each node, whole.
   An agent may now ask with `ref=`, `issue=` and `on=`, and a member who sees only some projects
   with `issue=`. With `person=`, the next page has an address in `next`. A finding has the kind
   `finding` in place of `lens_block`, and `limit` and `offset` come back only to a request that

@@ -82,15 +82,16 @@ func ExcerptedNodes(ctx context.Context, q store.Queryer, who model.Actor, targe
 // Piece is that Name starts inside the target's text rather than at its start, so a U+FEFF it
 // starts with is its first character and no byte order mark.
 //
-// Line is the first line of that text (Title), and LinePiece is for it what Piece is for Name.
+// Title is the first line of that text (Title), and TitlePiece is for it what Piece is for Name. A node
+// that has a name in place of a text, such as an issue, is titled by all of it, within the same bound.
 //
 // Node is the target's whole graph node, as Nodes answers it, and the zero value on a Gone entry.
 type TargetName struct {
 	Node         model.GraphNode
 	Name         string
 	Piece        bool
-	Line         string
-	LinePiece    bool
+	Title        string
+	TitlePiece   bool
 	Gone         bool
 	EditedAt     *time.Time
 	DeletedAt    *time.Time
@@ -149,14 +150,16 @@ func targetNames(ctx context.Context, q store.Queryer, who model.Actor, scopes n
 	}
 	names := make(map[Target]TargetName, len(nodes))
 	for key, node := range nodes {
+		if node.direct {
+			continue
+		}
 		name := TargetName{
 			Name: node.name(origins), EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
 			AskPart: node.askPart, DocumentName: node.documentName, Status: node.status, Piece: node.piece,
 			Node: node.GraphNode,
 		}
-		name.Line, name.LinePiece = Title(node.text, origins)
-		name.LinePiece = name.LinePiece || node.piece
-		if itemTarget(key[0]) && len(node.MadeBy) > 0 {
+		name.Title, name.TitlePiece = node.title(origins)
+		if kind, _ := MovedPostTarget(key[0], key[1]); itemTarget(kind) && len(node.MadeBy) > 0 {
 			name.Author = &node.MadeBy[0]
 		}
 		names[Target{Kind: key[0], ID: key[1]}] = name
@@ -226,9 +229,6 @@ func resolveTargetsWith(ctx context.Context, q store.Queryer, who model.Actor, b
 	return resolveNodes(ctx, q, who, byRefKey, scopes, rows)
 }
 
-// itemTarget reports whether kind, the kind a target is stored under (TargetOf), is an item's,
-// an ask's, a comment's or a message's (itemKinds), or that of a block of one
-// (ItemKind.BlockKind): the targets a TargetName names the Author of.
 func itemTarget(kind string) bool {
 	return slices.ContainsFunc(itemKinds, func(item ItemKind) bool {
 		return kind == string(item) || kind == item.BlockKind()

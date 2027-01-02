@@ -1,6 +1,10 @@
+import { createHash } from "node:crypto";
 import type { Actor, ArtifactWithTrees } from "@legion/contracts";
+import type { NodeDecision } from "@legion/contracts/dispatch-api-v2";
+import { hasContainerDirective } from "@legion/proof-editor/markdown-directives";
 import type { NodePage } from "../../../web/src/api/node-list";
 import type { Result } from "../../../web/src/api/paths";
+import { compareTimestamps } from "../../../web/src/lib/timestamps";
 import {
   answers,
   type Endpoint,
@@ -12,7 +16,9 @@ import {
   UnmodelledQuery,
   UnmodelledRequest,
 } from "../endpoint";
+import { stateOf } from "../issue-state";
 import { type Issue, issuesOf, type World } from "../world";
+import { issueAskRow } from "./threads";
 
 type DocumentRead = Result<"/api/v1/me/documents/{id}/read", "get">;
 
@@ -54,6 +60,81 @@ function issueOf(world: World, key: string | undefined): Issue {
   const issue = issuesOf(world).find((held) => held.key === key);
   if (issue === undefined) throw new UnmodelledRequest("issue absent from the fixture");
   return issue;
+}
+
+function issueQuestionNodes(world: World, issue: Issue): NodePage {
+  const threads = world.threads.filter((thread) => thread.issue.key === issue.key);
+  const text = issue.spec?.text ?? "";
+  if (
+    threads.length === 0 ||
+    stateOf(world, issue).conversationNodes ||
+    hasContainerDirective(text, "ask") ||
+    hasContainerDirective(text, "decision")
+  ) {
+    throw new UnmodelledRequest("the fixture does not model full Decisions for this issue");
+  }
+
+  const items = threads
+    .map((thread) => issueAskRow(thread, world))
+    .sort(
+      (left, right) =>
+        compareTimestamps(right.created_at, left.created_at) || right.id.localeCompare(left.id)
+    )
+    .map((question): NodePage["items"][number] => {
+      if (question.question.includes("\n")) {
+        throw new UnmodelledRequest("the fixture does not model the title of a longer question");
+      }
+      const { answer, author } = question;
+      return {
+        address: `dispatch://${issue.key}/ask/${question.id}`,
+        author: { id: author.id, kind: author.kind === "user" ? "person" : "session" },
+        created_at: question.created_at,
+        decision: {
+          answer: answer?.text ?? null,
+          answer_state: question.state as NodeDecision["answer_state"],
+          answered_at: answer?.at ?? null,
+          answered_by: answer?.user ?? null,
+          changed_at: null,
+          changed_version: 0,
+          decided_by: answer ? { id: answer.user, kind: "person" } : null,
+          declined: false,
+          declined_note: null,
+          from_ask: [],
+          kept: null,
+          kept_by: null,
+          kept_text_sum: null,
+          kind: "person",
+          multiple: question.multiple,
+          options: question.options,
+          question: question.question,
+          readings: [],
+          replaced: false,
+          resolution: question.resolution ?? null,
+          selected: answer?.selected ?? null,
+          ...(answer?.selected_trees === undefined
+            ? {}
+            : { selected_trees: answer.selected_trees }),
+          shaped: [],
+          text: question.question,
+          text_sha256: createHash("sha256").update(question.question).digest("hex"),
+          ...(question.question_tree === undefined ? {} : { text_tree: question.question_tree }),
+          uncertainty: null,
+          uncertainty_reason: null,
+          urgency: question.urgency as NodeDecision["urgency"],
+          waiting_review: false,
+        },
+        document: null,
+        href: `/issues/${issue.key}/asks/${question.id}`,
+        id: question.id,
+        issue_key: issue.key,
+        kind: "ask",
+        state: "live",
+        title: question.question,
+        ...(question.question_tree === undefined ? {} : { title_tree: question.question_tree }),
+        visibility: "project",
+      };
+    });
+  return { items, next: null, total: items.length };
 }
 
 export function issueTabReads(
@@ -191,11 +272,19 @@ export function issueTabReads(
 
   const nodes: Endpoint = {
     answer: (world, ask) => {
-      if (singleQuery(ask, "kind") !== "decision" || singleQuery(ask, "view") !== "spec-marks") {
-        throw new UnmodelledQuery("expected kind=decision and view=spec-marks");
+      const view = ask.query.getAll("view");
+      if (singleQuery(ask, "kind") !== "decision") {
+        throw new UnmodelledQuery("expected kind=decision");
       }
-      issueOf(world, singleQuery(ask, "issue"));
-      return answers({ items: [], next: null, total: 0 } satisfies NodePage);
+      if (view.length > 1 || (view.length === 1 && view[0] !== "spec-marks")) {
+        return refusal("INVALID_QUERY", "view must be given once, as spec-marks", 400);
+      }
+      const issue = issueOf(world, singleQuery(ask, "issue"));
+      return answers(
+        view.length === 0
+          ? issueQuestionNodes(world, issue)
+          : ({ items: [], next: null, total: 0 } satisfies NodePage)
+      );
     },
     method: "GET",
     path: "/api/v2/nodes",

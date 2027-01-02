@@ -139,7 +139,7 @@ export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boole
         asksForCitedNodes(sent) || `${sent.pathname}${sent.search}` === decisionsRead(seed.key)
       );
   }
-  const own = /^\/api\/v1\/(?:comments|issues\/[^/]+\/messages)\/([^/]+)$/.exec(sent.pathname);
+  const own = /^\/api\/v1\/comments\/([^/]+)$/.exec(sent.pathname);
   return own !== null && threads.includes(own[1] ?? "");
 }
 

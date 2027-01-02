@@ -27,7 +27,8 @@ import (
 // of it; each is "" on every other node. An issue's carries its status too, as its issues.status
 // column stores it. Only loadIssueNodes reads a status, so every other node's is "". uncutBlock says
 // that a block's text is the whole of what the reader may read of it, not its stored excerpt
-// (visibleBlockTextSQL). A document's
+// (visibleBlockTextSQL). named says that text is the node's name, as an issue's title is, and not words
+// of its own, which alone have a first line to title it by (title). A document's
 // block carries textSum, the text_sha256 its row holds beside its stored excerpt (loadBlockNodes),
 // and every other node's is "".
 type resolvedNode struct {
@@ -39,8 +40,10 @@ type resolvedNode struct {
 	askPart      string
 	documentName string
 	status       string
+	direct       bool
 	piece        bool
 	uncutBlock   bool
+	named        bool
 }
 
 // name is the words shown for the node in place of its text: its own text's first excerptRunes
@@ -115,7 +118,7 @@ func queueNodes(ctx context.Context, who model.Actor, byRefKey bool, scopes node
 		byKind[row.otherKind] = append(byKind[row.otherKind], row.otherID)
 	}
 	nodes := make(map[[2]string]resolvedNode, len(seen))
-	read := &nodeRead{who: who, scopes: scopes, results: allowsResultNodes(ctx)}
+	read := &nodeRead{who: who, scopes: scopes, results: allowsResultNodes(ctx), successorOf: confirmedSuccessorsOf(ctx)}
 	for _, kind := range slices.Sorted(maps.Keys(byKind)) {
 		load := registry[kind].load
 		if load == nil {
@@ -136,10 +139,11 @@ func queueNodes(ctx context.Context, who model.Actor, byRefKey bool, scopes node
 }
 
 type nodeRead struct {
-	who     model.Actor
-	scopes  nodeScopes
-	results bool
-	loads   []*nodeLoad
+	who         model.Actor
+	scopes      nodeScopes
+	results     bool
+	successorOf []string
+	loads       []*nodeLoad
 }
 
 type nodeLoad struct {
@@ -151,7 +155,7 @@ type nodeLoad struct {
 	identity  rowIdentity
 }
 
-type rowIdentity struct{ columns, node string }
+type rowIdentity struct{ columns, node, direct string }
 
 func rowIs(kind, columns string) rowIdentity {
 	return rowIdentity{columns: columns, node: `node_id, '` + kind + `', node_id, coalesce(node_project, '')`}
