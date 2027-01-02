@@ -31,23 +31,43 @@ import (
 
 var bothWays = []rolelease.Side{rolelease.SideService, rolelease.SideListener}
 
+type movedGroup struct {
+	key    string
+	cutoff contracts.CutoffGroup
+}
+
+var (
+	smallGroup    = movedGroup{bus.RoleGroupSmall, contracts.CutoffSmall}
+	allOtherRoles = movedGroup{bus.RoleGroupRest, contracts.CutoffRest}
+)
+
 func TestAGroupMovesAndComesBack(t *testing.T) {
 	t.Parallel()
-	b := startMoveBench(t)
+	for name, group := range map[string]movedGroup{"the small group": smallGroup, "all other roles": allOtherRoles} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			movesAndComesBack(t, group)
+		})
+	}
+}
+
+func movesAndComesBack(t *testing.T, group movedGroup) {
+	t.Helper()
+	b := startMoveBench(t, group)
 	hidden := b.p.newAgentAs(t, "ses_hidden", privateWorkerAccount, launcherAccount)
-	hidden.takesRole(t, b.p.role(privateProject))
+	hidden.takesRole(t, b.hidden)
 	heard := b.holderAsHeard(t, hidden.role)
 	require.Equal(t, hidden.identity, heard[b.p.private.identity])
 	require.NotEqual(t, hidden.identity, heard[b.p.open.identity])
 	starts := b.p.newAgent(t, "ses_starts")
-	starts.takesRole(t, b.p.role(openProject))
+	starts.takesRole(t, b.starts)
 	person := b.p.personOf(t, starts.session)
 
 	for _, goal := range bothWays {
 		b.goesOn(t)
 		b.there.leaves(t)
 		b.helper.awaitNothingUnconfirmed(t)
-		b.traffic.goesOn(t, b.here)
+		b.traffic.goesOn(t, b.remain...)
 		if goal == rolelease.SideListener {
 			b.leavesACopyThatWasRead(t)
 		}
@@ -58,6 +78,10 @@ func TestAGroupMovesAndComesBack(t *testing.T) {
 			held := b.leaseOf(t, starts.role)
 			require.NotNil(t, held.Holder)
 			require.Equal(t, person, held.Holder.Principal, "the person that the lease of %s names after the move", starts.identity)
+			for _, a := range b.remain[1:] {
+				_, moved := b.p.record(t, bus.RoleLeasesBucket, b.helper.role(t, a.role).Key())
+				require.False(t, moved, "%s has a lease, and its group stayed with the listeners", a.role)
+			}
 		}
 		starts = b.startsAgain(t, starts, "ses_starts_at_"+string(goal))
 	}
@@ -86,7 +110,7 @@ func killsAMover(t *testing.T, goal rolelease.Side) {
 			for name, late := range map[string]bool{"its last writes are done": false, "its last writes arrive late": true} {
 				t.Run(name, func(t *testing.T) {
 					t.Parallel()
-					b := startMoveBench(t)
+					b := startMoveBench(t, allOtherRoles)
 					b.goesOn(t)
 					if goal == rolelease.SideListener {
 						b.finishes(t, b.newMover(t, rolelease.SideService))
@@ -105,27 +129,38 @@ func killsAMover(t *testing.T, goal rolelease.Side) {
 
 type moveBench struct {
 	p, second   *programs
+	group       movedGroup
 	here, there *agent
-	free        string
-	traffic     *traffic
-	listeners   *bus.Client
-	stores      *nats.Conn
-	helper      *groupMover
-	away        []*agent
-	open        bool
+	remain      []*agent
+
+	free, hidden, starts, read string
+
+	traffic   *traffic
+	listeners *bus.Client
+	stores    *nats.Conn
+	helper    *groupMover
+	away      []*agent
+	open      bool
 }
 
 type tokenText string
 
 func (s tokenText) Read() (string, error) { return string(s), nil }
 
-func startMoveBench(t *testing.T) *moveBench {
+func startMoveBench(t *testing.T, group movedGroup) *moveBench {
 	t.Helper()
-	p := startPrograms(t)
-	b := &moveBench{p: p, second: p.startSecondListener(t)}
-	b.here, b.there, b.free = p.newAgent(t, "ses_here"), b.second.newAgent(t, "ses_there"), p.role(openProject)
-	b.here.takesRole(t, p.role(openProject))
-	b.there.takesRole(t, p.role(openProject))
+	p := startHub(t, roles.GroupListener)
+	b := &moveBench{p: p, group: group, free: p.role(openProject), hidden: p.role(privateProject), starts: p.role(openProject), read: p.role(openProject)}
+	here, there := p.role(openProject), p.role(openProject)
+	if group == smallGroup {
+		p.namesSmallGroup(t, here, there, b.free, b.hidden, b.starts, b.read)
+	}
+	p.startAll(t)
+	b.second = p.startSecondListener(t)
+	b.here, b.there = p.newAgent(t, "ses_here"), b.second.newAgent(t, "ses_there")
+	b.here.takesRole(t, here)
+	b.there.takesRole(t, there)
+	b.remain = []*agent{b.here}
 	b.traffic = newTraffic(t)
 	for _, role := range []string{b.here.role, b.there.role, b.free} {
 		b.traffic.sends(t, p, role)
@@ -133,7 +168,14 @@ func startMoveBench(t *testing.T) *moveBench {
 	}
 	b.traffic.watches(t, b.here, p, b.second)
 	b.traffic.watches(t, b.there, p, b.second)
-	agents := []*agent{b.here, b.there}
+	if group == smallGroup {
+		stays := p.newAgent(t, "ses_stays")
+		stays.takesRole(t, p.role(openProject))
+		b.traffic.sends(t, p, stays.role)
+		b.traffic.sends(t, b.second, stays.role)
+		b.traffic.watches(t, stays, p, b.second)
+		b.remain = append(b.remain, stays)
+	}
 	login, _ := natscred.RoleMove(tokenText(p.mint(t, roleMoveAccount, hubAudience, "")))
 	listeners, err := bus.Connect([]string{p.hub}, bus.WithCredential(login, nil), bus.WithInboxPrefix(natsgrant.RoleMoveInbox))
 	require.NoError(t, err)
@@ -143,14 +185,28 @@ func startMoveBench(t *testing.T) *moveBench {
 	t.Cleanup(stores.Close)
 	b.listeners, b.stores = listeners, stores
 	b.helper = &groupMover{
-		p: p, listeners: []*programs{p, b.second}, agents: agents, roles: []string{b.here.role, b.there.role, b.free}, inFlight: b.traffic.open.Load,
+		p: p, group: group.key, listeners: []*programs{p, b.second}, agents: append([]*agent{b.there}, b.remain...), roles: []string{b.here.role, b.there.role, b.free}, inFlight: b.traffic.open.Load,
 	}
 	return b
 }
 
 func (b *moveBench) goesOn(t *testing.T) {
 	t.Helper()
-	b.traffic.goesOn(t, b.here, b.there)
+	b.traffic.goesOn(t, b.helper.agents...)
+}
+
+func (p *programs) namesSmallGroup(t *testing.T, names ...string) {
+	t.Helper()
+	small := p.group(t, bus.RoleGroupSmall)
+	small.Side, small.Roles, small.Number = roles.GroupListener, nil, small.Number+1
+	for _, name := range names {
+		claim, err := contracts.RoleClaimOf(name)
+		require.NoError(t, err)
+		small.Roles = append(small.Roles, claim.Key)
+	}
+	for _, bucket := range groupStores {
+		rolestoretest.PutGroup(t, p.admin, bucket, bus.RoleGroupSmall, small)
+	}
 }
 
 func (b *moveBench) holderAsHeard(t *testing.T, role string) map[string]string {
@@ -209,7 +265,7 @@ func (b *moveBench) requireNothingLost(t *testing.T) {
 	late := b.second.newAgent(t, "ses_late")
 	late.takesRole(t, b.free)
 	b.helper.agents = append(b.helper.agents, late)
-	b.helper.note = b.p.group(t, bus.RoleGroupRest)
+	b.helper.note = b.p.group(t, b.group.key)
 	b.traffic.requireEachOnce(t, b.helper)
 	b.requireNoSenderTold(t)
 	require.Zero(t, b.traffic.again.Load(), "the calls that were refused because of a move")
@@ -217,10 +273,9 @@ func (b *moveBench) requireNothingLost(t *testing.T) {
 
 func (b *moveBench) leavesACopyThatWasRead(t *testing.T) {
 	t.Helper()
-	name := b.p.role(openProject)
-	status, body, _ := b.traffic.call(func() (int, []byte) { return b.p.publish(t, b.p.open, messageOf(b.p.open)(t, name)) })
+	status, body, _ := b.traffic.call(func() (int, []byte) { return b.p.publish(t, b.p.open, messageOf(b.p.open)(t, b.read)) })
 	require.Contains(t, []int{http.StatusOK, http.StatusAccepted}, status, "%s", body)
-	role := b.helper.role(t, name)
+	role := b.helper.role(t, b.read)
 	stream := topology.RoleMailStreamOf(role.Project, role.Name)
 	mailbox := stream.Prefix() + role.Project + "." + role.Name + "."
 	copies := b.p.read(t, stream.Name(), mailbox+"*", 1, func(_ *nats.Msg, _, behind uint64) bool { return behind == 0 })
@@ -251,7 +306,7 @@ func (b *moveBench) requireNoSenderTold(t *testing.T) {
 func (b *moveBench) newMover(t *testing.T, goal rolelease.Side) *rolemove.Mover {
 	t.Helper()
 	ctx, options := testwait.Context(t), rolemove.SideOptions{
-		Group: contracts.CutoffRest, Dispatch: dispatchIdentity, Now: time.Now,
+		Group: b.group.cutoff, Dispatch: dispatchIdentity, Now: time.Now,
 		Public: func(project string) rolelease.Answer {
 			if project == privateProject {
 				return rolelease.No
@@ -267,7 +322,7 @@ func (b *moveBench) newMover(t *testing.T, goal rolelease.Side) *rolemove.Mover 
 	require.NoError(t, err)
 	return &rolemove.Mover{
 		Notes: notes, Listener: listeners, Service: service,
-		State: rolemove.State{Group: bus.RoleGroupRest, Goal: goal, Key: bytes.Repeat([]byte{7}, 32)},
+		State: rolemove.State{Group: b.group.key, Goal: goal, Key: bytes.Repeat([]byte{7}, 32)},
 	}
 }
 

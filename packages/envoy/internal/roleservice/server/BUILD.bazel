@@ -26,20 +26,23 @@ SHIFT_CASES = [
 ]
 
 # keep
-MOVE_KILLS = {
-    "server_group_move_back_killed": "TestAMoveBackIsKilledAtEachStep",
-    "server_group_move_killed": "TestAMoveIsKilledAtEachStep",
+MOVE_CASES = {
+    "TestAGroupMovesAndComesBack": {
+        "server_group_move_others_test": "all_other_roles",
+        "server_group_move_small_test": "the_small_group",
+    },
+    "TestAMoveBackIsKilledAtEachStep": {
+        "server_group_move_back_killed_early_test": "before_the_last_copy",
+        "server_group_move_back_killed_late_test": "from_the_last_copy_on",
+    },
+    "TestAMoveIsKilledAtEachStep": {
+        "server_group_move_killed_early_test": "before_the_last_copy",
+        "server_group_move_killed_late_test": "from_the_last_copy_on",
+    },
 }
 
 # keep
-MOVE_KILL_PARTS = [
-    "before_the_last_copy",
-    "from_the_last_copy_on",
-]
-
-# keep
 SIDES_CASES = {
-    "server_group_move_steps_test": "TestAGroupMovesAndComesBack",
     "server_group_moves_test": "TestEachRoleMessageReachesItsHolderOnceWhileItsGroupMovesThereAndBack",
     "server_group_moves_without_a_listener_test": "TestAListenerThatComesBackAfterTheMoveReadsBeforeItSendsAgain",
     "server_listener_signs_in_again_test": "TestASendIsStoredOnceWhenTheListenerSignsInAgain",
@@ -113,7 +116,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(PLAIN_CASES + SHIFT_CASES + [test for tests in LOST_CASES.values() for test in tests] + SIDES_CASES.values() + MOVE_KILLS.values()),
+        anchored(PLAIN_CASES + SHIFT_CASES + [test for tests in LOST_CASES.values() for test in tests] + SIDES_CASES.values() + MOVE_CASES.keys()),
     ],  # keep
     data = glob(["testdata/**"]),
     embed = [":server"],
@@ -306,9 +309,9 @@ exports_files(
     )
     for name, pattern in (
         {name: anchored([test]) for name, test in SIDES_CASES.items()} | {
-            "%s_%s_test" % (name, part): anchored([test]) + "/" + anchored([part])
-            for name, test in MOVE_KILLS.items()
-            for part in MOVE_KILL_PARTS
+            name: anchored([test]) + "/" + anchored([part])
+            for test, parts in MOVE_CASES.items()
+            for name, part in parts.items()
         }
     ).items()
 ]

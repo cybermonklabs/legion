@@ -33,6 +33,7 @@ import (
 
 type groupMover struct {
 	p         *programs
+	group     string
 	listeners []*programs
 	agents    []*agent
 	away      []*agent
@@ -146,7 +147,7 @@ func (m *groupMover) awaitNote(t *testing.T) {
 
 func (m *groupMover) awaitNoteRead(t *testing.T) {
 	t.Helper()
-	series := fmt.Sprintf("envoy_listener_role_group_number{group=%q,side=%q} %d\n", bus.RoleGroupRest, m.note.Side, m.note.Number)
+	series := fmt.Sprintf("envoy_listener_role_group_number{group=%q,side=%q} %d\n", cmp.Or(m.group, bus.RoleGroupRest), m.note.Side, m.note.Number)
 	for _, listener := range m.listeners {
 		testwait.Until(t, listener.listener.URL+" to go by note "+strconv.FormatUint(m.note.Number, 10), func() (string, bool) {
 			metrics := listener.metrics(t)
