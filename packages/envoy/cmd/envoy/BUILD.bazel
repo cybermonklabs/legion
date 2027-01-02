@@ -432,6 +432,7 @@ go_test_part(
         "//:.golangci.yml",
         "//:go_work",
         "//packages/envoy:go_tree",
+        "//packages/envoy/envoytools/envoytoolstest:testdata",
     ],
     tools = [
         "go",

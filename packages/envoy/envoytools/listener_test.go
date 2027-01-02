@@ -64,7 +64,7 @@ func TestSendResultsKeepTodaysMembers(t *testing.T) {
 			`{"event_id":"e-1","recipient":"` + sessionB + `","recipient_state":"live","confirmed":true,"state":"stopped","last_seen":` + lastSeen + `}`},
 		{"no receiver", `{"event_id":"e-1","recipient":"` + sessionB + `","state":"no_receiver"}`,
 			`{"event_id":"e-1","recipient":"` + sessionB + `","confirmed":true,"state":"no_receiver"}`},
-		{"key taken", `{"event_id":"held","topic":"notifications.agent.` + sessionB + `","duplicate":true}`,
+		{"key taken", `{"event_id":"held","topic":"notifications.agent.` + sessionB + `","source":"","payload_summary":"","duplicate":true}`,
 			`{"event_id":"held","topic":"notifications.agent.` + sessionB + `","delivered":false,"key_taken":true}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -98,7 +98,7 @@ func TestPublishResultsKeepTodaysMembers(t *testing.T) {
 			`{"event_id":"e-2","topic":"notifications.role.reviewer","holder":"ses_holder","holder_state":"live"}`},
 		{"kept for the role", http.StatusAccepted, `{"event_id":"event-kept","topic":"notifications.role.legion-architect","kept":true,"kept_reason":"unclaimed","kept_until":1794738600000}`,
 			`{"event_id":"event-kept","topic":"notifications.role.legion-architect","kept":true,"kept_reason":"unclaimed","kept_until":1794738600000}`},
-		{"key taken", 0, `{"event_id":"held","topic":"notifications.team.example","duplicate":true}`,
+		{"key taken", 0, `{"event_id":"held","topic":"notifications.team.example","source":"","payload_summary":"","duplicate":true}`,
 			`{"event_id":"held","topic":"notifications.team.example","delivered":false,"key_taken":true}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

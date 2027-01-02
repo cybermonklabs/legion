@@ -12,6 +12,13 @@ go_library(
     visibility = ["//visibility:public"],
 )
 
+# keep
+filegroup(
+    name = "testdata",
+    srcs = glob(["testdata/**"]),
+    visibility = ["//packages/envoy/cmd/envoy:__pkg__"],
+)
+
 go_test(
     name = "envoytoolstest_test",
     size = "small",
