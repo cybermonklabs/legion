@@ -1,0 +1,13 @@
+diff --git a/lib/index.js b/lib/index.js
+index aa0cf0da162c5e4d20568180115de410068f8da3..1aedc50e5ec57489e0c639c232bcf72b211e9255 100644
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -308,7 +308,7 @@ var SerializerState = class extends Stack {
+ 		this.#closeNodeAndPush = (trim = false) => {
+ 			const element = this.close();
+ 			const onPush = () => this.#addNodeAndPush(element.type, element.children, element.value, element.props);
+-			if (trim) return this.#moveSpaces(element, onPush);
++			if (trim && !["strong", "emphasis", "delete", "link"].includes(element.type)) return this.#moveSpaces(element, onPush);
+ 			return onPush();
+ 		};
+ 		this.closeNode = () => {
