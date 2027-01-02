@@ -5603,14 +5603,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A heartbeat that changes nothing, an open socket and the relays' loop go by what the listener last read, which a look at all records every 20 seconds keeps up to date: a read for each would hold up every session.
   Two paths that serve one session deliver each message twice, so the record comes before what the session's token says of its path, and no answer about a token that permits the old side is kept for a later act.
   What is kept, until the record changes and for at most 24 hours, is that a token named another path, since a repair and a relay have no token to ask by.
-  A session that began on the native path has no record of a move, and a request without a token of its own names no path.
-  For such a request the listener looks at what the native path itself shows (`session_new_path.go`): the last entry of the session's list there, or, where the log holds none, a presence that reports mail, which only the read service writes.
-  What it finds there counts like a token that names another path, and only where the record names no change, since a list can outlast the way back.
-  A program often reaches the listener before it signs in on the native path, so the listener looks before it makes anything for the session and again at a heartbeat every five minutes: both paths can serve the session for that long.
-  A look that had no answer spares only the next heartbeats theirs: a registration that would make or change anything looks again, and makes nothing while it still has none.
-  A list that cannot be read is a side that is not known.
-  A registration waits for that answer until one second of its time is left, so a hub that pauses for a moment turns no new session away.
-  A presence that cannot be read counts as none, because a session there has a list, and a registration would else need one more bucket to answer.
   The listener that hears this word need not be the one that delivers, so it marks the session's registration entry (`session.SessionEntry.ElsewhereAdmission`), which every listener watches, and each of them then stops serving the session.
   A listener whose last look at the records failed cannot tell whether a record says otherwise, so it stops at its next complete look.
   The mark also outlasts a record that the listener reads and that names no change, since such a record says nothing of the path.
@@ -5621,6 +5613,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The old consumer is deleted only where the open record permits it, after another read of the leader, and also while the registration stands.
   A listener that alone holds a session's start, since the server has no consumer from which to read it, writes it down before it lets the session go.
   A host's listener reads no record of moves: its user has no right to them, since the host's sessions share that user, and it gives no session a consumer.
+
+- A session that began on the native path has no record of a move, and a request without a token of its own names no path.
+  For such a request the listener looks at what the native path itself shows (`session_new_path.go`): the last entry of the session's list there, or, where the log holds none, a presence that reports mail, which only the read service writes.
+  What it finds there counts like a token that names another path, and only where the record names no change, since a list can outlast the way back.
+  A program often reaches the listener before it signs in on the native path, so the listener looks before it makes anything for the session and again at a heartbeat every five minutes: both paths can serve the session for that long.
+  A look that had no answer spares only the next heartbeats theirs: a registration that would make or change anything looks again, and makes nothing while it still has none.
+  A list that cannot be read is a side that is not known.
+  A registration waits for that answer until one second of its time is left, and for at least one second, so a hub that pauses for a moment turns no new session away.
+  A presence that cannot be read counts as none, because a session there has a list, and a registration would else need one more bucket to answer.
 
 - A session that comes back from the native path begins where the record of its move says, with the topics that the record names (`bus.SessionReturn`, `sessionRelays.finishReturnOnce`).
   Its consumer, the note of a deleted one, its row of topics and its known-session record each bear the number of the stay.
