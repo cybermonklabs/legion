@@ -242,6 +242,11 @@ func followFields(schema *huma.Schema, t reflect.Type, version int) {
 		if member == nil {
 			continue
 		}
+		if text := cmp.Or(field.Tag.Get("doc"), field.Tag.Get("description")); text != "" {
+			described := *member
+			described.Description = text
+			member = &described
+		}
 		if _, given := field.Tag.Lookup("format"); !given && pointsToNumber(field.Type) {
 			plain := *member
 			plain.Format = ""
