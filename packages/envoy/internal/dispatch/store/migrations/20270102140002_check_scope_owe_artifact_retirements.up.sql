@@ -1,7 +1,7 @@
 -- 20270102140002_check_scope_owe_artifact_retirements.up.sql
 --
 -- A retirement of a document, and its end, mark the check scope of the issue whose Verification
--- document it is (check_scope_owe_document_retirement): a verification.md with no role is the
+-- document it can be (check_scope_owe_document_retirement): a verification.md with no role is the
 -- Verification document while no retirement holds it.
 --
 -- Locks. create trigger takes SHARE ROW EXCLUSIVE on artifact_retirements alone, which stops its

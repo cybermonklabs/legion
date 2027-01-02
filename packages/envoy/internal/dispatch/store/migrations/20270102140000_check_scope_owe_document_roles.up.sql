@@ -4,12 +4,14 @@
 -- The settler reads an issue's checks from its Verification document: the row whose role is
 -- verification, or the issue's verification.md with no role that no retirement holds
 -- (inboxsql.DocumentRolePredicate). So a document that comes or goes, a write of a document's role,
--- issue or slug, and a retirement of such a row or its end change which checks and which
+-- issue or slug, and a retirement of such a row or its end can change which checks and which
 -- Verification version the settler gives the issue's heads. That is an input of each pull
 -- request's scope, as a new Verification version is, so both functions mark through
 -- check_scope_owe_issue, as check_scope_owe_document_version does, which leaves the ordinary mark
--- as well. Both map a row as check_scope_owe_document_version maps it, retirement aside: a mark the
--- settler finds nothing to change for settles as any other.
+-- as well. Both map a row as check_scope_owe_document_version maps it, retirement aside, so they
+-- also mark where the write changes no choice: a retirement of the row that holds the role, or a
+-- write of a verification.md with no role beside that row or under a retirement. The settler finds
+-- nothing to change for such a mark and settles it as any other.
 --
 -- Both run as their owner: check_scope_owe_issue reads the issue row, and the retirement function
 -- the artifact row, so a writer whose policy hides either would mark nothing, and no error would say

@@ -1,7 +1,7 @@
 -- 20270102140001_check_scope_owe_artifacts.up.sql
 --
 -- A document that comes or goes, and a write of a document's role, issue or slug, mark the check
--- scope of each issue whose Verification document it makes or ends, before and after the change
+-- scope of each issue whose Verification document it can make or end, before and after the change
 -- (check_scope_owe_document_role). The removal of an empty verification.md with no role is such a
 -- delete.
 --

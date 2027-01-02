@@ -27,9 +27,9 @@ body: |-
   (`DISPATCH_SERVER_URL`), at `/api/v2/verification?repo=<owner%2Fname>&number=<n>&revision=<r>`,
   beside the `dispatch verification` command that prints it; with no server URL it names the
   command alone. Neither names anything of an issue of a private project.
-  The check states follow the issue's Verification document: a document that comes or goes, a
-  write of a document's role, issue or slug that makes or ends it, and a retirement of a
-  `verification.md` with no role or its end, mark its check scope and check states owed.
+  An issue's check states follow its Verification document: a document that comes or goes, a
+  write of a document's role, issue or slug, and a retirement of a `verification.md` with no role
+  or its end mark its check scope and check states owed where they can change which document that is.
 time: 2027-01-02T07:50:05Z
 custom:
   Issue: INFRA-4843

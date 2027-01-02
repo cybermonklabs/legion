@@ -307,7 +307,7 @@ func readTaskWorkflowFacts(ctx context.Context, q store.Queryer, issue string) (
 			select a.id::text as id, `+inboxsql.VerificationInputVersion+` as version
 			from artifacts a
 			left join lateral (`+inboxsql.VerificationApprovalSQL+`) approved on true
-			where a.issue_key = i.key and `+inboxsql.AliasedVerificationRole+` limit 1
+			where a.issue_key = i.key and `+inboxsql.AliasedVerificationRole+` order by a.role nulls last limit 1
 		) v on true
 		where i.key = $1`, issue, model.IssueCloseCancelled).Scan(&w.Project, &w.Open, &w.Revision, &w.Status, &w.cancelledClose,
 		&w.blockedBy, &w.verificationArtifact, &w.verificationVersion); err != nil {
