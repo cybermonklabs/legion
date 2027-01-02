@@ -20,6 +20,7 @@ import (
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	apiplatform "github.com/sjawhar/envoy/internal/dispatch/api/platform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"log/slog"
 	"sync/atomic"
@@ -46,8 +47,6 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 	base := mounted.Keyed()
 	if missing := mounted.HidesRow; missing != nil {
 		base.ReadsRow = func(w http.ResponseWriter, r *http.Request) bool {
-			// The request's viewer was read before the key was claimed, so access that ended since would
-			// still pass: a repeat reads the caller's access again before it shows the kept answer.
 			ctx, _, err := core.SnapshotViewerOf(r.Context(), s.Deps.Store.Pool)
 			if err != nil && !errors.Is(err, core.ErrNoRequestViewer) {
 				s.WriteHandlerError(&core.ReplayedRefusal{ResponseWriter: w}, r, err)
@@ -184,18 +183,20 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 				requestkit.Of(s.Server).ReleaseRequestKey(detached, claim)
 			}
 		}()
-		var dropsAnswer, readChecked, outsideMayStand atomic.Bool
+		var dropsAnswer, readChecked, outsideMayStand, noPoint atomic.Bool
 		runs := context.WithValue(detached, core.RequestKeyClaimKey{}, claim)
 		runs = context.WithValue(runs, core.DropKeyedAnswerKey{}, &dropsAnswer)
 		runs = context.WithValue(runs, core.ReadCheckPassedKey{}, &readChecked)
 		runs = context.WithValue(runs, RequestClientKey{}, r.Context())
 		runs = context.WithValue(runs, core.OutsideWriteMayStandKey{}, &outsideMayStand)
+		runs = context.WithValue(runs, routing.NoRecoveryPointKey{}, &noPoint)
 		runs = store.WithBeforeCommit(runs, requestkit.MarkRequestKeyCommitted(claim, &running, func() string { return accesslog.ActingSession(r.Context()) }))
 		prepared.Attempts = &core.KeyedAttempts{
 			Begin: func() {
 				dropsAnswer.Store(false)
 				readChecked.Store(false)
 				outsideMayStand.Store(false)
+				noPoint.Store(false)
 			},
 			Refuse: func(w http.ResponseWriter, r *http.Request, err error) {
 				recovery, readErr := s.claimRecovery(r.Context(), route, claim)
@@ -221,6 +222,8 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			KeepsAnswer:             keepsAnswer && !dropsAnswer.Load() && (!releasesRefusals || answer.FinalStatus()/100 != 4),
 			AnsweredBeforeReadCheck: route.ReadsRow != nil && !readChecked.Load() || hidesPathTarget(r),
 			OutsideMayStand:         outsideMayStand.Load(),
+			NoPoint:                 noPoint.Load(),
+			NeedsPoint:              route.NeedsPoint,
 		})
 		if named && !keepsSteps {
 			answer.ReplaceBody(refusal)
@@ -242,6 +245,12 @@ func replaysDecision(route core.KeyedRoute, mounted core.ApiRoute, prepared *req
 func takeOwnRefusal(headers http.Header) bool {
 	_, marked := headers[apicore.StoredOwnRefusal]
 	delete(headers, apicore.StoredOwnRefusal)
+	return marked
+}
+
+func takeNoPoint(headers http.Header) bool {
+	_, marked := headers[apicore.StoredNoPoint]
+	delete(headers, apicore.StoredNoPoint)
 	return marked
 }
 
@@ -425,6 +434,7 @@ func (s *Server) ReadHeldRequestKeyReleasingRefusal(
 	held.OwnRefusal = takeOwnRefusal(held.Headers)
 	held.Recipients = requestkit.TakeStoredWriteRecipients(held.Headers)
 	held.Writer = takeStoredWriter(held.Headers)
+	held.NoPoint = takeNoPoint(held.Headers)
 	held.LinkValues = requestkit.TakeSuccessorValues(held.Headers)
 	held.FilePickerUpload = requestkit.TakeFilePickerUpload(held.Headers)
 	requestkit.FilterKeyedHeaders(held.Headers)
