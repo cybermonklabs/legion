@@ -43,6 +43,8 @@ const readbackWriterPeriod = time.Second
 
 const readbackExitBound = 20 * time.Second
 
+const readbackStopCommittedLine = "workflow: a stop reached an issue"
+
 const readbackTask = "Implement the change the issue asks for."
 
 const readbackAgentProgram = `#!/bin/sh
@@ -106,37 +108,70 @@ func (a *readbackAnswer) WriteHeader(status int) {
 
 type readbackLauncher struct {
 	*tmux.Runtime
+	live func() bool
 
-	mu   sync.Mutex
-	ends []claim.Token
+	mu    sync.Mutex
+	calls []readbackLaunchCall
+}
+
+type readbackLaunchCall struct {
+	kind  string
+	token claim.Token
+	loc   *runtime.Locator
+	at    time.Time
+	alive bool
+	err   error
+}
+
+func (c readbackLaunchCall) String() string {
+	named := "no locator"
+	if c.loc != nil {
+		named = c.loc.Label() + " incarnation " + c.loc.Incarnation
+	}
+	return fmt.Sprintf("%s(%s, %s) at %s with the original processes alive %t, error %v",
+		c.kind, c.token, named, c.at.Format(time.RFC3339Nano), c.alive, c.err)
 }
 
 func (l *readbackLauncher) Release(ctx context.Context, k runtime.Known) error {
-	l.note(k.Claim)
-	return l.Runtime.Release(ctx, k)
+	call := l.begin("Release", k.Claim, k.Locator)
+	err := l.Runtime.Release(ctx, k)
+	l.end(call, err)
+	return err
 }
 
 func (l *readbackLauncher) Stop(ctx context.Context, loc runtime.Locator) error {
-	l.note(loc.Claim)
-	return l.Runtime.Stop(ctx, loc)
+	call := l.begin("Stop", loc.Claim, &loc)
+	err := l.Runtime.Stop(ctx, loc)
+	l.end(call, err)
+	return err
 }
 
-func (l *readbackLauncher) note(token claim.Token) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.ends = append(l.ends, token)
+func (l *readbackLauncher) begin(kind string, token claim.Token, loc *runtime.Locator) readbackLaunchCall {
+	call := readbackLaunchCall{kind: kind, token: token, at: time.Now(), alive: l.live()}
+	if loc != nil {
+		named := *loc
+		call.loc = &named
+	}
+	return call
 }
 
-func (l *readbackLauncher) endsOf(token claim.Token) int {
+func (l *readbackLauncher) end(call readbackLaunchCall, err error) {
+	call.err = err
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	n := 0
-	for _, ended := range l.ends {
-		if ended == token {
-			n++
+	l.calls = append(l.calls, call)
+}
+
+func (l *readbackLauncher) callsOf(token claim.Token) []readbackLaunchCall {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var of []readbackLaunchCall
+	for _, call := range l.calls {
+		if call.token == token {
+			of = append(of, call)
 		}
 	}
-	return n
+	return of
 }
 
 type readbackRig struct {
@@ -400,7 +435,7 @@ func (r *readbackRig) boot() {
 			if err != nil {
 				return nil, err
 			}
-			r.launcher = &readbackLauncher{Runtime: rt}
+			r.launcher = &readbackLauncher{Runtime: rt, live: func() bool { return r.process("agent").live() || r.process("writer").live() }}
 			return r.launcher, nil
 		}
 	})
@@ -527,13 +562,18 @@ func (r *readbackRig) awaitTheOriginalEnds(agent, writer readbackProcess) {
 		func() bool { return !agent.live() && !writer.live() })
 }
 
-func (r *readbackRig) requireOneStop() {
+func (r *readbackRig) requireOneStop(seq int64) {
 	t := r.t
 	t.Helper()
 	time.Sleep(2 * readbackWriterPeriod)
 	held := r.recorded(r.key)
-	if record.InWorkflow(held) {
-		t.Errorf("%s stands at %s/%s after its Backlog move, want it out of the workflow", r.key, held.Phase, held.Status)
+	if record.InWorkflow(held) || held.StoppedBy != r.key || held.StopSeq != seq {
+		t.Errorf("%s stands at %s/%s stopped by %q at sequence %d after its Backlog move, want it out of the workflow, stopped by itself at %d",
+			r.key, held.Phase, held.Status, held.StoppedBy, held.StopSeq, seq)
+	}
+	committed := r.lines(readbackStopCommittedLine, map[string]any{"issue": r.key})
+	if len(committed) != 1 {
+		t.Errorf("the daemon committed %d stops of %s, want one: %v", len(committed), r.key, committed)
 	}
 	c, found, err := r.st.ReadClaim(context.Background(), r.token)
 	if err != nil || !found {
@@ -542,11 +582,21 @@ func (r *readbackRig) requireOneStop() {
 	if c.Locator != nil {
 		t.Errorf("the original launch %s still records the process %s after the stop, want none", r.token, c.Locator.Label())
 	}
-	if ends := r.launcher.endsOf(r.token); ends != 1 {
-		t.Errorf("the launcher ended the process of %s %d times, want once: the Backlog move commits one stop", r.token, ends)
+	calls := r.launcher.callsOf(r.token)
+	var ended []readbackLaunchCall
+	for _, call := range calls {
+		switch {
+		case call.loc != nil && call.loc.Incarnation == r.original.Incarnation:
+			ended = append(ended, call)
+		case call.alive:
+			t.Errorf("the launcher action %s reached the original processes without naming the original launch", call)
+		}
 	}
-	t.Logf("committed stop: %s stands at %s/%s stopped by %q; claim %s is %s with no process; the launcher ended it %d time(s)",
-		r.key, held.Phase, held.Status, held.StoppedBy, r.token, c.State, r.launcher.endsOf(r.token))
+	if len(ended) != 1 || ended[0].err != nil {
+		t.Errorf("the launcher ended the original launch %s %d times, want once without error: %v", r.token, len(ended), ended)
+	}
+	t.Logf("committed stop: %s stands at %s/%s stopped by %q at sequence %d in %d committed stop(s); claim %s is %s with no process; launcher actions %v",
+		r.key, held.Phase, held.Status, held.StoppedBy, held.StopSeq, len(committed), r.token, c.State, calls)
 }
 
 func (r *readbackRig) writesAfter(deadline time.Time) []time.Time {
@@ -595,7 +645,7 @@ func testReadbackBacklogNotice(t *testing.T, fault readbackFault) {
 	r.awaitTheOriginalEnds(agent, writer)
 	ended := time.Now()
 
-	r.requireOneStop()
+	r.requireOneStop(moved.Seq)
 	deadline := committed.Add(stopWriteBound)
 	for _, late := range r.writesAfter(deadline) {
 		t.Errorf("the original writer started a write at %s, %s after the Dispatch commit of the Backlog move, past its %s bound",
@@ -652,7 +702,7 @@ func testReadbackWithheldBacklog(t *testing.T, fault readbackFault) {
 		t.Fatalf("no Dispatch read showed the stop of %s, so no check revealed it", r.key)
 	}
 	check := shown[0].at
-	r.requireOneStop()
+	r.requireOneStop(withheld.Seq)
 	for _, late := range r.writesAfter(check) {
 		t.Errorf("the original writer started a write at %s, %s after the first successful check that showed the stop (%s?%s)",
 			late.Format(time.RFC3339Nano), late.Sub(check).Round(time.Millisecond), shown[0].path, shown[0].query)
