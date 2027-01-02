@@ -2502,12 +2502,12 @@ refusal for the leader probes on
 Without the grant for these probes, recovery tries again without end, and a hold that already stands lasts longer, until the consumer itself reaches its target.
 
 A hold counts only the Dispatch consumer that it was made with. Where NATS or an operator made that
-consumer again, or its rank projects changed, the daemon reads a new target through the one that
+consumer again, or a daemon release changed its filter, the daemon reads a new target through the one that
 runs and logs `admission: a hold waits for a new Dispatch target, since its own is not of the
 consumer that runs` once, at INFO. While it cannot read one, it logs the warning `admission: a hold
 has no Dispatch target of the consumer that runs, and none can be read yet` at each look, every two
-seconds, and keeps the hold: an event whose project the daemon no longer follows can be the reason
-until it is handled. Its `error` says why.
+seconds, and keeps the hold: an event of another project that an earlier daemon release received can be
+the reason until it is handled. Its `error` says why.
 
 ## A message the intake gave up
 

@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/testnatsinprocess"
@@ -141,16 +140,14 @@ func TestTheDispatchTargetFollowsTheFiltersOfTheRunningConsumer(t *testing.T) {
 		}
 		return got.sequence
 	}
-	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
+	publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", []byte(`{}`))
 	publish(t, js, projectEventSubject("ACME", projectRankEventTypes[0]), []byte(`{}`))
 	if got := target(); got != 1 {
-		t.Fatalf("DispatchTarget = %d before the consumer reads ACME, want 1", got)
+		t.Fatalf("DispatchTarget = %d after an event of another project, want the own one before it, 1", got)
 	}
-	if err := consumers.SetRankProjects(ctx, []string{"ACME"}); err != nil {
-		t.Fatal(err)
-	}
-	if got := target(); got != 2 {
-		t.Fatalf("DispatchTarget = %d once the consumer reads ACME, want 2", got)
+	publish(t, js, projectEventSubject("CAPTURE", projectRankEventTypes[0]), []byte(`{}`))
+	if got := target(); got != 3 {
+		t.Fatalf("DispatchTarget = %d after an event of the own project, want 3", got)
 	}
 }
 
@@ -161,7 +158,7 @@ func TestADispatchTargetThatIsNotReadIsAnError(t *testing.T) {
 	consumers := openLagConsumers(t, js, migratedPool(t), consumerSpec(&lockedBuffer{}))
 	masked := &lagStandIn{JetStream: consumers.js}
 	consumers.js = masked
-	issue := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
+	issue := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", []byte(`{}`))
 	publish(t, js, anotherRepositorysSubject, []byte(`{}`))
 	if target, err := consumers.DispatchTarget(ctx); err != nil || target.sequence != int64(issue.Sequence) {
 		t.Fatalf("control: DispatchTarget = %s, %v, want the issue sequence %d", target, err, issue.Sequence)
@@ -184,7 +181,7 @@ func TestADispatchTargetWithoutTheConsumersInfoIsAnErrorAtItsBound(t *testing.T)
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Clock = clock
 	consumers := openLagConsumers(t, js, migratedPool(t), spec)
-	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
+	publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", []byte(`{}`))
 	consumers.js = laneInfo{JetStream: consumers.js, lane: dispatchConsumerName(spec.Project), read: func(ctx context.Context) (jetstream.Consumer, error) {
 		<-ctx.Done()
 		return nil, ctx.Err()
@@ -226,7 +223,7 @@ func TestAnUnreadableDispatchMessageStillHoldsItsTarget(t *testing.T) {
 	spec := consumerSpec(&lockedBuffer{})
 	consumers := openLagConsumers(t, js, migratedPool(t), spec)
 	rank, issue, foreign := []byte(`{"of":"the ranks"}`), []byte(`{"of":"an issue"}`), []byte(`{"of":"somebody else"}`)
-	issueSent := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", issue)
+	issueSent := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", issue)
 	rankSent := publish(t, js, projectEventSubject(spec.Project, projectRankEventTypes[0]), rank)
 	foreignSent := publish(t, js, anotherRepositorysSubject, foreign)
 	for _, state := range []struct {
@@ -278,7 +275,7 @@ func TestADispatchTargetThatMissesAWaitingEventIsAnError(t *testing.T) {
 	}
 	consumers.js = js
 
-	issue := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
+	issue := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	publish(t, js, anotherRepositorysSubject, []byte(`{}`))
 	name := dispatchConsumerName(spec.Project)
 	awaitWaiting(t, stream, name, 1)
@@ -354,7 +351,7 @@ func TestAMessageTheDispatchConsumerOnlyPassedIsNoTarget(t *testing.T) {
 	spec := specRedeliveringOnlyWhatIsNaked()
 	consumers := openLagConsumers(t, js, migratedPool(t), spec)
 	name := dispatchConsumerName(spec.Project)
-	event := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
+	event := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", []byte(`{}`))
 	durable, err := stream.Consumer(ctx, name)
 	if err != nil {
 		t.Fatal(err)
@@ -395,10 +392,17 @@ func TestAnOpenEventOnNoneOfTheFiltersLeavesTheDispatchTargetUnknown(t *testing.
 	js, stream := testJetStream(t)
 	spec := specRedeliveringOnlyWhatIsNaked()
 	consumers := openLagConsumers(t, js, migratedPool(t), spec)
-	if err := consumers.SetRankProjects(ctx, []string{"ACME"}); err != nil {
-		t.Fatal(err)
+	setFilters := func(filters ...string) {
+		t.Helper()
+		config := consumerInfo(t, stream, dispatchConsumerName(spec.Project)).Config
+		config.FilterSubjects = filters
+		if _, err := stream.UpdateConsumer(ctx, config); err != nil {
+			t.Fatal(err)
+		}
 	}
-	last := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
+	own := dispatchConsumerConfig(spec).FilterSubjects
+	setFilters(append(slices.Clone(own), projectEventSubject("ACME", projectRankEventTypes[0]))...)
+	last := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", []byte(`{}`))
 	publish(t, js, projectEventSubject("ACME", projectRankEventTypes[0]), []byte(`{}`))
 	durable, err := stream.Consumer(ctx, dispatchConsumerName(spec.Project))
 	if err != nil {
@@ -415,9 +419,7 @@ func TestAnOpenEventOnNoneOfTheFiltersLeavesTheDispatchTargetUnknown(t *testing.
 	if err != nil {
 		t.Fatalf("take ACME's event and leave it open: %v", err)
 	}
-	if err := consumers.SetRankProjects(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
+	setFilters(own...)
 	publish(t, js, anotherRepositorysSubject, []byte(`{}`))
 	if info := consumerInfo(t, stream, dispatchConsumerName(spec.Project)); info.AckFloor.Stream != 1 || info.NumAckPending != 1 {
 		t.Fatalf("UNKNOWN: the consumer has the ack floor %d and %d open, want 1 and the one of ACME", info.AckFloor.Stream, info.NumAckPending)
@@ -430,42 +432,6 @@ func TestAnOpenEventOnNoneOfTheFiltersLeavesTheDispatchTargetUnknown(t *testing.
 	}
 	if target, err := consumers.DispatchTarget(ctx); err != nil || target.sequence != int64(last.Sequence) {
 		t.Errorf("DispatchTarget = %s, %v once that event is handled, want the last one on the consumer's subjects, %d", target, err, last.Sequence)
-	}
-}
-
-// The two calls share one NATS connection, whose locks order most of their passes, so the race
-// detector sees a race between them only in some of many passes.
-//
-//nolint:paralleltest // its reads open probes under one name inside dispatchTargetBound, a wall-clock bound the load of tests beside it can cross.
-func TestADispatchTargetMayBeReadBesideAChangeOfTheRankProjects(t *testing.T) {
-	const changes = 200
-	ctx := testwait.Context(t)
-	js, _ := testJetStream(t)
-	consumers := openLagConsumers(t, js, migratedPool(t), consumerSpec(&lockedBuffer{}))
-	issue := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
-	var changed atomic.Bool
-	var group errgroup.Group
-	group.Go(func() error {
-		defer changed.Store(true)
-		for i := range changes {
-			if err := consumers.SetRankProjects(ctx, [][]string{{"ACME"}, nil}[i%2]); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	reads := 0
-	for ; !changed.Load(); reads++ {
-		if target, err := consumers.DispatchTarget(ctx); err == nil && target.sequence != int64(issue.Sequence) || err != nil && !errors.Is(err, errDispatchFiltersChanged) && !errors.Is(err, errDispatchConsumersChanged) {
-			t.Errorf("DispatchTarget beside a change = %s, %v, want %d or a change of the consumer", target, err, issue.Sequence)
-			break
-		}
-	}
-	if err := group.Wait(); err != nil {
-		t.Fatalf("SetRankProjects beside the reads: %v", err)
-	}
-	if reads == 0 {
-		t.Fatalf("no target was read beside %d changes of the rank projects", changes)
 	}
 }
 
@@ -491,7 +457,7 @@ func TestTheReadsOfADispatchTargetHaveOneBound(t *testing.T) {
 		}
 	})
 	consumers := openLagConsumers(t, daemon, migratedPool(t), spec)
-	issue := publish(t, admin, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
+	issue := publish(t, admin, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	info := consumerInfo(t, stream, name)
 	if last, err := new(scopedReads).lastStoredOnFilters(ctx, admin, info, true); err != nil || last != issue.Sequence {
 		t.Fatalf("control: the authorized leader probe = %d, %v, want issue %d", last, err, issue.Sequence)

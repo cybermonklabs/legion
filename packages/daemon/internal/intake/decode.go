@@ -51,14 +51,14 @@ type envoyEnvelope struct {
 	TraceID        string `json:"trace_id"`
 }
 
-func decodeMessage(subject, project string, data []byte, rankWatch func(string, []string) bool) (decodedMessage, error) {
+func decodeMessage(subject, project string, data []byte) (decodedMessage, error) {
 	subject = intakeSubject(project, subject)
 	key, legacy, issueSubject := subjectforms.IssueEventKey(subject)
 	if issueSubject && !projectIssueKey(key, project) {
-		if rankWatch == nil {
-			return decodedMessage{LegacyName: legacy}, nil
-		}
-		return decodeWatchedForeignIssue(key, project, legacy, data, rankWatch), nil
+		return decodedMessage{LegacyName: legacy}, nil
+	}
+	if strings.HasPrefix(subject, projectTopicPrefix) && projectOfSubject(subject) != project {
+		return decodedMessage{}, nil
 	}
 	var envelope envoyEnvelope
 	if err := json.Unmarshal(data, &envelope); err != nil {
@@ -234,11 +234,11 @@ const keptNoticePrefix = "notifications.envoy.kept.daemon."
 // event id the notice's whole id.
 const KeptNoticeSource = "envoy-kept-notice"
 
-func decodeDelivery(subject string, headers nats.Header, data []byte, project string, rankWatch func(string, []string) bool) (decodedMessage, error) {
+func decodeDelivery(subject string, headers nats.Header, data []byte, project string) (decodedMessage, error) {
 	if strings.HasPrefix(subject, keptNoticePrefix) {
 		return decodeKeptNotice(subject, project, headers.Get(jetstream.MsgIDHeader), data)
 	}
-	return decodeMessage(subject, project, data, rankWatch)
+	return decodeMessage(subject, project, data)
 }
 
 func decodeKeptNotice(subject, project, id string, data []byte) (decodedMessage, error) {
@@ -337,51 +337,6 @@ func (event projectEvent) decoded(subject string) (dispatchDecoded, error) {
 			Keys: order.Keys}, id: event.ID, seq: event.Seq}, nil
 	}
 	return dispatchDecoded{fact: ProjectUpdated{Project: event.Project, Seq: event.Seq, RankRevision: project.RankRevision}, id: event.ID, seq: event.Seq}, nil
-}
-
-func decodeWatchedForeignIssue(key, daemon string, legacy bool, data []byte, watch func(string, []string) bool) decodedMessage {
-	decoded := decodedMessage{LegacyName: legacy}
-	var envelope envoyEnvelope
-	if json.Unmarshal(data, &envelope) != nil {
-		return decoded
-	}
-	decoded.EnvelopeID = envelope.EventID
-	if envelope.valid() != nil || envelope.Source != "dispatch" {
-		return decoded
-	}
-	event, err := decodeForeignIssueEvent(key, []byte(envelope.Payload), watch)
-	if err != nil || event.fact == nil {
-		return decoded
-	}
-	decoded.Source, decoded.EventID = envelope.Source, rankEventID(daemon, envelope.EventID)
-	decoded.Fact, decoded.IssueKey, decoded.ClaimedSeq = event.fact, key, event.seq
-	return decoded
-}
-
-func decodeForeignIssueEvent(key string, payload []byte, watch func(string, []string) bool) (dispatchDecoded, error) {
-	var event dispatchEvent
-	if err := json.Unmarshal(payload, &event); err != nil {
-		return dispatchDecoded{}, fmt.Errorf("decode Dispatch foreign issue event: %w", err)
-	}
-	decoded := dispatchDecoded{id: event.ID, seq: event.Seq}
-	if !IsIssueEvent(event.Type) {
-		return decoded, nil
-	}
-	var issue struct {
-		Status       string   `json:"status"`
-		RankRevision *int64   `json:"rank_revision"`
-		Blockers     []string `json:"blocked_by"`
-	}
-	if err := json.Unmarshal(event.Payload, &issue); err != nil {
-		return dispatchDecoded{}, fmt.Errorf("decode Dispatch foreign issue event: %w", err)
-	}
-	if event.ID <= 0 || event.IssueKey != key || event.Seq <= 0 || issue.Status == "" {
-		return dispatchDecoded{}, fmt.Errorf("invalid Dispatch foreign issue event of %s", key)
-	}
-	if watch != nil && watch(key, issue.Blockers) {
-		decoded.fact = ForeignIssue{Key: key, Seq: event.Seq, RankRevision: issue.RankRevision, Status: issue.Status, Blockers: issue.Blockers}
-	}
-	return decoded, nil
 }
 
 type dispatchEvent struct{ dispatch.Event }

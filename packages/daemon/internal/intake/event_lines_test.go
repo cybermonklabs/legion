@@ -81,9 +81,9 @@ func TestAScopedIntakeWritesOneLineForAnEventItSkipsAndForAPrivateOne(t *testing
 	spec.AckWait = testwait.Remaining(t)
 	stop := runConsumers(t, openIntake(t, js, pool, spec), handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, nil }))
 
-	projectSubject, projectEvent := capturedProjectEnvelope(t)
-	skipped := publish(t, js, projectSubject, projectEvent)
-	private := publish(t, js, "private."+spec.Project+".notifications.dispatch.issue.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
+	projectSubject, projectEvent := ownProjectEnvelope(t, spec.Project)
+	skipped := publish(t, js, projectSubject, editedEnvelope(t, projectEvent, func(event map[string]any) { event["type"] = "project.created" }))
+	private := publish(t, js, "private."+spec.Project+".notifications.dispatch.issue.CAPTURE.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
 	projects := consumernames.DaemonConsumerName(spec.Project, consumernames.DaemonProject)
 	privates := consumernames.DaemonConsumerName(spec.Project, consumernames.DaemonPrivateDispatch)
 	assertAcknowledgedThrough(t, stream, projects, skipped)
@@ -118,7 +118,7 @@ func TestAScopedReadWritesALineForEachAnswerThatItsProbesNameIsTaken(t *testing.
 			ctx := testwait.Context(t)
 			js := testnats.JetStream(t)
 			stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}})
-			stored := publish(t, js, "notifications.dispatch.issue.CAPTURE-4.issue.created", []byte("the filter's one message"))
+			stored := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-4.issue.created", []byte("the filter's one message"))
 			if _, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{
 				Name: row.probe, Description: "an earlier probe", FilterSubject: filter,
 				AckPolicy: jetstream.AckNonePolicy, InactiveThreshold: time.Minute,
@@ -307,9 +307,9 @@ func TestTheIntakeWritesOneLineForEachAnswerItSends(t *testing.T) {
 
 	dispatch, wake := dispatchConsumerName(spec.Project), wakeConsumerName(spec.Project)
 	nextTerm := watchTerms(t, js, dispatch)
-	applied := publish(t, js, "notifications.dispatch.issue.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
+	applied := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
 	woken := publish(t, js, legionWakeSubject, nativeWakeEnvelope(t, "wake-fixed-answer"))
-	failing := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
+	failing := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	waitGivenUp(t, pool, dispatch, failing.Sequence)
 	assertAcknowledgedThrough(t, stream, dispatch, failing)
 	assertAcknowledgedThrough(t, stream, wake, woken)

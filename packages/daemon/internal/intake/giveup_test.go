@@ -182,7 +182,7 @@ func TestADeleteLostAfterAnotherDeliverySettledTheMessageLeavesNoOpenFailure(t *
 	pool := migratedPool(t)
 	run := productionRun(t, pool, &lockedBuffer{}, clocktest.New(time.Now()))
 	consumer := dispatchConsumerName(run.spec.Project)
-	first := newDelivery(t, consumer, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t), 1, time.Now())
+	first := newDelivery(t, consumer, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t), 1, time.Now())
 	consumeDelivery(ctx, first, run, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, errAlwaysFails }))
 	if _, found := intakeRecordOf(t, pool, consumer, 1); !found {
 		t.Fatal("UNKNOWN: the event left no open failure, so this case tests nothing")
@@ -416,7 +416,7 @@ func TestALongerRetryLaterWaitReplacesTheDoubledDelay(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			logs := &lockedBuffer{}
 			data := feed.renumbered(t, captured, int64(4200+i))
-			delivery := newDelivery(t, consumer, "notifications.dispatch.issue.CAPTURE-3.issue.updated", data, uint64(200+i), now).deliveredAgain(row.delivered)
+			delivery := newDelivery(t, consumer, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", data, uint64(200+i), now).deliveredAgain(row.delivered)
 			run := productionRun(t, pool, logs, clocktest.New(now))
 			run.spec.ReadDispatchEvent = feed.read
 			consumeDelivery(context.Background(), delivery, run,
@@ -466,7 +466,7 @@ func TestTheTermFollowsTheCommittedRecord(t *testing.T) {
 				run = productionRun(t, pool, &lockedBuffer{}, clock)
 			}
 			run.spec.ReadDispatchEvent = feed.read
-			first := newDelivery(t, consumer, "notifications.dispatch.issue.CAPTURE-3.issue.updated", data, seq, now.Add(-row.storedAgo))
+			first := newDelivery(t, consumer, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", data, seq, now.Add(-row.storedAgo))
 			delivery := first
 			if row.stopFirst {
 				ctx, cancel := context.WithCancel(context.Background())
@@ -500,7 +500,7 @@ func TestAMessageWhoseTermFailedComesBackAndIsTerminatedWithNoSecondRecord(t *te
 	run := boundRun(t, pool, &lockedBuffer{}, clocktest.New(now))
 	calls := 0
 	handler := failingHandler(&calls)
-	first := newDelivery(t, consumer, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t), 400, now.Add(-time.Minute))
+	first := newDelivery(t, consumer, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t), 400, now.Add(-time.Minute))
 	first.termFails = 1
 	if consumeDelivery(context.Background(), first, run, handler) {
 		t.Fatal("a delivery whose termination failed was reported handled")
@@ -553,7 +553,7 @@ func TestWhileTheRecordCannotBeWrittenTheMessageIsNakedAndRecordedLater(t *testi
 			pool.refuse.Store(true)
 			run := boundRun(t, pool, &lockedBuffer{}, clocktest.New(now))
 			calls := 0
-			first := newDelivery(t, consumer, "notifications.dispatch.issue.CAPTURE-3.issue.updated", row.data, 500, now.Add(-time.Minute))
+			first := newDelivery(t, consumer, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", row.data, 500, now.Add(-time.Minute))
 			for delivered := uint64(1); delivered <= 2; delivered++ {
 				delivery := first.deliveredAgain(delivered)
 				consumeDelivery(context.Background(), delivery, run, failingHandler(&calls))
@@ -591,7 +591,7 @@ func TestAGiveUpWhoseCommitFailsStillRecordsTheDeliverysFailure(t *testing.T) {
 	pool := &failingRecordPool{TxPool: testpg.ForProject(raw)}
 	run := boundRun(t, pool, &lockedBuffer{}, clocktest.New(now))
 	calls := 0
-	first := newDelivery(t, consumer, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t), 800, now.Add(-time.Minute))
+	first := newDelivery(t, consumer, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t), 800, now.Add(-time.Minute))
 	pool.refuseNextCommit.Store(true)
 	consumeDelivery(context.Background(), first, run, failingHandler(&calls))
 	if acks, terms, naks := first.asked(); acks != 0 || terms != 0 || !slices.Equal(naks, []time.Duration{nakDelay(1, run.spec)}) {
@@ -624,7 +624,7 @@ func TestAGiveUpIsLoggedOnceAtError(t *testing.T) {
 	logs := &lockedBuffer{}
 	run := boundRun(t, pool, logs, clocktest.New(now))
 	long := strings.Repeat("the database refused the write; ", 100)
-	first := newDelivery(t, dispatchConsumerName("CAPTURE"), "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t), 600, now.Add(-time.Minute))
+	first := newDelivery(t, dispatchConsumerName("CAPTURE"), "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t), 600, now.Add(-time.Minute))
 	first.termFails = 1
 	handler := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, errors.New(long) })
 	consumeDelivery(context.Background(), first, run, handler)
@@ -683,13 +683,13 @@ func TestAnotherProjectsIssueEventIsNoFactBeforeItsPayloadIsRead(t *testing.T) {
 		data           []byte
 		fails, neither bool
 	}{
-		{subject: "notifications.dispatch.issue.LEGION-7.issue.updated", data: []byte(`{`)},
 		{subject: "notifications.dispatch.issue.LEGION.LEGION-7.issue.updated", data: []byte(`{`)},
-		{subject: "notifications.dispatch.issue.CAPTURE-7.issue.updated", data: []byte(`{`), fails: true},
+		{subject: "notifications.dispatch.issue.LEGION.LEGION-7.issue.updated", data: []byte(`{`)},
+		{subject: "notifications.dispatch.issue.CAPTURE.CAPTURE-7.issue.updated", data: []byte(`{`), fails: true},
 		{subject: "notifications.dispatch.issue.CAPTURE.issue.updated", data: []byte(`{`), fails: true},
 		{subject: "notifications.dispatch.issue.CAPTURE.issue.updated", data: captured, fails: true, neither: true},
 	} {
-		decoded, err := decodeMessage(row.subject, "CAPTURE", row.data, nil)
+		decoded, err := decodeMessage(row.subject, "CAPTURE", row.data)
 		switch {
 		case !row.fails && (err != nil || decoded.Fact != nil):
 			t.Errorf("decode %s of %q = %#v, %v; want no fact and no error", row.subject, row.data, decoded.Fact, err)

@@ -326,7 +326,7 @@ func TestARetainedEventOfAnUnrecordedIssueReadsItsRepositoryFromDispatch(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := js.Publish(ctx, "notifications.dispatch.issue.LEGION-301.issue.updated",
+	if _, err := js.Publish(ctx, "notifications.dispatch.issue.LEGION.LEGION-301.issue.updated",
 		client.events.shelve(t, retainedIssueEnvelope(t, "LEGION-301", 103, 4, "todo", map[string]string{"kind": "user", "id": "a-person"}, nil))); err != nil {
 		t.Fatal(err)
 	}
@@ -396,7 +396,7 @@ func TestAnAdmissionWhoseApplyFailedIsAppliedAsDispatchNowShowsIt(t *testing.T) 
 		t.Fatal(err)
 	}
 	resolved := "acme/widgets"
-	if _, err := js.Publish(ctx, "notifications.dispatch.issue.LEGION-310.issue.updated",
+	if _, err := js.Publish(ctx, "notifications.dispatch.issue.LEGION.LEGION-310.issue.updated",
 		client.events.shelve(t, retainedIssueEnvelope(t, "LEGION-310", 110, 5, "todo", map[string]string{"kind": "user", "id": "a-person"}, &resolved))); err != nil {
 		t.Fatal(err)
 	}

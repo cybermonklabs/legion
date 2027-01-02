@@ -1003,7 +1003,7 @@ func TestCapturedDispatchTodoEventAdmitsAndProjectsActiveSlot(t *testing.T) {
 	}
 	event := json.RawMessage(envelope.Payload)
 	stored.Store(&event)
-	if _, err := js.Publish(context.Background(), "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(labeled)); err != nil {
+	if _, err := js.Publish(context.Background(), "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", []byte(labeled)); err != nil {
 		t.Fatalf("publish captured Dispatch event: %v", err)
 	}
 	testwait.Eventually(t, "captured event admission", func() bool {

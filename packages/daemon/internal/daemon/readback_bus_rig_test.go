@@ -204,7 +204,7 @@ func (r *busRig) storeNext(key string, build func(seq int64) busEvent) busEvent 
 }
 
 func dispatchSubject(key, typ string) string {
-	return "notifications.dispatch.issue." + key + "." + typ
+	return "notifications.dispatch.issue." + claim.ProjectOfKey(key) + "." + key + "." + typ
 }
 
 func dispatchEnvelope(subject string, id int64, event json.RawMessage) map[string]any {
@@ -254,16 +254,6 @@ func (r *busRig) publishProjectUpdate(id int64, event json.RawMessage) uint64 {
 
 func projectCueSubject(r *busRig) string {
 	return "notifications.dispatch.project." + r.cfg.Project + ".project.updated"
-}
-
-func (r *busRig) publishForeign(event busEvent) uint64 {
-	r.t.Helper()
-	subject := foreignCueSubject(event)
-	return r.publishEnvelope(subject, dispatchEnvelope(subject, event.ID, event.raw()))
-}
-
-func foreignCueSubject(event busEvent) string {
-	return "notifications.dispatch.issue." + claim.ProjectOfKey(event.Key) + "." + event.Key + "." + event.Type
 }
 
 func (r *busRig) publishEnvelope(subject string, envelope map[string]any) uint64 {

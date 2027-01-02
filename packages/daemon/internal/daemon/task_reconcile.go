@@ -280,6 +280,12 @@ func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHin
 	snapshot, err := q.workflowSnapshot(ctx, hint.Issue)
 	if err != nil {
 		if dispatch.Missing(err) {
+			var refusal *dispatch.Error
+			if errors.As(err, &refusal) && refusal.Code == dispatch.IssueNotFound && !claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
+				if err := q.work.endHiddenSourceTasks(ctx, hint.Issue); err != nil {
+					return err
+				}
+			}
 			return q.work.clearPausedTaskStarts(ctx, hint.Issue)
 		}
 		return err
@@ -1000,7 +1006,6 @@ func (q *taskIssueQueue) recordedBeneath(ctx context.Context, key string) ([]str
 }
 
 func (q *taskIssueQueue) configureIntake(spec *intake.ConsumerSpec) {
-	spec.OutsideIssue = q.tracksOutsideIssue
 	spec.HandoffIssue = q.offer
 	spec.ReplayIssue = q.offerIssue
 	spec.DispatchGap = func() {
@@ -3441,10 +3446,11 @@ func (q *taskIssueQueue) outsideGrants(ctx context.Context) ([]dispatch.OutsideT
 
 func (q *taskIssueQueue) discoverOutsideGrants(ctx context.Context, team string) error {
 	grants, err := q.outsideGrants(ctx)
-	if err != nil {
-		return err
-	}
+	// Dispatch's list leaves out a closed grant and a hidden source, and the wake can be about either.
 	sources := make(map[string]int64)
+	for _, source := range q.outsideOfTeam(team) {
+		sources[source] = 0
+	}
 	for _, grant := range grants {
 		if grant.TeamIssue == team {
 			q.trackOutsideIssue(grant.Issue, team)
@@ -3458,7 +3464,7 @@ func (q *taskIssueQueue) discoverOutsideGrants(ctx context.Context, team string)
 	for issue, revision := range sources {
 		q.offerRosterIssue(life, issue, revision)
 	}
-	return ctx.Err()
+	return errors.Join(ctx.Err(), err)
 }
 
 func (q *taskIssueQueue) offerRosterIssue(ctx context.Context, issue string, revision int64) {

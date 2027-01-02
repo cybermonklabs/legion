@@ -242,7 +242,8 @@ func TestAnAckTheServerDoesNotGetLeavesTheMessageInTheLag(t *testing.T) {
 			acks, redelivered := make(chan jetstream.Msg, 2), make(chan struct{})
 			release := sync.OnceFunc(func() { close(redelivered) })
 			wake := wakeConsumerName(spec.Project)
-			consumers.replaceLane(wake, standInAcks{Consumer: laneNamed(t, consumers, wake).consumer, ack: func(message jetstream.Msg) error {
+			lane := slices.IndexFunc(consumers.lanes, func(lane intakeLane) bool { return lane.progress.name == wake })
+			consumers.lanes[lane].consumer = standInAcks{Consumer: consumers.lanes[lane].consumer, ack: func(message jetstream.Msg) error {
 				metadata, err := message.Metadata()
 				if err != nil {
 					return err
@@ -253,7 +254,7 @@ func TestAnAckTheServerDoesNotGetLeavesTheMessageInTheLag(t *testing.T) {
 				}
 				<-redelivered
 				return message.Ack()
-			}})
+			}}
 			publish(t, js, unrelatedLagSubject, []byte(`{}`))
 			sent := publishLagWake(t, js, stream, applies)
 			var calls atomic.Int32
@@ -380,10 +381,10 @@ func TestTheOldestUnsettledMessageFollowsTheAckFloorWhateverTheOrderOfTheAcks(t 
 	}
 	var stored []*jetstream.RawStreamMsg
 	for _, subject := range []string{
-		"notifications.dispatch.issue.CAPTURE-1.issue.created",
-		"notifications.dispatch.issue.CAPTURE-2.issue.updated",
+		"notifications.dispatch.issue.CAPTURE.CAPTURE-1.issue.created",
+		"notifications.dispatch.issue.CAPTURE.CAPTURE-2.issue.updated",
 		projectEventSubject(consumers.spec.Project, "project.updated"),
-		"notifications.dispatch.issue.CAPTURE-3.issue.closed",
+		"notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.closed",
 		projectEventSubject(consumers.spec.Project, "project.access_changed"),
 	} {
 		if len(stored) > 0 {
@@ -465,12 +466,12 @@ func TestTheOldestWaitingMessageIsReadOnlyWhereTheRecordCannotTell(t *testing.T)
 
 func TestAFilterTakesTheSubjectsTheServersFilterTakes(t *testing.T) {
 	t.Parallel()
-	filters := append(dispatchConsumerConfig(ConsumerSpec{Project: "CAPTURE"}, nil).FilterSubjects,
+	filters := append(dispatchConsumerConfig(ConsumerSpec{Project: "CAPTURE"}).FilterSubjects,
 		legionWakeSubject, ">", "a", "a.*", "a.*.c", "*.b", "a.b.>", "a.*.>")
 	subjects := []string{"a", "b", "a.b", "a.c", "a.b.c", "a.b.d", "a.b.c.d", "ab", legionWakeSubject, legionWakeSubject + ".more", unrelatedLagSubject,
-		"notifications.dispatch.issue", "notifications.dispatch.issue.CAPTURE-3.issue.updated",
+		"notifications.dispatch.issue", "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated",
 		"notifications.dispatch.project.CAPTURE.project.updated", "notifications.dispatch.project.CAPTURE.project.access_changed",
-		"notifications.dispatch.project.OTHER.project.updated", "private.CAPTURE.notifications.dispatch.issue.CAPTURE-3.issue.updated"}
+		"notifications.dispatch.project.OTHER.project.updated", "private.CAPTURE.notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated"}
 	taken := 0
 	for _, filter := range filters {
 		for _, subject := range subjects {

@@ -49,7 +49,6 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"ChildAdoption":             ChildAdoption{Tree: issue, Children: []AdoptedChild{{Issue: issue}}},
 		"DispatchConsumerPosition":  DispatchConsumerPosition{},
 		"ProjectUpdated":            ProjectUpdated{Project: "LEGION"},
-		"ForeignIssue":              ForeignIssue{Key: "OTHER-1"},
 		"RankDecisionRead":          RankDecisionRead{Ask: RankAsk{Starting: []string{issue}}},
 		"RankOrder":                 RankOrder{Project: "LEGION", Keys: []string{issue}},
 		"RankExpired":               RankExpired{},

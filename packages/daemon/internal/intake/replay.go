@@ -125,7 +125,7 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	dispatchIssueConsumer := given.Consumer == dispatchConsumerName(g.spec.Project) ||
 		given.Consumer == consumernames.DaemonConsumerName(g.spec.Project, consumernames.DaemonPrivateDispatch)
 	if g.offerReplay != nil && dispatchIssueConsumer {
-		hint, ours, err := taskIssueHint(g.spec.Project, given.Subject, given.Payload, g.spec.OutsideIssue)
+		hint, ours, err := taskIssueHint(g.spec.Project, given.Subject, given.Payload)
 		if err != nil {
 			return g.failed(ctx, replayed, err)
 		}
@@ -284,7 +284,7 @@ func (g *GiveUps) decode(given record.IntakeFailure) (decodedMessage, error) {
 			return decodedMessage{}, fmt.Errorf("read the headers stored with the message on %s: %w", given.Subject, err)
 		}
 	}
-	return decodeDelivery(given.Subject, headers, given.Payload, g.spec.Project, g.spec.RankWatch)
+	return decodeDelivery(given.Subject, headers, given.Payload, g.spec.Project)
 }
 
 func (g *GiveUps) replayHandoff(ctx context.Context, replayed ReplayedGiveUp, given record.IntakeFailure, caller string) ReplayedGiveUp {

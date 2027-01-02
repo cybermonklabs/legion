@@ -45,7 +45,7 @@ func (r *issueReconcileRig) envelopeOf(t *testing.T, event intake.DispatchIssue)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return "notifications.dispatch.issue." + event.Key + ".issue.updated", envelope, eventID
+	return dispatchSubject(event.Key, "issue.updated"), envelope, eventID
 }
 
 func (r *issueReconcileRig) giveUp(t *testing.T, event intake.DispatchIssue, seq uint64) record.IntakeFailure {
@@ -225,7 +225,7 @@ func stoppedRoot(t *testing.T, what string, got reconcileView) {
 
 func (r *issueReconcileRig) leaveUnread(t *testing.T) {
 	t.Helper()
-	if _, err := r.stream.Publish(t.Context(), "notifications.dispatch.issue.CAPTURE-999.issue.updated",
+	if _, err := r.stream.Publish(t.Context(), "notifications.dispatch.issue.CAPTURE.CAPTURE-999.issue.updated",
 		[]byte(`{"seq":1,"type":"issue.updated","payload":{"status":"todo"}}`)); err != nil {
 		t.Fatalf("publish the unread event: %v", err)
 	}

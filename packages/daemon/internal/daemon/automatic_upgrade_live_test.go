@@ -529,7 +529,7 @@ func (r *upgradeRun) publishAsk(s *upgradeStep) {
 		}
 	})
 	r.askSeq = seq
-	subject := "notifications.dispatch.issue." + r.issue + ".ask.opened"
+	subject := dispatchSubject(r.issue, "ask.opened")
 	envelope, err := json.Marshal(map[string]any{
 		"event_id": id, "source": "dispatch", "source_event_id": id, "topic": subject, "dedupe_key": id,
 		"issued_at": time.Now().UnixMilli(), "payload_summary": subject, "payload": string(event), "trace_id": id,

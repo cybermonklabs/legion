@@ -298,7 +298,7 @@ func replayProductionEvent(t *testing.T, checks *doneByChecksRig, event doneByCh
 		return count
 	}
 	before := duplicates()
-	checks.publishEnvelope("notifications.dispatch.issue."+checks.key+"."+event.Type, "dispatch", id, string(stored[0]))
+	checks.publishEnvelope(dispatchSubject(checks.key, event.Type), "dispatch", id, string(stored[0]))
 	at := checks.awaitProcessed("dispatch", id)
 	if applied[id] {
 		testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the consumer to deduplicate "+id, func() bool {

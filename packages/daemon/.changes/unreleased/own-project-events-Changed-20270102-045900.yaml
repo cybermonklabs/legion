@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  A Legion daemon reads the Dispatch events of its own project alone. It received the issue events of every project, and the project events of each project that its ranks depend on.
+  - **Before you upgrade the daemon**, upgrade Dispatch and every Envoy listener to a release that wakes the holder of a task at each event of the task's issue in another project, and that stores the wake of a private project on that project's own subject. Beside an older one the daemon misses those wakes, and learns of a cancel, a close, a stop or a changed plan of the other issue only when it next reads that issue.
+  - At its start the daemon narrows the filters of `legion-go-<project>-dispatch`, `-project` and `-project-access`. They keep their place, so no event of the daemon's own project is lost.
+  - The daemon reads a task's issue of another project again at the wake of the issue that holds the task. Where Dispatch answers `ISSUE_NOT_FOUND` for it, for example since its project became private, the daemon ends the work for that task and keeps its session.
+  - The daemon no longer reads an issue event on the older subject form without the project, `notifications.dispatch.issue.<KEY>.<type>`. Dispatch publishes only the form with the project.
+time: 2027-01-02T04:59:00Z
+custom:
+  Issue: INFRA-7181

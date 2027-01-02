@@ -87,7 +87,7 @@ func TestTheCutEndsAHandlerOnceItsStepHonoursTheCancelledContext(t *testing.T) {
 	step := &ignoredContextStep{sleep: ignoredSleep, logs: logs}
 	stop := startConsume(t, js, spec, pool, step)
 	defer stop()
-	publish(t, js, "notifications.dispatch.issue.CAPTURE-350.issue.updated", feed.published(t,
+	publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-350.issue.updated", feed.published(t,
 		`{"id":350,"issue_key":"CAPTURE-350","seq":1,"notify":true,"type":"issue.updated","actor":{"kind":"user","id":"someone"},`+
 			`"payload":{"key":"CAPTURE-350","status":"backlog","title":"a fact whose step ignores its context","parent":null,"rank":"A","labels":[],"resolved_repo":"sjawhar/legion"}}`))
 

@@ -352,7 +352,7 @@ func (r *flowLive) move(n int, status string, blockers ...string) uint64 {
 			"actor": actor, "notify": true, "created_at": at, "payload": payload,
 		}
 	})
-	subject := "notifications.dispatch.issue." + key + "." + kind
+	subject := dispatchSubject(key, kind)
 	r.publishEnvelope(subject, "dispatch", eventID, string(stored))
 	stream, err := r.js.Stream(r.t.Context(), "ENVOY_NOTIFICATIONS")
 	if err != nil {

@@ -183,7 +183,7 @@ func (r *markBoot) publishLogged(key string, event map[string]any) (stored json.
 	r.t.Helper()
 	stored, eventID = r.board.storeNext(event)
 	r.board.logEvents(key, stored)
-	r.publishEnvelope("notifications.dispatch.issue."+key+".issue.updated", "dispatch", eventID, string(stored))
+	r.publishEnvelope(dispatchSubject(key, "issue.updated"), "dispatch", eventID, string(stored))
 	return stored, eventID
 }
 
@@ -437,7 +437,7 @@ func TestAnOlderPriorityEventDeliveredAgainLeavesTheNewerPriority(t *testing.T) 
 	running := r.cfg.Project + "-6"
 	r.seedRoot(running, record.P1, liveDispatchPriority{own: new(1), resolved: new(1)})
 	r.boot()
-	subject := "notifications.dispatch.issue." + running + ".issue.updated"
+	subject := dispatchSubject(running, "issue.updated")
 	payload, at := priorityPayload(r.board, running, 2, &liveDispatchPriority{own: new(0), resolved: new(0)}, "priority", "resolved_priority")
 	r.board.sequence(running, "U", 2)
 	stored, eventID := r.publishLogged(running, issueUpdatedEvent(r.cfg.Project, running, 2, payload, at))

@@ -40,7 +40,7 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 	pool := migratedPool(t)
 	recordCaptureIssue(t, pool, "CAPTURE-3")
 	dispatch, wake, kept := dispatchConsumerName("CAPTURE"), wakeConsumerName("CAPTURE"), keptConsumerName("CAPTURE")
-	const issue = "notifications.dispatch.issue.CAPTURE-3."
+	const issue = "notifications.dispatch.issue.CAPTURE.CAPTURE-3."
 	wakeReport, err := json.Marshal(map[string]any{"kind": ListenerWakeAgent, "session": "session-inventory", "at": time.Now().UnixMilli()})
 	if err != nil {
 		t.Fatal(err)
@@ -114,7 +114,7 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			seq := uint64(1000 + i)
 			delivery := newDelivery(t, row.consumer, row.subject, row.data, seq, time.Now().Add(-time.Minute))
 			delivery.headers = row.headers
-			decoded, decodeErr := decodeDelivery(delivery.Subject(), delivery.Headers(), delivery.Data(), spec.Project, nil)
+			decoded, decodeErr := decodeDelivery(delivery.Subject(), delivery.Headers(), delivery.Data(), spec.Project)
 			switch {
 			case row.fact == "" && decodeErr == nil:
 				t.Fatalf("decoded %#v, want a message that does not decode", decoded.Fact)

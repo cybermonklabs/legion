@@ -165,7 +165,7 @@ func TestPollHoldReleaseReleasesOnceTheEventThatPinnedTheFloorIsGivenUp(t *testi
 		t.Fatalf("seed root: %v", err)
 	}
 	repo := "acme/widgets"
-	ack, err := js.Publish(ctx, "notifications.dispatch.issue."+pinned+".issue.updated",
+	ack, err := js.Publish(ctx, dispatchSubject(pinned, "issue.updated"),
 		events.shelve(t, retainedIssueEnvelope(t, pinned, 401, 3, "todo", map[string]string{"kind": "user", "id": "a-person"}, &repo)))
 	if err != nil {
 		t.Fatalf("publish the pinned event: %v", err)
@@ -719,7 +719,7 @@ func TestReconcileHoldsAKeyTheBootListingShowsOutOfTheWorkflowStatusWindow(t *te
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
-	if _, err := js.Publish(context.Background(), "notifications.dispatch.issue.LEGION-EDGE.issue.created", []byte(`{"seq":1,"type":"issue.created","payload":{"status":"backlog"}}`)); err != nil {
+	if _, err := js.Publish(context.Background(), "notifications.dispatch.issue.LEGION.LEGION-EDGE.issue.created", []byte(`{"seq":1,"type":"issue.created","payload":{"status":"backlog"}}`)); err != nil {
 		t.Fatalf("publish LEGION-EDGE's own pending event: %v", err)
 	}
 
@@ -763,7 +763,7 @@ func TestReconcileOnThePilotsShapeAdmitsOnlyTheLabeledTodoRootQuickly(t *testing
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	if _, err := js.Publish(context.Background(), "notifications.dispatch.issue.OTHER-1.issue.updated", []byte(`{"seq":1,"type":"issue.updated","payload":{"status":"todo"}}`)); err != nil {
+	if _, err := js.Publish(context.Background(), "notifications.dispatch.issue.OTHER.OTHER-1.issue.updated", []byte(`{"seq":1,"type":"issue.updated","payload":{"status":"todo"}}`)); err != nil {
 		t.Fatalf("publish another project's event: %v", err)
 	}
 

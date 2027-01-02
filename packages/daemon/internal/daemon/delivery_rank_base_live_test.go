@@ -533,7 +533,7 @@ func (p *deliveryRankProof) upgrade() {
 	p.note("base durable %s created %s, ack floor %+v", name, before.Created, before.AckFloor)
 	stop()
 	a.boot()
-	p.waitProjectSubject(js, a, a.cfg.Project)
+	p.waitProjectSubject(js, a)
 	after, err := consumer.Info(p.t.Context())
 	if err != nil {
 		p.t.Fatal(err)

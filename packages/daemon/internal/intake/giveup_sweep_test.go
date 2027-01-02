@@ -2,7 +2,6 @@ package intake
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sync/atomic"
@@ -84,9 +83,9 @@ func TestASweepGivesUpAFailingMessageItsConsumerWasMadeAgainPast(t *testing.T) {
 			}
 			stop := runConsumers(t, consumers, failsCapture3)
 			captured := capturedIssueUpdatedEnvelope(t)
-			left := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", feed.renumbered(t, captured, 4401))
-			touched := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", feed.renumbered(t, captured, 4402))
-			applied := publish(t, js, "notifications.dispatch.issue.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
+			left := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", feed.renumbered(t, captured, 4401))
+			touched := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", feed.renumbered(t, captured, 4402))
+			applied := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
 			dispatch := dispatchConsumerName(spec.Project)
 			waitOpenFailures(t, pool, dispatch, left.Sequence, touched.Sequence)
 			testwait.Eventually(t, "the fact behind the failing messages applied", func() bool { return writeCount(t, pool) == 1 })
@@ -155,7 +154,7 @@ func TestASweepGivesUpAFailingMessageTheStreamDeleted(t *testing.T) {
 	spec.NakDelay, spec.NakDelayCap = 500*time.Millisecond, 500*time.Millisecond
 	alwaysFails := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, errAlwaysFails })
 	stop := startConsume(t, js, spec, pool, alwaysFails)
-	sent := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
+	sent := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	dispatch := dispatchConsumerName(spec.Project)
 	waitOpenFailures(t, pool, dispatch, sent.Sequence)
 	stop()
@@ -188,7 +187,7 @@ func TestTheSweepGivesUpAFailingMessageOfEachFixedDurable(t *testing.T) {
 	notice := expiredKeptNotice()
 	ready := envelopeJSON(t, "listener-ready-sweep", "envoy", fmt.Sprintf(`{"kind":%q,"session":"session-sweep","at":%d}`, ListenerWakeAgent, time.Now().UnixMilli()))
 	failing := map[string]uint64{
-		dispatchConsumerName(spec.Project): publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t)).Sequence,
+		dispatchConsumerName(spec.Project): publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t)).Sequence,
 		wakeConsumerName(spec.Project):     publish(t, js, legionWakeSubject, ready).Sequence,
 		keptConsumerName(spec.Project):     publishKeptNotice(t, js, keptNoticeOn(t, notice, spec.Project), notice.id, []byte(notice.body)).Sequence,
 	}
@@ -223,47 +222,5 @@ func TestTheSweepGivesUpWithinFiveMinutesOfTheConsumerMovingPast(t *testing.T) {
 	t.Parallel()
 	if within := 2*failureSweepEvery + consumerLagBound; within >= 5*time.Minute {
 		t.Fatalf("the sweep gives up a message the consumer moved past within %s, want under 5m", within)
-	}
-}
-
-func TestAFilterChangeDeliversAPendingMessageAgainAndLeavesNoOpenFailure(t *testing.T) {
-	t.Parallel()
-	for _, scoped := range []bool{false, true} {
-		t.Run(fmt.Sprintf("scoped_nats_intake=%t", scoped), func(t *testing.T) {
-			t.Parallel()
-			pool := migratedPool(t)
-			js := testnats.JetStream(t)
-			stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>", "private.*.notifications.>"}})
-			spec := consumerSpec(&lockedBuffer{})
-			spec.NakDelay = time.Second
-			spec.Scoped = scoped
-			subject, envelope := capturedProjectEnvelope(t)
-			var event envoyEnvelope
-			if err := json.Unmarshal(envelope, &event); err != nil {
-				t.Fatal(err)
-			}
-			spec.ReadDispatchProjectEvent = func(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
-				return json.RawMessage(event.Payload), project == "ACME" && id == 5, nil
-			}
-			consumers := openIntake(t, js, pool, spec)
-			if err := consumers.SetRankProjects(t.Context(), []string{"ACME"}); err != nil {
-				t.Fatal(err)
-			}
-			defer runConsumers(t, consumers, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, errAlwaysFails }))()
-			sent := publish(t, js, subject, envelope)
-			lane := dispatchConsumerName(spec.Project)
-			if scoped {
-				lane = "legion-go-CAPTURE-project"
-			}
-			waitOpenFailures(t, pool, lane, sent.Sequence)
-			if err := consumers.SetRankProjects(t.Context(), nil); err != nil {
-				t.Fatalf("SetRankProjects: %v", err)
-			}
-			assertAcknowledgedThrough(t, stream, lane, sent)
-			testwait.Eventually(t, "the open failure deleted", func() bool {
-				_, found := intakeRecordOf(t, pool, lane, sent.Sequence)
-				return !found
-			})
-		})
 	}
 }

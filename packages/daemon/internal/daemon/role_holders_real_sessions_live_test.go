@@ -1275,7 +1275,7 @@ func (r *rhrRun) personDone(issue, session string) rhrDone {
 	r.note("%s: the person wrote done on Dispatch (event %d, seq %d); before the daemon is told, Dispatch lists %v (%s)", issue, closed.ID, closed.Seq, got, body)
 	r.check(rhrNames(got, session), "%s: once done is written on Dispatch and before the daemon is told, Dispatch lists %v (%s), want %s still listed: a drop then would be Dispatch's own and prove nothing of the daemon's publication",
 		issue, got, body, session)
-	return rhrDone{issue: issue, subject: "notifications.dispatch.issue." + issue + "." + closed.Type,
+	return rhrDone{issue: issue, subject: dispatchSubject(issue, closed.Type),
 		id: intake.DispatchEventID(closed.ID), event: closed.ID, payload: string(stored[0])}
 }
 

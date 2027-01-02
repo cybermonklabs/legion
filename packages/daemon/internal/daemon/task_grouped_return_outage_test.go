@@ -290,7 +290,7 @@ func removeGroupedReportWakes(t *testing.T, r *tasksRig, database *pgx.Conn, rec
 		if withheld[event.ID] {
 			continue
 		}
-		subject := dispatchSubject(r.cfg.Project+"."+receipt.Issue, event.Type)
+		subject := dispatchSubject(receipt.Issue, event.Type)
 		message := testwait.Until(t, "committed event "+event.factID()+" on "+subject, func() (*jetstream.RawStreamMsg, bool) {
 			m, err := stream.GetLastMsgForSubject(ctx, subject)
 			if err != nil {

@@ -82,33 +82,6 @@ func TestAForgedRankCueLeavesTheRealCueItsInvalidation(t *testing.T) {
 		}
 	})
 
-	t.Run("a forged future foreign issue event", func(t *testing.T) {
-		r, read, _ := newRankCueBus(t)
-		r.store(r.issueUpdated("OTHER-1", "todo", 1))
-		event := r.issueUpdated("OTHER-1", "todo", 50)
-		r.handled(r.publishForeign(event))
-		requireRankCueAbsent(t, r, event.ID, read)
-		subject := foreignCueSubject(event)
-		r.assertOneNotStoredWarning(subject, event.ID)
-		if reads := r.board.idReadsOf(event.ID); len(reads) == 0 {
-			t.Fatal("the foreign cue was acknowledged without reading its issue feed")
-		} else {
-			for _, read := range reads {
-				if read.Issue != event.Key {
-					t.Fatalf("foreign lookup = %+v, want the foreign issue's own feed", read)
-				}
-			}
-		}
-		line := r.notStoredLines(subject, event.ID)[0]
-		if line["dispatch_answer"] != "[]" || fmt.Sprint(line["seq"]) != "50" {
-			t.Fatalf("foreign warning = %v, want the empty issue feed and claimed sequence 50", line)
-		}
-		event.Seq = 2
-		r.store(event)
-		requireRealRankCue(t, r, event.ID, read, func() uint64 { return r.publishForeign(event) },
-			"A newer Dispatch observation changed OTHER-1.")
-	})
-
 	for _, hasAccessRow := range []bool{false, true} {
 		name := "scoped visibility event invalidates rank"
 		if !hasAccessRow {
@@ -134,7 +107,7 @@ func TestAForgedRankCueLeavesTheRealCueItsInvalidation(t *testing.T) {
 					t.Fatal(err)
 				}
 				cfg := consumer.CachedInfo().Config
-				cfg.FilterSubject = "notifications.dispatch.project.NOTWATCHED.project.access_changed"
+				cfg.FilterSubject = "notifications.dispatch.project." + r.cfg.Project + ".project.created"
 				if _, err := r.js.UpdateConsumer(ctx, stream, cfg); err != nil {
 					t.Fatal(err)
 				}
@@ -162,9 +135,13 @@ func TestAForgedRankCueLeavesTheRealCueItsInvalidation(t *testing.T) {
 				}
 				return
 			}
-			barrierSubject := "notifications.dispatch.project.ELSE.project.updated"
+			event["type"] = "project.created"
+			if raw, err = json.Marshal(event); err != nil {
+				t.Fatal(err)
+			}
+			barrierSubject := "notifications.dispatch.project." + r.cfg.Project + ".project.updated"
 			barrier := r.publishEnvelope(barrierSubject, dispatchEnvelope(barrierSubject, id+1, raw))
-			testwait.Eventually(t, "the public rank durable to acknowledge the unrelated project event", func() bool {
+			testwait.Eventually(t, "the public rank durable to acknowledge an event that says nothing of the rank", func() bool {
 				consumer, err := r.js.Consumer(ctx, stream, stem+"-project")
 				return err == nil && consumer.CachedInfo().AckFloor.Stream >= barrier
 			})

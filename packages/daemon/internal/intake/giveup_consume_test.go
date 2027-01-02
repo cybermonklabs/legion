@@ -58,7 +58,7 @@ func TestAMessageWhoseHandlerAlwaysFailsIsGivenUpAfterItsCountAndItsHour(t *test
 	stop := startConsume(t, js, spec, pool, handler)
 	defer stop()
 
-	sent := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
+	sent := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	dispatch := dispatchConsumerName(spec.Project)
 	given := waitGivenUp(t, pool, dispatch, sent.Sequence)
 	assertAcknowledgedThrough(t, stream, dispatch, sent)
@@ -121,7 +121,7 @@ func TestAMessageWhoseHandlingNeverEndsIsGivenUpWithoutRunningItAgain(t *testing
 				return runConsumers(t, consumers, handler)
 			}
 			stop := run()
-			sent := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
+			sent := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 			for delivery := 1; delivery <= 3; delivery++ {
 				if delivery > 1 {
 					stop = run()
@@ -183,7 +183,7 @@ func TestAMessageTheStreamWouldDeleteBeforeItsNextDeliveryIsGivenUpAtOnce(t *tes
 			})
 			stop := startConsume(t, js, spec, pool, handler)
 			defer stop()
-			sent := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
+			sent := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 			if row.stop {
 				waitEntered(t, entered, "the first delivery")
 				stop()
@@ -223,7 +223,7 @@ func TestAGiveUpRecordHoldsTheWholeMessage(t *testing.T) {
 				return Result{}, errAlwaysFails
 			}))
 			defer stop()
-			const subject = "notifications.dispatch.issue.CAPTURE-3.issue.updated"
+			const subject = "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated"
 			sent, err := js.PublishMsg(context.Background(), &nats.Msg{Subject: subject, Data: row.data, Header: row.header})
 			if err != nil {
 				t.Fatalf("publish: %v", err)
@@ -285,8 +285,8 @@ func TestAGivenUpMessageMovesTheFloorAndTheMessagesBehindItApply(t *testing.T) {
 	}))
 	defer stop()
 
-	failing := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
-	behind := publish(t, js, "notifications.dispatch.issue.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
+	failing := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
+	behind := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
 	testwait.Eventually(t, "the Dispatch floor past the given-up event and the one behind it", func() bool {
 		position, err := consumers.DispatchPosition(context.Background(), NoBarrier())
 		return err == nil && position.AckFloorStream >= int64(behind.Sequence)
@@ -326,7 +326,7 @@ func TestTheCountAndTheFirstFailureSurviveARestartOfTheConsumers(t *testing.T) {
 				return Result{}, errAlwaysFails
 			})
 			stop := startConsume(t, js, spec, pool, handler)
-			sent := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
+			sent := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 			if err := testwait.Receive(t, "the second handler run's pause of the Dispatch durable", paused); err != nil {
 				t.Fatalf("pause the Dispatch durable: %v", err)
 			}
@@ -412,7 +412,7 @@ func TestAFactThatFailsBelowTheBoundAppliesAndLeavesNoRecord(t *testing.T) {
 		return Result{}, err
 	}))
 	defer stop()
-	sent := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", data)
+	sent := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", data)
 	dispatch := dispatchConsumerName(spec.Project)
 	assertAcknowledgedThrough(t, stream, dispatch, sent)
 	testwait.Eventually(t, "the fact applied once", func() bool { return writeCount(t, pool) == 1 })
@@ -440,9 +440,9 @@ func TestAnotherProjectsUndecodableIssueEventMakesNoRecord(t *testing.T) {
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
 	defer startConsume(t, js, spec, pool, writeHandler("applied", nil))()
-	publish(t, js, "notifications.dispatch.issue.LEGION-7.issue.updated", []byte(`{`))
 	publish(t, js, "notifications.dispatch.issue.LEGION.LEGION-7.issue.updated", []byte(`{`))
-	last := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
+	publish(t, js, "notifications.dispatch.issue.LEGION.LEGION-7.issue.updated", []byte(`{`))
+	last := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	assertAcknowledgedThrough(t, stream, dispatchConsumerName(spec.Project), last)
 	if records := intakeRecords(t, pool); len(records) != 0 {
 		t.Fatalf("intake_failures = %+v, want no record of another project's events", records)
@@ -501,9 +501,9 @@ func TestAnAppliedFactDeletesItsOpenFailureInItsOwnTransaction(t *testing.T) {
 			defer func() { stop() }()
 			var sent *jetstream.PubAck
 			if row.remade {
-				applied := publish(t, js, "notifications.dispatch.issue.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
+				applied := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
 				assertAcknowledgedThrough(t, stream, dispatch, applied)
-				sent = publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
+				sent = publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 				testwait.Eventually(t, "the open failure of the failing message", func() bool {
 					_, found := intakeRecordOf(t, pool, dispatch, sent.Sequence)
 					return found
@@ -523,7 +523,7 @@ func TestAnAppliedFactDeletesItsOpenFailureInItsOwnTransaction(t *testing.T) {
 				}
 				stop = runConsumers(t, consumers, handler)
 			} else {
-				sent = publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
+				sent = publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 			}
 			assertAcknowledgedThrough(t, stream, dispatch, sent)
 			mu.Lock()

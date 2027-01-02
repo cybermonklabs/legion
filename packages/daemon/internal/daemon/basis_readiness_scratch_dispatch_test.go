@@ -214,7 +214,7 @@ func basisDispatchEventHandled(t *testing.T, natsURL, project, issue string, eve
 	if err != nil {
 		t.Fatalf("open the notification stream: %v", err)
 	}
-	subject := dispatchSubject(project+"."+issue, event.Type)
+	subject := dispatchSubject(issue, event.Type)
 	var sequence uint64
 	testwait.Eventually(t, fmt.Sprintf("Dispatch event %s on %s", event.factID(), subject), func() bool {
 		message, err := stream.GetLastMsgForSubject(ctx, subject)

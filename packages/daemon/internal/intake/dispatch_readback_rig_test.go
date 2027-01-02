@@ -315,7 +315,7 @@ func (r *readBack) openFailure(seq uint64) (record.IntakeFailure, bool) {
 
 func (r *readBack) givenUp(subject string, data []byte, seq uint64) record.IntakeFailure {
 	r.t.Helper()
-	decoded, err := decodeMessage(subject, "ACME", data, nil)
+	decoded, err := decodeMessage(subject, "ACME", data)
 	if err != nil {
 		r.t.Fatalf("decode the message to give up: %v", err)
 	}
@@ -547,7 +547,7 @@ func readBackPair(t *testing.T, variant string) capturedPair {
 
 func digestPair(t *testing.T) capturedPair {
 	t.Helper()
-	const subject = "notifications.dispatch.issue.ACME-7.artifact.digest"
+	const subject = "notifications.dispatch.issue.ACME.ACME-7.artifact.digest"
 	event := hashGateEvent(t, "artifact-digest.json", 41, "2026-11-27T18:00:01.5Z", dispatch.Actor{Kind: "system", ID: "digest-fill"})
 	envelope := editedJSON(t, envelopeJSON(t, "dispatch-9041", "dispatch", string(event)), func(fields map[string]any) {
 		fields["topic"] = subject
@@ -559,7 +559,7 @@ func digestPair(t *testing.T) capturedPair {
 
 func checkStatePair(t *testing.T) capturedPair {
 	t.Helper()
-	const subject = "notifications.dispatch.issue.ACME-1.check.state_changed"
+	const subject = "notifications.dispatch.issue.ACME.ACME-1.check.state_changed"
 	fixture := readCheckStateChangedFixture(t)
 	event := checkStateEvent(t, fixture, "ACME-1", 41, fixture.CheckForm)
 	envelope := editedJSON(t, envelopeJSON(t, "dispatch-941", "dispatch", string(event)), func(fields map[string]any) {
@@ -572,7 +572,7 @@ func checkStatePair(t *testing.T) capturedPair {
 
 func agentReportPair(t *testing.T) capturedPair {
 	t.Helper()
-	const subject = "notifications.dispatch.issue.ACME-1.workflow.report.accepted"
+	const subject = "notifications.dispatch.issue.ACME.ACME-1.workflow.report.accepted"
 	pair := checkStatePair(t)
 	event := editedJSON(t, pair.event, func(event map[string]any) {
 		event["type"] = "workflow.report.accepted"
@@ -591,7 +591,7 @@ func agentReportPair(t *testing.T) capturedPair {
 
 func supersessionPair(t *testing.T) capturedPair {
 	t.Helper()
-	const subject = "notifications.dispatch.issue.ACME-1.result.superseded"
+	const subject = "notifications.dispatch.issue.ACME.ACME-1.result.superseded"
 	previous := readBackPair(t, "result-retracted")
 	event := editedJSON(t, previous.event, func(fields map[string]any) {
 		source := object(t, fields, "payload")
@@ -664,7 +664,7 @@ func sessionActor(id string) map[string]any {
 
 func decodedEnvelope(t *testing.T, subject string, envelope []byte) Fact {
 	t.Helper()
-	decoded, err := decodeMessage(subject, "ACME", envelope, nil)
+	decoded, err := decodeMessage(subject, "ACME", envelope)
 	if err != nil {
 		t.Fatalf("decode the envelope on %s: %v", subject, err)
 	}

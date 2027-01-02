@@ -1624,8 +1624,8 @@ acknowledges the notice either way, so the next one goes on.
 Legion's daemon reads Dispatch events, the Envoy listener's wake reports and notices of unread
 role messages through five durable consumers per project.
 
-- `legion-go-<project>-dispatch` reads `notifications.dispatch.issue.>` and, with unscoped intake,
-  the `project.updated` and `project.access_changed` events of each project its issues' ranks depend on.
+- `legion-go-<project>-dispatch` reads the project's own issue events, `notifications.dispatch.issue.<project>.>`,
+  and, with unscoped intake, its own `project.updated` and `project.access_changed` events.
 - `legion-go-<project>-wake` reads `notifications.legion.wake`, the listener's shared wake subject.
 - `legion-go-<project>-wake-project` reads the project's own public wake subject,
   `notifications.legion.<token>.wake`, where `<token>` is the project's letters and digits in lower case.
@@ -1633,6 +1633,9 @@ role messages through five durable consumers per project.
   `private.<project>.notifications.legion.wake`.
 - `legion-go-<project>-kept` reads `notifications.envoy.kept.daemon.<project>.>`, the
   [notices of unread role messages](#notices-of-a-role-message-envoy-did-not-deliver).
+
+The daemon reads no Dispatch event of another project. Where an issue of its project holds a task for
+another project's issue, Dispatch wakes the holder's own issue at each event that can change that task.
 
 The daemon opens both readers of its project's own wakes at each start, whatever the project's privacy.
 A wake that stands on two of these subjects acts once, by its event id.
@@ -1643,7 +1646,7 @@ A wake for a session that this daemon does not know is acknowledged and stays un
 daemon of another project on the same database can apply it.
 
 With `scoped_nats_intake` the daemon opens four more consumers, each under its own filter.
-`legion-go-<project>-project` and `-project-access` read those Dispatch project events, and
+`legion-go-<project>-project` and `-project-access` read its project's own Dispatch project events, and
 `-private-dispatch` and `-private-project` read the daemon's own private subjects.
 The daemon acknowledges each message once it has handled it.
 Boot creates each of these new Dispatch consumers at the place that the daemon's database holds for it.
@@ -1808,13 +1811,14 @@ At each start the daemon sets the filter of every consumer that its release open
 A consumer that its release does not open keeps the filter that it has, another project's included, and the scoped grant lets the daemon pull every consumer that the broker's release lists.
 To read the filters, list the stream's consumers named `legion-go-<project>-*` and `legion-go-<token>-answers`, `<token>` the key's letters and digits in lower case, with their filters, as a NATS user that may read them (`nats consumer report ENVOY_NOTIFICATIONS`, then `nats consumer info`).
 Each filter must be one of those that `DaemonConsumers` in `packages/envoy/natsgrant/daemon.go` gives that name.
+Three are narrower: the daemon gives `legion-go-<project>-dispatch`, `-project` and `-project-access` the part of that filter that is its own project's, such as `notifications.dispatch.issue.<project>.>`.
 Where such a filter differs, run a daemon release that opens the consumer.
 No daemon release opens `legion-go-<token>-answers` yet.
 Where that consumer exists with another filter, set the one that `DaemonConsumers` gives it by one consumer update, and do not delete the consumer.
 Send the update under the daemon's own account, with replies below that account's own inbox prefix (`natsgrant.InboxPrefix`): its login may set that filter and no other.
 Leave the consumer's other fields as they are, and read its filter and its place back.
 Try this on a staging hub first, with messages that wait and messages in hand.
-The start of a daemon under `daemon/-/-` is finished once each consumer that `DaemonConsumers` in `packages/envoy/natsgrant/daemon.go` names has the filter that it gives that name, and `legion-go-<project>-dispatch-server` is gone.
+The start of a daemon under `daemon/-/-` is finished once each consumer that `DaemonConsumers` in `packages/envoy/natsgrant/daemon.go` names has the filter that it gives that name, or the project's own part of it for those three, and `legion-go-<project>-dispatch-server` is gone.
 Each start asks the hub to delete that consumer, so restart the daemon where the list still shows it.
 A `legion-go-<project>-github` that an earlier release left does not keep the start open: `DaemonConsumers` gives it no filter, and the scoped grant lets the daemon read none of it.
 

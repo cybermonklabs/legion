@@ -1157,7 +1157,7 @@ func (r *markLive) publish(t *testing.T, key string, event map[string]any) time.
 
 func (r *markLive) publishStored(t *testing.T, key string, stored json.RawMessage, eventID string) time.Time {
 	t.Helper()
-	subject := "notifications.dispatch.issue." + key + ".issue.updated"
+	subject := dispatchSubject(key, "issue.updated")
 	envelope, err := json.Marshal(map[string]any{
 		"event_id": eventID, "source": "dispatch", "source_event_id": eventID, "topic": subject, "dedupe_key": eventID,
 		"issued_at": time.Now().UnixMilli(), "payload_summary": subject, "payload": string(stored), "trace_id": eventID,

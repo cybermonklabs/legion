@@ -12,11 +12,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -32,11 +35,11 @@ func projectFormIssueCreatedEnvelope(t *testing.T) []byte {
 
 func TestAnIssueEventDecodesToOneFactInEitherFormOfItsName(t *testing.T) {
 	t.Parallel()
-	old, err := decodeMessage("notifications.dispatch.issue.CAPTURE-4.issue.created", "CAPTURE", capturedIssueCreatedEnvelope(t), nil)
+	old, err := decodeMessage("notifications.dispatch.issue.CAPTURE-4.issue.created", "CAPTURE", capturedIssueCreatedEnvelope(t))
 	if err != nil {
 		t.Fatalf("decode the old form: %v", err)
 	}
-	current, err := decodeMessage("notifications.dispatch.issue.CAPTURE.CAPTURE-4.issue.created", "CAPTURE", projectFormIssueCreatedEnvelope(t), nil)
+	current, err := decodeMessage("notifications.dispatch.issue.CAPTURE.CAPTURE-4.issue.created", "CAPTURE", projectFormIssueCreatedEnvelope(t))
 	if err != nil {
 		t.Fatalf("decode the new form: %v, want the fact the old form decodes to", err)
 	}
@@ -57,7 +60,7 @@ func TestAnotherProjectsIssueEventIsNoFactInEitherForm(t *testing.T) {
 		"notifications.dispatch.issue.CAPTURE-4.issue.created":         true,
 		"notifications.dispatch.issue.CAPTURE.CAPTURE-4.issue.created": false,
 	} {
-		decoded, err := decodeMessage(subject, "LEGION", capturedIssueCreatedEnvelope(t), nil)
+		decoded, err := decodeMessage(subject, "LEGION", capturedIssueCreatedEnvelope(t))
 		if err != nil || decoded.Fact != nil || decoded.LegacyName != legacy {
 			t.Errorf("decode %s for LEGION = %#v legacy %v, %v; want no fact, legacy %v, no error", subject, decoded.Fact, decoded.LegacyName, err, legacy)
 		}
@@ -74,7 +77,7 @@ func TestAnIssueNameInNeitherFormIsPoison(t *testing.T) {
 		"notifications.dispatch.issue.CAPTURE.CAPTURE.CAPTURE-4.issue.created",
 		"notifications.dispatch.issue.",
 	} {
-		decoded, err := decodeMessage(subject, "CAPTURE", capturedIssueCreatedEnvelope(t), nil)
+		decoded, err := decodeMessage(subject, "CAPTURE", capturedIssueCreatedEnvelope(t))
 		if !errors.Is(err, errIssueNameInNeitherForm) {
 			t.Errorf("decode %s = %#v, %v; want poison naming a name in neither form", subject, decoded.Fact, err)
 		}
@@ -85,14 +88,17 @@ func TestTheDispatchDurableReadsBothFormsAndRefusesANameInNeither(t *testing.T) 
 	t.Parallel()
 	pool := migratedPool(t)
 	createWrites(t, pool)
-	js, stream := testJetStream(t)
+	js := testnats.JetStream(t)
+	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>", "private.*.notifications.>"}})
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
+	spec.Scoped = true
 	clock := clocktest.New(time.Date(2026, 11, 16, 3, 0, 0, 0, time.UTC))
 	spec.Clock = clock
 	stop := startConsume(t, js, spec, pool, writeHandler("applied", nil))
 	defer stop()
 	dispatch := dispatchConsumerName(spec.Project)
+	private := consumernames.DaemonConsumerName(spec.Project, consumernames.DaemonPrivateDispatch)
 	const oldFormLine = "an issue event named in the old form"
 
 	last := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-4.issue.created", projectFormIssueCreatedEnvelope(t))
@@ -104,22 +110,22 @@ func TestTheDispatchDurableReadsBothFormsAndRefusesANameInNeither(t *testing.T) 
 		t.Fatalf("the new form was logged as the old one:\n%s", logs)
 	}
 
-	last = publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
-	assertAcknowledgedThrough(t, stream, dispatch, last)
+	last = publish(t, js, "private.CAPTURE.notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
+	assertAcknowledgedThrough(t, stream, private, last)
 	if got := writeCount(t, pool); got != 2 {
 		t.Fatalf("the old form's event applied %d facts in all, want 2", got)
 	}
-	requireLogLine(t, logs, oldFormLine, "subject=notifications.dispatch.issue.CAPTURE-3.issue.updated", "legacy_count=1")
+	requireLogLine(t, logs, oldFormLine, "subject=private.CAPTURE.notifications.dispatch.issue.CAPTURE-3.issue.updated", "legacy_count=1")
 
-	last = publish(t, js, "notifications.dispatch.issue.LEGION-7.issue.updated", capturedIssueUpdatedEnvelope(t))
-	assertAcknowledgedThrough(t, stream, dispatch, last)
+	last = publish(t, js, "private.CAPTURE.notifications.dispatch.issue.LEGION-7.issue.updated", capturedIssueUpdatedEnvelope(t))
+	assertAcknowledgedThrough(t, stream, private, last)
 	if got := strings.Count(logs.String(), oldFormLine); got != 1 {
 		t.Fatalf("%d old-form lines inside one minute, want 1:\n%s", got, logs)
 	}
 	clock.Advance(time.Minute)
-	last = publish(t, js, "notifications.dispatch.issue.LEGION-8.issue.updated", capturedIssueUpdatedEnvelope(t))
-	assertAcknowledgedThrough(t, stream, dispatch, last)
-	requireLogLine(t, logs, oldFormLine, "subject=notifications.dispatch.issue.LEGION-8.issue.updated", "legacy_count=3")
+	last = publish(t, js, "private.CAPTURE.notifications.dispatch.issue.LEGION-8.issue.updated", capturedIssueUpdatedEnvelope(t))
+	assertAcknowledgedThrough(t, stream, private, last)
+	requireLogLine(t, logs, oldFormLine, "subject=private.CAPTURE.notifications.dispatch.issue.LEGION-8.issue.updated", "legacy_count=3")
 
 	neither := publish(t, js, "notifications.dispatch.issue.CAPTURE.issue.updated", capturedIssueUpdatedEnvelope(t))
 	testwait.Eventually(t, "the name in neither form given up at ERROR", func() bool {
@@ -173,7 +179,7 @@ func TestTheSecondCopyOfAnAppliedIssueEventTakesNoFactGateOrBarrier(t *testing.T
 	defer stop()
 	dispatch := dispatchConsumerName(spec.Project)
 
-	first := publish(t, js, "notifications.dispatch.issue.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
+	first := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
 	assertAcknowledgedThrough(t, stream, dispatch, first)
 	gate, err := pool.FactGate(ctx, true)
 	if err != nil {
@@ -191,7 +197,7 @@ func TestTheSecondCopyOfAnAppliedIssueEventTakesNoFactGateOrBarrier(t *testing.T
 	second := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-4.issue.created", projectFormIssueCreatedEnvelope(t))
 	assertAcknowledgedThrough(t, stream, dispatch, second)
 	if got := preparations("CAPTURE-4"); got != 1 {
-		t.Fatalf("CAPTURE-4, published under both forms of its name, was prepared %d times, want once: its second copy carries a fact already applied", got)
+		t.Fatalf("CAPTURE-4, published twice, was prepared %d times, want once: its second copy carries a fact already applied", got)
 	}
 	if got := writeCount(t, raw); got != 1 {
 		t.Fatalf("CAPTURE-4's two copies applied %d facts, want 1", got)
@@ -210,7 +216,7 @@ func TestTheSecondCopyOfAnAppliedIssueEventTakesNoFactGateOrBarrier(t *testing.T
 		t.Fatalf("release the project barrier: %v", err)
 	}
 
-	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
+	publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	last := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	assertAcknowledgedThrough(t, stream, dispatch, last)
 	if got := preparations("CAPTURE-3"); got != 2 {

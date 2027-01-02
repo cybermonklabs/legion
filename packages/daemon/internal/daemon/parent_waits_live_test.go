@@ -178,7 +178,7 @@ func (r *parentWaitsLive) publishIssueBy(key, status, parent string, actor map[s
 		"labels": liveDispatchLabels(false), "last_seq": r.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
 		"changed": []string{"status"},
 	}
-	r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
+	r.publishDispatch(dispatchSubject(key, "issue.updated"), map[string]any{
 		"issue_key": key, "project": r.cfg.Project, "seq": r.seq, "type": "issue.updated",
 		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
 		"payload": payload,

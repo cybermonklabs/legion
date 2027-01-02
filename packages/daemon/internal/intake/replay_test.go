@@ -49,7 +49,7 @@ func storedGiveUp(t *testing.T, pool *pgxpool.Pool, consumer, subject string, da
 func storedGiveUpOf(t *testing.T, pool *pgxpool.Pool, message record.IntakeMessage, deliveries int) record.IntakeFailure {
 	t.Helper()
 	consumer, seq := message.Consumer, message.StreamSeq
-	decoded, err := decodeMessage(message.Subject, "CAPTURE", message.Payload, nil)
+	decoded, err := decodeMessage(message.Subject, "CAPTURE", message.Payload)
 	if err != nil {
 		t.Fatalf("decode the message to give up: %v", err)
 	}
@@ -112,7 +112,8 @@ func replayIssueEnvelope(t *testing.T, feed *dispatchFeed, key string, id int64)
 }
 
 func replayIssueSubject(key string) string {
-	return "notifications.dispatch.issue." + key + ".issue.updated"
+	project, _, _ := strings.Cut(key, "-")
+	return "notifications.dispatch.issue." + project + "." + key + ".issue.updated"
 }
 
 func replayedRecord(t *testing.T, pool *pgxpool.Pool, id int64) record.IntakeFailure {
@@ -323,19 +324,11 @@ func TestAReplayOfAMessageHandledWithNoTransactionAnswersNoFact(t *testing.T) {
 	dispatch := dispatchConsumerName("CAPTURE")
 	given := storedGiveUp(t, pool, dispatch, replayIssueSubject(issue), replayIssueEnvelope(t, feed, issue, 7903), seq, 21)
 	spec := replaySpec(t, &lockedBuffer{}, feed)
-	var watched []string
-	spec.RankWatch = func(key string, _ []string) bool {
-		watched = append(watched, key)
-		return false
-	}
 	answer, err := giveUpsOf(t, pool, spec, handler).
 		Replay(t.Context(), record.IntakeSelector{ID: given.ID}, "operator")
 	want := ReplayedGiveUp{ID: given.ID, Consumer: dispatch, StreamSeq: seq, Outcome: ReplayNoFact}
 	if err != nil || !slices.Equal(answer.Replayed, []ReplayedGiveUp{want}) || answer.Remaining != 0 {
 		t.Errorf("replaying the foreign issue answered %+v (%v), want %+v and none remaining", answer, err, want)
-	}
-	if !slices.Equal(watched, []string{issue}) {
-		t.Errorf("the replay checked the rank watch for %q, want only %s", watched, issue)
 	}
 	if handled := handler.handled(); len(handled) != 0 {
 		t.Errorf("the replay handed its handler %v, want no fact", handled)

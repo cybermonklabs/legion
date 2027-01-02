@@ -772,7 +772,7 @@ func (r *subArchitectLive) publishIssueBy(actor map[string]any, key, status, rol
 	if len(raw) == 0 {
 		r.t.Fatalf("Dispatch did not log %s moving to %s", key, status)
 	}
-	subject := "notifications.dispatch.issue." + key + "." + kind
+	subject := dispatchSubject(key, kind)
 	r.publishDispatchEvent(subject, dispatchEnvelope(subject, id, raw))
 	return id
 }

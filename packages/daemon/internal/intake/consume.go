@@ -25,9 +25,9 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsversion"
+	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -59,8 +59,6 @@ func HandlerLimitFor(ackWait time.Duration) (limit time.Duration, derived bool) 
 type ConsumerSpec struct {
 	Project string
 
-	RankWatch func(key string, blockers []string) bool
-
 	AckWait time.Duration
 
 	OwnerFaultsFile string
@@ -81,7 +79,6 @@ type ConsumerSpec struct {
 	DispatchGap  func()
 	HandoffIssue func(context.Context, IssueHint, func(error)) bool
 	ReplayIssue  func(context.Context, IssueHint, func() error, func(error)) bool
-	OutsideIssue func(string) bool
 
 	HandlerLimit time.Duration
 	Logger       *slog.Logger
@@ -124,13 +121,9 @@ type Consumers struct {
 	sweepEvery  time.Duration
 	scopedReads scopedReads
 
-	mu             sync.Mutex
-	dispatchTopics []string
-	dispatchGen    atomic.Uint64
-	selections     atomic.Uint64
-	openFailed     bool
-	positionMu     sync.Mutex
-	coverage       coverageBackoff
+	mu         sync.Mutex
+	positionMu sync.Mutex
+	coverage   coverageBackoff
 }
 
 type intakeLane struct {
@@ -170,9 +163,7 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 		return nil, fmt.Errorf("open the reads of stored messages: %w", err)
 	}
 
-	dispatch := dispatchConsumerConfig(spec, nil)
-	consumers.dispatchTopics = dispatch.FilterSubjects
-	if err := consumers.openLanes(ctx, dispatch); err != nil {
+	if err := consumers.openLanes(ctx, dispatchConsumerConfig(spec)); err != nil {
 		return nil, fmt.Errorf("open the consumers of %s: %w", notificationStream, err)
 	}
 	now := spec.Clock.Now()
@@ -200,7 +191,7 @@ func (c *Consumers) openLane(ctx context.Context, config jetstream.ConsumerConfi
 }
 
 func (c *Consumers) openLanes(ctx context.Context, dispatch jetstream.ConsumerConfig) error {
-	rows, err := natsgrant.DaemonConsumers(c.spec.Project)
+	rows, err := ownProjectConsumers(c.spec.Project)
 	if err != nil {
 		return err
 	}
@@ -246,7 +237,8 @@ func (c *Consumers) seedScopedLane(ctx context.Context, config *jetstream.Consum
 	switch {
 	case err == nil:
 		start := before.AckFloor.Stream + 1
-		if before.Config.FilterSubject == predecessor.Filter {
+		// Only a scoped daemon's Dispatch consumer has one filter. It read no project event.
+		if before.Config.FilterSubject != "" {
 			start = 1
 		}
 		config.DeliverPolicy, config.OptStartSeq = jetstream.DeliverByStartSequencePolicy, start
@@ -258,19 +250,10 @@ func (c *Consumers) seedScopedLane(ctx context.Context, config *jetstream.Consum
 }
 
 func (c *Consumers) moveRankFailures(ctx context.Context, row natsgrant.DaemonConsumer) error {
-	pattern := "^" + strings.ReplaceAll(regexp.QuoteMeta(row.Filter), `\*`, `[^.]+`) + "$"
+	pattern := "^" + regexp.QuoteMeta(row.Filter) + "$"
 	return store.Transact(ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().MoveOpenIntakeFailures(ctx, tx, c.spec.Project, row.StartsAfter, row.Name, pattern)
 	})
-}
-
-func (c *Consumers) replaceLane(name string, consumer jetstream.Consumer) {
-	for i := range c.lanes {
-		if c.lanes[i].progress.name == name {
-			c.lanes[i].consumer = consumer
-			return
-		}
-	}
 }
 
 func (c *Consumers) Close() {
@@ -363,14 +346,30 @@ func consumerDeleteSubject(name string) string {
 	return "$JS.API.CONSUMER.DELETE." + notificationStream + "." + name
 }
 
-func dispatchConsumerConfig(spec ConsumerSpec, projects []string) jetstream.ConsumerConfig {
-	keys := append(slices.Clone(projects), spec.Project)
-	slices.Sort(keys)
-	filters := []string{"notifications.dispatch.issue.>"}
-	for _, project := range slices.Compact(keys) {
-		for _, eventType := range projectRankEventTypes {
-			filters = append(filters, projectEventSubject(project, eventType))
+// ownProjectConsumers are the daemon's consumers, with each Dispatch filter held to the project.
+func ownProjectConsumers(project string) ([]natsgrant.DaemonConsumer, error) {
+	rows, err := natsgrant.DaemonConsumers(project)
+	for i := range rows {
+		switch rows[i].Name {
+		case dispatchConsumerName(project):
+			rows[i].Filter = ownIssuesFilter(project)
+		case consumernames.DaemonConsumerName(project, consumernames.DaemonProject):
+			rows[i].Filter = projectEventSubject(project, "project.updated")
+		case consumernames.DaemonConsumerName(project, consumernames.DaemonProjectAccess):
+			rows[i].Filter = projectEventSubject(project, "project.access_changed")
 		}
+	}
+	return rows, err
+}
+
+func ownIssuesFilter(project string) string {
+	return subjectforms.IssueTopicPrefix + project + ".>"
+}
+
+func dispatchConsumerConfig(spec ConsumerSpec) jetstream.ConsumerConfig {
+	filters := []string{ownIssuesFilter(spec.Project)}
+	for _, eventType := range projectRankEventTypes {
+		filters = append(filters, projectEventSubject(spec.Project, eventType))
 	}
 	return jetstream.ConsumerConfig{
 		Durable:        dispatchConsumerName(spec.Project),
@@ -378,42 +377,6 @@ func dispatchConsumerConfig(spec ConsumerSpec, projects []string) jetstream.Cons
 		AckPolicy:      jetstream.AckExplicitPolicy,
 		AckWait:        spec.AckWait,
 	}
-}
-
-func (c *Consumers) SetRankProjects(ctx context.Context, projects []string) error {
-	for _, project := range projects {
-		if !claim.IsProjectKey(project) {
-			return fmt.Errorf("Dispatch intake cannot hear project key %q", project)
-		}
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	config := dispatchConsumerConfig(c.spec, projects)
-	c.dispatchGen.Add(1)
-	defer c.dispatchGen.Add(1)
-	if c.spec.Scoped {
-		c.selectDispatch(config.FilterSubjects)
-		return nil
-	}
-	dispatch, err := c.open(ctx, config, false)
-	if err != nil {
-		c.openFailed = true
-		return fmt.Errorf("update the Dispatch durable consumer's rank projects: %w", err)
-	}
-	if c.openFailed {
-		c.openFailed = false
-		c.spec.toldOfGap(config.Durable)
-	}
-	c.selectDispatch(config.FilterSubjects)
-	c.replaceLane(config.Durable, dispatch)
-	return nil
-}
-
-func (c *Consumers) selectDispatch(topics []string) {
-	if !slices.Equal(topics, c.dispatchTopics) {
-		c.selections.Add(1)
-	}
-	c.dispatchTopics = topics
 }
 
 func (c *Consumers) Records() Records {
@@ -540,7 +503,6 @@ func (c *Consumers) DispatchTarget(ctx context.Context) (RecoveryBarrier, error)
 	if !c.spec.Scoped {
 		return c.sharedDispatchTarget(ctx)
 	}
-	fence := c.fenceDispatch()
 	names := c.dispatchConsumers()
 	infos, lasts := make([]*jetstream.ConsumerInfo, len(names)), make([]uint64, len(names))
 	var group errgroup.Group
@@ -561,8 +523,8 @@ func (c *Consumers) DispatchTarget(ctx context.Context) (RecoveryBarrier, error)
 	if err := group.Wait(); err != nil {
 		return RecoveryBarrier{}, err
 	}
-	source := dispatchSource(fence.selection, infos...)
-	if err := c.confirmDispatchSource(ctx, fence, source); err != nil {
+	source := dispatchSource(infos...)
+	if err := c.confirmDispatchSource(ctx, source); err != nil {
 		return RecoveryBarrier{}, err
 	}
 	return BarrierAt(source, int64(slices.Max(append(lasts, 0)))), nil
@@ -578,7 +540,7 @@ func (c *Consumers) dispatchConsumers() []string {
 	return names
 }
 
-func (c *Consumers) confirmDispatchSource(ctx context.Context, fence dispatchFence, source DispatchSource) error {
+func (c *Consumers) confirmDispatchSource(ctx context.Context, source DispatchSource) error {
 	names := c.dispatchConsumers()
 	infos := make([]*jetstream.ConsumerInfo, len(names))
 	var group errgroup.Group
@@ -593,10 +555,7 @@ func (c *Consumers) confirmDispatchSource(ctx context.Context, fence dispatchFen
 	if err := group.Wait(); err != nil {
 		return err
 	}
-	if !c.dispatchFenceHolds(fence) {
-		return errDispatchFiltersChanged
-	}
-	if dispatchSource(fence.selection, infos...) != source {
+	if dispatchSource(infos...) != source {
 		return errDispatchConsumersChanged
 	}
 	return ctx.Err()
@@ -604,15 +563,11 @@ func (c *Consumers) confirmDispatchSource(ctx context.Context, fence dispatchFen
 
 func (c *Consumers) sharedDispatchTarget(ctx context.Context) (RecoveryBarrier, error) {
 	name := dispatchConsumerName(c.spec.Project)
-	fence := c.fenceDispatch()
 	read, cancel := c.spec.Clock.WithTimeout(ctx, dispatchTargetBound)
 	defer cancel()
-	barrier, err := c.lastStoredFor(read, name, fence)
-	switch {
-	case ctx.Err() != nil:
+	barrier, err := c.lastStoredFor(read, name)
+	if ctx.Err() != nil {
 		err = ctx.Err()
-	case err == nil && !c.dispatchFenceHolds(fence):
-		err = errDispatchFiltersChanged
 	}
 	if err != nil {
 		return RecoveryBarrier{}, fmt.Errorf("read the Dispatch target of %s: %w", name, err)
@@ -620,14 +575,14 @@ func (c *Consumers) sharedDispatchTarget(ctx context.Context) (RecoveryBarrier, 
 	return barrier, nil
 }
 
-func (c *Consumers) lastStoredFor(ctx context.Context, name string, fence dispatchFence) (RecoveryBarrier, error) {
+func (c *Consumers) lastStoredFor(ctx context.Context, name string) (RecoveryBarrier, error) {
 	watched, counting := watchCounting(ctx)
 	info, err := c.consumerInfo(watched, name)
 	if err != nil {
 		return RecoveryBarrier{}, fmt.Errorf("read consumer info: %w", err)
 	}
-	source := dispatchSource(fence.selection, info)
-	last, err := c.readSharedDispatchLast(ctx, info, fence, source)
+	source := dispatchSource(info)
+	last, err := c.readSharedDispatchLast(ctx, info, source)
 	if err != nil {
 		return RecoveryBarrier{}, err
 	}
@@ -638,10 +593,7 @@ func (c *Consumers) lastStoredFor(ctx context.Context, name string, fence dispat
 	return BarrierAt(source, int64(last)), nil
 }
 
-var (
-	errDispatchFiltersChanged   = errors.New("the Dispatch consumer's rank filters changed during the read")
-	errDispatchConsumersChanged = errors.New("a Dispatch consumer was made again during the read")
-)
+var errDispatchConsumersChanged = errors.New("a Dispatch consumer was made again during the read")
 
 // ReconcileDispatch reads the target and position used by repository recovery.
 func (c *Consumers) ReconcileDispatch(ctx context.Context) (RecoveryBarrier, DispatchConsumerPosition, error) {
@@ -686,25 +638,18 @@ func (c *Consumers) sharedDispatchPosition(ctx context.Context, barrier Recovery
 	c.positionMu.Lock()
 	defer c.positionMu.Unlock()
 
-	fence := c.fenceDispatch()
-	if !c.dispatchFenceHolds(fence) {
-		return DispatchConsumerPosition{}, errDispatchFiltersChanged
-	}
 	name := dispatchConsumerName(c.spec.Project)
 	info, err := c.consumerInfo(ctx, name)
 	if err != nil {
 		return DispatchConsumerPosition{}, fmt.Errorf("read Dispatch consumer %s info: %w", name, err)
 	}
-	position := DispatchConsumerPosition{AckFloorStream: int64(info.AckFloor.Stream), Source: dispatchSource(fence.selection, info)}
+	position := DispatchConsumerPosition{AckFloorStream: int64(info.AckFloor.Stream), Source: dispatchSource(info)}
 	if info.NumAckPending == 0 {
 		position.CoveredThrough = int64(info.Delivered.Stream)
 	}
 	if barrier.ReadThrough(position.Source) && !position.Reached(barrier) && info.NumPending == 0 && info.NumAckPending == 0 &&
-		c.dispatchCovers(ctx, info, fence, position, barrier) {
+		c.dispatchCovers(ctx, info, position, barrier) {
 		position.CoveredThrough = barrier.sequence
-	}
-	if !c.dispatchFenceHolds(fence) {
-		return DispatchConsumerPosition{}, errDispatchFiltersChanged
 	}
 	if ctx.Err() != nil {
 		return DispatchConsumerPosition{}, ctx.Err()
@@ -712,7 +657,7 @@ func (c *Consumers) sharedDispatchPosition(ctx context.Context, barrier Recovery
 	return position, nil
 }
 
-func (c *Consumers) dispatchCovers(ctx context.Context, info *jetstream.ConsumerInfo, fence dispatchFence, position DispatchConsumerPosition, barrier RecoveryBarrier) bool {
+func (c *Consumers) dispatchCovers(ctx context.Context, info *jetstream.ConsumerInfo, position DispatchConsumerPosition, barrier RecoveryBarrier) bool {
 	if len(consumerFilters(info.Config)) == 0 {
 		return false
 	}
@@ -724,7 +669,7 @@ func (c *Consumers) dispatchCovers(ctx context.Context, info *jetstream.Consumer
 	}
 	read, cancel := c.spec.Clock.WithTimeout(ctx, consumerOldestBound)
 	defer cancel()
-	latest, err := c.readSharedDispatchLast(read, info, fence, position.Source)
+	latest, err := c.readSharedDispatchLast(read, info, position.Source)
 	if ctx.Err() != nil {
 		return false
 	}
@@ -739,16 +684,15 @@ func (c *Consumers) dispatchCovers(ctx context.Context, info *jetstream.Consumer
 	return false
 }
 
-func (c *Consumers) readSharedDispatchLast(ctx context.Context, consumer *jetstream.ConsumerInfo, fence dispatchFence, source DispatchSource) (uint64, error) {
+func (c *Consumers) readSharedDispatchLast(ctx context.Context, consumer *jetstream.ConsumerInfo, source DispatchSource) (uint64, error) {
 	last, err := c.scopedReads.lastStoredOnFilters(ctx, c.js, consumer, true)
 	if err != nil {
 		return 0, err
 	}
-	return last, c.confirmDispatchSource(ctx, fence, source)
+	return last, c.confirmDispatchSource(ctx, source)
 }
 
 func (c *Consumers) scopedDispatchPosition(ctx context.Context, reconcile bool) (DispatchConsumerPosition, error) {
-	fence := c.fenceDispatch()
 	names := c.dispatchConsumers()
 	infos, positions := make([]*jetstream.ConsumerInfo, len(names)), make([]DispatchConsumerPosition, len(names))
 	var group errgroup.Group
@@ -761,8 +705,8 @@ func (c *Consumers) scopedDispatchPosition(ctx context.Context, reconcile bool) 
 	if err := group.Wait(); err != nil {
 		return DispatchConsumerPosition{}, err
 	}
-	source := dispatchSource(fence.selection, infos...)
-	if err := c.confirmDispatchSource(ctx, fence, source); err != nil {
+	source := dispatchSource(infos...)
+	if err := c.confirmDispatchSource(ctx, source); err != nil {
 		return DispatchConsumerPosition{}, err
 	}
 	combined := DispatchConsumerPosition{Source: source, Idle: len(positions) > 0}
@@ -1113,7 +1057,7 @@ func (c *Consumers) beginConsumer(ctx context.Context, lane intakeLane, handlers
 		progress.hold(metadata)
 		subject := message.Subject()
 		inFilter := !c.spec.Scoped || metadata.NumDelivered < 2 || filterTakes(filter, subject)
-		if !inFilter || !c.wantsDelivery(subject) {
+		if !inFilter {
 			run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{})
 			return
 		}
@@ -1146,16 +1090,6 @@ func (c *Consumers) beginConsumer(ctx context.Context, lane intakeLane, handlers
 		}
 	}()
 	return reading, nil
-}
-
-func (c *Consumers) wantsDelivery(subject string) bool {
-	subject = intakeSubject(c.spec.Project, subject)
-	if !strings.HasPrefix(subject, "notifications.dispatch.") {
-		return true
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return slices.ContainsFunc(c.dispatchTopics, func(filter string) bool { return filterTakes(filter, subject) })
 }
 
 func intakeSubject(project, subject string) string {
@@ -1259,7 +1193,7 @@ func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadat
 
 func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, handlers []Handler) bool {
 	spec := run.spec
-	decoded, err := decodeDelivery(message.Subject(), message.Headers(), message.Data(), spec.Project, spec.RankWatch)
+	decoded, err := decodeDelivery(message.Subject(), message.Headers(), message.Data(), spec.Project)
 	if err != nil {
 		return run.undecodable(ctx, message, metadata, err)
 	}
@@ -1496,8 +1430,6 @@ func readDispatchFact(work context.Context, log messageLog, position *streamPosi
 	switch decoded.Fact.(type) {
 	case ProjectUpdated, RankOrder:
 		stored, err = decodeProjectReadBack(decoded.ProjectKey, event)
-	case ForeignIssue:
-		stored, err = decodeForeignIssueEvent(decoded.IssueKey, event, spec.RankWatch)
 	default:
 		stored, err = decodeDispatchIssueEvent(decoded.IssueKey, spec.Project, event)
 	}
@@ -1509,7 +1441,7 @@ func readDispatchFact(work context.Context, log messageLog, position *streamPosi
 	}
 	eventID := DispatchEventID(stored.id)
 	switch decoded.Fact.(type) {
-	case ProjectUpdated, RankOrder, ForeignIssue:
+	case ProjectUpdated, RankOrder:
 		eventID = rankEventID(spec.Project, eventID)
 	}
 	decoded.Fact, decoded.Unread, decoded.EventID = stored.fact, stored.unread, eventID

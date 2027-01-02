@@ -23,7 +23,7 @@ func TestAScopedDispatchPositionIsHeldByTheFirstOpenMessageOfItsLanes(t *testing
 	ctx := testwait.Context(t)
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Scoped = true
-	rankSubject, rankEvent := capturedProjectEnvelope(t)
+	rankSubject, rankEvent := ownProjectEnvelope(t, spec.Project)
 	var envelope envoyEnvelope
 	if err := json.Unmarshal(rankEvent, &envelope); err != nil {
 		t.Fatal(err)
@@ -42,9 +42,6 @@ func TestAScopedDispatchPositionIsHeldByTheFirstOpenMessageOfItsLanes(t *testing
 		t.Fatal(err)
 	}
 	consumers := openIntake(t, js, migratedPool(t), spec)
-	if err := consumers.SetRankProjects(ctx, []string{"ACME"}); err != nil {
-		t.Fatal(err)
-	}
 	var fixed atomic.Bool
 	failed := make(chan struct{}, 1)
 	runConsumers(t, consumers, handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
@@ -74,7 +71,7 @@ func TestAScopedDispatchPositionIsHeldByTheFirstOpenMessageOfItsLanes(t *testing
 		return position.Reached(target), position
 	}
 
-	issue := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
+	issue := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	assertAcknowledgedThrough(t, stream, dispatchConsumerName(spec.Project), issue)
 	first := target(issue)
 	rank := publish(t, js, rankSubject, rankEvent)
@@ -86,7 +83,7 @@ func TestAScopedDispatchPositionIsHeldByTheFirstOpenMessageOfItsLanes(t *testing
 		t.Errorf("the lag with the rank event held = %+v, want its age", lag)
 	}
 
-	later := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.created", capturedIssueCreatedEnvelope(t))
+	later := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.created", capturedIssueCreatedEnvelope(t))
 	assertAcknowledgedThrough(t, stream, dispatchConsumerName(spec.Project), later)
 	second := target(later)
 	if done, position := reached(second); done {
@@ -112,7 +109,7 @@ func TestAScopedDispatchPositionIsHeldByAnEventThatTheServerHasNotCounted(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	issue := publish(t, served, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
+	issue := publish(t, served, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", []byte(`{}`))
 	message, err := lane.Next(jetstream.FetchContext(ctx))
 	if err != nil {
 		t.Fatal(err)
@@ -137,10 +134,10 @@ func TestAScopedDispatchPositionIsHeldByAnEventThatTheServerHasNotCounted(t *tes
 }
 
 var scopedDispatchSubjects = map[consumernames.DaemonConsumerKind]string{
-	consumernames.DaemonDispatch:        "notifications.dispatch.issue.CAPTURE-3.issue.updated",
+	consumernames.DaemonDispatch:        "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated",
 	consumernames.DaemonProject:         "notifications.dispatch.project.CAPTURE.project.updated",
 	consumernames.DaemonProjectAccess:   "notifications.dispatch.project.CAPTURE.project.access_changed",
-	consumernames.DaemonPrivateDispatch: "private.CAPTURE.notifications.dispatch.issue.CAPTURE-3.issue.updated",
+	consumernames.DaemonPrivateDispatch: "private.CAPTURE.notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated",
 	consumernames.DaemonPrivateProject:  "private.CAPTURE.notifications.dispatch.project.CAPTURE.project.updated",
 }
 

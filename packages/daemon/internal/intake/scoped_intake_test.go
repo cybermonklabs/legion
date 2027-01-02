@@ -8,14 +8,15 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatscallout"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
@@ -51,19 +52,16 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 		t.Fatal(err)
 	}
 	pool := migratedPool(t)
-	projectSubject, projectData := capturedProjectEnvelope(t)
+	projectSubject, projectData := ownProjectEnvelope(t, spec.Project)
 	var projectEnvelope envoyEnvelope
 	if err := json.Unmarshal(projectData, &projectEnvelope); err != nil {
 		t.Fatal(err)
 	}
 	spec.ReadDispatchProjectEvent = func(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
-		return json.RawMessage(projectEnvelope.Payload), project == "ACME" && id == 5, nil
+		return json.RawMessage(projectEnvelope.Payload), project == spec.Project && id == 5, nil
 	}
 	legacy, err := OpenConsumers(ctx, adminJS, testpg.ForProject(pool), spec)
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := legacy.SetRankProjects(ctx, []string{"ACME"}); err != nil {
 		t.Fatal(err)
 	}
 	legacy.Close()
@@ -79,19 +77,9 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 	if err := outstanding.Nak(); err != nil {
 		t.Fatal(err)
 	}
-	stored, err := stream.GetMsg(ctx, projectSent.Sequence)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `insert into intake_failures
-		(project, consumer, subject, stream_seq, stored_at, payload, first_failed_at, updated_at, deliveries, stream_created)
-		values ($1, $2, $3, $4, $5, $6, now(), now(), 1, $7)`,
-		spec.Project, dispatchConsumerName(spec.Project), []byte(projectSubject), int64(projectSent.Sequence),
-		stored.Time.Truncate(time.Microsecond), projectData, stream.CachedInfo().Created.Truncate(time.Microsecond)); err != nil {
-		t.Fatal(err)
-	}
-	publish(t, adminJS, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
-	issueSent := publish(t, adminJS, "notifications.dispatch.issue.ACME-5768.issue.updated",
+	insertOpenFailure(t, pool, stream, dispatchConsumerName(spec.Project), projectSent.Sequence)
+	issueSent := publish(t, adminJS, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
+	publish(t, adminJS, "notifications.dispatch.issue.ACME.ACME-5768.issue.updated",
 		readTestdata(t, "testdata/dispatch/issue-updated-link-own-repository.json"))
 	publish(t, adminJS, "notifications.github.sjawhar.legion.pr.42", pullRequestOpenedEnvelope(t, 42))
 	wakeSent := publish(t, adminJS, legionWakeSubject, envelopeJSON(t, "scope-wake", "envoy",
@@ -99,7 +87,7 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 	notice := expiredKeptNotice()
 	noticeSent := publishKeptNotice(t, adminJS, keptNoticeOn(t, notice, spec.Project), notice.id, []byte(notice.body))
 	publishKeptNotice(t, adminJS, notice.subject, "a-stored-notice-of-another-project", []byte(notice.body))
-	foreignSent := publish(t, adminJS, "private.ACME.notifications.dispatch.issue.ACME-5768.issue.updated",
+	foreignSent := publish(t, adminJS, "private.ACME.notifications.dispatch.issue.ACME.ACME-5768.issue.updated",
 		readTestdata(t, "testdata/dispatch/issue-updated-link-own-repository.json"))
 
 	const infoSubject = "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"
@@ -121,7 +109,6 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 
 	file := daemonGrantTokenFile(t)
 	spec.Scoped = true
-	spec.RankWatch = func(key string, _ []string) bool { return key == "ACME-5768" }
 	connect := func() *Consumers {
 		t.Helper()
 		conn, err := natsauth.ConnectService([]string{hub.URL()}, file, natsauth.ServiceTokenFileKey, t.Name(),
@@ -137,9 +124,6 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 		c, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec)
 		if err != nil {
 			t.Fatalf("open scoped intake: %v\n%s", err, logs.String())
-		}
-		if err := c.SetRankProjects(ctx, []string{"ACME"}); err != nil {
-			t.Fatal(err)
 		}
 		return c
 	}
@@ -157,7 +141,7 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 	}
 	target, err := consumers.DispatchTarget(ctx)
 	if err != nil || target.sequence != int64(issueSent.Sequence) {
-		t.Fatalf("target = %s, %v; want %d, the last message on the Dispatch filters: the GitHub, wake and stored notice messages and the other project's private one after it (through %d) are on none of them",
+		t.Fatalf("target = %s, %v; want %d, the last message on the Dispatch filters: the other project's messages and the GitHub, wake and stored notice ones after it (through %d) are on none of them",
 			target, err, issueSent.Sequence, foreignSent.Sequence)
 	}
 	if _, err := stream.Consumer(ctx, githubConsumerName(spec.Project)); !errors.Is(err, jetstream.ErrConsumerNotFound) {
@@ -198,8 +182,8 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 	privateWake := publish(t, adminJS, "private.CAPTURE.notifications.legion.wake", envelopeJSON(t, "private-scope-wake", "envoy",
 		fmt.Sprintf(`{"kind":%q,"session":"ses_private_scope_wake","at":%d}`, ListenerWakeAgent, time.Now().UnixMilli())))
 	assertAcknowledgedThrough(t, stream, "legion-go-CAPTURE-private-wake", privateWake)
-	want := map[string]int{"intake.DispatchIssue": 1, "intake.ForeignIssue": 1, "intake.ProjectUpdated": 1, "intake.ListenerWake": 2, "intake.KeptNotice": 1}
-	for range 6 {
+	want := map[string]int{"intake.DispatchIssue": 1, "intake.ProjectUpdated": 1, "intake.ListenerWake": 2, "intake.KeptNotice": 1}
+	for range 5 {
 		kind := testwait.Receive(t, "the scoped daemon to apply a retained fact", applied)
 		if want[kind] == 0 {
 			t.Fatalf("unexpected or duplicate fact %s", kind)
@@ -241,7 +225,7 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 	}
 	stopRecovery := runConsumers(t, recovered, handler)
 	assertAcknowledgedThrough(t, stream, wakeConsumerName(spec.Project), later)
-	private := publish(t, adminJS, "private.CAPTURE.notifications.dispatch.issue.CAPTURE-3.issue.updated",
+	private := publish(t, adminJS, "private.CAPTURE.notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated",
 		envelopeJSON(t, "dispatch-2001", "dispatch", `{"id":2001,"issue_key":"CAPTURE-3","seq":27,"type":"issue.updated","payload":{"status":"todo"}}`))
 	const privateDispatch = "legion-go-CAPTURE-private-dispatch"
 	offered := testwait.Receive(t, "the private Dispatch lane to offer its event to the task receiver", offers)
@@ -289,9 +273,9 @@ func TestScopedDaemonRankHandoffSurvivesRestart(t *testing.T) {
 			pool := testpg.ForProject(migratedPool(t))
 			const dispatch = "legion-go-CAPTURE-dispatch"
 			const rank = "legion-go-CAPTURE-project"
-			const rankSubject = "notifications.dispatch.project.ACME.project.updated"
-			const issueSubject = "notifications.dispatch.issue.CAPTURE-3.issue.updated"
-			oldConfig := dispatchConsumerConfig(spec, []string{"ACME"})
+			const rankSubject = "notifications.dispatch.project.CAPTURE.project.updated"
+			const issueSubject = "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated"
+			oldConfig := dispatchConsumerConfig(spec)
 			old, err := stream.CreateConsumer(ctx, oldConfig)
 			if err != nil {
 				t.Fatal(err)
@@ -319,7 +303,7 @@ func TestScopedDaemonRankHandoffSurvivesRestart(t *testing.T) {
 			}
 			switch mode {
 			case "convert first loses rank":
-				oldConfig.FilterSubject, oldConfig.FilterSubjects = "notifications.dispatch.issue.>", nil
+				oldConfig.FilterSubject, oldConfig.FilterSubjects = ownIssuesFilter(spec.Project), nil
 				_, err = stream.UpdateConsumer(ctx, oldConfig)
 			case "delete first loses rank":
 				err = stream.DeleteConsumer(ctx, dispatch)
@@ -482,40 +466,6 @@ func TestADaemonsOwnLoginReadsNoGitHubNotificationButTheRepositoryCaches(t *test
 	}
 }
 
-func TestScopedDispatchDeliveryUsesTheLegacyInterests(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	c := &Consumers{spec: ConsumerSpec{Project: "ACME", Scoped: true}}
-	for _, test := range []struct {
-		name     string
-		rank     []string
-		wantPeer bool
-	}{{"follow peer", []string{"PEER"}, true}, {"stop following peer", nil, false}} {
-		t.Run(test.name, func(t *testing.T) {
-			if err := c.SetRankProjects(ctx, test.rank); err != nil {
-				t.Fatal(err)
-			}
-			for _, event := range []struct {
-				subject string
-				want    bool
-			}{
-				{"notifications.dispatch.issue.ACME-1.issue.updated", true},
-				{"notifications.dispatch.project.ACME.project.updated", true},
-				{"notifications.dispatch.project.PEER.project.updated", test.wantPeer},
-				{"notifications.dispatch.project.PEER.project.access_changed", test.wantPeer},
-				{"private.ACME.notifications.dispatch.project.ACME.project.updated", true},
-				{"notifications.dispatch.project.ACME", false},
-				{"notifications.dispatch.project.ACME.project.invalid", false},
-				{"notifications.dispatch.project.PEER.project.updated.extra", false},
-			} {
-				if got := c.wantsDelivery(event.subject); got != event.want {
-					t.Errorf("deliver %q = %t, want %t", event.subject, got, event.want)
-				}
-			}
-		})
-	}
-}
-
 func TestScopedDaemonPrivateDispatchLanesStartAfterTheDispatchFloor(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -533,12 +483,12 @@ func TestScopedDaemonPrivateDispatchLanesStartAfterTheDispatchFloor(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	old, err := stream.CreateConsumer(ctx, dispatchConsumerConfig(spec, []string{spec.Project}))
+	old, err := stream.CreateConsumer(ctx, dispatchConsumerConfig(spec))
 	if err != nil {
 		t.Fatal(err)
 	}
 	rows := []struct{ name, subject string }{
-		{"legion-go-CAPTURE-private-dispatch", "private.CAPTURE.notifications.dispatch.issue.CAPTURE-3.issue.updated"},
+		{"legion-go-CAPTURE-private-dispatch", "private.CAPTURE.notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated"},
 		{"legion-go-CAPTURE-private-project", "private.CAPTURE.notifications.dispatch.project.CAPTURE.project.updated"},
 	}
 	for _, row := range rows {
@@ -557,7 +507,7 @@ func TestScopedDaemonPrivateDispatchLanesStartAfterTheDispatchFloor(t *testing.T
 			t.Fatalf("%s floor = %d, want %d", name, info.AckFloor.Stream, seq)
 		}
 	}
-	public := publish(t, admin, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte("prior public issue"))
+	public := publish(t, admin, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", []byte("prior public issue"))
 	ackFloor(old, dispatchConsumerName(spec.Project), public.Sequence)
 	after := make([]uint64, len(rows))
 	for i, row := range rows {
@@ -602,7 +552,7 @@ func TestScopedDaemonPrivateDispatchLanesStartAfterTheDispatchFloor(t *testing.T
 
 func TestTheRankLanesReadTheSubjectsThatIntakeDecodes(t *testing.T) {
 	t.Parallel()
-	rows, err := natsgrant.DaemonConsumers("CAPTURE")
+	rows, err := ownProjectConsumers("CAPTURE")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -613,51 +563,78 @@ func TestTheRankLanesReadTheSubjectsThatIntakeDecodes(t *testing.T) {
 		}
 	}
 	for _, eventType := range projectRankEventTypes {
-		want = append(want, projectEventSubject("*", eventType))
+		want = append(want, projectEventSubject("CAPTURE", eventType))
 	}
 	if !slices.Equal(filters, want) {
 		t.Errorf("the rank lanes read %q, and intake decodes %q", filters, want)
 	}
 }
 
-func TestAScopedDaemonClearsAMovedFailureBeforeItAcknowledgesAnUnwatchedProject(t *testing.T) {
+func TestAnEventOfAnotherProjectThatAnEarlierDaemonLeftOpenEndsWithItsFailure(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
-	pool := migratedPool(t)
-	js := testnats.JetStream(t)
-	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>", "private.*.notifications.>"}})
-	subject, event := capturedProjectEnvelope(t)
-	var envelope envoyEnvelope
-	if err := json.Unmarshal(event, &envelope); err != nil {
-		t.Fatal(err)
-	}
-	logs := &lockedBuffer{}
-	spec := consumerSpec(logs)
-	spec.ReadDispatchProjectEvent = func(context.Context, string, int64) (json.RawMessage, bool, error) {
-		return json.RawMessage(envelope.Payload), true, nil
-	}
-	fails := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, errAlwaysFails })
-	before := openIntake(t, js, pool, spec)
-	if err := before.SetRankProjects(ctx, []string{"ACME"}); err != nil {
-		t.Fatal(err)
-	}
-	stop := runConsumers(t, before, fails)
-	sent := publish(t, js, subject, event)
-	waitOpenFailures(t, pool, dispatchConsumerName(spec.Project), sent.Sequence)
-	stop()
+	for _, scoped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("scoped %t", scoped), func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			pool := migratedPool(t)
+			js := testnats.JetStream(t)
+			stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>", "private.*.notifications.>"}})
+			logs := &lockedBuffer{}
+			spec := consumerSpec(logs)
+			spec.Scoped = scoped
+			subject, event := capturedProjectEnvelope(t)
+			lane := dispatchConsumerName(spec.Project)
+			earlier := dispatchConsumerConfig(spec)
+			earlier.FilterSubjects = append([]string{"notifications.dispatch.issue.>", subject}, earlier.FilterSubjects[1:]...)
+			consumer, err := stream.CreateConsumer(ctx, earlier)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sent := publish(t, js, subject, event)
+			message, err := consumer.Next(jetstream.FetchContext(ctx))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := message.Nak(); err != nil {
+				t.Fatal(err)
+			}
+			insertOpenFailure(t, pool, stream, lane, sent.Sequence)
 
-	accept := refuseFailureDeletes(t, pool)
-	spec.Scoped = true
-	runConsumers(t, openIntake(t, js, pool, spec), fails)
-	lane := consumernames.DaemonConsumerName(spec.Project, consumernames.DaemonProject)
-	testwait.Eventually(t, "a refused delete", func() bool { return strings.Contains(logs.String(), "the store refuses the delete") })
-	if info := consumerInfo(t, stream, lane); info.AckFloor.Stream >= sent.Sequence {
-		t.Fatalf("the consumer passed message %d while its open failure stands: %+v", sent.Sequence, info)
+			accept := refuseFailureDeletes(t, pool)
+			var handled atomic.Int64
+			runConsumers(t, openIntake(t, js, pool, spec), handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
+				handled.Add(1)
+				return Result{}, nil
+			}))
+			testwait.Eventually(t, "a refused delete", func() bool { return strings.Contains(logs.String(), "the store refuses the delete") })
+			if info := consumerInfo(t, stream, lane); info.AckFloor.Stream >= sent.Sequence {
+				t.Fatalf("the consumer passed message %d while its open failure stands: %+v", sent.Sequence, info)
+			}
+			accept()
+			assertAcknowledgedThrough(t, stream, lane, sent)
+			if failure, found := intakeRecordOf(t, pool, lane, sent.Sequence); found {
+				t.Errorf("the acknowledged message leaves %+v", failure)
+			}
+			if got := handled.Load(); got != 0 {
+				t.Errorf("the handler saw %d facts of the other project's event, want none", got)
+			}
+		})
 	}
-	accept()
-	assertAcknowledgedThrough(t, stream, lane, sent)
-	if failure, found := intakeRecordOf(t, pool, lane, sent.Sequence); found {
-		t.Fatalf("the acknowledged message leaves %+v", failure)
+}
+
+func insertOpenFailure(t *testing.T, pool *pgxpool.Pool, stream jetstream.Stream, consumer string, sequence uint64) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	stored, err := stream.GetMsg(ctx, sequence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into intake_failures
+		(project, consumer, subject, stream_seq, stored_at, payload, first_failed_at, updated_at, deliveries, stream_created)
+		values ($1, $2, $3, $4, $5, $6, now(), now(), 1, $7)`,
+		"CAPTURE", consumer, []byte(stored.Subject), int64(sequence), stored.Time.Truncate(time.Microsecond), stored.Data,
+		stream.CachedInfo().Created.Truncate(time.Microsecond)); err != nil {
+		t.Fatal(err)
 	}
 }
 

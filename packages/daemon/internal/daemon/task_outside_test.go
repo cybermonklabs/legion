@@ -25,24 +25,100 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-func TestOutsideTaskSourceEventsUseTheExistingIssueWorker(t *testing.T) {
+// The daemon reads no event of another project, so the wake of the team's own issue has to bring each
+// change of a source that the team holds a task of.
+func TestTheTeamsWakeBringsEachChangeOfAHeldOutsideSource(t *testing.T) {
 	t.Parallel()
-	r := newBusRig(t)
-	team, run := seedOutsideTaskQueueTeam(t, r)
-	queue, applied := outsideTaskQueueFixture(t, r, team, run, r.cfg.Project, true)
-	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
-	consumers := startTaskQueueReceiver(t, t.Context(), r, client, queue.offer, queue.configureIntake)
-	defer consumers.Close()
-	if err := queue.readRoster(t.Context()); err != nil {
+	closedAt := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for _, row := range []struct {
+		name   string
+		change func(source *dispatch.WorkflowSnapshot, held *dispatch.WorkflowTaskSlot)
+		shown  func(source dispatch.WorkflowSnapshot) bool
+	}{
+		{"the held task is cancelled", func(_ *dispatch.WorkflowSnapshot, held *dispatch.WorkflowTaskSlot) { held.Cancelled = true },
+			func(source dispatch.WorkflowSnapshot) bool { return source.Tasks[0].Cancelled }},
+		{"the grant is closed", func(_ *dispatch.WorkflowSnapshot, held *dispatch.WorkflowTaskSlot) { held.ClosedAt = &closedAt },
+			func(source dispatch.WorkflowSnapshot) bool { return source.Tasks[0].ClosedAt != nil }},
+		{"the source closes", func(source *dispatch.WorkflowSnapshot, _ *dispatch.WorkflowTaskSlot) { source.Open = false },
+			func(source dispatch.WorkflowSnapshot) bool { return !source.Open }},
+		{"the source is stopped", func(source *dispatch.WorkflowSnapshot, _ *dispatch.WorkflowTaskSlot) { source.Status = "backlog" },
+			func(source dispatch.WorkflowSnapshot) bool { return source.Status == "backlog" }},
+		{"the source has another plan", func(source *dispatch.WorkflowSnapshot, _ *dispatch.WorkflowTaskSlot) { source.Plan.Generation = 2 },
+			func(source dispatch.WorkflowSnapshot) bool { return source.Plan.Generation == 2 }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newBusRig(t)
+			team, run := seedOutsideTaskQueueTeam(t, r)
+			var changed atomic.Pointer[dispatch.WorkflowSnapshot]
+			queue, applied := outsideTaskQueueFixture(t, r, team, run, r.cfg.Project, true, func(w http.ResponseWriter, req *http.Request) bool {
+				source := changed.Load()
+				switch {
+				case source != nil && cutoverSnapshot(req, source.Issue):
+					writeOutsideTaskTestJSON(t, w, source)
+				case source != nil && outsideTaskRosterRequest(req, r.cfg.Project):
+					writeOutsideTaskTestJSON(t, w, map[string]any{"grants": []any{}})
+				default:
+					return false
+				}
+				return true
+			})
+			client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
+			consumers := startTaskQueueReceiver(t, t.Context(), r, client, queue.offer, queue.configureIntake)
+			defer consumers.Close()
+			if err := queue.readRoster(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			assertOutsideTaskQueueSnapshot(t, testwait.ReceiveWithin(t, taskCutoverObservation, "outside roster read", "seed the held source", applied), run)
+			source, err := queue.client.WorkflowSnapshot(t.Context(), "SOURCE-102")
+			if err != nil {
+				t.Fatal(err)
+			}
+			source.Revision = 9
+			row.change(&source, &source.Tasks[1])
+			changed.Store(&source)
+
+			r.publish(r.event("SOURCE-102", "workflow.task.changed", 9, busPerson, map[string]any{"task": "needed"}))
+			through := publishTeamWake(t, r, team)
+			shown := receiveOutsideSource(t, applied, team)
+			if shown.Issue != "SOURCE-102" || shown.Revision != 9 || len(shown.Tasks) != 1 || shown.Tasks[0].Key != "needed" || !row.shown(shown) {
+				t.Errorf("the wake brought the source as %+v, want revision 9 with the change", shown)
+			}
+			r.handled(through)
+			reader, err := r.js.Consumer(t.Context(), "ENVOY_NOTIFICATIONS", "legion-go-"+r.cfg.Project+"-dispatch")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if delivered := reader.CachedInfo().Delivered.Consumer; delivered != 1 {
+				t.Errorf("the daemon was handed %d messages, want its own team's wake alone and not the other project's event", delivered)
+			}
+		})
+	}
+}
+
+func publishTeamWake(t *testing.T, r *busRig, team string) uint64 {
+	t.Helper()
+	wake := report.NewTaskDependencyWake(r.freshID(), team, r.cfg.Project)
+	raw, err := json.Marshal(wake)
+	if err != nil {
 		t.Fatal(err)
 	}
-	assertOutsideTaskQueueSnapshot(t, testwait.ReceiveWithin(t, taskCutoverObservation, "outside roster read", "seed only the held source", applied), run)
-	unheld := r.event("SOURCE-103", "workflow.task.changed", 400, busPerson, map[string]any{"task": "other"})
-	r.publishForeign(unheld)
-	held := r.event("SOURCE-102", "workflow.task.changed", 8, busPerson, map[string]any{"task": "needed"})
-	through := r.publishForeign(held)
-	assertOutsideTaskQueueSnapshot(t, testwait.ReceiveWithin(t, taskCutoverObservation, "held outside source event", "the same Dispatch consumer must wake its issue worker", applied), run)
-	r.handled(through)
+	subject := dispatchSubject(team, wake.Type)
+	return r.publishEnvelope(subject, dispatchEnvelope(subject, wake.ID, raw))
+}
+
+// receiveOutsideSource reads what a wake of team applies: the team's own workflow, and the source's.
+func receiveOutsideSource(t *testing.T, applied <-chan dispatch.WorkflowSnapshot, team string) dispatch.WorkflowSnapshot {
+	t.Helper()
+	for range 2 {
+		snapshot := testwait.ReceiveWithin(t, taskCutoverObservation, "the outside source that the team's wake concerns",
+			"the daemon must read the held source again at its own team's wake", applied)
+		if snapshot.Issue != team {
+			return snapshot
+		}
+	}
+	t.Fatal("only the executing team's own workflow reached the worker")
+	return dispatch.WorkflowSnapshot{}
 }
 
 func TestOutsideTaskWakeSurvivesARestartBeforeDispatchCommitsTheTake(t *testing.T) {
@@ -70,9 +146,8 @@ func TestOutsideTaskWakeSurvivesARestartBeforeDispatchCommitsTheTake(t *testing.
 		t.Fatal("a pending take alone reached the worker")
 	default:
 	}
-	grant := r.event("SOURCE-102", "workflow.task.changed", 8, busPerson, map[string]any{"task": "needed"})
-	through := r.publishForeign(grant)
-	assertOutsideTaskQueueSnapshot(t, testwait.ReceiveWithin(t, taskCutoverObservation, "grant after restart", "the boot roster did not contain the late grant", applied), run)
+	through := publishTeamWake(t, r, team)
+	assertOutsideTaskQueueSnapshot(t, receiveOutsideSource(t, applied, team), run)
 	r.handled(through)
 }
 
@@ -354,28 +429,9 @@ func TestScopedTeamWakeDiscoversACommittedOutsideGrant(t *testing.T) {
 	if queue.tracksOutsideIssue("SOURCE-102") {
 		t.Fatal("the source was already tracked without the scoped team notification")
 	}
-	sourceChange := r.publishForeign(r.event("SOURCE-102", "workflow.task.changed", 8, busPerson, map[string]any{"task": "needed"}))
-	r.handled(sourceChange)
-	if queue.tracksOutsideIssue("SOURCE-102") {
-		t.Fatal("the foreign source event alone taught the executing daemon the grant")
-	}
-	wake := report.NewTaskDependencyWake(r.freshID(), team, r.cfg.Project)
-	raw, err := json.Marshal(wake)
-	if err != nil {
-		t.Fatal(err)
-	}
-	subject := fmt.Sprintf("notifications.dispatch.issue.%s.%s.%s", r.cfg.Project, team, wake.Type)
-	through := r.publishEnvelope(subject, dispatchEnvelope(subject, wake.ID, raw))
-	for range 2 {
-		snapshot := testwait.ReceiveWithin(t, taskCutoverObservation, "the outside grant discovered by the executing issue wake",
-			"the daemon must reach the held original task without boot, reconnect, or a caller reservation", applied)
-		if snapshot.Issue != team {
-			assertOutsideTaskQueueSnapshot(t, snapshot, run)
-			r.handled(through)
-			return
-		}
-	}
-	t.Fatal("only the executing team's own workflow reached the worker")
+	through := publishTeamWake(t, r, team)
+	assertOutsideTaskQueueSnapshot(t, receiveOutsideSource(t, applied, team), run)
+	r.handled(through)
 }
 
 func TestRefusedOutsideTakeLeavesTheTeamsOwnPlanUnclaimed(t *testing.T) {

@@ -75,9 +75,9 @@ func (p *rankProxy) exchanges() []rankExchange {
 	return slices.Clone(p.rank)
 }
 
-func (p *deliveryRankProof) waitProjectSubject(js jetstream.JetStream, a *rankProject, project string) {
+func (p *deliveryRankProof) waitProjectSubject(js jetstream.JetStream, a *rankProject) {
 	name := "legion-go-" + a.cfg.Project + "-dispatch"
-	subject := "notifications.dispatch.project." + project + ".project.updated"
+	subject := "notifications.dispatch.project." + a.cfg.Project + ".project.updated"
 	testwait.WithinPolling(p.t, 15*time.Second, 50*time.Millisecond, "durable "+name+" to hear "+subject, func() bool {
 		consumer, err := js.Consumer(p.t.Context(), "ENVOY_NOTIFICATIONS", name)
 		if err != nil {

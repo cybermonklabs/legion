@@ -98,7 +98,6 @@ type workflowRuntime struct {
 	acts                                                    paneActs
 	conn                                                    atomic.Pointer[nats.Conn]
 	consumers                                               *intake.Consumers
-	setRankProjects                                         func(context.Context, []string) error
 	outbox                                                  *outbox
 	outboxWake                                              atomic.Pointer[outbox]
 	overSupervisor                                          atomic.Pointer[supervisor]

@@ -1104,7 +1104,7 @@ func TestTheIdleRigsDispatchFakeRecordsWhatDispatchRecords(t *testing.T) {
 		if len(events) != 4 {
 			t.Fatalf("the page of %s after the take, the close and the open holds %d events, want the filled event at 1 and three task changes", issue, len(events))
 		}
-		subject := "notifications.dispatch.issue." + issue + "." + report.TaskChangedEvent
+		subject := dispatchSubject(issue, report.TaskChangedEvent)
 		for i, what := range []string{"the take", "the close", "the open"} {
 			event, seq := events[i+1], int64(i+2)
 			if event.Seq != seq || event.Type != report.TaskChangedEvent || string(event.Payload) != `{"task":"implementer"}` ||

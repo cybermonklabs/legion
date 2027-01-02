@@ -94,7 +94,7 @@ func (r *p0StartLive) handOver(n int, parent string, priority liveDispatchPriori
 		"created_at": at, "updated_at": at,
 	}
 	maps.Copy(issue, priority.fields())
-	r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
+	r.publishDispatch(dispatchSubject(key, "issue.updated"), map[string]any{
 		"issue_key": key, "artifact_id": nil, "project": r.cfg.Project, "seq": 2, "type": "issue.updated",
 		"actor": map[string]string{"kind": "user", "id": "human"}, "notify": true, "created_at": at, "payload": issue,
 	})

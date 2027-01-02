@@ -1302,7 +1302,7 @@ What each part is for:
   less than 50 minutes may be replaced with less than 10 minutes left, and the daemon may have to wait for the later one.
   The shorter a token lives, the longer that wait can be, and a hub that draws the length of each login
   can then end one before the later token comes.
-  A scoped daemon reads public Dispatch events, the shared wake, its project's own public wake and
+  A scoped daemon reads its project's own public Dispatch events, the shared wake, its project's own public wake and
   the notices Envoy stores for it.
   It reads private intake only for its account's exchange projects.
   The scoped grant lets the daemon delete neither reader of its own project's wakes,
@@ -2336,8 +2336,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   It is 0 whenever no session on an earlier plugin owes such a task.
 
   The `consumer` lines are the lag of the daemon's durable consumers on the
-  `ENVOY_NOTIFICATIONS` stream: `legion-go-<project>-dispatch` (Dispatch's issue events),
-  `legion-go-<project>-wake` (the Envoy listener's wake reports for every project),
+  `ENVOY_NOTIFICATIONS` stream: `legion-go-<project>-dispatch` (Dispatch's events of the project's issues),
+  `legion-go-<project>-wake` (the Envoy listener's wake reports for every public project),
   `legion-go-<project>-kept`
   (the notices Envoy stores for the project's daemon on `notifications.envoy.kept.daemon.<project>.>`),
   and `legion-go-<project>-private-wake` and `legion-go-<project>-wake-project` (the wake reports on

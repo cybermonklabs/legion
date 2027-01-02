@@ -474,7 +474,7 @@ func (r *backlogStopRig) storeGiveUp(t *testing.T, fact intake.DispatchIssue, se
 	if err := json.Unmarshal(raw, &event); err != nil {
 		t.Fatal(err)
 	}
-	subject := "notifications.dispatch.issue." + fact.Key + "." + event.Type
+	subject := dispatchSubject(fact.Key, event.Type)
 	consumer := consumernames.DaemonConsumerName("CAPTURE", consumernames.DaemonDispatch)
 	if r.privateEvents {
 		subject = "private.CAPTURE." + subject
@@ -760,7 +760,7 @@ func TestANativeOperatorReplayWakesTheChildItsBacklogStopped(t *testing.T) {
 
 func (r *backlogStopRig) leaveUnread(t *testing.T) {
 	t.Helper()
-	if _, err := r.stream.Publish(t.Context(), "notifications.dispatch.issue.CAPTURE-999.issue.updated",
+	if _, err := r.stream.Publish(t.Context(), "notifications.dispatch.issue.CAPTURE.CAPTURE-999.issue.updated",
 		[]byte(`{"seq":1,"type":"issue.updated","payload":{"status":"todo"}}`)); err != nil {
 		t.Fatalf("publish the unread event: %v", err)
 	}

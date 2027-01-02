@@ -15,11 +15,11 @@ func TestDecodeMessageReadsAnEnvelopeThatCarriesTheRoleFieldAsWithoutIt(t *testi
 		name, subject string
 		data          []byte
 	}{
-		{"a Dispatch issue event", "notifications.dispatch.issue.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t)},
+		{"a Dispatch issue event", "notifications.dispatch.issue.CAPTURE.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t)},
 		{"the listener's wake report", legionWakeSubject, envelopeJSON(t, "wake-1", "envoy", `{"kind":"role_message","role":"legion-capture-capture-208-implementer","at":`+at+`}`)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			want, err := decodeMessage(tc.subject, "CAPTURE", tc.data, nil)
+			want, err := decodeMessage(tc.subject, "CAPTURE", tc.data)
 			if err != nil {
 				t.Fatalf("decode the envelope without the field: %v", err)
 			}
@@ -30,7 +30,7 @@ func TestDecodeMessageReadsAnEnvelopeThatCarriesTheRoleFieldAsWithoutIt(t *testi
 				"role":         withRoleField(t, tc.data),
 				"holder_epoch": withEnvelopeMember(t, tc.data, "holder_epoch", `1794992400000000`),
 			} {
-				got, err := decodeMessage(tc.subject, "CAPTURE", data, nil)
+				got, err := decodeMessage(tc.subject, "CAPTURE", data)
 				if err != nil {
 					t.Fatalf("decode the envelope with %s: %v, want it decoded as without it", field, err)
 				}

@@ -108,7 +108,7 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 	}
 	t.Logf("from Dispatch's Backlog commit to the sandbox returning its successful start: %v", interval)
 
-	delivered := rig.publish("notifications.dispatch.issue."+issue.key+".issue.updated", "dispatch", stop.id, string(stop.raw))
+	delivered := rig.publish(dispatchSubject(issue.key, "issue.updated"), "dispatch", stop.id, string(stop.raw))
 	rig.board.refuseWorkflowReads(issue.key, false)
 	dispatchHandled(t, rig.js, rig.cfg.Project, delivered)
 	testwait.WithinPolling(t, time.Minute, idleRigPoll, "the Backlog commit, once the daemon can read it, to stop the architect's actual process", func() bool {

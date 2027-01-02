@@ -109,7 +109,7 @@ func TestConsumerLagCountsWhatWaitsAndCallsAConsumerStalledWhenNoneIsHandledFor6
 		t.Fatalf("wake consumer 61 seconds after its last acknowledgement, naking since = %+v, want stalled, last handled at %s", got, handledAt)
 	}
 
-	publish(t, js, "notifications.dispatch.issue.CAPTURE-208.issue.updated", []byte(`{`))
+	publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-208.issue.updated", []byte(`{`))
 	testwait.Eventually(t, "the poison message terminated and counted as handled", func() bool {
 		lag := lagNamed(t, consumers.Lag(ctx), dispatch)
 		return lag.Waiting == 0 && lag.LastHandledAt.Equal(clock.Now())
@@ -216,7 +216,7 @@ func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *t
 	if err != nil {
 		t.Fatalf("OpenConsumers as the daemon's user: %v", err)
 	}
-	publish(t, admin, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
+	publish(t, admin, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	for number := 1; number <= 3; number++ {
 		publish(t, admin, legionWakeSubject, nativeWakeEnvelope(t, fmt.Sprintf("wake-%d", number)))
 	}

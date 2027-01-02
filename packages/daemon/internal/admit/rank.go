@@ -47,28 +47,6 @@ func (a *Admission) RankDecision() (uint64, *record.RankDecision) {
 	return a.rank.accepted, a.rank.decision
 }
 
-func (a *Admission) RankWatch(key string, blockers []string) bool {
-	r := &a.rank
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.outstanding.ID != 0 {
-		return true
-	}
-	if r.decision == nil {
-		return false
-	}
-	keys := r.decision.ReadSet.Issues
-	if _, found := keys[key]; found {
-		return true
-	}
-	for _, blocker := range blockers {
-		if _, found := keys[blocker]; found {
-			return true
-		}
-	}
-	return false
-}
-
 func (r *rankReads) serial() uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -228,8 +206,6 @@ func newerRevision(observed *int64, read map[string]int64, key string) (comparab
 func (a *operation) observeRankFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) error {
 	switch f := fact.(type) {
 	case intake.DispatchIssue:
-		return a.observeRank(ctx, tx, issueRankInput(f.Key, f.Seq, f.RankRevision, f.Status, f.Blockers))
-	case intake.ForeignIssue:
 		return a.observeRank(ctx, tx, issueRankInput(f.Key, f.Seq, f.RankRevision, f.Status, f.Blockers))
 	case intake.ProjectUpdated:
 		return a.observeRank(ctx, tx, rankInput{project: f.Project, seq: f.Seq, revision: f.RankRevision})

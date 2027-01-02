@@ -2209,7 +2209,7 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 				board.sequence(key, move.Payload.Rank, move.Seq)
 				board.feed(key, move.Seq)
 				board.storeEvent(key, move.ID, json.RawMessage(stored))
-				if _, err := js.Publish(r.Context(), "notifications.dispatch.issue."+key+".issue.updated", []byte(moved)); err != nil {
+				if _, err := js.Publish(r.Context(), dispatchSubject(key, "issue.updated"), []byte(moved)); err != nil {
 					t.Errorf("publish the move: %v", err)
 				}
 			})

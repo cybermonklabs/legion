@@ -23,16 +23,6 @@ type ProjectUpdated struct {
 
 func (ProjectUpdated) namedIssue() (string, bool) { return "", false }
 
-type ForeignIssue struct {
-	Key          string
-	Seq          int64
-	RankRevision *int64
-	Status       string
-	Blockers     []string
-}
-
-func (ForeignIssue) namedIssue() (string, bool) { return "", false }
-
 type RankAsk struct {
 	ID                   uint64
 	Project              string

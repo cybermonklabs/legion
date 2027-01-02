@@ -75,6 +75,11 @@ func captureConsumers(t *testing.T, r *retargetRig, configure func(*intake.Consu
 	if err != nil {
 		t.Fatal(err)
 	}
+	return openCapture(t, r, js, configure), js
+}
+
+func openCapture(t *testing.T, r *retargetRig, js jetstream.JetStream, configure func(*intake.ConsumerSpec)) *intake.Consumers {
+	t.Helper()
 	spec := intake.ConsumerSpec{
 		Project: "CAPTURE", AckWait: time.Second, NakDelay: time.Millisecond, Logger: r.w.log,
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "captureConsumers"),
@@ -88,7 +93,7 @@ func captureConsumers(t *testing.T, r *retargetRig, configure func(*intake.Consu
 		t.Fatal(err)
 	}
 	t.Cleanup(consumers.Close)
-	return consumers, js
+	return consumers
 }
 
 func TestAHoldBehindAnEarlierStreamIsReleasedThroughTheConsumerThatRuns(t *testing.T) {
@@ -101,29 +106,6 @@ func TestAHoldBehindAnEarlierStreamIsReleasedThroughTheConsumerThatRuns(t *testi
 	if text := r.logs.String(); strings.Count(text, "a hold waits for a new Dispatch target") != 1 || !strings.Contains(text, "target=1000 next=0") {
 		t.Errorf("the log does not say once that the hold took the target 0 in place of 1000:\n%s", text)
 	}
-}
-
-type failingRankChange struct {
-	*intake.Consumers
-	t *testing.T
-}
-
-func (r failingRankChange) DispatchPosition(ctx context.Context, barrier intake.RecoveryBarrier) (intake.DispatchConsumerPosition, error) {
-	ended, end := context.WithCancel(ctx)
-	end()
-	if err := r.SetRankProjects(ended, []string{"ACME"}); err == nil {
-		r.t.Error("control: the change of the rank projects took effect, want it to fail")
-	}
-	return r.Consumers.DispatchPosition(ctx, barrier)
-}
-
-func TestAHoldIsReleasedWhileTheRankProjectsCannotBeChanged(t *testing.T) {
-	t.Parallel()
-	r := newRetargetRig(t, "LEGION-EDGE")
-	consumers, _ := captureConsumers(t, r, nil)
-	r.hold(t, "LEGION-EDGE", intake.BarrierAt(earlierSource, 1000))
-	r.poll(t, failingRankChange{consumers, t})
-	testwait.Eventually(t, "the hold released although each read follows a failed change of the rank projects", func() bool { return !r.admission.Held() })
 }
 
 type steppedReader struct {
@@ -186,7 +168,7 @@ func TestADispatchReaderMadeAgainAsksForTheRosterAndTheRelist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	consumers, js := captureConsumers(t, r, queue.configureIntake)
+	_, js := captureConsumers(t, r, queue.configureIntake)
 	asked := func(ch chan struct{}) bool {
 		select {
 		case <-ch:
@@ -198,19 +180,14 @@ func TestADispatchReaderMadeAgainAsksForTheRosterAndTheRelist(t *testing.T) {
 	asked(queue.roster)
 	asked(r.w.issueReconcileWake)
 	r.w.relistCovered()
-	ctx := testwait.Context(t)
-	if err := consumers.SetRankProjects(ctx, []string{"ACME"}); err != nil {
-		t.Fatal(err)
-	}
+	openCapture(t, r, js, queue.configureIntake)
 	if asked(queue.roster) || asked(r.w.issueReconcileWake) {
-		t.Fatal("control: an update of the running reader asked for a roster or a relist")
+		t.Fatal("control: an open of the reader that runs asked for a roster or a relist")
 	}
-	if err := js.DeleteConsumer(ctx, "ENVOY_NOTIFICATIONS", "legion-go-CAPTURE-dispatch"); err != nil {
+	if err := js.DeleteConsumer(testwait.Context(t), "ENVOY_NOTIFICATIONS", "legion-go-CAPTURE-dispatch"); err != nil {
 		t.Fatal(err)
 	}
-	if err := consumers.SetRankProjects(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
+	openCapture(t, r, js, queue.configureIntake)
 	if !asked(queue.roster) {
 		t.Error("the reader made again asked for no roster")
 	}

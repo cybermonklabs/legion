@@ -326,10 +326,6 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 	ctx = context.WithValue(ctx, factReadsKey{}, new(int))
 	switch read := fact.(type) {
 	case intake.RankOrder:
-		if read.Project != a.project {
-			op.pendingRank = intake.ProjectUpdated{Project: read.Project, Seq: read.Seq, RankRevision: &read.Revision}
-			break
-		}
 		matched, err := op.applyRankOrder(ctx, tx, read)
 		if err != nil || !matched {
 			return intake.Result{}, err

@@ -30,7 +30,7 @@ func TestTheIntakeTakesNoPerSessionCopy(t *testing.T) {
 	// The GitHub intake consumer is gone (4e533335114); TestNoIntakeConsumerHearsAGitHubPullRequestNotification
 	// holds that no consumer takes its pull request event.
 	for _, intake := range []struct{ consumer, event string }{
-		{dispatchConsumerName(spec.Project), "notifications.dispatch.issue.CAPTURE-3.issue.updated"},
+		{dispatchConsumerName(spec.Project), "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated"},
 	} {
 		publish(t, js, intake.event, []byte(`{}`))
 		consumer, err := stream.Consumer(t.Context(), intake.consumer)

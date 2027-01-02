@@ -30,7 +30,7 @@ func TestTheLagSearchesTheStreamForNoSubject(t *testing.T) {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
 	dispatch := dispatchConsumerName(spec.Project)
-	const subject = "notifications.dispatch.issue.CAPTURE-3.issue.updated"
+	const subject = "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated"
 	filters := consumerInfo(t, stream, dispatch).Config.FilterSubjects
 	if len(filters) < 2 || !filtersTake(filters, subject) || filtersTake(filters, unrelatedLagSubject) {
 		t.Fatalf("control: the Dispatch consumer filters %q must take %s, ignore %s, and include several filters", filters, subject, unrelatedLagSubject)

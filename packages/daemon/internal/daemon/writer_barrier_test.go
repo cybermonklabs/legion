@@ -144,7 +144,7 @@ func duplicateThroughTheConsumer(t *testing.T) (*store.Pool, func(context.Contex
 		t.Fatalf("mark the event applied: %v", err)
 	}
 	repo := "acme/widgets"
-	ack, err := js.Publish(context.Background(), "notifications.dispatch.issue.CAPTURE-1.issue.updated",
+	ack, err := js.Publish(context.Background(), "notifications.dispatch.issue.CAPTURE.CAPTURE-1.issue.updated",
 		retainedIssueEnvelope(t, "CAPTURE-1", 7, 1, "todo", map[string]string{"kind": "user", "id": "a-person"}, &repo))
 	if err != nil {
 		t.Fatalf("publish the event again: %v", err)

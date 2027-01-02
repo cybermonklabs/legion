@@ -681,7 +681,7 @@ func (r *childAdoptionLive) ancestryHeldRootQueuesWhenItsParentClosesAndLeaves()
 			h, p, before.LastDispatchSeq, recorded, shown)
 	}
 	r.note("after storing the ancestor close, before delivery: %s remains at local and Dispatch revision %d", h, shown)
-	r.publishEnvelope("notifications.dispatch.issue."+p+"."+kind, "dispatch", fmt.Sprintf("dispatch-%d", eventID), string(closeEvent))
+	r.publishEnvelope(dispatchSubject(p, kind), "dispatch", fmt.Sprintf("dispatch-%d", eventID), string(closeEvent))
 	r.note("drove %s's ordinary close and move to no parent as one issue.closed envelope", p)
 	r.takesTheFreeSlot(h)
 	if reads := r.board.idReadsOf(eventID); !slices.Equal(reads, []liveDispatchIDRead{{Issue: p, ID: eventID}}) {
@@ -711,7 +711,7 @@ func (r *childAdoptionLive) committedDescendantStopSurvivesCloseAndDetach() {
 	closeEvent, closeID, stopID, stopSeq := r.storeCloseAndDescendantStop(ancestor, descendant)
 	r.note("one commit in the Dispatch stand-in stores close %d on %s and stop %d at revision %d on %s",
 		closeID, ancestor, stopID, stopSeq, descendant)
-	r.publishEnvelope("notifications.dispatch.issue."+ancestor+".issue.closed", "dispatch",
+	r.publishEnvelope(dispatchSubject(ancestor, "issue.closed"), "dispatch",
 		fmt.Sprintf("dispatch-%d", closeID), string(closeEvent))
 	testwait.WithinPolling(t, childAdoptionWait, 100*time.Millisecond, "the descendant's launch or recovery of its committed stop", func() bool {
 		return r.launched(architect) || r.recorded(descendant).StoppedBy != ""
@@ -887,7 +887,7 @@ func (r *childAdoptionLive) publishIssue(key, status, parent string, handed bool
 func (r *childAdoptionLive) publishIssueBy(actor map[string]string, key, status, parent string, handed bool) int64 {
 	r.t.Helper()
 	raw, id, kind := r.storeIssueUpdate(actor, key, status, parent, handed)
-	r.publishEnvelope("notifications.dispatch.issue."+key+"."+kind, "dispatch", fmt.Sprintf("dispatch-%d", id), string(raw))
+	r.publishEnvelope(dispatchSubject(key, kind), "dispatch", fmt.Sprintf("dispatch-%d", id), string(raw))
 	return id
 }
 

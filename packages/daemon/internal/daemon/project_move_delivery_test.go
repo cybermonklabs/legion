@@ -38,7 +38,7 @@ func (m *projectMove) publishTaskChange(issue idleRigIssue) uint64 {
 	_, stored, eventID := r.board.storeNextOf(issue.key, func(seq int64) map[string]any {
 		return idleRigTaskChanged(r.cfg.Project, issue.key, seq, string(issue.role))
 	})
-	return r.publish("notifications.dispatch.issue."+issue.key+"."+report.TaskChangedEvent, "dispatch", eventID, string(stored))
+	return r.publish(dispatchSubject(issue.key, report.TaskChangedEvent), "dispatch", eventID, string(stored))
 }
 
 func (m *projectMove) checkHeldTaskWork(t *testing.T, rd *moveRelease) {

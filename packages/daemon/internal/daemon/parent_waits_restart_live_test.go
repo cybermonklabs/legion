@@ -33,7 +33,7 @@ func (r *parentWaitsCloseLive) dispatchCaughtUp() {
 	if err != nil {
 		r.t.Fatalf("read the notification stream: %v", err)
 	}
-	subject := "notifications.dispatch.issue." + r.child + ".issue.updated"
+	subject := dispatchSubject(r.child, "issue.updated")
 	if message, err := stream.GetLastMsgForSubject(ctx, subject); err == nil {
 		var envelope struct {
 			Payload string `json:"payload"`

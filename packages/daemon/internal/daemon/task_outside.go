@@ -466,6 +466,28 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 	return nil
 }
 
+// endHiddenSourceTasks ends the work for a source that Dispatch does not show, as the close of its grant
+// would. The grant and the session stay, so the task starts again once Dispatch shows the source.
+func (w *workflowRuntime) endHiddenSourceTasks(ctx context.Context, source string) error {
+	launches, err := w.bootStore.ActiveTaskLaunches(ctx, source)
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, launch := range launches {
+		if !isOutsideTaskLaunch(launch) {
+			continue
+		}
+		if err := w.endReleasedTaskLaunch(ctx, launch); err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		w.log.Info("outside task: Dispatch does not show the source issue, so the work for it is ended",
+			"issue", source, "task", launch.Task, "attempt", launch.Attempt, "launch", launch.Launch)
+	}
+	return errors.Join(failures...)
+}
+
 func (w *workflowRuntime) openReleasedOutsideTask(ctx context.Context, client dispatch.TaskWorkflowClient, source dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) error {
 	receipt, owned, err := closeOwnedOutsideTaskGrant(ctx, client, source.Issue, slot, slot.ReleaseID)
 	if taskCustodyRefusal(err) || err == nil && !owned {

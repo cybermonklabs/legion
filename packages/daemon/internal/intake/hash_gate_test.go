@@ -89,7 +89,7 @@ func TestHashGateDecodesDigestEvents(t *testing.T) {
 				t.Fatalf("fact from the event log = %#v, want %#v", fact, tc.want)
 			}
 			envelope := envelopeJSON(t, fmt.Sprintf("dispatch-%d", tc.want.Mark.Seq), "dispatch", string(tc.event))
-			delivered, err := decodeMessage(subjectPrefix+tc.eventType, "ACME", envelope, nil)
+			delivered, err := decodeMessage(subjectPrefix+tc.eventType, "ACME", envelope)
 			if err != nil || delivered.LegacyName || !reflect.DeepEqual(delivered.Fact, tc.want) {
 				t.Fatalf("fact from the envelope on %s = %#v (legacy name %t), %v; want %#v", subjectPrefix+tc.eventType, delivered.Fact, delivered.LegacyName, err, tc.want)
 			}
@@ -98,15 +98,15 @@ func TestHashGateDecodesDigestEvents(t *testing.T) {
 
 	t.Run("the captured artifact events carry no digest field", func(t *testing.T) {
 		for _, captured := range []struct{ file, subject string }{
-			{"dispatch/artifact-version.json", "notifications.dispatch.issue.CAPTURE-4.artifact.version"},
-			{"dispatch/artifact-approved.json", "notifications.dispatch.issue.CAPTURE-4.artifact.approved"},
-			{"dispatch/artifact-changes-requested.json", "notifications.dispatch.issue.CAPTURE-3.artifact.changes_requested"},
+			{"dispatch/artifact-version.json", "notifications.dispatch.issue.CAPTURE.CAPTURE-4.artifact.version"},
+			{"dispatch/artifact-approved.json", "notifications.dispatch.issue.CAPTURE.CAPTURE-4.artifact.approved"},
+			{"dispatch/artifact-changes-requested.json", "notifications.dispatch.issue.CAPTURE.CAPTURE-3.artifact.changes_requested"},
 		} {
 			data, err := os.ReadFile("testdata/" + captured.file)
 			if err != nil {
 				t.Fatalf("read the captured envelope %s: %v", captured.file, err)
 			}
-			decoded, err := decodeMessage(captured.subject, "CAPTURE", data, nil)
+			decoded, err := decodeMessage(captured.subject, "CAPTURE", data)
 			if err != nil {
 				t.Fatalf("decode the captured envelope %s: %v", captured.file, err)
 			}

@@ -815,7 +815,7 @@ func (r *personHandoverRig) onTheBus(key string, event scratchEvent) {
 	if err != nil {
 		r.t.Fatalf("open the notification stream: %v", err)
 	}
-	subject := dispatchSubject(r.cfg.Project+"."+key, event.Type)
+	subject := dispatchSubject(key, event.Type)
 	testwait.Eventually(r.t, fmt.Sprintf("Dispatch event %s to be the newest on %s", event.factID(), subject), func() bool {
 		message, err := stream.GetLastMsgForSubject(ctx, subject)
 		var envelope struct {

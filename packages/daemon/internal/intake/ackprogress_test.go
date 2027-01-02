@@ -81,7 +81,7 @@ func publishHeldBacklog(t *testing.T, js jetstream.JetStream, feed *dispatchFeed
 
 func publishIssueEvent(t *testing.T, js jetstream.JetStream, feed *dispatchFeed, key string, id int) {
 	t.Helper()
-	publish(t, js, "notifications.dispatch.issue."+key+".issue.updated", feed.published(t,
+	publish(t, js, "notifications.dispatch.issue.CAPTURE."+key+".issue.updated", feed.published(t,
 		fmt.Sprintf(`{"id":%d,"issue_key":%q,"seq":1,"notify":true,"type":"issue.updated","actor":{"kind":"user","id":"someone"},`+
 			`"payload":{"key":%q,"status":"backlog","title":"a held event","parent":null,"rank":"A","labels":[],"resolved_repo":"sjawhar/legion"}}`, id, key, key)))
 }

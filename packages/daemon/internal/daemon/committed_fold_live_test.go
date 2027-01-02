@@ -752,7 +752,7 @@ func (r *heldMergeCloseLive) deliverFold(c *heldMergeChild, raw json.RawMessage,
 	r.board.mu.Lock()
 	reads := c.fold.reads
 	r.board.mu.Unlock()
-	subject := "notifications.dispatch.issue." + c.key + ".issue.closed"
+	subject := dispatchSubject(c.key, "issue.closed")
 	r.publishEnvelope(subject, "dispatch", id, string(raw))
 	stream, err := r.js.Stream(r.t.Context(), "ENVOY_NOTIFICATIONS")
 	if err != nil {
@@ -783,7 +783,7 @@ func (r *heldMergeCloseLive) requireNoFoldDelivery(c *heldMergeChild) {
 	if err != nil {
 		r.t.Fatalf("read the notification stream: %v", err)
 	}
-	subject := "notifications.dispatch.issue." + c.key + ".issue.closed"
+	subject := dispatchSubject(c.key, "issue.closed")
 	if msg, err := stream.GetLastMsgForSubject(r.t.Context(), subject); !errors.Is(err, jetstream.ErrMsgNotFound) {
 		r.fails("g-no-delivery-before-recovery", "the stream lookup on %s returned message %+v, error %v, want no message", subject, msg, err)
 	}

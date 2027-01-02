@@ -378,7 +378,7 @@ func TestRankUnreadIsProjectLocalAndCanBeRetried(t *testing.T) {
 
 func TestRankKeepsStaleAnswersAndRefusesMalformedOnesUnderTheFactLock(t *testing.T) {
 	t.Parallel()
-	const foreign, outsider, returning = "OTHER-3", "OTHER-4", spParent
+	const related, outsider, returning = "LEGION-903", "LEGION-904", spParent
 	for _, tc := range []struct {
 		name, reason string
 		kept, starts bool
@@ -388,14 +388,14 @@ func TestRankKeepsStaleAnswersAndRefusesMalformedOnesUnderTheFactLock(t *testing
 		{name: "own issue", reason: rankFirst, kept: true, starts: true, change: func(t *testing.T, pool *pgxpool.Pool, a *Admission) {
 			rankFact(t, pool, a, "own", intake.DispatchIssue{Key: rankFirst, Seq: 2, Type: "issue.updated", Status: "todo", ResolvedRepo: "acme/widgets", HandedOver: true})
 		}},
-		{name: "foreign issue", reason: foreign, kept: true, starts: true, change: func(t *testing.T, pool *pgxpool.Pool, a *Admission) {
-			rankFact(t, pool, a, "foreign", intake.ForeignIssue{Key: foreign, Seq: 2, Status: "todo"})
+		{name: "another issue of the read", reason: related, kept: true, starts: true, change: func(t *testing.T, pool *pgxpool.Pool, a *Admission) {
+			rankFact(t, pool, a, "related", intake.DispatchIssue{Key: related, Seq: 2, Type: "issue.updated", Status: "todo"})
 		}},
 		{name: "project setting", reason: "OTHER", kept: true, starts: true, change: func(t *testing.T, pool *pgxpool.Pool, a *Admission) {
 			rankFact(t, pool, a, "project", intake.ProjectUpdated{Project: "OTHER", Seq: 2})
 		}},
 		{name: "new blocked_by", reason: rankFirst, kept: true, starts: true, change: func(t *testing.T, pool *pgxpool.Pool, a *Admission) {
-			rankFact(t, pool, a, "new-link", intake.ForeignIssue{Key: outsider, Seq: 2, Status: "todo", Blockers: []string{rankFirst}})
+			rankFact(t, pool, a, "new-link", intake.DispatchIssue{Key: outsider, Seq: 2, Type: "issue.updated", Status: "todo", Blockers: []string{rankFirst}})
 		}},
 		{name: "controller has no sequence", reason: "no comparable sequence", kept: true, starts: true, change: func(t *testing.T, pool *pgxpool.Pool, a *Admission) {
 			rankFact(t, pool, a, "observed", intake.ControllerTick{Observed: []intake.IssueStatus{{Key: rankFirst, Status: "todo"}}})
@@ -419,7 +419,7 @@ func TestRankKeepsStaleAnswersAndRefusesMalformedOnesUnderTheFactLock(t *testing
 			rankBoot(t, pool, a)
 			ask := rankAsk(t, a)
 			answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
-			answer.ReadSet.Issues[foreign], answer.ReadSet.Projects["OTHER"] = 1, 1
+			answer.ReadSet.Issues[related], answer.ReadSet.Projects["OTHER"] = 1, 1
 			if tc.change != nil {
 				tc.change(t, pool, a)
 			}

@@ -1995,7 +1995,7 @@ func goalLiveRecipientsFor(data []byte, key string, version int, update bool) (s
 
 func (r *goalLive) checkGoalRouting(artifact dispatch.Artifact) {
 	r.t.Helper()
-	subject := "notifications.dispatch.issue." + r.key + "."
+	subject := dispatchSubject(r.key, "")
 	records := func(kind string) []storedMessage {
 		all := r.nats.storedOn(subject + kind)
 		return slices.DeleteFunc(all, func(message storedMessage) bool {

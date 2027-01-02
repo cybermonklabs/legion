@@ -33,8 +33,8 @@ func TestDispatchPositionCoversMessagesBeforeARecreatedConsumer(t *testing.T) {
 	spec.ReadDispatchEvent = feed.read
 	read := rowRead(t)
 	requireNoConsumers(t, read, stream)
-	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
-	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.comment.created", feed.published(t,
+	publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
+	publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.comment.created", feed.published(t,
 		`{"id":2,"issue_key":"CAPTURE-3","seq":9,"notify":true,"type":"comment.created","payload":{"body":"hi"}}`))
 
 	opening, cancelOpening := read()
@@ -95,7 +95,7 @@ func TestSharedDispatchReadsDoNotSearchStoredMessages(t *testing.T) {
 	}
 	t.Cleanup(consumers.Close)
 
-	const dispatchSubject = "notifications.dispatch.issue.CAPTURE-3.issue.updated"
+	const dispatchSubject = "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated"
 	envelope := capturedIssueUpdatedEnvelope(t)
 	first := publish(t, js, dispatchSubject, envelope)
 	name := dispatchConsumerName(spec.Project)
@@ -277,9 +277,6 @@ func TestDispatchPositionStaysShortWhileAStoredMessageIsNotCounted(t *testing.T)
 			spec.Clock = clock
 			consumers := openLagConsumers(t, masked, migratedPool(t), spec)
 			t.Cleanup(consumers.Close)
-			if err := consumers.SetRankProjects(ctx, []string{"ACME"}); err != nil {
-				t.Fatal(err)
-			}
 			masked.uncounted = true
 			name := dispatchConsumerName(spec.Project)
 			other := publish(t, served, "notifications.github.sjawhar.legion.pr.1", nil)
@@ -287,8 +284,7 @@ func TestDispatchPositionStaysShortWhileAStoredMessageIsNotCounted(t *testing.T)
 			if first, err := tc.read(consumers, ctx, firstCut); err != nil || !first.Reached(firstCut) || first.Reached(after(firstCut, 1)) {
 				t.Fatalf("position on the first quiet cut = %+v, %v, want coverage exactly through %s", first, err, firstCut)
 			}
-			subject, data := capturedProjectEnvelope(t)
-			event := publish(t, served, subject, data)
+			event := publish(t, served, projectEventSubject(spec.Project, "project.updated"), nil)
 			awaitWaiting(t, stream, name, 1)
 			info, err := consumers.consumerInfo(ctx, name)
 			if err != nil || info.NumPending != 0 || info.NumAckPending != 0 {
@@ -315,7 +311,7 @@ func TestDispatchPositionRetriesWhenAnUncountedMatchIsDeleted(t *testing.T) {
 	spec.Clock = clock
 	consumers := openLagConsumers(t, masked, migratedPool(t), spec)
 	masked.uncounted = true
-	sent := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", nil)
+	sent := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", nil)
 	name := dispatchConsumerName(spec.Project)
 	awaitWaiting(t, stream, name, 1)
 	target := barrierNow(t, consumers, sent.Sequence)
@@ -338,7 +334,7 @@ func TestDispatchPositionRetriesWhenAnUncountedMatchIsDeleted(t *testing.T) {
 
 func TestDispatchPositionRejectsADurableRecreatedDuringCoverage(t *testing.T) {
 	t.Parallel()
-	const subject = "notifications.dispatch.issue.CAPTURE-3.issue.updated"
+	const subject = "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated"
 	for _, tc := range []struct {
 		name string
 		lose func(context.Context, jetstream.JetStream, jetstream.Stream, string) error
@@ -374,7 +370,7 @@ func TestDispatchPositionRejectsADurableRecreatedDuringCoverage(t *testing.T) {
 				if err := tc.lose(ctx, js, stream, name); err != nil {
 					t.Fatal(err)
 				}
-				config := dispatchConsumerConfig(spec, nil)
+				config := dispatchConsumerConfig(spec)
 				config.DeliverPolicy = jetstream.DeliverAllPolicy
 				if _, err := stream.CreateConsumer(ctx, config); err != nil {
 					t.Fatal(err)
@@ -388,31 +384,6 @@ func TestDispatchPositionRejectsADurableRecreatedDuringCoverage(t *testing.T) {
 				t.Fatalf("control: replacement consumer = %+v, want new identity and the earlier event pending", current)
 			}
 		})
-	}
-}
-
-func TestDispatchPositionRejectsRankFiltersChangedDuringCoverage(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	js, stream := testJetStream(t)
-	spec := consumerSpec(&lockedBuffer{})
-	consumers := openLagConsumers(t, js, migratedPool(t), spec)
-	subject, payload := capturedProjectEnvelope(t)
-	rank := publish(t, js, subject, payload)
-	target := barrierNow(t, consumers, publish(t, js, anotherRepositorysSubject, nil).Sequence)
-	name := dispatchConsumerName(spec.Project)
-	if old := consumerInfo(t, stream, name); old.NumPending != 0 {
-		t.Fatalf("control: the original filters counted a delivery: %+v", old)
-	}
-	consumers.js = &afterConsumerInfo{JetStream: consumers.js, run: func() {
-		if err := consumers.SetRankProjects(ctx, []string{"ACME"}); err != nil {
-			t.Fatal(err)
-		}
-		awaitWaiting(t, stream, name, 1)
-	}}
-	position, err := consumers.ReconcilePosition(ctx, target)
-	if !errors.Is(err, errDispatchFiltersChanged) || position.Reached(BarrierAt(target.source, int64(rank.Sequence))) {
-		t.Fatalf("position while filters change = %+v, %v, want no coverage for the newly counted rank event %d", position, err, rank.Sequence)
 	}
 }
 
@@ -596,7 +567,7 @@ func TestAMissingWakeConsumerStartsAtItsLastAppliedPosition(t *testing.T) {
 	}
 }
 
-func TestChangingRankProjectsDoesNotRecheckAnExistingConsumerForAStartupGap(t *testing.T) {
+func TestOpeningAnExistingConsumerDoesNotRecheckItForAStartupGap(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
@@ -627,11 +598,10 @@ func TestChangingRankProjectsDoesNotRecheckAnExistingConsumerForAStartupGap(t *t
 	}
 
 	initial := recoveries.Load()
-	if err := consumers.SetRankProjects(ctx, []string{"ACME"}); err != nil {
-		t.Fatal(err)
-	}
-	if got := laneNamed(t, consumers, dispatchConsumerName(spec.Project)).consumer.CachedInfo().Created; !got.Equal(before) {
-		t.Fatal("SetRankProjects replaced the durable; this test must update it in place")
+	again := openIntake(t, js, pool, spec)
+	t.Cleanup(again.Close)
+	if got := laneNamed(t, again, dispatchConsumerName(spec.Project)).consumer.CachedInfo().Created; !got.Equal(before) {
+		t.Fatal("the second open replaced the durable; this test must update it in place")
 	}
 	if got := recoveries.Load() - initial; got != 0 {
 		t.Fatalf("updating a live durable marked startup reads %d times, want 0", got)
@@ -690,8 +660,8 @@ func TestTheLagIsReadWhileTheDispatchConsumerIsCreatedAgain(t *testing.T) {
 			if err := stream.DeleteConsumer(ctx, dispatch); err != nil {
 				return fmt.Errorf("delete the Dispatch consumer: %w", err)
 			}
-			if err := consumers.SetRankProjects(ctx, []string{"ACME"}); err != nil {
-				return fmt.Errorf("SetRankProjects: %w", err)
+			if _, err := consumers.open(ctx, dispatchConsumerConfig(consumers.spec), false); err != nil {
+				return fmt.Errorf("open the Dispatch consumer again: %w", err)
 			}
 		}
 		return nil
@@ -714,7 +684,7 @@ func TestTheLagIsReadWhileTheDispatchConsumerIsCreatedAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	if created := strings.Count(logs.String(), "created at the last message it applied"); created != creations+1 {
-		t.Fatalf("the Dispatch consumer was created at its stored position %d times, want %d: once by OpenConsumers and once by each SetRankProjects; logs:\n%s",
+		t.Fatalf("the Dispatch consumer was created at its stored position %d times, want %d: once by OpenConsumers and once by each later open; logs:\n%s",
 			created, creations+1, logs)
 	}
 	t.Logf("Lag read the waiting event's time %d times while the Dispatch consumer was created %d times", lags, creations)

@@ -326,10 +326,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   It takes the stream's age to be `subjectforms.NotificationRetention`, which Envoy makes the stream with; a deployed stream with another age is not noticed.
   What a reconcile must know of the stream, it asks through a probe consumer on the Dispatch consumer's own subjects.
   A probe with no answer is unknown: it never reads as idle or caught up, and the reconcile keeps its hold.
-  A stream that is made again takes its consumers with it and starts at sequence 1, so a sequence means something only together with the Dispatch consumers it was read through: their names, creation times and filters, and the rank projects that the daemon selected last (`intake.DispatchSource`).
+  A stream that is made again takes its consumers with it and starts at sequence 1, so a sequence means something only together with the Dispatch consumers it was read through: their names, creation times and filters (`intake.DispatchSource`).
   Those are compared for equality alone, since a creation time comes from the clock of whichever server led.
-  A failed attempt to change the rank projects moves no source by itself; it only refuses the reads that it overlaps.
-  A read takes the count of attempts before the count of the changes that took effect (`fenceDispatch`): the other way round, it could pair an old selection with a fence that holds.
   A target and a position of two sources release nothing.
   What a read infers, that a consumer is idle or covers more than it acknowledged, releases only the hold it was read for, at the target the hold had then.
   An acknowledgement stays true, so one that reaches the target also releases a hold that began, or took its target, after the read.
@@ -337,6 +335,14 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Where the held work's target is not of the consumers that run, the hold poll reads one new target for all of it, which can include events stored since.
   A proof that a quiet consumer has handled everything holds for the one read it was made for: nothing remembers it, because without the stream's metadata no sequence says how far it reached.
   A failure record knows its message by the consumer, the stream sequence and the time the stream stored it, so a message of a stream made again is never taken for an earlier one at the same sequence.
+
+- Each Dispatch consumer of the daemon holds its project's own subjects alone (`ownProjectConsumers`, `internal/intake/consume.go`), so the daemon receives no event of another project.
+  Where it needs news of one, Dispatch sends that on the daemon's own subjects.
+  A changed rank order stands on the `project.updated` of each project that it moves.
+  An event that can end, stop or ready a task which a team of this project holds for another project's issue wakes the team's own issue.
+  That wake names no source, so the daemon reads again each source that it tracks for the team, and each that Dispatch lists for it (`discoverOutsideGrants`, `internal/daemon/task_reconcile.go`).
+  Dispatch's list leaves out a closed grant and a source that the daemon may not see.
+  A source's read that Dispatch answers with `ISSUE_NOT_FOUND` ends the work for it here as the close of its grant does, and keeps the session (`endHiddenSourceTasks`); no other failed read ends anything.
 
 - The daemon reads three wake subjects, the shared one and its project's own public and private ones, each through a consumer of its own, whatever the project's privacy and the daemon's NATS grant.
   One wake can stand on two of them with one event id, and it acts once by that id.

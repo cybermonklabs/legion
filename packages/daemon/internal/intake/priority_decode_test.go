@@ -10,7 +10,7 @@ import (
 
 func TestADispatchIssueEventCarriesItsOwnPriority(t *testing.T) {
 	t.Parallel()
-	const subject = "notifications.dispatch.issue.CAPTURE-3.issue.updated"
+	const subject = "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated"
 	original := string(capturedIssueUpdatedEnvelope(t))
 	anchor := `\"priority\":null,`
 	if !strings.Contains(original, anchor) {
@@ -31,7 +31,7 @@ func TestADispatchIssueEventCarriesItsOwnPriority(t *testing.T) {
 		{name: "no integer", field: `\"priority\":\"high\",`, want: record.NoPriority, unread: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			decoded, err := decodeMessage(subject, "CAPTURE", []byte(strings.Replace(original, anchor, tc.field, 1)), nil)
+			decoded, err := decodeMessage(subject, "CAPTURE", []byte(strings.Replace(original, anchor, tc.field, 1)))
 			if err != nil {
 				t.Fatalf("decode: %v, want no poison", err)
 			}

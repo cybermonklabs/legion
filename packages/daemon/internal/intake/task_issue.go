@@ -1501,10 +1501,10 @@ func ReadTaskClosedPeriod(ctx context.Context, read func(context.Context, string
 	return facts, nil
 }
 
-func taskIssueHint(project, subject string, data []byte, outsideIssue func(string) bool) (IssueHint, bool, error) {
+func taskIssueHint(project, subject string, data []byte) (IssueHint, bool, error) {
 	subject = intakeSubject(project, subject)
 	key, _, named := subjectforms.IssueEventKey(subject)
-	if !named || !projectIssueKey(key, project) && (outsideIssue == nil || !outsideIssue(key)) {
+	if !named || !projectIssueKey(key, project) {
 		return IssueHint{}, false, nil
 	}
 	var envelope envoyEnvelope
@@ -1571,7 +1571,7 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 	if handoff == nil {
 		return false
 	}
-	hint, ours, err := taskIssueHint(c.spec.Project, message.Subject(), message.Data(), c.spec.OutsideIssue)
+	hint, ours, err := taskIssueHint(c.spec.Project, message.Subject(), message.Data())
 	if !ours {
 		return false
 	}

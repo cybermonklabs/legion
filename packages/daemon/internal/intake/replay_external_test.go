@@ -44,7 +44,7 @@ func TestAReplayOfAnUnrecordedChildsOldEventRecordsItAsDispatchShowsItNow(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	message := record.IntakeMessage{Project: project, Consumer: "legion-go-" + project + "-dispatch", Subject: "notifications.dispatch.issue." + child + ".issue.updated",
+	message := record.IntakeMessage{Project: project, Consumer: "legion-go-" + project + "-dispatch", Subject: "notifications.dispatch.issue." + project + "." + child + ".issue.updated",
 		StreamSeq: 40, StoredAt: time.Now().Add(-100 * time.Hour), Payload: envelope, EventSource: "dispatch", EventID: "dispatch-30"}
 	var given record.IntakeFailure
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {

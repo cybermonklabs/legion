@@ -30,7 +30,7 @@ func (r *idleWakeRig) priorityChange(issue idleRigIssue, seq, level int) {
 	if got != int64(seq) {
 		r.t.Fatalf("the priority change of %s is at sequence %d, want %d: the board already holds a later event", issue.key, got, seq)
 	}
-	r.publish("notifications.dispatch.issue."+issue.key+".issue.updated", "dispatch", eventID, string(stored))
+	r.publish(dispatchSubject(issue.key, "issue.updated"), "dispatch", eventID, string(stored))
 }
 
 func TestAMarkWrittenMidTurnEndsNoTurn(t *testing.T) {

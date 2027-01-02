@@ -676,7 +676,7 @@ func (r *stepRecordsRig) relayIssueEvent(key, status, kind string, moved created
 		t.Fatalf("the feed of %s after sequence %d holds %s, want the %s event of the move to %s at sequence %d",
 			key, moved.LastSeq-1, feed, kind, status, moved.LastSeq)
 	}
-	r.publishEnvelope("notifications.dispatch.issue."+key+"."+kind, "dispatch", fmt.Sprintf("dispatch-%d", id), string(event))
+	r.publishEnvelope(dispatchSubject(key, kind), "dispatch", fmt.Sprintf("dispatch-%d", id), string(event))
 }
 
 func (r *stepRecordsRig) report(session, word string) string {

@@ -305,7 +305,7 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 		t.Parallel()
 		pair := readBackPair(t, "issue-updated")
 		envelope := editedJSON(t, pair.envelope, func(fields map[string]any) {
-			fields["topic"] = "notifications.dispatch.issue.ACME-2.issue.updated"
+			fields["topic"] = "notifications.dispatch.issue.ACME.ACME-2.issue.updated"
 		})
 		storedEvent := storedBacklog(t, pair)
 		r := newReadBack(t)
@@ -380,7 +380,7 @@ func inventoryPair(t *testing.T, row inventoryRow) capturedPair {
 // issue, the sequence of its stopping event in its own project, and the originating cause.
 func stopReachedPair(t *testing.T) capturedPair {
 	t.Helper()
-	const subject = "notifications.dispatch.issue.ACME-1.issue.stopped"
+	const subject = "notifications.dispatch.issue.ACME.ACME-1.issue.stopped"
 	pair := readBackPair(t, "issue-updated")
 	event := editedJSON(t, pair.event, func(event map[string]any) {
 		event["type"] = StopReachedEventType
@@ -397,7 +397,7 @@ func stopReachedPair(t *testing.T) capturedPair {
 func pullFinalizedPair(t *testing.T) capturedPair {
 	t.Helper()
 	pair := readBackPair(t, "issue-updated")
-	subject := "notifications.dispatch.issue.ACME-1." + PullRequestFinalizedEventType
+	subject := "notifications.dispatch.issue.ACME.ACME-1." + PullRequestFinalizedEventType
 	event := editedJSON(t, pair.event, func(event map[string]any) {
 		event["type"] = PullRequestFinalizedEventType
 		event["payload"] = map[string]any{

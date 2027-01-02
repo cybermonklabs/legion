@@ -65,14 +65,14 @@ func TestADecisionWithoutRevisionsComparesSequences(t *testing.T) {
 
 func TestALaterRevisionOfAReadIssueMakesTheDecisionStale(t *testing.T) {
 	t.Parallel()
-	const parent, grandparent = "OTHER-2", "OTHER-3"
+	const parent, grandparent = "LEGION-902", "LEGION-903"
 	for _, tc := range []struct {
 		name  string
 		fact  intake.Fact
 		names string
 	}{
-		{"grandparent priority", intake.ForeignIssue{Key: grandparent, Seq: 6, RankRevision: new(int64(1)), Status: "todo"}, grandparent},
-		{"parent priority", intake.ForeignIssue{Key: parent, Seq: 5, RankRevision: new(int64(1)), Status: "todo"}, parent},
+		{"grandparent priority", intake.DispatchIssue{Key: grandparent, Seq: 6, RankRevision: new(int64(1)), Type: "issue.updated", Status: "todo"}, grandparent},
+		{"parent priority", intake.DispatchIssue{Key: parent, Seq: 5, RankRevision: new(int64(1)), Type: "issue.updated", Status: "todo"}, parent},
 		{"subject title", intake.DispatchIssue{Key: rankFirst, Seq: 9, RankRevision: new(int64), Type: "issue.updated",
 			Status: "todo", Title: "renamed", Rank: "A", ResolvedRepo: "acme/widgets", HandedOver: true}, ""},
 	} {
@@ -175,8 +175,8 @@ func TestTheRestOfTheRankRuleHoldsWithRevisions(t *testing.T) {
 		rankBoot(t, pool, a)
 		ask := rankAsk(t, a)
 		answer := buildRuleRank(t, pool, a, ask, true)
-		applyUnsettled(t, pool, "rank-test", "new-dependency", intake.ForeignIssue{
-			Key: "OTHER-4", Seq: 2, RankRevision: new(int64), Status: "todo", Blockers: []string{rankFirst},
+		applyUnsettled(t, pool, "rank-test", "new-dependency", intake.DispatchIssue{
+			Key: "LEGION-904", Seq: 2, RankRevision: new(int64), Type: "issue.updated", Status: "todo", Blockers: []string{rankFirst},
 		}, a)
 		applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
 		if readTestRank(t, pool, a).Unread == nil || !holdsSlot(t, pool, rankFirst) {

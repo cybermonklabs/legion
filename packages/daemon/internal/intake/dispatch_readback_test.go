@@ -231,7 +231,7 @@ func TestADispatchEventAlreadyAppliedIsNotReadAgain(t *testing.T) {
 		pair := readBackPair(t, "issue-updated")
 		r := newReadBack(t)
 		r.feed.store(pair.key, pair.id, pair.event)
-		d := r.deliver(r.message("notifications.dispatch.issue.OTHER-1.issue.updated", pair.envelope, 10, readBackStored))
+		d := r.deliver(r.message("notifications.dispatch.issue.OTHER.OTHER-1.issue.updated", pair.envelope, 10, readBackStored))
 		r.requireReads(t)
 		r.requireNothingHandled(t)
 		r.requireNotProcessed(t)
@@ -240,7 +240,7 @@ func TestADispatchEventAlreadyAppliedIsNotReadAgain(t *testing.T) {
 
 	t.Run("the same event again on another issue's subject", func(t *testing.T) {
 		t.Parallel()
-		const subject = "notifications.dispatch.issue.ACME-2.issue.updated"
+		const subject = "notifications.dispatch.issue.ACME.ACME-2.issue.updated"
 		pair := readBackPair(t, "issue-updated")
 		stored := decodedEvent(t, pair.key, pair.event)
 		again := editedJSON(t, editedEnvelope(t, pair.envelope, func(event map[string]any) {
