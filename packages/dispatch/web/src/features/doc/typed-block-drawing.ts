@@ -332,7 +332,7 @@ export function sameServedAsk(
   );
 }
 
-export function recordsAnswerState(attrs: Readonly<Record<string, unknown>>): boolean {
+export function recordsWholeAnswer(attrs: Readonly<Record<string, unknown>>): boolean {
   return (
     typeof attrs.state === "string" &&
     (attrs.state !== "answered" ||

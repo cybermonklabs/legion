@@ -3,7 +3,6 @@ package docs
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -12,16 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const answerCommitSlack = time.Minute
-
-type savedText struct {
-	versionRendering
-	at time.Time
+func (v latestVersionRow) rendering() versionRendering {
+	return versionRendering{markdown: v.markdown, stamp: v.rendererVersion, declared: v.schemaVersion}
 }
 
-func (v latestVersionRow) holds(ctx context.Context, q store.Queryer, artifactID, rendering string) (bool, error) {
-	saved := savedText{versionRendering: versionRendering{markdown: v.markdown, stamp: v.rendererVersion, declared: v.schemaVersion}, at: v.CreatedAt}
-	return saved.holdsText(ctx, q, artifactID, rendering, saved.same)
+func (v latestVersionRow) holds(rendering string) bool {
+	return v.rendering().holdsText(rendering, v.rendering().same)
 }
 
 func (v versionRendering) same(stored, rendering string) bool {
@@ -34,16 +29,8 @@ func (v versionRendering) sameUnder(schema pmdoc.Schema) func(stored, rendering 
 	}
 }
 
-func (v savedText) holdsText(ctx context.Context, q store.Queryer, artifactID, rendering string, same func(stored, rendering string) bool) (bool, error) {
-	if same(v.markdown, rendering) {
-		return true, nil
-	}
-	if !sameBesideAskState(v.markdown, rendering, same) {
-		return false, nil
-	}
-	// kept for one release: stored-ask-state
-	changed, err := v.askStateChanged(ctx, q, artifactID)
-	return !changed, err
+func (v versionRendering) holdsText(rendering string, same func(stored, rendering string) bool) bool {
+	return same(v.markdown, rendering) || sameBesideAskState(v.markdown, rendering, same)
 }
 
 func sameBesideAskState(stored, rendering string, same func(stored, rendering string) bool) bool {
@@ -52,7 +39,10 @@ func sameBesideAskState(stored, rendering string, same func(stored, rendering st
 }
 
 // kept for one release: stored-ask-state
-func (v savedText) askStateChanged(ctx context.Context, q store.Queryer, artifactID string) (changed bool, err error) {
+func (v versionRendering) owesAskState(ctx context.Context, tx pgx.Tx, artifactID, rendering string) (bool, error) {
+	if v.same(v.markdown, rendering) {
+		return false, nil
+	}
 	if pmdoc.AdmitDeclared(v.declared, v.markdown) != nil {
 		return true, nil
 	}
@@ -64,8 +54,8 @@ func (v savedText) askStateChanged(ctx context.Context, q store.Queryer, artifac
 	if !distinct {
 		return true, nil
 	}
-	current, err := readAsksOfNodes(ctx, q, artifactID, nodes)
-	return len(current.changedSince(nodes, v.at)) > 0, err
+	current, err := readVersionAsks(ctx, tx, artifactID, nodes)
+	return len(current.changedSince(nodes)) > 0, err
 }
 
 func readAsksOfNodes(ctx context.Context, q store.Queryer, artifactID string, nodes map[string]*pmdoc.Node) (read versionAsks, err error) {
@@ -98,7 +88,7 @@ func (s *Service) askIsOpen(ctx context.Context, artifactID string) func(ask *pm
 }
 
 // kept for one release: stored-ask-state
-func (shown versionAsks) changedSince(nodes map[string]*pmdoc.Node, at time.Time) map[string]bool {
+func (shown versionAsks) changedSince(nodes map[string]*pmdoc.Node) map[string]bool {
 	var changed map[string]bool
 	for id, node := range nodes {
 		ask, held := shown.rows[id]
@@ -112,7 +102,7 @@ func (shown versionAsks) changedSince(nodes map[string]*pmdoc.Node, at time.Time
 		}
 		recorded := attributesOf(node)
 		withoutUnkeptAskAttributes(recorded)
-		moved := document != "" || endedAfter(ask, at.Add(-answerCommitSlack))
+		moved := document != "" || ask.State != asks.StateOpen
 		if holdsKeptAskAttribute(recorded) {
 			moved = !showsItsAsksState(recorded, ask, onItsNode(ask, shown.answers), document)
 		}
@@ -124,15 +114,4 @@ func (shown versionAsks) changedSince(nodes map[string]*pmdoc.Node, at time.Time
 		}
 	}
 	return changed
-}
-
-// kept for one release: stored-ask-state
-func endedAfter(ask asks.Ask, at time.Time) bool {
-	switch {
-	case ask.Answer != nil:
-		return ask.Answer.At.After(at)
-	case ask.Resolution != nil:
-		return ask.Resolution.At.After(at)
-	}
-	return false
 }

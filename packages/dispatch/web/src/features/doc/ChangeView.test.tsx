@@ -254,14 +254,39 @@ test.each([
   }
 );
 
-test("a question's opening line that a code block quotes is text, so a change of its state shows", () => {
-  const quoted = (state: string) => `\`\`\`\n:::ask{#q1 state="${state}"}\nShip?\n:::\n\`\`\`\n`;
-  const view = render(<ChangeView after={quoted("answered")} before={quoted("open")} />);
+test.each([
+  {
+    name: "a code block",
+    quoted: (state: string) => `\`\`\`\n:::ask{#q1 state="${state}"}\nShip?\n:::\n\`\`\`\n`,
+  },
+  {
+    name: "a footnote's code block",
+    quoted: (state: string) =>
+      `Text[^f].\n\n[^f]: \`\`\`\n    :::ask{#q1 state="${state}"}\n    Ship?\n    :::\n    \`\`\`\n`,
+  },
+])(
+  "a question's opening line that $name quotes is text, so a change of its state shows",
+  ({ quoted }) => {
+    const view = render(<ChangeView after={quoted("answered")} before={quoted("open")} />);
+    try {
+      expect(marks(view.container.querySelector('[data-change="changed"]'))).toEqual([
+        "open",
+        "answered",
+      ]);
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+test("a question after a footnote's code block is unchanged when its state alone changes", () => {
+  const text = (state: string) =>
+    `Text[^f].\n\n[^f]: \`\`\`\n    sample\n    \`\`\`\n\n:::ask{#q1 urgency="med"${state}}\nShip?\n:::\n`;
+  const view = render(
+    <ChangeView after={text(' state="answered" answered_by="bob"')} before={text("")} />
+  );
   try {
-    expect(marks(view.container.querySelector('[data-change="changed"]'))).toEqual([
-      "open",
-      "answered",
-    ]);
+    expect(blocks(view.container).map(([change]) => change)).toEqual(Array(3).fill("unchanged"));
   } finally {
     view.unmount();
   }

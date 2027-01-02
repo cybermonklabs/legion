@@ -11107,7 +11107,7 @@ describe("executeDispatchTool", () => {
         if (target.pathname === "/api/v1/artifacts/artifact-42/text") {
           return text instanceof Response ? text : response(text);
         }
-        if (target.pathname === "/api/v1/artifacts/artifact-42/asks") {
+        if (target.pathname === "/api/v1/issues/DSP-42/asks") {
           return response(saved.asks ?? []);
         }
         if (target.pathname === "/api/v1/artifacts/artifact-42") {
@@ -11301,7 +11301,8 @@ describe("executeDispatchTool", () => {
       const markdown =
         ':::ask{#q-drive urgency="med" multiple="false"}\nWhich transport?\n:::\n\n' +
         ':::ask{#q-open urgency="med" multiple="false"}\nWhich region?\n:::\n\n' +
-        ':::ask{#q-removed urgency="med" multiple="false"}\nWhich owner?\n:::';
+        ':::ask{#q-removed urgency="med" multiple="false"}\nWhich owner?\n:::\n\n' +
+        ':::ask{#q-copied urgency="med" multiple="false"}\nWhich day?\n:::';
       const result = await readDocument(
         answersOfNow,
         { version: 3 },
@@ -11311,14 +11312,23 @@ describe("executeDispatchTool", () => {
             {
               id: "ask-drive",
               block_id: "q-drive",
+              block_artifact: { id: "artifact-42" },
               state: "answered",
               answer: { user: "nobody", at: "2026-11-18T12:05:00Z", selected: [], text: "Twice." },
             },
             {
               id: "ask-removed",
               block_id: "q-removed",
+              block_artifact: { id: "artifact-42" },
               state: "answered",
               answer: { user: "carol", at: "2026-11-18T12:06:00Z", selected: null, text: "Me." },
+            },
+            {
+              id: "ask-of-another-document",
+              block_id: "q-copied",
+              block_artifact: { id: "artifact-43" },
+              state: "answered",
+              answer: { user: "nobody", at: "2026-11-18T12:07:00Z", selected: null, text: "Hers." },
             },
             { id: "ask-elsewhere", state: "answered" },
           ],
@@ -11329,9 +11339,10 @@ describe("executeDispatchTool", () => {
           markdown,
           "",
           [
-            'Version 3 records no answer to "q-drive", "q-open", "q-removed". Answers now:',
+            'Version 3 records no answer to "q-drive", "q-open", "q-removed", "q-copied". Answers now:',
             'Answered "q-drive" by bob at 2026-11-18T12:05:00Z: chose "REST"',
             'Answered "q-removed" by carol at 2026-11-18T12:06:00Z: "Me."',
+            'Unknown "q-copied": this document does not hold the question now and no ask of its own names it. A copy of a question is answered where the question was asked.',
             "Approval: v3 was not approved",
           ].join("\n"),
         ].join("\n")

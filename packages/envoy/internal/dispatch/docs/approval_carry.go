@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -250,7 +249,7 @@ func copiedCarryActors(shown versionAsks, approved readVersion) []model.Actor {
 		return nil
 	}
 	before, _ := askNodes(approved.tree)
-	changed := shown.changedSince(before, approved.at)
+	changed := shown.changedSince(before)
 	var actors []model.Actor
 	for id, source := range shown.sources {
 		if before[id] != nil && !changed[id] {
@@ -454,7 +453,7 @@ func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, ear
 	if err != nil || !read {
 		return false, err
 	}
-	return stored.holdsText(ctx, tx, artifactID, markdown, stored.same)
+	return stored.holdsText(markdown, stored.same), nil
 }
 
 func carriedAtNamedVersion(open *asks.Ask, carried string, version int) bool {
@@ -505,14 +504,13 @@ type readVersion struct {
 	tree          *pmdoc.Node
 	text          string
 	otherRenderer bool
-	at            time.Time
 }
 
 func approvedVersion(ctx context.Context, logger *slog.Logger, q store.Queryer, artifactID string, number int) (read readVersion, readable bool, err error) {
 	if number < 1 {
 		return readVersion{}, false, nil
 	}
-	metadata, stored, err := versions.Version(ctx, q, artifactID, number)
+	_, stored, err := versions.Version(ctx, q, artifactID, number)
 	if err != nil {
 		return readVersion{}, false, fmt.Errorf("read document version %d: %w", number, err)
 	}
@@ -523,7 +521,7 @@ func approvedVersion(ctx context.Context, logger *slog.Logger, q store.Queryer, 
 	if err != nil {
 		return readVersion{}, false, skipUnreadableVersion(logger, artifactID, number, err)
 	}
-	return readVersion{tree: tree, text: stored.Text, otherRenderer: pmdoc.OtherRenderer(stored.RendererVersion), at: metadata.CreatedAt}, true, nil
+	return readVersion{tree: tree, text: stored.Text, otherRenderer: pmdoc.OtherRenderer(stored.RendererVersion)}, true, nil
 }
 
 func WithoutAskBlocks(node *pmdoc.Node) *pmdoc.Node {

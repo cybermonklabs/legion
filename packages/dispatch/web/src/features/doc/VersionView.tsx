@@ -35,7 +35,7 @@ import { compiledBlockSchema } from "./schema";
 import {
   type AskBlockHost,
   recordedAnswer,
-  recordsAnswerState,
+  recordsWholeAnswer,
   type ServedAsk,
 } from "./typed-block-drawing";
 
@@ -77,7 +77,7 @@ export function VersionView({
   const recordedAsks = useMemo(() => {
     const recorded = new Map<number, ServedAsk>();
     for (const { key, node } of askBlockHosts) {
-      if (recordsAnswerState(node.attrs)) {
+      if (typeof node.attrs.state === "string") {
         recorded.set(key, { rendered: recordedAnswer(node.attrs) });
       }
     }
@@ -292,7 +292,10 @@ export function VersionView({
                 owner={owner}
                 readOnly
                 rowResolution={false}
-                served={recordedAsks.get(host.key) ?? servedAsk?.(blockId)}
+                served={
+                  (recordsWholeAnswer(host.node.attrs) ? undefined : servedAsk?.(blockId)) ??
+                  recordedAsks.get(host.key)
+                }
               />
             );
           })}
