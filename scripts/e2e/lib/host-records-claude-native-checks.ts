@@ -6,7 +6,7 @@ import { PLUGIN_DIR_DATA } from "./host-records-claude-sessions";
 import { claudeProcess } from "./host-records-claude-stop";
 import { inspect } from "./host-records-codex-process";
 import type { Host } from "./host-records-host";
-import { diesInTheClear, goesBackToTheLeft, type WayBack } from "./host-records-native-death";
+import { clearsAfterASecondProgram, diesInTheClear, goesBackToTheLeft, type WayBack } from "./host-records-native-death";
 import { arrives, asks, endsUnreadOnNative, gapsOnNative, inTheMailbox, judged, type NativeSession, originOnNative, rowsWith, storesOf } from "./host-records-native-checks";
 import { commandsAroundAClear, commandsOnTheRelay, commandsUnderAnotherId } from "./host-records-native-commands";
 import { quietCardsOnNative } from "./host-records-native-quiet";
@@ -109,6 +109,14 @@ function claudeNative(scenarios: Scenarios, dir: string, environment: Readonly<R
       host.environment = isOnRelay ? ({ ...kept, ENVOY_NATIVE_NATS_URL: undefined } as unknown as Record<string, string>) : kept;
     },
     stopInOrder: () => stopsInOrder(program, rig.claude, host.dir),
+    secondProgram: async () => {
+      const second = scenarios.host(join(host.dir, "second-program"), true, now.id, undefined, host.root);
+      second.pluginData = host.pluginData;
+      second.isInThePodOf(host);
+      second.environment = host.environment;
+      await second.start(true, undefined, false);
+      return () => stopsInOrder(second, rig.claude, host.dir);
+    },
     heldTurn: async (more = "") => {
       const busy = marker("holds-the-turn");
       model.hold(busy);
@@ -276,6 +284,7 @@ export const claudeDiesInTheClear = (how: "server" | "all") => (scenarios: Scena
 export const claudeGoesBackToTheLeft = (scenarios: Scenarios, dir: string): Promise<void> => goesBackToTheLeft(claudeNative(scenarios, dir), "in one program");
 export const claudeGoesBackInNewPrograms = (scenarios: Scenarios, dir: string): Promise<void> => goesBackToTheLeft(claudeNative(scenarios, dir), "in a new program for each");
 export const claudeGoesBackInANewProgram = (scenarios: Scenarios, dir: string): Promise<void> => goesBackToTheLeft(claudeNative(scenarios, dir), "in a new program for the newer one");
+export const claudeClearsAfterASecondProgram = (scenarios: Scenarios, dir: string): Promise<void> => clearsAfterASecondProgram(claudeNative(scenarios, dir));
 export const claudeGoesBackOnceAnswered = (how: WayBack) => (scenarios: Scenarios, dir: string): Promise<void> => goesBackToTheLeft(claudeNative(scenarios, dir), how, true);
 
 const SETTLES_MS = 10_000;

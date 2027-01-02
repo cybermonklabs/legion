@@ -1,11 +1,19 @@
 import { strict as assert } from "node:assert";
+import { readFileSync } from "node:fs";
 import { arrives, asks, judged, type NativeSession, rowsWith } from "./host-records-native-checks";
 import { LATE_COPY_MS, marker } from "./host-records-pi-real-native";
-import { type Json, Refusal, until } from "./host-records-runtime";
+import { command, type Json, Refusal, until } from "./host-records-runtime";
 
 /** Dispatch hears of a waiting message after ten seconds. */
 const TOLD_WITHIN_MS = 90_000;
 const STAYS_SILENT_MS = 20_000;
+
+/** The scratch database of this run's own Dispatch. */
+function ofDispatch({ dispatchDatabaseFile }: NativeSession["rig"]): NodeJS.ProcessEnv {
+  if (dispatchDatabaseFile === undefined) throw new Refusal("The stack names no scratch Dispatch database");
+  const { hostname, port, username, password, pathname } = new URL(readFileSync(dispatchDatabaseFile, "utf8").trim());
+  return { PATH: process.env.PATH, PGHOST: hostname, PGPORT: port || "5432", PGUSER: decodeURIComponent(username), PGPASSWORD: decodeURIComponent(password), PGDATABASE: pathname.slice(1) };
+}
 
 /**
  * The session's records can't be read, and then another agent sends a message, and later a person. Dispatch counts the person's message alone, for as long
@@ -15,6 +23,9 @@ export async function tellsHowManyWait(session: NativeSession, silencesTheRecord
   const { relay, rig, log } = session;
   await session.begin();
   const id = session.id();
+  // Once one project is private, Dispatch lists an agent to a person only where it knows a project of the agent. Nothing in this set-up writes that down, so the case does.
+  await relay.ensureIssue("NAT", "The project of the session that waits");
+  await command(["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", `insert into session_projects_filled default values on conflict do nothing; insert into session_projects (session_id, project_key) values ('${id}', 'NAT') on conflict do nothing`], undefined, ofDispatch(rig));
   await arrives(session, marker("handled-before-the-silence"));
   await asks(session);
   const from = Date.now();
