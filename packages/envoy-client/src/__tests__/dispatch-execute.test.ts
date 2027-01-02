@@ -855,7 +855,7 @@ describe("executeDispatchTool", () => {
 
   test.each([
     ["due", "due needs --due-date. Use --due-date '' to clear the deadline."],
-    ["set", "Give at least one of --name, --order, --task or --clear-tasks."],
+    ["set", "Give a field to change. Run dispatch milestone --help for the set flags."],
   ])("milestone %s names the missing flag and how to proceed", async (action, problem) => {
     const rejected = executeDispatchTool({
       tool: "dispatch_milestone",
@@ -867,6 +867,31 @@ describe("executeDispatchTool", () => {
       exec: repoExec("owner/repo"),
     });
     await expect(rejected).rejects.toMatchObject({ problems: [problem] });
+  });
+
+  test("milestone set refuses setting and clearing the expected delivery time together", async () => {
+    const fetchImpl = (() => {
+      throw new Error("network must not be called");
+    }) as unknown as typeof fetch;
+    const rejected = executeDispatchTool({
+      tool: "dispatch_milestone",
+      args: {
+        action: "set",
+        issue: "DSP-42",
+        id: "first-eval",
+        expected_at: "2030-04-05T12:00:00Z",
+        clear_expected: true,
+      },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl,
+    });
+    await expect(rejected).rejects.toMatchObject({
+      problems: ["Use --expected-at or --clear-expected, one at a time."],
+    });
   });
 
   // If this test fails because it is brittle, delete it.
@@ -8087,7 +8112,7 @@ describe("executeDispatchTool", () => {
 
   test("dispatch_request_approval reads a 2xx without its approval as a landing", async () => {
     const { approval: _approval, ...answer } = routeAnswer(
-      "POST /api/v1/artifacts/{id}/approval-requests",
+      "POST /api/v2/artifacts/{id}/approval-requests",
       { ask: null, artifact_id: "artifact-42", version: 3 },
       201
     ) as Record<string, unknown>;
@@ -8113,7 +8138,7 @@ describe("executeDispatchTool", () => {
       if (target.pathname === "/api/v2/artifacts/artifact-42") {
         return response({ blocks: [{ id: "p-1", type: "paragraph", from: 0, to: 12 }] });
       }
-      if (target.pathname === "/api/v1/artifacts/artifact-42/approval-requests") {
+      if (target.pathname === "/api/v2/artifacts/artifact-42/approval-requests") {
         return answering(answer)(url, init);
       }
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -12491,12 +12516,12 @@ describe("executeDispatchTool", () => {
       if (target.pathname === "/api/v2/artifacts/artifact-42") {
         return response({ blocks: [{ id: "p-1", type: "paragraph", from: 0, to: 12 }] });
       }
-      if (target.pathname === "/api/v1/artifacts/artifact-42/approval-requests") {
+      if (target.pathname === "/api/v2/artifacts/artifact-42/approval-requests") {
         const body = JSON.parse(String(init?.body)) as { summary: string };
         posts.push({ path: target.pathname, body });
         return response(
           routeAnswer(
-            "POST /api/v1/artifacts/{id}/approval-requests",
+            "POST /api/v2/artifacts/{id}/approval-requests",
             {
               ask: {
                 id: "ask-9",
@@ -12573,10 +12598,10 @@ describe("executeDispatchTool", () => {
         if (target.pathname === "/api/v2/artifacts/artifact-42") {
           return response({ blocks: [{ id: "p-1", type: "paragraph", from: 0, to: 12 }] });
         }
-        if (target.pathname === "/api/v1/artifacts/artifact-42/approval-requests") {
+        if (target.pathname === "/api/v2/artifacts/artifact-42/approval-requests") {
           return response(
             routeAnswer(
-              "POST /api/v1/artifacts/{id}/approval-requests",
+              "POST /api/v2/artifacts/{id}/approval-requests",
               {
                 ask: {
                   id: "ask-9",
@@ -12668,10 +12693,10 @@ describe("executeDispatchTool", () => {
       if (target.pathname === "/api/v2/artifacts/artifact-42") {
         return response({ blocks: [] });
       }
-      if (target.pathname === "/api/v1/artifacts/artifact-42/approval-requests") {
+      if (target.pathname === "/api/v2/artifacts/artifact-42/approval-requests") {
         return response(
           routeAnswer(
-            "POST /api/v1/artifacts/{id}/approval-requests",
+            "POST /api/v2/artifacts/{id}/approval-requests",
             {
               ask: {
                 id: "ask-8",
@@ -12731,7 +12756,7 @@ describe("executeDispatchTool", () => {
           open_asks: [],
         });
       }
-      if (target.pathname === "/api/v1/artifacts/artifact-42/approval-requests") {
+      if (target.pathname === "/api/v2/artifacts/artifact-42/approval-requests") {
         return response({
           ask: null,
           artifact_id: "artifact-42",
@@ -12824,11 +12849,11 @@ describe("executeDispatchTool", () => {
           });
         }
         if (target.pathname === "/api/v1/issues/DSP-42/asks") return response(asks);
-        if (target.pathname === "/api/v1/artifacts/artifact-42/approval-requests") {
+        if (target.pathname === "/api/v2/artifacts/artifact-42/approval-requests") {
           posts.push(target.pathname);
           return response(
             routeAnswer(
-              "POST /api/v1/artifacts/{id}/approval-requests",
+              "POST /api/v2/artifacts/{id}/approval-requests",
               {
                 ask: {
                   id: "ask-9",
@@ -12928,7 +12953,7 @@ describe("executeDispatchTool", () => {
       );
 
       expect((await outcome).text).toStartWith("Approval requested for spec.md");
-      expect(posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
+      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
     });
 
     test("refuses over an open ask the latest version records answered, where the live text answers asks", async () => {
@@ -12988,7 +13013,7 @@ describe("executeDispatchTool", () => {
         ]
       );
       expect((await answered.outcome).text).toStartWith("Approval requested for spec.md");
-      expect(answered.posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
+      expect(answered.posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
     });
 
     test("a copy stored open whose source is answered sends the request, where the live text answers asks", async () => {
@@ -13011,7 +13036,7 @@ describe("executeDispatchTool", () => {
         ]
       );
       expect((await outcome).text).toStartWith("Approval requested for spec.md");
-      expect(posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
+      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
     });
 
     // If this test fails because it is brittle, delete it.
@@ -13029,7 +13054,7 @@ describe("executeDispatchTool", () => {
       };
       const copyLine = (state?: string) =>
         `:::ask{#b-1 urgency="med" multiple="false"${state === undefined ? "" : ` state="${state}"`} copied_from="${source.copied_from}" copied_from_document="${source.copied_from_document}"}\nQuestion of b-1?\n:::`;
-      const sent = ["/api/v1/artifacts/artifact-42/approval-requests"];
+      const sent = ["/api/v2/artifacts/artifact-42/approval-requests"];
       const readsAsks = (run: { readonly textReads: readonly (string | null)[] }) => {
         if (run.textReads.some((header) => header !== "1")) {
           throw new Error(
@@ -13286,7 +13311,7 @@ describe("executeDispatchTool", () => {
             version: 2,
           });
         }
-        if (target.pathname === "/api/v1/artifacts/artifact-notes/approval-requests") {
+        if (target.pathname === "/api/v2/artifacts/artifact-notes/approval-requests") {
           posts.push(target.pathname);
           return response({}, 201);
         }
@@ -13372,7 +13397,7 @@ describe("executeDispatchTool", () => {
       );
 
       expect((await outcome).text).toStartWith("Approval requested for spec.md");
-      expect(posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
+      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
     });
 
     test("requests approval once the named version holds every block answered or resolved", async () => {
@@ -13383,7 +13408,7 @@ describe("executeDispatchTool", () => {
       );
 
       expect((await outcome).text).toStartWith("Approval requested for spec.md");
-      expect(posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
+      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
     });
 
     const quotedOpening = (written: string, block: string, state: string) =>
@@ -13415,7 +13440,7 @@ describe("executeDispatchTool", () => {
       );
 
       expect((await outcome).text).toStartWith("Approval requested for spec.md");
-      expect(posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
+      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
     });
 
     test("a copy whose source was answered after it settled refuses nothing once settlement has shown the answer", async () => {
@@ -13429,7 +13454,7 @@ describe("executeDispatchTool", () => {
 
       expect((await outcome).text).toStartWith("Approval requested for spec.md");
       expect(requests.filter((path) => path.startsWith("/api/v1/asks/"))).toEqual([]);
-      expect(posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
+      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
     });
 
     const liveText = "/api/v1/artifacts/artifact-42/text";
@@ -13444,7 +13469,7 @@ describe("executeDispatchTool", () => {
       );
 
       expect((await outcome).text).toStartWith("Approval requested for spec.md");
-      expect(posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
+      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
       expect(requests).not.toContain(liveText);
     });
 
@@ -13480,7 +13505,7 @@ describe("executeDispatchTool", () => {
 
       expect((await outcome).text).toStartWith("Approval requested for spec.md");
       expect(requests.filter((path) => path === liveText)).toHaveLength(1);
-      expect(posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
+      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
     });
 
     // If this test fails because it is brittle, delete it.
@@ -13526,7 +13551,7 @@ describe("executeDispatchTool", () => {
 
       expect((await outcome).text).toStartWith("Approval requested for spec.md");
       expect(requests.filter((path) => path === liveText)).toHaveLength(1);
-      expect(posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
+      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
     });
 
     // If this test fails because it is brittle, delete it.
@@ -13567,7 +13592,7 @@ describe("executeDispatchTool", () => {
       );
 
       expect((await outcome).text).toStartWith("Approval requested for spec.md");
-      expect(posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
+      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
     });
 
     // If this test fails because it is brittle, delete it.
@@ -13662,7 +13687,7 @@ describe("executeDispatchTool", () => {
         }
         const textRead = editTextRead(url);
         if (textRead !== undefined) return textRead;
-        if (target.pathname === "/api/v1/artifacts/artifact-42/edits") {
+        if (target.pathname === "/api/v2/artifacts/artifact-42/edits") {
           edits.push(JSON.parse(init?.body as string).ops);
           return response({ applied: ops.length, version: { number: 5 }, token: "sha256:t" });
         }
@@ -15370,7 +15395,7 @@ describe("executeDispatchTool", () => {
           ],
         });
       }
-      if (path === "/api/v1/artifacts/artifact-42/edits") {
+      if (path === "/api/v2/artifacts/artifact-42/edits") {
         return response({ applied: 2, version: null, token: "sha256:after-edit" });
       }
       throw new Error(`unexpected request: ${path}`);
@@ -15423,8 +15448,8 @@ describe("executeDispatchTool", () => {
           ],
         });
       }
-      if (path === "/api/v1/artifacts/artifact-42/edits") {
-        return response({ applied: 1, version: null, token: "sha256:after-edit" });
+      if (path === "/api/v2/artifacts/artifact-42/edits") {
+        return response({ applied: 1, version: null });
       }
       throw new Error(`unexpected request: ${path}`);
     };
@@ -15444,8 +15469,8 @@ describe("executeDispatchTool", () => {
       fetchImpl: fetchImpl as typeof fetch,
     });
 
-    expect(result.details).toEqual({ issue: "DSP-42", applied: 1, token: "sha256:after-edit" });
-    expect(requests[1]?.url).toContain("/api/v1/artifacts/artifact-42/edits");
+    expect(result.details).toEqual({ issue: "DSP-42", applied: 1 });
+    expect(requests[1]?.url).toContain("/api/v2/artifacts/artifact-42/edits");
   });
 
   // If this test fails because it is brittle, delete it.
@@ -15463,13 +15488,12 @@ describe("executeDispatchTool", () => {
           ],
         });
       }
-      if (path === "/api/v1/artifacts/artifact-42/edits") {
+      if (path === "/api/v2/artifacts/artifact-42/edits") {
         return response({
           applied: 2,
           version: null,
           changed: false,
           unchanged_ops: [0, 1],
-          token: "sha256:unchanged",
           written: "",
         });
       }
@@ -15498,13 +15522,12 @@ describe("executeDispatchTool", () => {
 
     expect(result.text).toBe(
       "Applied 2 ops; nothing changed (no new version); operations 0, 1 changed nothing\n" +
-        "Document token: sha256:unchanged"
+        "This edit did not carry the document's token, so read the document again before an edit that needs one."
     );
     expect(result.details).toEqual({
       issue: "DSP-42",
       applied: 2,
       changed: false,
-      token: "sha256:unchanged",
     });
   });
 
@@ -15523,14 +15546,13 @@ describe("executeDispatchTool", () => {
           ],
         });
       }
-      if (path === "/api/v1/artifacts/artifact-42/edits") {
+      if (path === "/api/v2/artifacts/artifact-42/edits") {
         return response({
           applied: 1,
           version: { number: 3 },
           changed: true,
           unchanged_ops: [],
           lost_ops: [],
-          token: "sha256:after-edit",
           written: "## Plan\n\n- first\n- second\n\nb-9 paragraph: removed",
           advice: {
             decision_block_checks: [
@@ -15567,7 +15589,7 @@ describe("executeDispatchTool", () => {
         "Ask block ask-block-1:\n" +
         "Related-item check searched and found nothing.\n" +
         "## Plan\n\n- first\n- second\n\nb-9 paragraph: removed\n" +
-        "Document token: sha256:after-edit"
+        "This edit did not carry the document's token, so read the document again before an edit that needs one."
     );
   });
 
@@ -15586,14 +15608,13 @@ describe("executeDispatchTool", () => {
           ],
         });
       }
-      if (path === "/api/v1/artifacts/artifact-42/edits") {
+      if (path === "/api/v2/artifacts/artifact-42/edits") {
         return response({
           applied: 1,
           version: { number: 3 },
           changed: true,
           unchanged_ops: [],
           lost_ops: [],
-          token: "sha256:after-edit",
           written: "",
           unguarded_blocks: [{ id: "c1", token: "sha256:callout" }],
         });
@@ -15627,7 +15648,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).toBe(
       "Applied 1 ops (version 3)\n" +
         "Block guard: this edit rewrote in place a typed block the guard did not name: c1 (token sha256:callout); compare its token with the one you read.\n" +
-        "Document token: sha256:after-edit"
+        "This edit did not carry the document's token, so read the document again before an edit that needs one."
     );
     expect(result.details).toEqual({
       issue: "DSP-42",
@@ -15635,7 +15656,6 @@ describe("executeDispatchTool", () => {
       version: 3,
       lost_ops: [],
       unguarded_blocks: [{ id: "c1", token: "sha256:callout" }],
-      token: "sha256:after-edit",
     });
   });
 
@@ -15654,7 +15674,7 @@ describe("executeDispatchTool", () => {
           ],
         });
       }
-      if (path === "/api/v1/artifacts/artifact-42/edits") {
+      if (path === "/api/v2/artifacts/artifact-42/edits") {
         return response(body, 409);
       }
       throw new Error(`unexpected request: ${path}`);
@@ -15755,7 +15775,7 @@ describe("executeDispatchTool", () => {
             ],
           });
         }
-        if (path === "/api/v1/artifacts/artifact-42/edits") return response(body);
+        if (path === "/api/v2/artifacts/artifact-42/edits") return response(body);
         throw new Error(`unexpected request: ${path}`);
       };
     };
@@ -15810,7 +15830,7 @@ describe("executeDispatchTool", () => {
     expect(undetermined.details).toMatchObject({ lost_ops: null });
   });
 
-  test("omits the document token when the server returns none", async () => {
+  test("says to read the document again when the server returns no document token", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const textRead = editTextRead(url);
       if (textRead !== undefined) return textRead;
@@ -15824,7 +15844,7 @@ describe("executeDispatchTool", () => {
           ],
         });
       }
-      if (path === "/api/v1/artifacts/artifact-42/edits") {
+      if (path === "/api/v2/artifacts/artifact-42/edits") {
         return response({ applied: 1, version: null });
       }
       throw new Error(`unexpected request: ${path}`);
@@ -15846,7 +15866,9 @@ describe("executeDispatchTool", () => {
       fetchImpl: fetchImpl as typeof fetch,
     });
 
-    expect(result.text).not.toContain("Document token:");
+    expect(result.text).toBe(
+      "Applied 1 ops (no new version)\nThis edit did not carry the document's token, so read the document again before an edit that needs one."
+    );
     expect(result.details).toEqual({ issue: "DSP-42", applied: 1 });
   });
 
@@ -16104,7 +16126,7 @@ describe("executeDispatchTool", () => {
         artifact: "runbook-md",
         ops: [{ op: "replace", find: "draft", with: "final" }],
       },
-      "/api/v1/artifacts/artifact-42/edits",
+      "/api/v2/artifacts/artifact-42/edits",
       true,
     ],
     [
@@ -16153,7 +16175,7 @@ describe("executeDispatchTool", () => {
         ref: "dispatch://CORE/artifact/runbook-md",
         ops: [{ op: "replace", find: "draft", with: "final" }],
       },
-      "/api/v1/artifacts/artifact-42/edits",
+      "/api/v2/artifacts/artifact-42/edits",
       true,
     ],
   ])("executes %s with a document owner by %s", async (tool, _by, args, expectedPath, writes) => {
@@ -23007,15 +23029,17 @@ describe("executeDispatchTool", () => {
       }
     );
 
-    test("a rest page of an issue that does not exist is the server's refusal, with no command to repeat", async () => {
-      await expect(
-        readIssue(
-          { [pagePath]: response({ code: "ISSUE_NOT_FOUND", error: "issue not found" }, 404) },
-          [],
-          { references: "in" }
-        )
-      ).rejects.toMatchObject({ code: "ISSUE_NOT_FOUND", message: "issue not found" });
-    });
+    test.each([
+      ["ISSUE_NOT_FOUND", 404, "issue not found"],
+      ["UNAUTHORIZED", 401, "the token is revoked"],
+    ] as const)(
+      "a rest page refused %s is the server's refusal, with no command to repeat",
+      async (code, status, error) => {
+        await expect(
+          readIssue({ [pagePath]: response({ code, error }, status) }, [], { references: "in" })
+        ).rejects.toMatchObject({ code, message: error });
+      }
+    );
 
     test("a refused rest page prints the exact refusal and retry command", async () => {
       const { result, requests } = await readIssue(

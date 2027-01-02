@@ -31,9 +31,9 @@ import {
   useRef,
   useState,
 } from "react";
-import { askRefusals } from "../../api/ask-refusals";
 import { issueCheckInQuery, threadRemindersQuery } from "../../api/check-ins";
 import { api } from "../../api/client";
+import { keepItemRefusals } from "../../api/item-refusals";
 import { agentMessagesQuery, issueQuery } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
 import { afterComponents } from "../../components/after-components";
@@ -47,6 +47,7 @@ import { QueryError } from "../../components/QueryError";
 import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useSending } from "../../hooks/useSending";
 import { useNearCards } from "../../lib/near-cards";
+import { placeInView } from "../../lib/readers-place";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
   badgePrimary,
@@ -90,7 +91,6 @@ import { MentionComposer } from "../conversation/MentionComposer";
 import { StoredReplies } from "../conversation/reply-delivery";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { CHANGED_TEXT_SENTENCE } from "../doc/changed-text";
-import { placeInView } from "../doc/readers-place";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { TurnSuggestion } from "../margin/SuggestionDiff";
 import { AgentName, Avatar } from "../refs/AgentName";
@@ -1151,7 +1151,7 @@ function AskThreadBody({
   head: AskCardHead | undefined;
   thread: MyReplyThreadRow;
 }): ReactNode {
-  const refused = askRefusals(useQueryClient()).has(thread.thread_id);
+  const refused = keepItemRefusals(useQueryClient()).askRefused(thread.thread_id);
   const { open, thread: read } = useInboxAskRead(thread.thread_id, !refused);
   const listed = useContext(ListedReadContext) ?? {
     data: read.data,

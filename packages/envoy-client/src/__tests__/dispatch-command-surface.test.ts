@@ -158,7 +158,7 @@ function answerFor(
       return response({ items: [deployBody()], total: 1, limit: 200, offset: 0 });
     case "GET /api/v2/merge-bot/staging":
       return response({ stagings: [] });
-    case "GET /api/v2/merge-bot/shadow":
+    case "GET /api/internal/merge-bot/shadow":
       return response({
         groups: [],
         queue_reads: [],
@@ -223,6 +223,10 @@ function answerFor(
       due_date: null,
       due_date_by: null,
       due_date_set_at: null,
+      expected_at: "2030-04-05T12:00:00Z",
+      expected_first_at: "2030-04-05T12:00:00Z",
+      expected_set_at: AT,
+      expected_set_by: actor,
       updated_at: AT,
       updated_by: actor,
     };

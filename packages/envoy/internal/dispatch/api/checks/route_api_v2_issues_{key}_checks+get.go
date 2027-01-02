@@ -4,12 +4,26 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+const issueChecksAtACut = "At a cut the route reads the checks of the version of the Verification document that was approved by the cut, " +
+	"or of its newest version at the cut where none was, with the results and the retractions recorded by then. " +
+	"limit, offset and total count those checks. It reads nothing from GitHub and writes nothing. " +
+	"So it leaves out the GitHub currency of each check and result, and the result that CI derives (ci-run:...). " +
+	"results=standing keeps the newest result of each check, and each other result that the stored records do not refuse, " +
+	"because which of them counts is a read of the present. check keeps that one check, and comparisons=none changes nothing. " +
+	"At a cut, from as_of or from a token, at is 400 " + contracts.DispatchAsOfNotServed + ". An issue made after the cut is 404 ISSUE_NOT_FOUND. " +
+	"A version so read that stores no markdown, no bytes and no hash is refused as GET /api/v2/artifacts/{id}/versions/{number} refuses it: " +
+	"500 FILE_MISSING, or 503 FILE_STORE_UNCONFIGURED where no file store is configured."
 
 var (
 	issueChecksAtRefusal    = apicode.Refusal{Condition: apicode.IssueChecksAtNotCommit, Code: apicode.InvalidQuery}
@@ -19,8 +33,9 @@ var (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/checks", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
-		Read:  core.ReadNoHistoryNoted(checkkit.IssueResultsWriteNote),
+		Sight:      routing.SightPath,
+		OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks},
+		Read:       core.AnswersAtACut(core.ReadNoHistoryNoted(checkkit.IssueResultsWriteNote), issueChecksAtACut),
 		Description: "The checks of the issue's Verification document in document order, each with its attributes " +
 			"(ci_repo, repository applicability for ordinary and CI-derived checks, owner/repo, served as written and absent " +
 			"where the block names none), serves (the references of the statements its " +
@@ -202,8 +217,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"404 ISSUE_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).listIssueChecksV2,
 		Resource: "checks", Kind: routing.KindCollection,
-		Query:    issueChecksV2Query{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: issueChecksV2{}},
-		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(core.ListRefusals(documentkit.IssueMissingRefusal, issueChecksAtRefusal, issueChecksFormsRefusal)...)...),
+		Query:        issueChecksV2Query{},
+		Shape:        core.RouteShape{Status: http.StatusOK, Response: issueChecksV2{}},
+		AbsentFields: asof.CheckFields("/items/*"),
+		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(core.ListRefusals(documentkit.IssueMissingRefusal, issueChecksAtRefusal, issueChecksFormsRefusal, core.FormNotServedAtACutRefusal,
+			apicode.Refusal{Condition: apicode.FileBytesMissing, Code: apicode.FileMissing},
+			apicode.Refusal{Condition: apicode.FileStoreNotConfigured, Code: apicode.FileStoreUnconfigured})...)...),
 	}
 })

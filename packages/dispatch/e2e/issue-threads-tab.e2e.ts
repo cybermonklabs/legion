@@ -34,6 +34,7 @@ import {
 import { apiPath } from "./api-path";
 import { selectWords } from "./ask-card";
 import { expectOnePlaceEach, settledParts, watchParts } from "./card-parts";
+import { expectReadable } from "./contrast";
 import { setDefaultFont } from "./default-font";
 import { pressFaults } from "./design-audits";
 import { readsBlocks } from "./document-reads";
@@ -53,7 +54,13 @@ import { blankPlaces, withFontlessPage } from "./fontless";
 import { nextFrames, settledScrollTop } from "./frames";
 import { untilRoutesSeeRequests } from "./held-press";
 import { drawer } from "./inbox-drawer";
-import { firstWordPlace, openCardMore, openFootConversation } from "./inbox-pane";
+import {
+  firstWordPlace,
+  openCardMore,
+  openFootConversation,
+  paneScroller,
+  readingView,
+} from "./inbox-pane";
 import {
   asSession,
   OTHER_SESSION,
@@ -64,6 +71,7 @@ import {
 import { expectView } from "./issue-views";
 import { sql } from "./psql";
 import { refPicker } from "./ref-picker";
+import { rowGround, themeGround } from "./row-grounds";
 import { sqlLiteral } from "./seed";
 import { settledValue } from "./settled";
 import { expect, test } from "./test";
@@ -752,7 +760,7 @@ const AFTER_LOAD_MS = 15_000;
 
 const SHELL_POLL = "/api/v1/credential-requests";
 
-const AGENT_POLL = "/api/v1/agents/states";
+const AGENT_POLL = "/api/v2/agents/states";
 
 const ONE_THREAD_READS: readonly string[] = [
   "/api/v1/asks/:id",
@@ -2667,6 +2675,70 @@ test("by touch, a swipe on the list shuts More with View open in it, gives More 
   }
 });
 
+/** Swipes one finger `way` across the middle of the open thread, from one side to the other. */
+async function swipeThread(page: Page, way: "left" | "right"): Promise<void> {
+  const box = await paneScroller(page).boundingBox();
+  if (box === null) throw new Error("the open thread has no box");
+  const down = box.y + box.height / 2;
+  const [near, far] = [box.x + 40, box.x + box.width - 40];
+  const [from, to] = way === "left" ? [far, near] : [near, far];
+  await touchDrag(page, { x: from, y: down }, { x: to, y: down }, 0);
+}
+
+// SLOW(>=2s): it seeds three threads and opens their Threads tab by touch in two windows.
+test("in one column, a swipe across the open thread opens the thread beside it, as Previous and Next do, at 390 and 1000 px", async ({
+  browser,
+}) => {
+  const { key } = await seedMirrors(3);
+  for (const width of [390, 1000]) {
+    const alice = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 844, width },
+    });
+    try {
+      const page = await alice.newPage();
+      await page.goto(threadsAt(key));
+      const rows = list(page).locator("[data-inbox-row]");
+      await expect(rows).toHaveCount(3);
+      const [first = "", middle = "", last = ""] = await rows.evaluateAll((drawn) =>
+        drawn.map((each) => each.getAttribute("data-inbox-row") ?? "")
+      );
+      const view = readingView(page);
+      const opens = async (act: () => Promise<void>, id: string, what: string) => {
+        await act();
+        await expect(view, `${width} px: ${what}`).toHaveAttribute("data-inbox-reading-row", id);
+      };
+      await opens(
+        () => rows.nth(1).locator("time").first().click(),
+        middle,
+        "a press on the middle row opens it in one column"
+      );
+      await opens(
+        () => swipeThread(page, "left"),
+        last,
+        "a swipe to the left opens the next thread"
+      );
+      await opens(
+        () => swipeThread(page, "right"),
+        middle,
+        "a swipe to the right opens the previous thread"
+      );
+      await opens(
+        () => swipeThread(page, "right"),
+        first,
+        "a second swipe to the right opens the first thread"
+      );
+      await opens(
+        () => page.getByRole("button", { exact: true, name: "Next item" }).click(),
+        middle,
+        "Next item opens the next thread"
+      );
+    } finally {
+      await alice.close();
+    }
+  }
+});
+
 const IMPLEMENTER = {
   id: "e2e-threads-implementer",
   kind: "session" as const,
@@ -2931,6 +3003,36 @@ test("Agents lists the issue's handoffs among its agent threads by time, opens o
       await expect
         .poll(() => rowKeys(page), `the rows after Back at ${width} px`)
         .toEqual(agentKeys);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds two handoffs and an agent thread, and loads the tab in light and in dark.
+test("a handoff's row in the Threads tab is grey under the mouse and light blue while it is open, and every word on both can be read", async ({
+  browser,
+}) => {
+  const seeded = await seedHandoffs();
+  const alice = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+  try {
+    const page = await alice.newPage();
+    const [open, pointed] = [seeded.first, seeded.second].map((id) =>
+      list(page).locator(`[data-inbox-row="${handoffKey(id)}"]`)
+    );
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+      await page.goto(`${threadsAt(seeded.key, seeded.first)}&section=agents`);
+      await expect(open).toHaveAttribute("data-inbox-selected", "true");
+      expect(await rowGround(open), `the open handoff in ${colorScheme}`).toBe(
+        await themeGround(page, "--color-callout-info")
+      );
+      await expectReadable(open, `on the open handoff in ${colorScheme}`);
+      await pointed.hover({ position: { x: 4, y: 4 } });
+      expect(await rowGround(pointed), `the handoff under the mouse in ${colorScheme}`).toBe(
+        await themeGround(page, "--color-surface-muted")
+      );
+      await expectReadable(pointed, `on the handoff under the mouse in ${colorScheme}`);
     }
   } finally {
     await alice.close();
@@ -3651,7 +3753,10 @@ test("Pin, Resolve and New thread each stand once on the screen in the Threads t
         const inMenu =
           item.name === "ask" && (width === 390 || (await tightHead(pane(page), item.record)));
         const pin = (name: "Pin" | "Unpin") =>
-          pane(page).getByRole(inMenu ? "menuitem" : "button", { exact: true, name });
+          (inMenu ? page : pane(page)).getByRole(inMenu ? "menuitem" : "button", {
+            exact: true,
+            name,
+          });
         const openMenu = async () => {
           if (inMenu) await pane(page).locator("[data-ask-more]").click();
         };
@@ -4213,6 +4318,13 @@ test("an ask's head names its urgency only while the ask is open: an answered, d
           await expect(head.locator("[data-ask-head-urgency]"), `${at}: its urgency`).toHaveText(
             "High"
           );
+        } else if (state === "answered") {
+          await expect(
+            card.first().locator("[data-ask-result-headline]"),
+            `${at}: its answer`
+          ).toBeVisible();
+          await expect(head.locator("[data-ask-state]"), `${at}: no end word`).toHaveCount(0);
+          await expect(head.locator("[data-ask-head-urgency]"), `${at}: no urgency`).toHaveCount(0);
         } else {
           await expect(head.locator("[data-ask-state]"), `${at}: its state`).toBeVisible();
           await expect(head.locator("[data-ask-head-urgency]"), `${at}: no urgency`).toHaveCount(0);
@@ -4280,12 +4392,10 @@ test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Co
       if (askId !== undefined && (await tightHead(pane(page), askId))) {
         const more = pane(page).locator("[data-ask-more]");
         await more.click();
-        await pane(page).getByRole("menuitem", { exact: true, name: "Pin" }).click();
+        await page.getByRole("menuitem", { exact: true, name: "Pin" }).click();
         expect((await stored).ok(), "the page did not store the pin").toBe(true);
         await more.click();
-        await expect(
-          pane(page).getByRole("menuitem", { exact: true, name: "Unpin" })
-        ).toBeVisible();
+        await expect(page.getByRole("menuitem", { exact: true, name: "Unpin" })).toBeVisible();
         await page.keyboard.press("Escape");
         return;
       }
