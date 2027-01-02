@@ -21,7 +21,7 @@ afterEach(() => jest.useRealTimers());
 
 const actor = { kind: "session" as const, id: "session-1" };
 const comment = { body: "Shipped.", actor };
-const posted = routeAnswer<CommentWriteResponse>("POST /api/v1/issues/{key}/comments", {
+const posted = routeAnswer<CommentWriteResponse>("POST /api/v2/issues/{key}/comments", {
   id: "comment-1",
   issue_key: "DSP-1",
   body: "Shipped.",

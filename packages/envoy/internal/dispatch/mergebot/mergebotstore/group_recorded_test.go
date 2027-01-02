@@ -1,16 +1,46 @@
 package mergebotstore_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
+
+func TestRecordGroupWaitsForABusyProjectWithNoConnection(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	const repo = "acme/widgets"
+	if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee, default_repo)
+		values ('ACME', 'Acme', 'alice', $1)`, repo); err != nil {
+		t.Fatal(err)
+	}
+	s, waited := mergebotstore.New(database.Pool), group(t, database.Pool, repo, day.Add(9*time.Hour))
+	storetest.RequireWaitWithoutConnection(t, database, store.ProjectOwner("ACME"), "the record of a merge group", func(ctx context.Context) error {
+		recorded, err := s.RecordGroup(ctx, waited)
+		if err == nil && !recorded {
+			err = errors.New("the group was not recorded")
+		}
+		return err
+	})
+	if got, found, err := s.LastGroup(t.Context(), repo); err != nil || !found || got.ID != waited.ID {
+		t.Errorf("LastGroup after the wait = %+v, %t, %v; want %+v", got, found, err, waited)
+	}
+	var recorded int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where project_key = 'ACME' and type = $1`,
+		model.GroupRecordedEventType).Scan(&recorded); err != nil || recorded != 1 {
+		t.Errorf("the project holds %d events of the group, %v; want 1", recorded, err)
+	}
+}
 
 func TestARecordedGroupIsAnEventOfItsRepositorysProjects(t *testing.T) {
 	t.Parallel()
