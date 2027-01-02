@@ -23,7 +23,8 @@ export function scoredRunScenario(name: string): ScoredScenario {
   return fields.scenario;
 }
 
-const USAGE = "usage: run-names.ts fields <name> | scenario <name> | forward-world <scenario> <world>";
+const USAGE =
+  "usage: run-names.ts fields <name> | scenario <name> | forward-world <scenario> <world>";
 
 if (import.meta.main) {
   const [command, name, ...rest] = Bun.argv.slice(2);

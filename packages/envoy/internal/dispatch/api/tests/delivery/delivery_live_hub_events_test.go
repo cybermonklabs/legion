@@ -362,6 +362,42 @@ func TestAHubWhoseReadOfTheEventsFailsReadsThemAgain(t *testing.T) {
 	requireReadFailure(t, "the issue after the second read", landsOnIssue(t, rig, snapshot.Body, conn.Delta(t, "b")), "What no notice announced")
 }
 
+// TestAnIssuesViewWhoseReadFailedIsReadAgainFiveSecondsLater: an issue changes, and the read that the open view
+// then owes loses its connection. The page is sent nothing, and the hub hears of no other change. It reads the view
+// again five seconds after the failure, and the page is sent the change. Control: leave the view unmarked after the
+// failed read and the hub arms no second read.
+func TestAnIssuesViewWhoseReadFailedIsReadAgainFiveSecondsLater(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	clock := testserver.NewStillHubClock()
+	apitest.SeedLegionStates(t, handler, database, clock.Now(), "HUB")
+	gate := storetest.NewStatementGate()
+	rig := testserver.HubOnStore(t, handler, database, deps, storetest.TracedStore(t, database, gate), clock, nil)
+	conn, snapshot := openIssue(t, rig)
+	rig.SettlePastQuiet(t)
+
+	lost := make(chan struct{})
+	gate.Arm(func(data pgx.TraceQueryStartData) bool {
+		return strings.Contains(data.SQL, "where whole.project = $1 and whole.kind = 'read'")
+	}, func(ctx context.Context, read *pgx.Conn) {
+		_ = read.Close(ctx)
+		close(lost)
+	})
+	changed := changeHub(t, rig, "What the failed read did not show")
+	rig.PassQuiet(t)
+	testwait.Receive(t, "the view's read to lose its connection", lost)
+	rig.RequireNothingSent(t, conn, "a read of the view that failed")
+
+	failed := rig.Mark()
+	clock.AwaitArmedAt(t, "the view's next read, five seconds after the one that failed", clock.Now().Add(5*time.Second))
+	clock.Advance(5 * time.Second)
+	delta := conn.Delta(t, "b")
+	if heard, through := rig.Count(failed, testserver.NoteIs("notified")), rig.EventsThrough(); heard != 0 || through != changed {
+		t.Fatalf("after the failed read the hub heard %d notices and its events go through %d, want none and %d, the change before it", heard, through, changed)
+	}
+	requireReadFailure(t, "the issue after the second read", landsOnIssue(t, rig, snapshot.Body, delta), "What the failed read did not show")
+}
+
 // TestASlowViewDelaysNoOther holds one view's read open until the other views have shown their
 // changes, or for five seconds after the last of them committed. Meanwhile the project of each of four
 // other views changes once, and each view shows its change within a second of the commit. Each view is of

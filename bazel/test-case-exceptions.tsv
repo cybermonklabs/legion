@@ -2556,6 +2556,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/corerun:corerun_test	go	["TestSameIssueReentrySeesTheOuterApplyBeforeSettle"]	300	-
 //packages/daemon/internal/corerun:corerun_test	go	["TestTheRunnerKeepsOneSubjectRowForEachSubjectOfItsCore"]	300	-
 //packages/daemon/internal/daemon:daemon_kept_property_test	go	["TestKeptDecisionsReachTheCurrentArchitectOnce"]	120	-
+//packages/daemon/internal/daemon:daemon_mark_launch_test	go	["TestAMarkTheLaunchCouldNotWriteStaysDue"]	120	["//packages/daemon/internal/daemon:daemon_test","go",["TestAMarkTheLaunchCouldNotWriteStaysDue"]]
 //packages/daemon/internal/daemon:daemon_plugin_pack_test	go	["TestTheAgentModelCheckOnTheRealOhMyPi"]	120	-
 //packages/daemon/internal/daemon:daemon_plugin_pack_test	go	["TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName"]	120	-
 //packages/daemon/internal/daemon:daemon_plugin_pack_test	go	["TestThePromptReferenceProbeOnTheRealOhMyPi"]	120	-
@@ -2761,7 +2762,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestALostMessageReplyPostsOnce"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_91","go",["TestALostMessageReplyPostsOnce"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestALostRoundTripOfAClosedChildReachesTheListingsProof"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_84","go",["TestALostRoundTripOfAClosedChildReachesTheListingsProof"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_83","go",["TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestAMarkTheLaunchCouldNotWriteStaysDue"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_73","go",["TestAMarkTheLaunchCouldNotWriteStaysDue"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAMarkWrittenMidTurnEndsNoTurn"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_83","go",["TestAMarkWrittenMidTurnEndsNoTurn"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAMemberInAcceptingIsHeldByItsParentsArchitectWhateverItsCallerHandedOver"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_40","go",["TestAMemberInAcceptingIsHeldByItsParentsArchitectWhateverItsCallerHandedOver"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAMemberThatLeftAcceptingBeforeItsArchitectsSendIsToldByItsMerger"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_34","go",["TestAMemberThatLeftAcceptingBeforeItsArchitectsSendIsToldByItsMerger"]]
@@ -18551,7 +18551,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/lanerepair:lanerepair_test	go	["TestPublishReadRetriesTheRemainingAnswersUnderTheirIDs"]	300	-
 //packages/envoy/internal/dispatch/lanerepair:lanerepair_test	go	["TestPublishReadSetsNeedOnEachAnswerAndTheListingOutcomeOnTheLast"]	300	-
 //packages/envoy/internal/dispatch/lanerepair:lanerepair_test	go	["TestTheRepairPublisherPublishesEachReadUnderItsOwnID"]	300	-
-//packages/envoy/internal/dispatch/legion/legionbench:legionbench_test	go	["TestLoadWritesThePairsTheEventsHold"]	300	-
 //packages/envoy/internal/dispatch/legion:legion_test	go	["TestABodyCutShortPastTheCapStopsAtTheCap"]	3600	-
 //packages/envoy/internal/dispatch/legion:legion_test	go	["TestABodyOverTheCapIsAFailedRead"]	3600	-
 //packages/envoy/internal/dispatch/legion:legion_test	go	["TestABootOfADroppedStorePastTheCapFindsTheSettingsDaemonAgain"]	3600	-
