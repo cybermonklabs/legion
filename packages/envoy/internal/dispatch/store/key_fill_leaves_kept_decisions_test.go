@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -19,11 +20,7 @@ const (
 )
 
 func releaseBeforeKeptDecisionsLeft() RowSecurityList {
-	classes := cloneRowSecurityClasses(RowSecurityClasses)
-	table := classes[keptDecisions]
-	table.Leaving = ""
-	classes[keptDecisions] = table
-	return classes
+	return leftThrough(RowSecurityClasses, strconv.Itoa(keptDecisionsLeavesVersion-1))
 }
 
 // TestKeptDecisionsLeaveAKeyFillThatRuns is the migration in production: the fill of the release before walks while

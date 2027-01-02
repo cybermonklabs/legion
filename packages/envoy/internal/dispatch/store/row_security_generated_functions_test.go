@@ -315,7 +315,6 @@ func generatedStatements(t *testing.T) []string {
 		},
 		RowSecurityMilestoneEventsSQL,
 		RowSecurityCommentActTablesSQL,
-		RowSecurityTextEditionsSQL,
 	} {
 		text, err := render()
 		if err != nil {
@@ -323,11 +322,17 @@ func generatedStatements(t *testing.T) []string {
 		}
 		texts = append(texts, text)
 	}
-	leaving, err := leavingMigrations()
+	later, err := leavingMigrations()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, migration := range leaving {
+	editions, err := RowSecurityTextEditionsSQL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	later = append(later, RowSecurityMigration{Name: contentMadeLater["text_editions"], Up: editions})
+	slices.SortFunc(later, func(a, b RowSecurityMigration) int { return strings.Compare(a.Name, b.Name) })
+	for _, migration := range later {
 		texts = append(texts, migration.Up)
 	}
 	var statements []string
