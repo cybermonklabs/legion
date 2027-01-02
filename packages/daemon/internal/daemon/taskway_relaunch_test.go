@@ -124,7 +124,7 @@ func TestAnAgentRunBindsItsNextLaunchAfterDyingInsideATurn(t *testing.T) {
 			runs := newTaskwayRuns()
 			runs.serve(taskway.NewAgents(), registry, r.sup.post, st, time.Now, quietLogger())
 			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: board, dispatchProject: "LEGION", projectID: r.project,
-				outbox: &outbox{supervisor: r.sup}, agentRuns: runs, agentProgramRole: func(claim.Role) bool { return true }}
+				outbox: &outbox{supervisor: r.sup}, agentRuns: runs, agentProgramOf: everyRoleOnClaudeCode}
 			attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun, Current: true,
 				Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Repository: "acme/widgets"},
 				Launches: []dispatch.WorkflowLaunch{{Number: first.Launch, Session: c.Session,

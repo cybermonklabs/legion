@@ -5,7 +5,6 @@ package store
 import (
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 )
@@ -42,8 +41,6 @@ func RowSecurityErrorAuthorMarkDownSQL() (string, error) {
 	return beforeDirectPosts(RowSecurityClasses).commentSideTableWatermarkSQL(commentSideTables, nil), nil
 }
 
-var functionStart = regexp.MustCompile(`(?m)^(create|alter) (?:or replace )?function (?:public\.)?(\w+)`)
-
 func eventsStampSQL(head string, classes RowSecurityList) (string, error) {
 	stamp, err := classes.stampSQL("events")
 	if err != nil {
@@ -51,10 +48,6 @@ func eventsStampSQL(head string, classes RowSecurityList) (string, error) {
 	}
 	function, _, _ := strings.Cut(stamp, "\ncreate or replace trigger ")
 	return head + strings.TrimRight(function, "\n") + "\n", nil
-}
-
-var contentStampedAlone = []string{
-	"doc_updates", "document_block_versions", "embedding_window_states", "embeddings", "events", "search_items", "write_suggestions",
 }
 
 func (l RowSecurityList) keysOfRow(name string, copying bool) (string, error) {
@@ -73,7 +66,7 @@ end if;
 `
 
 func contentSQLTables() []string {
-	names := slices.Clone(contentRelations)
+	names := append(slices.Clone(contentRelations), "answer_agreements")
 	for name, table := range droppedTables {
 		if table.Surface == "content" {
 			names = append(names, name)
@@ -107,10 +100,6 @@ func contentOnlyRegistry(source RowSecurityList) RowSecurityList {
 		}
 	}
 	return classes
-}
-
-func contentSQLRegistry() RowSecurityList {
-	return contentOnlyRegistry(contentMigrationRegistry())
 }
 
 // contentFinalRegistry is what the files up to 20261229080306_doc_room_state_keys install.
@@ -296,29 +285,8 @@ var droppedTables = RowSecurityList{
 
 // contentInstalledRegistry is the registry that the installed content stages were rendered from.
 func contentInstalledRegistry() RowSecurityList {
-	classes := beforeLaterStages(beforeDirectPosts(RowSecurityClasses))
+	classes := beforeAgreements(beforeLaterStages(beforeDirectPosts(RowSecurityClasses)))
 	maps.Copy(classes, droppedTables)
-	return classes
-}
-
-// contentMigrationRegistry is the registry that the files of the content stages are rendered from.
-func contentMigrationRegistry() RowSecurityList {
-	classes := beforeDirectPosts(RowSecurityClasses)
-	for name, table := range classes {
-		table.ParentGuard = false
-		classes[name] = table
-	}
-	for _, name := range retainedDocumentRevisionTables {
-		table, declared := classes[name], declaredRowSecurityClasses[name]
-		table.Parents, table.Owner, table.Unfound = declared.Parents, declared.Owner, declared.Unfound
-		classes[name] = table
-	}
-	classes = beforeLaterStages(beforeIssueNames(classes))
-	delete(classes, "check_ins")
-	maps.Copy(classes, droppedTables)
-	classes[documentRoomState] = RowSecurityTable{Class: RowSecurityOpen}
-	classes["check_result_supersessions"] = RowSecurityTable{Class: RowSecurityOpen}
-	classes[roleHolderRevisions] = RowSecurityTable{Class: RowSecurityOpen}
 	return classes
 }
 
@@ -369,27 +337,28 @@ func cloneRowSecurityClasses(source RowSecurityList) RowSecurityList {
 }
 
 func beforeNodeChanged(classes RowSecurityList) RowSecurityList {
-	classes = beforeCheckIns(classes)
-	events := classes["events"]
-	events.EveryProjectWhen = eventsOfEveryProject(slices.DeleteFunc(withoutCheckInEvents(judgedEventTypes), func(kind string) bool {
-		return kind == "node.changed" || kind == roleFailedEventType
-	}), withoutCheckInEvents(ownerlessEventTypes))
-	classes["events"] = events
-	return classes
+	return beforeCheckIns(classes, "node.changed", roleFailedEventType)
 }
 
 var checkInEventTypes = []string{"check_in.changed", "check_in.reminded"}
 
-func beforeCheckIns(classes RowSecurityList) RowSecurityList {
-	events := classes["events"]
-	events.EveryProjectWhen = eventsOfEveryProject(withoutCheckInEvents(judgedEventTypes), withoutCheckInEvents(ownerlessEventTypes))
-	events.Parents = withRecordParent(events.Parents, withoutCheckInEvents(recordEventTypes))
-	classes["events"] = events
-	return classes
+func beforeCheckIns(classes RowSecurityList, other ...string) RowSecurityList {
+	return beforeEventTypes(classes, slices.Concat([]string{milestoneRecordType}, checkInEventTypes, other)...)
 }
 
-func withoutCheckInEvents(types []string) []string {
-	return slices.DeleteFunc(slices.Clone(types), func(kind string) bool { return slices.Contains(checkInEventTypes, kind) })
+func beforeEventTypes(classes RowSecurityList, kinds ...string) RowSecurityList {
+	without := func(types []string) []string {
+		return slices.DeleteFunc(slices.Clone(types), func(kind string) bool { return slices.Contains(kinds, kind) })
+	}
+	ownerless := ownerlessEventTypes
+	if classes.holdDirectPosts() {
+		ownerless = slices.Concat(ownerless, directPostEventTypes)
+	}
+	events := classes["events"]
+	events.EveryProjectWhen = eventsOfEveryProject(without(judgedEventTypes), without(ownerless))
+	events.Parents = withRecordParent(events.Parents, without(recordEventTypes))
+	classes["events"] = events
+	return classes
 }
 
 const checkInTableMigration = "20270101114856_check_ins"
@@ -434,6 +403,22 @@ func RowSecurityCheckInEventsDownSQL() (string, error) {
 	const head = "-- Restores events_row_security_stamp as 20261231093547 made it, including issue.role_failed.\n" +
 		"-- Run it only once no process serves a build that writes check-in events.\n"
 	return eventsStampSQL(head, beforeCheckIns(beforeDirectPosts(RowSecurityClasses)))
+}
+
+const milestoneEventsMigration = "20270102002730_events_milestone_judged"
+
+// RowSecurityMilestoneEventsSQL renders the stamp that takes the project of a milestone record from the issue it names.
+func RowSecurityMilestoneEventsSQL() (string, error) {
+	const head = "-- " + milestoneEventsMigration + ".up.sql: a milestone record takes the project of the issue in its payload.\n" +
+		"-- This replaces the stamp function and takes no locks on tables.\n"
+	return eventsStampSQL(head, contentNewestRegistry())
+}
+
+// RowSecurityMilestoneEventsDownSQL restores the stamp installed by the reply preview migration.
+func RowSecurityMilestoneEventsDownSQL() (string, error) {
+	const head = "-- Restores events_row_security_stamp as " + replyPreviewKeysMigration + ".up.sql made it.\n" +
+		"-- Run it only once no process serves a build that writes milestone.recorded.\n"
+	return eventsStampSQL(head, beforeEventTypes(contentNewestRegistry(), milestoneRecordType))
 }
 
 func withRecordParent(parents from, types []string) from {

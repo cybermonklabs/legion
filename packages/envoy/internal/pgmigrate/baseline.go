@@ -406,6 +406,11 @@ func MissingCovers(migrations []Migration, recorded map[int]bool) []int {
 	return slices.DeleteFunc(CoveredWithoutFile(migrations), func(version int) bool { return recorded[version] })
 }
 
+// Unrecorded is the migrations whose versions recorded does not hold, in their order.
+func Unrecorded(migrations []Migration, recorded map[int]bool) []Migration {
+	return slices.DeleteFunc(slices.Clone(migrations), func(m Migration) bool { return recorded[m.Version] })
+}
+
 func baselineDirectiveAt(text string) (string, bool) {
 	for _, directive := range baselineDirectives {
 		if rest, ok := strings.CutPrefix(text, directive); ok && (rest == "" || rest[0] == ' ') {

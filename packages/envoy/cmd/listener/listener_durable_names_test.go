@@ -71,11 +71,7 @@ func (r *durableRig) awaitBound(t *testing.T) {
 
 func (r *durableRig) removeFromOutside(t *testing.T, name string) {
 	t.Helper()
-	js, err := r.conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := js.DeleteConsumer(bus.Stream, name); err != nil {
+	if err := deleteStoredConsumer(t, r.conn, name); err != nil {
 		t.Fatalf("remove %s: %v", name, err)
 	}
 }

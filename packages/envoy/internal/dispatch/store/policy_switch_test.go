@@ -41,25 +41,65 @@ func switchTimes(t *testing.T, database *Store) (held string) {
 }
 
 // requireLimiting checks a write that limits a person on pool: it goes on where want is empty, and is refused with want
-// in the refusal otherwise. Beside a refusal that it did not expect, its report names the sessions of the database
-// (activityAfterRefusal).
+// in the refusal otherwise. Beside a refusal that it did not expect, its report names the sessions of the database twice:
+// as the refused transaction read them (activityInRefusal), and right after the refusal (activityAfterRefusal).
 func requireLimiting(t testing.TB, pool *Pool, when, want string) {
 	t.Helper()
+	requireLimitingThen(t, pool, when, want, nil)
+}
+
+// requireLimitingThen is requireLimiting. Where the check did not expect a refusal, afterRefusal runs in the refused
+// transaction before the check reads the sessions.
+func requireLimitingThen(t testing.TB, pool *Pool, when, want string, afterRefusal func()) {
+	t.Helper()
 	ctx := WithViewer(t.Context(), Viewer{Person: "carol", Open: true})
-	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return RequireRowSecurity(ctx, tx) })
-	if want == "" {
-		if err != nil {
-			t.Errorf("%s a write that limits a person is refused: %v, want it to go on; %s", when, err, activityAfterRefusal(t.Context(), pool))
+	expected := func(err error) bool {
+		if want == "" {
+			return err == nil
 		}
+		return errors.Is(err, ErrRowSecurityNotReady) && strings.Contains(err.Error(), want)
+	}
+	var inRefusal string
+	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		err := RequireRowSecurity(ctx, tx)
+		if err != nil && !expected(err) {
+			if afterRefusal != nil {
+				afterRefusal()
+			}
+			inRefusal = activityInRefusal(ctx, tx)
+		}
+		return err
+	})
+	if expected(err) {
 		return
 	}
-	if !errors.Is(err, ErrRowSecurityNotReady) || !strings.Contains(err.Error(), want) {
-		sessions := ""
-		if err != nil {
-			sessions = "; " + activityAfterRefusal(t.Context(), pool)
+	sessions := ""
+	if err != nil {
+		if inRefusal != "" {
+			sessions = "; " + inRefusal
 		}
-		t.Errorf("%s a write that limits a person is answered %v, want a refusal that says %q%s", when, err, want, sessions)
+		sessions += "; " + activityAfterRefusal(t.Context(), pool)
 	}
+	if want == "" {
+		t.Errorf("%s a write that limits a person is refused: %v, want it to go on%s", when, err, sessions)
+		return
+	}
+	t.Errorf("%s a write that limits a person is answered %v, want a refusal that says %q%s", when, err, want, sessions)
+}
+
+// activityInRefusal names each other session of the database as the refused transaction tx read them. PostgreSQL keeps a
+// transaction's one reading of the sessions until the transaction ends or calls pg_stat_clear_snapshot, which this read
+// does not do. So where the refusal read the sessions, this is the list on which it decided, and it holds a session whose
+// connection has ended since. It reads as the login, as RequireRowSecurity does: the role of a request may not read the
+// transactions of other logins.
+func activityInRefusal(ctx context.Context, tx pgx.Tx) string {
+	var sessions string
+	if err := AsOwner(ctx, tx, OwnerReadsAccess, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, sessionsSQL, "the sessions of the database in the refused transaction").Scan(&sessions)
+	}); err != nil {
+		return "the sessions of the database in the refused transaction cannot be read: " + err.Error()
+	}
+	return sessions
 }
 
 // activityAfterRefusal names each other session of pool's database as the system pool reads it right after a refusal
@@ -72,13 +112,14 @@ func activityAfterRefusal(ctx context.Context, pool *Pool) string {
 		system = pool.request.system
 	}
 	var sessions string
-	if err := system.QueryRow(ctx, activityAfterRefusalSQL).Scan(&sessions); err != nil {
+	if err := system.QueryRow(ctx, sessionsSQL, "the sessions of the database right after the refusal").Scan(&sessions); err != nil {
 		return "the sessions of the database right after the refusal cannot be read: " + err.Error()
 	}
 	return sessions
 }
 
-const activityAfterRefusalSQL = `select 'the sessions of the database right after the refusal: ' || coalesce(string_agg(format(
+// sessionsSQL names each other session of the database after the heading $1.
+const sessionsSQL = `select $1::text || ': ' || coalesce(string_agg(format(
 	'[process %s, %s, login %s, application %s, client %s, connection from %s, transaction from %s, statement from %s, %s: %s]',
 	a.pid, a.backend_type, a.usename, a.application_name, a.client_addr, t.connection, t.transaction, t.statement, a.state,
 	left(regexp_replace(a.query, '\s+', ' ', 'g'), 200)), ' ' order by a.pid), 'none')
@@ -140,6 +181,46 @@ func TestAnUnexpectedRefusalNamesTheSessionsOfTheDatabase(t *testing.T) {
 	}
 }
 
+// TestTheRefusedTransactionNamesASessionThatEndedSince: the session in the way ends its connection after the refusal and
+// before the check reads the sessions. The refused transaction still lists that session whole, with the start of its
+// transaction: PostgreSQL keeps a transaction's one reading of the sessions until the transaction ends, and the refusal
+// made that reading. The control is the list read right after the refusal, where the session is gone.
+func TestTheRefusedTransactionNamesASessionThatEndedSince(t *testing.T) {
+	t.Parallel()
+	database, request := openSwitchStore(t)
+	turnRowSecurityOnForTest(t, database)
+	open, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = open.Rollback(context.Background()) }()
+	if _, err := open.Exec(t.Context(), `select 1`); err != nil {
+		t.Fatal(err)
+	}
+	changeRow(t, database, `update row_security_switch set seen_at = clock_timestamp()`)
+	pid := int32(BackendPID(open))
+	planted := &errorfRecorder{TB: t}
+	requireLimitingThen(planted, request, "with a transaction open from before that ends after the refusal", "", func() {
+		var ended bool
+		if err := database.Pool.QueryRow(t.Context(), `select pg_terminate_backend($1, 10000)`, pid).Scan(&ended); err != nil || !ended {
+			t.Fatalf("the connection in the way did not end: %t, %v", ended, err)
+		}
+		testwait.Eventually(t, "the session in the way to leave pg_stat_activity", func() bool {
+			var gone bool
+			err := database.Pool.QueryRow(t.Context(), `select not exists (select from pg_stat_activity where pid = $1)`, pid).Scan(&gone)
+			return err == nil && gone
+		})
+	})
+	report := strings.Join(planted.reports, "\n")
+	session := fmt.Sprintf("[process %d, client backend, login ", pid)
+	inRefusal, afterRefusal, split := strings.Cut(report, "the sessions of the database right after the refusal")
+	_, entry, found := strings.Cut(inRefusal, session)
+	entry, _, _ = strings.Cut(entry, "]")
+	if len(planted.reports) != 1 || !split || !found || !strings.Contains(entry, "transaction from 20") || strings.Contains(afterRefusal, session) {
+		t.Errorf("the check whose session in the way ended after the refusal reports %q, want the session %q with the start of its transaction in the list of the refused transaction, and not in the list right after the refusal", planted.reports, session)
+	}
+}
+
 func openSwitchStore(t *testing.T) (database *Store, request *Pool) {
 	t.Helper()
 	database = openTestStore(t)
@@ -194,7 +275,7 @@ func TestRowSecurityStaysOffWhileAConditionDoesNotHold(t *testing.T) {
 			[]string{"the key fill is paused", "the key fill of asks has not ended", "the key fill of comments has not ended", checks}},
 	} {
 		changeRow(t, database, row.change)
-		since, missing, err := database.TurnRowSecurityOn(t.Context())
+		since, missing, err := database.TurnRowSecurityOn(t.Context(), "asked")
 		missing = slices.DeleteFunc(missing, func(sentence string) bool {
 			return strings.HasPrefix(sentence, "a request can read or write every row of ")
 		})
@@ -235,7 +316,7 @@ func TestTurningOnAgainFinishesWhatTheFirstTimeLeft(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireLimiting(t, request, "while the second transaction is missing", "not finished")
-	since, missing, err := database.TurnRowSecurityOn(t.Context())
+	since, missing, err := database.TurnRowSecurityOn(t.Context(), "asked")
 	if err != nil || len(missing) > 0 || !since.Equal(first) {
 		t.Errorf("turn it on again = since %v, %q, %v; want since %v", since, missing, err, first)
 	}
@@ -592,6 +673,73 @@ func TestNobodyIsLimitedWhileARequestOfTheOpenRoleIsOpenFromBeforeTheSwitch(t *t
 	if err := limit(); err != nil {
 		t.Errorf("once the older request has ended a write that limits a person is refused: %v, want it to go on", err)
 	}
+}
+
+// TestTurningOnAsksForTheBuildLast: a server of another build holds the switch back only where everything else holds and row
+// security is off. It starts while the command waits for the lock of the switch.
+func TestTurningOnAsksForTheBuildLast(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	const other = "00000000-0000-4000-8000-0000000000b2"
+	build := []rowSecurityCondition{oneBuildRuns("asked")}
+	serve := func(commit string) {
+		t.Helper()
+		changeRow(t, database, `delete from server_process_session_recording`)
+		changeRow(t, database, `delete from server_processes`)
+		changeRow(t, database, `insert into server_processes (instance, commit, signing_keys, owner_lock_protocol) values ($1, $2, '{fingerprint}', $3)`, other, commit, OwnerLockProtocol)
+		changeRow(t, database, `insert into server_process_session_recording (instance, session_recording) values ($1, 1)`, other)
+	}
+	type answer struct {
+		since   time.Time
+		missing []string
+		err     error
+	}
+	stays := func(when string, got answer, want string) {
+		t.Helper()
+		if got.err != nil || !got.since.IsZero() || len(got.missing) != 1 || !strings.Contains(got.missing[0], want) {
+			t.Errorf("%s turning row security on is answered %+v, want only %q", when, got, want)
+		}
+		requireSwitch(t, database, when, "off")
+	}
+	turnOn := func(stages ...[]rowSecurityCondition) (got answer) {
+		got.since, got.missing, got.err = database.turnRowSecurityOn(t.Context(), stages...)
+		return got
+	}
+
+	stays("without a server", turnOn(nil, build), "names no server")
+	serve("another")
+	stays("where a check is missing too", turnOn([]rowSecurityCondition{keyChecksMissing}, build), "no validated checks")
+	stays("beside another build", turnOn(nil, build), "the server "+other+" runs commit another")
+
+	serve("asked")
+	holder, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(t.Context(), `select from row_security_switch for update`); err != nil {
+		t.Fatal(err)
+	}
+	one, pid := singleConnection(t, database)
+	answered := make(chan answer, 1)
+	go func() {
+		since, missing, err := one.turnRowSecurityOn(t.Context(), nil, build)
+		answered <- answer{since, missing, err}
+	}()
+	if got, early := awaitBlockedBy(t, database, BackendPID(holder), pid, answered); early {
+		t.Fatalf("the command did not wait for the lock of the switch, and was answered %+v", got)
+	}
+	serve("another")
+	if err := holder.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	stays("beside a server that started during the wait", testwait.Receive(t, "turning row security on behind the lock", answered), "runs commit another")
+
+	changeRow(t, database, `update row_security_switch set turned_on_at = now() - interval '1 hour'`)
+	if got := turnOn([]rowSecurityCondition{keyChecksMissing}, build); got.err != nil || got.since.IsZero() || len(got.missing) > 0 {
+		t.Errorf("finish a switch that is on already, beside another build: %+v, want it finished", got)
+	}
+	requireSwitch(t, database, "once it was finished", "on")
 }
 
 func TestTurningOnTwiceAtOnceKeepsTheFirstTime(t *testing.T) {

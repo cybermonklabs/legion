@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -20,11 +21,14 @@ const (
 	faultHidden  = "9b000000-0000-4000-8000-000000000003"
 	faultQuoting = "9b000000-0000-4000-8000-000000000004"
 	faultPlain   = "9b000000-0000-4000-8000-000000000005"
+	faultRequest = "9b000000-0000-4000-8000-000000000006"
+	faultRun     = "9b000000-0000-4000-8000-000000000007"
 )
 
 // seedFaultRows gives each counted table a row with right keys. Beside those it writes posts for each way in which a writer
-// places one, copies of a post that quotes another project, and a file in an agent's conversation whose second version moves it
-// from SEEDA to BETA, with a row made from each version.
+// places one, copies of a post that quotes another project, a file in an agent's conversation whose second version moves it
+// from SEEDA to BETA, with a row made from each version, and rows of the command bar that nobody may read, because a source is
+// not there or the run noted none.
 func seedFaultRows(t *testing.T, database *Store) *pgx.Conn {
 	t.Helper()
 	const carol, host = `{"kind":"user","id":"carol"}`, `{"kind":"session","id":"host"}`
@@ -64,6 +68,11 @@ func seedFaultRows(t *testing.T, database *Store) *pgx.Conn {
 	} {
 		contentExec(t, database, statement)
 	}
+	var id string
+	facts.Row(t, database.Pool, &id, `insert into going_requests (id, author, project, words, ends_at) values ('`+faultRequest+`', '`+carol+`', 'SEEDA', 'about what is not there', now() + interval '1 hour') returning id::text`)
+	contentExec(t, database, `insert into going_request_sources (request_id, kind, item_id) values ('`+faultRequest+`', 'issue', 'MISSING-1')`)
+	facts.Row(t, database.Pool, &id, `insert into going_runs (id, author_login, words, context, shape, state) values ('`+faultRun+`', 'carol', 'what is late?', '{"project":"SEEDA"}', $1, 'done') returning id::text`, GoingRunShapeWithSources-1)
+	contentExec(t, database, `insert into going_run_steps (run_id, step, kind, body, note) values ('`+faultRun+`', 1, 'tool', '{}', '')`)
 	if err := database.NameKeyFillSteps(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -109,6 +118,8 @@ func faultsOf(table RowSecurityTable, custom []RowSecurityColumn) []keyFault {
 		{name: "one reader more of the target", set: [][2]string{{"target_parties", "target_parties || '{person:zed}'"}}},
 		{name: "the projects of a copy are lost", set: [][2]string{{"copied_project_keys", "'{}'"}, {"copied_owner_required", "false"}, {"copied_parties", "'{}'"}}},
 		{name: "its target is lost with the copy", set: [][2]string{{table.TargetColumn(), "'{}'"}, {"target_owner_required", "false"}, {"target_parties", "'{}'"}, {"copied_project_keys", "'{}'"}, {"copied_owner_required", "false"}, {"copied_parties", "'{}'"}}},
+		{name: "its mark is lost", set: [][2]string{{table.TargetColumn(), "array_remove(" + table.TargetColumn() + ", '!')"}, {"copied_project_keys", "array_remove(copied_project_keys, '!')"}}},
+		{name: "its own project in place of its mark", set: [][2]string{{table.TargetColumn(), "array_replace(" + table.TargetColumn() + ", '!', " + table.KeyColumn() + ")"}, {"copied_project_keys", "array_replace(copied_project_keys, '!', " + table.KeyColumn() + ")"}}},
 		{name: "a second project too many", set: [][2]string{{table.TargetColumn(), table.TargetColumn() + " || '{GAMMA}'"}, {"copied_project_keys", "copied_project_keys || '{GAMMA}'"}}, strict: true},
 	}
 	for _, column := range custom {
@@ -117,32 +128,79 @@ func faultsOf(table RowSecurityTable, custom []RowSecurityColumn) []keyFault {
 	return faults
 }
 
+// faultsOfProject names the tables whose rows say by themselves which project they belong to: nothing in the database knows
+// better, so a wrong project there is no fault that the count can find. A table that only forgets its sources is missing here.
+var faultsOfProject = map[string][]string{
+	"the row is the project itself": {"projects"},
+	"the row is the project's own record, and its key is the project": {
+		"legion_current", "legion_event_cursors", "legion_event_parts", "legion_fences", "legion_observations", "legion_reads", "legion_settings",
+		"project_access", "project_controllers", "project_privacy_acks", "project_privacy_preparations", "project_rank_orders", "project_role_holder_marks",
+		"question_project_revisions", "spec_check_results", "spec_check_run_reads", "spec_sources",
+	},
+	"a repository's file gives the project its components, and the row names no item": {
+		"architecture_snapshots", "architecture_sources", "component_depends", "component_facts", "components", "core_outage_effects", "core_outage_items", "issue_component_members",
+	},
+	"the row keeps what was asked before the item was made, and no column names that item": {"near_copy_checks", "related_checks"},
+	"the credential of a session's first use gives it its project, and is not stored":      {"agent_sessions"},
+}
+
 // mayEscape says why the count cannot know that a fault of a row in the table is one, and answers nothing where it has to.
-// standsAlone says that the row's only second project is the one that it stands in, or that nobody reads it.
-func mayEscape(name string, table RowSecurityTable, fault keyFault, standsAlone bool) string {
-	homes := strings.HasPrefix(fault.name, "in ")
+// standsAlone says that the row's only second project is the one that it stands in, or that nobody reads it, and closed that
+// its second projects hold the mark for that.
+func mayEscape(name string, table RowSecurityTable, fault keyFault, standsAlone, closed bool) string {
+	if strings.HasPrefix(fault.name, "in ") {
+		for reason, names := range faultsOfProject {
+			if slices.Contains(names, name) {
+				return reason
+			}
+		}
+	}
 	switch {
-	case homes && len(table.Parents) == 0 && !table.Writer && len(table.CustomKeyColumns) == 0:
-		return "the row itself says which project it belongs to, so nothing else knows better"
 	case standsAlone && strings.Contains(fault.name, " lost"):
 		return "what is lost protects nothing that the row's own project does not"
+	case closed && fault.name == "the projects of a copy are lost":
+		return "the mark stands, so nobody reads the row, whatever it has copied"
 	case fault.strict && !table.EachTarget:
 		return "the row has no list of second projects"
 	}
-	return keyFaultsUnseen[name+": "+fault.name]
+	return ""
 }
 
-var keyFaultsUnseen = map[string]string{}
+const faultParts = 8
 
-// TestTheKeyCountNoticesEachFault puts one fault after the other into one row of each counted table. A table that a release adds
-// stands in KeyCountTables and gets its row here, so one whose wrong rows the count cannot see makes this red by itself.
-func TestTheKeyCountNoticesEachFault(t *testing.T) {
+// TestTheKeyCountNoticesEachFaultPart1 and the parts after it put one fault after the other into one row of each counted
+// table. A table that a release adds stands in KeyCountTables and gets its row here, so one whose wrong rows the count cannot
+// see makes its part red by itself.
+func TestTheKeyCountNoticesEachFaultPart1(t *testing.T) { t.Parallel(); noticesEachFault(t, 1) }
+func TestTheKeyCountNoticesEachFaultPart2(t *testing.T) { t.Parallel(); noticesEachFault(t, 2) }
+func TestTheKeyCountNoticesEachFaultPart3(t *testing.T) { t.Parallel(); noticesEachFault(t, 3) }
+func TestTheKeyCountNoticesEachFaultPart4(t *testing.T) { t.Parallel(); noticesEachFault(t, 4) }
+func TestTheKeyCountNoticesEachFaultPart5(t *testing.T) { t.Parallel(); noticesEachFault(t, 5) }
+func TestTheKeyCountNoticesEachFaultPart6(t *testing.T) { t.Parallel(); noticesEachFault(t, 6) }
+func TestTheKeyCountNoticesEachFaultPart7(t *testing.T) { t.Parallel(); noticesEachFault(t, 7) }
+func TestTheKeyCountNoticesEachFaultPart8(t *testing.T) { t.Parallel(); noticesEachFault(t, 8) }
+
+func TestTheListOfProjectsThatOnlyTheRowKnowsNamesCountedTables(t *testing.T) {
 	t.Parallel()
+	for reason, names := range faultsOfProject {
+		for _, name := range names {
+			if table := RowSecurityClasses[name]; !slices.Contains(KeyCountTables(), name) || len(table.Parents) != 0 || table.Writer {
+				t.Errorf("%s is not counted, or has a source by now, so %q does not excuse it", name, reason)
+			}
+		}
+	}
+}
+
+func noticesEachFault(t *testing.T, part int) {
+	t.Helper()
 	database := openTestStore(t)
 	conn := seedFaultRows(t, database)
-	used := map[string]bool{}
-	tried, noticed := 0, 0
-	for _, name := range KeyCountTables() {
+	tables, tried, noticed := 0, 0, 0
+	for index, name := range KeyCountTables() {
+		if index%faultParts != part-1 {
+			continue
+		}
+		tables++
 		table, before := RowSecurityClasses[name], faultCount(t, conn, name)
 		if before.Rows == 0 {
 			t.Errorf("%s has no row, so nothing shows that the count judges it: give it one in seedFaultRows", name)
@@ -176,9 +234,9 @@ func TestTheKeyCountNoticesEachFault(t *testing.T) {
 				if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica; alter table public.`+name+` drop constraint if exists `+name+`_row_security_key_check`); err != nil {
 					t.Fatalf("%s: %v", name, err)
 				}
-				standsAlone := false
+				standsAlone, closed := false, false
 				if table.EachTarget {
-					if err := tx.QueryRow(t.Context(), `select (`+table.KeyColumn()+` = '!' or coalesce(target_project_keys, '{}') <@ array[`+table.KeyColumn()+`]) and target_owner_required is not true from public.`+name+` where ctid = '`+place+`'`).Scan(&standsAlone); err != nil {
+					if err := tx.QueryRow(t.Context(), `select (`+table.KeyColumn()+` = '!' or coalesce(target_project_keys, '{}') <@ array[`+table.KeyColumn()+`]) and target_owner_required is not true, coalesce('!' = any(target_project_keys), false) from public.`+name+` where ctid = '`+place+`'`).Scan(&standsAlone, &closed); err != nil {
 						t.Fatalf("%s: %v", name, err)
 					}
 				}
@@ -186,8 +244,15 @@ func TestTheKeyCountNoticesEachFault(t *testing.T) {
 				// A fault that the database refuses, or that changes nothing in this row, is none.
 				if err == nil && tag.RowsAffected() != 0 {
 					tried++
-					after, reason := faultCount(t, conn, name), mayEscape(name, table, fault, standsAlone)
-					seen := after.Unfinished+after.Differs+after.Elsewhere+after.Astray+after.Open+after.Behind > before.Unfinished+before.Differs+before.Elsewhere+before.Astray+before.Open+before.Behind
+					after, reason := faultCount(t, conn, name), mayEscape(name, table, fault, standsAlone, closed)
+					rows := func(count KeyCount) int64 {
+						return count.Unfinished + count.Differs + count.Elsewhere + count.Astray + count.Open
+					}
+					shown := rows(after) > rows(before)
+					if shown && len(after.Some) == 0 {
+						t.Errorf("%s %s: the count says %s and shows no row", name, fault.name, after.Found())
+					}
+					seen := shown || after.Behind > before.Behind
 					if fault.strict && !seen {
 						seen = after.Strict > before.Strict
 					}
@@ -196,8 +261,6 @@ func TestTheKeyCountNoticesEachFault(t *testing.T) {
 						noticed++
 					case reason == "":
 						t.Errorf("%s %s, and the count says nothing of it: %s", name, fault.name, faultRow(t, conn, name, place))
-					default:
-						used[name+": "+fault.name] = true
 					}
 				}
 				if err := tx.Rollback(t.Context()); err != nil {
@@ -206,12 +269,7 @@ func TestTheKeyCountNoticesEachFault(t *testing.T) {
 			}
 		}
 	}
-	for _, known := range slices.Sorted(maps.Keys(keyFaultsUnseen)) {
-		if !used[known] {
-			t.Errorf("the count notices this by now, so it does not belong on the list of what it cannot see: %s", known)
-		}
-	}
-	t.Logf("%d faults in %d tables, %d noticed, %d that the count cannot know", tried, len(KeyCountTables()), noticed, tried-noticed)
+	t.Logf("%d faults in %d tables, %d noticed, %d that the count cannot know", tried, tables, noticed, tried-noticed)
 }
 
 func readPlaces(t *testing.T, conn *pgx.Conn, table string) []string {
@@ -253,11 +311,11 @@ func TestAnOlderVersionExcusesOnlyWhatWasMadeFromIt(t *testing.T) {
 		{"the file in its older version's project", "artifacts", "subject_project" + older + " where id = '" + faultFile + "'", ""},
 		{"the file of another owner", "artifacts", "subject_project = null, owner = 'person:zed', parties = '{person:zed}' where id = '" + faultFile + "'", ""},
 		{"a comment on the file in its older version's project", "comments", "project_key" + older + " where id = '" + faultComment + "'", ""},
-		{"an update after the newer version in the older one's project", "doc_updates", "project_key" + older + " where artifact_id = '" + faultFile + "' and version = 2", "artifact_id " + faultFile + ", version 2"},
-		{"an update of the older version in a project of none", "doc_updates", "project_key = 'GAMMA' where artifact_id = '" + faultFile + "' and version = 1", "artifact_id " + faultFile + ", version 1"},
-		{"an update of the older version of another owner", "doc_updates", "project_key = null, owner = 'person:zed', parties = '{person:zed}' where artifact_id = '" + faultFile + "' and version = 1", "artifact_id " + faultFile + ", version 1"},
-		{"an attempt after the newer version in the older one's project", "comment_deliveries", "project_key" + older + " where attempt = 2 and comment_id = '" + faultComment + "'", "comment_id " + faultComment + ", target session:host, attempt 2"},
-		{"an update of a project's document in another project", "doc_updates", "project_key = 'BETA' where artifact_id = '" + faultPlain + "'", "artifact_id " + faultPlain + ", version 1"},
+		{"an update after the newer version in the older one's project", "doc_updates", "project_key" + older + " where artifact_id = '" + faultFile + "' and version = 2", "artifact_id = '" + faultFile + "' and version = '2'"},
+		{"an update of the older version in a project of none", "doc_updates", "project_key = 'GAMMA' where artifact_id = '" + faultFile + "' and version = 1", "artifact_id = '" + faultFile + "' and version = '1'"},
+		{"an update of the older version of another owner", "doc_updates", "project_key = null, owner = 'person:zed', parties = '{person:zed}' where artifact_id = '" + faultFile + "' and version = 1", "artifact_id = '" + faultFile + "' and version = '1'"},
+		{"an attempt after the newer version in the older one's project", "comment_deliveries", "project_key" + older + " where attempt = 2 and comment_id = '" + faultComment + "'", "comment_id = '" + faultComment + "' and target = 'session:host' and attempt = '2'"},
+		{"an update of a project's document in another project", "doc_updates", "project_key = 'BETA' where artifact_id = '" + faultPlain + "'", "artifact_id = '" + faultPlain + "' and version = '1'"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			before := faultCount(t, conn, c.table)
@@ -309,32 +367,9 @@ func TestTheKeyCountLeavesTheRoomOfARemovedDocument(t *testing.T) {
 	differs("control: a room that does not say that its document has gone", 1)
 }
 
-// guidesRepair is the block with which the guide puts the rows where of a table right. The trigger keeps the keys that a row
-// has, so the block takes them away with the trigger off, and a second update has it read the source. It is one block because
-// the lock of its first statement keeps every other writer waiting until it has ended, when the trigger is on again.
-func guidesRepair(name, where string) string {
-	table := RowSecurityClasses[name]
-	key, none := table.KeyColumn(), "'!'"
-	if table.Class == RowSecurityServer {
-		none = "null"
-	}
-	none = key + " = " + none + ", owner = null, parties = null"
-	if table.HasTargets() {
-		none += ", copied_project_keys = null, copied_owner_required = null, copied_parties = null"
-	}
-	return `do $$ begin
-  perform set_config('lock_timeout', '2s', true);
-  alter table ` + name + ` disable trigger zz_row_security_stamp;
-  update ` + name + ` set ` + none + ` where ` + where + `;
-  set constraints all immediate;
-  alter table ` + name + ` enable trigger zz_row_security_stamp;
-  update ` + name + ` set ` + key + ` = ` + key + ` where ` + where + `;
-end $$`
-}
-
-// TestNobodySavesARowWithoutKeysDuringTheGuidesRepair: a save that comes between the two steps waits for the block and then
+// TestNobodySavesARowWithoutKeysDuringTheRepair: a save that comes between the two steps waits for the block and then
 // stores its keys. The control takes the trigger off by itself, and a save beside that stores a row without them.
-func TestNobodySavesARowWithoutKeysDuringTheGuidesRepair(t *testing.T) {
+func TestNobodySavesARowWithoutKeysDuringTheRepair(t *testing.T) {
 	t.Parallel()
 	const pause, attempt = 20270101, `insert into comment_deliveries (comment_id, target, attempt, delivery, state) values ('` + faultComment + `', 'session:host', $1, 'btw', 'sent')`
 	database := openTestStore(t)
@@ -364,7 +399,7 @@ func TestNobodySavesARowWithoutKeysDuringTheGuidesRepair(t *testing.T) {
 	if _, err := holder.Exec(t.Context(), `select pg_advisory_lock($1)`, pause); err != nil {
 		t.Fatal(err)
 	}
-	repair := strings.Replace(guidesRepair("comment_deliveries", "attempt = 2"), "  set constraints all immediate;\n", fmt.Sprintf("  set constraints all immediate;\n  set local lock_timeout = 0;\n  perform pg_advisory_xact_lock(%d);\n", pause), 1)
+	repair := strings.Replace(KeyRepair("comment_deliveries", []string{"attempt = '2'"}), "set constraints all immediate; ", fmt.Sprintf("set constraints all immediate; set local lock_timeout = 0; perform pg_advisory_xact_lock(%d); ", pause), 1)
 	repaired, saved := make(chan error, 1), make(chan error, 1)
 	go func() { repaired <- runScript(t.Context(), database, repair) }()
 	testwait.Eventually(t, "the repair to stand between its steps", waiting("advisory"))
@@ -398,24 +433,184 @@ func TestNobodySavesARowWithoutKeysDuringTheGuidesRepair(t *testing.T) {
 	}
 }
 
-// TestTheGuidesStatementPutsACopyRight: the guide tells how to give a row that the count shows the keys of its source again.
-func TestTheGuidesStatementPutsACopyRight(t *testing.T) {
+// TestThePrintedRepairPutsEachTableRight: the count prints the repair for the rows that it shows, and an operator runs that text.
+// Each round plants a fault in every row of a table, and repairs what the count shows until it shows nothing more.
+func TestThePrintedRepairPutsEachTableRight(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	conn := seedFaultRows(t, database)
-	copied := func(edge RowSecurityParent) bool { return edge.Copy && RowSecurityClasses.gives(edge) }
+	repaired := func(name, fault string) {
+		t.Helper()
+		count := faultCount(t, conn, name)
+		if !count.Wrong() {
+			t.Errorf("%s %s: the count says %s, want something wrong", name, fault, count.Found())
+		}
+		for range 12 {
+			if len(count.Some) == 0 {
+				break
+			}
+			if err := runScript(t.Context(), database, KeyRepair(name, count.Some)); err != nil {
+				t.Errorf("%s %s: %s: %v", name, fault, KeyRepair(name, count.Some), err)
+				return
+			}
+			count = faultCount(t, conn, name)
+		}
+		if count.Wrong() {
+			t.Errorf("%s %s: after the printed repair the count says %s, want nothing wrong: %v, as %s", name, fault, count.Found(), count.Some, lastRow(t, conn, name, count.Some))
+		}
+	}
+	tables := 0
 	for _, name := range KeyCountTables() {
 		table := RowSecurityClasses[name]
-		if !slices.ContainsFunc(table.Parents, copied) {
+		if KeyRepair(name, []string{"true"}) == "" {
+			known := slices.ContainsFunc(slices.Collect(maps.Values(faultsOfProject)), func(names []string) bool { return slices.Contains(names, name) })
+			if !known {
+				t.Errorf("the count prints no repair for %s, and nothing says that its rows alone know their project", name)
+			}
 			continue
 		}
-		storeWithoutKeys(t, database, `update public.`+name+` set `+table.KeyColumn()+` = 'GAMMA', owner = null, parties = null`)
-		if count := faultCount(t, conn, name); count.Astray == 0 {
-			t.Errorf("%s: with every row in another project the count says %s, want some astray", name, count.Found())
+		tables++
+		if name == "issues" {
+			contentExec(t, database, `insert into issues (key, project_key, number, title, created_by, rank) values ('BETA-77', 'ALPHA', 77, 'under another project', '{"kind":"user","id":"alice"}', 'd')`)
+			repaired(name, "under another project")
+			continue
 		}
-		changeRow(t, database, guidesRepair(name, "true"))
+		var home []string
+		for _, column := range RowSecurityColumns(RowSecurityClasses, name) {
+			switch column.Name {
+			case table.KeyColumn(), "maker_project_key":
+				home = append(home, column.Name+" = 'GAMMA'")
+			case table.OwnerColumn(), table.PartiesColumn():
+				home = append(home, column.Name+" = null")
+			}
+		}
+		storeWithoutKeys(t, database, `update public.`+name+` set `+strings.Join(home, ", "))
+		repaired(name, "in another project")
+		if !table.EachTarget {
+			continue
+		}
+		storeWithoutKeys(t, database, `update public.`+name+` set target_project_keys = '{}', target_owner_required = false, target_parties = '{}', copied_project_keys = '{}', copied_owner_required = false, copied_parties = '{}'`)
 		if count := faultCount(t, conn, name); count.Wrong() {
-			t.Errorf("%s: after the guide's statement the count says %s, want nothing wrong: %v", name, count.Found(), count.Some)
+			repaired(name, "without its second projects")
+		}
+	}
+	t.Logf("a repair for %d tables", tables)
+}
+
+func lastRow(t *testing.T, conn *pgx.Conn, table string, which []string) (row string) {
+	t.Helper()
+	if len(which) == 0 {
+		return "no row"
+	}
+	if err := conn.QueryRow(t.Context(), `select left((select jsonb_object_agg(key, value) from jsonb_each(jsonb_strip_nulls(to_jsonb(t)))
+		where key ~ '^(writer|recipient|copied|target|owner|parties|subject_project|project|maker|filter|direct|type|kind|id|author|actor)')::text, 1200) from public.`+table+` t where `+which[0]+` limit 1`).Scan(&row); err != nil {
+		return err.Error()
+	}
+	return row
+}
+
+// TestTheKeyCountLeavesARowThatKeepsWhatItsSourceHeldThen: each source gets a second project or its project only after the
+// row was written, and the row rightly stays as it was. Each control is the same row with another fault.
+func TestTheKeyCountLeavesARowThatKeepsWhatItsSourceHeldThen(t *testing.T) {
+	t.Parallel()
+	const comment, run, request = "9f000000-0000-4000-8000-000000000001", "96000000-0000-4000-8000-000000000002", "96000000-0000-4000-8000-000000000001"
+	check := func(t *testing.T, conn *pgx.Conn, when string, rows int64, tables ...string) {
+		t.Helper()
+		for _, table := range tables {
+			if count := faultCount(t, conn, table); count.Wrong() || count.Strict != 0 || count.Rows != rows {
+				t.Errorf("%s, %s: %d rows, %s and %d stricter, want %d rows and nothing of that: %v", when, table, count.Rows, count.Found(), count.Strict, rows, count.Some)
+			}
+		}
+	}
+	wrong := func(t *testing.T, database *Store, conn *pgx.Conn, table, change string) {
+		t.Helper()
+		storeWithoutKeys(t, database, `update public.`+table+` set `+change)
+		if count := faultCount(t, conn, table); !count.Wrong() {
+			t.Errorf("control: %s set %s, and the count says %s", table, change, count.Found())
+		}
+	}
+	t.Run("a receipt from before the attempt's error", func(t *testing.T) {
+		t.Parallel()
+		database := openTestStore(t)
+		seedContentProjects(t, database)
+		fillClock(t, database)
+		const receipt = `insert into events (type, issue_key, seq, actor, payload, notify) values ('comment.delivery', 'KEYCASE-1', `
+		for _, statement := range []string{
+			`insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys) values ('the writer', 'SEEDB', true, '{SEEDB}')`,
+			`insert into comments (id, issue_key, author, body) values ('` + comment + `', 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'Can this ship?')`,
+			`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state) values ('` + comment + `', 'role:tester', 1, 'steer', 'the addressee', 'sent')`,
+			receipt + `3000, '{"kind":"session","id":"the writer"}', '{"comment_id":"` + comment + `","target":"role:tester","attempt":1,"state":"sent"}', false)`,
+			`update comment_deliveries set state = 'failed', error = 'No active model', error_author = '{"kind":"session","id":"the writer"}'`,
+			receipt + `3001, '{"kind":"session","id":"the writer"}', '{"comment_id":"` + comment + `","target":"role:tester","attempt":1,"state":"failed","error":"No active model"}', false)`,
+		} {
+			contentExec(t, database, statement)
+		}
+		contentWant(t, database, `select string_agg(copied_project_keys::text, ' ' order by seq) from events where type = 'comment.delivery'`, "{} {SEEDB}")
+		conn := keyCountConn(t, database)
+		if count := faultCount(t, conn, "events"); count.Wrong() {
+			t.Errorf("the receipts of an attempt that failed later: %s, want nothing wrong: %v", count.Found(), count.Some)
+		}
+		wrong(t, database, conn, "events", `target_project_keys = '{}', copied_project_keys = '{}' where seq = 3001`)
+	})
+	t.Run("a search and a run from before their project", func(t *testing.T) {
+		t.Parallel()
+		database := openTestStore(t)
+		changeRow(t, database, `insert into projects (key, name, default_assignee, visibility) values ('SEEN', 'Seen', 'carol', 'public')`)
+		contentExec(t, database, `insert into key_fills (table_name, started_at) select name, now() from unnest($1::text[]) name on conflict (table_name) do update set started_at = excluded.started_at`, KeyCountTables())
+		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+			if err := SetViewer(t.Context(), tx, Viewer{Person: "carol", Open: true, Sees: []string{"SEEN"}}); err != nil {
+				return err
+			}
+			for _, statement := range []string{
+				`insert into going_requests (id, author, project, words, ends_at) values ('` + request + `', '{"kind":"user","id":"carol"}', 'LATER', 'What is next?', now() + interval '1 hour')`,
+				`insert into going_runs (id, author_login, words, context, conversation_id, level, mode, state, shape) values ('` + run + `', 'carol', 'What is next?', '{"project":"LATER"}', '` + run + `', 'standard', 'ask', 'queued', 1)`,
+			} {
+				if _, err := tx.Exec(t.Context(), statement); err != nil {
+					return err
+				}
+			}
+			return facts.Follow(t.Context(), tx)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		contentExec(t, database, searchForFaults, "user", "carol", "LATER-12", `{"project_count":1}`, "issue-key")
+		conn := keyCountConn(t, database)
+		check(t, conn, "while the project is not there", 1, "going_requests", "going_runs", "search_records")
+		changeRow(t, database, `insert into projects (key, name, default_assignee, visibility) values ('LATER', 'Later', 'dave', 'private')`)
+		check(t, conn, "once the project is there", 1, "going_requests", "going_runs", "search_records")
+		contentExec(t, database, strings.Replace(searchForFaults, "'2026-01-02'", "now() + interval '1 minute'", 1), "user", "carol", "LATER-12", `{"project_count":1}`, "issue-key")
+		contentWant(t, database, `select string_agg(filter_project_keys::text, ' ' order by searched_at) from search_records`, "{} {LATER}")
+		check(t, conn, "beside a search after it", 2, "search_records")
+		wrong(t, database, conn, "search_records", `filter_project_keys = '{}' where searched_at > '2026-02-01'`)
+		wrong(t, database, conn, "going_runs", `project_key = 'SEEN', owner = null, parties = null`)
+	})
+}
+
+const searchForFaults = `insert into search_records
+	(id, searched_at, source, caller_kind, caller_id, client, words, words_cut, filters, keywords_only, page_limit,
+	page_offset, total, broadened, shape, result_kinds, result_ids, steps, total_us, status, pipeline_version)
+	values (gen_random_uuid(), '2026-01-02', '/api/v2/search-results', $1, $2, 'client', $3, false, $4::jsonb, true, 10, 0, 1, false, $5, '{}', '{}', '[]', 12, 'ok', 'pipeline')`
+
+// TestTheKeyCountNoticesARowThatOpensMoreThanItsSource: each of these rows looks like one that the count leaves in peace.
+func TestTheKeyCountNoticesARowThatOpensMoreThanItsSource(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	conn := seedFaultRows(t, database)
+	contentExec(t, database, searchForFaults, "session", "never-recorded", "needle", `{"projects":["ALPHA"],"project_count":1}`, "shape")
+	contentExec(t, database, `insert into request_keys (login, idempotency_key, request_digest, method, path, recovery) values ('carol', 'upload', 'digest', 'POST', '/api/v2/artifacts', jsonb_build_object('artifact_id', '`+faultFile+`', 'version', 1))`)
+	for _, c := range []struct{ name, table, change string }{
+		{"a step of a run that noted no sources, without its mark", "going_run_steps", `going_run_steps set target_project_keys = '{SEEDA}', copied_project_keys = '{}' where run_id = '` + faultRun + `'`},
+		{"a source that is not there, in the request's own project", "going_request_sources", `going_request_sources set target_project_keys = '{SEEDA}', copied_project_keys = '{SEEDA}' where request_id = '` + faultRequest + `'`},
+		{"a search of an agent without a record", "search_records", `search_records set maker_project_key = null where caller_id = 'never-recorded'`},
+		{"a request for a file's first version in the project of its second", "request_keys", `request_keys set subject_project = 'BETA', owner = null, parties = null where idempotency_key = 'upload'`},
+		{"an issue's fold in another project", "issue_folds", `issue_folds set project_key = 'GAMMA' where key = 'KEYCASE-1'`},
+	} {
+		if count := faultCount(t, conn, c.table); count.Wrong() {
+			t.Errorf("%s: before the fault the count says %s: %v", c.name, count.Found(), count.Some)
+		}
+		storeWithoutKeys(t, database, `alter table public.`+c.table+` drop constraint if exists `+c.table+`_row_security_key_check; update public.`+c.change)
+		if count := faultCount(t, conn, c.table); !count.Wrong() {
+			t.Errorf("%s: the count says %s, %d stricter and %d of an older version, want it wrong", c.name, count.Found(), count.Strict, count.Follows)
 		}
 	}
 }

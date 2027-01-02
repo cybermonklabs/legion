@@ -1,8 +1,10 @@
 kind: Added
 body: |-
-  Dispatch logs the GitHub requests of each enabled architecture source on a scheduled pass.
-  A covered source has zero requests. Push-triggered imports are not counted as scheduled work.
-  The completion line gives the source count so a reader can identify an incomplete set of lines.
+  Dispatch logs the GitHub requests of each background read of an architecture source: the read a
+  push, a save in Settings, a grant or the mark at start and each hour starts. The read's line,
+  `dispatch architecture: read a source` or the sibling line of a read that ended before it stored
+  anything, gives them as `github_requests`. The mark's line gives the number of sources it marked
+  as `sources`.
 time: 2026-12-22T04:31:41Z
 custom:
   Issue: architecture-pass-requests

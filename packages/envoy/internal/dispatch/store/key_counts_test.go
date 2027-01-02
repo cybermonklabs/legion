@@ -186,7 +186,7 @@ func TestTheKeyCountAsksAStepAgainForARowThatMovedBehindIt(t *testing.T) {
 	counter.Clock, counter.Blocks = &callingClock{Clock: clock.Real(), at: map[int]func(){3: move}}, 2
 	step := keyFill{table: "comments", picked: "wrong", picks: `with wrong as (
 		select from public.comments t where t.ctid >= $1::tid and t.ctid < $2::tid and t.project_key = 'SEEDB')`}
-	behind, err := counter.behind(t.Context(), keyCountConn(t, database), &KeyCount{Table: "comments"}, step)
+	behind, _, err := counter.behind(t.Context(), keyCountConn(t, database), &KeyCount{Table: "comments"}, step)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -399,10 +399,10 @@ func TestTheKeyCountLooksAtTheServersBetweenTwoPagesOfSessions(t *testing.T) {
 	step := keyFill{table: "agent_sessions", places: sessionsToPlace}
 	looks, seen := 0, errors.New("an older server")
 	look := func(context.Context) error { looks++; return nil }
-	if rows, err := step.leftBehind(t.Context(), conn, look, "(0,0)", "(1024,0)"); err != nil || rows != 0 || looks != 1 {
+	if rows, _, err := step.leftBehind(t.Context(), conn, look, "(0,0)", "(1024,0)"); err != nil || rows != 0 || looks != 1 {
 		t.Errorf("a session with one entry more than a page: %d rows and %d looks (%v), want none and one look between both pages", rows, looks, err)
 	}
-	if _, err := step.leftBehind(t.Context(), conn, func(context.Context) error { return seen }, "(0,0)", "(1024,0)"); !errors.Is(err, seen) {
+	if _, _, err := step.leftBehind(t.Context(), conn, func(context.Context) error { return seen }, "(0,0)", "(1024,0)"); !errors.Is(err, seen) {
 		t.Errorf("an older server between two pages: %v, want it to end the count", err)
 	}
 }
@@ -557,6 +557,11 @@ func TestTheKeyCountFindsWhatAnOlderServerLeftAndAReceiptOnceItsDeliveryIsRight(
 	changeRow(t, database, `update key_fills set next_block = 0, stale = 0, done_at = null where table_name in ('comment_deliveries_error_author', 'message_deliveries_error_author')`)
 	fill()
 	counts("after the deliveries were repaired", map[string]int64{"agent_sessions": 2, "definitions": 1, "events": 2, "session_titles": 1})
+	answer := faultCount(t, conn, "definitions")
+	if err := runScript(t.Context(), database, KeyRepair("definitions", answer.Some)); err != nil || len(answer.Some) != 1 {
+		t.Errorf("repair the answer that the count shows as %q: %v", answer.Some, err)
+	}
+	counts("after the printed repair of the answer alone", map[string]int64{"agent_sessions": 2, "events": 2, "session_titles": 1})
 	beginStepsAgain(t, database)
 	fill()
 	counts("after the steps ran again", map[string]int64{})
@@ -596,24 +601,6 @@ func TestTheKeyCountFindsALaterProjectOfASession(t *testing.T) {
 	contentWant(t, database, `select person || ' ' || array_to_string(target_project_keys, ',') from agent_sessions where id = 'known'`, "carol ALPHA,BETA")
 }
 
-func TestTheKeyCountAsksWhatEachStepAfterAnOlderServerAsks(t *testing.T) {
-	t.Parallel()
-	steps := map[string]keyFill{}
-	for index, name := range keyFillSteps() {
-		steps[name] = rowSecurityKeyFills()[index]
-	}
-	for _, name := range KeyFillStepsToBeginAgain() {
-		step, found := steps[name]
-		switch {
-		case !found:
-			t.Errorf("no step of the fill is named %s", name)
-		case step.statement == "" && step.places == "":
-		case step.places == "" && (step.picks == "" || !strings.HasPrefix(step.statement, step.picks)):
-			t.Errorf("the count cannot ask what %s asks: its statement does not begin with what picks its rows", name)
-		}
-	}
-}
-
 func TestTheStepsAfterAnOlderServerBeginAgain(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -648,12 +635,14 @@ func TestTheStepsAfterAnOlderServerBeginAgain(t *testing.T) {
 	}
 	slices.Sort(begun)
 	var again, kept []string
+	var rows int
 	if err := database.Pool.QueryRow(t.Context(), `select
 			array(select table_name from key_fills where done_at is null and next_block = 0 and stale = 0 and started_at = '2026-12-29' order by table_name collate "C"),
-			array(select table_name from key_fills where done_at = '2026-12-30' and next_block = 7 and stale = 3 order by table_name collate "C")`).Scan(&again, &kept); err != nil {
+			array(select table_name from key_fills where done_at = '2026-12-30' and next_block = 7 and stale = 3 order by table_name collate "C"),
+			(select count(*) from key_fills)`).Scan(&again, &kept, &rows); err != nil {
 		t.Fatal(err)
 	}
-	if want := slices.Sorted(slices.Values(KeyFillStepsToBeginAgain())); !slices.Equal(again, want) || !slices.Equal(begun, want) || len(again)+len(kept) != len(keyFillSteps()) {
+	if want := slices.Sorted(slices.Values(KeyFillStepsToBeginAgain())); !slices.Equal(again, want) || !slices.Equal(begun, want) || len(again)+len(kept) != rows {
 		t.Errorf("%d steps begin again (%v, and the function says %v), and %d stay as they were, want %v and the rest", len(again), again, begun, len(kept), want)
 	}
 	changeRow(t, database, `update key_fills set done_at = '2026-12-30'`)

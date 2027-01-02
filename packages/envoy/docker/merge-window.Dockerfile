@@ -18,6 +18,7 @@ RUN --mount=type=bind,from=go-licenses-modules,target=/go-licenses-modules \
 # directory). Package lists here and in intake-receiver.Dockerfile missed new imports twice
 # (#13801, #15759), and only the release failed.
 COPY packages/envoy ./
+COPY dispatch /dispatch/
 
 RUN mkdir -p /out \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) go build -trimpath -o /out/envoy-merge-window ./cmd/merge-window \

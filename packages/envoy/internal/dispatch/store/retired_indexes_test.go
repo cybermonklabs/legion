@@ -13,9 +13,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -84,7 +82,7 @@ func requireOnlyPerKindGraphs(t *testing.T, store *Store, before map[string]embe
 	}
 }
 
-var narrowIndexes = []string{"public.user_threads_unread", "public.user_threads_dismissed", "public.issues_rank_order"}
+var narrowIndexes = []string{"public.user_threads_unread", "public.user_threads_dismissed", "public.issues_rank_order", "public.comments_artifact_id", "public.user_threads_login_thread_project"}
 
 var repeatKeyIndexes = []string{"public.graph_tuples_once", "public.graph_tuples_value_once"}
 
@@ -128,6 +126,7 @@ func TestIndexRetiredAnswersForTheAllKindGraphAlone(t *testing.T) {
 		"public.embeddings_cosine_issue", "public.embeddings_cosine_ask_part", "public.embeddings_cosine_message_block",
 		"public.embeddings_cosine_ccnew", "public.embeddings_cosine_ccold", "embeddings_cosine", `"public"."embeddings_cosine"`, "",
 		"public.user_threads_unread_covering", "public.user_threads_dismissed_covering", "public.issues_rank_list_order", "public.graph_tuples_repeat_key",
+		"public.comments_artifact_created", "public.user_threads_login_thread_part",
 	} {
 		if IndexRetired(name) {
 			t.Errorf("IndexRetired(%q) = true; want false", name)
@@ -150,40 +149,9 @@ func TestABoundedIndexRetirementUnlockEndsOnItsClock(t *testing.T) {
 	if _, err := database.Pool.Exec(t.Context(), "drop index "+strings.Join(withReplacedIndexes(), ", ")); err != nil {
 		t.Fatalf("remove the other retired indexes from the unlock test database: %v", err)
 	}
-	gate := &holdSearchIndexUnlock{started: make(chan context.Context, 1), release: make(chan struct{})}
-	traced := storeWithPool(t, database.Pool.Config().ConnString(), func(config *pgxpool.Config) {
-		config.ConnConfig.Tracer = gate
-	})
-	defer close(gate.release)
-	fake := clocktest.New(time.Unix(0, 0))
-	type answer struct {
-		dropped []string
-		err     error
-	}
-	done := make(chan answer, 1)
-	go func() {
-		dropped, err := boundedCopy(traced, fake, time.Minute, 2*time.Minute).RetireIndexes(testwait.Context(t))
-		done <- answer{dropped, err}
-	}()
-	unlock := testwait.Receive(t, "the retirement to send its advisory unlock", gate.started)
-	armed := fake.Armed()
-	if len(armed) != 1 {
-		t.Fatalf("the retirement unlock has no single timeout on its clock: %v", armed)
-	}
-	cut := armed[0]
-	fake.Set(cut.Add(-time.Nanosecond))
-	if err := unlock.Err(); err != nil {
-		t.Fatalf("the retirement unlock ended before its clock reached the cut: %v", err)
-	}
-	select {
-	case got := <-done:
-		t.Fatalf("the retirement returned before its unlock's cut: %q, %v", got.dropped, got.err)
-	default:
-	}
-	fake.Set(cut)
-	got := testwait.Receive(t, "the retirement to return its timed-out unlock", done)
-	if !slices.Equal(got.dropped, []string{retiredGraph}) || !errors.Is(got.err, context.DeadlineExceeded) {
-		t.Fatalf("the retirement answered %q, %v; want the retired graph and the returned unlock deadline", got.dropped, got.err)
+	dropped, err := boundedUnlockAnswer(t, database, "retirement", (*Store).RetireIndexes)
+	if !slices.Equal(dropped, []string{retiredGraph}) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the retirement answered %q, %v; want the retired graph and the returned unlock deadline", dropped, err)
 	}
 }
 

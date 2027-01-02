@@ -195,7 +195,7 @@ func TestCanonicalPlacementReadsParentAndKnownAbsentProject(t *testing.T) {
 
 func TestInactiveBaselineParentPropagatesOnlyToInstalledChildren(t *testing.T) {
 	t.Parallel()
-	classes := contentSQLRegistry()
+	classes := contentFinalRegistry()
 	database := openTestStore(t)
 	ctx := context.Background()
 	for _, parent := range []string{"issues", "graph_nodes", "artifacts"} {

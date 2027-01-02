@@ -38,27 +38,30 @@ type KeyFillWait func(duty float64, walBytesPerSecond int64, elapsed time.Durati
 //
 // It runs under the operator's pause and pace: it reads key_fill_control before each batch, and returns
 // ErrKeyFillPaused while the fill is paused and ErrKeyFillUnwatched once its watch has ended. After
-// each batch, whether or not it failed, it sleeps on c for what wait answers. It writes no batch of graph_tuples while a
-// session tuple mark is left.
+// each batch, whether or not it failed, it sleeps on c for what wait answers, and for at least a third of the batch's
+// time. It writes no batch of graph_tuples while a session tuple mark is left.
 //
 // takeBatchTurn gives a batch its turn, so the fill and the workers of the session tuple marks share one turn in the whole
 // cluster, and nobody begins a batch until the rest has passed that the pace asks for after the last one. A batch gives
 // way to the migrations: it takes the key of the migration runner shared and without waiting, and while a migration runs,
 // the fill waits, says 'a migration' in key_fill_control.waits_for, and tries again each second (awaitTurn). The runner
-// itself never queues for its key: it tries, and sleeps up to a second between two tries (pollSessionKey). Once
+// itself never queues for its key: it tries, and sleeps up to a second between two tries (pollSessionKey). So it gets
+// the key only in the rest after a batch, which is why a rest is never shorter than that third (leastRest). Once
 // row security is on or a person is limited, a session tuple worker takes neither turn nor key, because a mark that waits
 // for a migration would show or hide its rows wrongly for that long.
 //
 // A program that watches the fill takes key_fill_control.waits_for for a wait that ends by itself only while it is exactly
 // 'a migration', so keep that text.
 //
-// keyFills lists the steps of the key fill in the order in which they run. A change that adds a step to the fill is
-// released before the fill starts, or its migration sets paused = true in key_fill_control. After the fill has ended the
-// row is not paused, because the walk of later session tuple marks needs that, so the servers of such a release can
-// begin the new step without supervision. A release that takes a step out of the fill ends the step's row in a migration:
-// it sets done_at, inserts the row where there is none, and leaves started_at empty, which would say that the fill has
-// begun. Every row without a done_at keeps the fill from being done, and an older server adds a missing row again at each
-// start (NameKeyFillSteps), so the migration does not delete the row.
+// keyFills lists the steps of the key fill in the order in which they run. A migration that opens a step again, which sets
+// the step's done_at back or changes what the step writes, sets paused = true in key_fill_control if the fill has begun,
+// because a server of the release before would walk the step by its old rule. A migration that only adds a step pauses
+// nothing. It inserts the step's row in key_fills, with the name alone, so that no server takes the fill for done before
+// that step has ended. After the fill has ended key_fill_control is not paused, because the walk of later session tuple
+// marks needs that, so the servers of a release that adds a step can begin it without supervision. A release that takes a
+// step out of the fill ends the step's row in a migration: it sets done_at, inserts the row where there is none, and leaves
+// started_at empty, which would say that the fill has begun. Every row without a done_at keeps the fill from being done,
+// and an older server adds a missing row again at each start (NameKeyFillSteps), so the migration does not delete the row.
 //
 // The steps comment_deliveries_error_author and message_deliveries_error_author run just before the step of their table,
 // and so before events, which takes projects from the deliveries. The steps comment_deliveries_error_receipts and
@@ -133,7 +136,7 @@ func (s *Store) pausedAndPaced(c clock.Clock, wait KeyFillWait) aroundBatch {
 		if err := s.Pool.QueryRow(ctx, `select pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint`, start).Scan(&walBytes); err != nil {
 			return false, errors.Join(batchErr, fmt.Errorf("read the write-ahead log after a key fill batch: %w", err))
 		}
-		pause := max(wait(duty, walBytesPerSecond, elapsed, walBytes), elapsed)
+		pause := restAfter(elapsed, wait(duty, walBytesPerSecond, elapsed, walBytes))
 		if err := s.restForAll(ctx, s.keyFillTurn(), pause, batchErr); err != nil {
 			return false, errors.Join(batchErr, err)
 		}

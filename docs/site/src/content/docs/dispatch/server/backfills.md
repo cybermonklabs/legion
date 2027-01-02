@@ -7,6 +7,10 @@ A row of Dispatch belongs to a project or to an owner, which its key columns nam
 A migration adds those columns empty, with a trigger that sets them on each later insert, and one background job of the server fills the rows stored before it (`store.FillKeysInBackground`).
 The job starts after boot and holds the lease `key-fill`, so one process fills at a time.
 On a database that already held rows when the job's control row was made, the job starts paused, and an operator starts it with one statement; on a new database it runs at once.
+The release that brings the table `agreements` has two limits for the operator.
+Start or continue no key fill until you will not return to a release before it; it is not enough that every server runs it.
+If your key fill has begun, let the servers of the release before end its steps `artifact_versions`, `artifacts`, `asks`, `answer_agreements` and `decision_keeps`, and then upgrade: `envoy-dispatch migrate` refuses while one of these five has not ended, and those servers can go on with their fill.
+Other steps may still be open.
 It keeps to a share of the time and a write-ahead log rate, which `duty` and `wal_bytes_per_second` of the same row (`key_fill_control`) set.
 An operator changes them with one SQL statement, `update key_fill_control set duty = 0.125, wal_bytes_per_second = 1048576;`, and the job keeps to the new pace from its next batch, with no restart.
 Where `watched_until` of that row holds a time, a program watches the fill and moves the time on.
@@ -57,6 +61,7 @@ The third, `agent_sessions_keys`, fills the keys of the rows themselves.
 `key_fills` holds a row for each table, and for each further step over a table a row under the step's name: `next_block`, where the next batch starts; `stale`, the rows filled in this walk; `filled`, the rows filled so far; `unsourced`, the rows whose source is not there or not known; `started_at`, when the step first began; and `done_at`, when it was done.
 A server that runs the job stores a row for every step that it knows when it starts, also while the job is paused, so the rows without a `done_at` are what is left to do.
 Such a row is no beginning: a step has begun once its row has a `started_at`.
+The migration that makes a table can also store a row whose `started_at` and `done_at` are the same time, because a new table has no row to fill, and that is no beginning either.
 A further step also sets the `started_at` of its table's row, because the triggers of the table ask for that one.
 A server of an earlier release leaves the row of a step that it does not know as it is, and does not call the fill done while that row has no `done_at`; a server of the later release fills the step.
 A row can name a row that was deleted or is not saved yet, and the fill then marks it.
@@ -98,7 +103,7 @@ Nothing measures the load of the fill there, and apart from the fill's own check
 A full member who sees every project reads and writes a row without keys as before, so a paused fill hides nothing while every project is public.
 A step that writes the same number of rows in three passes over its table one after another does not stop the fill, but the log names it (`it may never end`): a person has to look at it.
 
-`duty` is the share of its own time that the job spends in batches, from 0.001 to 1 (default `0.25`): the job sleeps at least the batch's duration times (1/duty − 1), and never less than the batch's duration, so a `duty` above 0.5 has no further effect.
+`duty` is the share of its own time that the job spends in batches, from 0.001 to 1 (default `0.25`): the job sleeps at least the batch's duration times (1/duty − 1), and never less than a third of the batch's duration, so a `duty` above 0.75 has no further effect.
 `wal_bytes_per_second` is the write-ahead log (WAL) rate that the job paces to, above 0 (default `2097152`, 2 MiB).
 WAL is measured for the whole cluster, including other writers.
 The meaning vector fill has a duty and a rate of its own, and neither fill knows of the other.
@@ -106,20 +111,26 @@ So with both running at their defaults, they can spend up to half of the time in
 Where their batches overlap, each also counts the other's WAL and sleeps longer, so both take longer to finish.
 Run one at a time where the database has little room.
 A batch gives way to the migrations.
+The migration runner gets its lock only while the job sleeps between two batches, which is why the job always sleeps for that third.
 During the fill the migration runner's log can therefore say that another runner holds the migration lock, and its migration begins a few seconds later.
 
 Start the fill on an existing database only once every server that runs records each session's use, with no older server left, and the triggers of the graph's tables are installed.
 A server that records each use registers that in `server_process_session_recording`, so all of them do once this finds no row: `select instance, commit from server_processes p where not exists (select from server_process_session_recording r where r.instance = p.instance and r.session_recording = 1);`.
 The record of a session's use comes with the release that brings the fill, and the graph's triggers in a later one.
 A session that writes after the fill has read its entries, and before its use is recorded, would stay without a row, and `graph_tuples`, the last table, would stay without its keys.
+
+Do not start the fill between the release that [copies the priorities and the work records into the graph](#the-copy-of-the-priorities-and-the-work-records-into-the-graph) and the moment when `proved_at` of `graph_stores` in `table_copies` holds a time.
+The copied rows come with empty key columns.
+If the fill ran first, run its steps for `graph_nodes` and `graph_tuples` again afterwards.
+
 Begin a rollback with pausing the fill (`update key_fill_control set paused = true;`), before any older server starts.
 A server of the release before this one records no session's use, and one of a later release that has the fill too would go on with it by its own rules.
 
 To run the fill, as the tables' owner:
 
-1. Read `select paused from key_fill_control;` and `select count(started_at) from key_fills where table_name not in ('check_ins', 'embedding_issue_sources', 'search_coverage_issues');`: the fill has not begun while they say true and 0.
-   The query leaves out three steps that are recorded as started and ended although the fill did not run them.
-   The migration of `check_ins` records its own, and the worker records the other two when it drops their tables with the older search upkeep.
+1. Read `select paused from key_fill_control;` and `select count(started_at) from key_fills where done_at is distinct from started_at;`: the fill has not begun while they say true and 0.
+   The query leaves out each step that is recorded as started and ended at one moment, because the fill did not run it.
+   The migration of `check_ins` records its own, and the worker records `embedding_issue_sources` and `search_coverage_issues` when it drops their tables with the older search upkeep.
 
 2. If the meaning vector fill is running, pause it with `update meaning_vectors_fill set paused = true;`, which also holds back each partition's first index build.
 
@@ -154,62 +165,80 @@ Count all tables once the fill has ended, whatever you have counted before.
 Six numbers of each table have to be 0:
 
 - The rows that the fill leaves without complete keys.
+
 - The rows into which the fill would write other keys.
-- The rows that their writer does not explain. They stand in another project than that of whoever placed them (the writer's credential, the recipient or an agent), or belong to somebody else, or have a reader who is neither the writer nor the recipient, or claim a source that they have not. Nothing repairs such a row by itself, since it has its keys, so somebody has to correct it.
-- The rows in another project than the row that they were made from, or with another owner or reader: an event, a delivery, an older text or a document's update keeps the keys of its source as a copy. No statement of the server moves a source to another project, so a difference is wrong, also where somebody moved an item by hand.
-- The rows that lack a second project or owner of their source, such as the project of a quoted message. More people can read them than their source.
-- The rows that `envoy-dispatch key-fill begin-again` would repair: [an older server wrote them](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#key-fill) after the fill had ended.
 
-Of the rows that do not fit their source the count shows the ids of up to five in each table.
-Look first at why they differ, and correct the source where that is the wrong one.
-To give a copy the keys of its source again, run this as the tables' owner, here for an attempt to deliver a comment:
+- The rows that their writer does not explain.
+  They stand in another project than that of whoever placed them (the writer's credential, the recipient or an agent), or belong to somebody else, or have a reader who is neither the writer nor the recipient, or claim a source that they have not.
+  Nothing repairs such a row by itself, since it has its keys, so somebody has to correct it.
 
-```sql
-do $$ begin
-  perform set_config('lock_timeout', '2s', true);
-  alter table comment_deliveries disable trigger zz_row_security_stamp;
-  update comment_deliveries set project_key = '!', owner = null, parties = null,
-    copied_project_keys = null, copied_owner_required = null, copied_parties = null
-  where comment_id = '…' and target = '…' and attempt = 1;
-  set constraints all immediate;
-  alter table comment_deliveries enable trigger zz_row_security_stamp;
-  update comment_deliveries set project_key = project_key
-  where comment_id = '…' and target = '…' and attempt = 1;
-end $$;
-```
+- The rows in another project than the row that they were made from, or with another owner or reader: an event, a delivery, an older text or a document's update keeps the keys of its source as a copy.
+  No statement of the server moves a source to another project, except that a file in an agent's conversation follows its newest version, so a difference is wrong, also where somebody moved an item by hand.
+  An issue has to stand in the project that its key begins with.
 
-The trigger keeps the keys that a row has, so the first update takes them away: `!` is the project that nobody reads.
-The second one then has the trigger read the source anew.
-Run the block whole and never its lines one by one.
-It holds a lock on the table until its end, so every other save waits for it and then stores its keys, and nobody else ever writes while the trigger is off.
-A line of its own would switch the trigger off for everybody.
-Correct a few rows at a time, because the saves wait that long.
-The same works in each table that keeps a copy, with the columns of these that it has.
-The project of `events` is called `subject_project`.
+- The rows that lack a second project or owner of their source, such as the project of a quoted message.
+  More people can read them than their source.
+
+- The rows that `envoy-dispatch key-fill begin-again` would repair: [an older server wrote them](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#key-fill) after the fill had ended, or an agent answered a question on a definition and got its project only later.
+  For such answers the printed statement is enough, and `begin-again` is not needed.
+
+The count shows a condition that finds each of up to five wrong rows in a table: the ids of its key, or the row's place (`ctid`) where the key holds words.
+Below them it prints a statement that gives these rows the keys of their sources again.
+
+To put such rows right:
+
+1. Look at why they differ, and correct the source where that is the wrong one.
+
+2. Run the printed statement as the tables' owner.
+   It is one `do` block for all tables but those of an issue, where it is an `update`.
+   Run it whole and never its parts one by one: it switches the trigger that keeps the stored keys off and on again, and its lock keeps every other save waiting until it has ended.
+   A part of its own would switch the trigger off for everybody.
+
+3. Count again, because the count shows no more than five rows of each table, and a copy can only be right once its source is.
+
+A table without a printed statement says by itself which project its rows belong to, so nothing in the database can tell what is right there.
 
 Three numbers do not change how the count ends:
 
 - The rows that stand in no project and whose writer nobody knows, such as the title of a session without its entry in `events`.
   Expect 0 there, or a few old rows.
   If there are more, something writes rows without naming their writer: find out what, before the first private project.
+
 - The rows that fewer people can read than their source, because they have a second project too many or lack a reader that the source got later.
+  In three tables this is how it should be, so expect many there: a run keeps each project that it was told of (`going_runs`), and a failed delivery also carries the project of the agent that wrote its reason (`comment_deliveries` and `message_deliveries`).
+
 - The rows made from an older version of a file in an agent's conversation.
   Such a file takes the project of whoever wrote its newest version, and what was made from an older one stays where the file was then.
+  In `doc_checkpoints` each older version explains a row, because nothing there says when the row was written.
 
 The last lines say how the count ended, and `N of M tables read` has to name the same number twice:
 
 | Exit code | Meaning |
 | --- | --- |
-| 0 | No key is wrong. |
-| 1 | A key is wrong, a row is not complete, or the count is not: a table could not be read, it had less than half of the rows that PostgreSQL expects, or the program does not judge one that has a column for a key yet. The count names it. |
-| 4 | Something is in the way that can pass by itself: a server of another build, a migration, a lock, a pause, or a step of the fill that is left. |
-| 5 | No key is wrong now, but a server of this release can store a wrong one right after the count, so it allows nothing. Count again once every server runs a release whose requests carry their viewer (`requestsCarryTheirViewer`). |
+| 0 | No key is wrong. This is one of the conditions for `envoy-dispatch row-security on`, which `envoy-dispatch row-security status` lists for a person to check. |
+| 1 | A key is wrong, a row is not complete, or the count is not: a table could not be read, it had less than half of the rows that PostgreSQL expects (asked only where that is 1,000 or more), or the program does not judge one that has a column for a key yet. The count names it. |
+| 4 | Something is in the way: a server of another build, a migration, a lock, a step of the fill that is left, or a pause. |
+
+What to do next:
+
+- **After 1 with wrong rows:** put them right as above.
+  If the count says that an older server wrote behind the fill, run `envoy-dispatch key-fill begin-again`, wait until its steps have their `done_at` again, and count again.
+  One of those steps reads all of `events`: half an hour to an hour at a `duty` of 0.25, by an estimate from a small copy.
+
+- **After 1 with unfinished rows:** the fill has passed them over, or a server wrote them without keys.
+  The printed statement has the trigger place each one.
+  If a row stays unfinished, nothing in the database says where it belongs: find its writer before you go on.
+
+- **After 4:** count again once the named thing has gone.
+  A pause does not pass by itself: set `paused = false` in `key_fill_control` first.
 
 Every count ends with 1 until a release judges the last tables, the graph's among them.
+The key fill leaves `search_items` out, so the count names its rows as unfinished until a release takes the key columns of that table away, and such a line is no fault.
 A table that the database no longer has is passed over, and a line says so.
 A table whose keys come from one that is gone ends the count with 1, because nobody can judge its rows.
 
 A 0 means that each row was right when the count read it; a row that a server writes meanwhile can escape it.
+The count looks for other servers and for a pause between its pages, so it misses a server of another build that starts and ends between two looks, and a pause that is set and lifted again while it counts.
 A server of another build that comes up meanwhile ends the count: it waits until that server is gone and counts every table again, three counts in all.
 On a large database one count takes long: one to two hours by an estimate for 7.4 million events, and four times as long with `--duty 0.25`.
 41 minutes of that are the reading of the largest tables, from pages that were measured on a primary in December 2026.
@@ -217,9 +246,17 @@ Some 20 to 30 more are the questions about `events` and `document_block_texts`, 
 
 The count cannot find:
 
-- A source that is missing from the server's list of sources, because it takes the expected keys from that list. For that, only the server's checks at each read are left, and the pass over every table before the first limited member.
-- A row in its recipient's project although its writer's agent already had one, where the writer named a project that did not exist, or a conversation that it may not see or that Dispatch did not know. `agent_sessions` does not say since when an agent has its project.
+- A source that is missing from the server's list of sources, because it takes the expected keys from that list.
+  For that, only the server's checks at each read are left, and the pass over every table before the first limited member.
+
+- A row in its recipient's project although its writer's agent already had one, where the writer named a project that did not exist, or a conversation that it may not see or that Dispatch did not know.
+  `agent_sessions` does not say since when an agent has its project.
+
 - A use of a session that the server could not record, unless an entry in `events` names its project.
+
+- A row of `request_keys` that names no item, or whose item is gone, and a row of `request_key_steps` whose issue is gone, in a wrong project.
+  No request reads these tables.
+
 - A wrong project in the row that the room of a removed document leaves (`doc_room_state`), because the document that says the right one is gone.
 
 ### Backfilling the node and tuple store
@@ -371,11 +408,42 @@ It prints `versions-repack-check: ok` and exits 0 when every version reads the s
 The text the pass removes from `artifact_versions` frees space in the table's TOAST relation.
 Postgres reuses that space for the rows written after it, so new versions fill it before the table's files grow again; only a rewrite of the table, such as `VACUUM FULL`, which locks it for its whole run, returns that space to the disk.
 
+### The copy of the priorities and the work records into the graph
+
+The priorities, and the steps, plans, milestones and attestations of the issues, have tables of their own: `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples`.
+Dispatch reads and writes them there, and keeps a copy of every row in `graph_nodes` and `graph_tuples`, where a later release reads them.
+Triggers named `graph_store_copy` copy each new write in its own transaction, whichever build makes it.
+The job `graph copy` (`graphstore.CopyStores`) of each process with the `worker` role copies the rows from before the triggers.
+
+A node keeps its kind and id.
+A fact keeps its number with a distance added: 1,000,000,000,000 for the facts of a priority and 1,500,000,000,000 for those of a work record.
+The facts of the graph itself go on from 2,000,000,000,000.
+
+The job works in steps of one short transaction each, and waits while a write waits for a lock that it needs.
+A step that keeps the lock of an issue or a priority for 2 seconds is stopped, and the job goes on there with half as many rows at once until that issue or priority is done.
+Its row of `table_copies`, `graph_stores`, holds its place, so the next step can come from any process.
+It copies the rows by priority and by issue, then the rows that no issue leads to, and compares every row of both sides.
+Then it has Postgres read the statistics of both tables of the graph again if it copied a row, and waits for the end of each transaction that was open before its last step.
+After that it sets `proved_at` and ends.
+Where an old name is a view, as after the release that moves the reads, the job writes nothing and ends.
+
+- `select place, counts, copied_at, compared_at, proved_at from table_copies where copy = 'graph_stores'` shows where it stands.
+  `counts` holds the nodes and facts that the job copied, and the differences of its last comparison.
+
+- `select kind, id, detail from table_copy_open where copy = 'graph_stores'` lists the rows that differ, with the names of their columns, at most 100 for each part that it compares.
+  Dispatch then logs the error `dispatch: the graph differs from the old stores`, sets no `proved_at`, and an hour later copies what is missing and compares again.
+  A row that differs stays as it is until a person or a later build repairs it.
+
+- `dispatch: the copy into the graph goes on` is logged at each part of the work, and `dispatch: a step of the copy into the graph failed` for a step that an error ended, which the job takes again after a minute.
+
+`DISPATCH_TABLE_COPIES=off` starts no such job, and a process with the `worker` role logs `dispatch: table copy deferred`.
+The triggers go on.
+`DISPATCH_TEST_TABLE_COPY_INTERVAL`, a positive Go duration that only [`dispatchd-test`](/legion/dispatch/server/dispatchd-test/) takes, replaces each wait of the job.
+
 ### The search words of document versions
 
-A save stores a document version with its search words, which it makes from the version's text (`document_version_words`).
-A version can also stand without them, with `search` null in `artifact_versions` and, where it is the document's newest, in `document_search` too.
-No release stores one that way yet.
+A save stores a document version without its search words, with `search` null in `artifact_versions` and in `document_search`, because most of the time of storing a large version goes into them.
+A background step makes them from the version's text right after the save (`document_version_words`).
 A search at a past time makes the words of such a version from its text, once it knows that its reader may see the document, and answers as it would with the stored words.
 A search of the present is not affected, because its words stand in `search_items`.
 
@@ -388,7 +456,11 @@ The version pass leaves a document alone while an older version of it waits for 
 A version whose words cannot be made is logged with its number and its document (`dispatch: make the search words of a document version`).
 The builder leaves it out and tries it again after one second, then after longer waits up to one minute, while the other versions go on.
 
-`document_version_words_may_wait()` says whether one more save may leave its words out: less than 3 MB of text waits, and no version waits longer than 5 seconds.
-While it says no, a builder logs once a minute `dispatch: too many document versions wait for their search words, so each save makes its own until they are made`, with the number of versions, their bytes and the time of the oldest.
+A save leaves the words out only while `document_version_words_may_wait()` says so: fewer than 200 versions with less than 3 MB of text wait, and none of them waits longer than 5 seconds.
+So where the step is stopped or too slow, saves get slower, and a search at a past time still has little text to make words from.
+The check reads what waits before the save, and a version holds at most 1 MiB of text.
+So one save can bring the waiting text to 4 MB, and of several saves at the same moment each can add its version.
+A save that makes the words of its version itself logs `dispatch: a save made the search words of its version itself, because too many document versions wait for theirs`, with the document, the version and its bytes.
+While saves do so, a builder logs once a minute `dispatch: too many document versions wait for their search words, so each save makes its own until they are made`, with the number of versions, their bytes and the time of the oldest.
 
 To read what waits: `select count(*), sum(octet_length(markdown)), min(created_at) from artifact_versions where search is null and mime is null`.
