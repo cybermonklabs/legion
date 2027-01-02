@@ -121,7 +121,7 @@ var writtenAgainBy = map[string]string{
 	"20270101180434_search_records_policies.up.sql":         "the first forms give an agent the searches of its person without a project filter while a project is private, which the server's rule lists only at the person's own sign-in then, and no row keeps what a policy answered",
 	"20270101235057_search_records_policies.up.sql":         "the first forms hide from a restricted reader its own search without a project filter, whose opened hit the server's rule records, and no row keeps what a policy answered",
 	"20270101185000_event_delivery_state_only.up.sql":       "the release before runs with the first forms, which also read and write the old columns of events, and the later ones leave those columns out",
-	"20270102011541_kept_delivery_forwards_passes.up.sql":   "the forms before it pass a post's keys on to no row of kept_delivery_forwards, and such a row takes them at its own write and from the key fill",
+	"20270102022901_kept_delivery_forwards_passes.up.sql":   "the forms before it pass a post's keys on to no row of kept_delivery_forwards, and such a row takes them at its own write and from the key fill",
 }
 
 // writtenForDirectPosts adds what the files of the direct posts write again, by the reason that they share.
