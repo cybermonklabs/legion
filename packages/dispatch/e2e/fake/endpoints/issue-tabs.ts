@@ -172,27 +172,23 @@ export function issueTabReads(
     return spec;
   }
 
-  const text: Endpoint = getEndpoint("/api/v1/artifacts/{id}/text", (world, ask) => {
-    const { artifact, latest, text: markdown } = document(world, named(text, ask).id);
-    return {
-      asks: [],
-      markdown,
-      token: `${artifact.id}:${latest.number}`,
-      unsettled: false,
-      version: latest.number,
-    };
-  });
-
-  const blocks: Endpoint = getEndpoint(
+  const part: Endpoint = getEndpoint(
     "/api/v2/artifacts/{id}",
     (world, ask) => {
-      if (ask.query.getAll("include").join(",") !== "blocks") {
-        throw new UnmodelledQuery("expected include=blocks");
+      const include = ask.query.getAll("include").join(",");
+      if (include !== "blocks" && include !== "text") {
+        throw new UnmodelledQuery("expected include=blocks or include=text");
       }
-      const spec = document(world, named(blocks, ask).id);
-      const { artifact, latest } = spec;
+      const { artifact, blocks, latest, text } = document(world, named(part, ask).id);
       return {
-        blocks: [...spec.blocks],
+        ...(include === "blocks"
+          ? { blocks: [...blocks] }
+          : {
+              asks: [],
+              markdown: text,
+              token: `${artifact.id}:${latest.number}`,
+              version: latest.number,
+            }),
         created_at: artifact.created_at,
         created_by: artifact.created_by,
         id: artifact.id,
@@ -207,7 +203,7 @@ export function issueTabReads(
         ref_key: artifact.ref_key,
         session_id: artifact.session_id,
         slug: artifact.slug,
-        unsettled: null,
+        unsettled: include === "text" ? false : null,
         version_count: artifact.version_count,
       };
     },
@@ -401,8 +397,7 @@ export function issueTabReads(
   };
 
   return [
-    text,
-    blocks,
+    part,
     references,
     readMark,
     markRead,

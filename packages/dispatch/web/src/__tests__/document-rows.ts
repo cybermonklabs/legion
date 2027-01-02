@@ -60,6 +60,14 @@ export function documentReadHandler(
   });
 }
 
+export function documentTextHandler(
+  answer: (request: Request) => Response | Promise<Response>
+): RequestHandler {
+  return http.get("/api/v2/artifacts/:id", ({ request }) =>
+    new URL(request.url).search === "?include=text" ? answer(request) : undefined
+  );
+}
+
 export function pictureDocument(slug: string): IssueReferenceSummaryDocument {
   return {
     id: `artifact-${slug}`,

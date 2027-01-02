@@ -1241,7 +1241,7 @@ test("the Inbox line shows while a document's kept rows wait, and not for anothe
   await save(removed, alice, [" gone"]);
   const getArtifactText = spyOn(api, "getArtifactText").mockImplementation(async (id: string) => {
     if (id === removed) {
-      throw new ApiError(404, { code: "ARTIFACT_TEXT_NOT_FOUND", error: "removed" });
+      throw new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "removed" });
     }
     return live(0);
   });
@@ -1345,7 +1345,7 @@ test.each([
     const artifactId = documentId();
     await save(artifactId, alice, [" gone"]);
     const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
-      new ApiError(404, { code: "ARTIFACT_TEXT_NOT_FOUND", error: "removed" })
+      new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "removed" })
     );
     const listing = spyOn(pendingStore, read).mockRejectedValueOnce(
       new Error("this test refuses the list")
