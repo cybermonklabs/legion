@@ -6,7 +6,7 @@ It judges what the store refused, what happened to the pod or to the call and wh
 Call it as `scripts/e2e/agent-restart.sh --program NAME --case save-failure|frozen-pod|hung-call|daemon-restart --spec-file FILE --run-dir DIR`, with the settings of [`staging-run.ts`](staging-run.md), which makes and cleans up the issue.
 For `save-failure`, `FILE` asks for work that keeps the implementer busy for at least 15 minutes.
 In the other cases, each run has its own `FILE`, `scripts/e2e/agent-restart-texts/RUN.md`, or `RUN-omp.md` for Oh My Pi, and the script takes it when `--spec-file` is missing.
-`cannot-start` and `no-controller` take the text of `paused`.
+`cannot-start`, `no-controller`, `worker-fails`, `architect-fails` and `child-architect-fails` take the text of `paused`.
 
 In the case `save-failure`, the store that keeps the agent's conversation outside its pod refuses each write while the agent works.
 It does so for 30 seconds, and nobody may be told of that.
@@ -14,7 +14,7 @@ It then does so for 3 minutes.
 Within 2 minutes after the first refusal, the architect of the issue must get one notice that names the agent and gives the word of the store.
 No second notice may come, and nobody else may be told.
 
-The case `frozen-pod` has five runs, each with an issue of its own, and `--run RUN` does one of them alone.
+The case `frozen-pod` has eight runs, each with an issue of its own, and `--run RUN` does one of them alone.
 In `paused`, `tool-call` and `no-daemon` the pod must have a readiness probe that asks every 10 seconds and gives up after 30 failures, and nobody may be told.
 A message to a role or to a session counts as telling somebody, and an event of the daemon about an agent does not.
 
@@ -33,12 +33,15 @@ The call of 15 minutes is a `Read` of a named pipe, because `Bash` of Claude Cod
 Where `tool_call_limit_seconds` is below 960, the daemon cancels such a call, so `tool-call` exits 3.
 
 In `cannot-start` and `no-controller` the new pod of the issue freezes again each time, as [`lib/agent-restart-stop.sh`](lib/agent-restart-stop.md) says.
+In `worker-fails`, `architect-fails` and `child-architect-fails` the program of one agent ends at each start, while the launcher of its pod answers, as [`lib/agent-restart-bar.sh`](lib/agent-restart-bar.md) says.
 
 The script looks at the pod about every 5 seconds until the end of its watch, and in `no-daemon` also at the pods of the daemon.
-It says UNKNOWN when it saw nothing for more than a minute, in `cannot-start` and `no-controller` until the order of the controller, or when no message about the issue came through the door of Envoy.
-It also says so when a message has no answer of Envoy yet, in `cannot-start` and `no-controller` one to the controller, and in `no-daemon` when somebody else started the daemon.
+It says UNKNOWN when no message about the issue came through the door of Envoy.
+It also says so when it saw nothing for more than a minute, in `cannot-start` and `no-controller` until the order of the controller; the three runs of one agent do not need this, because a replaced pod still shows later.
+It also says so when a message that it judges has no answer of Envoy yet, and in `no-daemon` when somebody else started the daemon.
 It also says UNKNOWN, as does the case `hung-call`, where the project has `role_service: true`: there the daemon sends its notices over NATS, past that door.
-The case does not show the other groups of the check `c-frozen-pod`: a sandbox that is frozen from outside, a launcher that never releases its lock, an old pod that does not go away, a pod that Kubernetes cannot create, an agent that cannot start in a pod that answers, a node that does not report, and a suspended pod.
+The case does not show the other groups of the check `c-frozen-pod`: a sandbox that is frozen from outside, a launcher that never releases its lock, an old pod that does not go away, a pod that Kubernetes cannot create, a node that does not report, and a suspended pod.
+[`agent-suspend-setting.ts`](agent-suspend-setting.md) prints whether the daemon of a project can suspend a pod; where none can, the check needs no run with a suspended pod.
 
 The case `hung-call` has one run for each call that never ends and one for each call that only takes long.
 Each run has an issue of its own, and `--run RUN` does that run alone; the head of the script lists them.
