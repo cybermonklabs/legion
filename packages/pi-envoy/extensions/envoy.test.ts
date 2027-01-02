@@ -25394,9 +25394,9 @@ describe("envoy OMP extension", () => {
       },
       post: (copy: number): string => {
         const inbox = `_INBOX.topic-readers.${copy}`;
-        const relay = natsState.controls.get(topic);
-        if (relay === undefined) throw new Error("the topic was not registered");
-        relay.push(
+        const mailbox = natsState.mailbox("ses_parent");
+        if (mailbox === undefined) throw new Error("the parent has no mailbox");
+        mailbox.push(
           topic,
           JSON.stringify({
             event_id: "evt-saving",
@@ -25430,7 +25430,7 @@ describe("envoy OMP extension", () => {
       const saved = Promise.withResolvers<void>();
       const readers = await topicReaders(also);
       const answered = (inbox: string) =>
-        until("the relay to be answered", () => readers.answers(inbox)[0]);
+        until("the post to be answered", () => readers.answers(inbox)[0]);
       try {
         const saving = await readers.subagent("Saving", () => saved.promise);
         const others =

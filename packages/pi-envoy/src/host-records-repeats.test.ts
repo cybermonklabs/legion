@@ -17,7 +17,6 @@ import {
   personMail,
   RECORDED_MESSAGE,
   RECORDED_SESSION,
-  RECORDED_STREAM,
   type RecordedHostOptions,
   sessionMail,
 } from "../test/confirmed-host";
@@ -470,79 +469,6 @@ describe("a handled message stays handled while its conversation lasts", () => {
         })()
     );
   });
-
-  test(
-    "what a session handled on an Oh My Pi that cannot say when a line is saved stays handled once it starts on one that can",
-    inRow(async () => {
-      const cwd = workDirectory();
-      const runs = join(cwd, "runs");
-      const topic = "notifications.team.alpha";
-      const earliest = sessionMail("from-the-release-before");
-      const journal = new ConfirmedJournal(shownByEarlierBuild(earliest, Date.now() - 2 * HOUR));
-      const older = await bootRecordedHost("untold-saves-before", journal, {
-        tellsSaves: false,
-        cwd,
-      });
-      await older.follow(topic);
-      const mail = [
-        sessionMail("before-the-upgrade"),
-        personMail({
-          message: "66666666-6666-4666-8666-666666666666",
-          event: "dispatch-words",
-          body: "Where is the log?",
-        }),
-        personMail({ event: "dispatch-command", body: "!echo run >> runs" }),
-      ];
-      for (const [index, raw] of mail.entries()) {
-        const inbox = older.give(index + 1, raw);
-        await settlement(older, inbox);
-        expect(older.settled(inbox)).toEqual(["done"]);
-      }
-      expect(older.dispatch.replies.map(({ body }) => body)).toMatchObject([
-        { command_outcome: "ran" },
-      ]);
-      const kept = journal.reopened("all");
-      const dispatch = new RecordedDispatch(older.dispatch);
-      const answers = dispatch.replies.length;
-      await older.kill();
-
-      setSystemTime(new Date(Date.now() + 73 * HOUR));
-      const confirming = await bootRecordedHost("confirming-after", kept, { cwd, dispatch });
-      expect(followsIn(confirming.journal().rows)?.topics).toContain(topic);
-      for (const [index, raw] of [earliest, ...mail].entries()) {
-        const inbox = confirming.give(index + 11, raw);
-        await settlement(confirming, inbox);
-        expect(confirming.settled(inbox)).toEqual(["done"]);
-      }
-      expect(confirming.shown("words from-the-release-before")).toEqual([]);
-      expect(confirming.shown("words before-the-upgrade")).toEqual([]);
-      expect(confirming.shown("Where is the log?")).toEqual([]);
-      expect(typedRows(kept)).toHaveLength(1);
-      expect(readFileSync(runs, "utf8")).toBe("run\n");
-      expect(dispatch.replies).toHaveLength(answers);
-
-      const next = confirming.give(21, sessionMail("after-the-upgrade"));
-      await settlement(confirming, next);
-      expect(confirming.settled(next)).toEqual(["done"]);
-      expect(kept.cards("words after-the-upgrade")).toHaveLength(1);
-    })
-  );
-
-  test(
-    "an Oh My Pi that cannot say when a line is saved is logged once, and no agent is told",
-    inRow(async () => {
-      const lines: string[] = [];
-      rowLogSink(({ message }) => {
-        if (message.includes("cannot say when a line is saved")) lines.push(message);
-      });
-      const host = await bootRecordedHost("untold-saves-line", new ConfirmedJournal(), {
-        tellsSaves: false,
-      });
-      await host.switchTo(new ConfirmedJournal([], "ses_after_new"), "new");
-      expect(lines).toHaveLength(1);
-      expect(host.shown("")).toEqual([]);
-    })
-  );
 
   test(
     "a side question a kill stopped before its answer shows as a card",

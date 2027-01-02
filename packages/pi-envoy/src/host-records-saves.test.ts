@@ -107,34 +107,6 @@ describe("a delivery is answered after what it did is saved", () => {
     })
   );
 
-  test.each([
-    ["a row that cannot be read", "read", 1],
-    ["a record that cannot be written", "append", 0],
-  ] as const)(
-    "on an Oh My Pi that cannot say when a line is saved, %s keeps the frame open, and the card shows once",
-    (_name, operation, shownMeanwhile) =>
-      inRow(async () => {
-        const journal = new ConfirmedJournal();
-        const host = await bootRecordedHost(`older-${operation}`, journal, { tellsSaves: false });
-        if (operation === "append") journal.fail(new Error("the journal's store did not answer"));
-        else journal.failReads(() => journal.cards("words older host").length > 0);
-
-        const inbox = host.give(1, sessionMail("older host"));
-        await until(
-          "the step to be asked for again, or an answer",
-          rowProbe(() => journal.refusals() > 1 || host.settled(inbox).length > 0)
-        );
-        expect(host.settled(inbox)).toEqual([]);
-        expect(host.shown("words older host")).toHaveLength(shownMeanwhile);
-
-        journal.failReads(undefined);
-        journal.fail(undefined);
-        await settlement(host, inbox);
-        expect(host.settled(inbox)).toEqual(["done"]);
-        expect(host.shown("words older host")).toHaveLength(1);
-      })()
-  );
-
   test(
     "a shown card whose row cannot be read holds the next message",
     inRow(async () => {

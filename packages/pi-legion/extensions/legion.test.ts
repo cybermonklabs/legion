@@ -1,3 +1,4 @@
+import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import "../../cipher-client/test/no-outside-services-preload";
 import {
   afterAll,
@@ -150,6 +151,7 @@ const FOLLOW = "envoy follow";
 const UNFOLLOW = "envoy unfollow";
 
 let rowEnvoy = new StandInEnvoy();
+let rowEntries: readonly AppendedEntry[] = [];
 let roles = new RoleStore();
 let envoyLog: DaemonRequest[] = [];
 
@@ -177,6 +179,7 @@ function startRowEnvoy(): void {
   roles = new RoleStore();
   roles.before = (ask) => logClaim(ask);
   rowEnvoy = new StandInEnvoy();
+  rowEntries = [];
   rowEnvoy.storesLists = true;
   rowEnvoy.roles = roles;
   rowEnvoy.onChange = (session, changes) => {
@@ -460,6 +463,7 @@ async function createPi(
   const sentUserMessages: string[] = [];
   const sentUserMessageOptions: unknown[] = [];
   const entries: AppendedEntry[] = [];
+  rowEntries = entries;
   const models: HostModels = { set: [], current: "anthropic/claude-opus-5-5", failures: [] };
   const title: HostTitle = { set: [] };
   const activeTools = ["read", "task", "wait"];
@@ -502,7 +506,12 @@ async function createPi(
       sentUserMessageOptions.push(sendOptions);
       return options.sendUserMessage?.() ?? Promise.resolve();
     },
-    sendUserInput: async () => ({ handled: "prompt" }),
+    sendUserInput: async (content, sendOptions) => {
+      sentUserMessages.push(content);
+      sentUserMessageOptions.push(sendOptions);
+      await options.sendUserMessage?.();
+      return { handled: "prompt" };
+    },
     appendEntry: (customType, data) => {
       entries.push({ type: "custom", customType, data });
     },
@@ -585,7 +594,7 @@ function controllerPane(ticks: (() => void)[]): {
         getSessionFile: () => liveSessionFile,
         ensureOnDisk: async () => undefined,
         flushSyncThenConfirm: async () => undefined,
-        getEntries: () => [],
+        getEntries: () => [...rowEntries],
       },
       setInterval: (callback) => ticks.push(callback),
     },
@@ -612,7 +621,7 @@ function sessionContext(
       getSessionFile: () => sessionFile,
       ensureOnDisk,
       flushSyncThenConfirm: async () => undefined,
-      getEntries: () => [],
+      getEntries: () => [...rowEntries],
       ...(title === undefined ? {} : hostTitleReader(title)),
     },
     setInterval: () => undefined,
@@ -5860,7 +5869,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(await followedTopics(controller, context)).toContain(topic);
     expect(listedTopics("ses_controller_start")).toContain(topic);
     expect(controller.sentUserMessages).toEqual([message]);
-    expect(controller.sentUserMessageOptions).toEqual([undefined]);
+    expect(controller.sentUserMessageOptions).toEqual([{ tag: CONTROLLER_START_TAG }]);
     expect(envoyPluginInterface().startupTurn).toEqual({
       session: "ses_controller_start",
       sentAt,
@@ -6389,7 +6398,9 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(controller.sentUserMessages).toEqual([
       "Legion controller start: read your open records and the live state",
     ]);
-    expect(controller.sentUserMessageOptions).toEqual([{ deliverAs: "followUp" }]);
+    expect(controller.sentUserMessageOptions).toEqual([
+      { tag: CONTROLLER_START_TAG, deliverAs: "followUp" },
+    ]);
     expect(envoyPluginInterface().startupTurn).toBeUndefined();
   });
 

@@ -126,6 +126,11 @@ describe("envoy OMP extension", () => {
         answer.resolve();
         expect(await settled("the saved report to replay", replayed.promise)).toEqual([]);
         expect(store.find(identity, "report input")?.settled).toBe(1);
+        await settle();
+        for (const { options: _, ...card } of fixture.deliveries) {
+          const message = { role: "custom", ...card };
+          await fixture.handlers.get("message_end")?.({ message }, context);
+        }
         host.runTimeouts();
         await settle();
         expect(host.live()).toEqual([]);

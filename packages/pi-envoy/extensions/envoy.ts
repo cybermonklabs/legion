@@ -76,11 +76,11 @@ import {
   writeSessionTitle,
 } from "@legion/envoy-client/dispatch-session-state";
 import { askNudgeSetting, type SessionSwitchSetting } from "@legion/envoy-client/envoy-config";
+import { envoyNoticeText } from "@legion/envoy-client/envoy-notice";
 import {
   DEFAULT_TMUX_PLACE_CACHE_MS,
   MIN_PASS_DEADLINE_MS,
 } from "@legion/envoy-client/envoy-settings";
-import { envoyNoticeText } from "@legion/envoy-client/envoy-notice";
 import { LoggableError, messageFor, natsFailureReason } from "@legion/envoy-client/errors";
 import {
   type DispatchAnswerEnd,
@@ -173,8 +173,8 @@ import {
 import {
   type RegistrationLane,
   type RegistrationSend,
-  RegistrationStoppingError,
   RegistrationSessionChangedError,
+  RegistrationStoppingError,
   type RegistrationVisit,
   registrationLane,
 } from "@legion/envoy-client/registration-lane";
@@ -233,7 +233,7 @@ import {
   taskSubagentParts,
   withoutCredentialOncePerSession,
 } from "@legion/envoy-client/transport";
-import { type UserTurnRefusal } from "@legion/pi-shared/accept-user-turn";
+import type { UserTurnRefusal } from "@legion/pi-shared/accept-user-turn";
 import {
   AgentStreamPublisher,
   type AgentStreamSettingsState,
@@ -367,7 +367,7 @@ import {
   startupTurnCap,
 } from "../src/card-wake";
 import { controllerInbound } from "../src/controller-inbound";
-import { type CommandAddress } from "../src/dispatch-command-receipts";
+import type { CommandAddress } from "../src/dispatch-command-receipts";
 import { withDispatchFirst } from "../src/dispatch-first";
 import { sessionDispatchClient } from "../src/dispatch-session";
 import {
@@ -3460,7 +3460,7 @@ function installDelivery(
       sessionId: session,
       dispatch: async (timeoutMs) => relayDispatch(owner(), timeoutMs),
       isCommand: (body) => commandKind(body) !== undefined,
-      tell: (delivery, error) => postDispatchReply(delivery, { error }, session),
+      tell: (delivery, error, key) => postDispatchReply(delivery, { error, key }, session),
       save: (identity, outcome) => records.complete(identity, outcome),
       failed: (messageID, error) => {
         if (!relayOpen(owner())) return;

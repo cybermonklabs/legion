@@ -635,6 +635,11 @@ export async function bootRecordedHost(
     listedTopics: (): readonly string[] => [...native.library.followed()],
     queued: (tag: string) => queued.some((input) => input.tag === tag),
     queuedCards: () => queued.filter(({ kind }) => kind === "card").length,
+    queuedCardTag: (): string => {
+      const tag = queued.find(({ kind }) => kind === "card")?.tag;
+      if (tag === undefined) throw new Error("the host queued no card");
+      return tag;
+    },
     replies: published,
     settled: (inbox: string) =>
       published(inbox).filter((reply) => reply === "done" || reply === "nak"),

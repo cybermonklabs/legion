@@ -244,11 +244,7 @@ const acceptOptions = (frame: typeof rendered) => ({
   checkRecipient: () => undefined,
 });
 
-async function accepting(
-  accept: () => unknown,
-  shown: ShownDelivery,
-  frame = rendered
-) {
+async function accepting(accept: () => unknown, shown: ShownDelivery, frame = rendered) {
   const read = frame === rendered ? thread : postThread;
   const { asked, dispatch } = service(() => read(shown), accept);
   const refusals: UserTurnRefusal["reason"][] = [];
@@ -474,7 +470,7 @@ const notKnown: StopOutcome = {
   },
 };
 
-type Tell = (delivery: DispatchDelivery) => Promise<void>;
+type Tell = (delivery: DispatchDelivery, key: string) => Promise<void>;
 
 function startStops(
   view: () => Promise<RecordView>,
@@ -489,9 +485,9 @@ function startStops(
     sessionId: SESSION,
     dispatch,
     isCommand: (body) => body.startsWith("/"),
-    tell: async (delivery, notice) => {
+    tell: async (delivery, notice, key) => {
       notices.push(notice);
-      await tell?.(delivery);
+      await tell?.(delivery, key);
     },
     save: async (_identity, outcome) => {
       saved.push(outcome.kind);
@@ -652,17 +648,23 @@ test("one that Dispatch does not answer for is asked for again, and one it refus
   await run.settle();
   expect(run.notices).toEqual([STOP_NOT_SAVED]);
 
+  let isDeleted = false;
   const deleted = start(
     completions({ outcome: withdrawn }),
-    () => thread({}),
+    () => {
+      if (isDeleted) throw new DispatchServiceError("MESSAGE_NOT_FOUND", 404, "message not found");
+      return thread({});
+    },
     async () => {
+      isDeleted = true;
       throw new DispatchServiceError("MESSAGE_DELETED", 409, "the message is deleted");
     }
   );
-  await deleted.settle();
-  await deleted.settle();
+  for (let pass = 0; pass < 3; pass += 1) await deleted.settle();
+  expect(deleted.asked).toHaveLength(2);
   expect(deleted.notices).toHaveLength(1);
   expect(deleted.saved).toEqual([]);
+  expect(deleted.settle.untold()).toBe(false);
 
   const unreadable = start(completions({ outcome: withdrawn }), () => {
     throw new DispatchServiceError("MESSAGE_NOT_FOUND", 404, "message not found");
@@ -672,6 +674,56 @@ test("one that Dispatch does not answer for is asked for again, and one it refus
   expect(unreadable.asked).toHaveLength(1);
   expect(unreadable.notices).toEqual([]);
   expect(unreadable.saved).toEqual([]);
+});
+
+test.each([
+  { ends: "lost", error: () => new Error("fetch failed"), keys: 1 },
+  {
+    ends: "a refusal for good",
+    error: () => new DispatchServiceError("FORBIDDEN", 403, "not now"),
+    keys: 2,
+  },
+])(
+  "a notice whose answer is $ends stays untold, goes again at the next pass under $keys key(s), and then ends",
+  async ({ error, keys }) => {
+    const sent: string[] = [];
+    const run = start(
+      completions({ outcome: notKnown }),
+      () => thread({}),
+      async (_delivery, key) => {
+        sent.push(key);
+        if (sent.length === 1) throw error();
+      }
+    );
+    await run.settle();
+    expect(sent).toHaveLength(1);
+    expect(run.settle.untold()).toBe(true);
+    await run.settle();
+    await run.settle();
+    expect(run.notices).toEqual([OMP_STOP_NOT_KNOWN, OMP_STOP_NOT_KNOWN]);
+    expect(new Set(sent).size).toBe(keys);
+    expect(run.settle.untold()).toBe(false);
+  }
+);
+
+test("a notice keeps its key in the next process, and another attempt or text has another key", async () => {
+  const keyOf = async (outcome: StopOutcome, number = 1): Promise<string | undefined> => {
+    let sent: string | undefined;
+    const run = start(
+      completions({ outcome, post: { attempt: number } }),
+      () => thread({}, "Ship it?", number === 1 ? [] : [{}]),
+      async (_delivery, key) => {
+        sent = key;
+      }
+    );
+    await run.settle();
+    return sent;
+  };
+  const first = await keyOf(notKnown);
+  expect(first).toBeString();
+  expect(await keyOf(notKnown)).toBe(first);
+  expect(await keyOf(withdrawn)).not.toBe(first);
+  expect(await keyOf(notKnown, 2)).not.toBe(first);
 });
 
 test("a direct post's withdrawal is told at its comment, and a mention's is not one to tell", async () => {

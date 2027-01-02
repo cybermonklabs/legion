@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { DELIVERY_DUPLICATE_WINDOW_MS, USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/contracts";
 import { AGENT_STREAM_LIMITS } from "@legion/contracts/agent-stream";
 import { lazySchema } from "@legion/contracts/lazy-schema";
@@ -243,7 +244,7 @@ export interface UntoldWithdrawalsHost {
   readonly sessionId: string;
   readonly dispatch: DispatchSource;
   readonly isCommand: (body: string) => boolean;
-  readonly tell: (delivery: DispatchDelivery, notice: string) => Promise<void>;
+  readonly tell: (delivery: DispatchDelivery, notice: string, key: string) => Promise<void>;
   readonly save: (identity: HandledIdentity, outcome: StopOutcome) => Promise<void>;
   readonly failed: (messageId: string, error: unknown) => void;
 }
@@ -254,17 +255,22 @@ export interface WithdrawnAttempts {
 }
 
 export function withdrawnNatively(messages: readonly StoppedMessage[]): WithdrawnAttempts {
-  const isUnsure = (id: string): boolean =>
-    messages.some(({ delivery, end }) => delivery.id === id && end === "not-known");
+  const isUnsure = ({ id, attempt }: DispatchDelivery): boolean =>
+    messages.some(
+      ({ delivery, end }) =>
+        delivery.id === id && delivery.attempt === attempt && end === "not-known"
+    );
   const attempts = messages.flatMap(({ delivery, end }) =>
-    end === "not-run" && !isUnsure(delivery.id) ? [delivery] : []
+    end === "not-run" && !isUnsure(delivery) ? [delivery] : []
   );
   const names = [...new Set(attempts.map(({ id }) => id))];
   return { attempts, names: names.slice(0, AGENT_STREAM_LIMITS.withdrawnMessages) };
 }
 
 export async function tellUnmarkedWithdrawn(
-  host: Pick<UntoldWithdrawalsHost, "tell" | "failed">,
+  host: Pick<UntoldWithdrawalsHost, "failed"> & {
+    readonly tell: (delivery: DispatchDelivery, notice: string) => Promise<void>;
+  },
   withdrawn: readonly DispatchDelivery[],
   named: readonly string[]
 ): Promise<void> {
@@ -319,10 +325,29 @@ function savedStops(
   });
 }
 
+function noticeKeys() {
+  const refusals = new Map<string, number>();
+  return async (
+    attempt: string,
+    notice: string,
+    send: (key: string) => Promise<void>
+  ): Promise<void> => {
+    const name = JSON.stringify([attempt, notice]);
+    const refused = refusals.get(name) ?? 0;
+    const key = createHash("sha256").update(`stop-notice:${refused}:${name}`).digest("hex");
+    try {
+      await send(key);
+    } catch (error) {
+      if (refusedForGood(error)) refusals.set(name, refused + 1);
+      throw error;
+    }
+  };
+}
+
 async function tellStop(
   host: UntoldWithdrawalsHost,
   { identity, person, isWithdrawn }: UntoldStop,
-  noticeOf: (body: string, isRetried: boolean) => string
+  tell: (delivery: DispatchDelivery, isRetried: boolean) => Promise<void>
 ): Promise<void> {
   const { sessionId } = host;
   const shown = await readAttempt(host.dispatch, sessionId, person);
@@ -334,7 +359,7 @@ async function tellStop(
     if (delivery.state === "failed" || delivery.reply_id != null) return;
     const { resource, id, attempt, mode, target } = person;
     const direct = resource === "comment";
-    await host.tell(
+    await tell(
       {
         resource,
         id,
@@ -344,7 +369,7 @@ async function tellStop(
         issueKey: null,
         ...(direct ? { direct, replyFields: { target } } : { replyFields: {} }),
       },
-      noticeOf(body, isRetried)
+      isRetried
     );
     if (isRetried) return;
   }
@@ -359,6 +384,7 @@ function tellInTurn(
   noticeOf: (stop: UntoldStop, body: string, isRetried: boolean) => string
 ): UntoldWithdrawals {
   const ended = new Set<string>();
+  const underKey = noticeKeys();
   let open: readonly UntoldStop[] = [];
   let running: Promise<void> | undefined;
   const tellAll = async (): Promise<void> => {
@@ -368,12 +394,13 @@ function tellInTurn(
     for (const stop of open) {
       if (ended.has(stop.key)) continue;
       try {
-        await tellStop(host, stop, (body, isRetried) => noticeOf(stop, body, isRetried));
+        await tellStop(host, stop, (delivery, isRetried) => {
+          const notice = noticeOf(stop, delivery.body, isRetried);
+          return underKey(stop.key, notice, (key) => host.tell(delivery, notice, key));
+        });
         ended.add(stop.key);
       } catch (error) {
-        if (refusedForGood(error) || (error instanceof StopUnreadError && error.refused)) {
-          ended.add(stop.key);
-        }
+        if (error instanceof StopUnreadError && error.refused) ended.add(stop.key);
         host.failed(stop.person.id, error);
       }
     }
