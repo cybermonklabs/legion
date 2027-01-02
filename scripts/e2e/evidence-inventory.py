@@ -163,8 +163,6 @@ def target_results(archive):
             per_shard = defaultdict(list)
             for identity, result in results:
                 per_shard[identity.get("shard", 0)].append(identity)
-                if result.get("cachedLocally") or (result.get("executionInfo") or {}).get("cachedRemotely"):
-                    state = "CACHED"
             retried = any(len(group) > 1 or any(item.get("attempt", 1) != 1 or item.get("run", 1) != 1 for item in group)
                           for group in per_shard.values())
             summary = summaries.get(label, {})
