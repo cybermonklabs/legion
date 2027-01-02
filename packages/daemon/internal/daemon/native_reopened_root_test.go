@@ -927,6 +927,7 @@ type reopenedAncestorCase struct {
 	overtaken                      bool
 	foldHeld                       bool
 	joinHold                       string
+	staleTodo                      bool
 }
 
 func (c reopenedAncestorCase) name() string {
@@ -1001,6 +1002,7 @@ type reopenMatrixBoard struct {
 	recovered        atomic.Bool
 	failedReads      atomic.Int32
 	late             *dispatch.Issue
+	staleChild       *dispatch.Issue
 	captureLateEdit  bool
 	editCommitted    atomic.Bool
 	ancestorObserved atomic.Bool
@@ -1019,6 +1021,9 @@ func (b *reopenMatrixBoard) IssueRow(ctx context.Context, key string) (dispatch.
 		return dispatch.Issue{}, errReopenMatrixRead
 	}
 	row, err := b.heldReopenListing.IssueRow(ctx, key)
+	if err == nil && b.staleChild != nil && key == b.staleChild.Key {
+		return *b.staleChild, nil
+	}
 	if err != nil || key != b.root || b.late == nil {
 		return row, err
 	}
@@ -1081,6 +1086,16 @@ func seedFinishedReopenTree(t *testing.T, w *workflowRuntime, tree string) {
 	})
 }
 
+func seedReopenRetro(t *testing.T, w *workflowRuntime, issue record.Issue, worker claim.Token, at time.Time) {
+	t.Helper()
+	seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		if err := records.MarkRunStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, at, false); err != nil {
+			return err
+		}
+		return records.OpenRetroAfterClose(ctx, tx, issue.Key, issue.Generation, issue.Tree, at, worker, 1)
+	})
+}
+
 func TestAReopenedAncestorDecidesItsChildInEveryOrder(t *testing.T) {
 	t.Parallel()
 	cases := reopenedAncestorCases()
@@ -1109,6 +1124,13 @@ func TestAReopenedAncestorDecidesItsChildInEveryOrder(t *testing.T) {
 				former.row = "selfr"
 				t.Run("former-root-joins-live-parent", func(t *testing.T) {
 					runReopenedAncestorCase(t, former, "")
+				})
+			}
+			if tc.root == "R5" && tc.row == "mem" && tc.order == "CF-E" {
+				stale := tc
+				stale.order, stale.staleTodo = "CF-L", true
+				t.Run("undelivered-todo-after-the-new-run-finishes", func(t *testing.T) {
+					runReopenedAncestorCase(t, stale, "")
 				})
 			}
 			if tc.root == "R5" && tc.row == "self" {
@@ -1153,6 +1175,7 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 	const absentRoot = "CAPTURE-868"
 	const independentRoot = "CAPTURE-867"
 	const stoppedSibling = "CAPTURE-866"
+	const sparedSibling = "CAPTURE-865"
 	rootKey, childKey, parentKey := writeRoot, writeChild, writeRoot
 	middleKey, rootParent := "", ""
 	switch tc.root {
@@ -1202,6 +1225,10 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 	}
 	checkProtectedSiblings := cold && tc.middle == "mem" && tc.row == "mem"
 	var independentWorker claim.Token
+	checkSparedSibling := tc.middle == "self" && tc.row == "mem" && (tc.order == "CF-E" || cold)
+	var sparedWorker claim.Token
+	var sparedBefore *record.Issue
+	var sparedSlot bool
 	capacity := 3
 	liveFormer := tc.row == "moved" && tc.root == "R5"
 	if liveFormer {
@@ -1244,6 +1271,31 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 			Tree: independentRoot, Role: claim.RoleImplementer, Generation: independent.Generation, State: supervise.StateWorking}); err != nil {
 			t.Fatalf("SETUP: seed the independent worker: %v", err)
 		}
+	}
+	if checkSparedSibling {
+		sibling := closedWriteChild()
+		sibling.Key, sibling.Tree, sibling.Title, sibling.Parent = sparedSibling, sparedSibling, sparedSibling, nil
+		sibling.HandedOver, sibling.DispatchStatus = true, record.DoneStatus
+		sibling.LingerUntil = new(time.Now().Add(time.Hour))
+		putOutboxIssue(t, w.pool, w.records, sibling)
+		seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, _ *record.Postgres) error {
+			return openTreeTx(ctx, tx, project, sparedSibling)
+		})
+		projectToken, err := claim.ProjectToken(project)
+		if err != nil {
+			t.Fatalf("SETUP: %v", err)
+		}
+		sparedWorker, err = claim.NewToken(projectToken, sparedSibling, claim.RoleRetro)
+		if err != nil {
+			t.Fatalf("SETUP: %v", err)
+		}
+		if _, err := w.bootStore.PutClaim(ctx, supervise.Claim{Token: sparedWorker, Project: projectToken, Issue: sparedSibling,
+			Tree: sparedSibling, Role: claim.RoleRetro, Generation: sibling.Generation, State: supervise.StateWorking}); err != nil {
+			t.Fatalf("SETUP: seed the sibling's live retro: %v", err)
+		}
+		seedReopenRetro(t, w, sibling, sparedWorker, time.Now())
+		sparedBefore = readIssue(t, w.pool, sparedSibling)
+		sparedSlot = slices.Contains(slotHolders(t, w.pool), sparedSibling)
 	}
 	w.admission = admit.New(w.records, w.engine, capacity, project, w.log)
 	closedRoot := *readIssue(t, w.pool, writeRoot)
@@ -1424,6 +1476,9 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 		show(independentRoot, "in_progress", rootKey, true, 1)
 		show(stoppedSibling, record.DoneStatus, rootKey, false, 1)
 	}
+	if checkSparedSibling {
+		show(sparedSibling, record.DoneStatus, rootKey, true, 1)
+	}
 	if liveFormer || cold {
 		show(oldRoot, "in_progress", "", true, 2)
 	} else if tc.row == "moved" {
@@ -1523,10 +1578,18 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 	if checkProtectedSiblings {
 		board.listed = append(board.listed, summaryOf(board.issues[independentRoot]), summaryOf(board.issues[stoppedSibling]))
 	}
+	if checkSparedSibling {
+		board.listed = append(board.listed, summaryOf(board.issues[sparedSibling]))
+	}
 	ancestorRequested, releaseAncestor := make(chan string), make(chan struct{})
 	wire := &reopenMatrixBoard{
 		heldReopenListing: heldReopenListing{heldChildLog{board}, ancestorRequested, releaseAncestor},
 		root:              rootKey, late: lateRow, captureLateEdit: strings.HasPrefix(tc.order, "CF-"),
+	}
+	if earlyStop.Event != 0 && tc.order == "CF-L" {
+		older := board.issues[childKey]
+		older.LastSeq = seq
+		wire.staleChild = &older
 	}
 	if tc.root == "R4" {
 		switch tc.order {
@@ -1728,6 +1791,9 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 		if _, err := w.bootStore.PutClaim(ctx, work); err != nil {
 			t.Fatalf("SETUP: seed live work in the former tree: %v", err)
 		}
+		if advanceClock != nil {
+			seedReopenRetro(t, w, *beforeHeld, token, w.now())
+		}
 		applied := func() int64 {
 			got, err := store.ReadOnly(ctx, w.pool, "read the folded child's applied sequence", func(ctx context.Context, tx pgx.Tx) (int64, error) {
 				return w.records.DispatchIssueApplied(ctx, tx, childKey)
@@ -1782,6 +1848,13 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 				t.Fatal("WINDOW: admission retried before the former tree's linger expired")
 			}
 			advanceClock(deadline.Add(time.Second))
+			seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+				_, ended, err := records.EndRetroAfterClose(ctx, tx, childKey, local.Generation, w.now(), record.RetroOutcomeStopped, record.RetroEndAgentGone)
+				if err == nil && !ended {
+					return errors.New("the former tree's retro was not open at expiry")
+				}
+				return err
+			})
 			expiry := intake.LingerExpired{Issue: childKey, Generation: local.Generation}
 			if _, err := intake.ApplyFact(ctx, w.pool, "matrix", "old-tree-linger-ended", expiry, w.handlers...); err != nil {
 				t.Fatalf("END: expire the former tree's linger: %v", err)
@@ -2069,6 +2142,49 @@ deciding:
 			t.Errorf("END: late reparenting disturbed the readmitted tree: %+v\n%s", outcome, logs.String())
 		}
 	}
+	if tc.staleTodo {
+		id := intake.DispatchEventID(childHint.Event)
+		spent, err := intake.Applied(ctx, w.pool, "dispatch", []string{id})
+		if err != nil || spent[id] || outcome.Child.Generation != 2 || outcome.Child.Tree != rootKey {
+			t.Fatalf("SETUP: the listed todo must enter the reopened tree before its original event is delivered: %+v, spent=%v, %v",
+				outcome, spent, err)
+		}
+		for _, key := range []string{childKey, rootKey} {
+			last := board.issues[key]
+			rev := last.LastSeq + 1
+			parent := intake.ParentKey(last.Parent)
+			close := reopenIssuePayload(key, record.DoneStatus, parent, last.HandedOver, rev)
+			close["closed_at"] = time.Now().UTC()
+			close["close"] = map[string]string{"disposition": "verified", "request_id": "e622ca77-37ea-4bb7-87ce-22337301f970"}
+			event := int64(5000) + rev
+			raw := reopenEvent(event, key, rev, "issue.closed", map[string]any{"kind": "session", "id": dispatch.DaemonSession(key)}, close)
+			board.logs[key] = append(board.logs[key], raw)
+			show(key, record.DoneStatus, parent, last.HandedOver, rev)
+			view, err := snapshots(ctx, key)
+			if err != nil {
+				t.Fatalf("SETUP: read the new close of %s: %v", key, err)
+			}
+			hint := intake.IssueHint{Issue: key, Kind: "issue.closed", Revision: rev, Event: event}
+			if err := q.applyTaskCloseObservation(ctx, hint, view, wire.IssueEvent); err != nil {
+				t.Fatalf("SETUP: apply the new close of %s: %v", key, err)
+			}
+		}
+		closed := read()
+		if r := readIssue(t, w.pool, rootKey); !r.Readmittable() || closed.Child.Status != record.DoneStatus ||
+			closed.Child.LastSeq <= seq || closed.Root.Status != record.DoneStatus {
+			t.Fatalf("SETUP: the new run must have finished before the delayed todo: %+v", closed)
+		}
+		if err := deliverTodo(); err != nil {
+			t.Fatalf("END: taking the stale todo: %v", err)
+		}
+		if err := pass("matrix-stale-todo"); err != nil {
+			t.Fatalf("END: %v", err)
+		}
+		if replayed := read(); replayed != closed {
+			t.Errorf("END: the stale todo disturbed the finished run: before=%+v after=%+v", closed, replayed)
+		}
+		return outcome
+	}
 	if tc.root == "R5" {
 		if err := list(rootKey); err != nil {
 			t.Fatalf("END: root's own listing after the child: %v", err)
@@ -2146,6 +2262,23 @@ deciding:
 		if stopped := readIssue(t, w.pool, stoppedSibling); stopped == nil ||
 			stopped.StoppedBy != stoppedSibling || stopped.StopSeq != 1 || stopped.Phase != phase.Done {
 			t.Errorf("END: the readmitted tree resumed a stopped sibling: %+v", stopped)
+		}
+	}
+	if checkSparedSibling {
+		got := readIssue(t, w.pool, sparedSibling)
+		worker, found, err := w.bootStore.ReadClaim(ctx, sparedWorker)
+		retro, retroErr := store.ReadOnly(ctx, w.pool, "read the sibling's spared retro", func(ctx context.Context, tx pgx.Tx) (*record.RunRetro, error) {
+			return w.records.RunRetro(ctx, tx, sparedSibling, sparedBefore.Generation)
+		})
+		if retroErr != nil || retro == nil || !retro.Open() || retro.Agent != sparedWorker {
+			t.Errorf("END: the sibling's retro should still be open: %+v, %v", retro, retroErr)
+		}
+		if got == nil || got.Tree != sparedBefore.Tree || got.Generation != sparedBefore.Generation ||
+			got.LingerUntil == nil || !got.LingerUntil.Equal(*sparedBefore.LingerUntil) || got.StoppedBy != sparedBefore.StoppedBy ||
+			slices.Contains(slotHolders(t, w.pool), sparedSibling) != sparedSlot ||
+			err != nil || !found || worker.Tree != sparedSibling || worker.State != supervise.StateWorking {
+			t.Errorf("END: the reopened chain disturbed its sibling's lingering retro: issue=%+v worker=%s/%s found=%t error=%v",
+				got, worker.Tree, worker.State, found, err)
 		}
 	}
 	if tc.root == "linkedroot" && (outcome.Other.ReopenSeq != 4 || outcome.Root.Tree != rootKey || outcome.Root.Parent != oldRoot) {
