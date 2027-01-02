@@ -12,7 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const conversationsVersion = 20270102062003
+const (
+	conversationsVersion     = 20270102062003
+	conversationsLastVersion = 20270102062005
+)
 
 // TestTheFillOfTheReleaseBeforeEndsPastConversations: the key fill of the release before walks the tables of marks while the
 // migrations move the dismissed conversations. Its guard refuses a batch that changes more than the keys of the rows that it
@@ -56,9 +59,10 @@ func TestTheFillOfTheReleaseBeforeEndsPastConversations(t *testing.T) {
 	}
 	changeRow(t, database, `update key_fills set started_at = now(), done_at = now() where table_name <> all($1)`, tables)
 	unkey(tables...)
-	fill := holdKeyFillOf(t, database, RowSecurityClasses, slices.DeleteFunc(rowSecurityKeyFills(), func(fill keyFill) bool { return !slices.Contains(tables, fill.table) }))
+	earlier := leftThrough(RowSecurityClasses, "")
+	fill := holdKeyFillOf(t, database, earlier, slices.DeleteFunc(earlier.keyFills(), func(fill keyFill) bool { return !slices.Contains(tables, fill.table) }))
 
-	if err := database.Migrate(ctx); err != nil {
+	if err := database.MigrateThrough(ctx, conversationsLastVersion); err != nil {
 		t.Fatal(err)
 	}
 	changeRow(t, database, `insert into user_threads (login, thread_id, kind, agent_session_id, read_through, dismissed_at)

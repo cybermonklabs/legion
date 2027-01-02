@@ -342,7 +342,8 @@ func (c *conversationsOfAda) awaitDelivered(t *testing.T, post string) {
 }
 
 // TestBothBuildsMarkConversationsAtOnce: one person marks their conversations on both builds at once while the agents reply, and
-// each mark is stored within the bound, with no deadlock, in the tables of both builds.
+// each mark is stored within the bound, with no deadlock, in the tables of both builds. The person answers an agent on the newer
+// build alone: the release before locks the post that an answer names before the marks of its person, which is the other order.
 func TestBothBuildsMarkConversationsAtOnce(t *testing.T) {
 	t.Parallel()
 	const clients, agents = 8, 2

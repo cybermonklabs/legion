@@ -287,7 +287,7 @@ func (s *Server) markInboxReadUnder(
 //     is not among them: whoever writes one holds step 0 or, as the trigger of a reply does, step 3.
 //
 // A server of the release before this one takes step 0 too, in shared mode for a dismissal, and
-// then its own rows of user_agent_comment_thread_dismissed, whose trigger writes user_threads. The
+// then its own rows of the older table of dismissals, whose trigger writes user_threads. The
 // trigger of user_threads writes that table in the other order, so the two meet at step 0 alone.
 //
 // Steps 1 and 2 come before every row, so this transaction holds no transaction id while it

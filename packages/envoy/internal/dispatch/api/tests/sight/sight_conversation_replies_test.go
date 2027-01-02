@@ -466,7 +466,7 @@ func TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead(t *testing.T) {
 	}
 	reset := func(owner *conversationOwner) {
 		t.Helper()
-		for _, rows := range []string{"user_agent_reply_read where", "user_threads where agent_session_id is not null and", "user_agent_read where"} {
+		for _, rows := range []string{"user_agent_reply_read where", "user_threads where agent_session_id is not null and", "user_agents where"} {
 			apitest.SeedExec(t, f.Rig.Database, "forget the marks of "+owner.login, `delete from `+rows+` login = $1`, model.CanonicalLogin(owner.login))
 		}
 	}
