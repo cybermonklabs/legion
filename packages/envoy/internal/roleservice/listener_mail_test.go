@@ -98,7 +98,7 @@ func TestAListenerKeepsEachMessageWhileNobodyCanJudgeACopy(t *testing.T) {
 				}
 				asked := log.copies[row.copy]
 				s.world.Private("SECRET", rolelease.Unknown)
-				if got := r.Judge(t.Context(), a.Session, held, asked); got != holdermail.Wait {
+				if got := r.Judge(t.Context(), a.Session, held, asked, 1); got != holdermail.Wait {
 					t.Errorf("while nobody can judge it the verdict is %d, want that the message waits", got)
 				}
 				if row.restarted && r.Done(t.Context(), a.Session, held, asked, log.places[asked]) {
@@ -112,7 +112,7 @@ func TestAListenerKeepsEachMessageWhileNobodyCanJudgeACopy(t *testing.T) {
 					if !r.Done(t.Context(), a.Session, held, asked, log.places[asked]) {
 						t.Error("once everything can be judged the receipt is not taken")
 					}
-				} else if got := r.Judge(t.Context(), a.Session, held, asked); got != holdermail.Give {
+				} else if got := r.Judge(t.Context(), a.Session, held, asked, 1); got != holdermail.Give {
 					t.Errorf("once everything can be judged the verdict is %d, want that the message is given out", got)
 				}
 			})

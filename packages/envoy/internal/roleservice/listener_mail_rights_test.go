@@ -102,23 +102,23 @@ func TestASessionThatLostAProjectGetsNoStoredMessageOfIt(t *testing.T) {
 			t.Fatalf("stored %q", rig.host.copies)
 		}
 		asked := rig.host.copies[0]
-		if got := word(r.Judge(t.Context(), sessionA, rig.held, asked)); got != "GIVE" {
+		if got := word(r.Judge(t.Context(), sessionA, rig.held, asked, 1)); got != "GIVE" {
 			t.Fatalf("with CORE the verdict is %s", got)
 		}
 		rig.host.sees("ACME")
-		if got := word(r.Judge(t.Context(), sessionA, rig.held, asked)); got == "GIVE" {
+		if got := word(r.Judge(t.Context(), sessionA, rig.held, asked, 1)); got == "GIVE" {
 			t.Errorf("at once after the session lost CORE the verdict is %s", got)
 		}
 		for range 60 {
 			time.Sleep(time.Minute)
 			rig.world.Seen(sessionA, "p")
 		}
-		if got := word(r.Judge(t.Context(), sessionA, rig.held, asked)); got != "PASS OVER" {
+		if got := word(r.Judge(t.Context(), sessionA, rig.held, asked, 1)); got != "PASS OVER" {
 			t.Errorf("an hour after the session lost CORE the verdict is %s", got)
 		}
 		r.Push(native.RolePassMail{HeldRole: rig.held, Session: sessionA})
 		synctest.Wait()
-		if got := word(r.Judge(t.Context(), sessionA, rig.held, asked)); got != "PASS OVER" {
+		if got := word(r.Judge(t.Context(), sessionA, rig.held, asked, 1)); got != "PASS OVER" {
 			t.Errorf("after a push the verdict is %s", got)
 		}
 	})
@@ -132,7 +132,7 @@ func TestAReceiptGoesOutAfterTheSessionHasClaimedTheRoleItself(t *testing.T) {
 		{"control: nothing between the claim and the answer", func(*receiptRig, *holdermail.Reader) {}},
 		{"the listener reads the mailbox between them", func(_ *receiptRig, r *holdermail.Reader) { r.Reconnected(); synctest.Wait() }},
 		{"the relay asks about the next message between them", func(rig *receiptRig, r *holdermail.Reader) {
-			r.Judge(rig.Context(), sessionA, rig.held, rig.host.copies[1])
+			r.Judge(rig.Context(), sessionA, rig.held, rig.host.copies[1], 1)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -142,7 +142,7 @@ func TestAReceiptGoesOutAfterTheSessionHasClaimedTheRoleItself(t *testing.T) {
 					t.Fatalf("stored %q", rig.host.copies)
 				}
 				first := rig.host.copies[0]
-				r.Judge(t.Context(), sessionA, rig.held, first)
+				r.Judge(t.Context(), sessionA, rig.held, first, 1)
 				itself := rig.a
 				itself.Context = strings.Repeat("c", 64)
 				rig.holds(itself)
@@ -176,7 +176,7 @@ func TestAReceiptRepeatedJustBeforeTheAgeEndsGoesOut(t *testing.T) {
 				}
 				rig.world.Pass(time.Hour - left - 30*time.Second)
 				rig.world.Seen(sessionA, "p")
-				r.Judge(t.Context(), sessionA, rig.held, first)
+				r.Judge(t.Context(), sessionA, rig.held, first, 1)
 				rig.down = true
 				if r.Done(t.Context(), sessionA, rig.held, first, rig.host.places[first]) {
 					t.Fatal("a receipt without an answer counts as sent")
