@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  When a Legion daemon takes over an issue claim, it also takes over the issue's check-in. A reader who
+  cannot see the daemon's project now gets an empty `session_id` and `session_title` for that check-in,
+  in the issue, in issue lists, in the reminder history and in the answer to an edit.
+time: 2027-01-02T10:55:05Z
+custom:
+  Issue: INFRA-10248

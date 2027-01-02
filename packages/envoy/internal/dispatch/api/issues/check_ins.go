@@ -81,6 +81,13 @@ func readLiveCheckIns(ctx context.Context, q core.Queryer, where string, args ..
 	return found, nil
 }
 
+func visibleCheckInSessionID(viewer model.Viewer, id string) string {
+	if kind, _ := core.ActorToldTo(viewer, "session", id); kind != "session" {
+		return ""
+	}
+	return id
+}
+
 // IssueCheckIns reads, in one statement, the check-in that is not removed of each issue of keys,
 // each judged at Dispatch's check-in clock, with the titles of their sessions that the reader may
 // see in q's snapshot. An issue with none has no entry.
@@ -88,7 +95,7 @@ func (s *Server) IssueCheckIns(ctx context.Context, q core.Queryer, keys []strin
 	if len(keys) == 0 {
 		return map[string]CheckInView{}, nil
 	}
-	ctx, _, err := core.SnapshotViewerOf(ctx, q)
+	ctx, viewer, err := core.SnapshotViewerOf(ctx, q)
 	if err != nil {
 		return nil, err
 	}
@@ -117,8 +124,9 @@ func (s *Server) IssueCheckIns(ctx context.Context, q core.Queryer, keys []strin
 			return nil, fmt.Errorf("%s holds more than one check-in that is not removed, and check_ins_one_per_issue allows one", row.IssueKey)
 		}
 		mark, next := checkins.Judge(row, one.silent, now)
+		sessionID := visibleCheckInSessionID(viewer, row.SessionID)
 		views[row.IssueKey] = CheckInView{
-			ID: row.ID, ThreadID: row.ThreadID, Owner: row.OwnerLogin, SessionID: row.SessionID, SessionTitle: titles[row.SessionID],
+			ID: row.ID, ThreadID: row.ThreadID, Owner: row.OwnerLogin, SessionID: sessionID, SessionTitle: titles[sessionID],
 			State: row.State, IntervalHours: row.IntervalHours, Prompt: row.Prompt, NextDueAt: next, Now: now, Mark: mark,
 		}
 	}
@@ -175,7 +183,7 @@ func (s *Server) IssueCheckInMember(ctx context.Context, q core.Queryer, key str
 // IssueCheckInReminders reads the newest MaxCheckInReminders reminders of the issue key, oldest
 // first, with the titles of their sessions that the reader may see in q's snapshot.
 func (s *Server) IssueCheckInReminders(ctx context.Context, q core.Queryer, key string) ([]CheckInReminderView, error) {
-	ctx, _, err := core.SnapshotViewerOf(ctx, q)
+	ctx, viewer, err := core.SnapshotViewerOf(ctx, q)
 	if err != nil {
 		return nil, err
 	}
@@ -198,6 +206,7 @@ func (s *Server) IssueCheckInReminders(ctx context.Context, q core.Queryer, key 
 	reminders, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (CheckInReminderView, error) {
 		var one CheckInReminderView
 		err := row.Scan(&one.ID, &one.ThreadID, &one.SessionID, &one.DueAt, &one.RecordedAt, &one.Text)
+		one.SessionID = visibleCheckInSessionID(viewer, one.SessionID)
 		return one, err
 	})
 	if err != nil {
