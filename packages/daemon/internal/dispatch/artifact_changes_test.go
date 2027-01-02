@@ -128,7 +128,9 @@ func TestArtifactChangesNamesADispatchWithoutTheRoute(t *testing.T) {
 		{name: "the router's 404", status: http.StatusNotFound, body: map[string]string{"code": "NO_ROUTE", "error": "no route for GET /api/v2/artifacts/doc-7/changes"}, noRoute: true},
 		{name: "a 405 for a path another method serves", status: http.StatusMethodNotAllowed, body: map[string]string{"error": "method not allowed"}, noRoute: true},
 		{name: "a document Dispatch no longer holds", status: http.StatusNotFound, body: map[string]string{"code": "ARTIFACT_NOT_FOUND", "error": "artifact not found"}, gone: true},
-		{name: "the route's 404 for a version the document does not have", status: http.StatusNotFound, body: map[string]string{"code": "NOT_FOUND", "error": "the document has no version 5"}},
+		{name: "the route's 404 for a version the document does not have", status: http.StatusNotFound, body: map[string]string{"code": "VERSION_NOT_FOUND", "error": "the document has no version 5"}},
+		{name: "an earlier Dispatch's 404 for a version the document does not have", status: http.StatusNotFound, body: map[string]string{"code": "NOT_FOUND", "error": "the document has no version 5"}},
+		{name: "a version that stores a file", status: http.StatusBadRequest, body: map[string]string{"code": "INVALID_INPUT", "error": "version 3 of the document stores a file, not Markdown, so no change set compares it"}},
 		{name: "a 500", status: http.StatusInternalServerError, body: map[string]string{"code": "INTERNAL", "error": "the read failed"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
