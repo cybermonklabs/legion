@@ -32,7 +32,7 @@ while IFS=$'\t' read -r name label test patch; do
   fi
   started=$(date +%s)
   echo "faultrun: $name: $label $test $patch begins at $(date -u +%FT%TZ)"
-  bazel test --config=ci --nocache_test_results "--build_metadata=COMMIT_SHA=$head" \
+  bazel test --config=ci --spawn_strategy=processwrapper-sandbox --nocache_test_results "--build_metadata=COMMIT_SHA=$head" \
     "$label" "--test_arg=-test.run=^${test}\$" --test_arg=-test.v=test2json --test_output=errors > "$out/$name.bazel.log" 2>&1
   rc=$?
   ended=$(date +%s)
