@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,7 +31,7 @@ const (
 	lineStoresEnv      = "LINE_STORES"
 	linePostgresEnv    = "LINE_POSTGRES"
 	lineMergeCommit    = "00000000000000000000000000000000000003e8"
-	lineSecondHead     = "6f8011e6b2c3d4e5f60718293a4b5c6d7e8f9001"
+	lineSecondHead     = stepCommitsTested
 	lineStoresAtOnce   = 5
 	lineStoresPerStore = 9 * time.Minute
 )
@@ -126,7 +127,7 @@ func TestLineStores(t *testing.T) {
 func lineStoreNames() []string {
 	return []string{"mergeowner", "mergedefault", "verifyowner", "verifydefault", "atstep", "returned", "stopped", "norecord", "contradicts",
 		"testerpush", "testerpushmerged", "pushbetween", "pushbetweenmerged", "retaken", "accepting",
-		"lostworker", "icebox", "linger", "stoppedbeside", "mergerwaits", "twotasks", "retroopen"}
+		"lostworker", "icebox", "linger", "stoppedbeside", "returnwaits", "passedwaits", "mergerwaits", "twotasks", "retroopen"}
 }
 
 func stopTask(t *testing.T, r *ownerStepsRig, architect *stepClaimant, task string) {
@@ -187,9 +188,27 @@ func mergeAs(r *ownerStepsRig, head, commit string) {
 	r.waitPhaseOf(r.key, phase.Verifying, phase.Done)
 }
 
+// withoutPool takes out of dsn the settings that only a pool reads: PostgreSQL's own programs refuse them.
+func withoutPool(t *testing.T, dsn string) string {
+	t.Helper()
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := parsed.Query()
+	for name := range query {
+		if strings.HasPrefix(name, "pool_") {
+			query.Del(name)
+		}
+	}
+	parsed.RawQuery = query.Encode()
+	return parsed.String()
+}
+
 func dumpDatabase(t *testing.T, dsn, file string) databaseIdentity {
 	t.Helper()
 	ctx := context.Background()
+	dsn = withoutPool(t, dsn)
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)

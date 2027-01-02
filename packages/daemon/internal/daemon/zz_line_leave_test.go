@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -61,6 +62,8 @@ func TestLineLeave(t *testing.T) {
 		{name: "icebox", stands: "icebox", plan: owner},
 		{name: "linger", stands: "linger", plan: owner},
 		{name: "stoppedbeside", stands: "stoppedbeside"},
+		{name: "returnwaits", stands: "returnwaits"},
+		{name: "passedwaits", stands: "passedwaits"},
 		{name: "mergerwaits", stands: "mergerwaits", plan: owner},
 		{name: "twotasks", stands: "twotasks"},
 		{name: "retroopen", stands: "retroopen", plan: owner},
@@ -84,6 +87,9 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 	ctx := context.Background()
 	proof := newLiveProofOn(t, lineNATS(t))
 	proof.cfg.Models = []string{planProberModel}
+	if stands == "lostworker" {
+		proof.cfg.LaunchFailureLimit = 1
+	}
 	if stands == "linger" {
 		proof.cfg.Linger = 2 * time.Hour
 	}
@@ -94,7 +100,7 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 	board := startScratchDispatchOn(t, scratchDispatchOptions{})
 	var two *tasksRig
 	var r *ownerStepsRig
-	if stands == "twotasks" || stands == "stoppedbeside" {
+	if stands == "twotasks" || stands == "stoppedbeside" || stands == "returnwaits" || stands == "passedwaits" {
 		two = newTasksPodRig(t, &proof, false)
 		two.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 1, project, nil)
 		two.boot()
@@ -114,6 +120,13 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 		if stands == "stoppedbeside" {
 			plan = tasksPlan{order: []string{"a", "b", "c"}, needs: map[string][]string{"a": nil, "b": nil, "c": {"a", "b"}},
 				steps: map[string]string{"a": "implementer reviewer", "b": "implementer reviewer", "c": "tester"}}
+		}
+		if stands == "returnwaits" {
+			plan = tasksPlan{order: []string{"a", "b", "c"}, needs: map[string][]string{"a": nil, "b": nil, "c": {"a", "b"}},
+				steps: map[string]string{"a": "implementer:k reviewer:ar", "b": "implementer:k reviewer:br", "c": "tester"}}
+		}
+		if stands == "passedwaits" {
+			plan.steps["a"] = "implementer reviewer acceptance:owner"
 		}
 		two.giveTasksPlan(plan)
 	} else if steps == nil {
@@ -173,6 +186,60 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 			states := two.taskStates()
 			return states["a"] == record.TaskStopped && states["b"] == record.TaskRunning
 		})
+	case "returnwaits":
+		first, step := two.stepWhere("the implementer of the first task", func(step taskStep) bool { return step.task == "a" })
+		two.workStep(first, step)
+		busy, _ := two.stepWhere("the same agent's work on the second task", func(step taskStep) bool { return step.task == "b" })
+		busy.endTurn()
+		last = busy
+		two.changesAsked = map[string]int{"a": 1}
+		reviewer, step := two.stepWhere("the review of the first task", func(step taskStep) bool { return step.task == "a" })
+		two.workStep(reviewer, step)
+		testwait.WithinPolling(t, 45*time.Second, 100*time.Millisecond, "the returned first task to wait at its first place for its busy agent", func() bool {
+			var place int
+			var waits string
+			if err := r.st.Pool().QueryRow(ctx, `select position, step_wait from plan_tasks where issue = $1 and task = 'a'`, r.key).Scan(&place, &waits); err != nil {
+				t.Fatal(err)
+			}
+			return place == 1 && waits == "agent"
+		})
+	case "passedwaits":
+		starts := two.takeStarts("a")
+		work, _ := taskStepOf(starts["a"].prompt)
+		two.workStep(starts["a"].agent, work)
+		reviewer, step := two.stepWhere("the review of the first task", func(step taskStep) bool { return step.task == "a" })
+		two.workStep(reviewer, step)
+		first := func() (place int, state, waits string) {
+			if err := r.st.Pool().QueryRow(ctx, `select position, state, step_wait from plan_tasks where issue = $1 and task = 'a'`, r.key).Scan(&place, &state, &waits); err != nil {
+				t.Fatal(err)
+			}
+			return place, state, waits
+		}
+		testwait.WithinPolling(t, 45*time.Second, 100*time.Millisecond, "the first task to stand at its acceptance", func() bool {
+			place, _, _ := first()
+			return place == 3
+		})
+		two.inPod(work.dir, "commit", "--quiet", "--allow-empty", "-m", "a later commit, which no check has read")
+		two.inPod(work.dir, "push", "--quiet", "origin", "HEAD:refs/heads/"+work.branch)
+		pull, moved := two.openPullOf(work.branch), two.repo.Head(t, work.branch)
+		payload := livePullRequestEvent{action: "synchronize", number: pull, issue: r.key, head: moved, base: "main", title: r.key + ": a", updated: time.Now().UTC()}
+		r.waitProcessed(r.publishPullRequest(payload, fmt.Sprintf("pr-%d-synchronize-%.8s", pull, moved)))
+		testwait.WithinPolling(t, 45*time.Second, 100*time.Millisecond, "the old daemon to read the later commit", func() bool {
+			var head string
+			err := r.st.Pool().QueryRow(ctx, `select head_sha from pull_requests where issue = $1 and number = $2`, r.key, pull).Scan(&head)
+			return err == nil && head == moved
+		})
+		last = two.worker(claim.RoleArchitect)
+		last.ownTurn()
+		if status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", api.SignOffRequest{GrantID: last.grant(), Issue: r.key, Task: "a"}, false); status != http.StatusOK {
+			t.Fatalf("the sign-off of the first task = %d %s", status, body)
+		}
+		testwait.WithinPolling(t, 45*time.Second, 100*time.Millisecond, "the passed acceptance to wait for a check of the later commit", func() bool {
+			_, _, waits := first()
+			return waits == string(record.StepWaitAttestation)
+		})
+		place, state, waits := first()
+		fmt.Printf("OLD %s the first task stands at place %d, %s, waiting for %q, and the second is %s\n", name, place, state, waits, two.taskStates()["b"])
 	case "step", "stopped":
 		r.runStep("implementer", answerPass, phase.Testing)
 		last = idle(claim.RoleTester)
@@ -238,7 +305,7 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 		for i, step := range steps[:len(steps)-1] {
 			r.runStep(step, answerPass, stepPhase(t, steps[i+1]))
 		}
-		last = idle(claim.RoleArchitect)
+		last = r.worker(claim.RoleArchitect)
 	case "retaken":
 		r.runStep("implementer", answerPass, phase.Testing)
 		testsAndMoves(phase.Reviewing)
@@ -260,7 +327,8 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 			}
 			if stands == "mergerwaits" && i+1 == len(steps) {
 				r.worker(claim.Role(step))
-				r.holdSpawns()
+				waits := func(context.Context) error { return supervise.ErrLaunchWaits }
+				r.spawnHold.Store(&waits)
 			}
 			switch {
 			case pushed != "" && step == "tester":
@@ -268,9 +336,8 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 			case pushed != "" && step == "reviewer":
 				reviewer := r.worker(claim.RoleReviewer)
 				reviewer.take()
-				reviewer.endTurn()
 				reviewAt(r, reviewer, record.ReviewApprove, heads[len(heads)-1])
-				r.waitPhase(next)
+				r.finish(reviewer, "review", api.HandoffCompleteRequest{Summary: "reviewed the head", Commit: heads[len(heads)-1]}, next)
 			default:
 				r.runStep(step, answerPass, next)
 			}
