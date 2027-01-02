@@ -1,3 +1,4 @@
+import type { UserState } from "@legion/contracts";
 import { Button, type Segment } from "@legion/design/ui";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -11,13 +12,10 @@ import {
   useRef,
   useState,
 } from "react";
-
-import { api, issueStateRequest } from "../../api/client";
+import { api } from "../../api/client";
 import { continuingRead } from "../../api/continued-read";
 import { anyPendingMutation } from "../../api/pending-writes";
 import { whoAmIQuery } from "../../api/queries";
-import { replaceQueryData } from "../../api/query-client";
-import type { UserState } from "../../api/types";
 import { firstFocusableIn } from "../../components/focus-place";
 import { JumpToLatest } from "../../components/JumpToLatest";
 import { SegmentedControl } from "../../components/SegmentedControl";
@@ -33,6 +31,7 @@ import {
   borderDefault,
   card,
   dangerText,
+  dockedRoom,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import { placeInView, whatScrolls } from "../doc/readers-place";
@@ -42,10 +41,9 @@ import { useCommentActionQueue } from "../margin/useCommentActionQueue";
 import { addressNames } from "../refs/agent-registry";
 import { AppDialog } from "../shell/AppDialog";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
-import { useDwell } from "../shell/useDwell";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { quoteInto } from "../threads/quote-reply";
-import { useSendMarkOnce } from "../writes/useSendMarkOnce";
+import { useIssueReadMark } from "../threads/use-issue-read-mark";
 import { CommentTurn, type IssueDocumentAddress, type QuoteReply } from "./ConversationCards";
 import {
   type ConversationActions,
@@ -146,12 +144,7 @@ export const ConversationTab = memo(function ConversationTab({
     queryKey: ["events", issueKey, "unread-boundary", lastReadSeq],
     queryFn: () => api.getIssueEvents(issueKey, { after: lastReadSeq, limit: 1 }),
   });
-  const head = useQuery({
-    queryKey: ["events", issueKey, "head"],
-    queryFn: () => api.getIssueEvents(issueKey, { limit: 1, order: "desc" }),
-  });
   const unreadFrom = unreadBoundary.data?.[0]?.created_at;
-  const headSeq = head.data?.[0]?.seq ?? 0;
   const conversations = useMemo(
     () =>
       buildConversations({
@@ -416,35 +409,13 @@ export const ConversationTab = memo(function ConversationTab({
 
   const newestId = conversations[0]?.id;
   const phoneThreadIsNewest = phoneThread !== undefined && phoneThread.id === newestId;
-  const [readThrough, setReadThrough] = useState<{
-    readonly issueKey: string;
-    readonly seq: number;
-  }>();
-  const read = readThrough?.issueKey === issueKey ? readThrough : undefined;
-  const registerNewest = useDwell({
-    enabled:
-      visible &&
+  const registerNewest = useIssueReadMark(
+    issueKey,
+    visible &&
       handoffs.data !== undefined &&
       (phoneThread === undefined || phoneThreadIsNewest) &&
-      newestId !== undefined &&
-      headSeq > 0,
-    onDwell: () => setReadThrough({ issueKey, seq: headSeq }),
-    resetKey: `${issueKey} ${newestId ?? ""} ${headSeq}`,
-    shouldDwell: () => headSeq > Math.max(lastReadSeq, read?.seq ?? 0),
-  });
-  useSendMarkOnce({
-    mark: read === undefined ? undefined : { key: `${read.issueKey} ${read.seq}`, value: read },
-    onSuccess: (next, mark) =>
-      replaceQueryData<UserState>(queryClient, ["user-state"], (current) => ({
-        ...current,
-        [mark.issueKey]: next,
-      })),
-    request: (mark: { issueKey: string; seq: number }) =>
-      issueStateRequest(mark.issueKey, { last_read_seq: mark.seq }),
-    shouldSend: read !== undefined && read.seq > lastReadSeq,
-    target: `read:issue:${issueKey}`,
-    wake: lastReadSeq,
-  });
+      newestId !== undefined
+  );
 
   const pinConversation = (id: string) =>
     writePin(queryClient, issueKey, (dismissed) => ({
@@ -526,8 +497,7 @@ export const ConversationTab = memo(function ConversationTab({
       ) : (
         <ViewportAnchor
           as="section"
-          // biome-ignore lint/plugin/literal-style: room for the composer and the button that stay over the end of the list
-          className="flex min-h-[60dvh] flex-col gap-3 pb-56 sm:pb-16 xl:pb-0"
+          className={`flex min-h-[calc(60dvh-var(--docked-room))] flex-col gap-3 ${dockedRoom}`}
           enabled={() => visible && phoneThread === undefined && !follow.pinnedToTop()}
           item="data-turn"
           label="Conversation"

@@ -42,6 +42,12 @@ export function openSessionWay({
 }: SessionWaySetup): SessionWay {
   let relay: RelayStart | undefined;
   let lastView: Promise<RecordView> | undefined;
+  const savedView = async (): Promise<RecordView> => {
+    const saved = await recordOf(setup.sessionId);
+    const read = await saved?.records.read(saved.binding);
+    if (read?.kind !== "found") throw new Error("the saved record of a left session was not read");
+    return read.value;
+  };
   const transport = openSessionTransport({
     ...setup,
     view: () => lastView ?? records.view(),
@@ -51,7 +57,6 @@ export function openSessionWay({
       records: records.records,
       hold: records.hold,
       startsFirst,
-      record: "kept",
       recordOf,
     }),
     async startRelay(given) {
@@ -84,9 +89,14 @@ export function openSessionWay({
       lastView ??= Promise.resolve(openedView);
     },
     async leave() {
-      lastView = records.view();
+      const first = records.view();
+      lastView = first.catch(savedView);
+      lastView.catch(() => undefined);
       await transport.leave();
-      lastView = records.view();
+      lastView = records
+        .view()
+        .catch(savedView)
+        .catch(() => first);
       await lastView;
     },
   };

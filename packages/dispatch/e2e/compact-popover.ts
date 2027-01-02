@@ -1,7 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { createIssue, createProject, patchIssue } from "./api";
-import { type AuditOptions, expectDesignAudits } from "./design-audits";
+import { expectDesignAudits } from "./design-audits";
 import { filterPicker } from "./filters";
 import { withIssuePage } from "./issue-page-option";
 
@@ -56,20 +56,10 @@ export type PopoverScene = {
   readonly project: string;
 };
 
-async function listPopovers(
-  page: Page,
-  project: string,
-  where: string,
-  controlBar: AuditOptions
-): Promise<void> {
+async function listPopovers(page: Page, project: string, where: string): Promise<void> {
   await page.goto(`/projects/${project}/issues`);
   await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
-  await expectDesignAudits(
-    page,
-    '[data-control="control-row"]',
-    "the Issues list's control bar",
-    controlBar
-  );
+  await expectDesignAudits(page, '[data-control="control-row"]', "the Issues list's control bar");
   const trigger = filterPicker(page, "Status");
   await trigger.click();
   await expect(page.getByRole("option", { name: /^Todo/ })).toBeVisible();
@@ -90,14 +80,14 @@ async function listPopovers(
 async function auditsWithMouse(page: Page, scene: PopoverScene): Promise<void> {
   for (const width of [1440, 1024] as const) {
     await page.setViewportSize({ height: 900, width });
-    await listPopovers(page, scene.project, `${width} px`, { nothingToRead: ["icons"] });
+    await listPopovers(page, scene.project, `${width} px`);
     const labels = await openLabelPicker(page, scene.issue);
     await expectDesignAudits(page, labels, "the issue page's label picker");
   }
 }
 
 async function auditsWithFinger(page: Page, scene: PopoverScene): Promise<void> {
-  await listPopovers(page, scene.project, "390 px", {});
+  await listPopovers(page, scene.project, "390 px");
   const labels = await openLabelPicker(page, scene.issue);
   await expectDesignAudits(page, labels, "the issue page's label picker");
 }

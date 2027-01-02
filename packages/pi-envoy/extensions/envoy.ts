@@ -445,11 +445,7 @@ import {
   joinActorWork,
   watchActorWork,
 } from "../src/actor-work";
-import {
-  AdmissionGate,
-  type AdmissionStatus,
-  serveAdmissionSocket,
-} from "../src/admission-socket";
+import { AdmissionGate, type AdmissionStatus, serveAdmissionSocket } from "../src/admission-socket";
 import {
   endsEval,
   PLAN_REREAD_MS,
@@ -533,6 +529,7 @@ import {
   replayNotices,
   withRepeatNote,
 } from "../src/missed-messages";
+import { hostJob } from "../src/omp-job-ends";
 import { ompToolDescriber, readToolStartsAhead } from "../src/omp-tool-kinds";
 import { opensAsk } from "../src/opens-ask";
 import { createEntryRuntime, noticeDetails } from "../src/record-runtime";
@@ -546,6 +543,11 @@ import {
   type RoleClaimOutcome,
   type TaskHandle,
 } from "../src/registration-state";
+import {
+  REPLACED_SESSIONS_ENTRY,
+  type ReplacedSessions,
+  replacedSessionsIn,
+} from "../src/replaced-sessions";
 import {
   createRoleTopicFollows,
   ROLE_TOPICS_VAR,
@@ -5941,6 +5943,13 @@ function installDelivery(
     if (vars.hasRelayedSubagentTopics) parentFollowSince.set(subject, Math.min(at ?? since, since));
     return true;
   };
+  const followSaved = (subject: string, saved: SavedFollows | undefined): void => {
+    const since = saved?.position?.follows[subject] ?? 0;
+    followOnly(subject, since);
+    const askedAt = saved?.lastAskAt.get(subject);
+    if (askedAt !== undefined)
+      topicTurns.follow([subject], Math.max(since, Math.min(askedAt, Date.now())));
+  };
   const followNew = (topic: string): readonly string[] =>
     expandSubscriptionTopics([topic]).filter((subject) => followOnly(subject));
   const follow = (topic: string): boolean => followNew(topic).length > 0;
@@ -6186,7 +6195,7 @@ function installDelivery(
     logger.warn(`envoy: ${notice.message}`);
     const outcome = sendNotice(
       gapNoticeText(notice),
-      notice.key === undefined ? undefined : gapEvent(notice.key)
+      notice.key === undefined ? notice.id : gapEvent(notice.key)
     );
     return outcome === "stored" ? outcome : undefined;
   };
@@ -6845,12 +6854,12 @@ function installDelivery(
       },
       persist: (snapshot) => {
         if (vars.relay?.delivery !== delivery || transcriptSessionID() !== id) return false;
-        records.savePosition(snapshot);
+        const saved = records.savePosition(snapshot);
         if (gapRegistrationPending) {
           gapRegistrationPending = false;
           void registerSession().catch(() => undefined);
         }
-        return true;
+        return snapshot.waiting_gap === undefined ? true : saved;
       },
     });
     if (scope.admission.closed) delivery.hold();
@@ -7099,6 +7108,7 @@ function installDelivery(
     drainingFollows,
     askedFollowSince,
     followOnly,
+    followSaved,
     followAnew,
     followNew,
     follow,
@@ -7553,6 +7563,8 @@ function installAgentStream(
     const tip = transcriptEntryId(branch.at(-1));
     if (tip !== undefined) agentStreamTip.set(ring, tip);
     else agentStreamTip.delete(ring);
+    const jobs = context.getAsyncJobSnapshot?.();
+    if (jobs) ring.hostJobs(subject, () => [...jobs.recent, ...jobs.running].map(hostJob), true);
     const announced = ring.restore(
       projectStreamBranch(ring, branch, branch.slice(liveStart), context, session, dispatchIdOf),
       dispatchIdOf,
@@ -7838,6 +7850,11 @@ function installAgentStream(
   const agentStreamChildren = new AgentStreamChildren({
     describeFailure: replyFailure,
     describeTools: () => ompToolDescriber({ branch: () => undefined }),
+    ended: (record) =>
+      hostAgentRegistry !== undefined &&
+      !hostAgentRoster().some(
+        (agent) => agent.sessionFile === record && agent.status === "running"
+      ),
   });
   const sessionFile = () => vars.activeSessionContext?.sessionManager.getSessionFile();
   const subagentTranscripts = new SubagentTranscripts({
@@ -7846,11 +7863,12 @@ function installAgentStream(
     storage: () => vars.activeSessionContext?.sessionManager.getStorage?.(),
   });
   const agentStreamWork = new SessionWork({
-    publish: (plan, subagents) => {
+    publish: (plan, subagents, children = []) => {
       const session = vars.sessionID;
       if (session === "") return;
       const ring = agentStreamOf(session);
       ring.setPlan(agentStreamFramesSubject(session), plan);
+      ring.noteSubagents(children);
       ring.setSubagents(agentStreamFramesSubject(session), subagents);
     },
     sessionFile,
@@ -7858,7 +7876,7 @@ function installAgentStream(
     failed: (action, error) =>
       logger.warn(
         action === "read"
-          ? "envoy: could not read the session's to-do list for the agent stream"
+          ? "envoy: could not read the session's to-do list and subagents for the agent stream"
           : "envoy: could not publish the agent stream's to-do list and subagents",
         { error: messageFor(error), sessionID: vars.sessionID }
       ),
@@ -7867,6 +7885,8 @@ function installAgentStream(
       agentStreamChildren.clear();
       subagentTranscripts.clear();
     },
+    agents: () => hostAgentRoster().filter(({ kind }) => kind === "sub"),
+    settledJobs: () => vars.activeSessionContext?.getAsyncJobSnapshot?.()?.recent ?? [],
   });
   later.agentStreamWork = agentStreamWork;
   const rereadPlanSoon = (context: SessionContext): void => {
@@ -7885,10 +7905,13 @@ function installAgentStream(
     );
   };
   later.rereadPlanSoon = rereadPlanSoon;
-  const subagentEvents = [
-    pi.events?.on(SUBAGENT_LIFECYCLE, (data) => agentStreamWork.lifecycle(data)),
-    pi.events?.on(SUBAGENT_PROGRESS, (data) => agentStreamWork.progress(data)),
-  ];
+  const subagentEvents = [SUBAGENT_LIFECYCLE, SUBAGENT_PROGRESS].map((channel) =>
+    pi.events?.on(channel, (data) => {
+      const parent = vars.subagentID === "" ? undefined : vars.parentTopicRelay;
+      if (parent?.subagentEvent === undefined) agentStreamWork.heard(channel, data);
+      else parent.subagentEvent(channel, data);
+    })
+  );
   const stopAgentStreamWork = (): void => {
     agentStreamWork.stop();
     for (const off of subagentEvents) off?.();
@@ -7924,6 +7947,8 @@ function installAgentStream(
   const refreshAgentStreamContext = (session: string): void => {
     if (session === "") return;
     const context = vars.activeSessionContext;
+    const settled = () => (context?.getAsyncJobSnapshot?.()?.recent ?? []).map(hostJob);
+    for (const [id, ring] of agentStreams) ring.hostJobs(agentStreamFramesSubject(id), settled);
     if (context === undefined || typeof context.getContextUsage !== "function") return;
     let usage: ContextUsage | undefined;
     try {
@@ -8418,8 +8443,7 @@ function installAgentStream(
     const onNative =
       unfinished &&
       stoppedNatively(unfinished, owner).then((messages) => {
-        stop.withdrawn = () =>
-          namesIfAborted(withdrawnAttempts(owner?.seen, withdrawal, messages));
+        stop.withdrawn = () => namesIfAborted(withdrawnAttempts(owner?.seen, withdrawal, messages));
       });
     const taking = [...pendingInputsIn({ owner })].filter(
       (input) => input.state === "reserved" && input.takeEnded === undefined
@@ -9858,6 +9882,7 @@ function installSessionWays(
       log: (level, text) => logger[level](`envoy: ${text}`),
       startsFirst,
       recordOf: (other) => recordBeside(manager.getSessionFile(), other),
+      replacedBefore: async () => replacedSessionsIn(manager.getEntries(), sessionID),
       ...(takesPlaceOf === undefined
         ? {}
         : {
@@ -10083,7 +10108,7 @@ function installReconcile(
     registrationFollows,
     drainingFollows,
     askedFollowSince,
-    followOnly,
+    followSaved,
     dropFollow,
     unfollow,
     ledger,
@@ -10316,9 +10341,8 @@ function installReconcile(
     const { unlisted } = relay;
     if (unlisted === undefined) return;
     handle.check();
-    const followedAt = relay.restored.position?.follows;
     for (const topic of unlisted.topics) {
-      followOnly(topic, followedAt?.[topic] ?? 0);
+      followSaved(topic, relay.restored);
       roleTopicFollows.claimOwn(topic);
     }
     followed.ask(unlisted.asked ?? []);
@@ -10417,18 +10441,19 @@ function installReconcile(
       );
     }
     handle.check();
+    const restored =
+      native === undefined ? vars.relay?.restored : savedFollows(await native.records.view());
     const still = await savedNow();
     handle.check();
     const stillOwn = new Set(rememberedTopics(still?.topics).map(normalizeSubscriptionTopic));
     const notRememberedAsOwn = new Set(still?.unfollowed);
-    const followedAt = vars.relay?.restored.position?.follows;
     for (const [topic, decided] of fates) {
       if (decided !== "follow" || released.includes(topic)) continue;
       const isGone = own.has(topic) || notRememberedAsOwn.has(topic) || isLeft(topic);
       if (isGone && !stillOwn.has(topic)) continue;
       if (childTopicHeld(topic) && !parentTopicHeld(topic, stillOwn) && !parentTopicHeld(topic))
         continue;
-      if (!followed.has(topic)) followOnly(topic, followedAt?.[topic] ?? 0);
+      if (!followed.has(topic)) followSaved(topic, restored);
       roleTopicFollows.claimOwn(topic);
     }
     followed.ask(still?.asked ?? []);
@@ -11665,6 +11690,7 @@ function installSubagentRelays(
   const directAddressError = "Envoy could not register the task subagent's direct reply address";
 
   const makeSubagentTopicRelay = (parentID: string): SubagentTopicRelay => ({
+    subagentEvent: (channel, data) => later.agentStreamWork.heard(channel, data),
     directAddress: async (target, childID, saves = new FollowSaves()) => {
       const parentID = vars.sessionID;
       const parentOpen = () => !vars.shuttingDown && parentID !== "" && sessionOpen(parentID);
@@ -12123,6 +12149,7 @@ function installSessionLifecycle(
     askNudgeEnvironmentError,
     active,
     lacksRelay,
+    brokerServers,
     leaveWay,
     closeWays,
     recordOwner,
@@ -12189,7 +12216,10 @@ function installSessionLifecycle(
       logger.warn(text);
       notify(context, text, "warning");
     };
-    if (needsOperatorNotice(error)) return warnOperator(line(messageFor(error)));
+    if (needsOperatorNotice(error)) {
+      warnOperator(line(messageFor(error)));
+      return;
+    }
     if (error instanceof RegistrationError && error.cause instanceof NoRelaySubjectError) {
       const pass = vars.passFailure;
       if (pass === undefined || pass.sessionID !== vars.sessionID) {
@@ -12296,9 +12326,15 @@ function installSessionLifecycle(
     notifyAskNudgeProblems({ notify, askNudge, askNudgeState, askNudgeEnvironmentError, context });
     if (roleTopics.error !== undefined) notify(context, `envoy: ${roleTopics.error}`, "warning");
     if (!inbound) return;
+    const session = context.sessionManager.getSessionId();
     const releasing = Promise.withResolvers<boolean>();
     const registering = registerAtStart(context, () => releasing.resolve(false));
-    if (await Promise.race([registering.then(() => true), releasing.promise])) return;
+    try {
+      if (await Promise.race([registering.then(() => true), releasing.promise])) return;
+    } finally {
+      if (!vars.shuttingDown && context.sessionManager.getSessionId() === session)
+        later.cardWake.resumed(context, session);
+    }
     void registering.catch((error: unknown) =>
       logger.warn("envoy: the start's registration failed after the start ended", {
         error: messageFor(error),
@@ -12349,6 +12385,7 @@ function installSessionLifecycle(
       continuedBy(host)
     );
     if (!inbound) return;
+    if (reason === "resume") cardWake.resumed(context, host);
     const { session } = registrations.visit();
     const releasing = Promise.withResolvers<void>();
     let released = false;
@@ -12381,9 +12418,26 @@ function installSessionLifecycle(
     }
     await rebind(reason, context, subagent);
   };
+  let replacing: readonly string[] = [];
+  const noteReplaced = ({ sessionManager }: SessionContext): void => {
+    const note = { session_id: sessionManager.getSessionId(), replaced: [...replacing] };
+    replacing = [];
+    if (note.replaced.length === 0) return;
+    try {
+      pi.appendEntry(REPLACED_SESSIONS_ENTRY, note satisfies ReplacedSessions);
+    } catch (error) {
+      logger.warn("envoy: the new session does not name the one that it replaces", {
+        error: messageFor(error),
+        sessionID: note.session_id,
+      });
+    }
+  };
   pi.on("session_switch", (event, context) => {
     later.admission.switched(context);
-    if (event.reason === "new") transcriptSources.began(context.sessionManager);
+    if (event.reason === "new") {
+      transcriptSources.began(context.sessionManager);
+      noteReplaced(context);
+    }
     cardWake.noteIfIdle(context);
     return rebindDispatch(event.reason, context);
   });
@@ -12415,6 +12469,12 @@ function installSessionLifecycle(
   }: Partial<ReturnType<EnvoyExtensionLater["pendingFollowSubjects"]>> = {}): Promise<void> =>
     settledWithin(Promise.resolve(later.ledger?.leave(undone, owed)), SHUTDOWN_SETTLE_MS);
   pi.on("session_before_switch", async (event, context) => {
+    const { sessionManager } = context;
+    const from = sessionManager.getSessionId();
+    replacing =
+      event.reason === "new" && brokerServers !== undefined && from !== ""
+        ? [from, ...replacedSessionsIn(sessionManager.getEntries(), from)]
+        : [];
     const saved = lastFollowsSaved(later.pendingFollowSubjects());
     announce(event.reason, context);
     await Promise.all([saved, leaveWay()]);

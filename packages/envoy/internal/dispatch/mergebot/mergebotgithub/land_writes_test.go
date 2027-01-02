@@ -239,6 +239,26 @@ func TestLandWritesSquashMergesPinnedToTheTestedHead(t *testing.T) {
 	}
 }
 
+func TestLandAuthFailuresAreNotMemberRefusals(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusMethodNotAllowed} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(status)
+				_, _ = fmt.Fprintf(w, `{"message":%q}`, http.StatusText(status))
+			})
+			writes := mergebotgithub.NewLandWrites(client, nil, &brokerGrants{})
+			_, squash := writes.SquashMerge(t.Context(), repo, 7, head, "", false)
+			_, stack := writes.MergeStack(t.Context(), repo, 7, head, "", false)
+			for method, err := range map[string]error{"squash": squash, "stack": stack} {
+				var refusal *mergebot.MergeRefusal
+				if err == nil || errors.As(err, &refusal) != (status == http.StatusMethodNotAllowed) {
+					t.Errorf("%s with status %d returned %T %v", method, status, err, err)
+				}
+			}
+		})
+	}
+}
+
 func TestLandWritesClassifyAnEndedGrantsProxyRefusalAsNotSent(t *testing.T) {
 	status := http.StatusProxyAuthRequired
 	forwarded := "false"
