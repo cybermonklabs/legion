@@ -101,16 +101,16 @@ func TestPriorityIDFromTitleThroughTheRoute(t *testing.T) {
 	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/priorities",
 		map[string]any{"id": named, "title": "A named id one past the bound"}, "alice")
 	code, text := testserver.RefusalOf(t, response)
-	if response.Code != http.StatusBadRequest || code != apicode.PriorityInput.V1Name() {
+	if response.Code != http.StatusBadRequest || code != apicode.PriorityInput.Name() {
 		t.Errorf("a create naming an id of %d characters: status=%d code=%s error=%.300q, want 400 %s",
-			len(named), response.Code, code, text, apicode.PriorityInput.V1Name())
+			len(named), response.Code, code, text, apicode.PriorityInput.Name())
 	}
 	for _, keyword := range []string{issues.NoAdvancesFilterForTest, issues.AnyAdvancesFilterForTest} {
 		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/priorities",
 			map[string]any{"id": keyword, "title": "A named keyword"}, "alice")
-		if code, text := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != apicode.PriorityInput.V1Name() {
+		if code, text := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != apicode.PriorityInput.Name() {
 			t.Errorf("a create naming the id %q: status=%d code=%s error=%.300q, want 400 %s",
-				keyword, response.Code, code, text, apicode.PriorityInput.V1Name())
+				keyword, response.Code, code, text, apicode.PriorityInput.Name())
 		}
 	}
 
