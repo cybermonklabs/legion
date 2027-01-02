@@ -403,7 +403,6 @@ RUN test -n "$LEGION_REVISION" \
     && CGO_ENABLED=0 go build -ldflags "-X main.revision=${LEGION_REVISION}" -o /out/legion-harness ./cmd/legion-harness \
     && CGO_ENABLED=0 go build -o /out/legion-toolwrap ./cmd/legion-toolwrap \
     && CGO_ENABLED=0 go -C /src/packages/envoy build -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_REVISION}" -o /out/agent-secrets ./cmd/cipher \
-    && CGO_ENABLED=0 go -C /src/packages/envoy build -o /out/envoy ./cmd/envoy \
     && CGO_ENABLED=0 go -C /src/packages/envoy build -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_REVISION}" -o /out/envoy-agent ./cmd/envoy-agent \
     && CGO_ENABLED=0 go -C /src/tools build -o /out/legion-carry ./moves/cmd/legion-carry
 
@@ -1091,7 +1090,7 @@ RUN set -eu; \
 FROM scratch AS dist-direct
 COPY --from=bun /usr/local/bin/bun /rootfs/usr/local/bin/bun
 COPY --from=dist-runtime /bun-links/ /rootfs/usr/local/bin/
-COPY --from=go /out/legion /out/legiond /out/legion-harness /out/legion-toolwrap /out/agent-secrets /out/envoy /out/envoy-agent /out/legion-carry /rootfs/opt/legion/bin/
+COPY --from=go /out/legion /out/legiond /out/legion-harness /out/legion-toolwrap /out/agent-secrets /out/envoy-agent /out/legion-carry /rootfs/opt/legion/bin/
 COPY --chmod=0755 packages/daemon/docker/dispatch packages/daemon/docker/gh packages/daemon/docker/git packages/daemon/docker/jj packages/pi-legion/preload/not-dumpable.ts /rootfs/opt/legion/bin/
 COPY packages/daemon/docker/claude-code/package.json packages/daemon/docker/claude-code/package-lock.json /rootfs/opt/legion/claude-code/
 COPY --chmod=0555 packages/daemon/docker/gh-stock.sh /rootfs/usr/local/bin/gh
@@ -1346,7 +1345,7 @@ COPY --from=go /out/legiond /opt/legion/bin/legiond
 COPY --from=go /out/legion-harness /opt/legion/bin/legion-harness
 COPY --from=go /out/legion-toolwrap /opt/legion/bin/legion-toolwrap
 COPY --from=go /out/agent-secrets /opt/legion/bin/agent-secrets
-COPY --from=go /out/envoy /out/envoy-agent /opt/legion/bin/
+COPY --from=go /out/envoy-agent /opt/legion/bin/
 COPY --from=go /out/legion-carry /opt/legion/bin/legion-carry
 COPY --from=go-tools /out/buildozer /out/buildifier /opt/legion/bin/
 COPY --from=plugin-deps --chmod=0755 /out/biome /opt/legion/bin/biome

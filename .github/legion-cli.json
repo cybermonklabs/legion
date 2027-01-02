@@ -1,5 +1,17 @@
 {
-  "binaries": {},
+  "binaries": {
+    "envoy": {
+      "package": "packages/envoy/cmd/envoy",
+      "stamp": "github.com/sjawhar/envoy/internal/buildversion.tag",
+      "plugins": [
+        "pi-envoy",
+        "claude-envoy",
+        "codex-envoy"
+      ],
+      "image": true,
+      "floating": false
+    }
+  },
   "targets": {
     "linux/amd64": "ubuntu-24.04",
     "linux/arm64": "ubuntu-24.04-arm",
