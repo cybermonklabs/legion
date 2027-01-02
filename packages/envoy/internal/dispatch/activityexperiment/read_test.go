@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -39,14 +40,32 @@ type fixture struct {
 		State    string `json:"state"`
 		MergedAt *int64 `json:"merged_at"`
 	} `json:"pulls"`
-	Sessions []fixtureSession `json:"sessions"`
-	Grades   map[string][]struct {
-		At             time.Time `json:"at"`
-		Points         *int      `json:"points"`
-		PointsTotal    *int      `json:"points_total"`
-		Functions      *int      `json:"functions"`
-		FunctionsTotal *int      `json:"functions_total"`
-	} `json:"grades"`
+	Sessions []fixtureSession            `json:"sessions"`
+	Grades   map[string][]fixtureReading `json:"grades"`
+}
+
+type fixtureReading struct {
+	At             time.Time `json:"at"`
+	Score          *float64  `json:"score"`
+	Points         *int      `json:"points"`
+	PointsTotal    *int      `json:"points_total"`
+	NotGraded      bool      `json:"not_graded"`
+	Why            string    `json:"why"`
+	Judged         bool      `json:"judged"`
+	Proved         *int      `json:"proved"`
+	Linked         *int      `json:"linked"`
+	Unmeasured     *int      `json:"unmeasured"`
+	FunctionsTotal *int      `json:"functions_total"`
+}
+
+func (r fixtureReading) grade() activity.ExperimentGrade {
+	g := activity.ExperimentGrade{At: r.At, Scored: r.Score != nil, Points: r.Points, PointsTotal: r.PointsTotal,
+		NotGraded: r.NotGraded, NotGradedWhy: r.Why, Judged: r.Judged, Proved: r.Proved, Linked: r.Linked,
+		Unmeasured: r.Unmeasured, FunctionsTotal: r.FunctionsTotal}
+	if r.Score != nil {
+		g.Score = *r.Score
+	}
+	return g
 }
 
 type fixtureGrades struct {
@@ -55,15 +74,14 @@ type fixtureGrades struct {
 	err   error
 }
 
-func (f *fixtureGrades) ExperimentGrades(_ context.Context, experiment string) ([]activity.ExperimentGrade, error) {
+func (f *fixtureGrades) ExperimentGrades(_ context.Context, experiment string) (activity.ExperimentRecord, error) {
 	f.reads = append(f.reads, experiment)
 	if f.err != nil {
-		return nil, f.err
+		return activity.ExperimentRecord{}, f.err
 	}
-	out := []activity.ExperimentGrade{}
-	for _, g := range f.fix.Grades[experiment] {
-		out = append(out, activity.ExperimentGrade{At: g.At, Points: g.Points, PointsTotal: g.PointsTotal,
-			Functions: g.Functions, FunctionsTotal: g.FunctionsTotal})
+	out := activity.ExperimentRecord{ReadAt: f.fix.Now.Add(-5 * time.Minute), Readings: []activity.ExperimentGrade{}}
+	for _, r := range f.fix.Grades[experiment] {
+		out.Readings = append(out.Readings, r.grade())
 	}
 	return out, nil
 }
@@ -107,9 +125,6 @@ func word(t *testing.T, raw json.RawMessage) string {
 	return s
 }
 
-// sliced cuts each span of a fixture session into its pieces in each UTC hour, as the store's hour
-// rows hold them: a tool call's piece in the hour that holds its start begins it, and a model call
-// lies in the hour that holds its start.
 func sliced(t *testing.T, s fixtureSession) []activity.ExperimentHour {
 	t.Helper()
 	hours := map[time.Time]*activity.ExperimentHour{}
@@ -164,6 +179,7 @@ type fixtureStore struct {
 	err   error
 	hides bool
 	shut  bool
+	limit time.Duration
 }
 
 func (f *fixtureStore) ExperimentHours(_ context.Context, _ activity.Scope, experiment string, issues []string,
@@ -171,6 +187,9 @@ func (f *fixtureStore) ExperimentHours(_ context.Context, _ activity.Scope, expe
 	f.reads = append(f.reads, storeRead{experiment: experiment, issues: issues, window: window})
 	if f.err != nil {
 		return activity.ExperimentHours{}, f.err
+	}
+	if f.limit > 0 && window.To.Sub(window.From) > f.limit {
+		return activity.ExperimentHours{}, errors.New("TOO_MANY_ROWS_OR_BYTES")
 	}
 	out := activity.ExperimentHours{DataFrom: new(f.fix.DataFrom), DataTo: new(f.fix.DataTo), HidesSessions: f.hides,
 		ExperimentVisible: !f.shut}
@@ -305,7 +324,8 @@ func TestTheReaderAnswersEachContractDocument(t *testing.T) {
 	var fix fixture
 	loadJSON(t, "fixture.json", &fix)
 	database := seed(t, fix, "public")
-	for _, name := range []string{"list", "one-experiment", "two-experiments", "before-after", "no-store", "hidden-sessions", "grades"} {
+	for _, name := range []string{"list", "one-experiment", "two-experiments", "before-after", "no-store", "no-store-compared",
+		"hidden-sessions", "read-short", "grades"} {
 		t.Run(name, func(t *testing.T) {
 			var doc struct {
 				Request string          `json:"request"`
@@ -317,7 +337,7 @@ func TestTheReaderAnswersEachContractDocument(t *testing.T) {
 				t.Fatal(err)
 			}
 			var source activity.ExperimentStore = &fixtureStore{t: t, fix: fix, hides: name == "hidden-sessions"}
-			if name == "no-store" {
+			if strings.HasPrefix(name, "no-store") {
 				source = nil
 			}
 			var grades activity.GradeStore
@@ -415,8 +435,8 @@ func TestAPrivateProjectOrARefusedReadGivesNoStoreFigure(t *testing.T) {
 				t.Errorf("telemetry %+v, sessions %+v beside %+v, want %s and null beside %s", page.Telemetry, n.Sessions,
 					n.SessionsUnknown, row.state, row.reason)
 			}
-			if n.Delivered.MergedPulls == nil || *n.Delivered.MergedPulls != 2 || n.Delivered.OpenPulls != 1 {
-				t.Errorf("delivered %+v, want the 2 merges and 1 open pull request of Dispatch's records", n.Delivered)
+			if n.Delivered.MergedPulls != nil || n.Delivered.MergedPullsUnknown == nil || n.Delivered.MergedPullsUnknown.Reason != reasonNotRead {
+				t.Errorf("delivered %+v, want null merges beside not_read", n.Delivered)
 			}
 			if reads := len(store.reads); (row.visibility == "private") != (reads == 0) {
 				t.Errorf("the store was read %d times", reads)
@@ -455,9 +475,9 @@ func TestTheGradesShowOnlyForAVisibleExperimentAndNameTheirGap(t *testing.T) {
 			n := page.Items[0].Experiment.Numbers
 			d := n.Delivered
 			if d.Points != nil || d.PointsUnknown == nil || d.PointsUnknown.Reason != row.reason || d.FunctionsUnknown.Reason != row.reason ||
-				len(n.Grades) != 0 || n.GradesUnknown == nil || n.GradesUnknown.Reason != row.reason || *d.MergedPulls != 2 {
-				t.Errorf("answers points %v (%+v), grades %+v (%+v), merges %v; want null beside %s, and 2 merges",
-					d.Points, d.PointsUnknown, n.Grades, n.GradesUnknown, *d.MergedPulls, row.reason)
+				len(n.Grades) != 0 || n.GradesUnknown == nil || n.GradesUnknown.Reason != row.reason || n.Sessions == nil {
+				t.Errorf("answers points %v (%+v), grades %+v (%+v), sessions %v; want null beside %s, and the sessions",
+					d.Points, d.PointsUnknown, n.Grades, n.GradesUnknown, n.Sessions, row.reason)
 			}
 			if len(grades.reads) != row.reads {
 				t.Errorf("the grade source was read %d times, want %d", len(grades.reads), row.reads)
@@ -471,5 +491,58 @@ func TestTheGradesShowOnlyForAVisibleExperimentAndNameTheirGap(t *testing.T) {
 	}
 	if d := page.Items[0].Experiment.Numbers.Delivered; d.Points != nil || d.PointsUnknown.Reason != activity.ReasonNotConfigured || len(grades.reads) != 0 {
 		t.Errorf("with no store, points %v beside %+v after %d grade reads; want null beside not_configured, and no read", d.Points, d.PointsUnknown, len(grades.reads))
+
+	}
+}
+
+// TestARefusedReadIsMadeAgainInHalvesOnWholeHours reads the one-experiment document from a store
+// that refuses any window longer than an hour: the reader splits the window on whole hours until
+// each read is accepted, and the answer equals the contract. A store that refuses every read is
+// read at most maxStoreReads times and gives store_refused.
+func TestARefusedReadIsMadeAgainInHalvesOnWholeHours(t *testing.T) {
+	var fix fixture
+	loadJSON(t, "fixture.json", &fix)
+	database := seed(t, fix, "public")
+	request, want := contract(t, "one-experiment")
+	store := &fixtureStore{t: t, fix: fix, limit: hour}
+	page, err := Reader(store, nil)(context.Background(), readOf(t, fix, database, request))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := asJSON(t, page); !reflect.DeepEqual(got, want) {
+		t.Errorf("split reads differ from the contract first at %s", firstDifference("answer", got, want))
+	}
+	var windows []string
+	for _, r := range store.reads {
+		windows = append(windows, stamp(r.window.From)[11:16]+"-"+stamp(r.window.To)[11:16])
+	}
+	if want := []string{"00:00-04:00", "00:00-02:00", "00:00-01:00", "01:00-02:00", "02:00-04:00", "02:00-03:00", "03:00-04:00"}; !slices.Equal(windows, want) {
+		t.Errorf("the store was read over %v, want %v", windows, want)
+	}
+
+	always := &fixtureStore{t: t, fix: fix, err: errors.New("TOO_MANY_ROWS_OR_BYTES")}
+	week := readOf(t, fix, database, request)
+	week.Request.Window = activity.Window{From: fix.DataFrom, To: fix.DataFrom.Add(8 * 24 * hour)}
+	page, err = Reader(always, nil)(context.Background(), week)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := page.Items[0].Experiment.Numbers; n.SessionsUnknown == nil || n.SessionsUnknown.Reason != activity.ReasonStoreRefused ||
+		len(always.reads) > maxStoreReads {
+		t.Errorf("a store that refuses every read: %d reads, sessions beside %+v; want at most %d reads and store_refused",
+			len(always.reads), n.SessionsUnknown, maxStoreReads)
+	}
+}
+
+func TestJoinedReadsKeepTheNarrowestMarks(t *testing.T) {
+	early, late := clock(0, 0), clock(1, 0)
+	a := activity.ExperimentHours{DataFrom: new(early), DataTo: new(late), Rows: []activity.ExperimentHour{{SessionID: "a"}}}
+	b := activity.ExperimentHours{DataFrom: new(late), DataTo: new(early), HidesSessions: true, Rows: []activity.ExperimentHour{{SessionID: "b"}}}
+	got := joinHours(a, b)
+	if !got.DataFrom.Equal(late) || !got.DataTo.Equal(early) || !got.HidesSessions || len(got.Rows) != 2 {
+		t.Errorf("joined %+v, want data from the later, data to the earlier, hides sessions, 2 rows", got)
+	}
+	if got := joinHours(a, activity.ExperimentHours{}); got.DataFrom != nil || got.DataTo != nil {
+		t.Errorf("a piece with no marks gives marks %v and %v, want none", got.DataFrom, got.DataTo)
 	}
 }

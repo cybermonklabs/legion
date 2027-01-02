@@ -1,9 +1,10 @@
-// Package mlflowgrades reads the grader's counts of one experiment from an MLflow tracking server:
-// the one run of the grade experiment whose tag experiment.id names the experiment, and the history
-// of its metrics checked.score, checked.points, total.points, checked.functions and
-// total.functions. It can send two requests and no other: runs/search for that one tag in the
-// grade experiment, and metrics/get-history for one of those metric keys of the run it found. It
-// writes nothing, and keeps each experiment's answer for a few minutes.
+// Package mlflowgrades reads an experiment's own record from an MLflow tracking server: the one run
+// of the grade experiment whose tag experiment.id names the experiment, its tags
+// ci.not_graded.<step>, and the history of its metrics checked.score, checked.points, total.points,
+// ci.not_graded, functions.judged, functions.proved, functions.linked, functions.unmeasured and
+// total.functions. It can send two requests and no other: runs/search for that one tag in the grade
+// experiment, and metrics/get-history for one of those metric keys of the run it found. It writes
+// nothing, and keeps each experiment's record for a few minutes, with the time it read it.
 package mlflowgrades
 
 import (
@@ -30,11 +31,17 @@ const (
 	keyScore          = "checked.score"
 	keyPoints         = "checked.points"
 	keyPointsTotal    = "total.points"
-	keyFunctions      = "checked.functions"
+	keyNotGraded      = "ci.not_graded"
+	keyJudged         = "functions.judged"
+	keyProved         = "functions.proved"
+	keyLinked         = "functions.linked"
+	keyUnmeasured     = "functions.unmeasured"
 	keyFunctionsTotal = "total.functions"
+	notGradedTag      = "ci.not_graded."
 )
 
-var metricKeys = []string{keyScore, keyPoints, keyPointsTotal, keyFunctions, keyFunctionsTotal}
+var metricKeys = []string{keyScore, keyPoints, keyPointsTotal, keyNotGraded, keyJudged, keyProved, keyLinked, keyUnmeasured,
+	keyFunctionsTotal}
 
 var (
 	experimentID     = regexp.MustCompile(`^[a-z][a-z0-9-]{1,29}$`)
@@ -64,7 +71,7 @@ type Client struct {
 
 type kept struct {
 	at     time.Time
-	grades []activity.ExperimentGrade
+	record activity.ExperimentRecord
 }
 
 // New is the client of the MLflow server at base, an http or https URL with no path, query or
@@ -90,70 +97,84 @@ var RunMissing = errors.New("the grade experiment holds no run of the experiment
 // RunAmbiguous is the error of an experiment that has more than one run in the grade experiment.
 var RunAmbiguous = errors.New("the grade experiment holds more than one run of the experiment")
 
-// ExperimentGrades gives each push of experiment that the grader scored, oldest first: the push's
-// time (its step), and at that step the accepted point theorems, how many exist, the functions the
-// grader checked and how many exist, each nil when the run logs none at that step. It reads at most
-// a few seconds, and answers from its copy of the last few minutes when it has one.
-func (c *Client) ExperimentGrades(ctx context.Context, experiment string) ([]activity.ExperimentGrade, error) {
+// ExperimentGrades gives the record of experiment: one reading for each step of the run's metrics,
+// oldest first, at the step's time, with the time the client read it. It reads at most a few
+// seconds, and answers from its copy of the last few minutes when it has one.
+func (c *Client) ExperimentGrades(ctx context.Context, experiment string) (activity.ExperimentRecord, error) {
 	if !experimentID.MatchString(experiment) {
-		return nil, fmt.Errorf("read the grades: %q %w", experiment, errNotExperiment)
+		return activity.ExperimentRecord{}, fmt.Errorf("read the grades: %q %w", experiment, errNotExperiment)
 	}
 	c.mu.Lock()
 	if entry, ok := c.cache[experiment]; ok && c.now().Sub(entry.at) < c.keep {
 		c.mu.Unlock()
-		return entry.grades, nil
+		return entry.record, nil
 	}
 	c.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	run, err := c.run(ctx, experiment)
+	run, why, err := c.run(ctx, experiment)
 	if err != nil {
-		return nil, err
+		return activity.ExperimentRecord{}, err
 	}
 	histories := map[string]map[int64]float64{}
 	for _, key := range metricKeys {
 		if histories[key], err = c.history(ctx, run, key); err != nil {
-			return nil, err
+			return activity.ExperimentRecord{}, err
 		}
 	}
-	grades, err := gradesOf(histories)
+	readings, err := readingsOf(histories, why)
 	if err != nil {
-		return nil, fmt.Errorf("read the grades of experiment %s: %w", experiment, err)
+		return activity.ExperimentRecord{}, fmt.Errorf("read the grades of experiment %s: %w", experiment, err)
 	}
+	record := activity.ExperimentRecord{ReadAt: c.now().UTC(), Readings: readings}
 	c.mu.Lock()
-	c.cache[experiment] = kept{at: c.now(), grades: grades}
+	c.cache[experiment] = kept{at: record.ReadAt, record: record}
 	c.mu.Unlock()
-	return grades, nil
+	return record, nil
 }
 
-func (c *Client) run(ctx context.Context, experiment string) (string, error) {
+func (c *Client) run(ctx context.Context, experiment string) (string, map[int64]string, error) {
 	body, err := json.Marshal(map[string]any{
 		"experiment_ids": []string{c.experiment},
 		"filter":         "tags.`experiment.id` = '" + experiment + "'",
 		"max_results":    2,
 	})
-	if err != nil {
-		return "", err
-	}
 	var answer struct {
 		Runs []struct {
 			Info struct {
 				RunID string `json:"run_id"`
 			} `json:"info"`
+			Data struct {
+				Tags []struct {
+					Key   string `json:"key"`
+					Value string `json:"value"`
+				} `json:"tags"`
+			} `json:"data"`
 		} `json:"runs"`
 	}
+	if err != nil {
+		return "", nil, err
+	}
 	if err := c.send(ctx, http.MethodPost, "/api/2.0/mlflow/runs/search", nil, body, &answer); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	switch {
 	case len(answer.Runs) == 0:
-		return "", RunMissing
+		return "", nil, RunMissing
 	case len(answer.Runs) > 1:
-		return "", RunAmbiguous
+		return "", nil, RunAmbiguous
 	case !runID.MatchString(answer.Runs[0].Info.RunID):
-		return "", fmt.Errorf("read the grades: MLflow names the run %q, which is no run ID", answer.Runs[0].Info.RunID)
+		return "", nil, fmt.Errorf("read the grades: MLflow names the run %q, which is no run ID", answer.Runs[0].Info.RunID)
 	}
-	return answer.Runs[0].Info.RunID, nil
+	why := map[int64]string{}
+	for _, tag := range answer.Runs[0].Data.Tags {
+		if step, ok := strings.CutPrefix(tag.Key, notGradedTag); ok {
+			if n, err := strconv.ParseInt(step, 10, 64); err == nil {
+				why[n] = tag.Value
+			}
+		}
+	}
+	return answer.Runs[0].Info.RunID, why, nil
 }
 
 func (c *Client) history(ctx context.Context, run, key string) (map[int64]float64, error) {
@@ -246,24 +267,51 @@ func count(history map[int64]float64, step int64) (*int, error) {
 	return new(int(value)), nil
 }
 
-func gradesOf(histories map[string]map[int64]float64) ([]activity.ExperimentGrade, error) {
-	steps := make([]int64, 0, len(histories[keyScore]))
-	for step := range histories[keyScore] {
+func flag(history map[int64]float64, step int64) (bool, error) {
+	value, ok := history[step]
+	switch {
+	case !ok || value == 0:
+		return false, nil
+	case value == 1:
+		return true, nil
+	}
+	return false, fmt.Errorf("the value %v at step %d is neither 0 nor 1", value, step)
+}
+
+func readingsOf(histories map[string]map[int64]float64, why map[int64]string) ([]activity.ExperimentGrade, error) {
+	seen := map[int64]bool{}
+	for _, history := range histories {
+		for step := range history {
+			seen[step] = true
+		}
+	}
+	steps := make([]int64, 0, len(seen))
+	for step := range seen {
 		steps = append(steps, step)
 	}
 	sort.Slice(steps, func(i, j int) bool { return steps[i] < steps[j] })
-	grades := make([]activity.ExperimentGrade, 0, len(steps))
+	readings := make([]activity.ExperimentGrade, 0, len(steps))
 	for _, step := range steps {
-		grade := activity.ExperimentGrade{At: time.UnixMilli(step).UTC()}
-		for key, into := range map[string]**int{keyPoints: &grade.Points, keyPointsTotal: &grade.PointsTotal,
-			keyFunctions: &grade.Functions, keyFunctionsTotal: &grade.FunctionsTotal} {
-			n, err := count(histories[key], step)
-			if err != nil {
+		r := activity.ExperimentGrade{At: time.UnixMilli(step).UTC(), NotGradedWhy: why[step]}
+		score, scored := histories[keyScore][step]
+		if scored && (math.IsNaN(score) || math.IsInf(score, 0)) {
+			return nil, fmt.Errorf("%s: the value %v at step %d is not a number", keyScore, score, step)
+		}
+		r.Scored, r.Score = scored, score
+		var err error
+		if r.NotGraded, err = flag(histories[keyNotGraded], step); err != nil {
+			return nil, fmt.Errorf("%s: %w", keyNotGraded, err)
+		}
+		if r.Judged, err = flag(histories[keyJudged], step); err != nil {
+			return nil, fmt.Errorf("%s: %w", keyJudged, err)
+		}
+		for key, into := range map[string]**int{keyPoints: &r.Points, keyPointsTotal: &r.PointsTotal, keyProved: &r.Proved,
+			keyLinked: &r.Linked, keyUnmeasured: &r.Unmeasured, keyFunctionsTotal: &r.FunctionsTotal} {
+			if *into, err = count(histories[key], step); err != nil {
 				return nil, fmt.Errorf("%s: %w", key, err)
 			}
-			*into = n
 		}
-		grades = append(grades, grade)
+		readings = append(readings, r)
 	}
-	return grades, nil
+	return readings, nil
 }

@@ -6,7 +6,20 @@
       "type": "string"
     },
     "merges": {
-      "type": "integer"
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "merges_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "model_calls": {
       "type": [
@@ -68,6 +81,7 @@
     "model_calls",
     "unpriced",
     "merges",
+    "merges_unknown",
     "sessions"
   ],
   "type": "object"

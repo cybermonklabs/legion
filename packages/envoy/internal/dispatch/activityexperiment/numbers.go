@@ -18,26 +18,26 @@ const (
 	reasonPrivateProject = "private_project"
 	reasonCostInvalid    = "cost_invalid"
 	reasonSessionsHidden = "sessions_hidden"
+	reasonUnpriced       = "unpriced_call"
+	reasonNotRead        = "not_read"
+	reasonReadShort      = "read_short"
 	reasonHidden         = "experiment_hidden"
 	reasonNoGradeRun     = "no_grade_run"
 	reasonGradeRuns      = "grade_run_ambiguous"
 	reasonGradesFailed   = "grades_unavailable"
-	reasonNoGradeYet     = "no_grade_yet"
-	reasonNotChecked     = "functions_not_checked"
 )
 
 var (
 	waitNotRecorded = activity.Unknown{Reason: reasonNotRecorded, Detail: "no record the reader may read gives this wait"}
 	toolWorkUnknown = activity.Unknown{Reason: reasonNotRecorded, Detail: "the session hours give no tool work by class"}
 	noGraderData    = activity.Unknown{Reason: reasonNoGraderData, Detail: "the deployment sets no grade source"}
+	mergesNotRead   = activity.Unknown{Reason: reasonNotRead, Detail: "The merge facts are never read."}
 	hiddenGrades    = activity.Unknown{Reason: reasonHidden,
 		Detail: "the experiment's runs do not all stand in public projects the viewer sees"}
 	noGradeRun   = activity.Unknown{Reason: reasonNoGradeRun, Detail: "the grade source holds no run of the experiment"}
 	gradeRuns    = activity.Unknown{Reason: reasonGradeRuns, Detail: "the grade source holds more than one run of the experiment"}
 	gradesFailed = activity.Unknown{Reason: reasonGradesFailed,
 		Detail: "the grade source did not answer in time, or gave an answer the reader refuses"}
-	noGradeYet = activity.Unknown{Reason: reasonNoGradeYet, Detail: "the grader scored no push of the experiment before the window's end"}
-	notChecked = activity.Unknown{Reason: reasonNotChecked, Detail: "the grader has not checked the functions of this push"}
 )
 
 type group struct {
@@ -78,51 +78,14 @@ func part(parts activity.Parts, name string) *int64 {
 
 func stamp(at time.Time) string { return at.UTC().Format(time.RFC3339Nano) }
 
-type pull struct {
-	state    string
-	mergedAt *time.Time
-}
-
 type source struct {
 	id            string
 	issues        int
 	hours         activity.ExperimentHours
 	unknown       *activity.Unknown
-	pulls         []pull
 	cut           time.Time
-	grades        []activity.ExperimentGrade
+	record        *activity.ExperimentRecord
 	gradesUnknown *activity.Unknown
-}
-
-func (s source) gradeUnknown() *activity.Unknown {
-	if s.gradesUnknown != nil {
-		return s.gradesUnknown
-	}
-	return new(noGraderData)
-}
-
-func (s source) newestGrade(w activity.Window) *activity.ExperimentGrade {
-	var newest *activity.ExperimentGrade
-	for i, g := range s.grades {
-		if g.At.Before(w.To) && !g.At.After(s.cut) && (newest == nil || g.At.After(newest.At)) {
-			newest = &s.grades[i]
-		}
-	}
-	return newest
-}
-
-func (s source) gradeNumbers(w activity.Window) ([]activity.GradeNumbers, *activity.Unknown) {
-	out := []activity.GradeNumbers{}
-	if s.grades == nil {
-		return out, s.gradeUnknown()
-	}
-	for _, g := range s.grades {
-		if w.Holds(g.At) && !g.At.After(s.cut) {
-			out = append(out, activity.GradeNumbers{At: g.At, Points: g.Points, PointsTotal: g.PointsTotal,
-				Functions: g.Functions, FunctionsTotal: g.FunctionsTotal})
-		}
-	}
-	return out, nil
 }
 
 func (s source) unknownFor(w activity.Window) *activity.Unknown {
@@ -332,12 +295,14 @@ func costOf(calls []activity.ExperimentCall) cost {
 	for _, call := range calls {
 		if call.Unpriced {
 			out.unpriced++
-			continue
 		}
-		if out.unknown != nil {
+		switch {
+		case out.unknown != nil:
 			continue
-		}
-		if !(call.USD >= 0) || math.IsInf(call.USD, 1) {
+		case call.Unpriced:
+			out.unknown = activity.NewUnknown(reasonUnpriced, "a model call in the window has no price")
+			continue
+		case !(call.USD >= 0) || math.IsInf(call.USD, 1):
 			out.unknown = activity.NewUnknown(reasonCostInvalid, "a priced model call gives a cost that is negative or not a number")
 			continue
 		}
@@ -353,51 +318,6 @@ func costOf(calls []activity.ExperimentCall) cost {
 		out.usd = &usd
 	}
 	return out
-}
-
-func (s source) delivered(w activity.Window) activity.Delivered {
-	merged := 0
-	var last *time.Time
-	open := 0
-	for _, p := range s.pulls {
-		switch {
-		case p.state == "open":
-			open++
-		case p.state == "merged" && p.mergedAt != nil && w.Holds(*p.mergedAt):
-			merged++
-			if at := p.mergedAt.UTC(); last == nil || at.After(*last) {
-				last = &at
-			}
-		}
-	}
-	d := activity.Delivered{MergedPulls: &merged, LastMergedAt: last, OpenPulls: open}
-	if s.grades == nil {
-		d.PointsUnknown, d.FunctionsUnknown = s.gradeUnknown(), s.gradeUnknown()
-		return d
-	}
-	g := s.newestGrade(w)
-	if g == nil {
-		d.PointsUnknown, d.FunctionsUnknown = new(noGradeYet), new(noGradeYet)
-		return d
-	}
-	d.GradedAt, d.Points, d.PointsTotal, d.Functions, d.FunctionsTotal = new(g.At), g.Points, g.PointsTotal, g.Functions, g.FunctionsTotal
-	if g.Points == nil || g.PointsTotal == nil {
-		d.PointsUnknown = activity.NewUnknown(reasonNotRecorded, "the grade source gives no point count for this push")
-	}
-	if g.Functions == nil {
-		d.FunctionsUnknown = new(notChecked)
-	}
-	return d
-}
-
-func (s source) merges(w activity.Window) int {
-	merged := 0
-	for _, p := range s.pulls {
-		if p.state == "merged" && p.mergedAt != nil && w.Holds(*p.mergedAt) {
-			merged++
-		}
-	}
-	return merged
 }
 
 func hoursOf(w activity.Window) []activity.Window {
@@ -427,11 +347,17 @@ func (s source) numbers(w activity.Window) activity.ExperimentNumbers {
 		Tools:            []activity.ToolNumbers{},
 		Hours:            []activity.HourNumbers{},
 	}
-	if at := s.dataTo(); at != nil {
-		n.DataTo = at
-	} else {
+	switch at := s.dataTo(); {
+	case at == nil:
 		n.DataToUnknown = activity.NewUnknown(reasonNoReadMark,
 			"The store gives no time through which its span rows hold every span that arrived.")
+		n.ReadShort = activity.NewUnknown(reasonReadShort, "The session records and the model calls come with no time of reading.")
+	case at.Before(w.To):
+		n.DataTo = at
+		n.ReadShort = activity.NewUnknown(reasonReadShort,
+			"The session records and the model calls are read only through "+stamp(*at)+".")
+	default:
+		n.DataTo = at
 	}
 	states := map[string]time.Duration{}
 	var calls []activity.ExperimentCall
@@ -530,15 +456,14 @@ func (s source) numbers(w activity.Window) activity.ExperimentNumbers {
 				sessions++
 			}
 		}
-		merges := s.merges(h)
-		if len(hourStates) == 0 && len(hourCalls) == 0 && merges == 0 {
+		if len(hourStates) == 0 && len(hourCalls) == 0 {
 			continue
 		}
 		ms := stateMs(hourStates)
 		hc := costOf(hourCalls)
 		n.Hours = append(n.Hours, activity.HourNumbers{Hour: h.From.Truncate(hour), OpenMs: new(openMs(ms)), States: ms,
-			USD: hc.usd, USDUnknown: hc.unknown, ModelCalls: new(hc.calls), Unpriced: new(hc.unpriced), Merges: merges,
-			Sessions: new(sessions)})
+			USD: hc.usd, USDUnknown: hc.unknown, ModelCalls: new(hc.calls), Unpriced: new(hc.unpriced),
+			MergesUnknown: new(mergesNotRead), Sessions: new(sessions)})
 	}
 	n.Grades, n.GradesUnknown = s.gradeNumbers(w)
 	return n
@@ -557,11 +482,6 @@ func (s source) unknownNumbers(w activity.Window, u *activity.Unknown) activity.
 		ToolsUnknown:     u,
 		ToolsWorkUnknown: new(toolWorkUnknown),
 		Hours:            []activity.HourNumbers{},
-	}
-	for _, h := range hoursOf(w) {
-		if merges := s.merges(h); merges > 0 {
-			n.Hours = append(n.Hours, activity.HourNumbers{Hour: h.From.Truncate(hour), USDUnknown: u, Merges: merges})
-		}
 	}
 	n.Grades, n.GradesUnknown = s.gradeNumbers(w)
 	return n

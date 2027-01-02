@@ -23,6 +23,7 @@ type fakeServer struct {
 	requests []string
 	runs     int
 	history  map[string]string
+	tags     string
 	delay    time.Duration
 	status   int
 }
@@ -47,7 +48,7 @@ func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/api/2.0/mlflow/runs/search":
 		runs := make([]string, f.runs)
 		for i := range runs {
-			runs[i] = `{"info":{"run_id":"` + run + `"}}`
+			runs[i] = `{"info":{"run_id":"` + run + `"},"data":{"tags":[` + f.tags + `]}}`
 		}
 		_, _ = io.WriteString(w, `{"runs":[`+strings.Join(runs, ",")+`]}`)
 	case "/api/2.0/mlflow/metrics/get-history":
@@ -77,21 +78,28 @@ func start(t *testing.T, f *fakeServer) *Client {
 const push1, push2, push3 = int64(1798761600000), int64(1798765200000), int64(1798768800000)
 
 func twoGrades() *fakeServer {
-	return &fakeServer{runs: 1, history: map[string]string{
-		"checked.score": metric("checked.score", 0.4, push1, 1) + "," + metric("checked.score", 0.6, push2, 2),
-		"checked.points": metric("checked.points", 4, push1, 1) + "," + metric("checked.points", 3, push2, 2) + "," +
-			metric("checked.points", 5, push2, 3) + "," + metric("checked.points", 6, push3, 4),
-		"total.points":      metric("total.points", 8, push1, 1) + "," + metric("total.points", 8, push2, 2),
-		"checked.functions": metric("checked.functions", 1735, push1, 1),
-		"total.functions":   metric("total.functions", 10794, push1, 1) + "," + metric("total.functions", 10794, push2, 2),
-	}}
+	return &fakeServer{runs: 1, tags: `{"key":"experiment.id","value":"x86-machcsl-boot"},{"key":"ci.not_graded.` +
+		"1798768800000" + `","value":"the collector's evidence is not ok"},{"key":"ci.not_graded.x","value":"no step"}`,
+		history: map[string]string{
+			"checked.score": metric("checked.score", 0.4, push1, 1) + "," + metric("checked.score", 0.6, push2, 2),
+			"checked.points": metric("checked.points", 4, push1, 1) + "," + metric("checked.points", 3, push2, 2) + "," +
+				metric("checked.points", 5, push2, 3),
+			"total.points":         metric("total.points", 8, push1, 1) + "," + metric("total.points", 8, push2, 2),
+			"ci.not_graded":        metric("ci.not_graded", 1, push3, 4),
+			"functions.judged":     metric("functions.judged", 1, push1, 1),
+			"functions.proved":     metric("functions.proved", 1700, push1, 1),
+			"functions.linked":     metric("functions.linked", 35, push1, 1),
+			"functions.unmeasured": metric("functions.unmeasured", 12, push1, 1),
+			"total.functions":      metric("total.functions", 10794, push1, 1) + "," + metric("total.functions", 10794, push2, 2),
+			"checked.functions":    metric("checked.functions", 99, push1, 1),
+		}}
 }
 
-// TestTheClientReadsTheGradesOfOneExperimentWithTwoRequestShapes reads hand-made MLflow answers: a
-// grade is a step that has checked.score (the step of checked.points alone is none), the newest
-// value of a key at a step wins, a key the run does not log at a step is nil, and the client sends
-// one runs/search for the experiment's tag and one get-history for each of the five keys, nothing
-// else and no key that starts with reported.
+// TestTheClientReadsTheGradesOfOneExperimentWithTwoRequestShapes reads hand-made MLflow answers:
+// each step of any key is one reading, the newest value of a key at a step wins, a key the run
+// does not log at a step is nil, the not-graded tag of a step gives its reason, and the client sends
+// one runs/search for the experiment's tag and one get-history for each of the nine keys, nothing
+// else: no checked.functions and no key that starts with reported.
 func TestTheClientReadsTheGradesOfOneExperimentWithTwoRequestShapes(t *testing.T) {
 	t.Parallel()
 	fake := twoGrades()
@@ -101,16 +109,22 @@ func TestTheClientReadsTheGradesOfOneExperimentWithTwoRequestShapes(t *testing.T
 		t.Fatal(err)
 	}
 	want := []activity.ExperimentGrade{
-		{At: time.UnixMilli(push1).UTC(), Points: new(4), PointsTotal: new(8), Functions: new(1735), FunctionsTotal: new(10794)},
-		{At: time.UnixMilli(push2).UTC(), Points: new(5), PointsTotal: new(8), FunctionsTotal: new(10794)},
+		{At: time.UnixMilli(push1).UTC(), Scored: true, Score: 0.4, Points: new(4), PointsTotal: new(8), Judged: true,
+			Proved: new(1700), Linked: new(35), Unmeasured: new(12), FunctionsTotal: new(10794)},
+		{At: time.UnixMilli(push2).UTC(), Scored: true, Score: 0.6, Points: new(5), PointsTotal: new(8), FunctionsTotal: new(10794)},
+		{At: time.UnixMilli(push3).UTC(), NotGraded: true, NotGradedWhy: "the collector's evidence is not ok"},
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("the grades are %+v, want %+v", got, want)
+	if !reflect.DeepEqual(got.Readings, want) {
+		t.Errorf("the readings are %+v, want %+v", got.Readings, want)
+	}
+	if got.ReadAt.IsZero() {
+		t.Error("the record gives no time of reading")
 	}
 	wantRequests := []string{
 		"POST /api/2.0/mlflow/runs/search? " + `{"experiment_ids":["347"],"filter":"tags.` + "`experiment.id`" + ` = 'x86-machcsl-boot'","max_results":2}`,
 	}
-	for _, key := range []string{"checked.score", "checked.points", "total.points", "checked.functions", "total.functions"} {
+	for _, key := range []string{"checked.score", "checked.points", "total.points", "ci.not_graded", "functions.judged",
+		"functions.proved", "functions.linked", "functions.unmeasured", "total.functions"} {
 		wantRequests = append(wantRequests, "GET /api/2.0/mlflow/metrics/get-history?max_results=1000&metric_key="+key+"&run_id="+run+" ")
 	}
 	if !reflect.DeepEqual(fake.requests, wantRequests) {
@@ -159,6 +173,7 @@ func TestNoRunTwoRunsASlowServerOrABadAnswerGiveAnError(t *testing.T) {
 		{"a fraction of a point", func(f *fakeServer) { f.history["checked.points"] = metric("checked.points", 4.5, push1, 1) }, nil, "is no count"},
 		{"a negative total", func(f *fakeServer) { f.history["total.points"] = metric("total.points", -1, push1, 1) }, nil, "is no count"},
 		{"another key in a history", func(f *fakeServer) { f.history["checked.points"] = metric("reported.points", 7, push1, 1) }, nil, "reported.points"},
+		{"a mark that is not 0 or 1", func(f *fakeServer) { f.history["functions.judged"] = metric("functions.judged", 2, push1, 1) }, nil, "neither 0 nor 1"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -168,7 +183,7 @@ func TestNoRunTwoRunsASlowServerOrABadAnswerGiveAnError(t *testing.T) {
 			client.timeout = 200 * time.Millisecond
 			began := time.Now()
 			grades, err := client.ExperimentGrades(context.Background(), "x86-machcsl-boot")
-			if grades != nil || err == nil || (row.want != nil && !errors.Is(err, row.want)) || !strings.Contains(err.Error(), row.text) {
+			if grades.Readings != nil || err == nil || (row.want != nil && !errors.Is(err, row.want)) || !strings.Contains(err.Error(), row.text) {
 				t.Errorf("answers %v, %v; want no grade and %v %q", grades, err, row.want, row.text)
 			}
 			if elapsed := time.Since(began); elapsed > 900*time.Millisecond {

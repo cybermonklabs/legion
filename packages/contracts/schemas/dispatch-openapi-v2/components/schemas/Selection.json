@@ -21,7 +21,10 @@
       ]
     },
     "merges": {
-      "type": "integer"
+      "type": [
+        "null",
+        "integer"
+      ]
     },
     "merges_reason": {
       "type": [

@@ -31,6 +31,22 @@
         "string"
       ]
     },
+    "grades": {
+      "items": {
+        "$ref": "#/components/schemas/GradeNumbers"
+      },
+      "type": "array"
+    },
+    "grades_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "hours": {
       "items": {
         "$ref": "#/components/schemas/HourNumbers"
@@ -68,6 +84,16 @@
         "$ref": "#/components/schemas/PartUnknown"
       },
       "type": "array"
+    },
+    "read_short": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "roles": {
       "items": {
@@ -139,6 +165,7 @@
     "last_seen",
     "data_to",
     "data_to_unknown",
+    "read_short",
     "delivered",
     "cost",
     "open_ms",
@@ -150,7 +177,9 @@
     "tools",
     "tools_unknown",
     "tools_work_unknown",
-    "hours"
+    "hours",
+    "grades",
+    "grades_unknown"
   ],
   "type": "object"
 }

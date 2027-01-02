@@ -80,26 +80,28 @@ func TestNoReadThroughTimeLeavesTheNumbersAndMarksTheComparison(t *testing.T) {
 
 func TestTheCostSumsWholePicoDollarsAndRoundsOnce(t *testing.T) {
 	for _, row := range []struct {
-		name  string
-		calls []activity.ExperimentCall
-		usd   *float64
-		why   string
+		name   string
+		calls  []activity.ExperimentCall
+		usd    *float64
+		why    string
+		reason string
 	}{
 		{name: "tenths", calls: []activity.ExperimentCall{{USD: 0.1}, {USD: 0.2}}, usd: new(0.3)},
 		{name: "half a micro-dollar rounds up", calls: []activity.ExperimentCall{{USD: 0.0000004}, {USD: 0.0000001}}, usd: new(0.000001)},
 		{name: "below half rounds down", calls: []activity.ExperimentCall{{USD: 0.0000004}}, usd: new(0.0)},
-		{name: "unpriced adds nothing", calls: []activity.ExperimentCall{{USD: 1.5}, {Unpriced: true}}, usd: new(1.5)},
-		{name: "negative", calls: []activity.ExperimentCall{{USD: 1}, {USD: -0.5}}, why: "negative"},
-		{name: "past int64", calls: []activity.ExperimentCall{{USD: 5e6}, {USD: 5e6}}, why: "sum past"},
+		{name: "unpriced makes it unknown", calls: []activity.ExperimentCall{{USD: 1.5}, {Unpriced: true}}, why: "no price",
+			reason: reasonUnpriced},
+		{name: "negative", calls: []activity.ExperimentCall{{USD: 1}, {USD: -0.5}}, why: "negative", reason: reasonCostInvalid},
+		{name: "past int64", calls: []activity.ExperimentCall{{USD: 5e6}, {USD: 5e6}}, why: "sum past", reason: reasonCostInvalid},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			got := costOf(row.calls)
 			switch {
 			case row.usd != nil && (got.usd == nil || *got.usd != *row.usd || got.unknown != nil):
 				t.Errorf("usd %v beside %+v, want %v", got.usd, got.unknown, *row.usd)
-			case row.usd == nil && (got.usd != nil || got.unknown == nil || got.unknown.Reason != reasonCostInvalid ||
+			case row.usd == nil && (got.usd != nil || got.unknown == nil || got.unknown.Reason != row.reason ||
 				!strings.Contains(got.unknown.Detail, row.why)):
-				t.Errorf("usd %v beside %+v, want null beside %s naming %q", got.usd, got.unknown, reasonCostInvalid, row.why)
+				t.Errorf("usd %v beside %+v, want null beside %s naming %q", got.usd, got.unknown, row.reason, row.why)
 			}
 			if got.calls != len(row.calls) {
 				t.Errorf("calls %d, want %d", got.calls, len(row.calls))

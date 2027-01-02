@@ -16,8 +16,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_MLFLOW_GRADE_EXPERIMENT": mlflowSettingsMakeTheGradeClient,
 })
 
-// mlflowSettingsMakeTheGradeClient gives the reader a grade client only when both settings are set
-// and valid, and refuses startup for one without the other or a URL or experiment it cannot use.
 func mlflowSettingsMakeTheGradeClient(t *testing.T) {
 	if boot := resolveWith(t, nil); boot.ExperimentGrades != nil {
 		t.Error("with neither setting the boot config has a grade client")
@@ -34,9 +32,6 @@ func mlflowSettingsMakeTheGradeClient(t *testing.T) {
 		"is not an MLflow experiment ID")
 }
 
-// activityExperimentsSettingReachesTheRoute reads by=experiment for a project that does not exist:
-// with the reader off the route finds no reader and answers NOT_FOUND before it looks at the
-// project, and with it on the reader is there and the project is what is missing.
 func activityExperimentsSettingReachesTheRoute(t *testing.T) {
 	for _, row := range []struct {
 		name      string
