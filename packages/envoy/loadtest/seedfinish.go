@@ -79,6 +79,7 @@ type seedFinisher struct {
 	embedProgress           string
 	only                    string
 	unindexed               int64
+	dumpOwedUntil           *time.Time
 	imageMigrated           bool
 	now                     func() time.Time
 	sleep                   func(context.Context, time.Duration) bool
@@ -188,6 +189,8 @@ func runSeedFinish(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "declared in index_build_declarations and left to a server's job, whose builds hold the graphs' build back.")
 		_, _ = fmt.Fprintln(fs.Output(), "While it waits for the key fill (key_fills), it gives the fill the highest duty and a high write-ahead log rate")
 		_, _ = fmt.Fprintln(fs.Output(), "(key_fill_control), unless the fill is paused, and puts the columns' defaults back after that wait, also a failed one.")
+		_, _ = fmt.Fprintln(fs.Output(), "On a copy of a dump, what the dump already owed of a queue or an index may stay owed, at the copy's multiple: the wait")
+		_, _ = fmt.Fprintln(fs.Output(), "for each ends once nothing is owed since the dump, and fails once that has not fallen for 15 minutes, or for -timeout if shorter.")
 		_, _ = fmt.Fprintln(fs.Output(), "Use -embed-progress to write a progress record.")
 		_, _ = fmt.Fprintln(fs.Output(), "With -only search_upkeep, it waits for that first count alone. Each wait for it logs a line, search_upkeep count:,")
 		_, _ = fmt.Fprintln(fs.Output(), "with the times of the starts it saw and of the end.")
@@ -231,6 +234,10 @@ func runSeedFinish(args []string) error {
 func (f seedFinisher) finish(ctx context.Context, db pgSession) error {
 	if f.only != "" {
 		return f.waitOnly(ctx, db)
+	}
+	var err error
+	if f.dumpOwedUntil, err = readDumpOwedUntil(ctx, db); err != nil {
+		return err
 	}
 	if err := f.waitUpkeep(ctx, db); err != nil {
 		return err
@@ -366,10 +373,17 @@ func (f seedFinisher) waitBootWork(ctx context.Context, db pgSession) error {
 	}
 	var owed []bootwork.Debt
 	return f.waitOwed(ctx, func(ctx context.Context) (int64, error) {
-		var err error
-		owed, err = bootwork.Owed(ctx, db)
-		owed = slices.DeleteFunc(owed, func(d bootwork.Debt) bool { return d.Count <= f.never(d.Name) })
-		return int64(len(owed)), err
+		owed = owed[:0]
+		for _, work := range bootwork.Works {
+			n, err := f.owed(ctx, db, work)
+			if err != nil {
+				return 0, err
+			}
+			if n > 0 {
+				owed = append(owed, bootwork.Debt{Name: work.Name, Count: n})
+			}
+		}
+		return int64(len(owed)), nil
 	}, func(int64) string {
 		return fmt.Sprintf("Dispatch owes its boot work again after each part of it settled: %v", owed)
 	})
@@ -405,6 +419,9 @@ func (f seedFinisher) waitWork(ctx context.Context, db pgSession, work bootwork.
 		if _, err := db.Exec(ctx, sqlKeyFillHurry); err != nil {
 			return fmt.Errorf("%s: %w", sqlKeyFillHurry, err)
 		}
+	}
+	if rows, ok := f.dumpWork(work.Name); ok {
+		return f.waitDumpWork(ctx, db, work, rows)
 	}
 	past := f.never(work.Name)
 	if past > 0 {
