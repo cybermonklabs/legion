@@ -520,7 +520,7 @@ func TestSendRefusesForGoodOnlyA4xxThatIsNoOutage(t *testing.T) {
 				w.WriteHeader(tc.status)
 			}))
 			defer server.Close()
-			err := New(server.URL, "").Send(context.Background(), Message{Target: "ses_asker", SourceSession: "ses_tester", Text: "Plum.", IdempotencyKey: "k1"})
+			err := newTestPublisher(server, "").Send(context.Background(), Message{Target: "ses_asker", SourceSession: "ses_tester", Text: "Plum.", IdempotencyKey: "k1"})
 			if err == nil || !strings.Contains(err.Error(), strconv.Itoa(tc.status)) {
 				t.Fatalf("a send answered %d = %v, want an error naming the status", tc.status, err)
 			}
@@ -563,7 +563,7 @@ func TestSendTellsARefusalOfTheMessageItselfApart(t *testing.T) {
 				_, _ = w.Write([]byte(tc.body))
 			}))
 			defer server.Close()
-			err := New(server.URL, "").Send(context.Background(), Message{Target: "ses_merger", SourceSession: "ses_daemon", Text: "Plum.", IdempotencyKey: "k1", LiveOnly: true})
+			err := newTestPublisher(server, "").Send(context.Background(), Message{Target: "ses_merger", SourceSession: "ses_daemon", Text: "Plum.", IdempotencyKey: "k1", LiveOnly: true})
 			if !errors.Is(err, ErrRefused) {
 				t.Fatalf("a send answered %d = %v, want ErrRefused, which every caller of Send reads", tc.status, err)
 			}

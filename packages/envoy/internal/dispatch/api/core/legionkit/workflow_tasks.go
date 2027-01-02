@@ -105,6 +105,8 @@ func TaskWriteError(err error) error {
 		return core.Errorf(apicode.IssueClosed, "%s", err)
 	case errors.Is(err, workflowstore.ErrTaskStale):
 		return core.Errorf(apicode.RunReportConflict, "%s", err)
+	case errors.Is(err, workflowstore.ErrTaskHandbackMismatch):
+		return core.Errorf(apicode.TaskHandbackMismatch, "%s", err)
 	case errors.Is(err, workflowstore.ErrTaskReportInput):
 		return core.Errorf(apicode.RunReportInput, "%s", err)
 	default:
@@ -118,13 +120,13 @@ func TaskWriteError(err error) error {
 // callerProject's dependencies show it, and it returns the event, by actor, of each task whose fix
 // started, except announced: the task whose change the caller's write announces itself. It also
 // returns the notices that tell the running dependents of that work which fix is active.
-func (s *Server) SettleHeldCI(ctx context.Context, tx pgx.Tx, issue string, callerProject core.ProjectTie, actor model.Actor, announced string) ([]model.Event, error) {
+func (s *Server) SettleHeldCI(ctx context.Context, tx pgx.Tx, issue string, callerProject core.ProjectTie, actor model.Actor, announced string, ends ...report.LaunchEnd) ([]model.Event, error) {
 	workflow, err := workflowstore.ReadTaskWorkflow(TaskDependencyContext(ctx, callerProject), tx, issue)
 	if err != nil {
 		return nil, err
 	}
 	basis := workflow.TaskNoticeBasis()
-	tasks, err := workflow.SettleHeldCI(ctx, tx)
+	tasks, err := workflow.SettleHeldCI(ctx, tx, ends...)
 	if err != nil || len(tasks) == 0 {
 		return nil, err
 	}

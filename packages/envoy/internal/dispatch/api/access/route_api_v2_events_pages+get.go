@@ -35,6 +35,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal, core.PositionRefusal,
 			{Condition: apicode.EventPagesIssuesInvalid, Code: apicode.InvalidQuery},
 		},
-		RefusalForm: routing.RefusalProblem,
 	}
 })

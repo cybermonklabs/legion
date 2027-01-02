@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import { http, type RequestHandler } from "msw";
 import type { ComponentProps, ReactNode } from "react";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { BrowserRouter, useLocation } from "react-router-dom";
 
 import { api } from "../api/client";
 import type {
@@ -226,7 +226,7 @@ export function renderProofDocument({
       version?: number;
     } = {}
   ) => (
-    <MemoryRouter>
+    <BrowserRouter>
       <QueryClientProvider client={queryClient}>
         <DocumentRuntime.Provider value={fake.runtime}>
           <MarginProvider>
@@ -256,7 +256,7 @@ export function renderProofDocument({
           </MarginProvider>
         </DocumentRuntime.Provider>
       </QueryClientProvider>
-    </MemoryRouter>
+    </BrowserRouter>
   );
   const cachedText = queryClient.getQueryData<Partial<ArtifactText>>([
     "artifact",

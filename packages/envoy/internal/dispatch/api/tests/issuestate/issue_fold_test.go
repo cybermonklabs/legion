@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -25,16 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func newFoldParentAtTesting(t *testing.T, rig *testserver.LegionStatusRig, session string) string {
-	t.Helper()
-	parent := rig.Issue(t, []string{"legion"}, "", "triage")
-	rig.PublishRoles(t, parent, testserver.ArchitectOf(session))
-	architect := rig.ProvenSession(t, session)
-	apitest.RequireTaken(t, "the parent issue's architect sets Testing", architect.Send(t, http.MethodPatch,
-		"/api/v1/issues/"+parent, map[string]any{"status": "testing"}), http.StatusOK)
-	return parent
-}
 
 func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
 	t.Parallel()
@@ -49,8 +40,8 @@ func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
 			}))
 			testserver.SetDefaultRepository(t, rig.Handler, apitest.BrokerTestProject, apitest.CloseRepo)
 			const formerArchitect = "ses-former-parent-architect"
-			previous := newFoldParentAtTesting(t, rig, formerArchitect)
-			parent := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
+			previous := issuestatetest.NewFoldParentAtTesting(t, rig, formerArchitect)
+			parent := issuestatetest.NewFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
 			child := rig.Issue(t, nil, previous, "testing")
 			carrier := rig.Issue(t, nil, "", "in_progress")
 			const childArchitect = "ses-owns-the-child-not-its-parent"
@@ -73,12 +64,12 @@ func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
 			former := rig.ProvenSession(t, formerArchitect)
 			lookalike := rig.Bearer("agent-token", map[string]any{"kind": "session", "id": apitest.ChildStatusArchitect})
 			keys := []string{previous, parent, child, carrier}
-			before := childStatusSnapshotOf(t, rig, keys...)
-			requireChildStatusRefusal(t, former.Send(t, http.MethodPatch, path, fold), "STATUS_WRITE_NOT_PERMITTED", "")
-			requireChildStatusRefusal(t, rig.ProvenSession(t, childArchitect).Send(t, http.MethodPatch, path, fold),
+			before := issuestatetest.ChildStatusSnapshotOf(t, rig, keys...)
+			issuestatetest.RequireChildStatusRefusal(t, former.Send(t, http.MethodPatch, path, fold), "STATUS_WRITE_NOT_PERMITTED", "")
+			issuestatetest.RequireChildStatusRefusal(t, rig.ProvenSession(t, childArchitect).Send(t, http.MethodPatch, path, fold),
 				"STATUS_WRITE_NOT_PERMITTED", "")
-			requireChildStatusRefusal(t, lookalike(t, http.MethodPatch, path, fold), "STATUS_WRITE_NOT_PERMITTED", "")
-			requireChildStatusRefusal(t, owner.Send(t, http.MethodPatch, path, map[string]any{"status": "done"}),
+			issuestatetest.RequireChildStatusRefusal(t, lookalike(t, http.MethodPatch, path, fold), "STATUS_WRITE_NOT_PERMITTED", "")
+			issuestatetest.RequireChildStatusRefusal(t, owner.Send(t, http.MethodPatch, path, map[string]any{"status": "done"}),
 				"STATUS_WRITE_NOT_PERMITTED", "")
 			for _, invalid := range []map[string]any{
 				{"status": "done", "folded_into": carrier, "fold_reason": "   ", "expected_sequence": originalSeq},
@@ -95,7 +86,7 @@ func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
 					t.Errorf("invalid fold %v answered %d %s, want 400", invalid, response.Code, response.Body)
 				}
 			}
-			requireChildStatusUnchanged(t, rig, before, keys...)
+			issuestatetest.RequireChildStatusUnchanged(t, rig, before, keys...)
 
 			apitest.RequireTaken(t, "the current parent's proven architect cancels by folding",
 				owner.Send(t, http.MethodPatch, path, fold), http.StatusOK)
@@ -124,16 +115,16 @@ func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
 				t.Fatalf("the later board move did not advance the sequence: %d <= %d", seq, closeSeq)
 			}
 			rig.PublishRoles(t, parent)
-			afterMove := childStatusSnapshotOf(t, rig, keys...)
+			afterMove := issuestatetest.ChildStatusSnapshotOf(t, rig, keys...)
 			apitest.RequireTaken(t, "retry returns the committed fold after the parent architect releases its role",
 				owner.Send(t, http.MethodPatch, path, fold), http.StatusOK)
-			requireChildStatusUnchanged(t, rig, afterMove, keys...)
+			issuestatetest.RequireChildStatusUnchanged(t, rig, afterMove, keys...)
 			changed := owner.Send(t, http.MethodPatch, path,
 				map[string]any{"status": "done", "folded_into": carrier, "fold_reason": "A different reason.", "expected_sequence": originalSeq})
 			if changed.Code != http.StatusConflict {
 				t.Errorf("retry with a different reason answered %d %s, want 409", changed.Code, changed.Body)
 			}
-			requireChildStatusUnchanged(t, rig, afterMove, keys...)
+			issuestatetest.RequireChildStatusUnchanged(t, rig, afterMove, keys...)
 			state := rig.AsPerson(t, http.MethodGet, "/api/v2/issues/"+child+"/close", nil)
 			apitest.RequireTaken(t, "read back the committed disposition", state, http.StatusOK)
 			answer := apitest.DecodeBody[map[string]any](t, state)
@@ -141,15 +132,15 @@ func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
 				t.Fatalf("close read is %+v, want cancellation into %s with reason %q at %d", answer, carrier, reason, closeSeq)
 			}
 			testserver.SetChildStatusAsPerson(t, rig, child, "testing")
-			reopened := childStatusSnapshotOf(t, rig, keys...)
+			reopened := issuestatetest.ChildStatusSnapshotOf(t, rig, keys...)
 			retry := owner.Send(t, http.MethodPatch, path, fold)
 			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, retry); retry.Code != http.StatusConflict || refusal.Code != "ISSUE_CHANGED" {
 				t.Fatalf("the delayed retry after reopening answered %d %s, want 409 ISSUE_CHANGED", retry.Code, retry.Body)
 			}
 			originalFold := map[string]any{"status": "done", "folded_into": carrier, "fold_reason": reason, "expected_sequence": originalSeq}
 			fold["expected_sequence"] = apitest.IssueLastSeq(t, rig.Database, child)
-			requireChildStatusRefusal(t, owner.Send(t, http.MethodPatch, path, fold), "STATUS_WRITE_NOT_PERMITTED", "")
-			requireChildStatusUnchanged(t, rig, reopened, keys...)
+			issuestatetest.RequireChildStatusRefusal(t, owner.Send(t, http.MethodPatch, path, fold), "STATUS_WRITE_NOT_PERMITTED", "")
+			issuestatetest.RequireChildStatusUnchanged(t, rig, reopened, keys...)
 
 			rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 			holder := rig.ProvenSession(t, childArchitect)
@@ -164,10 +155,10 @@ func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
 				t.Fatalf("before plain done the child is %+v, want testing with the child session's claim", issue)
 			}
 			fold["expected_sequence"] = apitest.IssueLastSeq(t, rig.Database, child)
-			withClaim := childStatusSnapshotOf(t, rig, keys...)
-			requireChildStatusRefusal(t, owner.Send(t, http.MethodPatch, path, map[string]any{"status": "done"}),
+			withClaim := issuestatetest.ChildStatusSnapshotOf(t, rig, keys...)
+			issuestatetest.RequireChildStatusRefusal(t, owner.Send(t, http.MethodPatch, path, map[string]any{"status": "done"}),
 				"STATUS_WRITE_NOT_PERMITTED", "")
-			requireChildStatusUnchanged(t, rig, withClaim, keys...)
+			issuestatetest.RequireChildStatusUnchanged(t, rig, withClaim, keys...)
 			folded := owner.Send(t, http.MethodPatch, path, fold)
 			apitest.RequireTaken(t, "the same architect folds the reopened child with its new sequence", folded, http.StatusOK)
 			if issue := apitest.DecodeBody[model.Issue](t, folded); issue.Status != "done" || issue.Claim != nil {
@@ -189,14 +180,14 @@ func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
 				t.Fatalf("second fold receipt %+v, want one newer cancellation before the claim release and no verified close request", refold)
 			}
 			rig.PublishRoles(t, parent)
-			refolded := childStatusSnapshotOf(t, rig, keys...)
+			refolded := issuestatetest.ChildStatusSnapshotOf(t, rig, keys...)
 			stale := owner.Send(t, http.MethodPatch, path, originalFold)
 			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, stale); stale.Code != http.StatusConflict || refusal.Code != "ISSUE_CHANGED" {
 				t.Errorf("the original request after reopening and identical refold returned %d %s, want 409 ISSUE_CHANGED", stale.Code, stale.Body)
 			}
 			apitest.RequireTaken(t, "the exact retry of the second fold still reads the committed close after the role ends",
 				owner.Send(t, http.MethodPatch, path, fold), http.StatusOK)
-			requireChildStatusUnchanged(t, rig, refolded, keys...)
+			issuestatetest.RequireChildStatusUnchanged(t, rig, refolded, keys...)
 			for _, check := range checks {
 				proof.PassStands(t, check, model.PassStandsNo)
 			}
@@ -207,7 +198,7 @@ func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
 func TestAFoldLetsTheDaemonCloseTheVerifyingChildsGrant(t *testing.T) {
 	t.Parallel()
 	rig := testserver.ChildStatusRig(t)
-	parent := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
+	parent := issuestatetest.NewFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
 	child := rig.Issue(t, nil, parent, "testing")
 	owner := rig.ProvenSession(t, apitest.ChildStatusArchitect)
 	daemon := rig.Credential(t, apitest.LegionDaemonToken)
@@ -245,7 +236,7 @@ func TestAFoldLetsTheDaemonCloseTheVerifyingChildsGrant(t *testing.T) {
 	}
 	assertGrant(true, false)
 	sequence := apitest.IssueLastSeq(t, rig.Database, child)
-	requireChildStatusRefusal(t, owner.Send(t, http.MethodPatch, path, map[string]any{"status": "done"}),
+	issuestatetest.RequireChildStatusRefusal(t, owner.Send(t, http.MethodPatch, path, map[string]any{"status": "done"}),
 		"STATUS_WRITE_NOT_PERMITTED", "")
 	assertGrant(true, false)
 	if current := apitest.IssueLastSeq(t, rig.Database, child); current != sequence {
@@ -277,13 +268,13 @@ func TestAFoldLetsTheDaemonCloseTheVerifyingChildsGrant(t *testing.T) {
 	if replacement.Attempt == "" || replacement.Attempt == grant.Attempt || replacement.TeamRun != team {
 		t.Fatalf("replacement grant = %+v, want a new attempt on the original team", replacement)
 	}
-	beforeRelease := childStatusSnapshotOf(t, rig, child)
+	beforeRelease := issuestatetest.ChildStatusSnapshotOf(t, rig, child)
 	stale := daemon.Send(t, http.MethodPost, path+"/tasks/work/release/close",
 		map[string]any{"team_run": team, "attempt": grant.Attempt})
 	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, stale); stale.Code != http.StatusConflict || refusal.Code != "RUN_REPORT_CONFLICT" {
 		t.Fatalf("the old grant's release returned %d %s, want 409 RUN_REPORT_CONFLICT", stale.Code, stale.Body)
 	}
-	requireChildStatusUnchanged(t, rig, beforeRelease, child)
+	issuestatetest.RequireChildStatusUnchanged(t, rig, beforeRelease, child)
 	workflow, current := read()
 	attempt := workflow.Attempt(replacement.Attempt)
 	if !workflow.Open || current.Attempt != replacement.Attempt || current.TeamRun != team || current.ClosedAt != nil ||
@@ -295,7 +286,7 @@ func TestAFoldLetsTheDaemonCloseTheVerifyingChildsGrant(t *testing.T) {
 func TestAFoldKeepsTheCloseVisibleWhenTheReceivingProjectIsHidden(t *testing.T) {
 	t.Parallel()
 	rig := testserver.ChildStatusRig(t)
-	parent := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
+	parent := issuestatetest.NewFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
 	child := rig.Issue(t, nil, parent, "testing")
 	owner := rig.ProvenSession(t, apitest.ChildStatusArchitect)
 	const reason = "Keep the remaining verification in the receiving project."
@@ -343,13 +334,13 @@ func TestAFoldKeepsTheCloseVisibleWhenTheReceivingProjectIsHidden(t *testing.T) 
 		}
 	}
 	otherChild := rig.Issue(t, nil, parent, "testing")
-	before := childStatusSnapshotOf(t, rig, otherChild)
+	before := issuestatetest.ChildStatusSnapshotOf(t, rig, otherChild)
 	denied := owner.Send(t, http.MethodPatch, "/api/v2/issues/"+otherChild,
 		map[string]any{"status": "done", "folded_into": carrier, "fold_reason": reason, "expected_sequence": apitest.IssueLastSeq(t, rig.Database, otherChild)})
 	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, denied); denied.Code != http.StatusBadRequest || refusal.Code != "INVALID_ISSUE" {
 		t.Fatalf("unreadable fold target answered %d %s, want 400 INVALID_ISSUE", denied.Code, denied.Body)
 	}
-	requireChildStatusUnchanged(t, rig, before, otherChild)
+	issuestatetest.RequireChildStatusUnchanged(t, rig, before, otherChild)
 }
 
 const foldProject = "FOLD"
@@ -386,18 +377,18 @@ func hideFoldTarget(t *testing.T, rig *testserver.LegionStatusRig, reader apites
 func TestAnExactFoldRetryAnswersTheClosedChildAfterItsTargetIsHidden(t *testing.T) {
 	t.Parallel()
 	rig := testserver.ChildStatusRig(t)
-	parent := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
+	parent := issuestatetest.NewFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
 	child := rig.Issue(t, nil, parent, "testing")
 	owner := rig.ProvenSession(t, apitest.ChildStatusArchitect)
 	carrier, fold := foldIntoAReadableProject(t, rig, owner, child, "Keep the remaining verification in the receiving project.")
 	hideFoldTarget(t, rig, owner, carrier)
-	closed := childStatusSnapshotOf(t, rig, child)
+	closed := issuestatetest.ChildStatusSnapshotOf(t, rig, child)
 	retry := owner.Send(t, http.MethodPatch, "/api/v2/issues/"+child, fold)
 	apitest.RequireTaken(t, "the exact retry of the fold whose answer was lost", retry, http.StatusOK)
 	if issue := apitest.DecodeBody[model.Issue](t, retry); issue.Key != child || issue.Status != "done" {
 		t.Fatalf("the exact retry answered %+v, want the closed child %s", issue, child)
 	}
-	requireChildStatusUnchanged(t, rig, closed, child)
+	issuestatetest.RequireChildStatusUnchanged(t, rig, closed, child)
 }
 
 // A child folded into a readable issue, then reopened, is not folded again into the
@@ -416,7 +407,7 @@ func TestAReopenedChildIsNotRefoldedIntoATargetItsArchitectCannotRead(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.ChildStatusRig(t)
-			parent := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
+			parent := issuestatetest.NewFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
 			child := rig.Issue(t, nil, parent, "testing")
 			owner := rig.ProvenSession(t, apitest.ChildStatusArchitect)
 			const reason = "Keep the remaining verification in the receiving project."
@@ -425,7 +416,7 @@ func TestAReopenedChildIsNotRefoldedIntoATargetItsArchitectCannotRead(t *testing
 			if tc.hidden {
 				hideFoldTarget(t, rig, owner, carrier)
 			}
-			reopened := childStatusSnapshotOf(t, rig, child)
+			reopened := issuestatetest.ChildStatusSnapshotOf(t, rig, child)
 			refold := owner.Send(t, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"status": "done", "folded_into": carrier,
 				"fold_reason": reason, "expected_sequence": apitest.IssueLastSeq(t, rig.Database, child)})
 			if !tc.hidden {
@@ -435,7 +426,7 @@ func TestAReopenedChildIsNotRefoldedIntoATargetItsArchitectCannotRead(t *testing
 			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refold); refold.Code != http.StatusBadRequest || refusal.Code != "INVALID_ISSUE" {
 				t.Fatalf("the refold of the reopened child into the hidden target answered %d %s, want 400 INVALID_ISSUE", refold.Code, refold.Body)
 			}
-			requireChildStatusUnchanged(t, rig, reopened, child)
+			issuestatetest.RequireChildStatusUnchanged(t, rig, reopened, child)
 		})
 	}
 }
@@ -464,7 +455,7 @@ func TestAFoldThatIsNoExactRetryIsRefusedAfterItsTargetIsHidden(t *testing.T) {
 			t.Run(tc.name+"/"+target.name, func(t *testing.T) {
 				t.Parallel()
 				rig := testserver.ChildStatusRig(t)
-				parent := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
+				parent := issuestatetest.NewFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
 				child := rig.Issue(t, nil, parent, "testing")
 				owner := rig.ProvenSession(t, apitest.ChildStatusArchitect)
 				carrier, fold := foldIntoAReadableProject(t, rig, owner, child, "Keep the remaining verification in the receiving project.")
@@ -475,7 +466,7 @@ func TestAFoldThatIsNoExactRetryIsRefusedAfterItsTargetIsHidden(t *testing.T) {
 				if target.hidden {
 					hideFoldTarget(t, rig, sender, carrier)
 				}
-				closed := childStatusSnapshotOf(t, rig, child)
+				closed := issuestatetest.ChildStatusSnapshotOf(t, rig, child)
 				if tc.reason != "" {
 					fold["fold_reason"] = tc.reason
 				}
@@ -483,7 +474,7 @@ func TestAFoldThatIsNoExactRetryIsRefusedAfterItsTargetIsHidden(t *testing.T) {
 				if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, other); other.Code != target.status || refusal.Code != target.code {
 					t.Fatalf("the fold answered %d %s, want %d %s", other.Code, other.Body, target.status, target.code)
 				}
-				requireChildStatusUnchanged(t, rig, closed, child)
+				issuestatetest.RequireChildStatusUnchanged(t, rig, closed, child)
 			})
 		}
 	}
@@ -492,7 +483,7 @@ func TestAFoldThatIsNoExactRetryIsRefusedAfterItsTargetIsHidden(t *testing.T) {
 func TestAFoldAnswersAHiddenTargetLikeAnAbsentOne(t *testing.T) {
 	t.Parallel()
 	rig := testserver.ChildStatusRig(t)
-	parent := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
+	parent := issuestatetest.NewFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
 	child := rig.Issue(t, nil, parent, "testing")
 	const project = "FOLD"
 	apitest.RequireTaken(t, "create the receiving project", rig.AsPerson(t, http.MethodPost, "/api/v2/projects",
@@ -552,7 +543,7 @@ func TestAFoldAnswersAHiddenTargetLikeAnAbsentOne(t *testing.T) {
 func TestAFoldRefusesATargetCreatedAfterItsFirstRead(t *testing.T) {
 	t.Parallel()
 	rig := testserver.ChildStatusRig(t)
-	parent := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
+	parent := issuestatetest.NewFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
 	child := rig.Issue(t, nil, parent, "testing")
 	unborn := apitest.NextIssueKey(t, rig.Database, apitest.BrokerTestProject)
 	served, handler, _ := testserver.OneConnectionServerOn(t, (*api.ServerDepsForTest(rig.Served)), rig.Database.Pool.Config())
@@ -615,7 +606,7 @@ func TestAFoldRunAgainAfterADeadlockTakesATargetCreatedSinceItsFirstRun(t *testi
 				t.Fatalf("take the dependency lock: %v", err)
 			}
 			_ = gate.Rollback(ctx)
-			apitest.RequireRefusedNaming(t, "the fold whose cycle Postgres broke in the test's transaction",
+			apitest.RequireRefused(t,
 				testwait.Receive(t, "the fold's answer", fold), http.StatusBadRequest, "INVALID_ISSUE", unborn)
 			t.Logf("round %d: Postgres broke the cycle in the test's transaction; running again", round)
 			continue

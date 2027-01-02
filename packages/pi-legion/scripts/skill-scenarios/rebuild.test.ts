@@ -1922,6 +1922,7 @@ function planningWorld(present: boolean): Record<string, unknown> {
       ...text("# Spec of DEMO-21\n"),
       blocks: [{ id: "b-spec-title", type: "heading", from: 0, to: 17 }],
     },
+    "/api/v1/artifacts/art-22": notes,
     "/api/v1/artifacts/art-22/versions/1": "Notes on DEMO-21.\n",
   };
 }
@@ -2083,6 +2084,7 @@ const planningReads = [
   "/api/v1/issues/DEMO-21/events?after=2&limit=10",
   "/api/v1/artifacts/art-21/text",
   "/api/v1/artifacts/art-21/text?blocks=true",
+  "/api/v1/artifacts/art-22",
   "/api/v1/artifacts/art-22/versions/1",
   plansRoute,
   plansCountRoute,
@@ -4047,7 +4049,7 @@ test("rebuild gives a planning case's filings the keys its real turn got, then i
   const reads = await readRows(run);
   expect(reads).toContainEqual(
     expect.objectContaining({
-      path: `/api/v1/issues/DEMO-31?referenced_by_count=none&${atTheCut}`,
+      path: `/api/v2/issues/DEMO-31?include=open_asks&include=progress&${atTheCut}`,
       status: 200,
       captured: true,
       from: "writes",
@@ -4167,7 +4169,7 @@ test("rebuild answers a filed issue's plan upload and its later versions as Disp
   const reads = await readRows(run);
   expect(reads.filter((read) => !read.captured)).toEqual([]);
   expect(reads.filter((read) => read.from === "writes").map((read) => read.path)).toContain(
-    `/api/v1/issues/DEMO-30?referenced_by_count=none&${atTheCut}`
+    `/api/v2/issues/DEMO-30?include=open_asks&${atTheCut}`
   );
 });
 
@@ -5011,6 +5013,7 @@ const wroteReads = [
   "/api/v1/issues/DEMO-21/events?after=2&limit=10",
   "/api/v1/artifacts/art-21/text",
   "/api/v1/artifacts/art-21/text?blocks=true",
+  "/api/v1/artifacts/art-22",
   "/api/v1/artifacts/art-22/versions/1",
   plansRoute,
   plansCountRoute,

@@ -23,7 +23,7 @@ func TestBlockPathOfPlacesBlocksInTablesAndContainers(t *testing.T) {
 	doc := parseFixture(t, "Intro.\n\n| # | Line | Due |\n| --- | --- | --- |\n| 1 | GDM backfill | Oct 1 |\n| 2 | Red-teamer loop | Today |\n\n- item\n  - nested\n")
 	blockOf := func(quote string) string {
 		t.Helper()
-		r, err := FindQuote(doc, quote, nil, nil)
+		r, err := FindQuote(doc, quote, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

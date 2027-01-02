@@ -10,8 +10,6 @@ import (
 
 const StackNotUpToDatePrefix = "the stack is not up to date:"
 
-const LateAnswerPrefix = "the worker had not answered this "
-
 var errStackNotUpToDate = errors.New(StackNotUpToDatePrefix + " below is not an ancestor of head, so head's landing is not judged until head holds below")
 
 type landingKey struct {
@@ -33,18 +31,6 @@ type beforeKey struct {
 type beforeEntry struct {
 	before mergeResult
 	landed string
-}
-
-type pendingStep struct {
-	index  int
-	parent string
-	change string
-}
-
-type judgeResult struct {
-	verdict Verdict
-	files   []string
-	err     error
 }
 
 func (g *gitRunner) judge(ctx context.Context, base string, q Question) (Verdict, []string, error) {
