@@ -276,7 +276,8 @@ export function leastAnswerFor(
 ): { readonly status: number; readonly body: unknown } | undefined {
   const route = routeOf(method, path);
   if (route === undefined) return undefined;
-  const answer = answersOf(route)[branch];
+  const creates = ({ status }: DeclaredAnswer) => Number(status === 201);
+  const answer = answersOf(route).sort((one, other) => creates(other) - creates(one))[branch];
   if (answer === undefined) return undefined;
   return { status: answer.status, body: instance(answer.schema, "least", 0, answer.held) };
 }
