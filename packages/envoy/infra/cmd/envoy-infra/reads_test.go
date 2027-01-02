@@ -71,7 +71,8 @@ var readLevel, _ = natslevel.FirstDeny(bus.MailboxHoldBarrier)
 
 func readsAuthorization(t *testing.T, step natslayout.Step, users ...core.User) string {
 	t.Helper()
-	listener := core.ListenerPermissions("example-listener")
+	listener, ok := core.KindGrant(core.KindListener, "example-listener", false)
+	require.True(t, ok)
 	a := core.Authorization{Users: append([]core.User{
 		{Name: "example-listener", NKey: "UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV", Publish: &listener.Publish, Subscribe: &listener.Subscribe, HasSeed: true},
 		{Name: "example-auth", NKey: "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN", HasSeed: true, Publish: &core.Rules{Allow: []string{"$SYS._INBOX.>"}}, Subscribe: &core.Rules{Allow: []string{"$SYS.REQ.USER.AUTH"}}},

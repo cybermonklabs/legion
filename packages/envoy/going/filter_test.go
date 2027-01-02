@@ -390,6 +390,31 @@ func TestFilterKeepsALinkInTheCitationSet(t *testing.T) {
 	}
 }
 
+func TestTheEndCountsTheItemsTheModelWasGivenApartFromTheItemsItLinked(t *testing.T) {
+	given := make(map[string]Hit)
+	for n := 1; n <= 12; n++ {
+		id := "GIV-" + strconv.Itoa(n)
+		given[strconv.Itoa(n)] = Hit{Kind: "issue", ID: id, Title: "Given " + id, Href: "/issues/" + id}
+	}
+	given["13"] = given["1"]
+	for _, tc := range []struct {
+		name   string
+		answer string
+		items  int
+	}{
+		{"two of them linked", "See [the first](1) and [the second](2).", 2},
+		{"none of them linked", "Nothing here links.", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			end := drive(t, given, pieces(tc.answer, 5)...).terminal(t).Data.(EndData)
+			if end.Given != 12 || end.Items != tc.items {
+				t.Errorf("end given = %d and items = %d, want 12 given (one item under two references counts once) and %d linked",
+					end.Given, end.Items, tc.items)
+			}
+		})
+	}
+}
+
 type linkProbe struct {
 	name    string
 	answer  string

@@ -4,6 +4,7 @@
  *  to the next stop after it, also after a caret in the row was left */
 
 import { baseUrl, createIssue, createProject, userHeaders } from "./api";
+import { nextFrames, withAnimationFramesHeld } from "./frames";
 import { expect, type Locator, type Page, test } from "./test";
 
 const PROJECT = "FOLDK";
@@ -175,10 +176,14 @@ test("tree-escape: Escape on a row's link gives the row back, Escape on the row 
   await page.keyboard.press("Enter");
   const field = tree.getByRole("textbox", { name: "Row words" });
   await expect(field, "Enter puts the caret in a new row beside the post").toBeFocused();
-  await page.keyboard.press("Escape");
-  await expect(field).toHaveCount(0);
-  await expect(row, "Escape in the caret gives the row back").toBeFocused();
-  await page.keyboard.press("Escape");
-  await expect(after, "a second Escape leaves the tree").toBeFocused();
+  await withAnimationFramesHeld(page, async () => {
+    await page.keyboard.press("Escape");
+    await expect(field).toHaveCount(0);
+    await expect(row, "Escape in the caret gives the row back").toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(after, "a second Escape leaves the tree").toBeFocused();
+  });
+  await nextFrames(page);
+  await expect(after, "focus stays outside the tree after the next frame").toBeFocused();
   await expect(page.locator("[data-tree-row]:focus")).toHaveCount(0);
 });
