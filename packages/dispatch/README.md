@@ -97,16 +97,13 @@ development log of each render. The log reads every property of a query result t
 component passes to another, so React Query would draw the component again for a change that
 the built page does not draw.
 
-`bun run lint` writes `@legion/contracts`' generated API modules, then runs `lint:code`: Biome with
-`--error-on-warnings` over `web/src`, `e2e`, `scripts` and `../proof-editor`, then ESLint
-(`web/scripts/lint-eslint.ts`, `eslint.config.js`) over the `.ts` and `.tsx` files of `web/src`:
-React's hook rules and `@typescript-eslint/switch-exhaustiveness-check`. ESLint reads no inline
-`eslint-disable` comment; every old breach is an entry in `eslint-suppressions.json`, and an entry
-that counts more breaches than its file has fails the run, as does an entry for a file that is not
-in `web/src`. After a fix, drop the stale entries from the repository root with
-`bun packages/dispatch/web/scripts/lint-eslint.ts --prune-suppressions`. CI runs the same lint as
-the test suite `//packages/dispatch:lint`: `lint_biome`, and `lint_eslint_<i>`, which each lint one
-share of the files (`lint-eslint.ts --shard <i>/<n>`).
+`bun run lint` runs Biome over `web/src`, `e2e`, `scripts` and the proof editor, where a warning
+fails too, then ESLint over `web/src` with React's hook rules and
+`@typescript-eslint/switch-exhaustiveness-check`. ESLint reads no `eslint-disable` comment.
+Each old breach is an entry of `eslint-suppressions.json`. After you fix one, rename a file or
+delete one, run `bun run lint:eslint --write <file>…`, which writes the entries of those files
+again; with no file it writes the whole list, in some minutes. `bun run ratchets` refuses a breach
+that is not on `main`.
 
 From the repository root, `bazel test //packages/dispatch:bun_test` runs the web unit suite.
 Bazel groups most tests by directory and gives each group only its imported files and the

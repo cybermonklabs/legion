@@ -174,7 +174,6 @@ export function OutlineWriterProvider({
   const [landing, setLanding] = useState<HeldLanding | undefined>(undefined);
   const landed = useCallback(() => setLanding(undefined), []);
   const detailsAct = useRef<AbortController | undefined>(undefined);
-  // `landing` is the trigger: the details act armed with a landing is aborted when another landing replaces it or it ends, and is read from its ref
   useEffect(() => {
     const act = detailsAct.current;
     return () => act?.abort();

@@ -1008,7 +1008,6 @@ export function MentionComposer({
     composerFootInsetActive(dormant, docked, frame !== undefined),
     "page"
   );
-  // the name's hash is its identity; the key array itself is rebuilt by some hosts on every render, so with `mutationKey` among the dependencies the composer would register again on every render of such a host; `keepDraft` calls through a ref (useKeptDrafts), so the one registered stays current
   useEffect(() => {
     if (mutationKey === undefined) return;
     return registerComposer({ keepDraft, mutationKey });

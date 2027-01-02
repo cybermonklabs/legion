@@ -124,7 +124,6 @@ export function useQueriesOnScreen(
     [near]
   );
   const keysHash = hashKey(queryKeys);
-  // `keysHash` stands in for `queryKeys`, which a caller may build anew on every render
   useEffect(() => report(queryClient, queryKeys, onScreen), [keysHash, onScreen, queryClient]);
   return [onScreen, ref];
 }

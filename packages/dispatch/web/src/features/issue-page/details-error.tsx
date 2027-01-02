@@ -33,7 +33,6 @@ export function DetailsErrorLine({
   retried,
   retrying = false,
 }: DetailsErrorLineProps): ReactNode {
-  // `failure` is the trigger, not a read
   useEffect(() => {
     if (retried !== undefined) retried.current = false;
   }, [failure, retried]);

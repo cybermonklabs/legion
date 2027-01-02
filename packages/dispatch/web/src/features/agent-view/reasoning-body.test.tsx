@@ -97,7 +97,6 @@ function Turn(): ReactNode {
   );
 }
 
-/** A user turn draws nothing: these rows read the assistant's turns alone. */
 function NoUserMessage(): null {
   return null;
 }

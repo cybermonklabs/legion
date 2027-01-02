@@ -103,7 +103,6 @@ export function useMotionHold<T>(
     };
   }, [leave, move, press, release]);
 
-  // `of` is the trigger: another subject drops the hold the last one left, and the reset reads only a ref and the setter
   useLayoutEffect(() => {
     movingNow.current = false;
     setHeld(null);

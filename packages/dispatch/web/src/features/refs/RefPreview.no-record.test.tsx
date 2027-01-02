@@ -8,8 +8,6 @@ import { RefPreviewHost } from "./RefPreview";
 import { referenceTriggerProps } from "./reference-trigger";
 import type { DispatchReferenceRoute } from "./routes";
 
-/** A reference of each kind that names no record (`ReferenceTargetKind`): a component of a
- *  project's architecture, and the three parties - an agent's session, a role and a person. */
 const NO_RECORD: readonly (readonly [kind: string, route: DispatchReferenceRoute])[] = [
   ["component", { id: "dispatch-server", kind: "component", project: "CORE" }],
   ["session", { kind: "agent-session", session: "01a1058e-f14f-7684-87eb-3dc885955551" }],
@@ -17,11 +15,7 @@ const NO_RECORD: readonly (readonly [kind: string, route: DispatchReferenceRoute
   ["person", { kind: "person", login: "alice@example.com" }],
 ];
 
-// Keyboard focus opens a card for any reference a trigger names, these four kinds among them
-// (`parseNodeReference` reads each), and the card draws what `PreviewContent` gives for the
-// target's kind: nothing for a target that holds no record.
 test("a card for a person, role, session or component reference draws no preview content", () => {
-  // The component's architecture read, which the card warms as it opens, never answers here.
   const getArchitecture = spyOn(api, "getArchitecture").mockReturnValue(
     Promise.withResolvers<never>().promise
   );

@@ -704,8 +704,6 @@ function PreviewContent({ route }: { route: DispatchReferenceRoute }): ReactNode
     case "issue":
       return <IssuePreview route={route} />;
   }
-  // A component, a requirement, a check and the three parties (a session, a role and a person)
-  // hold no record that the card previews (`ReferenceTargetKind`), so the card draws nothing.
   return undefined;
 }
 

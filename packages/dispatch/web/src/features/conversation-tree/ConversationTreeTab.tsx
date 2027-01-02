@@ -557,7 +557,6 @@ function ReadersTree({
   });
   afterOwnScroll.current = keeper.current.record;
   if (list !== null && !keeper.current.waits()) keeper.current.record();
-  // `list` and `shown` are the triggers: each commit that draws other rows puts the held row back at its place, which the keeper reads from refs
   useLayoutEffect(() => {
     keeper.current.hold();
     keeper.current.record();

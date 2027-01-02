@@ -31,7 +31,6 @@ export function useSendMarkOnce<T, R>({
   const latest = useRef({ mark, onSuccess, request, target });
   latest.current = { mark, onSuccess, request, target };
   const key = mark?.key;
-  // wake is a trigger the effect does not read.
   useEffect(() => {
     const current = latest.current.mark;
     if (!shouldSend || current === undefined || sent.current?.key === current.key) return;

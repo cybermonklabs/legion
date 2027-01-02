@@ -324,7 +324,6 @@ export function useKeptDrafts({
     });
   };
   useEffect(() => () => keepDraft.current(), []);
-  // the draft's own fields are the trigger; the write reads them as they stand
   useLayoutEffect(() => {
     keepDraft.current();
   }, [askOptions, body, multiple, replacement, urgency]);
@@ -422,7 +421,6 @@ export function useKeptDrafts({
   }, []);
   const editBody = edit?.body;
   const editedFrom = useRef(editBody);
-  // the comment's body is the trigger; the field, the send and the keeps are read as they stand at the change
   useEffect(() => {
     if (editBody === undefined || editedFrom.current === editBody) return;
     const writtenOver = editedFrom.current;

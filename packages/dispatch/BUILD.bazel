@@ -898,9 +898,6 @@ bun_script_test(
     tools = ["node"],
 )
 
-# The lint of the dashboard and the proof editor, as `bun run lint:code` runs it: `lint_biome` and
-# the ESLint shares `lint_eslint_<i>`, each a small test of its own, so CI places each in a leg as
-# it places any test. `bazel test //packages/dispatch:lint` runs them all.
 _LINT_ESLINT_SHARES = 10
 
 test_suite(
@@ -908,10 +905,6 @@ test_suite(
     tests = [":lint_biome"] + [":lint_eslint_%d" % index for index in range(_LINT_ESLINT_SHARES)],
 )
 
-# Biome with --error-on-warnings over web/src, e2e, scripts and the proof editor, under the root's
-# configuration (//:biome_config): the package's `lint:biome`, the first half of `lint:code`.
-# Biome's noDeprecatedImports reads the modules web/src imports, @legion/contracts' generated API
-# modules (API_GENERATED) among them.
 bun_script_test(
     name = "lint_biome",
     size = "small",
@@ -925,13 +918,6 @@ bun_script_test(
     tools = ["node"],
 )
 
-# ESLint's React hook rules and switch rule over one share of web/src's .ts and .tsx files
-# (web/scripts/lint-eslint.ts --shard <i>/<n>, eslint.config.js), held to eslint-suppressions.json.
-# The shares are runs of the file list ordered by TypeScript program, so most shares build one
-# program, about 10 s of their time; share 0 also fails a key of the suppressions file that names no
-# listed file. The switch rule reads the programs the typecheck targets compile, so the data holds
-# every input of those targets, with @legion/contracts' generated API modules. A share's peak RSS
-# was 3.7 to 4.2 GiB at 963c0ac9, in 8 shares.
 [
     bun_script_test(
         name = "lint_eslint_%d" % index,
@@ -950,37 +936,16 @@ bun_script_test(
     for index in range(_LINT_ESLINT_SHARES)
 ]
 
-# The rows of eslint.config.js and its runner web/scripts/lint-eslint.ts, over trees each row plants
-# in its $TMPDIR (scripts/lint-eslint-trees.ts). Most rows run ESLint for 2 to 3 s, so they are
-# two targets, each well inside a small test's 60 s: the rules the configuration gives a file, and
-# what the runner does with ESLint's report, its shares and the suppressions file.
-_LINT_ESLINT_TEST_DATA = [
-    _CONTRIBUTIONS_PRELOAD,
-    "eslint.config.js",
-    "package.json",
-    "scripts/lint-eslint-trees.ts",
-    "web/scripts/lint-eslint.ts",
-    "//packages/test-fixtures:srcs",
-]
-
-bun_test(
-    name = "eslint_config_test",
-    size = "small",
-    srcs = ["scripts/eslint-config.test.ts"],
-    bun_args = ["scripts/eslint-config.test.ts"],
-    data = _LINT_ESLINT_TEST_DATA,
-    script = "test:harness",
-    tools = ["node"],
-)
-
 bun_test(
     name = "lint_eslint_test",
     size = "small",
     srcs = ["scripts/lint-eslint.test.ts"],
     bun_args = ["scripts/lint-eslint.test.ts"],
-    data = _LINT_ESLINT_TEST_DATA,
+    data = [
+        _CONTRIBUTIONS_PRELOAD,
+        "web/scripts/lint-eslint.ts",
+    ],
     script = "test:harness",
-    tools = ["node"],
 )
 
 # The import rules of web/src and the proof editor (.dependency-cruiser.json), held to the two

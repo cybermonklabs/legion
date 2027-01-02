@@ -124,10 +124,6 @@ const mermaidQueue = new WorkerQueue<WorkerJob, DrawnSource, MermaidDrawing>({
 
 const drawnBlocks = new WeakSet<HTMLPreElement>();
 
-/** Draws `drawn` for the block `pre`. It gives back the figure it put beside `pre`, which the
- *  caller removes when the drawing is cancelled: that is where drawing over `pre` would interrupt
- *  the reader. It gives back undefined where it drew nothing, and where the figure took the
- *  place of `pre`, which `drawnSources` records. */
 function drawBlock(
   pre: HTMLPreElement,
   drawn: MermaidDrawing,

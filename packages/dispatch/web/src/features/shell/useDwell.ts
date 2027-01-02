@@ -127,7 +127,6 @@ export function useDwell({ enabled, resetKey, shouldDwell, onDwell }: DwellOptio
   const latest = useRef({ onDwell, shouldDwell });
   latest.current = { onDwell, shouldDwell };
 
-  // resetKey is a trigger the effect does not read.
   useEffect(() => {
     if (!enabled) {
       return;

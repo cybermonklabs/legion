@@ -12,7 +12,6 @@ test("a fragment reads back as the document written into it, each mark under its
     schema.node("paragraph", null, [
       schema.text("plain "),
       schema.text("bold", [schema.marks.strong.create()]),
-      // Two asks over the same words: y-prosemirror stores each under its name and a hash.
       schema.text(" asked twice", [ask("ask-1"), ask("ask-2")]),
     ]),
   ]);

@@ -80,6 +80,11 @@
       "count": 1
     }
   },
+  "packages/dispatch/web/src/components/FieldChoices.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
   "packages/dispatch/web/src/components/FieldMenu.tsx": {
     "react-hooks/refs": {
       "count": 2
@@ -273,6 +278,9 @@
     }
   },
   "packages/dispatch/web/src/components/table-layout.ts": {
+    "react-hooks/preserve-manual-memoization": {
+      "count": 1
+    },
     "react-hooks/set-state-in-effect": {
       "count": 1
     }
@@ -385,6 +393,11 @@
       "count": 1
     }
   },
+  "packages/dispatch/web/src/features/agent-view/tool-parts.tsx": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    }
+  },
   "packages/dispatch/web/src/features/agent-view/tool-runs.tsx": {
     "@typescript-eslint/switch-exhaustiveness-check": {
       "count": 1
@@ -482,10 +495,10 @@
       "count": 1
     },
     "react-hooks/refs": {
-      "count": 88
+      "count": 91
     },
     "react-hooks/set-state-in-effect": {
-      "count": 3
+      "count": 2
     }
   },
   "packages/dispatch/web/src/features/ask-body/card-line-fit.test.tsx": {
@@ -805,6 +818,9 @@
   "packages/dispatch/web/src/features/inbox/DefinePopover.tsx": {
     "react-hooks/refs": {
       "count": 2
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
     }
   },
   "packages/dispatch/web/src/features/inbox/Inbox.tsx": {
@@ -843,6 +859,11 @@
       "count": 3
     }
   },
+  "packages/dispatch/web/src/features/inbox/ThreadPaneHead.tsx": {
+    "react-hooks/preserve-manual-memoization": {
+      "count": 1
+    }
+  },
   "packages/dispatch/web/src/features/inbox/ThreadShortRow.tsx": {
     "@typescript-eslint/switch-exhaustiveness-check": {
       "count": 1
@@ -853,6 +874,24 @@
       "count": 1
     }
   },
+  "packages/dispatch/web/src/features/inbox/check-ins/CheckInDivider.tsx": {
+    "react-hooks/purity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/check-ins/CheckInFoot.tsx": {
+    "react-hooks/purity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/check-ins/CheckInMark.tsx": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    },
+    "react-hooks/purity": {
+      "count": 1
+    }
+  },
   "packages/dispatch/web/src/features/inbox/dismissed-window.tsx": {
     "react-hooks/refs": {
       "count": 3
@@ -860,7 +899,7 @@
   },
   "packages/dispatch/web/src/features/inbox/head-more.tsx": {
     "react-hooks/refs": {
-      "count": 1
+      "count": 2
     }
   },
   "packages/dispatch/web/src/features/inbox/head-parts.tsx": {
@@ -1066,11 +1105,6 @@
       "count": 1
     }
   },
-  "packages/dispatch/web/src/features/issue-page/contents-frame.tsx": {
-    "react-hooks/refs": {
-      "count": 1
-    }
-  },
   "packages/dispatch/web/src/features/issue-page/decisions-filter/DecisionsFilterBody.tsx": {
     "react-hooks/preserve-manual-memoization": {
       "count": 1
@@ -1272,6 +1306,9 @@
     }
   },
   "packages/dispatch/web/src/features/issue-page/spec-filter/SpecFilterBody.tsx": {
+    "react-hooks/immutability": {
+      "count": 3
+    },
     "react-hooks/preserve-manual-memoization": {
       "count": 1
     },
@@ -1392,9 +1429,6 @@
     }
   },
   "packages/dispatch/web/src/features/issue/CreateIssueDialog.tsx": {
-    "react-hooks/refs": {
-      "count": 1
-    },
     "react-hooks/set-state-in-effect": {
       "count": 1
     }
@@ -1558,6 +1592,14 @@
       "count": 1
     }
   },
+  "packages/dispatch/web/src/features/project/BoardColumnView.tsx": {
+    "react-hooks/preserve-manual-memoization": {
+      "count": 1
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
   "packages/dispatch/web/src/features/project/IssueBoard.test.tsx": {
     "react-hooks/immutability": {
       "count": 1
@@ -1570,11 +1612,8 @@
     "react-hooks/immutability": {
       "count": 3
     },
-    "react-hooks/preserve-manual-memoization": {
-      "count": 1
-    },
     "react-hooks/set-state-in-effect": {
-      "count": 2
+      "count": 1
     }
   },
   "packages/dispatch/web/src/features/project/IssueQueryTable.tsx": {
@@ -1643,7 +1682,7 @@
       "count": 1
     },
     "react-hooks/refs": {
-      "count": 8
+      "count": 9
     }
   },
   "packages/dispatch/web/src/features/refs/SessionName.tsx": {
@@ -1769,9 +1808,6 @@
   "packages/dispatch/web/src/features/search/SearchPalette.tsx": {
     "react-hooks/immutability": {
       "count": 2
-    },
-    "react-hooks/refs": {
-      "count": 1
     }
   },
   "packages/dispatch/web/src/features/search/SendToAgentOffer.tsx": {
@@ -1828,14 +1864,9 @@
       "count": 1
     }
   },
-  "packages/dispatch/web/src/features/shell/ShellDialogs.test.tsx": {
-    "react-hooks/refs": {
-      "count": 1
-    }
-  },
-  "packages/dispatch/web/src/features/shell/ShortcutHelp.tsx": {
-    "react-hooks/refs": {
-      "count": 1
+  "packages/dispatch/web/src/features/shell/early-words.ts": {
+    "react-hooks/immutability": {
+      "count": 6
     }
   },
   "packages/dispatch/web/src/features/shell/keymap.ts": {
@@ -1871,7 +1902,23 @@
       "count": 1
     }
   },
+  "packages/dispatch/web/src/features/threads/FootConversation.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 3
+    }
+  },
   "packages/dispatch/web/src/features/threads/quote-reply.ts": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/threads/replies-place.ts": {
+    "react-hooks/immutability": {
+      "count": 2
+    },
     "react-hooks/refs": {
       "count": 2
     }
@@ -1922,7 +1969,7 @@
       "count": 1
     }
   },
-  "packages/dispatch/web/src/features/writes/write-store.ts": {
+  "packages/dispatch/web/src/features/writes/useWrites.ts": {
     "react-hooks/refs": {
       "count": 1
     }

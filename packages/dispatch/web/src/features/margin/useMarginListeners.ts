@@ -90,7 +90,6 @@ export function useMarginListeners({
     }
   }, [composer, isCompactViewport, margin, sheetExpanded, tab]);
 
-  // tab and artifact gate the cards' existence
   useEffect(() => {
     const container = margin.current;
     if (container === null) {

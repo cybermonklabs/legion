@@ -614,9 +614,6 @@ test("an entry for a comment of each row of the sentence table draws the row's s
   }
 });
 
-/** The list over `nested` - the question `ask-1`, holding `ask-2` and the reader's thread
- *  `comment-mine`, and the reader's message `message-mine` beside it - inside a parent that hears
- *  each key the list leaves to it, as the page's own keys hear them. */
 function drawKeyed() {
   const user = userEvent.setup();
   const gone: string[] = [];
@@ -642,20 +639,16 @@ function drawKeyed() {
   const row = (id: string) =>
     view.container.querySelector<HTMLElement>(`[data-contents-entry="${id}"]`);
   return {
-    /** The entry the focus is on. */
     focused: () =>
       document.activeElement instanceof HTMLElement
         ? document.activeElement.dataset.contentsEntry
         : undefined,
-    /** Folds `ask-1` by its twisty, which is no key. */
     foldAsk: () => {
       const parent = row("ask-1");
       if (parent === null) throw new Error("the list draws no entry for ask-1");
       act(() => within(parent).getByRole("button", { name: CONTROL_LABELS.fold }).click());
     },
-    /** Each entry the list went to in the outline. */
     gone,
-    /** Puts the focus on entry `from`, presses `key` there, and gives back the keydown it sent. */
     press: async (from: string, key: string): Promise<KeyboardEvent> => {
       const sent: KeyboardEvent[] = [];
       const hear = (event: KeyboardEvent) => sent.push(event);
@@ -670,10 +663,8 @@ function drawKeyed() {
       if (event === undefined) throw new Error(`no keydown went out for ${key}`);
       return event;
     },
-    /** Each key the list's parent heard. */
     reached,
     row,
-    /** The entry that holds the list's one tab stop. */
     stop: () =>
       view.container.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]')?.dataset
         .contentsEntry,
@@ -681,16 +672,11 @@ function drawKeyed() {
   };
 }
 
-/** That the list took the key `event` sent: its default prevented, and its parent never heard it. */
 function expectTaken(list: ReturnType<typeof drawKeyed>, event: KeyboardEvent): void {
   expect(event.defaultPrevented, "the key's default was not prevented").toBe(true);
   expect(list.reached, "the key reached the list's parent").toEqual([]);
 }
 
-// R9 and R14: the list's keys, as the WAI tree pattern has them. Each key that moves the focus,
-// or keeps it where it has nowhere to go: the row, the entry the focus is on, the key, the entry
-// the focus is on after it, and whether `ask-1` is folded before the press. A key the list takes
-// is its own, moved or not: its default is prevented and it goes no further.
 const KEY_MOVES: readonly (readonly [
   name: string,
   from: string,
@@ -710,7 +696,6 @@ const KEY_MOVES: readonly (readonly [
   ["Home moves to the first entry", "message-mine", "Home", "ask-1"],
   ["End moves to the last entry", "ask-1", "End", "message-mine"],
   ["ArrowLeft on a nested entry moves to its parent", "ask-2", "ArrowLeft", "ask-1"],
-  // comment-mine's row comes after ask-2's, so a key that went to the row above would land on ask-2.
   [
     "ArrowLeft on a nested entry below a sibling moves to its parent, not to the row above",
     "comment-mine",
@@ -729,7 +714,6 @@ for (const [name, from, key, to, folded] of KEY_MOVES) {
       if (folded !== undefined) list.foldAsk();
       const event = await list.press(from, key);
       expect(list.focused(), "the entry the focus is on").toBe(to);
-      // A move takes the tab stop with the focus; a key with nowhere to go moves neither.
       if (to !== from) expect(list.stop(), "the tab stop").toBe(to);
       expect(list.row("ask-1")?.getAttribute("aria-expanded"), "ask-1's fold").toBe(
         folded === undefined ? "true" : "false"
