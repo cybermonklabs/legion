@@ -61,6 +61,11 @@ type parsedFile struct {
 	decls    []*declaration
 }
 
+type span struct {
+	start, end int
+	helper     string
+}
+
 type testPackage struct {
 	files    []*parsedFile
 	decls    []*declaration
@@ -421,11 +426,13 @@ func (f *parsedFile) cut(kept map[*declaration]bool) ([]byte, error) {
 	if !f.compiled {
 		return empty, nil
 	}
-	var spans [][2]int
+	var spans []span
 	used := map[string]bool{}
+	hasTest := false
 	for _, decl := range f.decls {
 		if kept[decl] {
-			spans = append(spans, [2]int{decl.start, decl.end})
+			spans = append(spans, span{start: decl.start, end: decl.end, helper: decl.title()})
+			hasTest = hasTest || decl.test != ""
 			for name := range decl.qualified {
 				used[name[:strings.IndexByte(name, '.')]] = true
 			}
@@ -439,41 +446,53 @@ func (f *parsedFile) cut(kept map[*declaration]bool) ([]byte, error) {
 		return empty, nil
 	}
 	spans = append(spans, imports...)
-	spans = append(spans, [2]int{f.tokens.Offset(f.syntax.Package), f.tokens.Offset(f.syntax.Name.End())})
+	spans = append(spans, f.span(f.syntax.Package, f.syntax.Name.End()))
 	for _, group := range f.syntax.Comments {
 		for _, comment := range group.List {
 			if comment.Pos() < f.syntax.Package && constraint.IsGoBuild(comment.Text) {
-				spans = append(spans, [2]int{f.tokens.Offset(comment.Pos()), f.tokens.Offset(comment.End())})
+				spans = append(spans, f.span(comment.Pos(), comment.End()))
 			}
 		}
 	}
 	for _, decl := range f.syntax.Decls {
 		if group, ok := decl.(*ast.GenDecl); ok && group.Lparen.IsValid() && f.holds(group, spans) {
-			spans = append(spans,
-				[2]int{f.tokens.Offset(group.Pos()), f.tokens.Offset(group.Lparen) + 1},
-				[2]int{f.tokens.Offset(group.Rparen), f.tokens.Offset(group.Rparen) + 1})
+			spans = append(spans, f.span(group.Pos(), group.Lparen+1), f.span(group.Rparen, group.Rparen+1))
 		}
 	}
-	slices.SortFunc(spans, func(a, b [2]int) int { return a[0] - b[0] })
+	slices.SortFunc(spans, func(a, b span) int { return a.start - b.start })
 	var out bytes.Buffer
 	at := 0
 	for _, span := range spans {
-		if span[0] > at {
-			fill(&out, f.text[at:span[0]])
-			at = span[0]
+		switch {
+		case hasTest && span.start == at:
+		case hasTest:
+			fill(&out, f.text[at:span.start])
+		case span.helper != "":
+			fmt.Fprintf(&out, "\n//line %s@%s:1\n", span.helper, f.name)
+		default:
+			out.WriteString("\n\n")
 		}
-		if span[1] > at {
-			out.Write(f.text[at:span[1]])
-			at = span[1]
-		}
+		out.Write(f.text[span.start:span.end])
+		at = span.end
 	}
 	out.WriteByte('\n')
 	return out.Bytes(), nil
 }
 
-func (f *parsedFile) holds(group *ast.GenDecl, spans [][2]int) bool {
-	start, end := f.tokens.Offset(group.Lparen), f.tokens.Offset(group.Rparen)
-	return slices.ContainsFunc(spans, func(span [2]int) bool { return span[0] > start && span[1] <= end })
+func (d *declaration) title() string {
+	if d.receiver != "" {
+		return d.receiver + "." + d.names[0]
+	}
+	return d.names[0]
+}
+
+func (f *parsedFile) span(start, end token.Pos) span {
+	return span{start: f.tokens.Offset(start), end: f.tokens.Offset(end)}
+}
+
+func (f *parsedFile) holds(group *ast.GenDecl, spans []span) bool {
+	inside := f.span(group.Lparen, group.Rparen)
+	return slices.ContainsFunc(spans, func(span span) bool { return span.start > inside.start && span.end <= inside.end })
 }
 
 func fill(out *bytes.Buffer, removed []byte) {
@@ -494,12 +513,12 @@ func fill(out *bytes.Buffer, removed []byte) {
 	out.Write(last)
 }
 
-func (f *parsedFile) imports(used map[string]bool) ([][2]int, bool, error) {
+func (f *parsedFile) imports(used map[string]bool) ([]span, bool, error) {
 	mentioned := map[string]bool{}
 	for _, ident := range f.syntax.Unresolved {
 		mentioned[ident.Name] = true
 	}
-	var spans [][2]int
+	var spans []span
 	blank := false
 	for _, spec := range f.syntax.Imports {
 		name := ""
@@ -531,14 +550,14 @@ func (f *parsedFile) imports(used map[string]bool) ([][2]int, bool, error) {
 	return spans, blank, nil
 }
 
-func (f *parsedFile) importSpan(spec *ast.ImportSpec) [2]int {
+func (f *parsedFile) importSpan(spec *ast.ImportSpec) span {
 	start, end := spec.Pos(), spec.End()
 	for _, decl := range f.syntax.Decls {
 		if group, ok := decl.(*ast.GenDecl); ok && !group.Lparen.IsValid() && slices.Contains(group.Specs, ast.Spec(spec)) {
 			start = group.Pos()
 		}
 	}
-	return [2]int{f.tokens.Offset(start), f.tokens.Offset(end)}
+	return f.span(start, end)
 }
 
 var majorVersion = regexp.MustCompile(`^v[0-9]+$`)

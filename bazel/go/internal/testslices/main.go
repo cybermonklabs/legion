@@ -7,9 +7,13 @@
 // the top-level tests in the files it wrote, one a line. Each top-level test stands
 // in one slice, by a hash of its file's name, so the tests of a file stay together and a new file
 // moves no other. A slice holds its tests, TestMain, the init functions and every declaration of the
-// test files that these reach. Each declaration keeps its line. A file of which a slice needs nothing
-// is a package clause alone. So a change to a test file changes the slices that use what it changes
-// or moves, and the sources of every other slice stay the same bytes.
+// test files that these reach. A file of which a slice needs nothing is a package clause alone. So a
+// change to a test file changes the slices that use what it changes, and the sources of every other
+// slice stay the same bytes.
+//
+// A file that holds a test of the slice keeps its lines. From any other file, each declaration counts
+// its lines from its own first one, and a failure names it: dispatchCall@blockers_test.go:12 is line 12
+// of dispatchCall. So a declaration that only moves leaves the slices of other files' tests the same.
 //
 // Each -slices gives a family of slices: a count, and after a = the package-qualified names, such as
 // testbuild.EnvoyBinary, that send a test which reaches one of them there. The first family takes the
