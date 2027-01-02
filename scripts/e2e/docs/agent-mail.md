@@ -23,6 +23,7 @@ In each case three messages go to it: a person's comment that mentions its role,
 |`idle`|The messages come one by one to an agent without a turn|Each starts a turn and is in the conversation once|
 |`busy`|The messages come while the agent runs a command|Each is in the conversation once, in the turn of the command|
 |`stop`|A person stops the turn in which a command runs|The turn ends as cancelled, the command is gone, and the next message gets a turn|
+|`stop` on Codex|The same, for a command that outlives the turn; then a person moves the issue to Backlog while a command runs|The turn ends as cancelled, no turn starts by itself, the command's result reaches the model once, in the turn of the next message, and the move to Backlog ends the command within 10 s|
 |`send`|The agent runs `envoy session send` to the session of the issue's planner|The message is in the planner's conversation once|
 |`killed`|The messages come right after SIGKILL to `envoy-agent`|Each is in the conversation once|
 |`pod`|The messages come after the deletion of the pod|Each is in the conversation of the next pod once|
