@@ -293,6 +293,10 @@ func WithAccessLifetime(d time.Duration) Option {
 	return func(c *rigConfig) { c.accessLifetime = d }
 }
 
+func WithExchangeJobAccounts(entries string) Option {
+	return func(c *rigConfig) { c.exchangeJobAccounts = entries }
+}
+
 // WithAccessClock selects access-token and hold time without changing proof or I/O clocks.
 func WithAccessClock(c clock.Clock) Option {
 	return func(config *rigConfig) { config.accessClock = c }

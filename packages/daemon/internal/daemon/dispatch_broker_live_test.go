@@ -71,6 +71,11 @@ const rigServerURL = "https://dispatch.example"
 const rigUnlistedAccount = "system:serviceaccount:example-ns:not-listed"
 
 const (
+	rigPublicReaderAccount = "system:serviceaccount:example-ns:example-public-reader"
+	rigPublicReaderSession = "example-public-reader"
+)
+
+const (
 	rigCheck  = "k4-rig"
 	rigCommit = "4425f00d4425f00d4425f00d4425f00d4425f00d"
 )
@@ -112,6 +117,7 @@ func newDispatchBrokerRig(t *testing.T, lifetime time.Duration) *dispatchBrokerR
 
 type dispatchBrokerRigSettings struct {
 	dispatchEnv []string
+	broker      []ciphertest.Option
 }
 
 func newDispatchBrokerRigWith(t *testing.T, lifetime time.Duration, seed func(*dispatchBrokerRig)) *dispatchBrokerRig {
@@ -154,7 +160,7 @@ func newDispatchBrokerRigOn(t *testing.T, lifetime time.Duration, seed func(*dis
 		direct: &http.Client{Timeout: 30 * time.Second}, bun: bun, dispatchCLI: dispatchCLI, brokerClients: brokerClients,
 		lanes: newProxyLanes(t, rigLanes),
 	}
-	r.broker = ciphertest.NewRig(t, ciphertest.WithAccessLifetime(lifetime))
+	r.broker = ciphertest.NewRig(t, append([]ciphertest.Option{ciphertest.WithAccessLifetime(lifetime)}, settings.broker...)...)
 	r.dispatch, r.proxy, r.url, r.outside = startBrokerDispatch(t, brokerDispatchSetup{
 		root: root, brokerURL: r.broker.URL, extra: settings.dispatchEnv,
 		accountTokenFile: r.file("dispatch-account-token", r.broker.UIToken), lanes: r.lanes,
@@ -776,7 +782,18 @@ func (r *dispatchBrokerRig) sharedDaemonClient(sharedTokenFile string) *dispatch
 
 func (r *dispatchBrokerRig) otherProjectBrokerClient() *cipherclient.Client {
 	r.t.Helper()
-	subject := r.file("other-project-daemon-token", r.broker.MintSubjectToken(r.t, ciphertest.OtherProjectAccount, "rig-pod-other-daemon"))
+	return r.podBrokerClient("other-project-daemon-token", ciphertest.OtherProjectAccount, "rig-pod-other-daemon", ciphertest.OtherProjectSession)
+}
+
+func (r *dispatchBrokerRig) publicReaderClient() *http.Client {
+	r.t.Helper()
+	client := r.podBrokerClient("public-reader-token", rigPublicReaderAccount, "rig-pod-public-reader", rigPublicReaderSession)
+	return &http.Client{Transport: cipherclient.NewTokenTransport(client, http.DefaultTransport)}
+}
+
+func (r *dispatchBrokerRig) podBrokerClient(file, account, pod, session string) *cipherclient.Client {
+	r.t.Helper()
+	subject := r.file(file, r.broker.MintSubjectToken(r.t, account, pod))
 	getenv := getenvOf(map[string]string{cipherclient.IdentityVar: cipherclient.IdentityKubernetes, cipherclient.MachineTokenFileVar: subject})
 	identity, err := cipherclient.MachineIdentity(getenv)
 	if err != nil {
@@ -787,7 +804,7 @@ func (r *dispatchBrokerRig) otherProjectBrokerClient() *cipherclient.Client {
 		r.t.Fatal(err)
 	}
 	client, err := cipherclient.New(cipherclient.Config{
-		BrokerURL: cipheraddr.New(r.broker.URL), Key: key, Subject: identity, Session: ciphertest.OtherProjectSession,
+		BrokerURL: cipheraddr.New(r.broker.URL), Key: key, Subject: identity, Session: session,
 		NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(), Log: quietLogger(),
 	})
 	if err != nil {
@@ -2735,6 +2752,154 @@ func readSuppliedPlanProof(t *testing.T, client *http.Client, endpoint string, a
 	return response.StatusCode
 }
 
+func servedSuppliedPlanRead(t *testing.T, client *http.Client, endpoint string) []byte {
+	t.Helper()
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, endpoint, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s answered %d: %.300s", request.URL.Path, response.StatusCode, body)
+	}
+	return body
+}
+
+func servedSuppliedPlanPages(pages [][]byte) []byte {
+	return append(append([]byte("[\n"), bytes.Join(pages, []byte(",\n"))...), "\n]\n"...)
+}
+
+func (r *dispatchBrokerRig) publicSuppliedPlanRead(client *http.Client, issue, artifact, planID, selector string, expected []suppliedPlanTask) map[string][]byte {
+	t := r.t
+	t.Helper()
+	files := map[string][]byte{}
+	issueBody := servedSuppliedPlanRead(t, client, r.url+"/api/v2/issues/"+issue)
+	files["issue.json"] = issueBody
+	var held struct {
+		Status  string `json:"status"`
+		LastSeq *int64 `json:"last_seq"`
+	}
+	if err := json.Unmarshal(issueBody, &held); err != nil || held.Status == "" || held.LastSeq == nil {
+		t.Fatalf("the public reader's read of %s holds no status and last_seq: %v", issue, err)
+	}
+	const eventPageSize = 200
+	var events []json.RawMessage
+	var eventPages [][]byte
+	var seq, lastEvent int64
+	for {
+		body := servedSuppliedPlanRead(t, client, fmt.Sprintf("%s/api/v1/issues/%s/events?after=%d&limit=%d", r.url, issue, seq, eventPageSize))
+		eventPages = append(eventPages, body)
+		var page []json.RawMessage
+		if err := json.Unmarshal(body, &page); err != nil {
+			t.Fatalf("the public reader's events of %s are no list: %v", issue, err)
+		}
+		for _, item := range page {
+			var event struct {
+				Seq int64 `json:"seq"`
+				ID  int64 `json:"id"`
+			}
+			if err := json.Unmarshal(item, &event); err != nil || event.Seq != seq+1 {
+				t.Fatalf("the public reader's events of %s skip a sequence after %d: %v", issue, seq, err)
+			}
+			seq, lastEvent = event.Seq, max(lastEvent, event.ID)
+		}
+		events = append(events, page...)
+		if len(page) < eventPageSize {
+			break
+		}
+	}
+	files["issue-events.json"] = servedSuppliedPlanPages(eventPages)
+	var created struct {
+		Type string `json:"type"`
+		ID   int64  `json:"id"`
+	}
+	if len(events) == 0 || json.Unmarshal(events[0], &created) != nil || created.Type != "issue.created" || created.ID <= 0 || seq < *held.LastSeq {
+		t.Fatalf("the public reader's events of %s do not run from issue.created through last_seq %d", issue, *held.LastSeq)
+	}
+	workflowBody := servedSuppliedPlanRead(t, client, r.url+"/api/v2/issues/"+issue+"/workflow")
+	files["workflow.json"] = workflowBody
+	var workflow dispatch.WorkflowSnapshot
+	if err := json.Unmarshal(workflowBody, &workflow); err != nil || workflow.Issue != issue || workflow.Plan == nil ||
+		workflow.Plan.ID != planID || workflow.Plan.ArtifactID == nil || *workflow.Plan.ArtifactID != artifact ||
+		workflow.Plan.Version == nil || *workflow.Plan.Version != 1 {
+		t.Fatalf("the public reader's workflow of %s does not name the supplied plan: %v", issue, err)
+	}
+	const logPageSize = 1000
+	from := created.ID - 1
+	through := from
+	var issueLog []json.RawMessage
+	var logPages [][]byte
+	selected := false
+	for {
+		body := servedSuppliedPlanRead(t, client, fmt.Sprintf("%s/api/v2/events?after=%d&limit=%d", r.url, through, logPageSize))
+		logPages = append(logPages, body)
+		var page struct {
+			Items []json.RawMessage `json:"items"`
+		}
+		if err := json.Unmarshal(body, &page); err != nil {
+			t.Fatalf("the public reader's event log is no list: %v", err)
+		}
+		for _, item := range page.Items {
+			var row suppliedPlanLogRow
+			if err := json.Unmarshal(item, &row); err != nil || row.ID <= through {
+				t.Fatalf("the public reader's event log is out of order after %d: %v", through, err)
+			}
+			through = row.ID
+			var record struct {
+				Issue string `json:"issue"`
+			}
+			if (row.IssueKey == nil || *row.IssueKey != issue) && (json.Unmarshal(row.Payload, &record) != nil || record.Issue != issue) {
+				continue
+			}
+			issueLog = append(issueLog, item)
+			if row.Type == "plan.recorded" {
+				var event suppliedPlanLogEvent
+				if err := json.Unmarshal(item, &event); err != nil {
+					t.Fatal(err)
+				}
+				selected = selected || (event.Payload.Issue == issue && event.Payload.ID == planID && event.Payload.SelectorSession == selector)
+			}
+		}
+		if len(page.Items) < logPageSize {
+			break
+		}
+	}
+	files["events-log.json"] = servedSuppliedPlanPages(logPages)
+	if !selected || through < lastEvent {
+		t.Fatalf("the public reader's event log after %d does not show the selection of %s by %s through the issue's last event", from, issue, selector)
+	}
+	documentBody := servedSuppliedPlanRead(t, client, r.url+"/api/v1/artifacts/"+artifact+"/versions/1?blocks=true&task-identities=true")
+	files["plan-v1.json"] = documentBody
+	version, graph, err := suppliedPlanDocumentGraph(issue, documentBody)
+	if err != nil || version.Number != 1 || !sameSuppliedPlanGraph(graph, expected) {
+		t.Fatalf("the public reader's version 1 of the plan of %s is not the supplied graph: %v", issue, err)
+	}
+	var blocks struct {
+		Blocks json.RawMessage `json:"blocks"`
+	}
+	if err := json.Unmarshal(documentBody, &blocks); err != nil {
+		t.Fatal(err)
+	}
+	observed, err := json.MarshalIndent(map[string]any{
+		"workflow": json.RawMessage(workflowBody), "events": events, "log": issueLog,
+		"log_from": from, "log_through": through, "issue_last_seq": *held.LastSeq,
+		"supplied_artifact_id": artifact, "supplied_plan_blocks": blocks.Blocks,
+	}, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files["observed.json"] = observed
+	return files
+}
+
 func (r *dispatchBrokerRig) uploadSuppliedPlan(issue, text string) string {
 	r.t.Helper()
 	var upload struct {
@@ -2771,6 +2936,8 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 	began := time.Now()
 	r := newDispatchBrokerRigOn(t, 15*time.Minute, (*dispatchBrokerRig).setUp, dispatchBrokerRigSettings{
 		dispatchEnv: []string{"DISPATCH_CREATE_HELD_PLAN_FIELDS=on"},
+		broker: []ciphertest.Option{ciphertest.WithExchangeJobAccounts(
+			rigPublicReaderAccount + "=public," + rigP + "=" + rigPublicReaderSession)},
 	})
 	t.Logf("the rig started in %s", time.Since(began).Round(time.Millisecond))
 	ctx, issue := t.Context(), r.pIssue
@@ -3122,6 +3289,23 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 			}
 		}
 	})
+	public := r.publicReaderClient()
+	publicMe := servedSuppliedPlanRead(t, public, r.url+"/api/v2/me")
+	var me struct {
+		Kind         string  `json:"kind"`
+		Person       *string `json:"person"`
+		Session      *string `json:"session"`
+		Service      *string `json:"service"`
+		ProjectScope *string `json:"project_scope"`
+	}
+	if err := json.Unmarshal(publicMe, &me); err != nil || me.Kind != "agent" || me.Person != nil ||
+		me.Session == nil || *me.Session != rigPublicReaderSession || me.Service == nil || *me.Service != rigPublicReaderAccount ||
+		me.ProjectScope == nil || *me.ProjectScope != "public" {
+		t.Fatalf("Dispatch does not take the public reader for a public-scope job with no person: %v", err)
+	}
+	publicReads := map[string]map[string][]byte{
+		issue: r.publicSuppliedPlanRead(public, issue, artifact, planID, architect.session, expected),
+	}
 	if err := writer.PutRoleHolders(ctx, direct, []dispatch.RoleHolder{{Role: "architect", Session: architect.session}}); err != nil {
 		t.Fatal(err)
 	}
@@ -3187,6 +3371,7 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 		!directStart.StartedAt.After(directEvent.CreatedAt) || len(directStart.Launches) != 1 {
 		t.Fatal("the direct issue's first start was not ordered after the architect's selection of the exact supplied version")
 	}
+	publicReads[direct] = r.publicSuppliedPlanRead(public, direct, directArtifact, directPlan, architect.session, expected)
 	attemptProof := func(attempt dispatch.WorkflowAttempt) map[string]any {
 		return map[string]any{"id": attempt.ID, "task": attempt.Task, "task_key": attempt.TaskKey,
 			"plan_id": attempt.PlanID, "plan_version": attempt.PlanVersion, "started_at": attempt.StartedAt, "inputs": attempt.Inputs}
@@ -3204,6 +3389,20 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(dir, "supplied-plan-selection.json"), witness, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		readerDir := filepath.Join(dir, "public-reader")
+		for key, files := range publicReads {
+			if err := os.MkdirAll(filepath.Join(readerDir, key), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for name, body := range files {
+				if err := os.WriteFile(filepath.Join(readerDir, key, name), body, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if err := os.WriteFile(filepath.Join(readerDir, "me.json"), publicMe, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
