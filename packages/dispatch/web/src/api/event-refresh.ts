@@ -487,7 +487,8 @@ function appendCommentReads(targets: RefreshTarget[], event: DispatchEvent): voi
   const id =
     event.type === "comment.delivery" ||
     event.type === "comment.accepted" ||
-    event.type === "comment.withdrawn"
+    event.type === "comment.withdrawn" ||
+    event.type === "comment.written"
       ? event.payload.comment_id
       : payloadString(event, "id");
   if (id !== undefined) {
@@ -533,7 +534,7 @@ function appendCommentConversations(targets: RefreshTarget[], event: DispatchEve
   if (event.type === "comment.withdrawn") {
     appendWithdrawalConversations(targets, event.payload.session_id, event.payload.comment_id);
   }
-  if (event.type === "comment.accepted") {
+  if (event.type === "comment.accepted" || event.type === "comment.written") {
     appendAgentConversation(targets, `session:${event.payload.session_id}`);
   }
   if (event.type === "comment.delivery") {
@@ -747,6 +748,7 @@ function isCommentLikeEvent(event: DispatchEvent) {
     event.type === "comment.delivery" ||
     event.type === "comment.accepted" ||
     event.type === "comment.withdrawn" ||
+    event.type === "comment.written" ||
     event.type === "comment.answered" ||
     event.type === "comment.resolved" ||
     event.type === "comment.reopened" ||
@@ -1168,6 +1170,7 @@ export const QUESTION_MAP_RULES: Record<
   "comment.reopened": "none",
   "comment.resolved": "none",
   "comment.withdrawn": "none",
+  "comment.written": "none",
   "controller.feed": "none",
   "decision.kept": "none",
   "deploy.recorded": "none",

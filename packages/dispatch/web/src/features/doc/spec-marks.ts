@@ -12,6 +12,7 @@ import { replaceQueryData } from "../../api/query-client";
 import type { ShownArtifact } from "../../api/read-shapes";
 import { changedSinceReadMark, staleBlockMark } from "../../theme/classes";
 import { isDecisionEntry } from "../issue/decision-entries";
+import { blockWords } from "../refs/block-reference";
 import { referencesOfKindQuery } from "../refs/reference-queries";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
 
@@ -104,7 +105,7 @@ export function changedSinceRead(
       continue;
     }
     blockIds.push(block.id);
-    const name = section ?? part.text.split("\n", 1)[0]?.trim() ?? "";
+    const name = section ?? (blockWords(part.text).split("\n", 1)[0]?.trim() || block.id);
     if (!headings.includes(name)) headings.push(name);
   }
   return blockIds.length === 0 ? undefined : { blockIds, headings, version: readVersion };

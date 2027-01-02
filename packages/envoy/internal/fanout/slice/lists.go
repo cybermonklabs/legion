@@ -111,7 +111,7 @@ func (s *Start) followNamed(ctx context.Context, cfg Config, d Takeover, entry r
 
 func (s *Start) reads(session string, named native.FanoutListEntry) bool {
 	return slices.ContainsFunc(s.Lists, func(list StoredList) bool {
-		return list.Entry.Session == session && list.Entry.Seq == named.LogSeq && list.Entry.WriteID == named.WriteID
+		return list.Entry.Session == session && list.ownSeq() == named.LogSeq && list.Entry.WriteID == named.WriteID
 	})
 }
 
