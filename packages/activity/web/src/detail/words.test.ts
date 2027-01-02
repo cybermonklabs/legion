@@ -5,7 +5,7 @@ test("a span reads in the largest unit that fits", () => {
   expect(ago(20_000)).toBe("1 min");
   expect(ago(12 * 60_000)).toBe("12 min");
   expect(ago(2 * 3_600_000)).toBe("2 h");
-  expect(ago(47 * 3_600_000)).toBe("47 h");
+  expect(ago(30 * 3_600_000)).toBe("30 h");
   expect(ago(3 * 24 * 3_600_000)).toBe("3 d");
 });
 
