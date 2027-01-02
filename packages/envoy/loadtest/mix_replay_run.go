@@ -879,10 +879,14 @@ func readEventRows(ctx context.Context, pgURL string, ids []int64) (map[int64]ef
 		return nil, fmt.Errorf("read the missed events' rows of events: %w", err)
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
+	relation, err := byEventDelivery(ctx, conn, eventsRelation, deliveryRelation)
+	if err != nil {
+		return nil, fmt.Errorf("read the missed events' rows of events: %w", err)
+	}
 	rows, err := conn.Query(ctx, `
 		select e.id, coalesce(e.project_key, i.project_key, ar.project_key, ''),
 		       e.published_at, e.published_destinations, coalesce(e.publish_error, '')
-		from events e
+		from `+relation+` e
 		left join issues i on i.key = e.issue_key
 		left join artifacts ar on ar.id = e.artifact_id
 		where e.id = any($1)`, ids)

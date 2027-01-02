@@ -41,7 +41,7 @@ owed_work() {
   OWED=0
   OWED_WHAT=""
   if has_table "$db" event_delivery; then
-    owe "unpublished events" "$(sql "$db" 'select count(*) from public.event_delivery where published_at is null')"
+    owe "unpublished events" "$(sql "$db" "select (select count(*) from public.event_delivery_outstanding) + (select count(*) from public.event_delivery where type in ('subscription.remove_requested', 'subscription.removed') and payload ->> 'pending' = 'true' and published_at is null)")"
   elif has_table "$db" events; then
     owe "unpublished events" "$(sql "$db" 'select count(*) from public.events where published_at is null')"
   fi

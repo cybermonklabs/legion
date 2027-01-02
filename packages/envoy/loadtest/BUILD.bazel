@@ -462,6 +462,7 @@ go_library(
         "durable_probe.go",
         "editors.go",
         "effects.go",
+        "event_delivery.go",
         "events.go",
         "failover.go",
         "failover_gates.go",
@@ -1218,6 +1219,7 @@ go_test(
         "editors_test.go",
         "effects_test.go",
         "embedding_queue_fixture_test.go",
+        "event_delivery_test.go",
         "events_test.go",
         "fixture_json_test.go",
         "github_fake_window_test.go",
@@ -2324,6 +2326,7 @@ go_test(
     deadline = 60,
     embed = [":loadtest_lib"],
     services = ["postgres"],
+    shards = 1,
     shared_inner = True,
     tags = ["cpu:4"],
     deps = [
@@ -2423,6 +2426,7 @@ go_test(
     deadline = 60,
     embed = [":loadtest_lib"],
     services = ["postgres"],
+    shards = 1,
     shared_inner = True,
     tags = ["cpu:4"],
     deps = [
