@@ -76,7 +76,7 @@ func (startup *startupState) prepareServices() {
 	identityCache := identity.NewCache(clock.Real())
 	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn, identityCache)
 
-	broker := newBroker(boot)
+	broker := newBroker(boot.RecipientsByLookup)
 	startup.stopCount = broker.Count(startup.met, database.Pool)
 	broker.TimeDeliveries(events.NewLiveDelivery(startup.met, clock.Real()))
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
@@ -178,6 +178,7 @@ func (startup *startupState) configureRuntime() {
 		AgentStream:    agentStream,
 		AgentRelay:     startup.agentRelay,
 		PostsDepsInput: startup.postsDeps(),
+		EnvoyDirectory: startup.envoyDirectory,
 		Files:          fileStore,
 		Lifetime:       ctx,
 		RewriteDefine:  rewriteDefine,
@@ -194,7 +195,6 @@ func (startup *startupState) configureRuntime() {
 	built.AwaitPrivateListed = startup.awaitPrivateListed
 	testHookModels(&built, boot.Writing, pacer, startup.exitBoot)
 	built.MergeWindowRepos = mergeWindow
-	built.MergeWindowQueueCaps = boot.MergeWindowQueueCaps
 	if boot.MergeWindowWorkerURL != "" {
 		built.ConflictWorker = conflicts.NewClient(boot.MergeWindowWorkerURL, nil)
 	}
@@ -361,13 +361,9 @@ func (state *startupState) postsDeps() conversations.PostsDepsInput {
 	}
 }
 
-// newBroker is the broker that the server and migrate append through. The commands that a person
-// runs by hand use one of their own, which records no recipient: the outbox looks up those of an
-// event with no mark.
-func newBroker(boot bootConfig) *events.Broker {
-	broker := events.NewBroker()
-	if boot.RecipientsAtCommit {
-		broker.RecordRecipients()
+func newBroker(recipientsByLookup bool) *events.Broker {
+	if recipientsByLookup {
+		return events.NewBroker().LeaveRecipients()
 	}
-	return broker
+	return events.NewBroker()
 }

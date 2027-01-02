@@ -1,12 +1,15 @@
 import {
+  type Actor,
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
   type AgentStreamFrame,
   DISPATCH_ASKS_HEADER,
   type DispatchEvent,
+  type GatedStep,
   type InboxThreadKind,
 } from "@legion/contracts";
 import type { paths as HookPaths } from "@legion/contracts/dispatch-api-test-hooks";
+import type { AskRewriteAnswer } from "@legion/contracts/dispatch-api-v2";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
 import { everyRow } from "@legion/contracts/whole-list";
 import type { Cookie } from "@playwright/test";
@@ -24,7 +27,6 @@ import {
   repoParams,
   routeUrl,
 } from "../web/src/api/paths";
-import type { Actor, AskRewriteAnswer, GatedStep } from "../web/src/api/types";
 import { recordRepositoryIds } from "./fake-github-helpers";
 import { baseUrlOf } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
@@ -624,6 +626,48 @@ export function listAgentMessages(sessionID: string, options: ApiOptions = {}) {
   );
 }
 
+export async function listAgentComments(sessionID: string, options: ApiOptions = {}) {
+  const page = await get(
+    "/api/v2/agents/{session_id}/comments",
+    { params: { session_id: sessionID } },
+    options
+  );
+  return page.items ?? [];
+}
+
+export function createDirectPost(
+  sessionID: string,
+  input: Body<"/api/v2/agents/{session_id}/comments", "post">,
+  options: ApiOptions = {}
+) {
+  return post(
+    "/api/v2/agents/{session_id}/comments",
+    { body: input, params: { session_id: sessionID } },
+    options
+  );
+}
+
+export function replyToDirectPost(
+  commentID: string,
+  input: Body<"/api/v1/comments/{id}/direct-replies", "post">,
+  actor: Actor,
+  { followUp = false }: { followUp?: boolean } = {}
+) {
+  return post(
+    "/api/v1/comments/{id}/direct-replies",
+    { body: input, params: { id: commentID }, query: followUp ? { follow_up: true } : {} },
+    { actor, as: "agent" }
+  );
+}
+
+export function takeDirectPost(commentID: string, attempt: number, actor: Actor) {
+  return put(
+    "/api/v2/comments/{id}/deliveries/{attempt}/state",
+    { body: { state: "accepted" }, params: { attempt: String(attempt), id: commentID } },
+    { actor, as: "agent" }
+  );
+}
+
 export type SessionAnswersRead = Exclude<
   Result<"/api/v1/agents/{session_id}/answers", "get">,
   { changed: unknown }
@@ -960,14 +1004,6 @@ export function listMyDefinitions(
   options: ApiOptions = {}
 ) {
   return get("/api/v2/definitions", { query }, options);
-}
-
-export function getReaderWords(
-  login: string,
-  query: Omit<Query<"/api/v2/words", "get">, "reader"> = {},
-  options: ApiOptions = {}
-) {
-  return get("/api/v2/words", { query: { ...query, reader: login } }, { login, ...options });
 }
 
 export function getEventLog(

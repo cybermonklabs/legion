@@ -23,6 +23,7 @@ import (
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
@@ -60,7 +61,7 @@ func refusedAsLimitedMember(response *httptest.ResponseRecorder) bool {
 
 func refusesEveryBrowser(rule core.CallerRuleForTest) bool {
 	switch rule.Kind {
-	case core.CallerBearerForTest, core.CallerLegionDaemonForTest, core.CallerRoleHolderDaemonForTest, core.CallerProjectRepositoryReaderForTest, core.CallerServiceAloneForTest,
+	case core.CallerBearerForTest, core.CallerLegionDaemonForTest, core.CallerRoleHolderDaemonForTest, core.CallerProjectRepositoryReaderForTest,
 		core.CallerIssuePlanForTest, core.CallerNoticeDaemonForTest:
 		return true
 	}
@@ -99,7 +100,7 @@ func refusesEveryBrowserLate(rule core.CallerRuleForTest) bool {
 // gate passes (refusesEveryBrowserLate). Each pass's count is held to the rows the server mounts.
 func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 	t.Parallel()
-	fixture := testserver.NewSightFixtureServing(t, apptest.RegisterModules)
+	fixture := routedrives.NewSightFixtureServing(t, apptest.RegisterModules)
 	table := testserver.ServedRoutes(fixture.Rig.Served)
 	mounted := api.ServerMountedRoutesForTest(fixture.Rig.Served)
 	walk := func(t *testing.T, hiddenPrivate bool) {
@@ -215,7 +216,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 
 func TestProjectIssuePageWithholdsPrivateCardsAndCountFromFullOutsider(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewSightFixture(t)
+	f := routedrives.NewSightFixture(t)
 	path := "/api/v2/projects/" + f.Hidden.Key + "/issues?limit=1"
 	visible := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, apitest.SightControl)
 	if visible.Code != http.StatusOK {
@@ -237,7 +238,7 @@ func TestProjectIssuePageWithholdsPrivateCardsAndCountFromFullOutsider(t *testin
 // holds; sightControl's comment is taken.
 func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 	t.Parallel()
-	fixture := testserver.NewSightFixtureServing(t, apptest.RegisterModules)
+	fixture := routedrives.NewSightFixtureServing(t, apptest.RegisterModules)
 	handler := fixture.Rig.Handler
 	token := apitest.MintPersonalToken(t, handler, apitest.SightOutsider, "a writer", []string{model.ScopePerson}).Token
 	writes := []struct{ hidden, missing string }{
@@ -336,7 +337,7 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 // issue reaches the decoder, the control that it is undecodable.
 func TestTheGateRefusesBeforeTheRouteDecodesOrClaimsAKey(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewSightFixture(t)
+	f := routedrives.NewSightFixture(t)
 	for _, write := range []struct {
 		name, method, suffix, undecodable, taken string
 		gate                                     bool
@@ -372,7 +373,7 @@ func TestTheGateRefusesBeforeTheRouteDecodesOrClaimsAKey(t *testing.T) {
 // is private, and each write is stored.
 func TestAViewerWhoSeesARowWritesIt(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewSightFixture(t)
+	f := routedrives.NewSightFixture(t)
 	count := func(issue string) string {
 		return f.Lookup(`select count(*)::text from comments where issue_key = $1`, issue)
 	}
@@ -400,7 +401,7 @@ func TestAViewerWhoSeesARowWritesIt(t *testing.T) {
 // comment through them.
 func TestAPrefixOfAHiddenRowMatchesNothing(t *testing.T) {
 	t.Parallel()
-	fixture := testserver.NewSightFixture(t)
+	fixture := routedrives.NewSightFixture(t)
 	handler := fixture.Rig.Handler
 	nobody := "ffffffff"
 	if strings.HasPrefix(fixture.Hidden.Comment, nobody) {
@@ -807,9 +808,13 @@ func TestEverySightRowKindReadsItsOwnStatement(t *testing.T) {
 			t.Errorf("the %s row: read %v, found %t, sees %t, error %v; want one statement read, found and seen", core.SightRowNounForTest(&row), reads.statements, found, sees, err)
 			continue
 		}
-		if other, shared := read[reads.statements[0]]; shared {
+		stored := core.SightRowNounForTest(&row)
+		if of == core.ProjectPathMessageForTest {
+			stored = "comment"
+		}
+		if other, shared := read[reads.statements[0]]; shared && other != stored {
 			t.Errorf("the %s row reads the statement the %s row reads: %s", core.SightRowNounForTest(&row), other, reads.statements[0])
 		}
-		read[reads.statements[0]] = core.SightRowNounForTest(&row)
+		read[reads.statements[0]] = stored
 	}
 }

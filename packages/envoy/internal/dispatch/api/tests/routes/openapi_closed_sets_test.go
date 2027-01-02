@@ -24,11 +24,11 @@ import (
 )
 
 var openAPIMembersOfOtherSets = map[string]string{
-	"AcceptDeliveryStateInput.state":  "the state that a write asks for a message's delivery",
+	"AcceptDeliveryStateInput.state":  "the state that a write asks for a post's delivery",
+	"AcceptedCommentDelivery.state":   "a delivery attempt's state",
 	"AcceptedMessageDeliveryV2.state": "a delivery attempt's state",
 	"AgentRow.state":                  "an agent session's state",
 	"AnswerAskStateInput.state":       "the change that a write asks for, which its operation's oneOf lists",
-	"ArtifactApproval.state":          "a document's approval state",
 	"ArtifactApprovalWithTrees.state": "a document's approval state",
 	"ArtifactReview.state":            "a review's verdict",
 	"ArtifactReviewRead.state":        "a review's verdict",
@@ -53,7 +53,6 @@ var openAPIMembersOfOtherSets = map[string]string{
 	"MergeBotShadowRunV2.status":      "a workflow run's status",
 	"MessageDelivery.state":           "a delivery attempt's state",
 	"MyReviewRow.state":               "a review's verdict",
-	"PassRecord.state":                "a reconcile pass's state",
 	"Priority.state":                  "a priority's state",
 	"PriorityRow.state":               "a priority's state",
 	"RecordResponse.state":            "a credential request's state",
@@ -63,7 +62,6 @@ var openAPIMembersOfOtherSets = map[string]string{
 	"SearchRecordRead.status":         "how a search ended",
 	"StopGoingRunStateInput.state":    "the state that a write asks for a Going run",
 	"Subscriber.state":                "an agent session's state",
-	"TailEntry.state":                 "a merge queue entry's state",
 	"TaskCheck.state":                 "a check's state",
 	"TaskPull.state":                  "a pull request's state",
 	"TextRewrite.state":               "a rewrite's state",
@@ -114,6 +112,7 @@ func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 	alsoLists := map[string]any{
 		"InboxThreadFilters.urgency": core.QueryNone,
 		"CreateMessageInput.urgency": nil,
+		"DirectPostInput.urgency":    nil,
 		"DecisionEntry.answer_state": nil,
 		"DecisionEntry.urgency":      nil,
 		"EditAskV2Input.urgency":     nil,

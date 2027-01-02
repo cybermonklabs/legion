@@ -95,7 +95,6 @@ const (
 	CallerResultSupersession      = routing.CallerResultSupersession
 	CallerResultsToken            = routing.CallerResultsToken
 	CallerRoleHolderDaemon        = routing.CallerRoleHolderDaemon
-	CallerServiceAlone            = routing.CallerServiceAlone
 	CallerSessionMoveConsumer     = routing.CallerSessionMoveConsumer
 	CallerSettings                = routing.CallerSettings
 	CallerSettingsOrController    = routing.CallerSettingsOrController
@@ -113,6 +112,7 @@ const (
 	ControllerRule                = routing.ControllerRule
 	DefaultListLimit              = routing.DefaultListLimit
 	DelegationCommentReply        = routing.DelegationCommentReply
+	DelegationDirectReply         = routing.DelegationDirectReply
 	DelegationDocumentComment     = routing.DelegationDocumentComment
 	DelegationIssueComment        = routing.DelegationIssueComment
 	DelegationIssueMessage        = routing.DelegationIssueMessage

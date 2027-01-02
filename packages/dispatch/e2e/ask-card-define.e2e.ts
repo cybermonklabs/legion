@@ -4,7 +4,7 @@
 
 import { writeFile } from "node:fs/promises";
 
-import type { Definition } from "../web/src/api/types";
+import type { Definition } from "@legion/contracts/dispatch-api-v2";
 import { agentRow, openAgents, setLiveSessions, setSessionState } from "./agents";
 import {
   createAgentMessage,
@@ -13,7 +13,6 @@ import {
   getArtifactText,
   getEventLog,
   getIssueEvents,
-  getReaderWords,
   listAgentMessages,
   listMyDefinitions,
   replyToMessageDelivery,
@@ -401,7 +400,7 @@ test("a spec's read and edit views and a project document's read view define wor
 });
 
 // SLOW(>=2s): two definitions, then the reads of what they recorded for alice and for bob.
-test("a definition is its reader's alone, and its words are her words", async ({ browser }) => {
+test("a definition is its reader's alone", async ({ browser }) => {
   await seedProject();
   const seeded = await seedSurface("reading pane");
   const document = await createProjectDocument(PROJECT, {
@@ -441,18 +440,6 @@ test("a definition is its reader's alone, and its words are her words", async ({
   expect((mine.items ?? []).map((definition) => definition.id).sort()).toEqual([...ids].sort());
   expect(mine.total).toBe(ids.length);
   expect((await listMyDefinitions({}, { login: "bob" })).items ?? []).toHaveLength(0);
-
-  const words = ((await getReaderWords("alice")).items ?? []).map((entry) => entry.word);
-  expect(words).toEqual(expect.arrayContaining([WORDS, "cold start"]));
-  const bobs = ((await getReaderWords("bob")).items ?? []).map((entry) => entry.word);
-  expect(bobs).not.toContain(WORDS);
-  expect(bobs).not.toContain("cold start");
-  const refused = await getReaderWords("alice", {}, { login: "bob" }).then(
-    () => "read",
-    (error: unknown) => String(error)
-  );
-  expect(refused).toContain("403");
-  expect(refused).toContain("READER_WORDS_FORBIDDEN");
 });
 
 function nextDefinition(page: Page) {

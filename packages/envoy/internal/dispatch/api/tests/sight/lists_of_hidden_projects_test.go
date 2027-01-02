@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -27,20 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
-
-func plantWord(t *testing.T, database *store.Store, person, word, project, ask, artifact string) {
-	t.Helper()
-	id := uuid.NewString()
-	apitest.SeedExec(t, database, "a definition of "+word, `
-		insert into definitions (id, person, ask_id, artifact_id, project, words)
-		values ($1, $2, nullif($3, '')::uuid, nullif($4, '')::uuid, nullif($5, ''), array[$6::text])`,
-		id, person, ask, artifact, project, word)
-	if err := database.RecordDefineUse(t.Context(), database.Pool, store.DefineUse{
-		DefinitionID: id, Person: person, Project: project, Words: []string{word},
-	}); err != nil {
-		t.Fatalf("record that %s asked about %s: %v", person, word, err)
-	}
-}
 
 func seedArchitectureSource(t *testing.T, database *store.Store, project string) {
 	t.Helper()
@@ -143,7 +130,7 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 	const reachesAPrivateAgent, reachedPerson = "A remark of the open project for an agent.", "reached-through-an-agent"
 	var ownRemark string
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
-	f := testserver.SightFixtureOn(t, rig, func(f *testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, rig, func(f *routedrives.SightFixture) {
 		for _, of := range []apitest.ProjectFixture{f.Seen, f.Hidden} {
 			seedArchitectureSource(t, rig.Database, of.Key)
 			testserver.SeededID(t, rig, "comment", "/api/v1/artifacts/"+of.Document+"/comments", map[string]any{"body": "A remark on " + of.Key + "'s document."})
@@ -311,7 +298,7 @@ func TestAQuestionAskedOutsideAnyProjectIsHeldToWhoAskedIt(t *testing.T) {
 	t.Parallel()
 	const person = apitest.BrokerTestPerson
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
-	f := testserver.SightFixtureOn(t, rig, nil)
+	f := routedrives.SightFixtureOn(t, rig, nil)
 	personal := func(name string, projects ...string) string {
 		minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": name, "projects": projects}, person)
 		apitest.RequireTaken(t, "mint "+name, minted, http.StatusCreated)
@@ -406,7 +393,7 @@ func TestASpecSourceHidesItsWriterFromACallerWhoDoesNotSeeThatAgentsProject(t *t
 	options := testserver.ArchitectureAppOptions(t, apitest.SpecSourceFake("acme/seen"))
 	options.TestHooks = true
 	rig := testserver.NewBrokerTokenRigOn(t, options)
-	f := testserver.SightFixtureOn(t, rig, func(*testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, rig, func(*routedrives.SightFixture) {
 		apitest.SeedExec(t, rig.Database, "SEEN's spec source, which HIDDEN's agent named", `
 			insert into spec_sources (project_key, repo, branch, enabled, created_by) values ($1, 'acme/seen', 'main', true, $2)`,
 			apitest.SightSeen, hiddenAgent)
@@ -452,66 +439,10 @@ func TestASpecSourceHidesItsWriterFromACallerWhoDoesNotSeeThatAgentsProject(t *t
 	require("while every project is public", apitest.SightOutsider, true)
 }
 
-func TestAnAgentReadsNoWordThatWasAskedAboutInAHiddenProject(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
-	f := testserver.SightFixtureOn(t, rig, func(f *testserver.SightFixture) {
-		plantWord(t, rig.Database, apitest.SightControl, "seen-in-a-document", "", "", f.Seen.Document)
-		plantWord(t, rig.Database, apitest.SightControl, "seen-in-a-question", apitest.SightSeen, f.Seen.Ask, "")
-		plantWord(t, rig.Database, apitest.SightControl, "document-with-its-project", apitest.SightHidden, "", f.Hidden.Document)
-		plantWord(t, rig.Database, apitest.SightControl, "document-without-its-project", "", "", f.Hidden.Document)
-		plantWord(t, rig.Database, apitest.SightControl, "question-without-its-project", "", f.Hidden.Ask, "")
-		if err := rig.Database.RecordDefineUse(t.Context(), rig.Database.Pool, store.DefineUse{
-			DefinitionID: "gone", Person: apitest.SightControl, Words: []string{"without-a-definition"},
-		}); err != nil {
-			t.Fatal(err)
-		}
-	})
-	seen := []string{"seen-in-a-document", "seen-in-a-question"}
-	ofBoth := append([]string{"document-with-its-project", "document-without-its-project", "question-without-its-project"}, seen...)
-	every := append([]string{"without-a-definition"}, ofBoth...)
-	others := []listReader{agentReading(t, rig, "an outsider's agent", apitest.SightOutsider, apitest.SightSeen),
-		agentReading(t, rig, "the reader's own agent with a token for another project", apitest.SightControl, apitest.SightSeen)}
-	members := []listReader{signedIn(rig, apitest.SightControl),
-		agentReading(t, rig, "the reader's own agent with a token for both projects", apitest.SightControl, apitest.SightHidden, apitest.SightSeen)}
-	require := func(when string, readers []listReader, want []string) {
-		t.Helper()
-		target := "/api/v2/words?reader=" + url.QueryEscape(apitest.SightControl)
-		for _, page := range []struct {
-			query string
-			want  []string
-		}{{"", want}, {"&offset=50", nil}} {
-			for _, reader := range readers {
-				response := reader.get(t, target+page.query)
-				if response.Code != http.StatusOK {
-					t.Fatalf("%s, %s%s as %s: %d %s", when, target, page.query, reader.name, response.Code, response.Body.String())
-				}
-				answer := apitest.DecodeBody[core.PageForTest[store.ReaderWord]](t, response)
-				var words []string
-				for _, item := range answer.Items {
-					words = append(words, item.Word)
-				}
-				slices.Sort(words)
-				if !slices.Equal(words, slices.Sorted(slices.Values(page.want))) || answer.Total != len(want) {
-					t.Errorf("%s, %s%s answers %s %q of %d, want %q of %d", when, target, page.query, reader.name, words, answer.Total, page.want, len(want))
-				}
-			}
-		}
-	}
-	require("while HIDDEN is private", others, seen)
-	require("while HIDDEN is private", members, ofBoth)
-	refused := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/words?reader="+url.QueryEscape(apitest.SightControl), nil, apitest.SightOutsider)
-	if refused.Code != http.StatusForbidden || !strings.Contains(refused.Body.String(), "READER_WORDS_FORBIDDEN") || strings.Contains(refused.Body.String(), "in-a-document") {
-		t.Errorf("%s asks for another person's words: %d %s, want 403 READER_WORDS_FORBIDDEN", apitest.SightOutsider, refused.Code, refused.Body.String())
-	}
-	f.HiddenNoLonger(t)
-	require("while every project is public", slices.Concat(others, members), every)
-}
-
 func TestTheseListsReadAsBeforeWhileNoProjectIsPrivate(t *testing.T) {
 	t.Parallel()
 	trace := &apitest.ListReadStatements{}
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Tracer: trace}), func(f *testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Tracer: trace}), func(f *routedrives.SightFixture) {
 		apitest.SeedExec(t, f.Rig.Database, "a session of the person whose page is read", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 			values ('session', 'ses-of-the-person', 'alias_of', 'person', $1::text, now(), jsonb_build_object('kind', 'user', 'id', $1::text), 0)`, apitest.BrokerTestPerson)
@@ -545,7 +476,6 @@ func TestTheseListsReadAsBeforeWhileNoProjectIsPrivate(t *testing.T) {
 	}{
 		{"/api/v1/settings/project-default-assignees", ofAProject, 1, 0},
 		{"/api/v1/settings/architecture-sources", ofAProject, 1, 0},
-		{"/api/v2/words?reader=" + url.QueryEscape(apitest.SightOutsider), ofAProject, 1, 0},
 		{"/api/v1/people/" + apitest.BrokerTestPerson + "/nodes", ofANode, 2, 2},
 		{"/api/v2/nodes?person=" + apitest.BrokerTestPerson, ofANode, 2, 2},
 	}
@@ -577,7 +507,7 @@ func TestAPersonWhoWroteOnlyInAHiddenProjectAnswersAsNobody(t *testing.T) {
 	writers := []string{remarks, reasons, unplaced, asks}
 	hidden := append([]string{hears}, writers...)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
-	f := testserver.SightFixtureOn(t, rig, func(f *testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, rig, func(f *routedrives.SightFixture) {
 		apitest.RequireTaken(t, "a remark on HIDDEN", apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
 			"/api/v1/issues/"+f.Hidden.Issue+"/comments", map[string]any{"body": remark}, remarks), http.StatusCreated)
 		apitest.SeedExec(t, rig.Database, "a person who never wrote", `insert into people (email) values ($1) on conflict do nothing`, idle)

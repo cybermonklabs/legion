@@ -117,7 +117,7 @@ var (
 )
 
 var (
-	ServiceCallerRequired = both("SERVICE_CALLER_REQUIRED", http.StatusForbidden, "The read is a service's alone and the credential is not one it admits: only a verified service account, or a broker token that names no person and no project, reads the covered repositories, and only the project's read-only broker service reads its exclusion roster.")
+	ServiceCallerRequired = v2Only("SERVICE_CALLER_REQUIRED", http.StatusForbidden, "The read is a service's alone and the credential is not one it admits: only the project's read-only broker service reads its exclusion roster.")
 )
 
 var (
@@ -212,6 +212,9 @@ var (
 	// is: the broker's configuration refused Dispatch, and a 401 would blame the caller's
 	// credential.
 	AccountTokensOff = v2Only("ACCOUNT_TOKENS_OFF", http.StatusBadGateway, "The secrets broker trusts no token issuer for its API callers, so no token of Dispatch's authenticates there.")
+	// ServiceEnded is the broker's 403 to Dispatch's own ServiceAccount token, once an operator has
+	// ended Dispatch's pod or account. It is answered 502 for the reason AccountTokenExpired is.
+	ServiceEnded = v2Only("SERVICE_ENDED", http.StatusBadGateway, "The secrets broker takes nothing more from this pod of Dispatch, since an operator has ended the pod or its account; the caller's credential did not fail.")
 	// IssuerUnavailable is an outage that the broker asks to be waited out: a 502 would carry
 	// no Retry-After.
 	IssuerUnavailable = v2Only("ISSUER_UNAVAILABLE", http.StatusServiceUnavailable, "The secrets broker could not read the discovery document or key set of the token's issuer, so it could not check the token. Send the request again after Retry-After.")

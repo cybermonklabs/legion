@@ -39,7 +39,6 @@
 ["TestAPastTimeEventLogPageStopsAtTheCut"]	300
 ["TestAPastTimeEventLogPageUnderTheFallbackHorizonPool"]	300
 ["TestAPastTimeReadStoresNoDisplayTrees"]	300
-["TestAPersonReadsTheirOwnWordsAloneAndAnAgentReadsAnyones"]	300
 ["TestAPersonsPodLoginNamesItsPersonOnV2"]	300
 ["TestAPostDeletedAfterTheCutAnswersItsOwnEventsWithNoBody"]	300
 ["TestAPostDeletedAfterTheCutReadsAsDeletedInEveryThread"]	300
@@ -126,7 +125,6 @@
 ["TestContractAServicesTokenLoginIsListedAndRevokedByAnyoneThroughDispatch"]	300
 ["TestContractASharedSecretsRequestIsInItsOperatorsInboxAndAnyoneApprovesIt"]	300
 ["TestContractAnAutomaticGrantIsListedRevokedAndThenAsksItsOwner"]	300
-["TestContractAnyoneApprovalCannotReleaseAPersonsWithheldSecret"]	300
 ["TestContractDispatchDecidesNoSecretRequest"]	300
 ["TestContractExpiredMachineLoginStaysInTheInboxUntilDismissed"]	300
 ["TestContractExpiredSecretRequestStaysInTheInboxUntilDismissed"]	300
@@ -151,7 +149,6 @@
 ["TestEveryPatchMemberButTheStatusOnesIsRefusedBesideAV2StatusChange"]	300
 ["TestEveryProjectsSourcesLinkEachProjectTheyHold"]	300
 ["TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins"]	300
-["TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID"]	300
 ["TestEveryRouteThatCanStreamIsTimedByItsResponse"]	300
 ["TestExternalIssueCreationReusesPullRequestLink"]	300
 ["TestExternalIssueLinkedInAnotherProjectIsRefused"]	300
@@ -209,9 +206,7 @@
 ["TestTheIssueReadV2NotesItsShape"]	300
 ["TestTheKeyedLayerKeeps503CheckStatesUnsettledAndReleasesAnyOther503"]	300
 ["TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass"]	300
-["TestTheReaderWordsArePaged"]	300
 ["TestTheV1StreamFlushesThroughItsSuccessorLink"]	300
-["TestTheV2CatalogueServesEachArgumentsBounds"]	300
 ["TestTheV2ExperimentWriteNamesTheVariantTheV2ReadsAnswer"]	300
 ["TestTheV2IssueReadNamesWhatItBlocksAndCountsItsComments"]	300
 ["TestTheV2MeSaysWhetherTheCredentialMustSignInToWrite"]	300

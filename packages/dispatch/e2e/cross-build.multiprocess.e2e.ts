@@ -8,7 +8,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import {
+  type BlockSchema,
   DISPATCH_WEB_CAPABILITIES_HEADER,
+  type LiveClientFrame,
+  type LiveServerFrame,
   NO_ROUTE_RETRY_DELAYS_MS,
   WEB_CAPABILITIES_PARAM,
   WEB_CAPABILITY_DOCUMENT_DELETE,
@@ -18,7 +21,6 @@ import { writeVarUint, writeVarUint8Array } from "lib0/encoding";
 
 import { logFields } from "../scripts/dispatch-log-line";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
-import type { BlockSchema, LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 import { schemaCreatable } from "../web/src/features/doc/schema-creatable";
 import { plannerMention, plannerSession, reviewerSession, setLiveSessions } from "./agents";
 import {
@@ -29,6 +31,7 @@ import {
   createIssue,
   createIssueArtifact,
   createProject,
+  e2eAgentToken,
   getAsk,
   getComment,
   getCommentBlocks,
@@ -55,6 +58,7 @@ import {
   pinnedTo,
   processPinCookie,
   responseAttributionHeader,
+  servesThisTree,
   webDistOf,
 } from "./harness-processes";
 import { withIssuePage } from "./issue-page-option";
@@ -1341,9 +1345,9 @@ test(`a page of ${builds.a} against the server of ${builds.b} reads its referenc
   }
 });
 
-// SLOW(>=2s): an issue written through A with a document removed, restores tried and a check's
+// SLOW(>=2s): an issue written through A with a document removed and a check's state settled.
 // If this test fails because it is brittle, delete it.
-test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, the Pinned and the History of an issue whose documents ${builds.a} removed, whose restores it was asked for and whose check state it settled, with no failed region`, async ({
+test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, the Pinned and the History of an issue whose documents ${builds.a} removed and whose check state it settled, with no failed region`, async ({
   browser,
 }) => {
   if (noRollbackBuild !== undefined) console.log(noRollbackBuild);
@@ -1364,7 +1368,7 @@ test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, t
       { project: "XB", spec: "# Rollback\n\nThe spec.\n", title: "Rolled back" },
       onA
     );
-    const notes = await createIssueArtifact(
+    await createIssueArtifact(
       issue.key,
       { content: "# Notes\n\nWritten before the rollback.\n", name: "Notes" },
       onA
@@ -1420,19 +1424,13 @@ test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, t
       .toBe("no/no_result 0");
     const asAlice = { ...(await userHeaders("alice", "a")), ...pinnedTo("a") };
     const answers: string[] = [];
-    for (const [method, path] of [
-      ["DELETE", `/api/v1/artifacts/${spare.artifact.id}`],
-      ["POST", `/api/v1/artifacts/${spare.artifact.id}/restores`],
-      ["POST", `/api/v2/artifacts/${spare.artifact.id}/restores`],
-      ["POST", `/api/v1/artifacts/${notes.artifact.id}/restores`],
-      ["DELETE", `/api/v1/artifacts/${spare.artifact.id}`],
-    ] as const) {
+    const path = `/api/v1/artifacts/${spare.artifact.id}`;
+    for (let attempt = 0; attempt < 2; attempt++) {
       const answer = await fetch(new URL(path, baseUrl), {
-        body: method === "POST" ? "{}" : undefined,
         headers: { ...asAlice, "Content-Type": "application/json" },
-        method,
+        method: "DELETE",
       });
-      answers.push(`${method} ${path}: ${answer.status}`);
+      answers.push(`DELETE ${path}: ${answer.status}`);
     }
     test.info().annotations.push({ description: answers.join("; "), type: "A's answers" });
     const events = await getIssueEvents(issue.key, {}, onA);
@@ -1553,8 +1551,9 @@ async function readStoreProbeSchemas(): Promise<StoreProbeSchemas> {
     })
     .toEqual(entries);
   async function read(process: DispatchProcess) {
-    const response = await fetch(new URL("/api/v2/block-schema", baseUrl), {
-      headers: pinnedTo(process),
+    const path = servesThisTree(process) ? "/api/v2/schema" : "/api/v2/block-schema";
+    const response = await fetch(new URL(path, baseUrl), {
+      headers: { Authorization: `Bearer ${e2eAgentToken}`, ...pinnedTo(process) },
     });
     expect(response.status, `${builds[process]} reports its installed schema`).toBe(200);
     const attribution = JSON.parse(response.headers.get(responseAttributionHeader) ?? "{}") as {
@@ -2087,6 +2086,7 @@ async function seedQueuedWrite(
   return key;
 }
 
+// The page stores a refusal after its answer has arrived, so a test that saw the answer polls this.
 async function keptWriteOf(
   page: Page,
   key: string
@@ -2146,9 +2146,12 @@ testWithAAlone(
           timeout: 60_000,
         })
         .toContain("409 DOCUMENT_DELETED_SINCE_READ");
-      expect((await keptWriteOf(page, key))?.state.status, "the page keeps its refused edit").toBe(
-        "refused"
-      );
+      await expect
+        .poll(async () => (await keptWriteOf(page, key))?.state.status, {
+          message: "the page keeps its refused edit",
+          timeout: 10_000,
+        })
+        .toBe("refused");
 
       const asAlice = {
         ...(await userHeaders("alice", "a")),
@@ -2467,11 +2470,15 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
           timeout: 60_000,
         })
         .toContain("409 DOCUMENT_DELETED_SINCE_READ");
-      const kept = await keptWriteOf(newer.page, newer.key);
-      expect(kept?.state, `${builds.a}'s write store keeps the refused edit`).toMatchObject({
-        refusal: { code: "DOCUMENT_DELETED_SINCE_READ", kind: "api", status: 409 },
-        status: "refused",
-      });
+      await expect
+        .poll(async () => (await keptWriteOf(newer.page, newer.key))?.state, {
+          message: `${builds.a}'s write store keeps the refused edit`,
+          timeout: 10_000,
+        })
+        .toMatchObject({
+          refusal: { code: "DOCUMENT_DELETED_SINCE_READ", kind: "api", status: 409 },
+          status: "refused",
+        });
       await rowsStay(newer.page, document.id, newerRows, `the rows ${builds.a}'s tab saved`);
     }
 

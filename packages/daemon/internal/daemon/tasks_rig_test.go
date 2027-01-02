@@ -1174,8 +1174,20 @@ func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig 
 		preparedHeads: map[string]string{}, lasts: map[string]string{}, tested: map[string]string{},
 		changesAsked: map[string]int{}, ended: map[claim.Token]bool{}}
 	r.repo.Commit(t, "main", map[string]string{"x.txt": tasksMainLine}, "x.txt holds one line")
+	permissions := map[string]string{"contents": "read", "metadata": "read", "pull_requests": "read"}
 	r.githubURL = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
-		if !r.repo.Handler(w, req) {
+		if r.repo.Handler(w, req) {
+			return
+		}
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/repos/acme/widgets/installation":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": 1, "account": map[string]string{"login": "acme"}, "permissions": permissions,
+			})
+		case req.Method == http.MethodPost && req.URL.Path == "/app/installations/1/access_tokens":
+			w.WriteHeader(http.StatusCreated)
+			mintedToken(w, "tasks-rig-installation-token", permissions)
+		default:
 			r.githubMu.Lock()
 			r.unserved = append(r.unserved, req.Method+" "+req.URL.String())
 			r.githubMu.Unlock()

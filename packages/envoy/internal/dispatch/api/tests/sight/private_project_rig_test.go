@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 
@@ -724,57 +725,9 @@ func TestIssueWriteAnswersConcealPrivateParentAndPriority(t *testing.T) {
 	}
 }
 
-func TestNearCopyCheckReadsConcealPrivateParent(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
-	parent := rig.Issue(t, apitest.PrivateTestProject, "Private parent", nil)
-	child := rig.Issue(t, apitest.BrokerTestProject, "Public child", map[string]any{"parent": parent})
-	localParent := rig.Issue(t, apitest.BrokerTestProject, "Public parent", nil)
-	localChild := rig.Issue(t, apitest.BrokerTestProject, "Another public child", map[string]any{"parent": localParent})
-	rig.MakePrivate(t)
-
-	path := "/api/v2/projects/" + apitest.BrokerTestProject + "/near-copy-checks"
-	read := func(path string, authorized bool) *httptest.ResponseRecorder {
-		t.Helper()
-		var response *httptest.ResponseRecorder
-		if authorized {
-			response = rig.AsPerson(t, http.MethodGet, path, nil)
-		} else {
-			response = rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil)
-		}
-		apitest.RequireTaken(t, path, response, http.StatusOK)
-		return response
-	}
-	for _, authorized := range []bool{true, false} {
-		response := read(path, authorized)
-		rows := apitest.DecodeBody[core.PageForTest[model.NearCopyCheck]](t, response).Items
-		for _, want := range []struct {
-			issue, parent string
-			visible       bool
-		}{
-			{child, parent, authorized},
-			{localChild, localParent, true},
-		} {
-			at := slices.IndexFunc(rows, func(row model.NearCopyCheck) bool { return row.Issue != nil && *row.Issue == want.issue })
-			if at < 0 {
-				t.Fatalf("missing the visible issue's check for %s: %s", want.issue, response.Body)
-			}
-			byID := apitest.DecodeBody[model.NearCopyCheck](t, read("/api/v2/near-copy-checks/"+rows[at].ID, authorized))
-			for _, row := range []model.NearCopyCheck{rows[at], byID} {
-				if row.Issue == nil || *row.Issue != want.issue ||
-					want.visible && (row.Parent == nil || *row.Parent != want.parent) ||
-					!want.visible && row.Parent != nil {
-					t.Errorf("wrong check for %s (authorized=%t): issue=%v parent=%v",
-						want.issue, authorized, row.Issue, row.Parent)
-				}
-			}
-		}
-	}
-}
-
 type ownAnswers struct{ seenIssue, seen, hidden string }
 
-func seedOwnAnswers(t *testing.T, f *testserver.SightFixture, login string) ownAnswers {
+func seedOwnAnswers(t *testing.T, f *routedrives.SightFixture, login string) ownAnswers {
 	t.Helper()
 	testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, login, "full", "")
 	child := apitest.CreatedIssue(t, "file SEEN's issue under HIDDEN's", f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
@@ -795,7 +748,7 @@ func seedOwnAnswers(t *testing.T, f *testserver.SightFixture, login string) ownA
 func TestAPersonsOwnAnswersOnV2LeaveOutAPrivateProject(t *testing.T) {
 	t.Parallel()
 	answers := map[string]ownAnswers{}
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{}), func(f *testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{}), func(f *routedrives.SightFixture) {
 		for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
 			answers[login] = seedOwnAnswers(t, f, login)
 		}
@@ -847,7 +800,7 @@ type ownReviews struct{ issue, seen, byParent, hidden string }
 
 var hiddenArchitect = model.Actor{Kind: "session", ID: apitest.SightHiddenSession, Project: new(apitest.SightHidden)}
 
-func seedOwnReviews(t *testing.T, f *testserver.SightFixture, login string) ownReviews {
+func seedOwnReviews(t *testing.T, f *routedrives.SightFixture, login string) ownReviews {
 	t.Helper()
 	filed := func(project string) model.Issue {
 		return apitest.CreatedIssue(t, "file an issue of "+project+" under HIDDEN's", f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -875,7 +828,7 @@ func seedOwnReviews(t *testing.T, f *testserver.SightFixture, login string) ownR
 func TestAPersonsOwnReviewsOnV2LeaveOutAPrivateProject(t *testing.T) {
 	t.Parallel()
 	reviews := map[string]ownReviews{}
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{}), func(f *testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{}), func(f *routedrives.SightFixture) {
 		for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
 			testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, login, "full", "")
 			reviews[login] = seedOwnReviews(t, f, login)
@@ -934,7 +887,7 @@ func TestAPersonsOwnReviewsOnV2LeaveOutAPrivateProject(t *testing.T) {
 func TestAPersonsOwnReviewsNameNoParentOrArchitectTheyMayNotRead(t *testing.T) {
 	t.Parallel()
 	reviews := map[string]ownReviews{}
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{}), func(f *testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{}), func(f *routedrives.SightFixture) {
 		for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
 			testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, login, "full", "")
 			reviews[login] = seedOwnReviews(t, f, login)

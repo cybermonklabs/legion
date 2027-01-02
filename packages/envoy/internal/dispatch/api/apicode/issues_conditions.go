@@ -19,10 +19,6 @@ var (
 	IssueMissing = shared("issue missing", IssueNotFound)
 )
 
-var (
-	NearCopyCheckMissing = shared("near-copy check missing", NearCopyCheckNotFound)
-)
-
 // The conditions of an issue's tree.
 var (
 	TreeQueryInvalid = Condition{"invalid issue tree query or continuation"}
@@ -84,7 +80,7 @@ var (
 	DueDateInvalid           = Condition{"due_date invalid"}
 	IssueInputInvalid        = Condition{"issue input invalid"}
 	PriorityInvalid          = Condition{"priority invalid"}
-	LabelsInvalid            = Condition{"labels invalid"}
+	LabelsInvalid            = shared("labels invalid", LabelsInput)
 	ParentInvalid            = Condition{"parent invalid"}
 	ParentChainTooDeep       = Condition{"parent chain too deep"}
 	IssueRefInvalid          = Condition{"issue reference invalid"}

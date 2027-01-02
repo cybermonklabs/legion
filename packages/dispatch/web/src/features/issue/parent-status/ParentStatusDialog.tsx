@@ -1,17 +1,16 @@
+import type { StatusChangeEntry } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useId, useRef } from "react";
-
-import type { StatusChangeEntry } from "../../../api/types";
 import { armHeldClick } from "../../../components/held-press";
+import { useCloseOnNavigation } from "../../../hooks/useDialog";
+import { statusText } from "../../../lib/issue-status";
 import { textPrimaryOnSurface } from "../../../theme/classes";
 import {
   dangerText,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
-import { statusText } from "../../project/board-model";
 import { AppDialog, AppDialogActions, AppDialogTitle } from "../../shell/AppDialog";
-import { useCloseOnNavigation } from "../../shell/useDialog";
 import type {
   ParentStatusChoice,
   ParentStatusOption,

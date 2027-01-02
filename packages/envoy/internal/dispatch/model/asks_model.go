@@ -4,56 +4,18 @@ import (
 	"time"
 )
 
+// AskStateOpen is the state of an ask that waits for its answer.
+const AskStateOpen = "open"
+
+// AskRowOpenOf is the test that an ask, read from `asks` under the name ask, is open by its row
+// alone. It stands here, below `asks`, because the graph and the reads at a past time ask it too.
+func AskRowOpenOf(ask string) string { return ask + `.state = '` + AskStateOpen + `'` }
+
+// AskRowNotOpenOf is the opposite test.
+func AskRowNotOpenOf(ask string) string { return ask + `.state <> '` + AskStateOpen + `'` }
+
 type RelatedAsk struct {
 	State string `json:"state" closedset:"ask_state,v1"`
-}
-
-// RelatedChecksReport is GET /api/v1/related-checks, and the report GET /api/v2/related-check-stats
-// answers as asks.relatedCheckStatsV2: how the related-item checks recorded in related_checks within
-// one window went, so a deploy's checks can be counted against its targets. On /api/v1, Project,
-// SourceKind, From and To echo the filters, each null when not given (every project, every source
-// kind, no lower or upper bound); /api/v2 echoes project as the list project= names, [] for none
-// (asks.relatedCheckStatsV2). From is inclusive and To exclusive.
-//
-// BySourceKind, ByOutcome, BySearch and ByReason count the checks by each column; BySearch counts
-// a check not made under "not_made", and ByReason leaves out the checks that had no reason (those
-// searched by meaning and keywords). Each map holds only the values seen, and is {} for none.
-// Completed is the checks that searched to the end (found or none, whatever the search mode),
-// SkippedForTime those not made because the search ran out of time (reason timeout).
-//
-// OtherProjectOffers is how many writes of the same window offered an answered question of
-// another project: one per write, whatever number of questions it offered. It is read from
-// write_suggestions, the table that records each item a check offered, under the same window,
-// project and source-kind filters; every other count here is read from related_checks, which
-// holds no key of that table. Only an ask create records such a row (api.persistSuggestions), so
-// the count is zero under any other source kind.
-type RelatedChecksReport struct {
-	Project            *string            `json:"project"`
-	SourceKind         *string            `json:"source_kind"`
-	From               *time.Time         `json:"from"`
-	To                 *time.Time         `json:"to"`
-	Total              int                `json:"total"`
-	BySourceKind       map[string]int     `json:"by_source_kind"`
-	ByOutcome          map[string]int     `json:"by_outcome"`
-	BySearch           map[string]int     `json:"by_search"`
-	ByReason           map[string]int     `json:"by_reason"`
-	Completed          int                `json:"completed"`
-	SkippedForTime     int                `json:"skipped_for_time"`
-	OtherProjectOffers int                `json:"other_project_offers"`
-	KeywordMS          RelatedCheckTiming `json:"keyword_ms"`
-	TotalMS            RelatedCheckTiming `json:"total_ms"`
-}
-
-// RelatedCheckTiming summarizes one of related_checks' millisecond columns over the checks that
-// hold a value in it (Count): its 50th and 95th percentiles, each a time some check took (a
-// discrete percentile, never one between two checks), its largest value, and how many took more
-// than 300 ms, the keyword search's target. P50, P95 and Max are null when Count is 0.
-type RelatedCheckTiming struct {
-	Count     int  `json:"count"`
-	P50       *int `json:"p50"`
-	P95       *int `json:"p95"`
-	Max       *int `json:"max"`
-	Over300MS int  `json:"over_300ms"`
 }
 
 // RewriteByPerson is the kind of a person's Rewrite (AskRewriteEdit.By, TextRewrite.By).
@@ -64,7 +26,7 @@ const RewriteByPerson = "person"
 // its first rewrite and its refine both followed, "" where they gave none. Kept names the rules of
 // what a rewrite keeps (reviewer.Keep) that the instructions asked this rewrite to change and it
 // kept, absent for none. AgentAnswer is whether the rewrite read the asking session's answer to
-// Dispatch's side question, and QuestionMessage the message that keeps that question and its
+// Dispatch's side question, and QuestionMessage the direct post that keeps that question and its
 // answer, on the asking session's own conversation, absent where no side question was sent.
 // Original carries the words before the run's first write, including rich block wording. A
 // refine's previous wording is the first rewrite, while its Original stays the same.

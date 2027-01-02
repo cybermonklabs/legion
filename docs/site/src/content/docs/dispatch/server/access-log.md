@@ -71,7 +71,7 @@ An issue list's line names only the query parameters that the lists take (`query
 
 `path` keeps the words of the route, issue and project keys, session ids, UUIDs and numbers.
 In the place of every other value it holds the route's placeholder, as in `/api/v1/issues/ACME-1/artifacts/{slug}`: that value can be a name that a person or an agent gave, and a document's slug is made from its title.
-Where no route served the request, only the words of the routes, keys, UUIDs and numbers stand, and `{name}` is in the place of each other part, a session id that is no UUID among them.
+Where no route served the request, only the words of the routes, those of an ended route among them, keys, UUIDs and numbers stand, and `{name}` is in the place of each other part, a session id that is no UUID among them.
 To find one document's requests, search for its id, which the `/api/v2/artifacts/{id}` routes hold.
 
 The same holds for Dispatch's other lines: a page in a CSP report, the path in the previous-shared-token warning, and each topic, document address and error hold `{name}` or `{slug}` in the place of a document's name.
@@ -91,7 +91,7 @@ Its `path` keeps the file's name, which a build gave it, and holds `{path}` in t
 A read of a script's source map writes one under the route `/assets/{chunk}.js.map`, and names its caller as the line of an API route does.
 The `path` of that line is `/assets/{chunk}.js.map`, without the script's name.
 A missing line does not prove that a request never arrived: the `403` for a cookie write from another origin or at a former address, the `421` for a wrong host in local sign-in mode, the `503 NOT_READY` of a process that is starting or stopping, and the `307` that Go's request router gives an unclean path or one without its trailing slash come before any route and write none.
-The `410 API_V1_ENDED` for a request under `/api/v1` that no route serves, and the `410 API_ROUTE_ENDED` for a route that `/api/v2` has no longer, write one under the route `unmatched`, so that its `address` and `user_agent` show what still sends it.
+The `410 API_V1_ENDED` for a request under `/api/v1` that no route serves, and the `410 API_ROUTE_ENDED` for a route that `/api/v2` has no longer, write one under the route `unmatched`, so that its `path` shows which address was called, and its `address` and `user_agent` what still sends it.
 On a line whose `caller_kind` is `session`, the session id is the caller's own text unless `credential` starts with `broker-token:`.
 For callers that share one credential, `address` and `user_agent` can tell them apart.
 A `499` on a write does not say whether it committed: the client can leave while the commit runs.
@@ -140,7 +140,7 @@ The line of a `POST` to a document's `edits` route also has these fields:
 
 - `edit_again_under_lock`: why the edit loaded or copied its document again under the lock, or rendered the whole of it there.
   An edit does this work before the lock, so almost no edit has this field, and each one that has it held the lock for longer.
-  Its value is the first of these cases that the edit met:
+  Its value is the first of these cases that the edit's last run met:
 
   - `waiting_update`: this process has the document open, and the document held an update that waits for a missing one when the edit came, or took one in between the edit's copy of it and the lock.
 
@@ -154,12 +154,11 @@ The line of a `POST` to a document's `edits` route also has these fields:
 
   - `unfit_update`: an update that was stored after the edit's load waits for a missing one, or takes the document past the number of items that an edit can hold.
 
-  - `many_changes`: this process has the document open, and other writes added more than 1 MiB of changes to it between the edit's copy of it and the lock.
-
-  - `opened_document`: this process opened the document, or closed it and opened it again, after the edit's load, or its open document lacked a stored write and got it while the edit had the lock.
-
 - `edit_loaded_twice`: `true` where the edit loaded its document two times or more under the lock.
   This happens where a second case or a second install follows the first, and after `replaced_history` or `compacted_history` where the new history itself holds an update that waits for a missing one, or too many items.
+
+- `edit_runs`: how many times the edit ran, where PostgreSQL ended its transaction for another write and the edit ran again.
+  `edit_document_bytes`, `edit_again_under_lock` and `edit_loaded_twice` are then those of the last run, and each time is the sum over all runs.
 
 A missing field is a step that the edit did not need or did not reach, so a `0` is a measured 0.
 An edit that ends before its transaction is open, such as one refused because its issue is closed, has no `edit_lock_held_ms`.

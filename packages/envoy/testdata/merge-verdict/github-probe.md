@@ -108,7 +108,9 @@ For the async stack use `request_capture` and `terminal_capture` in the stack ar
 Each operation capture names the repository and contains an `operation` with the actor, method, path, request body, response timestamp, HTTP status, GitHub request ID and raw response body.
 For candidate operations, archive those exchanges at the candidate's authorized GitHub transport; a later read of a merged pull request is not the request receipt.
 Queue records use `before_capture` and `after_capture` for GitHub's native queue reads.
-The first queue phase also captures the effective cap from the candidate's read-only queue-tail endpoint.
+The first queue phase also captures the candidate's count of the queue and its effective cap.
+Run `envoy-dispatch merge-window-tail owner/name` in the candidate just before that capture, save what it prints, and name that file in `GITHUB_PROBE_QUEUE_TAIL_FILE` for each capture with `--route native`.
+The probe refuses a file whose queue was read more than 15 minutes from the capture.
 Match the new queue entry ID returned by GitHub to the entry for the exact enqueued pull request head.
 Record `second_attempt` after the winning enqueue, with a terminal refusal for the second head and the window verdict that names the winning head as its holder.
 Read the final queue after that refusal.

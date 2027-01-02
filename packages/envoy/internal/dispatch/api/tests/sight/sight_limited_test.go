@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -39,7 +40,8 @@ const (
 // HIDDEN; and their personal token. The member of HIDDEN and HIDDEN's agent get the planted words
 // as in the walk, so a row that shows nothing to anybody proves nothing here either. Every reader
 // is held as the walk holds its own: HIDDEN answers like a project that nobody holds, on each row
-// and in each write that touches it. Two things are let through: what testdata/limited_decided.tsv
+// and in each write that touches it. No project's daemon reads here, since each of them sees every
+// public project. Two things are let through: what testdata/limited_decided.tsv
 // and, for the kinds of sightLimitedKinds, testdata/sight_decided.tsv name; and the 403 at an address
 // in which an agent of HIDDEN is all that is hidden. No list of known leaks stands for this world.
 // A row that sets FullMembersOnly answers each of these readers 403 RESTRICTED_MEMBER, at SEEN too.
@@ -113,17 +115,17 @@ func (world sightWorld) tests() []func(*testing.T) {
 
 func (world sightWorld) readers() []string {
 	if world == sightWhilePrivate {
-		return []string{sightMember, sightHiddenAgentReader, sightOutsiderReader, sightRestrictedReader, sightAgentReader, sightNoListReader, sightTokenReader, sightSharedReader, sightUnseeingReader}
+		return []string{sightMember, sightHiddenAgentReader, sightOutsiderReader, sightRestrictedReader, sightAgentReader, sightNoListReader, sightTokenReader, sightSharedReader, sightUnseeingReader, sightDaemonReader, sightNobodysDaemonReader}
 	}
 	return []string{sightMember, sightHiddenAgentReader, sightLimitedReader, sightLimitedAgentReader, sightLimitedNoListReader, sightLimitedTokenReader, sightLimitedUnseeingReader}
 }
 
-func (world sightWorld) fixture(t *testing.T, rig *testserver.BrokerTokenRig, seed func(*testserver.SightFixture)) *testserver.SightFixture {
+func (world sightWorld) fixture(t *testing.T, rig *testserver.BrokerTokenRig, seed func(*routedrives.SightFixture)) *routedrives.SightFixture {
 	t.Helper()
 	if world == sightWhilePrivate {
-		return testserver.SightFixtureOn(t, rig, seed)
+		return routedrives.SightFixtureOn(t, rig, seed)
 	}
-	return testserver.SightFixtureWhilePublicOn(t, rig, seed)
+	return routedrives.SightFixtureWhilePublicOn(t, rig, seed)
 }
 
 func (world sightWorld) agentsPerson() string {
@@ -182,13 +184,12 @@ func (w *sightWalk) admitLimited() {
 	w.member = sightCaller{who: sightMember, login: apitest.SightControl}
 	w.hiddenAgent = sightCaller{who: sightHiddenAgentReader, agent: &w.f.HiddenAgent}
 	w.outsider = sightCaller{who: sightLimitedReader, login: person, limited: true}
+	apitest.SeedSession(w.t, w.tour.Database, "session-of-"+sightLimitedReader, apitest.SightSeen)
 	w.agent = sightCaller{who: sightLimitedAgentReader, agent: w.agentOf("session-of-limited-1", person, apitest.SightSeen), limited: true}
 	w.noList = sightCaller{who: sightLimitedNoListReader, agent: &testserver.TourCaller{Token: answer.Session, Broker: noList}, limited: true}
 	w.unseeing = sightCaller{who: sightLimitedUnseeingReader, agent: w.agentOf("session-of-limited-2", person, apitest.SightHidden),
 		nobodys: w.agentOf("session-of-limited-3", person, "ZNOPE"), refusedElsewhere: true, limited: true}
-	if known := w.send(w.unseeing, sightWrite{step: "who it is", method: http.MethodGet, path: "/api/v1/whoami"}); !taken(known) {
-		w.t.Errorf("seed the limited member's agent whose token names HIDDEN: %d %.300s", known.Code, known.Body.String())
-	}
+
 	w.token = sightCaller{who: sightLimitedTokenReader, bearer: testserver.PersonalTokenOwnedBy(w.t, w.tour.Database, person, model.ScopePerson), limited: true}
 }
 

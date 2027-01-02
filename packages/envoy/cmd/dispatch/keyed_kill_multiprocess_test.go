@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -151,31 +150,20 @@ func TestARevokeAProcessDiedAfterSendingIsNamedWithNoStatus(t *testing.T) {
 		if refused.status != http.StatusNotFound {
 			t.Fatalf("%s: the later step: %v, want 404", when, refused)
 		}
-		read := pair.b.send(t, http.MethodGet, "/api/v2/me/invocations/"+invocation, "", asUser(dispatchTestLogin))
-		if read.status != http.StatusOK {
-			t.Fatalf("%s: the invocation's read: %v, want 200", when, read)
+		type namedStep struct {
+			Key    string `json:"key"`
+			State  string `json:"state"`
+			Status *int   `json:"status"`
 		}
-		for where, answer := range map[string]httpAnswer{"a later refusal": refused, "the invocation's read": read} {
-			type namedStep struct {
-				Key    string `json:"key"`
-				State  string `json:"state"`
-				Status *int   `json:"status"`
-			}
-			var body struct {
-				Steps   []namedStep `json:"steps"`
-				Refused []namedStep `json:"invocation_steps"`
-			}
-			if err := json.Unmarshal(answer.body, &body); err != nil {
-				t.Fatalf("%s: decode %s: %v: %s", when, where, err, answer.body)
-			}
-			steps := body.Steps
-			if apirefusal.IsProblem(answer.header) {
-				steps = body.Refused
-			}
-			steps = slices.DeleteFunc(steps, func(named namedStep) bool { return named.Key != step })
-			if want := []namedStep{{Key: step, State: state, Status: status}}; !reflect.DeepEqual(steps, want) {
-				t.Errorf("%s: %s does not name the revoke once as %s with the status it has: %s", when, where, state, answer.body)
-			}
+		var body struct {
+			Steps []namedStep `json:"invocation_steps"`
+		}
+		if err := json.Unmarshal(refused.body, &body); err != nil {
+			t.Fatalf("%s: decode the later step's refusal: %v: %s", when, err, refused.body)
+		}
+		steps := slices.DeleteFunc(body.Steps, func(named namedStep) bool { return named.Key != step })
+		if want := []namedStep{{Key: step, State: state, Status: status}}; !reflect.DeepEqual(steps, want) {
+			t.Errorf("%s: the later step's refusal does not name the revoke once as %s with the status it has: %s", when, state, refused.body)
 		}
 	}
 
@@ -411,8 +399,9 @@ func readKilledIssueState(t *testing.T, pair *dispatchPair, path, issue string, 
 		       k.status is null and k.headers is null and k.response is null,
 		       k.committed_at is not null, k.recovery, i.status, i.last_seq, i.closed_at,
 		       coalesce((select jsonb_agg(jsonb_build_object(
-		           'id', m.id, 'body', m.body, 'author', m.author, 'target', m.target, 'in_reply_to', m.in_reply_to)
-		           order by m.id) from messages m where m.issue_key = i.key), '[]'::jsonb),
+		           'id', c.id, 'body', c.body, 'author', c.author, 'reply_to', c.reply_to,
+		           'mentioned', (select count(*) from comment_mentions m where m.comment_id = c.id))
+		           order by c.id) from comments c where c.issue_key = i.key), '[]'::jsonb),
 		       coalesce((select jsonb_agg(jsonb_build_object(
 		           'id', e.id, 'seq', e.seq, 'type', e.type, 'payload', e.payload)
 		           order by e.seq) from events e where e.issue_key = i.key and e.seq > $3
@@ -438,8 +427,8 @@ func requireKilledIssueStateCommit(t *testing.T, state killedIssueState, issue s
 	if err := json.Unmarshal(state.recovery, &fields); err != nil {
 		t.Fatal(err)
 	}
-	if _, messageRecovery := fields["message_id"]; messageRecovery {
-		t.Fatalf("the reason bound a separate message recovery: %s", state.recovery)
+	if _, commentRecovery := fields["comment_id"]; commentRecovery {
+		t.Fatalf("the reason bound a separate comment recovery: %s", state.recovery)
 	}
 	var answer struct {
 		Issue   model.Issue `json:"issue"`
@@ -466,13 +455,13 @@ func requireKilledIssueStateCommit(t *testing.T, state killedIssueState, issue s
 	var notes []struct {
 		Body      string          `json:"body"`
 		Author    model.Actor     `json:"author"`
-		Target    json.RawMessage `json:"target"`
-		InReplyTo json.RawMessage `json:"in_reply_to"`
+		ReplyTo   json.RawMessage `json:"reply_to"`
+		Mentioned int             `json:"mentioned"`
 	}
 	if err := json.Unmarshal(state.notes, &notes); err != nil || len(notes) != 1 || notes[0].Body != reason ||
 		notes[0].Author.Kind != "user" || notes[0].Author.ID != dispatchTestLogin ||
-		string(notes[0].Target) != "null" || string(notes[0].InReplyTo) != "null" {
-		t.Fatalf("durable reason messages = %s (%v), want one ordinary untargeted caller-authored reason", state.notes, err)
+		string(notes[0].ReplyTo) != "null" || notes[0].Mentioned != 0 {
+		t.Fatalf("durable reason comments = %s (%v), want one ordinary caller-authored reason addressed to nobody", state.notes, err)
 	}
 	var events []struct {
 		ID      int64                      `json:"id"`

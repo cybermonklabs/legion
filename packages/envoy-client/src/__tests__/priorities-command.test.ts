@@ -207,8 +207,8 @@ const server = Bun.serve({
         { status: 201 }
       );
     }
-    if (pathname === "/api/v2/issues/DSP-1/messages" && request.method === "POST") {
-      return Response.json({ id: "message-1", issue_key: "DSP-1" });
+    if (pathname === "/api/v1/issues/DSP-1/comments" && request.method === "POST") {
+      return Response.json({ id: "comment-1", issue_key: "DSP-1" });
     }
     if (pathname === "/api/v2/issues/DSP-1" && request.method === "PATCH") {
       if (body.dry_run === true) {
@@ -225,7 +225,7 @@ const server = Bun.serve({
       return Response.json({ ...issueBody(), ...readFields });
     }
     if (pathname === "/api/v2/agents/states") {
-      const items = ["ses-holder", "ses-mover"].map((id) => ({
+      const items = searchParams.getAll("id").map((id) => ({
         session_id: id,
         title: `Running ${id}`,
         state: "live",
@@ -233,10 +233,12 @@ const server = Bun.serve({
       }));
       return Response.json({ items, total: items.length, limit: 100, offset: 0 });
     }
-    if (pathname === "/api/v1/issues/DSP-1/events") return Response.json([]);
+    if (pathname === "/api/v2/issues/DSP-1/events") {
+      return Response.json({ items: [], total: 0, limit: 10, offset: 0 });
+    }
     if (pathname === "/api/v1/issues/DSP-1/coverage") return Response.json({ gaps: [] });
-    if (pathname === "/api/v1/issues/DSP-1/references" || pathname === "/api/v1/references") {
-      return Response.json({ node: { kind: "issue", id: "DSP-1" }, edges: [], members: [] });
+    if (pathname === "/api/v2/references") {
+      return Response.json({ node: { kind: "issue", id: "DSP-1" }, items: [], total: 0 });
     }
     return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
   }),
@@ -348,7 +350,7 @@ describe("the priorities an issue advances", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("a refused set after the closing reason names the reason's message too", async () => {
+  test("a refused set after the closing reason names the reason's comment too", async () => {
     patchRefusal = { code: "ADVANCES_REVISION", error: SET_WITH_NO_REVISION_REFUSED };
 
     const { code, stdout } = await run([
@@ -367,12 +369,12 @@ describe("the priorities an issue advances", () => {
 
     expect(code, stdout).toBe(1);
     expect(stdout).toContain(
-      `ADVANCES_REVISION: ${SET_WITH_NO_REVISION_REFUSED}; ${READ_THEN_SEND_8}; the reason already landed as message message-1 `
+      `ADVANCES_REVISION: ${SET_WITH_NO_REVISION_REFUSED}; ${READ_THEN_SEND_8}; the reason already landed as comment comment-1 `
     );
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
       "GET /api/v2/issues/DSP-1",
       "PATCH /api/v2/issues/DSP-1",
-      "POST /api/v2/issues/DSP-1/messages",
+      "POST /api/v1/issues/DSP-1/comments",
       "PATCH /api/v2/issues/DSP-1",
     ]);
     expect(requests[1]?.body).toMatchObject({ status: "done", dry_run: true });
@@ -511,6 +513,22 @@ describe("dispatch priorities", () => {
     const line = stdout.split("\n").find((each) => each.startsWith("- DSP-9 "));
     expect(line).toContain(` · claimed by Running ses-holder since ${at} · `);
     expect(line).toContain(" · moved to backlog 2026-10-01T00:00:00Z by Running ses-mover · ");
+  });
+
+  test("a fault that no session holds names the session that moved it by the start of its id, and asks for no session", async () => {
+    const issues = (recorded.priority_work_parked.issues ?? []).map((issue) => ({
+      ...issue,
+      moved_by: { kind: "session", id: "ses-mover" },
+    }));
+    priorities = {
+      ...recorded,
+      priority_work_parked: { ...recorded.priority_work_parked, issues },
+    };
+
+    const { stdout } = await run(["priorities"]);
+
+    expect(requests.map(({ path }) => path)).toEqual(["/api/v2/priorities"]);
+    expect(stdout).toContain(" · moved to backlog 2026-10-01T00:00:00Z by session:ses-move… · ");
   });
 
   test("--project is repeated on the query, once per key", async () => {

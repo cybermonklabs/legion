@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `dispatch read` and `dispatch search` ask Dispatch's `/api/v2` for an issue's event log and for search results at the present, at `GET /api/v2/issues/{key}/events` and `GET /api/v2/search-results`.
+  They print what they printed before.
+  They need a Dispatch server that serves those two routes.
+
+  With `--as-of`, or with a token that carries a past time, both commands and `dispatch doc-read` ask the `/api/v1` routes as before, because these `/api/v2` routes answer the present only.
+time: 2027-01-02T04:10:00Z
+custom:
+  Issue: INFRA-10462

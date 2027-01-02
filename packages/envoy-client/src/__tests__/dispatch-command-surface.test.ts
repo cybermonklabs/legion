@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { dispatchToolSpecs } from "@legion/contracts";
 import { partsAskedIn } from "../../test/issue-answers";
 import { keyedLayer } from "../../test/keyed-layer";
+import { routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
 import type { ExecFn } from "../dispatch-cwd";
 import { executeDispatchTool } from "../dispatch-execute";
@@ -40,7 +41,7 @@ import {
   UUID,
   versionBody,
 } from "./dispatch-command-surface-responses";
-import { fakeSearchResponse } from "./fake-search-response";
+import { fakeSearchPage } from "./fake-search-response";
 
 const GOLDEN = path.resolve(import.meta.dir, "fixtures/command-surface.json");
 const UPDATE = process.env["UPDATE_COMMAND_SURFACE"] === "1";
@@ -144,8 +145,8 @@ function answerFor(
       return response({ id: "priority", title: "A priority" }, 201);
     case "GET /api/v2/priorities":
       return response(prioritiesBody());
-    case "GET /api/v1/search":
-      return response(fakeSearchResponse([]));
+    case "GET /api/v2/search-results":
+      return response(fakeSearchPage([]));
     case "GET /api/v1/whoami":
       return response({ kind: "agent", owner: "person@example.com", session: SESSION });
     case "GET /api/v2/agents/states":
@@ -156,7 +157,7 @@ function answerFor(
       return response({ items: [deployBody()], total: 1, limit: 200, offset: 0 });
     case "GET /api/v2/merge-bot/staging":
       return response({ stagings: [] });
-    case "GET /api/v2/merge-bot/shadow":
+    case "GET /api/internal/merge-bot/shadow":
       return response({
         groups: [],
         queue_reads: [],
@@ -166,21 +167,23 @@ function answerFor(
         failures: [],
         diagnostics: [],
       });
-    case "GET /api/v2/limit-set":
-      return response({
-        block_units: 32000,
-        item_blocks: 32768,
-        ask_options: 8,
-        ask_units: 32000,
-        ask_question_units: 1000,
-        approval_summary_units: 1000,
-        event_body_units: 32000,
-        request_bytes: 1048576,
-        document_bytes: 1048576,
-        handoff_bytes: 262144,
-      });
-    case "GET /api/v1/references":
-      return response({ node: { kind: "issue", id: ISSUE }, edges: [] });
+    case "GET /api/v2/schema":
+      return response(
+        routeAnswer("GET /api/v2/schema", {
+          limits: {
+            block_units: 32000,
+            item_blocks: 32768,
+            ask_options: 8,
+            ask_units: 32000,
+            ask_question_units: 1000,
+            approval_summary_units: 1000,
+            event_body_units: 32000,
+            request_bytes: 1048576,
+            document_bytes: 1048576,
+            handoff_bytes: 262144,
+          },
+        })
+      );
     case "GET /api/v2/references":
       return response({ node: { kind: "issue", id: ISSUE }, items: [], total: 0 });
     case "GET /api/v2/me/inbox":
@@ -219,6 +222,10 @@ function answerFor(
       due_date: null,
       due_date_by: null,
       due_date_set_at: null,
+      expected_at: "2030-04-05T12:00:00Z",
+      expected_first_at: "2030-04-05T12:00:00Z",
+      expected_set_at: AT,
+      expected_set_by: actor,
       updated_at: AT,
       updated_by: actor,
     };
@@ -306,7 +313,7 @@ function answerFor(
         legion_managed_status: false,
       });
     }
-    if (rest === "events") return response([]);
+    if (segments[1] === "v2" && rest === "events") return page();
     if (rest === "asks" && query.has("dry_run")) return response({ id: UUID, outcome: "passed" });
     if (rest === "asks" && method === "POST") return response(askBody(), 201);
     if (rest === "asks") return response([]);
@@ -351,7 +358,6 @@ function answerFor(
         segments[3] === PROJECT_DOCUMENT_ID ? projectDocumentBody() : artifactBody("spec.md")
       );
     if (rest === "" && method === "DELETE") return new Response(null, { status: 204 });
-    if (rest === "restores") return response({ ...artifactBody("design.md"), id: OTHER_UUID });
     if (rest === "" && method === "PATCH") {
       const sent = typeof body === "string" ? (JSON.parse(body) as { name?: unknown }) : {};
       return response({
@@ -407,7 +413,8 @@ function answerFor(
         201
       );
     }
-    if (rest === "comments" || rest === "asks" || rest === "events") return response([]);
+    if (segments[1] === "v2" && rest === "events") return page();
+    if (rest === "comments" || rest === "asks") return response([]);
   }
   if (segments[2] === "asks" && segments.length >= 4) {
     if (rest === "") return response(method === "GET" ? askReadBody() : askBody());
@@ -463,7 +470,7 @@ function answerFor(
         { artifact: projectDocumentBody(segments[3], "new-guide.md"), version: versionBody() },
         201
       );
-    if (rest === "results" && method === "POST")
+    if (rest === "spec-check-results" && method === "POST")
       return response(
         { id: UUID, seq: 1, attestation: { predicate: { check: "ci/one", verdict: "pass" } } },
         201
@@ -599,7 +606,6 @@ const writeCommands = [
   "dispatch_deploy",
   "dispatch_artifact",
   "dispatch_artifact_delete",
-  "dispatch_artifact_restore",
   "dispatch_artifact_rename",
   "dispatch_handoff_write",
   "dispatch_requirement",

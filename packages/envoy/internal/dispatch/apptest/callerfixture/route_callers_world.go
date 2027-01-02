@@ -23,13 +23,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
@@ -39,7 +40,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -181,7 +181,7 @@ type CallerWorld struct {
 	Session                        string
 	claimed                        map[string]bool
 	said                           map[string]bool
-	Drive                          *testserver.DriveWorld
+	Drive                          *routedrives.DriveWorld
 	Tour                           *testserver.RouteTour
 	listener                       *httptest.Server
 	SignIns                        map[string]*CallerWorld
@@ -232,8 +232,6 @@ func CallerReadsOptions(t *testing.T, server CallerServer, fakes CallerFakes, da
 		GithubOAuth:              githuboauth.New(apitest.DriveAppClientID, apitest.DriveAppClientSecret, fakes.GitHubOAuth, fakes.GitHubOAuth),
 		EnvoyURL:                 fakes.Envoy,
 		MergeWindowRepos:         []string{apitest.DriveWindowRepo},
-		MergeWindowQueueCaps:     mergewindow.QueueCaps{apitest.DriveWindowRepo: apitest.DriveWindowCap},
-		CiStamps:                 testserver.StampedCIStamps{},
 		Oidc:                     apitest.ServiceVerifierAt(t, fakes.ServiceIssuer),
 		ProjectRepositoryReaders: CallerProjectRepositoryReaders,
 		PrivacyStores:            callerPrivacyStores,
@@ -280,7 +278,6 @@ func CallerWritesOptions(t *testing.T, server CallerServer, fakes CallerFakes, d
 		AgentStream:              agentStream,
 		RewriteDefine:            requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(fakes.Model), Rules: reviewer.DefaultRules}),
 		Identity:                 callerSignIn(database, fakes.IAPKeys, apitest.TourPrincipalLogin, apitest.TourPrincipal),
-		CiStamps:                 testserver.StampedCIStamps{},
 	}
 }
 
@@ -316,7 +313,7 @@ func NewCallerWorld(t *testing.T, server CallerServer, mount CallerMount, servic
 func NewCallerReads(t *testing.T, server CallerServer, service *apitest.ServiceTokenIssuer, iap *callerIAP, logs *slog.Logger) *CallerWorld {
 	t.Helper()
 	raw := storetest.Open(t)
-	drive := &testserver.DriveWorld{Raw: raw, Tracer: &apitest.PoolStatements{}, Github: &testserver.DriveGitHub{}, Values: map[string]string{}}
+	drive := &routedrives.DriveWorld{Raw: raw, Tracer: &apitest.PoolStatements{}, Github: &testserver.DriveGitHub{}, Values: map[string]string{}}
 	githubBase := drive.Github.Serve(t)
 	broker := ciphertokentest.NewStubBroker(t)
 	fakes := CallerFakes{

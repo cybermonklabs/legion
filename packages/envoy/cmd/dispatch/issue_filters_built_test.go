@@ -142,6 +142,9 @@ func arrangeChangedAfterPages(t textversionstest.Failer, database *store.Store) 
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the changes: %v", err)
 	}
+	if _, err := database.Pool.Exec(ctx, `delete from delivery_rank_order_wakes`); err != nil {
+		t.Fatalf("settle the order wakes of the seed, whose visibility switch owes an event that would follow the changes: %v", err)
+	}
 	for i := 1; i < len(order); i++ {
 		if rows.ids[order[i]] <= rows.ids[order[i-1]] {
 			t.Fatalf("the change of %s drew id %d after %s's %d: the ids do not rise in the order written", order[i], rows.ids[order[i]], order[i-1], rows.ids[order[i-1]])
@@ -575,7 +578,7 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 
 	t.Run("the Board's filters as person readers on all three routes", func(t *testing.T) {
 		if _, err := issuelistseed.WriteBoard(ctx, database.Pool, corpus); err != nil {
-			t.Fatalf("write the board's asks and read marks: %v", err)
+			t.Fatalf("write the board's asks, read marks and check-ins: %v", err)
 		}
 		if _, err := database.Pool.Exec(ctx, `
 			update user_issue_state m set last_read_seq = i.last_seq

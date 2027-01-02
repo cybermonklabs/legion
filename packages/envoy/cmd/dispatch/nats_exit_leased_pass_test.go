@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -82,7 +83,7 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 		return waiting, strings.Contains(waiting, "bus.(*Client).CIConsumerInfoOn")
 	})
 	testnats.RequireLockHeld(t, publisher.Connection())
-	if held, err := duty.LeaseHeld(t.Context(), database.Pool, deliveryReconcileLeaseName); err != nil || !held {
+	if held, err := dutytest.LeaseHeld(t.Context(), database.Pool, deliveryReconcileLeaseName); err != nil || !held {
 		t.Fatalf("the delivery reconcile pass's lease held = %t, %v; want it held while the pass runs", held, err)
 	}
 	t.Logf("the repair step waits behind the stalled write under the delivery reconcile's lease:\n%s", trace)

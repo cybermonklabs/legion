@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // SuggestionSource is the text that a writer sent, for which Dispatch looked for related items.
@@ -137,7 +136,6 @@ update write_suggestions ws
             and (k.issue_key = p.source_issue_key or k.artifact_id = p.source_artifact_id)))
          or (r.from_kind = 'comment' and exists(select 1 from comments c2 where c2.id::text = r.from_id
             and (c2.issue_key = p.source_issue_key or c2.artifact_id = p.source_artifact_id)))
-         or (r.from_kind = 'message' and exists(select 1 from messages m where m.id::text = r.from_id and m.issue_key = p.source_issue_key))
        )
      limit 1
   ) c on true
@@ -305,57 +303,4 @@ func runSuggestionRules(ctx context.Context, tx pgx.Tx, rules [3]string, args ..
 		}
 	}
 	return nil
-}
-
-const relatedChecksReportQuery = `
-with checks as (
-  select source_kind, outcome, search, reason, keyword_ms, total_ms
-    from related_checks
-   where ($1::text[] is null or project_key = any($1))
-     and ($2::timestamptz is null or created_at >= $2)
-     and ($3::timestamptz is null or created_at < $3)
-     and ($4::text is null or source_kind = $4)
-)
-select
-  (select count(*) from checks),
-  (select coalesce(jsonb_object_agg(source_kind, n), '{}') from (select source_kind, count(*) as n from checks group by 1) c),
-  (select coalesce(jsonb_object_agg(outcome, n), '{}') from (select outcome, count(*) as n from checks group by 1) c),
-  (select coalesce(jsonb_object_agg(mode, n), '{}') from (select coalesce(search, 'not_made') as mode, count(*) as n from checks group by 1) c),
-  (select coalesce(jsonb_object_agg(reason, n), '{}') from (select reason, count(*) as n from checks where reason is not null group by 1) c),
-  (select count(*) from checks where outcome in ('found', 'none')),
-  (select count(*) from checks where reason = 'timeout'),
-  count(keyword_ms), percentile_disc(0.5) within group (order by keyword_ms),
-  percentile_disc(0.95) within group (order by keyword_ms), max(keyword_ms), count(*) filter (where keyword_ms > 300),
-  count(total_ms), percentile_disc(0.5) within group (order by total_ms),
-  percentile_disc(0.95) within group (order by total_ms), max(total_ms), count(*) filter (where total_ms > 300)
-from checks`
-
-const relatedChecksOffersQuery = `
-select count(distinct ws.source_ask_id)
-  from write_suggestions ws
-  left join issues i on i.key = ws.source_issue_key
-  left join artifacts a on a.id = ws.source_artifact_id
- where ws.role = 'other_project'
-   and ($1::text[] is null or coalesce(i.project_key, a.project_key) = any($1))
-   and ($2::timestamptz is null or ws.created_at >= $2)
-   and ($3::timestamptz is null or ws.created_at < $3)
-   and ($4::text is null or ws.source_kind = $4)`
-
-// ReportRelatedChecksUnchecked counts the searches for related items that report names, by its window and
-// its kind of source, in the projects named, or in all where projects is nil.
-func ReportRelatedChecksUnchecked(ctx context.Context, q store.Queryer, report *model.RelatedChecksReport, projects []string) error {
-	keyword, total := &report.KeywordMS, &report.TotalMS
-	if err := q.QueryRow(ctx, relatedChecksReportQuery,
-		projects, report.From, report.To, report.SourceKind,
-	).Scan(
-		&report.Total, &report.BySourceKind, &report.ByOutcome, &report.BySearch, &report.ByReason,
-		&report.Completed, &report.SkippedForTime,
-		&keyword.Count, &keyword.P50, &keyword.P95, &keyword.Max, &keyword.Over300MS,
-		&total.Count, &total.P50, &total.P95, &total.Max, &total.Over300MS,
-	); err != nil {
-		return err
-	}
-	return q.QueryRow(ctx, relatedChecksOffersQuery,
-		projects, report.From, report.To, report.SourceKind,
-	).Scan(&report.OtherProjectOffers)
 }

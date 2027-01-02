@@ -25,23 +25,17 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 var besideKeyedWrites = []string{"request_keys", "request_key_steps", "dpop_proofs", "session_owners"}
-
-func keyedRestore(route core.ApiRouteForTest) bool {
-	return route.Method == http.MethodPost &&
-		(route.Pattern == "/api/v1/artifacts/{id}/restores" || route.Pattern == "/api/v2/artifacts/{id}/restores")
-}
 
 func keyedWrite(route core.ApiRouteForTest) bool {
 	method, pattern := route.KeyedAddress()
@@ -526,19 +520,6 @@ func walkDealtKeyedWrites(t *testing.T) {
 					sent = append(sent, offered[request])
 				}
 			}
-			if keyedRestore(route) {
-				refused := false
-				for _, input := range sent {
-					for _, servers := range []*keyedServers{plain, twin, failing} {
-						refused = requireRestoreRefused(t, route, input, servers) || refused
-					}
-				}
-				if !refused {
-					t.Fatal(noKeyedInput(route))
-				}
-				visits.Add(route)
-				return
-			}
 			if _, err := holdToOneLanding(t, route, sent, plain, twin, failing, t.Errorf); err != nil {
 				t.Fatal(err)
 			}
@@ -575,29 +556,6 @@ func holdToOneLanding(t *testing.T, route core.ApiRouteForTest, inputs []keyedIn
 			apptest.RouteName(route))
 	}
 	return sent, nil
-}
-
-func requireRestoreRefused(t *testing.T, route core.ApiRouteForTest, input keyedInput, servers *keyedServers) bool {
-	t.Helper()
-	call := input.make(t, servers)
-	if !call.chosen {
-		return false
-	}
-	before := call.stateBefore(t)
-	sent := call.request(t)
-	answer, reached := call.serve(t, sent, input.name)
-	if !reached {
-		return false
-	}
-	want, status, _ := apirefusal.VersionPair(core.ApiRouteRefusalFormForTest(route), apicode.RestoreNotAvailable)
-	if code, _ := testserver.RefusalOf(t, answer); answer.Code != status || code != want {
-		t.Fatalf("%s answered %d %s, want %d %s: once Dispatch restores a document, give the walk a restore that writes and drop its exception",
-			input.name, answer.Code, apitest.CutBody(answer.Body.String()), status, want)
-	}
-	for _, problem := range call.refusedProblems(t, sent, before, call.State(t)) {
-		t.Errorf("%s, refused as unavailable, %s", input.name, problem)
-	}
-	return true
 }
 
 func (call keyedCall) sentOnce(t *testing.T, name string) (keyedChange, bool) {
@@ -874,7 +832,7 @@ func (table keyedTable) inputs(t *testing.T, routes []core.ApiRouteForTest, side
 		if step.NeverKept {
 			continue
 		}
-		if step.Status >= http.StatusOK && step.Status < http.StatusMultipleChoices || step.Method == http.MethodPost && step.Pattern == "/artifacts/{id}/restores" {
+		if step.Status >= http.StatusOK && step.Status < http.StatusMultipleChoices {
 			steps[step.Route()] = append(steps[step.Route()], step)
 		}
 	}
@@ -895,8 +853,6 @@ func (table keyedTable) inputs(t *testing.T, routes []core.ApiRouteForTest, side
 			inputs[name] = append(inputs[name], keyedCallerInput(mount, write, table.answers))
 		} else if step, ok := shared[name]; ok && len(sent) == 0 {
 			sent = steps[step.Route()]
-		} else if keyedRestore(route) {
-			sent = steps[testserver.TourStep{Method: route.Method, Pattern: "/artifacts/{id}/restores"}.Route()]
 		}
 		for _, step := range sent {
 			inputs[name] = append(inputs[name], keyedTourInput(mount, step))
@@ -1088,6 +1044,7 @@ func (call keyedCall) State(t *testing.T) keyedState {
 	testserver.AwaitRelayAndOutboxIdle(t, database)
 	testserver.AwaitSettledDocuments(t, database)
 	testserver.AwaitRelayAndOutboxIdle(t, database)
+	storetest.MakeVersionWords(t, database)
 	apitest.DrainSearchItems(t, t.Context(), database)
 	counts := map[string]int{}
 	var broker map[string]apitest.TourBrokerEffect
@@ -1475,7 +1432,7 @@ func (reads *keyedReads) open(t *testing.T) {
 	t.Helper()
 	rows, err := reads.database.Pool.Query(t.Context(), `
 		select tablename from pg_tables where schemaname = 'public'
-		and tablename not in ('duty_holds', 'duty_lease_generations', 'event_delivery_rollout',
+		and tablename not in ('duty_holds', 'duty_lease_generations',
 			'event_delivery_queue', 'event_delivery_publications') order by tablename`)
 	if err != nil {
 		t.Fatalf("list tables for the keyed comparison: %v", err)

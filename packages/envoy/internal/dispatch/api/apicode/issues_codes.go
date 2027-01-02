@@ -106,8 +106,7 @@ var (
 )
 
 var (
-	NearCopyCheckNotFound = v2Only("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound, "No near-copy check has the id the request names.")
-	NeedsInput            = both("NEEDS_INPUT", http.StatusBadRequest, "The needs list is invalid: for example it is not an array of issue keys, holds more keys than the cap, or names the issue itself or no issue the caller sees.")
+	NeedsInput = both("NEEDS_INPUT", http.StatusBadRequest, "The needs list is invalid: for example it is not an array of issue keys, holds more keys than the cap, or names the issue itself or no issue the caller sees.")
 )
 
 var (
@@ -150,7 +149,7 @@ var (
 )
 
 var (
-	RouteInvalid = both("ROUTE_INVALID", http.StatusBadRequest, "The issue's route is invalid.")
+	RouteInvalid = both("ROUTE_INVALID", http.StatusBadRequest, "The issue's route is invalid, or it is an agent or a role that what its limited writer says does not reach.")
 )
 
 var (

@@ -1,6 +1,6 @@
 kind: Removed
 body: |-
-  Ten `/api/v1` routes that no program called are gone, and each answers `410 API_V1_ENDED`. Eight keep their path under `/api/v2`: `DELETE /me/github-account`, `GET /me/push`, `PUT /members/{email}`, `GET /projects/{key}/privacy-state`, `GET /words`, `GET /ci-verification`, `GET /near-copy-checks/{id}` and `DELETE /artifacts/{id}/subscribers/{session_id}`. In place of `GET /api/v1/ci-reconcile/passes`, call `GET /api/v2/ci-reconcile-passes`, which answers a page. In place of `GET /api/v1/projects/{key}/legion/observations`, call `GET /api/v2/issues/{key}/runs`, which answers the runs of one issue.
+  Ten `/api/v1` routes that no program called are gone, and each answers `410 API_V1_ENDED`. Five keep their path under `/api/v2`: `DELETE /me/github-account`, `GET /me/push`, `PUT /members/{email}`, `GET /projects/{key}/privacy-state` and `DELETE /artifacts/{id}/subscribers/{session_id}`. In place of `GET /api/v1/projects/{key}/legion/observations`, call `GET /api/v2/issues/{key}/runs`, which answers the runs of one issue. Nothing takes the place of `GET /words`, `GET /ci-verification`, `GET /near-copy-checks/{id}` and `GET /ci-reconcile/passes`.
 time: 2026-12-31T03:35:00Z
 custom:
   Issue: INFRA-10462

@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -289,12 +289,6 @@ var callerRuleTable = map[routing.CallerKind]func(w *callerfixture.CallerWorld, 
 			credential.Session == call.actor.ID && credential.BoxMachine != "" && !credential.Delegated && !credential.PersonPod &&
 			call.Holds(model.ScopePerson)
 		return callerExpect(box, true)
-	},
-	routing.CallerServiceAlone: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
-		credential := call.Credential()
-		service := call.actor.Service != nil && *call.actor.Service != "" && call.actor.Owner == nil && call.actor.Credential != nil &&
-			(credential.ServiceAccount || credential.ProjectScope == cipheroauth.ProjectScopeNamed && len(credential.Projects) == 0)
-		return callerExpect(service, false)
 	},
 	routing.CallerUnscoped: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		return callerExpect(call.Project() == "", false)

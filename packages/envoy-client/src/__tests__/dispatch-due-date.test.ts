@@ -100,8 +100,8 @@ function stubDispatch(reads: boolean, writes = reads) {
       }
       if (pathname === "/api/v2/projects/ACME/architecture-sources")
         return Response.json({ items: [], total: 0, limit: 200, offset: 0 });
-      if (pathname === "/api/v1/references") {
-        return Response.json({ node: { kind: "issue", id: "ACME-1" }, edges: [], members: [] });
+      if (pathname === "/api/v2/references") {
+        return Response.json({ node: { kind: "issue", id: "ACME-1" }, items: [], total: 0 });
       }
       const [, version, key, part] =
         pathname.match(/^\/api\/(v[12])\/issues\/(ACME-\d+)(\/[a-z]+)?$/) ?? [];
@@ -129,11 +129,8 @@ function stubDispatch(reads: boolean, writes = reads) {
         issues.set(stored.key, stored);
         return Response.json(answered(writes, routeAnswer("PATCH /api/v2/issues/{key}", stored)));
       }
-      if (part === "/events") return Response.json([]);
+      if (part === "/events") return Response.json({ items: [], total: 0, limit: 10, offset: 0 });
       if (part === "/coverage") return Response.json({ gaps: [] });
-      if (part === "/references") {
-        return Response.json({ node: { kind: "issue", id: key }, edges: [], members: [] });
-      }
       return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
     }),
   });

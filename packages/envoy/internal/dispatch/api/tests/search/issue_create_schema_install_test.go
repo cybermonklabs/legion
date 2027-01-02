@@ -268,11 +268,11 @@ func TestAnIssueCreateGoesInUncheckedWhenItsRepeatedDuplicateGateRunsPastItsBoun
 	if check, want := testserver.CreatedSuggestions(t, response).NearCopyCheck, graphkit.NearCopyCheckNotMadeForTest(bound); check != want {
 		t.Errorf("near_copy_check = %q, want %q", check, want)
 	}
-	page := nearCopyChecksOf(t, handler, "SCHEMA", nil)
-	if len(page.Items) != 1 {
-		t.Fatalf("rows = %+v, want the one create's", page.Items)
+	checks := nearCopyChecksOf(t, database, "SCHEMA")
+	if len(checks) != 1 {
+		t.Fatalf("rows = %+v, want the one create's", checks)
 	}
-	if row := page.Items[0]; row.Outcome != graphkit.NearCopyNotMade || core.Deref(row.Reason) != graphkit.NearCopyNotMadeBound ||
+	if row := checks[0]; row.Outcome != graphkit.NearCopyNotMade || core.Deref(row.Reason) != graphkit.NearCopyNotMadeBound ||
 		core.Deref(row.Issue) != created.Key || core.Deref(row.ReadStage) != graphkit.NearCopyStageTerms {
 		t.Errorf("row = %+v (reason %q, read_stage %q), want %s not made, bound, at %q",
 			row, core.Deref(row.Reason), core.Deref(row.ReadStage), created.Key, graphkit.NearCopyStageTerms)

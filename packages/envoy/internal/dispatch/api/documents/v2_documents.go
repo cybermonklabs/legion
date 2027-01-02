@@ -38,8 +38,6 @@ var (
 	reviewInvalidRefusal    = apicode.Refusal{Condition: apicode.ReviewInvalid, Code: apicode.InvalidReview}
 )
 
-var deletedKindRefusal = apicode.Refusal{Condition: apicode.DeletedNotDocument, Code: apicode.ArtifactKindMismatch}
-
 const artifactRetiredText = "The answer for a retired document also carries " + contracts.DispatchDocumentRetiredHeader + ": " +
 	contracts.DispatchDocumentRetiredValue + ". A list of its owner's documents leaves it out unless slug= names its exact slug, " +
 	"it takes no new text, and each version it saved stays readable. Any other answer carries no such header."
@@ -285,7 +283,7 @@ func (s *Server) getArtifactBlockPathV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if artifact.Kind != "doc" {
-		core.WriteError(w, r, apicode.NotDocument, "artifact is not a document")
+		core.WriteError(w, r, apicode.InvalidInput, "artifact is not a document")
 		return
 	}
 	blockID := r.PathValue("block_id")
@@ -309,8 +307,8 @@ const artifactCommentsV2Route = http.MethodGet + " /api/v2/artifacts/{id}/commen
 
 func (s *Server) artifactCommentsV2ETag(who model.Actor, artifactID string, basis conversationkit.CommentListBasis, query core.PageQuery, trees bool) string {
 	hash := sha256.New()
-	_, _ = fmt.Fprintf(hash, "version=v2\nartifact=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nlimit=%d\noffset=%d\n",
-		artifactID, basis.Watermark, basis.RaisedBy, basis.Epoch, basis.Storage, basis.LastSeq, query.Limit, query.Offset)
+	_, _ = fmt.Fprintf(hash, "version=v2\nartifact=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nowed=%s\nlimit=%d\noffset=%d\n",
+		artifactID, basis.Watermark, basis.RaisedBy, basis.Epoch, basis.Storage, basis.LastSeq, basis.Owed, query.Limit, query.Offset)
 	core.WriteReader(hash, who)
 	return s.ListETag(hash, trees)
 }
@@ -350,7 +348,7 @@ func (s *Server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request,
 	if !ok {
 		return
 	}
-	conversationkit.Of(s.Server).ValidateAndWriteComment(w, r, owner, core.V2Body[core.CommentInput](r), recovery)
+	conversationkit.Of(s.Server).ValidateAndWriteComment(w, r, owner, core.V2Body[core.CommentInput](r), nil, recovery)
 }
 
 func (s *Server) editArtifactV2(w http.ResponseWriter, r *http.Request) {
@@ -612,20 +610,20 @@ type artifactChangesV2Query struct {
 }
 
 func (s *Server) getArtifactChangesV2(w http.ResponseWriter, r *http.Request) {
-	artifact, ok := s.changedDocument(w, r)
+	artifact, ok := s.changedDocument(w, r, apicode.InvalidInput)
 	if !ok {
 		return
 	}
 	query := core.V2Query[artifactChangesV2Query](r)
 	switch {
 	case query.VersionFrom == nil || query.VersionTo == nil:
-		core.WriteError(w, r, apicode.InvalidQuery, "version_from and version_to name the two versions compared; both are required")
+		core.WriteError(w, r, apicode.InvalidInput, "version_from and version_to name the two versions compared; both are required")
 		return
 	case *query.VersionFrom >= *query.VersionTo:
-		core.WriteError(w, r, apicode.InvalidQuery, fmt.Sprintf("version_from (%d) must be below version_to (%d)", *query.VersionFrom, *query.VersionTo))
+		core.WriteError(w, r, apicode.InvalidInput, fmt.Sprintf("version_from (%d) must be below version_to (%d)", *query.VersionFrom, *query.VersionTo))
 		return
 	}
-	s.writeArtifactChanges(w, r, artifact.ID, *query.VersionFrom, *query.VersionTo)
+	s.writeArtifactChanges(w, r, artifact.ID, *query.VersionFrom, *query.VersionTo, apicode.VersionNotFound, apicode.InvalidInput)
 }
 
 func (s *Server) uploadIssueArtifactV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.UploadRecovery]) {

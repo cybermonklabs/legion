@@ -147,7 +147,7 @@ func TestASessionThatEndSessionStoppedReadsStopped(t *testing.T) {
 	}
 }
 
-func TestRemoveRegistrationWaitsForTheRegistryToForgetTheSession(t *testing.T) {
+func TestEndSessionWaitsForTheRegistryToForgetTheSession(t *testing.T) {
 	t.Parallel()
 	server := listenerservertest.Start(t)
 	const sessionID = "ses_listener_ending"
@@ -189,8 +189,8 @@ func TestRemoveRegistrationWaitsForTheRegistryToForgetTheSession(t *testing.T) {
 	t.Cleanup(lagging.Close)
 	server.URL = lagging.URL
 
-	server.RemoveRegistration(t, sessionID)
+	server.EndSession(t, sessionID)
 	if !observedAbsent.Load() {
-		t.Fatal("RemoveRegistration returned before the registry answered that the session was absent")
+		t.Fatal("EndSession returned before the registry answered that the session was absent")
 	}
 }

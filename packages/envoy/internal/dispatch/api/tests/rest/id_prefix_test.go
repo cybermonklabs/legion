@@ -66,6 +66,7 @@ func newIDPrefixFixture(t *testing.T) idPrefixFixture {
 
 type idPrefixRoute struct {
 	kind         string
+	listed       string
 	path         func(id string) string
 	wholeID      func(t *testing.T, response *httptest.ResponseRecorder) string
 	shortStatus  int
@@ -76,8 +77,9 @@ type idPrefixRoute struct {
 func idPrefixRoutes() []idPrefixRoute {
 	return []idPrefixRoute{
 		{
-			kind: "ask",
-			path: func(id string) string { return "/api/v1/asks/" + id },
+			kind:   "ask",
+			listed: "ask",
+			path:   func(id string) string { return "/api/v1/asks/" + id },
 			wholeID: func(t *testing.T, response *httptest.ResponseRecorder) string {
 				return apitest.DecodeBody[struct {
 					Ask struct {
@@ -90,8 +92,9 @@ func idPrefixRoutes() []idPrefixRoute {
 			notFoundCode: "NOT_FOUND",
 		},
 		{
-			kind: "comment",
-			path: func(id string) string { return "/api/v1/comments/" + id },
+			kind:   "comment",
+			listed: "comment",
+			path:   func(id string) string { return "/api/v1/comments/" + id },
 			wholeID: func(t *testing.T, response *httptest.ResponseRecorder) string {
 				return apitest.DecodeBody[struct {
 					Comment struct {
@@ -104,8 +107,9 @@ func idPrefixRoutes() []idPrefixRoute {
 			notFoundCode: "NOT_FOUND",
 		},
 		{
-			kind: "message",
-			path: func(id string) string { return "/api/v1/messages/" + id },
+			kind:   "message",
+			listed: "comment",
+			path:   func(id string) string { return "/api/v1/messages/" + id },
 			wholeID: func(t *testing.T, response *httptest.ResponseRecorder) string {
 				return apitest.DecodeBody[conversations.MessageReadForTest](t, response).Message.ID
 			},
@@ -114,8 +118,9 @@ func idPrefixRoutes() []idPrefixRoute {
 			notFoundCode: "NOT_FOUND",
 		},
 		{
-			kind: "artifact",
-			path: func(id string) string { return "/api/v1/artifacts/" + id },
+			kind:   "artifact",
+			listed: "artifact",
+			path:   func(id string) string { return "/api/v1/artifacts/" + id },
 			wholeID: func(t *testing.T, response *httptest.ResponseRecorder) string {
 				return apitest.DecodeBody[struct {
 					ID string `json:"id"`
@@ -172,10 +177,10 @@ func TestAnIDPrefixNamesOneItemOnEveryOwnerFreeRoute(t *testing.T) {
 			}
 			for nth, candidate := range ambiguous.Candidates {
 				want := apitest.ChosenID(prefixes.two, nth+1)
-				if candidate.Kind != route.kind || candidate.ID != want {
-					t.Fatalf("candidate %d = %+v, want kind %s id %s", nth, candidate, route.kind, want)
+				if candidate.Kind != route.listed || candidate.ID != want {
+					t.Fatalf("candidate %d = %+v, want kind %s id %s", nth, candidate, route.listed, want)
 				}
-				wantRef := "dispatch://" + fixture.issue + "/" + route.kind + "/" + want
+				wantRef := "dispatch://" + fixture.issue + "/" + route.listed + "/" + want
 				if route.kind == "artifact" {
 					wantRef = fmt.Sprintf("dispatch://%s/artifact/notes-%d-md", fixture.issue, nth+1)
 				}
@@ -288,12 +293,14 @@ func TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader(t *testing.T)
 	}
 	for _, route := range []struct {
 		kind       string
+		listed     string
 		ids        [2]string
 		firstLines [2]string
 		paths      []string
 	}{
 		{
 			kind:       "ask",
+			listed:     "ask",
 			ids:        [2]string{apitest.ChosenID("a0000002", 1), apitest.ChosenID("a0000002", 2)},
 			firstLines: [2]string{"Which way 1?", "Which way 2?"},
 			paths: []string{
@@ -310,6 +317,7 @@ func TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader(t *testing.T)
 		},
 		{
 			kind:       "comment",
+			listed:     "comment",
 			ids:        [2]string{apitest.ChosenID("c0000002", 1), apitest.ChosenID("c0000002", 2)},
 			firstLines: [2]string{"A remark <!-- aside --> 1.", "A remark <!-- aside --> 2."},
 			paths: []string{
@@ -329,6 +337,7 @@ func TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader(t *testing.T)
 		},
 		{
 			kind:       "message",
+			listed:     "comment",
 			ids:        [2]string{apitest.ChosenID("d0000002", 1), apitest.ChosenID("d0000002", 2)},
 			firstLines: [2]string{"A note <!-- aside --> 1.", "A note <!-- aside --> 2."},
 			paths: []string{
@@ -346,6 +355,7 @@ func TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader(t *testing.T)
 		},
 		{
 			kind:       "block",
+			listed:     "block",
 			ids:        [2]string{"cd34ab12e1", "cd34ab12e2"},
 			firstLines: [2]string{"Ship the **block** 1.", "Ship the **block** 2."},
 			paths: []string{
@@ -357,6 +367,7 @@ func TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader(t *testing.T)
 		},
 		{
 			kind:       "artifact",
+			listed:     "artifact",
 			ids:        [2]string{apitest.ChosenID("f0000002", 1), apitest.ChosenID("f0000002", 2)},
 			firstLines: [2]string{"notes-1.md", "notes-2.md"},
 			paths: []string{
@@ -375,8 +386,8 @@ func TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader(t *testing.T)
 					for _, trees := range []bool{false, true} {
 						t.Run(fmt.Sprintf("trees=%v", trees), func(t *testing.T) {
 							for nth, candidate := range testserver.AmbiguousCandidates(t, fixture.handler, path, false, trees) {
-								if candidate.Kind != route.kind || candidate.ID != route.ids[nth] {
-									t.Fatalf("candidate %d = %+v, want kind %s id %s", nth, candidate, route.kind, route.ids[nth])
+								if candidate.Kind != route.listed || candidate.ID != route.ids[nth] {
+									t.Fatalf("candidate %d = %+v, want kind %s id %s", nth, candidate, route.listed, route.ids[nth])
 								}
 								if candidate.FirstLine != route.firstLines[nth] {
 									t.Errorf("candidate %s: first_line = %q, want %q", candidate.ID, candidate.FirstLine, route.firstLines[nth])
@@ -946,20 +957,22 @@ func TestAReferenceWritingAnIDAnotherWayIsNoFiveHundred(t *testing.T) {
 	}
 }
 
-func TestInvocationPathIDIsOpaqueAndCaseSensitive(t *testing.T) {
+func TestAnInvocationIDIsOpaqueAndCaseSensitive(t *testing.T) {
 	t.Parallel()
 	handler, _ := testserver.NewTestHandlerWithStore(t)
 	issue := testserver.CreateTestIssue(t, handler, "INVID", "Opaque invocation id")
 	const id = "ABCDEFAB-1234-4ABC-8ABC-ABCDEFABCDEF"
 	digest := strings.Repeat("a", 64)
-	first := apitest.InvocationRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/comments",
-		map[string]any{"body": "The invocation id is not a UUID lookup."}, "alice", id, digest, "note")
-	if first.Code != http.StatusCreated {
-		t.Fatalf("first invocation step: %d %s", first.Code, first.Body)
+	note := func(id string) *httptest.ResponseRecorder {
+		return apitest.InvocationRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/comments",
+			map[string]any{"body": "The invocation id is not a UUID lookup."}, "alice", id, digest, "note")
 	}
-	testserver.RequireInvocationRead(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/invocations/"+id, nil, "alice"),
-		id, &digest, []string{"note"}, []string{"answered"}, []*int{new(201)})
-	lower := strings.ToLower(id)
-	testserver.RequireInvocationRead(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/invocations/"+lower, nil, "alice"),
-		lower, nil, []string{}, []string{}, []*int{})
+	for _, written := range []string{id, strings.ToLower(id)} {
+		if first := note(written); first.Code != http.StatusCreated || apitest.Replayed(first) {
+			t.Fatalf("the first step of the invocation %s: %d replay=%t %s, want a fresh write", written, first.Code, apitest.Replayed(first), first.Body)
+		}
+		if again := note(written); again.Code != http.StatusCreated || !apitest.Replayed(again) {
+			t.Fatalf("the repeat of the step of the invocation %s: %d replay=%t %s, want its kept answer", written, again.Code, apitest.Replayed(again), again.Body)
+		}
+	}
 }

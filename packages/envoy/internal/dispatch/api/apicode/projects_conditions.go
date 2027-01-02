@@ -20,16 +20,8 @@ var (
 
 var (
 	// QueryProjectMalformed is a project a request's query names that is no project key: the
-	// project filter of GET /api/v2/nodes, /search-results and /related-check-stats.
+	// project filter of GET /api/v2/nodes and /search-results.
 	QueryProjectMalformed = Condition{"query project malformed"}
-)
-
-var (
-	// DeploymentMemberScoped is a body member that belongs to the deployment rather than to a
-	// project, written by a credential scoped to one project through a row whose own class is a
-	// project's write: PATCH /api/v2/projects/{key}'s default_repository. A row whose whole write
-	// belongs to the deployment is refused the same code in front of its handler, from its class.
-	DeploymentMemberScoped = Condition{"deployment member written under a project scope"}
 )
 
 var (

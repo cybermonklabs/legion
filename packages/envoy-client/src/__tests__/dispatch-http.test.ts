@@ -1,8 +1,13 @@
 import { describe, expect, onTestFinished, setSystemTime, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { type AddressInfo, createServer, type Socket } from "node:net";
 import {
   CHECK_STATES_UNSETTLED,
+  DISPATCH_AS_OF_HEADER,
   DISPATCH_ASKS_HEADER,
+  type DispatchApiMethod,
+  type GraphEdge,
+  type GraphNode,
   type IssueSummary,
   type ItemBlocks,
   type Sleep,
@@ -11,6 +16,7 @@ import {
   TRANSACTION_TIMEOUT,
   WRITE_CONFLICT,
 } from "@legion/contracts";
+import type { MilestoneRead } from "@legion/contracts/dispatch-api-v2";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { holdDeadlines } from "@legion/test-fixtures/held-deadlines";
@@ -22,6 +28,7 @@ import { newProofEachTime, spendsEachProof } from "../../test/spent-proofs";
 import { bearerCredential, type RequestCredential } from "../bearer";
 import {
   AirlockTunnelRefusedError,
+  type AsOfRead,
   CREDENTIAL_ECHOED,
   DISPATCH_TOOL_DEADLINE_MS,
   DISPATCH_WRITE_RETRY,
@@ -35,15 +42,28 @@ import {
   DispatchWriteLandedError,
   type DispatchWriteRetry,
   DispatchWriteUnsettledError,
-  type SearchOptions,
   writeOutcomeUnknown,
 } from "../dispatch-http";
-import { fakeSearchResponse } from "./fake-search-response";
+import { fakeSearchPage, fakeSearchResponse } from "./fake-search-response";
 
 interface RecordedRequest {
   readonly url: string;
   readonly init: RequestInit;
 }
+
+const { base: noRouteAnswers } = JSON.parse(
+  readFileSync(
+    new URL("../../../contracts/fixtures/no_route_answers.json", import.meta.url),
+    "utf8"
+  )
+) as {
+  readonly base: readonly {
+    readonly method: "GET" | DispatchApiMethod;
+    readonly path: string;
+    readonly status: number;
+    readonly body: unknown;
+  }[];
+};
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -395,35 +415,45 @@ describe("DispatchClient", () => {
     expect(requests).toHaveLength(1);
   });
 
-  test("search encodes q, project, limit, and offset and returns the response body", async () => {
-    const body = fakeSearchResponse(
-      [
-        {
-          kind: "document" as const,
-          owner: { key: "LEGION-2", kind: "issue" as const, title: "Astrolabe", status: "triage" },
-          artifact: { slug: "spec", name: "spec.md" },
-          id: "artifact-2",
-          snippet: "<mark>astrolabe</mark>",
-          rank: 1,
-          href: "/issues/LEGION-2/spec?q=astrolabe",
-        },
-      ],
-      { total: 1, reachable: 1, limit: 5, offset: 10, took_ms: 12 }
-    );
-    const { fetchImpl, requests } = fakeFetch([jsonResponse(body)]);
+  const foundDocument = {
+    kind: "document" as const,
+    owner: { key: "LEGION-2", kind: "issue" as const, title: "Astrolabe", status: "triage" },
+    artifact: { slug: "spec", name: "spec.md" },
+    id: "artifact-2",
+    snippet: "<mark>astrolabe</mark>",
+    rank: 1,
+    href: "/issues/LEGION-2/spec?q=astrolabe",
+  };
+  const secondPage = { total: 1, reachable: 1, limit: 5, offset: 10, took_ms: 12 };
+
+  test("a search of the present reads search-results, and its items are the results", async () => {
+    const page = {
+      ...fakeSearchPage([foundDocument], secondPage),
+      total_capped: true,
+      degraded: "meaning_timeout",
+      rerank_fallback: "failed" as const,
+      query: { operators: ["or"], broadened: true, words_left_out: 2 },
+      search_id: "search-1",
+    };
+    const { fetchImpl, requests } = fakeFetch([jsonResponse(page)]);
     const client = new DispatchClient(
       "http://dispatch.test",
       bearerCredential("secret"),
       fetchImpl
     );
 
-    await expect(
-      client.search("astrolabe sextant", { project: "LEGION", limit: 5, offset: 10 })
-    ).resolves.toEqual(body);
+    const found = await client.search("astrolabe sextant", {
+      project: "LEGION",
+      limit: 5,
+      offset: 10,
+      kind: ["document", "ask"],
+    });
 
+    const { items, ...answer } = page;
+    expect<unknown>(found).toEqual({ ...answer, results: items });
     expect(requests).toHaveLength(1);
     expect(new URL(requests[0]?.url).pathname + new URL(requests[0]?.url).search).toBe(
-      "/api/v1/search?q=astrolabe+sextant&project=LEGION&limit=5&offset=10"
+      "/api/v2/search-results?q=astrolabe+sextant&project=LEGION&limit=5&offset=10&kind=document&kind=ask"
     );
     expect(requests[0]?.init).toMatchObject({
       method: "GET",
@@ -431,50 +461,62 @@ describe("DispatchClient", () => {
     });
   });
 
-  test("a search of q alone stays on /api/v1/search", async () => {
-    const { fetchImpl, requests } = fakeFetch([jsonResponse(fakeSearchResponse([]))]);
+  test("a search of the past reads the route that answers a past time", async () => {
+    const body = fakeSearchResponse([foundDocument], secondPage);
+    const answered = jsonResponse(body);
+    answered.headers.set(DISPATCH_AS_OF_HEADER, "2026-11-10T12:00:00.000000Z");
+    const { fetchImpl, requests } = fakeFetch([answered]);
     const client = new DispatchClient(
       "http://dispatch.test",
       bearerCredential("secret"),
       fetchImpl
     );
 
-    await client.search("astrolabe");
+    const found = await client.search(
+      "astrolabe",
+      { project: "LEGION" },
+      { asOf: "2026-11-10T12:00:00Z" }
+    );
 
-    expect(new URL(requests[0]?.url ?? "").pathname).toBe("/api/v1/search");
+    expect<unknown>(found).toEqual(body);
+    expect(requests.map(({ url }) => new URL(url).pathname + new URL(url).search)).toEqual([
+      "/api/v1/search/results?q=astrolabe&project=LEGION&as_of=2026-11-10T12%3A00%3A00Z",
+    ]);
   });
 
-  test("a search carrying a member everyBuildReadsSearch drops asks for /api/v1/search/results", async () => {
-    const { fetchImpl, requests } = fakeFetch([jsonResponse(fakeSearchResponse([]))]);
-    const client = new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential("secret"),
-      fetchImpl
-    );
+  test("the event log of an issue or a document is a page at the present and a list at a past time", async () => {
+    const events = [{ id: 7, seq: 5, type: "issue.updated", payload: {} }];
+    const reads = [
+      [
+        "/issues/DSP-1/events",
+        (client: DispatchClient, read?: AsOfRead) => client.getIssueEvents("DSP-1", 4, 10, read),
+      ],
+      [
+        "/artifacts/artifact-1/events",
+        (client: DispatchClient, read?: AsOfRead) =>
+          client.getArtifactEvents("artifact-1", 4, 10, read),
+      ],
+    ] as const;
+    for (const [path, read] of reads) {
+      const past = jsonResponse(events);
+      past.headers.set(DISPATCH_AS_OF_HEADER, "2026-11-10T12:00:00.000000Z");
+      const { fetchImpl, requests } = fakeFetch([
+        jsonResponse({ items: events, total: 1, limit: 10, offset: 0 }),
+        past,
+      ]);
+      const client = new DispatchClient(
+        "http://dispatch.test",
+        bearerCredential("secret"),
+        fetchImpl
+      );
 
-    await client.search("astrolabe", {
-      project: "LEGION",
-      status: "in_progress",
-    } as SearchOptions);
-
-    const url = new URL(requests[0]?.url ?? "");
-    expect(url.pathname + url.search).toBe(
-      "/api/v1/search/results?q=astrolabe&project=LEGION&status=in_progress"
-    );
-  });
-
-  test("a boolean member reaches the URL, so the flag the path was picked for is sent", async () => {
-    const { fetchImpl, requests } = fakeFetch([jsonResponse(fakeSearchResponse([]))]);
-    const client = new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential("secret"),
-      fetchImpl
-    );
-
-    await client.search("astrolabe", { keywords_only: true } as SearchOptions);
-
-    const url = new URL(requests[0]?.url ?? "");
-    expect(url.pathname + url.search).toBe("/api/v1/search/results?q=astrolabe&keywords_only=true");
+      expect<unknown>(await read(client)).toEqual(events);
+      expect<unknown>(await read(client, { asOf: "2026-11-10T12:00:00Z" })).toEqual(events);
+      expect(requests.map(({ url }) => new URL(url).pathname + new URL(url).search)).toEqual([
+        `/api/v2${path}?after=4&limit=10`,
+        `/api/v1${path}?after=4&limit=10&as_of=2026-11-10T12%3A00%3A00Z`,
+      ]);
+    }
   });
 
   test("lists this session's open asks with an optional server baseline", async () => {
@@ -623,7 +665,10 @@ describe("DispatchClient", () => {
       jsonResponse(
         routeAnswer("POST /api/v2/artifacts/{id}/comments", { artifact_id: "artifact-1" })
       ),
-      ...Array.from({ length: 5 }, read),
+      read(),
+      ...Array.from({ length: 3 }, () =>
+        jsonResponse({ node: { kind: "issue" }, items: [], total: 0 })
+      ),
     ]);
     const client = new DispatchClient(
       "http://dispatch.test",
@@ -647,12 +692,10 @@ describe("DispatchClient", () => {
       actor,
     });
     await client.getArtifactEvents("artifact-1");
-    await client.getIssueReferences("CORE-1");
     await client.getReferences({ to: "dispatch://CORE-1/ask/ask-1" });
     await client.getReferences({
       from: "dispatch://CORE/artifact/runbook-md",
       kind: ["mentions", "attached_to"],
-      since: 918,
     });
     await client.getReferences({ to: "dispatch://CORE-1", kind: [] });
 
@@ -667,11 +710,10 @@ describe("DispatchClient", () => {
       "/api/v1/artifacts/artifact-1/comments",
       "/api/v2/artifacts/artifact-1/comments",
       "/api/v2/artifacts/artifact-1/comments",
-      "/api/v1/artifacts/artifact-1/events?after=0&limit=200",
-      "/api/v1/issues/CORE-1/references?versions=latest",
-      "/api/v1/references?to=dispatch%3A%2F%2FCORE-1%2Fask%2Fask-1",
-      "/api/v1/references?from=dispatch%3A%2F%2FCORE%2Fartifact%2Frunbook-md&kind=mentions%2Cattached_to&since=918",
-      "/api/v1/references?to=dispatch%3A%2F%2FCORE-1",
+      "/api/v2/artifacts/artifact-1/events?after=0&limit=200",
+      "/api/v2/references?to=dispatch%3A%2F%2FCORE-1%2Fask%2Fask-1&limit=200",
+      "/api/v2/references?from=dispatch%3A%2F%2FCORE%2Fartifact%2Frunbook-md&kind=mentions%2Cattached_to&limit=200",
+      "/api/v2/references?to=dispatch%3A%2F%2FCORE-1&limit=200",
     ]);
     expect(requestBody(requests[1] as RecordedRequest)).toEqual({
       name: "runbook.md",
@@ -687,7 +729,9 @@ describe("DispatchClient", () => {
 
   test("getReferences writes dependency_kind only when the query names a dependency kind", async () => {
     const { fetchImpl, requests } = fakeFetch(
-      Array.from({ length: 3 }, () => jsonResponse({ node: { kind: "component" }, edges: [] }))
+      Array.from({ length: 3 }, () =>
+        jsonResponse({ node: { kind: "component" }, items: [], total: 0 })
+      )
     );
     const client = new DispatchClient(
       "http://dispatch.test",
@@ -706,10 +750,121 @@ describe("DispatchClient", () => {
     expect(
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
     ).toEqual([
-      "/api/v1/references?from=dispatch%3A%2F%2FACME%2Fcomponent%2Fweb&kind=depends_on&dependency_kind=runtime",
-      "/api/v1/references?to=dispatch%3A%2F%2FACME%2Fcomponent%2Fserver&dependency_kind=build",
-      "/api/v1/references?from=dispatch%3A%2F%2FACME%2Fcomponent%2Fweb&kind=depends_on",
+      "/api/v2/references?from=dispatch%3A%2F%2FACME%2Fcomponent%2Fweb&kind=depends_on&dependency_kind=runtime&limit=200",
+      "/api/v2/references?to=dispatch%3A%2F%2FACME%2Fcomponent%2Fserver&dependency_kind=build&limit=200",
+      "/api/v2/references?from=dispatch%3A%2F%2FACME%2Fcomponent%2Fweb&kind=depends_on&limit=200",
     ]);
+  });
+
+  describe("getReferences reads a list of links to its end", () => {
+    const nodeOf = (kind: GraphNode["kind"], ref: string): GraphNode => ({
+      kind,
+      id: ref,
+      ref,
+      made_by: [],
+      made_at: "2026-09-01T00:00:00Z",
+      changed_by: [],
+      changed_at: "2026-09-01T00:00:00Z",
+      parent: null,
+      parent_version: null,
+    });
+    const issue = nodeOf("issue", "dispatch://DSP-1");
+    const linked = (index: number, direction: GraphEdge["direction"] = "in"): GraphEdge => ({
+      kind: "mentions",
+      direction,
+      node: nodeOf("issue", `dispatch://DSP-${index + 2}`),
+      excerpt: { text: `Issue ${index}` },
+      created_at: new Date(Date.UTC(2026, 8, 1, 0, 0, 1000 - index)).toISOString(),
+      source_seq: index,
+    });
+    const reader = (answer: (query: URLSearchParams) => object) => {
+      const asked: string[] = [];
+      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+        const target = new URL(String(url));
+        asked.push(target.pathname + target.search);
+        return jsonResponse(answer(target.searchParams));
+      };
+      const client = new DispatchClient(
+        "http://dispatch.test",
+        bearerCredential("secret"),
+        fetchImpl as typeof fetch
+      );
+      return { asked, client };
+    };
+    const first = "/api/v2/references?to=dispatch%3A%2F%2FDSP-1&limit=200";
+
+    test("page by page, where the server lists links", async () => {
+      const edges = Array.from({ length: 401 }, (_, index) => linked(index));
+      const { asked, client } = reader((query) => {
+        const offset = Number(query.get("offset"));
+        return { node: issue, items: edges.slice(offset, offset + 200), total: edges.length };
+      });
+
+      expect(await client.getReferences({ to: "dispatch://DSP-1" })).toEqual({
+        node: issue,
+        edges,
+      });
+      expect(asked).toEqual([first, `${first}&offset=199`, `${first}&offset=398`]);
+    });
+
+    test("again from its start when it changed between two pages, and refuses a list that keeps changing", async () => {
+      const edges = Array.from({ length: 201 }, (_, index) => linked(index));
+      let moves = 0;
+      const issueAfter = (count: number) => ({ ...issue, parent_version: count });
+      const listed = (movesAtMost: number) =>
+        reader((query) => {
+          const offset = Number(query.get("offset"));
+          if (offset > 0 && moves < movesAtMost) {
+            moves += 1;
+            edges.unshift(linked(1000 + moves));
+          }
+          return {
+            node: issueAfter(moves),
+            items: edges.slice(offset, offset + 200),
+            total: edges.length,
+          };
+        }).client.getReferences({ to: "dispatch://DSP-1" });
+
+      expect(await listed(1)).toEqual({ node: issueAfter(1), edges });
+      expect(edges).toHaveLength(202);
+      moves = 0;
+      await expect(listed(Number.POSITIVE_INFINITY)).rejects.toThrow(
+        "The list /api/v2/references changed during each of 3 readings"
+      );
+    });
+
+    test.each([
+      ["to", "in"],
+      ["from", "out"],
+    ] as const)(
+      "by its next address, newest link first, where the server lists the things that hold the links (%s)",
+      async (key, direction) => {
+        const block = nodeOf("block", "dispatch://DSP-1/spec#b-2");
+        const [twice, once] = [linked(1, direction), linked(2, direction)];
+        const older = { ...linked(3, direction), node: twice.node };
+        const linkOf = ({ direction: _, node: __, ...link }: GraphEdge) => link;
+        const head = { to: null, from: null, [key]: issue, total: null };
+        const next = `/api/v2/references?${key}=dispatch%3A%2F%2FDSP-1&limit=200&page=second`;
+        const { asked, client } = reader((query) =>
+          query.has("page")
+            ? { ...head, items: [{ node: once.node, links: [linkOf(once)] }], next: null }
+            : {
+                ...head,
+                items: [
+                  { node: twice.node, links: [linkOf(twice), { ...linkOf(older), at: block }] },
+                ],
+                next,
+              }
+        );
+        const ref = "dispatch://DSP-1";
+
+        expect(await client.getReferences(key === "to" ? { to: ref } : { from: ref })).toEqual({
+          node: issue,
+          edges: [twice, once, { ...older, block }],
+        });
+        expect(asked).toEqual([next.replace("&page=second", ""), next]);
+      }
+    );
   });
   // If this test fails because it is brittle, delete it.
   test("reads the live text under Dispatch-Asks and a version without it, and refuses a stored file as a version", async () => {
@@ -837,11 +992,11 @@ describe("DispatchClient", () => {
       read(),
       read(),
       read(),
-      jsonResponse(routeAnswer("POST /api/v1/artifacts/{id}/edits", { applied: 0 })),
+      jsonResponse(routeAnswer("POST /api/v2/artifacts/{id}/edits", { applied: 0 })),
       read(),
       read(),
       jsonResponse({ last_seq: 4 }),
-      jsonResponse([]),
+      jsonResponse({ items: [], total: 0, limit: 10, offset: 0 }),
     ]);
     const client = new DispatchClient(
       "http://dispatch.test/",
@@ -880,7 +1035,7 @@ describe("DispatchClient", () => {
     ).toEqual([
       "/api/v2/issues",
       "/api/v2/issues/DSP-1?exclude=artifacts",
-      "/api/v1/issues/DSP-1/events?after=4&limit=10",
+      "/api/v2/issues/DSP-1/events?after=4&limit=10",
       "/api/v2/issues/DSP-1/asks",
       "/api/v1/issues/DSP-1/comments",
       "/api/v1/issues/DSP-1/comments",
@@ -889,11 +1044,11 @@ describe("DispatchClient", () => {
       "/api/v1/artifacts/artifact-1",
       "/api/v1/artifacts/artifact-1/text",
       "/api/v1/artifacts/artifact-1/versions/2",
-      "/api/v1/artifacts/artifact-1/edits",
+      "/api/v2/artifacts/artifact-1/edits",
       "/api/v1/asks/ask-1",
       "/api/v1/issues/DSP-1/comments",
       "/api/v2/issues/DSP-1?exclude=artifacts",
-      "/api/v1/issues/DSP-1/events?after=0&limit=10",
+      "/api/v2/issues/DSP-1/events?after=0&limit=10",
     ]);
     expect(requests.map((request) => request.init.method)).toEqual([
       "POST",
@@ -1221,7 +1376,7 @@ describe("DispatchClient", () => {
       fetchImpl
     );
 
-    const error = await client.getIssueEvents("DSP-1", 4, 10).then(
+    const error = await client.getIssue("DSP-1", []).then(
       () => {
         throw new Error("expected a refusal");
       },
@@ -1233,7 +1388,7 @@ describe("DispatchClient", () => {
     expect(gateway.transient).toBe(true);
     expect(gateway.mayHaveReachedDispatch).toBe(false);
 
-    const read = async (): Promise<unknown> => await client.getIssueEvents("DSP-1", 4, 10);
+    const read = async (): Promise<unknown> => await client.getIssue("DSP-1", []);
     expect(await read()).toEqual([{ id: 5 }]);
     expect(await read()).toEqual([{ id: 6 }]);
     expect(await read()).toBe("");
@@ -1816,7 +1971,7 @@ describe("DispatchClient", () => {
     const { fetchImpl, requests } = fakeFetch([
       jsonResponse({ items: [{ key: "DSP-42" }], total: 1, limit: 50, offset: 0 }),
       jsonResponse({ key: "DSP-42", last_seq: 3 }),
-      jsonResponse([]),
+      jsonResponse({ items: [], total: 0, limit: 10, offset: 0 }),
     ]);
     const client = new DispatchClient(
       "http://dispatch.test",
@@ -1831,13 +1986,15 @@ describe("DispatchClient", () => {
     ).toEqual([
       "/api/v2/issues?ref=owner%2Frepo%2342",
       "/api/v2/issues/DSP-42?exclude=artifacts",
-      "/api/v1/issues/DSP-42/events?after=0&limit=10",
+      "/api/v2/issues/DSP-42/events?after=0&limit=10",
     ]);
   });
 
   test("read refuses a full page that does not move past its cursor only when it must read on", async () => {
     const page = (from: number, to: number) =>
-      jsonResponse(Array.from({ length: to - from + 1 }, (_, index) => ({ seq: from + index })));
+      jsonResponse({
+        items: Array.from({ length: to - from + 1 }, (_, index) => ({ seq: from + index })),
+      });
     const stuck = fakeFetch([
       jsonResponse({ key: "DSP-1", last_seq: 450 }),
       page(1, 200),
@@ -3005,7 +3162,7 @@ describe("DispatchClient waits out Retry-After", () => {
       const { state, writeRetry } = fakeClock();
 
       const error = await unsettled(
-        retryClient(keyed.fetchImpl, writeRetry).restoreArtifact("doc-1", actor)
+        retryClient(keyed.fetchImpl, writeRetry).message("DSP-1", { body: "hello", actor })
       );
 
       const keys = keysOf(keyed.requests);
@@ -3244,6 +3401,73 @@ describe("a request a Dispatch process answers with no route", () => {
     }
   );
 
+  const directPost = "00000000-0000-4000-8000-000000000000";
+  for (const [name, route, ask] of [
+    ["a read", undefined, async (client) => (await client.listProjects())[0]],
+    [
+      "a direct post",
+      "POST /api/v2/agents/s-fixture/comments",
+      (client) => client.agentComment("s-fixture", { body: "Is it?", delivery: "steer" }),
+    ],
+    [
+      "a take of a direct post",
+      `PUT /api/v2/comments/${directPost}/deliveries/1/state`,
+      (client) => client.acceptCommentDelivery(directPost, 1, { actor }),
+    ],
+    [
+      "an answer to a direct post",
+      `POST /api/v1/comments/${directPost}/direct-replies`,
+      (client) => client.directReply(directPost, { actor, attempt: 1, body: "It is." }),
+    ],
+  ] as const satisfies readonly (readonly [
+    string,
+    string | undefined,
+    (client: DispatchClient) => Promise<unknown>,
+  ])[]) {
+    // If this test fails because it is brittle, delete it.
+    test(`${name} waits 1, 2 and 4 s and is sent again the same on each answer the older build recorded at a path it does not serve`, async () => {
+      expect(noRouteAnswers.length).toBeGreaterThan(0);
+      if (route !== undefined) {
+        expect(noRouteAnswers.map(({ method, path }) => `${method} ${path}`)).toContain(route);
+      }
+      const served = {
+        id: directPost,
+        comment_id: directPost,
+        reply_to: directPost,
+        body: "Served.",
+        delivery: "steer",
+        attempt: 1,
+        items: [{ key: "CORE", body: "Served." }],
+        total: 1,
+      };
+      for (const { method, path, status, body } of noRouteAnswers) {
+        const recorded = `the answer recorded at ${method} ${path}`;
+        const { fetchImpl, requests } = fakeFetch([
+          jsonResponse(body, status),
+          jsonResponse(body, status),
+          jsonResponse(body, status),
+          jsonResponse(served),
+        ]);
+        const wait = recordedSleep();
+        const client = new DispatchClient(
+          "http://dispatch.test",
+          bearerCredential("secret"),
+          fetchImpl,
+          { sleep: wait.sleep }
+        );
+
+        expect(await ask(client), recorded).toMatchObject({ body: served.body });
+        const sent = requests.map(({ init, url }) => [init.method, url, init.body]);
+        expect(sent, recorded).toEqual(Array(4).fill(sent[0]));
+        expect(wait.waits, recorded).toHaveLength(3);
+        for (const [index, base] of [1_000, 2_000, 4_000].entries()) {
+          expect(wait.waits[index], recorded).toBeGreaterThanOrEqual(base * 0.75);
+          expect(wait.waits[index], recorded).toBeLessThanOrEqual(base * 1.25);
+        }
+      }
+    });
+  }
+
   test("ends a no-route retry sequence with DispatchNoRouteError", async () => {
     const { fetchImpl, requests } = fakeFetch(
       Array.from({ length: 4 }, () => noRoute("GET", "/api/v2/issues/DSP-1/handoffs"))
@@ -3322,8 +3546,8 @@ describe("a request a Dispatch process answers with no route", () => {
   });
 });
 
-describe("an /api/v2 refusal typed application/problem+json", () => {
-  const route = "/api/v2/merge-bot/shadow";
+describe("a refusal typed application/problem+json", () => {
+  const route = "/api/internal/merge-bot/shadow";
   const problemOf = (
     members: { readonly code: string; readonly error: string },
     status: number,
@@ -3782,6 +4006,15 @@ describe("milestone writes", () => {
     name: "First evaluation",
     order: Number.MAX_SAFE_INTEGER + 1,
     tasks: [] as string[],
+    issues: [],
+    issue_details: [],
+    ask_details: [],
+    omitted_issues: 0,
+    waits_for: { milestones: [], issues: [], asks: [], omitted_issues: 0, omitted_asks: 0 },
+    expected_at: null,
+    expected_first_at: null,
+    expected_set_at: null,
+    expected_set_by: null,
     missing_tasks: [],
     done_at: null,
     due_date: null,
@@ -3789,7 +4022,7 @@ describe("milestone writes", () => {
     due_date_set_at: null,
     updated_at: "2026-12-01T00:00:00Z",
     updated_by: actor,
-  };
+  } satisfies MilestoneRead;
 
   function listen(reply: (attempt: number, key: string) => Response | Promise<Response>) {
     const requests: {
@@ -4267,13 +4500,14 @@ describe("a read that gets no answer is asked once more", () => {
     expect(dispatch.asks).toHaveLength(2);
   });
 
-  test("but never where the POST reserves a session's move", async () => {
+  test.each([
+    ["POST", "/api/v2/session-moves"],
+    ["PUT", "/api/internal/session-moves/01a2bc51-bd73-7543-b1ba-33a9a14a88c2"],
+  ] as const)("but never where %s %s reserves a session's move", async (method, path) => {
     const deadlines = holdDeadlines(DISPATCH_TOOL_DEADLINE_MS);
     onTestFinished(deadlines.restore);
     const dispatch = await heldDispatch();
-    const move = dispatch.client
-      .sendRoute("POST", "/api/v2/session-moves", "{}")
-      .catch((error: unknown) => error);
+    const move = dispatch.client.sendRoute(method, path, "{}").catch((error: unknown) => error);
     await dispatch.asked(1);
     expect(dispatch.armed()).toEqual([]);
     deadlines.end();

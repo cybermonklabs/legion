@@ -516,11 +516,11 @@ func TestTaskCutoverImportKeepsTheSelectedVersionAndSplitTaskText(t *testing.T) 
 	const original = "Read the pinned input.\n\nInclude the exact revision."
 	document := testserver.CreateIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md", ":::plan_task{#audit}\n"+original+"\n:::\n")
 	apitest.WantStatus(t, "write an unselected revision", apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
-		"/api/v1/artifacts/"+document.ID+"/edits", map[string]any{"ops": []map[string]string{
+		"/api/v2/artifacts/"+document.ID+"/edits", map[string]any{"ops": []map[string]string{
 			{"op": "replace", "find": "Read the pinned input.", "with": "Read the new input."},
 		}}, "alice"), http.StatusOK)
 	apitest.WantStatus(t, "read the newer artifact version", apitest.DispatchRequest(t, rig.Handler, http.MethodGet,
-		"/api/v1/artifacts/"+document.ID+"/versions/2", nil, "alice"), http.StatusOK)
+		"/api/v2/artifacts/"+document.ID+"/versions/2", nil, "alice"), http.StatusOK)
 	importID, planID := uuid.NewString(), uuid.NewString()
 	blockID := document.RefKey + "#audit@1"
 	body := map[string]any{
@@ -550,11 +550,11 @@ func TestTaskCutoverImportKeepsUnmarkedPlanInOneTask(t *testing.T) {
 	const original = "## Change\nUse the pinned input.\n\n## Proof\nInclude the exact revision."
 	document := testserver.CreateIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md", original+"\n")
 	apitest.WantStatus(t, "write an unselected revision of the old plan", apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
-		"/api/v1/artifacts/"+document.ID+"/edits", map[string]any{"ops": []map[string]string{
+		"/api/v2/artifacts/"+document.ID+"/edits", map[string]any{"ops": []map[string]string{
 			{"op": "replace", "find": "Use the pinned input.", "with": "Use the new input."},
 		}}, "alice"), http.StatusOK)
 	apitest.WantStatus(t, "read the unselected revision", apitest.DispatchRequest(t, rig.Handler, http.MethodGet,
-		"/api/v1/artifacts/"+document.ID+"/versions/2", nil, "alice"), http.StatusOK)
+		"/api/v2/artifacts/"+document.ID+"/versions/2", nil, "alice"), http.StatusOK)
 	importID, planID, attemptID := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	worker := rig.Worker(t, "session-retained-implementer")
 	input := map[string]any{
@@ -679,7 +679,7 @@ func TestTaskCutoverImportedPlanTextPreservesAttemptsAndCancelledSlots(t *testin
 		if uploaded.ID != document.ID {
 			t.Fatalf("upload version %d named a different document %s, want %s", version, uploaded.ID, document.ID)
 		}
-		saved := apitest.ReadVersionBlocks(t, rig.Handler, "/api/v1/artifacts/"+document.ID+"/versions/"+strconv.Itoa(version)+"?blocks=true")
+		saved := apitest.ReadVersionBlocks(t, rig.Handler, "/api/v2/artifacts/"+document.ID+"/versions/"+strconv.Itoa(version)+"?include=blocks")
 		if block := apitest.OnlyBlock(t, saved, "plan_task"); saved.Number != version || block.ID != "build" || strings.TrimSpace(saved.Markdown) != strings.TrimSpace(body) {
 			t.Fatalf("saved version %d = %+v, want the uploaded work block and markdown %q", version, saved, body)
 		}
@@ -821,6 +821,41 @@ func TestTaskCutoverImportedPlanTextPreservesAttemptsAndCancelledSlots(t *testin
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select payload::text from events where payload->>'issue' = $1 and type = $2 order by id desc limit 1`,
 		issue, model.PlanRecordedEventType).Scan(&event); err != nil || !strings.Contains(event, hidden.Issue.Key) {
 		t.Errorf("the event of the edit is %s (%v), want the whole plan with the child %s", event, err, hidden.Issue.Key)
+	}
+}
+
+func TestImportedPositionalPlanCannotCancelToEmpty(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	doc := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md",
+		":::plan_task{#work steps=\"implementer\"}\nBuild the parser.\n:::\n", "Retire the parser implementation.")
+	planID, importID := uuid.NewString(), uuid.NewString()
+	imported := map[string]any{
+		"import_id": importID,
+		"plan": map[string]any{"id": planID, "source": "owner", "plan_group": "owner", "generation": 1,
+			"artifact_id": doc, "version": 1,
+			"tasks": []map[string]any{{"id": "work", "role": "implementer", "type": "implementation", "text": "Build the parser.", "merges": false}},
+		},
+		"attempts": []any{},
+	}
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, imported), importID, planID, 1)
+	before := readTaskWorkflowOf(t, rig)
+	if before.Plan == nil || !before.Plan.TaskForm() || len(before.Plan.Tasks) != 1 || before.Plan.Tasks[0].Role != "implementer" {
+		t.Fatalf("the imported positional task must have a converted runtime role: %+v", before.Plan)
+	}
+	response := rig.Call(t, http.MethodPut, "/plans/"+planID, rig.Daemon, map[string]any{
+		"source": "owner", "plan_group": "owner", "generation": 1,
+		"artifact_id": doc, "version": 2, "tasks": []any{},
+		"cancellations": []map[string]string{{"task": "work", "reason": "Retire the parser implementation."}},
+	})
+	apitest.RequireRefused(t, response, http.StatusBadRequest, "PLAN_INPUT")
+	if _, detail := testserver.RefusalOf(t, response); !strings.Contains(detail, "selected plan document") ||
+		!strings.Contains(detail, "task-form") {
+		t.Fatalf("the refusal must identify the positional document: %s", response.Body)
+	}
+	after := readTaskWorkflowOf(t, rig)
+	if !reflect.DeepEqual(before.Plan, after.Plan) || !reflect.DeepEqual(before.Tasks, after.Tasks) {
+		t.Fatalf("refusing the positional cancellation changed the plan or task: %+v", after)
 	}
 }
 

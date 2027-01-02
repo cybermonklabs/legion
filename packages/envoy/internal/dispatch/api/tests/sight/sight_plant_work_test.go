@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -55,13 +54,9 @@ func (p sightPlanter) plantNearCopy() {
 	p.wrote("a new title of the issue a near copy repeats", p.as("alice", http.MethodPatch, "/api/v1/issues/"+original.Key, map[string]any{
 		"title": "The astrolabe of HIDDEN." + p.f.Plant("planted06original", "the present title of the issue that a refused near copy repeats", "an issue of HIDDEN"),
 	}), http.StatusOK, "planted06original")
-	id := p.f.Lookup(`select id::text from near_copy_checks where title like '%' || $1 || '%' order by created_at desc limit 1`, "planted06neartitle")
-	if id == "x" {
+	if p.f.Lookup(`select id::text from near_copy_checks where title like '%' || $1 || '%' order by created_at desc limit 1`, "planted06neartitle") == "x" {
 		p.t.Errorf("seed a refused near copy: near_copy_checks holds no row of it")
-		return
 	}
-	p.f.DriveValues["nearCopy"] = id
-	p.keep("check", id)
 }
 
 func (p sightPlanter) plantPriority() {
@@ -125,8 +120,6 @@ func (p sightPlanter) plantDefinitions() {
 		if login == apitest.SightControl {
 			p.f.DriveValues["definition"] = definition
 		}
-		p.f.WalkCalls["GET /api/v2/words"] = append(p.f.WalkCalls["GET /api/v2/words"],
-			apitest.SightCall{Target: "/api/v2/words?reader=" + login, Sent: []string{login}})
 	}
 }
 
@@ -170,18 +163,11 @@ func (p sightPlanter) plantWindow() {
 	p.call("GET /api/v2/merge-window/decisions", "/api/v2/merge-window/decisions", url.Values{"repo": {sightWindowRepo}, "day": {"2026-12-07"}})
 	p.exec("the main branch of HIDDEN's repository", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, github_readiness_complete_at)
 		values ($1, 'main', $2, $3, now() + interval '1 hour', now() + interval '1 hour')`, sightWindowRepo, apitest.HeadCommit, []string{checknames.MergeWindowCheck})
-	if p.exec("the merge queue of HIDDEN's repository", `insert into merge_window_queues (repo, read_at, entries) values ($1, now() + interval '1 hour', $2::jsonb)`, sightWindowRepo,
-		`[{"number":17,"position":1,"head":"planted59queued","group":"planted59group","state":"AWAITING_CHECKS"}]`) {
-		p.f.PlantOf("repository", "planted59queued", "the head of a pull request in the merge queue of HIDDEN's repository", "merge_window_queues")
-		p.f.PlantOf("repository", "planted59group", "the head of its group in that queue", "merge_window_queues")
-	}
-	p.call("GET /api/v1/merge-window/repos/{owner}/{name}/tail", "/api/v1/merge-window/repos/"+sightWindowRepo+"/tail", nil)
-	p.call("GET /api/v2/merge-window/tail", "/api/v2/merge-window/tail", url.Values{"repo": {sightWindowRepo}})
 }
 
 func openSightWindow(tour *testserver.RouteTour) {
 	deps := api.ServerDepsForTest(tour.Served)
-	deps.MergeWindowRepos, deps.MergeWindowQueueCaps = []string{sightWindowRepo}, mergewindow.QueueCaps{sightWindowRepo: 1}
+	deps.MergeWindowRepos = []string{sightWindowRepo}
 }
 
 func (p sightPlanter) plantCI() (proven apitest.ProjectFixture) {
@@ -211,14 +197,10 @@ func (p sightPlanter) plantCI() (proven apitest.ProjectFixture) {
 	p.f.Plant("planted110repo", "the repository of a hidden issue's pull request, which the CI record names", "pull_request_heads and the CI record of "+hidden.Key)
 	p.f.Plant(head, "the head commit of that pull request", hidden.Key)
 	p.f.Plant(elsewhere, "the head commit of its pull request in a visible repository", hidden.Key)
-	owner, repo, _ := strings.Cut(sightHiddenRepo, "/")
-	p.ask("/ci-verification", url.Values{"issue": {hidden.Key}, "owner": {owner}, "repo": {repo}, "number": {"4110"}, "sha": {head}})
 	for _, project := range []string{apitest.SightHidden, apitest.SightSeen} {
 		for _, sha := range []string{head, elsewhere, apitest.HeadCommit} {
 			p.call("GET /api/v1/projects/{key}/results", "/api/v1/projects/"+project+"/results", url.Values{"commit": {sha}}, project)
-			for _, read := range []string{"spec-check-results", "spec-check-run-reads"} {
-				p.call("GET /api/v2/projects/{key}/"+read, "/api/v2/projects/"+project+"/"+read, url.Values{"commit": {sha}}, project)
-			}
+			p.call("GET /api/v2/projects/{key}/spec-check-results", "/api/v2/projects/"+project+"/spec-check-results", url.Values{"commit": {sha}}, project)
 		}
 	}
 	return proven
@@ -231,7 +213,7 @@ func (p sightPlanter) plantSuperseded() {
 	check := apitest.ResultBody("dispatch://"+seen+"/artifact/verification-md#b-k1", "pass", apitest.HeadCommit, nil)
 	later := apitest.RecordBranchResultAsPerson(p.t, handler, seen, apitest.SightControl, check).ID
 	earlier := apitest.RecordBranchResultAsPerson(p.t, handler, p.f.HiddenChild, apitest.SightControl, check).ID
-	p.exec("SEEN's result in place of HIDDEN's", hiddenSupersession, later, earlier)
+	p.exec("SEEN's result in place of HIDDEN's", apitest.InsertSupersession, later, earlier)
 	p.f.WalkMarkers = append(p.f.WalkMarkers, earlier)
 }
 

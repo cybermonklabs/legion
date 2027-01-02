@@ -44,8 +44,8 @@
 ["TestAReplyToAThreadInARetiredDocumentIsTakenAndWritesTheDocumentNothing"]	300
 ["TestAResetEventLogIsCaughtAndEveryViewRecomputed"]	300
 ["TestARetiredDocumentsAddressResolvesToItsIssue"]	300
-["TestARetryCarriesTheUrgencyOfTheAttemptItResumesAndNoneOnANewAttempt"]	300
 ["TestARetryOfARefusedSwitchIsRefusedAgainAndQueuesNothing"]	300
+["TestARetryOfAnUrgentAttemptCarriesNoUrgency"]	300
 ["TestARewordOfABlockAskInARetiredDocumentIsRefusedAsAnEditOfItIs"]	300
 ["TestARollbackRecordsADistinctDeploy"]	300
 ["TestASessionAcceptsAQueuedAttemptAsItsTurn"]	300
@@ -73,11 +73,6 @@
 ["TestAnIssueTitleChangeDuringTheReadThatFirstNamesItRecomputesAgain"]	300
 ["TestAnUnboundPersonalDeployNamesItsProvedAccount"]	300
 ["TestAnUnnamedLiveCheckReadsTheOnlyProgram"]	300
-["TestCIReconcilePassesAnswersAnEmptyListWhenNoPassHasRun"]	300
-["TestCIReconcilePassesAnswersTheLastDayNewestFirst"]	300
-["TestCIReconcilePassesIsReadableBySignedInCallersAlone"]	300
-["TestCIReconcilePassesShowsAKilledPassAsEndedWithoutCompleting"]	300
-["TestCIReconcilePassesShowsARunningPass"]	300
 ["TestDeliveryRankOrderAnswersAnUnreadableIssueAsAMissingOne"]	300
 ["TestDeliveryRankOrderAnswersTheStackLendingTheCallerReads"]	300
 ["TestDeliveryRankOrderExplainsLinkRemovalAndDoneReopening"]	300
@@ -134,9 +129,6 @@
 ["TestRetireDocument"]	300
 ["TestSettlingAnIssuesDocumentsSettlesARetiredOneWithNoErrorAndNoVersion"]	300
 ["TestTheClaimHoldersLivenessReadNeverAsksForStoppedSessions"]	300
-["TestTheCoveredRepositoriesAreTheRepositoriesOfHeadsAndProjectDefaults"]	300
-["TestTheCoveredRepositoriesPageByLimitAndOffsetAndRefuseAnUnknownKey"]	300
-["TestTheCoveredRepositoriesRefuseACallerThatProvesNoService"]	300
 ["TestTheDeliverySweepFinishesEveryDeliveringRouteOnce"]	300
 ["TestTheDeliverySweepLeavesWhatIsNotOwed"]	300
 ["TestTheDeliverySweepSettlesWhatItCannotSend"]	300

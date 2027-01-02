@@ -37,6 +37,22 @@ func TestAnEndedRoutesFileIsReadUnderItsEscapedNameAlone(t *testing.T) {
 	}
 }
 
+func TestTheServerAnswersForEachRouteOfTheEndedFolder(t *testing.T) {
+	t.Parallel()
+	handler, _ := newTestRouter(t)
+	if len(EndedV2Routes) == 0 {
+		t.Fatal("v2/ended names no route, and this test asks each route that it names")
+	}
+	placeholder := strings.NewReplacer("{", "a-", "}", "")
+	for route, successor := range EndedV2Routes {
+		method, path, _ := strings.Cut(placeholder.Replace(route), " ")
+		refusal := requireCodedRefusal(t, route, serveAt(handler, method, path), http.StatusGone, "API_ROUTE_ENDED")
+		if said, hint := endedV2Refusal(method+" "+path, successor); refusal.Error != said || refusal.Hint != hint {
+			t.Errorf("%s answered %q with the hint %q, and its file says %q", route, refusal.Error, refusal.Hint, successor)
+		}
+	}
+}
+
 func TestAnEndedAPIV2RouteNamesWhatTookItsPlace(t *testing.T) {
 	t.Parallel()
 	handler, ctx := newTestRouter(t)
@@ -116,7 +132,7 @@ func TestTheAnswerOfAnAddressWithNoRouteNamesNoWritesKeyBack(t *testing.T) {
 	for path, status := range map[string]int{
 		"/api/v2/widgets":                 http.StatusGone,
 		"/api/v1/no-such-route":           http.StatusGone,
-		"/api/v1/agents/s-alpha/comments": http.StatusNotFound,
+		"/api/v1/agents/s-alpha/comments": http.StatusGone,
 		"/api/v2/no-such-route":           http.StatusNotFound,
 	} {
 		request := httptest.NewRequest(http.MethodPost, "http://dispatch.test"+path, strings.NewReader("{}"))

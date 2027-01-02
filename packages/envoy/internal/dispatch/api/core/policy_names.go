@@ -74,8 +74,6 @@ const (
 	//go:fix inline
 	CallerAccessAccountForAPI = CallerAccessAccount
 	//go:fix inline
-	CallerServiceAloneForAPI = CallerServiceAlone
-	//go:fix inline
 	CallerSubscriptionRemoverForAPI = CallerSubscriptionRemover
 	//go:fix inline
 	CallerUnscopedForAPI = CallerUnscoped
@@ -242,6 +240,8 @@ const (
 	DelegationDocumentCommentForAPI = DelegationDocumentComment
 	//go:fix inline
 	DelegationCommentReplyForAPI = DelegationCommentReply
+	//go:fix inline
+	DelegationDirectReplyForAPI = DelegationDirectReply
 	//go:fix inline
 	DelegationIssueMessageForAPI = DelegationIssueMessage
 	//go:fix inline

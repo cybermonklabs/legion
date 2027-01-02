@@ -122,20 +122,20 @@ export function readPresses(
       const fits = ({ height, width }: Size) =>
         Math.min(1, height / room.height, width / room.width);
       const [left, top] = [Math.floor(area.left) - 1, Math.floor(area.top) - 1];
-      const across = Math.ceil(area.right) + 1 - left;
-      const above = Array.from({ length: across }, () => 0);
+      const down = Math.floor(area.bottom) + 1 - top;
+      const before = Array.from({ length: down }, () => 0);
       let free = { height: 0, width: 0 };
-      for (let y = top; y <= area.bottom; y += 1) {
-        for (let x = 0; x < across; x += 1) {
-          const hit = document.elementFromPoint(left + x, y);
-          above[x] = hit !== null && control.contains(hit) ? (above[x] ?? 0) + 1 : 0;
+      for (let x = left; x <= area.right && fits(free) < 1; x += 1) {
+        for (let y = 0; y < down; y += 1) {
+          const hit = document.elementFromPoint(x, top + y);
+          before[y] = hit !== null && control.contains(hit) ? (before[y] ?? 0) + 1 : 0;
         }
-        const open: { from: number; height: number }[] = [];
-        for (let to = 0; to <= across; to += 1) {
-          const height = above[to] ?? 0;
+        const open: { from: number; width: number }[] = [];
+        for (let to = 0; to <= down; to += 1) {
+          const width = before[to] ?? 0;
           let from = to;
-          for (let at = open.at(-1); at !== undefined && at.height >= height; at = open.at(-1)) {
-            const here = { height: at.height, width: to - at.from };
+          for (let at = open.at(-1); at !== undefined && at.width >= width; at = open.at(-1)) {
+            const here = { height: to - at.from, width: at.width };
             const better = fits(here) - fits(free);
             if (
               better > 0 ||
@@ -146,7 +146,7 @@ export function readPresses(
             from = at.from;
             open.pop();
           }
-          open.push({ from, height });
+          open.push({ from, width });
         }
       }
       return free;

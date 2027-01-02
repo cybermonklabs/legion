@@ -3,7 +3,6 @@
 package testserver
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -233,6 +232,7 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 		}},
 		Register:                 register,
 		TestHooks:                apitest.RouteTourTestHooks,
+		DuplicateBound:           apitest.NearCopyVerdictBound(t),
 		EnvoyURL:                 listenerURL,
 		App:                      &auth.AppConfig{ClientID: apitest.TourOAuthClient, PEM: pemText},
 		GithubAPIBase:            githubURL,
@@ -253,7 +253,6 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 		Tracer:                   tracer,
 		Metrics:                  metrics.New(),
 		Telemetry:                eventStore.Reader(),
-		CiStamps:                 StampedCIStamps{},
 		PushPublicKey:            apitest.PushTestPublicKey,
 		routeRequests:            requests,
 		Files:                    filestest.NewMemory(),
@@ -406,12 +405,6 @@ func (tour *RouteTour) EventsBesideReceipts(t *testing.T) int {
 	return count
 }
 
-type StampedCIStamps struct{}
-
-func (StampedCIStamps) Stamp(context.Context, string, string, string, string) (core.CIStamp, bool, error) {
-	return core.CIStamp{VerifiedRev: 7, VerifiedStream: 11}, true, nil
-}
-
 func StepWriteOf(issue apitest.TourIssue, run string, body map[string]any) TourRequest {
 	body["actor"] = map[string]any{"kind": "session", "id": core.LegionDaemonSessionOfForTest(issue.Key)}
 	return TourRequest{
@@ -497,7 +490,7 @@ func (tour *RouteTour) ArchitectureRepo(t *testing.T) string {
 	}))
 	tour.Github.Answer(http.MethodPost, fmt.Sprintf("/app/installations/%d/access_tokens", apitest.TourInstallation),
 		answerJSON(http.StatusCreated, map[string]any{"token": "ghs_tour", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)}))
-	tour.Github.Answer(http.MethodGet, "/repos/"+repo, answerJSON(http.StatusOK, map[string]any{}))
+	tour.Github.Answer(http.MethodGet, "/repos/"+repo, answerJSON(http.StatusOK, map[string]any{"default_branch": "main"}))
 	tour.Github.Answer(http.MethodGet, "/repos/"+repo+"/git/ref/heads/main", answerJSON(http.StatusOK, map[string]any{
 		"ref": "refs/heads/main", "object": map[string]string{"sha": apitest.ShaOne, "type": "commit"},
 	}))

@@ -16,9 +16,9 @@ type muxWithout struct {
 	gone []string
 }
 
-func (m muxWithout) HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request)) {
+func (m muxWithout) Handle(pattern string, handler http.Handler) {
 	if !slices.Contains(m.gone, pattern) {
-		m.RouteMux.HandleFunc(pattern, handler)
+		m.RouteMux.Handle(pattern, handler)
 	}
 }
 

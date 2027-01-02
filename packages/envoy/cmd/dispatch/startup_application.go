@@ -31,7 +31,6 @@ func (startup *startupState) buildAppContext() bool {
 	windowRecords, settlerRecords := ciRecordReaders(natsClient)
 	if natsClient != nil {
 		built.CIRecords = settlerRecords
-		built.CIStamps = ciRecordStamps{records: windowRecords}
 		built.CheckStatesCurrentHeadExpiry = !ciPollingAvailable
 	}
 	built.ParentStatusRule = parentStatusRule

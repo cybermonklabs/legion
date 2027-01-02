@@ -35,8 +35,6 @@ func notTheCallerRulesRefusal(response *httptest.ResponseRecorder, route core.Ap
 	return apitest.NotTheGatesRefusal(response, code, "")
 }
 
-var readOnlyServiceAloneTokens = []string{"the token narrowed from a pod-entry-no-person"}
-
 func readOnlyWalkTokens(t *testing.T, rig *testserver.BrokerTokenRig, caller *testserver.BrokerCaller) []testserver.ReadOnlyWalkToken {
 	t.Helper()
 	answers := map[string]ciphertoken.Introspection{"the read entry's token": apitest.ReadOnlyToken(caller.Jkt)}
@@ -67,16 +65,10 @@ func readOnlyWalkTokens(t *testing.T, rig *testserver.BrokerTokenRig, caller *te
 		if cut != "" {
 			cuts++
 		}
-		tokens = append(tokens, testserver.ReadOnlyWalkToken{Name: name, Token: token, Cut: cut, Actor: actor, Credential: actor.Credential,
-			ServesCoveredRepositories: slices.Contains(readOnlyServiceAloneTokens, name)})
+		tokens = append(tokens, testserver.ReadOnlyWalkToken{Name: name, Token: token, Cut: cut, Actor: actor, Credential: actor.Credential})
 	}
 	if cuts == 0 {
 		t.Fatal("no token the walk sends carries a cut, and one must")
-	}
-	for _, name := range readOnlyServiceAloneTokens {
-		if _, sent := answers[name]; !sent {
-			t.Fatalf("readOnlyServiceAloneTokens names %q, which is no token the walk sends", name)
-		}
 	}
 	return append(tokens, testserver.ReadOnlyPersonalTokens(t, rig)...)
 }
@@ -106,10 +98,6 @@ func readOnlyAnswer(route core.ApiRouteForTest, token testserver.ReadOnlyWalkTok
 	switch route.Caller.Kind {
 	case core.CallerBrowserForTest, core.CallerBrowserSignInForTest, core.CallerPrivacyStoreForTest, core.CallerProjectRepositoryReaderForTest, core.CallerExclusionRosterReaderForTest, core.CallerAccessAccountForTest, core.CallerAdminForTest, core.CallerAdminApproveForTest:
 		return readWalkRuleRefusal
-	case core.CallerServiceAloneForTest:
-		if !token.ServesCoveredRepositories {
-			return readWalkRuleRefusal
-		}
 	case core.CallerUnscopedForTest:
 		if !token.Personal && token.Actor.Project != nil && *token.Actor.Project != "" {
 			return readWalkRuleRefusal
@@ -384,8 +372,8 @@ func TestAnUnresolvedBearerKeepsTheAnswerItHadBeforeTheGate(t *testing.T) {
 		public       bool
 	}{
 		{http.MethodGet, "/api/v1", "", true},
-		{http.MethodGet, "/api/v2/block-schema", "", true},
 		{http.MethodGet, "/api/v2/openapi", "", true},
+		{http.MethodGet, "/api/v2/schema", "", false},
 		{http.MethodGet, "/api/v1/limits", "", false},
 		{http.MethodGet, "/api/v1/issues/" + issue, "", false},
 		{http.MethodPost, "/api/v1/issues", `{"project":"TEST","title":"Never created"}`, false},

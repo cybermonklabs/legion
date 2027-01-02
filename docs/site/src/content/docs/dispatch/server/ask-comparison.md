@@ -85,7 +85,6 @@ Each process paces its own calls, so the provider must allow that quota once for
 
 The table `near_copy_checks` holds one row for each question that `dispatch ask` sends, with `kind` set to `ask`.
 Its rows with `kind` set to `issue` are of the check of new issues for near copies, and both use the same words for `outcome`.
-Both routes that read near-copy checks show the rows of issues alone.
 What only a question has is in the column `detail`, a JSON object.
 
 An outcome is stored before the question is created, so read `detail ->> 'ask'` to see whether a question came of it.

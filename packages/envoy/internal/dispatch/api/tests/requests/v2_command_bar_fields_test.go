@@ -9,14 +9,11 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
 func TestTheV2IssueReadNamesWhatItBlocksAndCountsItsComments(t *testing.T) {
@@ -106,7 +103,7 @@ func TestTheV2SearchNamesWhoWroteACommentAMessageAndAnAsk(t *testing.T) {
 	ask := written("/asks", map[string]any{"question": "Keep the quadrant?", "options": []map[string]string{{"label": "Yes"}}})
 	for _, row := range []struct{ query, kind, id, author string }{
 		{"sextant", "comment", comment, "bob"},
-		{"compass", "message", message, "bob"},
+		{"compass", "comment", message, "bob"},
 		{"quadrant", "ask", ask, "bob"},
 		{"instruments", "issue", issue.Key, ""},
 		{"astrolabe", "document", issue.PrimaryArtifactID, ""},
@@ -129,44 +126,5 @@ func TestTheV2SearchNamesWhoWroteACommentAMessageAndAnAsk(t *testing.T) {
 		case row.author != "" && (hit.Author == nil || hit.Author.ID != row.author):
 			t.Errorf("the %s hit names the author %+v, want %s, who wrote it", row.kind, hit.Author, row.author)
 		}
-	}
-}
-
-func TestTheV2CatalogueServesEachArgumentsBounds(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	argument := func(fields []toolspec.ToolField, name string) toolspec.ToolField {
-		t.Helper()
-		at := slices.IndexFunc(fields, func(field toolspec.ToolField) bool { return field.Name == name })
-		if at < 0 {
-			t.Fatalf("dispatch_issue_update takes no %s: %+v", name, fields)
-		}
-		return fields[at]
-	}
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/going-actions", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET /api/v2/going-actions: status=%d body=%s", response.Code, response.Body.String())
-	}
-	testserver.NewTourContract(t).Hold(t, core.ApiRouteForTest{RouteRow: core.RouteRow{Method: http.MethodGet, Pattern: "/api/v2/going-actions"}}, response)
-	actions := apitest.DecodeBody[core.PageForTest[core.GoingActionV2ForTest]](t, response).Items
-	at := slices.IndexFunc(actions, func(action core.GoingActionV2ForTest) bool { return action.Action == "dispatch_issue_update" })
-	if at < 0 {
-		t.Fatalf("GET /api/v2/going-actions holds no dispatch_issue_update: %s", response.Body.String())
-	}
-	request := actions[at].Request
-	bound := func(value *float64) float64 {
-		if value == nil {
-			return -1
-		}
-		return *value
-	}
-	labels := argument(request, "labels_add")
-	if bound(labels.Min) != -1 || bound(labels.Max) != contracts.MaxIssueLabels || labels.Item == nil ||
-		bound(labels.Item.Min) != 1 || bound(labels.Item.Max) != contracts.IssueLabelMax {
-		t.Fatalf("labels_add carries min %v and max %v, each label %+v; want max %d, each label 1 to %d",
-			labels.Min, labels.Max, labels.Item, contracts.MaxIssueLabels, contracts.IssueLabelMax)
-	}
-	if route := argument(request, "route"); route.Min != nil || route.Max != nil {
-		t.Errorf("route, which states no bound, carries min %v and max %v, want neither", route.Min, route.Max)
 	}
 }

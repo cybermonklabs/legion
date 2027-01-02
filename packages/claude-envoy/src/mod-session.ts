@@ -87,6 +87,7 @@ const COMMAND_OUTPUT_MS = 2_000
 const COMMAND_ECHO_MS = 1_000
 
 const CLAIMED_ROWS_MAX = 64
+const ENDED_ROWS_MAX = 1_000
 
 const ATTRIBUTED_ROWS_MAX = 256
 
@@ -110,7 +111,7 @@ export interface ModSession extends ModStopSession {
     readonly sessionId?: string
   }): Promise<ShownCard>
   /** Hands the session a status line, which the mod appends as a row and starts no turn for. */
-  showStatus(text: string): Promise<void>
+  showStatus(text: string, eventId?: string): Promise<void>
   showLine(
     text: string,
     mayWrite?: () => Promise<void>,
@@ -465,9 +466,7 @@ export function modSession(options: ModSessionOptions): ModSession {
   const waitForRow = (message: OpenMessage, row: string): void => {
     message.row = row
     const end = endedRows.get(row)
-    if (end === undefined) return
-    endedRows.delete(row)
-    endRow(message, end)
+    if (end !== undefined) endRow(message, end)
   }
 
   const observeEnds = (event: ModEvent): void => {
@@ -484,9 +483,8 @@ export function modSession(options: ModSessionOptions): ModSession {
     const rowEnd = rowEndOf(event)
     if (rowEnd !== undefined && "uuids" in event) {
       for (const uuid of event.uuids) {
-        const ended = [...open].find(({ row }) => row === uuid)
-        if (ended === undefined) rememberBoundedEntry(endedRows, uuid, rowEnd, CLAIMED_ROWS_MAX)
-        else endRow(ended, rowEnd)
+        rememberBoundedEntry(endedRows, uuid, rowEnd, ENDED_ROWS_MAX)
+        for (const message of open) if (message.row === uuid) endRow(message, rowEnd)
       }
     }
     if (event.kind === "rows-waiting") {
@@ -723,8 +721,9 @@ export function modSession(options: ModSessionOptions): ModSession {
       endIfGivenUp(card)
       return { ...as, end: card.end.promise }
     },
-    async showStatus(text) {
+    async showStatus(text, eventId) {
       const answer = await written({
+        eventId,
         message: { kind: "status", text },
         content: [{ type: "text", text }],
       })

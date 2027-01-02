@@ -101,15 +101,16 @@ var callerValueChecks = []callerValueCheck{
 		ruleAfter: true,
 		vary: func(t *testing.T, v callerVary) callerfixture.CallerReply {
 			built := v.fresh(t)
-			if strings.HasSuffix(v.mount.Pattern, "/reply") || strings.HasSuffix(v.mount.Pattern, "/replies") || callerMountAcceptsAttempt(v.mount) {
+			if callerMountAnswersAttempt(v.mount) || callerMountAcceptsAttempt(v.mount) {
 				v.answersAttempt(t, built)
 			}
 			return v.Send(t, callerBodyEdited(t, built.Send, func(body map[string]any) { delete(body, "actor") }), built.Target)
 		},
 		unvaried: func(t *testing.T, v callerVary) string {
 			session := v.credentialActor(t, v.built).ID
-			if _, err := model.ParseRoute("session:" + session); callerMountAcceptsAttempt(v.mount) && err != nil {
-				return "no message is sent to a session whose id no route reads, a Legion daemon's, so none is its own to accept"
+			direct := callerMountAcceptsAttempt(v.mount) || strings.HasSuffix(v.mount.Pattern, "/direct-replies")
+			if _, err := model.ParseRoute("session:" + session); direct && err != nil {
+				return "no message is sent to a session whose id no route reads, a Legion daemon's, so none is its own to accept or to answer"
 			}
 			return ""
 		}},
@@ -118,7 +119,7 @@ var callerValueChecks = []callerValueCheck{
 		witness: callerMounted{mount: "PATCH /api/v1/comments/{id}"},
 		vary: func(t *testing.T, v callerVary) callerfixture.CallerReply {
 			built := v.fresh(t)
-			table := map[string]string{"asks": "asks", "comments": "comments", "messages": "messages"}[callerMountSegmentBefore(v.mount, "{id}")]
+			table := map[string]string{"asks": "asks", "comments": "comments", "messages": "comments"}[callerMountSegmentBefore(v.mount, "{id}")]
 			facts.ExecItems(t, v.w.Database.Pool, `update `+table+` set author = $2::jsonb where id = $1::uuid`,
 				v.mount.PathValue(built.Send.Target, "{id}"), v.Recorded(t, built))
 			return v.Send(t, built.Send, built.Target)
@@ -153,16 +154,6 @@ var callerValueChecks = []callerValueCheck{
 			kind, id, _ := strings.Cut(v.mount.PathValue(built.Send.Target, "{id}"), "/")
 			v.Exec(t, `update graph_nodes set made_by = $3::jsonb where kind = $1 and id = $2`, kind, id, v.Recorded(t, built))
 			return v.Send(t, built.Send, built.Target)
-		}},
-	{code: apicode.ReaderWordsForbidden, check: "the read of a reader's recorded words (reader_words.go)",
-		value: "the reader the query names", why: "a person reads their own words alone, and the query names another person",
-		witness: callerMounted{mount: "GET /api/v2/words"},
-		vary: func(t *testing.T, v callerVary) callerfixture.CallerReply {
-			var reader model.Actor
-			if err := json.Unmarshal(v.Recorded(t, v.built), &reader); err != nil {
-				t.Fatalf("read the caller's recorded actor: %v", err)
-			}
-			return v.Send(t, callerQueryEdited(v.built.Send, func(query url.Values) { query.Set("reader", reader.ID) }), v.built.Target)
 		}},
 	{code: apicode.IssueCreateScopeRequired, check: "the issue-create scope's project check (refuseIssueCreateWithoutScope)",
 		value: "the body's project", why: "the rule admits a credential that holds issue-create, which creates issues in the one project it names alone",
@@ -401,6 +392,11 @@ var callerHandlerChecks = []callerHandlerCheck{
 		mounts:  []string{"PUT /api/v2/issues/{key}/workflow/import", "PUT /api/v2/issues/{key}/workflow/import/continuation"},
 		witness: callerMounted{mount: "PUT /api/v2/issues/{key}/workflow/import"},
 		admit:   admitAsIssueDaemon},
+	{code: apicode.StepWriter, check: "the gates' writer check for the issue's proven project daemon (refuseDesignGateWriter)",
+		why:     "the route's signed-in rule admits other identities, and the handler checks the writer against the stored issue's project",
+		mounts:  []string{"PUT /api/v1/issues/{key}/design-gates"},
+		witness: callerMounted{mount: "PUT /api/v1/issues/{key}/design-gates"},
+		admit:   admitAsIssueDaemon},
 	{code: apicode.ParentApproverRequired, check: "the parent approval's hold of the caller to a session that holds the architect claim of the child's parent (lockParentApprover)",
 		why:     "the proven-session rule admits every proven session's broker token, and only the approval's transaction reads, under the locks of the child and its parent, which sessions the Legion daemon published as the parent's architect",
 		mounts:  []string{"POST /api/v2/issues/{key}/parent-approvals"},
@@ -574,11 +570,19 @@ func (v callerVary) answersAttempt(t *testing.T, built callerfixture.CallerBuilt
 		t.Fatalf("read the caller's recorded actor: %v", err)
 	}
 	id := v.mount.PathValue(built.Send.Target, "{id}")
-	deliveries := map[string][2]string{"comments": {"comment_deliveries", "comment_id"}, "messages": {"message_deliveries", "message_id"}}[callerMountSegmentBefore(v.mount, "{id}")]
-	v.Exec(t, `update `+deliveries[0]+` set session_id = $2 where `+deliveries[1]+` = $1::uuid and attempt = 1`, id, session.ID)
+	v.Exec(t, `update comment_deliveries set session_id = $2 where comment_id = $1::uuid and attempt = 1`, id, session.ID)
+	v.Exec(t, `update comments set direct_session_id = case when issue_key is null and artifact_id is null then $2 end where id = $1::uuid`,
+		id, session.ID)
 	if callerMountAcceptsAttempt(v.mount) {
-		v.Exec(t, `update messages set target = 'session:' || $2 where id = $1::uuid and in_reply_to is null`, id, session.ID)
+		v.Exec(t, `update comment_mentions set target = 'session:' || $2::text where comment_id = $1::uuid`, id, session.ID)
+		v.Exec(t, `update comment_deliveries set target = 'session:' || $2::text where comment_id = $1::uuid and attempt = 1`, id, session.ID)
 	}
+}
+
+func callerMountAnswersAttempt(mount callerfixture.CallerMount) bool {
+	return slices.ContainsFunc([]string{"/reply", "/replies", "/direct-replies"}, func(suffix string) bool {
+		return strings.HasSuffix(mount.Pattern, suffix)
+	})
 }
 
 func callerMountAcceptsAttempt(mount callerfixture.CallerMount) bool {

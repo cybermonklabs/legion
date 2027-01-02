@@ -36,7 +36,7 @@ const sightWalkParts = 12
 var sightTurns = []int{3, 4, 5, 6, 7, 8, 9, 0, 2, 3, 4, 5, 6, 7, 8, 9, 1, 3, 4, 5, 6, 7, 8, 9, 0, 2, 3, 4, 5, 6, 7, 8, 9}
 
 var sightHeavyRows = map[string]int{
-	"GET /api/v1/agents/{session_id}/answers": 7,
+	"GET /api/v1/agents/{session_id}/answers": 1,
 	"GET /api/v1/artifacts/{id}/events":       3,
 	"GET /api/v1/artifacts/{id}/references":   9,
 	"GET /api/v1/artifacts/{id}/text":         9,
@@ -292,7 +292,7 @@ func sightDealRows() ([]string, []core.ApiRouteForTest) {
 	}
 	add("/api/v1/search")
 	add("/api/v2/search-results")
-	add("/api/v2/related-check-stats")
+	add("/api/v2/projects/{key}/related-searches")
 	add("/api/v1/me/issues")
 	add("/api/v2/search-records")
 	names := make([]string, len(routes))

@@ -21,10 +21,12 @@ import { documentListLines } from "../dispatch-commands/document-targets";
 import type { DispatchToolName } from "../dispatch-commands/table";
 import {
   ASK_OPENED,
+  brokerCut,
   callsAtCutProblems,
   HOLDER_TITLE,
   leftOutParts,
   OWNER,
+  READ_COMMANDS,
   READ_FORMS,
   type Run,
   routesCalled,
@@ -46,9 +48,10 @@ afterAll(() => {
   standIn.stop();
 });
 
-function sameRow(routes: readonly string[]): string[] {
-  return routes.map((route) => route.replace("/api/v1/search/results", "/api/v1/search")).sort();
-}
+const READ_AT_A_CUT_FROM: Readonly<Partial<Record<string, string>>> = {
+  "GET /api/v2/issues/{key}/events": "GET /api/v1/issues/{key}/events",
+  "GET /api/v2/search-results": "GET /api/v1/search/results",
+};
 
 function said(run: Run): string {
   return `exit ${run.code}: ${run.stdout}${run.stderr}`;
@@ -65,6 +68,11 @@ async function readBothWays(
   const present = await standIn.run(argv);
   const past = await standIn.run([...argv, "--as-of", CUT]);
   const named = [...new Set([...expected.parts, ...expected.fields])].sort();
+  const noHistory = routesCalled(present, "no history");
+  const answers = [
+    ...routesCalled(present, "answers"),
+    ...noHistory.flatMap((route) => READ_AT_A_CUT_FROM[route] ?? []),
+  ];
   expect({
     present: [
       ...(present.code === 0 ? [] : [said(present)]),
@@ -76,13 +84,13 @@ async function readBothWays(
       ...callsAtCutProblems(past, CUT),
       ...["undefined", "does not say"].filter((words) => past.stdout.includes(words)),
     ],
-    answersAtTheCut: sameRow(routesCalled(past, "answers")),
-    noHistoryAtThePresent: routesCalled(present, "no history"),
+    answersAtTheCut: routesCalled(past, "answers").sort(),
+    noHistoryAtThePresent: noHistory.filter((route) => READ_AT_A_CUT_FROM[route] === undefined),
     leftOut: leftOutParts(past.stdout, CUT),
   }).toEqual({
     present: [],
     past: [],
-    answersAtTheCut: sameRow(routesCalled(present, "answers")),
+    answersAtTheCut: answers.sort(),
     noHistoryAtThePresent: [...expected.noHistory].sort(),
     leftOut: named.length === 0 ? ["nothing"] : named,
   });
@@ -134,12 +142,68 @@ const RESULTS_FIELDS = [
   "whether the words of a check moved after each result",
 ];
 
+const WHOAMI = "GET /api/v1/whoami";
+
+function seen(run: Run) {
+  return {
+    code: run.code,
+    stdout: run.stdout,
+    stderr: run.stderr,
+    calls: run.calls.map((call) => call.text).sort(),
+  };
+}
+
+describe("a command asks whose token it holds only where the answer can change what it does", () => {
+  const { inbox: _inbox, ...reads } = READ_FORMS;
+  for (const form of Object.values(reads)) {
+    for (const argv of [form, [...form, "--as-of", CUT]]) {
+      test(`${argv.join(" ")} with a token traded for no past time sends its own reads alone`, async () => {
+        const asking = seen(await standIn.run(argv));
+        const traded = seen(await standIn.run(argv, { credential: "traded" }));
+        expect(asking.calls).toContain(WHOAMI);
+        expect(traded).toEqual({
+          ...asking,
+          code: 0,
+          calls: asking.calls.filter((call) => call !== WHOAMI),
+        });
+      });
+    }
+  }
+
+  test("open-asks with such a token is one request", async () => {
+    const run = await standIn.run(READ_FORMS.openAsks, { credential: "traded" });
+    expect(run.calls).toHaveLength(1);
+  });
+
+  test("inbox with such a token still asks, for the person it prints", async () => {
+    const asking = seen(await standIn.run(READ_FORMS.inbox));
+    const traded = seen(await standIn.run(READ_FORMS.inbox, { credential: "traded" }));
+    expect(asking.calls).toContain(WHOAMI);
+    expect(traded).toEqual({ ...asking, code: 0 });
+  });
+
+  for (const argv of READ_COMMANDS) {
+    test(`${argv.join(" ")} with a token that reads a past time prints what that time held`, async () => {
+      const whoamiCut = brokerCut(Date.parse(CUT));
+      const told = await standIn.run(argv, { whoamiCut });
+      expect(callsAtCutProblems(told, CUT)).toEqual([]);
+      expect(leftOutParts(`${told.stdout}${told.stderr}`, whoamiCut)).toBeDefined();
+      for (const credential of [{ tradedAt: CUT }, "token file"] as const) {
+        const run = await standIn.run(argv, {
+          credential,
+          ...(credential === "token file" ? { whoamiCut } : {}),
+        });
+        expect(seen(run)).toEqual({ ...seen(told), code: 0 });
+      }
+    });
+  }
+});
+
 describe("each read command with and without --as-of", () => {
   test("read of an issue leaves out the graph, the coverage and liveness, and says nothing present of its route or claim", async () => {
     const { present, past } = await readBothWays(READ_FORMS.issue, {
       noHistory: [
         "GET /api/v1/issues/{key}/coverage",
-        "GET /api/v1/references",
         "GET /api/v2/agents/states",
         "GET /api/v2/issues/{key}",
         "GET /api/v2/issues/{key}/reference-summary",
@@ -189,7 +253,7 @@ describe("each read command with and without --as-of", () => {
 
   test("read of a comment prints its body and the block a reply answers as left out", async () => {
     const { present, past } = await readBothWays(READ_FORMS.comment, {
-      noHistory: ["GET /api/v1/references"],
+      noHistory: ["GET /api/v2/references"],
       parts: [LEFT_OUT.graph],
       fields: [
         "the bodies of posts deleted or edited since",
@@ -215,7 +279,7 @@ describe("each read command with and without --as-of", () => {
 
   test("read of an ask prints its wording and a reply's body the records at the cut cannot give as left out", async () => {
     const { present, past } = await readBothWays(READ_FORMS.ask, {
-      noHistory: ["GET /api/v1/references"],
+      noHistory: ["GET /api/v2/references"],
       parts: [LEFT_OUT.graph],
       fields: [...ASK_WORDING_FIELDS, "the bodies of posts deleted or edited since"],
     });

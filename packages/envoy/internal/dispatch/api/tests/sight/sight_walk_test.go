@@ -3,12 +3,9 @@
 package sight_test
 
 import (
-	"encoding/json"
-	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,14 +17,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
-
-var sightEchoedProject = []string{"GET /api/v1/related-checks", "GET /api/v2/related-check-stats"}
 
 var sightBlindExempt = map[string]string{
 	"GET /api/v1":                                        "the list of the server's routes, no project's row",
@@ -42,7 +38,6 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v1/me/documents/{id}/read":                 "the caller's own mark, a version number and a time: no text and no id beyond the document the call names",
 	"GET /api/v1/me/github-account":                      "the caller's own GitHub account, no project's row",
 	"GET /api/v1/projects/{key}/asks/waiting-count":      "a number of the one project that the call names; TestTheCountReadsAgreeWithTheInbox holds it to the Inbox, which this walk reads",
-	"GET /api/v1/related-checks":                         "how often the search for near work ran for the one project that the call names, in numbers",
 	"GET /api/v1/request-keys/{key}/received":            "how many bytes of the caller's own upload have arrived, no project's row",
 }
 
@@ -76,10 +71,10 @@ func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Proj
 //   - every GET row is read at HIDDEN's rows and at visible ones as the readers who do not see
 //     HIDDEN: the outsider and the restricted member, who are not on its list; the member's agent
 //     for SEEN, their agent whose token lists no project and their personal token; the shared
-//     token, which has no person; and the outsider's agent whose token names HIDDEN, although its
-//     person does not see it. No answer holds a planted word, an id or a key of HIDDEN beyond what
-//     the call itself sent, none is an error where the member gets an answer, and none differs from
-//     the answer at names that nobody holds;
+//     token, which has no person; the outsider's agent whose token names HIDDEN, although its
+//     person does not see it; and the daemon of a project that nobody holds. No answer holds a
+//     planted word, an id or a key of HIDDEN beyond what the call itself sent, none is an error
+//     where the member gets an answer, and none differs from the answer at names that nobody holds;
 //   - a GET row proves this only where the member gets a planted word or a planted id from it.
 //     Every other row stands in sightBlindExempt with its reason: it reads no row of a project, or
 //     the test named there covers it. sightKinds names the kinds of hidden entry that a list gives
@@ -94,12 +89,26 @@ func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Proj
 //     stands in sightRefusedSteps, and a write that no step sends in sightUnsentWrites. Writes on
 //     HIDDEN itself are refused, an agent's too whose token names HIDDEN while its person does not
 //     see it. A direct message to an agent of HIDDEN is taken as one to an id that nobody holds is,
-//     and its sender sees no answer.
+//     and its sender sees no answer;
+//   - a GET call that shows the member a row of HIDDEN is sent again as HIDDEN's own daemon, whose
+//     person does not see HIDDEN. Each planted word, id and key of HIDDEN stands in the daemon's
+//     answer as often as in the member's, or sightDaemonExempt names the route. So the walk sees
+//     that one of two rows with the same words is missing, and does not see it of a row that holds
+//     no planted word, id or key. Where the daemon's answer holds less, both are asked again, and
+//     what was missing counts as missing unless both answers then hold it. The results that a
+//     write of part 3 records are read again in the same way, and by the daemon of a project that
+//     nobody holds too. Not compared are the caller's own rows; direct texts and broadcasts, which
+//     their own sessions and people read; and a call that the route's caller rule refuses the
+//     daemon, or a scope that the route declares for that call, or its handler alone
+//     (sightScopedByTheHandler), or that only the session it names may send. Where this leaves
+//     nothing of a route to compare, sightNeverCompared names the route and says why. A name that
+//     stands in one of these three tables without need fails, unless its route has ended, and so does
+//     a part that compares no call.
 //
 // Reads go out with the headers of the web app, which bring a second copy of every text as a tree.
 // Writes on visible things go out as the member, the outsider, the restricted member and the agent
-// for SEEN; the personal token, the agent without a list and the shared token write nothing there
-// yet.
+// for SEEN; the personal token, the agent without a list, the shared token and the daemons write
+// nothing there yet.
 //
 // A service account is answered as in production, where the server lists accounts: one that is on
 // no list gets the same 401 from every row, and sightListedRoutes says what one on a list gets of
@@ -142,9 +151,10 @@ func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Proj
 // The walk has two forms. In the ordinary one a leak without a line fails, and a line without its
 // leak is printed as GONE and fails nothing, as is a decided field or an echo that lets nothing
 // through any more. What a table or a step says of a row that the server no longer mounts is printed
-// as UNMOUNTED, unless that row alone showed the member a planted word: then the walk fails. With
-// DISPATCH_SIGHT_WALK=strict in the environment every leak fails, the known ones too, and so does
-// a decided field or an echo that the part asked for in vain, and whatever is UNMOUNTED. Both print
+// as UNMOUNTED, unless that row alone showed the member a planted word, or a table of what the daemon
+// is shown names the row and its route has not ended: then the walk fails. With
+// DISPATCH_SIGHT_WALK=strict in the environment every leak fails, the known ones too, and so does a
+// decided field or an echo that the part asked for in vain, and whatever is UNMOUNTED. Both print
 // DECIDED for each decided field, with the number of readers that it let through.
 //
 // The route list deals the rows to sightWalkParts parts, the longest by a table. All writes of one
@@ -197,12 +207,16 @@ func sightWalkTests() []func(*testing.T) {
 
 const sightWorkflowRow = "GET /api/v2/issues/{key}/workflow"
 
+func sightTestHook(route core.ApiRouteForTest) bool {
+	return strings.Contains(route.Pattern, "~test") || strings.Contains(route.Pattern, "/_test")
+}
+
 const (
 	sightHiddenMilestone  = "Evaluation for the hidden issue"
 	sightVisibleMilestone = "Visible evaluation for the sight walk"
 )
 
-func seedSightMilestones(t *testing.T, f *testserver.SightFixture, hidden string, visible []apitest.ProjectFixture) {
+func seedSightMilestones(t *testing.T, f *routedrives.SightFixture, hidden string, visible []apitest.ProjectFixture) {
 	t.Helper()
 	seed := func(issue, name string) {
 		path := "/api/v2/issues/" + issue
@@ -274,10 +288,10 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 	part, began := testPartOf(t, sightWalkParts, world.tests()), time.Now()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	planSightOnce(t, tour)
-	w := &sightWalk{world: world, t: t, tour: tour, routes: map[string]core.ApiRouteForTest{}, told: map[string]*httptest.ResponseRecorder{}, heard: map[string]bool{}}
+	w := &sightWalk{world: world, t: t, tour: tour, routes: map[string]core.ApiRouteForTest{}, told: map[string]*httptest.ResponseRecorder{}}
 	t.Cleanup(func() { w.end(part) })
 	var seeds sightSeeds
-	f := world.fixture(t, sightTourRig(tour), func(f *testserver.SightFixture) { seeds = plantSight(t, tour, f) })
+	f := world.fixture(t, sightTourRig(tour), func(f *routedrives.SightFixture) { seeds = plantSight(t, tour, f) })
 	seenChild, seenHub := seeds.seenChild, seeds.hub
 	w.routed = seeds.routed
 	if w.routed.visible.Key == "" || w.routed.above.Key == "" || w.routed.below.Key == "" || w.routed.waiting.Key == "" {
@@ -379,6 +393,19 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 			}
 		}
 	}
+	ended := sightEndedRoutes(t)
+	for _, table := range []map[string]string{sightDaemonExempt, sightNeverCompared, sightScopedByTheHandler} {
+		gone, unknown := sightNamesOfNoRow(slices.Sorted(maps.Keys(table)), ended, func(name string) bool {
+			route, held := w.routes[name]
+			return held && sightReadAsTheDaemon(route)
+		})
+		for _, name := range gone {
+			w.judge.unmounted("sightDaemonExempt, sightNeverCompared or sightScopedByTheHandler names " + name)
+		}
+		for _, name := range unknown {
+			t.Errorf("sightDaemonExempt, sightNeverCompared or sightScopedByTheHandler names %s, which is no GET row that the walk reads as HIDDEN's own daemon", name)
+		}
+	}
 	for name, route := range w.routes {
 		_, listed := sightListedRoutes[name]
 		if opens := core.CallerKindFactsOfForTest(route.Caller.Kind).Services != core.ServiceListNoneForTest; opens != listed {
@@ -397,7 +424,11 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 				t.Errorf("sightShownAt places %q %s, want after the writes of a part from 1 to %d", word, after, sightWalkParts)
 			}
 		}
-		if _, held := w.routes[home]; !held {
+		gone, unknown := sightNamesOfNoRow([]string{home}, ended, func(name string) bool { _, held := w.routes[name]; return held })
+		if len(gone) > 0 {
+			w.judge.unmounted("sightShownAt names " + home + " for " + word)
+		}
+		if len(unknown) > 0 {
 			t.Errorf("sightShownAt names %s for %q, which the server does not mount", home, word)
 		}
 	}
@@ -421,7 +452,7 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 			continue
 		}
 		w.walked, w.last = walked+hooks, name
-		if strings.Contains(route.Pattern, "~test") || strings.Contains(route.Pattern, "/_test") {
+		if sightTestHook(route) {
 			hooks++
 			continue
 		}
@@ -506,7 +537,6 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 	w.judge.passed(w.routes, mine)
 	w.judge.gets.report(t, world, mine, w.judge.strict)
 	w.judge.report(w.routes)
-	w.everyoneHeard()
 	for name, here := range reportsHere {
 		if _, unwalked := reportPaths[name]; here && unwalked {
 			t.Errorf("part %d of %d missed the report row %s dealt to it", part+1, sightWalkParts, name)
@@ -524,6 +554,13 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 			part+1, sightWalkParts, reportRows, reportReads, runReportRowsHere)
 	}
 	t.Logf("part %d of %d walked %d rows and left out %d test hooks", part+1, sightWalkParts, walked, hooks)
+	if world == sightWhilePublic {
+		return
+	}
+	if w.compared == 0 {
+		t.Errorf("part %d of %d compared no call that shows the member a row of HIDDEN with what HIDDEN's own daemon is shown", part+1, sightWalkParts)
+	}
+	t.Logf("part %d of %d compared %d calls with what HIDDEN's own daemon is shown", part+1, sightWalkParts, w.compared)
 }
 
 func logRowSecurity(t *testing.T, tour *testserver.RouteTour) {
@@ -537,30 +574,4 @@ func logRowSecurity(t *testing.T, tour *testserver.RouteTour) {
 		t.Fatalf("read the row security of the database: %v", err)
 	}
 	t.Logf("row security: %d of %d tables have it, and the server's pool runs as %s, which bypasses it: %t", held, tables, role, bypasses)
-}
-
-func pastSentProject(t *testing.T, name string, call apitest.SightCall, response *httptest.ResponseRecorder) string {
-	t.Helper()
-	body := response.Body.String()
-	if !slices.Contains(sightEchoedProject, name) || response.Code != http.StatusOK {
-		return body
-	}
-	target, err := url.Parse(call.Target)
-	if err != nil {
-		t.Fatalf("parse %s: %v", call.Target, err)
-	}
-	fields := apitest.DecodeBody[map[string]any](t, response)
-	project := fields["project"]
-	if single, held := project.(string); held {
-		project = []any{single}
-	}
-	if fmt.Sprint(project) != fmt.Sprint(target.Query()["project"]) {
-		return body
-	}
-	delete(fields, "project")
-	rest, err := json.Marshal(fields)
-	if err != nil {
-		t.Fatalf("write the rest of %s: %v", body, err)
-	}
-	return string(rest)
 }

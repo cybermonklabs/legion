@@ -887,3 +887,99 @@ func TestSpansFindsACurlValueOnTheLineAfterItsOption(t *testing.T) {
 		}
 	}
 }
+
+// TestSpansHidesEachCredentialAfterALoneEscapedQuote: a value may hold an escaped quote that no
+// quote after as many backslashes closes (joe:p\"q, where a shell keeps \" as a " in the word), and
+// no credential after it shows, whichever option holds it (-u, -4u, --user, -U, --proxy-user) and
+// whichever option follows (-b, --cookie, -u).
+func TestSpansHidesEachCredentialAfterALoneEscapedQuote(t *testing.T) {
+	t.Parallel()
+	for _, first := range []string{"-u", "-4u", "--user", "-U", "--proxy-user"} {
+		for _, second := range []struct{ option, value, secret string }{
+			{"-b", `"a=1; sid=Zq81LmPw"`, "sid=Zq81LmPw"},
+			{"--cookie", `"a=1; sid=Zq81LmPw"`, "sid=Zq81LmPw"},
+			{"-u", `"joe:my Zq81LmPw"`, "joe:my Zq81LmPw"},
+		} {
+			text := "curl " + first + ` joe:p\"q ` + second.option + " " + second.value + " https://x.test"
+			got := Spans(text)
+			for _, secret := range []string{`joe:p\"q`, second.secret} {
+				if at := strings.Index(text, secret); !slices.ContainsFunc(got, func(span []int) bool { return span[0] <= at && at+len(secret) <= span[1] }) {
+					t.Errorf("Spans = %v in %q shows %q", got, text, secret)
+				}
+			}
+		}
+	}
+}
+
+// TestSpansHidesTheRestOfATextAfterAValueWithNoClosingQuote: a terminal may wrap a quoted value
+// over lines, and a cut may take its closing quote away, so a value whose quote no quote closes
+// is hidden to the text's end, the rest of the value on the next line with it, whether a quote
+// opens it or an escaped one (\", \', \\\").
+func TestSpansHidesTheRestOfATextAfterAValueWithNoClosingQuote(t *testing.T) {
+	t.Parallel()
+	for _, quoted := range []struct{ quote, before string }{
+		{`"`, `curl `},
+		{`\"`, `{"command":"curl `},
+		{`\'`, `run: "curl `},
+		{`\\\"`, `curl `},
+	} {
+		for _, option := range []string{"-b", "--cookie"} {
+			text := quoted.before + option + " " + quoted.quote + "a=1; sid=Zq81" + "\n" + "LmPw; b=2; c=3"
+			at := len(quoted.before + option + " ")
+			if got, want := Spans(text), [][]int{{at, len(text)}}; !reflect.DeepEqual(got, want) {
+				t.Errorf("Spans = %v in %q, want %v", got, text, want)
+			}
+		}
+	}
+}
+
+// TestSpansFindsACurlValueWhoseEscapedQuotesHoldDeeperOnes: a value in escaped quotes may hold quotes
+// of a deeper level, after more backslashes (\"a=1; x=\\\"q r\\\"; sid=…\"), which close nothing, so
+// the value is hidden whole, with the blank inside the deeper quotes, for each option that takes a
+// credential and each escaped quote.
+func TestSpansFindsACurlValueWhoseEscapedQuotesHoldDeeperOnes(t *testing.T) {
+	t.Parallel()
+	for _, option := range []string{"-b", "--cookie", "-u", "--proxy-user"} {
+		for _, quoted := range []struct{ quote, inner, before, after string }{
+			{`\"`, `\\\"`, `{"command":"curl `, ` https://x.test"}`},
+			{`\'`, `\\\'`, `run: "curl `, ` https://x.test"`},
+			{`\\\"`, `\\\\\\\"`, `curl `, ` x`},
+		} {
+			value := "a=1; x=" + quoted.inner + "q r" + quoted.inner + "; sid=Zq81LmPw"
+			if option == "-u" || option == "--proxy-user" {
+				value = "joe:my x=" + quoted.inner + "q r" + quoted.inner + " Zq81LmPw"
+			}
+			secret := quoted.quote + value + quoted.quote
+			text := quoted.before + option + " " + secret + quoted.after
+			at := strings.Index(text, secret)
+			if got, want := Spans(text), [][]int{{at, at + len(secret)}}; !reflect.DeepEqual(got, want) {
+				t.Errorf("Spans = %v in %q, want %v", got, text, want)
+			}
+		}
+	}
+}
+
+// TestSpansFindsATelegramTokenInEachSpellingOfItsURL: a URL may write /bot in capitals, and the colon
+// of a Telegram bot token percent-encoded once or more (%3A, %253A, %25253A), and the token is found
+// whole. The control: the same URL with a token one character short stays as written.
+func TestSpansFindsATelegramTokenInEachSpellingOfItsURL(t *testing.T) {
+	t.Parallel()
+	const host = "GET https://api.telegram.org/"
+	for _, row := range []struct{ bot, colon string }{
+		{"BOT", ":"},
+		{"Bot", "%3A"},
+		{"bot", "%253A"},
+		{"BOT", "%253a"},
+		{"bot", "%25253A"},
+	} {
+		token := "7304918265" + row.colon + "AA" + strings.Repeat("Hk3q_", 6) + "Zr8"
+		before := host + row.bot
+		if got, want := Spans(before+token+"/getMe"), [][]int{{len(before), len(before) + len(token)}}; !reflect.DeepEqual(got, want) {
+			t.Errorf("Spans = %v in a Telegram token after /%s with its colon written %s, want %v", got, row.bot, row.colon, want)
+		}
+	}
+	short := host + "BOT" + "7304918265" + "%253A" + "AA" + strings.Repeat("Hk3q_", 6) + "Zr"
+	if got := Spans(short + "/getMe"); got != nil {
+		t.Errorf("the control: Spans = %v in a Telegram URL whose token is one character short, want none", got)
+	}
+}

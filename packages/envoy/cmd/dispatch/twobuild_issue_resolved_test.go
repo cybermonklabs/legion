@@ -122,11 +122,6 @@ func TestTwoBuildsRollBackToTheEarlierBuildAndFindNothingDeleted(t *testing.T) {
 	if refused := current.send(t, http.MethodDelete, "/api/v1/artifacts/"+written, "", asUser(dispatchTestLogin)); refused.status != http.StatusConflict || refused.code() != "ARTIFACT_NOT_UNTOUCHED" {
 		t.Fatalf("the %s answers the delete of the written document with %s, want 409 ARTIFACT_NOT_UNTOUCHED", builds.currentName(), refused)
 	}
-	for _, version := range []string{"v1", "v2"} {
-		if refused := current.send(t, http.MethodPost, "/api/"+version+"/artifacts/"+written+"/restores", "", asUser(dispatchTestLogin)); refused.status != http.StatusConflict || refused.code() != "RESTORE_NOT_AVAILABLE" {
-			t.Fatalf("the %s answers the restore of the written document at /api/%s with %s, want 409 RESTORE_NOT_AVAILABLE", builds.currentName(), version, refused)
-		}
-	}
 	const paragraph = "A paragraph written before the rollback."
 	appendParagraph(t, current, written, paragraph)
 	current.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", jsonBody(t, map[string]string{"body": "A comment before the rollback."}), http.StatusCreated)

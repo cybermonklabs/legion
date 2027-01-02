@@ -23,8 +23,8 @@ var (
 	SearchCoverageCountsBehind = Condition{"search coverage counts behind"}
 	// SearchCoverageOutOfReach is a search coverage asked by a caller that may not read every
 	// project, or by a limited member: the report counts the items of every project, so it is
-	// answered only to an open member or the server's own caller that may read them all, and
-	// refused as a read nobody holds, 404 NOT_FOUND.
+	// answered only to a caller that may read them all and is no limited member, and refused as a
+	// read nobody holds, 404 NOT_FOUND.
 	SearchCoverageOutOfReach = Condition{"search coverage of a caller that may not read every project, or that is a limited member"}
 	// SearchAtCapacity is a search that waited for a meaning slot, found none free, and whose
 	// keyword search alone found nothing, so its result is unknown.
@@ -50,13 +50,4 @@ var (
 	// kind and id, as the search's access-log line named them, are not those of the caller that
 	// reports the hit.
 	SearchRecordOfAnotherCaller = Condition{"search record of another caller"}
-)
-
-var (
-	// ReaderUnnamed is a read of a reader's words that names no reader (GET /api/v2/words with
-	// no reader).
-	ReaderUnnamed = Condition{"reader unnamed"}
-	// ReaderWordsOfAnotherPerson is a person signed in at a browser who reads the recorded words
-	// of another person.
-	ReaderWordsOfAnotherPerson = Condition{"reader words of another person"}
 )

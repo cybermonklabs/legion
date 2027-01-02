@@ -10,19 +10,19 @@ import (
 	"net/url"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
 type sightPlanter struct {
 	t      *testing.T
 	tour   *testserver.RouteTour
-	f      *testserver.SightFixture
+	f      *routedrives.SightFixture
 	kept   *[]sightKept
 	pins   map[string][]string
 	silent *sightSilent
@@ -54,7 +54,7 @@ type sightSeeded struct {
 	} `json:"recipients"`
 }
 
-func plantSight(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) (seeds sightSeeds) {
+func plantSight(t *testing.T, tour *testserver.RouteTour, f *routedrives.SightFixture) (seeds sightSeeds) {
 	t.Helper()
 	nameSightRecipients(tour, f)
 	handler := tour.Handler
@@ -209,14 +209,6 @@ func (p sightPlanter) plantReasoning(hub apitest.ProjectFixture) {
 	reasoned := p.plantReasoned()
 	p.plantLenses(hub, reasoned)
 	p.plantQuestions(reasoned)
-	for _, kind := range []string{"", "issue", "ask", "decision_block"} {
-		query := url.Values{"project": {apitest.SightHidden}}
-		if kind != "" {
-			query.Set("source_kind", kind)
-		}
-		p.call("GET /api/v1/related-checks", "/api/v1/related-checks", query)
-		p.call("GET /api/v2/related-check-stats", "/api/v2/related-check-stats", query)
-	}
 }
 
 func (p sightPlanter) plantDelivery(hub apitest.ProjectFixture) {
@@ -226,7 +218,6 @@ func (p sightPlanter) plantDelivery(hub apitest.ProjectFixture) {
 	p.plantAdmission(hub)
 	p.plantDeploy()
 	p.plantWindow()
-	apitest.OpenCIPass(p.t, p.tour.Database, uuid.NewString(), time.Minute)
 }
 
 func (p sightPlanter) as(login, method, path string, body any) *httptest.ResponseRecorder {
@@ -291,6 +282,19 @@ func (p sightPlanter) exec(what, query string, args ...any) bool {
 		return false
 	}
 	return true
+}
+
+func (p sightPlanter) change(what, query string, args ...any) {
+	p.t.Helper()
+	var rows int64
+	var err error
+	p.turn.apart(func() {
+		changed, failure := p.tour.Database.Pool.Exec(context.Background(), query, args...)
+		rows, err = changed.RowsAffected(), failure
+	})
+	if err != nil || rows == 0 {
+		p.t.Errorf("seed %s: %d rows changed, %v", what, rows, err)
+	}
 }
 
 func (p sightPlanter) keep(kind string, ids ...string) {

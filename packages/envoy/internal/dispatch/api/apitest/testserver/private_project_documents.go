@@ -4,7 +4,6 @@ package testserver
 
 import (
 	"cmp"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -77,7 +76,7 @@ func (rig *PrivateDocumentRig) Place(t *testing.T, project string) DocumentPlace
 	issue := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/issues/"+key, nil, apitest.BrokerTestPerson)
 	apitest.RequireTaken(t, "read "+key, issue, http.StatusOK)
 	spec := apitest.DispatchRequest(t, rig.Handler, http.MethodGet,
-		"/api/v1/artifacts/"+apitest.DecodeBody[struct {
+		"/api/v2/artifacts/"+apitest.DecodeBody[struct {
 			PrimaryArtifactID string `json:"primary_artifact_id"`
 		}](t, issue).PrimaryArtifactID, nil, apitest.BrokerTestPerson)
 	apitest.RequireTaken(t, "read "+key+"'s spec", spec, http.StatusOK)
@@ -142,9 +141,6 @@ func (rig *PrivateDocumentRig) CredentialCallers(t *testing.T) []apitest.Documen
 		return refuses
 	}
 	removals := []string{"DELETE /api/v1/artifacts/{id}", "DELETE /api/v2/artifacts/{id}"}
-	restores := []string{"POST /api/v1/artifacts/{id}/restores", "POST /api/v2/artifacts/{id}/restores"}
-	namingNoWriter := refusing(apicode.ActorKind, restores...)
-	maps.Copy(namingNoWriter, refusing(apicode.OAuthScopeRequired, removals...))
 	const anotherSession = "a-session-the-token-did-not-prove"
 	return []apitest.DocumentCaller{
 		{Name: "by an agent's broker token that names another project", Present: broker(apitest.ScopedToken), Refuses: refusing(apicode.OAuthScopeRequired, removals...)},
@@ -152,11 +148,9 @@ func (rig *PrivateDocumentRig) CredentialCallers(t *testing.T) []apitest.Documen
 			Refuses: refusing(apicode.OAuthScopeRequired, removals...), WritesByIDAlone: true},
 		{Name: "by the deployment's shared session token naming its session", Present: shared,
 			Body: `{"actor":{"kind":"session","id":"abcdef0123456789"}}`, Refuses: refusing(apicode.OAuthScopeRequired, removals...)},
-		{Name: "by the deployment's shared session token naming no writer", Present: shared, Refuses: namingNoWriter},
+		{Name: "by the deployment's shared session token naming no writer", Present: shared, Refuses: refusing(apicode.OAuthScopeRequired, removals...)},
 		{Name: "by the person-scoped broker token, its session parameter naming another session", Present: broker(personScoped),
 			Session: anotherSession, Refuses: refusing(apicode.ActorSessionMismatch, removals...)},
-		{Name: "by the person-scoped broker token, its actor naming another session", Present: broker(personScoped),
-			Body: `{"actor":{"kind":"session","id":"` + anotherSession + `"}}`, Refuses: refusing(apicode.ActorSessionMismatch, restores...)},
 	}
 }
 

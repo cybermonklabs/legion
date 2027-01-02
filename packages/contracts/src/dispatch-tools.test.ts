@@ -168,7 +168,6 @@ const validCalls = {
   dispatch_results: { issue: "DSP-1" },
   dispatch_artifact: { issue: "DSP-1", name: "design.pdf", path: "design.pdf" },
   dispatch_artifact_delete: { project: "CORE", artifact: "runbook-md" },
-  dispatch_artifact_restore: { issue: "DSP-1", artifact: "design.md" },
   dispatch_artifact_rename: { project: "CORE", artifact: "runbook.md", name: "Release runbook.md" },
   dispatch_read: { issue: "DSP-1" },
   dispatch_search: { query: "astrolabe" },
@@ -213,20 +212,22 @@ function expectNotAProjectKey(schema: z.ZodType, inputs: readonly Record<string,
 const REQUEST_UUID = "3f9d1c52-8a4e-4b7a-9f0e-2d6c1b5a7e93";
 
 const ISSUE_UPDATE_DONE_RULE =
-  "status done requires a nonblank reason. An ordinary close posts it before closing; a fold records it on the event; an ended close sends it as the reason of Dispatch's close request.";
+  "status done requires a nonblank reason. An ordinary close posts it as a comment before closing; a fold records it on the event; an ended close sends it as the reason of Dispatch's close request.";
 const reasonOnlyWithDone = (status: string): string =>
   `reason goes only with status done: it is the note posted on the issue as it closes, and ${status} closes nothing. Drop reason, or set status done to close the issue.`;
 
 const COMMENT_OWNER_RULE =
-  "Use issue or a supported ref, unless reply_to alone names a comment. For a document not attached to an issue, use project and artifact.";
+  "Use issue or a supported ref, unless session names the direct-post session or reply_to alone names a comment. For a document not attached to an issue, use project and artifact.";
+const COMMENT_SESSION_RULE =
+  "Use session alone for a direct post. Omit issue, project, artifact, quote, ref, reply_to_ask, turn, under, after and responds_to.";
 const READ_COMMENT_RULE =
   "Use comment without issue, project, artifact, ref or message to read a conversation.";
 
 const GO_KEEPS_PATH = /^(?:[\w.~$&+,/:;=@!'()*[\]-]|%[0-9a-f]{2})*$/i;
 
-function servedAsSessionMove(path: string): boolean {
+function servedPath(path: string): string[] | undefined {
   const route = path.split("?", 1)[0] ?? "";
-  if (/%(?![0-9a-f]{2})/i.test(route)) return false;
+  if (/%(?![0-9a-f]{2})/i.test(route)) return undefined;
   const decoded = (text: string) =>
     text.replace(/%([0-9a-f]{2})/gi, (_, octet) => String.fromCharCode(Number.parseInt(octet, 16)));
   const kept = GO_KEEPS_PATH.test(route);
@@ -235,7 +236,15 @@ function servedAsSessionMove(path: string): boolean {
     if (segment === "..") segments.pop();
     else if (segment !== "" && segment !== ".") segments.push(kept ? decoded(segment) : segment);
   }
-  return segments.slice(0, 3).join("/") === "api/v2/session-moves";
+  return segments;
+}
+
+function servedAsSessionMove(path: string): boolean {
+  return servedPath(path)?.slice(0, 3).join("/") === "api/v2/session-moves";
+}
+
+function servedInternally(path: string): boolean {
+  return servedPath(path)?.slice(0, 2).join("/") === "api/internal";
 }
 
 describe("zodSchemaApi", () => {
@@ -680,7 +689,7 @@ describe("dispatchToolSpecs", () => {
     }
   });
 
-  test("dispatch_results requires one owner and a commit for project results or historical receipts", () => {
+  test("dispatch_results requires one owner and a commit for project results", () => {
     const schema = schemaFor("dispatch_results");
     const refusal = (args: Record<string, unknown>) =>
       schema.safeParse(args).error?.issues.map((issue) => issue.message);
@@ -693,51 +702,78 @@ describe("dispatchToolSpecs", () => {
 
     expect(schema.safeParse(project).success).toBe(true);
     expect(schema.safeParse({ project: "ACME", commit: project.commit }).success).toBe(true);
-    expect(schema.safeParse({ project: "ACME", commit: project.commit, reads: true }).success).toBe(
-      true
-    );
-    expect(
-      schema.safeParse({ project: "ACME", commit: project.commit, reads: true, json: true }).success
-    ).toBe(true);
     expect(schema.safeParse({ issue: "DSP-1", at: project.commit, brief: true }).success).toBe(
       true
     );
     expect(schema.safeParse({ issue: "DSP-1", json: true }).success).toBe(true);
     expect(schema.safeParse({ issue: "DSP-1", at: project.commit, json: true }).success).toBe(true);
-    for (const args of [{}, { ...project, issue: "DSP-1" }]) {
-      expect(refusal(args)).toHaveLength(1);
-    }
-    for (const args of [{ project: "ACME" }, { project: "ACME", reads: true }]) {
+    for (const args of [{}, { ...project, issue: "DSP-1" }, { project: "ACME" }]) {
       expect(refusal(args)).toHaveLength(1);
     }
     expect(
       refusal({ ...project, at: project.commit, brief: true, as_of: "2026-11-10T12:00:00Z" })
     ).toEqual([
-      "With project, the read takes commit, check, reads and json alone, and this call also carries at, brief, as_of.",
+      "With project, the read takes commit, check and json alone, and this call also carries at, brief, as_of.",
     ]);
     expect(refusal({ issue: "DSP-1", commit: project.commit, check: "p-1" })).toEqual([
       "With issue, the read takes at, brief, as_of and json alone, and this call also carries commit, check.",
     ]);
-    const readsWithCheck = refusal({ ...project, reads: true });
-    expect(readsWithCheck).toHaveLength(1);
-    expect(readsWithCheck?.[0]).toContain("--reads");
-    expect(readsWithCheck?.[0]).toContain("--check");
     expect(schema.safeParse({ issue: "DSP-1", commit: project.commit, json: true }).success).toBe(
       false
     );
     expect(schema.safeParse({ issue: "DSP-1", check: "p-1", json: true }).success).toBe(false);
-    expect(schema.safeParse({ issue: "DSP-1", reads: true, json: true }).success).toBe(false);
     const issueWithProjectFields = {
       issue: "DSP-1",
       commit: project.commit,
       check: "p-1",
-      reads: true,
     };
     const problems = refusal({ ...issueWithProjectFields, json: true });
     expect(problems).toEqual(refusal(issueWithProjectFields));
-    for (const field of ["at", "brief", "as_of", "json", "commit", "check", "reads"]) {
+    for (const field of ["at", "brief", "as_of", "json", "commit", "check"]) {
       expect(problems?.[0], field).toMatch(new RegExp(`\\b${field}\\b`, "u"));
     }
+  });
+
+  test("dispatch_comment takes session alone as its owner, with reply_to, a delivery mode and a mention", () => {
+    const schema = schemaFor("dispatch_comment");
+    const post = { session: "ses-b", body: "Is the dashboard still down?" };
+
+    expect(schema.safeParse(post).success).toBe(true);
+    expect(schema.safeParse({ ...post, delivery: "btw" }).success).toBe(true);
+    expect(schema.safeParse({ ...post, reply_to: "comment-1" }).success).toBe(true);
+    expect(schema.safeParse({ ...post, mentions: ["session:ses-c"] }).success).toBe(true);
+    expect(schema.safeParse({ ...post, mentions: ["role:architect"] }).success).toBe(true);
+    expect(schema.safeParse({ ...post, session: "" }).success).toBe(false);
+    expect(schema.safeParse({ ...post, delivery: "shout" }).success).toBe(false);
+    for (const beside of [
+      { issue: "DSP-1" },
+      { project: "CORE" },
+      { artifact: "spec" },
+      { quote: "the dashboard" },
+      { ref: "dispatch://DSP-1" },
+      { reply_to_ask: "ask-1" },
+      { turn: "agent" },
+      { under: "dispatch://DSP-1" },
+      { after: "dispatch://DSP-1" },
+      { responds_to: "dispatch://DSP-1/comment/6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c" },
+    ]) {
+      const refused = schema.safeParse({ ...post, ...beside });
+      expect(refused.success, JSON.stringify(beside)).toBe(false);
+      expect(
+        refused.error?.issues.map((issue) => issue.message),
+        JSON.stringify(beside)
+      ).toEqual([COMMENT_SESSION_RULE]);
+    }
+  });
+
+  test("dispatch_comment takes the delivery mode its mentions are sent in", () => {
+    const schema = schemaFor("dispatch_comment");
+    const comment = { issue: "DSP-1", body: "Over to you.", mentions: ["role:architect"] };
+
+    for (const delivery of ["btw", "aside", "steer"]) {
+      expect(schema.safeParse({ ...comment, delivery }).success, delivery).toBe(true);
+    }
+    expect(schema.safeParse({ ...comment, delivery: "shout" }).success).toBe(false);
   });
 
   test("dispatch_comment takes a bare reply_to as its owner", () => {
@@ -876,6 +912,48 @@ describe("dispatchToolSpecs", () => {
           )
             sent.push(other);
         }
+      }
+    }
+    expect(sent).toEqual([]);
+  });
+
+  test("dispatch_api reserves a session move with a PUT at the session's own internal address, and sends no other internal request", () => {
+    const schema = schemaFor("dispatch_api");
+    const path = "/api/internal/session-moves/01a2bc51-bd73-7543-b1ba-33a9a14a88c2";
+    const sends = (call: { path: string; method?: string; body?: string }) =>
+      schema.safeParse(call).success;
+    expect(sends({ path, method: "PUT", body: "{}" })).toBe(true);
+    for (const method of [undefined, "POST", "PATCH", "DELETE"]) {
+      expect(sends({ path, ...(method === undefined ? {} : { method }) }), method).toBe(false);
+    }
+    for (const other of [
+      "/api/internal",
+      "/api/internal/openapi",
+      "/api/internal/search-coverage",
+      "/api/internal/session-moves",
+      "/api/internal/session-moves/",
+      `${path}/`,
+      `${path}/assign`,
+      `${path}?actor=other`,
+      "/api/internal/session-moves/.",
+      "/api/internal/session-moves/..",
+      "/api/internal/session-moves/%2e%2e",
+      "/api/internal/session-moves/a%2F..%2F..%2Fopenapi",
+    ]) {
+      for (const method of [undefined, "POST", "PUT", "PATCH", "DELETE"]) {
+        expect(
+          sends({ path: other, ...(method === undefined ? {} : { method }) }),
+          `${method} ${other}`
+        ).toBe(false);
+      }
+    }
+    const printable = Array.from({ length: 94 }, (_, index) => String.fromCharCode(33 + index));
+    const sent: string[] = [];
+    for (let place = "/api".length; place <= path.length; place++) {
+      for (const character of printable) {
+        const other = path.slice(0, place) + character + path.slice(place);
+        if (!sends({ path: other, method: "PUT" }) || !servedInternally(other)) continue;
+        if (!/^\/api\/internal\/session-moves\/[\w-]+$/.test(other)) sent.push(other);
       }
     }
     expect(sent).toEqual([]);
@@ -1087,6 +1165,7 @@ describe("dispatchToolSpecs", () => {
     expect(refusal("dispatch_read", { issue: "DSP-1", message: "m" })).toBe(
       "Use message without issue, project, artifact, ref or comment to read a conversation."
     );
+    expect(refusal("dispatch_read", { issue: "DSP-1", comment: "c" })).toBe(READ_COMMENT_RULE);
     expect(refusal("dispatch_read", {})).toBe(
       "Use issue, project or ref. A project alone lists its documents. To select one, add artifact."
     );
@@ -1455,7 +1534,7 @@ describe("dispatchToolSpecs", () => {
     }
   });
 
-  test("dispatch_comment takes turn with an under that names an ask, and no mentions under a message", () => {
+  test("dispatch_comment takes turn with an under that names an ask, and no mentions or delivery under a message", () => {
     const comment = schemaFor("dispatch_comment");
     const id = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
     const body = { body: "Placed.", issue: "DSP-1" };
@@ -1471,14 +1550,17 @@ describe("dispatchToolSpecs", () => {
         "turn requires reply_to_ask or an under that names an ask"
       );
     }
-    const mentions = ["session:abc"];
-    expect(
-      comment.safeParse({ ...body, under: `dispatch://DSP-1/message/${id}`, mentions }).error
-        ?.message
-    ).toContain("a reply to a message takes no mentions");
-    expect(
-      comment.safeParse({ ...body, under: `dispatch://DSP-1/comment/${id}`, mentions }).success
-    ).toBe(true);
+    for (const sent of [{ mentions: ["session:abc"] }, { delivery: "btw" }]) {
+      expect(
+        comment.safeParse({ ...body, under: `dispatch://DSP-1/message/${id}`, ...sent }).error
+          ?.message,
+        JSON.stringify(sent)
+      ).toContain("a reply to a message takes no mentions");
+      expect(
+        comment.safeParse({ ...body, under: `dispatch://DSP-1/comment/${id}`, ...sent }).success,
+        JSON.stringify(sent)
+      ).toBe(true);
+    }
   });
 
   test("rejects a document edit op carrying an unknown key rather than stripping it", () => {

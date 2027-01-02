@@ -47,12 +47,13 @@ const OLDER_FORMS: ReadonlySet<string> = new Set([
   "POST /api/v1/artifacts/{id}/comments",
   "POST /api/v1/agents/{session}/artifacts",
   "PATCH /api/v1/artifacts/{id}",
+  "POST /api/v1/artifacts/{id}/edits",
+  "POST /api/v1/artifacts/{id}/approval-requests",
   "POST /api/v1/artifacts/{id}/plan-reviews",
   "POST /api/v1/artifacts/{id}/versions/{number}/reviews",
   "POST /api/v1/issues/{key}/artifacts",
   "POST /api/v1/projects/{key}/artifacts",
   "DELETE /api/v1/artifacts/{id}",
-  "POST /api/v1/artifacts/{id}/restores",
   "POST /api/v1/markdown/round-trip",
   "POST /api/v1/markdown/file-round-trip",
 ]);
@@ -73,6 +74,7 @@ const SUCCEEDED_ON_V2: Readonly<Record<string, string>> = {
   "POST /api/v1/agents/{session}/messages": "POST /api/v2/agents/{session}/messages",
   "PATCH /api/v1/messages/{id}": "PATCH /api/v2/messages/{id}",
   "DELETE /api/v1/messages/{id}": "DELETE /api/v2/messages/{id}",
+  "POST /api/v1/projects/{key}/results": "POST /api/v2/projects/{key}/spec-check-results",
 };
 
 // If this test fails because it is brittle, delete it.
@@ -139,12 +141,17 @@ test("a write of a document names one command under /api/v1 and /api/v2", () => 
     ["POST", "/api/v1/artifacts/doc-1/comments", "/api/v2/artifacts/doc-1/comments"],
     ["POST", "/api/v1/agents/ses-1/artifacts", "/api/v2/agents/ses-1/artifacts"],
     ["PATCH", "/api/v1/artifacts/doc-1", "/api/v2/artifacts/doc-1"],
+    ["POST", "/api/v1/artifacts/doc-1/edits", "/api/v2/artifacts/doc-1/edits"],
+    [
+      "POST",
+      "/api/v1/artifacts/doc-1/approval-requests",
+      "/api/v2/artifacts/doc-1/approval-requests",
+    ],
     ["POST", "/api/v1/artifacts/doc-1/plan-reviews", "/api/v2/artifacts/doc-1/plan-reviews"],
     ["POST", "/api/v1/artifacts/doc-1/versions/2/reviews", "/api/v2/artifacts/doc-1/reviews"],
     ["POST", "/api/v1/issues/CORE-1/artifacts", "/api/v2/issues/CORE-1/artifacts"],
     ["POST", "/api/v1/projects/CORE/artifacts", "/api/v2/projects/CORE/artifacts"],
     ["DELETE", "/api/v1/artifacts/doc-1", "/api/v2/artifacts/doc-1"],
-    ["POST", "/api/v1/artifacts/doc-1/restores", "/api/v2/artifacts/doc-1/restores"],
     ["POST", "/api/v1/markdown/round-trip", "/api/v2/markdown-round-trips"],
     ["POST", "/api/v1/markdown/file-round-trip", "/api/v2/markdown-file-round-trips"],
   ] as const) {
@@ -180,7 +187,7 @@ test.each(UNSENT_V1_PROJECT_WRITES)(
 
 test("a message write at its old address names the command that sends it at /api/v2", () => {
   for (const [method, path, commands] of [
-    ["POST", "/api/v1/issues/CORE-1/messages", ["message", "issue-update"]],
+    ["POST", "/api/v1/issues/CORE-1/messages", ["message"]],
     ["POST", "/api/v1/agents/session-1/messages", ["send-to-agent"]],
     ["PATCH", "/api/v1/messages/m-1", ["edit-message"]],
     ["DELETE", "/api/v1/messages/m-1", ["delete-message"]],
