@@ -4258,7 +4258,10 @@ in that form, with no leading dot.
 ## Health and logs
 
 `GET /healthz` answers `200 {"status":"ok"}` while the broker can reach Postgres, and
-`503 DATABASE_UNAVAILABLE` when it cannot. A broker that runs Cipher's proxy answers
+`503 DATABASE_UNAVAILABLE` when it cannot.
+It answers from one ping for a second, and each failing ping writes one `broker: ping Postgres failed` line at ERROR, naming `port=main`.
+The ping has connections of its own, so requests that hold the whole pool take no pod out of service.
+A broker that runs Cipher's proxy answers
 `503 NO_INTERMEDIATE` while its proxy holds no certificate it may sign with: before the first
 answer of the pool `BROKER_PROXY_CA_POOL` names, or once its intermediate has ended with no new
 one ([the proxy's chain](/legion/broker/concepts/#the-proxys-chain)), so a rolling update keeps
@@ -5475,21 +5478,34 @@ address answers on the pod alone), every five seconds with three failures before
 the `/livez` of `envoy-dispatch` and `envoy-listener`, which answer `204` reading nothing, this one
 reads the service's own heartbeat, which a decision that never ends stops.
 
-**More Postgres connections per pod than the pool's own, and two on a session-mode path.** The
-fan-out below listens on a connection of its own, and so does each process's copy of the set of
+**More Postgres connections per pod than the pool's own, and two on a session-mode path.**
+The pool holds the `pool_max_conns` that `BROKER_DATABASE_URL` names, and ten connections where it names none.
+The fan-out below listens on a connection of its own, and so does each process's copy of the set of
 group members (`PUT /v1/groups`), which follows every write on the channel `broker_group_members`.
 Each is held for as long as the process runs and outside whatever `pool_max_conns` sizes, since a
-`LISTEN` ends when a pooled connection is recycled. A third one opens when an operator ends a pod or an
-account, so that requests of the ended one cannot keep the end out by holding the whole pool.
-Count three extra connections per pod against
-the database's connection limit. A broker with
+`LISTEN` ends when a pooled connection is recycled.
+Six more open when they are first needed, so that requests that hold the whole pool cannot keep this work out:
+
+- one for an operator's end of a pod or an account;
+
+- one for the beat by which the broker's processes know that one of them serves;
+
+- one for the losses of access that Dispatch tells (`POST /v1/access-losses`);
+
+- one for the ended rights whose connections at the Envoy hub are to be cut;
+
+- two for short reads: what a sign-in at the Envoy hub reads of its token and its person, and the ping of `GET /healthz`.
+
+Count eight extra connections per pod against the database's connection limit.
+A broker with
 `BROKER_NATS_URLS` keeps more open: a pool for the sessions' mail paths and lists of projects
 (`BROKER_NATS_PATH_POOL_SIZE`, default 8), with `BROKER_NATS_HOLD_READ=true` one for the read
 of the writer hold (`BROKER_NATS_HOLD_POOL_SIZE`, default 2), and with `BROKER_NATS_SERVER_NAMES` one of
 3 for the ended pods and accounts and for the looks that cut connections. So count ten extra
 connections per pod for it, two more with the hold and three more with the cut, and more where you raise
-the settings. With `BROKER_NATS_LOGIN_DATABASE_URL` these pools stand in that database, and
-the count here is three again. Give the broker a session-mode path to Postgres:
+the settings.
+With `BROKER_NATS_LOGIN_DATABASE_URL` these pools stand in that database, and the count here is eight again.
+Give the broker a session-mode path to Postgres:
 a transaction pooler (pgbouncer in transaction mode, RDS Proxy) hands each transaction whichever
 backend is free and carries no long-lived `LISTEN`. A pod that cannot hold the two `LISTEN` connections still
 boots and still serves; each listener redials for as long as the pod runs. Every connection the broker
