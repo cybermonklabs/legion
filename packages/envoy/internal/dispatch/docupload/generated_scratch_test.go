@@ -417,7 +417,7 @@ func TestGeneratedLargeBlocks(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("%v %v %v", counts, tally, refusedByGoAlone)
+	t.Logf("%v %v", counts, tally)
 }
 
 func apart(was, is string) string {

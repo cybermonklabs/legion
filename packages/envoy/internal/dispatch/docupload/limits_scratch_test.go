@@ -1,4 +1,4 @@
-//go:build limits
+//go:build limits && editorengine
 
 package docupload_test
 
@@ -18,8 +18,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/doctext"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext/editorcode"
 	"github.com/sjawhar/envoy/internal/dispatch/docupload"
-	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
+	"github.com/sjawhar/envoy/internal/dispatch/editorengine"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -156,8 +157,21 @@ func measured(walls []time.Duration) string {
 	return fmt.Sprintf("p50 %8.2f  p95 %8.2f  max %8.2f ms", at(0.5), at(0.95), at(1))
 }
 
+type timedCaller struct {
+	*editorengine.Engine
+	calls, inside atomic.Int64
+}
+
+func (c *timedCaller) Call(ctx context.Context, request []byte) (string, error) {
+	started := time.Now()
+	answer, err := c.Engine.Call(ctx, request)
+	c.calls.Add(1)
+	c.inside.Add(int64(time.Since(started)))
+	return answer, err
+}
+
 func TestLimits(t *testing.T) {
-	engine, err := mdengine.New(mdengine.Config{})
+	engine, err := editorengine.New(editorengine.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,14 +182,8 @@ func TestLimits(t *testing.T) {
 	if err := engine.Warm(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	var calls, inside atomic.Int64
-	editor := &engineCodec{unchecked: true, ask: func(ctx context.Context, request []byte) ([]byte, error) {
-		started := time.Now()
-		answer, err := engine.Call(ctx, request)
-		calls.Add(1)
-		inside.Add(int64(time.Since(started)))
-		return []byte(answer), err
-	}}
+	timed := &timedCaller{Engine: engine}
+	editor := editorcode.New(timed, pmdoc.ServedSchema)
 	count, _ := strconv.Atoi(os.Getenv("LIMITS_COUNT"))
 	count = max(count, 20)
 	fmt.Printf("processors %d, uploads of each kind %d\n", runtime.GOMAXPROCS(0), count)
@@ -195,39 +203,53 @@ func TestLimits(t *testing.T) {
 			uploads[index] = stored.Markdown[:block.From] + w.changed(stored.Markdown[block.From:block.To]) + stored.Markdown[block.To:]
 		}
 		results := map[string][]string{}
-		for _, writers := range []int{1, 32} {
+		for _, load := range []struct {
+			name    string
+			writers int
+			paced   bool
+		}{{"1 writer", 1, false}, {"32 writers, one a second each", 32, true}, {"32 writers without a pause", 32, false}} {
 			for _, arm := range []struct {
 				name  string
 				codec doctext.Codec
 			}{{"go    ", doctext.Go()}, {"editor", editor}, {"go    ", doctext.Go()}, {"editor", editor}} {
 				runtime.GC()
-				calls.Store(0)
-				inside.Store(0)
-				walls, got, whys := make([]time.Duration, count*min(writers, 4)), make([]string, count), map[string]int{}
+				timed.calls.Store(0)
+				timed.inside.Store(0)
+				walls, got, whys := make([]time.Duration, count*min(load.writers, 4)), make([]string, count), map[string]int{}
 				var next atomic.Int64
 				var mu sync.Mutex
 				var running sync.WaitGroup
 				begun := time.Now()
-				for range writers {
-					running.Go(func() {
-						for {
-							at := int(next.Add(1)) - 1
-							if at >= len(walls) {
-								return
+				upload := func(at int, started time.Time) {
+					text, why := uploadOnce(t, arm.codec, stored, uploads[at%count])
+					walls[at] = time.Since(started)
+					mu.Lock()
+					defer mu.Unlock()
+					got[at%count] = text
+					whys[why]++
+				}
+				if load.paced {
+					second := time.Second / time.Duration(load.writers)
+					for at := range walls {
+						started := begun.Add(time.Duration(w.Int64N(int64(second) * int64(len(walls)))))
+						running.Go(func() {
+							time.Sleep(time.Until(started))
+							upload(at, started)
+						})
+					}
+				} else {
+					for range load.writers {
+						running.Go(func() {
+							for at := int(next.Add(1)) - 1; at < len(walls); at = int(next.Add(1)) - 1 {
+								upload(at, time.Now())
 							}
-							started := time.Now()
-							text, why := uploadOnce(t, arm.codec, stored, uploads[at%count])
-							walls[at] = time.Since(started)
-							mu.Lock()
-							got[at%count] = text
-							whys[why]++
-							mu.Unlock()
-						}
-					})
+						})
+					}
 				}
 				running.Wait()
 				rate := float64(len(walls)) / time.Since(begun).Seconds()
-				fmt.Printf("%-34s writers %2d  %s  %s  %7.1f uploads/s  %d calls of %.2f ms  %v\n", document.name, writers, arm.name, measured(walls), rate, calls.Load(), float64(inside.Load())/1e6/float64(max(calls.Load(), 1)), whys)
+				calls := timed.calls.Load()
+				fmt.Printf("%-34s %-30s %s  %s  %7.1f uploads/s  %d calls of %.2f ms  %v\n", document.name, load.name, arm.name, measured(walls), rate, calls, float64(timed.inside.Load())/1e6/float64(max(calls, 1)), whys)
 				results[arm.name] = got
 			}
 		}
