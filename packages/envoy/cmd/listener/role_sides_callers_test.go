@@ -385,6 +385,20 @@ func TestAHolderOnTheNewPathIsNamedByItsSessionList(t *testing.T) {
 	requireHolders := func(where string, at *sidesRig, want map[string]string) {
 		t.Helper()
 		for role, holder := range want {
+			sent := at.publish(t, another, sidesOther, role, where+role)
+			var delivered listenerwire.PublishResponse
+			if err := json.Unmarshal(sent.Body.Bytes(), &delivered); err != nil || sent.Code != http.StatusOK || delivered.Holder != holder {
+				t.Errorf("%s, a send to %s is answered %d %s (%v), want its holder %q", where, role, sent.Code, sent.Body, err, holder)
+			}
+			claimed, named := at.claimRole(t, another, "/v1/roles/set", map[string]any{"session_id": sidesOther, "role": role, "soft": true}), ""
+			for _, session := range []string{shown, hidden} {
+				if strings.Contains(claimed.Body.String(), session) {
+					named += session
+				}
+			}
+			if claimed.Code != http.StatusConflict || named != holder {
+				t.Errorf("%s, a soft claim of %s is answered %d %s, want a conflict that names its holder %q", where, role, claimed.Code, claimed.Body, holder)
+			}
 			for who, token := range map[string]string{"the session of the first role": itself, "another session": another} {
 				answer := at.call(t, http.MethodGet, token, "/v1/roles/"+role, "")
 				var held listenerwire.RoleHolder
@@ -396,21 +410,20 @@ func TestAHolderOnTheNewPathIsNamedByItsSessionList(t *testing.T) {
 					t.Errorf("%s, %s hears %d %s of %s (%v), want its holder %s", where, who, answer.Code, answer.Body, role, err, holder)
 				}
 			}
-			sent := at.publish(t, another, sidesOther, role, where+role)
-			var delivered listenerwire.PublishResponse
-			if err := json.Unmarshal(sent.Body.Bytes(), &delivered); err != nil || sent.Code != http.StatusOK || delivered.Holder != holder {
-				t.Errorf("%s, a send to %s is answered %d %s (%v), want its holder %q", where, role, sent.Code, sent.Body, err, holder)
-			}
-			claimed := at.claimRole(t, another, "/v1/roles/set", map[string]any{"session_id": sidesOther, "role": role, "soft": true})
-			if named := holder != "" && strings.Contains(claimed.Body.String(), holder); claimed.Code != http.StatusConflict || named != (holder != "") || strings.Contains(claimed.Body.String(), hidden) && holder != hidden {
-				t.Errorf("%s, a soft claim of %s is answered %d %s, want a conflict that names its holder %q", where, role, claimed.Code, claimed.Body, holder)
-			}
 		}
 	}
 	requireHolders("with no private project", rig, map[string]string{sidesRole: shown, sidesFree: hidden})
 	requireHolders("at an edge listener that serves one of the projects", edge, map[string]string{sidesRole: shown, sidesFree: ""})
 	rig.makePrivate(t, "PRIV")
 	requireHolders("with a private project that neither token names", rig, map[string]string{sidesRole: shown, sidesFree: ""})
+
+	elsewhere := rig.edgeBeside(t, "PRIV")
+	for _, at := range []*sidesRig{rig, edge} {
+		at.deps.sessions.StopWatch()
+	}
+	elsewhere.register(t, shown, "epoch-1", "PRIV")
+	requireHolders("at an edge listener that has not heard of the holder's registration for another project", edge, map[string]string{sidesRole: ""})
+	requireHolders("at a listener that has not heard of the holder's registration for the private project", rig, map[string]string{sidesRole: ""})
 }
 
 func TestACallForASessionThatIsHiddenFromTheCallerAnswersAsTodayAndReachesNobody(t *testing.T) {

@@ -5643,7 +5643,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where the listener remembers that a session came back, it reads the record again first: the session can have moved once more through another listener, and a hand-off would then bring the message twice.
   The send route, the endpoint `sends_resolve`, which Dispatch asks before a send, and the shared consumer all ask this one reader.
   So do the answers that can name the holder of a role of the role service, where the listener has no registration of that holder: the lookup of the role, and the answers to a send and to a claim.
-  There an entry that cannot be read counts as one of unknown projects, so a caller from whom a project can be hidden hears that nobody holds the role.
+  Each first reads the registration from its bucket, since the listener's own copy can be behind a session that came back through another listener, and a read that fails shows the holder to nobody.
+  Where the entry cannot be read, the listener goes by its own record of the session, and where that does not show the holder to the caller, no answer names it.
   The routes that look a session up or list sessions (`/v1/registry/{session_id}`, `/v1/sessions`) do not ask it, and know a session that began on the native path as little as one that does not exist.
   So a Dispatch that still asks those routes (`DISPATCH_SESSION_DELIVERY=listener`) takes such a session for gone.
   A message to such a session is stored on the session's own subject and never handed to its Legion daemon: fan-out delivers what is stored, and a hand-off would bring the message a second time.
