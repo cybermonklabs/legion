@@ -160,7 +160,7 @@ judge_questions() {
     rule(.asked | type == "number"; .asked > 0; "nobody read the questions of the agent in Dispatch"; "the agent asked nobody in Dispatch"),
     (("session/set_mode", (if .program == "codex" then "/plan" else empty end)) as $by |
       (.modes[$by] // {}) as $answer |
-      ($answer.error // {} | if $by == "/plan" then .code == -32600 and .data.reason == "plan_mode" else .code == -32601 end) as $refused |
+      ($answer.error // {} | (.code == -32600 and .data.reason == "plan_mode") or ($by != "/plan" and .code == -32601)) as $refused |
       rule($refused or $answer.result != null; $refused;
         if $answer.error then "the answer to \($by) is no refusal of the plan mode: \($answer.error | tojson)" else "nobody tried the plan mode with \($by)" end;
         "the launcher lets \($by) turn the plan mode on"))'
@@ -430,6 +430,9 @@ records_questions() {
   expect 1 'the launcher lets /plan turn the plan mode on' "$codex"' | .modes["/plan"] = {result: {stopReason: "end_turn"}, error: null}'
   expect 2 'UNKNOWN the answer to /plan is no refusal of the plan mode: {"code":-32600,"data":{"reason":"not_writer"}}' \
     "$codex"' | .modes["/plan"] = {error: {code: -32600, data: {reason: "not_writer"}}}'
+  expect 0 '' '.modes["session/set_mode"].error = {code: -32600, data: {reason: "plan_mode"}}'
+  expect 2 'UNKNOWN the answer to session/set_mode is no refusal of the plan mode: {"code":-32600,"data":{"reason":"not_writer"}}' \
+    '.modes["session/set_mode"].error = {code: -32600, data: {reason: "not_writer"}}'
   expect 2 'UNKNOWN nobody tried the plan mode with session/set_mode' '.modes = {}'
   expect 1 'the launcher lets session/set_mode turn the plan mode on' '.modes["session/set_mode"] = {result: {}, error: null}'
   expect 2 'UNKNOWN the answer to session/set_mode is no refusal of the plan mode: {"message":"the agent hung up"}' \
