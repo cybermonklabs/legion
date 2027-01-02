@@ -484,7 +484,6 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"frontDoorToolsImage", args.FrontDoorToolsImage},
 		{"mergeWindowImage", args.MergeWindowImage},
 		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount},
-		{"mergeBotMainFailureDocument", args.MergeBotMainFailureDocument},
 		{"natsAudience", args.NatsAudience},
 		{"roleDelivery", args.RoleDelivery},
 		{"signInClientId", args.SignInClientId},

@@ -92,7 +92,7 @@ func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *s
 		} else {
 			boot.MergeBotMainFailureDocument = document.String()
 		}
-	} else {
+	} else if boot.MergeBotBuildTester != nil || boot.MergeBotNewStagingTester == mergebot.TesterBuild {
 		for _, mode := range boot.MergeBotModes {
 			if mode == mergebot.ModeLand {
 				problems.add(mainFailureDocument, "required", errors.New(mainFailureDocument+" is required when a repository is in land mode"))
