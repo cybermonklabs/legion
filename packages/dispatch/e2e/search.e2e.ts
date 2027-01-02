@@ -723,11 +723,14 @@ test("a search answered 503 SEARCH_TIMEOUT is sent once and says Search failed. 
     holdingRetry = true;
     await retry.click();
     await expect.poll(() => keystrokeSearches).toBe(2);
-    await expect(dialog.getByText("Searching…")).toBeVisible();
-    await expect(failed).toHaveCount(0);
-    retryHeld.resolve();
+    await expect(retry).toHaveAccessibleName("Retrying…");
+    await expect(retry).toHaveAttribute("aria-disabled", "true");
+    await expect(retry).toBeFocused();
     await expect(failed).toContainText("Search failed.");
+    retryHeld.resolve();
+    await expect(retry).toHaveAccessibleName("Retry");
     await expect(retry).toBeEnabled();
+    await expect(failed).toContainText("Search failed.");
     expect(keystrokeSearches, "requests of the search once Retry's had failed").toBe(2);
     await expect.poll(() => pauseSearches).toBeGreaterThan(0);
   } finally {

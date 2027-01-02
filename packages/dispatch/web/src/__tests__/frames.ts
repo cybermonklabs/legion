@@ -21,11 +21,6 @@ export async function afterFrameAndTasks(): Promise<void> {
   await act(frameAndTasks);
 }
 
-/**
- * Holds every frame, and the timeout that stands in for one, until the returned function runs them.
- * `setTimeout` is replaced without a spy: Testing Library takes a mocked one for fake timers, and
- * then refuses each user event and `waitFor`.
- */
 export function holdFrames(): () => Promise<void> {
   const ownTimeout = window.setTimeout;
   const realTimeout = ownTimeout.bind(window);

@@ -4,6 +4,7 @@ import type { ReactNode, RefCallback } from "react";
 
 import type { Actor } from "../../api/types";
 import { heldPress } from "../../components/held-press";
+import { focusGoesTo } from "../../components/press-focus";
 import { quoteAccentBorder, quoteBodyText } from "../../theme/classes";
 import { dangerText, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { endedWithoutVerdict, SendInterruptedError } from "../writes/keyed-write";
@@ -36,6 +37,7 @@ interface OfferPress {
 export function DraftOffer({
   body,
   drop,
+  landing,
   lead,
   left,
   note,
@@ -44,14 +46,18 @@ export function DraftOffer({
 }: {
   readonly body: string;
   readonly drop: OfferPress;
+  readonly landing?: string;
   readonly lead: ReactNode;
   readonly left?: RefCallback<HTMLElement>;
   readonly note?: string;
   readonly replacement?: string;
   readonly take?: OfferPress;
 }): ReactNode {
+  const free = landing !== undefined;
+  const pressed = ({ press }: OfferPress) =>
+    free ? press : heldPress(false, () => press()).onClick;
   return (
-    <div className="space-y-2" ref={left}>
+    <div className="space-y-2" ref={left} {...(free ? focusGoesTo(landing) : {})}>
       <div className={`space-y-1 text-sm ${textMutedOnSurfaceMuted}`} role="status">
         <p>{lead}</p>
         <blockquote
@@ -75,13 +81,13 @@ export function DraftOffer({
       <div className="flex flex-wrap gap-3">
         {take === undefined ? null : (
           <div className="flex items-center any-pointer-coarse:min-h-11">
-            <Button onClick={heldPress(false, () => take.press()).onClick} variant="link" wrap>
+            <Button onClick={pressed(take)} variant="link" wrap>
               {take.label}
             </Button>
           </div>
         )}
         <div className="flex items-center any-pointer-coarse:min-h-11">
-          <Button onClick={heldPress(false, () => drop.press()).onClick} variant="link-danger" wrap>
+          <Button data-acts-at-once="" onClick={pressed(drop)} variant="link-danger" wrap>
             {drop.label}
           </Button>
         </div>
@@ -91,9 +97,11 @@ export function DraftOffer({
 }
 
 export function KeptReplyOffer({
+  landing,
   lead,
   mutationKey,
 }: {
+  readonly landing?: string;
   readonly lead: ReactNode;
   readonly mutationKey: MutationKey;
 }): ReactNode {
@@ -116,6 +124,7 @@ export function KeptReplyOffer({
             else unsent.write(name, undefined);
           },
         }}
+        landing={landing}
         lead={lead}
         note={
           refused?.refusal instanceof SendInterruptedError
@@ -133,16 +142,19 @@ export function KeptReplyOffer({
 export function KeptReplyToDeleted({
   actor,
   agentNames = "live",
+  landing,
   mutationKey,
   parentKind,
 }: {
   readonly actor: Actor;
   readonly agentNames?: AgentNames;
+  readonly landing?: string;
   readonly mutationKey: MutationKey;
   readonly parentKind: ReplyTarget["parentKind"];
 }): ReactNode {
   return (
     <KeptReplyOffer
+      landing={landing}
       lead={<GoneReply actor={actor} agentNames={agentNames} deleted parentKind={parentKind} />}
       mutationKey={mutationKey}
     />

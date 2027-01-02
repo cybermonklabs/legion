@@ -60,7 +60,7 @@ import { jump, onFakeClock, tick } from "../../__tests__/fake-clock";
 import { spyOnTimingMarks } from "../../__tests__/first-screen-timing";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { heldNotDisabled } from "../../__tests__/held-press";
+import { expectWords, focusedName, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
 import { lateEndings } from "../../__tests__/late-endings";
 import {
@@ -83,6 +83,7 @@ import {
 import { dispatchNow, noteDispatchTime } from "../../api/dispatch-clock";
 import { useEventFeed } from "../../api/event-feed";
 import { liveSocketFor } from "../../api/live-socket";
+import type { Result } from "../../api/paths";
 import { MIN_REFETCH_INTERVAL_MS } from "../../api/query-refresh";
 import type { Agent, Message, UserAgentState, UserAgentStates } from "../../api/types";
 import * as browserTimings from "../../lib/browser-timings";
@@ -1190,6 +1191,45 @@ describe("Stop", () => {
       disarm();
       fixup();
     }
+  });
+
+  test("Send again of one turn alone says that it sends again, another turn's that a switch holds keeps its words, and a refusal gives the pressed one its words back", async () => {
+    const user = userEvent.setup();
+    const { createAgentMessage, held } = holdSends();
+    openStopView({
+      messages: [
+        withdrawnRead("m1", "Queued for the session"),
+        withdrawnRead("m2", "Queued after it"),
+      ],
+      replay: [settingsFrame(1), commandsFrame(2, SWITCHES)],
+    });
+    const again = async (body: string) => {
+      const turn = (await screen.findByText(body)).closest<HTMLElement>(
+        '[data-testid="agent-message-user"]'
+      );
+      if (turn === null) throw new Error(`no turn holds "${body}"`);
+      return within(turn).getByRole("button", { name: "Send again" });
+    };
+    const pressed = await again("Queued for the session");
+    const other = await again("Queued after it");
+    await pressHeld(user, pressed, {
+      busy: { words: "Sending again…" },
+      name: "Send again",
+      sent: () => createAgentMessage.mock.calls.length,
+    });
+    expect(other).not.toHaveAttribute("aria-disabled");
+    expectWords(other, { words: "Send again" });
+
+    await pickIn(user, () => picker("Model"), "anthropic/model-b");
+    await waitFor(() => expect(other).toHaveAttribute("aria-disabled", "true"));
+    expectWords(other, { words: "Send again" });
+    expectWords(pressed, { words: "Sending again…" });
+
+    await act(async () =>
+      held[0]?.reject(new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused it" }))
+    );
+    await screen.findByTestId("agent-send-error");
+    expectWords(pressed, { words: "Send again" });
   });
 
   test("15: nothing to stop is shown", async () => {
@@ -6119,11 +6159,196 @@ test.each(GAP_ROW_SHAPES)(
     if (earlier === undefined) {
       expect(line).toHaveTextContent("This session cannot send earlier turns.");
     } else {
-      expect(within(line).getByRole("button", { name: "Load missing turns" })).toBeTruthy();
+      expect(within(line).getByRole("button", { name: "Loading missing turns…" })).toBeTruthy();
     }
     expect(line.nextElementSibling).toBe(holder);
   }
 );
+
+type HistoryPage = Result<"/api/v1/agents/{session_id}/stream/history", "get">;
+
+const historyPage = (frames: AgentStreamFrame[], earlier?: string): HistoryPage => ({
+  ...(earlier === undefined ? {} : { earlier }),
+  frames,
+  kind: "history",
+  session_id: SESSION,
+  v: 1,
+});
+
+function threadWithEarlierTurns(): Mock<typeof api.getAgentStreamHistory> {
+  const read = spyOn(api, "getAgentStreamHistory");
+  spies.push(read, { mockRestore: emulateChromiumFocusFixup() });
+  renderLiveView({
+    agentState: {},
+    inMain: true,
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    responding: true,
+  });
+  const socket = sockets.latest();
+  act(() =>
+    socket.receive({
+      type: "agent",
+      sub: agentSubscription(socket),
+      event: "replay",
+      data: {
+        earlier: "before the third",
+        frames: [userFrame(3, GAP_AT, "The third turn.")],
+        session_id: SESSION,
+        v: 1,
+      },
+    })
+  );
+  return read;
+}
+
+const transcriptFocus = () =>
+  focusedName(screen.getByRole("region", { name: "Transcript" }), "the transcript");
+
+test("Load earlier turns stays while its read is out, sends one read for two presses, and gives the focus to the transcript once no earlier turn is left", async () => {
+  const user = userEvent.setup();
+  const read = threadWithEarlierTurns();
+  const button = await screen.findByRole("button", { name: "Load earlier turns" });
+  for (const [text, earlier] of [
+    ["The second turn.", "before the second"],
+    ["The first turn.", undefined],
+  ] as const) {
+    const page = Promise.withResolvers<HistoryPage>();
+    read.mockClear();
+    read.mockReturnValue(page.promise);
+    await pressHeld(user, button, {
+      name: "Load earlier turns",
+      sent: () => read.mock.calls.length,
+    });
+    expect(button).toHaveTextContent("Loading earlier turns…");
+
+    const at = GAP_AT - (earlier === undefined ? 2_000 : 1_000);
+    await act(async () =>
+      page.resolve(historyPage([userFrame(earlier === undefined ? 1 : 2, at, text)], earlier))
+    );
+    await screen.findByText(text);
+    await afterFrameAndTasks();
+    if (earlier === undefined) break;
+    expect(button).toHaveTextContent("Load earlier turns");
+    expect(button).not.toHaveAttribute("aria-disabled");
+    expect(focusedName(button, "Load earlier turns")).toBe("Load earlier turns");
+  }
+  expect(button).not.toBeInTheDocument();
+  expect(transcriptFocus()).toBe("the transcript");
+});
+
+test("a replay that takes Load earlier turns away with no press of it moves no focus", async () => {
+  threadWithEarlierTurns();
+  const button = await screen.findByRole("button", { name: "Load earlier turns" });
+  act(() => button.focus());
+  answer(sockets.latest(), [userFrame(3, GAP_AT, "The third turn.")]);
+  await afterFrameAndTasks();
+  expect(button).not.toBeInTheDocument();
+  expect(transcriptFocus()).toBe("BODY");
+});
+
+test("the button of a gap is held while the gap's read is out, sends one read for two presses, and gives the focus to the transcript once the turns are in", async () => {
+  const user = userEvent.setup();
+  const first = Promise.withResolvers<never>();
+  const read = spyOn(api, "getAgentStreamHistory").mockReturnValue(first.promise);
+  spies.push(read, { mockRestore: emulateChromiumFocusFixup() });
+  const before = assistantFrame(1, GAP_AT - 2_000, BEFORE_GAP);
+  renderLiveView({
+    agentState: {},
+    inMain: true,
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [before],
+  });
+  await screen.findByText(BEFORE_GAP);
+  await replayAfterDrop([userFrame(3, GAP_AT, AFTER_GAP)], GAP_CURSOR);
+  const button = await screen.findByRole<HTMLButtonElement>("button", {
+    name: "Loading missing turns…",
+  });
+  expect(heldNotDisabled(button, "Loading missing turns…")).toBe(true);
+  act(() => button.focus());
+  await act(async () => first.reject(new ApiError(503, { error: "Dispatch is starting" })));
+  await waitFor(() => expect(button).toHaveTextContent("Retry missing turns"));
+  expect(focusedName(button, "Retry missing turns")).toBe("Retry missing turns");
+
+  const page = Promise.withResolvers<HistoryPage>();
+  read.mockClear();
+  read.mockReturnValue(page.promise);
+  await pressHeld(user, button, {
+    name: "Retry missing turns",
+    sent: () => read.mock.calls.length,
+  });
+  expect(button).toHaveTextContent("Loading missing turns…");
+  await act(async () =>
+    page.resolve(historyPage([before, userFrame(2, GAP_AT - 1_000, "The missing turn.")]))
+  );
+  await screen.findByText("The missing turn.");
+  await afterFrameAndTasks();
+  expect(screen.queryByTestId("agent-history-gap")).not.toBeInTheDocument();
+  expect(transcriptFocus()).toBe("the transcript");
+});
+
+test("a conversation that Dispatch refuses while earlier turns load ends the busy words, and leaves the focus on their button, which waits", async () => {
+  const read = threadWithEarlierTurns();
+  const page = Promise.withResolvers<never>();
+  read.mockImplementation((_session, _before, signal) => {
+    signal?.addEventListener("abort", () => page.reject(signal.reason));
+    return page.promise;
+  });
+  const button = await screen.findByRole("button", { name: "Load earlier turns" });
+  await pressHeld(userEvent.setup(), button, {
+    name: "Load earlier turns",
+    sent: () => read.mock.calls.length,
+  });
+  expect(button).toHaveTextContent("Loading earlier turns…");
+
+  const socket = sockets.latest();
+  await act(async () =>
+    socket.receive(errorFrame(agentSubscription(socket), "STREAM_UNAVAILABLE", "the relay is down"))
+  );
+  await afterFrameAndTasks();
+  expect(screen.getByTestId("agent-stream-unavailable")).toBeInTheDocument();
+  expect(screen.queryByText("Loading earlier turns…")).toBeNull();
+  const waiting = screen.getByRole("button", { name: "Load earlier turns" });
+  expect(waiting).toHaveAttribute("aria-disabled", "true");
+  expect(waiting).toHaveAttribute("tabindex", "-1");
+  expect(waiting).toHaveFocus();
+});
+
+test("Load earlier turns is held, not disabled, while a gap reads by itself, and sends once that read is over", async () => {
+  const user = userEvent.setup();
+  const read = threadWithEarlierTurns();
+  await screen.findByRole("button", { name: "Load earlier turns" });
+  const gap = Promise.withResolvers<HistoryPage>();
+  read.mockReturnValue(gap.promise);
+  await replayAfterDrop([userFrame(5, GAP_AT + 2_000, AFTER_GAP)], GAP_CURSOR);
+  await screen.findByRole("button", { name: "Loading missing turns…" });
+  const button = screen.getByRole<HTMLButtonElement>("button", { name: "Load earlier turns" });
+  expect(heldNotDisabled(button, "Load earlier turns")).toBe(true);
+  act(() => button.focus());
+  await user.keyboard("{Enter}");
+  expect(read).toHaveBeenCalledTimes(1);
+
+  await act(async () =>
+    gap.resolve(
+      historyPage(
+        [
+          userFrame(3, GAP_AT, "The third turn."),
+          userFrame(4, GAP_AT + 1_000, "The missing turn."),
+        ],
+        "before the third"
+      )
+    )
+  );
+  await screen.findByText("The missing turn.");
+  await afterFrameAndTasks();
+  expect(focusedName(button, "Load earlier turns")).toBe("Load earlier turns");
+  expect(button).not.toHaveAttribute("aria-disabled");
+  read.mockClear();
+  read.mockReturnValue(new Promise<never>(() => undefined));
+  await user.keyboard("{Enter}");
+  expect(read.mock.calls.map((call) => call[1])).toEqual(["before the third"]);
+});
 
 const LATE_CALL = "call_late";
 const LIVE_OUTPUT = "Process exited with code 1";

@@ -4805,9 +4805,10 @@ test.each(HISTORY_PARTS)(
       const answer = Promise.withResolvers<unknown[]>();
       read.mockReturnValue(answer.promise);
       const reads = read.mock.calls.length;
-      await user.click(retry());
-      await waitFor(() => expect(retry().getAttribute("aria-disabled")).toBe("true"));
-      await user.click(retry());
+      const pressed = retry();
+      await user.click(pressed);
+      await waitFor(() => expect(pressed.getAttribute("aria-disabled")).toBe("true"));
+      await user.click(pressed);
       expect(read.mock.calls.length).toBe(reads + 1);
       expect(history.getByText(words)).toBeDefined();
       await act(async () => answer.resolve(part.own()));

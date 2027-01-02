@@ -57,6 +57,7 @@ export function GrantsSection(): ReactNode {
         queryClient.invalidateQueries({ queryKey: credentialGrantsQuery().queryKey })
       }
       query={grants}
+      queryKey={credentialGrantsQuery().queryKey}
       request={(grant) => revokeCredentialGrantRequest(grant.grant_id)}
       revoke={(grant, bounds) => api.revokeCredentialGrant(grant.grant_id, bounds)}
       rowKey={(grant) => grant.grant_id}

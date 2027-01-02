@@ -639,7 +639,7 @@ function ThreadTurns({
               error={stale.error}
               message="Could not refresh this thread. Showing what was last loaded."
               onRetry={stale.retry}
-              retryName="Retry loading this thread"
+              retryWhat="this thread"
               retrying={stale.retrying}
             />
           </ReadNote>

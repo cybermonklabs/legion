@@ -28,6 +28,7 @@ export interface SubagentTranscriptView {
   readonly read: SubagentRead;
   readonly replaced: number;
   readonly retry: () => void;
+  readonly retrying: boolean;
 }
 
 interface HeldRows {
@@ -244,8 +245,10 @@ export function useSubagentTranscript(
         ? {
             disabled: earlierLoad === "loading",
             error: earlierLoad === "error",
+            held: earlierLoad === "loading",
             kind: "page",
             load: loadEarlier,
+            loading: earlierLoad === "loading",
           }
         : undefined,
     [earlier, earlierLoad, loadEarlier]
@@ -262,5 +265,6 @@ export function useSubagentTranscript(
     read,
     replaced: held.replaced,
     retry,
+    retrying: read === "loading" && attempt > 0,
   };
 }

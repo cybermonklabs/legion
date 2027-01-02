@@ -10,8 +10,9 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { focusedName, pressHeld } from "../../__tests__/held-press";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { NO_SESSION_SENDS } from "../conversation/useSessionSends";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AgentThread } from "./AgentThread";
@@ -206,6 +207,53 @@ test("a picture whose read failed is read again when the person asks", async () 
     read.mockRestore();
   }
 });
+
+test.each([
+  { ending: "shows", refused: false },
+  { ending: "cannot be shown", refused: true },
+])(
+  "Try again of a picture keeps the focus while it reads, sends one read for two presses, can be pressed again after another failure, and leaves the focus in the thread once the picture $ending",
+  async ({ refused }) => {
+    const user = userEvent.setup();
+    const failing = Promise.withResolvers<never>();
+    const ending = Promise.withResolvers<never>();
+    const read = spyOn(api, "getAgentStreamHistory")
+      .mockRejectedValueOnce(new Error("no answer"))
+      .mockReturnValueOnce(failing.promise)
+      .mockReturnValueOnce(ending.promise);
+    try {
+      render(
+        <main>
+          <Harness messages={thread([userImages([shownPng])])} />
+        </main>
+      );
+      const message = screen.getByTestId("agent-message-user");
+      const again = await within(message).findByRole("button", { name: "Try again" });
+      const name = "Try again";
+      await pressHeld(user, again, { name, sent: () => read.mock.calls.length - 1 });
+      expect(within(message).getByText("Could not load the image.")).toBeTruthy();
+
+      await act(async () => failing.reject(new Error("no answer")));
+      await afterFrameAndTasks();
+      expect(again).not.toHaveAttribute("aria-disabled");
+      expect(focusedName(again, name)).toBe(name);
+
+      await pressHeld(user, again, { name, sent: () => read.mock.calls.length - 2 });
+      await act(async () => {
+        if (refused) ending.reject(new ApiError(409, { code: "AGENT_HISTORY_NO_ANSWER" }));
+        else ending.resolve(piece(PNG));
+      });
+      if (refused) await within(message).findByText("This image cannot be shown.");
+      else await within(message).findByRole("img", { name: /^PNG from the conversation/u });
+      await afterFrameAndTasks();
+      expect(again).not.toBeInTheDocument();
+      expect(screen.getByTestId("agent-thread")).toHaveFocus();
+      expect(read).toHaveBeenCalledTimes(3);
+    } finally {
+      read.mockRestore();
+    }
+  }
+);
 
 test("a picture whose bytes arrive but do not decode says so in words", async () => {
   const read = servePieces();

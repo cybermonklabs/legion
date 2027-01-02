@@ -6,11 +6,12 @@ import { MemoryRouter } from "react-router-dom";
 import { disarm } from "../../__tests__/armed-press";
 import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { pressHeld, tabComesBackTo } from "../../__tests__/held-press";
+import { focusedName, pressHeld, tabComesBackTo } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { lateEndings } from "../../__tests__/late-endings";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { DecisionResponse, RecordResponse } from "../../api/types";
 import { pressIsArmedOwn } from "../../components/focus-place";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -285,6 +286,85 @@ test.each([
     deny.mockRestore();
   }
 });
+
+test.each([
+  ["Approve", "answered", 403],
+  ["Approve", "saved before", 404],
+  ["Deny", "saved before", 403],
+] as const)(
+  "%s, %s, leaves the focus on Look up when Dispatch answers the reads after it with %i",
+  async (name, end, status) => {
+    const user = userEvent.setup();
+    const refused = new ApiError(status, { error: "not yours" });
+    const read = Promise.withResolvers<never>();
+    const savedBefore = new ApiError(409, { code: "KEY_COMMITTED", error: "already made" });
+    const decision = Promise.withResolvers<DecisionResponse>();
+    const lookup = spyOn(api, "lookupMachineCredential")
+      .mockResolvedValueOnce(machineRecord())
+      .mockReturnValue(read.promise);
+    const logins = spyOn(api, "getMachineLogins").mockResolvedValueOnce([
+      {
+        approved_by: "ada@example.com",
+        credential_id: "cred-devbox",
+        dispatch_scopes: null,
+        expired: false,
+        expires_at: "2026-10-10T12:00:00Z",
+        host: "devbox.example.com",
+        issued_at: "2026-10-03T12:00:00Z",
+        person: null,
+        reason: "",
+        service: null,
+        subject: null,
+      },
+    ]);
+    const approve = spyOn(api, "approveCredentialRecord").mockReturnValue(decision.promise);
+    const denial = Promise.withResolvers<never>();
+    const deny = spyOn(api, "denyCredentialRecord").mockReturnValue(denial.promise);
+    const stopFixup = emulateChromiumFocusFixup();
+    const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(
+        <MemoryRouter initialEntries={["/credentials/machine"]}>
+          <QueryClientProvider client={queryClient}>
+            <main>
+              <MachineLoginPage />
+            </main>
+          </QueryClientProvider>
+        </MemoryRouter>
+      );
+      await screen.findByRole("button", { name: "Revoke" });
+      logins.mockReturnValue(read.promise);
+      await user.click(screen.getByLabelText("Code shown on the machine"));
+      await user.paste("abcd1234");
+      await user.click(screen.getByRole("button", { name: "Look up" }));
+      const pressed = await screen.findByRole("button", { name });
+      await afterFrameAndTasks();
+      act(() => pressed.focus());
+      await user.keyboard("{Enter}");
+      await afterFrameAndTasks();
+      await afterFrameAndTasks();
+      await act(async () => {
+        if (name === "Deny") denial.reject(savedBefore);
+        else if (end === "saved before") decision.reject(savedBefore);
+        else decision.resolve({ credential_id: "cred-9", state: "approved" });
+      });
+      await waitFor(() => expect(pressed).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      await afterFrameAndTasks();
+      await act(async () => read.reject(refused));
+      await screen.findByText("Couldn't load machine logins.");
+      if (end === "saved before") await screen.findByText("not yours");
+      await afterFrameAndTasks();
+      const landing = screen.getByRole("button", { name: "Look up" });
+      expect(focusedName(landing, "Look up")).toBe("Look up");
+    } finally {
+      cleanup();
+      queryClient.clear();
+      stopFixup();
+      for (const stub of [lookup, logins, approve, deny]) stub.mockRestore();
+    }
+  }
+);
 
 test.each(["Approve", "Deny"])("%s hands the focus on once its decision lands", async (name) => {
   const user = userEvent.setup();

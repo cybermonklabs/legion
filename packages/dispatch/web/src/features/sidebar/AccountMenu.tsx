@@ -11,6 +11,7 @@ import {
   useState,
 } from "react";
 import { Link } from "react-router-dom";
+import { useFocusLossOwner } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
@@ -102,9 +103,15 @@ export function AccountMenu({
   refusal: string | undefined;
 }) {
   const identity = useId();
+  const area = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const [account, setAccount] = useState(CLOSED);
   const handOn = useFocusHandOff(() => trigger.current);
+  const takeLostFocus = useCallback(() => {
+    trigger.current?.focus({ preventScroll: true });
+    return trigger.current !== null && document.activeElement === trigger.current;
+  }, []);
+  useFocusLossOwner(area, takeLostFocus);
   const closeFrom = useCallback(
     (kind: AccountState["kind"]) => setAccount((now) => (now.kind === kind ? CLOSED : now)),
     []
@@ -129,7 +136,7 @@ export function AccountMenu({
   }
 
   return (
-    <div>
+    <div ref={area}>
       <div
         className={`flex flex-wrap items-center justify-between gap-y-2 ${compact ? "" : "pr-8"}`}
       >
@@ -201,7 +208,7 @@ export function AccountMenu({
         <div className="text-sm text-danger" role="alert">
           {refusal}{" "}
           <Button {...heldPress(pending, onSignOut)} pending={pending} ref={handOn} variant="plain">
-            Retry
+            {pending ? "Signing out…" : "Retry"}
           </Button>
         </div>
       ) : null}
