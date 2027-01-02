@@ -24,7 +24,7 @@ language plpgsql security definer set search_path = pg_catalog, public, pg_temp 
 declare
   removed integer;
 begin
-  perform pg_advisory_xact_lock(1464816196, hashtext(old.artifact_id::text));
+  perform 1;
   select d.words_no into removed from document_search d where d.artifact_id = old.artifact_id and d.words_version = old.number;
   if found then
     delete from document_words w using unnest(artifact_version_search(old.search)) u where w.word = u.lexeme collate "C" and w.no = removed;

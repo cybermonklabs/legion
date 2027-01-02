@@ -203,7 +203,7 @@ func (p *documentWordsPace) wait(ctx context.Context) (time.Duration, error) {
 		p.owed = min(max(p.owed+max(written-p.last, 0)-fillLogIn(now.Sub(p.at)), 0), fillLogIn(documentWordsFillMostOwed))
 	}
 	p.last, p.at = written, now
-	if p.owed == 0 {
+	if p.owed >= 0 {
 		p.restsSince = time.Time{}
 		return 0, nil
 	}

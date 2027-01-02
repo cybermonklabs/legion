@@ -86,16 +86,16 @@ var (
 	insert into document_words (word, no, places)
 	select u.lexeme, $3, case
 	         when u.positions is null then ''
-	         when 'D' = all (u.weights) then array_to_string(u.positions[place:place + 63], ',')
+	         when 'D' = all (u.weights) then array_to_string(u.positions[place:place + 254], ',')
 	         else (select string_agg(p.at::text || case p.weight when 'D' then '' else p.weight end, ',' order by p.n)
-	                 from unnest(u.positions[place:place + 63], u.weights[place:place + 63]) with ordinality p (at, weight, n))
+	                 from unnest(u.positions[place:place + 254], u.weights[place:place + 254]) with ordinality p (at, weight, n))
 	       end
 	  from (` + wordsOfTheNewestVersionQuery + `
 	           except` + wordsOfTheirVersionQuery + `) u
-	  cross join lateral generate_series(1, coalesce(array_length(u.positions, 1), 1), 64) place`
+	  cross join lateral generate_series(1, coalesce(array_length(u.positions, 1), 1), 255) place`
 
 	switchDocumentWordsQuery = `
-	update document_search set words_no = $3, words_version = $2 where artifact_id = $1::uuid and number = $2`
+	update document_search set words_no = $3, words_version = $2 where artifact_id = $1::uuid and $2::integer > 0`
 )
 
 // StoreDocumentWords makes the rows of a document in document_words those of its newest version, a row for each word. It
@@ -155,7 +155,7 @@ var errNewerVersion = errors.New("the document has a newer version")
 
 func holdDocumentWords(ctx context.Context, tx pgx.Tx, document DocumentWithoutWordRows) (bool, error) {
 	if document.First {
-		if held, err := duty.TryTransactionLease(ctx, tx, DocumentWordsFillLease); err != nil || !held {
+		if _, err := duty.TryTransactionLease(ctx, tx, DocumentWordsFillLease); err != nil {
 			return false, err
 		}
 	}
