@@ -583,6 +583,45 @@ func TestStagingRedRunVerdictGoesAheadOfTheReadinessWait(t *testing.T) {
 	}
 }
 
+type unreadWindowInput struct{ landingStore }
+
+func (unreadWindowInput) StagingWindowInput(context.Context, string) (string, error) {
+	return "", errors.New("injected window input read failure")
+}
+
+// A red run whose cause lets its group land, where the bot can neither record that cause nor read
+// the window's input for readiness, does not end at that step, as it names no member that is not
+// ready: the next step tries again. The control: with the input read, the run ends not ready for
+// member #1, which failed a required check.
+func TestStagingRedRunThatLandsTriesAgainWhereNeitherItsCauseNorItsReadinessIsRead(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+	r.step(t)
+	r.g.jobs[100] = redStagingJobs()
+	r.b.Store = failingRunCauses{r.b.Store}
+	r.g.failures[100] = landsRedFailures(t)
+	observedCheck(&r.readiness.Snapshot.PullRequests[0], mergebot.CIOKCheck).Conclusion = "FAILURE"
+	r.evaluate(t, r.b)
+	stagings := r.b.Stagings
+	r.b.Stagings = unreadWindowInput{stagings.(landingStore)}
+	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+	if st := r.first(t); st.Verdict != "" {
+		t.Fatalf("with its cause not recorded and the window's input not read, the red run is %q with departures %v, want no end at this step: %+v; logs %s",
+			st.Verdict, recoveryLeft(t, r), st, r.logs.String())
+	}
+	r.b.Stagings = stagings
+	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+	left := map[int]string{}
+	for _, l := range recoveryLeft(t, r) {
+		left[l.Number] = l.Reason
+	}
+	if st := r.first(t); st.Verdict != mergebot.StagingNotReady || !maps.Equal(left, map[int]string{1: mergebot.LeftNotReady}) {
+		t.Fatalf("control: with the input read, the red run is %q with departures %v, want %q with #1 not ready: %+v; logs %s",
+			st.Verdict, left, mergebot.StagingNotReady, st, r.logs.String())
+	}
+}
+
 type failedTargetReads struct {
 	mergebot.StagingReads
 	reads atomic.Int32
