@@ -2,6 +2,8 @@
 
 `packages/legion-cli` ships Legion's native Go commands to the hosts that run agents.
 `.github/legion-cli.json` lists the commands; each command's Go code lives in its own module, such as `packages/envoy`.
+The release builds each command in its module with `GOWORK=off`, so the module's own `go.mod` and `go.sum` decide what it links.
+`//bazel/go:check_go_work_sum` holds each used module's `go.mod` to the versions that `go work sync` writes, so that build links the versions the workspace's tests link.
 This package holds the launcher that the Envoy plugins carry and the guide; the release steps, including the carry that adds the launcher at pack time, are subcommands of `legion-cli-release` in `tools/legion-cli-release`.
 [README.md](README.md) says what each switch of the list does and how to publish the packages.
 

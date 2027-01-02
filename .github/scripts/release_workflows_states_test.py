@@ -178,10 +178,13 @@ class ReleaseWorkflowCliStatesTest(ReleaseWorkflowTestCase):
                 self.assertEqual(len(attested), int(publishes), attested)
 
     def test_cli_rollout_switches(self):
-        for name, plugins in (("empty", None), ("assets", []), ("carry", ENVOY_PLUGINS)):
+        for name, plugins, npm in (("empty", None, None), ("assets", [], None), ("carry", ENVOY_PLUGINS, None),
+                                   ("carry-no-npm", ENVOY_PLUGINS, [])):
             with self.subTest(name=name):
                 world = self.world(name)
                 world.cli = plugins
+                if npm is not None:
+                    world.cli_platform_npm = npm
                 run = WorkflowRun(name, world, skipped=CLI_CARRIER_FAMILIES)
                 plan = json.loads(run.results["plan_and_reserve"]["outputs"]["plan"])
                 self.assertEqual(plan["legion_cli"]["state"], "skipped" if plugins is None else "reserved")
@@ -216,8 +219,10 @@ class ReleaseWorkflowCliStatesTest(ReleaseWorkflowTestCase):
                     for _, package, *_ in run.ledger("npm"):
                         if package.rsplit("/", 1)[-1] in ENVOY_PLUGINS:
                             self.assertGreater(next(i for i, row in enumerate(rows) if row[:2] == ("npm", package)), released)
-                    self.assertCountEqual([row[1] for row in rows[:released] if row[0] == "npm" and row[1].startswith("@sjawhar/legion-cli-")],
-                                          built_packages(run.artifacts["legion-cli-assets"]))
+                    expected = built_packages(run.artifacts["legion-cli-assets"]) if npm is None else []
+                    for window in (rows[:released], rows):
+                        self.assertCountEqual([row[1] for row in window if row[0] == "npm" and row[1].startswith("@sjawhar/legion-cli-")],
+                                              expected)
 
     def test_cli_carry_uses_only_a_resolved_public_release_on_skip(self):
         for name, options, resolved, carried in (

@@ -204,7 +204,7 @@ func (a *application) buildTarget(ctx context.Context, opts buildOptions, work s
 	if _, err := fmt.Fprintf(a.stdout, "Building %s (%s)\n", platform, nameList); err != nil {
 		return err
 	}
-	env := []string{"CGO_ENABLED=0", "GOOS=" + platform.OS, "GOARCH=" + platform.Arch}
+	env := []string{"CGO_ENABLED=0", "GOOS=" + platform.OS, "GOARCH=" + platform.Arch, "GOWORK=off"}
 	modules := make(map[string][]string)
 	for _, p := range programs {
 		bin := filepath.Join(pkg, "bin", p.name)

@@ -20,7 +20,7 @@ func TestNotesRequiresEveryListedBinaryInEveryArchive(t *testing.T) {
 	for _, platform := range platforms {
 		archive := "legion-cli-" + platform + ".tar.gz"
 		cases = append(cases, notesCase{"missing binary", platform, archive + " ships alpha", 1},
-			notesCase{"extra binary", platform, archive + " ships alpha beta envoy-send", 1},
+			notesCase{"extra binary", platform, archive + " ships alpha beta gamma", 1},
 			notesCase{"missing archive", platform, "holds 3 of the 4 archives", 1})
 	}
 	for _, tc := range cases {
@@ -41,7 +41,7 @@ func TestNotesRequiresEveryListedBinaryInEveryArchive(t *testing.T) {
 					delete(files, "legion-cli/bin/beta")
 				}
 				if tc.name == "extra binary" && platform == tc.platform {
-					files["legion-cli/bin/envoy-send"] = tarMember{"envoy-send", 0o755}
+					files["legion-cli/bin/gamma"] = tarMember{"gamma", 0o755}
 				}
 				fixtureTar(t, filepath.Join(dir, "legion-cli-"+platform+".tar.gz"), files)
 			}

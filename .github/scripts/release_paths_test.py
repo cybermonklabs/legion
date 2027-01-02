@@ -307,12 +307,44 @@ import os, pathlib, shutil, sys
 arguments = sys.argv[1:]
 with open(os.environ["RELEASE_PATHS_CALLS"], "a") as log:
     print("go", *arguments, file=log)
+def read(path):
+    try:
+        return path.read_text()
+    except FileNotFoundError:
+        return ""
+def read_module(directory):
+    directory = pathlib.Path(directory).resolve()
+    read(directory / "go.mod")
+    read(directory / "go.sum")
+    setting = os.environ.get("GOWORK", "")
+    if setting == "off":
+        return
+    work = pathlib.Path(setting) if setting else next(
+        (parent / "go.work" for parent in (directory, *directory.parents) if (parent / "go.work").is_file()), None)
+    if work is None:
+        return
+    block, uses = False, []
+    for line in read(work).splitlines():
+        words = line.split("//")[0].split()
+        if words[:2] == ["use", "("]:
+            block = True
+        elif block and words == [")"]:
+            block = False
+        elif block and words:
+            uses.append(words[0])
+        elif words[:1] == ["use"] and len(words) == 2:
+            uses.append(words[1])
+    read(work.with_name("go.work.sum"))
+    for use in uses:
+        read(work.parent / use / "go.mod")
+        read(work.parent / use / "go.sum")
 if arguments == ["env", "GOROOT"]:
     print(os.environ["RELEASE_PATHS_GOROOT"])
 elif arguments == ["env", "GOVERSION", "GOHOSTOS", "GOHOSTARCH"]:
     print("go1.0", "linux", "amd64", sep="\\n")
 elif arguments[:1] == ["-C"] and arguments[2:6] == ["build", "-trimpath", "-buildvcs=false", "-o"] \\
         and arguments[7:] == ["./legion-cli-release/cmd/legion-cli-release"]:
+    read_module(arguments[1])
     shutil.copyfile(os.environ["RELEASE_PATHS_TOOL"], arguments[6])
     pathlib.Path(arguments[6]).chmod(0o755)
 elif arguments[:1] == ["-C"] and arguments[2:4] == ["build", "-o"] and arguments[5:] == ["github.com/google/go-licenses/v2"]:
@@ -322,6 +354,7 @@ elif arguments[:1] == ["-C"] and arguments[2:4] == ["build", "-o"] and arguments
     pathlib.Path(arguments[4]).write_text("#!/bin/sh\\nexit 0\\n")
     pathlib.Path(arguments[4]).chmod(0o755)
 elif arguments[:4] == ["build", "-trimpath", "-buildvcs=false", "-ldflags"] and len(arguments) == 8 and arguments[5] == "-o":
+    read_module(".")
     if not list(pathlib.Path(arguments[7]).glob("*.go")):
         sys.exit(f"stand-in go: no Go file in {arguments[7]}")
     version = arguments[4].split("=", 1)[1]

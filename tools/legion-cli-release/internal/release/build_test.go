@@ -40,7 +40,7 @@ func fixtureBuilder(t *testing.T, repo string) fakeRunner {
 		if command == "bun" {
 			return real.Run(t.Context(), dir, nil, command, args...)
 		}
-		if len(env) != 3 {
+		if len(env) != 4 || env[3] != "GOWORK=off" {
 			t.Fatalf("%s: environment %q", command, env)
 		}
 		target := strings.TrimPrefix(env[1], "GOOS=") + "/" + strings.TrimPrefix(env[2], "GOARCH=")
