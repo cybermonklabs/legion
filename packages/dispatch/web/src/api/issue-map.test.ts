@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import type { IssueMapResponse } from "@legion/contracts";
+import type { IssueMapResponse } from "@legion/contracts/dispatch-api-internal";
 import { focusManager, onlineManager, QueryClient, QueryObserver } from "@tanstack/react-query";
 
 import { onFakeClock, settle, tick } from "../__tests__/fake-clock";
@@ -43,7 +43,7 @@ test("the map read asks the issue's map route once", async () => {
   const client = createApiClient(stub.fetch);
 
   expect(await client.getIssueMap("CORE-1")).toEqual(EMPTY_MAP);
-  expect(stub.paths).toEqual(["/api/v1/issues/CORE-1/map"]);
+  expect(stub.paths).toEqual(["/api/internal/issues/CORE-1/map"]);
 });
 
 test("a walk past its bound carries the bound and is not asked again", async () => {
@@ -52,11 +52,15 @@ test("a walk past its bound carries the bound and is not asked again", async () 
       Response.json(
         {
           code: "MAP_TOO_LARGE",
+          detail: "the issue tree holds more than 10000 issues",
           error: "the issue tree holds more than 10000 issues",
           found: 10_001,
           limit: 10_000,
+          status: 422,
+          title: "Unprocessable Entity",
+          type: "https://cybermonklabs.github.io/legion/dispatch/reference/problems/#map_too_large",
         },
-        { status: 422 }
+        { headers: { "Content-Type": "application/problem+json" }, status: 422 }
       ),
   ]);
   const client = createApiClient(stub.fetch);

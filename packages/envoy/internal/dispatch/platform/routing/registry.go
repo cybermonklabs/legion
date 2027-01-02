@@ -145,13 +145,13 @@ func Alias(r huma.Registry, t, proxy reflect.Type, name string) {
 //     server never leaves the field nil, and nullable:"true" that a field is null at times though it
 //     is left out when it is nil. Huma refuses that tag on a pointer to an object, which says the
 //     same by ornull:"true".
+//   - The members of a struct that is embedded by a pointer are not required, since encoding/json
+//     leaves them out where it is nil.
 //   - A pointer to a number has no format but the one that its format tag gives, since oasdiff
 //     counts a new format in a request as a break.
 //   - An enum that can be null lists null, since a value has to be one that its enum lists.
 //   - A field with a closedset tag lists the values of its set, in version 1 only with the tag's
 //     option v1, and takes no null where the field is required.
-//   - The members of a struct that is embedded by its pointer are written only where the pointer is
-//     set, so an answer does not require them. Huma requires them as the object's own.
 //   - Bytes have the format base64, or the one of their format tag, where Huma states a
 //     contentEncoding.
 //   - A type that states its schema in place (JSONSchemaBytes and InlineJSONSchema, which the route
@@ -173,14 +173,11 @@ func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 		}
 		followFields(schema, built, version)
 		schema.AdditionalProperties = nil
-		if requests[of] {
+		switch {
+		case requests[of]:
 			schema.Required = taggedRequired(built)
-		} else {
-			behind := behindPointers(built)
-			schema.Required = slices.DeleteFunc(schema.Required, func(member string) bool { return behind[member] })
-			if version == 2 {
-				schema.AdditionalProperties = false
-			}
+		case version == 2:
+			schema.AdditionalProperties = false
 		}
 		schema.Required = slices.DeleteFunc(schema.Required, func(member string) bool {
 			return sets.LeftOutAtACut[SchemaMember{Owner: of, Name: member}]
@@ -192,19 +189,6 @@ func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 			InPlace(r, schema)
 		}
 	}
-}
-
-func behindPointers(t reflect.Type) map[string]bool {
-	behind := map[string]bool{}
-	for _, field := range reflect.VisibleFields(t) {
-		for depth := 1; depth < len(field.Index); depth++ {
-			if t.FieldByIndex(field.Index[:depth]).Type.Kind() == reflect.Pointer {
-				name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-				behind[cmp.Or(name, field.Name)] = true
-			}
-		}
-	}
-	return behind
 }
 
 // IsUnnamed reports whether the component name is that of a struct with no name of its own, which is
@@ -260,6 +244,9 @@ func followFields(schema *huma.Schema, t reflect.Type, version int) {
 		if name == "" && !field.Anonymous {
 			name = field.Name
 		}
+		if embeddedByPointer(t, field) {
+			schema.Required = slices.DeleteFunc(schema.Required, func(required string) bool { return required == name })
+		}
 		member := schema.Properties[name]
 		if member == nil {
 			continue
@@ -295,6 +282,15 @@ func followFields(schema *huma.Schema, t reflect.Type, version int) {
 		listNull(member)
 		schema.Properties[name] = member
 	}
+}
+
+func embeddedByPointer(t reflect.Type, field reflect.StructField) bool {
+	for _, index := range field.Index[:len(field.Index)-1] {
+		if t = t.Field(index).Type; t.Kind() == reflect.Pointer {
+			return true
+		}
+	}
+	return false
 }
 
 // listClosedSets gives each member with a closedset tag of a component of r the values of its set, for

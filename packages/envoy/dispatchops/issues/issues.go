@@ -132,8 +132,14 @@ var Change = routing.Declare(Operations, routing.Operation[ChangeInput, ChangeAn
 	},
 	Policy: routing.Policy{
 		Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2, Sight: routing.SightPath,
-		OwnerRules: []ownerrule.Rule{ownerrule.JudgesChecks},
-		Resource:   "issues", Kind: routing.KindItem, Key: "{key}",
+		OwnerRules: []ownerrule.Rule{
+			ownerrule.AttributesPullRequests, ownerrule.DerivesIssueEvents, ownerrule.FiltersIssueKeys,
+			ownerrule.FindsMovedRankOrders, ownerrule.JudgesChecks, ownerrule.JudgesSpecForm,
+			ownerrule.PlacesIssueRanks, ownerrule.RecordsIssueWrites, ownerrule.RefreshesLinkedPullRequests,
+			ownerrule.RepairsIssueTree, ownerrule.StatesDerivedGraph, ownerrule.StoresPullRequestHeads,
+			ownerrule.WalksIssueTree, ownerrule.WritesTextReferences,
+		},
+		Resource: "issues", Kind: routing.KindItem, Key: "{key}",
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		Refusals: apicode.DocumentRefusals(append(apicode.SelectedPlanRefusals(FieldRefusals(
 			apicode.IssueMissingRefusal,
@@ -142,6 +148,7 @@ var Change = routing.Declare(Operations, routing.Operation[ChangeInput, ChangeAn
 			apicode.Refusal{Condition: apicode.DependencyTreesPastBound, Code: apicode.DependencyCycle},
 			apicode.Refusal{Condition: apicode.DependencyGraphMoved, Code: apicode.WriteConflict},
 			apicode.IssueClosedRefusal,
+			apicode.Refusal{Condition: apicode.TransactionPastBound, Code: apicode.TransactionTimeout},
 			apicode.Refusal{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},
 			apicode.Refusal{Condition: apicode.IssueChecksUnread, Code: apicode.IssueChecksUnreadable},
 			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged},

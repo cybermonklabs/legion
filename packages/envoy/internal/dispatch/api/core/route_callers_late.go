@@ -233,7 +233,7 @@ func (s *Server) AdmitIssueCloser(ctx context.Context, caller model.Actor, key s
 	if err != nil {
 		return AdmittedIssueClose{}, err
 	}
-	if !issueCloserAdmits(person, writer, LegionProjectOf(key), input.Reason) {
+	if !issueCloserAdmits(person, writer, LegionProjectOf(key)) {
 		return AdmittedIssueClose{}, refusal()
 	}
 	admission := AdmittedIssueClose{Writer: writer}

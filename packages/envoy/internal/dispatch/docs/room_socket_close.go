@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"errors"
 	"math"
 	"time"
 
@@ -15,6 +16,18 @@ func (c storeHoldClose) Unwrap() error { return c.cause }
 
 func (storeHoldClose) CloseCode() (int, string) {
 	return contracts.DocumentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason
+}
+
+var errServerStops = errors.New("the server stops")
+
+func (a *schemaAdmissions) closeForStop(room string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for admission := range a.sockets {
+		if admission.key.room == room {
+			admission.closeForStore(errServerStops)
+		}
+	}
 }
 
 func (a *schemaAdmission) closeForStore(cause error) {

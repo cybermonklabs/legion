@@ -2,7 +2,7 @@ import { afterEach, beforeAll, expect, test } from "bun:test";
 import { act } from "@testing-library/react";
 
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import "../writes/kinds";
+import "../../writes.generated";
 import { keptLinesEntry } from "./kept-lines";
 import { KEY, READER } from "./tree-fixtures";
 import { resetTreeLineStores } from "./tree-line-store";

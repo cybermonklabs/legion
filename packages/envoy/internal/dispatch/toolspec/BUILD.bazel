@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # keep
 filegroup(
@@ -22,4 +22,14 @@ go_library(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
     ],
+)
+
+go_test(
+    name = "toolspec_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["command_statements_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":toolspec"],
+    deps = ["//packages/envoy/internal/dispatch/statements"],
 )

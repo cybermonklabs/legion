@@ -6,6 +6,7 @@
 package check
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"os"
@@ -296,6 +297,10 @@ func servedLabel(t *testing.T, served map[string]*servedBy) (string, string) {
 
 // Each rule's expression aggregates away the scrape's target labels: no result of it carries pod
 // or instance, as far as targetLabelsKept can show from the expression's syntax.
+//
+// A stack adds project_id, cluster and namespace to each selector, and absent copies them into its
+// result. So where a rule waits, a bare absent beside or would start the wait again at each change
+// from one side to the other.
 func TestEveryRuleAggregatesAwayTargetLabels(t *testing.T) {
 	t.Parallel()
 	_, rules := freshRender(t)
@@ -303,6 +308,9 @@ func TestEveryRuleAggregatesAwayTargetLabels(t *testing.T) {
 	for _, r := range rules {
 		if kept := targetLabelsKept(r.expr); kept != nil {
 			problems = append(problems, fmt.Sprintf("%s: this test cannot show that no result of %s carries %s: aggregate them away with sum, min, max, avg, count or group by labels that name neither", r.source.Name, kept, strings.Join(targetLabels, " or ")))
+		}
+		if bare := bareAbsentBesideOr(r.expr); bare != nil && r.source.For != "0s" {
+			problems = append(problems, fmt.Sprintf("%s: on a stack %s carries the labels that the stack's selectors add, and the other side of its or does not: put it into max, or its %s start again at each change of side", r.source.Name, bare, r.source.For))
 		}
 	}
 	if len(problems) > 0 {
@@ -608,6 +616,29 @@ func targetLabelsKept(e parser.Expr) parser.Expr {
 		return targetLabelsKept(n.RHS)
 	}
 	return e
+}
+
+func bareAbsentBesideOr(e parser.Expr) parser.Expr {
+	var found parser.Expr
+	parser.Inspect(e, func(n parser.Node, _ []parser.Node) error {
+		if b, ok := n.(*parser.BinaryExpr); ok && b.Op == parser.LOR && found == nil {
+			found = cmp.Or(bareAbsent(b.LHS), bareAbsent(b.RHS))
+		}
+		return nil
+	})
+	return found
+}
+
+func bareAbsent(e parser.Expr) parser.Expr {
+	switch n := unparen(e).(type) {
+	case *parser.Call:
+		if n.Func.Name == "absent" || n.Func.Name == "absent_over_time" {
+			return n
+		}
+	case *parser.BinaryExpr:
+		return cmp.Or(bareAbsent(n.LHS), bareAbsent(n.RHS))
+	}
+	return nil
 }
 
 func isTargetLabel(name string) bool { return slices.Contains(targetLabels, name) }

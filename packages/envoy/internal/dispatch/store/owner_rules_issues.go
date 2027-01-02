@@ -2,27 +2,26 @@ package store
 
 import "github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 
-// OwnerWalksIssueTree preserves full-path cycle, depth, status and inheritance checks through hidden issues.
-const OwnerWalksIssueTree ownerrule.Rule = "check the whole issue tree"
+// OwnerWalksIssueTree is ownerrule.WalksIssueTree.
+const OwnerWalksIssueTree = ownerrule.WalksIssueTree
 
-// OwnerRecordsIssueWrites preserves complete event ancestry and changed edges without returning hidden identities.
-const OwnerRecordsIssueWrites ownerrule.Rule = "record an issue write in full"
+// OwnerRecordsIssueWrites is ownerrule.RecordsIssueWrites.
+const OwnerRecordsIssueWrites = ownerrule.RecordsIssueWrites
 
-// OwnerDerivesIssueEvents appends required bookkeeping on hidden parents and descendants of an authorized write.
-const OwnerDerivesIssueEvents ownerrule.Rule = "append the issue events a write derives"
+// OwnerDerivesIssueEvents is ownerrule.DerivesIssueEvents.
+const OwnerDerivesIssueEvents = ownerrule.DerivesIssueEvents
 
-// OwnerRepairsIssueTree restores closed ancestors and their documents and asks when a visible child reopens.
-const OwnerRepairsIssueTree ownerrule.Rule = "reopen the closed issues above a child"
+// OwnerRepairsIssueTree is ownerrule.RepairsIssueTree.
+const OwnerRepairsIssueTree = ownerrule.RepairsIssueTree
 
-// OwnerJudgesSpecForm applies approved definitions across hidden spec ancestors without disclosing them, and tells a
-// write that gives a check a CI job whether the check holds a result, whoever may see it.
-const OwnerJudgesSpecForm ownerrule.Rule = "judge a document's form by the whole spec and every recorded result"
+// OwnerJudgesSpecForm is ownerrule.JudgesSpecForm.
+const OwnerJudgesSpecForm = ownerrule.JudgesSpecForm
 
-// OwnerFiltersIssueKeys distinguishes hidden keys from nonexistent keys without returning hidden content.
-const OwnerFiltersIssueKeys ownerrule.Rule = "withhold the issue keys a caller cannot see"
+// OwnerFiltersIssueKeys is ownerrule.FiltersIssueKeys.
+const OwnerFiltersIssueKeys = ownerrule.FiltersIssueKeys
 
-// OwnerPlacesIssueRanks preserves global implicit adjacency and tied-rank rewrites; named targets remain caller-authorized.
-const OwnerPlacesIssueRanks ownerrule.Rule = "place issue ranks in the global order"
+// OwnerPlacesIssueRanks is ownerrule.PlacesIssueRanks.
+const OwnerPlacesIssueRanks = ownerrule.PlacesIssueRanks
 
 // OwnerComputesAdmittedDeliveryRank preserves the existing decision for one admitted listed project and its existing ranking inputs.
 const OwnerComputesAdmittedDeliveryRank ownerrule.Rule = "compute an admitted project's delivery rank"
@@ -32,9 +31,8 @@ const OwnerComputesAdmittedDeliveryRank ownerrule.Rule = "compute an admitted pr
 // project's issue.
 const OwnerReadsProjectRankOrder ownerrule.Rule = "read an admitted project's committed delivery-rank order"
 
-// OwnerPublishesRankOrders gives each project whose delivery-rank order a write moves its new order, a project that the
-// writer does not see too. The order goes into that project's own event, and the writer's answer names no such project.
-const OwnerPublishesRankOrders ownerrule.Rule = "publish the delivery-rank orders that a write moves"
+// OwnerFindsMovedRankOrders is ownerrule.FindsMovedRankOrders.
+const OwnerFindsMovedRankOrders = ownerrule.FindsMovedRankOrders
 
 // OwnerReadsIssueInheritance permits scalar inheritance from hidden ancestors of a visible issue without disclosing their identities.
 const OwnerReadsIssueInheritance ownerrule.Rule = "read inherited values of a visible issue"

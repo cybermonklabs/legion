@@ -6,6 +6,7 @@ import { act, type RenderResult, render, screen, waitFor, within } from "@testin
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { answerProjectDocuments } from "../../__tests__/document-rows";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -233,8 +234,7 @@ async function openDetails(): Promise<OpenPlace> {
 async function openDocument(): Promise<OpenPlace> {
   const client = pageClient();
   const reads = [
-    spyOn(api, "getProjectArtifact").mockResolvedValue(DOCUMENT),
-    spyOn(api, "getArtifactWithVersions").mockResolvedValue(DOCUMENT),
+    ...answerProjectDocuments(DOCUMENT),
     spyOn(api, "getArtifactText").mockResolvedValue({
       markdown: "# Design notes",
       token: "sha256:design-notes",

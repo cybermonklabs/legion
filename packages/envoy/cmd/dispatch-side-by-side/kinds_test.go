@@ -132,11 +132,14 @@ func TestARefusalTheRunHoldsNoRequestForIsNamedAsAGap(t *testing.T) {
 	t.Parallel()
 	write := sidebyside.Mount{Method: "PATCH", Pattern: "/api/v2/comments/{id}", Driven: true, Refusals: []sidebyside.Refusal{
 		{Status: 409, Code: "ISSUE_CLOSED"}, {Status: 400, Code: "LABELS_INPUT"}, {Status: 409, Code: "KEY_IN_FLIGHT"}, {Status: 403, Code: "SIGN_IN_REQUIRED"},
+		{Status: 400, Code: "INVALID_LIMIT"}, {Status: 400, Code: "INVALID_QUERY"}, {Status: 400, Code: "NUL_CHARACTER"}, {Status: 400, Code: "INVALID_UTF8"},
 	}}
 	run := &runLog{Changed: map[string]bool{},
 		Requests: []sidebyside.Request{{Mount: write.Name(), Kind: sidebyside.KindRefusal, Detail: sidebyside.StateClosedIssue, Caller: "cookie"},
-			{Mount: write.Name(), Kind: sidebyside.KindCaller, Caller: "service-only"}},
-		Answered: []baseAnswer{answeredBy(jsonAnswer(200, `{}`)), answeredBy(jsonAnswer(403, `{"code":"OAUTH_SCOPE_REQUIRED"}`))}}
+			{Mount: write.Name(), Kind: sidebyside.KindCaller, Caller: "service-only"}, {Mount: write.Name(), Kind: sidebyside.KindWrongValue, Caller: "cookie"},
+			{Mount: write.Name(), Kind: sidebyside.KindPathForm, Caller: "cookie"}},
+		Answered: []baseAnswer{answeredBy(jsonAnswer(200, `{}`)), answeredBy(jsonAnswer(403, `{"code":"OAUTH_SCOPE_REQUIRED"}`)),
+			answeredBy(jsonAnswer(204, ``)), answeredBy(jsonAnswer(404, `{"code":"COMMENT_NOT_FOUND"}`))}}
 	got := newReport([]sidebyside.Mount{write}, nil, run, scope{})
 	why := map[string]unrefused{}
 	for _, missing := range got.Unrefused {
@@ -146,6 +149,10 @@ func TestARefusalTheRunHoldsNoRequestForIsNamedAsAGap(t *testing.T) {
 		"409 ISSUE_CLOSED":     {Why: "answered 200"},
 		"403 SIGN_IN_REQUIRED": {Why: "answered 403 OAUTH_SCOPE_REQUIRED"},
 		"409 KEY_IN_FLIGHT":    {Why: "a race"},
+		"400 INVALID_LIMIT":    {Why: "answered 204"},
+		"400 INVALID_QUERY":    {Why: "answered 204"},
+		"400 NUL_CHARACTER":    {Why: "answered 204 or 404 COMMENT_NOT_FOUND"},
+		"400 INVALID_UTF8":     {Why: "answered 204 or 404 COMMENT_NOT_FOUND"},
 		"400 LABELS_INPUT":     {Why: "holds no request", Gap: true},
 	} {
 		if named := why[refusal]; named.Gap != want.Gap || !strings.Contains(named.Why, want.Why) {

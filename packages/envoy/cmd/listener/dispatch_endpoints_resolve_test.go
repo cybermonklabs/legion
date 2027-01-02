@@ -1652,3 +1652,53 @@ func TestAPrivateItemToAStoppedSessionReportsOnlyTheWake(t *testing.T) {
 		requireWhole(t, waiting, public)
 	})
 }
+
+func TestARepeatBeforeTheListenerHandlesTheStoredCopyGivesAHandOffAndAWake(t *testing.T) {
+	t.Parallel()
+	const words, onResolve, onRoute = "the words of this message", "ses_handled_after_resolve", "ses_handled_after_route"
+	rig := newEndpointsRig(t)
+	agents := withLegionAgent(t, rig.deps, legionAgentEntry(onResolve, "INFRA-501", "implementer"))
+	putLegionAgent(t, agents, legionAgentEntry(onRoute, "INFRA-502", "implementer"))
+	rig.serve(t)
+	handle := durableTestHandler(t, *rig.deps.delivery)
+	acks, err := rig.harness.client.Conn.SubscribeSync(nats.NewInbox())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for sessionID, repeat := range map[string]func(t *testing.T, key string, item contracts.Envelope){
+		onResolve: func(t *testing.T, _ string, item contracts.Envelope) {
+			rig.requireOutcome(t, "the repeat", resolveRequest(item, onResolve), listenerwire.DispatchOutcomeStopped)
+		},
+		onRoute: func(t *testing.T, key string, _ contracts.Envelope) {
+			answer := rig.sendAsDispatch(t, onRoute, map[string]any{"idempotency_key": key, "message": words})
+			if answer.status != http.StatusOK || answer.State != sessionStateStopped || !strings.Contains(answer.raw, `"duplicate":true`) {
+				t.Fatalf("the repeat is answered %d %s, want 200 stopped for the stored copy", answer.status, answer.raw)
+			}
+		},
+	} {
+		t.Run(sessionID, func(t *testing.T) {
+			rig.register(t, sessionID, deliveryModes(nil))
+			key := uuid.NewString()
+			item := contracts.AgentSendEnvelope(sessionID, key, contracts.Message{Source: "dispatch", Text: words})
+			ack, err := rig.harness.client.PublishAckAsKeptFor(testwait.Context(t), item.Topic, item, bus.KeyedMsgID(item, contracts.LegacyAgentSubject(sessionID)), bus.Keep{})
+			if err != nil || ack.Duplicate {
+				t.Fatalf("store the message to %s: %+v (%v)", sessionID, ack, err)
+			}
+			stored, err := rig.harness.client.JS().GetMsg(bus.Stream, ack.Sequence)
+			if err != nil {
+				t.Fatalf("read the message to %s: %v", sessionID, err)
+			}
+			rig.stop(t, sessionID)
+			repeat(t, key, item)
+			copied := ackedDelivery(acks, "listener-box", stored.Sequence, 1)
+			copied.Subject, copied.Header, copied.Data = stored.Subject, stored.Header, stored.Data
+			handle(copied)
+			awaitNoWakeInFlight(t, rig.deps.wakes)
+			handed, _ := handoffs(t, rig.harness.client, sessionID)
+			woken := len(storedWakeCopies(t, rig.harness.client, wakeKindAgent, sessionID)[bus.LegionWakeTopic])
+			if handed != 1 || woken != 1 {
+				t.Errorf("a message and its repeat give %d hand-offs and %d wakes, want one of each", handed, woken)
+			}
+		})
+	}
+}

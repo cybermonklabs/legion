@@ -2,6 +2,7 @@ package routing
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -175,16 +176,18 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 // Recovery answers the repeat of a write that was committed and whose answer was lost. A binding without
 // one has such a repeat refused, since the server knows only that the write stands.
 //
-// WithholdsStoredSuccess gets the same body before that, and says whether it names something that the caller
-// cannot read now. Where it does, the server answers that the write stands and gives no part of that body, and the
-// write does not run again. An error refuses the request. The server keeps no 4xx answer of an operation with this
-// hook under the key, since a refusal can name the same thing, so a repeat of a refused write runs again.
+// WithholdsStoredSuccess gets the stored body before AuthorizeStoredSuccess does, and says whether it names something
+// that the caller cannot read now. Where it does, the server answers that the write stands and gives no part of that body, and the
+// write does not run again. An error refuses the request: one of package api or of the store, since any other, a ready
+// *Problem too, is answered as a 500. The server keeps no 4xx answer of an operation with this hook under the key,
+// since a refusal can name the same thing, so a repeat of a refused write runs again.
 //
 // KeyedFor selects the rule for a repeat by what one request asks. It runs for each request, with a key or
 // without, after AuthorizeRequestKey and before the key is looked up. Where selected is false, the other hooks are
-// the rule. At an address that the server's decoder reads (ReadByDecoder), the hook finds the body in request.Body
-// and request.Members. At one that Huma reads (ReadByHuma), only request.Raw is there, for ReadJSON. A body that it
-// cannot read there selects nothing, since Huma refuses the request next.
+// the rule. The hook finds the body in request.Body and its members in request.Members, whether the server's decoder
+// reads the address (ReadByDecoder) or Huma does (ReadByHuma). A sensitive body is not there: where Huma reads it, the
+// hook has request.Raw alone, for ReadJSON, and a body that it cannot read selects nothing, since Huma refuses the
+// request next.
 //
 // Recoveries lists each Recovery that KeyedFor can give. The composition checks them as it checks Recovery, and the
 // server refuses a request whose rule gives one that is not listed, since nothing has checked it.
@@ -456,7 +459,7 @@ func (binding Binding) serve(api huma.API, layer Layer, facts OperationFacts) {
 			next(ctx)
 		}}
 	}
-	binding.register(layeredAPI{API: api, chain: func(operation *huma.Operation, answer func(huma.Context)) http.Handler {
+	binding.register(layeredAPI{API: api, textChecked: facts.Body.TextChecked, chain: func(operation *huma.Operation, answer func(huma.Context)) http.Handler {
 		return layer.Chain(facts)(binding.innermost(layer, facts.Reader, operation, answer))
 	}}, registered)
 }
@@ -530,7 +533,16 @@ func (readContext) SetReadDeadline(time.Time) error { return nil }
 // layeredAPI mounts an operation behind the chain that chain builds around Huma's own work on it.
 type layeredAPI struct {
 	huma.API
-	chain func(operation *huma.Operation, answer func(huma.Context)) http.Handler
+	textChecked bool
+	chain       func(operation *huma.Operation, answer func(huma.Context)) http.Handler
+}
+
+// Unmarshal is the wrapped API's, which is not told the operation whose body it reads.
+func (api layeredAPI) Unmarshal(contentType string, data []byte, into any) error {
+	if api.textChecked {
+		return ReadJSONWithNUL(data, into)
+	}
+	return api.API.Unmarshal(contentType, data, into)
 }
 
 // Config is the wrapped API's, which Huma asks an API for outside the huma.API interface.
@@ -602,6 +614,28 @@ func answerType(output reflect.Type) (typ reflect.Type, err error) {
 	return nil, fmt.Errorf("the Body of its output %s is an %s, and the output embeds no routing.JSONOf that names its JSON", output, body.Type)
 }
 
+// answerTypesAt are the types of the JSON that op states for status: O's own first where status is that of
+// op's success, and O's own alone where op states none.
+func (op Operation[I, O]) answerTypesAt(status int) ([]reflect.Type, error) {
+	own, err := answerType(reflect.TypeFor[O]())
+	if err != nil {
+		return nil, err
+	}
+	var types []reflect.Type
+	if status == cmp.Or(op.Huma.DefaultStatus, http.StatusOK) {
+		types = append(types, own)
+	}
+	for _, also := range op.Answers.Also {
+		if also.Status == status && also.Body != nil {
+			types = append(types, reflect.TypeOf(also.Body))
+		}
+	}
+	if types == nil {
+		types = append(types, own)
+	}
+	return types, nil
+}
+
 // Stream is an answer whose body function sets its headers and status, then writes and flushes
 // each frame through the Huma context's BodyWriter.
 type Stream = huma.StreamResponse
@@ -622,8 +656,9 @@ type Answer[O any] struct {
 // Decode decodes one answer of op: a refusal (status 400 and above) as a *Problem error; a JSON
 // answer into O's Body, refusing a member that Body's type lacks, but for the recipients of a
 // write; a raw answer's bytes into a Body of []byte with its content type; a Body of either by its
-// content type; a stream into its frames, each ending at a blank line. An answer 204 or 304 has no
-// body, and the output's stays empty.
+// content type; a Body that is an any into the first of the forms that op states for the status that has
+// every member of the answer, and where none has, Call alone reads the first form; a stream into its
+// frames, each ending at a blank line. An answer 204 or 304 has no body, and the output's stays empty.
 func (op Operation[I, O]) Decode(status int, header http.Header, body []byte) (Answer[O], error) {
 	return op.decode(status, header, body, true)
 }
@@ -646,7 +681,7 @@ func (op Operation[I, O]) decode(status int, header http.Header, body []byte, st
 		field.SetString(header.Get("Content-Type"))
 	}
 	bodyField := value.FieldByName("Body")
-	decodeInto := func(into any) error {
+	decodeInto := func(into any, strict bool) error {
 		stated := body
 		if op.Huma.Method != http.MethodGet {
 			stated, answer.WriteRecipients = splitRecipients(body)
@@ -660,12 +695,24 @@ func (op Operation[I, O]) decode(status int, header http.Header, body []byte, st
 		}
 		return nil
 	}
+	decodeFirst := func(types []reflect.Type, strict bool) (reflect.Value, error) {
+		var refusals []error
+		for _, typ := range types {
+			decoded := reflect.New(typ)
+			err := decodeInto(decoded.Interface(), strict)
+			if err == nil {
+				return decoded.Elem(), nil
+			}
+			refusals = append(refusals, err)
+		}
+		return reflect.Value{}, errors.Join(refusals...)
+	}
 	media, _, _ := mime.ParseMediaType(header.Get("Content-Type"))
 	either, both := any(output).(jsonOrEvents)
 	switch {
 	case !bodyField.IsValid(), status == http.StatusNoContent, status == http.StatusNotModified:
 	case both && media != EventStreamType:
-		if err := decodeInto(either.json()); err != nil {
+		if err := decodeInto(either.json(), strict); err != nil {
 			return answer, err
 		}
 	case bodyField.Kind() == reflect.Func:
@@ -673,7 +720,7 @@ func (op Operation[I, O]) decode(status int, header http.Header, body []byte, st
 	case bodyField.Type() == reflect.TypeFor[[]byte]():
 		bodyField.SetBytes(body)
 	case bodyField.Kind() == reflect.Interface:
-		typ, err := answerType(value.Type())
+		types, err := op.answerTypesAt(status)
 		if err != nil {
 			return answer, err
 		}
@@ -681,13 +728,16 @@ func (op Operation[I, O]) decode(status int, header http.Header, body []byte, st
 			bodyField.Set(reflect.ValueOf(body))
 			break
 		}
-		decoded := reflect.New(typ)
-		if err := decodeInto(decoded.Interface()); err != nil {
+		decoded, err := decodeFirst(types, true)
+		if err != nil && !strict {
+			decoded, err = decodeFirst(types[:1], false)
+		}
+		if err != nil {
 			return answer, err
 		}
-		bodyField.Set(decoded.Elem())
+		bodyField.Set(decoded)
 	default:
-		if err := decodeInto(bodyField.Addr().Interface()); err != nil {
+		if err := decodeInto(bodyField.Addr().Interface(), strict); err != nil {
 			return answer, err
 		}
 	}

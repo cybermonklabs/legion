@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/jws"
+	"github.com/sjawhar/envoy/internal/cipher/sessionproof"
 )
 
 var (
@@ -54,8 +55,8 @@ type Verifier struct {
 }
 
 func (v *Verifier) Verify(ctx context.Context, compact, method, url string, now time.Time) (Subject, error) {
-	var c claims
-	key, err := jws.Verify(jws.StripSpaces(compact), typeHeader, &c, &c.JTI)
+	var c sessionproof.Claims
+	key, err := jws.Verify(jws.StripSpaces(compact), sessionproof.Type, &c, &c.JTI)
 	if err != nil {
 		return Subject{}, fmt.Errorf("%w: %s", ErrInvalid, err)
 	}
@@ -69,7 +70,7 @@ func (v *Verifier) Verify(ctx context.Context, compact, method, url string, now 
 	if c.Method != method || c.URL != url {
 		return Subject{}, fmt.Errorf("%w: htm/htu do not match the request", ErrInvalid)
 	}
-	presented, keyErr := thumbprintOf(*key)
+	presented, keyErr := sessionproof.ThumbprintOf(*key)
 	if keyErr != nil {
 		return Subject{}, fmt.Errorf("%w: thumbprint", ErrInvalid)
 	}

@@ -15,14 +15,20 @@ interface FileProps {
 export function FileContent({
   artifact,
   children,
-  comparison: { pair, pick, versions },
+  comparison: { older, pair, pick, versions },
   version,
 }: FileProps & { readonly children?: ReactNode }): ReactNode {
   const comparing = pair !== undefined;
   return (
     <>
       {comparing ? (
-        <VersionComparison artifact={artifact} pair={pair} pick={pick} versions={versions} />
+        <VersionComparison
+          artifact={artifact}
+          older={older}
+          pair={pair}
+          pick={pick}
+          versions={versions}
+        />
       ) : null}
       {children !== undefined ? (
         <div hidden={comparing}>{children}</div>

@@ -106,7 +106,7 @@ var examples = sync.OnceValue(func() []example {
 	return contract.Accepted
 })
 
-type Send struct{ Topic, Message, Payload, Key string }
+type Send struct{ Topic, Message, Payload, Key, Session string }
 
 // Service keeps the answer that it decided for a publication id, and gives a repeat of the id that answer, whoever
 // holds the role by then.
@@ -262,7 +262,7 @@ func (s *Service) takeSend(msg *nats.Msg) {
 		s.t.Errorf("a send has the source %q, and the service refuses each one of a daemon but agent", envelope.Source)
 	}
 	s.mu.Lock()
-	s.sent = append(s.sent, Send{Topic: envelope.Topic, Message: envelope.PayloadSummary, Payload: envelope.Payload, Key: request.PublicationID})
+	s.sent = append(s.sent, Send{Topic: envelope.Topic, Message: envelope.PayloadSummary, Payload: envelope.Payload, Key: request.PublicationID, Session: envelope.SourceSession})
 	reply, repeated := s.decided[request.PublicationID]
 	if !s.knows(msg, request.Authority) {
 		reply, repeated = Example("refused as forbidden_caller"), true
