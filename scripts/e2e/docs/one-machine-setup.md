@@ -1,0 +1,29 @@
+# one-machine-setup.sh
+
+- `one-machine-setup.sh`
+
+  on a machine with Docker, the setup of `packages/envoy/deploy/compose/single-node.compose.yml` with the Envoy image of this checkout: an existing setup moves to it in place, and a message that waits is there after the move, after a second `up` and after Docker's restart
+
+```sh
+ONE_MACHINE_EVIDENCE_DIR=<dir> bash scripts/e2e/one-machine-setup.sh     # → "one machine setup e2e: PASS in <n>s", exit 0
+```
+
+Run it on an amd64 Linux machine that nobody needs, such as a GitHub-hosted `ubuntu-24.04` runner.
+It needs Docker with the Compose plugin, Go, systemd and `sudo` without a password.
+It restarts Docker, and it uses the setup's own project name, ports and volume.
+So it refuses a machine that holds the setup already.
+
+The workflow `.github/workflows/setup-proofs.yaml` runs it.
+Its `paths` decide which pull requests start it, and `gh workflow run setup-proofs.yaml --ref <branch>` starts it by hand.
+It is not a required check, since GitHub starts no run where no path matches.
+
+The driver is `TestTheOneMachineSetup` in `packages/envoy/internal/singlenodetest/setup_test.go`.
+Two sessions register at the listener, and one sends to the other.
+The driver reads each message from the receiver's own consumer, as a session does.
+
+| case | what it holds |
+| :--- | :--- |
+| `move-in-place` | the setup first runs as it did before its server had a settings file; after the next `up`, NATS writes each message to disk before it answers, and the message that waited is there |
+| `message` | a message to a running session arrives |
+| `second-up` | `buckets` leaves each bucket as it is, and the message that waited is there |
+| `docker-restart` | `systemctl restart docker` alone brings NATS and the listener back, with the settings file, and the message that waited is there |
