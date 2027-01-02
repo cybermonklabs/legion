@@ -425,6 +425,20 @@ func AnswerEvents(columns, from, filter string) string {
 		order by ` + key + `, e.id asc`
 }
 
+// EventsOf is the from item e of one ask's events of types, a SQL list, by the ask's id, which the
+// expression ask gives. A caller tests the issue and the actor outside it: offset 0 leaves
+// PostgreSQL only the indexes that find an event by its ask's id, and no index of an issue's or a
+// person's events, which a plan would read whole for each ask. Every event passes the test of
+// created_at, which proves the predicate of events_ask_state. Written as `created_at is not null`,
+// PostgreSQL drops it, as the column is not null, and then proves nothing.
+func EventsOf(ask, types string) string {
+	return `(
+			select e.id, e.seq, e.issue_key, e.type, e.created_at, e.actor, e.payload from events e
+			where e.payload->>'id' = ` + ask + `::text and e.type in ` + types + ` and e.created_at > '-infinity'
+			offset 0
+		) e`
+}
+
 // RowOpenAsksUnchecked is a select, to stand in a FROM, of the asks that are open by their row, for the
 // people in the threads of an issue's open asks (events.IssueLoginsOf).
 var RowOpenAsksUnchecked = `(select a.id, a.issue_key from asks a where ` + RowOpenOf(`a`) + `)`
