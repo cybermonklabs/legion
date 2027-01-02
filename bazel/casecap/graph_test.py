@@ -164,6 +164,42 @@ def stale_error(name):
     )
 
 
+RIG = "//r:rig_test"
+
+
+def rule(name, kind, inputs, **attributes):
+    return json.dumps({"type": "RULE", "rule": {
+        "name": name,
+        "ruleClass": kind,
+        "ruleInput": list(inputs),
+        "attribute": [{"name": key, "stringListValue": list(value)} for key, value in attributes.items()],
+    }})
+
+
+def rig_graph(*packages, provider="go_srcs", extra=()):
+    """The graph of RIG, a custom rig that builds the Go test binary of each package, whose test file
+    is <package>/<package>_test.go, through a go_srcs (or a rig_binaries) over its go_test."""
+    inputs = [f"//{package}:compilable_test" for package in packages]
+    return RuleGraph([
+        rule(RIG, "sh_test", ["//r:rig.sh", "//r:go_sources"], srcs=["//r:rig.sh"], data=["//r:go_sources"], tags=[]),
+        rule("//r:go_sources", provider, inputs),
+        *(rule(f"//{package}:compilable_test", "go_test", [f"//{package}:{package}_test.go"],
+               srcs=[f"//{package}:{package}_test.go"]) for package in packages),
+        *extra,
+    ])
+
+
+def package_file(package, names, text=""):
+    return go_file(names).replace("package a", f"package {package}") + text
+
+
+def cap_error(label, name, cap=300):
+    return (
+        f"{label} go {json.dumps([name])}: no case at the change base for cap {cap}; "
+        f"use at most {stale.DEFAULT} seconds"
+    )
+
+
 class CaseGraphTests(unittest.TestCase):
     def test_only_consumed_base_allowances_can_move(self):
         before = rows(row())
@@ -525,46 +561,136 @@ class CaseGraphTests(unittest.TestCase):
                 )
         self.assertEqual((problems, warnings), ([stale_error("TestGone")], []))
 
-    def test_a_custom_rigs_unchanged_cap_is_not_held_to_a_case_of_another_package(self):
-        # The rig builds package a alone, and only package b declares TestReused, at both revisions.
-        # A rig selects its cases when it runs, so no census says which of its capped cases ran at
-        # the change base: a declaration elsewhere is no evidence about the rig.
-        rig = "//r:rig"
-        rules = [
-            json.dumps({"type": "RULE", "rule": {
-                "name": rig,
-                "ruleClass": "sh_test",
-                "ruleInput": ["//r:rig.sh", "//a:test_go_srcs"],
-                "attribute": [
-                    {"name": "srcs", "stringListValue": ["//r:rig.sh"]},
-                    {"name": "data", "stringListValue": ["//a:test_go_srcs"]},
-                    {"name": "tags", "stringListValue": []},
-                    {"name": "args", "stringListValue": []},
-                ],
-            }}),
-            json.dumps({"type": "RULE", "rule": {
-                "name": "//a:test_go_srcs",
-                "ruleClass": "filegroup",
-                "ruleInput": ["//a:a_test.go"],
-                "attribute": [{"name": "srcs", "stringListValue": ["//a:a_test.go"]}],
-            }}),
-        ]
-        retained = rows(row(rig, '["TestKept"]', 300), row(rig, '["TestReused"]', 300))
+    def test_a_custom_rigs_row_for_a_case_that_only_a_package_it_does_not_build_declares_warns(self):
+        # The rig builds package a alone, and only package b declares TestReused, at both revisions, so
+        # the rig runs no TestReused: the row is stale for the rig, though another file declares it.
+        retained = rows(row(RIG, '["TestKept"]', 300), row(RIG, '["TestReused"]', 300))
         with TemporaryDirectory() as temp:
             root = Path(temp)
             base = commit_base(root, {
                 "a/a_test.go": go_file(["TestKept"]),
-                "b/b_test.go": go_file(["TestReused"]).replace("package a", "package b"),
+                "b/b_test.go": package_file("b", ["TestReused"]),
             })
             with_census(root)
             # The change adds another case to package a.
             (root / "a/a_test.go").write_text(go_file(["TestKept", "TestNew"]))
             problems, warnings = [], []
             stale.check_go(
-                RuleGraph(rules), root, retained, {"a/a_test.go": "M"}, {rig}, {}, problems, warnings,
+                rig_graph("a"), root, retained, {"a/a_test.go": "M"}, set(), {}, problems, warnings,
                 base=base, before=retained,
             )
-        self.assertEqual((problems, warnings), ([], []))
+        self.assertEqual((problems, warnings), ([], [f'{RIG} go ["TestReused"]: stale row: remove it']))
+
+    def test_a_change_to_a_test_file_that_a_custom_rig_is_given_selects_the_rig(self):
+        for provider in ("go_srcs", "rig_binaries"):
+            with self.subTest(provider):
+                graph = rig_graph("a", provider=provider)
+                self.assertEqual(stale.changed_go_actions(graph, {RIG: {"TestOld"}}, {"a/a_test.go": "M"}), {RIG})
+
+    def test_a_custom_rig_cannot_give_a_stale_rows_cap_to_a_case_it_adds_back(self):
+        # No census says which cases a custom rig runs, so the check reads the test files that the rig
+        # is given. A case that none of them declared at the change base ran in the rig under no cap.
+        retained = rows(row(RIG, '["TestKept"]', 300), row(RIG, OLD, 300))
+        raw = 'const text = `\nfunc TestOld(t *testing.T) {}\n`\n'
+        for name, packages, base_files, head_files, want in (
+            ("no test file that the rig is given declares the case at the base", ("a",),
+             {"a/a_test.go": go_file(["TestKept"])}, {"a/a_test.go": go_file(["TestKept", "TestOld"])},
+             ([cap_error(RIG, "TestOld")], [])),
+            ("a test file that the rig is given declares it at the base", ("a",),
+             {"a/a_test.go": go_file(["TestKept", "TestOld"])},
+             {"a/a_test.go": go_file(["TestKept", "TestOld"]) + "\nfunc TestNew(t *testing.T) {}\n"}, ([], [])),
+            ("a package that the rig does not build declares it at the base", ("a",),
+             {"a/a_test.go": go_file(["TestKept"]), "b/b_test.go": package_file("b", ["TestOld"])},
+             {"a/a_test.go": go_file(["TestKept", "TestOld"])}, ([cap_error(RIG, "TestOld")], [])),
+            ("another package that the rig builds declares it at the base", ("a", "b"),
+             {"a/a_test.go": go_file(["TestKept"]), "b/b_test.go": package_file("b", ["TestOld"])},
+             {"a/a_test.go": go_file(["TestKept", "TestOld"]), "b/b_test.go": package_file("b", [])}, ([], [])),
+            ("a comment between func and the name at the base", ("a",),
+             {"a/a_test.go": go_file(["TestKept"]) + "\nfunc /* note */ TestOld(t *testing.T) {}\n"},
+             {"a/a_test.go": go_file(["TestKept", "TestOld"])}, ([], [])),
+            ("a comment between func and the name now, and no case at the base", ("a",),
+             {"a/a_test.go": go_file(["TestKept"])},
+             {"a/a_test.go": go_file(["TestKept"]) + "\nfunc /* note */ TestOld(t *testing.T) {}\n"},
+             ([cap_error(RIG, "TestOld")], [])),
+            ("a raw string at the base", ("a",),
+             {"a/a_test.go": go_file(["TestKept"]) + raw}, {"a/a_test.go": go_file(["TestKept", "TestOld"])},
+             ([cap_error(RIG, "TestOld")], [])),
+            ("a raw string now, and no case at the base", ("a",),
+             {"a/a_test.go": go_file(["TestKept"])}, {"a/a_test.go": go_file(["TestKept"]) + raw},
+             ([f"{RIG} go {OLD}: stale row: no tracked *_test.go declares TestOld; remove it with `{PRUNE}`"], [])),
+            ("only a package that the rig does not build declares it now", ("a",),
+             {"a/a_test.go": go_file(["TestKept"]), "b/b_test.go": package_file("b", ["TestOther"])},
+             {"a/a_test.go": go_file(["TestKept", "TestNew"]), "b/b_test.go": package_file("b", ["TestOld"])},
+             ([], [f"{RIG} go {OLD}: stale row: remove it"])),
+        ):
+            with self.subTest(name), TemporaryDirectory() as temp:
+                root = Path(temp)
+                base = commit_base(root, base_files)
+                with_census(root)
+                for path, text in head_files.items():
+                    (root / path).parent.mkdir(parents=True, exist_ok=True)
+                    (root / path).write_text(text)
+                problems, warnings = [], []
+                # Only a test file changes, so the rig is selected through the go_srcs it reads.
+                stale.check_go(
+                    rig_graph(*packages), root, retained, {"a/a_test.go": "M"}, set(), {}, problems, warnings,
+                    base=base, before=retained,
+                )
+                self.assertEqual((problems, warnings), want)
+
+    def test_a_custom_rig_given_no_test_file_keeps_a_cap_only_for_a_case_a_test_file_declared_at_the_base(self):
+        # A rig given no test file may run any case, so any tracked test file at the change base counts.
+        rig = "//r:rig_test"
+        retained = rows(row(rig, '["TestKept"]', 300), row(rig, OLD, 300))
+        for name, base_files, head, want in (
+            ("no test file declares the case at the base", {"a/a_test.go": go_file(["TestKept"])},
+             ["TestKept", "TestOld"], [cap_error(rig, "TestOld")]),
+            ("another package's test file declares it at the base",
+             {"a/a_test.go": go_file(["TestKept"]), "b/b_test.go": package_file("b", ["TestOld"])},
+             ["TestKept", "TestOld"], []),
+            ("a raw string declares it at the base",
+             {"a/a_test.go": go_file(["TestKept"]) + 'const text = `\nfunc TestOld(t *testing.T) {}\n`\n'},
+             ["TestKept", "TestOld"], [cap_error(rig, "TestOld")]),
+        ):
+            with self.subTest(name), TemporaryDirectory() as temp:
+                root = Path(temp)
+                base = commit_base(root, base_files)
+                with_census(root)
+                (root / "a/a_test.go").write_text(go_file(head))
+                problems, warnings = [], []
+                stale.check_go(
+                    RuleGraph([test_rule(rig, source="//r:rig.sh")]), root, retained,
+                    {"a/a_test.go": "M"}, {rig}, {}, problems, warnings,
+                    base=base, before=retained,
+                )
+                self.assertEqual((problems, warnings), (want, []))
+
+    def test_a_custom_rig_keeps_a_moved_cap_only_for_a_case_that_the_source_target_had_at_the_base(self):
+        # The change removes //a:native_test's row for TestOld and gives its cap to the rig's TestNew.
+        # Only b/b_test.go, which //a:native_test does not build, declared TestOld at the base.
+        native = "//a:native_test"
+        before = rows(row(native, OLD, 300))
+        head = rows(row(RIG, NEW, 300, f'[{json.dumps(native)},"go",{OLD}]'))
+        native_rule = rule(native, "go_test", ["//a:a_test.go"], srcs=["//a:a_test.go"])
+        for name, a_file, extra, want in (
+            ("the source target's test file lacks the case", go_file(["TestKept"]), (native_rule,),
+             [cap_error(RIG, "TestNew")]),
+            ("the source target's test file declares the case", go_file(["TestKept", "TestOld"]), (native_rule,), []),
+            ("the change deletes the source target, whose package lacks the case", go_file(["TestKept"]), (),
+             [cap_error(RIG, "TestNew")]),
+        ):
+            with self.subTest(name), TemporaryDirectory() as temp:
+                root = Path(temp)
+                base = commit_base(root, {"a/a_test.go": a_file, "b/b_test.go": package_file("b", ["TestOld"])})
+                with_census(root)
+                (root / "c").mkdir()
+                (root / "c/c_test.go").write_text(package_file("c", ["TestNew"]))
+                problems, warnings = [], []
+                stale.check_go(
+                    rig_graph("c", extra=extra), root, head, {"c/c_test.go": "A"}, set(), {}, problems, warnings,
+                    base=base, before=before,
+                )
+                self.assertEqual((problems, warnings), (want, []))
 
     def test_a_case_that_only_a_data_file_declared_at_the_base_keeps_no_cap(self):
         # At the change base //a:test compiled a generated source, which the base commit lacks, and
