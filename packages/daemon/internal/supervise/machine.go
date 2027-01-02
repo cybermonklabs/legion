@@ -3737,9 +3737,10 @@ func (m *Machine) startFresh(ctx context.Context, token string, cause SessionLos
 		m.log.Warn(line, fields...)
 	}
 	why, detail := forgetWords(cause, m.claim.Session, kept)
+	tells := m.deps.SessionLost != nil && (cause != SessionLossGone || m.claim.sessionHadTurn())
 	m.forgetSession(why)
 	m.lostCause = cause
-	if m.deps.SessionLost != nil {
+	if tells {
 		m.awaitRecord(afterRecord{lost: &lostSession{claim: m.current(), cause: cause, detail: detail}})
 	}
 	if cause == SessionLossProfileChanged || cause == SessionLossBackendChanged {
@@ -3773,6 +3774,17 @@ func (m *Machine) workingRepository(ctx context.Context, loc runtime.Locator, la
 		return &launched
 	}
 	return &place
+}
+
+// sessionHadTurn says whether a turn began or ended since the claim left its session before this one. Claude Code
+// saves a conversation with its first turn, so a process that ends earlier leaves no file to resume and loses no work.
+// The end counts too: a turn that begins while an earlier one still stands open keeps that one's start.
+func (c *Claim) sessionHadTurn() bool {
+	last := c.LastTurnStart
+	if c.LastTurnEnd.After(last) {
+		last = c.LastTurnEnd
+	}
+	return !last.IsZero() && !last.Before(c.Abandoned.At)
 }
 
 func forgetLine(cause SessionLoss) string {
