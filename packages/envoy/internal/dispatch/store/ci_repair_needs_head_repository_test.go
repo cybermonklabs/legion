@@ -89,12 +89,13 @@ const headNeedsFinalSQL = `select pg_get_viewdef('public.ci_repair_head_needs'::
 // the rules of the looks (lookRules) hash the text that they reach from ci_repair_needs, which names
 // ci_repair_head_need_rows but not ci_repair_head_needs. Both views put the same final select over their rows, so a
 // change of the one must change the other, and the rules change with it: the test names the rows of ci_repair_needs
-// (needs) in ci_repair_head_needs' printed text and wants ci_repair_needs' printed text to end with it. Controls: each
-// view changed alone, in a transaction that is rolled back, fails it.
+// (needs) in ci_repair_head_needs' printed text and wants ci_repair_needs' printed text to end with it, right after
+// the ")" that closes its WITH clause. pg_get_viewdef with one argument puts a join in parentheses, as the baseline's
+// "FROM (needs n" shows. Controls: each view changed alone, in a transaction that is rolled back, fails it.
 func TestCIRepairHeadNeedsIsTheFinalSelectOfCIRepairNeeds(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	const rows, needs = "FROM ci_repair_head_need_rows n", "FROM needs n"
+	const rows, needs = "FROM (ci_repair_head_need_rows n", "FROM (needs n"
 	for _, state := range []struct {
 		name, view string
 		same       bool
@@ -134,7 +135,8 @@ func TestCIRepairHeadNeedsIsTheFinalSelectOfCIRepairNeeds(t *testing.T) {
 				t.Fatalf("ci_repair_head_needs' printed text holds %q %d times, want once:\n%s", rows, strings.Count(head, rows), head)
 			}
 			final := strings.TrimSpace(strings.Replace(head, rows, needs, 1))
-			if got := strings.HasSuffix(strings.TrimSpace(whole), final); got != state.same {
+			// The ")" ties the final select to the end of the WITH clause, so an arm of a union put before it fails too.
+			if got := strings.HasSuffix(strings.TrimSpace(whole), ")\n "+final); got != state.same {
 				t.Errorf("ci_repair_needs ends with ci_repair_head_needs' final select: %t, want %t\nci_repair_head_needs:\n%s\nci_repair_needs:\n%s",
 					got, state.same, head, whole)
 			}
