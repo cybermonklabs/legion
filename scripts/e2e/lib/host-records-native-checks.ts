@@ -14,6 +14,15 @@ export interface ClearedConversation {
   readonly answeredAfterMs?: number;
 }
 
+/** The steps of a person from one conversation of a program to another one. */
+export interface Switches {
+  readonly goesTo: (command: string) => Promise<{ readonly session: string; readonly source: string }>;
+  readonly isNoted: (session: string) => boolean | undefined;
+  readonly registers: (session: string) => Promise<number>;
+  readonly silencesTheServer?: () => () => boolean;
+  readonly opensAnew?: (session: string) => Promise<void>;
+}
+
 /** One agent's program on Envoy's native path, as a case drives it on each host. */
 export interface NativeSession {
   readonly rig: Rig;
@@ -61,10 +70,12 @@ export interface NativeSession {
     /** The pod's watch registers the session at the broker. */
     readonly registers: (session: string) => Promise<number>;
     /** The plugin's server stands still until the answer is called, so what Envoy has for the session stays there. */
-    readonly silencesTheServer?: () => () => boolean;
+    readonly silencesTheServer: () => () => boolean;
     /** Another program opens the conversation, once no program runs. */
     readonly opensAnew?: (session: string) => Promise<void>;
   };
+  /** The same steps in a program that has no terminal here and no server beside it. */
+  readonly switches?: Switches;
   /** Starts the program again in the conversation that the person left at the clear. */
   readonly resumeLeft?: () => Promise<void>;
   /** The host's own lines that its program holds and the conversation does not show yet. */

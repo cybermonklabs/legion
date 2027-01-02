@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { A_LOSS, AFTER_A_KILL_MS, ANY_LOSS, arrives, asks, HANDLED_ELSEWHERE, inTheMailbox, judged, lossesIn, MAIL_MS, type NativeSession, owedLines, relayFrames, rowsWith, shows, storesOf, told, waitsUnread } from "./host-records-native-checks";
+import { A_LOSS, AFTER_A_KILL_MS, ANY_LOSS, arrives, asks, HANDLED_ELSEWHERE, inTheMailbox, judged, lossesIn, MAIL_MS, type NativeSession, owedLines, relayFrames, rowsWith, shows, storesOf, type Switches, told, waitsUnread } from "./host-records-native-checks";
 import { LATE_COPY_MS, marker, rolesTo, servicesOf } from "./host-records-pi-real-native";
 import { claimedRole } from "./host-records-role";
 import { type Json, Refusal, until } from "./host-records-runtime";
@@ -136,8 +136,9 @@ export async function clearsTwice(session: NativeSession): Promise<void> {
  * that comes later, show in it alone, once the person is back. No message waits where the program itself goes over and has no server beside it.
  */
 export async function goesBackToTheLeft(session: NativeSession, how: "in the same program" | "in new programs"): Promise<void> {
-  const { relay, terminal } = session;
-  if (terminal === undefined) throw new Refusal("This host has no terminal in which a person goes back");
+  const { relay } = session;
+  const terminal: Switches | undefined = session.terminal ?? session.switches;
+  if (terminal === undefined) throw new Refusal("In this host no person goes back");
   await session.begin();
   const old = session.id();
   const stores = await storesOf(session);

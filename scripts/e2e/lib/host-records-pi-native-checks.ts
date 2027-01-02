@@ -128,8 +128,7 @@ function piNative(scenarios: PiScenarios, dir: string, environment?: Readonly<Re
       const answeredAfterMs = await second.answered;
       return { between: first.session, secondAfterMs, registeredAt: await second.registered, answeredAfterMs, ofTheOneBetween: await Promise.race([between, Bun.sleep(30_000).then(() => "open")]) };
     },
-    terminal: {
-      goesBy: () => Promise.reject(new Refusal("Nothing but the person's own commands changes the conversation here")),
+    switches: {
       goesTo: async (command) => {
         const left = await conversation();
         const [word, id] = command.split(" ");
