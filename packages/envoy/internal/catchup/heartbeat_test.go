@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	programname "github.com/sjawhar/envoy/program"
 )
 
 func TestTheWaitOfARefusalIsDrawnAtRandomBetweenOneAndFiveSeconds(t *testing.T) {
@@ -222,6 +223,53 @@ func TestAHeartbeatDoesNotWaitForItsNames(t *testing.T) {
 		testwait.Receive(t, "the look at the names to begin", entered)
 	}
 	require.True(t, b.service.Settled(), "the look at the names holds a place of the heartbeats")
+}
+
+func TestALookAtAProgramsRightsThatFailsIsCounted(t *testing.T) {
+	t.Parallel()
+	name, err := programname.Name("https://cluster.example", "system:serviceaccount:billing:watch")
+	require.NoError(t, err)
+	contextID, err := benchScope.ContextID(name)
+	require.NoError(t, err)
+	subject, err := native.SessionServiceSubject(native.HeartbeatVerb, name, contextID)
+	require.NoError(t, err)
+	replies, err := native.SessionServiceReplyPrefix(name, contextID)
+	require.NoError(t, err)
+	looks := make(chan error, 1)
+	b := startBench(t, benchWith{calls: &fakeCalls{takeOff: func(session string) error {
+		if session != name {
+			return fmt.Errorf("a look at %s", session)
+		}
+		return <-looks
+	}}})
+	answers := make(chan *natsgo.Msg, 1)
+	_, err = b.conn.ChanSubscribe(replies+".>", answers)
+	require.NoError(t, err)
+	beat := func(request native.HeartbeatRequest, want string) {
+		t.Helper()
+		request.RequestID = benchID()
+		body, err := native.EncodeHeartbeatRequest(request)
+		require.NoError(t, err)
+		require.NoError(t, b.conn.Publish(subject, body))
+		answer, err := native.DecodeHeartbeatAnswer(testwait.Receive(t, "the answer to a program's heartbeat", answers).Data)
+		require.NoError(t, err)
+		require.Equal(t, want, string(answer.Presence))
+	}
+	stands := native.HeartbeatRequest{Presence: &native.Presence{SessionID: name, ClientInstanceID: "c1", Host: "devbox"}}
+	const failed = "envoy_catchup_take_offs_failed_total"
+
+	looks <- nil
+	beat(stands, string(native.HeartbeatPresenceStands))
+	looks <- errors.New("a test")
+	beat(stands, string(native.HeartbeatPresenceStands))
+	b.awaitMetric(t, failed, 1)
+	looks <- errors.New("a test")
+	beat(native.HeartbeatRequest{End: "c1"}, string(native.HeartbeatPresenceEnded))
+	b.awaitMetric(t, failed, 2)
+	release := b.service.FillMailParts()
+	beat(stands, string(native.HeartbeatPresenceStands))
+	b.awaitMetric(t, failed, 3)
+	release()
 }
 
 func TestAFaultOfTheMailLeavesThePresence(t *testing.T) {

@@ -118,16 +118,53 @@ func TestTopicList_ARestartChangesTheServicesListOnce(t *testing.T) {
 	}
 }
 
-func TestTopicList_ATopicThatTheServiceEndedStaysEnded(t *testing.T) {
+func TestTopicList_AStartAsksForATopicThatTheServiceTookOffBefore(t *testing.T) {
 	t.Parallel()
 	const closed = "notifications.dispatch.issue.OPS.>"
-	l := newTopicList([]string{pushes, closed})
+	for _, reason := range []string{native.SessionTopicReasonPrivateProject, native.SessionTopicReasonNoRight} {
+		for _, keeps := range [][]string{{pushes}, nil} {
+			saved := listOf(keeps...)
+			saved.TakenOff = map[string]string{closed: reason}
+			atAStart := func() (*topicList, []string) {
+				l := newTopicList(append(slices.Clone(keeps), closed))
+				return l, wantsChanges(t, "at a start", l.takes(nativeclient.SessionNews{
+					List: saved, TakenOff: []nativeclient.TopicNotice{{Topic: closed, Reason: reason}},
+				}), "follow "+closed)
+			}
+			l, ids := atAStart()
+			l.takes(nativeclient.SessionNews{List: listOf(append(slices.Clone(keeps), closed)...), Answered: ids})
+			if !l.isSettled() {
+				t.Errorf("with %q and %s the list is not settled once the topic is given again", keeps, reason)
+			}
+			wantsReport(t, "given again", l, append(slices.Clone(keeps), closed), nil)
+
+			l, ids = atAStart()
+			l.takes(nativeclient.SessionNews{List: saved, Answered: ids, Refused: []nativeclient.TopicRefusal{{Topic: closed, Reason: reason}}})
+			if !l.isSettled() || l.isEmpty() != (len(keeps) == 0) {
+				t.Errorf("with %q and %s: settled %v, empty %v once the topic is refused again", keeps, reason, l.isSettled(), l.isEmpty())
+			}
+			wantsReport(t, "still gone", l, keeps, map[string]string{closed: notFollowedSince[reason]})
+
+			l, _ = atAStart()
+			var all []string
+			for _, topic := range append(slices.Clone(keeps), closed) {
+				again := "follow "
+				if slices.Contains(keeps, topic) {
+					again = "follow again "
+				}
+				all = append(all, again+topic)
+			}
+			wantsChanges(t, "when the service loses the list before its answer", l.whole(), all...)
+		}
+	}
+}
+
+func TestTopicList_ATopicThatTheServiceEndsWhileTheCommandRunsStaysEnded(t *testing.T) {
+	t.Parallel()
+	const closed = "notifications.dispatch.issue.OPS.>"
 	saved := listOf(pushes)
 	saved.TakenOff = map[string]string{closed: native.SessionTopicReasonPrivateProject}
-	wantsChanges(t, "at a start", l.takes(nativeclient.SessionNews{List: saved}))
-	wantsReport(t, "at a start", l, []string{pushes}, map[string]string{closed: "private project"})
-
-	l = newTopicList([]string{pushes, closed})
+	l := newTopicList([]string{pushes, closed})
 	l.takes(nativeclient.SessionNews{List: listOf(pushes, closed)})
 	wantsChanges(t, "while the command runs", l.takes(nativeclient.SessionNews{
 		List: saved, TakenOff: []nativeclient.TopicNotice{{Topic: closed, Reason: native.SessionTopicReasonPrivateProject}},

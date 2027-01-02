@@ -69,6 +69,7 @@ const (
 type series struct {
 	heartbeats     *metrics.FixedCounter
 	heartbeatMail  *metrics.FixedCounter
+	takeOffsFailed *metrics.FixedCounter
 	dropped        *metrics.FixedCounter
 	calls          *metrics.Counter
 	copies         *metrics.FixedCounter
@@ -100,8 +101,9 @@ func newSeries(s *Service) series {
 		heartbeatMail: s.registry.NewFixedCounter("envoy_catchup_heartbeat_mail_total", "Heartbeats with a mail part whose presence is written, by what the answer says of the mail.", metrics.Label{Name: "outcome", Values: []string{
 			native.HeartbeatMailStateKnown, native.HeartbeatMailStateUnknown, outcomeBadMail, outcomeNoPlace,
 		}}),
-		dropped: s.registry.NewFixedCounter("envoy_catchup_heartbeats_dropped_total", "Heartbeats that the NATS client dropped, since the replica did not take them fast enough."),
-		calls:   newCallCounter(s.registry),
+		takeOffsFailed: s.registry.NewFixedCounter("envoy_catchup_take_offs_failed_total", "Heartbeats of programs without a mail part after which the replica could not look whether a right to follow has ended. The next heartbeat or the renewal of the lists looks again."),
+		dropped:        s.registry.NewFixedCounter("envoy_catchup_heartbeats_dropped_total", "Heartbeats that the NATS client dropped, since the replica did not take them fast enough."),
+		calls:          newCallCounter(s.registry),
 		copies: s.registry.NewFixedCounter("envoy_catchup_copies_total", "Copies of mail by what became of them. confirmed and refused count a copy once, repeated each time that a page has it again, read_later each time that a text is read more than a minute after the log stored its message.", metrics.Label{Name: "what", Values: []string{
 			string(calls.Confirmed), string(calls.Rejected), string(calls.Repeated), string(calls.Expired), string(calls.ReadLater),
 		}}),

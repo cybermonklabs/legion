@@ -2905,6 +2905,7 @@ To end a right sooner, end the program's pod.
 Kubernetes brings a changed ConfigMap to each node at a time of its own, and each copy then writes `program records: the changed file counts from now on`.
 A copy that still has the older file refuses the new topic, or takes it off the program's list again at a heartbeat or at the renewal of the lists, each with the reason `no_right`.
 `envoy-follow` names the topic and asks for it again only when it starts again.
+So once the file gives a right again, start the program again: it gets the topic's messages from then on, and none from the time between.
 If such a copy then answers the program, the program loses the mail of that topic that still waits.
 
 **A file that cannot be used stops a start and no running service.**

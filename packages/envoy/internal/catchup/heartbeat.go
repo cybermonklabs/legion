@@ -80,7 +80,7 @@ func (s *Service) serve(p *logins, msg *nats.Msg) (outcome string, answers func(
 		s.failed(err)
 		return s.sendAway(p, msg, reply, request.RequestID), nil
 	}
-	if request.Mail == nil && request.Presence != nil && program.Named(sid) {
+	if request.Mail == nil && program.Named(sid) {
 		p.underWay.Go(func() { s.takeOff(p, sid) })
 	}
 	hasMail := request.Mail != nil || request.MailFault != ""

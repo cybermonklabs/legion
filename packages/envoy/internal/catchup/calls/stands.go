@@ -24,7 +24,7 @@ func (c *Calls) MailStands(ctx context.Context, conns stores.Conns, session stri
 	unread := false
 	behind, err := readAnew(func() (got inheritance, err error) {
 		unread = false
-		if at, err = c.takeOff(ctx, conns, store, session); err != nil {
+		if at, _, err = c.takeOff(ctx, conns, store, session); err != nil {
 			return got, err
 		}
 		got, err = c.inherited(ctx, store, at)
@@ -67,33 +67,35 @@ func (c *Calls) MailStands(ctx context.Context, conns stores.Conns, session stri
 
 // TakeOff takes each topic that the session may not follow now off its list, as MailStands does. Pages, fan-out and the
 // session's live subject go by the list, and the session decides what its heartbeat asks for, so a right that was taken
-// back must not wait for a heartbeat with a mail part.
-func (c *Calls) TakeOff(ctx context.Context, conns stores.Conns, session string) error {
+// back must not wait for a heartbeat with a mail part. took says that the log took an entry for it.
+func (c *Calls) TakeOff(ctx context.Context, conns stores.Conns, session string) (took bool, err error) {
 	store, err := stores.New(conns, c.settings.Places, stores.HeartbeatMail, new(bus.LeaderAsks))
 	if err != nil {
-		return err
+		return false, err
 	}
-	_, err = readAnew(func() (lists.State, error) { return c.takeOff(ctx, conns, store, session) })
-	return err
+	return readAnew(func() (took bool, err error) {
+		_, took, err = c.takeOff(ctx, conns, store, session)
+		return took, err
+	})
 }
 
-func (c *Calls) takeOff(ctx context.Context, conns stores.Conns, store *stores.Store, session string) (lists.State, error) {
+func (c *Calls) takeOff(ctx context.Context, conns stores.Conns, store *stores.Store, session string) (at lists.State, took bool, err error) {
 	for {
 		at, err := c.settings.Keeper.Settle(ctx, store, session, lists.Ask{})
 		if err != nil || at.Newest == nil || at.Newest.Kind != kindList || len(at.NewestList.Topics) == 0 {
-			return at, err
+			return at, false, err
 		}
 		list := at.NewestList
 		scope, err := scopeOf(at)
 		if err != nil {
-			return at, nil
+			return at, false, nil
 		}
 		verdicts := topics.Judge(session, scope, c.mayFollow(session), at.Log.Info.Config.Subjects, c.settings.Private.List(ctx, conns), list.Topics)
 		next := *lastEntry(at, topics.Rights(session, scope))
 		standing := len(next.Topics)
 		next.TopicList = mailrules.TakeOff(next.TopicList, verdicts)
 		if len(next.Topics) == standing {
-			return at, nil
+			return at, false, nil
 		}
 		restsOn := mailrules.HeartbeatListSequence(&next)
 		next.WriteID, next.FirstWrite = "", ""
@@ -101,7 +103,7 @@ func (c *Calls) takeOff(ctx context.Context, conns stores.Conns, store *stores.S
 			List: forms.Body(&list, next, forms.Author{Scope: list.Scope, RestsOn: restsOn}), Kind: kindList, Why: lists.Closed,
 		})
 		if !overtaken(err) {
-			return at, err
+			return at, err == nil, err
 		}
 	}
 }

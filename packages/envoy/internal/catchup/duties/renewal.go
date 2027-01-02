@@ -44,22 +44,25 @@ type renewer interface {
 // After each renewal of a list that keeps such names, of these names alone, and of each handover, names looks at whether
 // they still lead where they have to. What it cannot do waits for the next renewal.
 //
-// Each pass also calls takeOff for each session, which takes the topics that a program may not follow now off its list.
-// A heartbeat does so sooner, but no program has to send one.
-func Renewal(c clock.Clock, k *lists.Keeper, seen lists.Seen, names func(ctx context.Context, store *stores.Store, session string) error, takeOff func(ctx context.Context, session string) error) Work {
+// Each pass also calls takeOff for each session whose renewal did not fail. It takes the topics that a program may not
+// follow now off its list, and says whether the log took an entry for it. A heartbeat does so sooner, but no program has
+// to send one.
+func Renewal(c clock.Clock, k *lists.Keeper, seen lists.Seen, names func(ctx context.Context, store *stores.Store, session string) error, takeOff func(ctx context.Context, session string) (bool, error)) Work {
 	return renewal(c, takingOff{withNames{k, names}, takeOff}, seen)
 }
 
 type takingOff struct {
 	renewer
-	takeOff func(ctx context.Context, session string) error
+	takeOff func(ctx context.Context, session string) (bool, error)
 }
 
 func (k takingOff) Renew(ctx context.Context, store *stores.Store, session string, seen lists.Seen, replaced bool) (lists.Outcome, error) {
 	got, err := k.renewer.Renew(ctx, store, session, seen, replaced)
-	if err == nil {
-		err = k.takeOff(ctx, session)
+	if err != nil {
+		return got, err
 	}
+	took, err := k.takeOff(ctx, session)
+	got.LogTook = got.LogTook || took
 	return got, err
 }
 

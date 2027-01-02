@@ -36,7 +36,7 @@ type sessionCalls interface {
 	ReadPage(ctx context.Context, conns stores.Conns, searcher calls.Searcher, caller calls.Caller, request native.SessionReadRequest) (calls.StoredPage, search.Cleanup, error)
 	ReadOne(ctx context.Context, conns stores.Conns, caller calls.Caller, asked native.SessionReadOneRequest) (calls.StoredOne, error)
 	MailStands(ctx context.Context, conns stores.Conns, session string) (native.HeartbeatMail, *calls.Followed, error)
-	TakeOff(ctx context.Context, conns stores.Conns, session string) error
+	TakeOff(ctx context.Context, conns stores.Conns, session string) (took bool, err error)
 	FollowUp(ctx context.Context, conns stores.Conns, read *calls.Followed) error
 	NamesStand(ctx context.Context, store *stores.Store, session string) error
 	GoThrough(ctx context.Context, store *stores.Store, session string) error

@@ -50,30 +50,35 @@ func (s *Service) sendWithMail(p *logins, reply, sid string, request native.Hear
 }
 
 func (s *Service) followUp(p *logins, read *calls.Followed) {
-	s.besideTheAnswer(func(ctx context.Context) error { return s.calls.FollowUp(ctx, p.conns(), read) })
+	_ = s.besideTheAnswer(func(ctx context.Context) error { return s.calls.FollowUp(ctx, p.conns(), read) })
 }
 
 func (s *Service) takeOff(p *logins, sid string) {
-	s.besideTheAnswer(func(ctx context.Context) error {
+	err := s.besideTheAnswer(func(ctx context.Context) error {
 		if err := s.askGate(ctx, p); err != nil {
 			return err
 		}
-		return s.calls.TakeOff(ctx, p.conns(), sid)
+		_, err := s.calls.TakeOff(ctx, p.conns(), sid)
+		return err
 	})
+	if err != nil {
+		s.series.takeOffsFailed.Inc()
+	}
 }
 
-func (s *Service) besideTheAnswer(does func(context.Context) error) {
+func (s *Service) besideTheAnswer(does func(context.Context) error) error {
 	select {
 	case s.mailPlaces <- struct{}{}:
 	default:
-		return
+		return errNoMailPlace
 	}
 	ctx, cancel := clock.WithShownTimeout(s.clock, context.Background(), mailLimit)
 	defer cancel()
-	_, _ = unlessEnded(ctx, func() (struct{}, error) {
+	_, err := unlessEnded(ctx, func() (struct{}, error) {
 		defer func() { <-s.mailPlaces }()
 		return struct{}{}, does(ctx)
 	}, nil)
+	return err
 }
 
 func (s *Service) mailStands(p *logins, sid string, request native.HeartbeatRequest) (mail native.HeartbeatMail, read *calls.Followed, counted string) {

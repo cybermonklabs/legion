@@ -63,7 +63,7 @@ func TestSettingsCloseATopicAtTheNextHeartbeat(t *testing.T) {
 
 func TestATopicThatIsTakenBackLeavesTheListWhateverTheProgramSends(t *testing.T) {
 	const issuer, account, gains = "https://cluster.example", "system:serviceaccount:billing:", "notifications.dispatch.issue.GAMMA.>"
-	named := map[string]string{"without mail": "bare", "with mail that nobody can use": "odd", "after a change of the list": "busy", "without a heartbeat": "mute"}
+	named := map[string]string{"without mail": "bare", "with mail that nobody can use": "odd", "after a change of the list": "busy", "as it leaves": "gone", "without a heartbeat": "mute"}
 	for name, of := range named {
 		program, err := programname.Name(issuer, account+of)
 		require.NoError(t, err)
@@ -84,7 +84,7 @@ func TestATopicThatIsTakenBackLeavesTheListWhateverTheProgramSends(t *testing.T)
 	had := h.lastEntry(named["after a change of the list"])
 	changed := programs["after a change of the list"].ask(native.SessionListStatusStored, follows(&native.SessionListBase{LogID: h.logName(), ListSeq: had.seq, Write: had.Write}, gains))
 	require.ElementsMatch(t, []string{ownTopic, publicTopic, gains}, changed.List.Topics)
-	for name, mail := range map[string]string{"without mail": "", "with mail that nobody can use": `,"mail":{"mailbox_id":7}`, "after a change of the list": ""} {
+	for name, mail := range map[string]string{"without mail": "", "with mail that nobody can use": `,"mail":{"mailbox_id":7}`, "after a change of the list": "", "as it leaves": ""} {
 		keeps := []string{ownTopic}
 		if name == "after a change of the list" {
 			keeps = mayFollow
@@ -92,8 +92,12 @@ func TestATopicThatIsTakenBackLeavesTheListWhateverTheProgramSends(t *testing.T)
 		s, id := programs[name], newRequestID()
 		record, err := native.EncodePresence(presenceOf(sessionID(s.id), "instance"))
 		require.NoError(t, err)
-		answer := s.beatsWith(id, fmt.Appendf(nil, `{"request_id":%q,"presence":%s%s}`, id, record, mail))
-		require.Equal(t, native.HeartbeatPresenceStands, answer.Presence, "%s: %+v", name, answer.Refusal)
+		body, want := fmt.Appendf(nil, `{"request_id":%q,"presence":%s%s}`, id, record, mail), native.HeartbeatPresenceStands
+		if name == "as it leaves" {
+			body, want = fmt.Appendf(nil, `{"request_id":%q,"end":"instance"}`, id), native.HeartbeatPresenceEnded
+		}
+		answer := s.beatsWith(id, body)
+		require.Equal(t, want, answer.Presence, "%s: %+v", name, answer.Refusal)
 		testwait.Eventually(t, "a heartbeat "+name+" to end the right", func() bool { return slices.Equal(listOf(name), keeps) })
 		require.Equal(t, map[string][]string{native.SessionTopicReasonNoRight: {publicTopic}}, h.lastEntry(s.id).List.TakenOff)
 	}

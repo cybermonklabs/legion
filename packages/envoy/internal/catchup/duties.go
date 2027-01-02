@@ -70,11 +70,11 @@ func (s *Service) keepDuties(ctx context.Context) {
 	kept.Wait()
 }
 
-func (s *Service) takeOffInTurn(ctx context.Context, session string) error {
+func (s *Service) takeOffInTurn(ctx context.Context, session string) (took bool, err error) {
 	p, release := s.hold()
 	defer release()
 	if !program.Named(session) || p.serving(ctx) != nil {
-		return nil
+		return false, nil
 	}
 	return s.calls.TakeOff(ctx, p.conns(), session)
 }

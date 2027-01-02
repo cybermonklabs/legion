@@ -581,6 +581,11 @@ func TestAPassEndsOnceTheLogTakesNothing(t *testing.T) {
 
 func TestAnEntryThatTheLogTakesBeginsTheCountAnew(t *testing.T) {
 	t.Parallel()
+	t.Run("for a renewal", func(t *testing.T) { t.Parallel(); anEntryBeginsTheCountAnew(t, false) })
+	t.Run("for a right that has ended", func(t *testing.T) { t.Parallel(); anEntryBeginsTheCountAnew(t, true) })
+}
+
+func anEntryBeginsTheCountAnew(t *testing.T, tookOff bool) {
 	hub := startHub(t)
 	const sessions, taken = 3 * logTriesAtMost, 50
 	for n := range uint64(sessions) {
@@ -595,7 +600,7 @@ func TestAnEntryThatTheLogTakesBeginsTheCountAnew(t *testing.T) {
 		case n == 1:
 			return lists.Outcome{}, lists.ErrBeingWritten
 		case n == taken:
-			return lists.Outcome{LogTook: true}, nil
+			return lists.Outcome{LogTook: !tookOff}, nil
 		case n == taken+atOnce:
 			close(arrived)
 		case n > taken:
@@ -608,7 +613,9 @@ func TestAnEntryThatTheLogTakesBeginsTheCountAnew(t *testing.T) {
 	})
 	here := func(context.Context, string) (lists.Attendance, error) { return lists.Attendance{Present: true}, nil }
 	held := only.take(t, "renewal")
-	only.start(t, "the renewal", func(ctx context.Context) { _ = renewal(only.clock, keeper, here)(ctx, hub.open, held) })
+	only.start(t, "the renewal", func(ctx context.Context) {
+		_ = renewal(only.clock, takingOff{keeper, func(context.Context, string) (bool, error) { return tookOff, nil }}, here)(ctx, hub.open, held)
+	})
 	only.rests(t, 5*time.Minute)
 	tried := tries.Load()
 	require.Greater(t, tried, int64(taken+logTriesAtMost-atOnce))

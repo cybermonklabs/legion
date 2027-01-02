@@ -583,6 +583,7 @@ The six share one module, which pins their dependency versions, and one image; t
 - `envoy-follow` (`cmd/envoy-follow`) follows topics for a program that runs beside it, and hands the program each message by a POST on the same machine.
   To Envoy a program is a session with no role: its list of topics, its place in them and its mail lie with fan-out and the read service, and its name begins with `program_`.
   The command knows Envoy through `nativeclient` alone and holds no rule on topics, so what the read service answers says which topics count.
+  Each start asks once for every topic of the command line that the list lacks, also for one that the list names as refused or taken off, since that word is of an earlier run and the right can be back.
   It keeps nothing on a disk, and confirms a message or a gap to Envoy only once the program has answered its POST with a 2xx status.
   It makes no consumer of its own on the log: a private project's messages stand on the same topics as all others, and NATS checks a denied topic when a message is sent live and not when a consumer hands out a stored one.
   It is a program of its own beside `envoy`, since `envoy topic follow` already means an agent's own topics.
@@ -5931,6 +5932,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The role service asks about each connection that it makes, and no reconnect follows, because none is made again in place.
   The read service asks its gate before it takes a list, before it answers for a session's mail and before it compares the lists.
   The renewal of the lists asks no gate, since a list that is not renewed for 72 hours is gone.
+  Where the same pass takes a topic off a program's list, it asks the gate first, and takes nothing off while the gate refuses.
   A heartbeat's presence asks none either: the service writes and removes it on no condition, so the fault cannot touch it.
   The service's own record, which it writes on a condition, needs none.
   If the hub wrongly answers that there is none, the service counts anew, and absences are unknown for 300 seconds; if the hub refuses the write, the record gets older and the alert `envoy_catchup_away` fires.

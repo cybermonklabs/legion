@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -183,4 +184,105 @@ func TestATopicThatIsTakenBackComesNoMoreToAProgramThatOnlyListens(t *testing.T)
 	e.stopReading()
 	e.stopReading = e.startsTheReadService(t, clock.Real())
 	ends(isSilent, "the-renewal", keeps)
+}
+
+func TestARightThatIsGivenAgainComesBackAtTheProgramsNextStart(t *testing.T) {
+	t.Parallel()
+	const keeps, loses = "notifications.dispatch.issue.ACME.>", "notifications.dispatch.issue.OTHER.>"
+	const isGone = loses + ": Envoy's settings do not let this program follow it"
+	with, without := `{"everyone":{"follow":["`+keeps+`","`+loses+`"]}}`, `{"everyone":{"follow":["`+keeps+`"]}}`
+	e := startEnvoyWith(t, servicesListed, with, onNewServers)
+	follows := func(name string, topics ...string) (*receiver, *process) {
+		p := newReceiver(t, name)
+		return p, e.startsFollowing(t, p, topics...)
+	}
+	reads := func(by *envoy) {
+		t.Helper()
+		e.stopReading()
+		e.stopReading = by.startsTheReadService(t, clock.Real())
+	}
+	listIs := func(p *receiver, topics ...string) {
+		t.Helper()
+		testwait.Eventually(t, "the list of "+p.account+" to be "+strings.Join(topics, ", "), func() bool { return slices.Equal(e.listOf(t, programOf(t, p.account)), topics) })
+	}
+	gets := func(p *receiver, text string) {
+		t.Helper()
+		p.awaits(t, text, func() bool { return len(p.of("e-"+text)) == 1 })
+	}
+	both, ofBoth := follows("both", keeps, loses)
+	only, ofOnly := follows("only", loses)
+	bothEarly, ofBothEarly := follows("both-early", keeps, loses)
+	onlyEarly, ofOnlyEarly := follows("only-early", loses)
+	runs, ofRuns := follows("runs", keeps, loses)
+	for _, one := range []*process{ofBoth, ofOnly, ofBothEarly, ofOnlyEarly} {
+		one.stops(t)
+	}
+
+	e.takes(t, without)
+	reads(e)
+	for _, one := range []*receiver{both, bothEarly, runs} {
+		listIs(one, keeps)
+	}
+	listIs(only)
+	listIs(onlyEarly)
+	ofBothEarly = e.startsFollowing(t, bothEarly, keeps, loses)
+	ofBothEarly.says(t, isGone)
+	ofOnlyEarly = e.starts(t, onlyEarly, loses)
+	if err := testwait.Receive(t, "the program whose only topic is gone to end", ofOnlyEarly.ended); err == nil {
+		t.Error("a program whose only topic is gone ends without an error")
+	}
+	ofOnlyEarly.says(t, isGone)
+	ofOnlyEarly.says(t, "no topic is left to follow")
+	e.comments(t, "OTHER", "while-it-was-gone")
+	e.comments(t, "ACME", "of-the-other-topic")
+	gets(bothEarly, "of-the-other-topic")
+	gets(runs, "of-the-other-topic")
+	ofBothEarly.stops(t)
+
+	e.takes(t, with)
+	for _, one := range []*receiver{both, bothEarly} {
+		e.startsFollowing(t, one, keeps, loses)
+		listIs(one, keeps, loses)
+	}
+	for _, one := range []*receiver{only, onlyEarly} {
+		e.startsFollowing(t, one, loses)
+		listIs(one, loses)
+	}
+	e.comments(t, "OTHER", "given-again")
+	e.comments(t, "ACME", "before-its-next-start")
+	all := []*receiver{both, only, bothEarly, onlyEarly}
+	for _, one := range all {
+		gets(one, "given-again")
+	}
+	gets(runs, "before-its-next-start")
+	ofRuns.stops(t)
+	ofRuns = e.startsFollowing(t, runs, keeps, loses)
+	e.comments(t, "OTHER", "at-its-next-start")
+	all = append(all, runs)
+	for _, one := range all {
+		gets(one, "at-its-next-start")
+		if heard := len(one.of("e-while-it-was-gone")); heard != 0 {
+			t.Errorf("%s gets %d messages that were sent while it had no right", one.account, heard)
+		}
+	}
+	if heard := len(runs.of("e-given-again")); heard != 0 {
+		t.Errorf("a running program gets %d messages of a topic before the start that asks for it", heard)
+	}
+
+	older := *e
+	older.records = filepath.Join(t.TempDir(), "older.json")
+	older.writesRecords(t, without)
+	ofRuns.stops(t)
+	reads(&older)
+	listIs(runs, keeps)
+	late, ofLate := follows("late", keeps, loses)
+	ofLate.says(t, isGone)
+	ofLate.stops(t)
+	reads(e)
+	for _, one := range []*receiver{runs, late} {
+		e.startsFollowing(t, one, keeps, loses)
+	}
+	e.comments(t, "OTHER", "once-each-copy-has-the-file")
+	gets(runs, "once-each-copy-has-the-file")
+	gets(late, "once-each-copy-has-the-file")
 }

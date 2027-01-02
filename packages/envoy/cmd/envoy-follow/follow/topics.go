@@ -95,9 +95,18 @@ func (l *topicList) whole() (changes []nativeclient.TopicChange) {
 	return changes
 }
 
-func (l *topicList) takes(n nativeclient.SessionNews) (changes []nativeclient.TopicChange) {
+func (l *topicList) takes(n nativeclient.SessionNews) []nativeclient.TopicChange {
 	for _, id := range n.Answered {
 		delete(l.open, id)
+	}
+	if n.List != nil {
+		l.followed, l.leavesOut = slices.Clone(n.List.Topics), maps.Clone(n.List.LeavesOut)
+	}
+	if !l.isCompared {
+		if n.List == nil {
+			return nil
+		}
+		return l.asksForEachMissingTopicOnce()
 	}
 	for _, no := range n.Refused {
 		l.not[no.Topic] = wordsFor(notFollowedSince, no.Reason)
@@ -108,22 +117,16 @@ func (l *topicList) takes(n nativeclient.SessionNews) (changes []nativeclient.To
 	for _, off := range n.TakenOff {
 		l.not[off.Topic] = wordsFor(notFollowedSince, off.Reason)
 	}
-	if n.List == nil {
-		return nil
-	}
-	l.followed, l.leavesOut = slices.Clone(n.List.Topics), maps.Clone(n.List.LeavesOut)
-	for topic, reason := range n.List.TakenOff {
-		l.not[topic] = wordsFor(notFollowedSince, reason)
-	}
 	for _, topic := range l.followed {
 		delete(l.not, topic)
 	}
-	if l.isCompared {
-		return nil
-	}
+	return nil
+}
+
+func (l *topicList) asksForEachMissingTopicOnce() (changes []nativeclient.TopicChange) {
 	l.isCompared = true
 	for _, topic := range l.wants {
-		if !slices.Contains(l.followed, topic) && l.not[topic] == "" {
+		if !slices.Contains(l.followed, topic) {
 			changes = append(changes, l.change(topic, false))
 		}
 	}
