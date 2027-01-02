@@ -445,51 +445,83 @@ func requireParentApprovalCarried(t *testing.T, handler http.Handler, parent, ar
 		carried.ParentIssueKey == nil || *carried.ParentIssueKey != parent {
 		t.Fatalf("newest review of %s = %+v, want the parent's approval of v%d carried to v%d", artifactID, carried, approvedVersion, version)
 	}
+	if carried.Actor.ID != apitest.BrokerTestSession || carried.Actor.Act == nil || carried.Actor.Act.Session != "" || carried.Actor.Act.Agent != model.ActAgentDispatch {
+		t.Fatalf("the carried review of %s names %+v with the act %+v, want the parent's architect as the approver and Dispatch as the one that acted", artifactID, carried.Actor, carried.Actor.Act)
+	}
 }
 
-func TestAParentApprovalCarriesOverARenamedTestAndMovedQueueInstructions(t *testing.T) {
+func TestTheParentArchitectApprovesAVersionThatChangesOnlyRuns(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewParentApprovalFixture(t)
-	child := f.Child(t, f.ParentRequirementRef())
-	approved := f.Check("read-check", apitest.ParentApprovalReadCheck)
-	renamed := strings.Replace(approved, `run="Read the archive entry."`, `run="Run the renamed archive entry test."`, 1)
-	if renamed == approved {
-		t.Fatalf("the fixture check holds no run to rename: %s", approved)
-	}
-	first := f.Verification(t, child.Key, parentApprovalQueueNote+"\n"+approved)
-	apitest.RequireTaken(t, "parent approves the Verification", f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken,
-		map[string]any{"verification_version": 1}), http.StatusCreated)
-
-	for _, edit := range []struct {
-		name, text string
-		version    int
+	for _, row := range []struct {
+		name     string
+		byPerson bool
 	}{
-		{"the check's run names a renamed test", parentApprovalQueueNote + "\n" + renamed, 2},
-		{"the queue instructions move below the check", renamed + "\n" + parentApprovalQueueNote, 3},
+		{"over the parent's own approval", false},
+		{"over a person's approval", true},
 	} {
-		next := f.Verification(t, child.Key, edit.text)
-		if next.Artifact.ID != first.Artifact.ID || next.Version.Number != edit.version {
-			t.Fatalf("%s: upload = %s v%d, want %s v%d", edit.name, next.Artifact.ID, next.Version.Number, first.Artifact.ID, edit.version)
-		}
-		requireParentApprovalCarried(t, f.Rig.Handler, f.Parent.Key, first.Artifact.ID, 1, edit.version)
-		if reviews := apitest.ListReviews(t, f.Rig.Handler, first.Artifact.ID); len(reviews) != edit.version {
-			t.Fatalf("%s: reviews = %+v, want the parent's approval and one carry for each later version", edit.name, reviews)
-		}
-		f.RequireNoAsk(t, child.Key)
-	}
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			f := testserver.NewParentApprovalFixture(t)
+			handler := f.Rig.Handler
+			child := f.Child(t, f.ParentRequirementRef())
+			withRun := func(run, words string) string {
+				t.Helper()
+				check := f.Check("read-check", words)
+				changed := strings.Replace(check, `run="Read the archive entry."`, `run="`+run+`"`, 1)
+				if changed == check {
+					t.Fatalf("the fixture check holds no run to change: %s", check)
+				}
+				return changed
+			}
+			tight := withRun("Read 100 entries. None takes more than 10 ms longer.", apitest.ParentApprovalReadCheck)
+			loose := withRun("Read 100 entries. None takes more than 20 ms longer.", apitest.ParentApprovalReadCheck)
+			first := f.Verification(t, child.Key, parentApprovalQueueNote+"\n"+tight)
+			id := first.Artifact.ID
+			upload := func(version int, text string) {
+				t.Helper()
+				if next := f.Verification(t, child.Key, text); next.Artifact.ID != id || next.Version.Number != version {
+					t.Fatalf("upload = %s v%d, want %s v%d", next.Artifact.ID, next.Version.Number, id, version)
+				}
+			}
+			if row.byPerson {
+				apitest.ApproveVersion(t, handler, id, "alice", 1)
+			} else {
+				apitest.RequireTaken(t, "parent approves the Verification", f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken,
+					map[string]any{"verification_version": 1}), http.StatusCreated)
+			}
 
-	weaker := f.Verification(t, child.Key, strings.Replace(f.Check("read-check", parentApprovalDraftCheck), `run="Read the archive entry."`, `run="Run the weaker test."`, 1)+"\n"+parentApprovalQueueNote)
-	approval := apitest.ReadApproval(t, f.Rig.Handler, first.Artifact.ID).Approval
-	if weaker.Version.Number != 4 || approval == nil || approval.State != "stale" || approval.Version == nil || *approval.Version != 3 {
-		t.Fatalf("approval after a version that renames the test and changes the check's words = %+v (v%d), want v3 approved beneath v4", approval, weaker.Version.Number)
-	}
-	response := f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, map[string]any{"verification_version": 4})
-	apitest.RequireTaken(t, "a changed check still needs a person beside a renamed test", response, http.StatusConflict)
-	if code, _ := testserver.RefusalOf(t, response); code != "PARENT_APPROVAL_NEEDS_PERSON" {
-		t.Fatalf("parent approval of the changed check returned %q, want PARENT_APPROVAL_NEEDS_PERSON", code)
-	}
-	if reviews := apitest.ListReviews(t, f.Rig.Handler, first.Artifact.ID); len(reviews) != 3 || reviews[0].Version != 3 {
-		t.Fatalf("reviews after the refusal = %+v, want the parent's approval carried to v3 alone", reviews)
+			upload(2, parentApprovalQueueNote+"\n"+loose)
+			approval := apitest.ReadApproval(t, handler, id).Approval
+			if approval == nil || approval.State != "stale" || approval.Version == nil || *approval.Version != 1 {
+				t.Fatalf("approval after a raised limit in a check's run = %+v, want v1 approved beneath v2", approval)
+			}
+			if reviews := apitest.ListReviews(t, handler, id); len(reviews) != 1 {
+				t.Fatalf("reviews after a raised limit in a check's run = %+v, want the approval of v1 alone", reviews)
+			}
+			f.RequireNoAsk(t, child.Key)
+
+			apitest.RequireTaken(t, "the parent's architect approves the changed run", f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken,
+				map[string]any{"verification_version": 2}), http.StatusCreated)
+			reviews := apitest.ListReviews(t, handler, id)
+			if len(reviews) != 2 || reviews[0].Version != 2 || reviews[0].Kind != "parent_owner" || reviews[0].CarriesVersion != nil ||
+				reviews[0].Actor.Kind != "session" || reviews[0].Actor.ID != apitest.BrokerTestSession || reviews[0].Actor.ActingSession() != apitest.BrokerTestSession {
+				t.Fatalf("reviews after the parent's approval = %+v, want v2 approved by the architect's own act", reviews)
+			}
+
+			upload(3, loose+"\n"+parentApprovalQueueNote)
+			requireParentApprovalCarried(t, handler, f.Parent.Key, id, 2, 3)
+			f.RequireNoAsk(t, child.Key)
+
+			upload(4, withRun("Read 100 entries.", parentApprovalDraftCheck)+"\n"+parentApprovalQueueNote)
+			response := f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, map[string]any{"verification_version": 4})
+			apitest.RequireTaken(t, "a check whose words changed beside its run needs a person", response, http.StatusConflict)
+			if code, _ := testserver.RefusalOf(t, response); code != "PARENT_APPROVAL_NEEDS_PERSON" {
+				t.Fatalf("parent approval of the changed words returned %q, want PARENT_APPROVAL_NEEDS_PERSON", code)
+			}
+			if reviews := apitest.ListReviews(t, handler, id); len(reviews) != 3 || reviews[0].Version != 3 {
+				t.Fatalf("reviews after the refusal = %+v, want the approval carried to v3 as the newest", reviews)
+			}
+		})
 	}
 }
 

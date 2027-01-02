@@ -121,27 +121,35 @@ func runsDocument(before, first, words, second, after string) string {
 		":::check{#c-second " + second + "}\nThe second check passes.\n:::\n" + after
 }
 
-func TestAnApprovalCarriesOverAnEditOfHowItsWorkRuns(t *testing.T) {
+func TestAnApprovalCarriesOverMovedProseAndNoChangedRun(t *testing.T) {
 	t.Parallel()
 	const reworded = "The first check passes twice."
 	queueFirst := runsDocument(queueNote+"\n", firstCheck, firstWords, secondCheck, "")
 	sectionFirst := runsDocument(queueSection+"\n", firstCheck, firstWords, secondCheck, "")
+	const (
+		heldRun  = `surface="cli" run="List who may change the records. On every other cluster, no account may change them." when="before_merge"`
+		cutRun   = `surface="cli" run="List who may change the records." when="before_merge"`
+		tightRun = `surface="cli" run="Send 100 uploads. None takes more than 10 ms longer." when="before_merge"`
+		looseRun = `surface="cli" run="Send 100 uploads. None takes more than 20 ms longer." when="before_merge"`
+	)
 	for _, row := range []struct {
 		name     string
 		approved string
 		version  string
 		carries  bool
 	}{
-		{"a check's run names a renamed test", queueFirst, runsDocument(queueNote+"\n", renamedRun, firstWords, secondCheck, ""), true},
-		{"both checks' runs change", queueFirst, runsDocument(queueNote+"\n", renamedRun, firstWords, `surface="api" run="go test ./second -run TestMoved" when="before_merge"`, ""), true},
+		{"a check's run loses the sentence on what must hold", checksDocument(heldRun, firstWords, secondCheck), checksDocument(cutRun, firstWords, secondCheck), false},
+		{"a limit in a check's run is raised", checksDocument(tightRun, firstWords, secondCheck), checksDocument(looseRun, firstWords, secondCheck), false},
+		{"a check's run names a renamed test", queueFirst, runsDocument(queueNote+"\n", renamedRun, firstWords, secondCheck, ""), false},
+		{"both checks' runs change", queueFirst, runsDocument(queueNote+"\n", renamedRun, firstWords, `surface="api" run="go test ./second -run TestMoved" when="before_merge"`, ""), false},
 		{"the queue instructions move below the checks", queueFirst, runsDocument("", firstCheck, firstWords, secondCheck, "\n"+queueNote), true},
 		{"a queue section, its heading and two paragraphs, moves below the checks", sectionFirst, runsDocument("", firstCheck, firstWords, secondCheck, "\n"+queueSection), true},
-		{"a run changes and the queue instructions move", queueFirst, runsDocument("", renamedRun, firstWords, secondCheck, "\n"+queueNote), true},
+		{"a run changes and the queue instructions move", queueFirst, runsDocument("", renamedRun, firstWords, secondCheck, "\n"+queueNote), false},
 		{"the run and the check's words change", queueFirst, runsDocument(queueNote+"\n", renamedRun, reworded, secondCheck, ""), false},
 		{"the run changes and the check gains a negative control", queueFirst, runsDocument(queueNote+"\n", renamedRun+` negative_control="Break it and watch this fail."`, firstWords, secondCheck, ""), false},
 		{"the run and when change", queueFirst, runsDocument(queueNote+"\n", `surface="cli" run="go test ./first -run TestRenamed" when="after_merge"`, firstWords, secondCheck, ""), false},
 		{"the run and surface change", queueFirst, runsDocument(queueNote+"\n", `surface="browser" run="go test ./first -run TestRenamed" when="before_merge"`, firstWords, secondCheck, ""), false},
-		{"the run changes and the check gains a mark", queueFirst, runsDocument(queueNote+"\n", renamedRun+gainedMarks, firstWords, secondCheck, ""), true},
+		{"the run changes and the check gains a mark", queueFirst, runsDocument(queueNote+"\n", renamedRun+gainedMarks, firstWords, secondCheck, ""), false},
 		{"a run changes and a third check is added", queueFirst, runsDocument(queueNote+"\n", renamedRun, firstWords, secondCheck, "\n:::check{#c-third "+secondCheck+"}\nThe third check passes.\n:::\n"), false},
 		{"a run changes and the second check is removed", queueFirst, "Checks\n\n" + queueNote + "\n:::check{#c-first " + renamedRun + "}\n" + firstWords + "\n:::\n", false},
 		{"the queue instructions are reworded", queueFirst, runsDocument("Queue the pull request once every check passes.\n\n", firstCheck, firstWords, secondCheck, ""), false},

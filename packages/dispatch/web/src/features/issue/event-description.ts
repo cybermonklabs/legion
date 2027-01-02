@@ -10,6 +10,7 @@ import type {
   NodeChangedPageEventPayload,
 } from "@legion/contracts";
 import { DELETED_POST_DELIVERY_ERROR, isEventType } from "@legion/contracts/dispatch-api-constants";
+import { approvedVersions } from "../../lib/approved-versions";
 import {
   askQuestionProse,
   askResolvedParts,
@@ -440,7 +441,7 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "document.retired":
       return `Retired ${event.payload.name}`;
     case "artifact.approved":
-      return `Approved ${event.payload.name} v${event.payload.version}`;
+      return `Approved ${event.payload.name} ${approvedVersions(event.payload.version, event.payload.carries_version)}`;
     case "artifact.changes_requested":
       return `Changes requested on ${event.payload.name} v${event.payload.version}`;
     case "artifact.version":

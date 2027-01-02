@@ -102,6 +102,10 @@ type ActorAct struct {
 // ActAgentCommandBar identifies an act made by the command bar on a person's behalf.
 const ActAgentCommandBar = "command-bar"
 
+// ActAgentDispatch identifies what Dispatch wrote in the name of someone who did not act then, such
+// as an approval that it carries over to a later version.
+const ActAgentDispatch = "dispatch"
+
 // Holds reports whether the act was made under one scope, as Credential.Holds reports it of the
 // live credential. A nil act is the person themselves acting, who holds every scope, so it holds
 // each one: a reader asking "was this act allowed to approve" must read a browser's answer as

@@ -382,7 +382,7 @@ func (s *Server) judgeParentDocument(ctx context.Context, q core.Queryer, parent
 		if now == nil {
 			return refuse("The new version removes the approved %s %q.", kind, id)
 		}
-		if kind == "check" && !docs.CheckKeepsApprovedAssertion(previous.blocks[id], now) {
+		if kind == "check" && !docs.CheckKeepsAllButItsRun(previous.blocks[id], now) {
 			return refuse("Dispatch cannot confirm that the edited check %q is still as strong.", id)
 		}
 	}

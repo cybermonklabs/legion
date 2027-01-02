@@ -36,6 +36,9 @@
         "actor": {
           "kind": "user",
           "id": "alice",
+          "act": {
+            "agent": "dispatch"
+          },
           "proven": true
         },
         "reason": "Carried forward from the approval of version 1: this version's text is that version's, unchanged.",

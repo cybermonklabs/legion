@@ -4449,7 +4449,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `events.caused_by` stores the logins of the people who stand behind an event beside its author (`model.Actor.After`), and one limited member among them or the author gives its copies the entry.
   An event that Dispatch writes itself after a person's write, such as a note on an undelivered post, keeps `system` as its author and stores that person there.
   An event that saves the edits of several people, such as one of a document's version or of a question reworded in it, shows one editor and stores the others there, and so does the notice of an edit.
-  A version that an accepted suggestion makes stores the author of the suggestion there too, and an approval that is carried to a new version stays the approver's and stores the authors of that version.
+  A version that an accepted suggestion makes stores the author of the suggestion there too, and an approval that is carried to a new version stays the approver's, names Dispatch in `act` as the one that acted, and stores the authors of that version.
   A controller's feed has the database as its author, so it goes by who wrote the event that its `write.event_id` names, and by the people stored there.
   An event behind which nobody else stands, such as one of a timer or of CI, stores none.
   An event about a question carries the words of several people: who asked, who changed the question's words last, who answered or closed the question, and whose answer was replaced.

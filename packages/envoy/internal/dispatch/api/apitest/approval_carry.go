@@ -159,8 +159,15 @@ func RequireReviewCarriedWith(t *testing.T, handler http.Handler, artifactID str
 	if carried.Version != version || carried.State != "approved" {
 		t.Fatalf("newest review = %+v, want an approval of version %d", carried, version)
 	}
-	if string(carried.Actor) != string(approval.Actor) {
-		t.Fatalf("carried review actor = %s, want the approval's %s", carried.Actor, approval.Actor)
+	var actor, approver model.Actor
+	for decoded, raw := range map[*model.Actor]json.RawMessage{&actor: carried.Actor, &approver: approval.Actor} {
+		if err := json.Unmarshal(raw, decoded); err != nil {
+			t.Fatalf("decode the review actor %s: %v", raw, err)
+		}
+	}
+	approver.Act = &model.ActorAct{Agent: model.ActAgentDispatch}
+	if !reflect.DeepEqual(actor, approver) {
+		t.Fatalf("carried review actor = %s, want the approval's %s with Dispatch as the one that acted", carried.Actor, approval.Actor)
 	}
 	if carried.Reason == nil || *carried.Reason != reason {
 		t.Fatalf("carried review reason = %v, want %q", carried.Reason, reason)

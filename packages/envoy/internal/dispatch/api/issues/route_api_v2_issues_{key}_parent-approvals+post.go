@@ -18,6 +18,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"You can approve requirements that only divide work already approved for the parent. " +
 			"You can approve a test plan that keeps the child's last approved checks at least as strong. " +
 			"The test plan can add new checks. " +
+			"It can also change the run of an approved check if the rest of that check stays the same. " +
+			"Dispatch cannot tell whether a new run makes the check weaker, so compare the two yourself. " +
 			"A person must approve work outside the parent's approved scope, removal of approved child work, or a weaker check. " +
 			"A person must also approve additions, edits, or removals of term definitions in the child's spec or Verification.\n\n" +
 			"Use the child issue's key in the path. " +

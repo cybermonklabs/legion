@@ -4,6 +4,7 @@ import {
   isEventType,
   WITHHELD_EVENT_TYPE,
 } from "@legion/contracts/dispatch-api-constants";
+import { approvedVersions } from "../../lib/approved-versions";
 import { statusText } from "../../lib/issue-status";
 import { keptForRole, keptForRoleWait, queuedWait } from "../conversation/delivery";
 import {
@@ -299,7 +300,7 @@ function describe(
     case "comment.reopened":
       return `reopened a comment on ${event.payload.artifact_name}`;
     case "artifact.approved":
-      return `approved ${event.payload.name} v${event.payload.version}`;
+      return `approved ${event.payload.name} ${approvedVersions(event.payload.version, event.payload.carries_version)}`;
     case "artifact.changes_requested":
       return `requested changes on ${event.payload.name} v${event.payload.version}`;
     case "comment.edited":

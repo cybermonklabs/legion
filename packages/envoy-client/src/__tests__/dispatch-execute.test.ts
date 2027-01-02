@@ -14024,7 +14024,7 @@ describe("executeDispatchTool", () => {
     }
   });
 
-  test("doc-read names a plan review, not a person, as a plan's approver", async () => {
+  test("doc-read names who approved, and Dispatch where it carried the approval over", async () => {
     const hash = "cd".repeat(32);
     const session = "01a1b464-9df7-7298-a78f-4ff4f8284ce7";
     const cases = [
@@ -14060,6 +14060,28 @@ describe("executeDispatchTool", () => {
           carries_version: null,
         },
         line: `Approval: approved v2 by alice, content sha256:${hash}`,
+      },
+      {
+        approval: {
+          kind: "person",
+          state: "approved",
+          latest_version: 5,
+          version: 5,
+          by: { kind: "user", id: "alice", act: { agent: "dispatch" } },
+          carries_version: 4,
+        },
+        line: `Approval: approved v5 by alice, carried over from v4 by Dispatch, content sha256:${hash}`,
+      },
+      {
+        approval: {
+          kind: "parent_owner",
+          state: "approved",
+          latest_version: 4,
+          version: 4,
+          by: { kind: "session", id: session, act: { agent: "dispatch" } },
+          carries_version: 3,
+        },
+        line: `Approval: approved v4 by parent architect (${session}), carried over from v3 by Dispatch, content sha256:${hash}`,
       },
     ];
     for (const { approval, line } of cases) {
@@ -14596,7 +14618,7 @@ describe("executeDispatchTool", () => {
     );
     expect(await read(11)).toBe("# Unreviewed text\n\nApproval: v11 was not approved");
     expect(await read(12)).toBe(
-      "# Approval carried forward\n\nApproval: approved v12 by alice, carried from v10 at 2026-10-03T09:00:00Z"
+      "# Approval carried forward\n\nApproval: approved v12 by alice, carried over from v10 by Dispatch at 2026-10-03T09:00:00Z"
     );
   });
 
@@ -14622,7 +14644,7 @@ describe("executeDispatchTool", () => {
       payload: { reason: historicalCarryReason },
       approval: { version: 5, seq: 103, carries_version: 2 },
       otherEvents: [priorApproval],
-      line: "Approval: approved v4 by alice, carried from v3 at 2026-10-03T09:00:00.123456Z",
+      line: "Approval: approved v4 by alice, carried over from v3 by Dispatch at 2026-10-03T09:00:00.123456Z",
     },
     {
       name: "a recorded legacy reason has no earlier approval",
@@ -14683,7 +14705,7 @@ describe("executeDispatchTool", () => {
         { ...priorApproval, created_at: carryReviewedAt },
         { ...sourceChangesRequested, seq: 103 },
       ],
-      line: "Approval: approved v4 by alice, carried from v3 at 2026-10-03T09:00:00.123456Z",
+      line: "Approval: approved v4 by alice, carried over from v3 by Dispatch at 2026-10-03T09:00:00.123456Z",
     },
     {
       name: "the source is approved again before the carry",
@@ -14693,7 +14715,7 @@ describe("executeDispatchTool", () => {
         { ...sourceChangesRequested, seq: 100 },
         { ...priorApproval, created_at: carryReviewedAt },
       ],
-      line: "Approval: approved v4 by alice, carried from v3 at 2026-10-03T09:00:00.123456Z",
+      line: "Approval: approved v4 by alice, carried over from v3 by Dispatch at 2026-10-03T09:00:00.123456Z",
     },
     {
       name: "another actor requests changes on the source before the carry",
@@ -14703,7 +14725,7 @@ describe("executeDispatchTool", () => {
         { ...priorApproval, seq: 100, created_at: carryReviewedAt },
         { ...sourceChangesRequested, actor: { kind: "user", id: "bob" } },
       ],
-      line: "Approval: approved v4 by alice, carried from v3 at 2026-10-03T09:00:00.123456Z",
+      line: "Approval: approved v4 by alice, carried over from v3 by Dispatch at 2026-10-03T09:00:00.123456Z",
     },
     {
       name: "the matching approval was recorded after this review",
@@ -14718,7 +14740,7 @@ describe("executeDispatchTool", () => {
       approval: { version: 4, seq: 102, carries_version: 2 },
       reviewCarry: 2,
       otherEvents: [],
-      line: "Approval: approved v4 by alice, carried from v2 at 2026-10-03T09:00:00.123456Z",
+      line: "Approval: approved v4 by alice, carried over from v2 by Dispatch at 2026-10-03T09:00:00.123456Z",
     },
     {
       name: "a snapshot for a different review does not settle the origin",

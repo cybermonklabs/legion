@@ -528,6 +528,10 @@ function approverName(by: string, kind: string | undefined): string {
   return by;
 }
 
+function carriedOver(origin: number | null | undefined): string {
+  return origin == null ? "" : `, carried over from v${origin} by Dispatch`;
+}
+
 export interface VersionApprovalReview {
   readonly state: string;
   readonly actor?: { readonly id?: string | undefined } | undefined;
@@ -559,8 +563,7 @@ export function versionApprovalLine(
   if (origin === undefined) {
     return `${approval}, carry origin unknown (recorded at ${review.created_at})${retirement}${content}`;
   }
-  const carry = origin === null ? "" : `, carried from v${origin}`;
-  return `${approval}${carry} at ${review.created_at}${retirement}${content}`;
+  return `${approval}${carriedOver(origin)} at ${review.created_at}${retirement}${content}`;
 }
 
 export function approvalLine(
@@ -572,7 +575,7 @@ export function approvalLine(
   if (approval === undefined || approval.state === "draft") return undefined;
   const content = reviewContent(approval.content_sha256, approval.content_sha256_source);
   const by = approval.by?.id ?? "unknown";
-  const approver = approverName(by, approval.kind);
+  const approver = `${approverName(by, approval.kind)}${carriedOver(approval.carries_version)}`;
   switch (approval.state) {
     case "awaiting": {
       const turn = approval.waiting_on === undefined ? "" : `, waiting on ${approval.waiting_on}`;
@@ -596,7 +599,7 @@ export function approvalLine(
         return `${changed} - a plan review of this version records a new approval with dispatch plan-approve${content}`;
       }
       if (approval.kind === "parent_owner") {
-        return `${changed} - the parent architect can approve the new version if it divides approved work and keeps each approved check unchanged${content}`;
+        return `${changed} - the parent architect can approve the new version if it divides approved work and keeps each approved check, where only its run may change${content}`;
       }
       return `${changed} - request approval again once the human has agreed to every point in this version, with a --summary naming what changed since v${approval.version}${content}`;
     }

@@ -102,6 +102,9 @@
       "by": {
         "kind": "user",
         "id": "alice",
+        "act": {
+          "agent": "dispatch"
+        },
         "proven": true
       },
       "at": "2000-01-01T00:00:08Z",

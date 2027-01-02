@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `dispatch doc-read` names Dispatch as the one that carried an approval over, such as `approved v4 by
+  alice, carried over from v3 by Dispatch`. The help of `dispatch parent-approve` and the
+  dispatch-writing-specs skill say that a changed `run` of a check needs a new approval, which the
+  parent's architect can give for a child.
+time: 2027-01-02T13:00:00Z
+custom:
+  Issue: INFRA-10541

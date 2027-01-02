@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  Dispatch no longer carries an approval over a changed `run` of a check. A `run` can hold a limit or
+  say what must hold, and Dispatch cannot tell that from a step. Such a version now reads
+  `changed since`, for a person's approval and for a parent architect's. A parent architect can
+  approve it with `dispatch parent-approve` if the rest of each approved check stays the same; on an
+  issue with no parent, a person approves it. Dispatch still carries an approval over answers, added
+  marks, restored text and moved prose. The record of a carried approval now names Dispatch as the one
+  that acted (`"act": {"agent": "dispatch"}`), where it named the session or token of the earlier
+  approval, and the page says so, such as `alice approved v3, carried over to v4 by Dispatch`.
+  Approvals recorded before stay as they are.
+time: 2027-01-02T13:00:00Z
+custom:
+  Issue: INFRA-10541
