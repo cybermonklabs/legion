@@ -23,14 +23,14 @@ f=F('row_security_classes.go')
 f.rep('''and a message gives its keys to one row of each person"},''','''and a message gives its keys to one row of each person", Leaving: dismissedConversationsLeave},''')
 f.save()
 f=F('row_security_materialize_test.go')
-f.rep('''		RowSecurityClasses[threadFollows].Leaving: func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses[threadFollows].Leaving) },
-''','''		RowSecurityClasses[threadFollows].Leaving: func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses[threadFollows].Leaving) },
+f.rep('''func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses[askSnoozes].Leaving) },
+''','''func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses[askSnoozes].Leaving) },
 		dismissedConversationsLeave:               func() (string, error) { return RowSecurityLeavingSQL(dismissedConversationsLeave) },
 ''')
 f.save()
 f=F('row_security_generated_functions_test.go')
-f.rep('''		func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses[threadFollows].Leaving) },
-''','''		func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses[threadFollows].Leaving) },
+f.rep('''		func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses[askSnoozes].Leaving) },
+''','''		func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses[askSnoozes].Leaving) },
 		func() (string, error) { return RowSecurityLeavingSQL(dismissedConversationsLeave) },
 ''')
 f.save()
