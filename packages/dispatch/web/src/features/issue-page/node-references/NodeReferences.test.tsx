@@ -542,6 +542,32 @@ test("a node the read gives no words for is drawn by its word alone, with no add
   expect(text.split(NODE_REFERENCES_WORDS.edges.serves)).toHaveLength(2);
 });
 
+test.each([
+  "replies_to",
+  "answers",
+] as const)("a reply that the read names %s is drawn with the one word of a reply", async (kind) => {
+  const id = "33333333-3333-4333-8333-333333333333";
+  const reply: GraphEdge = {
+    created_at: "2026-11-15T08:00:00Z",
+    direction: "in",
+    kind,
+    node: graphNode({
+      id,
+      issue_key: "LAY-9",
+      kind: "comment",
+      ref: `dispatch://LAY-9/comment/${id}`,
+    }),
+    source_seq: null,
+  };
+  draw(true, STATEMENT_ROW, { ...ANSWER, edges: [reply] });
+  await userEvent.click(
+    await screen.findByRole("button", { name: NODE_REFERENCES_WORDS.what_references })
+  );
+  const link = await screen.findByRole("link", { name: NODE_REFERENCES_WORDS.edges.replies_to });
+  expect(link.getAttribute("href")).toBe(`/issues/LAY-9/comments/${id}`);
+  expect(screen.getAllByRole("listitem")).toHaveLength(1);
+});
+
 test("two tasks of one plan that serve the row are each named by the first line of its own words", async () => {
   const first = "Draw the history in Details.";
   const second = "Read the history from the event log.";

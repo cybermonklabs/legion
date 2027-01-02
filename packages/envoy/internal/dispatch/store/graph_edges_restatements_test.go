@@ -179,6 +179,7 @@ func writeEveryGraphEdgesArm(t *testing.T, tx pgx.Tx) {
 		"@anchoredComment", "cccccccc-0000-4000-8000-000000000001",
 		"@ownedComment", "cccccccc-0000-4000-8000-000000000002",
 		"@replyComment", "cccccccc-0000-4000-8000-000000000003",
+		"@threadReply", "cccccccc-0000-4000-8000-000000000008",
 		"@askReply", "cccccccc-0000-4000-8000-000000000004",
 		"@blockReply", "cccccccc-0000-4000-8000-000000000005",
 		"@storedAnchored", restatedStoredAnchored,
@@ -219,6 +220,8 @@ func writeEveryGraphEdgesArm(t *testing.T, tx pgx.Tx) {
 		values ('@ownedComment', '@notes', '{"kind":"user","id":"alice"}', 'owned', now());
 		insert into comments (id, issue_key, author, body, reply_to, answers, created_at)
 		values ('@replyComment', 'CORE-1', '{"kind":"user","id":"alice"}', 'reply', '@anchoredComment', '@ownedComment', now());
+		insert into comments (id, issue_key, author, body, reply_to, created_at)
+		values ('@threadReply', 'CORE-1', '{"kind":"user","id":"alice"}', 'reply to the first', '@anchoredComment', now());
 		insert into comments (id, issue_key, author, body, ask_id, replies_to_block, created_at)
 		values ('@askReply', 'CORE-1', '{"kind":"user","id":"alice"}', 'about that part', '@partedAsk', 'ask/@partedAsk#b1', now());
 		insert into comments (id, issue_key, author, body, replies_to_block, created_at)

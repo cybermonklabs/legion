@@ -217,14 +217,9 @@ func TestAReplyNamingABlockKeepsBothPointers(t *testing.T) {
 		t.Fatalf("explicit answers to the nested comment = %#v, want its block reply", edges)
 	}
 	replyRef := "dispatch://" + issue.Key + "/comment/" + onBlock.ID
-	links := apitest.ReadGraph(t, handler, url.Values{"from": {replyRef}}).Edges
-	if len(links) != 2 {
-		t.Errorf("a block reply's default links = %#v, want its thread and block parent", links)
-	}
-	for _, edge := range links {
-		if edge.Kind != "replies_to" || (edge.Node.ID != root.ID && edge.Node.ID != beta.Node) {
-			t.Errorf("a block reply's default links duplicate its parent answer: %#v", edge)
-		}
+	if links := apitest.ReadGraph(t, handler, url.Values{"from": {replyRef}}).Edges; len(links) != 1 ||
+		links[0].Kind != "replies_to" || links[0].Node.ID != beta.Node {
+		t.Errorf("a block reply's default links = %#v, want the block alone", links)
 	}
 	if edges := apitest.ReadGraph(t, handler, url.Values{"from": {replyRef}, "kind": {"answers"}}).Edges; len(edges) != 1 ||
 		edges[0].Kind != "answers" || edges[0].Node.ID != middle.ID {
@@ -233,8 +228,8 @@ func TestAReplyNamingABlockKeepsBothPointers(t *testing.T) {
 	apitest.RequireEdit(t, "remove the nested parent's block", apitest.DispatchRequest(t, handler, http.MethodPatch,
 		"/api/v2/comments/"+middle.ID, map[string]any{"body": "Alpha."}, "bob"))
 	if edges := apitest.ReadGraph(t, handler, url.Values{"to": {parentRef}}).Edges; len(edges) != 1 ||
-		edges[0].Kind != "answers" || edges[0].Node.ID != onBlock.ID {
-		t.Fatalf("a reply to a removed nested block = %#v, want its whole-comment answer", edges)
+		edges[0].Kind != "replies_to" || edges[0].Node.ID != onBlock.ID || edges[0].Block != nil {
+		t.Fatalf("a reply to a removed nested block = %#v, want its link to the whole comment", edges)
 	}
 }
 

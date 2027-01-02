@@ -10,5 +10,6 @@ export const REPLACED_NAMES: ReadonlySet<string> = new Set(
 );
 
 export function edgeCase(kind: GraphEdge["kind"], source: string): GraphEdge["kind"] {
+  if (kind === "answers") return "replies_to";
   return NAMES_BY_SOURCE[kind]?.[source] ?? kind;
 }

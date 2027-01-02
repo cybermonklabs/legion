@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  A reply has one link in Dispatch's reference graph, `replies_to`, to the comment, the question or the message that it replies to directly. Before, a reply to another reply also had a link to the first comment of its thread, or to the question.
+  So "Referenced by" of a first comment or of a question lists the direct replies alone, and that of a reply lists the replies to it. The thread still shows every reply. The list says "Reply" for each of them, also where it said "Answer" before.
+  A request on `/api/v1` or `/api/v2` that asks for `answers` and not for `replies_to` still gets the links between two comments under that name.
+time: 2027-01-02T05:30:00Z
+custom:
+  Issue: INFRA-10503
