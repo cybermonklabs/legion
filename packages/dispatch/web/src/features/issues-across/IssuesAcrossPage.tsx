@@ -451,37 +451,30 @@ function IssuesAcrossTable({
                 if (row === undefined) return null;
                 const key = row.original.issue.key;
                 return (
-                  <RankedIssueRow
-                    actions={
-                      <span className="inline-flex gap-1">
-                        <IconButton
-                          {...heldPress(index === 0, () => moveRow(key, -1))}
-                          refused={index === 0 ? "This issue is first in the list." : undefined}
-                          data-rank-step="up"
-                          icon="chevron-up"
-                          label={`Move ${key} up`}
-                          variant="secondary-small"
-                        />
-                        <IconButton
-                          {...heldPress(!hasMore && index === rows.length - 1, () =>
-                            moveRow(key, 1)
-                          )}
-                          refused={
-                            !hasMore && index === rows.length - 1
-                              ? "This issue is last in the list."
-                              : undefined
-                          }
-                          data-rank-step="down"
-                          icon="chevron-down"
-                          label={`Move ${key} down`}
-                          variant="secondary-small"
-                        />
-                      </span>
-                    }
-                    index={index}
-                    measure={measure}
-                    row={row}
-                  />
+                  <RankedIssueRow index={index} measure={measure} row={row}>
+                    <span className="inline-flex gap-1">
+                      <IconButton
+                        {...heldPress(index === 0, () => moveRow(key, -1))}
+                        refused={index === 0 ? "This issue is first in the list." : undefined}
+                        data-rank-step="up"
+                        icon="chevron-up"
+                        label={`Move ${key} up`}
+                        variant="secondary-small"
+                      />
+                      <IconButton
+                        {...heldPress(!hasMore && index === rows.length - 1, () => moveRow(key, 1))}
+                        refused={
+                          !hasMore && index === rows.length - 1
+                            ? "This issue is last in the list."
+                            : undefined
+                        }
+                        data-rank-step="down"
+                        icon="chevron-down"
+                        label={`Move ${key} down`}
+                        variant="secondary-small"
+                      />
+                    </span>
+                  </RankedIssueRow>
                 );
               }}
             </DataTable>

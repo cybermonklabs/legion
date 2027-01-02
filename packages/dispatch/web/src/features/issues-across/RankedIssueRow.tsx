@@ -37,7 +37,7 @@ export function RankedIssueRow(props: Omit<IssueRowProps<Item>, "rowProps">): Re
           position: "relative",
           transform: transform === null ? undefined : `translateY(${transform.y}px)`,
           transition,
-          zIndex: isDragging ? 20 : undefined,
+          zIndex: isDragging ? "var(--layer-popup)" : undefined,
         },
       }}
     />

@@ -2,16 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { DispatchEvent, IssueSummary } from "@legion/contracts";
 import { DISPATCH_WEB_READ_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-  act,
-  cleanup,
-  // biome-ignore lint/style/noRestrictedImports: user-event cannot send the mouse moves that activate dnd-kit.
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { StrictMode, Suspense } from "react";
@@ -35,6 +26,30 @@ import { issuesAcrossListKey } from "./issues-across-model";
 
 const clientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
 const offsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+
+const sent = { bubbles: true, cancelable: true, composed: true } as const;
+
+const fire = {
+  keyDown: (target: EventTarget, init: KeyboardEventInit) =>
+    dispatched(target, new KeyboardEvent("keydown", { ...sent, ...init })),
+  mouseDown: (target: EventTarget, init: MouseEventInit) =>
+    dispatched(target, new MouseEvent("mousedown", { ...sent, ...init })),
+  mouseMove: (target: EventTarget, init: MouseEventInit) =>
+    dispatched(target, new MouseEvent("mousemove", { ...sent, ...init })),
+  mouseUp: (target: EventTarget, init: MouseEventInit) =>
+    dispatched(target, new MouseEvent("mouseup", { ...sent, ...init })),
+  scroll: (target: EventTarget) => dispatched(target, new Event("scroll")),
+  wheel: (target: EventTarget, init: WheelEventInit) =>
+    dispatched(target, new WheelEvent("wheel", { ...sent, ...init })),
+};
+
+function dispatched(target: EventTarget, event: Event): boolean {
+  let kept = false;
+  act(() => {
+    kept = target.dispatchEvent(event);
+  });
+  return kept;
+}
 
 beforeEach(() => {
   Object.defineProperty(HTMLElement.prototype, "clientHeight", {
@@ -204,19 +219,19 @@ test("a drag keeps its preview when the original row scrolls out of the virtual 
   try {
     const row = await screen.findByRole("row", { name: "AA-1 Work AA-1" });
     layScrollBoxOut(600);
-    await act(async () => fireEvent.mouseDown(row, { button: 0, clientX: 10, clientY: 50 }));
-    await act(async () => fireEvent.mouseMove(document, { clientX: 10, clientY: 70 }));
+    await act(async () => fire.mouseDown(row, { button: 0, clientX: 10, clientY: 50 }));
+    await act(async () => fire.mouseMove(document, { clientX: 10, clientY: 70 }));
     const box = screen.getByTestId("issues-across-scroll");
     await act(async () => {
       box.scrollTop = 4_000;
-      fireEvent.scroll(box);
+      fire.scroll(box);
       await nextFrame();
     });
     await waitFor(() => expect(row.isConnected).toBe(false));
     expect(screen.getByTestId("ranked-issue-drag-preview")).toHaveTextContent("AA-1 Work AA-1");
   } finally {
     await act(async () => {
-      fireEvent.keyDown(document, { key: "Escape", code: "Escape" });
+      fire.keyDown(document, { key: "Escape", code: "Escape" });
     });
     restoreLayout();
   }
@@ -285,16 +300,16 @@ test("a drop on the last row moves the issue after it, and the list is read agai
     const row = await screen.findByRole("row", { name: "AA-1 Work AA-1" });
     layScrollBoxOut(300);
     await act(async () => {
-      fireEvent.mouseDown(row, { button: 0, clientX: 10, clientY: 50 });
+      fire.mouseDown(row, { button: 0, clientX: 10, clientY: 50 });
     });
     await act(async () => {
-      fireEvent.mouseMove(document, { clientX: 10, clientY: 60 });
+      fire.mouseMove(document, { clientX: 10, clientY: 60 });
     });
     await act(async () => {
-      fireEvent.mouseMove(document, { clientX: 10, clientY: 150 });
+      fire.mouseMove(document, { clientX: 10, clientY: 150 });
     });
     await act(async () => {
-      fireEvent.mouseUp(document, { clientX: 10, clientY: 250 });
+      fire.mouseUp(document, { clientX: 10, clientY: 250 });
     });
     await waitFor(() => expect(writes).toEqual([{ rank: { after: "CC-1" } }]), {
       timeout: 1500,
@@ -321,16 +336,16 @@ test("a drop below every row writes nothing", async () => {
     const row = await screen.findByRole("row", { name: "AA-1 Work AA-1" });
     layScrollBoxOut(300);
     await act(async () => {
-      fireEvent.mouseDown(row, { button: 0, clientX: 10, clientY: 50 });
+      fire.mouseDown(row, { button: 0, clientX: 10, clientY: 50 });
     });
     await act(async () => {
-      fireEvent.mouseMove(document, { clientX: 10, clientY: 60 });
+      fire.mouseMove(document, { clientX: 10, clientY: 60 });
     });
     await act(async () => {
-      fireEvent.mouseMove(document, { clientX: 10, clientY: 350 });
+      fire.mouseMove(document, { clientX: 10, clientY: 350 });
     });
     await act(async () => {
-      fireEvent.mouseUp(document, { clientX: 10, clientY: 350 });
+      fire.mouseUp(document, { clientX: 10, clientY: 350 });
     });
     await waitFor(() => expect(client.isMutating()).toBe(0));
   } finally {
@@ -355,10 +370,10 @@ test("a drop on the part of a row that the scroll box clips writes nothing", asy
   try {
     const row = await screen.findByRole("row", { name: "AA-1 Work AA-1" });
     layScrollBoxOut(150);
-    await act(async () => fireEvent.mouseDown(row, { button: 0, clientX: 10, clientY: 50 }));
-    await act(async () => fireEvent.mouseMove(document, { clientX: 10, clientY: 60 }));
-    await act(async () => fireEvent.mouseMove(document, { clientX: 10, clientY: 250 }));
-    await act(async () => fireEvent.mouseUp(document, { clientX: 10, clientY: 250 }));
+    await act(async () => fire.mouseDown(row, { button: 0, clientX: 10, clientY: 50 }));
+    await act(async () => fire.mouseMove(document, { clientX: 10, clientY: 60 }));
+    await act(async () => fire.mouseMove(document, { clientX: 10, clientY: 250 }));
+    await act(async () => fire.mouseUp(document, { clientX: 10, clientY: 250 }));
     expect(await screen.findByText("AA-1 was not moved.")).toBeTruthy();
     expect(client.isMutating()).toBe(0);
   } finally {
@@ -389,20 +404,20 @@ test.each(["paused", "quick"] as const)(
       Object.defineProperty(heading, "getBoundingClientRect", {
         value: () => new DOMRect(0, 0, 88, 75),
       });
-      await act(async () => fireEvent.mouseDown(row, { button: 0, clientX: 10, clientY: 250 }));
+      await act(async () => fire.mouseDown(row, { button: 0, clientX: 10, clientY: 250 }));
       try {
-        await act(async () => fireEvent.mouseMove(document, { clientX: 10, clientY: 235 }));
-        await act(async () => fireEvent.mouseMove(document, { clientX: 10, clientY: 90 }));
+        await act(async () => fire.mouseMove(document, { clientX: 10, clientY: 235 }));
+        await act(async () => fire.mouseMove(document, { clientX: 10, clientY: 90 }));
         expect(screen.getByText("Over AA-1.")).toBeTruthy();
         if (release === "paused") {
-          await act(async () => fireEvent.mouseMove(document, { clientX: 10, clientY: 50 }));
+          await act(async () => fire.mouseMove(document, { clientX: 10, clientY: 50 }));
           await nextFrame();
           expect(screen.getByText("No issue at the drop point.")).toBeTruthy();
         }
       } finally {
         await act(async () => {
-          if (release === "quick") fireEvent.mouseMove(document, { clientX: 10, clientY: 50 });
-          fireEvent.mouseUp(document, { clientX: 10, clientY: 50 });
+          if (release === "quick") fire.mouseMove(document, { clientX: 10, clientY: 50 });
+          fire.mouseUp(document, { clientX: 10, clientY: 50 });
         });
       }
       expect(screen.getByText("CC-1 was not moved.")).toBeTruthy();
@@ -1501,7 +1516,7 @@ test("a stopped move after a network error reports doubt and reads the server's 
   focusIssue("AA-1");
   await onFakeClock(async () => {
     await act(async () => {
-      fireEvent.keyDown(screen.getByRole("row", { name: "AA-1 Work AA-1" }), {
+      fire.keyDown(screen.getByRole("row", { name: "AA-1 Work AA-1" }), {
         key: "J",
         code: "KeyJ",
         shiftKey: true,
@@ -1532,16 +1547,16 @@ test("a drop on a later page writes the two shown neighbours of the destination"
     const row = screen.getByRole("row", { name: "AA-1 Work AA-1" });
     layScrollBoxOut(400);
     await act(async () => {
-      fireEvent.mouseDown(row, { button: 0, clientX: 10, clientY: 50 });
+      fire.mouseDown(row, { button: 0, clientX: 10, clientY: 50 });
     });
     await act(async () => {
-      fireEvent.mouseMove(document, { clientX: 10, clientY: 60 });
+      fire.mouseMove(document, { clientX: 10, clientY: 60 });
     });
     await act(async () => {
-      fireEvent.mouseMove(document, { clientX: 10, clientY: 250 });
+      fire.mouseMove(document, { clientX: 10, clientY: 250 });
     });
     await act(async () => {
-      fireEvent.mouseUp(document, { clientX: 10, clientY: 250 });
+      fire.mouseUp(document, { clientX: 10, clientY: 250 });
     });
     await waitFor(() => expect(writes).toEqual([{ rank: { after: "CC-1", before: "DD-1" } }]));
     expect(await screen.findByText("Moving AA-1 before DD-1.")).toBeTruthy();
@@ -1572,7 +1587,7 @@ test("a keypress immediately places the issue beside the drawn neighbour even af
         pageParams: [undefined],
         pages: [{ items: [issue("AA-1"), issue("CC-1")], next: undefined, total: 2 }],
       });
-      fireEvent.keyDown(row, { key: "J", code: "KeyJ", shiftKey: true });
+      fire.keyDown(row, { key: "J", code: "KeyJ", shiftKey: true });
     });
     await waitFor(() => expect(writes).toEqual([{ rank: { after: "BB-1", before: "CC-1" } }]));
     expect(shownKeys()).toEqual(["BB-1", "AA-1", "CC-1"]);
@@ -1726,9 +1741,9 @@ test("a wheel action cancels expired-page focus while the recovered row is still
     expect(screen.queryByRole("row", { name: "BB-1 Work BB-1" })).toBeNull();
     const scroller = screen.getByTestId("issues-across-scroll");
     await act(async () => {
-      fireEvent.wheel(scroller, { deltaY: 500 });
+      fire.wheel(scroller, { deltaY: 500 });
       scroller.scrollTop = 2_300;
-      fireEvent.scroll(scroller);
+      fire.scroll(scroller);
       await nextFrame();
     });
     const mounted = await screen.findByRole("row", { name: "BB-1 Work BB-1" });
@@ -1816,10 +1831,10 @@ test("dragging from an issue link does not move the row", async () => {
     const row = await screen.findByRole("row", { name: "AA-1 Work AA-1" });
     const link = within(row).getByRole("link", { name: "AA-1" });
     layScrollBoxOut(300);
-    await act(async () => fireEvent.mouseDown(link, { button: 0, clientX: 10, clientY: 50 }));
-    await act(async () => fireEvent.mouseMove(document, { clientX: 10, clientY: 60 }));
-    await act(async () => fireEvent.mouseMove(document, { clientX: 10, clientY: 250 }));
-    await act(async () => fireEvent.mouseUp(document, { clientX: 10, clientY: 250 }));
+    await act(async () => fire.mouseDown(link, { button: 0, clientX: 10, clientY: 50 }));
+    await act(async () => fire.mouseMove(document, { clientX: 10, clientY: 60 }));
+    await act(async () => fire.mouseMove(document, { clientX: 10, clientY: 250 }));
+    await act(async () => fire.mouseUp(document, { clientX: 10, clientY: 250 }));
     expect(client.isMutating()).toBe(0);
     expect(writes).toEqual([]);
     expect(shownKeys()).toEqual(["AA-1", "BB-1", "CC-1"]);
@@ -2030,7 +2045,7 @@ test.each(["wheel", "focus"] as const)(
     try {
       await userEvent.setup().click(button);
       if (change === "wheel") {
-        fireEvent.wheel(box, { deltaY: -500 });
+        fire.wheel(box, { deltaY: -500 });
       } else {
         const heading = screen.getByRole("heading", { name: "Issues" });
         heading.tabIndex = -1;

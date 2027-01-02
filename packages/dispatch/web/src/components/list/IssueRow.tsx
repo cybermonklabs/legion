@@ -10,7 +10,7 @@ export interface IssueRowItem {
 }
 
 export interface IssueRowProps<TItem extends IssueRowItem> {
-  readonly actions?: ReactNode;
+  readonly children?: ReactNode;
   readonly index: number;
   readonly measure: (element: Element | null) => void;
   readonly moved?: ReadonlySet<string>;
@@ -38,7 +38,7 @@ export function StartNextAction({
 }
 
 export function IssueRow<TItem extends IssueRowItem>({
-  actions,
+  children,
   index,
   measure,
   moved,
@@ -61,7 +61,7 @@ export function IssueRow<TItem extends IssueRowItem>({
       measure={measure}
       row={row}
     >
-      {actions}
+      {children}
     </DataTableRow>
   );
 }

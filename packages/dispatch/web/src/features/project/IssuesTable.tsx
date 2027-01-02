@@ -811,22 +811,16 @@ export function IssuesTable({
                       row={group.row}
                     />
                   ) : (
-                    <IssueRow
-                      actions={
-                        rowActions ? (
-                          issues.allIn && (row.original.queue ?? 0) > 1 ? (
-                            <StartNextAction
-                              busy={busy}
-                              onPress={() => startNext([row.original.issue.key])}
-                            />
-                          ) : null
-                        ) : undefined
-                      }
-                      index={index}
-                      measure={measure}
-                      moved={moved}
-                      row={row}
-                    />
+                    <IssueRow index={index} measure={measure} moved={moved} row={row}>
+                      {rowActions ? (
+                        issues.allIn && (row.original.queue ?? 0) > 1 ? (
+                          <StartNextAction
+                            busy={busy}
+                            onPress={() => startNext([row.original.issue.key])}
+                          />
+                        ) : null
+                      ) : undefined}
+                    </IssueRow>
                   )
                 }
               </DataTable>
