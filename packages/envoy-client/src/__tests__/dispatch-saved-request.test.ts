@@ -598,7 +598,7 @@ describe("newestUncountedReport", () => {
 describe("newIdempotencyKey", () => {
   test("gives keys whose order is the order of their saves", () => {
     const keys = Array.from({ length: 50 }, newIdempotencyKey);
-    expect(keys.toSorted()).toEqual(keys);
+    expect([...keys].sort()).toEqual(keys);
     for (const key of keys) expect(key).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-/);
   });
 });
