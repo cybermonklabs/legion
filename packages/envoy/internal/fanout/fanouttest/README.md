@@ -291,7 +291,7 @@ The two minutes before its window count like the window, but for the 2 seconds: 
 - After the load it waits until each owed copy is stored and 2 seconds more, or until none of them came for 5 minutes.
   Then it reads the log's times, and at its end the lists and the mailboxes once more, for a list or a second copy that came meanwhile.
   That last reading begins 17 seconds after the first one's end (`SecondWithin`): a slice may take 15 seconds to change hands (`TakeoverWithin`), and the process that takes it has 2 seconds for its copies.
-  Where that shows a list that did not stand before, it waits for the mail of that list as it did after the load, and reads the lists again, until no new one shows.
+  Where that shows a list that did not stand before, it waits for the mail of that list as it did after the load, and reads the lists again, until no new one shows, for at most five minutes in all.
   A second copy of that mail has no 17 seconds of its own, and a list or a second copy that comes after all this is not seen.
 
 - It reads the log and the mailboxes on any of their servers, and ends only where the stream's leader has nothing more.
