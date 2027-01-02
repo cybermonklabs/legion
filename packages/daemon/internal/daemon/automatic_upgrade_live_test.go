@@ -825,7 +825,7 @@ func (r *upgradeRun) makeDue(s *upgradeStep) {
 		s.fail("name the additional implementer slot: %v", err)
 	}
 	row, err := record.NewOutboxRow(r.issue, record.SuperviseRequest{
-		Op: "start", Tree: r.issue, Role: claim.RoleImplementer, Claim: token, Generation: r.generation, Phase: phase.Implementing,
+		Op: "start", Tree: r.issue, Role: claim.RoleImplementer, Claim: token, Generation: r.generation,
 	}, time.Now().UTC())
 	if err != nil {
 		s.fail("make the start of %s: %v", token, err)
