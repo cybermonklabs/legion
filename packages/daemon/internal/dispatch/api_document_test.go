@@ -97,6 +97,7 @@ func (t *apiTypes) UnmarshalJSON(raw []byte) error {
 	}
 	var several []string
 	err := json.Unmarshal(raw, &several)
+	slices.Sort(several)
 	*t = several
 	return err
 }

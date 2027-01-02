@@ -193,9 +193,9 @@ func (team composedTeam) planWriteFields(body map[string]any) {
 
 func (f *composedOutside) releasePlan(label string, owner composedTeam, issue string) {
 	f.t.Helper()
-	path := "/api/v2/issues/" + issue + "/tasks/@plan/release/"
-	answer := f.callWith(f.clients[owner.rig], label+"-close", http.MethodPost, path+"close",
-		map[string]string{"team_run": owner.run, "attempt": owner.attempt}, http.StatusOK)
+	path := "/api/internal/issues/" + issue + "/tasks/@plan/release"
+	answer := f.callWith(f.clients[owner.rig], label+"-close", http.MethodPost, path,
+		report.TaskReleaseInput{State: report.TaskClosed, TeamRun: owner.run, Attempt: owner.attempt}, http.StatusOK)
 	var closed struct {
 		ID       string `json:"release_id"`
 		Launches []struct {
@@ -209,9 +209,8 @@ func (f *composedOutside) releasePlan(label string, owner composedTeam, issue st
 	if len(closed.Launches) != 0 {
 		f.t.Fatalf("UNKNOWN: release %s names live launches without process-end proof: %+v", closed.ID, closed.Launches)
 	}
-	f.callWith(f.clients[owner.rig], label+"-open", http.MethodPost, path+"open", map[string]any{
-		"team_run": owner.run, "release_id": closed.ID, "ended": []any{},
-	}, http.StatusOK)
+	f.callWith(f.clients[owner.rig], label+"-open", http.MethodPost, path,
+		report.TaskReleaseInput{State: report.TaskOpened, TeamRun: owner.run, ReleaseID: closed.ID}, http.StatusOK)
 }
 
 func (f *composedOutside) noWorker(r *personHandoverRig, issue, why string) {

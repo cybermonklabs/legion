@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -44,13 +45,12 @@ func TestClaimedDefaultPlanRelaysTheProvenArchitectSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	type relay struct {
-		PlanAttempt      string              `json:"plan_attempt"`
-		ArchitectSession string              `json:"architect_session"`
-		Actor            struct{ ID string } `json:"actor"`
+		report.PlanSelection
+		Actor json.RawMessage `json:"actor"`
 	}
 	writes := make(chan relay, 3)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPut {
+		if r.Method != http.MethodPut || r.URL.Path != "/api/internal/issues/"+issue+"/plan" {
 			t.Errorf("default selection made %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
 			return
@@ -141,8 +141,8 @@ func TestClaimedDefaultPlanRelaysTheProvenArchitectSession(t *testing.T) {
 	}
 	select {
 	case got := <-writes:
-		if got.ArchitectSession != session || got.PlanAttempt != attempt || got.Actor.ID != dispatch.DaemonSession(issue) {
-			t.Fatalf("default plan relayed %+v, want exact plan attempt %s and architect %s with the daemon actor", got, attempt, session)
+		if got.ArchitectSession != session || got.PlanAttempt != attempt || got.Actor != nil {
+			t.Fatalf("default plan relayed %+v, want exact plan attempt %s and architect %s, and no actor", got, attempt, session)
 		}
 	default:
 		t.Fatal("the default plan never reached Dispatch after its architect's session was proven")

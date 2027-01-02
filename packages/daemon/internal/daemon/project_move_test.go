@@ -912,7 +912,7 @@ func TestAConfirmedTaskRecoversWhenItsSessionWasNotRecorded(t *testing.T) {
 				switch {
 				case req.Method == http.MethodPut && !tc.failBind && heldConfirmation.CompareAndSwap(false, true):
 					confirmed <- struct{}{}
-				case req.Method == http.MethodDelete && tc.stopAgain && heldRetirement.CompareAndSwap(false, true):
+				case req.Method == http.MethodPost && tc.stopAgain && heldRetirement.CompareAndSwap(false, true):
 					retiring <- struct{}{}
 				default:
 					return false

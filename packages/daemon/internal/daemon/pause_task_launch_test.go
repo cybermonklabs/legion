@@ -75,26 +75,22 @@ func (w *pauseTaskWork) launchOf(path string) (string, bool) {
 }
 
 func (w *pauseTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
-	if w.closeIssue != "" && req.Method == http.MethodPost && req.URL.Path == "/api/v2/issues/"+w.closeIssue+"/tasks/build/release/close" {
-		w.closeBackloggedGrant(rw, req)
+	if w.closeIssue != "" && req.Method == http.MethodPost && req.URL.Path == "/api/internal/issues/"+w.closeIssue+"/tasks/build/release" {
+		w.releaseBackloggedGrant(rw, req)
 		return
 	}
-	if w.closeIssue != "" && req.Method == http.MethodPost && req.URL.Path == "/api/v2/issues/"+w.closeIssue+"/tasks/build/release/open" {
-		w.openBackloggedGrant(rw, req)
-		return
-	}
-	path, execution := calledLaunchPath(req)
+	path, act := calledLaunchPath(req)
 	issue, ours := w.launchOf(path)
 	switch {
 	case !ours:
 		w.r.board.ServeHTTP(rw, req)
-	case execution && req.Method == http.MethodPut:
+	case act == "execution" && req.Method == http.MethodPut:
 		// The launch's execution report (dispatch.PutTaskLaunchExecution) asks no answer.
 		rw.WriteHeader(http.StatusNoContent)
-	case !execution && req.Method == http.MethodGet:
+	case act == "" && req.Method == http.MethodGet:
 		// The launch's eligibility read (dispatch.TaskLaunchEligible): the issue's team holds the task.
 		writeOutsideTaskTestJSON(w.r.t, rw, map[string]any{"eligible": true})
-	case !execution && req.Method == http.MethodPut:
+	case act == "" && req.Method == http.MethodPut:
 		var binding report.Binding
 		if err := json.NewDecoder(req.Body).Decode(&binding); err != nil {
 			w.r.t.Errorf("decode the launch binding of %s: %v", issue, err)
@@ -110,7 +106,7 @@ func (w *pauseTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
 		}
 		w.mu.Lock()
 		w.binding[issue] = append(w.binding[issue], pauseTaskBinding{Binding: binding,
-			launch: dispatch.TaskLaunchEnd{Attempt: attempt, Number: launch, BindingID: binding.BindingID}})
+			launch: dispatch.TaskLaunchEnd{Attempt: attempt, Number: int64(launch), BindingID: binding.BindingID}})
 		w.mu.Unlock()
 		answer := report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &report.Placement{
 			Workspace: "issue", PlaceKey: issue, Repository: liveRepo, Revision: "0123456789abcdef0123456789abcdef01234567",
@@ -125,13 +121,17 @@ func (w *pauseTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
 	}
 }
 
-func (w *pauseTaskWork) closeBackloggedGrant(rw http.ResponseWriter, req *http.Request) {
-	var input dispatch.TaskReleaseClose
+func (w *pauseTaskWork) releaseBackloggedGrant(rw http.ResponseWriter, req *http.Request) {
+	var input report.TaskReleaseInput
 	err := json.NewDecoder(req.Body).Decode(&input)
+	if err == nil && input.State == report.TaskOpened {
+		w.openBackloggedGrant(rw, input)
+		return
+	}
 	board := w.r.board
 	board.mu.Lock()
 	snapshot := board.workflows[w.closeIssue]
-	if err != nil || len(snapshot.Tasks) != 1 || board.issues[w.closeIssue].status != "backlog" ||
+	if err != nil || input.State != report.TaskClosed || len(snapshot.Tasks) != 1 || board.issues[w.closeIssue].status != "backlog" ||
 		snapshot.Tasks[0].TeamRun != input.TeamRun || snapshot.Tasks[0].Attempt != input.Attempt {
 		board.mu.Unlock()
 		w.r.t.Errorf("close custody of %s: input %+v, error %v, want its exact backlogged task", w.closeIssue, input, err)
@@ -156,15 +156,13 @@ func (w *pauseTaskWork) closeBackloggedGrant(rw http.ResponseWriter, req *http.R
 	writeOutsideTaskTestJSON(w.r.t, rw, answer)
 }
 
-func (w *pauseTaskWork) openBackloggedGrant(rw http.ResponseWriter, req *http.Request) {
-	var input dispatch.TaskReleaseOpen
-	err := json.NewDecoder(req.Body).Decode(&input)
+func (w *pauseTaskWork) openBackloggedGrant(rw http.ResponseWriter, input report.TaskReleaseInput) {
 	board := w.r.board
 	board.mu.Lock()
 	snapshot := board.workflows[w.closeIssue]
-	if err != nil || len(snapshot.Tasks) != 1 || board.issues[w.closeIssue].status != "backlog" {
+	if len(snapshot.Tasks) != 1 || board.issues[w.closeIssue].status != "backlog" {
 		board.mu.Unlock()
-		w.r.t.Errorf("release custody of %s: input %+v, error %v, want its backlogged task", w.closeIssue, input, err)
+		w.r.t.Errorf("release custody of %s: input %+v, want its backlogged task", w.closeIssue, input)
 		rw.WriteHeader(http.StatusConflict)
 		return
 	}
@@ -224,7 +222,7 @@ func (w *pauseTaskWork) giveTask(issue string, role claim.Role, text string) str
 	}
 	definition := dispatch.WorkflowTask{ID: task, Role: string(role), Type: "implementation", Agent: string(role), Text: text}
 	w.mu.Lock()
-	w.runs["/api/v2/issues/"+issue+"/runs/"+attempt+"/launches/"] = issue
+	w.runs["/api/internal/issues/"+issue+"/runs/"+attempt+"/launches/"] = issue
 	w.mu.Unlock()
 	r.board.showWorkflow(issue, dispatch.WorkflowSnapshot{
 		Issue: issue, Project: r.cfg.Project, Open: true, Labeled: true, Status: "in_progress", Revision: pauseTaskWorkRevision,

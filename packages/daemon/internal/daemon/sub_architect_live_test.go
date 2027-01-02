@@ -975,16 +975,16 @@ func (d *subArchitectDispatch) ServeHTTP(w http.ResponseWriter, req *http.Reques
 
 func (d *subArchitectDispatch) servePlanner(w http.ResponseWriter, req *http.Request) bool {
 	issue := d.plannerIssue
-	path := "/api/v2/issues/" + issue
+	path := "/api/internal/issues/" + issue
 	launchPrefix := path + "/runs/" + subArchitectPlanRun + "/launches/"
 	b := d.board
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	requestPath, execution := calledLaunchPath(req)
+	requestPath, act := calledLaunchPath(req)
 	placement := report.Placement{Workspace: "issue", PlaceKey: issue, Repository: liveRepo, Revision: subArchitectHead}
 	var answer any
 	switch {
-	case req.Method == http.MethodGet && req.URL.Path == internalPath(path)+"/workflow" && b.issues[issue].status == "in_progress":
+	case req.Method == http.MethodGet && req.URL.Path == path+"/workflow" && b.issues[issue].status == "in_progress":
 		snapshot, _ := b.workflowLocked(issue)
 		revision := b.lastSeq(issue)
 		slot := dispatch.WorkflowTaskSlot{ID: subArchitectPlanTask, Key: subArchitectPlanKey, Role: "planner", ReadinessRevision: revision}
@@ -1011,7 +1011,7 @@ func (d *subArchitectDispatch) servePlanner(w http.ResponseWriter, req *http.Req
 		}
 		snapshot["tasks"] = []dispatch.WorkflowTaskSlot{slot}
 		answer = snapshot
-	case req.Method == http.MethodPost && req.URL.Path == internalPath(path)+"/tasks/"+subArchitectPlanKey+"/take":
+	case req.Method == http.MethodPost && req.URL.Path == path+"/tasks/"+subArchitectPlanKey+"/take":
 		var take dispatch.TaskTake
 		if err := json.NewDecoder(req.Body).Decode(&take); err != nil || take.TeamRun == "" || take.RequestID == "" ||
 			b.issues[issue].status != "in_progress" {
@@ -1034,7 +1034,7 @@ func (d *subArchitectDispatch) servePlanner(w http.ResponseWriter, req *http.Req
 			return true
 		}
 		answer = dispatch.TaskGrant{Task: subArchitectPlanKey, Attempt: subArchitectPlanRun, TeamRun: take.TeamRun}
-	case req.Method == http.MethodPut && execution && strings.HasPrefix(requestPath, launchPrefix):
+	case req.Method == http.MethodPut && act == "execution" && strings.HasPrefix(requestPath, launchPrefix):
 		launch, bound := d.plannerLaunches[requestPath]
 		var sent report.LaunchExecution
 		if err := json.NewDecoder(req.Body).Decode(&sent); err != nil || !bound ||
@@ -1085,7 +1085,7 @@ func (d *subArchitectDispatch) servePlanner(w http.ResponseWriter, req *http.Req
 			req.Header.Get("X-Dispatch-Task-Session") == launch.binding.Session &&
 			req.Header.Get("X-Dispatch-Task-Team") == launch.binding.TeamRun &&
 			req.Header.Get("X-Dispatch-Task-Binding") == launch.binding.BindingID}
-	case req.Method == http.MethodDelete && strings.HasPrefix(requestPath, launchPrefix):
+	case req.Method == http.MethodPost && act == "end" && strings.HasPrefix(requestPath, launchPrefix):
 		launch, ok := d.plannerLaunches[requestPath]
 		if !ok {
 			answerRefusal(w, http.StatusNotFound, "RUN_NOT_FOUND", "the planning launch does not exist")

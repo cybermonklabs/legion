@@ -20,6 +20,18 @@ const checkoutMismatchHead = "afc27ea4919b09d87d4eded8c9fd40ff2636f666"
 
 func TestTaskLaunchReportsCheckoutMismatchWithoutStartingAProcess(t *testing.T) {
 	t.Parallel()
+	t.Run("at once", func(t *testing.T) {
+		t.Parallel()
+		checkMismatchedLaunchEnds(t, true)
+	})
+	t.Run("once Dispatch serves the end of a launch", func(t *testing.T) {
+		t.Parallel()
+		checkMismatchedLaunchEnds(t, false)
+	})
+}
+
+func checkMismatchedLaunchEnds(t *testing.T, servedAtOnce bool) {
+	t.Helper()
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
 	r := newIssueRig(t)
@@ -33,23 +45,20 @@ func TestTaskLaunchReportsCheckoutMismatchWithoutStartingAProcess(t *testing.T) 
 		t.Fatal(err)
 	}
 	var mismatchEnds atomic.Int32
+	var served atomic.Bool
+	served.Store(servedAtOnce)
 	var confirmedBinding atomic.Value
 	const repo = "acme/widgets"
-	const launchPath = "/api/v2/issues/" + custodyTestIssue + "/runs/" + custodyTestAttempt + "/launches/1"
+	const launchPath = "/api/internal/issues/" + custodyTestIssue + "/runs/" + custodyTestAttempt + "/launches/1"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method == http.MethodGet && req.URL.Path == "/api/internal/openapi" {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"paths":{"/api/internal/issues/{key}/runs/{run}/reports":{"post":{}}}}`))
 			return
 		}
-		confirms := req.Method == http.MethodPut && req.URL.Path == internalPath(launchPath)
-		if !confirms && (req.Method != http.MethodDelete || req.URL.Path != launchPath) {
-			http.NotFound(w, req)
-			return
-		}
 		w.Header().Set("Content-Type", "application/json")
-		switch req.Method {
-		case http.MethodPut:
+		switch req.Method + " " + req.URL.Path {
+		case "PUT " + launchPath:
 			if req.URL.RawQuery != "report_write_route=reports" {
 				http.Error(w, "confirmation lacked the durable report route", http.StatusBadRequest)
 				return
@@ -66,14 +75,20 @@ func TestTaskLaunchReportsCheckoutMismatchWithoutStartingAProcess(t *testing.T) 
 					Repository: binding.Repository, Revision: binding.Revision, PullRequest: binding.PullRequest},
 				ReportWriteRoute: "reports",
 			})
-		case http.MethodDelete:
+		case "POST " + launchPath + "/end":
+			if !served.Load() {
+				answerNoRoute(w, req)
+				return
+			}
 			binding, _ := confirmedBinding.Load().(string)
-			if req.URL.Query().Get("result") != "checkout_mismatch" || binding == "" || req.Header.Get("X-Dispatch-Task-Binding") != binding {
+			var stop report.LaunchStop
+			if err := json.NewDecoder(req.Body).Decode(&stop); err != nil || stop.State != report.CheckoutMismatch ||
+				binding == "" || stop.BindingID != binding {
 				http.Error(w, "launch end lacked the checkout mismatch result", http.StatusConflict)
 				return
 			}
 			mismatchEnds.Add(1)
-			_ = json.NewEncoder(w).Encode(map[string]string{"result": "checkout_mismatch"})
+			_ = json.NewEncoder(w).Encode(report.Retirement{Result: report.CheckoutMismatch})
 		default:
 			http.NotFound(w, req)
 		}
@@ -88,6 +103,20 @@ func TestTaskLaunchReportsCheckoutMismatchWithoutStartingAProcess(t *testing.T) 
 	}
 	slot := dispatch.WorkflowTaskSlot{Key: "review", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 	startErr := w.launchSelectedTask(ctx, snapshot, slot)
+	if !servedAtOnce {
+		if !dispatch.NoRoute(startErr) || mismatchEnds.Load() != 0 {
+			t.Fatalf("at a Dispatch without the end of a launch, the launch returned %v after %d ends, want its NO_ROUTE and none", startErr, mismatchEnds.Load())
+		}
+		launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, "review", custodyTestAttempt)
+		if err != nil || !found {
+			t.Fatalf("read the launch whose end is owed: found %t, %v", found, err)
+		}
+		if _, err := w.endTaskLaunch(ctx, launch); !dispatch.NoRoute(err) {
+			t.Fatalf("the next pass ended the launch with %v, want the NO_ROUTE again", err)
+		}
+		served.Store(true)
+		_, startErr = w.endTaskLaunch(ctx, launch)
+	}
 	if reported := mismatchEnds.Load(); reported != 1 || startErr != nil {
 		t.Fatalf("missing exact checkout reported %d launch ends, launch returned %v", reported, startErr)
 	}

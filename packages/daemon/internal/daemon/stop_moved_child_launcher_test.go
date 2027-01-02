@@ -490,7 +490,7 @@ func TestAnOutsideTeamKeepsItsOriginalAttemptOfAGrandchildsTaskThroughItsGrandpa
 		t.Errorf("%s: the outside launch of %s's task is %+v (%v), want it as it was: %+v", stopped, smlGrandchild, after, err, launch)
 	}
 	for _, request := range seen {
-		if strings.HasSuffix(request, "/release/close") || strings.HasSuffix(request, "/release/open") {
+		if strings.HasSuffix(request, "/release") || strings.HasSuffix(request, "/hand-back") {
 			t.Errorf("%s: Dispatch received %q, want no release of %s's task from its outside team", stopped, request, smlGrandchild)
 		}
 	}

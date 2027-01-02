@@ -147,7 +147,7 @@ func TestTaskEndLive(t *testing.T) {
 		slot := typedPlanSlot(t, view, "s")
 		attempt := attestationAttempt(t, view, running.Run)
 		r.person(http.MethodPost, "/api/v2/issues/"+r.key+"/tasks/"+url.PathEscape(slot.Key)+"/release/close",
-			dispatch.TaskReleaseClose{TeamRun: attempt.TeamRun, Attempt: running.Run}, http.StatusOK, nil)
+			map[string]string{"team_run": attempt.TeamRun, "attempt": running.Run}, http.StatusOK, nil)
 		t.Logf("TASK-END a person closed the release of s: attempt %s, team run %s", running.Run, attempt.TeamRun)
 	} else {
 		t.Logf("TASK-END control no-stop: nobody closes the release of s")

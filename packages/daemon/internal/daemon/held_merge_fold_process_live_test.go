@@ -612,6 +612,6 @@ func (c *foldStaleReleaseClient) CloseTaskRelease(ctx context.Context, issue, ta
 	at := time.Now()
 	c.closes++
 	c.closed = dispatch.TaskRelease{Task: task, ReleaseID: uuid.NewString(), ClosedAt: &at,
-		Launches: []dispatch.TaskLaunchEnd{{Attempt: launch.Attempt, Number: launch.Launch, BindingID: launch.BindingID}}}
+		Launches: []dispatch.TaskLaunchEnd{{Attempt: launch.Attempt, Number: int64(launch.Launch), BindingID: launch.BindingID}}}
 	return c.closed, nil
 }

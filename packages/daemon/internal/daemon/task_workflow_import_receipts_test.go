@@ -80,9 +80,13 @@ func TestTaskImportAcknowledgesOnlyTheCurrentDecidedReceipt(t *testing.T) {
 						Attempts: []dispatch.WorkflowAttempt{{ID: run, Current: true, Decision: row.decision, Report: &saved,
 							Launches: []dispatch.WorkflowLaunch{{Session: session, Number: 3, BindingID: givenBinding, Retired: row.retired}}}},
 					})
-				case "PUT /api/v2/issues/" + issue + "/runs/" + run + "/report-applications/" + id:
+				case "POST /api/internal/issues/" + issue + "/runs/" + run + "/reports/" + id + "/settle":
+					var settled report.Settlement
+					if err := json.NewDecoder(req.Body).Decode(&settled); err != nil || settled != (report.Settlement{State: report.Applied}) {
+						t.Errorf("settled the imported report as %+v (%v), want it applied", settled, err)
+					}
 					applications.Add(1)
-					w.WriteHeader(http.StatusOK)
+					_ = json.NewEncoder(w).Encode(receipt)
 				default:
 					w.WriteHeader(http.StatusNotFound)
 				}
@@ -133,7 +137,7 @@ func TestAReportOutsideTheImportSnapshotFollowsTheNativeTaskDecision(t *testing.
 	receipt := report.Receipt{ID: receiptID, Issue: issue, Run: launch.Run, Launch: launch.Launch, Session: launch.Session,
 		Status: report.Accepted, Facts: report.Facts{Summary: "implementation complete"}}
 	var applications atomic.Int32
-	var decided atomic.Bool
+	var decided, settles atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch req.Method + " " + req.URL.Path {
 		case "GET /api/internal/issues/" + issue + "/runs/" + launch.Run + "/reports/" + receiptID:
@@ -146,9 +150,17 @@ func TestAReportOutsideTheImportSnapshotFollowsTheNativeTaskDecision(t *testing.
 				snapshot.Attempts[0].Decision = "pass"
 			}
 			_ = json.NewEncoder(w).Encode(snapshot)
-		case "PUT /api/v2/issues/" + issue + "/runs/" + launch.Run + "/report-applications/" + receiptID:
+		case "POST /api/internal/issues/" + issue + "/runs/" + launch.Run + "/reports/" + receiptID + "/settle":
+			if !settles.Load() {
+				answerNoRoute(w, req)
+				return
+			}
+			var settled report.Settlement
+			if err := json.NewDecoder(req.Body).Decode(&settled); err != nil || settled != (report.Settlement{State: report.Applied}) {
+				t.Errorf("settled the report as %+v (%v), want it applied", settled, err)
+			}
 			applications.Add(1)
-			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(receipt)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -169,16 +181,27 @@ func TestAReportOutsideTheImportSnapshotFollowsTheNativeTaskDecision(t *testing.
 		t.Fatalf("applied %d reports before the native decision, want none", count)
 	}
 
+	bindingRetired := func() (retired bool) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `select retired from workflow_report_launches where run = $1::uuid and launch = $2`,
+			launch.Run, launch.Launch).Scan(&retired); err != nil {
+			t.Fatal(err)
+		}
+		return retired
+	}
 	decided.Store(true)
-	if err := workflow.readRunReport(ctx, issue, read); err != nil {
-		t.Fatalf("read the report after the native task decision: %v", err)
+	for range 2 {
+		if err := workflow.readRunReport(ctx, issue, read); !dispatch.NoRoute(err) || bindingRetired() {
+			t.Fatalf("read the report at a Dispatch that settles none: %v, with the binding retired = %t; want its NO_ROUTE and a binding that stays", err, bindingRetired())
+		}
 	}
-	var retired bool
-	if err := pool.QueryRow(ctx, `select retired from workflow_report_launches where run = $1::uuid and launch = $2`,
-		launch.Run, launch.Launch).Scan(&retired); err != nil {
-		t.Fatal(err)
+	settles.Store(true)
+	for range 2 {
+		if err := workflow.readRunReport(ctx, issue, read); err != nil {
+			t.Fatalf("read the report after the native task decision: %v", err)
+		}
 	}
-	if count := applications.Load(); count != 1 || !retired {
+	if count, retired := applications.Load(), bindingRetired(); count != 1 || !retired {
 		t.Fatalf("Dispatch applications = %d and positional report binding retired = %t, want one application and a retired binding", count, retired)
 	}
 }
