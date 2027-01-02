@@ -5999,6 +5999,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Each end is a row of its own, also of a record whose last row is open, since a connection can begin between the two.
   No two processes share the work out: both look and both cut, so one that stops delays nothing.
 
+- Workload sessions (`internal/workloadsession`) are the sessions of a workload that holds no broker token, such as an Agent Substrate actor, which signs in with its own issuer's token and a proof of the session's key.
+  The part decides, at each service that takes them, whether such a token is a session: it verifies the token against the service's own issuers, reads the account's entry, and holds the session to its assignment in the service's own record (`session_assignments`), which the account's owner registers and releases at the service's routes; it holds a broker token's session that a row names to that row too, and fences a move on the record.
+  A registration takes only a name of the account's own person or project, by the service's own record of whose sessions these are (Dispatch's `session_owners`, the listener's known-session record), and never a Legion daemon's name or a `pod/` name.
+  The broker takes no part in it and keeps no record of it.
+  Envoy and Dispatch each keep a record of their own because each check reads the row in the service's own database, in the transaction of the check: a move is refused from its commit at that service, a write at Dispatch holds the row under its share lock, and a fault of another service's store or of the broker's stops no sign-in.
+  So the owner registers each move at each service apart.
+  The listener writes Envoy's record in the NATS login's own database (`ENVOY_LOGIN_DATABASE_URL`, login migration 0009), which the NATS auth service reads; it is the first program beside the broker that writes that database, and a move writes the cut of the old assignment's connections (`internal/cipher/ends`) in the same transaction.
+
 - An open call through the broker's airlock also ends within ten seconds of a loss of access: a stream, a WebSocket, a tunnel or a plain forward.
   The proxy (`internal/cipher/proxy`) looks at the grant of each open call every 4 seconds (`watchInterval`) and gives each look 3 seconds (`watchReadBound`).
   No look waits for an earlier one, so one that hangs hides no end from the next.
