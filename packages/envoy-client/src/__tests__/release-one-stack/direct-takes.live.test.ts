@@ -15,6 +15,7 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
   const {
     answerOfAttempt,
     expectTaken,
+    expectWritten,
     answered,
     attemptsOf,
     database,
@@ -28,7 +29,6 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
     row,
     session,
     takingTurn,
-    wrote,
   } = harness;
   let { envoy, envoyProxy, frames, issue, model } = harness;
 
@@ -191,7 +191,7 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
         heldSends.delete(marker);
       }
       const taken = running(post, "the post the forged frame names").id;
-      expect(wrote(mark, `/api/v2/comments/${taken}/deliveries/1/state`, "PUT")).toHaveLength(1);
+      await expectWritten(mark, taken);
       expectNoMessageRoute(mark, "the forged frame");
     }
   );
