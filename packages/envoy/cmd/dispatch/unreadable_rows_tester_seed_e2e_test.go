@@ -700,12 +700,12 @@ func unreadableConversationRetractions(t *testing.T, rig *e2eRig, servers [2]*e2
 				raw := e2eRandom(t)
 				rows[index] = raw[:8] + "-" + raw[8:12] + "-4" + raw[13:16] + "-8" + raw[17:20] + "-" + raw[20:]
 				if err := unreadableTryExec(t, proof.server,
-					unreadableStatement{`insert into asks (id, artifact_id, author, question, options, block_artifact_id, block_id, state, resolution)
+					unreadableStatement{`insert into asks (id, artifact_id, author, question, options, block_artifact_id, block_id)
 						values ($1::uuid, $2::uuid, $3::jsonb, 'Which conversation-file proof?', '[{"label":"Yes"},{"label":"No"}]'::jsonb,
-						case when $4 then $2::uuid end, case when $4 then $1::text end,
-						case when $4 then 'resolved' else 'open' end,
-						case when $4 then '{"kind":"resolved","reason":"Settled before the prefix proof."}'::jsonb end)`,
+						case when $4 then $2::uuid end, case when $4 then $1::text end)`,
 						[]any{rows[index], files[index], author, block}},
+					unreadableStatement{`select by_hand.settle($1::uuid, 'resolved', null, '{"kind":"resolved","reason":"Settled before the prefix proof."}') where $2`,
+						[]any{rows[index], block}},
 					unreadableStatement{`insert into events (artifact_id, seq, type, actor, payload, notify)
 						select $2::uuid, coalesce(max(seq), 0) + 1, 'ask.opened', $3::jsonb, jsonb_build_object('id', $1::text), false
 						from events where artifact_id = $2::uuid`, []any{rows[index], files[index], author}},
@@ -713,14 +713,15 @@ func unreadableConversationRetractions(t *testing.T, rig *e2eRig, servers [2]*e2
 					t.Fatal(err)
 				}
 				var valid bool
-				if err := databases[index].QueryRow(t.Context(), `select to_jsonb(q)::text,
+				if err := databases[index].QueryRow(t.Context(), `select to_jsonb(q)::text || to_jsonb(given)::text,
 					q.issue_key is null and q.artifact_id = $2::uuid and q.author = $3::jsonb
-					and q.state = $5 and q.answer is null
-					and q.resolution is not distinct from case when $4 then '{"kind":"resolved","reason":"Settled before the prefix proof."}'::jsonb end
+					and q.state = $5 and given.answer is null
+					and given.resolution->>'reason' is not distinct from case when $4 then 'Settled before the prefix proof.' end
 					and case when $4 then q.block_artifact_id = $2::uuid and q.block_id = $1::text
 						else q.block_artifact_id is null and q.block_id is null end
 					and a.session_id = $6 and a.issue_key is null and a.project_key is null
 					from asks q join artifacts a on a.id = coalesce(q.artifact_id, q.block_artifact_id)
+					join ask_answers given on given.ask_id = q.id
 					where q.id = $1::uuid`, rows[index], files[index], author, block, prestate, unreadablePersonSession).Scan(&before[index], &valid); err != nil {
 					t.Fatal(err)
 				}
@@ -749,7 +750,8 @@ func unreadableConversationRetractions(t *testing.T, rig *e2eRig, servers [2]*e2
 			for index, proof := range proofs {
 				answers[index] = proof.send(t, caller, route.method, route.path(rows[index]), nil, body)
 				answer := answers[index]
-				if err := databases[index].QueryRow(t.Context(), `select to_jsonb(q)::text from asks q where id = $1::uuid`, rows[index]).Scan(&after[index]); err != nil {
+				if err := databases[index].QueryRow(t.Context(), `select to_jsonb(q)::text || to_jsonb(given)::text
+					from asks q join ask_answers given on given.ask_id = q.id where q.id = $1::uuid`, rows[index]).Scan(&after[index]); err != nil {
 					t.Fatal(err)
 				}
 				codes[index] = errorCodeOf(string(answer.body))
