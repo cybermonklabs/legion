@@ -3394,10 +3394,12 @@ func TestAPartialCloneReadsThePreviousSourceInOneFetch(t *testing.T) {
 				if !strings.Contains(line, "run_command:") || !strings.Contains(line, "git-upload-pack") {
 					continue
 				}
-				switch {
-				case strings.Contains(line, "/.git'"):
+				// The line ends with the quoted path that git-upload-pack serves. The directories
+				// above that path come from TMPDIR, which may hold any text.
+				switch end := strings.TrimRight(line, `'\`); {
+				case strings.HasSuffix(end, "/.git"):
 					asked["origin"]++
-				case strings.Contains(line, "/absent'"):
+				case strings.HasSuffix(end, "/absent"):
 					asked["broken"]++
 				default:
 					asked[line]++
