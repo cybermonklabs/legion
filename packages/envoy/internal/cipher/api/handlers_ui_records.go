@@ -52,47 +52,9 @@ func buildRecordResponse(detail requests.RecordDetail) recordResponse {
 	return resp
 }
 
-// decideBody is both approve's and deny's request body for a machine login, {"approver", "code",
-// "approver_issuer", "approver_subject", "approver_session_generation", "scopes"}. approver is the
-// deciding person's login, which Dispatch's server sets from its own session, and code the login's
-// confirmation code: machine.Service.ApplyDecision checks it on both approve and deny. The two
-// approver_ account fields are the account that person signed in to Dispatch as, which an approval
-// records on the credential it mints and is refused by once that account no longer holds the
-// address; approver_session_generation is where the caller's check of that person stood, by which
-// an approval checked before a replacement is refused. Dispatch in this tree sends none of the
-// three, and its approvals record no account; the change that records accounts at Dispatch sends
-// them, and only to a broker whose GET /v1/settings says it takes them
-// (settingsResponse.ApproverFields), since a broker from before them refuses a body carrying any
-// of them 400 INVALID_DECISION.
-// scopes are the Dispatch scopes a person approves for a Dispatch sign-in, carried by its approval
-// alone, the empty list included (machine.Service.ApplyDecision's decisionScopes).
-// A box-approve request uses the same body. Its approval must grant exactly ["approve"].
-type decideBody struct {
-	// The login of the person deciding, which the record's rule must admit: its approver, or
-	// anyone signed in for the denial of a service's machine login.
-	Approver string `json:"approver"`
-	// The machine login's or box-approve request's confirmation code, typed again.
-	Code *string `json:"code"`
-	// The identity provider of the account the deciding person signed in to Dispatch as, as
-	// Dispatch spells it; given with approver_subject or not at all.
-	ApproverIssuer string `json:"approver_issuer"`
-	// That account's `sub`: an approval records it on the credential it mints, and is refused
-	// 403 APPROVER_REPLACED once another account holds the approver's address.
-	ApproverSubject string `json:"approver_subject"`
-	// The approver's address's session generation at Dispatch as Dispatch's check of the approver
-	// read it (its user_sessions.generation, 0 when it holds none): an approval is refused 403
-	// APPROVER_REPLACED when a revoke recorded a replacement of the address at a greater one,
-	// since the check passed before that replacement, whichever account it names. Every approve
-	// Dispatch relays in this tree carries none, and its approval naming no account is held to a
-	// time window after a replacement instead (machine.ApprovalInFlightWindow).
-	ApproverSessionGeneration *int64 `json:"approver_session_generation"`
-	// The Dispatch scopes the person approves for a Dispatch sign-in, a subset of those it asked
-	// for, each consentable: required on a sign-in's approval (400 SCOPES_REQUIRED), the empty list
-	// for an approval of none; refused on a machine login's approval (400 SCOPE_NOT_ASKED) and on
-	// every denial (400 SCOPES_ON_DENIAL), since a denial grants nothing.
-	// A box-approve approval requires exactly ["approve"].
-	Scopes *[]string `json:"scopes,omitempty"`
-}
+// decideBody is approve's and deny's request body: wire.DecideRequest itself, named here for the
+// same reason recordResponse is.
+type decideBody = wire.DecideRequest
 
 // decisionResponse is what a machine login's approval answers: wire.DecisionResponse itself,
 // named here for the same reason recordResponse is.
@@ -328,14 +290,9 @@ func (s *server) decideSignInApprove(w http.ResponseWriter, r *http.Request, rec
 	}
 }
 
-// dismissBody is dismiss's request body, {"approver"}: the dismissing person's login, which
-// Dispatch's server sets from its own session.
-type dismissBody struct {
-	// The login of the person dismissing the record: its approver, a member of the group that is
-	// its approver, or anyone signed in for a record whose approver is anyone, which is whose list
-	// holds it. A person Dispatch calls a restricted member dismisses only their own machine logins.
-	Approver string `json:"approver"`
-}
+// dismissBody is dismiss's request body: wire.DismissRequest itself, named here for the same reason
+// recordResponse is.
+type dismissBody = wire.DismissRequest
 
 // dismissResponse is what a dismissal answers: wire.DismissResponse itself, named here for the
 // same reason recordResponse is.

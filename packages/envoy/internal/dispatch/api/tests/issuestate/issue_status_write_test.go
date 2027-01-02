@@ -5,6 +5,7 @@ package issuestate_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -72,8 +73,13 @@ func markedStatusWriteCode(t *testing.T, condition apicode.Condition) apicode.Co
 
 func markedIssue(t *testing.T, handler http.Handler, title string) model.Issue {
 	t.Helper()
+	return markedIssueIn(t, handler, markedStatusWriteProject, title)
+}
+
+func markedIssueIn(t *testing.T, handler http.Handler, project, title string) model.Issue {
+	t.Helper()
 	return apitest.CreatedIssue(t, "file "+title, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": markedStatusWriteProject, "title": title, "force": true,
+		"project": project, "title": title, "force": true,
 	}, "alice"))
 }
 
@@ -471,19 +477,20 @@ func TestTwoMarkedStatusWritesOfOneUUIDAtOnceLeaveItOnOneEvent(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
 			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-			apitest.CreateReferenceAPIProject(t, handler, markedStatusWriteProject)
 			if row.index != "" {
 				apitest.SeedExec(t, database, "build the index on the events", row.index)
 			}
 			id := uuid.NewString()
 			type write struct {
-				key, sent string
-				sequence  int
+				project, key, sent string
+				sequence           int
 			}
 			var writes []write
-			for _, sent := range []string{id, strings.ToUpper(id)} {
-				issue := markedIssue(t, handler, "An issue whose write brings "+sent)
-				writes = append(writes, write{issue.Key, sent, apitest.ReadMarkedIssueState(t, database, issue.Key).LastSeq})
+			for i, sent := range []string{id, strings.ToUpper(id)} {
+				project := fmt.Sprintf("%s%d", markedStatusWriteProject, i)
+				apitest.CreateReferenceAPIProject(t, handler, project)
+				issue := markedIssueIn(t, handler, project, "An issue whose write brings "+sent)
+				writes = append(writes, write{project, issue.Key, sent, apitest.ReadMarkedIssueState(t, database, issue.Key).LastSeq})
 			}
 			holder, err := database.Pool.Begin(ctx)
 			if err != nil {
@@ -495,8 +502,10 @@ func TestTwoMarkedStatusWritesOfOneUUIDAtOnceLeaveItOnOneEvent(t *testing.T) {
 			}
 			answers := make(chan *httptest.ResponseRecorder, len(writes))
 			for _, write := range writes {
+				body := markedStatusWriteBody("todo", write.sequence, write.sent)
+				body["actor"] = apitest.DaemonSessionOf(write.project)
 				go func() {
-					answers <- sendMarkedStatusWrite(t, handler, write.key, markedStatusWriteBody("todo", write.sequence, write.sent),
+					answers <- sendMarkedStatusWrite(t, handler, write.key, body,
 						apitest.MarkedStatusWriteKey(write.sent, write.sequence, 0))
 				}()
 			}

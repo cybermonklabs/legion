@@ -9,7 +9,7 @@ import {
 } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
 
-import { openIssueStatuses, statusLabel, statusText } from "../../features/project/board-model";
+import { openIssueStatuses, statusLabel, statusText } from "../../lib/issue-status";
 import { StatusMark } from "./status";
 
 export const STATUS_TRIGGER_SELECTOR = '[role="combobox"][data-list-part="status"]';

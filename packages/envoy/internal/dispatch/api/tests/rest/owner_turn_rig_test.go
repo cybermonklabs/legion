@@ -416,6 +416,14 @@ func (p *turnProcess) awaitPlaces(t *testing.T, what string, calls ...*turnCall)
 	})
 }
 
+func (p *turnProcess) awaitOneAtLock(t *testing.T, what string, calls ...*turnCall) {
+	t.Helper()
+	testwait.Until(t, what, func() (turnCount, bool) {
+		count := p.count(t, calls)
+		return count, count.AtLock == 1 && count.InMemory == len(calls)-1
+	})
+}
+
 func (p *turnProcess) requireAnswered(t *testing.T, call *turnCall, when string) {
 	t.Helper()
 	testwait.Until(t, call.name+" to answer "+when, func() (string, bool) {
