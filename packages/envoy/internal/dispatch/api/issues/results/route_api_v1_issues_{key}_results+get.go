@@ -21,11 +21,11 @@ const resultsCurrencyClientVersion = "17.1.0"
 var ciObservedOutputRunesText = core.RouteDescriptionNumbers.Sprintf("%d", checkkit.CiObservedOutputRunes)
 
 var _ = core.DeclareRoute(core.RouteDecl{
+	OwnerRules: []ownerrule.Rule{store.OwnerAttributesPullRequests, store.OwnerJudgesChecks, store.OwnerStoresPullRequestHeads},
 	Method:     http.MethodGet,
 	Pattern:    "/api/v1/issues/{key}/results",
 	Caller:     routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:      routing.SightPath,
-	OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks},
 	Description: "The checks of the issue's Verification document in document order, as {issue, verification_artifact_id, checks}. " +
 		"Each check carries its attributes (when, surface, run, negative_control, ci_check, ci_repo, subject, program) and its branches as a list if named. " +
 		"ci_repo, repository applicability for ordinary and CI-derived checks (owner/repo), is served as written and absent where the block names none. " +
