@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
+	"github.com/sjawhar/envoy/internal/catchup/calls"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -69,6 +70,11 @@ func (p *program) requireNoSecret(page native.SessionMailPage) {
 }
 
 func (p *program) requireWaits(got ...uint64) {
+	p.h.t.Helper()
+	p.requireWaitsFor(calls.RetryMin, calls.RetryMax, got...)
+}
+
+func (p *program) requireWaitsFor(least, most time.Duration, got ...uint64) {
 	t := p.h.t
 	t.Helper()
 	p.connects()
@@ -79,7 +85,7 @@ func (p *program) requireWaits(got ...uint64) {
 		require.True(t, answered)
 	}
 	require.Equal(t, append([]uint64{}, got...), append([]uint64{}, p.got[p.id]...))
-	require.True(t, page.RetryAfterMs >= 5000 && page.RetryAfterMs <= 30_000, "%d", page.RetryAfterMs)
+	requireWait(t, page.RetryAfterMs, least, most)
 }
 
 func TestNoAnswerHoldsWhatTheSessionMayNotSee(t *testing.T) {
@@ -242,7 +248,7 @@ func TestAnUnreadableRightHoldsUpOneSession(t *testing.T) {
 		now := connection.Stats().Reconnects
 		return now, now > reconnects && connection.IsConnected()
 	})
-	q.requireWaits(first)
+	q.requireWaitsFor(soonMin, soonMax, first)
 	for _, w := range away {
 		w.Drop()
 	}

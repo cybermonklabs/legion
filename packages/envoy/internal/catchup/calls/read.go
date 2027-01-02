@@ -133,7 +133,7 @@ func (c *Calls) viewer(ctx context.Context, conns stores.Conns, store *stores.St
 			reader.Replaced = append(reader.Replaced, name.Session)
 		}
 	}
-	return copies.Viewer{Reader: reader, Private: c.settings.Private.List(ctx, conns), MayFollow: c.settings.MayFollow}, nil
+	return copies.Viewer{Reader: reader, Private: c.privateProjects(ctx, conns, store), MayFollow: c.settings.MayFollow}, nil
 }
 
 func reasonFor(verdict mailrules.TopicVerdict) string {

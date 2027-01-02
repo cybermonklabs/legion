@@ -109,7 +109,7 @@ func (m *moveEndCall) goesThrough(ctx context.Context, page *stores.MailboxPage,
 	known = true
 	came := map[uint64]bool{}
 	takes := func(entries ...copies.Entry) {
-		viewer.Private = m.settings.Private.List(ctx, m.conns)
+		viewer.Private = m.privateProjects(ctx, m.conns, m.store)
 		for _, entry := range entries {
 			known = (came[entry.Seq] || m.takes(viewer, box, entry, found)) && known
 		}

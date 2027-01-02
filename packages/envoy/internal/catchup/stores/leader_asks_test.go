@@ -29,18 +29,21 @@ type besideTheLeader interface {
 }
 
 type playedStream struct {
-	url string
+	url    string
+	server *natsserver.Server
 
 	mu            sync.Mutex
 	states, reads testnats.Answering
 	askedFor      map[string]int
 	questions     int64
+	silent        map[string]bool
+	unheard       map[string][]string
 }
 
 func playStream(t *testing.T) *playedStream {
 	t.Helper()
 	server, _ := testnats.StartOptions(t, &natsserver.Options{ServerName: "played-stream", Host: "127.0.0.1", Port: -1, NoSigs: true})
-	p := &playedStream{url: server.ClientURL(), askedFor: map[string]int{}}
+	p := &playedStream{url: server.ClientURL(), server: server, askedFor: map[string]int{}, unheard: map[string][]string{}}
 	leader, cluster, found := strings.Cut(recordInfo, `"cluster":`)
 	require.True(t, found, cluster)
 	conn := dial(t, p)
@@ -54,6 +57,9 @@ func playStream(t *testing.T) *playedStream {
 		_, err := conn.Subscribe(subject, func(msg *nats.Msg) {
 			if string(msg.Data) == counted {
 				_ = msg.Respond(nil)
+				return
+			}
+			if p.hearsNot(subject, msg.Reply) {
 				return
 			}
 			answer := answers.leaders
@@ -75,6 +81,41 @@ func (p *playedStream) takes(how *testnats.Answering, question string) bool {
 	p.askedFor[question]++
 	p.questions++
 	return *how == testnats.AnswersAlone || *how == testnats.AnswersFirst && before%2 == 0
+}
+
+func (p *playedStream) hearsNot(subject, reply string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.silent[subject] {
+		p.unheard[subject] = append(p.unheard[subject], reply)
+	}
+	return p.silent[subject]
+}
+
+func (p *playedStream) fallsSilent(subjects ...string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.silent = map[string]bool{}
+	for _, subject := range subjects {
+		p.silent[subject] = true
+	}
+}
+
+func (p *playedStream) lost(subject string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.unheard[subject])
+}
+
+func (p *playedStream) stillAwaited(subject string) (open int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, reply := range p.unheard[subject] {
+		if p.server.GlobalAccount().SubscriptionInterest(reply) {
+			open++
+		}
+	}
+	return open
 }
 
 func (p *playedStream) URL() string { return p.url }
@@ -162,6 +203,7 @@ func TestTheLaterReadsOfACallTakeTheFirstAnswer(t *testing.T) {
 			require.ErrorIs(t, err, bus.ErrNoLeaderAnswered)
 			if n == 0 {
 				require.Greater(t, member.asked(t, conn), int64(1), call)
+				require.True(t, store.MetSilence(), call)
 			} else {
 				require.Equal(t, int64(1), member.asked(t, conn), "read %d of %s", n+1, call)
 			}

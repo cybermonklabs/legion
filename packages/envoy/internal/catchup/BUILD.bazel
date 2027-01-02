@@ -123,6 +123,7 @@ go_test(
         "settings_test.go",
         "silence_live_test.go",
         "silent_cut_live_test.go",
+        "silent_store_live_test.go",
         "stated_rights_live_test.go",
         "stores_fanout_live_test.go",
         "successor_fanout_live_test.go",

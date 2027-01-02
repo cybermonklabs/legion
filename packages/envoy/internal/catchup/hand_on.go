@@ -103,7 +103,7 @@ func (s *Service) takesHandedOn(p *logins) (stop func(), err error) {
 }
 
 func (s *Service) answersFor(ctx context.Context, p *logins, msg *nats.Msg) (again time.Duration) {
-	judged := p.connectionsUnlessEnded(ctx)
+	on := &judging{p: p}
 	caller, request, reply, err := handedOnIn(msg)
 	if err != nil {
 		s.sayAtTimes("handed_on", "catch-up refuses a question that another replica hands on", "session", caller.Session, "error", err)
@@ -111,21 +111,24 @@ func (s *Service) answersFor(ctx context.Context, p *logins, msg *nats.Msg) (aga
 		return again
 	}
 	page, err := unlessEnded(ctx, func() (native.SessionMailPage, error) {
+		if err := on.begin(ctx); err != nil {
+			return native.SessionMailPage{}, err
+		}
 		if err := s.askGate(ctx, p); err != nil {
 			return native.SessionMailPage{}, err
 		}
-		if !s.knowsEnd(ctx, p.answer, judged.answer) {
-			return native.SessionMailPage{}, errNoKnownEnd
-		}
-		return s.calls.Mail(ctx, p.conns(), caller, request)
+		return s.readMail(ctx, on, caller, request)
 	}, nil)
 	if err == nil && page.RetryAfterMs != 0 && !calls.Gives(page) {
 		return time.Duration(page.RetryAfterMs) * time.Millisecond
 	}
 	if err == nil {
 		var text []byte
-		if text, err = native.EncodeSessionMailAnswer(native.SessionCallAnswer[native.SessionMailPage]{RequestID: request.RequestID, Result: &page}); err == nil && s.sendText(p, reply, text, judged) {
-			return 0
+		if text, err = native.EncodeSessionMailAnswer(native.SessionCallAnswer[native.SessionMailPage]{RequestID: request.RequestID, Result: &page}); err == nil {
+			if s.sendText(p, reply, text, on.judged) {
+				return 0
+			}
+			err = on.explain(ctx, errNotSent)
 		}
 	}
 	again, _ = calls.Wait(err)

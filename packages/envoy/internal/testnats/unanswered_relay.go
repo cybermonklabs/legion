@@ -103,6 +103,9 @@ type UnansweredRelay struct {
 	cut                       bool
 	pings, pongs, pingsAtDrop int
 	release                   <-chan struct{}
+	holdsRepeats              bool
+	repeated                  []byte
+	repeatsUntil              <-chan struct{}
 	writes                    sync.Mutex
 	shift                     func(time.Time) time.Time
 	shiftsBuckets             bool
@@ -260,6 +263,29 @@ func (r *UnansweredRelay) HoldNext(release <-chan struct{}) {
 	r.sends = 0
 	r.to = ""
 	r.release = release
+	r.holdsRepeats = false
+}
+
+// HoldNextAndRepeats is HoldNext for a client that asks again while it has no answer. Each repeat of the held request
+// waits for release too, and Sent does not count it.
+func (r *UnansweredRelay) HoldNextAndRepeats(release <-chan struct{}) {
+	r.HoldNext(release)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.holdsRepeats = true
+}
+
+func (r *UnansweredRelay) repeatsHeld(payload []byte) bool {
+	if r.repeatsUntil == nil || !bytes.Equal(payload, r.repeated) {
+		return false
+	}
+	select {
+	case <-r.repeatsUntil:
+		r.repeated, r.repeatsUntil = nil, nil
+		return false
+	default:
+		return true
+	}
 }
 
 func (r *UnansweredRelay) rewrites(subject string) bool {
@@ -276,6 +302,9 @@ func (r *UnansweredRelay) send(subject string, payload []byte) (dropped bool, to
 	if !bytes.Contains(payload, r.carries) {
 		return false, "", nil
 	}
+	if r.repeatsHeld(payload) {
+		return false, "", r.repeatsUntil
+	}
 	r.sends++
 	if r.pass > 0 {
 		r.pass--
@@ -290,6 +319,9 @@ func (r *UnansweredRelay) send(subject string, payload []byte) (dropped bool, to
 		return true, "", nil
 	}
 	release, r.release = r.release, nil
+	if r.holdsRepeats && release != nil {
+		r.repeated, r.repeatsUntil, r.holdsRepeats = bytes.Clone(payload), release, false
+	}
 	return false, "", release
 }
 

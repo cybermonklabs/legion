@@ -439,7 +439,7 @@ func TestARunningReplicaHearsThatAProjectBecamePrivateBesideHangingSignIns(t *te
 		_, answered := l.of(fmt.Sprint(signsIn, i)).sends(startOn(nil), fullScope)
 		hanging = append(hanging, answered)
 	}
-	testwait.Until(t, "each sign-in to wait for its first read", func() (int, bool) { return held.Count(), held.Count() == signIns })
+	testwait.Until(t, "each sign-in to wait for its first read", func() (int, bool) { return held.Count(), held.Count() >= signIns })
 
 	h.private("BETA")
 	written := time.Now()

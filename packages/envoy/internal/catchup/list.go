@@ -23,8 +23,9 @@ import (
 )
 
 const (
-	callLimit = 9 * time.Second
-	faultWait = time.Minute
+	callLimit    = 9 * time.Second
+	leftToAnswer = 2 * time.Second
+	faultWait    = time.Minute
 )
 
 type sessionCalls interface {
@@ -140,6 +141,7 @@ type callForm[Request, Result any] struct {
 	id          func(Request) string
 	check       func(calls.Caller, Request) error
 	noRoom      error
+	judging     *judging
 	turn        func(calls.Caller, Request) (done func(), err error)
 	carryOut    func(context.Context, calls.Caller, Request) (Result, error)
 	encode      func(native.SessionCallAnswer[Result]) ([]byte, error)
@@ -174,7 +176,10 @@ func serveCall[Request, Result any](ctx context.Context, s *Service, p *logins, 
 		outcome = answer.Refusal.Code
 	default:
 		var result Result
-		if err = form.noRoom; err == nil {
+		if err = form.noRoom; err == nil && form.judging != nil {
+			err = form.judging.begin(ctx)
+		}
+		if err == nil {
 			err = s.askGate(ctx, p)
 		}
 		if err == nil && form.turn != nil {
@@ -211,6 +216,9 @@ func serveCall[Request, Result any](ctx context.Context, s *Service, p *logins, 
 	case form.send(reply, body):
 		return outcome
 	}
+	if err == nil && form.judging != nil {
+		err = form.judging.explain(ctx, errNotSent)
+	}
 	answer.Result, answer.Refusal = nil, askAgain(calls.Wait(err))
 	if body, err = form.encode(answer); err == nil {
 		_ = p.answer.Publish(reply, body)
@@ -239,6 +247,7 @@ func refusalOf(err error) (refusal *native.SessionCallRefusal, outcome string) {
 }
 
 func (s *Service) serveList(ctx, waiting context.Context, p *logins, msg *nats.Msg, list readList) (outcome string) {
+	on := &judging{p: p}
 	return serveCall(ctx, s, p, msg, callForm[native.SessionListRequest, native.SessionListResult]{
 		verb:   native.SessionCallVerbList,
 		decode: func([]byte) (native.SessionListRequest, error) { return list.request, list.unread },
@@ -249,11 +258,13 @@ func (s *Service) serveList(ctx, waiting context.Context, p *logins, msg *nats.M
 			}
 			return nil
 		},
-		noRoom: list.noRoom,
+		noRoom:  list.noRoom,
+		judging: on,
 		turn: func(caller calls.Caller, request native.SessionListRequest) (done func(), err error) {
 			switch {
 			case request.Start:
-				return s.signInTurn(waiting, p, caller.Session)
+				done, err := s.signInTurn(waiting, p, caller.Session)
+				return done, on.explain(ctx, err)
 			case request.End != "":
 				return func() {}, nil
 			}
@@ -261,9 +272,10 @@ func (s *Service) serveList(ctx, waiting context.Context, p *logins, msg *nats.M
 		},
 		carryOut: func(ctx context.Context, caller calls.Caller, request native.SessionListRequest) (native.SessionListResult, error) {
 			carryOut := func() (native.SessionListResult, error) {
-				return s.calls.List(ctx, p.conns(), caller, request, func(ctx context.Context) error {
+				result, err := s.calls.List(ctx, p.conns(), caller, request, func(ctx context.Context) error {
 					return s.writeSignIn(ctx, p, caller.Session, *request.Presence)
 				})
+				return result, on.explain(ctx, err)
 			}
 			if request.End != "" {
 				return s.endOnce(ctx, waiting, caller.Session, request.End, carryOut)

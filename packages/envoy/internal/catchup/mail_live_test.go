@@ -45,11 +45,12 @@ func TestEachMissedCopyComesOnceAndInOrder(t *testing.T) {
 
 	p.connects()
 	for range 3 {
-		reads.DropCarrying(fmt.Sprintf(`{"seq":%d}`, own[len(p.got[session])+19]), 1)
+		reads.DropCarrying(fmt.Sprintf(`{"seq":%d}`, own[len(p.got[session])+19]), 1000)
 		page, answered := p.asksOnce(0)
 		require.True(t, answered)
 		require.True(t, page.More, "what stands before a lost answer goes out")
 	}
+	reads.Arm(0)
 	require.NotEmpty(t, p.got[session])
 	at := len(p.got[session])
 	require.Less(t, at+10, 100)
