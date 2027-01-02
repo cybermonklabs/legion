@@ -1,4 +1,3 @@
-import type { AskUrgency } from "@legion/contracts";
 import {
   type Ref,
   type RefObject,
@@ -9,7 +8,9 @@ import {
   useRef,
   useState,
 } from "react";
+
 import type { ArtifactOwner } from "../../api/client";
+import type { AskUrgency } from "../../api/types";
 import {
   type AskOptionDraft,
   type Draft,

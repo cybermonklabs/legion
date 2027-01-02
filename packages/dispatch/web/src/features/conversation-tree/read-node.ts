@@ -1,4 +1,4 @@
-import type { Actor, DisplayTree } from "@legion/contracts";
+import type { Actor, DisplayTree } from "../../api/types";
 import type {
   ConversationNode,
   NodeAnswer,

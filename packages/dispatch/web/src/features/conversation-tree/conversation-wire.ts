@@ -1,4 +1,3 @@
-import type { Actor, DisplayTree } from "@legion/contracts";
 import type {
   IssueTreeNode,
   IssueTreeRead,
@@ -8,7 +7,9 @@ import type {
   RequirementHasChecksBody,
   NodeOperation as WireOperation,
 } from "@legion/contracts/dispatch-api-v2";
+
 import { ApiError, api, type WriteBounds, type WriteRequest, writeRequest } from "../../api/client";
+import type { Actor, DisplayTree } from "../../api/types";
 
 export { conversationTreeKey } from "./conversation-tree-key";
 

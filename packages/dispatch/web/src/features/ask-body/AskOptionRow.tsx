@@ -1,6 +1,7 @@
-import type { AskOptionWithTrees } from "@legion/contracts";
 import { ChoiceMark, Icon, PaletteScope } from "@legion/design/ui";
 import { type ReactNode, useId } from "react";
+
+import type { AskOptionWithTrees } from "../../api/types";
 import { heldChoice } from "../../components/held-press";
 import {
   cardHoverBorder,

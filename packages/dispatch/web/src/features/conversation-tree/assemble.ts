@@ -1,6 +1,7 @@
-import type { Actor, Ask, DisplayTree } from "@legion/contracts";
 import { referenceSpans } from "@legion/contracts/reference-spans";
 import { cutText } from "@legion/contracts/text-cut";
+
+import type { Actor, Ask, DisplayTree } from "../../api/types";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import { storedReading } from "../decision-card/stored-reading";
 import { firstSentenceOf } from "../issue-page/first-line";
@@ -12,6 +13,7 @@ import {
   nodeAddress,
 } from "./conversation-wire";
 import { readNode } from "./read-node";
+import { rowIdOf } from "./row-id";
 
 export type RowKind = "question" | "answer" | "post" | "constraint" | "requirement" | "check";
 
@@ -57,10 +59,6 @@ export interface AssembledTree {
 }
 
 const NONE_ASKED_BACK: ReadonlySet<string> = new Set();
-
-export function rowIdOf(kind: string, id: string): string {
-  return `${kind}/${id}`;
-}
 
 export function answerRowId(askRow: string): string {
   return `${askRow}/answer`;

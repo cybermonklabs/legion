@@ -1,4 +1,4 @@
-import type { Actor, Artifact, DecisionEntry, DisplayTree } from "@legion/contracts";
+import type { Actor, Artifact, DecisionEntry, DisplayTree } from "../../api/types";
 import { isPersonDecision } from "../issue/decision-entries";
 import { decisionHeading } from "../issue/decision-heading";
 import { blocksBelowHeading, holdsUnsureParagraph, pieceMarkdown } from "../issue/decision-text";
