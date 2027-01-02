@@ -337,9 +337,6 @@ begin
     ), affected (repo, number) as (
         select regexp_replace(lower(h.repo), '\.git$', ''), h.number from public.pull_request_heads h where h.issue_key = any(v_keys)
         union
-        select regexp_replace(lower(h.repo), '\.git$', ''), h.number from named n join public.pull_request_heads h
-            on public.item_search_hashes(h.item_claim_issue_keys || h.commit_keys || h.commit_trailer_keys) && n.hashes
-        union
         select regexp_replace(lower(d.repo), '\.git$', ''), d.number from public.delivery_pull_requests d where d.issue_key = any(v_keys)
         union
         select regexp_replace(lower(d.repo), '\.git$', ''), d.number from named n join public.delivery_pull_requests d

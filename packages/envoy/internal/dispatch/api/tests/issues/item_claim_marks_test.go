@@ -177,9 +177,9 @@ func TestItemClaimMarksUnsetPublicHeadRemainsReadableToAFullMember(t *testing.T)
 	}
 	apitest.SeedExec(t, database, "an older writer inserts a contended unclaimed head", `insert into pull_request_heads
 		(repo, number, head_sha, head_ref, base_ref, state) values ('acme/unset', 8, 'unset-head', 'work', 'main', 'open')`)
-	var unset bool
-	if err := database.Pool.QueryRow(t.Context(), `select item_claims_unread is null from pull_request_heads where repo = 'acme/unset' and number = 8`).Scan(&unset); err != nil || !unset {
-		t.Fatalf("contended raw head has unset claims=%t error=%v", unset, err)
+	var items int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from pull_request_items where repo = 'acme/unset' and number = 8`).Scan(&items); err != nil || items != 0 {
+		t.Fatalf("the contended head has %d items, error=%v, want none", items, err)
 	}
 	requests := storetest.Request(t, database)
 	ctx := store.WithViewer(t.Context(), store.Viewer{Person: "full@example.com", Open: true})
