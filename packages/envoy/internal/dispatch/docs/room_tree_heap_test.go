@@ -41,24 +41,19 @@ func tablesOfSentences() string {
 //nolint:paralleltest // it reads the heap of the whole process.
 func TestTheRoomOfAnEditedDocumentHoldsAboutOneCopy(t *testing.T) {
 	const atMost = 1.25
-	prose := func(size int) string { return "Entry 00001 says what is done here.\n\n" + proseMarkdown(t, size) }
 	for _, document := range []struct {
-		name, markdown string
-		elements       int
+		name, markdown, phrase string
 	}{
-		{"1 MiB, 57,600 elements", shortParagraphs(19_200, 54), 57_600},
-		{"100 KiB of prose", prose(99 << 10), 0},
-		{"1 MiB of prose", prose(1_020 << 10), 0},
-		{"1 MB in paragraphs of 550 bytes", shortParagraphs(1_750, 550), 0},
-		{"9,200 cells of tables", tablesOfSentences(), 0},
-		{"11,000 short paragraphs", shortParagraphs(11_000, 52), 0},
+		{"1 MiB of prose", proseMarkdown(t, 1<<20), "Paragraph 1 holds"},
+		{"100 KiB of prose", proseMarkdown(t, 100<<10), "Paragraph 1 holds"},
+		{"1 MB in paragraphs of 550 bytes", shortParagraphs(1_750, 550), "Entry 00001 says"},
+		{"9,200 cells of tables", tablesOfSentences(), "Entry 00001 says"},
+		{"11,000 short paragraphs", shortParagraphs(11_000, 52), "Entry 00001 says"},
+		{"19,200 short paragraphs", shortParagraphs(19_200, 52), "Entry 00001 says"},
 	} {
 		t.Run(document.name, func(t *testing.T) {
 			measured := pmdoc.MeasureDocument(document.markdown)
 			t.Logf("TREE|%s|%d bytes|%d elements", document.name, measured.Bytes, measured.Elements)
-			if document.elements != 0 && measured.Elements != document.elements {
-				t.Fatalf("the document holds %d elements, want %d", measured.Elements, document.elements)
-			}
 			database := storetest.Open(t)
 			service, server := newTestServiceInstance(t, database)
 			service.checkKeptTree = nil
@@ -105,6 +100,9 @@ func TestTheRoomOfAnEditedDocumentHoldsAboutOneCopy(t *testing.T) {
 			}
 			t.Logf("TREE|%s|loaded with its tree %d|without %d|ratio %.3f|one decoded document %d, %.3f|the tree weighs %d",
 				document.name, withTree, read, float64(withTree)/float64(read), decoded, float64(withTree)/float64(decoded), weighed)
+			if ratio := float64(withTree) / float64(decoded); ratio > atMost {
+				t.Errorf("the open document holds %d bytes of heap, %.3f times the %d of the decoded document alone, want at most %.2f", withTree, ratio, decoded, atMost)
+			}
 			edit := func(from, to string) {
 				t.Helper()
 				ctx, cancel := context.WithCancel(t.Context())
@@ -124,14 +122,18 @@ func TestTheRoomOfAnEditedDocumentHoldsAboutOneCopy(t *testing.T) {
 				}
 				waitForLandedAppends(t, service, id)
 			}
-			edit("Entry 00001 says", "Entry 00001 tells")
+			edit(document.phrase, document.phrase+" now")
 			check("after an agent's edit")
-			edit("Entry 00001 tells", "Entry 00001 says")
+			edit(document.phrase+" now", document.phrase)
 			check("after a second edit")
 			writeAsPage(t, service, server.URL, id, func(t *testing.T, page *docstest.Peer) { pasteAndTrim(t, page, 1, 1_000) })
 			check("after a page's edit")
-			edit("Entry 00001 says", "Entry 00001 tells")
+			edit(document.phrase, document.phrase+" now")
 			check("after a page's and an agent's edit")
+			if _, err := service.Blocks(t.Context(), id); err != nil {
+				t.Fatalf("read the blocks: %v", err)
+			}
+			check("after a read of its blocks")
 			if problem := roomTreeProblem(live, rendering); problem != "" {
 				t.Error(problem)
 			}
