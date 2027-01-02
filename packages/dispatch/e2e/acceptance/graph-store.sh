@@ -599,7 +599,7 @@ settles G10 "the outbox delivered the message to the role" "true" \
   "select coalesce((select (published_at is not null
                             and $(role_reached published_destinations "'$message_role'"))::text
                      from event_delivery where id = $message_event), 'none')"
-want_value G10 "the role and its page are nodes, made by the write that routed the issue" 2 \
+settles G10 "the role and its page are nodes, made by the write that routed the issue" 2 \
   "select count(*) from graph_nodes
    where ((kind = 'role' and id = '$message_role') or (kind = 'page' and id = 'role/$message_role'))
      and state = 'live' and source_event = $route_event"
@@ -616,7 +616,7 @@ want_value G10 "the message is one node, a comment of $project, live, made by it
   "comment|$project|-|live|$message_event" \
   "select string_agg(concat_ws('|', kind, project_key, coalesce(array_to_string(parties, ' '), '-'), state, source_event), ' ')
    from graph_nodes where id = '$message'"
-want_value G10 "the message's event caused its node, the node's visibility, state and project, its author and its delivery, and nothing else (the route's caused $route_caused tuple(s))" \
+settles G10 "the message's event caused its node, the node's visibility, state and project, its author and its delivery, and nothing else (the route's caused $route_caused tuple(s))" \
   "1|0|authored_by person:$person delivered_to role:$message_role project value:$project state value:live visibility value:project" \
   "select (select count(*) from graph_nodes where source_event = $message_event) || '|'
           || (select count(*) from graph_tuples where source_event = $message_event
