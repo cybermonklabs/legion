@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import type { DisplayTree, IssueAskRow } from "@legion/contracts";
 import { isMac } from "@legion/proof-editor/outliner-keys";
 import { type InfiniteData, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
@@ -13,7 +14,6 @@ import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { DisplayTree, IssueAskRow } from "../../api/types";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { NODE_STATE_WORDS, sentenceCase } from "../issue-page/page-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -1426,7 +1426,9 @@ test("a later read of the tree that fails keeps every row and says so in one lin
     );
     const reads = given.reads;
     given.refuseRead = undefined;
-    await user.click(within(line).getByRole("button", { name: "Retry" }));
+    await user.click(
+      within(line.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+    );
     await waitFor(() => expect(screen.queryByText(TREE_WORDS.refreshFailed)).toBeNull());
     expect(given.reads).toBe(reads + 1);
     expect(
@@ -1452,7 +1454,9 @@ test("an open question whose answer box could not be read says so where the box 
     });
     expect(question.querySelector("[data-tree-answering]")).toBeNull();
     given.refuseAsks = false;
-    await user.click(within(line).getByRole("button", { name: "Retry" }));
+    await user.click(
+      within(line.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+    );
     await waitFor(() => expect(question.querySelector("[data-tree-answering]")).not.toBeNull());
     expect(within(question).queryByText(TREE_WORDS.answerFailed)).toBeNull();
   });
@@ -1482,7 +1486,9 @@ test("an open question that came after the questions were read says so where its
       return found;
     });
     given.refuseAsks = false;
-    await user.click(within(line).getByRole("button", { name: "Retry" }));
+    await user.click(
+      within(line.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+    );
     await waitFor(() => expect(question.querySelector("[data-tree-answering]")).not.toBeNull());
     expect(within(question).queryByText(TREE_WORDS.answerFailed)).toBeNull();
   });

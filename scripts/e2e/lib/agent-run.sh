@@ -22,7 +22,31 @@ works_now() { staging read "$issue" work >"$dir/work.json" && agents=$(agents_in
 program_now() { staging read "$issue" agents | program_in "$agents"; }
 # Before the agent program starts, other programs run in its name.
 runs() { read_program=$(program_now) && [ "$read_program" = "$program" ]; }
-began() { staging read "$issue" conversation | got_task; }
+talk() { staging read "$issue" conversation | with_late_results; }
+began() { talk | got_task; }
+
+# with_late_results: gives each command that Oh My Pi moved to the background the output that came later, in a message of
+# the type async-result or from its tool "wait", and only the part of that command. What never came stays null.
+with_late_results() {
+  jq -c '
+    def notice: "(?:^|\n)\\[?backgrounded as (?:job )?(?<job>[A-Za-z0-9_-]+)[^\n]*";
+    def moved: if .kind == "result" then [.text | strings | capture(notice; "i").job] | first else null end;
+    def waited: .kind == "result" and (.text // "" | startswith("## ") and test("\n### [A-Za-z0-9_-]+ \\["));
+    def outputs:
+      if waited then ("\n" + .text) / "\n### " | .[1:][] | {job: split(" ")[0], text: .}
+      elif .kind == "message" and .name == "async-result" then
+        ("\n" + .text) / "\n── Job " | if length > 1 then .[1:][] | {job: split(" ")[0], text: .}
+          else .[0][1:] | {job: capture("Background job (?<job>[A-Za-z0-9_-]+) [(]").job, text: .} end
+      else empty end;
+    . as $all | [range(length) as $n | $all[$n] | moved as $job |
+      if waited then .text = null
+      elif $job == null then .
+      else
+        (first(range($n + 1; $all | length) | select($all[.] | moved == $job)) // ($all | length)) as $again |
+        .text = (first($all[$n + 1:$again][] | outputs | select(.job == $job) | .text)
+          // (.text | sub(notice; ""; "i") | if . == "" then null else . end))
+      end]'
+}
 
 program_in() {
   jq -r --arg agents "$1" '[.[] | select(.agent | IN($agents / " " | .[])) | .program]
