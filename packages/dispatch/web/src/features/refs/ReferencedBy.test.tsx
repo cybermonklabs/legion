@@ -243,43 +243,43 @@ test("Retry says it is busy while the references are read again", async () => {
   }
 });
 
-test.each([
-  "replies_to",
-  "answers",
-] as const)("a reply that the read names %s is labelled Reply", async (kind) => {
-  const { getReferences, view } = renderPanel({
-    edges: [
-      {
-        created_at: createdAt,
-        direction: "in",
-        kind,
-        node: {
-          ...graphNodeFields(),
-          id: "11111111-1111-4111-8111-111111111111",
-          issue_key: "OPS-1",
-          kind: "comment",
-          project: "OPS",
-          ref: "dispatch://OPS-1/comment/11111111-1111-4111-8111-111111111111",
+test.each(["replies_to", "answers"] as const)(
+  "a reply that the read names %s is labelled Reply",
+  async (kind) => {
+    const { getReferences, view } = renderPanel({
+      edges: [
+        {
+          created_at: createdAt,
+          direction: "in",
+          kind,
+          node: {
+            ...graphNodeFields(),
+            id: "11111111-1111-4111-8111-111111111111",
+            issue_key: "OPS-1",
+            kind: "comment",
+            project: "OPS",
+            ref: "dispatch://OPS-1/comment/11111111-1111-4111-8111-111111111111",
+          },
+          source_seq: null,
         },
-        source_seq: null,
+      ],
+      node: {
+        ...graphNodeFields(),
+        id: "22222222-2222-4222-8222-222222222222",
+        issue_key: "OPS-1",
+        kind: "comment",
+        ref: "dispatch://OPS-1/comment/22222222-2222-4222-8222-222222222222",
       },
-    ],
-    node: {
-      ...graphNodeFields(),
-      id: "22222222-2222-4222-8222-222222222222",
-      issue_key: "OPS-1",
-      kind: "comment",
-      ref: "dispatch://OPS-1/comment/22222222-2222-4222-8222-222222222222",
-    },
-  });
-  restore = () => {
-    getReferences.mockRestore();
-    view.unmount();
-  };
-  const panel = await screen.findByRole("region", { name: "Referenced by" });
-  expect(await within(panel).findByRole("link", { name: "Reply · OPS-1" })).toBeDefined();
-  expect(within(panel).getAllByRole("listitem")).toHaveLength(1);
-});
+    });
+    restore = () => {
+      getReferences.mockRestore();
+      view.unmount();
+    };
+    const panel = await screen.findByRole("region", { name: "Referenced by" });
+    expect(await within(panel).findByRole("link", { name: "Reply · OPS-1" })).toBeDefined();
+    expect(within(panel).getAllByRole("listitem")).toHaveLength(1);
+  }
+);
 
 test("two blocks of one document version citing the node are two rows under that document, each linked to its block", async () => {
   const notes = "dispatch://OPS-1/artifact/notes-md";

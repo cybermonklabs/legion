@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -10,7 +11,8 @@ import (
 
 // TestThePagesGoAndTheirRolesAndSessionsStay runs migration 20270102060000 over the pages that
 // earlier releases stored beside each role and session: every page goes with its facts and its
-// type, and each other node and fact stands as it was.
+// type, and each other node and fact stands as it was. A page that a link ends at stops the whole
+// migration.
 func TestThePagesGoAndTheirRolesAndSessionsStay(t *testing.T) {
 	t.Parallel()
 	const version, agents = 20270102060000, 3
@@ -51,6 +53,16 @@ func TestThePagesGoAndTheirRolesAndSessionsStay(t *testing.T) {
 		return held
 	}
 	kept := others()
+	execFixture(t, ctx, database, "link a role to a page", `
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			select kind, id, 'mentions', 'page', 'session/agent-1', made_at, made_by, 0, true from graph_nodes where kind = 'role' and id = 'agent-1'`)
+	if err := database.MigrateThrough(ctx, version); err == nil || !strings.Contains(err.Error(), "1 links end at a page") {
+		t.Fatalf("the migration over a page that a link ends at answers %v, want its refusal", err)
+	}
+	if left := storedCount(t, ctx, database, pageRows); left != 2*agents*4+3 {
+		t.Fatalf("the refused migration left %d rows of pages and of their type, want all %d", left, 2*agents*4+3)
+	}
+	execFixture(t, ctx, database, "take the link to the page back", `delete from graph_tuples where to_kind = 'page'`)
 	if err := database.MigrateThrough(ctx, version); err != nil {
 		t.Fatalf("delete the pages: %v", err)
 	}
