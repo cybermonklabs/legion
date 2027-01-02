@@ -259,6 +259,9 @@ func TestAPersonsDirectRootsAreReadThroughTheirIndex(t *testing.T) {
 			}) {
 				t.Fatalf("plan does not take the roots from dispatch_direct_message_keys:\n%s", planJSON)
 			}
+			if explaintest.SeqScansRelation(t, explaintest.OnePlan(t, planJSON), "comments") {
+				t.Fatalf("plan reads comments whole:\n%s", planJSON)
+			}
 			t.Logf("the plan of %s:\n%s", read.name, planJSON)
 		})
 	}

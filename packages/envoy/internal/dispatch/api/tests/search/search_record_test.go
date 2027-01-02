@@ -1488,7 +1488,7 @@ func TestASearchRecordNamesTheReadAfterThePageThatFailed(t *testing.T) {
 		step, words, statement string
 		asOf                   []string
 	}{
-		{api.SearchStepDisplayForTest, "sextant", "with answer_events as materialized", nil},
+		{api.SearchStepDisplayForTest, "sextant", "e.payload->'answer', e.id", nil},
 		{searchkit.SearchStepPostMarksForTest, "mirror", "is distinct from (select max(p.number) from public.artifact_versions p", []string{cut.String()}},
 	} {
 		t.Run(row.step, func(t *testing.T) {

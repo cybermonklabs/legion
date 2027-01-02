@@ -16,11 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func eventsSource(ctx context.Context) (from, filter string) {
+func eventsSource(ctx context.Context) string {
 	if cut, atCut := asof.CutFrom(ctx); atCut {
-		return asof.AskEventsAtCut("$1::text[]", cut.Literal()), `true`
+		return asof.AskEventsAtCut("$1::text[]", cut.Literal())
 	}
-	return store.EventsFound(`e`, `$1::text[]`, `dispatch_ask_event_keys`), `true`
+	return store.EventsFound(`e`, `$1::text[]`, `dispatch_ask_event_keys`)
 }
 
 // EditsStatementUnchecked selects each rewording of the asks whose ids $1 holds (text[]), the oldest of an
@@ -28,11 +28,10 @@ func eventsSource(ctx context.Context) (from, filter string) {
 func EditsStatementUnchecked(ctx context.Context) string { return editsStatement(ctx, ``) }
 
 func editsStatement(ctx context.Context, also string) string {
-	from, filter := eventsSource(ctx)
 	return `
 		select e.payload->>'id', e.payload->'previous', e.payload->'edited_by', e.created_at` + also + `
-		from ` + from + `
-		where e.type = 'ask.edited' and ` + filter + `
+		from ` + eventsSource(ctx) + `
+		where e.type = 'ask.edited'
 		order by e.payload->>'id', e.id`
 }
 
@@ -120,17 +119,7 @@ func (r *Reads) QueueHistoriesUnchecked(ctx context.Context, batch *pgx.Batch, i
 // one first. The function it returns gives them once the batch has run.
 func QueueAnswersUnchecked(ctx context.Context, b *pgx.Batch, ids []string) func() map[string][]model.AskAnswer {
 	const columns = `e.payload->>'id', e.payload->'answer', e.id`
-	from, filter := eventsSource(ctx)
-	statement := rows.AnswerEvents(columns, from, filter)
-	if _, atCut := asof.CutFrom(ctx); !atCut {
-		statement = `
-		with answer_events as materialized (
-			select e.id, e.type, e.payload, e.actor
-			from ` + from + `
-			where e.type = 'ask.answered' and ` + filter + `
-		)
-		` + rows.AnswerEvents(columns, `answer_events e`, `true`)
-	}
+	statement := rows.AnswerEvents(columns, eventsSource(ctx), `true`)
 	type answered struct {
 		answer model.AskAnswer
 		event  int64
