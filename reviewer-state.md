@@ -1,4 +1,4 @@
-# INFRA-10507, reviewer: state at 2027-01-02 07:45Z
+# INFRA-10507, reviewer: state at 2027-01-02 08:10Z
 
 Side pull requests: `submit_review` with `pull_request` and the full `head`, and no `handoff_complete`. Only #20148 gets `handoff_complete`.
 Where `submit_review` answers REVIEW_HEAD_MOVED with an older head, the daemon's record is behind: ask the architect for `assign_review` at GitHub's head.
@@ -48,3 +48,11 @@ Closed: #22171 had landed the same file on main.
 ## #22835, the lease tables of TestTheBaseAnswersNoRouteAtEachNewPath (implementer; repair of main)
 - Read at a7067b18516ef9d831c0b650cfe0ab62d5341fe6 (only two comment lines fewer than 2982c30df6ed). No finding. Not approved yet.
 - Approve once its `ci` (run 53266615897) shows both vets and that test green. Told the implementer and the architect so. The red larger run at 2982c30df6ed is a slow test (dispatch_twobuild_same_test) and not of this change.
+
+## 08:10Z
+- #22835: approved at a7067b18516e (review 6588893600), ci and merge-window green, not merged yet.
+- #22573: approved at 773ba731a868, ci green since 07:12Z, no merge-window check was ever posted there. Told the architect.
+- #20148: read d25a01fdebef530c27c7fb7cc3e1ff30ba396e5d (= 2accf80c811e + main a81f3478b34d). No finding. ci green (run 53267753465, 1318 tests, both vets). l-d25.txt holds our lines there; l-c5a.txt is gone.
+  - Against c5aef536659d our part changed in search_term_queue_off_migration_test.go alone. main adds no migration and no Go or SQL file in store, docs, search, upkeep.
+  - Accepted: a carry of c-values-kept from c5aef536659d, if TestAWriteQueuesNoSearchTermChangeOnceTheQueueIsOff (label store_test) passes at d25a01fdebef.
+  - Open before the verdict: that test; the tester's record and handoff; the implementer's rerun of five red targets of run 20270102T064551Z-c5aef536659d-1193 (access shard 2, issues shard 2, cmd/dispatch shard 11, plain:norace_test, delivery shard 5); the description (merges main up to #22652, a row for that run).

@@ -2730,7 +2730,7 @@ packages/envoy/internal/dispatch/api/tests/search/related_terms_test.go	-	 apite
 packages/envoy/internal/dispatch/api/tests/search/related_terms_test.go	-	 before := pickTerms(t, srv, "STATS", text, searchkit.RelatedExclusion{})
 packages/envoy/internal/dispatch/api/tests/search/related_terms_test.go	-	 const text = "lighthouse beacon"
 packages/envoy/internal/dispatch/api/tests/search/related_terms_test.go	-	 ctx := context.Background()
-packages/envoy/internal/dispatch/api/tests/search/related_terms_test.go	-	 edit := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+packages/envoy/internal/dispatch/api/tests/search/related_terms_test.go	-	 edit := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 packages/envoy/internal/dispatch/api/tests/search/related_terms_test.go	-	 for lexeme, ndoc := range df {
 packages/envoy/internal/dispatch/api/tests/search/related_terms_test.go	-	 for rows.Next() {
 packages/envoy/internal/dispatch/api/tests/search/related_terms_test.go	-	 handler, database, _ := relatedTermsServer(t)
@@ -6046,13 +6046,14 @@ packages/envoy/internal/dispatch/store/search_term_queue_off_migration_test.go	+
 packages/envoy/internal/dispatch/store/search_term_queue_off_migration_test.go	+	 "slices"
 packages/envoy/internal/dispatch/store/search_term_queue_off_migration_test.go	+	 "testing"
 packages/envoy/internal/dispatch/store/search_term_queue_off_migration_test.go	+	 `delete from asks where issue_key = $1`,
+packages/envoy/internal/dispatch/store/search_term_queue_off_migration_test.go	+	 `delete from comments where issue_key = $1 and id not in (select id from messages)`,
 packages/envoy/internal/dispatch/store/search_term_queue_off_migration_test.go	+	 `delete from comments where issue_key = $1`,
 packages/envoy/internal/dispatch/store/search_term_queue_off_migration_test.go	+	 `delete from messages where issue_key = $1`,
 packages/envoy/internal/dispatch/store/search_term_queue_off_migration_test.go	+	 `insert into asks (issue_key, author, question, options) values ($1, '{"kind":"session","id":"s"}', 'Which lens?', '[]')`,
 packages/envoy/internal/dispatch/store/search_term_queue_off_migration_test.go	+	 `insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'The keeper sleeps.')`,
 packages/envoy/internal/dispatch/store/search_term_queue_off_migration_test.go	+	 `insert into messages (issue_key, author, body) values ($1, '{"kind":"session","id":"s"}', 'The lens is clean.')`,
 packages/envoy/internal/dispatch/store/search_term_queue_off_migration_test.go	+	 `update asks set question = 'Which lamp?' where issue_key = $1`,
-packages/envoy/internal/dispatch/store/search_term_queue_off_migration_test.go	+	 `update comments set body = 'The keeper wakes.' where issue_key = $1`,
+packages/envoy/internal/dispatch/store/search_term_queue_off_migration_test.go	+	 `update comments set body = 'The keeper wakes.' where issue_key = $1 and id not in (select id from messages)`,
 packages/envoy/internal/dispatch/store/search_term_queue_off_migration_test.go	+	 `update issues set title = 'Tide and current tables' where key = $1`,
 packages/envoy/internal/dispatch/store/search_term_queue_off_migration_test.go	+	 `update messages set body = 'The lamp is lit.' where issue_key = $1`,
 packages/envoy/internal/dispatch/store/search_term_queue_off_migration_test.go	+	 before := functions()
