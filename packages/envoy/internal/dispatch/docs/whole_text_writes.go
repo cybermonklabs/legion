@@ -175,6 +175,9 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		var currentMarkdown string
 		if err == nil {
 			if was, err = before(); err == nil {
+				was, err = s.withEditorBlocks(ctx, artifactID, was)
+			}
+			if err == nil {
 				currentMarkdown = was.Markdown
 			}
 		}

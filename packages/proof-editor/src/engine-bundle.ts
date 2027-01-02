@@ -4,6 +4,7 @@ import { clock, EngineHost, type EngineRequest } from "./engine-host.js";
 import { createServerText } from "./server-text.js";
 import { serverTextOps } from "./server-text-ops.js";
 import { type TextPiece, textPlaces } from "./text-places.js";
+import { type UploadStretchesRequest, uploadStretches } from "./upload-stretches.js";
 
 type Op = (request: never, began: number) => unknown;
 
@@ -16,7 +17,11 @@ async function engineHostOps(blockSchema: BlockSchema): Promise<Ops> {
 }
 
 async function serverOps(blockSchema: BlockSchema): Promise<Ops> {
-  return serverTextOps(await createServerText(blockSchema));
+  const text = await createServerText(blockSchema);
+  return {
+    ...serverTextOps(text),
+    "upload stretches": (request: UploadStretchesRequest) => uploadStretches(text, request),
+  };
 }
 
 async function textPlacesOps(blockSchema: BlockSchema): Promise<Ops> {

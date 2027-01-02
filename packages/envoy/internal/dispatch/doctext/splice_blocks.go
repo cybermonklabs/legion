@@ -20,6 +20,7 @@ type splice struct {
 	taken, put []Piece
 	grew       Counts
 	unsure     bool
+	byEditor   bool
 }
 
 type splicedBlock struct {
@@ -319,11 +320,15 @@ func (s *splice) stretches(writings []Writing) ([]pmdoc.Stretch, error) {
 		switch {
 		case block.written:
 			writing, blocks := writings[block.run], s.runs[block.run].Blocks
-			stretches = append(stretches, pmdoc.Stretch{Blocks: blocks, Markdown: writing.Markdown, Starts: writing.Starts, Offsets: writing.Offsets})
+			stretches = append(stretches, pmdoc.Stretch{Blocks: blocks, Markdown: writing.Markdown, Starts: writing.Starts, Offsets: writing.Offsets, ByEditor: writtenBytes(s.byEditor && writing.Same, len(writing.Markdown))})
 			index += len(blocks)
 			continue
 		case block.given != nil:
-			stretches = append(stretches, *block.given)
+			given := *block.given
+			if !s.byEditor {
+				given.ByEditor = nil
+			}
+			stretches = append(stretches, given)
 		case block.parts != nil:
 			stretch, err := s.withParts(block, writings)
 			if err != nil {

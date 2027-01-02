@@ -59,12 +59,21 @@ func shapeOf(flags blockFlags, labels []string) BlockShape {
 
 // LaidOutBlock is what a Layout holds of one top-level block: the bytes From to To of the text, and
 // its shape. Second says that a list has the second marker of its type, which keeps it apart from a
-// list before it.
+// list before it. ByEditor are the parts of the block's text, counted from its start, that the document
+// editor's code wrote: it reads each, and writes the same bytes again. A part is the whole block, or
+// what was put into a text from elsewhere.
 type LaidOutBlock struct {
 	BlockShape
 	From, To int
 	Second   bool
+	ByEditor []Bytes
 }
+
+// Bytes are the bytes From to To of a text.
+type Bytes struct{ From, To int }
+
+// Hold says whether inner is a part of b.
+func (b Bytes) Hold(inner Bytes) bool { return b.From <= inner.From && inner.To <= b.To }
 
 // Blocks are the top-level blocks of l.
 func (l *Layout) Blocks() []LaidOutBlock {
@@ -72,15 +81,39 @@ func (l *Layout) Blocks() []LaidOutBlock {
 		return nil
 	}
 	blocks := make([]LaidOutBlock, len(l.ends))
-	at := 0
+	at, written := 0, 0
 	for index, flags := range l.flags {
 		var labels []string
 		labels, at = l.labelsFrom(at, index)
 		blocks[index] = LaidOutBlock{
 			BlockShape: shapeOf(flags, labels), From: l.start(index), To: int(l.ends[index]), Second: flags&blockOtherListMarker != 0,
 		}
+		blocks[index].ByEditor, written = l.byEditorFrom(written, index)
 	}
 	return blocks
+}
+
+// WithEditorBytes is l, where each block has the ByEditor that byEditor answers for it.
+func (l *Layout) WithEditorBytes(byEditor func(block int) []Bytes) *Layout {
+	next := *l
+	next.byEditor = nil
+	for block := range next.ends {
+		next.wroteByEditor(block, byEditor(block))
+	}
+	return &next
+}
+
+func (l *Layout) wroteByEditor(block int, parts []Bytes) {
+	for _, part := range parts {
+		l.byEditor = append(l.byEditor, blockBytes{block: int32(block), Bytes: part})
+	}
+}
+
+func (l *Layout) byEditorFrom(at, block int) (parts []Bytes, next int) {
+	for at < len(l.byEditor) && l.byEditor[at].block == int32(block) {
+		parts, at = append(parts, l.byEditor[at].Bytes), at+1
+	}
+	return parts, at
 }
 
 // FootnoteLabels are the footnotes that the document of l defines, in its order.
@@ -204,13 +237,15 @@ func KeepsItsFrame(block *Node, markdown string) bool {
 
 // Stretch is a part of a text that Assembled puts together: the top-level blocks From to To of the
 // earlier text, or new Blocks. Markdown is then their text, Starts the byte of it where each of them
-// starts, and Offsets the places in it of the blocks with an id.
+// starts, and Offsets the places in it of the blocks with an id. ByEditor are the parts of Markdown
+// that the document editor's code wrote.
 type Stretch struct {
 	From, To int
 	Blocks   []*Node
 	Markdown string
 	Starts   []int
 	Offsets  []BlockOffset
+	ByEditor []Bytes
 }
 
 // Assembled is the document that the stretches make, each after the one before. It writes no
@@ -263,11 +298,12 @@ func (a *assembly) separate() {
 	}
 }
 
-func (a *assembly) append(flags blockFlags, labels []string, end int) {
+func (a *assembly) append(flags blockFlags, labels []string, byEditor []Bytes, end int) {
 	if len(labels) > 0 {
 		a.layout.labels = append(a.layout.labels, blockLabels{block: int32(len(a.layout.ends)), labels: labels})
 		a.labels = append(a.labels, labels...)
 	}
+	a.layout.wroteByEditor(len(a.layout.ends), byEditor)
 	a.layout.appendRendered(flags, end, 0)
 }
 
@@ -278,10 +314,13 @@ func (a *assembly) keep(from, to int) {
 	shift := a.text.Len() - start
 	a.text.WriteString(a.from.Markdown[start:end])
 	at := sort.Search(len(old.labels), func(at int) bool { return old.labels[at].block >= int32(from) })
+	written := sort.Search(len(old.byEditor), func(at int) bool { return old.byEditor[at].block >= int32(from) })
 	for block := from; block < to; block++ {
 		var labels []string
+		var byEditor []Bytes
 		labels, at = old.labelsFrom(at, block)
-		a.append(old.flags[block], labels, int(old.ends[block])+shift)
+		byEditor, written = old.byEditorFrom(written, block)
+		a.append(old.flags[block], labels, byEditor, int(old.ends[block])+shift)
 	}
 	for _, offset := range OffsetsIn(a.from.Offsets, start, end) {
 		a.offsets = append(a.offsets, offset.moved(shift))
@@ -316,7 +355,13 @@ func (a *assembly) add(stretch Stretch) error {
 		if HasSecondMarker(shapeOf(flags, labels).List, body[start:end]) {
 			flags |= blockOtherListMarker
 		}
-		a.append(flags, labels, base+end)
+		var byEditor []Bytes
+		for _, part := range stretch.ByEditor {
+			if part := (Bytes{From: max(part.From, start) - start, To: min(part.To, end) - start}); part.From < part.To {
+				byEditor = append(byEditor, part)
+			}
+		}
+		a.append(flags, labels, byEditor, base+end)
 	}
 	last := 0
 	for _, offset := range stretch.Offsets {

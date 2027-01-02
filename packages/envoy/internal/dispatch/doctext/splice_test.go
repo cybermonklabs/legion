@@ -95,7 +95,14 @@ func assertStands(t *testing.T, name string, codec doctext.Codec, after *pmdoc.R
 	if got, want := after.Layout.Reading(), fresh.Layout.Reading(); got != want {
 		t.Errorf("%s: the reading is %+v, want %+v:\n%s", name, got, want, after.Markdown)
 	}
-	if got, want := fmt.Sprint(after.Layout.Blocks()), fmt.Sprint(fresh.Layout.Blocks()); got != want {
+	placed := func(document *pmdoc.RenderedDocument) string {
+		blocks := document.Layout.Blocks()
+		for index := range blocks {
+			blocks[index].ByEditor = nil
+		}
+		return fmt.Sprint(blocks)
+	}
+	if got, want := placed(after), placed(fresh); got != want {
 		t.Errorf("%s: the blocks are laid out as\n%s, want\n%s", name, got, want)
 	}
 	if got, want := writtenPlacesOf(after.Offsets), writtenPlacesOf(fresh.Offsets); !slices.Equal(got, want) {
@@ -405,6 +412,59 @@ func TestTwoFinishedPartsOfOneBlock(t *testing.T) {
 		doctext.Change{From: 1, To: 2, Blocks: []*pmdoc.Node{quote}, Inside: &doctext.Within{From: len(text), To: len(text)}, Written: &doctext.Writing{Markdown: " and **six**", Same: true}, Grew: grewBetween(t, "> Four five\n", "> Four five and **six**\n")},
 	)
 	assertStands(t, "two parts", doctext.Go(), after)
+}
+
+func TestSpliceSaysWhatTheEditorsCodeWrote(t *testing.T) {
+	t.Parallel()
+	editor := doctexttest.Codec{WriterNumber: doctext.EditorWriter, EditFunc: func(context.Context, []byte) ([]byte, error) { return nil, nil }}
+	before := stored(t, doctext.Go(), "First\n\n"+calloutOf(3)+"\nThird\n")
+	byEditor := func(document *pmdoc.RenderedDocument) string {
+		var out []string
+		for _, block := range document.Layout.Blocks() {
+			text := document.Markdown[block.From:block.To]
+			for _, part := range block.ByEditor {
+				out = append(out, text[part.From:part.To])
+			}
+		}
+		return fmt.Sprintf("%q", out)
+	}
+	inFirst := doctext.Change{From: 0, To: 1, Blocks: newBlocks(t, "New\n")}
+	callout := before.Tree.Children[1]
+	changed := withChild(callout, 1, 2, newBlocks(t, "Other words\n")...)
+	inCallout := doctext.Change{From: 1, To: 2, Blocks: []*pmdoc.Node{changed}, Inside: unitRange(t, before, 1, 1), Units: []int{1}}
+	callouts := before.Layout.Blocks()[1]
+	calloutText := before.Markdown[callouts.From:callouts.To]
+	last := strings.Index(calloutText, "Words 2")
+	wrote := func(inCallout pmdoc.Bytes) *pmdoc.RenderedDocument {
+		known := *before
+		known.Layout = before.Layout.WithEditorBytes(func(block int) []pmdoc.Bytes {
+			return [][]pmdoc.Bytes{nil, {inCallout}, {{To: len("Third")}}}[block]
+		})
+		return &known
+	}
+	known := wrote(pmdoc.Bytes{To: callouts.To - callouts.From})
+	_, rest, _ := strings.Cut(calloutText, "Words 1")
+	_, rest, _ = strings.Cut(rest, "\n")
+	start, _, _ := strings.Cut(calloutText, "Words 1")
+	changedText := start + "Other words\n" + rest
+	for _, test := range []struct {
+		name    string
+		codec   doctext.Codec
+		before  *pmdoc.RenderedDocument
+		changes []doctext.Change
+		want    []string
+	}{
+		{"a whole block", editor, before, []doctext.Change{inFirst}, []string{"New"}},
+		{"a part of a block that something else wrote", editor, before, []doctext.Change{inFirst, inCallout}, []string{"New", "Other words"}},
+		{"a part of a block that it wrote", editor, known, []doctext.Change{inFirst, inCallout}, []string{"New", changedText, "Third"}},
+		{"a part before one that it wrote", editor, wrote(pmdoc.Bytes{From: last, To: last + len("Words 2")}), []doctext.Change{inCallout}, []string{"Words 2", "Other words", "Third"}},
+		{"a change that the Go code writes", doctext.Go(), known, []doctext.Change{inCallout}, []string{"Third"}},
+		{"a change that the Go code writes before it", doctext.Go(), wrote(pmdoc.Bytes{From: last, To: last + len("Words 2")}), []doctext.Change{inCallout}, []string{"Words 2", "Third"}},
+	} {
+		if got, want := byEditor(spliced(t, test.codec, test.before, test.changes...)), fmt.Sprintf("%q", test.want); got != want {
+			t.Errorf("%s: %s, want %s", test.name, got, want)
+		}
+	}
 }
 
 func grewBetween(t *testing.T, was, now string) doctext.Counts {

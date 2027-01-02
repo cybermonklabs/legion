@@ -11,6 +11,8 @@ pull_request_window_*
 merge_window_*
 merge_bot_*
 document_version_totals
+# document_editor_blocks is newer than the samplings. Each upload to a document that the editor's code writes reads it.
+document_editor_blocks
 artifacts 10 99
 issues 12 98
 comments 15 100

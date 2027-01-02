@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/blockcut"
 	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/docupload"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -220,6 +220,11 @@ func TestAChangeInsideATypedBlockReadsTheBlocksBesideItAlone(t *testing.T) {
 	}
 }
 
+func wholeBlocksOf(document *pmdoc.RenderedDocument) func(block int) []pmdoc.Bytes {
+	blocks := document.Layout.Blocks()
+	return func(block int) []pmdoc.Bytes { return []pmdoc.Bytes{{To: blocks[block].To - blocks[block].From}} }
+}
+
 type wordsEditor struct {
 	doctext.Codec
 	t        *testing.T
@@ -234,7 +239,6 @@ func (e wordsEditor) Edit(ctx context.Context, encoded []byte) ([]byte, error) {
 		Markdown string `json:"markdown"`
 		Sent     string `json:"sent"`
 		Inside   struct {
-			Signs []string `json:"signs"`
 			Marks []string `json:"marks"`
 		} `json:"inside"`
 	}
@@ -262,25 +266,26 @@ func (e wordsEditor) Edit(ctx context.Context, encoded []byte) ([]byte, error) {
 			continue
 		}
 		for _, one := range stretches {
-			if len(one.Markdown) > 200 || len(one.Sent) > 200 || !slices.Equal(one.Inside.Signs, []string{"a. ", "a.."}) || len(one.Inside.Marks) > 0 {
+			if len(one.Markdown) > 200 || len(one.Sent) > 200 || len(one.Inside.Marks) > 0 {
 				e.t.Errorf("the request hands over %+v", one)
 			}
 			read, err := e.Codec.Read(ctx, []doctext.Piece{
-				{Markdown: one.Markdown, Source: doctext.Stored, Place: doctext.Inside},
+				{Markdown: "x" + one.Markdown + "x x", Source: doctext.Stored, Place: doctext.Inside},
+				{Markdown: "x" + one.Sent + "x x", Source: doctext.Stored, Place: doctext.Inside},
 				{Markdown: one.Sent, Source: doctext.Sent, Place: doctext.Inside, WriteBack: true},
 			})
 			if err != nil {
 				return nil, err
 			}
-			words := read[1].Blocks[0].Children
+			words := read[2].Blocks[0].Children
 			lead, tail := one.Sent[:len(one.Sent)-len(strings.TrimLeft(one.Sent, " "))], one.Sent[len(strings.TrimRight(one.Sent, " ")):]
 			words[0].Text = lead + words[0].Text
 			words[len(words)-1].Text += tail
-			answer := written{Markdown: lead + strings.TrimSuffix(read[1].Written.Markdown, "\n") + tail}
-			if answer.Line, err = (pmdoc.ValidDocument{}).BlockJSON(read[1].Blocks[0]); err != nil {
+			answer := written{Markdown: lead + strings.TrimSuffix(read[2].Written.Markdown, "\n") + tail}
+			if answer.Line, err = (pmdoc.ValidDocument{}).BlockJSON(read[2].Blocks[0]); err != nil {
 				return nil, err
 			}
-			answer.Counts.Before, answer.Counts.After = read[0].Counts, read[1].Written.Counts
+			answer.Counts.Before, answer.Counts.After = read[0].Counts, read[1].Counts
 			paragraphs[index] = append(paragraphs[index], answer)
 		}
 	}
@@ -290,7 +295,7 @@ func (e wordsEditor) Edit(ctx context.Context, encoded []byte) ([]byte, error) {
 func TestChangedWordsInALargeBlockAreReadWithTheWordsAroundThem(t *testing.T) {
 	t.Parallel()
 	var sentences []string
-	for index := range 200 {
+	for index := range 200 + blockcut.Large/40 {
 		sentences = append(sentences, fmt.Sprintf("Sentence %d has a caf\u00e9 and a \U0001f600 in it.", index))
 	}
 	paragraph := strings.Join(sentences, " ")
@@ -298,16 +303,20 @@ func TestChangedWordsInALargeBlockAreReadWithTheWordsAroundThem(t *testing.T) {
 	changed := strings.Join(sentences, " ")
 	for _, test := range []struct {
 		name, before, after string
-		declines            bool
+		foreign, declines   bool
 		pieces, changes     int
 	}{
 		{name: "a block of the document", before: "Before.\n\n", after: "\n\nAfter.\n", changes: 2},
 		{name: "a block of a typed block", before: "Before.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nFirst.\n\n", after: "\n\nLast.\n:::\n", changes: 2},
+		{name: "a block that something else wrote", before: "Before.\n\n", after: "\n\nAfter.\n", foreign: true, pieces: 2, changes: 1},
 		{name: "words that the editor's code cannot cut out", before: "Before.\n\n", after: "\n\nAfter.\n", declines: true, pieces: 2, changes: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			stored, text := storedText(t, test.before+paragraph+test.after), test.before+changed+test.after
+			if !test.foreign {
+				stored.Layout = stored.Layout.WithEditorBytes(wholeBlocksOf(stored))
+			}
 			codec := &counted{Codec: wordsEditor{Codec: doctext.Go(), t: t, declines: test.declines}}
 			reading, err := docupload.Read(t.Context(), codec, stored, text)
 			if err != nil {
@@ -322,6 +331,17 @@ func TestChangedWordsInALargeBlockAreReadWithTheWordsAroundThem(t *testing.T) {
 			}
 			if want, err := pmdoc.Parse(text); err != nil || !want.Equal(got.Tree) {
 				t.Errorf("the blocks are not those of the whole text (%v)", err)
+			}
+			if block := got.Layout.Blocks()[1]; len(block.ByEditor) != 1 || block.ByEditor[0].To-block.ByEditor[0].From < len(changed) {
+				t.Errorf("the editor's code is known to have written %v of a block of %d bytes", block.ByEditor, block.To-block.From)
+			}
+			if !test.foreign {
+				return
+			}
+			codec.pieces = nil
+			again, err := docupload.Read(t.Context(), codec, got, strings.Replace(text, "Sentence 40 has", "Sentence 40 had", 1))
+			if err != nil || len(codec.pieces) > 0 || len(again.Changes) != 1 || again.Changes[0].Inside == nil {
+				t.Errorf("the next change read %d pieces and made %+v (%v), want the words around it alone", len(codec.pieces), again.Changes, err)
 			}
 		})
 	}

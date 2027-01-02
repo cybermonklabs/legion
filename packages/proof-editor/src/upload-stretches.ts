@@ -1,0 +1,57 @@
+import { type DocumentJSON, documentFromJSON } from "./document-json.js";
+import type { ServerText } from "./server-text.js";
+import {
+  type ChangedStretch,
+  type Inside,
+  readStretch,
+  type StoredStretch,
+  type StretchCounts,
+  writeStretches,
+} from "./stretch.js";
+
+export interface SentStretch {
+  readonly line: DocumentJSON;
+  readonly markdown: string;
+  readonly inside: Inside;
+  readonly footnotes?: readonly string[];
+  readonly sent: string;
+}
+
+export interface UploadStretchesRequest {
+  readonly op: "upload stretches";
+  readonly paragraphs: readonly (readonly SentStretch[])[];
+}
+
+export interface UploadedStretch {
+  readonly line: unknown;
+  readonly markdown: string;
+  readonly counts: StretchCounts;
+}
+
+export interface UploadStretchesAnswer {
+  readonly paragraphs: readonly (readonly UploadedStretch[] | null)[];
+}
+
+function uploadParagraph(
+  text: ServerText,
+  stretches: readonly SentStretch[]
+): readonly UploadedStretch[] | null {
+  const changed: ChangedStretch[] = [];
+  for (const { line, markdown, inside, footnotes, sent } of stretches) {
+    const own = documentFromJSON(text.editor.schema, line);
+    const stored: StoredStretch = { line: own, markdown, inside, footnotes };
+    const words = readStretch(text, stored, sent);
+    if (words === undefined) return null;
+    changed.push({ stored, words });
+  }
+  const written = writeStretches(text, changed);
+  if (written === undefined) return null;
+  return written.map(({ line, ...own }) => ({ line: line.toJSON(), ...own }));
+}
+
+export function uploadStretches(
+  text: ServerText,
+  { paragraphs }: UploadStretchesRequest
+): UploadStretchesAnswer {
+  return { paragraphs: paragraphs.map((stretches) => uploadParagraph(text, stretches)) };
+}

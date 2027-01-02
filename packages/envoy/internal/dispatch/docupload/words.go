@@ -30,7 +30,6 @@ type insideParagraph struct {
 	Ends   bool     `json:"ends"`
 	Nested bool     `json:"nested"`
 	Cell   bool     `json:"cell"`
-	Signs  []string `json:"signs"`
 	Marks  []string `json:"marks"`
 }
 
@@ -54,14 +53,19 @@ func (r reader) readWords(ctx context.Context, stretches []*stretch) error {
 	}
 	var asked []wordsAsked
 	request := wordsRequest{Op: "upload stretches"}
+	blocks := r.stored.Layout.Blocks()
 	for _, top := range stretches {
+		if top.to != top.from+1 {
+			continue
+		}
+		byEditor := blocks[top.from].ByEditor
 		top.leaves(func(s *stretch) {
 			stored, next, ok := s.withinOneBlock()
 			if !ok {
 				return
 			}
-			a := wordsAsked{s: s, stored: stored, block: bare(s.in.blocks[s.from]), first: len(request.Paragraphs)}
-			paragraphs, ok := a.paragraphs(next, definedOutside(next, r.notes))
+			a := wordsAsked{s: s, stored: stored, block: bare(s.in.blocks[s.from]), base: s.base(), first: len(request.Paragraphs)}
+			paragraphs, ok := a.paragraphs(next, byEditor, definedOutside(next, r.notes))
 			if !ok {
 				return
 			}
@@ -92,22 +96,31 @@ func (r reader) readWords(ctx context.Context, stretches []*stretch) error {
 	return nil
 }
 
+const mostCuts = 16
+
 type wordsAsked struct {
 	s           *stretch
 	stored      string
 	block       *pmdoc.Node
 	cuts        []blockcut.Cut
+	base        int
 	first, last int
 }
 
-func (a *wordsAsked) paragraphs(next string, notes []string) ([][]sentWords, bool) {
+func (a *wordsAsked) paragraphs(next string, byEditor []pmdoc.Bytes, notes []string) ([][]sentWords, bool) {
 	parts := textparts.Words(a.stored, next)
 	changed := make([]textparts.Range, len(parts))
 	for index, part := range parts {
 		changed[index] = part.Stored
 	}
-	cuts, ok := blockcut.OfUpload(a.block, a.stored, changed)
-	if !ok {
+	own := make([]pmdoc.Bytes, len(byEditor))
+	for index, part := range byEditor {
+		own[index] = pmdoc.Bytes{From: part.From - a.base, To: part.To - a.base}
+	}
+	cuts, ok := blockcut.OfUpload(a.block, a.stored, blockcut.EveryEscape(a.stored, own, func(paragraph textparts.Range) int {
+		return grewIn(paragraph, parts)
+	}), changed)
+	if !ok || len(cuts) > mostCuts || slices.ContainsFunc(cuts, func(cut blockcut.Cut) bool { return cut.Starts && cut.Ends && !cut.Nested }) {
 		return nil, false
 	}
 	a.cuts = cuts
@@ -124,11 +137,21 @@ func (a *wordsAsked) paragraphs(next string, notes []string) ([][]sentWords, boo
 		out[last] = append(out[last], sentWords{
 			Line: line, Markdown: a.stored[cut.Text.Start:cut.Text.End], Footnotes: notes,
 			Sent:   withParts(a.stored, next, cut.Text, parts[cut.First:cut.Last]),
-			Inside: insideParagraph{Starts: cut.Starts, Ends: cut.Ends, Nested: cut.Nested, Cell: cut.Cell, Signs: cut.Signs, Marks: cut.Marks},
+			Inside: insideParagraph{Starts: cut.Starts, Ends: cut.Ends, Nested: cut.Nested, Cell: cut.Cell, Marks: cut.Marks},
 		})
 	}
 	a.last = a.first + len(out)
 	return out, true
+}
+
+func grewIn(paragraph textparts.Range, parts []textparts.Part) int {
+	grew := 0
+	for _, part := range parts {
+		if part.Stored.Start >= paragraph.Start && part.Stored.End <= paragraph.End {
+			grew += part.New.End - part.New.Start - (part.Stored.End - part.Stored.Start)
+		}
+	}
+	return grew
 }
 
 func withParts(stored, next string, within textparts.Range, parts []textparts.Part) string {
@@ -145,24 +168,34 @@ func withParts(stored, next string, within textparts.Range, parts []textparts.Pa
 
 func (s *stretch) withinOneBlock() (stored, next string, ok bool) {
 	l := s.in
-	if s.to != s.from+1 || l.table != nil || !l.large(s.from) {
+	if s.to != s.from+1 || l.table != nil {
 		return "", "", false
 	}
 	place := l.places[s.from]
+	if place.End-place.Start < blockcut.Large {
+		return "", "", false
+	}
 	stored = l.text[place.Start:place.End]
 	next, ok = strings.CutSuffix(s.text, l.text[place.End:l.start(s.to)])
 	return stored, next, ok && place.Start == l.start(s.from) && strings.Trim(next, "\n") == next && next != ""
 }
 
+func (s *stretch) base() int {
+	if s.outer == nil {
+		return 0
+	}
+	return s.in.base + s.in.places[s.from].Start
+}
+
 func (a *wordsAsked) take(written []writtenWords) {
-	if len(written) != len(a.cuts) {
+	texts := make([]string, len(written))
+	for index, one := range written {
+		texts[index] = one.Markdown
+	}
+	if len(written) != len(a.cuts) || !blockcut.StayLong(a.stored, a.cuts, texts) {
 		return
 	}
 	s, block := a.s, a.block
-	base := 0
-	if s.outer != nil {
-		base = s.in.base + s.in.places[s.from].Start
-	}
 	words := make([]doctext.Change, len(written))
 	for index := len(written) - 1; index >= 0; index-- {
 		cut, one := a.cuts[index], written[index]
@@ -173,7 +206,7 @@ func (a *wordsAsked) take(written []writtenWords) {
 		if block, err = pmdoc.WithInline(block, cut.Start, cut.Inner, line.Children); err != nil {
 			return
 		}
-		within := doctext.Within{From: base + cut.Text.Start, To: base + cut.Text.End}
+		within := doctext.Within{From: a.base + cut.Text.Start, To: a.base + cut.Text.End}
 		words[index] = doctext.Change{Inside: &within, Written: &doctext.Writing{Markdown: one.Markdown, Same: true}, Grew: grewBy(one.Counts.Before, one.Counts.After)}
 	}
 	s.read, s.words, s.blocks, s.written = true, words, []*pmdoc.Node{block}, &doctext.Writing{Same: true}

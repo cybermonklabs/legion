@@ -5,10 +5,12 @@ go_library(
     srcs = [
         "around.go",
         "blockcut.go",
+        "known.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/blockcut",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/dispatch/doctext",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/textparts",
@@ -19,7 +21,10 @@ go_test(
     name = "blockcut_test",
     size = "small",
     timeout = "short",
-    srcs = ["blockcut_test.go"],
+    srcs = [
+        "blockcut_test.go",
+        "known_test.go",
+    ],
     deps = [
         ":blockcut",
         "//packages/envoy/internal/dispatch/pmdoc",

@@ -5,7 +5,7 @@ import (
 	"os"
 
 	"github.com/sjawhar/envoy/internal/dispatch/doctext"
-	"github.com/sjawhar/envoy/internal/dispatch/doctext/doctexttest"
+	scratchengine "github.com/sjawhar/envoy/internal/dispatch/docupload/scratch_engine"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -13,9 +13,11 @@ func scratchCodec(given doctext.Codec) doctext.Codec {
 	if os.Getenv("DOCS_AS_EDITOR") == "" {
 		return given
 	}
-	return doctexttest.Codec{WriterNumber: doctext.EditorWriter, EditFunc: func(context.Context, []byte) ([]byte, error) {
-		return []byte(`{"paragraphs": [null]}`), nil
-	}}
+	codec, err := scratchengine.Shared()
+	if err != nil {
+		panic(err)
+	}
+	return codec
 }
 
 func scratchProved(was *pmdoc.RenderedDocument) *pmdoc.RenderedDocument {

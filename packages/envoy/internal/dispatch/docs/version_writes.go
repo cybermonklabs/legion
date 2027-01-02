@@ -318,8 +318,12 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 	}
 	reading, known := layout.ReadingRecord(markdown)
 	if err := write(ctx, tx, func(b *store.WriteBatch) error {
-		if err := insert(b); err != nil || !known {
+		if err := insert(b); err != nil {
 			return err
+		}
+		queueEditorBlocks(b, artifactID, markdown, layout)
+		if !known {
+			return nil
 		}
 		b.Queue("store the reading of a document version", storeReadingStatement, artifactID, cursor, reading.TextSHA256,
 			reading.SchemaDigest, reading.RendererVersion, reading.Elements, reading.Nodes, reading.Cells)
