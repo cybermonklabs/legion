@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -29,15 +30,6 @@ const (
 
 var errNotLive = errors.New("the actor's owner record is closed, or marked for delete")
 
-// ownerState is what an actor's owner record says of the actor.
-type ownerState int
-
-const (
-	ownerGone     ownerState = iota // the record is closed, or holds another actor
-	ownerDeleting                   // open and marked for delete: the actor may still run
-	ownerLive
-)
-
 type grant struct {
 	cluster string
 	client  kubernetes.Interface
@@ -45,9 +37,10 @@ type grant struct {
 }
 
 // actorGrants keeps the subjects of one binding for each grant: the users of the project's live
-// issue actors. One binding for each role, not one for each actor and role, keeps the count of
-// cluster-wide bindings, which every request's authorization walks, at one for each role. The
-// deployment declares each binding, and the daemon only reads and updates it.
+// issue actors, whose records are open and not marked for delete. One binding for each role, not
+// one for each actor and role, keeps the count of cluster-wide bindings, which every request's
+// authorization walks, at one for each role. The deployment declares each binding, and the daemon
+// only reads and updates it.
 type actorGrants struct {
 	prefix   string // legion-<project>-actors.
 	atespace string
@@ -82,8 +75,7 @@ func (g *actorGrants) roleRef(gr grant) rbacv1.RoleRef {
 	return rbacv1.RoleRef{APIGroup: rbacGroup, Kind: gr.role.Kind, Name: gr.role.Name}
 }
 
-// users returns the sorted User names of subjects, and false when a subject is no User, so that
-// the binding is written again without it.
+// A subject that is no User makes set write the binding again without it.
 func users(subjects []rbacv1.Subject) ([]string, bool) {
 	out := make([]string, 0, len(subjects))
 	only := true
@@ -199,16 +191,16 @@ func (g *actorGrants) each(ctx context.Context, write func(context.Context, gran
 }
 
 // add puts user into each grant's binding while its actor is live. A delete that another daemon
-// process finished during the writes may have found no user to take out, so add reads the record
-// again after them and takes user out if the record closed. A record marked for delete keeps the
-// grants: its delete takes them out once it closes. An unread record leaves them to the sweep.
-func (g *actorGrants) add(ctx context.Context, user string, state func(context.Context) (ownerState, error)) error {
+// process began during the writes may have read a binding before this add wrote it, so add reads
+// the record again after them, past ctx, and takes user out if the actor is no longer live. A
+// record that it cannot read then leaves the user to the sweep.
+func (g *actorGrants) add(ctx context.Context, user string, live func(context.Context) (bool, error)) error {
 	g.op.Lock()
 	defer g.op.Unlock()
-	switch s, err := state(ctx); {
+	switch ok, err := live(ctx); {
 	case err != nil:
 		return err
-	case s != ownerLive:
+	case !ok:
 		return errNotLive
 	}
 	err := g.each(ctx, func(ctx context.Context, gr grant) error {
@@ -218,64 +210,67 @@ func (g *actorGrants) add(ctx context.Context, user string, state func(context.C
 	})
 	after, cancel := context.WithTimeout(context.WithoutCancel(ctx), grantCheckBound)
 	defer cancel()
-	var s ownerState
+	var ok bool
 	checkErr := retry.OnError(retry.DefaultBackoff, func(error) bool { return after.Err() == nil }, func() error {
 		var err error
-		s, err = state(after)
+		ok, err = live(after)
 		return err
 	})
 	switch {
 	case checkErr != nil:
 		return errors.Join(err, fmt.Errorf("read the actor's record after its grants were written: %w", checkErr))
-	case s == ownerLive:
+	case ok:
 		return err
-	case s == ownerDeleting:
-		return errors.Join(err, errNotLive)
 	}
-	return errors.Join(err, errNotLive, g.each(after, func(ctx context.Context, gr grant) error { return g.setOut(ctx, gr, user) }))
+	return errors.Join(err, errNotLive, g.takeOut(after, []string{user}))
 }
 
-func (g *actorGrants) setOut(ctx context.Context, gr grant, user string) error {
-	return g.set(ctx, gr, true, func(_ context.Context, held []string) ([]string, error) {
-		return slices.DeleteFunc(slices.Clone(held), func(s string) bool { return s == user }), nil
-	})
-}
-
-// remove takes user out of each grant's binding. A binding that the deployment no longer
-// declares holds no one, so its absence counts as done.
-func (g *actorGrants) remove(ctx context.Context, user string) error {
-	g.op.Lock()
-	defer g.op.Unlock()
-	return g.each(ctx, func(ctx context.Context, gr grant) error { return g.setOut(ctx, gr, user) })
-}
-
-// sweep sets each grant's binding to the users that live returns, read after the binding: a start
-// or an end that another daemon process writes after that read makes the update a conflict, and
-// set reads both again.
-func (g *actorGrants) sweep(ctx context.Context, live func(context.Context) ([]string, error)) error {
-	g.op.Lock()
-	defer g.op.Unlock()
+// A binding that the deployment no longer declares holds no one, so its absence counts as done.
+func (g *actorGrants) takeOut(ctx context.Context, users []string) error {
 	return g.each(ctx, func(ctx context.Context, gr grant) error {
-		return g.set(ctx, gr, false, func(ctx context.Context, _ []string) ([]string, error) {
-			users, err := live(ctx)
-			return sortedUsers(users), err
+		return g.set(ctx, gr, true, func(_ context.Context, held []string) ([]string, error) {
+			return slices.DeleteFunc(slices.Clone(held), func(s string) bool { return slices.Contains(users, s) }), nil
 		})
 	})
 }
 
-func (r *Runtime) grantState(owner Owner) func(context.Context) (ownerState, error) {
-	return func(ctx context.Context) (ownerState, error) {
-		current, ok, err := r.owners.Live(ctx, owner.Kind, owner.Key)
-		switch {
-		case err != nil:
-			return ownerGone, fmt.Errorf("read the owner record of %s: %w", owner.Key, err)
-		case !ok || current.UID != owner.UID:
-			return ownerGone, nil
-		case current.Deleting():
-			return ownerDeleting, nil
-		}
-		return ownerLive, nil
+func (g *actorGrants) remove(ctx context.Context, user string) error {
+	g.op.Lock()
+	defer g.op.Unlock()
+	return g.takeOut(ctx, []string{user})
+}
+
+// sweep sets each grant's binding to the users that live returns, read after the binding, so that
+// a write of another daemon process after that read makes the update a conflict. A delete that
+// found no user to take out writes nothing, so sweep reads live again after its writes and takes
+// out each user that it read live and that is live no more.
+func (g *actorGrants) sweep(ctx context.Context, live func(context.Context) ([]string, error)) error {
+	g.op.Lock()
+	defer g.op.Unlock()
+	var mu sync.Mutex
+	seen := map[string]bool{}
+	err := g.each(ctx, func(ctx context.Context, gr grant) error {
+		return g.set(ctx, gr, false, func(ctx context.Context, _ []string) ([]string, error) {
+			users, err := live(ctx)
+			mu.Lock()
+			for _, u := range users {
+				seen[u] = true
+			}
+			mu.Unlock()
+			return sortedUsers(users), err
+		})
+	})
+	now, nowErr := live(ctx)
+	if nowErr != nil {
+		return errors.Join(err, nowErr)
 	}
+	for _, u := range now {
+		delete(seen, u)
+	}
+	if len(seen) == 0 {
+		return err
+	}
+	return errors.Join(err, g.takeOut(ctx, slices.Sorted(maps.Keys(seen))))
 }
 
 func (r *Runtime) grantLive(owner Owner) func(context.Context) (bool, error) {
@@ -288,15 +283,15 @@ func (r *Runtime) grantLive(owner Owner) func(context.Context) (bool, error) {
 	}
 }
 
-// revokeGrants runs after the owner record of a deleted actor closes: a sweep keeps the grants of
-// each open record, one marked for delete included, whose actor may still run. A failure leaves
-// the user to the next sweep.
+// revokeGrants runs once the actor's record is marked for delete: no role then starts in the
+// actor, and the daemon refuses its launchers' hellos and its requests. A failure leaves the user
+// to the next sweep.
 func (r *Runtime) revokeGrants(ctx context.Context, owner Owner) {
 	if r.grants == nil || owner.Kind != OwnerIssue {
 		return
 	}
 	if err := r.grants.remove(ctx, r.workloads.cfg.ActorUser(owner.Atespace, owner.Name)); err != nil && ctx.Err() == nil {
-		r.log.Warn("actor runtime: take a deleted actor out of its project's roles; the next sweep does it", "actor", owner.Name, "error", err)
+		r.log.Warn("actor runtime: take an actor marked for delete out of its project's roles; the next sweep does it", "actor", owner.Name, "error", err)
 	}
 }
 
@@ -311,7 +306,7 @@ func (r *Runtime) sweepGrants(ctx context.Context) {
 		}
 		var live []string
 		for _, owner := range owners {
-			if owner.Kind == OwnerIssue && owner.UID != "" {
+			if owner.Kind == OwnerIssue && owner.UID != "" && !owner.Deleting() {
 				live = append(live, r.workloads.cfg.ActorUser(owner.Atespace, owner.Name))
 			}
 		}

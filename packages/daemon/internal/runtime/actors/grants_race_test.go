@@ -126,7 +126,7 @@ func twoWriters(t *testing.T, kube *fake.Clientset, second func(*actorGrants)) *
 	return first
 }
 
-func alive(context.Context) (ownerState, error) { return ownerLive, nil }
+func alive(context.Context) (bool, error) { return true, nil }
 
 func holding(t *testing.T, kube *fake.Clientset, names ...string) {
 	t.Helper()
@@ -259,16 +259,13 @@ func TestAStartThatRacesItsActorsDeleteLeavesItsUserOut(t *testing.T) {
 					cancel()
 				}
 			})
-			err := writer.add(ctx, user, func(ctx context.Context) (ownerState, error) {
+			err := writer.add(ctx, user, func(ctx context.Context) (bool, error) {
 				if err := ctx.Err(); err != nil {
-					return ownerGone, err
+					return false, err
 				}
 				mu.Lock()
 				defer mu.Unlock()
-				if open {
-					return ownerLive, nil
-				}
-				return ownerGone, nil
+				return open, nil
 			})
 			if !errors.Is(err, errNotLive) || removeErr != nil {
 				t.Fatalf("the start = %v, want errNotLive; the delete's remove = %v", err, removeErr)
@@ -280,39 +277,29 @@ func TestAStartThatRacesItsActorsDeleteLeavesItsUserOut(t *testing.T) {
 	}
 }
 
-// A start of an actor that holds its grants, as a resume does, leaves them when the second read of
-// the record finds it marked for delete, whose actor may still run, or cannot read it.
-func TestAStartLeavesTheGrantsWhenItsActorsRecordIsMarkedForDeleteOrUnread(t *testing.T) {
+// A start of an actor that holds its grants, as a resume does, leaves them when it cannot read the
+// record again after its writes: it cannot tell a live actor from a deleted one, and the sweep can.
+func TestAStartKeepsTheGrantsWhenItCannotReadItsActorsRecordAgain(t *testing.T) {
 	t.Parallel()
 	user := actorUserPrefix + "legion-208-aaaaaaaa"
-	for name, later := range map[string]func() (ownerState, error){
-		"marked for delete": func() (ownerState, error) { return ownerDeleting, nil },
-		"unread": func() (ownerState, error) {
-			return ownerGone, errors.New("the rig fails this read of the owner record")
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			kube := versionedKube(t)
-			holding(t, kube, user)
-			writer, err := newActorGrants(evalSiteGrant(), map[string]kubernetes.Interface{"dispatch": kube}, testProject, "legion-legion")
-			if err != nil {
-				t.Fatal(err)
-			}
-			var reads atomic.Int32
-			err = writer.add(context.Background(), user, func(context.Context) (ownerState, error) {
-				if reads.Add(1) == 1 {
-					return ownerLive, nil
-				}
-				return later()
-			})
-			if err == nil {
-				t.Fatal("the start = nil, want an error")
-			}
-			if got := subjectNames(t, kube, "eval-site", evalSiteBinding); !slices.Equal(got, []string{user}) {
-				t.Fatalf("the binding holds %q, want the actor's grant %q kept", got, user)
-			}
-		})
+	kube := versionedKube(t)
+	holding(t, kube, user)
+	writer, err := newActorGrants(evalSiteGrant(), map[string]kubernetes.Interface{"dispatch": kube}, testProject, "legion-legion")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reads atomic.Int32
+	err = writer.add(context.Background(), user, func(context.Context) (bool, error) {
+		if reads.Add(1) == 1 {
+			return true, nil
+		}
+		return false, errors.New("the rig fails this read of the owner record")
+	})
+	if err == nil {
+		t.Fatal("the start = nil, want an error")
+	}
+	if got := subjectNames(t, kube, "eval-site", evalSiteBinding); !slices.Equal(got, []string{user}) {
+		t.Fatalf("the binding holds %q, want the actor's grant %q kept", got, user)
 	}
 }
 

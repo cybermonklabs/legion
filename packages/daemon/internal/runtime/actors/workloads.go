@@ -246,7 +246,7 @@ func (r *Runtime) bindActor(ctx context.Context, owner Owner) error {
 		return nil
 	}
 	if r.grants != nil {
-		if err := r.grants.add(ctx, r.workloads.cfg.ActorUser(owner.Atespace, owner.Name), r.grantState(owner)); err != nil {
+		if err := r.grants.add(ctx, r.workloads.cfg.ActorUser(owner.Atespace, owner.Name), r.grantLive(owner)); err != nil {
 			return fmt.Errorf("grant actor %s its project's roles: %w", owner.Name, err)
 		}
 	}
