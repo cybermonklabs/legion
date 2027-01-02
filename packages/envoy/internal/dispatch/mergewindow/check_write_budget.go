@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const mirroredInstallation = "mirrored:"
-
 func ReserveCheckWrite(ctx context.Context, pool *store.Pool, installation string) (int64, time.Time, error) {
 	if pool == nil {
 		return 0, time.Time{}, errors.New("check-write budget has no database")
@@ -40,19 +38,18 @@ func (j publicationJournal) reserveCheckWrite(ctx context.Context, pool *store.P
 	} else if err = tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
 		return 0, time.Time{}, spent, err
 	}
-	made := []string{installation, mirroredInstallation + installation}
-	if _, err = tx.Exec(ctx, `delete from check_run_post_attempts where installation=any($1) and attempted_at <= $2 and not unresolved`, made, now.Add(-time.Hour)); err != nil {
+	if _, err = tx.Exec(ctx, `delete from check_run_post_attempts where installation=$1 and attempted_at <= $2 and not unresolved`, installation, now.Add(-time.Hour)); err != nil {
 		return 0, time.Time{}, spent, err
 	}
 	var hour, minute *time.Time
 	err = tx.QueryRow(ctx, `with attempts as (
-		select attempted_at from check_run_post_attempts where installation=any($1) and attempted_at>$2
+		select attempted_at from check_run_post_attempts where installation=$1 and attempted_at>$2
 	) select
 		(select attempted_at from attempts order by attempted_at desc offset $4 limit 1),
 		(select attempted_at from attempts where attempted_at>$3 order by attempted_at desc offset $5 limit 1),
 		(select count(*) from attempts where attempted_at>$3),
 		(select count(*) from attempts)`,
-		made, now.Add(-time.Hour), now.Add(-time.Minute), perHour-1, perMinute-1).Scan(&hour, &minute, &spent.minute, &spent.hour)
+		installation, now.Add(-time.Hour), now.Add(-time.Minute), perHour-1, perMinute-1).Scan(&hour, &minute, &spent.minute, &spent.hour)
 	if err != nil {
 		return 0, time.Time{}, spent, err
 	}

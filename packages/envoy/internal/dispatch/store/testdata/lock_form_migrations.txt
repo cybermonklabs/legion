@@ -81,3 +81,5 @@
 20270101230001_request_key_steps_closed.up.sql
 20270101230812_events_delivery_columns_gone.up.sql
 20270101230813_drop_event_delivery_rollout.up.sql
+20270102030000_drop_merge_window_verdicts.up.sql
+20270102030001_drop_merge_window_post_attempts.up.sql

@@ -2195,9 +2195,7 @@ The six share one module, which pins their dependency versions, and one image; t
 - `check_run_verdicts` holds the run that Dispatch keeps for a check at a head, and `check_run_post_attempts` each attempt to write one, by the check's name.
   The attempts of an installation are its budget of check-run writes, whichever check they are for.
   GitHub holds an attempt's id in its run's `external_id`, so an id never changes.
-  Triggers copy the merge window's rows to and from `merge_window_verdicts` and `merge_window_post_attempts`, which the release before this one writes, under one advisory lock (`check-run-journal`).
-  PostgreSQL ends a transaction that took that lock and then sends nothing for a second, because the writes of every installation wait for it.
-  A copied attempt has `mirrored:` before its installation, so that a sum over both tables counts it once, and a verdict that the earlier release wrote has `app_id` 0, which stands for the App that the server signs as.
+  A verdict with `app_id` 0 names no App, and stands for the one that the server signs as.
 
 - The merge-window reconcile lease also covers the default-branch metadata refresh, including on deployments with no window repositories.
   The refresh rereads a repository once its last successful answer is an hour old, and records a retry time when GitHub refuses a read or when the write of its answer fails.

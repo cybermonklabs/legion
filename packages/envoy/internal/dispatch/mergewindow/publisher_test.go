@@ -86,10 +86,10 @@ func (f publisherFixture) row(head string) (id, revision, app int64, conclusion 
 	return
 }
 
-func (f publisherFixture) attempts(table string, count int) time.Time {
+func (f publisherFixture) attempts(check string, count int) time.Time {
 	f.t.Helper()
 	at := f.Clock.Now().Add(-time.Second).Truncate(time.Microsecond)
-	f.Exec(`insert into `+table+` (installation, attempted_at) select 'installation:1', $1 from generate_series(1,$2)`, at, count)
+	f.Exec(`insert into check_run_post_attempts (installation, attempted_at, check_name) select 'installation:1', $1, $2 from generate_series(1,$3)`, at, check, count)
 	return at
 }
 
@@ -217,31 +217,30 @@ func TestALostCreateOfTheCheckRunJournalIsFoundByItsExternalID(t *testing.T) {
 }
 
 func TestBothJournalsShareTheInstallationBudget(t *testing.T) {
-	for _, table := range []string{"merge_window_post_attempts", "check_run_post_attempts"} {
-		t.Run(table, func(t *testing.T) {
+	for _, check := range []string{"merge-window", publisherCheck} {
+		t.Run(check, func(t *testing.T) {
 			f := newPublisher(t)
 			post := f.post("failure")
-			attemptedAt := f.attempts(table, 60)
+			attemptedAt := f.attempts(check, 60)
 			f.group(post.Head)
 			if out := f.publish(post); !out.RetryAt.Equal(attemptedAt.Add(time.Minute)) || len(f.Posted()) != 0 {
 				t.Fatalf("full installation budget did not refuse the publisher until the minute rolls: %+v", out)
 			}
-			f.Exec(`update ` + table + ` set attempted_at=now() - interval '1 second'`)
+			f.Exec(`update check_run_post_attempts set attempted_at=now() - interval '1 second'`)
 			if id, due, err := mergewindow.ReserveCheckWrite(t.Context(), f.Store.Pool, "installation:1"); id != 0 || due.IsZero() || err != nil {
 				t.Fatalf("the merge bot's budget did not count the attempts: id=%d due=%v err=%v", id, due, err)
 			}
-			f.Exec(`delete from ` + table + ` where id = (select min(id) from ` + table + `)`)
+			f.Exec(`delete from check_run_post_attempts where id = (select min(id) from check_run_post_attempts)`)
 			if id, _, err := mergewindow.ReserveCheckWrite(t.Context(), f.Store.Pool, "installation:1"); id == 0 || err != nil {
 				t.Fatalf("the budget refused the 60th attempt, so it counts an attempt twice: id=%d err=%v", id, err)
 			}
-			f.Exec(`update ` + table + ` set attempted_at=now() - interval '2 hours'`)
+			f.Exec(`update check_run_post_attempts set attempted_at=now() - interval '2 hours'`)
 			if id, _, err := mergewindow.ReserveCheckWrite(t.Context(), f.Store.Pool, "installation:1"); id == 0 || err != nil {
 				t.Fatalf("the budget refused an attempt after the hour: id=%d err=%v", id, err)
 			}
 			var old int
-			if err := f.Store.Pool.QueryRow(t.Context(), `select (select count(*) from merge_window_post_attempts where attempted_at < now() - interval '1 hour')
-				+ (select count(*) from check_run_post_attempts where attempted_at < now() - interval '1 hour')`).Scan(&old); err != nil || old != 0 {
-				t.Fatalf("%d attempts older than the hour stand in the two tables, want none: %v", old, err)
+			if err := f.Store.Pool.QueryRow(t.Context(), `select count(*) from check_run_post_attempts where attempted_at < now() - interval '1 hour'`).Scan(&old); err != nil || old != 0 {
+				t.Fatalf("%d attempts older than the hour stand in the journal, want none: %v", old, err)
 			}
 		})
 	}
@@ -249,7 +248,7 @@ func TestBothJournalsShareTheInstallationBudget(t *testing.T) {
 
 func TestAFirstCreateLeavesHalfTheBudgetToTheWindow(t *testing.T) {
 	f := newPublisher(t)
-	f.attempts("check_run_post_attempts", 30)
+	f.attempts(publisherCheck, 30)
 	if out := f.publish(f.post("failure")); out.RetryAt.IsZero() || len(f.Posted()) != 0 {
 		t.Fatalf("first failure create spent the window's share: %+v", out)
 	}
@@ -316,7 +315,7 @@ func TestAReplacementBacklogLeavesHalfTheBudget(t *testing.T) {
 	}
 	posts[1000] = post
 	f.group(post.Head)
-	f.attempts("check_run_post_attempts", 30)
+	f.attempts(publisherCheck, 30)
 	out := f.publish(posts...)
 	writes := f.Posted()
 	if out.Complete || out.RetryAt.IsZero() || len(writes) != 1 || writes[0].Head != post.Head {
@@ -543,7 +542,7 @@ func TestAGroupCommitsCreateReservesAtTheFullBound(t *testing.T) {
 	group := f.post("failure")
 	group.Head = "2222222222222222222222222222222222222222"
 	f.group(group.Head)
-	f.attempts("check_run_post_attempts", 58)
+	f.attempts(publisherCheck, 58)
 	out := f.publish(patch, group)
 	writes := f.Posted()
 	if out.Created != 1 || out.Patched != 0 || out.RetryAt.IsZero() || len(writes) != 2 || writes[1].Head != group.Head {
@@ -581,7 +580,7 @@ func TestADestroyedMergeGroupUsesTheHalfBudget(t *testing.T) {
 			if state == "destroyed" {
 				f.Exec(`update merge_window_merge_groups set destroyed_at=now() where repo=$1 and head_sha=$2`, mergewindowtest.Repo, post.Head)
 			}
-			at := f.attempts("check_run_post_attempts", mergewindow.CapWaitPostsPerMinute)
+			at := f.attempts(publisherCheck, mergewindow.CapWaitPostsPerMinute)
 			out := f.publish(post)
 			if state == "destroyed" {
 				if out.Complete || out.Created != 0 || f.Attempts() != 0 || !out.RetryAt.Equal(at.Add(time.Minute)) {
@@ -639,7 +638,7 @@ func TestOrdinaryFirstRunsStayUnderHalfTheHour(t *testing.T) {
 
 func TestThePublisherCreatesSuccessesFirst(t *testing.T) {
 	f := newPublisher(t)
-	f.attempts("check_run_post_attempts", mergewindow.CapWaitPostsPerMinute-1)
+	f.attempts(publisherCheck, mergewindow.CapWaitPostsPerMinute-1)
 	failure := f.post("failure")
 	success := f.post("success")
 	success.Head = "4444444444444444444444444444444444444444"
@@ -667,7 +666,7 @@ func TestAConclusionUpdateUsesTheFullLimit(t *testing.T) {
 	f := newPublisher(t)
 	post := f.post("success")
 	f.publish(post)
-	f.attempts("check_run_post_attempts", mergewindow.CapWaitPostsPerMinute)
+	f.attempts(publisherCheck, mergewindow.CapWaitPostsPerMinute)
 	post.Conclusion, post.Revision = "failure", 18
 	if out := f.publish(post); !out.Complete || out.Updated != 1 {
 		t.Fatalf("a conclusion update waited at half the limit: %+v", out)
@@ -739,8 +738,8 @@ func TestPublisherObservationKeepsTheReadAllowance(t *testing.T) {
 func TestTheHourCountsBothPublicationJournals(t *testing.T) {
 	f := newPublisher(t)
 	old := f.Clock.Now().Add(-30 * time.Minute).Truncate(time.Microsecond)
-	f.Exec(`insert into merge_window_post_attempts (installation, attempted_at) select 'installation:1', $1 from generate_series(1, $2)`,
-		old, mergewindow.CapWaitPostsPerHour-1)
+	f.Exec(`insert into check_run_post_attempts (installation, attempted_at, check_name) select 'installation:1', $1, $2 from generate_series(1, $3)`,
+		old, "merge-window", mergewindow.CapWaitPostsPerHour-1)
 	f.Exec(`insert into check_run_post_attempts (installation, attempted_at, check_name) values ('installation:1', $1, $2)`,
 		old, publisherCheck)
 	if out := f.publish(f.post("failure")); out.Created != 0 || !out.RetryAt.Equal(old.Add(time.Hour)) || f.Attempts() != 0 {

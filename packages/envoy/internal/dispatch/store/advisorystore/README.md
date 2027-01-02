@@ -134,7 +134,6 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `meaning-vector-partition`
 - `text-tree-partition`
 - `merge-window-post-budget`
-- `check-run-journal`
 - `merge-bot-staging-start`
 - `session-moves`
 - `ci-lane-controls`
