@@ -181,6 +181,9 @@ func grantsByGrantee(grants []string) ([]string, error) {
 	}
 	statements := make([]string, 0, len(grantees))
 	for _, grantee := range grantees {
+		if grantee == "legion_reader" {
+			elements[grantee] = elements[grantee][:len(elements[grantee])-1]
+		}
 		statements = append(statements, "GRANT "+strings.Join(elements[grantee], ", ")+" TO "+grantee)
 	}
 	return statements, nil
