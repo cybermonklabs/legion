@@ -1,0 +1,63 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "attempt": {
+      "description": "The attempt of the task that passed. An approval has none.",
+      "type": "string"
+    },
+    "base": {
+      "description": "The branch that the pull request merges into.",
+      "type": "string"
+    },
+    "commit": {
+      "description": "The commit that the record holds for.",
+      "type": "string"
+    },
+    "head": {
+      "description": "The head of the pull request that later_commits is about. Rely on the entry only while the pull request has this head.",
+      "type": "string"
+    },
+    "later_commits": {
+      "description": "What the head has after the commit: none is no commit, base_merges_only is merges of the base alone, and others is any other commit, or a head that does not contain the commit, as after a rebase. unknown has a reason, and is none of the other three.",
+      "enum": [
+        "none",
+        "base_merges_only",
+        "others",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "pull_request": {
+      "$ref": "#/components/schemas/BaseMergePullRequest"
+    },
+    "reason": {
+      "description": "Why later_commits is unknown.",
+      "type": "string"
+    },
+    "record": {
+      "enum": [
+        "attestation",
+        "acceptance",
+        "approval"
+      ],
+      "type": "string"
+    },
+    "review": {
+      "$ref": "#/components/schemas/BaseMergeReview",
+      "description": "The review on GitHub. Only an approval has one."
+    },
+    "task": {
+      "description": "The task that passed. An approval has none.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "record",
+    "pull_request",
+    "base",
+    "commit",
+    "head",
+    "later_commits"
+  ],
+  "type": "object"
+}

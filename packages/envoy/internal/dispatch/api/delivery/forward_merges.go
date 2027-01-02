@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -46,29 +47,13 @@ func (s *Server) getForwardMerges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer := forwardMergesResponse{From: query.From, To: query.To}
-	var token string
-	scrub := func(msg string) string {
-		if token == "" {
-			return msg
-		}
-		return strings.ReplaceAll(msg, token, "[redacted]")
-	}
 	notRead := func(reason string) {
-		answer.Reason = scrub(reason)
+		answer.Reason = reason
 		routing.WriteJSON(w, http.StatusOK, answer)
 	}
-	if s.Deps.ConflictWorker == nil {
-		notRead("the conflict worker is not configured")
-		return
-	}
-	token, _, err = s.Deps.GitHub.RepositoryContentsToken(r.Context(), owner, repo)
-	if err != nil {
-		notRead("Dispatch could not obtain repository contents access: " + githubapp.Reason(err))
-		return
-	}
-	answer.Base, err = s.Deps.GitHub.Branch(r.Context(), token, owner, repo, query.Base)
-	if err != nil {
-		notRead("Dispatch could not resolve the base branch: " + githubapp.Reason(err))
+	token, commit, unread := s.forwardMergeBase(r.Context(), owner, repo, query.Base)
+	if answer.Base = commit; unread != "" {
+		notRead(unread)
 		return
 	}
 	pair := conflicts.ForwardMergePair{From: query.From, To: query.To}
@@ -77,19 +62,12 @@ func (s *Server) getForwardMerges(w http.ResponseWriter, r *http.Request) {
 		Repo: owner + "/" + repo, FetchToken: token, Base: answer.Base, Pairs: []conflicts.ForwardMergePair{pair},
 	})
 	if err != nil {
-		notRead("the conflict worker could not read the pair: " + forwardMergeWorkerReason(scrub(err.Error())))
+		notRead(unreadForwardMergePair + forwardMergeWorkerReason(redactToken(err.Error(), token)))
 		return
 	}
 	got := response.Answers[0]
-	switch {
-	case got.Error != "":
-		notRead("the conflict worker could not read the pair: " + forwardMergeWorkerReason(scrub(got.Error)))
-		return
-	case got.Pair != pair:
-		notRead("the conflict worker answered a different pair")
-		return
-	case got.ConflictMerges == nil:
-		notRead("the conflict worker omitted the conflict inventory; it needs an upgrade")
+	if reason := unreadForwardMerge(got, pair, token); reason != "" {
+		notRead(reason)
 		return
 	}
 	answer.Read = true
@@ -97,6 +75,42 @@ func (s *Server) getForwardMerges(w http.ResponseWriter, r *http.Request) {
 	answer.BaseMergesOnly = got.BaseMergesOnly
 	answer.ConflictMerges = got.ConflictMerges
 	routing.WriteJSON(w, http.StatusOK, answer)
+}
+
+const unreadForwardMergePair = "the conflict worker could not read the pair: "
+
+func (s *Server) forwardMergeBase(ctx context.Context, owner, repo, branch string) (token, commit, unread string) {
+	if s.Deps.ConflictWorker == nil {
+		return "", "", "the conflict worker is not configured"
+	}
+	token, _, err := s.Deps.GitHub.RepositoryContentsToken(ctx, owner, repo)
+	if err != nil {
+		return "", "", redactToken("Dispatch could not obtain repository contents access: "+githubapp.Reason(err), token)
+	}
+	commit, err = s.Deps.GitHub.Branch(ctx, token, owner, repo, branch)
+	if err != nil {
+		return "", "", redactToken("Dispatch could not resolve the base branch: "+githubapp.Reason(err), token)
+	}
+	return token, commit, ""
+}
+
+func unreadForwardMerge(answer conflicts.ForwardMergeAnswer, pair conflicts.ForwardMergePair, token string) string {
+	switch {
+	case answer.Error != "":
+		return unreadForwardMergePair + forwardMergeWorkerReason(redactToken(answer.Error, token))
+	case answer.Pair != pair:
+		return "the conflict worker answered a different pair"
+	case answer.ConflictMerges == nil:
+		return "the conflict worker omitted the conflict inventory; it needs an upgrade"
+	}
+	return ""
+}
+
+func redactToken(reason, token string) string {
+	if token == "" {
+		return reason
+	}
+	return strings.ReplaceAll(reason, token, "[redacted]")
 }
 
 func forwardMergeWorkerReason(reason string) string {
