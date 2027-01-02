@@ -1,0 +1,13 @@
+# nats-line-labels-hash-holds-the-list: planted once by hand.
+# package: ./internal/cipher/natscallout/
+# must fail: TestEachRightChangesTheHash
+--- a/packages/envoy/internal/cipher/natscallout/decision_log.go
++++ b/packages/envoy/internal/cipher/natscallout/decision_log.go
+@@ -135,6 +135,7 @@
+ 			link = label
+ 		case strings.HasPrefix(label, "envoy-list:"):
+ 			list = label
++			rest = append(rest, label)
+ 		default:
+ 			rest = append(rest, label)
+ 		}

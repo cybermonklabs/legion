@@ -1,0 +1,33 @@
+# nats-line-written-before-the-answer: planted once by hand.
+# package: ./internal/cipher/natscallout/
+# must fail: TestALogThatStandsStillHoldsUpNobody
+# must fail: TestEachAnswerHasItsLine/not_sent
+--- a/packages/envoy/internal/cipher/natscallout/callout.go
++++ b/packages/envoy/internal/cipher/natscallout/callout.go
+@@ -20,6 +20,7 @@
+ 	"github.com/sjawhar/envoy/internal/buildversion"
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/cipher/config"
++	"github.com/sjawhar/envoy/internal/cipher/signinlog"
+ 	"github.com/sjawhar/envoy/internal/ciphertoken"
+ 	"github.com/sjawhar/envoy/natscred"
+ 	"github.com/sjawhar/envoy/natsgrant"
+@@ -448,6 +449,9 @@
+ 	if refused != nil && a.refusalWork != nil {
+ 		a.refusalWork()
+ 	}
++	if a.deps.Program != "" {
++		a.logAt(slog.LevelInfo, signinlog.Message, signinlog.Member, a.line(req, user, decision, refused, received, a.clock.Now()))
++	}
+ 	sent := a.send(msg, req, user, refused, serverXKey)
+ 	answered := a.clock.Now()
+ 	a.deps.Metrics.record(kind, refused, answered.Sub(received.at))
+@@ -456,7 +460,7 @@
+ 		if !sent {
+ 			said = refuse(labelNotSent, "")
+ 		}
+-		a.decisions.add(a.line(req, user, decision, said, received, answered))
++		_ = said
+ 	}
+ 	if refused != nil {
+ 		a.refusals.add(refused.Label, func() string { return refused.detail(kind, req.Host, received.at, answered) })

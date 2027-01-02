@@ -1,0 +1,15 @@
+# nats-line-holds-the-reason: planted once by hand.
+# package: ./internal/cipher/natscallout/
+# must fail: TestEachAnswerHasItsLine/another_list
+# must fail: TestEachAnswerHasItsLine/past_the_waiting_bound
+--- a/packages/envoy/internal/cipher/natscallout/decision_log.go
++++ b/packages/envoy/internal/cipher/natscallout/decision_log.go
+@@ -79,7 +79,7 @@
+ 		Level: a.level, Took: answered.Sub(received.at).Milliseconds(),
+ 	}
+ 	if refused != nil {
+-		line.Answer, line.Undecided = refused.Label, undecided(refused)
++		line.Answer, line.Undecided = refused.Reason, undecided(refused)
+ 		return line
+ 	}
+ 	line.Answer, line.Unread = signinlog.Yes, unreadOf(decision)

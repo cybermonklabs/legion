@@ -1,0 +1,15 @@
+# nats-line-hash-keeps-the-type: planted once by hand.
+# package: ./internal/cipher/natscallout/
+# must fail: TestASignedAndAnUnsignedAnswerHaveOneHash
+# must fail: TestEachRightChangesTheHash
+--- a/packages/envoy/internal/cipher/natscallout/decision_log.go
++++ b/packages/envoy/internal/cipher/natscallout/decision_log.go
+@@ -117,7 +117,7 @@
+ 	rights.UserPermissionLimits = user.UserPermissionLimits.Clone()
+ 	rights.Audience, rights.Subject, rights.PublicKey, rights.Name, rights.Tags = "", "", "", "", nil
+ 	rights.Expires, rights.NotBefore, rights.IssuedAt = 0, 0, 0
+-	rights.ID, rights.Issuer, rights.Type, rights.Version = "", "", "", 0
++	rights.ID, rights.Issuer, rights.Version = "", "", 0
+ 	for _, list := range [][]string{rights.Pub.Allow, rights.Pub.Deny, rights.Sub.Allow, rights.Sub.Deny, rights.Src, rights.AllowedConnectionTypes} {
+ 		slices.Sort(list)
+ 	}

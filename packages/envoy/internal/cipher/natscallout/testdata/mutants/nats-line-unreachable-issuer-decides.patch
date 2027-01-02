@@ -1,0 +1,15 @@
+# nats-line-unreachable-issuer-decides: planted once by hand.
+# package: ./internal/cipher/natscallout/
+# must fail: TestEachLabelSaysWhetherItDecided
+# must fail: TestEachAnswerHasItsLine/an_issuer_that_cannot_be_reached
+--- a/packages/envoy/internal/cipher/natscallout/decision_log.go
++++ b/packages/envoy/internal/cipher/natscallout/decision_log.go
+@@ -96,7 +96,7 @@
+ 		labelBudget, labelWaitingBound, labelServiceFailed, labelDeadlinePassed, labelNotSent:
+ 		return true
+ 	case labelServiceToken:
+-		return errors.Is(refused.Cause, oidc.ErrIssuerUnavailable)
++		return errors.Is(refused.Cause, oidc.ErrIssuerUnavailable) && false
+ 	}
+ 	return false
+ }
