@@ -21,12 +21,12 @@ import (
 
 type listAccessChange struct {
 	before atomic.Pointer[func()]
-	prefix string
+	marker string
 }
 
 func (h *listAccessChange) run(ctx context.Context, sql string) {
 	if ctx.Value(apitest.ReadOfTheTest{}) == nil ||
-		!(strings.HasPrefix(sql, "begin isolation level repeatable read") || h.prefix != "" && strings.HasPrefix(sql, h.prefix)) {
+		!(strings.HasPrefix(sql, "begin isolation level repeatable read") || h.marker != "" && strings.Contains(sql, h.marker)) {
 		return
 	}
 	if change := h.before.Swap(nil); change != nil {
@@ -69,7 +69,7 @@ func TestHistoricalIssueListReadsAccessInItsSnapshot(t *testing.T) {
 	for _, path := range []string{"/api/v2/issues", "/api/v2/projects/VAULT/issues"} {
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
-			probe := &listAccessChange{prefix: "with recursive priorities_live_at_cut"}
+			probe := &listAccessChange{marker: "priorities_live_at_cut as ("}
 			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: probe})
 			hidden := apitest.CreateListedIssues(t, handler, "VAULT", 1)[0]
 			seen := apitest.CreateListedIssues(t, handler, "OPEN", 1)[0]
@@ -156,7 +156,7 @@ func TestChangedIssueListIncludesAccessGrantedBeforeItsSnapshot(t *testing.T) {
 
 func TestProjectIssueListChecksAccessWhenACheckInHasNoKeys(t *testing.T) {
 	t.Parallel()
-	probe := &listAccessChange{prefix: "select ci.issue_key from check_ins"}
+	probe := &listAccessChange{marker: "select ci.issue_key from check_ins"}
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: probe})
 	apitest.CreateTestProject(t, handler, "VAULT")
 	testserver.SeedMember(t, database, deps, "bob", "full", "")
