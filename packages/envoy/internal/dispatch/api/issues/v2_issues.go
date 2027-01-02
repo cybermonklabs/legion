@@ -34,6 +34,10 @@ const stepMembersText = "rating and " +
 const hiddenRunText = "A run that an agent of a private project recorded is left out for a caller who cannot see that " +
 	"project, and attempt counts the runs that are left. "
 
+const continuedRunText = "A run of the older form that an import carried on as a taken run keeps its id, task, step, kind, generation and " +
+	"attempt. Once the taken run has ended or is retired, it has that run's end: ended_at, result, report, " +
+	"end_commit, rating and rating_reason, and its agent, session, model, start_commit, repo and pull_request where it names them. "
+
 const DependencyConflictText = "A write that meets other writes of the same parents or dependencies at each of its attempts " +
 	"is 503 WRITE_CONFLICT with Retry-After: it changed nothing, so send the same request again. "
 
@@ -93,7 +97,7 @@ var (
 func issueFieldRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{
 		core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ValuePastBoundRefusal, core.AssigneeNotSignedInRefusal, PriorityInvalidRefusal,
-		LabelsInvalidRefusal,
+		core.LabelsInvalidRefusal,
 		{Condition: apicode.PriorityZeroWithoutP0Scope, Code: apicode.OAuthScopeRequired},
 		{Condition: apicode.AdvancesInvalid, Code: apicode.AdvancesInput},
 		{Condition: apicode.BlockedByInvalid, Code: apicode.BlockedByInput},
@@ -631,10 +635,7 @@ func (s *Server) putIssuePlanV2(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-var (
-	PriorityInvalidRefusal = apicode.Refusal{Condition: apicode.PriorityInvalid, Code: apicode.InvalidPriority}
-	LabelsInvalidRefusal   = apicode.Refusal{Condition: apicode.LabelsInvalid, Code: apicode.LabelsInput}
-)
+var PriorityInvalidRefusal = apicode.Refusal{Condition: apicode.PriorityInvalid, Code: apicode.InvalidPriority}
 
 var ParentStatusConflictRefusal = apicode.Refusal{Condition: apicode.ParentStatusRuleBroken, Code: apicode.ParentStatusConflict}
 
