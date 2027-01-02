@@ -15,8 +15,7 @@ sessions they were owed to (sjawhar/legion#2366):
   `resolve_error` are empty: a session's error report is a text of that conversation. `comments.sql`
   lists no direct post.
 
-Delivery values come from `event_delivery`, which selects the keyed state row when present and the legacy event columns during seeding.
-The output columns stay the same across rollout phases.
+Delivery values come from the view `event_delivery`, which reads them from `event_delivery_state`.
 
 Neither script writes. Each run below is one read-only transaction anyway, so a mistake cannot
 write. `envoy-dispatch delivery-audit` runs the scripts this binary embeds; psql runs the files

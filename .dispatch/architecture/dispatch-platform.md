@@ -50,6 +50,7 @@ paths:
   - packages/envoy/internal/dispatch/platform/writequeue
   - packages/envoy/internal/dispatch/platform/apiform
   - packages/envoy/internal/dispatch/platform/threadpage
+  - packages/envoy/internal/dispatch/platform/keyset
   - packages/envoy/internal/dispatch/platform/ownerrule
   - packages/envoy/internal/dispatch/platform/ownhistory
   - packages/envoy/internal/dispatch/platform/serverlog
@@ -72,8 +73,9 @@ paths:
   - packages/envoy/internal/dispatch/api/core/server_source_maps_state.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/module_platform.go
   - packages/envoy/internal/dispatch/api/testdata/issue_key_census/platform.txt
-  - packages/envoy/internal/dispatch/api/tests/access/module_platform_test.go
+  - packages/envoy/internal/dispatch/api/tests/sight/module_platform_test.go
   - packages/envoy/internal/dispatch/api/tests/issues/module_platform_test.go
   - packages/envoy/internal/dispatch/api/tests/rest/module_platform_test.go
   - packages/envoy/internal/dispatch/api/tests/routes/module_platform_test.go
+  - packages/envoy/internal/dispatch/apptest/callerfixture/module_platform.go
 ---

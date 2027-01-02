@@ -61,10 +61,10 @@ func planPointerCheck(nodes []Node, tuples []Tuple, written bool) (*pointerCheck
 		if tuple.ToKind == KindValue {
 			continue
 		}
-		if pointerRuleOf(tuple.Kind, tuple.FromKind) != nil {
+		if pointerRuleOf(tuple.Name(), tuple.FromKind) != nil {
 			ruled = append(ruled, index)
 		}
-		if tuple.Asserted && placesUnderAuthorOnly(tuple.Kind, tuple.ToKind, tuple.ToID) {
+		if tuple.Asserted && placesUnderAuthorOnly(tuple.Name(), tuple.ToKind, tuple.ToID) {
 			placed = append(placed, index)
 		}
 	}
@@ -88,7 +88,7 @@ func (c *pointerCheck) planEnds(nodes []Node) {
 	var near []pointerTarget
 	for _, index := range c.ruled {
 		tuple := &c.tuples[index]
-		rule := pointerRuleOf(tuple.Kind, tuple.FromKind)
+		rule := pointerRuleOf(tuple.Name(), tuple.FromKind)
 		if tuple.Asserted && tuple.FromKind == blockKind && typesBlocks(rule.from) {
 			c.blocks = append(c.blocks, tuple.FromID)
 		}
@@ -101,7 +101,7 @@ func (c *pointerCheck) planEnds(nodes []Node) {
 		switch {
 		case rule.single && tuple.FromKind == KindLens:
 			c.lenses = append(c.lenses, tuple.FromID)
-			if !slices.ContainsFunc(nodes, func(node Node) bool { return node.Kind == KindLens && node.ID == tuple.FromID }) {
+			if !slices.ContainsFunc(nodes, func(node Node) bool { return node.Type.Kind() == KindLens && node.ID == tuple.FromID }) {
 				c.locked = append(c.locked, tuple.FromID)
 			}
 		case rule.underKind != "" && tuple.Asserted && tuple.ToKind == KindLens:
@@ -120,7 +120,7 @@ func (c *pointerCheck) planEnds(nodes []Node) {
 				continue
 			}
 			if at := slices.IndexFunc(nodes, func(node Node) bool {
-				return node.Kind == end.kind && node.ID == end.id && node.Project != ""
+				return node.Type.Kind() == end.kind && node.ID == end.id && node.Project != ""
 			}); at >= 0 {
 				c.ends.nodeProjects[end] = nodes[at].Project
 				continue
@@ -142,7 +142,7 @@ func (c *pointerCheck) planPlaces(nodes []Node, written bool) {
 	if written {
 		for index := range nodes {
 			if node := &nodes[index]; !node.Restates {
-				c.reserved[pointerTarget{kind: storedKindOf(node.Kind), id: node.ID}] = node.Visibility == VisibilityAuthor
+				c.reserved[pointerTarget{kind: storedKindOf(node.Type.Kind()), id: node.ID}] = node.Visibility == VisibilityAuthor
 			}
 		}
 	}
@@ -284,7 +284,7 @@ func (c *pointerCheck) readInvocations() pointerRead {
 				if at.seq == 0 {
 					at.written = slices.IndexFunc(c.tuples, func(tuple Tuple) bool {
 						return tuple.Asserted && tuple.FromKind == KindLens && tuple.FromID == lens &&
-							tuple.Kind == TuplePartOf && tuple.ToKind != KindValue
+							tuple.Name() == TuplePartOf && tuple.ToKind != KindValue
 					})
 				}
 				c.ends.invoked[lens] = at
@@ -367,7 +367,7 @@ func (e pointerEnds) check(tuples []Tuple, ruled []int) error {
 	var emptied []string
 	for _, index := range ruled {
 		tuple := &tuples[index]
-		rule := pointerRuleOf(tuple.Kind, tuple.FromKind)
+		rule := pointerRuleOf(tuple.Name(), tuple.FromKind)
 		if rule.underKind != "" {
 			continue
 		}
@@ -418,7 +418,7 @@ func (e pointerEnds) check(tuples []Tuple, ruled []int) error {
 	}
 	for _, index := range ruled {
 		tuple := &tuples[index]
-		rule := pointerRuleOf(tuple.Kind, tuple.FromKind)
+		rule := pointerRuleOf(tuple.Name(), tuple.FromKind)
 		if rule.underKind == "" || !tuple.Asserted {
 			continue
 		}
@@ -452,7 +452,7 @@ func (e pointerEnds) word(ends []pointerEnd, kind, id string) string {
 
 func (e pointerEnds) breach(rule *pointerRule, tuple *Tuple, far string) error {
 	return &InvalidPointerError{
-		Kind: tuple.Kind, From: e.named(rule.from, tuple.FromKind, tuple.FromID), To: far, Rule: rule.allowed(),
+		Kind: tuple.Name(), From: e.named(rule.from, tuple.FromKind, tuple.FromID), To: far, Rule: rule.allowed(),
 	}
 }
 
@@ -466,7 +466,7 @@ func (e pointerEnds) checkEndKinds(rule *pointerRule, tuple *Tuple) error {
 func (e pointerEnds) acrossProjects(rule *pointerRule, tuple *Tuple, near, far string) error {
 	foreign := e.keyedFar(rule, tuple, " of project "+far)
 	return &InvalidPointerError{
-		Kind: tuple.Kind, From: e.named(rule.from, tuple.FromKind, tuple.FromID) + " of project " + near,
+		Kind: tuple.Name(), From: e.named(rule.from, tuple.FromKind, tuple.FromID) + " of project " + near,
 		To: foreign.named(tuple.ToID), Rule: rule.allowed() + " of the same project", keyed: []keyedEnd{foreign},
 	}
 }
@@ -474,7 +474,7 @@ func (e pointerEnds) acrossProjects(rule *pointerRule, tuple *Tuple, near, far s
 func (e pointerEnds) inRetiredDocument(rule *pointerRule, tuple *Tuple) error {
 	retired := e.keyedFar(rule, tuple, " of a retired document")
 	return &InvalidPointerError{
-		Kind: tuple.Kind, From: e.named(rule.from, tuple.FromKind, tuple.FromID), To: retired.named(tuple.ToID),
+		Kind: tuple.Name(), From: e.named(rule.from, tuple.FromKind, tuple.FromID), To: retired.named(tuple.ToID),
 		Rule:  rule.allowed() + " of a document that is not retired, since nobody runs a retired document's checks",
 		keyed: []keyedEnd{retired},
 	}
@@ -492,7 +492,7 @@ func notInvokedBefore(rule *pointerRule, tuple *Tuple) error {
 		far.before, far.after = "that same "+KindLens+" ", ""
 	}
 	return &InvalidPointerError{
-		Kind: tuple.Kind, From: near.named(tuple.FromID), To: far.named(tuple.ToID), Rule: rule.allowed(),
+		Kind: tuple.Name(), From: near.named(tuple.FromID), To: far.named(tuple.ToID), Rule: rule.allowed(),
 		keyed: []keyedEnd{near, far},
 	}
 }

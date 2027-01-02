@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func init() { addTourSteps("misc", miscTourSteps) }
@@ -387,6 +388,12 @@ func miscTourSteps() []TourStep {
 			},
 		},
 		{
+			Method: http.MethodPost, Pattern: "/markdown-round-trips", Name: "a file", Status: http.StatusOK,
+			Setup: func(*testing.T, *RouteTour) TourRequest {
+				return TourRequest{Body: map[string]any{"file": []byte("1. one\n1. two\n")}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodPost, Pattern: "/markdown-file-round-trips", Status: http.StatusOK,
 			Setup: func(*testing.T, *RouteTour) TourRequest {
 				return TourRequest{Body: map[string]any{"file": []byte("1. one\n1. two\n")}, As: alice}
@@ -480,10 +487,10 @@ func (tour *RouteTour) goingRun(t *testing.T) string {
 	return apitest.DecodeBody[struct{ ID string }](t, created).ID
 }
 
-func CommandTourRun(ended bool) func(*testing.T) (*RouteTour, TourRequest) {
-	return func(t *testing.T) (*RouteTour, TourRequest) {
+func CommandTourRun(ended bool) func(*testing.T, RegisterServer) (*RouteTour, TourRequest) {
+	return func(t *testing.T, register RegisterServer) (*RouteTour, TourRequest) {
 		t.Helper()
-		w := NewHookedCommandWitness(t)
+		w := NewCookieCommandWitnessOn(t, TestServerOptions{Store: storetest.Open(t), TestHooks: true, Register: register})
 		issue := CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original tour title")
 		path, client := w.Propose(t, "Rename the issue on the tour", apitest.E4Rename(t, issue, "Approved tour title"))
 		plan := w.ReadPlan(t, path)

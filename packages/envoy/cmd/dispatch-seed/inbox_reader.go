@@ -304,7 +304,7 @@ func (s inboxReaderSizes) conversationNodes(person model.Actor) ([]graphstore.No
 			made, facts, _ := graphstore.AuthorFacts(graphstore.KindComment, post.id, post.author, post.at, graphstore.NoEvent)
 			tuples = append(tuples, facts...)
 			for _, author := range made {
-				if address := author.Kind + "/" + author.ID; !authors[address] {
+				if address := author.Type.Kind() + "/" + author.ID; !authors[address] {
 					authors[address] = true
 					author.Restates = true
 					nodes = append(nodes, author)

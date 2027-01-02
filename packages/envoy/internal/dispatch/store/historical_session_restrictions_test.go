@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -15,12 +17,9 @@ import (
 )
 
 const (
-	seenBeforeColumnVersion  = 20261229080204
 	liveSessionRowsVersion   = 20261229080511
 	historicalSessionVersion = 20261229080512
 )
-
-const seenBeforeColumnGranted = `grant select (seen_before) on public.agent_sessions to dispatch_reader;`
 
 const historicalSessionsLocked = `lock table public.agent_sessions, public.session_reached_projects in exclusive mode nowait;`
 
@@ -60,7 +59,6 @@ var historicalSessionControls = map[string][]string{
 	"first-use-off":  {historicalSessionFirstUseOn, ``},
 	"first-use-each": {historicalSessionFirstUseOff, ``},
 	"read-reached":   {},
-	"reader-grant":   {},
 	"live-lock":      {},
 }
 
@@ -558,27 +556,5 @@ func TestARequestThatCannotSeeTheEarlierEventStillMarksTheRow(t *testing.T) {
 	}
 	if err := tx.QueryRow(ctx, `insert into public.agent_sessions (id, person) values ('hidden', 'outside') returning seen_before`).Scan(&seen); err != nil || !seen {
 		t.Errorf("the row that the request made is marked: %t (%v), want true", seen, err)
-	}
-}
-
-func TestTheReadLoginReadsTheMark(t *testing.T) {
-	t.Parallel()
-	early := shippedMigration(t, seenBeforeColumnVersion).SQL
-	if *historicalSessionControl == "reader-grant" {
-		early = withoutHistoricalMechanism(t, early, seenBeforeColumnGranted, `null;`)
-	}
-	database := openMigratedTestStore(t, seenBeforeColumnVersion-1)
-	tx, err := database.Pool.Begin(testwait.Context(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(context.Background())
-	contentReaderGrantSQL(t, tx, `do $$ begin
-		if to_regrole('dispatch_reader') is null then create role dispatch_reader nologin; end if; end $$`)
-	contentReaderGrantSQL(t, tx, early)
-	var column, table bool
-	if err := tx.QueryRow(t.Context(), `select has_column_privilege('dispatch_reader', 'public.agent_sessions', 'seen_before', 'select'),
-		has_table_privilege('dispatch_reader', 'public.agent_sessions', 'select')`).Scan(&column, &table); err != nil || !column || table {
-		t.Errorf("dispatch_reader reads seen_before=%t and the whole table=%t (%v), want true, false", column, table, err)
 	}
 }

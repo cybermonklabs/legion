@@ -706,7 +706,7 @@ test("a margin ask shares the document's reads and draws its question and option
   };
   const releaseReads = Promise.withResolvers<void>();
   const getAsk = spyOn(api, "getAsk");
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const blockText = spyOn(api, "getArtifactTextWithBlocks").mockResolvedValue({
     blocks: [],
     markdown: "",

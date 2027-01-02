@@ -130,6 +130,7 @@ class EveryChangeOfASplitTestsNames(unittest.TestCase):
 
     def test_a_test_that_the_selector_asks_for_by_one_name(self):
         for label in (SELECTOR.GAZELLE_TEST, SELECTOR.CHANGELOG_TEST, SELECTOR.NOTE_CHECK, SELECTOR.LEGIOND_TEST,
+                      '//dispatch/internal/architecture/notes:notes_front_matter_test',
                       SELECTOR.GO_MOD_TIDY, SELECTOR.GO_WORK_SUM, '//packages/envoy:go_vet_linux',
                       '//packages/envoy:edited_migrations', '//docs/site:build',
                       f'//{SELECTOR.DISPATCH_WEB}:route_budget_test'):

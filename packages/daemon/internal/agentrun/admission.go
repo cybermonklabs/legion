@@ -16,9 +16,10 @@ var ErrAdmissionClosed = errors.New("turn admission is closed")
 // TurnOpen says that a turn runs or waits for the journal: one that the runner started, or one that the
 // program started by itself (journal.KindProgram), which the runner cannot refuse, only stop. JobsRunning
 // says that a background job of the program runs: one that Program.Background gives, also one with Blocks,
-// whose end no Signal has told yet, or one that only Program.Busy says runs, as with Claude Code, which tells
-// the agent itself. ResultWaiting says that the end of
-// a job, or the question about a task that the agent left open, waits to go into the conversation; the jobs
+// whose end no Signal has told yet, or one that only Program.Busy says runs. For Claude Code a job that ended
+// counts until the model has its result, and the end of a task that Claude Code told counts until its next idle.
+// ResultWaiting says that the end of a job, what the agent has to read about a cancelled call, or the question
+// about a task that the agent left open, waits to go into the conversation; the jobs
 // that a person's stop ended, which go in only before the next prompt, do not count. A result that waits
 // after a person's stop counts until the journal can tell a
 // person's stop from the controller's cancel; then such a result will not hold the actor. A result that only
@@ -28,10 +29,11 @@ var ErrAdmissionClosed = errors.New("turn admission is closed")
 // input. A suspend that keeps the program's memory loses nothing of it; one that ends the program, as with
 // Codex, loses that text, and the agent then gets one turn that names the job. The end of a command that such
 // a subagent left running is an ordinary result, and counts until it goes in. WorkOwed says that the runner
-// owes a turn after one that failed or was interrupted: a new try, or the rest of the work.
-// InputSinceClose says that since the close something asked for a turn: a client's new message, a request
-// on the agent's socket, the end of a job that goes in as its result, the death of the program behind the
-// adapter, a new try, interrupted work, a compaction, or a turn of the program's own.
+// owes a turn after one that failed, was interrupted, or was cancelled because a call in it did not end: a
+// new try, or the rest of the work. InputSinceClose says that since the close something asked for a turn: a
+// client's new message, a request on the agent's socket, the end of a job that goes in as its result, the
+// death of the program behind the adapter, a new try, interrupted or cancelled work, a compaction, or a turn
+// of the program's own.
 type Admission struct {
 	Closed          bool
 	TurnOpen        bool

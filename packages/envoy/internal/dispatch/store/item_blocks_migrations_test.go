@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
-const (
-	beforeItemBlocks = 141
-	itemBlockTables  = 142
-)
-
 type itemBlockState struct {
 	found               bool
 	owedAt              *time.Time
@@ -135,49 +130,5 @@ func TestAnOlderBuildsWriteLeavesTheItemOwed(t *testing.T) {
 
 	if plan := explainWithoutSeqScan(t, store, `select comment_id, owed_at from comment_block_state where owed_at is not null order by owed_at limit 200`); !strings.Contains(plan, "comment_block_state_owed") {
 		t.Errorf("the read of owed comments does not use comment_block_state_owed:\n%s", plan)
-	}
-}
-
-// TestTheItemBlockMigrationsOweEveryStoredItem stores comments and messages before 0142 and between 0142 and its
-// trigger, and reads each of them owed once the last migration before the messages left has run.
-func TestTheItemBlockMigrationsOweEveryStoredItem(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openMigratedTestStore(t, beforeItemBlocks)
-	seedBlockIndexIssue(t, store)
-	insertComment := func(body string) string {
-		return insertReturningID(t, store, `
-			insert into comments (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":"alice"}', $1)
-			returning id::text`, body)
-	}
-	insertMessage := func(body string) string {
-		return insertReturningID(t, store, `
-			insert into messages (issue_key, author, body) values ('CORE-1', '{"kind":"session","id":"s1"}', $1)
-			returning id::text`, body)
-	}
-	olderComment := insertComment("Older")
-	olderMessage := insertMessage("Older")
-	olderDirect := insertReturningID(t, store, `
-		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'Older', 'session:s1')
-		returning id::text`)
-
-	migrateAbove(t, store, beforeItemBlocks, itemBlockTables)
-	racedComment := insertComment("Raced")
-	racedMessage := insertMessage("Raced")
-
-	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.MigrateThrough(ctx, lastWithMessages); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	for _, item := range []struct{ what, kind, id string }{
-		{"a comment stored before 0142", "comment", olderComment},
-		{"a comment written between 0142 and its trigger", "comment", racedComment},
-		{"a message stored before 0142", "message", olderMessage},
-		{"a direct message stored before 0142", "message", olderDirect},
-		{"a message written between 0142 and its trigger", "message", racedMessage},
-	} {
-		if state := assertItemOwed(t, store, item.what, item.kind, item.id); item.kind == "comment" && (state.revision != 0 || state.nextBlock != 1) {
-			t.Errorf("%s: revision %d, next_block %d; want 0 and 1", item.what, state.revision, state.nextBlock)
-		}
 	}
 }

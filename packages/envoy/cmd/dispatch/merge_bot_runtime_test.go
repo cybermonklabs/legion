@@ -188,12 +188,8 @@ var runtimeControls = map[string]runtimeControl{
 					}
 					check := &checks[0]
 					head := delivery.NewestHead{Repo: staged.Repo, Number: member.Number, HeadSHA: reader.at}
-					words, err := s.ReadLineWords(ctx, s.Deps.Store.Pool)
-					if err != nil {
-						return nil, err
-					}
 					ci, result := ciAnswerOf(*check, job.Name, head, &core.CiRun{Id: job.CheckRunID, Name: job.Name, Status: job.Status,
-						Conclusion: job.Conclusion, CompletedAt: job.CompletedAt, App: core.CiApp{Id: 15368, Slug: "github-actions"}}, false, words)
+						Conclusion: job.Conclusion, CompletedAt: job.CompletedAt, App: core.CiApp{Id: 15368, Slug: "github-actions"}}, false)
 					if result != nil {
 						check.CI = ci
 						check.Results = append(check.Results, *result)
@@ -462,19 +458,12 @@ type runtimeLanded struct {
 	Journal      int64
 }
 
-// awaitLanded returns the landed members of staging, or nil when its landing did not end landed. The
-// wait ends after a minute, or a second before testwait would give up on it, whichever comes first:
-// a landing that never ends then fails the assertions that read this answer.
 func (h *mergeBotRuntime) awaitLanded(staging mergebot.Staging) []runtimeLanded {
 	h.t.Helper()
-	ctx, end := h.t.Context(), time.Now().Add(time.Minute)
-	if giveUp, bounded := testwait.GiveUpAt(h.t); bounded && giveUp.Add(-time.Second).Before(end) {
-		end = giveUp.Add(-time.Second)
-	}
+	ctx := testwait.ReadingContext(h.t)
 	var landed []runtimeLanded
-	var complete bool
 	var status string
-	testwait.Until(h.t, "every tested head to merge and the landing to end landed, or the wait to end", func() (withOutput[string], bool) {
+	if !testwait.Holds(testwait.Bounded(h.t, time.Minute, testwait.Margin()), testwait.Poll, func() bool {
 		landed = nil
 		h.mu.Lock()
 		pulls := slices.Clone(h.pulls)
@@ -491,12 +480,10 @@ func (h *mergeBotRuntime) awaitLanded(staging mergebot.Staging) []runtimeLanded 
 				landed = append(landed, runtimeLanded{Number: m.Number, Head: m.Head, Commit: commit, Journal: journal})
 			}
 		}
-		complete = err == nil && ended && len(landed) == len(staging.Members)
 		status = fmt.Sprintf("landed=%+v ended=%t error=%v", landed, ended, err)
-		return readWith(status, h.process.Output), complete || !time.Now().Before(end)
-	})
-	if !complete {
-		h.t.Logf("the landing of %s did not end landed before its wait ended: %s", staging.ID, status)
+		return err == nil && ended && len(landed) == len(staging.Members)
+	}) {
+		h.t.Logf("the landing of %s did not end landed within its wait: %s", staging.ID, readWith(status, h.process.Output))
 		return nil
 	}
 	return landed

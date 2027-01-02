@@ -1,6 +1,6 @@
+import type { MyReplyRow } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { useState } from "react";
-import type { MyReplyRow } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { ThreadOrder } from "./thread-order";
 

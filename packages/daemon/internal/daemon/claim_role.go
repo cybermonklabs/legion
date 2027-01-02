@@ -69,6 +69,23 @@ func planRoleOf(st *store.Store) planRoleReader {
 	return planRoleOnPool(st.Pool())
 }
 
+func (read planRoleReader) withOpenPlans(st *store.Store) planRoleReader {
+	if st == nil {
+		return read
+	}
+	return func(ctx context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
+		known, found, err := read.of(ctx, issue, role)
+		if found || err != nil {
+			return known, found, err
+		}
+		planned, found := st.PlannedRoleOf(issue, role)
+		if !found {
+			return record.PlanRole{}, false, nil
+		}
+		return record.PlanRole{Issue: issue, Role: string(role), Type: stepplan.Type(planned.Type), Model: planned.Model, Prompt: planned.Prompt}, true, nil
+	}
+}
+
 func planRoleOnPool(pool *store.Pool) planRoleReader {
 	records := record.NewStore()
 	return func(ctx context.Context, issue string, role claim.Role) (defined record.PlanRole, found bool, err error) {

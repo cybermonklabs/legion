@@ -37,6 +37,10 @@ func newChanges(atOnce, calls, bytes int) *pool {
 	return &pool{places: make(chan struct{}, atOnce), wait: placeTimeout, calls: calls, bytes: bytes}
 }
 
+func newFewCalls(atOnce int) *pool {
+	return &pool{places: make(chan struct{}, atOnce), calls: requestsAtOnce / 32, bytes: pendingBytes / 32}
+}
+
 func (p *pool) enter(bytes int) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()

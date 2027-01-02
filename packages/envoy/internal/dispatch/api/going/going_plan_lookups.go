@@ -251,7 +251,7 @@ func (b *PlanBackend) Observe(ctx context.Context, change agentwire.PlanChange) 
 	if change.Tool == "dispatch_doc_edit" || change.Tool == "dispatch_suggest" {
 		return b.observeDocument(ctx, change)
 	}
-	shown, err := goingplan.Observe(ctx, b.Lookups, goingplan.Row{Tool: change.Tool, Arguments: change.Arguments, Needs: change.Needs}, nil)
+	shown, err := goingplan.Observe(ctx, b.Lookups, goingplan.Row{Tool: change.Tool, Arguments: change.Arguments, Needs: change.Needs})
 	if err != nil {
 		return goingplan.Observation{}, err
 	}

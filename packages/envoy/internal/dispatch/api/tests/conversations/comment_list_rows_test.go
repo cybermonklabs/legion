@@ -1014,7 +1014,7 @@ func TestACommentListCacheKeyOwnsItsStrings(t *testing.T) {
 	key := *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: request[10:20], Filter: request[30:40]})
 	kept := conversationkit.NewCommentListForTest(core.CommentListStampForTest{}, time.Time{}, nil, nil)
 	cache := conversations.NewCommentListCacheForTest(1 << 20)
-	cache.KeepFrom(key, kept, cache.GenerationNow())
+	cache.Put(key, kept)
 	entry := core.CommentListCacheOrderForTest(cache).Front().Value.(*core.CommentListEntryForTest)
 	for name, stored := range map[string]string{"owner": core.CommentListKeyOwnerForTest(core.CommentListEntryKeyForTest(entry)), "filter": core.CommentListKeyFilterForTest(core.CommentListEntryKeyForTest(entry))} {
 		original := core.CommentListKeyOwnerForTest(&key)
@@ -1112,7 +1112,7 @@ func TestAKeptCommentListIsChargedItsEntryItsKeyAndTheArraysItHolds(t *testing.T
 	row := core.NewCommentListRowForTest(core.CommentListRowFieldsForTest{Id: "00000000-0000-0000-0000-000000000001", Encoded: encoded})
 	kept := conversationkit.NewCommentListForTest(*core.NewCommentListStampForTest(core.CommentListStampFieldsForTest{Watermark: 1}), time.Time{}, []*core.CommentListRowForTest{row}, nil)
 	key := *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: "KEPT-1", Filter: strings.Repeat("f", 8<<10)})
-	cache.KeepFrom(key, kept, cache.GenerationNow())
+	cache.Put(key, kept)
 	least := int64(cap(core.CommentListRowEncodedForTest(row)) + cap(core.CommentListPieceDeflatedForTest(&core.CommentListPiecesForTest(kept)[0])) + len(core.CommentListKeyOwnerForTest(&key)) + len(core.CommentListKeyFilterForTest(&key)))
 	if held, _, _ := commentListCacheHolds(cache); held < least {
 		t.Fatalf("a list of one row, its %d bytes of JSON in an array of %d, under a key of %d bytes is charged %d bytes, less than the %d its arrays and its key hold",
@@ -1122,7 +1122,7 @@ func TestAKeptCommentListIsChargedItsEntryItsKeyAndTheArraysItHolds(t *testing.T
 	const most = limit / 256
 	empty := conversationkit.NewCommentListForTest(core.CommentListStampForTest{}, time.Time{}, nil, nil)
 	for index := range 10_000 {
-		cache.KeepFrom(*core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: core.CommentListKeyOwnerForTest(&key), Filter: fmt.Sprintf("made-up-%d", index)}), empty, cache.GenerationNow())
+		cache.Put(*core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: core.CommentListKeyOwnerForTest(&key), Filter: fmt.Sprintf("made-up-%d", index)}), empty)
 		held, lists, _ := commentListCacheHolds(cache)
 		switch {
 		case held > limit:

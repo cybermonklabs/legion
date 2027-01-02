@@ -249,7 +249,7 @@ const DRIVERS: Record<Composer, Driver> = {
       await page.goto("/");
       await selectRow(page, agentRowId(seeded(world.root, "direct post")));
       const pane = inboxPane(page);
-      await pane.getByRole("textbox", { name: "Comment" }).fill(row.body);
+      await pane.getByRole("textbox", { name: "Reply" }).fill(row.body);
       return posted(page, `/api/v2/agents/${session.session_id}/comments`, row, () =>
         pane.getByRole("button", { exact: true, name: "Send" }).click()
       );

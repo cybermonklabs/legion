@@ -28,16 +28,17 @@ type TaskLaunchExecution struct {
 	Model                                          *string
 	EndedAt                                        *time.Time
 	ScopeEnd                                       *report.TaskScopeEnd
+	Retired                                        bool
 }
 
 // ReadTaskLaunchExecution reads the saved team, binding and execution observations of one task launch.
 func ReadTaskLaunchExecution(ctx context.Context, tx pgx.Tx, issue, attempt string, number int64) (TaskLaunchExecution, error) {
 	var launch TaskLaunchExecution
-	err := tx.QueryRow(ctx, `select a.task_id, a.team_run::text, a.team_project, l.binding_id::text, l.session, l.execution_model, l.ended_at, l.scope_end
+	err := tx.QueryRow(ctx, `select a.task_id, a.team_run::text, a.team_project, l.binding_id::text, l.session, l.execution_model, l.ended_at, l.scope_end, l.retired
 		from workflow_task_attempts a
 		join workflow_run_launches l on l.issue_key = a.issue_key and l.run_id = a.id
 		where a.issue_key = $1 and a.id = $2 and l.launch = $3 and l.kind = 'task'`,
-		issue, attempt, number).Scan(&launch.Task, &launch.TeamRun, &launch.TeamProject, &launch.BindingID, &launch.Session, &launch.Model, &launch.EndedAt, &launch.ScopeEnd)
+		issue, attempt, number).Scan(&launch.Task, &launch.TeamRun, &launch.TeamProject, &launch.BindingID, &launch.Session, &launch.Model, &launch.EndedAt, &launch.ScopeEnd, &launch.Retired)
 	return launch, err
 }
 
@@ -46,23 +47,23 @@ func ReadTaskLaunchExecution(ctx context.Context, tx pgx.Tx, issue, attempt stri
 // project is the proven daemon project, or empty when the caller proves none.
 // Scope evidence names the launch's session, or no session for a stopped
 // generation; Dispatch keeps the launch's own session with it.
-func RecordTaskLaunchExecution(ctx context.Context, tx pgx.Tx, issue, attempt string, number int64, project string, value report.LaunchExecution) (string, bool, error) {
+func RecordTaskLaunchExecution(ctx context.Context, tx pgx.Tx, issue, attempt string, number int64, project string, value report.LaunchExecution) (task string, changed, ended bool, err error) {
 	launch, err := ReadTaskLaunchExecution(ctx, tx, issue, attempt, number)
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	if project == "" || launch.TeamProject != project {
-		return "", false, ErrTaskExecutionAuthority
+		return "", false, false, ErrTaskExecutionAuthority
 	}
 	if !taskTeamMatches(launch.TeamRun, launch.TeamProject, value.TeamRun, project) || launch.BindingID != value.BindingID {
-		return "", false, ErrTaskStale
+		return "", false, false, ErrTaskStale
 	}
 	if proof := value.ScopeEnd; proof != nil {
 		if !proof.Valid() {
-			return "", false, ErrTaskScopeInput
+			return "", false, false, ErrTaskScopeInput
 		}
 		if proof.Session != launch.Session && (proof.Kind != report.TaskScopeStopped || proof.Session != "") {
-			return "", false, ErrTaskStale
+			return "", false, false, ErrTaskStale
 		}
 		// Confirmation can commit before the executing daemon saves the session locally.
 		// The exact binding still names the witnessed process; keep Dispatch's session with it.
@@ -70,25 +71,26 @@ func RecordTaskLaunchExecution(ctx context.Context, tx pgx.Tx, issue, attempt st
 		bound.At, bound.Session = bound.At.UTC().Truncate(time.Microsecond), launch.Session
 		if launch.ScopeEnd != nil && (launch.ScopeEnd.Kind != bound.Kind || launch.ScopeEnd.Session != bound.Session ||
 			launch.ScopeEnd.Generation != bound.Generation || !launch.ScopeEnd.At.Equal(bound.At)) {
-			return "", false, ErrTaskScopeConflict
+			return "", false, false, ErrTaskScopeConflict
 		}
 		value.ScopeEnd = &bound
 	}
 	if value.ExecutionModel != nil && launch.Model != nil && *value.ExecutionModel != *launch.Model ||
 		value.EndedAt != nil && launch.EndedAt != nil && !value.EndedAt.Equal(*launch.EndedAt) {
-		return "", false, ErrTaskExecutionConflict
+		return "", false, false, ErrTaskExecutionConflict
 	}
 	if (value.ExecutionModel == nil || launch.Model != nil) && (value.EndedAt == nil || launch.EndedAt != nil) &&
 		(value.ScopeEnd == nil || launch.ScopeEnd != nil) {
-		return launch.Task, false, nil
+		return launch.Task, false, false, nil
 	}
+	ended = !launch.Retired && launch.EndedAt == nil && launch.ScopeEnd == nil && (value.EndedAt != nil || value.ScopeEnd != nil)
 	_, err = tx.Exec(ctx, `update workflow_run_launches
 		set execution_model = coalesce(execution_model, $4),
 		    ended_at = coalesce(ended_at, $5, ($6::jsonb->>'at')::timestamptz),
 		    scope_end = coalesce(scope_end, $6::jsonb)
 		where issue_key = $1 and run_id = $2 and launch = $3 and kind = 'task'`,
 		issue, attempt, number, value.ExecutionModel, value.EndedAt, value.ScopeEnd)
-	return launch.Task, err == nil, err
+	return launch.Task, err == nil, err == nil && ended, err
 }
 
 // RecordTaskLaunchIdentity adds GitHub IDs to a task launch's placement that recorded none, and keeps
@@ -245,6 +247,11 @@ func (w *TaskWorkflow) RecordTaskRoleType(ctx context.Context, tx pgx.Tx, attemp
 		return nil
 	}
 	if recorded != "" {
+		if len(attempt.Definition.Attests) != 0 &&
+			(recorded == "review" && report.IsProducerTask("", roleType, nil) ||
+				roleType == "review" && report.IsProducerTask("", recorded, nil)) {
+			return nil
+		}
 		return ErrTaskStale
 	}
 	_, err := tx.Exec(ctx, `update workflow_task_attempts

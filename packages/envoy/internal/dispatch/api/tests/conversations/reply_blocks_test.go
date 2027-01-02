@@ -359,7 +359,7 @@ func TestAMessageReplyNamesTheBlockItAnswers(t *testing.T) {
 		if body != "" {
 			t.Fatalf("%s: the frame carries reply_body %q, want none", step, body)
 		}
-		apitest.RequireReplyBlock(t, step, block, more)
+		apitest.RequireReplyBlock(t, step, block, &model.ReplyBlock{Node: "message/" + sessionAnswer.ID + "#b2", BlockID: "b2", Text: "And more."})
 	}
 	requireFrame("the person's reply's frame", sendsBefore)
 	sendsBefore = len(sent)

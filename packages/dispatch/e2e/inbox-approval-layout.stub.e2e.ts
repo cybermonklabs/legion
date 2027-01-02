@@ -10,7 +10,7 @@ import { expectPinnedFaces, pinFontFaces } from "./layout-check";
 import type { LayoutSeed } from "./layout-routes";
 import { seedLayoutStress } from "./layout-seed";
 import { answerIssueReadMarks, routeLayoutSockets } from "./layout-sockets";
-import { inboxApprovalCardDrawn } from "./review-routes";
+import { inboxApprovalCardDrawn } from "./review-kit";
 import { stubbed } from "./stub/stub-test";
 
 const test = stubbed(() => seedLayoutStress({ boundMs: expectTimeout }));

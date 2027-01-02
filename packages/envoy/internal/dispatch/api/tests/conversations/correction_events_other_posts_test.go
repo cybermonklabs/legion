@@ -10,19 +10,27 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
+func deletesAPost(route core.ApiRouteForTest) bool {
+	return route.Version == core.ApiV1ForTest && route.Method == http.MethodDelete && strings.HasSuffix(route.Pattern, "/{id}") &&
+		route.IDs != nil && refs.ItemKind(route.IDs.Kind) == refs.ItemComment
+}
+
 func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 	t.Parallel()
-	documentService, handler, database := testserver.BrowserDocumentService(t)
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Register: apptest.RegisterModules})
+	documentService := testserver.RoutedDocuments(t, served)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Every correction event", "The zarquoninsertedwords quick brown fox")
+	visits := apptest.VisitsOf(t, false, deletesAPost)
 
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "zarquonmessageroot opens the thread\n\nIts second paragraph.",
@@ -63,11 +71,7 @@ func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 	if response := apitest.PutCommentState(t, handler, accepted.ID, "accepted", "alice"); response.Code != http.StatusOK {
 		t.Fatalf("accept the suggestion: status=%d body=%s", response.Code, response.Body.String())
 	}
-	apitest.WriteBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
-		Kind:  docs.MarkSuggestion,
-		ID:    "m-insert",
-		Attrs: apitest.BrowserSuggestionAttrs("m-insert", "user:alice", "insert"),
-	}, "zarquoninsertedwords ")
+	apitest.WriteCraftedMark(t, database, documentService, issue.PrimaryArtifactID, apitest.BrowserSuggestion("m-insert", "user:alice", "insert"), "zarquoninsertedwords ")
 	insert := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
 		"body":       "zarquoninsertbody adds a word",
 		"anchor":     map[string]any{"artifact": "spec", "mark_id": "m-insert"},
@@ -161,6 +165,7 @@ func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 		if response := apitest.DispatchRequest(t, handler, http.MethodDelete, path, nil, post.author); response.Code != http.StatusOK {
 			t.Fatalf("delete %s through DELETE %s: status=%d body=%s", post.name, post.route, response.Code, response.Body.String())
 		}
+		visits.AddNamed(http.MethodDelete + " " + post.route)
 		appended, err := database.Pool.Query(context.Background(), `
 			select type, coalesce(payload->>'id', '') from events where id > $1 order by id
 		`, before)

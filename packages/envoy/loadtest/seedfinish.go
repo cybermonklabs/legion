@@ -36,7 +36,7 @@ const (
 	sqlUnpublishedEvents = "select count(*) from public.event_delivery where published_at is null"
 	sqlBlockIndexTables  = "select to_regclass('public.document_block_versions') is not null and to_regclass('public.block_grammar_owed') is not null"
 	sqlBlockIndexOwed    = "select (select count(*) from public.document_block_versions where version is null) + (select count(*) from public.block_grammar_owed)"
-	sqlWindowsTables     = "select coalesce(array_agg(attrelid::regclass::text order by attrelid), '{}') from pg_attribute where attrelid in (to_regclass('public.document_block_versions'), to_regclass('public.comment_block_state'), to_regclass('public.message_block_state'), to_regclass('public.ask_block_state')) and attname = 'windows_owed_at' and not attisdropped"
+	sqlWindowsTables     = "select coalesce(array_agg(attrelid::regclass::text order by attrelid), '{}') from pg_attribute where attrelid in (to_regclass('public.document_block_versions'), to_regclass('public.comment_block_state'), to_regclass('public.ask_block_state')) and attname = 'windows_owed_at' and not attisdropped"
 	sqlVacuumAnalyze     = "vacuum analyze"
 	sqlRequestKeysTable  = "select to_regclass('public.request_keys') is not null"
 	sqlRequestKeysDel    = "delete from public.request_keys"
@@ -225,7 +225,7 @@ func (f seedFinisher) waitWindows(ctx context.Context, db pgSession) error {
 		return nil
 	}
 	f.lg.Print("waiting for Dispatch to write the search windows it owes")
-	return f.waitZero(ctx, db, sqlWindowsOwed(tables), "Dispatch still owes the search windows of %d documents, comments, messages and asks")
+	return f.waitZero(ctx, db, sqlWindowsOwed(tables), "Dispatch still owes the search windows of %d documents, comments and asks")
 }
 
 func sqlWindowsOwed(tables []string) string {

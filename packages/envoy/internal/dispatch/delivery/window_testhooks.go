@@ -5,6 +5,7 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -55,14 +56,24 @@ func (r *WindowReconcile) SweepGitHubReadinessForTest(ctx context.Context) error
 	return r.sweepGitHubReadiness(ctx)
 }
 
-// ApplyWindowEnvelopeForTest applies a GitHub envelope through the window intake.
-func ApplyWindowEnvelopeForTest(ctx context.Context, pool *store.Pool, repo string, envelope *contracts.Envelope) error {
+// ApplyWindowEnvelope applies envelope to the merge window's record of repos as the intake applies a
+// delivery it took from the bus (Intake.applyWindow), with no CI record and no GitHub reads: a
+// test's delivery of an event whose record needs neither, such as a ruleset's wake-up.
+func ApplyWindowEnvelope(ctx context.Context, pool *store.Pool, repos []string, envelope contracts.Envelope) error {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(envelope.Payload), &fields); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errWindowMalformed, err)
 	}
-	intake := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: []string{repo}}
-	return intake.applyWindow(ctx, envelope, flatPayload(fields), fields)
+	in := &Intake{pool: pool, windowRepos: repos}
+	return in.applyWindow(ctx, &envelope, flatPayload(fields), fields)
+}
+
+// ReadWindow reads stored facts for the window without deriving eligibility, with the open merge
+// groups and the CI serving mode (WindowRead.EventCIEvidence). CI evidence is looked up by
+// repository, pull request and head. The selected raw projection is materialized before its
+// freshness check so malformed historical or unselected payloads cannot fail a current head's read.
+func ReadWindow(ctx context.Context, q store.Queryer, repo string) (WindowRead, error) {
+	return readWindow(ctx, q, windowPullRequests, repo, false)
 }
 
 // RecordWindowEnvelope records ordinary facts and invalidates observations in one transaction, read
@@ -88,6 +99,15 @@ func RecordWindowEnvelope(ctx context.Context, pool *store.Pool, repos []string,
 		return err
 	})
 	return wrote, err
+}
+
+func recordWindowEventFacts(ctx context.Context, tx pgx.Tx, source windowSource) (bool, error) {
+	e := windowEnvelope{repo: source.repo, p: source.p, fields: source.fields}
+	wrote, err := recordWindowFields(ctx, tx, e)
+	if err != nil {
+		return false, err
+	}
+	return wrote, invalidateWindowReadiness(ctx, tx, source)
 }
 
 // RecordWindowEvents journals an envelope without writing facts or claiming delivery.

@@ -195,7 +195,10 @@ func TestADirectThreadTakesNoFollowAndItsReplyReachesOnlyItsSession(t *testing.T
 	apitest.RequireDirectRefusal(t, "a follow of the direct thread", apitest.BearerRequest(t, rig.Handler, http.MethodPut,
 		"/api/v1/comments/"+root+"/followers/"+apitest.StrangerSession, map[string]any{"actor": apitest.SessionActorOf(apitest.StrangerSession)}), http.StatusConflict, "NOT_AN_ISSUE_MESSAGE", "")
 	if _, err := rig.Database.Pool.Exec(context.Background(),
-		`insert into comment_thread_follows (comment_id, session_id, follows) values ($1, $2, true)`, root, apitest.StrangerSession); err != nil {
+		`with link as (
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			values ('comment', $1, 'followed_by', 'session', $2, now(), '{"kind":"user","id":"alice"}', 0))
+		insert into comment_thread_follows (comment_id, session_id, follows, since) values ($1::uuid, $2, true, now())`, root, apitest.StrangerSession); err != nil {
 		t.Fatalf("write T's follow of the direct thread: %v", err)
 	}
 	text := apitest.DirectText("A person's reply in the direct conversation")

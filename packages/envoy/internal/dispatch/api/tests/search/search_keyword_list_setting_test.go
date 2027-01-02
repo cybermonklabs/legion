@@ -33,7 +33,7 @@ func TestAListForEachKindSendsTheStatementsItSentBeforeTheOneList(t *testing.T) 
 	reads, keywordPages, meaningPages := sha256.New(), sha256.New(), sha256.New()
 	engine := sha256.Sum256([]byte(searchkit.SearchEngineReadingForTest))
 	sent := 0
-	for kinds := searchkit.SearchKinds(0); kinds < searchkit.SearchNoKindForTest; kinds++ {
+	for kinds := searchkit.SearchKinds(0); kinds < searchkit.SearchNoKind; kinds++ {
 		left := len(searchkit.SearchIndexedKinds) - bits.OnesCount64(uint64(kinds))
 		for _, set := range missing {
 			if set != 0 && left != 1 && left != len(searchkit.SearchIndexedKinds) {
@@ -57,8 +57,8 @@ func TestAListForEachKindSendsTheStatementsItSentBeforeTheOneList(t *testing.T) 
 	for _, group := range []struct{ name, got, want string }{
 		{"reading of the search's words", hex.EncodeToString(engine[:]), "62f66402972ea1d70bc61ded485a316036fb3d95f292dc5b4b39b984a73dc096"},
 		{"keyword reads and counts", hex.EncodeToString(reads.Sum(nil)), "3d448a2a7c0f463e58f37cb4425cc81125851b35bc9b9d25a423692d3c600fa1"},
-		{"keyword pages", hex.EncodeToString(keywordPages.Sum(nil)), "3acbc24e43970330ddbc1f64e27da5d131fb41ffad12008eeb7811c29977cc07"},
-		{"meaning pages", hex.EncodeToString(meaningPages.Sum(nil)), "cf1dccbbedf418b44c8890cbc10ff99a829b5c6915069c9b9e3a0e1abe8268b9"},
+		{"keyword pages", hex.EncodeToString(keywordPages.Sum(nil)), "720f7d1da89c6fdc836b1cf69dc6874d096b784cbeb9b5d0d3c4d09c8b0c6cea"},
+		{"meaning pages", hex.EncodeToString(meaningPages.Sum(nil)), "4ea0e70727a689d10b17323b09a622344bf05cc8e221436e98c94d6c9631c0d7"},
 	} {
 		if group.got != group.want {
 			t.Errorf("the %s hash to %s, want %s", group.name, group.got, group.want)
@@ -80,14 +80,14 @@ var searchRowsRead = regexp.MustCompile(`websearch_to_tsquery|from search_items 
 func TestTheRouteSendsNoStatementOfTheOneListWithAListForEachKind(t *testing.T) {
 	t.Parallel()
 	known := map[string]bool{searchkit.SearchEngineReadingForTest: true}
-	for kinds := searchkit.SearchKinds(0); kinds < searchkit.SearchNoKindForTest; kinds++ {
+	for kinds := searchkit.SearchKinds(0); kinds < searchkit.SearchNoKind; kinds++ {
 		read, keyword, meaning := searchkit.SearchStatementTextsForTest(kinds, 0, false, kindLists)
 		for _, text := range slices.Concat(read, keyword, meaning) {
 			known[text] = true
 		}
 		known[searchkit.SearchBM25AuthorCountForTest(searchkit.SearchStatementsBm25CountForTest(searchkit.SearchKindsStatementsForTest(kinds)))] = true
 	}
-	for _, lists := range []searchkit.SearchKeywordListsForTest{kindLists, oneList} {
+	for _, lists := range []searchkit.SearchKeywordLists{kindLists, oneList} {
 		recorder := &storetest.StatementRecorder{}
 		options := serverOnLists(lists)
 		options.Tracer, options.Embedder = recorder, &apitest.FakeEmbedder{}
@@ -153,7 +153,7 @@ func TestTheOneListWaitsForTheFillOfTheStoredTerms(t *testing.T) {
 		}
 		api.ServerDetachedForTest(served).Wait()
 		record := oneSearchRecord(t, database, "id = $1::uuid", apitest.SearchIDOf(t, state.name, response))
-		read := slices.IndexFunc(record.Steps, func(step searchkit.SearchStepForTest) bool { return step.Name == searchkit.SearchStepBM25ReadForTest })
+		read := slices.IndexFunc(record.Steps, func(step searchkit.SearchStep) bool { return step.Name == searchkit.SearchStepBM25ReadForTest })
 		if read < 0 || record.Steps[read].Path != state.path {
 			t.Errorf("%s: the record's steps are %+v, want %s on %s", state.name, record.Steps, searchkit.SearchStepBM25ReadForTest, state.path)
 		}
@@ -168,7 +168,7 @@ func TestAServerWithoutTheIndexOverEveryKindReadsAsWithoutTheSetting(t *testing.
 	_, _, _, served := testserver.NewRegisteredTestServer(t, serverOnLists(oneList))
 	for name, state := range map[string]struct {
 		read store.SearchRead
-		want searchkit.SearchKeywordListsForTest
+		want searchkit.SearchKeywordLists
 	}{
 		"every index":              {store.SearchRead{}, oneList},
 		"no pg_textsearch":         {store.SearchRead{Builtin: true}, kindLists},

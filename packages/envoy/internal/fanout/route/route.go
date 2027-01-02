@@ -205,11 +205,11 @@ type Judgement struct {
 	Message
 }
 
-// Visibility judges how much of one copy one session may see. This package calls it visible. Its data
-// counts only with Cut: with NotNow fan-out obeys the answer alone. An error with Withheld is that of
-// visible.Verdict, and goes on in Drop.Err. With any other answer it means that there is no judgement.
+// Visibility judges how much of one copy one session may see. This package calls it visible. The verdict's data
+// and its projects count only with Cut, and its error only with Withheld, where it goes on in Drop.Err: with NotNow
+// fan-out obeys the answer alone.
 type Visibility interface {
-	Judge(j Judgement) (answer Answer, data []byte, err error)
+	Judge(j Judgement) visible.Verdict
 }
 
 const entryLife = int64(72 * time.Hour)
@@ -244,7 +244,7 @@ type Option func(*State)
 // InstructionsFrom sets the border of daemon instructions: route copies a message of a daemon's
 // instruction lane only if the log stored it at or after from. Without it route copies none.
 func InstructionsFrom(from time.Time) Option {
-	return func(s *State) { s.border, s.borderSet = from.UnixNano(), true }
+	return func(s *State) { s.border, s.borderSet = from, true }
 }
 
 // CheckSources turns on the check of a message's stated source against the subject it came on.
@@ -276,7 +276,7 @@ type State struct {
 	owns    func(session string) bool
 	keeps   func(session string) bool
 
-	border       int64
+	border       time.Time
 	borderSet    bool
 	checkSources bool
 

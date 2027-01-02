@@ -53,6 +53,7 @@ _PROGRAMS = [
     "cmd/outbox-oldest-sampler",
     "cmd/spec-check",
     "internal/dispatch/evals/independent/cmd",
+    "internal/dispatch/pmdoc/gen/renderblocks",
     "internal/dispatch/store/cmd/sqlfunctions",
 ]
 
@@ -116,6 +117,7 @@ dead_code_report(
         "unused.yml",
         ":testonly_srcs",
         "//:go_work",
+        "//dispatch/internal:go_tree",
         "//packages/envoy/cmd/dispatch:go_tree",
         "//packages/envoy/internal/dispatch:go_tree",
     ],
@@ -126,6 +128,7 @@ dead_code_report(
         "--issues-exit-code=0",
         "./cmd/dispatch/...",
         "./internal/dispatch/...",
+        "../../dispatch/internal/...",
     ],
     memory = 5000,
     pending = _PENDING,

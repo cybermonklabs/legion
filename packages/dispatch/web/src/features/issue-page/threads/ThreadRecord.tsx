@@ -1,9 +1,8 @@
+import type { CommentWithTrees, IssueDetails } from "@legion/contracts";
 import { type MutationKey, type QueryKey, useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-
 import { askThreadQuery, whoAmIQuery } from "../../../api/queries";
-import type { CommentWithTrees, IssueDetails } from "../../../api/types";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { useFocusHandOff } from "../../../hooks/useFocusHandOff";
 import { useSending } from "../../../hooks/useSending";

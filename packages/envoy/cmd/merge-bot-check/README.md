@@ -6,22 +6,19 @@ Run from `packages/envoy`.
 go run ./cmd/merge-bot-check staging --repo OWNER/REPO --actions-config actions.json --run "$run" --sha "$staged_sha" \
   --bot-login "$BOT_LOGIN" --bot-user-id "$BOT_USER_ID" [--shared-cache required|none]
 go run ./cmd/merge-bot-check required-set --repo OWNER/REPO --profile cutover \
-  --before ruleset-before.json --workflow .github/workflows/verify.yml \
-  --ci-app-id "$CI_APP_ID" --merge-bot-app-id "$MERGE_BOT_APP_ID" \
-  --ci-job "$CI_JOB" --ci-check "$CI_CHECK" --merge-bot-check "$MERGE_BOT_CHECK" --ref-prefix "$STAGING_REF_PREFIX"
-git fetch origin "$BRANCH" && go run ./cmd/merge-bot-check writer --repo OWNER/REPO --day "$day" \
-  --branch "$BRANCH" --ruleset-id "$RULESET_ID" --merge-bot-app-id "$MERGE_BOT_APP_ID" \
-  --merge-bot-check "$MERGE_BOT_CHECK" --bot-login "$BOT_LOGIN" --bot-user-id "$BOT_USER_ID"
+  --before ruleset-before.json --ci-app-id "$CI_APP_ID" --merge-bot-app-id "$MERGE_BOT_APP_ID"
+git fetch origin && go run ./cmd/merge-bot-check writer --repo OWNER/REPO --day "$day"
 go run ./cmd/merge-bot-check goal --repo OWNER/REPO --from "$window_start" --days 7 \
-  --branch "$BRANCH" --bot-login "$BOT_LOGIN" \
   --actions-config actions.json --main-record-workflow .github/workflows/ci-main-record.yaml \
   --main-cache-workflow trunk-tests.yml --main-cache-job "Verify trunk"
 go run ./cmd/merge-bot-check verdict-time --repo OWNER/REPO --day "$day" \
-  --branch "$BRANCH" --merge-bot-app-id "$MERGE_BOT_APP_ID" --labels-from "$LABELS_FROM" \
   --source-manifest sources.json --record verdict-time.json
 go run ./cmd/merge-bot-check staging --repo OWNER/REPO --actions-config actions.json \
   --bot-login "$BOT_LOGIN" --bot-user-id "$BOT_USER_ID" \
   --ref-prefix "$STAGING_REF_PREFIX" --since "$window_start" --until "$window_end" [--shared-cache required|none]
+go run ./cmd/merge-bot-check build-shadow --repo OWNER/REPO --since "$first_stage_group" --until "$cutover" \
+  --objects "$OBJECTS" --query-dir queries \
+  --cluster "$CLUSTER" --project "$PROJECT" --namespace "$NAMESPACE" --principal "$PRINCIPAL"
 ```
 
 These commands only read. Every live run needs `--repo owner/name`: it has no default, and no
@@ -37,7 +34,6 @@ Reads of the bot's records use `DISPATCH_URL` and `DISPATCH_TOKEN`.
 
 Supply `--actions-config` to `staging`, `cause`, `untouched` and `goal` for live reads.
 In that JSON, `workflow` is the filename under `.github/workflows/`, such as `ci.yaml`.
-The `--workflow` flag of `required-set` takes the path instead, `.github/workflows/verify.yml`: a bare filename is refused.
 The JSON file also takes `verdictJob`, `singleJob`, `exemptJob`, `failedTargetsStep` and `buildStep` as display names, and `skippedJobs`, `setupSteps` and `singleSetupSteps` as arrays of display names.
 The merge bot reads fixed names, so each name the file gives must be the bot's own: `workflow` `ci.yaml`, `verdictJob` `ci-ok`, `singleJob` `ci`, `skippedJobs` `prepare-packages` and `package-part`, `failedTargetsStep` `Judge this leg`, `buildStep` `Build and test`, and in `setupSteps` and `singleSetupSteps` only steps the bot reads as setup.
 The bot reads no exempt job, so any `exemptJob` is refused. A name left out is not judged.
@@ -49,9 +45,40 @@ New records keep their selectors.
 For older records, use the same selector flags with `--from-file`.
 In a staging window, `buildStep` supplies the work step. Use `--build-step` for a historical record when neither the record nor the configuration names it.
 For `goal`, `--main-record-workflow` identifies the publisher of the main records. It must be the merge bot's `.github/workflows/ci-main-record.yaml`, and a record that names another fails.
+`goal` takes the branch from GitHub's default branch of `--repo` when `--branch` is not given, and the merge bot's login from the merges its receipts hold when `--bot-login` is not given.
 `--main-cache-workflow` and `--main-cache-job` identify the workflow and job that publish main-branch Bazel evidence for a failed sole staging job.
 Pass the sole job's display name if it publishes `bazel-bep`.
 For matrix jobs named `<job> (<part>)` that publish `bazel-bep-<part>`, pass the display name before the part suffix.
+`build-shadow` and `writer` read the merge-bot session's record from Dispatch. The merge train's
+session writes it as an uploaded JSON file, artifact `merge-bot-record-json` of issue
+`INFRA-7964` (`--record-artifact` and `--record-issue` name another), with one `train_merges`
+entry per UTC day. A run reads the newest version as `dispatch doc-read` does:
+`GET /api/v1/issues/<issue>` for the artifact's newest version and its SHA-256, then
+`GET /api/v1/artifacts/<id>/versions/<n>` for its bytes. `--record` saves the version, the
+SHA-256 and the JSON read, so `--from-file` judges the same record. No such artifact, bytes that
+differ from the listed SHA-256, JSON that cannot be read, a key outside the shape, an unset
+`DISPATCH_URL` or a refused read is UNKNOWN naming the issue and the artifact. `--session FILE` is
+a test override, read in place of the artifact. The JSON has these keys, each optional:
+
+```json
+{
+  "passed": ["<staging id>"],
+  "failed": [{"staging": "<staging id>", "cause": "<verdict>", "members": [101]}],
+  "merged_stack": "https://github.com/<owner>/<repo>/pull/<number>",
+  "train_merges": {"YYYY-MM-DD": ["<RFC 3339 time>"]}
+}
+```
+
+`passed` names the groups that passed; `failed` gives each failed group's `staging`, its judged
+`cause` as the journal's verdict, and the `members` that cause names; `merged_stack` links a pull
+request of the stack the bot merged in a test repository; `train_merges` gives, for each UTC day,
+the times of the merge train's merges, from the train's own log. `writer` judges `train_merges`:
+from the cutover's write until a way back the train merges nothing, and a day from the write that
+the record does not give is UNKNOWN. `writer` takes the branch, ruleset and App from GitHub where `--branch`,
+`--ruleset-id` and `--merge-bot-app-id` are not given. `--query-dir` holds, for each
+staging commit, `<commit>.jsonl` from `bazel query --output=streamed_jsonproto //...` at it and
+`<commit>.json` with that query's commit, exit and target count. Without `--ref-prefix`, the
+test-branch prefix comes from the journal's push refs.
 One replay rule holds for each setting a command takes from the operator: the record's value
 wins, a flag naming another value gives UNKNOWN (exit 3) and names the flag, a record written
 before a setting was recorded takes it from the flag, and with neither the result is UNKNOWN. No
@@ -97,10 +124,8 @@ Every command supports `--record path.json` and `--from-file path.json`:
 
 ```sh
 go run ./cmd/merge-bot-check required-set --repo OWNER/REPO --profile cutover \
-  --before before.json --workflow .github/workflows/verify.yml \
-  --ci-app-id "$CI_APP_ID" --merge-bot-app-id "$MERGE_BOT_APP_ID" \
-  --ci-job "$CI_JOB" --ci-check "$CI_CHECK" --merge-bot-check "$MERGE_BOT_CHECK" \
-  --ref-prefix "$STAGING_REF_PREFIX" --record ruleset.json
+  --before before.json --ci-app-id "$CI_APP_ID" --merge-bot-app-id "$MERGE_BOT_APP_ID" \
+  --record ruleset.json
 go run ./cmd/merge-bot-check required-set --from-file ruleset.json
 ```
 
@@ -109,7 +134,7 @@ UNKNOWN. An unreadable input or an empty population cannot produce PASS.
 `go run` reports a child exit status but returns its own nonzero status. Build the
 binary when a caller needs to distinguish exit 3 from exit 1. Under `bazel run` the working
 directory is the binary's runfiles: goal reads `main`'s history in `BUILD_WORKSPACE_DIRECTORY`,
-but give `--record`, `--from-file` and `--job-minutes-file` as absolute paths.
+but give `--record` and `--from-file` as absolute paths.
 
 ## Local tests
 
@@ -118,8 +143,6 @@ go test -tags testhooks -count=1 ./cmd/merge-bot-check/
 go test -tags testhooks -race -count=1 ./cmd/merge-bot-check/
 go vet -tags testhooks ./cmd/merge-bot-check/
 ```
-
-The job-minutes tests run `job-minutes.sh`, so the tests need `jq` and GNU `date` on `PATH`.
 
 The fixture tests cover the failing controls. Transport tests collect and replay
 inputs through local HTTP servers. They do not write to GitHub.

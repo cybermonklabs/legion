@@ -3227,7 +3227,7 @@ test("a thread's Dismiss in the Inbox's list leaves a reading column that can sc
     "\n\n"
   );
   for (const word of ["first", "second", "third"]) {
-    await seedCommentThread(issue.key, `Is the ${word} mirror caught up?`, reply);
+    await seedCommentThread(issue.key, `Is the ${word} mirror caught up?\n\n${reply}`, reply);
   }
   await page.goto("/");
   const dismissable = page

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"regexp"
 	"slices"
@@ -221,7 +222,7 @@ func baseDispatchPayloadIsEvent(shapes map[string]*jsonShape, payload []byte) bo
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.UseNumber()
 	var value any
-	if decoder.Decode(&value) != nil || decoder.More() || holdsPrototypeKey(value) {
+	if decoder.Decode(&value) != nil || decoder.Decode(&struct{}{}) != io.EOF || holdsPrototypeKey(value) {
 		return false
 	}
 	frame, isObject := value.(map[string]any)

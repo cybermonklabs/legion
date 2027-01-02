@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
-const (
-	beforeRefsGrammar      = 20261101183525
-	lastRefsGrammarTrigger = 20261103205041
-)
-
 type owedSource struct{ kind, id string }
 
 func readOwedIn(t *testing.T, store *Store, queue string) map[owedSource]time.Time {
@@ -60,35 +55,7 @@ type refsGrammarFixture struct {
 	document, image, ask, comment, direct string
 }
 
-func writeRefsGrammarFixtureOfMessages(t *testing.T, store *Store) (refsGrammarFixture, string) {
-	t.Helper()
-	fixture := writeRefsGrammarFixtureOfIssue(t, store)
-	message := insertReturningID(t, store, `
-		insert into messages (issue_key, author, body) values ('CORE-1', '{"kind":"session","id":"s1"}', 'See #q1.')
-		returning id::text`)
-	fixture.direct = insertReturningID(t, store, `
-		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'CORE-1?', 'session:s1')
-		returning id::text`)
-	return fixture, message
-}
-
-func migrateWithMessages(t *testing.T, store *Store) {
-	t.Helper()
-	if err := store.MigrateThrough(t.Context(), lastWithMessages); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-}
-
 func writeRefsGrammarFixture(t *testing.T, store *Store) refsGrammarFixture {
-	t.Helper()
-	fixture := writeRefsGrammarFixtureOfIssue(t, store)
-	fixture.direct = insertReturningID(t, store, `
-		insert into comments (author, body, direct_session_id) values ('{"kind":"user","id":"alice"}', 'CORE-1?', 's1')
-		returning id::text`)
-	return fixture
-}
-
-func writeRefsGrammarFixtureOfIssue(t *testing.T, store *Store) refsGrammarFixture {
 	t.Helper()
 	seedBlockIndexIssue(t, store)
 	fixture := refsGrammarFixture{}
@@ -116,47 +83,10 @@ func writeRefsGrammarFixtureOfIssue(t *testing.T, store *Store) refsGrammarFixtu
 	fixture.comment = insertReturningID(t, store, `
 		insert into comments (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Blocked on CORE-1.')
 		returning id::text`)
+	fixture.direct = insertReturningID(t, store, `
+		insert into comments (author, body, direct_session_id) values ('{"kind":"user","id":"alice"}', 'CORE-1?', 's1')
+		returning id::text`)
 	return fixture
-}
-
-func TestTheRefsGrammarSeedOwesTextStoredBeforeIt(t *testing.T) {
-	t.Parallel()
-	store := openMigratedTestStore(t, beforeRefsGrammar)
-	fixture, message := writeRefsGrammarFixtureOfMessages(t, store)
-
-	nameADefaultAssigneeOnEveryProject(t, store)
-	migrateWithMessages(t, store)
-
-	assertOwedIn(t, store, "refs_grammar_owed",
-		owedSource{"artifact", fixture.document},
-		owedSource{"scope", fixture.document},
-		owedSource{"ask", fixture.ask},
-		owedSource{"comment", fixture.comment},
-		owedSource{"message", message})
-}
-
-func TestTheRefsGrammarSeedKeepsWhatATriggerAlreadyOwed(t *testing.T) {
-	t.Parallel()
-	store := openMigratedTestStore(t, lastRefsGrammarTrigger)
-	fixture, message := writeRefsGrammarFixtureOfMessages(t, store)
-	owed := readOwedIn(t, store, "refs_grammar_owed")
-	enqueued, ok := owed[owedSource{"comment", fixture.comment}]
-	if !ok {
-		t.Fatalf("the triggers owed %v, want the comment among them", owed)
-	}
-
-	nameADefaultAssigneeOnEveryProject(t, store)
-	migrateWithMessages(t, store)
-
-	after := assertOwedIn(t, store, "refs_grammar_owed",
-		owedSource{"artifact", fixture.document},
-		owedSource{"scope", fixture.document},
-		owedSource{"ask", fixture.ask},
-		owedSource{"comment", fixture.comment},
-		owedSource{"message", message})
-	if at := after[owedSource{"comment", fixture.comment}]; !at.Equal(enqueued) {
-		t.Fatalf("the seed moved the comment's enqueued_at to %v, want the trigger's %v", at, enqueued)
-	}
 }
 
 func TestTheRefsGrammarTriggersOweWhatAnyBuildWrites(t *testing.T) {

@@ -17,8 +17,9 @@ import (
 )
 
 const (
-	longRead  = 4 << 20
-	longReads = 2
+	longRead   = 4 << 20
+	longReads  = 2
+	linesAfter = 300
 )
 
 type span struct {
@@ -118,6 +119,9 @@ func (s *Source) read(ctx context.Context, c *client, want span, size int) (*fol
 			if l.number >= r.start {
 				f.setState(l)
 			}
+		}
+		if err := r.statesAfter(ctx, f); err != nil {
+			return nil, cut{}, err
 		}
 		if read = f.page(s.rows, size); read.full || r.whole {
 			return f, read, nil
@@ -235,6 +239,41 @@ func (r *reading) forward(ctx context.Context, f *fold) error {
 	}
 	return nil
 }
+
+func (r *reading) statesAfter(ctx context.Context, f *fold) error {
+	if r.want.live || len(f.sent) == 0 {
+		return nil
+	}
+	var found []line
+	for to := min(r.client.newest(), r.want.to+linesAfter); to > r.want.to; {
+		from, lines, err := r.client.lines(ctx, r.want.session, r.want.to+1, to)
+		if goneUntil(err) != 0 {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		var here []line
+		for _, raw := range lines {
+			l, ok := readLine(raw)
+			if ok && l.session == r.want.session && f.sent[l.sentID()] != nil {
+				here = append(here, l)
+			}
+		}
+		found, to = append(here, found...), from-1
+	}
+	for _, l := range found {
+		switch {
+		case l.update.Kind == "user_message_chunk":
+			delete(f.sent, l.sentID())
+		case l.update.Kind == "_message_state" && f.sent[l.sentID()] != nil:
+			f.messageState(l)
+		}
+	}
+	return nil
+}
+
+func (l line) sentID() string { return cmp.Or(l.update.Meta.DeliveryID, l.update.MessageID) }
 
 func firstTime(lines []json.RawMessage, start, otherwise int64) int64 {
 	for _, raw := range lines {

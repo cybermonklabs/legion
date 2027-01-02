@@ -377,6 +377,24 @@ test("a start keeps the follows that changed since the upgrade, and takes those 
   expect(await topicsOf(forkAfterRollback)).toEqual(["notifications.team.gamma"]);
 });
 
+test("a follow keeps its saved time until the topic is left, and an earlier time saved late does not replace that of the next follow", async () => {
+  const topic = "notifications.team.alpha";
+  const runtime = await upgraded(new ConfirmedJournal());
+  const timeAfter = async (since: number) => {
+    await runtime.save("relay-position", {
+      consumer: "mail",
+      sequence: 1,
+      follows: { [topic]: since },
+    });
+    return savedFollows(await runtime.view()).position?.follows[topic];
+  };
+  await runtime.saveFollows({ topics: [topic] });
+  expect([await timeAfter(10), await timeAfter(30)]).toEqual([10, 10]);
+  await runtime.saveFollows({ topics: [], unfollowed: [topic] });
+  await runtime.saveFollows({ topics: [topic] });
+  expect([await timeAfter(50), await timeAfter(10)]).toEqual([50, 50]);
+});
+
 test("a fork of a conversation begun on this build inherits its latest follows and shown cards, and no other record", async () => {
   const journal = new ConfirmedJournal();
   const first = await upgraded(journal);

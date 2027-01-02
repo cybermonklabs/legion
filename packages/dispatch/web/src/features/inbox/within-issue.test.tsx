@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, spyOn } from "bun:test";
+import type { Comment, InboxRow, IssueDetails, MyReplyThreadRow } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -6,7 +7,6 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { test } from "../../__tests__/unmounting-test";
 import { api } from "../../api/client";
-import type { Comment, InboxRow, IssueDetails, MyReplyThreadRow } from "../../api/types";
 import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskShortRow } from "./AskShortRow";
@@ -108,6 +108,14 @@ async function drawnPane(withinIssue?: string): Promise<HTMLElement> {
     spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails)
   );
   const container = drawn(<ThreadPane thread={THREAD} withinIssue={withinIssue} />);
+  const line = await waitFor(() => {
+    const drawnLine = container.querySelector<HTMLElement>(
+      '[data-foot-conversation="line"] [data-foot-line]'
+    );
+    if (drawnLine === null) throw new Error("the pane draws no closed conversation line");
+    return drawnLine;
+  });
+  await userEvent.setup().click(line);
   await screen.findByText("Agreed.", { selector: "[data-inbox-thread-turn] *" });
   return container;
 }
@@ -162,7 +170,7 @@ for (const [withinIssue, named] of [
     const read = Promise.withResolvers<Awaited<ReturnType<typeof api.getAsk>>>();
     restores.push(
       spyOn(api, "getAsk").mockReturnValue(read.promise),
-      spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+      spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
       spyOn(api, "getIssue").mockResolvedValue({
         closed_at: null,
         status: "todo",

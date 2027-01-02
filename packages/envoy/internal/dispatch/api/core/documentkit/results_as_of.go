@@ -15,7 +15,7 @@ func CheckBlocksOfTree(artifactID string, tree *pmdoc.Node, texts map[string]str
 	var typedTrees []TypedBlockTree
 	visitTypedBlocks(tree, "check", texts, trees != nil, func(node *pmdoc.Node, _ string, tree TypedBlockTree) {
 		check := docs.CheckBlockOf(node)
-		check.ArtifactID, check.Text, check.Results = artifactID, blockWords(node), []displaymodel.CheckResult{}
+		check.ArtifactID, check.Text, check.Results = artifactID, checkText(node), []displaymodel.CheckResult{}
 		if check.When == docs.CheckWhenBeforeMerge {
 			check.RequiredWords = checkapply.RequiredWords(node)
 		}

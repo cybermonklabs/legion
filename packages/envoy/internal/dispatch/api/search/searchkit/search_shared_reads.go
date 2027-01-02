@@ -109,12 +109,12 @@ func (r *sharedReads) begin(ctx context.Context, wait time.Duration, snapshot st
 	case err == nil:
 		return core.SearchOutcomeOK, nil
 	case ctx.Err() != nil:
-		return SearchOutcomeCanceled, ctx.Err()
+		return core.SearchOutcomeCanceled, ctx.Err()
 	case errors.Is(err, store.ErrAcquireWait), errors.Is(err, context.DeadlineExceeded):
 		return core.SearchOutcomeTimedOut, nil
 	default:
 		slog.WarnContext(ctx, "dispatch search: a search at a past time got no second connection and reads on one", "error", err)
-		return SearchOutcomeFailed, nil
+		return core.SearchOutcomeFailed, nil
 	}
 }
 

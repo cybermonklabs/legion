@@ -1,5 +1,19 @@
 import { afterEach, describe, expect, jest, spyOn } from "bun:test";
-import type { AskThreadRow, CommentThreadPage, MessageThreadPage } from "@legion/contracts";
+import type {
+  AskRead,
+  AskThreadRow,
+  CommentRead,
+  CommentThreadPage,
+  DispatchEvent,
+  Handoff,
+  HandoffSummary,
+  IssueAskThreadRow,
+  IssueDetails,
+  MessageThreadPage,
+  MyReplyRow,
+  MyReplyThreadRow,
+  UserIssueState,
+} from "@legion/contracts";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -31,7 +45,7 @@ import { answerIssueStates } from "../../__tests__/send-answers";
 import { test } from "../../__tests__/unmounting-test";
 import { keepAskRefusals } from "../../api/ask-refusals";
 import { ApiError, api, NetworkError } from "../../api/client";
-import { accessSensitiveReads, eventRefreshTargets } from "../../api/event-refresh";
+import { eventRefreshTargets, lostConnectionReads } from "../../api/event-refresh";
 import {
   askThreadQuery,
   handoffQuery,
@@ -44,18 +58,6 @@ import {
 } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import { readContext } from "../../api/read-purpose";
-import type {
-  AskRead,
-  CommentRead,
-  DispatchEvent,
-  Handoff,
-  HandoffSummary,
-  IssueAskThreadRow,
-  IssueDetails,
-  MyReplyRow,
-  MyReplyThreadRow,
-  UserIssueState,
-} from "../../api/types";
 import { PanelShown } from "../../components/KeptPanel";
 import { dashboardRepliesQuery } from "../dashboard/unread-replies";
 import { useAskThreadRead } from "../inbox/useAskThreadRead";
@@ -1499,7 +1501,7 @@ function openThreadClient(kind: OpenKind): QueryClient {
     ...ask,
     ask: { ...ask.ask, id: "open", issue_key: ISSUE.key },
   });
-  client.setQueryData(["subscribers", ISSUE.key], []);
+  client.setQueryData(["subscribers", ISSUE.key], { rows: [] });
   return client;
 }
 
@@ -2611,7 +2613,7 @@ test("under Agents, a lost connection takes only the handoffs out of the list un
     const row = await rowDrawn(`reply:${thread.comment.id}`);
     act(() => row.focus());
 
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     await waitFor(() =>
       expect(document.querySelector('[data-inbox-row="handoff:handoff-5"]')).toBeNull()
     );
@@ -2640,7 +2642,7 @@ test("under Agents, an open handoff leaves the list with the others when the con
     const records = () => list.current.rows.map(entryRecord);
     expect(records()).toContain("handoff-5");
 
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     expect(records()).toEqual(AGENT_THREADS.map((thread) => thread.comment.id));
     expect(list.current.pending).toBe(false);
 
@@ -2693,7 +2695,7 @@ for (const [name, { empty, handoffs, search = "", threads = true }] of Object.en
       drawThreads(client, `&section=agents${search}`);
       await rowDrawn("handoff:handoff-5");
 
-      act(() => refreshQueries(client, accessSensitiveReads));
+      act(() => refreshQueries(client, lostConnectionReads));
       await waitFor(() => expect(document.querySelectorAll("[data-inbox-row]")).toHaveLength(0));
       expect(screen.queryByText("Loading threads…")).toBeVisible();
       expect(screen.queryByText(empty)).toBeNull();
@@ -2747,7 +2749,7 @@ const ACCESS_GROUP_CHANGED = {
 } as DispatchEvent;
 
 const ACCESS_CHANGES = {
-  "the connection is lost": accessSensitiveReads,
+  "the connection is lost": lostConnectionReads,
   "an access group changes": eventRefreshTargets(ACCESS_GROUP_CHANGED, "alice"),
 };
 
@@ -2882,7 +2884,7 @@ test("under Agents, when the connection is lost and the open handoff's text cann
     await handoffSays("Written before");
     const head = paneHead();
 
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     expect(await screen.findByText("Could not load the handoff.")).toBeVisible();
     expect(paneHead()).toBe(head);
     expect(screen.queryByText("Written before")).toBeNull();
@@ -2905,7 +2907,7 @@ test("under Agents, when the connection is lost and neither the handoffs nor the
   try {
     await handoffSays("Written before");
 
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     expect(await screen.findByText("Could not load this thread.")).toBeVisible();
     expect(screen.queryByText("Written before")).toBeNull();
   } finally {
@@ -2925,7 +2927,7 @@ test("under Agents, while the page has no connection after a gap, the open hando
     const head = paneHead();
 
     act(() => onlineManager.setOnline(false));
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     await waitFor(() => expect(screen.queryByText("Written before")).toBeNull());
     await afterFrameAndTasks();
     expect(screen.getByText("Loading handoff…")).toBeVisible();
@@ -3250,7 +3252,7 @@ async function drawKeyedThreads(
     key: ISSUE.key,
     title: ISSUE.title,
   } as unknown as IssueDetails);
-  client.setQueryData(["subscribers", ISSUE.key], []);
+  client.setQueryData(["subscribers", ISSUE.key], { rows: [] });
   const readThread = (id: string) => {
     const read = commentBody as unknown as CommentRead;
     client.setQueryData(commentQuery(id).queryKey, {
@@ -4281,7 +4283,7 @@ for (const lost of ["read again", "not read again"] as const) {
       await waitFor(() => expect(handoffShown()).toBe(true));
 
       reads.mockImplementation(() => again.promise);
-      act(() => refreshQueries(client, accessSensitiveReads));
+      act(() => refreshQueries(client, lostConnectionReads));
       await waitFor(() =>
         expect(document.querySelector(`[data-inbox-row="handoff:${newest.id}"]`)).toBeNull()
       );

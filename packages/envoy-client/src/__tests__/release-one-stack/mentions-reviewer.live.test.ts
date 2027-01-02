@@ -88,6 +88,7 @@ describe.skipIf(!stackEnabled)("release 1 mentions on a local stack", () => {
           DESK,
           "comment",
           ["--session", b.sid, "--body", `Ask them too ${marker}`, ...mention],
+          undefined,
           await personsToken()
         );
         expect(run.code, mention.join(" ")).toBe(1);

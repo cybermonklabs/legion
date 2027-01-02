@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+// An older build can have stored the end of a link as a message, or as a block of one. The read names the comment of the same id,
+// or its block, as the place.
 func TestTheReferencesReadNamesWhereInTheIssueEachLinkEnds(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
@@ -25,10 +27,27 @@ func TestTheReferencesReadNamesWhereInTheIssueEachLinkEnds(t *testing.T) {
 	}
 	comment := "dispatch://" + rig.Issue + "/comment/" + apitest.DecodeBody[model.Comment](t, commented).ID
 	issue := "dispatch://" + rig.Issue
-	var want []string
-	for _, on := range []string{issue, rig.Spec, rig.Requirement, comment} {
+	want := []string{"part_of " + rig.Invoke(issue, "trade-off", "alice", nil).Address + " at no place named"}
+	for _, on := range []string{rig.Spec, rig.Requirement, comment} {
 		want = append(want, "part_of "+rig.Invoke(on, "trade-off", "alice", nil).Address+" at "+on)
 	}
+	posted := rig.Post("/comments", map[string]any{"body": "One region is enough."}, "alice")
+	if posted.Code != http.StatusCreated {
+		t.Fatalf("comment: status=%d body=%s", posted.Code, posted.Body.String())
+	}
+	older := apitest.DecodeBody[model.Comment](t, posted).ID
+	for _, on := range []string{issue + "/comment/" + older, issue + "/comment/" + older + "#b-b1"} {
+		want = append(want, "part_of "+rig.Invoke(on, "trade-off", "alice", nil).Address+" at "+on)
+	}
+	if named, err := rig.Database.Pool.Exec(t.Context(), `
+		update graph_tuples set to_kind = replace(to_kind, 'comment', 'message'), to_id = replace(to_id, 'comment/', 'message/')
+		where from_kind = 'lens' and kind = 'part_of' and (to_id = $1 or starts_with(to_id, 'comment/' || $1 || '#'))`, older); err != nil || named.RowsAffected() != 2 {
+		t.Fatalf("name two ends as an older build does: %d changed, %v", named.RowsAffected(), err)
+	}
+	notes := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "notes.md", "The plan before this one.").Artifact
+	onRetired := rig.Invoke("dispatch://"+rig.Issue+"/artifact/"+notes.Slug, "trade-off", "alice", nil)
+	apitest.RetireTestDocument(t, rig.Database, notes.ID)
+	want = append(want, "part_of "+onRetired.Address+" at "+issue)
 	rig.Invoke(rig.Spec, "trade-off", "alice", map[string]any{"visibility": graphstore.VisibilityAuthor})
 	premortem := rig.Invoke(rig.Spec, graphstore.LensKindPreMortem, "alice", nil)
 	want = append(want, "part_of "+premortem.Address+" at "+rig.Spec)
@@ -56,7 +75,7 @@ func TestTheReferencesReadNamesWhereInTheIssueEachLinkEnds(t *testing.T) {
 	}](t, read)
 	got := make([]string, len(page.Items))
 	for index, edge := range page.Items {
-		at := issue
+		at := "no place named"
 		if edge.At != nil {
 			at = edge.At.Ref
 		}
@@ -67,10 +86,15 @@ func TestTheReferencesReadNamesWhereInTheIssueEachLinkEnds(t *testing.T) {
 		t.Errorf("bob reads %d links:\n%s\nwant %d:\n%s", page.Total, strings.Join(got, "\n"), len(want), strings.Join(want, "\n"))
 	}
 
-	refused := apitest.DispatchRequest(t, rig.Handler, http.MethodGet,
-		"/api/v2/references?"+url.Values{"to": {issue}, "within": {"true"}}.Encode(), nil, "bob")
-	if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), "INVALID_REFERENCE") ||
-		!strings.Contains(refused.Body.String(), "prevented_by,part_of") {
-		t.Errorf("a read with no kind: status=%d body=%s, want 400 INVALID_REFERENCE that names the kinds", refused.Code, refused.Body.String())
+	for query, names := range map[string]string{
+		"":                                    "prevented_by,part_of",
+		"&kind=part_of&dependency_kind=build": "dependency_kind",
+	} {
+		refused := apitest.DispatchRequest(t, rig.Handler, http.MethodGet,
+			"/api/v2/references?"+url.Values{"to": {issue}, "within": {"true"}}.Encode()+query, nil, "bob")
+		if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), "INVALID_REFERENCE") ||
+			!strings.Contains(refused.Body.String(), names) {
+			t.Errorf("a read with %q: status=%d body=%s, want 400 INVALID_REFERENCE that names %s", query, refused.Code, refused.Body.String(), names)
+		}
 	}
 }

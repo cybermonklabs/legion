@@ -184,7 +184,7 @@ type plan struct {
 	launchMarks             *launchMarks
 	pauseFlag               *pauseFlag
 	taskConfirmed           func(context.Context, supervise.Claim)
-	taskStartDue            func(supervise.Claim)
+	taskStartDue            func(supervise.Claim, func())
 	launchStarted           func(c supervise.Claim) bool
 	workerEvent             func(context.Context, workerevent.Event) error
 	workerEventsWith        func(context.Context, []workerevent.Event, func(context.Context) error) error
@@ -241,6 +241,7 @@ type plan struct {
 	beforeServingLatched    func(ctx context.Context)
 	checkLaunch             func(context.Context, supervise.Claim) error
 	checkProcessStart       func(context.Context, supervise.Claim) error
+	podTriesStopped         func(context.Context, supervise.Claim) error
 	orderProcessStart       runtime.OrderProcessStart
 	codexIssues             *codexIssuePolicy
 	release                 *projectRelease

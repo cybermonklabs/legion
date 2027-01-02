@@ -66,7 +66,7 @@ func requireTheAnswerOnTheNode(t *testing.T, database *store.Store, what, askID,
 	}
 	related := map[string][]string{}
 	for _, relation := range relations {
-		related[relation.Kind] = append(related[relation.Kind], relation.ToKind+"/"+relation.ToID)
+		related[relation.Name()] = append(related[relation.Name()], relation.ToKind+"/"+relation.ToID)
 	}
 	t.Logf("%s: ask %s row state=%s answer=%s resolution=%s; node %v %v; %s %d",
 		what, askID, state, answerJSON, resolutionJSON, values, related, eventType, event)

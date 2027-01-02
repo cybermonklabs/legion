@@ -17,6 +17,7 @@ import {
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 
+import { checkInThreadsKey, issueCheckInQuery, threadRemindersQuery } from "../api/check-ins";
 import { api } from "../api/client";
 import { credentialPendingQuery } from "../api/credential-pending";
 import { doneIssuesKey } from "../api/done-issues";
@@ -360,12 +361,44 @@ test.each(["1800000000000", "3", "0"])(
 
 const advance = (ms: number) => tick(ms, 50);
 
+const checkInReads = [
+  issueCheckInQuery("CORE-1").queryKey,
+  threadRemindersQuery("CORE-1", "comment-1").queryKey,
+  checkInThreadsKey,
+];
+
+test("a reconnect with complete replay keeps the check-in and its Inbox rows in place", async () => {
+  jest.useFakeTimers();
+  const random = spyOn(Math, "random").mockReturnValue(0);
+  const client = newClient();
+  for (const key of checkInReads) client.setQueryData(key, "previously readable");
+  const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(client) });
+  try {
+    const { socket, sub } = openFeed("5", true);
+    act(() => socket.drop(1006));
+    const shown = checkInReads.map(() => "previously readable");
+    expect(checkInReads.map((key) => client.getQueryData(key))).toEqual(shown);
+
+    await waitFor(() => expect(sockets.sockets).toHaveLength(2));
+    const restarted = sockets.latest();
+    act(() => restarted.open());
+    expect(restarted.subscribed("events").resume).toEqual({ since: "5" });
+    receive(restarted, { type: "events_start", sub, since: "5", replay_complete: true });
+    expect(checkInReads.map((key) => client.getQueryData(key))).toEqual(shown);
+  } finally {
+    hook.unmount();
+    random.mockRestore();
+    realClock();
+  }
+});
+
 test.each(["access change", "incomplete restart", "access change during a restart"])(
-  "%s discards old Done and Steps answers before refreshing the cache",
+  "%s discards old Done, Steps and check-in answers before refreshing the cache",
   async (boundary) => {
     jest.useFakeTimers();
     const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
-    const reads = [doneIssuesKey("CORE"), ["issue", "CORE-1", "steps"]].map((queryKey) => {
+    const keys = [doneIssuesKey("CORE"), ["issue", "CORE-1", "steps"], ...checkInReads];
+    const reads = keys.map((queryKey) => {
       const old = Promise.withResolvers<string>();
       const duringRestart = Promise.withResolvers<string>();
       const fresh = Promise.withResolvers<string>();
@@ -390,7 +423,7 @@ test.each(["access change", "incomplete restart", "access change during a restar
     const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
     try {
       const { socket, sub } = openFeed("5", true);
-      expect(reads.map(({ calls }) => calls())).toEqual([1, 1]);
+      expect(reads.map(({ calls }) => calls())).toEqual(keys.map(() => 1));
       const current = boundary === "access change" ? socket : rotate();
       if (boundary !== "access change") {
         receive(current, { type: "events_start", sub, since: "6", replay_complete: false });

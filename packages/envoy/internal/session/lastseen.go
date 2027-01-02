@@ -115,7 +115,7 @@ type seenRecord struct {
 
 func (r *SessionRegistry) recordSeen(ctx context.Context, kv bus.KeyValue, sessionID string, written uint64) {
 	r.mu.RLock()
-	seen, budget := r.seen, r.seenBound.budget()
+	seen, budget := r.seen, r.seenBound.aroundBudget(lastSeenRecordBudget)
 	r.mu.RUnlock()
 	if !seen.Opened() {
 		return

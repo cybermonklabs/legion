@@ -222,7 +222,7 @@ func TestAnOutsideStartThatStillGoesOnIsNotStopped(t *testing.T) {
 	bound, goOn := make(chan struct{}), make(chan struct{})
 	started, recovered := make(chan error, 1), make(chan error, 1)
 	go func() {
-		started <- m.StartTaskProcess(t.Context(), "", func(ctx context.Context, _ uint64, _ string) error {
+		started <- m.StartTaskProcess(t.Context(), "", supervise.EndsWithIssue, func(ctx context.Context, _ uint64, _ string) error {
 			err := r.bind(ctx)
 			close(bound)
 			<-goOn

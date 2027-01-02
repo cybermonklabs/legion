@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -79,23 +78,4 @@ func runStatements(ctx context.Context, conn *pgx.Conn, text string, run psqlRun
 		}
 	}
 	return first
-}
-
-func runDownFileAs(t *testing.T, s *Store, conn *pgx.Conn, role string, migration pgmigrate.Migration) {
-	t.Helper()
-	ctx := context.Background()
-	if _, err := s.Pool.Exec(ctx, "create table schema_migrations (version bigint primary key); insert into schema_migrations values ("+
-		strconv.Itoa(migration.Version)+"); grant select, delete on schema_migrations to "+role); err != nil {
-		t.Fatalf("record %s's version: %v", migration.Name, err)
-	}
-	if err := runStatements(ctx, conn, migration.Down, psqlStops); err != nil {
-		t.Fatalf("run %s as %s runs it, as %s: %v", migration.DownName, psqlStops.name, role, err)
-	}
-	var recorded int
-	if err := s.Pool.QueryRow(ctx, "select count(*) from schema_migrations").Scan(&recorded); err != nil {
-		t.Fatalf("count the versions after %s: %v", migration.DownName, err)
-	}
-	if recorded != 0 {
-		t.Errorf("after %s schema_migrations records %d versions, want none, so the next boot applies the migration again", migration.DownName, recorded)
-	}
 }

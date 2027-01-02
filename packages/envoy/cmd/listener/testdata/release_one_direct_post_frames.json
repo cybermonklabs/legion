@@ -144,7 +144,12 @@
               }
             }
           ],
-          "reply_block": null,
+          "reply_block": {
+            "node": "message/399a86b4-b150-4639-878b-8e9faf30889a#b1",
+            "block_id": "b1",
+            "text": "A direct post of the capture (0c1f9f0e-7a0d-4a1b-9a53-6c1f7b1d2e44)",
+            "removed": false
+          },
           "reply_with": {
             "command": "dispatch message --in-reply-to 93c2fe80-77d9-49c1-bfb4-6dd6d5f199aa --body '…'"
           }

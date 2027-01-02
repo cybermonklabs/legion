@@ -77,13 +77,15 @@ func residencyRows(t *testing.T, db *Store, partition string) map[string][]uint3
 
 func residencyGraphs(t *testing.T, db *Store, project string) map[string]MeaningVectorIndex {
 	t.Helper()
-	indexes, err := ReadMeaningVectorIndexes(context.Background(), db.Pool, []string{project})
+	indexes, err := ReadMeaningVectorIndexes(context.Background(), db.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
 	byKind := map[string]MeaningVectorIndex{}
 	for _, index := range indexes {
-		byKind[index.Kind] = index
+		if index.Project == project {
+			byKind[index.Kind] = index
+		}
 	}
 	return byKind
 }

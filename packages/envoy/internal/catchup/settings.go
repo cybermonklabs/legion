@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsurl"
@@ -18,6 +19,9 @@ const (
 	needsHeartbeatsSetting = "ENVOY_CATCHUP_RECORD_NEEDS_HEARTBEATS"
 	oldMailMemorySetting   = "ENVOY_CATCHUP_OLD_MAIL_GIB"
 
+	renamesSetting     = "ENVOY_GITHUB_REPOSITORY_RENAMES"
+	sourceCheckSetting = "ENVOY_CATCHUP_SOURCE_CHECK"
+
 	defaultHealthPort = 8080
 	leastOldMailGiB   = 2
 )
@@ -28,6 +32,8 @@ func Settings() []serviceboot.Setting {
 		{Name: natsURLsSetting, Type: "URL list", Default: "none", RuleText: "nonempty comma-separated NATS server URLs without a credential", Required: "always", Description: "the NATS servers that hold the log, the presences, the private projects and the moves, and every other store too where " + nativeNATSURLsSetting + " is empty"},
 		{Name: nativeNATSURLsSetting, Type: "URL list", Default: "empty", RuleText: "comma-separated NATS server URLs without a credential, or empty", Description: "the NATS servers that hold the mailboxes, the session records and fan-out's rows, and to which the sessions send their heartbeats and calls"},
 		{Name: tokenFileSetting, Type: "file", Default: "none", RuleText: "readable file holding a nonblank token", Required: "always", Description: "the service token that each login presents, read again at each sign-in"},
+		{Name: renamesSetting, Type: "list", Default: "none", RuleText: "comma-separated `<former owner>/<name>=<current owner>/<name>`", Description: "the former names of GitHub's repositories, as the listeners have them"},
+		{Name: sourceCheckSetting, Type: "boolean", Default: "false", RuleText: "true or false", Description: "leaves stored messages out whose stated source may not stand on their subject"},
 		{Name: healthPortSetting, Type: "port", Default: strconv.Itoa(defaultHealthPort), RuleText: "decimal port from 1 to 65535", Description: "the port of /healthz, /readyz and /metrics"},
 		{Name: needsHeartbeatsSetting, Type: "switch", Default: "off", RuleText: "on or off", Description: "whether a replica that has stored no presence in the last 55 seconds leaves the service's own record unwritten"},
 		{Name: oldMailMemorySetting, Type: "number", Default: "none", RuleText: "whole number of at least " + strconv.Itoa(leastOldMailGiB), Description: "GiB of memory for the copies of old mail that the replica which reads it holds at once; without it this replica reads none"},
@@ -43,6 +49,11 @@ type Values struct {
 	RecordNeedsHeartbeats bool
 	// OldMailBytes is 0 where the replica reads no old mail.
 	OldMailBytes int
+	// RepositoryRenames are the former names of GitHub's repositories, under which references to CI events can lie.
+	RepositoryRenames ghrename.Renames
+	// SourceCheck leaves a stored message out whose stated source may not stand on the subject under which it was first
+	// stored.
+	SourceCheck bool
 }
 
 // ReadSettings takes the settings from environ, the process environment as os.Environ writes it. An
@@ -69,6 +80,16 @@ func ReadSettings(environ []string) (Values, error) {
 	}
 	if _, err := natscred.ServiceFile(values.TokenFile, tokenFileSetting).Read(); err != nil {
 		return Values{}, err
+	}
+	if values.RepositoryRenames, err = ghrename.Parse(set[renamesSetting]); err != nil {
+		return Values{}, fmt.Errorf("invalid %s: %w", renamesSetting, err)
+	}
+	switch check := set[sourceCheckSetting]; check {
+	case "", "false":
+	case "true":
+		values.SourceCheck = true
+	default:
+		return Values{}, fmt.Errorf("invalid %s %q: want true, false, or unset", sourceCheckSetting, check)
 	}
 	if port, ok := set[healthPortSetting]; ok {
 		if values.HealthPort, err = serviceboot.ParsePort(healthPortSetting, port); err != nil {

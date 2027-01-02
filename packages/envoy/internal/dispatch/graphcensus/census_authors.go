@@ -268,7 +268,7 @@ var writtenHistory = `select writer.kind, writer.id, writer.made_at
 	where writer.kind in ('` + graphstore.KindPerson + `', '` + graphstore.KindSession + `') and exists (
 		select 1 from graph_tuples t
 		where t.to_kind = writer.kind and t.to_kind <> '` + graphstore.KindValue + `' and t.to_id = writer.id
-		  and t.kind in ('` + graphstore.TupleDecidedBy + `', '` + graphstore.TupleAuthoredBy + `', '` + refs.TupleKeptBy + `')
+		  and t.kind in ('` + graphstore.TupleDecidedBy + `', '` + graphstore.TupleAuthoredBy + `', '` + graphstore.TupleKeptBy + `')
 		  and t.from_kind = '` + refs.BlockNodeKind + `')`
 
 // currentAuthors is the author every node held of graph_nodes that holders selects states now:
@@ -320,7 +320,9 @@ func storedOwners(authors string) string {
 // Dispatch's form of its copy (subjectnames.AgentSessionSQL); an ask a session opened, every session that follows an ask
 // now, and every session an ask.follower_added event ever named (asks.Follow), so a follower added
 // and removed before the store existed is held to a node as well. A node is history and never goes,
-// so a session that once followed still owes it. The same holds of a session that asked: every
+// so a session that once followed still owes it. So does every session a thread.follower_added or
+// thread.follower_removed event named: a leave is a link of the thread's first comment to the session
+// too, and can be its first. The same holds of a session that asked: every
 // session an ask.opened event named as the ask's author is read too, so a session that asked still
 // owes its node whatever becomes of the ask's row, and the log keeps addressing it. And every
 // session that wrote a decision, a reading or an ask the store names an author of (storedAuthors).
@@ -374,11 +376,12 @@ func recordedSessions(authors string) string {
 		union all
 		select f.session_id, null, f.since from ask_followers f
 		union all
-		select case when e.type in ('ask.follower_added', 'comment.delivery') then e.payload->>'session_id'
+		select case when e.type in ('ask.follower_added', 'thread.follower_added', 'thread.follower_removed', 'comment.delivery')
+		              then e.payload->>'session_id'
 		            when e.payload->'author'->>'kind' = 'session' then e.payload->'author'->>'id' end,
 		       e.id, e.created_at
 		from events e
-		where e.type in ('ask.follower_added', 'ask.opened')
+		where e.type in ('ask.follower_added', 'thread.follower_added', 'thread.follower_removed', 'ask.opened')
 		   or (e.type = 'comment.delivery' and e.payload->>'state' in ` + model.DeliveryTakenStatesSQL + `)
 		union all
 		select stored.id, null, stored.at from ` + authors + ` where stored.kind = '` + graphstore.KindSession + `'

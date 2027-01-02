@@ -270,9 +270,9 @@ func TestSeedFinishTimeoutCountsFromTheLastTimeACountFell(t *testing.T) {
 	}{
 		{"a count that falls for longer than the timeout", []any{int64(5), int64(4), int64(3), int64(2), int64(1), int64(0)}, ""},
 		{"a count that stops falling", []any{int64(5), int64(4), int64(4), int64(4), int64(4), int64(4), int64(0)},
-			"the search windows of 4 documents, comments, messages and asks, and that number has not fallen below 4 for 1 s"},
+			"the search windows of 4 documents, comments and asks, and that number has not fallen below 4 for 1 s"},
 		{"a count that goes up and down", []any{int64(5), int64(3), int64(5), int64(4), int64(5), int64(4), int64(0)},
-			"the search windows of 4 documents, comments, messages and asks, and that number has not fallen below 3 for 1 s"},
+			"the search windows of 4 documents, comments and asks, and that number has not fallen below 3 for 1 s"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -304,7 +304,7 @@ func TestSeedFinishTimeoutEndsACountThatStopsAnswering(t *testing.T) {
 		{"the search windows that Dispatch owes", sessionAnswering{
 			sqlUnpublishedEvents: {int64(0)}, sqlBlockIndexTables: {false},
 			sqlWindowsTables: {[]string{"ask_block_state"}}, sqlWindowsOwed([]string{"ask_block_state"}): {int64(7)},
-		}, "at the last answer, Dispatch still owes the search windows of 7 documents, comments, messages and asks"},
+		}, "at the last answer, Dispatch still owes the search windows of 7 documents, comments and asks"},
 		{"the read of the tables that owe windows", sessionAnswering{sqlUnpublishedEvents: {int64(0)}, sqlBlockIndexTables: {false}}, sqlWindowsTables},
 		{"the count after the delete", sessionAnswering{
 			sqlUnpublishedEvents: {int64(0)}, sqlBlockIndexTables: {false}, sqlWindowsTables: {[]string{}}, sqlRequestKeysTable: {true},

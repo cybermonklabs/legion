@@ -1,22 +1,55 @@
 import { STATUS_CODES } from "node:http";
 import type { AgentStreamFrame } from "@legion/contracts/agent-stream";
-import { DISPATCH_WEB_BUILD_HEADER } from "@legion/contracts/dispatch-api-limits";
+import {
+  DISPATCH_LOGIN_CHANGED,
+  DISPATCH_LOGIN_HEADER,
+  IDEMPOTENCY_ANSWER_NOT_KEPT,
+  IDEMPOTENCY_KEY_COMMITTED,
+  IDEMPOTENCY_KEY_HEADER,
+  IDEMPOTENCY_KEY_IN_FLIGHT,
+  IDEMPOTENCY_REPLAYED_HEADER,
+} from "@legion/contracts/dispatch-api-constants";
+import {
+  DISPATCH_WEB_BUILD_HEADER,
+  IDEMPOTENCY_KEY_INVALID,
+  IDEMPOTENCY_KEY_MAX,
+  IDEMPOTENCY_KEY_REUSED,
+} from "@legion/contracts/dispatch-api-limits";
 import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import type { Server, ServerWebSocket } from "bun";
 
+import { ANSWER_RULES_PATH, AnswerRules, ruleOf } from "./answer-rules";
 import {
+  contractReader,
   coveredByContract,
   isJsonMediaType,
   mediaTypeOf,
   offContract,
-  underRoot,
+  readDocument,
 } from "./contract";
-import { type Ask, type Endpoint, respond } from "./endpoint";
+import {
+  type Ask,
+  type Endpoint,
+  isJsonObject,
+  respond,
+  segmentOf,
+  segmentsOf,
+  taken,
+} from "./endpoint";
 import { hiddenEndpoints } from "./hidden";
+import { shareIssueState } from "./issue-state";
 import { FAKE_TOKEN_HEADER } from "./launch";
 import { answerTo, type LiveClientFrame } from "./live";
+import {
+  fingerprint,
+  keyOf,
+  type MountedRoute,
+  mountedRoute,
+  RequestKeys,
+  storedAnswer,
+} from "./request-keys";
 import { missingHeader } from "./required-headers";
-import { person, type World } from "./world";
+import { canonicalLogin, person, shareReplyState, type World } from "./world";
 
 export interface FakeOptions {
   readonly agentFrames?: readonly AgentStreamFrame[];
@@ -24,8 +57,10 @@ export interface FakeOptions {
   readonly world: World;
   readonly port?: number;
   readonly hostname?: string;
+  readonly idleTimeout?: number;
   readonly log?: (line: string) => void;
   readonly token?: string;
+  readonly sleep?: (ms: number) => Promise<void>;
   readonly scenario?: string;
 }
 
@@ -52,17 +87,70 @@ interface Sending {
   readonly headers?: HeadersInit;
 }
 
-const PROBLEM_ROOTS = ["/api/v2", "/api/internal"];
+interface WrittenAnswer {
+  readonly status: number;
+  readonly headers: Headers;
+  readonly payload: string | Uint8Array<ArrayBuffer> | null;
+  readonly read: unknown;
+  readonly responseCode?: "default";
+}
+
+const KEPT_ANSWER_MAX_BYTES = 1 << 20;
+
+const INTERNAL_API_ROOT = "/api/internal";
+const PROBLEM_ROOTS = ["/api/v2", INTERNAL_API_ROOT];
 const PROBLEM_TYPE_BASE = "https://cybermonklabs.github.io/legion/dispatch/reference/problems/";
 
-function refusalFor(path: string, code: string, error: string, status: number): Sending {
-  if (!PROBLEM_ROOTS.some((root) => underRoot(path, root))) {
-    return { body: { code, error }, status };
+const GO_STATUS_TEXT: Readonly<Record<number, string>> = {
+  413: "Request Entity Too Large",
+  414: "Request URI Too Long",
+  416: "Requested Range Not Satisfiable",
+  418: "I'm a teapot",
+  509: "",
+};
+
+let internalOffContract: typeof offContract | undefined;
+
+function internalCheck(): typeof offContract {
+  internalOffContract ??= contractReader([
+    {
+      document: readDocument("dispatch-openapi-internal.json"),
+      id: "dispatch-internal",
+      root: INTERNAL_API_ROOT,
+    },
+  ]);
+  return internalOffContract;
+}
+
+function contractPathOf(path: string): string {
+  const [, namespace, version, ...tail] = path.split("/");
+  if (namespace === undefined || version === undefined || segmentOf(namespace) !== "api") {
+    return path;
   }
+  const decoded = segmentOf(version);
+  if (decoded.includes("/")) return path;
+  return ["", "api", decoded, ...tail].join("/");
+}
+
+function refusalFor(
+  method: string,
+  path: string,
+  code: string,
+  error: string,
+  status: number
+): Sending {
+  const contractPath = contractPathOf(path);
+  const problem =
+    mountedRoute(method, contractPath)?.problem ??
+    PROBLEM_ROOTS.some((root) => contractPath === root || contractPath.startsWith(`${root}/`));
+  if (!problem) return { body: { code, error }, status };
   return {
     body: {
       type: `${PROBLEM_TYPE_BASE}#${code.toLowerCase()}`,
-      title: STATUS_CODES[status] ?? "",
+      title:
+        code === IDEMPOTENCY_ANSWER_NOT_KEPT
+          ? "Answer Not Kept"
+          : (GO_STATUS_TEXT[status] ?? STATUS_CODES[status] ?? ""),
       status,
       detail: error,
       code,
@@ -71,6 +159,25 @@ function refusalFor(path: string, code: string, error: string, status: number): 
     headers: { "content-type": "application/problem+json" },
     status,
   };
+}
+
+function parsesAsJson(body: Buffer): boolean {
+  try {
+    JSON.parse(body.toString("utf8"));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function withHeaders(sending: Sending, extra: Readonly<Record<string, string>>): Sending {
+  const headers = new Headers(sending.headers);
+  for (const [name, value] of Object.entries(extra)) headers.set(name, value);
+  return { ...sending, headers };
+}
+
+function codeOf(body: unknown): string | undefined {
+  return isJsonObject(body) && typeof body.code === "string" ? body.code : undefined;
 }
 
 function signedInLogin(request: Request): string | undefined {
@@ -282,14 +389,20 @@ export function startFake(options: FakeOptions): Fake {
   let checked = 0;
   const hidden = hiddenEndpoints(options.endpoints, options.scenario);
   for (const line of hidden) log(`fake: hidden endpoint ${line}`);
+  const root = { ...options.world };
+  shareIssueState(options.world, root);
   const worlds = new Map<string, World>();
+  const rules = new AnswerRules();
+  const keys = new RequestKeys<WrittenAnswer>();
 
   function worldOf(request: Request): World {
     const login = signedInLogin(request);
-    if (login === undefined || login === options.world.signedInAs.login) return options.world;
+    if (login === undefined || login === root.signedInAs.login) return root;
     let held = worlds.get(login);
     if (held === undefined) {
-      held = { ...options.world, signedInAs: person(login) };
+      held = { ...root, signedInAs: person(login) };
+      shareIssueState(root, held);
+      shareReplyState(root, held);
       worlds.set(login, held);
     }
     return held;
@@ -301,38 +414,229 @@ export function startFake(options: FakeOptions): Fake {
     log(`fake: ${label} ${name}`);
   }
 
-  function written(sending: Sending): { response: Response; read: unknown } {
+  function endpointMethod(request: Request, path: string): string {
+    const { method } = request;
+    if (
+      method === "HEAD" &&
+      !options.endpoints.some((endpoint) => taken(endpoint, { method, path }))
+    ) {
+      return "GET";
+    }
+    return method;
+  }
+
+  function written(sending: Sending): WrittenAnswer {
     const bodyless = sending.body === undefined || sending.status === 204 || sending.status === 304;
     const headers = new Headers(sending.headers);
     if (!bodyless && !headers.has("content-type")) headers.set("content-type", "application/json");
     const json = isJsonMediaType(mediaTypeOf(headers.get("content-type") ?? ""));
-    let payload: BodyInit | null = null;
+    let payload: string | Uint8Array<ArrayBuffer> | null = null;
     let read: unknown;
     if (!bodyless && !json && typeof sending.body === "string") {
       payload = sending.body;
       read = sending.body;
     } else if (!bodyless && !json && sending.body instanceof Uint8Array) {
       payload = sending.body.slice();
-      read = sending.body;
+      read = payload;
     } else if (!bodyless) {
       const text = JSON.stringify(sending.body);
       payload = text ?? null;
       read = text === undefined ? undefined : JSON.parse(text);
     }
-    return { read, response: new Response(payload, { headers, status: sending.status }) };
+    return { headers, payload, read, status: sending.status };
+  }
+
+  function responseOf(request: Request, answer: WrittenAnswer): Response {
+    if (request.method !== "HEAD") {
+      return new Response(answer.payload, { headers: answer.headers, status: answer.status });
+    }
+    const headers = new Headers(answer.headers);
+    if (answer.payload !== null && !headers.has("content-length")) {
+      headers.set("content-length", String(Buffer.byteLength(answer.payload)));
+    }
+    return new Response(null, { headers, status: answer.status });
   }
 
   function send(request: Request, path: string, sending: Sending): Response {
-    const { read, response } = written(sending);
-    if (coveredByContract(path)) {
+    return deliver(request, path, written(sending));
+  }
+
+  function deliver(request: Request, path: string, answer: WrittenAnswer): Response {
+    const response = responseOf(request, answer);
+    const contractPath = contractPathOf(path);
+    const internal =
+      contractPath === INTERNAL_API_ROOT || contractPath.startsWith(`${INTERNAL_API_ROOT}/`);
+    if (internal || coveredByContract(contractPath)) {
       checked += 1;
+      const check = internal ? internalCheck() : offContract;
       const contentType = response.headers.get("content-type") ?? undefined;
-      const off = offContract(request.method, path, sending.status, read, contentType);
+      const off = check(
+        endpointMethod(request, path),
+        contractPath,
+        answer.status,
+        answer.read,
+        contentType,
+        answer.responseCode
+      );
       if (off !== undefined) note(offContractAnswers, "off contract", off);
     }
-    const lacking = missingHeader(request.method, path, sending.status, response.headers);
+    const lacking = missingHeader(request.method, path, answer.status, response.headers);
     if (lacking !== undefined) note(offContractAnswers, "off contract", lacking);
     return response;
+  }
+
+  async function ruleControl(request: Request): Promise<Response> {
+    const listed = (status = 200) => Response.json({ rules: rules.list }, { status });
+    if (request.method === "GET") return listed();
+    if (request.method === "DELETE") {
+      rules.clear();
+      log("fake: answer rules removed");
+      return listed();
+    }
+    if (request.method !== "POST") {
+      return new Response(null, { headers: { allow: "GET, POST, DELETE" }, status: 405 });
+    }
+    if (mediaTypeOf(request.headers.get("content-type") ?? "") !== "application/json") {
+      return refusal("FAKE_RULE_INPUT", "Content-Type must be application/json", 415);
+    }
+    let input: unknown;
+    try {
+      input = await request.json();
+    } catch {
+      return refusal("FAKE_RULE_INPUT", "expected a JSON body", 400);
+    }
+    const rule = ruleOf(input);
+    if (typeof rule === "string") return refusal("FAKE_RULE_INPUT", rule, 400);
+    rules.add(rule);
+    const refused = rule.refuse === null ? "" : `, then ${rule.refuse.status} ${rule.refuse.code}`;
+    log(`fake: answer rule ${rule.method} ${rule.path}: wait ${rule.delay_ms} ms${refused}`);
+    return listed(201);
+  }
+
+  function loginChange(request: Request): string | undefined {
+    const pressed = request.headers.get(DISPATCH_LOGIN_HEADER);
+    if (pressed === null) return undefined;
+    const login = pressed.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+    const caller = canonicalLogin(worldOf(request).signedInAs.login);
+    if (login !== "" && canonicalLogin(login) === caller) return undefined;
+    return `this write was pressed by ${JSON.stringify(login)} and its request is not signed in as them: nothing ran; it goes only as the person who pressed it`;
+  }
+
+  function oversized(
+    request: Request,
+    path: string,
+    route: MountedRoute,
+    size: number
+  ): Response | undefined {
+    if (route.bodyLimit === undefined || !(size > route.bodyLimit)) return undefined;
+    const error = `request body exceeds ${route.bodyLimit} bytes`;
+    return send(request, path, refusalFor(request.method, path, "REQUEST_TOO_LARGE", error, 413));
+  }
+
+  function beforeBody(request: Request, path: string): Response | undefined {
+    if (Object.hasOwn(SAFE_METHODS, request.method)) return undefined;
+    const route = mountedRoute(request.method, contractPathOf(path));
+    if (route === undefined) return undefined;
+    const changed = loginChange(request);
+    if (changed !== undefined) {
+      return send(
+        request,
+        path,
+        refusalFor(request.method, path, DISPATCH_LOGIN_CHANGED, changed, 409)
+      );
+    }
+    return oversized(request, path, route, Number(request.headers.get("content-length") ?? 0));
+  }
+
+  function checkedWrite(
+    request: Request,
+    path: string,
+    url: URL,
+    body: Buffer | null
+  ):
+    | Response
+    | {
+        readonly echo: Record<string, string>;
+        readonly route: MountedRoute;
+        settle(kept: WrittenAnswer | undefined, landed: boolean): void;
+      }
+    | undefined {
+    if (Object.hasOwn(SAFE_METHODS, request.method)) return undefined;
+    const route = mountedRoute(request.method, contractPathOf(path));
+    if (route === undefined) return undefined;
+    const large = oversized(request, path, route, body?.length ?? 0);
+    if (large !== undefined) return large;
+    if (route.decodesJson && body !== null && body.length > 0 && !parsesAsJson(body)) {
+      const error = "request body is not one valid JSON value";
+      return send(request, path, refusalFor(request.method, path, "INVALID_JSON", error, 400));
+    }
+    const sent = route.keyed ? request.headers.get(IDEMPOTENCY_KEY_HEADER) : null;
+    if (sent === null && route.keyRequired) {
+      const error = `${IDEMPOTENCY_KEY_HEADER} is required`;
+      return send(
+        request,
+        path,
+        refusalFor(request.method, path, IDEMPOTENCY_KEY_INVALID, error, 400)
+      );
+    }
+    const key = sent === null ? undefined : keyOf(sent, route.keyAsSent);
+    if (sent !== null && key === undefined) {
+      const error = `${IDEMPOTENCY_KEY_HEADER} must be sent once, as 1 to ${IDEMPOTENCY_KEY_MAX} letters, digits, '.', '_', ':' or '-', bare or in double quotes`;
+      return send(
+        request,
+        path,
+        refusalFor(request.method, path, IDEMPOTENCY_KEY_INVALID, error, 400)
+      );
+    }
+    if (sent === null || key === undefined) return undefined;
+    const echo = { [IDEMPOTENCY_KEY_HEADER]: key.echo };
+    const digest = fingerprint(
+      request.method,
+      route,
+      url.search,
+      request.headers.get("content-type") ?? "",
+      body
+    );
+    const owner = canonicalLogin(worldOf(request).signedInAs.login);
+    const decoded = segmentsOf(path).join("/");
+    const claim = keys.claim(owner, key.logical, digest, request.method, decoded);
+    switch (claim.kind) {
+      case "reused": {
+        const error = `${IDEMPOTENCY_KEY_HEADER} "${key.logical}" was already used for a different request; this request was not run: a changed request needs a new key`;
+        return send(
+          request,
+          path,
+          withHeaders(refusalFor(request.method, path, IDEMPOTENCY_KEY_REUSED, error, 422), echo)
+        );
+      }
+      case "in flight": {
+        const error = `the first request under ${IDEMPOTENCY_KEY_HEADER} "${key.logical}" is still running; this one was not run: ask again under the same key`;
+        return send(
+          request,
+          path,
+          withHeaders(refusalFor(request.method, path, IDEMPOTENCY_KEY_IN_FLIGHT, error, 409), {
+            ...echo,
+            "retry-after": "1",
+          })
+        );
+      }
+      case "committed": {
+        const error = `the write under ${IDEMPOTENCY_KEY_HEADER} ${JSON.stringify(sent)} (${claim.method} ${claim.path}) landed, but Dispatch lost its answer, so it is not run again and has no answer to replay: read what it wrote`;
+        return send(
+          request,
+          path,
+          withHeaders(refusalFor(request.method, path, IDEMPOTENCY_KEY_COMMITTED, error, 409), echo)
+        );
+      }
+      case "replay": {
+        const headers = new Headers(claim.answer.headers);
+        headers.set(IDEMPOTENCY_KEY_HEADER, key.echo);
+        headers.set(IDEMPOTENCY_REPLAYED_HEADER, "?1");
+        return deliver(request, path, { ...claim.answer, headers });
+      }
+      case "run":
+        return { echo, route, settle: claim.settle };
+    }
   }
 
   const server: Server<undefined> = Bun.serve<undefined>({
@@ -344,8 +648,9 @@ export function startFake(options: FakeOptions): Fake {
       const path = url.pathname;
       if (given.toLowerCase() !== host.toLowerCase()) {
         const error = `request Host ${given} is not ${host}`;
-        return send(request, path, refusalFor(path, "HOST_MISMATCH", error, 421));
+        return send(request, path, refusalFor(request.method, path, "HOST_MISMATCH", error, 421));
       }
+      if (path === ANSWER_RULES_PATH) return await ruleControl(request);
       if (url.pathname === "/ws/live") {
         if ((url.searchParams.get("web_build") ?? "") === "") {
           return refusal(
@@ -362,7 +667,7 @@ export function startFake(options: FakeOptions): Fake {
         return send(
           request,
           path,
-          refusalFor(path, "ORIGIN_REFUSED", "invalid request origin", 403)
+          refusalFor(request.method, path, "ORIGIN_REFUSED", "invalid request origin", 403)
         );
       }
       if (request.method === "GET" && url.pathname === "/__fake/report") {
@@ -373,44 +678,111 @@ export function startFake(options: FakeOptions): Fake {
           { headers }
         );
       }
-      if (request.method === "GET" && url.pathname === "/auth/_dev/signin") {
-        return devSignIn(request, url, origin, serving.requestIP(request)?.address);
-      }
-      if (request.method === "GET" && url.pathname === "/api/v2/dashboard-builds") {
-        const entry = request.headers.get(DISPATCH_WEB_BUILD_HEADER) ?? "";
-        const builds: PageOfDashboardBuildV2 = {
-          items: [{ entry, serving: true }],
-          limit: 50,
-          offset: 0,
-          total: 1,
-        };
-        return send(request, path, { body: builds, status: 200 });
-      }
+      const method = endpointMethod(request, path);
+      const early = beforeBody(request, path);
+      if (early !== undefined) return early;
       const body = Object.hasOwn(SAFE_METHODS, request.method)
         ? null
         : Buffer.from(await request.arrayBuffer());
-      const ask: Ask = {
-        body,
-        method: request.method,
-        path: url.pathname,
-        query: url.searchParams,
+      const write = checkedWrite(request, path, url, body);
+      if (write instanceof Response) return write;
+      const echo = write?.echo ?? {};
+      let kept: WrittenAnswer | undefined;
+      let landed = false;
+      const keep = (sending: Sending): Response => {
+        let answer: WrittenAnswer;
+        try {
+          answer = written(withHeaders(sending, echo));
+        } catch (error) {
+          const name = requestName(request.method, url);
+          note(offContractAnswers, "off contract", `${name}: could not serialize the answer`);
+          throw error;
+        }
+        const response = deliver(request, path, answer);
+        if (write === undefined || !storedAnswer(write.route, answer.status, codeOf(answer.read))) {
+          return response;
+        }
+        const size = answer.payload === null ? 0 : Buffer.byteLength(answer.payload);
+        if (size <= KEPT_ANSWER_MAX_BYTES) {
+          kept = answer;
+          return response;
+        }
+        const cause = `it was larger than the ${KEPT_ANSWER_MAX_BYTES} bytes a key keeps`;
+        const error = landed
+          ? `Dispatch ran this request and answered ${answer.status}, but that answer is not replayed, since ${cause}: read what the request wrote to see it`
+          : `Dispatch answered ${answer.status} to this request, but that answer is not kept, since ${cause}: the request wrote nothing, so it may be sent again under a new ${IDEMPOTENCY_KEY_HEADER}`;
+        kept = {
+          ...written(
+            refusalFor(request.method, path, IDEMPOTENCY_ANSWER_NOT_KEPT, error, answer.status)
+          ),
+          responseCode: "default",
+        };
+        return response;
       };
-      const answer = respond(options.endpoints, worldOf(request), ask);
-      if ("unanswered" in answer) {
-        const name = `${requestName(request.method, url)}: ${answer.unanswered}`;
-        note(unanswered, "unanswered", name);
-        return written(refusalFor(path, "FAKE_UNANSWERED", name, 501)).response;
+      try {
+        const rule = rules.for({ method: request.method, path });
+        if (rule !== undefined) {
+          if (rule.delay_ms > 0) {
+            serving.timeout(request, Math.ceil(rule.delay_ms / 1_000) + 10);
+            log(`fake: delaying ${requestName(request.method, url)} for ${rule.delay_ms} ms`);
+            await (options.sleep ?? Bun.sleep)(rule.delay_ms);
+          }
+          if (rule.refuse !== null) {
+            const { code, error, status } = rule.refuse;
+            return keep(refusalFor(request.method, path, code, error, status));
+          }
+        }
+        if (request.method === "GET" && url.pathname === "/auth/_dev/signin") {
+          return devSignIn(request, url, origin, serving.requestIP(request)?.address);
+        }
+        if (method === "GET" && path === "/api/v2/dashboard-builds") {
+          const entry = request.headers.get(DISPATCH_WEB_BUILD_HEADER) ?? "";
+          const builds: PageOfDashboardBuildV2 = {
+            items: [{ entry, serving: true }],
+            limit: 50,
+            offset: 0,
+            total: 1,
+          };
+          return send(request, path, { body: builds, status: 200 });
+        }
+        const ask: Ask = {
+          body,
+          headers: request.headers,
+          method,
+          path: url.pathname,
+          query: url.searchParams,
+        };
+        const answer = respond(options.endpoints, worldOf(request), ask);
+        if ("unanswered" in answer) {
+          const name = `${requestName(request.method, url)}: ${answer.unanswered}`;
+          note(unanswered, "unanswered", name);
+          const own = withHeaders(
+            refusalFor(request.method, path, "FAKE_UNANSWERED", name, 501),
+            echo
+          );
+          return responseOf(request, written(own));
+        }
+        landed = !Object.hasOwn(SAFE_METHODS, request.method) && answer.status < 300;
+        return keep(answer);
+      } finally {
+        write?.settle(kept, landed);
       }
-      return send(request, path, answer);
+    },
+    error(error) {
+      log(`fake: failed to answer: ${error.message}`);
+      return refusal("FAKE_FAILED", `the fake failed to answer: ${error.message}`, 500);
     },
     hostname,
+    ...(options.idleTimeout === undefined ? {} : { idleTimeout: options.idleTimeout }),
     port: options.port ?? 0,
     websocket: {
       message(socket: ServerWebSocket<undefined>, sent) {
         if (typeof sent !== "string") return;
         let frame: LiveClientFrame;
         try {
-          frame = JSON.parse(sent) as LiveClientFrame;
+          const parsed: unknown = JSON.parse(sent);
+          if (!isJsonObject(parsed)) return;
+          frame = parsed as LiveClientFrame;
         } catch {
           return;
         }

@@ -77,10 +77,10 @@ const Window = 72 * time.Hour
 // brought to the session comes as a build before release 1 gives it, a message marked Targeted, and
 // every other post as a comment with no mark, since the session saw it as a mention or has not seen
 // it yet (itemRows).
-// A session that a session_projects pair, a session_reached_projects pair, a credential it used
-// (agent_sessions) or the listener's stored list places in a private project viewer does not see
-// lists nothing, unless viewer is that session; one that none of them places there keeps its list but
-// for the direct posts that viewer may not read (readableComment).
+// A session that a session_projects pair, a session_reached_projects pair or a credential it used
+// (agent_sessions) places in a private project viewer does not see lists nothing, unless viewer is
+// that session; one that none of them places there keeps its list but for the direct posts that
+// viewer may not read (readableComment).
 // A post on a file of such a session's conversation is left out of every other session's list by
 // the same rule. List reads in one repeatable-read snapshot, so the session's place and the items
 // are of the same moment.

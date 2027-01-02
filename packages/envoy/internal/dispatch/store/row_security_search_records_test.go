@@ -236,7 +236,9 @@ func TestASearchOfAnAgentWaitsForItsProject(t *testing.T) {
 }
 
 // TestASearchWithoutAProjectFilterStaysWithItsMaker: such a search can show words and items of every project that its maker
-// sees. A number that was looked up in one project is no filter. A search that an agent made for a person is the agent's too.
+// sees. A number that was looked up in one project is no filter. A search that an agent made for a person is the agent's too,
+// but while a project is private a person's own search without a project filter is not its agents', and a limited person's
+// agent keeps the searches of that person that name projects, and while nothing is private its number alone too.
 func TestASearchWithoutAProjectFilterStaysWithItsMaker(t *testing.T) {
 	t.Parallel()
 	database := openSearchingSessionStore(t)
@@ -267,17 +269,22 @@ func TestASearchWithoutAProjectFilterStaysWithItsMaker(t *testing.T) {
 			"the maker":                     {Person: "carol", Open: true, Sees: []string{"ALPHA"}},
 			"the maker as a limited member": {Person: "carol", Sees: []string{"ALPHA"}},
 			"the agent itself":              {Session: searchingSession, Open: true, Sees: []string{"ALPHA"}},
+			"an agent of the maker":         {Person: "carol", Session: searchingSession, Open: true, Sees: []string{"ALPHA"}},
+			"a limited maker's agent":       {Person: "carol", Session: searchingSession, Sees: []string{"ALPHA"}},
 		}, map[string][]string{
 			"a full member outside BETA":    {"filtered"},
 			"a reader of every project":     every,
 			"the maker":                     {"by the agent for her", "filtered", "number alone", "unfiltered"},
 			"the maker as a limited member": {"filtered", "number alone"},
 			"the agent itself":              {"an agent's", "by the agent for her", "filtered"},
+			"an agent of the maker":         {"an agent's", "by the agent for her", "filtered"},
+			"a limited maker's agent":       {"filtered"},
 		}},
 		{"public", map[string]Viewer{
-			"a full member":    {Person: "dave", Open: true},
-			"a limited member": {Person: "dave", Sees: []string{"ALPHA"}},
-		}, map[string][]string{"a full member": every, "a limited member": {}}},
+			"a full member":           {Person: "dave", Open: true},
+			"a limited member":        {Person: "dave", Sees: []string{"ALPHA"}},
+			"a limited maker's agent": {Person: "carol", Session: searchingSession, Sees: []string{"ALPHA"}},
+		}, map[string][]string{"a full member": every, "a limited member": {}, "a limited maker's agent": {"filtered", "number alone"}}},
 	} {
 		changeRow(t, database, `update projects set visibility = $1 where key = 'BETA'`, state.visibility)
 		for reader, viewer := range state.readers {

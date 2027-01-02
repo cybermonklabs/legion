@@ -67,7 +67,7 @@ var (
 		return root
 	}}
 	broadcastCopies = readPost{movedBroadcast, func(t *testing.T, rig *ReleaseOneRig) string {
-		copies := rig.BroadcastTo(t, "v1")
+		copies := rig.BroadcastTo(t)
 		rig.Sent(t, copies...)
 		return copies[0]
 	}}
@@ -110,9 +110,7 @@ var PostReaders = []postReader{
 	{http.MethodGet, "/api/v2/agents/{session_id}/comments", directPosts, readPath("/api/v2/agents/s-alpha/comments")},
 	{http.MethodGet, "/api/v1/artifacts/{id}/comments", documentPosts, readOnDocument("/api/v1/artifacts/%s/comments")},
 	{http.MethodGet, "/api/v2/artifacts/{id}/comments", documentPosts, readOnDocument("/api/v2/artifacts/%s/comments")},
-	{http.MethodGet, "/api/v1/broadcasts", broadcastCopies, readBroadcastCounting("/api/v1/broadcasts")},
 	{http.MethodGet, "/api/v2/broadcasts", broadcastCopies, readBroadcastCounting("/api/v2/broadcasts")},
-	{http.MethodGet, "/api/v1/broadcasts/{id}", broadcastCopies, readBroadcastOf("/api/v1/broadcasts/")},
 	{http.MethodGet, "/api/v2/broadcasts/{id}", broadcastCopies, readBroadcastOf("/api/v2/broadcasts/")},
 	{http.MethodGet, "/api/v1/comments/{id}", issuePosts, readByID("/api/v1/comments/%s", "")},
 	{http.MethodGet, "/api/v1/comments/{id}/blocks", issuePosts, readByID("/api/v1/comments/%s/blocks", "")},
@@ -214,7 +212,8 @@ var PostReaders = []postReader{
 	}},
 	{"", "related_terms", issuePosts, func(t *testing.T, rig *ReleaseOneRig, id string) any {
 		rig.rewordMovedPost(t, id, "The heliotrope cartographers convene at the estuary.")
-		return rig.Read(t, "/api/v1/projects/REL/related?text="+strings.ReplaceAll(rig.bodyOf(t, id), " ", "+"))
+		return apitest.DecodeBody[map[string]any](t, rig.Answered(t, "the related search",
+			rig.Alice(t, http.MethodPost, "/api/v2/projects/REL/related-searches", map[string]any{"text": rig.bodyOf(t, id)})))
 	}},
 	{"", "search", issuePosts, func(t *testing.T, rig *ReleaseOneRig, id string) any {
 		rig.drainSearchItems(t)

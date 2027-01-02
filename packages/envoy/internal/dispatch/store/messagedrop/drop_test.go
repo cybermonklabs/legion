@@ -279,7 +279,8 @@ func TestEveryTableTakesAWriteAfterTheDrop(t *testing.T) {
 		`insert into broadcasts (id, author, body, delivery) values (` + post + `, ` + carol + `, 'To all.', 'btw')`,
 		`update broadcasts set body = 'To everybody.' where id = ` + post,
 		`delete from broadcasts where id = ` + post,
-		`update events set published_at = now() where issue_key = 'HIDDEN-1' and seq = 9999`,
+		`update events set notify = true where issue_key = 'HIDDEN-1' and seq = 9999`,
+		`update event_delivery_state set published_at = now() where id = (select id from events where issue_key = 'HIDDEN-1' and seq = 9999)`,
 		`delete from events where issue_key = 'HIDDEN-1' and seq = 9999`,
 		`delete from comments where id = ` + post,
 	} {

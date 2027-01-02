@@ -1,6 +1,7 @@
 import {
   Badge,
   Button,
+  ButtonLink,
   Checkbox,
   CONTROL_CLEARANCE,
   CONTROL_ROW,
@@ -18,6 +19,7 @@ import {
   Kbd,
   Radio,
   RadioGroup,
+  Skeleton,
   Switch,
   Textarea,
   TextButton,
@@ -33,7 +35,7 @@ const NAMED_ICON_ROWS = [
   ["icons-more", ["assign", "decline", "close-issue", "copy", "chevron-left", "chevron-right"]],
   ["icons-solid", ["dots", "funnel", "info", "sliders", "triangle-right", "triangle-down"]],
   ["icons-signs", ["check", "check-box", "pencil", "square-plus", "warning"]],
-  ["icons-marks", ["arrow-up-right", "calendar", "grip", "rows", "shift"]],
+  ["icons-marks", ["arrow-left", "arrow-up-right", "calendar", "grip", "rows", "shift"]],
   ["icons-places", ["inbox", "agents", "priorities", "project", "settings"]],
 ] as const satisfies readonly (readonly [string, readonly IconName[]])[];
 
@@ -97,6 +99,21 @@ export function Page() {
           <Button onClick={press} variant="danger-outline">
             Decline
           </Button>
+        </div>
+      </Section>
+      <Section heading="Links drawn as buttons">
+        <div className={CONTROL_ROW} data-row="links">
+          <ButtonLink href="#controls" variant="primary">
+            Sign in
+          </ButtonLink>
+          <ButtonLink href="#controls">Back to the list</ButtonLink>
+        </div>
+      </Section>
+      <Section heading="Loading">
+        <div className="flex flex-col gap-3" data-testid="loading-bars">
+          <Skeleton className="w-2/3" line="title" />
+          <Skeleton />
+          <Skeleton />
         </div>
       </Section>
       <Section heading="Compact">

@@ -541,7 +541,7 @@ func (run *issueStateRun) apply(
 	}
 	if body := adapter.NamedComment(); body != "" {
 		var err error
-		planned.summary, err = conversationkit.Of(s).PrepareIssueComment(documentCtx, tx, core.IssueOwner(run.key), core.ParentStatusRuleActor, body)
+		planned.summary, err = conversationkit.Of(s).PrepareIssueComment(documentCtx, tx, core.IssueOwner(run.key), core.ParentStatusRuleActor.After(run.writer.Actor), body)
 		if err != nil {
 			return core.StatusChangeAnswer{}, err
 		}
@@ -560,7 +560,7 @@ func (run *issueStateRun) apply(
 			planned.displays[key] = append(planned.displays[key], body)
 		}
 	}
-	eligibility, err := events.IssueEligibilityNotices(ctx, tx, planned.joined.Unblocked, issuekit.IssueEligibilityActor)
+	eligibility, err := events.IssueEligibilityNotices(ctx, tx, planned.joined.Unblocked, issuekit.IssueEligibilityActor.After(run.writer.Actor))
 	if err != nil {
 		return core.StatusChangeAnswer{}, err
 	}

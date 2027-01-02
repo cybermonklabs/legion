@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -278,7 +279,7 @@ type ItemIndex struct {
 // the target, the columns the reconciliation matches a link on.
 type itemBlockLink struct {
 	blockID string
-	kind    string
+	kind    graphstore.LinkKind
 	target  Target
 }
 
@@ -1070,7 +1071,7 @@ func scanHeldItemBlockLinks(rows pgx.Rows, kind ItemKind, itemID string) ([]item
 			refs = append(refs, target)
 			continue
 		}
-		held = append(held, itemBlockLink{blockID: *blockID, kind: *linkKind, target: target})
+		held = append(held, itemBlockLink{blockID: *blockID, kind: graphstore.SchemaLink(*linkKind), target: target})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, nil, fmt.Errorf("read the block mentions of %s %s: %w", kind, itemID, err)

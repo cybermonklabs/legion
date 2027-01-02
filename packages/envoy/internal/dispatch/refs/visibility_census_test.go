@@ -322,7 +322,7 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 			})
 			record("QueueBacklinkCounts", "QueueBacklinkCounts of kind "+kind, func() error {
 				batch := &pgx.Batch{}
-				if err := QueueBacklinkCounts(ctx, batch, who, kind, []string{"no-such-node"}, nil, map[string]int{}); err != nil {
+				if err := QueueBacklinkCounts(ctx, batch, who, kind, []string{"no-such-node"}, map[string]int{}); err != nil {
 					return err
 				}
 				return recorder.SendBatch(ctx, batch).Close()

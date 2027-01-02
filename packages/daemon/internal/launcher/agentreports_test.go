@@ -420,56 +420,73 @@ func TestTheNextLauncherOfAPaneSendsTheReportThatALauncherOfV49Kept(t *testing.T
 
 func TestTheStateNamesAReportThatWaitsForThirtyMinutes(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		m := agentManager(t)
-		m.role, m.cfg = "tester", Config{StateHome: t.TempDir(), roleFixedRoot: t.TempDir(), PaneDispatch: noPaneLogin}
-		savedAt := time.Now().UTC()
-		leaveReport(t, m.cfg.StateHome, m.role)
-		file := filepath.Join(m.stateHome(), agentSavedDir, "r1"+launcherwire.SavedRequestSuffix)
-		saved, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var request map[string]any
-		if err := json.Unmarshal(saved, &request); err != nil {
-			t.Fatal(err)
-		}
-		request["saved_at"] = savedAt
-		if saved, err = json.Marshal(request); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(file, saved, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(reportLateAfter)
-		untried, late := m.countReports()
-		if len(late) != 0 {
-			t.Errorf("the state names %+v before the first try, want nothing: it has no reason to give", late)
-		}
-		m.reportTries = map[string]error{"r1": errors.New("Dispatch answered 502")}
-		told, late := m.countReports()
-		want := shimwire.LauncherLateReport{Key: "r1", Issue: "LEG-7", Attempt: "a1", Launch: 1, SavedAt: savedAt, Why: "Dispatch answered 502"}
-		if len(late) != 1 || late[0] != want {
-			t.Errorf("the state names %+v, want %+v", late, want)
-		}
-		if told == untried {
-			t.Errorf("the count is %+v before and after the report is late, so the launcher does not send the state again", told)
-		}
-		m.reportTries["r1"] = errors.New("Dispatch answered 503")
-		if again, _ := m.countReports(); again != told {
-			t.Errorf("another reason sends the state again: %+v after %+v", again, told)
-		}
-		request["saved_at"] = savedAt.Add(time.Second)
-		if saved, err = json.Marshal(request); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(file, saved, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if count, late := m.countReports(); count.unsent != 1 || len(late) != 0 {
-			t.Errorf("the launcher counts %+v and names %+v a second before the 30 minutes, want one report and no late one", count, late)
-		}
-	})
+	for _, tc := range []struct {
+		name       string
+		failure    error
+		unsent     int
+		unanswered int
+		warn       bool
+	}{
+		{name: "transport failure", failure: errors.New("Dispatch answered 502"), unsent: 1, unanswered: 1, warn: true},
+		{name: "waiting for pull evidence", failure: fmt.Errorf("%w: Dispatch awaits pull evidence", agentrun.ErrNotYet), unsent: 1, warn: true},
+		{name: "no attempt yet", unsent: 1, unanswered: 1},
+		{name: "lost login", failure: agentrun.ErrNoLogin},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				m := agentManager(t)
+				m.role, m.cfg = "tester", Config{StateHome: t.TempDir(), roleFixedRoot: t.TempDir(), PaneDispatch: noPaneLogin}
+				leaveReport(t, m.cfg.StateHome, m.role)
+				file := filepath.Join(m.stateHome(), agentSavedDir, "r1"+launcherwire.SavedRequestSuffix)
+				var request launcherwire.SavedReport
+				if err := json.Unmarshal([]byte(leftReport), &request); err != nil {
+					t.Fatal(err)
+				}
+				if tc.failure != nil {
+					m.reportTries = map[string]error{"r1": tc.failure}
+				}
+				saveAt := func(age time.Duration) {
+					t.Helper()
+					request.SavedAt = time.Now().UTC().Add(-age)
+					saved, err := json.Marshal(request)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(file, saved, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				check := func(age time.Duration, want []shimwire.LauncherLateReport) reportCount {
+					t.Helper()
+					count, late := m.countReports()
+					if count.unsent != tc.unsent || count.unanswered != tc.unanswered || count.unknown != "" || !slices.Equal(late, want) {
+						t.Fatalf("at %v the launcher counts %+v and names %+v, want %d unsent, %d unanswered and %+v late",
+							age, count, late, tc.unsent, tc.unanswered, want)
+					}
+					return count
+				}
+				for _, age := range []time.Duration{10 * time.Minute, 30*time.Minute - time.Second} {
+					saveAt(age)
+					check(age, nil)
+				}
+				saveAt(30 * time.Minute)
+				if !tc.warn {
+					check(30*time.Minute, nil)
+					return
+				}
+				want := []shimwire.LauncherLateReport{{Key: "r1", Issue: "LEG-7", Attempt: "a1", Launch: 1, SavedAt: request.SavedAt, Why: tc.failure.Error()}}
+				told := check(30*time.Minute, want)
+				if told.late == "" {
+					t.Error("becoming late does not make the launcher send another state")
+				}
+				m.reportTries["r1"] = fmt.Errorf("a later failure: %w", tc.failure)
+				want[0].Why = m.reportTries["r1"].Error()
+				if again := check(30*time.Minute, want); again != told {
+					t.Errorf("changing only the last error changes the state count from %+v to %+v", told, again)
+				}
+			})
+		})
+	}
 }
 
 func TestAReportBesideAnEmptyJournalIsSent(t *testing.T) {
@@ -537,7 +554,8 @@ func leaveWait(t *testing.T, m *manager, key string) (body string) {
 func TestAWaitThatTheLastAgentLeftGoesToDispatchAndHoldsNoStart(t *testing.T) {
 	t.Parallel()
 	board := newReportBoard(t)
-	m := managerWithReport(t, board.podWithLogin(t))
+	cfg := board.podWithLogin(t)
+	m := managerWithReport(t, cfg)
 	want := "PUT /api/v2/issues/LEG-7/workflow/waits/w1 w1 " + leaveWait(t, m, "w1")
 	board.answersWith(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "/waits/") {
@@ -557,6 +575,32 @@ func TestAWaitThatTheLastAgentLeftGoesToDispatchAndHoldsNoStart(t *testing.T) {
 	}
 	if count, late := m.countReports(); count != (reportCount{}) || len(late) != 0 {
 		t.Errorf("the launcher counts %+v and names %+v as late, want none: a wait holds no pod", count, late)
+	}
+	m.takeReports(nil)
+	answerPath := filepath.Join(m.stateHome(), agentSavedDir, "w1"+launcherwire.SavedAnswerSuffix)
+	if _, err := os.Stat(answerPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the wait whose first answer was lost has an answer on disk: %v", err)
+	}
+	before := len(board.reports())
+	const receipt = `{"task_wait":{"id":"w1","current":true}}`
+	board.answersWith(answers(http.StatusOK, receipt))
+	newSessionRigWith(t, cfg, shimwire.LauncherHelloAck{AgentRuns: true})
+	testwait.Eventually(t, "the restarted launcher to save the wait's receipt", func() bool {
+		data, err := os.ReadFile(answerPath)
+		if errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		var answer launcherwire.SavedAnswer
+		if err := json.Unmarshal(data, &answer); err != nil {
+			t.Fatal(err)
+		}
+		return answer.Status == http.StatusOK && answer.Body == receipt
+	})
+	if retried := board.reports()[before:]; !slices.Equal(retried, []string{want}) {
+		t.Fatalf("the restarted launcher sent %q, want the same wait with the same key and bytes once", retried)
 	}
 }
 

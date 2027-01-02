@@ -337,7 +337,7 @@ func (s *Server) postRewriteSideQuestion(ctx context.Context, run AskRewriteRun,
 		intents []string
 	)
 	post, created, err := conversationkit.Of(s.Server).QueueDirectPost(ctx, tx, ledger, core.OwnDirectPost{
-		Session: writer, Body: question, Delivery: "btw", Author: conversationkit.ReviewerActor,
+		Session: writer, Body: question, Delivery: "btw", Author: conversationkit.ReviewerActor.After(run.By),
 	}, &attempt, &intents)
 	if err != nil {
 		return "", err
@@ -459,7 +459,7 @@ func (s *Server) writeRunRewrite(ctx context.Context, run AskRewriteRun, rewrite
 	judge func(ask asks.Ask, state string) error, keep func(*store.WriteBatch, time.Time)) (AskRewriteWrite, string, error) {
 	rewritten, at, err := conversationkit.Of(s.Server).AskUses().RewordInRun(ctx, asking.RunEdit{
 		Run: run.Rewriting, Edit: rewriteEdit(rewrite, record), Judge: judge, Record: keep,
-	}, conversationkit.ReviewerActor)
+	}, conversationkit.ReviewerActor.After(run.By))
 	var notTaken rewriteNotTaken
 	var refused *asking.EditRefused
 	switch {
@@ -531,7 +531,7 @@ func (s *Server) AskRewriteRefusal(err error) string {
 }
 
 func (s *Server) failAskRewrite(ctx context.Context, run AskRewriteRun, reason string) {
-	events, committed, err := conversationkit.Of(s.Server).AskUses().FailRun(ctx, run.Run, reason, conversationkit.ReviewerActor)
+	events, committed, err := conversationkit.Of(s.Server).AskUses().FailRun(ctx, run.Run, reason, conversationkit.ReviewerActor.After(run.By))
 	if err != nil {
 		slog.Warn("dispatch: record a failed rewrite", append([]any{"ask", run.AskID, "reason", reason}, apirefusal.LogFields(err)...)...)
 		return

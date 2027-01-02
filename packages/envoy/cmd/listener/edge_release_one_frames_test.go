@@ -41,7 +41,7 @@ type releaseOneEdgeSend struct {
 // of the six to its session on the session's own agent subject, and withholds the direct post's
 // frame from another session, on whose own subject it is stored too. Each frame is stored as the
 // listener's send route stores Dispatch's send, and the session's relay is read up to a marker
-// stored after them. The rule that passes a direct post's comment.created frame is the guard's; an
+// stored after them, and holds each payload as it was sent, with the words that the reply quotes. The rule that passes a direct post's comment.created frame is the guard's; an
 // edge listener whose rule takes a direct message alone withholds all six. Under
 // ENVOY_EDGE_PROJECTS set empty, the control of every edge row, the listener passes the other
 // session's frame too, and the test fails naming it.
@@ -98,20 +98,22 @@ func TestTheEdgeRulePassesEachReleaseOneDirectPostFrame(t *testing.T) {
 			}
 		}
 		marker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(session))
-		received := map[string]bool{}
+		received := map[string]string{}
 		for {
 			frame := testwait.Receive(t, fmt.Sprintf("the marker frame of %s, after its direct posts' frames", session), standIn.frames)
 			if frame.item.EventID == marker.EventID {
 				break
 			}
-			received[frame.item.EventID] = true
+			received[frame.item.EventID] = frame.item.Payload
 		}
 		for _, send := range sends[session] {
-			switch {
-			case send.passes && !received[send.item.EventID]:
+			switch payload, passed := received[send.item.EventID]; {
+			case send.passes && !passed:
 				t.Errorf("the edge withheld the %s frame from %s on its own agent subject: %s", send.kind, session, send.item.Payload)
-			case !send.passes && received[send.item.EventID]:
+			case !send.passes && passed:
 				t.Errorf("the edge passed the %s frame to %s, whose delivery names another session: %s", send.kind, session, send.item.Payload)
+			case passed && payload != send.item.Payload:
+				t.Errorf("the edge gave %s the %s frame as %s, want %s", session, send.kind, payload, send.item.Payload)
 			}
 		}
 	}

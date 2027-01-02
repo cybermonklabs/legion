@@ -14,6 +14,7 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -24,7 +25,7 @@ import (
 )
 
 type loadingDocument struct {
-	id, other           string
+	id, other, third    string
 	beforeLoad, holding int64
 	page                <-chan openedSocket
 	waiting             <-chan struct{}
@@ -54,7 +55,7 @@ func holdFirstLoad(t *testing.T, service *Service, serverURL string, atEnd func(
 	}
 
 	loading, finish, waiting := make(chan struct{}, 1), make(chan struct{}), make(chan struct{}, 1)
-	document := loadingDocument{id: ids[0], other: ids[1], beforeLoad: beforeLoad, holding: holding, waiting: waiting}
+	document := loadingDocument{id: ids[0], other: ids[1], third: ids[2], beforeLoad: beforeLoad, holding: holding, waiting: waiting}
 	document.finish = sync.OnceFunc(func() { close(finish) })
 	testcleanup.Add(t, document.finish)
 	service.afterLoadDeletesRead = func(room string) {
@@ -72,6 +73,20 @@ func holdFirstLoad(t *testing.T, service *Service, serverURL string, atEnd func(
 	document.page = dialSocketAsync(t, serverURL, document.id)
 	testwait.Receive(t, "the first page's document to load", loading)
 	return document
+}
+
+func holdLoadAtItsEnd(t *testing.T, service *Service, id string) (reached <-chan struct{}, finish func()) {
+	t.Helper()
+	loaded, end := make(chan struct{}, 1), make(chan struct{})
+	finish = sync.OnceFunc(func() { close(end) })
+	testcleanup.Add(t, finish)
+	service.afterLoadDeletesVerified = func(room string) {
+		if room == id {
+			signal(loaded)
+			<-end
+		}
+	}
+	return loaded, finish
 }
 
 func pageOutcome(t *testing.T, what string, page <-chan openedSocket) int {
@@ -118,15 +133,7 @@ func TestAPageWaitsForTheSpaceThatALoadHolds(t *testing.T) {
 			service, server := newTestServiceInstance(t, storetest.Open(t))
 			first := holdFirstLoad(t, service, server.URL, func(id string) { test.atEnd(t, service, id) })
 			lowerLimit(service, first.beforeLoad+test.spare(first))
-			charged, end := make(chan struct{}, 1), make(chan struct{})
-			endLoad := sync.OnceFunc(func() { close(end) })
-			testcleanup.Add(t, endLoad)
-			service.afterLoadDeletesVerified = func(room string) {
-				if room == first.id {
-					signal(charged)
-					<-end
-				}
-			}
+			charged, endLoad := holdLoadAtItsEnd(t, service, first.id)
 
 			second := dialSocketAsync(t, server.URL, first.other)
 			testwait.Receive(t, "the second page to wait for the first document's load", first.waiting)
@@ -152,23 +159,37 @@ func TestAPageWaitsForTheSpaceThatALoadHolds(t *testing.T) {
 	}
 }
 
+func passLoadWait(_ *Service, fake *clocktest.Fake, _ context.CancelFunc) { fake.Advance(loadWait) }
+
+func leavePage(_ *Service, _ *clocktest.Fake, leave context.CancelFunc) { leave() }
+
+func stopSpaceWaits(service *Service, _ *clocktest.Fake, _ context.CancelFunc) {
+	service.EndWaitsForSpace()
+}
+
 func TestAWaitForALoadEnds(t *testing.T) {
 	t.Parallel()
+	withItsService := func(service *Service, _ *clocktest.Fake, _ context.CancelFunc) {
+		now, end := context.WithCancel(context.Background())
+		end()
+		_ = service.Shutdown(now)
+	}
 	for _, test := range []struct {
-		name string
-		end  func(service *Service, fake *clocktest.Fake, leave context.CancelFunc)
-		fits bool
-		want error
+		name          string
+		noTurn, space bool
+		end           func(service *Service, fake *clocktest.Fake, leave context.CancelFunc)
+		fits          bool
+		want          error
 	}{
-		{"at its bound", func(_ *Service, fake *clocktest.Fake, _ context.CancelFunc) { fake.Advance(loadWait) }, false, nil},
-		{"at its bound, with space that came meanwhile", func(service *Service, fake *clocktest.Fake, _ context.CancelFunc) {
-			service.roomSlots.mu.Lock()
-			service.roomSlots.limit *= 2
-			service.roomSlots.mu.Unlock()
-			fake.Advance(loadWait)
-		}, true, nil},
-		{"with its page", func(_ *Service, _ *clocktest.Fake, leave context.CancelFunc) { leave() }, false, context.Canceled},
-		{"with its process", func(service *Service, _ *clocktest.Fake, _ context.CancelFunc) { service.stopAccepting() }, false, ErrServiceUnavailable},
+		{name: "at its bound", end: passLoadWait},
+		{name: "at its bound, with space that came meanwhile", space: true, end: passLoadWait, fits: true},
+		{name: "at its bound, with space and no turn to close another document", noTurn: true, space: true, end: passLoadWait, fits: true},
+		{name: "with its page", end: leavePage, want: context.Canceled},
+		{name: "with its page, with space and no turn", noTurn: true, space: true, end: leavePage, want: context.Canceled},
+		{name: "with its process", end: stopSpaceWaits, want: ErrServiceUnavailable},
+		{name: "with its process, with space that came meanwhile", space: true, end: stopSpaceWaits, want: ErrServiceUnavailable},
+		{name: "with its process, with no turn", noTurn: true, end: stopSpaceWaits, want: ErrServiceUnavailable},
+		{name: "with its document service", end: withItsService, want: ErrServiceUnavailable},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -176,8 +197,13 @@ func TestAWaitForALoadEnds(t *testing.T) {
 			service, server := newTestServiceInstanceOnClock(t, storetest.Open(t), nil, fake)
 			first := holdFirstLoad(t, service, server.URL, func(string) {})
 			lowerLimit(service, first.beforeLoad)
+			if test.noTurn {
+				service.limitTurn <- struct{}{}
+				testcleanup.Add(t, func() { <-service.limitTurn })
+			}
 			page, leave := context.WithCancel(t.Context())
 			defer leave()
+			arrival := fake.Now()
 			type outcome struct {
 				fits bool
 				err  error
@@ -187,11 +213,101 @@ func TestAWaitForALoadEnds(t *testing.T) {
 				fits, err := service.takeSpace(page, first.other, first.beforeLoad)
 				ended <- outcome{fits, err}
 			}()
-			testwait.Receive(t, "the second page to wait for the first document's load", first.waiting)
+			if test.noTurn {
+				fake.AwaitArmedAt(t, "the second page to wait for the turn", arrival.Add(loadWait))
+			} else {
+				testwait.Receive(t, "the second page to wait for the first document's load", first.waiting)
+			}
+			if test.space {
+				service.roomSlots.mu.Lock()
+				service.roomSlots.limit *= 2
+				service.roomSlots.mu.Unlock()
+			}
 			test.end(service, fake, leave)
 			if got := testwait.Receive(t, "the wait to end while the document still loads", ended); got.fits != test.fits || !errors.Is(got.err, test.want) {
 				t.Errorf("the wait ended with space %t and %v, want %t and %v", got.fits, got.err, test.fits, test.want)
 			}
+		})
+	}
+}
+
+func holdAClose(t *testing.T, service *Service, id string) (waiting <-chan struct{}, closed <-chan error, letClose func()) {
+	t.Helper()
+	waits, ended := make(chan struct{}, 1), make(chan error, 1)
+	service.awaitingRetirement = func(string) { signal(waits) }
+	closing, letClose := holdCloses(t, service)
+	go func() {
+		_, err := service.retireRoom(withRoomClose(context.Background()), id, func(*roomState, *crdt.Doc) bool { return true }, retireOptions{})
+		ended <- err
+	}()
+	testwait.Receive(t, "the unused document to start its close", closing)
+	return waits, ended, letClose
+}
+
+func TestAPageThatWaitsForACloseTakesTheSpaceOfALoad(t *testing.T) {
+	t.Parallel()
+	service, server := newTestServiceInstanceOnClock(t, storetest.Open(t), nil, clocktest.New(time.Now()))
+	first := holdFirstLoad(t, service, server.URL, func(string) {})
+	openWithNoPage(t, service, first.third)
+	waiting, closed, letClose := holdAClose(t, service, first.third)
+	lowerLimit(service, first.beforeLoad+2*first.holding+first.holding/2)
+
+	second := dialSocketAsync(t, server.URL, first.other)
+	testwait.Receive(t, "the second page to wait for the close and the load", waiting)
+	first.finish()
+	if code := pageOutcome(t, "the second page's socket to open while the third document still closes", second); code != 0 {
+		t.Errorf("the second page's socket closed with %d, want an open document", code)
+	}
+	select {
+	case err := <-closed:
+		t.Errorf("the third document's close ended with %v before the page came in, so nothing here is tested", err)
+	default:
+	}
+	letClose()
+	if err := testwait.Receive(t, "the third document's close to end", closed); err != nil {
+		t.Errorf("close the third document: %v", err)
+	}
+}
+
+func TestAWaitForACloseEnds(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name string
+		end  func(service *Service, fake *clocktest.Fake, leave context.CancelFunc)
+		want error
+	}{
+		{name: "at its bound", end: passLoadWait},
+		{name: "with its page", end: leavePage, want: context.Canceled},
+		{name: "with its process", end: stopSpaceWaits, want: ErrServiceUnavailable},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(time.Now())
+			service, _ := newTestServiceInstanceOnClock(t, storetest.Open(t), nil, fake)
+			service.srv.RoomIdleTimeout = time.Hour
+			ids := denseDocuments(t, service, 2, 1)
+			charge := storedLogOf(t, service, ids[1]).charge()
+			openWithNoPage(t, service, ids[0])
+			waiting, closed, letClose := holdAClose(t, service, ids[0])
+
+			page, leave := context.WithCancel(t.Context())
+			defer leave()
+			type outcome struct {
+				fits bool
+				err  error
+			}
+			ended := make(chan outcome, 1)
+			go func() {
+				fits, err := service.takeSpace(page, ids[1], charge)
+				ended <- outcome{fits, err}
+			}()
+			testwait.Receive(t, "the page of the other document to wait for the close", waiting)
+			test.end(service, fake, leave)
+			if got := testwait.Receive(t, "the wait to end while the first document still closes", ended); got.fits || !errors.Is(got.err, test.want) {
+				t.Errorf("the wait ended with space %t and %v, want none and %v", got.fits, got.err, test.want)
+			}
+			letClose()
+			testwait.Receive(t, "the first document's close to end", closed)
 		})
 	}
 }
@@ -222,15 +338,7 @@ func TestAPageThatWaitsForSpaceOutlastsTheBoundOfARead(t *testing.T) {
 			testcleanup.Add(t, bounded.Close)
 			first := holdFirstLoad(t, service, server.URL, func(string) {})
 			lowerLimit(service, first.beforeLoad+first.holding)
-			loading, end := make(chan struct{}, 1), make(chan struct{})
-			endLoad := sync.OnceFunc(func() { close(end) })
-			testcleanup.Add(t, endLoad)
-			service.afterLoadDeletesVerified = func(room string) {
-				if room == first.other {
-					signal(loading)
-					<-end
-				}
-			}
+			loading, endLoad := holdLoadAtItsEnd(t, service, first.other)
 			if test.noTurn {
 				service.limitTurn <- struct{}{}
 				testcleanup.Add(t, func() { <-service.limitTurn })

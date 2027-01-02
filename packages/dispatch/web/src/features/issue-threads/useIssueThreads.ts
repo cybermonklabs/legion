@@ -1,3 +1,4 @@
+import type { AskRead, CommentRead, Handoff, InboxRow, MyReplyRow } from "@legion/contracts";
 import {
   hashKey,
   infiniteQueryOptions,
@@ -10,7 +11,6 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-
 import { api, errorWorthRetry, isMissingOrForbidden } from "../../api/client";
 import {
   handoffQuery,
@@ -21,7 +21,6 @@ import {
 } from "../../api/queries";
 import { pageRetry } from "../../api/query-client";
 import { backgroundRead, readingAs } from "../../api/read-purpose";
-import type { AskRead, CommentRead, Handoff, InboxRow, MyReplyRow } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import { compareTimestamps } from "../../lib/timestamps";
 import { isClosedComment } from "../conversation/conversation-model";
