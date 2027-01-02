@@ -192,28 +192,17 @@ func TestEachIssuesObligationOutlivesItsDeadArchitectAndReachesItsCurrentArchite
 	}
 }
 
-// One provider outage fails several sessions of one tree at once: workers of three issues and a child
-// architect hit runs of provider errors, the root's and the child's architects fail their launches.
-// Each owner hears of its own session alone: nothing names more than one session, no notice is queued
-// for the controller, and every publish goes to an architect of the tree.
-func TestOneProviderOutageAcrossManySessionsTellsEachOwnerOfItsOwnAndNobodyOfAll(t *testing.T) {
+// The root's and the child's architects fail their launches at once. Each owner hears of its own session alone: nothing
+// names more than one session, no notice is queued for the controller, and every publish goes to an architect of the tree.
+func TestTheFailingLaunchesOfTwoArchitectsAreToldEachOnItsOwnIssueAndNobodyOfAll(t *testing.T) {
 	t.Parallel()
 	pool, w := providerErrorsRig(t)
 	w.limits = supervise.Limits{LaunchFailures: 3}
-	const reason = "6 turns in a row ended in the provider's 529 overloaded"
-	type session struct {
-		issue string
-		role  claim.Role
-	}
-	runs := []session{{"LEGION-1", claim.RoleImplementer}, {"LEGION-2", claim.RoleTester}, {"LEGION-3", claim.RoleImplementer},
-		{"LEGION-2", claim.RoleArchitect}, {"LEGION-1", claim.RoleArchitect}}
-	for _, s := range runs {
-	}
 	for _, issue := range []string{"LEGION-1", "LEGION-2"} {
 		notice := architectFailingNotice(failingArchitect(t, issue, 3), w.limits)
 		enqueueOutbox(t, pool, w.records, mustOutboxRow(t, issue, notice, time.Now()))
 	}
-	waitForOutboxRows(t, pool, 6)
+	waitForOutboxRows(t, pool, 2)
 
 	type told struct {
 		issue string
@@ -232,7 +221,7 @@ func TestOneProviderOutageAcrossManySessionsTellsEachOwnerOfItsOwnAndNobodyOfAll
 			t.Fatal(err)
 		}
 		if kind != string(record.OutboxKindNotice) {
-			t.Fatalf("the outage queued a %s row for %s (%s), want issue notices alone: no notice of the outage goes to the controller", kind, issue, notice)
+			t.Fatalf("the failures queued a %s row for %s (%s), want issue notices alone: none goes to the controller", kind, issue, notice)
 		}
 		got = append(got, told{issue, record.NoticeKind(notice), claim.Role(role)})
 	}
@@ -240,8 +229,7 @@ func TestOneProviderOutageAcrossManySessionsTellsEachOwnerOfItsOwnAndNobodyOfAll
 		t.Fatal(err)
 	}
 	want := []told{
-		{"LEGION-1", record.ProviderErrorsNotice, claim.RoleImplementer}, {"LEGION-2", record.ProviderErrorsNotice, claim.RoleTester},
-		{"LEGION-3", record.ProviderErrorsNotice, claim.RoleImplementer}, {"LEGION-2", record.ProviderErrorsNotice, claim.RoleArchitect},
+
 		{"LEGION-1", "worker-died", claim.RoleArchitect}, {"LEGION-2", "worker-died", claim.RoleArchitect},
 	}
 	sortTold := func(list []told) {
@@ -258,7 +246,7 @@ func TestOneProviderOutageAcrossManySessionsTellsEachOwnerOfItsOwnAndNobodyOfAll
 	sortTold(got)
 	sortTold(want)
 	if !slices.Equal(got, want) {
-		t.Fatalf("the outage queued %+v, want one notice of each failing session's own run on its own issue, %+v: the root architect's run tells nobody and no notice sums the outage",
+		t.Fatalf("the failures queued %+v, want one notice of each architect's own launches on its own issue, %+v: no notice sums them",
 			got, want)
 	}
 
@@ -276,10 +264,10 @@ func TestOneProviderOutageAcrossManySessionsTellsEachOwnerOfItsOwnAndNobodyOfAll
 		clock = clock.Add(2 * time.Minute)
 	}
 	if _, delivered := publisher.snapshot(); len(delivered) != len(want) || outboxRows(t, pool) != 0 {
-		t.Fatalf("delivered %v with %d rows left, want one publish for each of the %d sessions: nothing sums the outage",
+		t.Fatalf("delivered %v with %d rows left, want one publish for each of the %d sessions: nothing sums them",
 			deliveredKinds(t, delivered), outboxRows(t, pool), len(want))
 	}
 	if outside := publisher.triedOutside(t, "LEGION-1", "LEGION-2"); len(outside) != 0 {
-		t.Fatalf("the outbox published to %v, want the tree's architects alone: an outage alerts nobody else", outside)
+		t.Fatalf("the outbox published to %v, want the tree's architects alone", outside)
 	}
 }

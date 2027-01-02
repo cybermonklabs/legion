@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,96 +12,75 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func TestANewerEntrysTaskTakesTheUntakenNewsOfARootArchitectAndTellsIt(t *testing.T) {
+func TestARootArchitectThatANewerEntryOvertookHearsItsNewsOnce(t *testing.T) {
 	t.Parallel()
 	token := mustClaimToken(t, pathRoot, claim.RoleArchitect)
-	for _, held := range []struct {
-		name     string
-		newsOnly bool
-	}{
-		{"a task of news alone", true},
-		{"the task of the entry before, carrying the news", false},
-	} {
-		for _, became := range []struct {
-			name            string
-			gone, confirmed bool
-		}{
-			{name: "never sent"},
-			{name: "sent and acknowledged, then its process went before any turn", gone: true},
-			{name: "confirmed by a turn its process's end then took back", gone: true, confirmed: true},
-		} {
-			t.Run(held.name+"/"+became.name, func(t *testing.T) {
+	for name, newsOnly := range map[string]bool{"a start of the news waits": true, "the start of the entry before waits with the news": false} {
+		for end, gone := range map[string]bool{"its process lives": false, "its process ends": true} {
+			t.Run(name+", and "+end, func(t *testing.T) {
 				r := newNewsPathRig(t, 5, pathMember{key: pathRoot, at: phase.Admitted})
 				r.told(pathRoot, record.AudienceArchitect, 4)
-				var machine *supervise.Machine
-				var conn *fake.Conn
-				if held.newsOnly {
-					r.architectRow(1, "Take the tree up.")
+				r.architectRow(1, "Take the tree up.")
+				if newsOnly {
 					r.queueArchitectStart(record.SuperviseRequest{Task: "Take the tree up.", Entry: 1})
 					r.run(startOf(pathRoot, claim.RoleArchitect, false))
-					machine, conn = r.connect(pathRoot, claim.RoleArchitect)
-					r.startTurn(machine)
-					endTurn(r.ctx, t, machine, token)
+					r.connect(pathRoot, claim.RoleArchitect)
+					r.hearsOnce(pathRoot, claim.RoleArchitect)
 					r.recordArchitectChanges()
 					r.queueArchitectStart(record.SuperviseRequest{News: true})
-					if !became.gone {
-						ownTurn(r.ctx, t, machine, token)
-					}
-					if got := r.run(startOf(pathRoot, claim.RoleArchitect, true)); len(got) != 1 {
-						t.Fatalf("the architect's news-only starts run = %d, want one", len(got))
-					}
 				} else {
 					r.recordArchitectChanges()
-					r.architectRow(1, "Take the tree up.")
 					r.queueArchitectStart(record.SuperviseRequest{Task: "Take the tree up.", Entry: 1})
-					r.run(startOf(pathRoot, claim.RoleArchitect, false))
-					var found bool
-					if machine, found = r.sup.Machine(token); !found {
-						t.Fatal("the architect's start created no claim")
-					}
-					if became.gone {
-						machine, conn = r.connect(pathRoot, claim.RoleArchitect)
-					}
 				}
-				if became.gone {
-					if became.confirmed {
-						r.startTurn(machine)
-						r.wantTold("after the turn confirmed the held task", pathRoot, record.AudienceArchitect, 5, false)
-					}
+				if got := r.run(startOf(pathRoot, claim.RoleArchitect, newsOnly)); len(got) != 1 {
+					t.Fatalf("the architect's starts run = %d, want one", len(got))
+				}
+				if !newsOnly {
+					r.connect(pathRoot, claim.RoleArchitect)
+				}
+				machine, found := r.sup.Machine(token)
+				if !found {
+					t.Fatal("the architect's start created no claim")
+				}
+				if gone {
 					if err := machine.Handle(r.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
 						Locator: *machine.Claim().Locator, Kind: runtime.Gone, At: time.Now()}}); err != nil {
 						t.Fatalf("end the architect's process: %v", err)
 					}
 					testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 				}
+				if waiting := r.held(wordsFor(t, pathRoot, claim.RoleArchitect)); len(waiting) != 1 {
+					t.Fatalf("%d messages wait for the architect, want the one of its first start: the case's own premise", len(waiting))
+				}
 				r.wantTold("before the newer entry's start", pathRoot, record.AudienceArchitect, 4, false)
 
-				before := 0
-				if conn != nil && !became.gone {
-					before = len(conn.Prompts())
-				}
 				r.architectRow(2, "Carry the tree on.")
 				r.queueArchitectStart(record.SuperviseRequest{Task: "Carry the tree on.", Entry: 2})
 				r.run(startOf(pathRoot, claim.RoleArchitect, false))
-
-				r.wantTold("after the newer entry's task took the held task's place", pathRoot, record.AudienceArchitect, 4, false)
-
-				if became.gone || !held.newsOnly {
-					machine, conn = r.connect(pathRoot, claim.RoleArchitect)
-				} else {
-					endTurn(r.ctx, t, machine, token)
+				if given := machine.Claim().GivenEntryOf(claim.RoleArchitect); given != 2 {
+					t.Fatalf("the architect was given entry %d after the entry-2 start, want 2", given)
 				}
-				prompts := conn.Prompts()[before:]
-				if len(prompts) != 1 || !strings.Contains(prompts[0].Message, "Carry the tree on.") || !strings.Contains(prompts[0].Message, "version 5") {
-					t.Fatalf("the architect's prompts once it could take one = %+v, want the entry's task alone, carrying the news of version 5", prompts)
+				r.wantTold("after the newer entry's start", pathRoot, record.AudienceArchitect, 4, false)
+
+				heard := r.hears(pathRoot, claim.RoleArchitect)
+				times := func(words string) (n int) {
+					for _, said := range heard {
+						n += strings.Count(said.text, words)
+					}
+					return n
 				}
-				r.startTurn(machine)
-				r.wantTold("after the entry's task was confirmed", pathRoot, record.AudienceArchitect, 5, false)
+				news := slices.DeleteFunc(slices.Clone(heard), func(said heardWords) bool { return len(said.news.Items) == 0 })
+				if times("Carry the tree on.") != 1 || times("Take the tree up.") != 0 || len(news) != 1 || !strings.Contains(news[0].text, "version 5") {
+					t.Fatalf("the architect heard %+v, want the task of entry 2 once, no task of entry 1 and the news of version 5 in one message", heard)
+				}
+				if item := news[0].news.Items[0]; len(news[0].news.Items) != 1 || item.Audience != record.AudienceArchitect || item.To != 5 {
+					t.Fatalf("the architect was told %+v, want its summary of version 5", news[0].news)
+				}
+				r.wantTold("after it heard what its starts say", pathRoot, record.AudienceArchitect, 5, false)
 			})
 		}
 	}
@@ -145,8 +125,9 @@ func TestTheRootArchitectsSummaryReachesItAtTheEntryItsRowNames(t *testing.T) {
 				t.Fatalf("the news-only starts = %v, want the root architect's one: %s", got, tc.why)
 			}
 			_ = r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, tc.given)
-			if err := r.runner.execute(r.ctx, starts[0].row); err != nil {
-				t.Fatalf("run the root architect's news-only start: %v", err)
+			r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, tc.given)
+			if _, news := r.says(starts[0].row); len(news.Items) != 1 || news.Items[0].Audience != record.AudienceArchitect || news.Items[0].To != 5 {
+				t.Fatalf("the root architect is told %+v, want its summary of version 5: %s", news, tc.why)
 			}
 		})
 	}

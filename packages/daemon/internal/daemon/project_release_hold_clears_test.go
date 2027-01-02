@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -116,7 +115,7 @@ func TestProjectReleaseTakesThePodOfATaskAgentWhoseProcessEnded(t *testing.T) {
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	waiting, exited := startHeldTaskAgent(t, sup, "LEGION-212", true, false), startHeldTaskAgent(t, sup, "LEGION-214", false, true)
 	if c := exited.machine.View().Claim; c.State != supervise.StateIdle || c.Locator == nil || c.ProcessEndedAt().IsZero() {
-		t.Fatalf("the premise: %s's implementer is %s at %+v with its process end at %s and the delivery, want it idle, naming its process, with that process's end recorded and its begun task",
+		t.Fatalf("the premise: %s's implementer is %s at %+v with its process end at %s, want it idle, naming its process, with that process's end recorded",
 			exited.issue, c.State, c.Locator, c.ProcessEndedAt())
 	}
 	ends := &taskEnds{}
@@ -147,7 +146,7 @@ func TestProjectReleaseTakesThePodOfATaskAgentWhoseProcessEnded(t *testing.T) {
 	}
 }
 
-// heldTaskAgent is the implementer of an issue pod, idle with a task it began an hour ago, whose activity report
+// heldTaskAgent is the implementer of an issue pod, idle with a task that it began, whose activity report
 // is quiet: it names no subagent and no background job. When waiting, Dispatch holds the wait the agent declared
 // on the task's attempt; between turns, it holds none. When ended, the daemon recorded the end of its process while
 // its claim still names it.
@@ -167,7 +166,6 @@ func startHeldTaskAgent(t *testing.T, sup *supervisor, issue string, waiting, en
 	row := store.SavedTaskLaunch{Claim: token, Session: "ses_" + lower, ProcessGeneration: 1}
 	row.Issue, row.Task, row.Attempt, row.Launch = issue, "build", "attempt-"+lower, 1
 	row.TeamRun, row.BindingID = "team-"+lower, "binding-"+lower
-	_ = time.Now().Add(-time.Hour)
 	c := supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue,
 		Role: claim.RoleImplementer, Generation: row.ProcessGeneration, Session: row.Session, State: supervise.StateIdle,
 		Locator: workingPane(token), ActivityAt: time.Now()}
@@ -212,7 +210,7 @@ func (a *heldTaskAgent) read(ends *taskEnds, reading taskReading) {
 }
 
 // kept fails the test unless the release keeps what it found: the same claim, session, generation and process,
-// unstopped; the same begun task, its launch still bound to that process; the same Sandbox, listed waiting and
+// unstopped; its task's launch still bound to that process; the same Sandbox, listed waiting and
 // neither suspended nor deleted; and the quiet report read while it waits.
 func (a *heldTaskAgent) kept(t *testing.T, ends *taskEnds, rel *heldRelease) {
 	t.Helper()

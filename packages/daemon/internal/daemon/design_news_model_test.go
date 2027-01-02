@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -611,7 +612,7 @@ func (m *newsModel) quiesce() {
 func (m *newsModel) atRest() bool {
 	m.t.Helper()
 	waits := slices.ContainsFunc(m.r.observe(), func(row pathRow) bool {
-		return row.kind == record.OutboxKindDesignChanges || row.kind == record.OutboxKindAgentMessage || reviewerStarts(row) || architectStarts(row)
+		return row.kind == record.OutboxKindDesignChanges || row.kind == record.OutboxKindAgentMessage || reviewerStarts(row) || rootArchitectStarts(row)
 	})
 	readers := []*newsModelRecord{m.stepRecord()}
 	if m.architect.machine != nil {

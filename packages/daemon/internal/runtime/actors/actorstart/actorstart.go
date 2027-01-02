@@ -158,7 +158,7 @@ func (in Input) frame() (shimwire.LauncherStart, error) {
 	if err != nil {
 		return shimwire.LauncherStart{}, err
 	}
-	prompt, arms, err := runtime.ComposeLaunchPrompt(&spec)
+	prompt, err := runtime.ComposeLaunchPrompt(&spec)
 	if err != nil {
 		return shimwire.LauncherStart{}, err
 	}
@@ -189,11 +189,6 @@ func (in Input) frame() (shimwire.LauncherStart, error) {
 	if task := spec.TaskWorktree; task != nil {
 		s.env = append(s.env, workspace.TaskDefaultBranchVariable+"="+spec.DefaultBranch,
 			workspace.TaskWorktreeNameVariable+"="+task.Name, workspace.TaskWorktreeHeadVariable+"="+task.Revision)
-	}
-	if arms != "" {
-		name := runtime.SystemPromptFile + runtime.SystemPromptArmsSuffix
-		s.files[name] = arms
-		s.env = append(s.env, runtime.SystemPromptArmsVariable+"="+s.dir+"/"+name)
 	}
 	frame.Files = s.files
 	frame.Argv = rolestart.StartArgv(s.stateHome, spec.Generation, rolestart.ClaudeConfigDir(slot), in.Setup,
@@ -251,8 +246,7 @@ func (in Input) checked() (runtime.SpawnSpec, error) {
 	if _, ok := spec.Claim.Slot(); !ok {
 		return spec, fmt.Errorf("its claim %s names no slot", spec.Claim)
 	}
-	for _, name := range []string{bootTokenKey, runtime.SystemPromptFile,
-		runtime.SystemPromptFile + runtime.SystemPromptArmsSuffix} {
+	for _, name := range []string{bootTokenKey, runtime.SystemPromptFile} {
 		if _, taken := spec.Secrets[name]; taken {
 			return spec, fmt.Errorf("its secret %s is a file the start writes itself", name)
 		}

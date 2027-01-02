@@ -24,8 +24,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The start of an architect's next step waits while the agent holds a task that it has not taken. These tests hold what
-// becomes of that start when something ends the agent's session meanwhile: the agent is given the step once.
+// These tests hold what becomes of the start of an architect's next step when something ends the agent's session before
+// the start ran: the agent hears the step once.
 
 // The asks whose answers raise the architect's steps here. A step's task names its ask.
 const (
@@ -34,28 +34,31 @@ const (
 	laterStepAsk = "ask-part-4"
 )
 
-type waitingStepRig struct {
-	*newsRuleRig
-	typed []string
-}
+type waitingStepRig struct{ *newsRuleRig }
 
-// newWaitingStepRig starts a typed architect, gives it the task of step 2, which it does not take, and queues the start
-// of step 3, which waits for that.
 func newWaitingStepRig(t *testing.T) *waitingStepRig {
 	t.Helper()
 	r := &waitingStepRig{newsRuleRig: newNewsRuleRig(t)}
 	r.step(heldStepAsk)
-	r.runs(record.OutboxKindSupervise)
-	if held := r.machine.Claim(); held.GivenEntryOf(claim.RoleArchitect) != 2 {
-		t.Fatalf("UNKNOWN: the architect holds at given entry %d, want the untaken task of entry 2", held.GivenEntryOf(claim.RoleArchitect))
-	}
-	r.step(nextStepAsk)
-	r.runs(record.OutboxKindSupervise)
-	if waits := r.waitingSteps(); waits != 1 || r.machine.Claim().GivenEntryOf(claim.RoleArchitect) != 2 {
-		t.Fatalf("UNKNOWN: %d starts of step 3 wait, and the architect is given entry %d; want one start, and entry 2", waits,
+	r.runs(record.OutboxKindSupervise, record.OutboxKindAgentMessage)
+	if heard := r.heardOf(heldStepAsk); heard != 1 || r.machine.Claim().GivenEntryOf(claim.RoleArchitect) != 2 {
+		t.Fatalf("UNKNOWN: the architect heard step 2 %d times and is given entry %d, want once and entry 2", heard,
 			r.machine.Claim().GivenEntryOf(claim.RoleArchitect))
 	}
+	r.step(nextStepAsk)
+	if waits := r.waitingSteps(); waits != 1 {
+		t.Fatalf("UNKNOWN: %d starts of step 3 wait, want one", waits)
+	}
 	return r
+}
+
+func (r *waitingStepRig) heardOf(words string) (times int) {
+	for _, sent := range r.sent {
+		if strings.Contains(sent.Text, words) {
+			times++
+		}
+	}
+	return times
 }
 
 // step raises the next step of the root, as a person's answer to its ask does. Its start is queued unless a stop holds,
@@ -156,23 +159,17 @@ func (r *waitingStepRig) works() {
 				intake.ClaimReady{Issue: pathRoot, Role: claim.RoleArchitect, Launch: launch}, r.engine, r.admission)
 			testwait.Returns(r.t, "the machine's decisions in flight to end", r.machine.Wait)
 		}
-		_ = r.machine.Claim()
+
 		r.runs(record.OutboxKindSupervise, record.OutboxKindDesignChanges, record.OutboxKindAgentMessage)
 	}
 }
 
 func (r *waitingStepRig) wantsStepOnce(after string) {
 	r.t.Helper()
-	given := 0
-	for _, task := range r.typed {
-		if strings.Contains(task, nextStepAsk) {
-			given++
-		}
-	}
-	held := r.machine.Claim()
-	if given != 1 || held.GivenEntryOf(claim.RoleArchitect) != 3 || r.waitingSteps() != 0 {
-		r.t.Fatalf("after %s the architect is %s, was typed the task of step 3 %d times, is given entry %d, and %d starts wait; want the task once, entry 3 and no start",
-			after, held.State, given, held.GivenEntryOf(claim.RoleArchitect), r.waitingSteps())
+	heard, held := r.heardOf(nextStepAsk), r.machine.Claim()
+	if heard != 1 || held.GivenEntryOf(claim.RoleArchitect) != 3 || r.waitingSteps() != 0 {
+		r.t.Fatalf("after %s the architect is %s, heard step 3 %d times, is given entry %d, and %d starts wait; want the task once, entry 3 and no start",
+			after, held.State, heard, held.GivenEntryOf(claim.RoleArchitect), r.waitingSteps())
 	}
 }
 
@@ -271,7 +268,7 @@ func TestAnArchitectsNextStepThatWaitsOutlivesTheEndOfItsSession(t *testing.T) {
 			}
 		},
 		"a failure, and a retry": func(r *waitingStepRig) {
-			r.anErrorThatCannotClearFailsIt()
+			r.aSessionConflictFailsIt()
 			r.asks(retry(r))
 		},
 		"the daemon's own end of the session": func(r *waitingStepRig) {
@@ -343,17 +340,8 @@ func TestAStepThatAStopCancelledIsNotBroughtBackOnceTheRootLeftIt(t *testing.T) 
 	}
 	r.asks(supervise.RequestAskedRetry{Claim: r.token, By: supervise.AskedByOperator})
 	r.works()
-	var old, now int
-	for _, task := range r.typed {
-		if strings.Contains(task, nextStepAsk) {
-			old++
-		}
-		if strings.Contains(task, laterStepAsk) {
-			now++
-		}
-	}
-	if old != 0 || now != 1 {
-		t.Fatalf("the architect was typed the step that its root left %d times and the step of now %d times, want the step of now once", old, now)
+	if old, now := r.heardOf(nextStepAsk), r.heardOf(laterStepAsk); old != 0 || now != 1 {
+		t.Fatalf("the architect heard the step that its root left %d times and the step of now %d times, want the step of now once", old, now)
 	}
 }
 
@@ -379,15 +367,15 @@ func TestAStepThatEndsUnderItsStopAsItsRootMovesOnIsGivenInOrder(t *testing.T) {
 			})
 			r.works()
 			var order []string
-			for _, task := range r.typed {
+			for _, sent := range r.sent {
 				for _, ask := range []string{nextStepAsk, laterStepAsk} {
-					if strings.Contains(task, ask) {
+					if strings.Contains(sent.Text, ask) {
 						order = append(order, ask)
 					}
 				}
 			}
 			if want := []string{nextStepAsk, laterStepAsk}; !slices.Equal(order, want) {
-				t.Fatalf("the architect was typed the steps %q, want %q: each once, and the older one first", order, want)
+				t.Fatalf("the architect heard the steps %q, want %q: each once, and the older one first", order, want)
 			}
 			if held := r.machine.Claim(); held.GivenEntryOf(claim.RoleArchitect) != 4 || r.waitingSteps() != 0 {
 				t.Fatalf("the architect is given entry %d, and %d starts wait; want entry 4 and no start", held.GivenEntryOf(claim.RoleArchitect), r.waitingSteps())
@@ -455,10 +443,8 @@ func TestARetryGivesNoStepToARootThatDispatchStopped(t *testing.T) {
 				if held.Locator != nil || held.State != supervise.StateQueued {
 					t.Errorf("the architect of a root that Dispatch stopped is %s with session %v, want no agent", held.State, held.Locator)
 				}
-				for _, task := range r.typed {
-					if strings.Contains(task, nextStepAsk) {
-						t.Errorf("the architect of a root that Dispatch stopped was typed %.200q, want no step", task)
-					}
+				if heard := r.heardOf(nextStepAsk); heard != 0 {
+					t.Errorf("the architect of a root that Dispatch stopped heard step 3 %d times, want no step", heard)
 				}
 				if waits := r.waitingSteps(); waits != 0 {
 					t.Errorf("%d starts of step 3 wait for a root that Dispatch stopped, want none", waits)

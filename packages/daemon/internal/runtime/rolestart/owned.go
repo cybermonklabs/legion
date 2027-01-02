@@ -53,7 +53,6 @@ var runtimeOwned = func() map[string]bool {
 		launcher.TestPGVariable:          true,
 		launcher.ProbeAddressVariable:    true,
 		runtime.SessionExclusiveVariable: true,
-		runtime.SystemPromptArmsVariable: true,
 	}
 	for _, name := range []string{
 		"GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM",

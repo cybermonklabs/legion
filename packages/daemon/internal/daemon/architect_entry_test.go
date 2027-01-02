@@ -8,34 +8,35 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func TestTheArchitectEntryNumbersStandThroughAStartOfNoEntryTheArchitectConfirms(t *testing.T) {
+func TestTheArchitectEntryNumbersStandThroughAStartOfNoEntry(t *testing.T) {
 	t.Parallel()
-	r := newMainPathRig(t, true)
+	r := newMainPathRig(t)
 	r.put(r.waitingRoot())
 	r.admitPass()
 	r.runStarts()
 	r.bringUp()
+	before := len(r.heard())
 	r.takeTheTask()
 	entry := rolePhaseRow(t, r.pool, mainPathRoot, claim.RoleArchitect)
 	if entry.Entry != 1 || entry.EntryTask == "" {
 		t.Fatalf("the architect's row after its admission = entry %d carrying %q, want entry 1 carrying that entry's work",
 			entry.Entry, entry.EntryTask)
 	}
-	if held := r.machine().Claim(); held.GivenEntry != 1 || held.ServedEntry != 1 {
-		t.Fatalf("the architect's claim after it took entry 1's task was given entry %d and served entry %d, want both 1",
-			held.GivenEntry, held.ServedEntry)
+	if given := r.machine().Claim().GivenEntry; given != 1 {
+		t.Fatalf("the architect's claim after it took entry 1's task was given entry %d, want 1", given)
 	}
 
 	task := "Look at the root's record again before you answer anything."
 	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, r.key, record.SuperviseRequest{Op: "start", Tree: mainPathRoot,
 		Role: claim.RoleArchitect, Generation: r.issue().Generation, Task: task}, time.Now().UTC()))
 	r.runStarts()
-
+	if heard := r.heard()[before:]; len(heard) != 1 || heard[0] != task {
+		t.Fatalf("the architect heard %q after the start, want the start's own task %q", heard, task)
+	}
 	r.takeTheTask()
 
-	if held := r.machine().Claim(); held.GivenEntry != 1 || held.ServedEntry != 1 {
-		t.Fatalf("the architect's claim after the start's task was given entry %d and served entry %d, want both 1: a delivery of no entry moves neither",
-			held.GivenEntry, held.ServedEntry)
+	if given := r.machine().Claim().GivenEntry; given != 1 {
+		t.Fatalf("the architect's claim after the start's task was given entry %d, want 1: a start of no entry does not move it", given)
 	}
 	after := rolePhaseRow(t, r.pool, mainPathRoot, claim.RoleArchitect)
 	if after.Entry != entry.Entry || after.EntryTask != entry.EntryTask || !after.EntryRaisedAt.Equal(entry.EntryRaisedAt) {

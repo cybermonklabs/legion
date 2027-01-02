@@ -7,7 +7,6 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -264,7 +263,7 @@ func TestTheMergerStartKeepsTheFirstQueueAcrossARestartAndAPause(t *testing.T) {
 		older := r.start(pods.WakeChecks)
 		merger := r.mergerAfterSignOff()
 		r.wantWaitingInThePacing(merger)
-		claims := r.bootOwing(owedWork{older.Token, wakeOrigin.Add(-time.Hour)})
+		claims := r.boots()
 		read := map[claim.Token]supervise.Claim{}
 		for _, c := range claims {
 			read[c.Token] = c

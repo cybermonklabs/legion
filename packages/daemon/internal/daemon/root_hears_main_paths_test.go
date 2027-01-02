@@ -67,7 +67,7 @@ func newMainPathRig(t *testing.T) *mainPathRig {
 		t: t, ctx: ctx, key: mainPathRoot, pool: pool, records: records, engine: engine, admission: admission,
 		trees: trees, sup: sup, token: token, seq: 10,
 		runner: &outbox{
-			log: quietLogger(), pool: pool, dispatchProject: mainPathProject, records: records, supervisor: sup,
+			log: quietLogger(), pool: pool, dispatchProject: mainPathProject, records: records, supervisor: sup, engine: engine,
 			notices: &outboxPublisher{}, handlers: []intake.Handler{engine, admission},
 			tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
 			acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {

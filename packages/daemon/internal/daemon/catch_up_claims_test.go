@@ -12,10 +12,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // A told catch-up of the same root keeps its row, so no later one takes what it claims: the told case
@@ -607,7 +609,11 @@ func TestASettledCatchUpTakesWhatItToldFromAStartThatHoldsIt(t *testing.T) {
 			t.Run(name+" holds it, then the catch-up is settled and ended by "+end, func(t *testing.T) {
 				t.Parallel()
 				c := childsCatchUp(t, child)
+				var held record.DeliveryHold
 				c.sendsUnfinished(notify.Published{}, nil, func() { held = holds(c) })
+				if left := c.heldBy(held); left != 0 {
+					t.Errorf("the start still holds %d decisions once the root's catch-up told them, want none", left)
+				}
 				c.leaseEnds()
 				unread(c)
 				if owed := keptDecisions(t, c.pool, c.runner.records, "INFRA-12"); len(owed) != 1 || owed[0].Ref != c.answer.Ref || owed[0].HeldBy.Claim != "" {
@@ -716,7 +722,7 @@ func (c *publishedCatchUp) losesItsGates() {
 
 // A third transaction holds the approval until both others wait, so the end of the message always reaches
 // it first. If either then needs a decision that the other has locked, PostgreSQL ends one of them.
-func TestTheEndOfAnUnreadCatchUpAndTheConfirmationOfAStartDoNotEndEachOther(t *testing.T) {
+func TestTheEndOfAnUnreadCatchUpAndAStartThatRetiresAnEarlierReleasesMessageDoNotEndEachOther(t *testing.T) {
 	t.Parallel()
 	const child = "INFRA-13"
 	kept := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
@@ -763,26 +769,27 @@ func TestTheEndOfAnUnreadCatchUpAndTheConfirmationOfAStartDoNotEndEachOther(t *t
 					return c.runner.records.KeepReadmittedApproval(ctx, tx, "INFRA-12", record.KeptApproval{
 						Step: record.DesignStepSpec, Artifact: "artifact-spec", Approved: 7, Latest: 8})
 				})
-				_ = c.startHolds()
+				start := c.startHolds()
 				if left {
 					c.leaves(child)
 				}
-				_ = outboxTreeStore(t, c.pool)
+				claims := outboxTreeStore(t, c.pool)
 				var result func() error
-				ended, confirmed := make(chan error, 1), make(chan error, 1)
-				c.write("hold the approval until the end of the message and the confirmation wait", func(ctx context.Context, tx pgx.Tx) error {
+				ended, retired := make(chan error, 1), make(chan error, 1)
+				c.write("hold the approval until the end of the message and the start wait", func(ctx context.Context, tx pgx.Tx) error {
 					if _, err := tx.Exec(ctx, "select 1 from readmitted_approvals where issue = 'INFRA-12' for update"); err != nil {
 						return err
 					}
 					result = end(c, ended)
 					c.awaitBlocked(ctx, "the end of the message waiting", 1, ended)
 					go func() {
+						retired <- claims.RetireLeftDelivery(context.WithoutCancel(c.t.Context()), supervise.Claim{Token: claim.Token(start.Claim), Tree: "INFRA-12"})
 					}()
-					c.awaitBlocked(ctx, "the end of the message and the confirmation both waiting", 2, ended, confirmed)
+					c.awaitBlocked(ctx, "the end of the message and the start both waiting", 2, ended, retired)
 					return nil
 				})
-				if err := <-confirmed; err != nil {
-					t.Errorf("confirm the task of the start: %v", err)
+				if err := <-retired; err != nil {
+					t.Errorf("retire what the earlier release left on the claim: %v", err)
 				}
 				if err := result(); err != nil {
 					t.Errorf("end the message: %v", err)
@@ -794,15 +801,13 @@ func TestTheEndOfAnUnreadCatchUpAndTheConfirmationOfAStartDoNotEndEachOther(t *t
 					}
 				}
 				slices.Sort(owed)
-				want := []string{own.Ref, c.answer.Ref}
-				if left {
-					want = append(want, held.Ref)
-				}
+				want := []string{own.Ref, c.answer.Ref, held.Ref, rootsOwn.Ref}
+				slices.Sort(want)
 				if !slices.Equal(owed, want) {
-					t.Errorf("the two roots owe %q, want %q: what nobody read, and what the start held of a tree that is not its own", owed, want)
+					t.Errorf("the two roots owe %q, want %q: what nobody read, and what the retired message held", owed, want)
 				}
-				if approval, kept := readKeptApproval(t, c.pool, "INFRA-12"); kept {
-					t.Errorf("the root is owed the approval %+v, want none: the start told it", approval)
+				if approval, kept := readKeptApproval(t, c.pool, "INFRA-12"); !kept || approval.heldByClaim != "" || approval.approved != 7 {
+					t.Errorf("the root is owed the approval %+v (kept: %t), want version 7 held by no start: the retired message did not tell it", approval, kept)
 				}
 			})
 		}
@@ -917,7 +922,16 @@ func (c *publishedCatchUp) holds(when, tree string, decisions int, claimed int64
 				when, decision.Ref, decision.ClaimedBy, decision.HeldBy, claimed, held)
 		}
 	}
-	if held.Claim == "" {
-		return
+	if left := c.heldBy(held); held.Claim != "" && left != decisions {
+		c.t.Fatalf("%s the start holds %d decisions, want %d", when, left, decisions)
 	}
+}
+
+func (c *publishedCatchUp) heldBy(held record.DeliveryHold) (decisions int) {
+	c.t.Helper()
+	if err := c.pool.QueryRow(c.t.Context(), "select count(*) from parked_decisions where held_by_claim = $1 and held_by_delivery = $2",
+		held.Claim, held.Delivery).Scan(&decisions); err != nil {
+		c.t.Fatalf("read what the start of %s holds: %v", held.Claim, err)
+	}
+	return decisions
 }
