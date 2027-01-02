@@ -22,10 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func acceptedOf(t *testing.T, database *store.Store, post string) string {
@@ -296,9 +296,13 @@ func TestADirectPostCarriesUrgencyInItsAttemptAndFrame(t *testing.T) {
 		if core.DerefForTest(stored) != urgency {
 			t.Errorf("urgency %q: the attempt stores %v", urgency, stored)
 		}
+		var carried []string
 		sends := rig.Listened.SendsOf(text)
-		if len(sends) != 1 || sends[0].Urgency != urgency {
-			t.Fatalf("urgency %q: the sends were %+v, want one carrying it", urgency, sends)
+		for _, call := range sends {
+			carried = append(carried, call.Send.Urgency)
+		}
+		if !slices.Equal(carried, []string{urgency}) {
+			t.Fatalf("urgency %q: the sends carried %q, want one carrying it", urgency, carried)
 		}
 		var frame struct {
 			Event struct {
@@ -307,8 +311,8 @@ func TestADirectPostCarriesUrgencyInItsAttemptAndFrame(t *testing.T) {
 				} `json:"payload"`
 			} `json:"event"`
 		}
-		if err := json.Unmarshal([]byte(sends[0].Payload), &frame); err != nil {
-			t.Fatalf("decode the frame %s: %v", sends[0].Payload, err)
+		if err := json.Unmarshal([]byte(sends[0].Send.Payload), &frame); err != nil {
+			t.Fatalf("decode the frame %s: %v", sends[0].Send.Payload, err)
 		}
 		if deliveries := frame.Event.Payload.Deliveries; len(deliveries) != 1 || core.DerefForTest(deliveries[0].Urgency) != urgency {
 			t.Errorf("urgency %q: the frame's attempts are %+v", urgency, deliveries)
@@ -317,14 +321,14 @@ func TestADirectPostCarriesUrgencyInItsAttemptAndFrame(t *testing.T) {
 }
 
 // TestASwitchToAStoppedSessionFailsAndIsNotQueued: a person's model switch in a direct post asks
-// the listener for a session that is running now, as a direct message's does: to a stopped
-// session the attempt fails with the listener's own reason, and nothing is stored for it, and to a
-// running one it is sent asking for a running session. A relay that judged no switch would queue
-// the switch for the stopped session.
+// Envoy for a session that is running now, as a direct message's does: to a stopped session the
+// attempt fails because the session is stopped, and nothing is stored for it, and to a running one
+// it is sent asking for a running session. A relay that judged no switch would queue the switch for
+// the stopped session.
 func TestASwitchToAStoppedSessionFailsAndIsNotQueued(t *testing.T) {
 	t.Parallel()
 	listener := apitest.StoppedAndLive(t)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.Url)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	stopped := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/agents/s1/comments", map[string]any{"body": "/model claude-opus", "delivery": "steer"}, "alice")
 	if stopped.Code != http.StatusCreated {
 		t.Fatalf("the switch: status=%d body=%s", stopped.Code, stopped.Body.String())
@@ -334,8 +338,8 @@ func TestASwitchToAStoppedSessionFailsAndIsNotQueued(t *testing.T) {
 	if len(attempts) != 1 || attempts[0].State != model.DeliveryStateFailed || core.DerefForTest(attempts[0].Error) != "the session is stopped" {
 		t.Errorf("the switch's attempts = %+v, want one failed: the session is stopped", attempts)
 	}
-	if sends := listener.SentTo("s1"); len(sends) != 0 {
-		t.Errorf("the listener stored %d sends of the switch for the stopped session, want none", len(sends))
+	if sends := listener.SendsTo("s1"); len(sends) != 0 {
+		t.Errorf("the stream stored %d sends of the switch for the stopped session, want none", len(sends))
 	}
 	live := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/agents/s2/comments", map[string]any{"body": "/model claude-opus", "delivery": "steer"}, "alice")
 	if live.Code != http.StatusCreated {
@@ -345,7 +349,7 @@ func TestASwitchToAStoppedSessionFailsAndIsNotQueued(t *testing.T) {
 	if len(running) != 1 || running[0].State != model.DeliveryStateSent {
 		t.Errorf("the running session's attempts = %+v, want one sent", running)
 	}
-	if sends := listener.SentTo("s2"); len(sends) != 1 || sends[0]["connected_only"] != true {
+	if sends := listener.SendsTo("s2"); len(sends) != 1 || !sends[0].ConnectedOnly {
 		t.Errorf("the switch's send = %+v, want one asking for a running session", sends)
 	}
 }
@@ -353,7 +357,7 @@ func TestASwitchToAStoppedSessionFailsAndIsNotQueued(t *testing.T) {
 // TestTheSessionOfADirectPostAnswersItsFailedFirstAttempt: `dispatch message --in-reply-to`, which
 // answers attempt 1 of a post, stores the answer of the session the post is for also where attempt 1
 // failed before it reached a session and a Retry delivered the post; another session is 403. One row
-// for each way such an attempt ends: a session that must be running and that the listener does not
+// for each way such an attempt ends: a session that must be running and that Envoy does not
 // know, the end of the first day, a later attempt delivered in its place, and rows that the relay
 // cannot read.
 //
@@ -451,17 +455,17 @@ func TestTheSessionOfADirectPostAnswersItsFailedFirstAttempt(t *testing.T) {
 // the attempt's connected_only publishes the kept copy.
 func TestAConnectedOnlyDirectPostToAKeptRoleIsNotKept(t *testing.T) {
 	t.Parallel()
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/"):
-			w.WriteHeader(http.StatusNotFound)
-			_ = json.NewEncoder(w).Encode(map[string]any{"error": "no holder for role " + strings.TrimPrefix(r.URL.Path, "/v1/roles/"), "reason": "unclaimed"})
-		default:
-			t.Errorf("unexpected request %s %s: a connected-only attempt keeps nothing for a role", r.Method, r.URL.Path)
-			w.WriteHeader(http.StatusInternalServerError)
+	listener := envoytest.New(t)
+	listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if call.Ask != envoytest.AskRole {
+			t.Errorf("Envoy was asked %s: a connected-only attempt keeps nothing for a role", call)
 		}
-	}))
-	testcleanup.Add(t, listener.Close)
+		return nil
+	})
+	listener.AnswerPublish(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request %s %s: a connected-only attempt keeps nothing for a role", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusInternalServerError)
+	})
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A kept reviewer", "before")
 	role := legionclaim.RoleToken("test", issue.Key, "reviewer")
@@ -529,8 +533,8 @@ func TestACommandPostRecordsItsOutcome(t *testing.T) {
 	}
 }
 
-// TestADirectPostToAnUnknownSessionIsQueuedAndReachesItOnRegister: a direct post to a session no
-// store of the listener's holds is queued by Dispatch itself on the session's own subject, under
+// TestADirectPostToAnUnknownSessionIsQueuedAndReachesItOnRegister: a direct post to a session that
+// Envoy knows nothing of is queued by Dispatch itself on the session's own subject, under
 // the attempt's send key and with its frame, so the session reads it when it registers again, and
 // the attempt reads queued; a mention of that session in an issue comment keeps failing. A comment
 // relay that did not queue fails the first, and one that queued every comment the second.
@@ -570,7 +574,7 @@ func TestADirectPostToAnUnknownSessionIsQueuedAndReachesItOnRegister(t *testing.
 
 // TestTheFirstRetryOfAnAnswerOnAnIssueWaitsForAnUnknownSession: an answer on an issue is stored with
 // no attempt, so its first Retry at the message route opens attempt 1. The answered session is one
-// the listener does not know, and the attempt is queued on that session's own subject, as a message
+// Envoy does not know, and the attempt is queued on that session's own subject, as a message
 // is. Rows: an answer this release stored, and one an older build wrote. A mention that an edit
 // added to the answer keeps failing, at its first attempt and at its own Retry. A first Retry that
 // takes the queueing from the answer's earlier attempts alone fails each row, and one that queues
@@ -795,13 +799,13 @@ func TestEveryRetryOpensAnAttemptUnderAKeyOfItsOwn(t *testing.T) {
 						}
 					}
 					var keys []string
-					for _, send := range rig.Listened.Since(mark) {
-						if send.Path == "/v1/messages/send" && send.Message == text {
-							keys = append(keys, send.IdempotencyKey)
+					for _, call := range rig.Listened.Since(mark) {
+						if call.Sends() && call.Send.Text == text {
+							keys = append(keys, call.Send.Key)
 						}
 					}
 					if !slices.Equal(keys, want) {
-						t.Errorf("the listener took sends under %q, want the two Retries' alone, %q", keys, want)
+						t.Errorf("Envoy took sends under %q, want the two Retries' alone, %q", keys, want)
 					}
 				})
 			}

@@ -693,7 +693,7 @@ func TestALimitedMemberReadsNoDirectPostOfAProjectTheyDoNotSee(t *testing.T) {
 	t.Parallel()
 	const bob, question, her, last = "bob@example.com", "Is the quay dry?", "Her agent asks about the crane.", "The last word on the quay."
 	hidden := []string{"The basin is closed.", "The basin is why."}
-	listener, _ := apitest.NewMentionListener(t)
+	listener := apitest.NewMentionListener(t)
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastAnyRun})
 	quay := apitest.CreateInteractionIssue(t, handler, "TEST", "Rebuild the quay", "before")
 	apitest.CreateInteractionIssue(t, handler, "OTHER", "Dredge the basin", "before")
@@ -885,10 +885,10 @@ func TestALimitedMemberSetsOnlyAnAgentThatTheirWordsReach(t *testing.T) {
 	for _, way := range waysALimitedMemberWrites(guest, project) {
 		t.Run(way.name, func(t *testing.T) {
 			t.Parallel()
-			envoy, _ := apitest.NewMentionListener(t)
+			listener := apitest.NewMentionListener(t)
 			published := &apitest.RecordingOutboxPublisher{}
 			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-				EnvoyURL: envoy.URL, EnvoyTimeout: apitest.PastAnyRun, OutboxPublisher: published, Relay: true,
+				EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastAnyRun, OutboxPublisher: published, Relay: true,
 			})
 			alice := func(method, path string, body map[string]any) *httptest.ResponseRecorder {
 				return apitest.DispatchRequest(t, rig.Handler, method, path, body, "alice")

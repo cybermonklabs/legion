@@ -130,6 +130,11 @@ func (l *MentionListener) HoldSends(sessions ...string) (release func()) {
 	return l.close(l.held, sessions...)
 }
 
+// Stall holds the next message for session before Envoy takes it, which has arrived once reached closes.
+func (l *MentionListener) Stall(session string) (reached <-chan struct{}, release func()) {
+	return l.stall(l.stalls, session)
+}
+
 // HoldAnswer holds the receipt of the next message for session, which has landed once landed closes.
 func (l *MentionListener) HoldAnswer(session string) (landed <-chan struct{}, release func()) {
 	return l.stall(l.answers, session)

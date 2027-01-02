@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -742,38 +741,29 @@ func TestTheRelaySkipsABroadcastCopyARetryDeliveredMeanwhile(t *testing.T) {
 		sync.Mutex
 		seenCreate bool
 		holding    bool
-		sends      []string
 	}
 	listenerState.holding = true
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-			listenerState.Lock()
-			first := !listenerState.seenCreate
-			listenerState.seenCreate = true
-			hold := listenerState.holding && !first
-			listenerState.Unlock()
-			if hold {
-				parked <- struct{}{}
-				<-release
-			}
-			apitest.WriteSessionRecord(t, w, apitest.BroadcastSessions, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var request struct {
-				IdempotencyKey string `json:"idempotency_key"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Errorf("decode send: %v", err)
-			}
-			listenerState.Lock()
-			listenerState.sends = append(listenerState.sends, request.IdempotencyKey)
-			listenerState.Unlock()
-			_, _ = w.Write([]byte(`{"event_id":"envelope","recipient":"planner"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
+	listener := envoytest.New(t, apitest.BroadcastSessions...)
+	listener.Before(func(ctx context.Context, call envoytest.Call) error {
+		if !call.LooksUp("") {
+			return nil
 		}
-	}))
-	testcleanup.Add(t, listener.Close)
+		listenerState.Lock()
+		first := !listenerState.seenCreate
+		listenerState.seenCreate = true
+		hold := listenerState.holding && !first
+		listenerState.Unlock()
+		if !hold {
+			return nil
+		}
+		parked <- struct{}{}
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastTheRun, Clock: clock.Real(), Relay: true,
 	})
@@ -814,11 +804,9 @@ func TestTheRelaySkipsABroadcastCopyARetryDeliveredMeanwhile(t *testing.T) {
 			return pending, pending == 0
 		})
 
-	listenerState.Lock()
-	sends := append([]string(nil), listenerState.sends...)
-	listenerState.Unlock()
-	if want := model.CommentMentionIdempotencyKey(message, "session:planner", "btw", 2); len(sends) != 1 || sends[0] != want {
-		t.Fatalf("listener sends = %#v, want only the person's Retry (%s)", sends, want)
+	sends := listener.Sends()
+	if want := model.CommentMentionIdempotencyKey(message, "session:planner", "btw", 2); len(sends) != 1 || sends[0].Key != want {
+		t.Fatalf("sends = %#v, want only the person's Retry (%s)", sends, want)
 	}
 	var attempts int
 	if err := database.Pool.QueryRow(context.Background(),

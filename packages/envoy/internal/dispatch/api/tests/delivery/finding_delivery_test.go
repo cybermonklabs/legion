@@ -4,6 +4,7 @@ package delivery_test
 
 import (
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -18,10 +19,11 @@ import (
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // TestARetryOfAFindingThatArrivedIsSentUnderAKeyOfItsOwn: a finding reached its fixer, and a person
-// sends it again in its mode and in another. Each Retry goes out, under its own key, so the listener
+// sends it again in its mode and in another. Each Retry goes out, under its own key, so Envoy
 // drops neither as a repeat of the first send. Once the fix is finished, a Retry is refused.
 func TestARetryOfAFindingThatArrivedIsSentUnderAKeyOfItsOwn(t *testing.T) {
 	t.Parallel()
@@ -29,8 +31,7 @@ func TestARetryOfAFindingThatArrivedIsSentUnderAKeyOfItsOwn(t *testing.T) {
 	listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
 		apitest.TourRecipient: {Title: "fixer", Capabilities: []string{"steer", "aside", "btw"}, Answer: apitest.ReadAsBeforeOncePerKey},
 	}, nil)
-	listened := apitest.NewListenerLog(t, listener.Url)
-	api.ServerDepsForTest(f.Served).Envoy = dispatchenvoy.New(listened.Url, dispatchenvoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listened.Url)))
+	api.ServerDepsForTest(f.Served).Envoy = listener.Direct(dispatchenvoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL)))
 	testserver.RelaySeededIntents(t, f.Served, f.Database, f.Intent.PostID)
 	want := []string{f.Intent.DedupeID}
 	retry := func(mode string, number int) model.CommentDelivery {
@@ -60,13 +61,11 @@ func TestARetryOfAFindingThatArrivedIsSentUnderAKeyOfItsOwn(t *testing.T) {
 		t.Errorf("the Retry after the fix = %+v, want it refused as stale", attempt)
 	}
 	var keys []string
-	for _, send := range listened.Since(0) {
-		if send.Path == "/v1/messages/send" {
-			keys = append(keys, send.IdempotencyKey)
-		}
+	for _, call := range listener.Each(envoytest.AskResolve) {
+		keys = append(keys, call.Send.Key)
 	}
 	if !slices.Equal(keys, want) {
-		t.Errorf("the listener took sends under %q, want %q", keys, want)
+		t.Errorf("Envoy took sends under %q, want %q", keys, want)
 	}
 }
 

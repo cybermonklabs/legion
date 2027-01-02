@@ -223,9 +223,9 @@ func ageAttempts(t *testing.T, database *store.Store, commentIDs ...string) {
 // the relay settles it failed as superseded with its claim given back, committing its
 // comment.delivery receipt with that settle, and the recipient is handed one copy.
 //
-// The relay's send of the comment before it is stalled at the listener, so the retried comment's
-// intents wait behind it on the recipient's key. The listener client's window is pastTheRun, so
-// that stalled send misses no window however long the row takes, and the server runs on the real
+// Envoy stalls the relay's send of the comment before it, so the retried comment's intents wait
+// behind that send on the recipient's key. The window of a call of Envoy is PastTheRun, so that
+// stalled send misses no window however long the row takes, and the server runs on the real
 // clock: the Retry's own request waits for the relay's outcome of the attempt it opened, a wait
 // a held clock would never end (awaitRelayOutcome, dispatch://INFRA-7343).
 func TestARetryWhileTheFirstAttemptIsQueuedLeavesTheRecipientOneCopy(t *testing.T) {
@@ -239,7 +239,7 @@ func TestARetryWhileTheFirstAttemptIsQueuedLeavesTheRecipientOneCopy(t *testing.
 	defer release()
 
 	apitest.PostMentionOfS1(t, handler, issue.Key, "first")
-	testwait.Receive(t, "the first comment's send to reach the listener, which stalls it", reached)
+	testwait.Receive(t, "the first comment's send to reach Envoy, which stalls it", reached)
 	retried := apitest.PostMentionOfS1(t, handler, issue.Key, "retried")
 	if !claimedPending(t, database, retried, "session:s1") {
 		t.Fatal("the attempt waiting behind the stalled send is not held by the claim its write committed")
@@ -285,6 +285,6 @@ func TestARetryWhileTheFirstAttemptIsQueuedLeavesTheRecipientOneCopy(t *testing.
 		t.Fatal("the overtaken attempt's receipt was not committed with the settle that moved it out of pending")
 	}
 	if sent := listener.Sends(); len(sent) != 2 || sent[0].Text != "first" || sent[1].Text != "retried" {
-		t.Fatalf("sends = %#v, want the first comment's copy, stalled at the listener, and the Retry's one copy of the retried comment", sent)
+		t.Fatalf("sends = %#v, want the first comment's copy, stalled at Envoy, and the Retry's one copy of the retried comment", sent)
 	}
 }

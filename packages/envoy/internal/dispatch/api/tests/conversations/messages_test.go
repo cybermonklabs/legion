@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -1275,65 +1274,31 @@ func TestTargetedMessageAttemptIsPendingAcrossItsSend(t *testing.T) {
 	}
 }
 
-// A send that lands on the listener and then misses the listener client's window is recorded
+// A send that the stream takes, and whose receipt then misses the window of its call, is recorded
 // failed, and a person's Retry of it is a request of its own: it goes under the key of attempt 2,
-// so the listener delivers it although the first send landed, and its row names its envelope. The
-// listener client's window and the take-over's tries run on the server's clock, a fake the test
-// moves through each held call's window (answerWhileCallsAreHeld), so the stand-in's lookups,
+// so the stream takes it although it holds the first send, and its row names its envelope. The
+// window of each call and the take-over's tries run on the server's clock, a fake the test
+// moves through each held call's window (answerWhileHeld), so the stand-in's lookups,
 // which it answers at once, are never cut by a window a loaded machine ran out. The first send's
 // window ends CallWindow past its start on that clock, past the test server's take-over window
-// (testTakeoverWindow), so the take-over makes no second try under the same key and the attempt
+// (apitest.TestTakeoverWindow), so the take-over makes no second try under the same key and the attempt
 // is recorded failed at once (TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce covers the
 // same-key tries).
 func TestARetryOfAMessageThatLandedIsDeliveredAgain(t *testing.T) {
 	t.Parallel()
 	var calls apitest.ListenerCalls
-	var listenerState struct {
-		sync.Mutex
-		keys      []string
-		delivered map[string]struct{}
-		answering bool
-	}
-	listenerState.delivered = map[string]struct{}{}
-	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
+	var answering atomic.Bool
 	clock := clocktest.New(time.Now())
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer calls.Took()()
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			apitest.WriteSessionRecordAt(t, w, sessions, "s1", clock.Now())
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(sessions))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var request struct {
-				TargetSession  string `json:"target_session"`
-				IdempotencyKey string `json:"idempotency_key"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Errorf("decode targeted send: %v", err)
-			}
-			listenerState.Lock()
-			listenerState.keys = append(listenerState.keys, request.IdempotencyKey)
-			missing := !listenerState.answering
-			key := request.IdempotencyKey + "@" + request.TargetSession
-			_, held := listenerState.delivered[key]
-			listenerState.delivered[key] = struct{}{}
-			listenerState.Unlock()
-			if missing {
-				done := calls.Holding()
-				<-r.Context().Done()
-				done()
-			}
-			if held {
-				_, _ = w.Write([]byte(`{"event_id":"target-envelope-2","recipient":"s1","duplicate":true}`))
-				return
-			}
-			_, _ = w.Write([]byte(`{"event_id":"target-envelope","recipient":"s1"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
+	listener := envoytest.New(t, envoytest.Live("s1", "planner", "steer"))
+	listener.Around(calls.Took)
+	listener.Landed(func(ctx context.Context, _ envoytest.Send) error {
+		if answering.Load() {
+			return nil
 		}
-	}))
-	defer listener.Close()
+		defer calls.Holding()()
+		<-ctx.Done()
+		return ctx.Err()
+	})
 	calls.On(clock)
 	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A send that landed then timed out", "before")
@@ -1355,9 +1320,7 @@ func TestARetryOfAMessageThatLandedIsDeliveredAgain(t *testing.T) {
 	if failure := first.Error; failure == nil || !strings.Contains(*failure, "may already have been delivered") {
 		t.Fatalf("receipt-timeout error = %v, want it to say that the message may have been delivered", failure)
 	}
-	listenerState.Lock()
-	listenerState.answering = true
-	listenerState.Unlock()
+	answering.Store(true)
 
 	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/deliveries", map[string]any{
 		"delivery": "steer",
@@ -1370,10 +1333,7 @@ func TestARetryOfAMessageThatLandedIsDeliveredAgain(t *testing.T) {
 		t.Fatalf("retry = %#v, want it sent under an envelope of its own", resumed)
 	}
 
-	listenerState.Lock()
-	keys := append([]string(nil), listenerState.keys...)
-	delivered := len(listenerState.delivered)
-	listenerState.Unlock()
+	keys, delivered := keysTo(listener, "s1")
 	tries, last := keys[:len(keys)-1], keys[len(keys)-1]
 	original := model.CommentMentionIdempotencyKey(message.ID, "session:s1", "steer", 1)
 	if len(tries) == 0 || slices.ContainsFunc(tries, func(key string) bool { return key != original }) ||
@@ -1381,7 +1341,7 @@ func TestARetryOfAMessageThatLandedIsDeliveredAgain(t *testing.T) {
 		t.Fatalf("send keys = %#v, want each try of attempt 1 under %q and the Retry under attempt 2's", keys, original)
 	}
 	if delivered != 2 {
-		t.Fatalf("the listener delivered %d distinct keys %#v, want the message and its Retry", delivered, keys)
+		t.Fatalf("the stream holds %d distinct sends of the keys %#v, want the message and its Retry", delivered, keys)
 	}
 	if got := readMessageAttemptHistory(t, database, message.ID); !reflect.DeepEqual(got, []attemptRow{
 		{Attempt: 1, State: "failed", Duplicate: false},
@@ -1436,38 +1396,8 @@ func TestAMessageRoutesRetryLeavesTheStrandedAttemptUnsent(t *testing.T) {
 		{name: "role:planner, whose attempt names no session", target: "role:planner", unnamed: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			var listenerState struct {
-				sync.Mutex
-				sends []struct{ key, session string }
-			}
-			const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer","btw","aside"]}]`
-			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch {
-				case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-					apitest.WriteSessionRecord(t, w, sessions, "s1")
-				case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-					_, _ = w.Write([]byte(sessions))
-				case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/planner":
-					_, _ = w.Write([]byte(`{"role":"planner","holder":"s1","title":"planner","capabilities":["steer","btw","aside"]}`))
-				case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-					var request struct {
-						TargetSession  string `json:"target_session"`
-						IdempotencyKey string `json:"idempotency_key"`
-					}
-					if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-						t.Errorf("decode targeted send: %v", err)
-					}
-					listenerState.Lock()
-					listenerState.sends = append(listenerState.sends, struct{ key, session string }{
-						request.IdempotencyKey, request.TargetSession,
-					})
-					listenerState.Unlock()
-					_, _ = w.Write([]byte(`{"event_id":"target-envelope","recipient":"s1"}`))
-				default:
-					w.WriteHeader(http.StatusNotFound)
-				}
-			}))
-			defer listener.Close()
+			listener := envoytest.New(t, envoytest.Live("s1", "planner", "steer", "btw", "aside"))
+			listener.Hold("planner", "s1")
 			handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A retry in another mode", "before")
 
@@ -1533,17 +1463,15 @@ func TestAMessageRoutesRetryLeavesTheStrandedAttemptUnsent(t *testing.T) {
 				t.Fatal("the superseded attempt's receipt was not committed with the settle of its intent")
 			}
 
-			listenerState.Lock()
-			sends := append([]struct{ key, session string }(nil), listenerState.sends...)
-			listenerState.Unlock()
+			sends := listener.Sends()
 			if len(sends) != 2 {
 				t.Fatalf("sends = %#v, want the message's and the Retry's", sends)
 			}
-			if sends[0].key != model.CommentMentionIdempotencyKey(message.ID, row.target, "steer", 1) || sends[1].key != model.CommentMentionIdempotencyKey(message.ID, row.target, "steer", 2) {
+			if sends[0].Key != model.CommentMentionIdempotencyKey(message.ID, row.target, "steer", 1) || sends[1].Key != model.CommentMentionIdempotencyKey(message.ID, row.target, "steer", 2) {
 				t.Fatalf("send keys = %#v, want one key per attempt", sends)
 			}
-			if sends[1].session != "s1" {
-				t.Fatalf("mode-change send went to %q, want s1", sends[1].session)
+			if sends[1].Session != "s1" {
+				t.Fatalf("mode-change send went to %q, want s1", sends[1].Session)
 			}
 		})
 	}

@@ -554,7 +554,7 @@ func TestARelayOfAnAttemptTwoIntentsNameSaysWhetherItMadeASend(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
-			listener, sends := apitest.NewMentionListener(t)
+			listener := apitest.NewMentionListener(t)
 			_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
 			var post string
 			if err := database.Pool.QueryRow(ctx, `
@@ -581,7 +581,7 @@ func TestARelayOfAnAttemptTwoIntentsNameSaysWhetherItMadeASend(t *testing.T) {
 			if err != nil || !outcome.Settled || outcome.State != model.IntentSent {
 				t.Fatalf("the relay answered %+v, %v; want the intent settled sent", outcome, err)
 			}
-			if sent := len(sends.Sent()); sent != row.sends {
+			if sent := len(listener.Sends()); sent != row.sends {
 				t.Errorf("the relay made %d sends, want %d", sent, row.sends)
 			}
 			if outcome.Unsent != (row.sends == 0) {

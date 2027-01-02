@@ -15,7 +15,7 @@ func RequireCarries(t *testing.T, what string, err error, canary string) {
 	}
 }
 
-func RequireConversionLog(t *testing.T, logged, canary, message, code string, operations []string) {
+func RequireConversionLog(t *testing.T, logged, canary, message, code string, operations []string, fields ...string) {
 	t.Helper()
 	if canary != "" && strings.Contains(logged, canary) {
 		t.Errorf("the API's log holds the upstream's text:\n%s", logged)
@@ -27,7 +27,7 @@ func RequireConversionLog(t *testing.T, logged, canary, message, code string, op
 		}
 	}
 	for _, operation := range operations {
-		wants := []string{`operation="` + operation + `"`, " code=" + code + " ", "error_types=", "site="}
+		wants := append([]string{`operation="` + operation + `"`, " code=" + code + " ", "error_types=", "site="}, fields...)
 		if !slices.ContainsFunc(lines, func(line string) bool {
 			return !slices.ContainsFunc(wants, func(want string) bool { return !strings.Contains(line+" ", want) })
 		}) {

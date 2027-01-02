@@ -86,7 +86,7 @@ func TestTheRelaySendsAStrandedAttemptWithTheUrgencyItRecorded(t *testing.T) {
 func TestARetryOfAnUrgentAttemptCarriesNoUrgency(t *testing.T) {
 	t.Parallel()
 	listener := startResumeListener(t)
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.server.URL, Relay: true})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Urgent retries", "before")
 	urgent := func(body string) model.Message {
 		t.Helper()
