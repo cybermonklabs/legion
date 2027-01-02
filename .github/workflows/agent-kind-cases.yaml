@@ -12,7 +12,7 @@ on:
         required: true
         type: string
       cases:
-        description: 'A JSON list of cases, each as CASE or CASE:RUN, for example ["frozen-pod:paused"]'
+        description: 'A JSON list of cases, each CASE, CASE:RUN or CASE:RUN:CONTROL, for example ["frozen-pod:paused"]'
         required: true
         type: string
   workflow_call:
@@ -66,10 +66,9 @@ jobs:
         shell: bash
         run: |
           mkdir -p "$KIND_CASE_EVIDENCE_DIR"
-          name=${CASE%%:*}
-          run=${CASE#"$name"}
-          run=${run#:}
-          scripts/e2e/kind-case.sh --program "$PROGRAM" --case "$name" ${run:+--run "$run"} 2>&1 | tee "$KIND_CASE_EVIDENCE_DIR/run.log"
+          IFS=: read -r name run control <<<"$CASE"
+          scripts/e2e/kind-case.sh --program "$PROGRAM" --case "$name" ${run:+--run "$run"} \
+            ${control:+--patch "scripts/e2e/controls/$control.patch"} 2>&1 | tee "$KIND_CASE_EVIDENCE_DIR/run.log"
           exit "${PIPESTATUS[0]}"
       - name: The name of the evidence
         if: always()
