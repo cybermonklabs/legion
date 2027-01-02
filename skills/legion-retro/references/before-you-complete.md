@@ -15,18 +15,14 @@ Never move the checkout.
      Require success with no diff.
    - Name `<head>` and `<revision>` in the summary.
      Keep the assessment, checks and plan rating on `<head>`. Never transfer a pass to the integration commit.
-3. **Check the shared workspace.** Run the command from before step 1 of `skill://legion-retro` again.
-   If it prints the recorded commit ID, this step passes.
-   Otherwise the merger may have moved `@`, or Legion may have made the workspace again.
-   Then all three commands must succeed and print only what their comments allow:
+3. **Check the shared workspace.** This command must succeed and print nothing:
 
    ```sh
-   # Nothing, or the recorded commit ID: the recorded commit has no unpushed change.
-   jj -R "<copy>" log -r 'present(<recorded change ID>) ~ ::(remote_bookmarks() | present(<revision>))' --no-graph -T 'commit_id ++ "\n"'
-   # Nothing: `@` holds no edit.
-   jj -R "<copy>" diff -r @ --name-only
-   # Nothing: no local commit with an edit is under `@`. Empty commits, such as a clean base merge, hold no edit.
-   jj -R "<copy>" log -r '::@- ~ empty() ~ ::(remote_bookmarks() | present(<revision>))' --no-graph -T 'commit_id ++ "\n"'
+   jj -R "<copy>" log -r '(change_id(<recorded change ID>) | (::@ ~ empty())) ~ ::(remote_bookmarks() | present(<revision>) | present(<recorded commit ID>))' --no-graph -T 'commit_id ++ "\n"'
    ```
+
+   It prints the recorded change if anything changed it, also only its description, and each commit in or under `@` that holds an edit.
+   It leaves out what is pushed and what was in or under `@` when you recorded it.
+   So it passes where only the merger or Legion moved `@`. An empty commit, such as a clean base merge, holds no edit.
 
 4. **Confirm stability.** If there is a pull request, read its head again and require it to equal `<revision>`.

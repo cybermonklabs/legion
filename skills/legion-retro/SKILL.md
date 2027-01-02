@@ -103,17 +103,20 @@ jj -R "<copy>" log -r @ --no-graph -T 'change_id ++ "\n" ++ commit_id ++ "\n"'
 
 If a read fails or Dispatch or GitHub refuses a write, stop before completion.
 For `DEFECT_ISSUE_CLOSED`, use step 6's route and continue.
-Send the command and its output to the architect's topic on your `Legion addressing` line.
 
-If `envoy_role_get` shows no `live` holder of that role, do not wait for the architect.
-`<role>` is the part of the topic after `notifications.role.`.
+Before you send anything, ask `envoy_role_get` who holds the architect's role.
+`<role>` is the part of the architect's topic on your `Legion addressing` line after `notifications.role.`.
+If the role has a `live` holder, or you cannot find out, send the command and its output to that topic.
+
+If it has no `live` holder, send nothing to that topic and do not wait for the architect:
 
 1. Check the shared workspace with step 3 of `skill://legion-retro/references/before-you-complete.md`.
-   If you could not read the pull request's head, use `<head>` as `<revision>`.
-2. Comment on the issue with `dispatch comment --issue <key> --mention-role <role> --body '<text>'`.
-   Give the command that stopped you, each read, write or check that you could not finish, and the result of the workspace check.
+   `<revision>` is the pull request's current head, or `<head>` if there is none or you cannot read it.
+2. Write a comment to a file in your scratch directory and post it with `dispatch comment --issue <key> --mention-role <role> --body-file <path>`.
+   Give the command that stopped you, each read, write or check that you could not finish, the lessons and other findings that you could not post, and the result of the workspace check.
    Put command output in a code block, so that a link in it notifies nobody.
 3. Send the comment's link to the project's controller on your `Legion addressing` line, whether the workspace check passed or failed.
+   If Dispatch refuses this comment, send its text to the controller instead of the link, and go on with point 4.
 4. If the workspace check failed, do not complete.
-   If it passed, report your result as step 9 says, with its summary and rating, and link the comment in the summary.
-   Step 9's two confirmations, the other steps of `before-you-complete.md` and the first two points of “Done when” do not apply here.
+   If it passed, report your result as step 9 says, with its summary and rating, and link the comment in the summary if Dispatch took it.
+   No other condition in “Done when”, step 9 or `before-you-complete.md` holds back this completion.
