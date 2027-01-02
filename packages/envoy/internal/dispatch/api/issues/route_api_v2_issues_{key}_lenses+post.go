@@ -15,7 +15,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 
 		Method: http.MethodPost, Pattern: "/issues/{key}/lenses", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
-		Description: "Run a new lens on one visible node under its canonical owning issue: " +
+		Description: "Invoke a lens on one visible node under its canonical owning issue: " +
 			"{on, kind, verdict?, findings?, triggered_by?, visibility?}. The kind is an id from GET /api/v2/lens-kinds. " +
 			"on is a dispatch:// address or a store address, including result/<uuid> for a recorded result. " +
 			"A child issue and another issue's node use their own issue's key. A result uses its check's issue. " +
