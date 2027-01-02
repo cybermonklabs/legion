@@ -46,6 +46,7 @@ import { connectedDot, documentEditor } from "./editor";
 import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets, settledScrollTop } from "./frames";
 import { captureControl } from "./held-press";
+import { inboxPane } from "./inbox-pane";
 import { focusRow, rowWords } from "./issue-page-g";
 import { openView } from "./issue-views";
 import { drawnLiveViews } from "./live-views";
@@ -662,6 +663,33 @@ test("ordinary agent links preserve the other pane and Back returns to the sourc
   await expectPane(left, second);
   await expectPane(right, third);
   await expect(page).toHaveURL(liveAddress(second, third));
+});
+
+// SLOW(>=2s): open two live views, then a third agent from its thread in the Inbox.
+test("an agent's name on its thread in the Inbox opens in the last focused pane and keeps the other", async ({
+  page,
+}) => {
+  const [first, second, third] = await seedWorkspaceAgents(3);
+  const words = "The split is ready.";
+  await seedUnreadReply(third.id, words);
+  await page.goto(liveAddress(first, second));
+  const left = pane(page, "left");
+  const right = pane(page, "right");
+  await expectPane(right, second);
+  await right.focus();
+  await expect(right).toBeFocused();
+  await navigation(page)
+    .getByRole("link", { name: /^Inbox/ })
+    .click();
+  await page.locator("[data-inbox-row]").filter({ hasText: words }).click();
+  const name = inboxPane(page)
+    .locator("[data-ask-head-issue]")
+    .getByRole("link", { exact: true, name: third.name });
+  await expect(name).toHaveAttribute("href", liveAddress(third));
+  await name.click();
+  await expectPane(left, first);
+  await expectPane(right, third);
+  await expect(page).toHaveURL(liveAddress(first, third));
 });
 
 // SLOW(>=2s): open the saved split from a live document and again from the issue outline.

@@ -84,8 +84,8 @@ function useHeadLink(to: string, workspace = false): Required<CardHeaderLink> {
   return {
     href: useHref(to),
     onFollow: (event) => {
-      if (!event.defaultPrevented) follow(event);
       if (workspace) openInWorkspace(event);
+      if (!event.defaultPrevented) follow(event);
     },
   };
 }
