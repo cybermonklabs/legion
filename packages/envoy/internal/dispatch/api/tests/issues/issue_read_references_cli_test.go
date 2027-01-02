@@ -179,7 +179,7 @@ func TestDispatchReadPrintsEveryLinkSetOnPurpose(t *testing.T) {
 			after       string
 			first, last int
 		}{
-			{"- mentions: 50 of 200 listed here, newest first. The rest: dispatch ", 51, 150},
+			{"- mentions: the newest 50 are listed here, and there are more. The rest: dispatch ", 51, 150},
 			{"- the rest: dispatch ", 151, 200},
 		} {
 			_, rest, found := strings.Cut(page.Stdout, next.after)

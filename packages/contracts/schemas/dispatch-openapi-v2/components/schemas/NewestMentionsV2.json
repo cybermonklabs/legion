@@ -18,6 +18,9 @@
     },
     "total": {
       "type": "integer"
+    },
+    "total_is_least": {
+      "type": "boolean"
     }
   },
   "required": [

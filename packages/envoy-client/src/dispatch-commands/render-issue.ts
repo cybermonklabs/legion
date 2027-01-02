@@ -391,11 +391,14 @@ function summaryRows(
     };
   }
   const items = links.mentions.items ?? [];
-  const { total } = links.mentions;
+  const { total, total_is_least: totalIsLeast } = links.mentions;
   if (items.length < total) {
+    const listed = totalIsLeast
+      ? `the newest ${items.length} are listed here, and there are more.`
+      : `${items.length} of ${total} listed here, newest first.`;
     return {
       rows: [...deliberate, ...items],
-      cut: `- mentions: ${items.length} of ${total} listed here, newest first. The rest: ${mentionsCommand(issueKey, direction, items.length)}`,
+      cut: `- mentions: ${listed} The rest: ${mentionsCommand(issueKey, direction, items.length)}`,
     };
   }
   return {

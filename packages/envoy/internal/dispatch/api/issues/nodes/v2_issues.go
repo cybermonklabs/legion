@@ -97,8 +97,13 @@ type referenceSummaryV2 struct {
 }
 
 type referenceDirectionV2 struct {
-	Deliberate []referenceSummaryRowV2           `json:"deliberate"`
-	Mentions   *core.Page[referenceSummaryRowV2] `json:"mentions"`
+	Deliberate []referenceSummaryRowV2 `json:"deliberate"`
+	Mentions   *newestMentionsV2       `json:"mentions"`
+}
+
+type newestMentionsV2 struct {
+	core.Page[referenceSummaryRowV2]
+	TotalIsLeast bool `json:"total_is_least,omitempty"`
 }
 
 type referenceSummaryRowV2 struct {
@@ -321,8 +326,9 @@ func shapeSummaryNames(reader *texttrees.Reader, rows []referenceSummaryRowV2) {
 func newReferenceDirectionV2(links refs.DirectionSummary) referenceDirectionV2 {
 	return referenceDirectionV2{
 		Deliberate: newReferenceSummaryRowsV2(links.Deliberate),
-		Mentions: &core.Page[referenceSummaryRowV2]{
-			Items: newReferenceSummaryRowsV2(links.Mentions), Total: links.MentionCount, Limit: summaryMentions,
+		Mentions: &newestMentionsV2{
+			Page:         core.Page[referenceSummaryRowV2]{Items: newReferenceSummaryRowsV2(links.Mentions), Total: links.MentionCount, Limit: summaryMentions},
+			TotalIsLeast: links.CountIsLeast,
 		},
 	}
 }

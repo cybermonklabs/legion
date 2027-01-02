@@ -23159,6 +23159,25 @@ describe("executeDispatchTool", () => {
       expect(graphIn).toEqual([purposefulKinds]);
     });
 
+    test("a summary says that there are more mentions only where its total is a least number", async () => {
+      const out = mentionRows("out", 50);
+      const incoming = mentionRows("in", 50);
+      const linkedFrom = summarySide([], incoming, 101);
+      const answer = {
+        links: summarySide([], out, 73),
+        linked_from: {
+          ...linkedFrom,
+          mentions: { ...linkedFrom.mentions, total_is_least: true },
+        },
+      };
+      const { sections } = await readIssue({ [summaryPath]: response(answer) });
+
+      expect(sections.split("\n").filter((line) => line.startsWith("- mentions: "))).toEqual([
+        "- mentions: 50 of 73 listed here, newest first. The rest: dispatch read --issue DSP-42 --references out --offset 50",
+        "- mentions: the newest 50 are listed here, and there are more. The rest: dispatch read --issue DSP-42 --references in --offset 50",
+      ]);
+    });
+
     test("a summary cut uses the server total and offset fifty after the elsewhere filter drops rows", async () => {
       const visible = mentionRows("out", 48);
       const answer = {

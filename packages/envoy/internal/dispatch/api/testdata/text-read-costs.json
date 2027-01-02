@@ -1693,16 +1693,16 @@
   },
   "GET /api/v2/issues/{key}/reference-summary trees": {
     "cold": {
-      "statements": 21,
-      "round_trips": 31
+      "statements": 23,
+      "round_trips": 34
     },
     "not modified": {
-      "statements": 21,
-      "round_trips": 21
+      "statements": 23,
+      "round_trips": 23
     },
     "warm": {
-      "statements": 21,
-      "round_trips": 21
+      "statements": 23,
+      "round_trips": 23
     }
   },
   "GET /api/v2/issues/{key}/references [linked from] trees": {

@@ -24,10 +24,13 @@ type SummaryLink struct {
 
 // DirectionSummary is an issue's links in one direction: Deliberate every node a link other than a
 // mention joins to the issue, in either direction, in Closure's order; MentionCount how many other
-// nodes there are, and Mentions the newest of them, newest first by the node's links both ways.
+// nodes there are, and Mentions the newest of them, newest first by the node's links both ways. Past
+// 100 nodes MentionCount is 101 and CountIsLeast is true, however many there are, so that the
+// answer does not tell of the nodes that the reader may not see.
 type DirectionSummary struct {
 	Deliberate, Mentions []SummaryLink
 	MentionCount         int
+	CountIsLeast         bool
 }
 
 // ClosureSummary is the links of issueKey that Closure lists, out of its own content and into it,
@@ -38,27 +41,32 @@ type DirectionSummary struct {
 // incoming links, and none that the issue names has AlsoReferences.
 // Its statements must read one snapshot.
 func ClosureSummary(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, seen func(project string) bool, mentions int, origins text.Origins) (out, in DirectionSummary, err error) {
-	return summarizeClosure(ctx, q, who, issueKey, seen, timedClosureLinks, mentions, origins)
+	tagged := taggedQueryer{q}
+	outgoing, incoming, err := newestClosure(ctx, tagged, who, issueKey, seen, summarySize{shown: mentions, counted: mentionsCounted})
+	if err != nil {
+		return out, in, err
+	}
+	return loadSummary(ctx, tagged, who, outgoing, incoming, mentions, origins)
 }
 
 // ClosureDeliberate is ClosureSummary over the links other than mentions alone. So a node that both
 // kinds of link join to issueKey has here the kinds, the Via, the AlsoReferences and the direction
 // of the links other than mentions.
 func ClosureDeliberate(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, seen func(project string) bool, origins text.Origins) (out, in []SummaryLink, err error) {
-	outgoing, incoming, err := summarizeClosure(ctx, q, who, issueKey, seen, deliberateClosureLinks, 0, origins)
-	return outgoing.Deliberate, incoming.Deliberate, err
+	tagged := taggedQueryer{q}
+	outgoing, incoming, err := splitClosure(ctx, tagged, who, issueKey, seen, deliberateClosureLinks)
+	if err != nil {
+		return nil, nil, err
+	}
+	links, into, err := loadSummary(ctx, tagged, who, outgoing, incoming, 0, origins)
+	return links.Deliberate, into.Deliberate, err
 }
 
-func summarizeClosure(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, seen func(project string) bool, links closureStatements, mentions int, origins text.Origins) (out, in DirectionSummary, err error) {
-	tagged := taggedQueryer{q}
-	outgoing, incoming, err := splitClosure(ctx, tagged, who, issueKey, seen, links)
-	if err != nil {
-		return out, in, err
-	}
+func loadSummary(ctx context.Context, q store.Queryer, who model.Actor, outgoing, incoming summaryList, mentions int, origins text.Origins) (out, in DirectionSummary, err error) {
 	lists := [...][]summaryLink{
 		outgoing.deliberate, outgoing.page(0, mentions), incoming.deliberate, incoming.page(0, mentions),
 	}
-	named, err := loadSummaryLinks(ctx, tagged, who, slices.Concat(lists[:]...), origins)
+	named, err := loadSummaryLinks(ctx, q, who, slices.Concat(lists[:]...), origins)
 	if err != nil {
 		return out, in, err
 	}
@@ -67,8 +75,10 @@ func summarizeClosure(ctx context.Context, q store.Queryer, who model.Actor, iss
 		named = named[len(list):]
 		return links
 	}
-	out = DirectionSummary{Deliberate: next(lists[0]), Mentions: next(lists[1]), MentionCount: len(outgoing.mentions)}
-	in = DirectionSummary{Deliberate: next(lists[2]), Mentions: next(lists[3]), MentionCount: len(incoming.mentions)}
+	out = DirectionSummary{Deliberate: next(lists[0]), Mentions: next(lists[1])}
+	in = DirectionSummary{Deliberate: next(lists[2]), Mentions: next(lists[3])}
+	out.MentionCount, out.CountIsLeast = outgoing.count(mentionsCounted)
+	in.MentionCount, in.CountIsLeast = incoming.count(mentionsCounted)
 	return out, in, nil
 }
 
@@ -100,11 +110,19 @@ func (list summaryList) page(offset, limit int) []summaryLink {
 	return list.mentions[start:min(start+limit, len(list.mentions))]
 }
 
+func (list summaryList) count(most int) (count int, more bool) {
+	return min(len(list.mentions), most+1), len(list.mentions) > most
+}
+
 func splitClosure(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, seen func(project string) bool, links closureStatements) (out, in summaryList, err error) {
 	outRows, inRows, err := readClosureLinks(ctx, q, who, issueKey, links)
 	if err != nil {
 		return out, in, err
 	}
+	return splitRows(ctx, q, who, seen, outRows, inRows)
+}
+
+func splitRows(ctx context.Context, q store.Queryer, who model.Actor, seen func(project string) bool, outRows, inRows []linkRow) (out, in summaryList, err error) {
 	nodes, err := nodeIdentities(ctx, q, who, slices.Concat(outRows, inRows))
 	if err != nil {
 		return out, in, err

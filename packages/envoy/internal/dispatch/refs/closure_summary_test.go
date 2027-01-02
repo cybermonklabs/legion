@@ -95,12 +95,12 @@ func TestTheMentionsComeNewestFirstAndAPageLoadsOnlyItsOwn(t *testing.T) {
 			values ('` + id(n) + `', 'ACME-2', '` + decodableAuthor + `', 'comment')`})
 	}
 	link := func(n int, toKind, to, age string) string {
-		return `('comment', '` + id(n) + `', '` + toKind + `', '` + to + `', 'mentions', '2026-01-02T00:00:00Z'::timestamptz - interval '` + age + `')`
+		return `('comment', '` + id(n) + `', '', '` + toKind + `', '` + to + `', 'mentions', '2026-01-02T00:00:00Z'::timestamptz - interval '` + age + `')`
 	}
 	linkOut := func(n int, age string) string {
-		return `('artifact', '00000000-0000-4000-8000-00000000000a', 'comment', '` + id(n) + `', 'mentions', '2026-01-02T00:00:00Z'::timestamptz - interval '` + age + `')`
+		return `('artifact', '00000000-0000-4000-8000-00000000000a', '', 'comment', '` + id(n) + `', 'mentions', '2026-01-02T00:00:00Z'::timestamptz - interval '` + age + `')`
 	}
-	statements = append(statements, struct{ what, statement string }{"the links", `insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at) values ` + strings.Join([]string{
+	statements = append(statements, struct{ what, statement string }{"the links", `insert into text_links (from_kind, from_id, block_id, to_kind, to_id, kind, created_at) values ` + strings.Join([]string{
 		link(1, "issue", "ACME-1", "9 hours"),
 		link(2, "issue", "ACME-1", "3 hours"),
 		link(3, "issue", "ACME-1", "3 hours"),

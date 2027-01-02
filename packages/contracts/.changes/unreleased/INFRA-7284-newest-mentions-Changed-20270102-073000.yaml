@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The `/api/v2` document describes `mentions` of `ReferenceDirectionV2` as the new schema
+  `NewestMentionsV2`. It is the page that it was, and its optional field `total_is_least` is `true`
+  where `total` is 101 and the issue has more than 100 mentions in that direction.
+time: 2027-01-02T07:30:00Z
+custom:
+    Issue: INFRA-7284
