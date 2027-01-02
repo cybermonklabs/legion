@@ -154,7 +154,7 @@ const drawnRows = (page: Page) =>
       const style = getComputedStyle(cell);
       const dot = link.nextElementSibling?.getBoundingClientRect();
       const keyBox = words.getBoundingClientRect();
-      const foot = title.parentElement?.getBoundingClientRect().bottom ?? 0;
+      const foot = title.closest("[title]")?.getBoundingClientRect().bottom ?? 0;
       return {
         counts: [...row.querySelectorAll("[data-testid^=issue-progress-]")].map((count) => {
           const { bottom, height, top } = count.getBoundingClientRect();
