@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -120,5 +121,36 @@ func TestTheNextConnectionsBringTheirLimitOfQuietCopies(t *testing.T) {
 	case more := <-js.opened:
 		t.Errorf("a fourth copy is open on %s under a limit of three", more)
 	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func TestABucketIsAskedForAgainUntilItsNextLeaderAnswers(t *testing.T) {
+	missing := errors.New("no such bucket")
+	for name, c := range map[string]struct {
+		leads, takes time.Duration
+		answer       error
+		within       time.Duration
+	}{
+		"a leader after 6.5 seconds":        {leads: 6500 * time.Millisecond, within: 7500 * time.Millisecond},
+		"an answer that takes three":        {takes: 3 * time.Second, within: 3 * time.Second},
+		"the answer that there is no such":  {answer: missing},
+		"an answer after that, which is no": {leads: 2500 * time.Millisecond, answer: missing, within: 3500 * time.Millisecond},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				began := time.Now()
+				_, err := answeredAt(t.Context(), func(ctx context.Context) (struct{}, error) {
+					if time.Since(began) < c.leads {
+						<-ctx.Done()
+						return struct{}{}, ctx.Err()
+					}
+					time.Sleep(c.takes)
+					return struct{}{}, c.answer
+				})
+				if took := time.Since(began); !errors.Is(err, c.answer) || took > c.within {
+					t.Errorf("the bucket came after %s with %v, want %v within %s", took, err, c.answer, c.within)
+				}
+			})
+		})
 	}
 }
