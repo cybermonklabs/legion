@@ -52,7 +52,11 @@ func searchJoinedReadable(project string) string {
 }
 
 func searchPlanNeutral(test string) string {
-	return searchAccessTestMarker + `(nullif(` + test + `, false) is not null)`
+	return searchAccessTestMarker + searchOfFixedShare(test)
+}
+
+func searchOfFixedShare(test string) string {
+	return `(nullif(` + test + `, false) is not null)`
 }
 
 const searchAccessTestMarker = "/* access test */ "

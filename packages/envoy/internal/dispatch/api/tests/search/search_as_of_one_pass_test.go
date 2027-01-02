@@ -99,7 +99,7 @@ func TestASearchAtACutDoesNoStepAgainForEachDocument(t *testing.T) {
 		{"common words", common, kept, 2 * documents, false,
 			[]filters{{}, {"project"}, {"author"}, {"status"}, {"updated_since"}, {"project", "author"}, {"author", "status"}}},
 		{"common words, the question read first", common, kept, 2 * documents, true, []filters{{}, {"author"}, {"author", "status"}}},
-		{"words that stand together", together, documents / 5, 6 * documents / 5, false, []filters{{}, {"author", "status"}}},
+		{"words that stand together", together, documents / 5, 6 * documents / 5, false, []filters{{}, {"updated_since"}, {"author", "status"}}},
 		{"words that stand together, the question read first", together, documents / 5, 6 * documents / 5, true, []filters{{}}},
 		{"a phrase and a word", `"marlinspike locker" aft`, kept, 3 * documents, false, []filters{{}, {"author", "status"}}},
 		{"a rare word", "capstan", 2, documents, false, []filters{{}}},

@@ -795,6 +795,8 @@ Where nearly every document holds the words, at 99 of 100, PostgreSQL still take
 
 That join is closed too, and the only test inside it is whether the document may stand at the past time in a project that the reader may see, in a form that PostgreSQL gives a fixed share (`searchPlanNeutral`).
 The author, the status and the time that the search asks for are tested after it.
+The time is a column of the chosen rows, so it is tested at their choice too, and no document written before it is looked up.
+There it has the form with a fixed share as well: the choice, and every step after it, expects nearly the same number of rows whether a search asks for a time or not.
 Leave them there: PostgreSQL has no statistics of an author, so with that test at the join it expects one document of the table and reads the chosen documents again for each document of that author.
 The projects of the reader are read once, and no project is looked up for a document.
 

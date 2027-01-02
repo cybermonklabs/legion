@@ -49,8 +49,8 @@ func TestASearchAtACutReadsTheRowsOfItsOwnWords(t *testing.T) {
 	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
 	const documents = 300
 	saved := cut.Time().Add(-10 * time.Minute)
-	for _, project := range []string{"ASRD", "ASRW"} {
-		apitest.SeedExec(t, w.database, "documents of two authors in "+project, documentsOfTwoAuthors, project, documents, saved)
+	for project, at := range map[string]time.Time{"ASRD": saved, "ASRW": saved.Add(2 * time.Minute)} {
+		apitest.SeedExec(t, w.database, "documents of two authors in "+project, documentsOfTwoAuthors, project, documents, at)
 	}
 	storetest.MakeVersionWords(t, w.database)
 	storeTheRowsOfEachDocument(t, w.database, func(string) {})
@@ -62,6 +62,7 @@ func TestASearchAtACutReadsTheRowsOfItsOwnWords(t *testing.T) {
 		return query
 	}
 	const twoWords, phrase = `marlinspike locker`, `"marlinspike locker" aft`
+	lookedUp := map[string]float64{"for two words": 2 * documents, "since a later time": documents, "for everything but a word since a later time": documents + 1}
 	const together, sixWords = documents / 5, `anchor beacon buoy compass lantern sextant`
 	for _, search := range []struct {
 		name  string
@@ -79,6 +80,7 @@ func TestASearchAtACutReadsTheRowsOfItsOwnWords(t *testing.T) {
 		{"for a phrase and the words that stand with it", apitest.Keywords(`"anchor beacon" buoy compass lantern sextant`), *searchkit.SearchKeywordScanForTest, together, 2*together + 6*together},
 		{"of an author", with(apitest.Keywords(twoWords), "author", "alice"), *searchkit.SearchKeywordScanForTest, 3, 2 * 3},
 		{"since a later time", with(apitest.Keywords(twoWords), "updated_since", saved.Add(time.Minute).Format(time.RFC3339)), *searchkit.SearchKeywordScanForTest, 0, 0},
+		{"for everything but a word since a later time", with(apitest.Keywords("-quiet"), "updated_since", saved.Add(time.Minute).Format(time.RFC3339)), *searchkit.SearchKeywordScanForTest, 0, 0},
 		{"of a status", with(apitest.Keywords(twoWords), "status", "triage"), *searchkit.SearchKeywordScanForTest, 0, 0},
 		{"for everything but a word", apitest.Keywords("-quiet"), *searchkit.SearchKeywordScanForTest, documents, 0},
 	} {
@@ -93,9 +95,22 @@ func TestASearchAtACutReadsTheRowsOfItsOwnWords(t *testing.T) {
 			})
 		plan := searchPlanAtTheCut(t, w.database, sent, search.scan, "analyze")
 		plans := map[string]json.RawMessage{"by the plan that PostgreSQL takes": plan}
-		if search.found == together {
+		want, counted := lookedUp[search.name]
+		if search.found == together || counted {
 			plans["by nested loops alone"] = searchPlanAtTheCut(t, w.database, sent,
 				append(slices.Clone(search.scan), "set local enable_hashjoin = off", "set local enable_mergejoin = off"), "analyze")
+		}
+		if counted {
+			tree := apitest.NewSearchPlanTree(t, plans["by nested loops alone"])
+			var times float64
+			for at, node := range tree.Nodes {
+				if node.Relation == "artifacts" && tree.Above(at, func(above int) bool { return tree.Nodes[above].SubplanName == "CTE hits" }) {
+					times += node.Loops
+				}
+			}
+			if times != want {
+				t.Errorf("a search %s, by nested loops alone, looks %.0f documents up before it knows their words, want the %.0f that meet it and were written in its time\n%s", search.name, times, want, explaintest.Outline(t, plans["by nested loops alone"]))
+			}
 		}
 		for way, plan := range plans {
 			nodes := explaintest.Nodes(t, plan)
