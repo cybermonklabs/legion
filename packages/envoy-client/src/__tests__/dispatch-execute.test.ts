@@ -8977,6 +8977,43 @@ describe("executeDispatchTool", () => {
     });
   });
 
+  test("a message ref with a short id finds a post that the issue's comments alone hold, and one that both lists hold", async () => {
+    const note = "eeeeeeee-0000-4000-8000-000000000042";
+    const sent = "ffffffff-0000-4000-8000-000000000042";
+    const fetchImpl = (async (url: RequestInfo | URL) => {
+      const { pathname } = new URL(String(url));
+      if (pathname === "/api/v1/issues/DSP-42/messages") {
+        return response([{ message: { id: sent }, replies: [] }]);
+      }
+      if (pathname === "/api/v1/issues/DSP-42/comments") {
+        return response([{ id: note }, { id: sent }]);
+      }
+      for (const id of [note, sent]) {
+        if (pathname === `/api/v1/messages/${id}`) {
+          return response({ message: { id, issue_key: "DSP-42" }, replies: [] });
+        }
+        if (pathname === `/api/v1/messages/${id}/history`) {
+          return response({ deleted_at: null, deleted_by: null, entries: [] });
+        }
+      }
+      throw new Error(`unexpected request: ${pathname}`);
+    }) as typeof fetch;
+    for (const id of [note, sent]) {
+      const result = await executeDispatchTool({
+        tool: "dispatch_read",
+        args: { ref: `dispatch://DSP-42/message/${id.slice(0, 8)}`, history: true },
+        cwd: "/workspace",
+        host: "omp",
+        sessionId: "session-1",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl,
+      });
+      expect(result.details).toEqual({ issue: "DSP-42", message: id });
+    }
+  });
+
   test("an external issue beside a ref is compared once Dispatch resolves it", async () => {
     const commentID = "cccccccc-0000-4000-8000-000000000042";
     const fetchFor = (key: string) =>
