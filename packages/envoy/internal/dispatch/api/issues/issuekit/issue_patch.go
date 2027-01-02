@@ -291,6 +291,9 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call core.IssueWriteCall
 			if err := s.SettleIssueBeforeClose(call.Outliving, key); err != nil {
 				return IssueWriteResult{}, err
 			}
+			if err := s.readWaitingBranches(ctx, pool, key, call.Close); err != nil {
+				s.Log().Warn("dispatch: a verified close could not read its waiting branches before its checks", "issue", key, "error", err)
+			}
 		}
 	}
 	facts := checkkit.NewGitHubFacts()

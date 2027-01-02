@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -33,6 +35,9 @@ type AfterMergeGitHub struct {
 	replaced          map[string]afterMergeReplacement
 	renamed           map[string]afterMergeRename
 	asks              map[string]int
+	// repositoryReads, credentialRequests and checkReads count what Answer counts, without the lock,
+	// so a test that holds the lock while GitHub answers holds no request back.
+	repositoryReads, credentialRequests, checkReads atomic.Int64
 }
 
 // afterMergeRename is the repository GitHub answers for under a name after a rename
@@ -70,6 +75,43 @@ func (g *AfterMergeGitHub) asked(r *http.Request) {
 		g.asks = map[string]int{}
 	}
 	g.asks[strings.ToLower(r.PathValue("owner")+"/"+r.PathValue("repo"))]++
+}
+
+// AfterMergeRequests counts the requests that the fixture answered, by what they ask: a repository
+// (GET /repos/{owner}/{repo}), a credential (the App's installation and its token), and every other
+// read, which the checks of a result or a close make. The fixture answers none 304, so GitHub charges
+// each one.
+type AfterMergeRequests struct {
+	Repository, Credential, Checks int64
+}
+
+// All is the number of the requests.
+func (r AfterMergeRequests) All() int64 {
+	return r.Repository + r.Credential + r.Checks
+}
+
+// Since is what r counted after before.
+func (r AfterMergeRequests) Since(before AfterMergeRequests) AfterMergeRequests {
+	return AfterMergeRequests{Repository: r.Repository - before.Repository, Credential: r.Credential - before.Credential, Checks: r.Checks - before.Checks}
+}
+
+var afterMergeRepositoryRead = regexp.MustCompile(`^/repos/[^/]+/[^/]+$`)
+
+// Answer counts r; the rig's GitHub server calls it for each request before it answers.
+func (g *AfterMergeGitHub) Answer(r *http.Request) {
+	switch {
+	case strings.HasSuffix(r.URL.Path, "/installation") || strings.HasPrefix(r.URL.Path, "/app/"):
+		g.credentialRequests.Add(1)
+	case r.Method == http.MethodGet && afterMergeRepositoryRead.MatchString(r.URL.Path):
+		g.repositoryReads.Add(1)
+	default:
+		g.checkReads.Add(1)
+	}
+}
+
+// Requests is what the fixture has answered so far (Answer).
+func (g *AfterMergeGitHub) Requests() AfterMergeRequests {
+	return AfterMergeRequests{Repository: g.repositoryReads.Load(), Credential: g.credentialRequests.Load(), Checks: g.checkReads.Load()}
 }
 
 // afterMergeReplacement is a repository that took a name after GitHub renamed the repository the

@@ -2216,7 +2216,8 @@ The six share one module, which pins their dependency versions, and one image; t
   The intake records such a run, the listener's copy on the repository's `default_branch` subject, in `repository_default_branches.read_owed_at`, the write of a merged pull request's head records such a merge there, and a read that starts after it clears it.
   A verified close waits while a merge that it needs came more than an hour after the last read of its repository's default branch (`delivery.MergesAwaitingBranchRead`), so a merge is judged against a branch read no more than an hour before it.
   A merge is not needed where a delivered merge that does not wait meets its requirement: the same task's or planned step's merge, or any delivered merge where the plan requires none.
-  Where nothing else refuses the close, it reads the branch itself (`delivery.ReadBranchForClose`) under the owed read's rule, before its transaction, and judges again.
+  A close without a reason reads the branch itself (`delivery.ReadBranchForClose`) under the owed read's rule before it reads its checks, so it judges them once; the merge owes that read already, so the close adds none.
+  Where a merge comes to wait after that read and nothing else refuses the close, it reads the branch in the same way and judges again.
   The refresh and the close each claim a read first, by setting the retry time 10 minutes ahead, as a failed read does, so owed reads and a close's own read together come at most once an hour; the read's answer then sets the retry time again.
   The daily read is not held to that: while it fails, the refresh tries it again 10 minutes later, or an hour later where GitHub refuses the repository.
   A read that a pass's deadline cuts short puts back the retry time that its claim replaced.

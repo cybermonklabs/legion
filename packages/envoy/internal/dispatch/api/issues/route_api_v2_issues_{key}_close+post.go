@@ -50,9 +50,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A task with merges set to false does not merge separately. Delivery requires a merge commit into the repository's " +
 			"recorded default branch. A merge that the close needs and that came more than an hour after Dispatch's last read of that branch " +
 			"waits for a read. A merge is not needed where a delivered merge that does not wait meets its requirement: the merge of the same task " +
-			"or planned step, or any delivered merge where the plan requires none. Where nothing else refuses a close without a reason, " +
-			"the close reads the branch from GitHub itself, no sooner than an hour after the repository's last read and an hour after the retry time of its last failed read, " +
-			"and judges again. Where GitHub refused the repository's last read (404 or 403), or no read succeeded within 2 hours of the merge, " +
+			"or planned step, or any delivered merge where the plan requires none. A close without a reason reads the branch from GitHub itself before it reads its checks, " +
+			"no sooner than an hour after the repository's last read and an hour after the retry time of its last failed read, so it judges them once. " +
+			"Where a merge comes to wait after that read and nothing else refuses the close, it reads the branch in the same way and judges again. Where GitHub refused the repository's last read (404 or 403), or no read succeeded within 2 hours of the merge, " +
 			"Dispatch counts the merge on its stored record of the branch, and the closed record's reason says that it could not confirm the branch. " +
 			"Otherwise the close gives 503 CLOSE_DEFAULT_BRANCH_UNREAD, which names the failed or pending read and when to ask again, and Dispatch " +
 			"stores no answer to the request_id. A repeat that Dispatch rechecks reads the branch in the same way, and returns its stored record " +

@@ -173,17 +173,15 @@ func (s *Server) closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue
 	var open, intermediate, unprotected []string
 	var waitingForJoin []core.CloseDeliveryJoin
 	var mergeRepositories []string
-	var delivered []closeDeliveredPull
-	protected := false
+	delivered := closeDeliveredPulls(workflow)
+	protected := len(delivered) > 0
 	for _, pull := range workflow.PullRequestsForClose() {
 		name := fmt.Sprintf("%s#%d", pull.Repository, pull.Number)
 		switch {
 		case pull.State == "open":
 			open = append(open, name)
 		case workflow.DeliveryMerge(&pull) != "":
-			protected = true
-			delivered = append(delivered, closeDeliveredPull{key: delivery.PullRequestKey{Repo: pull.Repository, Number: pull.Number},
-				merge: workflow.DeliveryMerge(&pull), base: pull.Base})
+			// closeDeliveredPulls lists it.
 		case pull.State == "merged":
 			intermediate = append(intermediate, name)
 			if joiner := workflow.PendingJoiner(&pull); joiner != "" {
@@ -719,8 +717,8 @@ func (s *Server) confirmVerifiedCloseInputs(ctx context.Context, q core.Queryer,
 // a delivery block that only waits for reads of default branches comes after the check blocks, so a
 // close that waits for both is refused for its checks, which a repeat judges again. A merge that the
 // close needs and that waits for a read of its repository's default branch blocks it until GitHub
-// refuses that read or the wait ends (closeBranchWaits); the close itself reads the branch instead
-// (closeBranchWaitRead.judge).
+// refuses that read or the wait ends (closeBranchWaits); a close without a reason reads the branch
+// itself before it reads its checks (closeBranchReadsOf).
 func (s *Server) VerifiedCloseBlockers(ctx context.Context, q pgx.Tx, issue model.Issue, read *verifiedCloseCheckRead,
 	sees func(string) bool, inclusions map[workflowstore.MergeInclusion]bool,
 	verification *IssueCloseVerification,

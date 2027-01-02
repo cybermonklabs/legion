@@ -2,6 +2,7 @@ package issuekit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -179,13 +181,66 @@ func (read closeBranchWaitRead) judge(key string, branches *core.CloseBranchRead
 }
 
 // closeBranchReadsOf is where a close without a reason keeps its own reads of default branches. Such a
-// close reads the branch that a needed merge waits for (closeBranchWaitRead.judge), at its first
-// request and at a repeat that judges its refusal again; a close with a reason reads none.
+// close reads the branch that a needed merge waits for before it reads its checks (readWaitingBranches),
+// so it judges them once. Where a merge comes to wait after that read, the judgment refuses the close
+// for the read (closeBranchWaitRead.judge), and the close reads the branch and judges again. A repeat
+// that judges its refusal again reads in the same way; a close with a reason reads none.
 func closeBranchReadsOf(c *core.IssueCloseRequest) *core.CloseBranchReads {
 	if c.Reason != "" {
 		return nil
 	}
 	return &c.Branches
+}
+
+// readWaitingBranches reads, before a close without a reason reads its checks, the default branches
+// that its needed merges wait for, so that the close judges its checks once. Each such merge already
+// owes its repository that read, and the close claims it under the owed read's rule
+// (delivery.ReadBranchForClose), so it adds no read of GitHub. It skips an issue that is done or whose
+// revision the close does not expect, as the judgment refuses those before it counts merges.
+func (s *Server) readWaitingBranches(ctx context.Context, pool *store.Pool, key string, c *core.IssueCloseRequest) error {
+	if closeBranchReadsOf(c) == nil || c.Branches.Read {
+		return nil
+	}
+	var holding []delivery.BranchWait
+	err := pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+		var status string
+		var revision int64
+		if err := tx.QueryRow(ctx, `select status, last_seq from issues where key = $1`, key).Scan(&status, &revision); err != nil {
+			return err
+		}
+		if status == "done" || revision != c.Expected {
+			return nil
+		}
+		workflow, err := workflowstore.ReadTaskWorkflowForClose(ctx, tx, key, nil)
+		if err != nil {
+			return err
+		}
+		read, err := closeBranchWaits(ctx, tx, key, workflow, closeDeliveredPulls(workflow))
+		if errors.Is(err, core.ErrStaleCloseChecks) {
+			return nil
+		}
+		holding = read.holding
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("read the merges of %s that wait for reads of default branches: %w", key, err)
+	}
+	if len(holding) > 0 {
+		s.readCloseBranches(ctx, c, holding)
+	}
+	return nil
+}
+
+// closeDeliveredPulls are the issue's pull requests that are not open and whose merges deliver it.
+func closeDeliveredPulls(workflow *workflowstore.TaskWorkflow) []closeDeliveredPull {
+	var delivered []closeDeliveredPull
+	for _, pull := range workflow.PullRequestsForClose() {
+		if merge := workflow.DeliveryMerge(&pull); pull.State != "open" && merge != "" {
+			delivered = append(delivered, closeDeliveredPull{key: delivery.PullRequestKey{Repo: pull.Repository, Number: pull.Number},
+				merge: merge, base: pull.Base})
+		}
+	}
+	return delivered
 }
 
 func (s *Server) readCloseBranches(ctx context.Context, c *core.IssueCloseRequest, waits []delivery.BranchWait) {

@@ -456,12 +456,14 @@ func TestACloseThatWaitsForABranchReadAndForACheckIsRefusedForTheCheck(t *testin
 }
 
 // A close refused for its check while its merge waits for a read of the default branch is judged
-// again at its repeat, as main judges a repeated refusal at once. The project's criteria gate stops
-// the check from counting and leaves the issue's revision as it was, so the same request is sent
-// again. The repeat reads the branch once, as a first close does: where GitHub answers the branch,
-// it closes at the repeat, not after the pass's next read. Where GitHub names a new default branch,
-// or the read fails, the repeat returns the first refusal, and a further repeat within the hour
-// reads nothing; after the new branch, a new request is refused for the merge into the old one.
+// again at its repeat, as main judges a repeated refusal at once. A read of the branch failed just
+// before the first close, so neither that close nor a repeat while the check counts may read it yet.
+// The project's criteria gate stops the check from counting and leaves the issue's revision as it
+// was, so the same request is sent again once that failed read is two hours old. The repeat reads the
+// branch once, as a first close does: where GitHub answers the branch, it closes at the repeat, not
+// after the pass's next read. Where GitHub names a new default branch, or the read fails, the repeat
+// returns the first refusal, and a further repeat within the hour reads nothing; after the new
+// branch, a new request is refused for the merge into the old one.
 func TestARepeatOfARefusedCloseReadsTheBranchItsMergeWaitsFor(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -480,6 +482,9 @@ func TestARepeatOfARefusedCloseReadsTheBranchItsMergeWaitsFor(t *testing.T) {
 			apitest.PublishGatedSteps(t, r.Handler, r.Project, []string{})
 			r.Verification(t, ":::check{#d1}\nThe work holds.\n:::\n")
 			r.merge(t, 71, 0, apitest.HeadCommit, apitest.MergeCommit, r.Issue)
+			apitest.SeedExec(t, r.Database, "a read of the branch that failed just before the close",
+				`insert into repository_default_branch_read_retries (repo, retry_at) values ($1, now())
+				on conflict (repo) do update set retry_at = excluded.retry_at`, r.repo)
 			request, revision := uuid.NewString(), r.Revision(t)
 			closeReading := func(what string, reads int32) *httptest.ResponseRecorder {
 				t.Helper()
@@ -500,6 +505,7 @@ func TestARepeatOfARefusedCloseReadsTheBranchItsMergeWaitsFor(t *testing.T) {
 			if moved := r.Revision(t); moved != revision {
 				t.Fatalf("UNKNOWN: the gated steps write moved %s from revision %d to %d, so no repeat is judged again", r.Issue, revision, moved)
 			}
+			r.retryAgo(t, 2*time.Hour)
 			repeat := closeReading("the repeat once the check stops counting", 1)
 			if !tc.closes {
 				if !sameCloseRecord(repeat, refused) {
