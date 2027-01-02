@@ -12,6 +12,9 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 	"GET /api/v2/repositories/{owner}/{repo}/app-installation": {
 		{Name: "an owner that is no GitHub owner", Change: refusalPath("owner", "bad owner"), Code: apicode.InvalidRepository},
 	},
+	"GET /api/internal/repositories/{owner}/{repo}": {
+		{Name: "an owner that is no GitHub owner", Change: refusalPath("owner", "bad owner"), Code: apicode.InvalidRepository},
+	},
 	"GET /api/v2/repositories/{owner}/{repo}/snippet": {
 		{Name: "an owner that is no GitHub owner", Change: refusalPath("owner", "bad owner"), Code: apicode.InvalidRepository},
 		{Name: "a blob that climbs out of the repository", Change: refusalQuery("blob", "main/../main.go"), Code: apicode.InvalidQuery},

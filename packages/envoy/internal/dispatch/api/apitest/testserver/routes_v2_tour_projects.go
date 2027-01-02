@@ -52,6 +52,15 @@ func projectsTourSteps() []TourStep {
 		{Param: "owner", Value: "no-such-owner", Code: apicode.SourceNotFound},
 		{Param: "repo", Value: "no-such-source", Code: apicode.SourceNotFound},
 	}
+	clearPublishedController := func(t *testing.T, tour *RouteTour) TourRequest {
+		key := tour.Project(t)
+		apitest.SeedExec(t, tour.Database, "the controller of "+key, `insert into project_controllers (project_key, session, status_session, written_at)
+			values ($1, $2, $2, now())`, key, apitest.TourSession)
+		return TourRequest{Path: map[string]string{"key": key}, Body: map[string]any{"session": nil}, As: alice}
+	}
+	notInstalled := func(*testing.T, *RouteTour) TourRequest {
+		return TourRequest{Path: map[string]string{"owner": "tour", "repo": "not-installed"}, As: alice}
+	}
 	onPriority := func(body any) func(*testing.T, *RouteTour) TourRequest {
 		return func(t *testing.T, tour *RouteTour) TourRequest {
 			return TourRequest{Path: map[string]string{"id": tour.Priority(t)}, Body: body, As: alice}
@@ -161,13 +170,11 @@ func projectsTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodPut, Pattern: "/projects/{key}/controller", Name: "clear of a published controller", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				key := tour.Project(t)
-				apitest.SeedExec(t, tour.Database, "the controller of "+key, `insert into project_controllers (project_key, session, status_session, written_at)
-					values ($1, $2, $2, now())`, key, apitest.TourSession)
-				return TourRequest{Path: map[string]string{"key": key}, Body: map[string]any{"session": nil}, As: alice}
-			},
-			Missing: projectMissing,
+			Setup: clearPublishedController, Missing: projectMissing,
+		},
+		{
+			Method: http.MethodPut, Pattern: "/projects/{key}/controller", Internal: true, Status: http.StatusOK,
+			Setup: clearPublishedController, Missing: projectMissing,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/projects/{key}/architecture", Status: http.StatusOK,
@@ -279,9 +286,11 @@ func projectsTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/app-installation", Status: http.StatusOK,
-			Setup: func(*testing.T, *RouteTour) TourRequest {
-				return TourRequest{Path: map[string]string{"owner": "tour", "repo": "not-installed"}, As: alice}
-			},
+			Setup: notInstalled,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}", Internal: true, Status: http.StatusOK,
+			Setup: notInstalled,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/forward-merge", Status: http.StatusOK,

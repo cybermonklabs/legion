@@ -69,13 +69,13 @@ issues.CreateHandoffV2Input actor.service none
 issues.CreateHandoffV2Input body none
 issues.CreateHandoffV2Input phase none
 issues.CreateHandoffV2Input step_session none
-core.LegionOutageInput action none
-core.LegionOutageInput effect none
-core.LegionOutageInput episode none
-core.LegionOutageInput item none
-core.LegionOutageInput kind none
-core.LegionOutageInput last_error none
-core.LegionOutageInput subject none
+projectcalls.LegionOutageInput action none
+projectcalls.LegionOutageInput effect none
+projectcalls.LegionOutageInput episode none
+projectcalls.LegionOutageInput item none
+projectcalls.LegionOutageInput kind none
+projectcalls.LegionOutageInput last_error none
+projectcalls.LegionOutageInput subject none
 issues.parentApprovalInput carries issue decoded as an object of child check id to block link; a link that does not name an approved check of the parent issue is refused
 issues.parentApprovalInput divides issue decoded as an object of child requirement id to block link; a link that does not name an approved requirement of the parent issue is refused
 issues.parentApprovalInput spec_version none
@@ -142,7 +142,7 @@ legion.preparedPullCheckInput inputs{} none
 legion.preparedPullCheckInput number none
 legion.preparedPullCheckInput repository none
 legion.preparedPullCheckInput task none
-core.PutLegionFenceInput epoch none decoded as an integer epoch of 1 or more, else refused with 400 FENCE_INPUT; holds no issue key
+projectcalls.PutLegionFenceInput epoch none decoded as an integer epoch of 1 or more, else refused with 400 FENCE_INPUT; holds no issue key
 legion.putLegionSettingInput actor.act.agent none
 legion.putLegionSettingInput actor.act.run none
 legion.putLegionSettingInput actor.act.scopes[] none

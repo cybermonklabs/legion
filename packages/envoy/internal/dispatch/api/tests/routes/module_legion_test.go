@@ -16,6 +16,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
+var outageJoinCreate = createCall{
+	postCall: postCall{succeeds: true, body: map[string]any{
+		"action": "join", "item": 1, "effect": 1, "kind": "step",
+		"subject": "LOCK-1/a/1/tester/1", "episode": 1, "last_error": "launch refused",
+	}},
+	daemon: true,
+}
+
+var outageRefusals = []testserver.TourRefusal{
+	{Name: "an action that is neither join nor end", Change: refusalBody("action", "pause"), Code: apicode.InvalidBody},
+	{Name: "a start error past its comment's block bound", Change: refusalBody("last_error", strings.Repeat("x", contracts.DispatchBlockUnits+1)), Code: apicode.CapExceeded},
+	{Name: "a start error that holds an ask block", Change: refusalBody("last_error", "\n\n:::ask{urgency=\"med\"}\nWhich one?\n:::"), Code: apicode.DecisionBlockInBody},
+	{Name: "a second end of an ended item", Change: refusalOutageEndedAgain, Code: apicode.IssueClosed},
+}
+
 var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/issues/{key}/parent-approvals": {
 		postCall: postCall{succeeds: true},
@@ -29,13 +44,8 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 			return response
 		},
 	},
-	"POST /api/v2/projects/{key}/legion-outages": {
-		postCall: postCall{succeeds: true, body: map[string]any{
-			"action": "join", "item": 1, "effect": 1, "kind": "step",
-			"subject": "LOCK-1/a/1/tester/1", "episode": 1, "last_error": "launch refused",
-		}},
-		daemon: true,
-	},
+	"POST /api/v2/projects/{key}/legion-outages":             outageJoinCreate,
+	"POST /api/internal/projects/{key}/outages":              outageJoinCreate,
 	"POST /api/v2/issues/{key}/tasks/{task}/release/close":   {postCall: noObject},
 	"POST /api/v2/issues/{key}/tasks/{task}/release/open":    {postCall: noObject},
 	"POST /api/v2/issues/{key}/tasks/{task}/take":            {postCall: noObject},
@@ -96,12 +106,8 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 	"GET /api/v2/projects/{key}/plans": {
 		{Name: "a from that is not before its to", Change: refusalReversedWindow, Code: apicode.InvalidQuery},
 	},
-	"POST /api/v2/projects/{key}/legion-outages": {
-		{Name: "an action that is neither join nor end", Change: refusalBody("action", "pause"), Code: apicode.InvalidBody},
-		{Name: "a start error past its comment's block bound", Change: refusalBody("last_error", strings.Repeat("x", contracts.DispatchBlockUnits+1)), Code: apicode.CapExceeded},
-		{Name: "a start error that holds an ask block", Change: refusalBody("last_error", "\n\n:::ask{urgency=\"med\"}\nWhich one?\n:::"), Code: apicode.DecisionBlockInBody},
-		{Name: "a second end of an ended item", Change: refusalOutageEndedAgain, Code: apicode.IssueClosed},
-	},
+	"POST /api/v2/projects/{key}/legion-outages": outageRefusals,
+	"POST /api/internal/projects/{key}/outages":  outageRefusals,
 })
 
 var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itself, []string{

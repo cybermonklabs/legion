@@ -46,28 +46,28 @@ access.PatchProjectV2Input gated_steps[] none
 access.PatchProjectV2Input proven_sessions none
 access.projectAccessInput owner none
 access.projectAccessInput visibility none
-core.ProjectControllerInput actor.act.agent none
-core.ProjectControllerInput actor.act.run none
-core.ProjectControllerInput actor.act.scopes[] none
-core.ProjectControllerInput actor.act.session none
-core.ProjectControllerInput actor.act.session_proven none
-core.ProjectControllerInput actor.act.token_id none
-core.ProjectControllerInput actor.act.token_name none
-core.ProjectControllerInput actor.id none
-core.ProjectControllerInput actor.kind none
-core.ProjectControllerInput actor.origin.cwd none
-core.ProjectControllerInput actor.origin.host none
-core.ProjectControllerInput actor.origin.machine none
-core.ProjectControllerInput actor.origin.pane none
-core.ProjectControllerInput actor.origin.session_title none
-core.ProjectControllerInput actor.origin.tmux none
-core.ProjectControllerInput actor.owner none
-core.ProjectControllerInput actor.project none
-core.ProjectControllerInput actor.proven none
-core.ProjectControllerInput actor.service none
-core.ProjectControllerInput revision none decoded as an integer of 0 or more, else refused with 400 INVALID_PROJECT; holds no issue key
-core.ProjectControllerInput session none decoded as null or a session ID, else refused; holds no issue key
-core.ProjectControllerInput status_session none decoded as null or a session ID equal to session when both are set, else refused; holds no issue key
+projectcalls.ProjectControllerInput actor.act.agent none
+projectcalls.ProjectControllerInput actor.act.run none
+projectcalls.ProjectControllerInput actor.act.scopes[] none
+projectcalls.ProjectControllerInput actor.act.session none
+projectcalls.ProjectControllerInput actor.act.session_proven none
+projectcalls.ProjectControllerInput actor.act.token_id none
+projectcalls.ProjectControllerInput actor.act.token_name none
+projectcalls.ProjectControllerInput actor.id none
+projectcalls.ProjectControllerInput actor.kind none
+projectcalls.ProjectControllerInput actor.origin.cwd none
+projectcalls.ProjectControllerInput actor.origin.host none
+projectcalls.ProjectControllerInput actor.origin.machine none
+projectcalls.ProjectControllerInput actor.origin.pane none
+projectcalls.ProjectControllerInput actor.origin.session_title none
+projectcalls.ProjectControllerInput actor.origin.tmux none
+projectcalls.ProjectControllerInput actor.owner none
+projectcalls.ProjectControllerInput actor.project none
+projectcalls.ProjectControllerInput actor.proven none
+projectcalls.ProjectControllerInput actor.service none
+projectcalls.ProjectControllerInput revision none decoded as an integer of 0 or more, else refused with 400 INVALID_PROJECT; holds no issue key
+projectcalls.ProjectControllerInput session none decoded as null or a session ID, else refused; holds no issue key
+projectcalls.ProjectControllerInput status_session none decoded as null or a session ID equal to session when both are set, else refused; holds no issue key
 access.projectDefaultAssigneeInput assignee none
 access.ProjectDefaultRepositoryInput actor.act.agent none
 access.ProjectDefaultRepositoryInput actor.act.run none

@@ -42,6 +42,12 @@ func legionFenceTourSteps() []TourStep {
 				return tour.LegionFenceRaise(t, tour.Project(t), 1)
 			},
 		},
+		{
+			Method: http.MethodPut, Pattern: "/projects/{key}/fence", Internal: true, Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return tour.LegionFenceRaise(t, tour.Project(t), 1)
+			},
+		},
 	}
 }
 

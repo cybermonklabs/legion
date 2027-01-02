@@ -47,4 +47,8 @@ func TestARepeatOfAProjectsWriteGetsItsFirstAnswerAtTheOtherAddress(t *testing.T
 	if effects := apitest.CountRows(t, rig.Database, "select count(*) from core_outage_effects"); effects != 2 {
 		t.Errorf("a join and an end, each sent at both addresses, left %d effects, want 2", effects)
 	}
+
+	raise := by(http.MethodPut, map[string]any{"epoch": 2})
+	requireRepeated(t, rig.Serve, public+"/legion/fence", internal+"/fence", "a-raise-at-v2", http.StatusOK, raise)
+	requireRepeated(t, rig.Serve, internal+"/fence", public+"/legion/fence", "a-raise-at-internal", http.StatusOK, raise)
 }
