@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  In Dispatch, an address of an issue's plan that ends with #runs brings the task runs on screen each time. Before, a slow page sometimes stayed at its top.
+time: 2027-01-02T13:45:00.000000000Z
+custom:
+  Issue: INFRA-6469
