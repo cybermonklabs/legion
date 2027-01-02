@@ -31,8 +31,8 @@ func (w notSentSquash) SquashMerge(ctx context.Context, repo string, number int,
 // merge call that never reached GitHub, or that GitHub did not act on, and tells such a call by
 // that kind and not by the words of its failure: a row whose call end was never stamped and whose
 // words are others still waits before the next call. A row from an earlier release, which holds
-// only the words, waits as before, and a row that records neither is no failed call and waits for
-// nothing.
+// only the words, waits by those words, and a row that records neither is no failed call and
+// waits for nothing.
 func TestMergeBotWaitsOnAMergeCallByTheKindItsRowRecords(t *testing.T) {
 	t.Parallel()
 	all := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}

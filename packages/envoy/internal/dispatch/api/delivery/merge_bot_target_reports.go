@@ -28,10 +28,6 @@ type mergeBotTargetReportsV2 struct {
 	Batches []mergebot.BuildTargetReportBatch `json:"batches" nullable:"false"`
 }
 
-// getMergeBotTargetReports reads the batches before the caller's projects, so that a batch that is
-// stored after a change of the caller's projects is never blanked by the projects of before. It
-// reads the projects again after the batches (ViewerOf): the request's viewer, which the router
-// resolves before the handler, holds the projects of before the batch read.
 func (s *Server) getMergeBotTargetReports(w http.ResponseWriter, r *http.Request) {
 	q := core.V2Query[mergeBotTargetReportsQuery](r)
 	owner, name, err := checkkit.ParseSourceRepo(q.Repo)

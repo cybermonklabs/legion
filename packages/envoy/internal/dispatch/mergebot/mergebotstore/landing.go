@@ -166,9 +166,9 @@ func (s *Store) RecordStackMerge(ctx context.Context, id int64, request string) 
 // RecordMergeCallEnd stamps clock_timestamp() as the end of merge id's failed merge call
 // (MergeFailurePlan.CallEndedAt) and clears its stack call mark in the same write, after a call
 // whose outcome the bot did not know until it read the unit: it then sets merge-bot back to
-// failure on each head that did not merge, so the row is no longer a call GitHub may have taken
-// unknown to the bot. Only the pass that made the call knows when it returned, so the stamp takes
-// no fence. The clearing does: a pass that lost its lease stamps the end alone and leaves the
+// failure on each head that did not merge, so the row then names no call that GitHub may have
+// taken unknown to the bot. Only the pass that made the call knows when it returned, so the stamp
+// takes no fence. The clearing does: a pass that lost its lease stamps the end alone and leaves the
 // mark, so the lease's holder reads what GitHub did with the call. The fenced write that finds the
 // lease moved ends ctx (duty.BeginFenced), so the stamp alone runs on a context that the end does
 // not cancel, bounded by callEndBound.

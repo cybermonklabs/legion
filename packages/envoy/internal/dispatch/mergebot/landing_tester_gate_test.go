@@ -139,8 +139,6 @@ func TestMergeBotLandsAGroupWhoseGitHubRunFailedForNoMember(t *testing.T) {
 			g.stagingChecks = map[string][]mergewindow.CheckRun{"sha": runs}
 			g.stagingStatuses = map[string][]mergewindow.CommitStatus{"sha": statuses}
 			r.landSteps(t, g, 6)
-			// The run's verdict lets the group merge; a landing that fails at the staging commit's
-			// checks ends the staging stalled.
 			verdict := mergebot.StagingLands
 			if row.failed != "" {
 				verdict = mergebot.StagingStalled
@@ -165,8 +163,6 @@ func TestMergeBotLandsAGroupWhoseGitHubRunFailedForNoMember(t *testing.T) {
 						t.Fatalf("merge-bot check on %s = %q; want success", head, got)
 					}
 				}
-				// Main's record holds the failure that no member caused, with the run as its evidence,
-				// once: the second pass finds it written.
 				failures := map[string]string{testerUnrelatedTarget: "https://github.com/" + stagingRepo + "/actions/runs/100"}
 				if len(records.writes) != 1 || records.writes[0].staging != s.ID || records.writes[0].push != 1 ||
 					records.writes[0].commit != g.main || !maps.Equal(records.writes[0].failures, failures) {

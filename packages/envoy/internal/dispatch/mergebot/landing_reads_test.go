@@ -196,9 +196,6 @@ func TestMergeBotLandingStopsAMemberThatChangesMidStep(t *testing.T) {
 		change        func(r *stagingRig, g *landingGitHub)
 		called        bool
 	}{
-		// GitHub refuses the direct merge of #3, whose head moved after the bot read it. The bot
-		// calls a refused direct merge once more after the wait; before that call it reads #3
-		// again and finds the new head, so #3 leaves without a second call.
 		{"head moved before its reads", "member head, state or base changed", func(_ *stagingRig, g *landingGitHub) {
 			g.onMerge = func() {
 				if slices.Equal(g.applied, []int{1}) {

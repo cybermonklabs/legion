@@ -395,9 +395,8 @@ func TestStagingPushRunKeepsATimeoutWhenALaterListLosesTheJob(t *testing.T) {
 }
 
 // A stored timeout is an unknown part of the run where a later jobs read shows the job only
-// cancelled, and under #17621 (finding 12) it proves no member and blames none: a member that a
-// complete failed-test file proves leaves beside it, and the others run again together. Here the
-// file names member 2.
+// cancelled, and it proves no member and blames none: a member that a complete failed-test file
+// proves leaves beside it, and the others run again together. Here the file names member 2.
 func TestStagingPushRunAStoredTimeoutLetsAProvenMemberLeave(t *testing.T) {
 	t.Parallel()
 	r, d := pushStagingRig(t)
