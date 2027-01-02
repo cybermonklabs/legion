@@ -287,6 +287,7 @@ type window struct {
 	staleLandings map[landingChange]bool
 	running       []runningHold
 	replayed      int
+	probeWorld    int
 	placed        map[int]Readiness
 	// peer is, of each pull request, whether a run may ask about a conflict with it (mayBeAsked),
 	// read by refreshRanks once the window's facts are set.
@@ -910,7 +911,12 @@ func (w *window) lowerTake(k int) (string, lowerWait) {
 		return "", lowerRefused
 	}
 	layer := w.unreadLayer[k]
-	if at, read := w.placed[k]; read {
+	if w.probeWorld == 1 {
+		if layer.Fact == UnreadQueue && !queuePlaceUnread(p) {
+			q := *p
+			_, layer = w.readLayer(&q, WindowReadiness(q, w.bases[q.BaseRef], w.s.Producer, w.s.Admission))
+		}
+	} else if at, read := w.placed[k]; read {
 		layer = at
 	}
 	switch {

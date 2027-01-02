@@ -880,6 +880,9 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 		}
 		p := v.prs[i]
 		_, v.placed[i] = v.readLayer(&p, WindowReadiness(p, v.bases[p.BaseRef], v.s.Producer, v.s.Admission))
+		if v.probeWorld == 2 {
+			v.placed[i] = Readiness{}
+		}
 	}
 	v.refreshRanks()
 	return &v, a

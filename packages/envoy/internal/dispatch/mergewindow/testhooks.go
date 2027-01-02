@@ -2,7 +2,12 @@
 
 package mergewindow
 
-import "github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+import (
+	"fmt"
+	"reflect"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+)
 
 type windowHooks struct {
 	judgedOnly bool
@@ -18,7 +23,18 @@ func (h windowHooks) runBeforePublishBaseSettled(published *bool) {
 func (h *windowHooks) countFactRead() { h.factReads++ }
 
 // Evaluate is the window's judgement of s, with a in place of the conflict worker.
-func Evaluate(s Snapshot, a Answers) Evaluation { return newWindow(s).evaluate(a) }
+func Evaluate(s Snapshot, a Answers) Evaluation {
+	ref := newWindow(s)
+	ref.probeWorld = 1
+	want := ref.evaluate(a)
+	got := newWindow(s)
+	got.probeWorld = 0
+	ev := got.evaluate(a)
+	if want.Judgement != ev.Judgement || !reflect.DeepEqual(want.Heads, ev.Heads) || !reflect.DeepEqual(want.Admissions, ev.Admissions) {
+		panic(fmt.Sprintf("PROBE-DIFF against=0\nold heads %+v\nnew heads %+v\nprs %+v", want.Heads, ev.Heads, s.PullRequests))
+	}
+	return ev
+}
 
 // Needed is the union of conflict questions of the possible readings of the snapshot.
 func Needed(s Snapshot) []conflicts.Question { return newWindow(s).needed() }
