@@ -1,0 +1,12 @@
+packages/claude-envoy/tests/claude-native-mail.test.ts
+packages/envoy-client/src/host/owed-answers.ts
+packages/envoy-client/src/host/record-delivery.ts
+packages/envoy-client/src/host/records-conformance.ts
+packages/envoy-client/src/host/saved-cards.ts
+packages/envoy-client/src/host/session-mail-host-test-fixtures.ts
+packages/envoy-client/src/host/session-mail-host.test.ts
+packages/envoy-client/src/host/session-mail-host.ts
+packages/envoy-client/src/host/session-transport.test.ts
+packages/envoy-client/src/host/session-transport.ts
+packages/envoy-client/src/native/broker-sign-in.ts
+packages/envoy-client/src/native/lost-projects.ts
