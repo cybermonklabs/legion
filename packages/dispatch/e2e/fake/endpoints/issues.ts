@@ -565,11 +565,21 @@ const issueSubscribers: Endpoint = getEndpoint(
   ["limit", "offset", "sort"]
 );
 
+const issueFolders: Endpoint = getEndpoint(
+  "/api/v2/folders",
+  (world, ask) => {
+    heldIssue(world, singleQuery(ask, "issue"));
+    return { items: [], limit: 200, offset: 0, total: 0 };
+  },
+  ["issue", "limit", "offset"]
+);
+
 export const issueEndpoints: readonly Endpoint[] = [
   issueRead,
   issueCheckIn,
   issueArtifacts,
   issueReferenceCounts,
+  issueFolders,
   issueStatusWrite,
   myState,
   myIssueMark,
