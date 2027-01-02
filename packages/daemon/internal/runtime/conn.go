@@ -42,7 +42,6 @@ const CompactTimeout = 10 * time.Minute
 
 type Conn interface {
 	GetState(ctx context.Context) (ConnState, error)
-	Compact(ctx context.Context, customInstructions string, bound time.Duration) error
 	AgentSecretsEnrollment(ctx context.Context, enrollmentID string) error
 	AgentSecretsToken(ctx context.Context) (string, error)
 }

@@ -135,7 +135,6 @@ type Claim struct {
 	TerminalCapabilityGeneration uint64 `json:"-"`
 	UncertainStreak              int
 	SessionLost                  SessionLoss
-	Compacting                   bool
 	ProcessGone                  bool
 	DeathCharged                 bool
 	ProcessEnded                 EndedProcess
@@ -513,85 +512,83 @@ type Machine struct {
 	taskStartLet *wake
 	pacedRetro   bool
 
-	timers                map[TimerKind]armed
-	seq                   uint64
-	owedWrite             *owedClaimWrite
-	rowState              ClaimState
-	refusal               *claimRefusal
-	rereadOwed            string
-	rereadDropped         map[eventKind]int
-	registerOwed          uint64
-	readyOwed             uint64
-	writesWaitUntil       time.Time
-	askDelivered          string
-	awaitingRecord        afterRecord
-	leftTreeWaitLogged    string
-	sessionFrom           uint64
-	lostCause             SessionLoss
-	launchProfile         atomic.Pointer[launchProfile]
-	committing            rolePhase
-	endUnreported         bool
-	workAdvance           WorkAdvance
-	leaving               *leavingSession
-	restoredTurn          bool
-	helloSeen             bool
-	unansweredTurnAsks    int
-	turnRepoint           *runtime.Observation
-	turnStartRead         bool
-	replaced              string
-	compacting            *compacting
-	lostCompaction        *compacting
-	processGone           bool
-	goneDeath             runtime.Observation
-	previous              *runtime.Locator
-	stopUnconfirmed       bool
-	relaunch              *waitingRelaunch
-	launchCheckWaiting    bool
-	bootReleaseRefused    bool
-	startMu               sync.Mutex
-	cancelStart           context.CancelCauseFunc
-	cancelRow             int64
-	startTree             string
-	startStopped          bool
-	startGeneration       uint64
-	cutStartNoProcess     uint64
-	startAttempt          string
-	cutStartAttempt       string
-	stopRow               int64
-	storeFaultTold        time.Time
-	podRoundWaiting       bool
-	podRoundWakeOwed      bool
-	podRoundWakeDue       bool
-	awaitsPod             *podRoundWait
-	credentialWaits       int
-	credentialSince       time.Time
-	registeredPods        RegisteredPods
-	podLoad               *podHold
-	podPark               *podHold
-	wake                  *wake
-	parkedWake            parkedWake
-	identity              *heldIdentity
-	enrollmentSent        bool
-	heldNames             map[Hold]bool
-	refusalLogged         string
-	unagedSession         string
-	admitted              atomic.Pointer[admittedSession]
-	registration          *podRegistration
-	registrationRefused   registrationKey
-	helloKey              helloKey
-	stale                 map[string]bool
-	pauseOwed             int64
-	cutShortEnd           *RequestEnd
-	endAsk                *EndCause
-	goroutines            int
-	idle                  *sync.Cond
-	registrationEvents    atomic.Int64
-	view                  atomic.Pointer[publishedView]
-	stopping              bool
-	decidingMu            sync.Mutex
-	deciding              Event
-	section               string
-	launchWritten         chan struct{}
+	timers              map[TimerKind]armed
+	seq                 uint64
+	owedWrite           *owedClaimWrite
+	rowState            ClaimState
+	refusal             *claimRefusal
+	rereadOwed          string
+	rereadDropped       map[eventKind]int
+	registerOwed        uint64
+	readyOwed           uint64
+	writesWaitUntil     time.Time
+	askDelivered        string
+	awaitingRecord      afterRecord
+	leftTreeWaitLogged  string
+	sessionFrom         uint64
+	lostCause           SessionLoss
+	launchProfile       atomic.Pointer[launchProfile]
+	committing          rolePhase
+	endUnreported       bool
+	workAdvance         WorkAdvance
+	leaving             *leavingSession
+	restoredTurn        bool
+	helloSeen           bool
+	unansweredTurnAsks  int
+	turnRepoint         *runtime.Observation
+	turnStartRead       bool
+	replaced            string
+	processGone         bool
+	goneDeath           runtime.Observation
+	previous            *runtime.Locator
+	stopUnconfirmed     bool
+	relaunch            *waitingRelaunch
+	launchCheckWaiting  bool
+	bootReleaseRefused  bool
+	startMu             sync.Mutex
+	cancelStart         context.CancelCauseFunc
+	cancelRow           int64
+	startTree           string
+	startStopped        bool
+	startGeneration     uint64
+	cutStartNoProcess   uint64
+	startAttempt        string
+	cutStartAttempt     string
+	stopRow             int64
+	storeFaultTold      time.Time
+	podRoundWaiting     bool
+	podRoundWakeOwed    bool
+	podRoundWakeDue     bool
+	awaitsPod           *podRoundWait
+	credentialWaits     int
+	credentialSince     time.Time
+	registeredPods      RegisteredPods
+	podLoad             *podHold
+	podPark             *podHold
+	wake                *wake
+	parkedWake          parkedWake
+	identity            *heldIdentity
+	enrollmentSent      bool
+	heldNames           map[Hold]bool
+	refusalLogged       string
+	unagedSession       string
+	admitted            atomic.Pointer[admittedSession]
+	registration        *podRegistration
+	registrationRefused registrationKey
+	helloKey            helloKey
+	stale               map[string]bool
+	pauseOwed           int64
+	cutShortEnd         *RequestEnd
+	endAsk              *EndCause
+	goroutines          int
+	idle                *sync.Cond
+	registrationEvents  atomic.Int64
+	view                atomic.Pointer[publishedView]
+	stopping            bool
+	decidingMu          sync.Mutex
+	deciding            Event
+	section             string
+	launchWritten       chan struct{}
 }
 
 type armed struct {
@@ -629,7 +626,6 @@ func (m *Machine) build(c Claim) {
 	m.turnRepoint = nil
 	m.restoredTurn, m.unansweredTurnAsks = false, 0
 	m.turnStartRead, m.replaced = false, ""
-	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath = false, runtime.Observation{}
 	m.relaunch, m.launchCheckWaiting, m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince = nil, false, false, nil, 0, time.Time{}
 	m.wake, m.taskStartLet, m.pacedRetro = nil, nil, false
@@ -1727,7 +1723,6 @@ func (m *Machine) decide(ev Event) {
 
 func (m *Machine) current() Claim {
 	c := copyClaim(m.claim)
-	c.Compacting = m.compacting != nil
 	c.ProcessGone = m.processGone
 	c.AwaitsPod, c.AwaitsPodSince = nil, time.Time{}
 	if awaited := m.awaitsPod; awaited != nil {
@@ -1738,7 +1733,7 @@ func (m *Machine) current() Claim {
 }
 
 func StoredClaim(c Claim) Claim {
-	c.Compacting, c.ProcessGone, c.AwaitsPod, c.AwaitsPodSince, c.RegisteredPods = false, false, nil, time.Time{}, RegisteredPods{}
+	c.ProcessGone, c.AwaitsPod, c.AwaitsPodSince, c.RegisteredPods = false, nil, time.Time{}, RegisteredPods{}
 	return c
 }
 
@@ -2030,16 +2025,6 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 		if ev.Generation != m.claim.Generation {
 			m.dropStale("NewTriesSpent", "generation", fmt.Sprint(ev.Generation), fmt.Sprint(m.claim.Generation))
 			return false, nil
-		}
-	case CompactEnded:
-		if !m.ownsCompaction(ev.Generation) {
-			if lost := m.lostCompaction; lost != nil && lost.generation == ev.Generation {
-				ended := ev
-				lost.ended = &ended
-			}
-			m.log.Warn("supervise: the compaction's end reached a claim that no longer holds it; the claim was not given back",
-				"generation", ev.Generation, "claimGeneration", m.claim.Generation, "state", m.claim.State)
-			return false, ErrCompactProcessGone
 		}
 	}
 	return true, nil
@@ -3521,7 +3506,6 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	m.wake, m.taskStartLet = nil, nil
 	m.restoredTurn, m.helloSeen, m.unansweredTurnAsks = false, false, 0
 	m.turnStartRead = false
-	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath, m.claim.DeathCharged = false, runtime.Observation{}, false
 	m.claim.ProcessEnded = EndedProcess{}
 	m.claim.PodReplacement = PodReplacementHold{}
@@ -3556,9 +3540,6 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 		}
 	}
 	incarnation := m.claim.Locator.Incarnation
-	if err := m.returnDroppedCompaction(ctx, observation.Kind, false); err != nil {
-		return err
-	}
 	if loc := m.claim.Locator; loc == nil || loc.Incarnation != incarnation {
 		return nil
 	}
@@ -3582,7 +3563,6 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 		}
 		return alive(ctx)
 	case runtime.Gone, runtime.NotRecordedProcess:
-		m.compactionLostProcess()
 		if observation.Displaced {
 			return m.displaced(ctx, observation)
 		}
@@ -4104,10 +4084,6 @@ func claimOf(ev Event) claim.Token {
 	case RequestAskedRetry:
 		return ev.Claim
 	case RequestExit:
-		return ev.Claim
-	case RequestCompact:
-		return ev.Claim
-	case CompactEnded:
 		return ev.Claim
 	case ResumePause:
 		return ev.Claim

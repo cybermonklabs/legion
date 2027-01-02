@@ -48,22 +48,15 @@ func (m *Machine) ReadProcess(ctx context.Context) ProcessRead {
 			"incarnation", m.claim.Locator.Incarnation, "error", err)
 		return ProcessUnanswered
 	}
-	var clearErr error
 	if cleared, outlived := m.recordProcessVerdict(observation); cleared || outlived {
 		if cleared {
 			m.spendStart()
 		}
-		if clearErr = m.persist(ctx); clearErr != nil {
-			m.logStoreFailure(ctx, clearErr, slog.LevelError, clearUnwritten, "incarnation", m.claim.Locator.Incarnation)
+		if err := m.persist(ctx); err != nil {
+			m.logStoreFailure(ctx, err, slog.LevelError, clearUnwritten, "incarnation", m.claim.Locator.Incarnation)
 		}
 	}
 	incarnation := m.claim.Locator.Incarnation
-	if clearErr == nil && observation.Kind == runtime.Alive {
-		if err := m.returnDroppedCompaction(ctx, observation.Kind, true); err != nil {
-			m.log.Error("supervise: the read of the claim's process found it running and the give-back of the compaction its false death dropped was not made or did not finish",
-				"incarnation", incarnation, "error", err)
-		}
-	}
 	m.log.Info("supervise: the claim's process was read at the caller's request",
 		"incarnation", incarnation, "observed", string(observation.Kind), "detail", observation.Detail)
 	read := processReadOf(observation.Kind)

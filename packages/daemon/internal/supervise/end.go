@@ -184,7 +184,7 @@ func (m *Machine) pauseEnded(request RequestEnd) bool {
 }
 
 func (m *Machine) deadTurn() bool {
-	return m.claim.State == StateWorking && m.claim.Locator != nil && m.processGone && !m.launchWaits() && m.compacting == nil
+	return m.claim.State == StateWorking && m.claim.Locator != nil && m.processGone && !m.launchWaits()
 }
 
 func (m *Machine) startCutShort() bool {

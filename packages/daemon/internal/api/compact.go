@@ -1,7 +1,6 @@
 package api
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 
@@ -19,9 +18,8 @@ type CompactResponse struct {
 const reasonBound = 200
 
 const (
-	claimNotRunning  = "CLAIM_NOT_RUNNING"
-	claimNotOnOmp    = "CLAIM_NOT_ON_OMP"
-	compactionFailed = "COMPACTION_FAILED"
+	claimNotRunning = "CLAIM_NOT_RUNNING"
+	claimNotOnOmp   = "CLAIM_NOT_ON_OMP"
 )
 
 const compactInstructions = "Write the summary as text. " +
@@ -90,51 +88,16 @@ func (s *server) compact(w http.ResponseWriter, r *http.Request, m *supervise.Ma
 	if s.refusedWhilePaused(w, r, "compact", m.View().Claim) {
 		return CompactResponse{}, false
 	}
-	if launchersRun {
-		compacted, reason, err := s.agentOrders.Compact(ctx, token, c.Generation, compactInstructions)
-		if err != nil {
-			s.refuseOrder(w, r, m, token, compactOp, err)
-			return CompactResponse{}, false
-		}
-		return CompactResponse{Compacted: compacted, Reason: boundReason(reason)}, true
+	if !launchersRun {
+		s.refuseCompactState(w, r, m, token, m.View())
+		return CompactResponse{}, false
 	}
-	var backendRefusal *supervise.CompactBackendError
-	switch err := m.Compact(ctx, compactInstructions); {
-	case err == nil:
-		return CompactResponse{Compacted: true}, true
-	case errors.As(err, &backendRefusal):
-		s.refuseCompactBackend(w, r, token, backendRefusal.Backend)
+	compacted, reason, err := s.agentOrders.Compact(ctx, token, c.Generation, compactInstructions)
+	if err != nil {
+		s.refuseOrder(w, r, m, token, compactOp, err)
 		return CompactResponse{}, false
-	case errors.Is(err, supervise.ErrCompactInstructions):
-		s.logFailure("api: the compaction carried no instructions", "claim", token, "error", err)
-		s.writeFailure(w, r, http.StatusInternalServerError, compactionFailed, err.Error())
-		return CompactResponse{}, false
-	case errors.Is(err, supervise.ErrCompactNotTaken):
-		s.log.Warn("api: the claim was not taken for a compaction", "claim", token, "error", err)
-		s.writeFailure(w, r, http.StatusConflict, compactionFailed, err.Error())
-		return CompactResponse{}, false
-	case errors.Is(err, supervise.ErrCompactNotEnded):
-		s.logFailure("api: the compaction ended and the claim could not be given back", "claim", token, "error", err)
-		s.writeFailure(w, r, http.StatusInternalServerError, compactionFailed, err.Error())
-		return CompactResponse{}, false
-	case errors.Is(err, supervise.ErrCompactProcessGone):
-		s.log.Warn("api: the claim lost its process while its session was being compacted", "claim", token)
-		s.writeFailure(w, r, http.StatusConflict, compactionFailed, fmt.Sprintf(
-			"%s lost its process while its session was being compacted: it was not given back, and the task it owes was not sent. %s", token, askAgainLater))
-		return CompactResponse{}, false
-	default:
-		var refused *supervise.RefusedError
-		if errors.As(err, &refused) {
-			return CompactResponse{}, s.refuseState(w, r, m, token, refused.State, m.View())
-		}
-		reason := boundReason(runtime.RefusalReason(err))
-		if reason == "" {
-			reason = boundReason(err.Error())
-		}
-		s.log.Warn("api: the claim's session was not compacted; the claim is back and whatever task it owes was sent again",
-			"claim", token, "reason", reason)
-		return CompactResponse{Reason: reason}, true
 	}
+	return CompactResponse{Compacted: compacted, Reason: boundReason(reason)}, true
 }
 
 func (s *server) refuseCompactBackend(w http.ResponseWriter, r *http.Request, token claim.Token, backend runtime.Backend) {
@@ -155,30 +118,26 @@ func boundReason(text string) string {
 	return kept
 }
 
-func (s *server) refuseState(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
-	state supervise.ClaimState, view supervise.ClaimView) bool {
-	switch {
-	case state == supervise.StateWorking && view.State != supervise.StateWorking:
-		s.refuseMovedClaim(w, r, token, compactOp)
-	case state == supervise.StateWorking && view.Compacting:
-		s.writeFailure(w, r, http.StatusConflict, claimInATurn, fmt.Sprintf(
-			"%s is being compacted already. %s. %s", token, compactOp.reaches, askAgainLater))
+// refuseCompactState says why an agent that no launcher runs has no session to compact.
+func (s *server) refuseCompactState(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, view supervise.ClaimView) {
+	switch state := view.State; {
 	case state == supervise.StateWorking:
 		if s.refuseWorkingClaim(w, r, m, token, view, compactOp) {
-			return false
+			return
 		}
 		if view.Role == claim.RoleController {
 			s.refuseDeadController(w, r, token)
-			return false
+			return
 		}
 		s.refuseNotRunning(w, r, token, overADeadProcess, view.Claim)
+	case supervise.SaidReady(state):
+		s.refuseOrder(w, r, m, token, compactOp, runtime.ErrAgentNotOpen)
 	case startsAgain(state):
 		s.refuseNotRunning(w, r, token, string(state), view.Claim)
 	default:
 		s.writeFailure(w, r, http.StatusConflict, claimUnsettled, fmt.Sprintf(
 			"%s is %s. %s. %s", token, state, compactOp.reaches, askAgainLater))
 	}
-	return false
 }
 
 const overADeadProcess = "stored working over a process that is no longer running"

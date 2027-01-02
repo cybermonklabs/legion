@@ -114,8 +114,6 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "the supervisor's own mark of the step an architect's recovery from an exit has reached, which the boot reads to go on from there; the claim's `state` and `wake`, both served, say whether it runs or waits"},
 	{Field: "UncertainStreak", Column: ColumnOperator, Keys: []string{"uncertainStreak"},
 		Reason: "the run of uncertain process reports, which an operator reads in the listing and no role acts on"},
-	{Field: "Compacting", Column: ColumnOperator, Keys: []string{"compacting"},
-		Reason: "the store never writes it, so the state route would serve a constant for it while the operator route reads the live machine"},
 	{Field: "ProcessGone", Column: ColumnOperator, Keys: []string{"processGone"},
 		Reason: "the store never writes it, so the state route would serve a constant for it while the operator route reads the live machine"},
 	{Field: "DeathCharged", Column: ColumnWithheld,

@@ -162,8 +162,7 @@ func (m *Machine) awaitRead(ctx context.Context, ev Event) error {
 		return nil
 	}
 	_, request := requestName(ev)
-	switch ev.(type) {
-	case CompactEnded, ReportSettled:
+	if _, settled := ev.(ReportSettled); settled {
 		request = true
 	}
 	if taken, ok := ev.(PodSessionTaken); ok {

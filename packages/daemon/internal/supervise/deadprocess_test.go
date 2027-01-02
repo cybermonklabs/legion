@@ -432,48 +432,22 @@ func TestAnEndOfALiveTurnChangesNothingWhereADeadProcessWouldLandIt(t *testing.T
 	}
 }
 
-func TestAnEndOfACompactionOrAParkedLaunchOverADeadProcessChangesNothing(t *testing.T) {
+func TestAnEndOfAParkedLaunchOverADeadProcessChangesNothing(t *testing.T) {
 	t.Parallel()
-	t.Run("a session in a compaction", func(t *testing.T) {
-		h := newHarness(t)
-		h.reach(StateIdle)
-		h.must(RequestCompact{Claim: testToken})
-		h.wantState(StateWorking)
-		h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+	h := pacedHarness(t, wakeRate)
+	h.reach(StateWorking)
+	dead := h.locator()
+	queueAhead(h, 1)
+	h.observe(runtime.Gone)
+	waiting := h.wantWaitingWake(WakeLaunch)
 
-		if got := h.m.ReadProcess(h.ctx); got != ProcessGone {
-			t.Fatalf("the read of the compacting claim's process answered %q, want %q", got, ProcessGone)
-		}
-		if c := h.claim(); !c.ProcessGone || !c.Compacting {
-			t.Fatalf("the claim is %+v, want the gone verdict recorded and the compaction still in flight", c)
-		}
-
-		if err := h.handle(RequestEnd{Claim: testToken, Reason: "LEGION-209 left implementing"}); !errors.Is(err, ErrInTurn) {
-			t.Fatalf("the end of a claim in a compaction returned %v, want ErrInTurn", err)
-		}
-		h.wantState(StateWorking)
-		h.wantCalls("Stop", 0)
-		if c := h.claim(); !c.Compacting {
-			t.Fatalf("the claim is %+v, want its compaction still in flight", c)
-		}
-	})
-
-	t.Run("a parked launch over the dead process", func(t *testing.T) {
-		h := pacedHarness(t, wakeRate)
-		h.reach(StateWorking)
-		dead := h.locator()
-		queueAhead(h, 1)
-		h.observe(runtime.Gone)
-		waiting := h.wantWaitingWake(WakeLaunch)
-
-		if err := h.handle(RequestEnd{Claim: testToken, Reason: "LEGION-209 left implementing"}); !errors.Is(err, ErrInTurn) {
-			t.Fatalf("the end of a claim whose launch waits over its process returned %v, want ErrInTurn", err)
-		}
-		h.wantState(StateWorking)
-		h.wantCalls("Stop", 0)
-		if c := h.claim(); c.Locator == nil || *c.Locator != dead {
-			t.Fatalf("the claim is %+v, want the dead process the park kept, %+v", c, dead)
-		}
-		h.wantWakeDueAt(waiting)
-	})
+	if err := h.handle(RequestEnd{Claim: testToken, Reason: "LEGION-209 left implementing"}); !errors.Is(err, ErrInTurn) {
+		t.Fatalf("the end of a claim whose launch waits over its process returned %v, want ErrInTurn", err)
+	}
+	h.wantState(StateWorking)
+	h.wantCalls("Stop", 0)
+	if c := h.claim(); c.Locator == nil || *c.Locator != dead {
+		t.Fatalf("the claim is %+v, want the dead process the park kept, %+v", c, dead)
+	}
+	h.wantWakeDueAt(waiting)
 }

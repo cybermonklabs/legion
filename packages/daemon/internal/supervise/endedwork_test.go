@@ -554,125 +554,7 @@ func TestARelaunchRecordsTheUnionWithAnUntoldRecord(t *testing.T) {
 		Background: true, Kinds: []string{"subagent", "async-job"}, Reported: true})
 }
 
-func compactingIdle(t *testing.T) (h *harness, release func(), compacted chan error) {
-	t.Helper()
-	h = newHarness(t)
-	h.reach(StateIdle)
-	h.reportActivity("subagent")
-	release, compacted = h.compactHeld()
-	return h, release, compacted
-}
-
-func (h *harness) compactHeld() (release func(), compacted chan error) {
-	h.t.Helper()
-	release = h.conn.HoldCompact()
-	compacted = make(chan error, 1)
-	go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
-	waitForCompacting(h.t, h)
-	return release, compacted
-}
-
-func TestARelaunchRecordsNoTurnForAProcessLostDuringACompaction(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name      string
-		lose      func(h *harness)
-		cause     string
-		died      bool
-		displaced bool
-	}{
-		{name: "a death", lose: func(h *harness) { h.observe(runtime.Gone) },
-			cause: endDied(runtime.Observation{Kind: runtime.Gone}), died: true},
-		{name: "a displacement", lose: func(h *harness) { h.observeDisplaced(runtime.Gone) }, cause: endDisplaced, displaced: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h, release, compacted := compactingIdle(t)
-			lost, at := h.generation(), h.clock.Now()
-
-			tc.lose(h)
-
-			h.wantState(StateLaunching)
-			h.wantEnded(EndedWork{At: at, Cause: tc.cause, Died: tc.died, Displaced: tc.displaced, Generation: lost,
-				Background: true, Kinds: []string{"subagent"}, Reported: true})
-			h.wantEndedLine(tc.cause)
-			release()
-			if err := testwait.Receive(t, "the compaction's answer", compacted); !errors.Is(err, ErrCompactProcessGone) {
-				t.Fatalf("the compaction whose process was lost answered %v, want ErrCompactProcessGone", err)
-			}
-			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-		})
-	}
-}
-
-func TestARelaunchRecordsTheTurnStartedUnderACompaction(t *testing.T) {
-	t.Parallel()
-	h, release, compacted := compactingIdle(t)
-	h.must(StreamTurnStart{Claim: h.token})
-	died, at := h.generation(), h.clock.Now()
-
-	h.observe(runtime.Gone)
-
-	h.wantState(StateLaunching)
-	cause := endDied(runtime.Observation{Kind: runtime.Gone})
-	h.wantEnded(EndedWork{At: at, Cause: cause, Died: true, Generation: died, Turn: true,
-		Background: true, Kinds: []string{"subagent"}, Reported: true})
-	h.wantEndedLine(cause)
-	release()
-	if err := testwait.Receive(t, "the compaction's answer", compacted); !errors.Is(err, ErrCompactProcessGone) {
-		t.Fatalf("the compaction whose process died answered %v, want ErrCompactProcessGone", err)
-	}
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-}
-
-func TestARelaunchRecordsNoTurnForAnEndAfterACompaction(t *testing.T) {
-	t.Parallel()
-	h, release, compacted := compactingIdle(t)
-	end := RequestEnd{Claim: h.token, Reason: "the tree lingers"}
-	if err := h.handle(end); !errors.Is(err, ErrInTurn) {
-		t.Fatalf("the end under the compaction answered %v, want ErrInTurn", err)
-	}
-	stopped := h.generation()
-
-	release()
-	if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
-		t.Fatalf("the compaction answered %v, want nil: the end changed nothing", err)
-	}
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	h.must(end)
-
-	h.wantState(StateQueued)
-	cause := endEnded
-	h.wantEnded(EndedWork{At: h.clock.Now(), Cause: cause, Generation: stopped,
-		Background: true, Kinds: []string{"subagent"}, Reported: true})
-	h.wantEndedLine(cause)
-	if got := RelaunchSentence(h.claim().EndedWork); !strings.Contains(got, saysNoTurn) {
-		t.Errorf("the record is told as %q, want it to say %q", got, saysNoTurn)
-	}
-}
-
-func TestARelaunchRecordsNoTurnAtAParkedWakesTurnAfterACompactionLostItsProcess(t *testing.T) {
-	t.Parallel()
-	h := pacedHarness(t, wakeRate)
-	h.reach(StateReady)
-	release, compacted := h.compactHeld()
-
-	h.observe(runtime.Gone)
-	waiting := h.wantWaitingWake(WakeLaunch)
-	release()
-	if err := testwait.Receive(t, "the compaction's answer", compacted); !errors.Is(err, ErrCompactProcessGone) {
-		t.Fatalf("the compaction whose process died answered %v, want ErrCompactProcessGone", err)
-	}
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	h.wantState(StateWorking)
-	h.wantNoEnded()
-
-	h.advance(waiting.At.Sub(h.clock.Now()))
-
-	h.wantState(StateLaunching)
-	h.wantNoEnded()
-}
-
-func TestARealDeathAfterAFalseDeathDuringACompactionRecordsWhetherATurnRan(t *testing.T) {
+func TestARealDeathAfterAFalseDeathRecordsWhetherATurnRan(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name         string
@@ -687,7 +569,6 @@ func TestARealDeathAfterAFalseDeathDuringACompactionRecordsWhetherATurnRan(t *te
 			h := pacedHarness(t, wakeRate)
 			h.reach(StateIdle)
 			h.reportActivity("subagent")
-			release, compacted := h.compactHeld()
 			kept := h.locator()
 			store := &unansweredCheckLaunchStore{memStore: h.store}
 			h.m.deps.Store = store
@@ -700,16 +581,16 @@ func TestARealDeathAfterAFalseDeathDuringACompactionRecordsWhetherATurnRan(t *te
 			store.failing = true
 			h.advance(waiting.At.Sub(h.clock.Now()))
 			store.failing = false
-			if view := h.m.View(); view.State != StateWorking || view.Locator == nil || *view.Locator != kept || view.WakeWaiting != nil {
-				t.Fatalf("premise: after the refused relaunch the claim is %s over %+v naming wake %+v, want it working over %+v naming none",
+			if view := h.m.View(); view.State != StateIdle || view.Locator == nil || *view.Locator != kept || view.WakeWaiting != nil {
+				t.Fatalf("premise: after the refused relaunch the claim is %s over %+v naming wake %+v, want it idle over %+v naming none",
 					view.State, view.Locator, view.WakeWaiting, kept)
 			}
 			if tc.turn && tc.before {
 				h.must(StreamTurnStart{Claim: h.token})
 			}
 			readRunning(t, h)
-			if c := h.claim(); c.State != StateWorking || c.Locator == nil || *c.Locator != kept || c.ProcessGone {
-				t.Fatalf("premise: after the read the claim is %s over %+v with ProcessGone %v, want it working over the process the read found running, %+v",
+			if c := h.claim(); c.Locator == nil || *c.Locator != kept || c.ProcessGone {
+				t.Fatalf("premise: after the read the claim is %s over %+v with ProcessGone %v, want it over the process the read found running, %+v",
 					c.State, c.Locator, c.ProcessGone, kept)
 			}
 			if tc.turn && !tc.before {
@@ -726,9 +607,8 @@ func TestARealDeathAfterAFalseDeathDuringACompactionRecordsWhetherATurnRan(t *te
 					t.Errorf("%s records the real death as %+v, want the death of launch %d with Turn %t", whose, e, died, tc.turn)
 				}
 			}
-			release()
-			if err := testwait.Receive(t, "the compaction's answer", compacted); !errors.Is(err, ErrCompactProcessGone) {
-				t.Errorf("the compaction held through the real death answered %v, want ErrCompactProcessGone", err)
+			if got := RelaunchSentence(h.claim().EndedWork); !strings.Contains(got, tc.says) {
+				t.Errorf("the relaunched agent is told %q, want %q in it", got, tc.says)
 			}
 		})
 	}

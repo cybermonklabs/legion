@@ -6,8 +6,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const olderCause = "an older let-go's cause"
@@ -19,117 +17,57 @@ func olderToldClaim() Claim {
 	return c
 }
 
-type letGoCell struct {
-	h         *harness
-	release   func()
-	compacted chan error
-}
-
-func (c *letGoCell) endCompaction(want error) {
-	c.h.t.Helper()
-	if c.release == nil {
-		return
-	}
-	c.release()
-	c.release = nil
-	if err := testwait.Receive(c.h.t, "the held compaction's answer", c.compacted); !errors.Is(err, want) {
-		c.h.t.Fatalf("the compaction answered %v, want %v", err, want)
-	}
-	testwait.Returns(c.h.t, "the machine's decisions in flight to end", c.h.m.Wait)
-}
-
 type claimState struct {
 	name  string
 	kinds []string
-	setup func(t *testing.T, kinds ...string) *letGoCell
+	setup func(t *testing.T, kinds ...string) *harness
 }
 
-func claimInNoTurn(t *testing.T, kinds ...string) *letGoCell {
+func claimInNoTurn(t *testing.T, kinds ...string) *harness {
+	t.Helper()
+	return claimWithAnOlderRecord(t, StateIdle, kinds...)
+}
+
+func claimInATurn(t *testing.T, kinds ...string) *harness {
+	t.Helper()
+	return claimWithAnOlderRecord(t, StateWorking, kinds...)
+}
+
+func claimWithAnOlderRecord(t *testing.T, state ClaimState, kinds ...string) *harness {
 	t.Helper()
 	h := newHarnessOf(t, olderToldClaim())
-	h.reach(StateIdle)
+	h.reach(state)
 	h.advance(time.Second)
 	h.reportActivity(kinds...)
-	return &letGoCell{h: h}
-}
-
-func claimInATurn(t *testing.T, kinds ...string) *letGoCell {
-	t.Helper()
-	h := newHarnessOf(t, olderToldClaim())
-	h.reach(StateWorking)
-	h.advance(time.Second)
-	h.reportActivity(kinds...)
-	return &letGoCell{h: h}
-}
-
-func claimIdleWithItsResultToCome(t *testing.T, kinds ...string) *letGoCell {
-	t.Helper()
-	h := newHarnessOf(t, olderToldClaim())
-	h.reach(StateIdle)
-	h.advance(time.Second)
-	h.reportActivity(kinds...)
-	return &letGoCell{h: h}
-}
-
-func claimInACompaction(t *testing.T, kinds ...string) *letGoCell {
-	t.Helper()
-	h := newHarnessOf(t, olderToldClaim())
-	h.reach(StateIdle)
-	h.advance(time.Second)
-	h.reportActivity(kinds...)
-	release, compacted := h.compactHeld()
-	return &letGoCell{h: h, release: release, compacted: compacted}
-}
-
-func claimInATurnUnderACompaction(t *testing.T, kinds ...string) *letGoCell {
-	t.Helper()
-	c := claimInACompaction(t, kinds...)
-	c.h.must(StreamTurnStart{Claim: c.h.token})
-	c.h.advance(time.Second)
-	c.h.reportActivity(kinds...)
-	return c
+	return h
 }
 
 type letGoKind struct {
 	name  string
-	drive func(c *letGoCell)
+	drive func(h *harness)
 	next  func(h *harness)
 	died  bool
 }
 
-func retiresAfterPromptFailures(c *letGoCell) {
-	h := c.h
+func dies(h *harness) {
 	h.t.Helper()
-	for range 2 {
-		h.advance(testRPC)
-		h.observe(runtime.Alive)
-	}
-	h.advance(testRPC)
+	h.observe(runtime.Gone)
 }
 
-func dies(c *letGoCell) {
-	c.h.t.Helper()
-	c.h.observe(runtime.Gone)
+func repoints(h *harness) {
+	h.t.Helper()
+	h.observe(runtime.StaleAddress)
 }
 
-func repoints(c *letGoCell) {
-	c.h.t.Helper()
-	c.h.observe(runtime.StaleAddress)
+func stopsForTheOperator(h *harness) {
+	h.t.Helper()
+	h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 }
 
-func stopsForTheOperator(c *letGoCell) {
-	c.h.t.Helper()
-	c.h.must(RequestStop{Claim: c.h.token, By: AskedByOperator})
-}
-
-func daemonsEnd(h *harness) RequestEnd {
-	return RequestEnd{Claim: h.token, Reason: "the tree lingers"}
-}
-
-func ends(c *letGoCell) {
-	c.h.t.Helper()
-	if err := c.h.handle(daemonsEnd(c.h)); err != nil && !errors.Is(err, ErrInTurn) {
-		c.h.t.Fatalf("the daemon's end answered %v, want nil or ErrInTurn", err)
+func ends(h *harness) {
+	h.t.Helper()
+	if err := h.handle(RequestEnd{Claim: h.token, Reason: "the tree lingers"}); err != nil && !errors.Is(err, ErrInTurn) {
+		h.t.Fatalf("the daemon's end answered %v, want nil or ErrInTurn", err)
 	}
 }
 
@@ -150,92 +88,56 @@ func retriedByTheOperator(h *harness) {
 	h.relaunched()
 }
 
-type recorded struct {
-	cause          string
-	turn, taskTurn bool
-}
-
-type firstPrompt int
-
-const (
-	sentNothing firstPrompt = iota
-	sentRecordAlone
-	sentTask
-	sentTaskTakenBack
-)
-
 type relaunchRecordRow struct {
-	kind   letGoKind
-	state  claimState
-	keeps  ClaimState
-	record recorded
-	sent   firstPrompt
-	says   string
+	kind  letGoKind
+	state claimState
+	// keeps is the state of a claim whose process the let-go left, and cause is what a let-go records: empty where it cut nothing off.
+	keeps ClaimState
+	cause string
+	turn  bool
+	says  string
 }
 
 func (row relaunchRecordRow) run(t *testing.T) {
-	c := row.state.setup(t, row.state.kinds...)
-	h := c.h
-	suspends := len(h.calls("Stop"))
+	h := row.state.setup(t, row.state.kinds...)
+	stops := len(h.calls("Stop"))
 
-	row.kind.drive(c)
+	row.kind.drive(h)
 	at := h.clock.Now()
 
 	if row.keeps != "" {
 		h.wantState(row.keeps)
-		if got := h.claim().Locator; got == nil {
-			t.Errorf("the claim records the process %+v, want the one it ran,, kept", got)
+		if h.claim().Locator == nil {
+			t.Error("the claim records no process, want the one it ran kept")
 		}
-		if got := len(h.calls("Stop")); got != suspends {
-			t.Errorf("Stop calls = %d, want %d: nothing stopped the process", got, suspends)
+		if got := len(h.calls("Stop")); got != stops {
+			t.Errorf("Stop calls = %d, want %d: nothing stopped the process", got, stops)
 		}
 		h.wantOnlyTheOlderRecord()
-		c.endCompaction(nil)
 		return
 	}
-	if row.record.cause == "" {
+	if row.cause == "" {
 		h.wantOnlyTheOlderRecord()
-	} else {
-		want := EndedWork{At: at, Cause: row.record.cause, Died: row.kind.died, Turn: row.record.turn,
-			TaskTurn: row.record.taskTurn, Background: len(row.state.kinds) > 0, Kinds: row.state.kinds, Reported: true}
-		if row.kind.died {
-			older := olderToldClaim().EndedWork
-			want.Earlier = &older
-			if row.sent == sentTaskTakenBack {
-			}
-		}
-		h.wantEnded(want)
+		row.kind.next(h)
+		return
 	}
-	c.endCompaction(ErrCompactProcessGone)
+	want := EndedWork{At: at, Cause: row.cause, Died: row.kind.died, Turn: row.turn,
+		Background: len(row.state.kinds) > 0, Kinds: row.state.kinds, Reported: true}
+	if row.kind.died {
+		older := olderToldClaim().EndedWork
+		want.Earlier = &older
+	}
+	want.Generation = h.claim().EndedWork.Generation
+	h.wantEnded(want)
 	row.kind.next(h)
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	if row.record.cause != "" {
-		h.wantEndedLine(row.record.cause)
-	}
-}
-
-func (row relaunchRecordRow) wantFirstPrompt(h *harness, sent []fake.Prompt) {
-	t := h.t
-	t.Helper()
-	if row.sent == sentNothing {
-		if len(sent) != 0 {
-			t.Errorf("the next process was sent %+v, want nothing: the claim holds no task and no record that tells", sent)
-		}
-		return
-	}
-	if len(sent) == 0 {
-		t.Fatal("the next process was sent nothing, want the sentence of the let-go's record")
-	}
-	switch row.sent {
-	case sentRecordAlone:
-	case sentTask, sentTaskTakenBack:
-	}
-	for _, other := range []string{saysNoTurn, saysTurnCut, saysTaskTurn} {
-		if other != row.says {
-		}
-	}
+	h.wantEndedLine(row.cause)
+	sentence := RelaunchSentence(h.claim().EndedWork)
+	wantSays(t, sentence, "ended because "+row.cause+".", row.says)
+	wantSaysNot(t, sentence, olderCause)
 	if len(row.state.kinds) > 0 {
+		wantSays(t, sentence, saysSubagentStopped)
 	} else {
+		wantSaysNot(t, sentence, saysSubagentStopped)
 	}
 }
 
@@ -247,78 +149,42 @@ func (h *harness) wantOnlyTheOlderRecord() {
 	}
 }
 
-func (h *harness) wantNoTaskSentInterruptedWithoutItsRecord(cause string, letGo uint64, sent []fake.Prompt) {
-	h.t.Helper()
-	held := h.claim()
-	for _, prompt := range sent {
-		wantSaysNot(h.t, prompt.Message, olderCause, "the daemon recorded no cause")
-		if ended := held.EndedWork; cause == "" || ended.Cause != cause || ended.Generation != letGo {
-			h.t.Errorf("the task %s was sent as interrupted under the record %+v, want the record of this row's own let-go of launch %d, cause %q",
-				prompt.DeliveryID, ended, letGo, cause)
-		}
-		wantSays(h.t, prompt.Message, saysTaskTurn, "ended because "+cause+".")
-	}
-}
-
 func TestARelaunchRecordsEveryLetGoKindInEveryClaimState(t *testing.T) {
 	t.Parallel()
 	subagent := []string{"subagent"}
 	var (
-		noTurn            = claimState{name: "no turn", kinds: subagent, setup: claimInNoTurn}
-		inATurn           = claimState{name: "in a turn", kinds: subagent, setup: claimInATurn}
-		resultToCome      = claimState{name: "idle with its task's result to come", kinds: subagent, setup: claimIdleWithItsResultToCome}
-		resultToComeQuiet = claimState{name: "idle with its task's result to come, its report saying nothing runs",
-			setup: claimIdleWithItsResultToCome}
-		compaction          = claimState{name: "in a compaction with no turn", kinds: subagent, setup: claimInACompaction}
-		turnUnderCompaction = claimState{name: "in a compaction with a turn", kinds: subagent, setup: claimInATurnUnderACompaction}
+		noTurn      = claimState{name: "no turn", kinds: subagent, setup: claimInNoTurn}
+		noTurnQuiet = claimState{name: "no turn, its report saying nothing runs", setup: claimInNoTurn}
+		inATurn     = claimState{name: "in a turn", kinds: subagent, setup: claimInATurn}
+		inAQuiet    = claimState{name: "in a turn, its report saying nothing runs", setup: claimInATurn}
 	)
 	var (
-		retirement        = letGoKind{name: "a retirement after prompt failures", drive: retiresAfterPromptFailures, next: relaunchedToReady}
-		deathBetweenTurns = letGoKind{name: "a death between turns", drive: dies, next: relaunchedToReady, died: true}
-		deathInATurn      = letGoKind{name: "a death in a turn", drive: dies, next: relaunchedToReady, died: true}
-		repoint           = letGoKind{name: "a repoint", drive: repoints, next: relaunchedToReady}
-		operatorsRetry    = letGoKind{name: "an operator's retry", drive: stopsForTheOperator, next: retriedByTheOperator}
-		theDaemonsEnd     = letGoKind{name: "the daemon's end", drive: ends, next: startedByTheOperator}
+		death          = letGoKind{name: "a death", drive: dies, next: relaunchedToReady, died: true}
+		repoint        = letGoKind{name: "a repoint", drive: repoints, next: relaunchedToReady}
+		operatorsRetry = letGoKind{name: "an operator's retry", drive: stopsForTheOperator, next: retriedByTheOperator}
+		theDaemonsEnd  = letGoKind{name: "the daemon's end", drive: ends, next: startedByTheOperator}
 	)
-	var (
-		died  = endDied(runtime.Observation{Kind: runtime.Gone})
-		ended = endEnded
-	)
+	died := endDied(runtime.Observation{Kind: runtime.Gone})
 	for _, row := range []relaunchRecordRow{
-		{kind: retirement, state: noTurn, record: recorded{}, sent: sentTask, says: saysNoTurn},
-		{kind: retirement, state: inATurn, keeps: StateWorking},
-		{kind: retirement, state: resultToCome, keeps: StateIdle},
-		{kind: retirement, state: resultToComeQuiet, keeps: StateIdle},
-		{kind: retirement, state: compaction, keeps: StateWorking},
-		{kind: retirement, state: turnUnderCompaction, keeps: StateWorking},
+		{kind: death, state: noTurn, cause: died, says: saysNoTurn},
+		{kind: death, state: noTurnQuiet},
+		{kind: death, state: inATurn, cause: died, turn: true, says: saysTurnCut},
+		{kind: death, state: inAQuiet, cause: died, turn: true, says: saysTurnCut},
 
-		{kind: deathBetweenTurns, state: noTurn, record: recorded{cause: died}, sent: sentRecordAlone, says: saysNoTurn},
-		{kind: deathInATurn, state: inATurn, record: recorded{cause: died, turn: true, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
-		{kind: deathBetweenTurns, state: resultToCome, record: recorded{cause: died, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
-		{kind: deathBetweenTurns, state: resultToComeQuiet, record: recorded{cause: died, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
-		{kind: deathBetweenTurns, state: compaction, record: recorded{cause: died}, sent: sentRecordAlone, says: saysNoTurn},
-		{kind: deathInATurn, state: turnUnderCompaction, record: recorded{cause: died, turn: true}, sent: sentRecordAlone, says: saysTurnCut},
+		{kind: repoint, state: noTurn, cause: endRepointed, says: saysNoTurn},
+		{kind: repoint, state: noTurnQuiet},
+		{kind: repoint, state: inATurn, cause: endRepointed, turn: true, says: saysTurnCut},
+		{kind: repoint, state: inAQuiet, cause: endRepointed, turn: true, says: saysTurnCut},
 
-		{kind: repoint, state: noTurn, record: recorded{cause: endRepointed}, sent: sentRecordAlone, says: saysNoTurn},
-		{kind: repoint, state: inATurn, record: recorded{cause: endRepointed, turn: true, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
-		{kind: repoint, state: resultToCome, record: recorded{cause: endRepointed, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
-		{kind: repoint, state: resultToComeQuiet, record: recorded{cause: endRepointed, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
-		{kind: repoint, state: compaction, record: recorded{cause: endRepointed}, sent: sentRecordAlone, says: saysNoTurn},
-		{kind: repoint, state: turnUnderCompaction, record: recorded{cause: endRepointed, turn: true}, sent: sentRecordAlone, says: saysTurnCut},
+		{kind: operatorsRetry, state: noTurn, cause: endStopped, says: saysNoTurn},
+		{kind: operatorsRetry, state: noTurnQuiet},
+		{kind: operatorsRetry, state: inATurn, cause: endStopped, turn: true, says: saysTurnCut},
+		{kind: operatorsRetry, state: inAQuiet, cause: endStopped, turn: true, says: saysTurnCut},
 
-		{kind: operatorsRetry, state: noTurn, record: recorded{cause: endStopped}, sent: sentRecordAlone, says: saysNoTurn},
-		{kind: operatorsRetry, state: inATurn, record: recorded{cause: endStopped, turn: true, taskTurn: true}, sent: sentRecordAlone, says: saysTurnCut},
-		{kind: operatorsRetry, state: resultToCome, record: recorded{cause: endStopped}, sent: sentRecordAlone, says: saysNoTurn},
-		{kind: operatorsRetry, state: resultToComeQuiet, sent: sentNothing},
-		{kind: operatorsRetry, state: compaction, record: recorded{cause: endStopped}, sent: sentRecordAlone, says: saysNoTurn},
-		{kind: operatorsRetry, state: turnUnderCompaction, record: recorded{cause: endStopped, turn: true}, sent: sentRecordAlone, says: saysTurnCut},
-
-		{kind: theDaemonsEnd, state: noTurn, record: recorded{cause: ended}, sent: sentRecordAlone, says: saysNoTurn},
+		{kind: theDaemonsEnd, state: noTurn, cause: endEnded, says: saysNoTurn},
+		{kind: theDaemonsEnd, state: noTurnQuiet},
 		{kind: theDaemonsEnd, state: inATurn, keeps: StateWorking},
-		{kind: theDaemonsEnd, state: resultToCome, record: recorded{cause: ended}, sent: sentRecordAlone, says: saysNoTurn},
-		{kind: theDaemonsEnd, state: resultToComeQuiet, sent: sentNothing},
-		{kind: theDaemonsEnd, state: compaction, keeps: StateWorking},
-		{kind: theDaemonsEnd, state: turnUnderCompaction, keeps: StateWorking},
+		{kind: theDaemonsEnd, state: inAQuiet, keeps: StateWorking},
 	} {
 		t.Run(row.kind.name+" / "+row.state.name, row.run)
 	}

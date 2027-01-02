@@ -24,7 +24,6 @@ type OperatorClaim struct {
 	Locator            *runtime.Locator  `json:"locator,omitempty"`
 	Budgets            BudgetsView       `json:"budgets"`
 	UncertainStreak    int               `json:"uncertainStreak"`
-	Compacting         bool              `json:"compacting,omitempty"`
 	ProcessGone        bool              `json:"processGone,omitempty"`
 	UpdateRound        string            `json:"updateRound,omitempty"`
 	UpdateHead         string            `json:"updateHead,omitempty"`
@@ -105,7 +104,6 @@ func operatorView(c supervise.Claim, step supervise.StepRecord) OperatorClaim {
 		Locator:            c.Locator,
 		Budgets:            BudgetsViewOf(c.Budgets),
 		UncertainStreak:    c.UncertainStreak,
-		Compacting:         c.Compacting,
 		ProcessGone:        c.ProcessGone,
 		UpdateRound:        c.UpdateRound,
 		UpdateHead:         c.UpdateHead,

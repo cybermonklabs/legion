@@ -175,12 +175,8 @@ func (s *server) refuseInATurn(w http.ResponseWriter, r *http.Request, token cla
 
 func (s *server) refuseWorkingClaim(w http.ResponseWriter, r *http.Request, m *supervise.Machine,
 	token claim.Token, view supervise.ClaimView, op agentAction) (answered bool) {
-	switch {
-	case relaunchWaits(view):
+	if relaunchWaits(view) {
 		s.refuseParkedRelaunch(w, r, token, op)
-		return true
-	case view.Compacting:
-		s.refuseInATurn(w, r, token, op)
 		return true
 	}
 	ctx, decided := s.decision(r, token)
