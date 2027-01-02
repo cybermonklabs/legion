@@ -334,6 +334,7 @@ import { renderEnvoyNativeRolesGo } from "./gen-go-envoy-native-roles";
 import { renderEnvoyNativeSessionListGo } from "./gen-go-envoy-native-session-list";
 import { renderEnvoyNativeSessionMailGo } from "./gen-go-envoy-native-session-mail";
 import { renderEnvoyNativeSessionReadGo } from "./gen-go-envoy-native-session-read";
+import { renderEnvoyNativeSessionSendGo } from "./gen-go-envoy-native-session-send";
 import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
 import { renderEnvoyNativeTokenGo } from "./gen-go-envoy-native-token";
 import { renderLauncherGo, renderLauncherTypescript } from "./gen-go-launcher";
@@ -607,8 +608,8 @@ const MessageNotSentPrefix = ${JSON.stringify(MESSAGE_NOT_SENT_PREFIX)}
 
 // DeliveryDuplicateWindow is how long a repeated delivery is recognised as a duplicate, by the
 // notification stream and by every host that reads it. Generated from
-// DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts, whose doc comment states the retry promise
-// this window bounds, so the stream, the hosts and the dashboard read one number.
+// DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts, whose doc comment says which repeats this
+// window drops, so the stream, the hosts and the dashboard read one number.
 const DeliveryDuplicateWindow = ${DELIVERY_DUPLICATE_WINDOW_MS} * time.Millisecond
 
 // DeliveryAcceptWindowInterval is how long after an attempt opens Dispatch takes a session's
@@ -2531,8 +2532,7 @@ const UnconfirmedCause = ${JSON.stringify(ROLE_SEND_UNCONFIRMED_CAUSE)}
 // confirmed the message in time.
 const UnreadCause = ${JSON.stringify(ROLE_SEND_UNREAD_CAUSE)}
 
-// PossiblyDeliveredCauses are the causes whose send may already have reached the recipient. The
-// dashboard words its retry on the same list.
+// PossiblyDeliveredCauses are the causes whose send may already have reached the recipient.
 var PossiblyDeliveredCauses = []string{
 ${POSSIBLY_DELIVERED_CAUSES.map((cause) => `\t${JSON.stringify(cause)},`).join("\n")}
 }
@@ -2697,6 +2697,11 @@ const CodeDelegationOnlyToken = ${JSON.stringify(DISPATCH_DELEGATION_ONLY_TOKEN)
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/native/heartbeat_generated.go"),
     rendered: renderEnvoyNativeHeartbeatGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/session_send_generated.go"),
+    rendered: renderEnvoyNativeSessionSendGo(),
     language: "go",
   },
   {

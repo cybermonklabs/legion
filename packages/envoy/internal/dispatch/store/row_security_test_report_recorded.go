@@ -2,6 +2,8 @@
 
 package store
 
+import "slices"
+
 const testReportRecordedEventType = "test_report.recorded"
 
 const testReportRecordedEventsMigration = "20270102012223_test_report_recorded_event_keys"
@@ -12,15 +14,27 @@ const testReportRecordedKeysHead = `-- ` + testReportRecordedEventsMigration + `
 -- function's body and locks no table.
 `
 
-const testReportRecordedKeysDownHead = `-- Puts back events_row_security_stamp as ` + milestoneEventsMigration + ` made it: a test_report.recorded written after this is for
+const testReportRecordedKeysDownHead = `-- Puts back events_row_security_stamp as 20270102002800_comment_act_tables made it: a test_report.recorded written after this is for
 -- readers of every project alone. Run it only once no process serves a build that writes test_report.recorded.
 `
 
-// beforeTestReports is the newest registry as every stage of the stamp of events before this migration rendered it: the
-// stamp does not judge test_report.recorded. This migration is the newest that writes the stamp, so each earlier stage
+// beforeTestReports leaves test_report.recorded out of the event types that the stamp of classes judges, for a stage
+// before 20270102002800_comment_act_tables. This migration is the newest that writes the stamp, so each earlier stage
 // that beforeEventTypes renders names test_report.recorded among the types it leaves out.
 func beforeTestReports(classes RowSecurityList) RowSecurityList {
 	return beforeEventTypes(classes, testReportRecordedEventType)
+}
+
+// contentBeforeTestReports is what every file before this migration installs: the newest registry, whose stamp of
+// events judges the comment acts and not test_report.recorded.
+func contentBeforeTestReports() RowSecurityList {
+	classes := contentNewestRegistry()
+	events := classes["events"]
+	events.EveryProjectWhen = commentActsEveryProject(slices.DeleteFunc(slices.Clone(judgedEventTypes), func(kind string) bool {
+		return kind == testReportRecordedEventType
+	}))
+	classes["events"] = events
+	return classes
 }
 
 // RowSecurityTestReportRecordedSQL replaces the stamp of events by one that judges test_report.recorded.
@@ -28,7 +42,7 @@ func RowSecurityTestReportRecordedSQL() (string, error) {
 	return eventsStampSQL(testReportRecordedKeysHead, contentNewestRegistry())
 }
 
-// RowSecurityTestReportRecordedDownSQL puts back the stamp of events that the milestone migration made.
+// RowSecurityTestReportRecordedDownSQL puts back the stamp of events that the comment act migration made.
 func RowSecurityTestReportRecordedDownSQL() (string, error) {
-	return eventsStampSQL(testReportRecordedKeysDownHead, beforeTestReports(contentNewestRegistry()))
+	return eventsStampSQL(testReportRecordedKeysDownHead, contentBeforeTestReports())
 }

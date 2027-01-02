@@ -16,7 +16,7 @@ import {
   uploadIssueFile,
 } from "./api";
 import { type KnownReport, knownReports } from "./csp-known-reports";
-import { documentEditor } from "./editor";
+import { documentEditor, openedTurnThread } from "./editor";
 import { expectTimeout } from "./expect-timeout";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import {
@@ -603,7 +603,7 @@ test("no page requests an outside image, whose refusal is reported and counted",
       spec: pictures("document"),
       title: "A document with the pictures",
     });
-    await createMessage(issue.key, { body: pictures("conversation") });
+    const post = await createMessage(issue.key, { body: pictures("conversation") });
 
     const alice = await asUser(browser, "alice", { ignoreHTTPSErrors: true });
     try {
@@ -611,11 +611,18 @@ test("no page requests an outside image, whose refusal is reported and counted",
       const page = await alice.newPage();
       await page.addInitScript(recordViolations);
       const before = await reportsOf(new Set(["img-src"]));
-      for (const { path, scope } of [
-        { path: `/issues/${documented.key}/spec`, scope: documentEditor(page) },
-        { path: `/issues/${issue.key}/conversation`, scope: page.locator("body") },
+      for (const { drawnIn, path } of [
+        {
+          drawnIn: () => Promise.resolve(documentEditor(page)),
+          path: `/issues/${documented.key}/spec`,
+        },
+        {
+          drawnIn: () => openedTurnThread(page, page.locator(`[data-turn="comment:${post.id}"]`)),
+          path: `/issues/${issue.key}/conversation`,
+        },
       ]) {
         await page.goto(path);
+        const scope = await drawnIn();
         await expect(scope.getByText("Below the pictures.").last()).toBeVisible();
         for (const drawn of ["own", "inlined"]) {
           await expect

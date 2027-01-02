@@ -106,26 +106,20 @@ func (s *Server) PrepareResultCarry(ctx context.Context, q core.Queryer, issueKe
 		ArtifactID: check.ArtifactID, BlockID: check.BlockID, Version: check.Version, SHA256: check.SHA256,
 		When: docs.CheckWhenBeforeMerge,
 	}
-	rows, err := q.Query(ctx, checkkit.CheckResultSelect+`
-		where check_artifact_id = $1 and check_block_id = $2 and commit_sha = $3
-		  and not exists (select from check_result_retractions where result_id = check_results.id)
-		order by coalesce(check_results.recorded_at, check_results.created_at) desc, id desc`, check.ArtifactID, check.BlockID, from)
+	every, err := checkkit.LoadResultsOfCheck(ctx, q, check.ArtifactID, check.BlockID)
+	if err != nil {
+		return nil, err
+	}
+	retracted, err := checkkit.LoadCheckResultRetractions(ctx, q, check.ArtifactID)
 	if err != nil {
 		return nil, err
 	}
 	basis := model.ResultCommitStands{Answer: model.CommitAtBasis}
-	for rows.Next() {
-		result, err := checkkit.ScanCheckResult(rows)
-		if err != nil {
-			rows.Close()
-			return nil, err
+	for _, result := range every {
+		if _, withdrawn := retracted[result.ID]; result.CommitSHA == from && !withdrawn {
+			result.CommitStands = &basis
+			atSource.Results = append(atSource.Results, result)
 		}
-		result.CommitStands = &basis
-		atSource.Results = append(atSource.Results, result)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 	var words checkkit.CheckWordsMemo
 	if err := words.Annotate(ctx, q, &atSource); err != nil {
@@ -135,8 +129,8 @@ func (s *Server) PrepareResultCarry(ctx context.Context, q core.Queryer, issueKe
 		return checkkit.SubjectState(at, model.CheckBasis{Commit: from}, repo, false, checkkit.PassAndFailCommits(at), nil)
 	}
 	state := judge(atSource)
-	if seen := core.SeenResults(ctx, atSource.Results); state.Answer == model.PassStandsYes && len(seen) < len(atSource.Results) {
-		atSource.Results = seen
+	if withheld := core.WithheldResults(ctx, every); state.Answer == model.PassStandsYes && len(withheld) != 0 {
+		atSource.Results = slices.DeleteFunc(atSource.Results, func(source displaymodel.CheckResult) bool { return withheld[source.ID] })
 		state = judge(atSource)
 	}
 	if state.Answer != model.PassStandsYes {
