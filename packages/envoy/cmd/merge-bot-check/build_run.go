@@ -1216,6 +1216,8 @@ func checkCachePair(out *result, pair *cachePairRead) {
 	}
 	if second.Options["remote_cache"] != cache {
 		out.fail("the planted pair's runs name remote caches %q and %q, not one shared cache", cache, second.Options["remote_cache"])
+	} else if instance := first.Options["remote_instance_name"]; second.Options["remote_instance_name"] != instance {
+		out.fail("the planted pair's runs name remote instances %q and %q of %q, not one shared cache", instance, second.Options["remote_instance_name"], cache)
 	}
 	a, readA := first.Tests[pair.Target]
 	b, readB := second.Tests[pair.Target]
@@ -1428,7 +1430,7 @@ func (bep *bepRead) commandLine(line *runner.BazelCommandLine) error {
 					return err
 				}
 				bep.Options[option.Name] = endpoint
-			case "remote_upload_local_results":
+			case "remote_upload_local_results", "remote_instance_name":
 				bep.Options[option.Name] = option.Value
 			}
 		}
