@@ -17,7 +17,7 @@ import (
 
 // TestAnIssueReadLeavesOutWhatRestsOnAnUnseenProject: a design gate of a visible issue can rest on a
 // document, and its start can wait for an issue, of a project that the reader does not see. A hold is told only where the
-// reader sees an issue that it rests on.
+// reader sees what it rests on: an unmet blocker, a child that the daemon waits for, or every issue above.
 func TestAnIssueReadLeavesOutWhatRestsOnAnUnseenProject(t *testing.T) {
 	t.Parallel()
 	serving := testserver.TestServerOptions{}
@@ -88,24 +88,31 @@ func TestAnIssueReadLeavesOutWhatRestsOnAnUnseenProject(t *testing.T) {
 		body["project"], body["title"], body["force"] = project, title, true
 		return apitest.CreatedIssue(t, title, rig.AsPerson(t, http.MethodPost, "/api/v1/issues", body)).Key
 	}
-	const unknown = "a_word_of_tomorrow"
-	reasons := []string{"task_stopped", "design_gate", "tree_parked", "dispatch_blocker", "children_first", "awaiting_children", unknown}
+	const (
+		alone    = "task_stopped label_off close_waits at_work unclassified "
+		above    = "design_gate tree_parked tree_closed ancestry root_awaiting_person "
+		blocked  = "dispatch_blocker "
+		children = "children_first awaiting_children "
+		unknown  = "a_word_of_tomorrow"
+	)
+	reasons := strings.Fields(alone + above + blocked + children + unknown)
 	for _, round := range []struct {
 		around string
 		change func()
 		told   string
 	}{
-		{"its blocker and its child are of HIDDEN", func() {
+		{"its blocker and the child it waits for are of HIDDEN", func() {
 			file(apitest.SightHidden, "Under a visible issue", map[string]any{"parent": child})
 			patch(child, map[string]any{"needs_add": []string{fixture.Hidden.Issue}})
-		}, "task_stopped design_gate tree_parked"},
+			patch(file(apitest.SightSeen, "A child in the icebox", map[string]any{"parent": child}), map[string]any{"status": "icebox"})
+		}, alone + above},
 		{"one blocker and one child are visible", func() {
 			file(apitest.SightSeen, "Another child of the issue", map[string]any{"parent": child})
 			patch(child, map[string]any{"needs_add": []string{file(apitest.SightSeen, "Holds the issue", map[string]any{})}})
-		}, "task_stopped design_gate tree_parked dispatch_blocker children_first awaiting_children"},
+		}, alone + above + blocked + children},
 		{"its tree stands under HIDDEN", func() {
 			patch(parent, map[string]any{"parent": file(apitest.SightHidden, "Stands over the tree", map[string]any{})})
-		}, "task_stopped dispatch_blocker children_first awaiting_children"},
+		}, alone + blocked + children},
 	} {
 		round.change()
 		for phase, unheld := range map[string]string{"unrecorded": "awaiting_daemon", "held": "held"} {

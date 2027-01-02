@@ -184,6 +184,7 @@ func seenHoldReason(ctx context.Context, q store.Queryer, issue *model.Issue, re
 		return reason, nil
 	}
 	var told bool
+	var keys, seen []string
 	var err error
 	switch reason {
 	case "label_off", "task_stopped", "close_waits", "at_work", "unclassified":
@@ -191,9 +192,11 @@ func seenHoldReason(ctx context.Context, q store.Queryer, issue *model.Issue, re
 	case "dispatch_blocker":
 		told = len(issue.UnmetBlockers) != 0
 	case "children_first", "awaiting_children":
-		_, told, err = issuesAroundSeen(ctx, q, issue.Key, openChildrenOf)
+		_, seen, err = issuesAroundSeen(ctx, q, issue.Key, openChildrenOf)
+		told = len(seen) != 0
 	case legion.HoldDesignGate, "tree_closed", "tree_parked", "ancestry", "root_awaiting_person":
-		told, _, err = issuesAroundSeen(ctx, q, issue.Key, refs.IssueAncestors)
+		keys, seen, err = issuesAroundSeen(ctx, q, issue.Key, refs.IssueAncestors)
+		told = len(seen) == len(keys)
 	}
 	if !told {
 		reason = ""
@@ -201,21 +204,20 @@ func seenHoldReason(ctx context.Context, q store.Queryer, issue *model.Issue, re
 	return reason, err
 }
 
-func issuesAroundSeen(ctx context.Context, q store.Queryer, key string, around func(context.Context, store.Queryer, string) ([]string, error)) (all, some bool, err error) {
+func issuesAroundSeen(ctx context.Context, q store.Queryer, key string, around func(context.Context, store.Queryer, string) ([]string, error)) (keys, seen []string, err error) {
 	err = store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(owner store.Queryer) error {
-		keys, err := around(ctx, owner, key)
-		if err != nil {
+		var err error
+		if keys, err = around(ctx, owner, key); err != nil {
 			return err
 		}
-		seen, err := SeenIssueKeys(ctx, owner, keys)
-		all, some = len(seen) == len(keys), len(seen) != 0
+		seen, err = SeenIssueKeys(ctx, owner, keys)
 		return err
 	})
-	return all, some, err
+	return keys, seen, err
 }
 
 func openChildrenOf(ctx context.Context, q store.Queryer, key string) (children []string, err error) {
-	err = q.QueryRow(ctx, `select coalesce(array_agg(key), '{}') from issues where parent_key = $1 and status <> 'done'`, key).Scan(&children)
+	err = q.QueryRow(ctx, `select coalesce(array_agg(key), '{}') from issues where parent_key = $1 and status not in ('done', 'icebox')`, key).Scan(&children)
 	return children, err
 }
 

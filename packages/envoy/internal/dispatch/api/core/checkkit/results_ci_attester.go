@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -172,7 +173,7 @@ func (e *storedPlanError) Error() string { return e.words }
 
 func (e *storedPlanError) Is(target error) bool { return errors.Is(e.cause, target) }
 
-func storedPlanErrorTold(ctx context.Context, q core.Queryer, issue string, version int, err error) error {
+func storedPlanErrorTold(ctx context.Context, q store.Queryer, issue string, version int, err error) error {
 	if store.ReadSQLState(err).PgError() != nil {
 		return err
 	}
