@@ -11,9 +11,9 @@ import (
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
+	"github.com/sjawhar/envoy/dispatchsettings"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 const dispatchMergeWindowPort = 8780
@@ -35,7 +35,7 @@ func refuseDispatchMergeWindowRepos(repos []string, image string) error {
 		return core.InputErrorf("mergeWindowRepos", "mergeWindowRepos requires mergeWindowImage to run the merge window's conflict worker")
 	}
 	for i, repo := range repos {
-		if err := conflicts.CheckRepo(strings.ToLower(repo)); err != nil {
+		if err := dispatchsettings.CheckRepo(strings.ToLower(repo)); err != nil {
 			return core.InputErrorf("mergeWindowRepos", "mergeWindowRepos[%d] %q: %v", i, repo, err)
 		}
 	}
