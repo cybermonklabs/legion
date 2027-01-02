@@ -282,7 +282,12 @@ func landRun(s Staging) string {
 	return strconv.FormatInt(run, 10)
 }
 
-func commitsShareTree(ctx context.Context, reads LandReads, repo, a, b string) (bool, error) {
+type branchReads interface {
+	BranchHead(ctx context.Context, repo, branch string) (string, error)
+	Commit(ctx context.Context, repo, sha string) (Commit, error)
+}
+
+func commitsShareTree(ctx context.Context, reads branchReads, repo, a, b string) (bool, error) {
 	x, err := reads.Commit(ctx, repo, a)
 	if err != nil {
 		return false, err

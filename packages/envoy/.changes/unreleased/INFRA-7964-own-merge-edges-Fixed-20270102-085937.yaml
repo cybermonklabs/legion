@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A staged member whose head merges clean on its base in the merge bot's own merge no longer counts
+  as Free at a head that another pull request shares while the merge window holds that pull request
+  or has not judged it: the window gives such a head no admission, so the member stays a fact not
+  read, or leaves with no window admission, as a `MERGEABLE` member would. At a staging's end, a
+  member leaves as `not_mergeable` for the bot's own conflict only while its target branch still
+  points at the commit the bot merged on, or at a commit with the same tree; where the branch moved,
+  the member waits for the window to read it again.
+time: 2027-01-02T08:59:37Z
+custom:
+    Issue: INFRA-7964
