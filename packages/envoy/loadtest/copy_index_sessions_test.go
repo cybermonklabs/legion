@@ -126,8 +126,8 @@ func textsOf(t *testing.T, ctx context.Context, pool *store.Pool, query string, 
 // largest first. With three, three are open together and never more, and the first three are the ones
 // expected to take longest, where a byte of an hnsw or bm25 index counts as ten of a btree. Each
 // session has synchronize_seqscans off, and each index is the one that was dropped. Only a session that
-// builds beside others raises max_parallel_workers, to what they may ask for together, and no session
-// keeps it afterwards. An -end-by that has passed stops none of them: the copy logs the forecast.
+// builds beside others raises max_parallel_workers, to what they may ask for together, and one that builds
+// an index of search_items, whose two large ones can be built side by side. No session keeps it afterwards. An -end-by that has passed stops none of them: the copy logs the forecast.
 func TestTheIndexesAreBuiltOnAsManySessionsAsTheOptionsAllow(t *testing.T) {
 	t.Parallel()
 	for _, sessions := range []int{0, 1, 3} {
@@ -151,8 +151,11 @@ func TestTheIndexesAreBuiltOnAsManySessionsAsTheOptionsAllow(t *testing.T) {
 				want = append(want, names...)
 				for _, name := range names {
 					limits[name] = served
+					if set.serverWorkers > 0 {
+						limits[name] = strconv.Itoa(set.serverWorkers)
+					}
 					if sessions > 1 && set.workers > 0 {
-						limits[name] = strconv.Itoa(sessions * set.workers)
+						limits[name] = strconv.Itoa(max(set.serverWorkers, sessions*set.workers))
 					}
 				}
 			}
