@@ -7,6 +7,7 @@
  *  waits for the read; on the Inbox a question's thread still draws its box with the card, after
  *  the read. */
 
+import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { setLiveSessions } from "./agents";
 import { createIssue, createProject, getIssue, patchIssue } from "./api";
@@ -898,7 +899,7 @@ async function holdConversationReads(page: Page, newer: () => string): Promise<H
   const gate = Promise.withResolvers<void>();
   let how: ListAnswer = "whole";
   await page.route(
-    (url) => url.pathname === `/api/v1/comments/${newer()}`,
+    (url) => url.pathname === DISPATCH_TIMING_GET_ROUTES.comment.replace("{id}", newer()),
     async (route) => {
       await gate.promise;
       if (how === "whole") await route.fallback();
