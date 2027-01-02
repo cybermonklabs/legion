@@ -358,7 +358,8 @@ func (r *personHandoverRig) acknowledgedDecision(key string, event scratchEvent)
 	if err != nil {
 		t.Fatal(err)
 	}
-	subject := dispatchSubject(key, event.Type)
+	// Dispatch publishes each issue event once, under the subject that names its project (#20450).
+	subject := dispatchSubject(r.cfg.Project+"."+key, event.Type)
 	message := testwait.Until(t, fmt.Sprintf("Dispatch event %s on %s", event.factID(), subject), func() (*jetstream.RawStreamMsg, bool) {
 		message, err := stream.GetLastMsgForSubject(ctx, subject)
 		var envelope struct {

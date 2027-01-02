@@ -40,11 +40,14 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 			{outbox: string(record.OutboxKindNotice), kind: "worker-died"},
 		}},
 		// An architect that dies in its turn charges a death and a failed launch, and it keeps its failed launches
-		// through ready, so deaths soon after each ready fill the launch failure limit. It does not end on a failure
-		// budget: the daemon holds its next launch until the oldest failure of the hour is an hour old and then launches
-		// it again, and at the limit it tells the architect's issue once, in the notice that its launches keep failing.
-		{name: "the tree's own architect, which the daemon keeps launching and tells of its failing launches at the limit", role: claim.RoleArchitect,
+		// through ready, so deaths soon after each ready fill the launch failure limit with its deaths. It does not end
+		// on a failure budget: the daemon holds its next launch until the oldest failure of the hour is an hour old and
+		// then launches it again. Its issue is told of each crossing of the limit once: the death queues the notice that
+		// it keeps dying with work outstanding, and the failed launch its relaunch charges then queues the notice that
+		// its launches keep failing.
+		{name: "the tree's own architect, which the daemon keeps launching and tells of its deaths and its failing launches at the limit", role: claim.RoleArchitect,
 			ended: supervise.StateLaunching, want: []toldNotice{
+				{outbox: string(record.OutboxKindNotice), kind: "worker-died", failure: &record.NoticeFailure{Detail: record.ArchitectDiesWithWork}},
 				{outbox: string(record.OutboxKindNotice), kind: "worker-died", failure: &record.NoticeFailure{Detail: record.ArchitectLaunchesFailing}},
 			}},
 	} {

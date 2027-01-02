@@ -22,7 +22,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func TestApprovingAParkedRootLaunchesItsArchitect(t *testing.T) {
+// TestApprovingARootOnTheBacklogWaitsForThePersonsTodo: a person's approval of a root on the backlog
+// is recorded and changes no status (INFRA-9487 R7). Only the person's todo starts the root, and a
+// descendant that already runs its own tree keeps running through both.
+func TestApprovingARootOnTheBacklogWaitsForThePersonsTodo(t *testing.T) {
 	t.Parallel()
 	r := newPersonHandoverRig(t, 2)
 	r.boot()
@@ -65,24 +68,34 @@ func TestApprovingAParkedRootLaunchesItsArchitect(t *testing.T) {
 		}
 	}
 	assertChildRuns("before the ancestor's approval")
-	state, _ := settled(t, r.d, "read the parked root", func(api.State) bool { return true })
-	if state.Issues[root.Key].Slot != nil || slices.Contains(state.Admission.Active, root.Key) ||
-		r.launches(string(r.architectToken(root.Key))) != 0 {
-		t.Fatalf("the unapproved backlogged root already holds a slot or an architect: %+v", state)
+	assertRootWaits := func(stage string) {
+		t.Helper()
+		state, _ := settled(t, r.d, "read the root on the backlog "+stage, func(api.State) bool { return true })
+		if state.Issues[root.Key].Slot != nil || slices.Contains(state.Admission.Active, root.Key) ||
+			r.launches(string(r.architectToken(root.Key))) != 0 {
+			t.Fatalf("%s: the backlogged root already holds a slot or an architect: %+v", stage, state)
+		}
 	}
+	assertRootWaits("before its approval")
 	r.handovers.hold(root.Key, 1)
 	approved := r.approve(root.PrimaryArtifactID)
 	basisDispatchEventHandled(t, r.cfg.NatsURLs[0], r.cfg.Project, root.Key,
 		r.newestEvent(root.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == approved.Version }))
+	r.notQueued(root.Key, "backlog", 0)
+	assertRootWaits("after its approval")
+	assertChildRuns("after the ancestor's approval")
+	resumed := r.setStatus(root.Key, "todo")
+	basisDispatchEventHandled(t, r.cfg.NatsURLs[0], r.cfg.Project, root.Key,
+		r.newestEvent(root.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == resumed.LastSeq }))
 	started := r.launchedArchitect(root.Key)
 	if started.ID == "" || started.Generation != 1 {
-		t.Fatalf("the approved backlogged root's architect holds no first-generation start: %+v", started)
+		t.Fatalf("the architect of the root the person moved to todo holds no first-generation start: %+v", started)
 	}
 	awaitDispatchStatus(t, r.baseURL, root.Key, "in_progress")
 	if got := r.record(root.Key); got.Tree != root.Key || got.Generation != 1 || got.StoppedBy != "" || !record.InWorkflow(got) {
-		t.Fatalf("the approved backlogged root was not admitted into its own running tree: %+v", got)
+		t.Fatalf("the root the person moved to todo was not admitted into its own running tree: %+v", got)
 	}
-	assertChildRuns("after the ancestor's approval")
+	assertChildRuns("after the ancestor's start")
 }
 
 func TestARunningTaskContinuesThroughALaterSpecDraftAndApproval(t *testing.T) {

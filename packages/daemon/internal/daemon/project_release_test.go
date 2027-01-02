@@ -200,33 +200,43 @@ func TestProjectReleaseWaitsForATurnThatStartsDuringItsActivityReadUntilTheRoleI
 	}
 	pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: pod, Kind: runtime.ProjectSandboxIssue,
 		Issue: issue, Tree: issue, PodUID: "uid-209", ConfiguredImage: true}}}
+	logs := &syncBuffer{}
 	r := testReleaser(ctx, &projectRelease{}, st, sup, pods)
-	r.reread = 10 * time.Millisecond
+	r.reread, r.log = 10*time.Millisecond, jsonLogger(logs)
 	view, started, err := r.Start(ctx, time.Minute, false)
 	if err != nil || !started {
 		t.Fatalf("Start = started %v, %v; want the release started", started, err)
 	}
 	testwait.Receive(t, "the reviewer's turn started during the release's read of its activity", turned)
 	turn, _ := sup.Machine(reviewer)
-	if err := turn.Handle(ctx, supervise.StreamTurnEnd{Claim: reviewer}); err != nil {
-		t.Fatalf("end the reviewer's turn: %v", err)
+	heldInTurn := func() bool {
+		for _, line := range loggedMessages(t, logs.String(), releaseHoldLine) {
+			if line["sandbox"] == pod && line["inTurn"] == true {
+				return true
+			}
+		}
+		return false
 	}
-	turn.Wait()
-	testwait.Eventually(t, "the release's next read of the reviewer's activity, or its finish", func() bool {
-		return reviewerReads.Load() > 1 || st.finishWrites() > 0
+	testwait.Eventually(t, "the release's hold of the pod over the reviewer's turn, its stop of the reviewer or its finish", func() bool {
+		return heldInTurn() || turn.Claim().ProjectReleased() || st.finishWrites() > 0
 	})
 	pods.mu.Lock()
 	deleted := slices.Clone(pods.deleted)
 	pods.mu.Unlock()
-	if finishes := st.finishWrites(); len(deleted) != 0 || finishes != 0 || turn.Claim().ProjectReleased() {
-		t.Fatalf("the release deleted the pods of %v, wrote its finish %d times and stopped the reviewer: %t, over a turn that started during its read of the reviewer's activity; want the pod held until the reviewer reports since that turn",
-			deleted, finishes, turn.Claim().ProjectReleased())
+	if finishes, state := st.finishWrites(), turn.View().State; len(deleted) != 0 || finishes != 0 || turn.Claim().ProjectReleased() || state != supervise.StateWorking {
+		t.Fatalf("the release deleted the pods of %v, wrote its finish %d times, stopped the reviewer: %t and left it %s, over a turn that started during its read of the reviewer's activity; want the pod held while that turn goes on",
+			deleted, finishes, turn.Claim().ProjectReleased(), state)
 	}
 
-	reportOf(t, sup, reviewer, time.Now())
+	// The turn's end leaves the reviewer quiet: its last report names no background work, and a report
+	// that has not come since the turn holds nothing.
+	if err := turn.Handle(ctx, supervise.StreamTurnEnd{Claim: reviewer}); err != nil {
+		t.Fatalf("end the reviewer's turn: %v", err)
+	}
+	turn.Wait()
 	raw := testwait.Receive(t, "the release's finish", st.finished)
 	if !time.Now().Before(view.BoundAt) {
-		t.Errorf("the release finished at or after its bound %s, want it finished once the reviewer reported", view.BoundAt.Format(time.RFC3339Nano))
+		t.Errorf("the release finished at or after its bound %s, want it finished once the reviewer's turn ended", view.BoundAt.Format(time.RFC3339Nano))
 	}
 	var result api.ProjectReleaseResult
 	if err := json.Unmarshal(raw, &result); err != nil {
