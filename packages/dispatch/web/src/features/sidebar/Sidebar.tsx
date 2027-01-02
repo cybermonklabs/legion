@@ -88,7 +88,7 @@ function PinnedAgentRow({
       ) : null}
       <Tooltip label={`Unpin ${name} from the sidebar`} shortcut="Enter">
         <IconButton
-          aria-pressed
+          filled
           icon="pin"
           label={`Unpin ${name} from the sidebar`}
           {...heldPress(false, onUnpin)}

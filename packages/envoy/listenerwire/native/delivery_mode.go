@@ -4,11 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 )
 
-var deliveryModes = []string{"aside", "btw", "steer"}
+// IsDeliveryMode reports whether value is one of the three delivery modes, which a message's delivery.mode
+// names and a session's capabilities declare.
+func IsDeliveryMode(value string) bool {
+	return value == "aside" || value == "btw" || value == "steer"
+}
 
 // DeliveryMode reads how a message asks to be given to its session, from the member delivery.mode of its
 // payload. It is empty for a payload that asks for nothing: one that is no JSON object or has no such member.
@@ -41,7 +44,7 @@ func DeliveryMode(payload string) (string, error) {
 	if err := json.Unmarshal(raw, &mode); err != nil {
 		return "", fmt.Errorf("delivery.mode is present but not a JSON string: %w", err)
 	}
-	if !slices.Contains(deliveryModes, mode) {
+	if !IsDeliveryMode(mode) {
 		return "", fmt.Errorf("delivery.mode %q is not a delivery mode", mode)
 	}
 	return mode, nil

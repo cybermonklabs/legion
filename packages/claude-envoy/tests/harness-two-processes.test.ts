@@ -834,6 +834,11 @@ describe("a topic that one process leaves and the other one is asked for", () =>
       ({ kind, payload }) =>
         kind === "follow-change" && JSON.stringify(payload).includes('"unfollowed"'),
     )
+  const isReturn = (batch: Saved) =>
+    batch.some(
+      ({ kind, payload }) =>
+        kind === "follow-change" && /"added":\{[^}]*"topics"/.test(JSON.stringify(payload)),
+    )
   const isPosition = (batch: Saved) => batch.some(({ kind }) => kind === "relay-position")
 
   async function bothFollow() {
@@ -1037,6 +1042,74 @@ describe("a topic that one process leaves and the other one is asked for", () =>
       })
     },
   )
+
+  test("brings back both topics that were followed again at two times, where the process ends once the first save of them is done", async () => {
+    const world = await twoProcesses()
+    const { scheduler, start, kill, open, first, one, second, two } = world
+    const { begin, pass, holdWrites } = world
+    await acted(scheduler, first, "follow-both", () => one.follow([TEAM, OTHER_TEAM]))
+    await pass(HEARTBEAT_MS, first, second)
+    await pass(HEARTBEAT_MS, first, second)
+    const landed = Promise.withResolvers<void>()
+    const left = Promise.withResolvers<void>()
+    let saves = 0
+    holdWrites((process, batch) => {
+      if (process === "p1" && isUnfollow(batch)) return landed.promise
+      if (process !== "p2" || !isReturn(batch)) return undefined
+      saves += 1
+      return saves > 1 ? left.promise : undefined
+    })
+    const ended = await begin(first, "unfollow", () => one.unfollow([TEAM, OTHER_TEAM]))
+    await scheduler.advance(5_000)
+    await acted(scheduler, second, "follow-first", () => two.follow([TEAM]))
+    await scheduler.advance(5_000)
+    await acted(scheduler, second, "follow-second", () => two.follow([OTHER_TEAM]))
+    await scheduler.advance(5_000)
+    landed.resolve()
+    await ended()
+    await pass(HEARTBEAT_MS, second)
+    await pass(HEARTBEAT_MS, second)
+    expect(saves).toBeGreaterThan(0)
+    kill(second)
+    await scheduler.settle()
+    const third = start("p3", { offset: 2_000 })
+    const three = await open(third, new FakeNotifier())
+    await pass(HEARTBEAT_MS, third)
+    const followed = [TEAM, OTHER_TEAM].map((topic) => three.topics().includes(topic))
+    expect(followed).toEqual([true, true])
+  })
+
+  test("shows a message from between a follow and a later one of more, where an unsubscribe from before both is saved only after a restart", async () => {
+    const world = await bothFollow()
+    const { scheduler, start, kill, open, first, one, second, two } = world
+    const { begin, pass, holdWrites, bring } = world
+    const landed = Promise.withResolvers<void>()
+    holdWrites((process, batch) =>
+      process === "p1" && isUnfollow(batch) ? landed.promise : undefined,
+    )
+    const left = await begin(first, "unfollow", () => one.unfollow([TEAM]))
+    await scheduler.advance(5_000)
+    await acted(scheduler, second, "unfollow", () => two.unfollow([TEAM]))
+    await scheduler.advance(5_000)
+    await acted(scheduler, second, "follow", () => two.follow([TEAM]))
+    await scheduler.advance(5_000)
+    const storedAt = second.process.now()
+    await scheduler.advance(5_000)
+    await acted(scheduler, second, "follow-more", () => two.follow([`${TEAM}.>`]))
+    kill(second)
+    await scheduler.settle()
+    const third = start("p3", { offset: 2_000 })
+    const notifier = new FakeNotifier()
+    const three = await open(third, notifier)
+    landed.resolve()
+    await left()
+    await pass(HEARTBEAT_MS, third)
+    await bring(third, storedAt)
+    expect({ followed: three.topics().includes(TEAM), shown: shownBy(notifier) }).toEqual({
+      followed: true,
+      shown: 1,
+    })
+  })
 
   test("counts from the follow after its process's own unsubscribe where all came while that one read the saved list, so an older message that comes late is not shown", async () => {
     const world = await bothFollow()

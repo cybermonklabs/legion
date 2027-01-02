@@ -18,7 +18,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -190,25 +189,6 @@ func TestALookupOfARoleOfTheServiceGoesByWhatTheServiceSaysOfItsHolder(t *testin
 	}
 }
 
-func (r *sidesRig) signedInOn(t *testing.T, session string, projects ...string) string {
-	t.Helper()
-	token := "sides-token-of-" + session + "-on-" + strings.Join(projects, "-")
-	answer := sessionAnswer(session, sidesPerson, r.caller.JKT())
-	scope := native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: projects, OnBehalfOf: "person:" + sidesPerson}
-	answer.ProjectScope = ciphertoken.ProjectScopeNamed
-	if len(projects) > 1 {
-		scope.Scope, answer.ProjectScope = native.RoleScopePerson, ciphertoken.ProjectScopePerson
-	}
-	answer.Projects, answer.ProjectsCheckedAt = projects, time.Now().UnixMilli()
-	authority, err := native.EncodeTokenAnswer(scope)
-	if err != nil {
-		t.Fatal(err)
-	}
-	answer.Authority = authority
-	r.broker.Says(token, answer)
-	return token
-}
-
 func TestALookupOfARoleOfTheServiceGivesTheServicesTimeOnlyToACallerFromWhomNothingCanBeHidden(t *testing.T) {
 	t.Parallel()
 	type registration struct{ process, project string }
@@ -222,6 +202,7 @@ func TestALookupOfARoleOfTheServiceGivesTheServicesTimeOnlyToACallerFromWhomNoth
 		by      string
 		silent  bool
 		unread  bool
+		bucket  bool
 		want    string
 	}{
 		"no project is private":                                         {holder: []registration{publicly}, names: []string{"INFRA"}, want: service},
@@ -241,6 +222,7 @@ func TestALookupOfARoleOfTheServiceGivesTheServicesTimeOnlyToACallerFromWhomNoth
 		"the service gives no time of a public holder":                  {holder: []registration{publicly}, private: []string{"PRIV"}, names: []string{"INFRA", "PRIV"}, silent: true, want: registered},
 		"the service gives no time of a holder that stopped":            {holder: []registration{publicly}, stops: true, names: []string{"INFRA"}, silent: true, want: registered},
 		"the service gives no time, and another process stopped since":  {holder: []registration{publicly, {"epoch-2", "INFRA"}}, stops: true, names: []string{"INFRA"}, silent: true, want: none},
+		"no process is named, and only the shared bucket has a time":    {holder: []registration{{"", "INFRA"}}, stops: true, names: []string{"INFRA"}, silent: true, bucket: true, want: none},
 		"the service gives no time, and no registration is known":       {private: []string{"PRIV"}, names: []string{"INFRA", "PRIV"}, silent: true, want: none},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -249,12 +231,18 @@ func TestALookupOfARoleOfTheServiceGivesTheServicesTimeOnlyToACallerFromWhomNoth
 			for _, project := range row.private {
 				rig.makePrivate(t, project)
 			}
+			process := "epoch-1"
+			if row.bucket {
+				seen, _ := openLastSeenBucket(t, rig.url)
+				rig.deps.sessions.SetLastSeenBucket(seen)
+				process = ""
+			}
 			asks, ofNoProject := sidesDaemonToken, rig.services(t)[row.by]
 			switch {
 			case row.by == "a daemon":
 				rig.broker.Says(sidesDaemonToken, daemonAnswer("INFRA", sidesPerson, rig.caller.JKT()))
 			case ofNoProject == nil:
-				asks = rig.signedInOn(t, sidesOther, row.names...)
+				asks = signSidesSession(t, rig.broker, rig.caller.JKT(), sidesOther, sidesPerson, native.TokenMemberFull, row.names...)
 				rig.heartbeat(t, asks, sidesOther, "epoch-1")
 			}
 			ask := func(method, path, body string) *httptest.ResponseRecorder {
@@ -266,7 +254,7 @@ func TestALookupOfARoleOfTheServiceGivesTheServicesTimeOnlyToACallerFromWhomNoth
 			times := map[string]int64{service: rig.harness.sessionClock.Now().Add(-7 * time.Second).UnixMilli()}
 			for i, as := range row.holder {
 				rig.harness.sessionClock.Advance(time.Second)
-				token := rig.signedInOn(t, sidesHolder, as.project)
+				token := signSidesSession(t, rig.broker, rig.caller.JKT(), sidesHolder, sidesPerson, native.TokenMemberFull, as.project)
 				rig.heartbeat(t, token, sidesHolder, as.process)
 				entry, err := rig.deps.sessions.Get(sidesHolder)
 				if err != nil || entry.ClientInstanceID != as.process || !slices.Equal(entry.Projects, []string{as.project}) {
@@ -281,7 +269,11 @@ func TestALookupOfARoleOfTheServiceGivesTheServicesTimeOnlyToACallerFromWhomNoth
 					requireStatus(t, rig.call(t, http.MethodDelete, token, "/v1/sessions/"+sidesHolder, ""), http.StatusOK, "the stop of the holder")
 					testwait.Eventually(t, "the listener to remember the stopped registration", func() bool {
 						record, found := rig.deps.known.Get(sidesHolder)
-						return found && slices.Equal(record.ScopeProjects(), []string{as.project}) && rig.deps.sessions.LastSeen(t.Context(), sidesHolder) == entry.UpdatedAt
+						last := rig.deps.sessions.LastSeenEntry(t.Context(), sidesHolder)
+						if row.bucket && last.MachineID == "" {
+							times["the shared bucket's"] = last.UpdatedAt
+						}
+						return found && slices.Equal(record.ScopeProjects(), []string{as.project}) && last.UpdatedAt != 0 && (last.MachineID == "") == row.bucket
 					})
 				}
 			}
@@ -290,7 +282,7 @@ func TestALookupOfARoleOfTheServiceGivesTheServicesTimeOnlyToACallerFromWhomNoth
 			}
 			rig.stopService(t)
 			if row.unread {
-				rig.listAge.Store(int64(privateProjectsStale + time.Minute))
+				ageListPastStale(t, rig.privateRig, &rig.listAge)
 			}
 			for state, status := range map[native.HolderState]int{native.HolderLive: http.StatusOK, native.HolderUnresponsive: http.StatusNotFound, native.HolderGone: http.StatusNotFound} {
 				var seen *int64
@@ -298,7 +290,7 @@ func TestALookupOfARoleOfTheServiceGivesTheServicesTimeOnlyToACallerFromWhomNoth
 					seen = new(times[service])
 				}
 				end := rig.answersInPlaceOfTheService(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 7, Holder: &native.RoleLeaseHolder{
-					Session: sidesHolder, ClientInstanceID: "epoch-1", HolderState: state, LastSeen: seen,
+					Session: sidesHolder, ClientInstanceID: process, HolderState: state, LastSeen: seen,
 				}}, native.RoleClaimAnswer{Result: native.RoleClaimResultUnavailable, RetryAfterMs: 1000})
 				answer := ask(http.MethodGet, "/v1/roles/"+sidesRole, "")
 				end()
