@@ -114,7 +114,7 @@ func shimAddress(bound, advertiseHost string) (string, error) {
 
 // prepareAgentRuns takes the boot's one read of the live claims, which openSupervision takes too.
 func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store.Store, claims []supervise.Claim, log *slog.Logger) error {
-	p.agentRegistry, p.agentRuns, p.agentProgramRole = nil, nil, nil
+	p.agentRegistry, p.agentRuns, p.agentProgramOf = nil, nil, nil
 	registry, runs := taskway.NewRegistry(), newTaskwayRuns()
 	if err := restoreAgentRuns(ctx, st, claims, registry, runs); err != nil {
 		return err
@@ -125,9 +125,7 @@ func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store
 	if len(cfg.ACPRoles) > 0 || len(registry.Runs()) != 0 {
 		p.agentRegistry, p.agentRuns = registry, runs
 		p.agentRuns.limits = callLimits(cfg)
-		p.agentProgramRole = func(role claim.Role) bool {
-			return role != claim.RoleController && cfg.ACPRole(role) && cfg.BackendFor(role) == runtime.BackendClaude
-		}
+		p.agentProgramOf = agentPrograms(cfg.ACPRole, cfg.BackendFor)
 		if len(cfg.ACPRoles) > 0 {
 			log.Info("taskway: the launcher runs the program of these roles, which read their task from Dispatch", "roles", cfg.ACPRoles)
 		}
@@ -138,8 +136,8 @@ func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store
 	return nil
 }
 
-func configuredByCommand(programRole func(claim.Role) bool, c supervise.Claim) bool {
-	return programRole != nil && programRole(c.ServedRole())
+func configuredByCommand(programOf func(claim.Role) string, c supervise.Claim) bool {
+	return programOf != nil && programOf(c.ServedRole()) != ""
 }
 
 var _ = []taskway.Launcher{(*sandbox.Runtime)(nil), (*tmux.Runtime)(nil)}
@@ -236,7 +234,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			run, ordered := agentRuns.AgentRun(token)
 			return ordered && run.Generation == generation
 		},
-		TaskByCommand:           taskByCommand(p.agentProgramRole, rt, p.agentRuns),
+		TaskByCommand:           taskByCommand(p.agentProgramOf, rt, p.agentRuns),
 		WorkerEvent:             p.workerEvent,
 		WorkerEventsWith:        p.workerEventsWith,
 		WorkerPrompt:            p.workerPrompt,
@@ -310,6 +308,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		PluginRelaunchable:  p.pluginRelaunchable,
 		NoPluginInstall:     noPluginInstallWithAdmission(cfg, p.codexIssues),
 		ProjectReleaseHolds: p.release.held,
+		PodRoundYields:      p.taskEnds.waitsForOthers,
 		PaneDataDirs:        paneDataDirs(rt, cfg),
 		StopRow:             outboxStopRow(st),
 		LiftStop:            st.LiftClaimStop,

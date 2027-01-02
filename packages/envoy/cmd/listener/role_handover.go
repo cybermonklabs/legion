@@ -173,8 +173,8 @@ const handoverReadBound = roleHolderReadTimeout
 // did not answer, and a claimant whose own registration is not recorded with its principal, which
 // its next registration writes.
 // Dispatch lets a session answer a delivery attempt of the session it replaced only where a
-// handover record names it and the two still register as one principal (sessionSuccessorsHandler),
-// so that reply rule is held to this one too.
+// handover record or the replaced session's last list entry names it and the two are one principal
+// (sessionSuccessorsHandler), so that reply rule is held to this one too.
 //
 // Where the private rule hides replaced from the caller, or cannot judge it (unseen), a refusal for
 // what replaced's record says would tell that replaced exists. It is passToldPending with why instead: the
@@ -393,9 +393,12 @@ func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, reco
 	if err != nil {
 		return false, err
 	}
+	return scanHoldsUnread(ctx, cfg, newTakenSubjectScan(cfg.client, record.Previous, 0, cfg.mailList), record, next, true)
+}
+
+func scanHoldsUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, scan *takenSubjectScan, record bus.TakeoverRecord, next uint64, handover bool) (bool, error) {
 	base := takeoverBase(record)
 	stall := cfg.takeoverFaults.faults().mailCheckRead
-	scan := newTakenSubjectScan(cfg.client, record.Previous, 0, cfg.mailList)
 	for {
 		if stall != nil {
 			if err := stall(ctx, record.Previous); err != nil {
@@ -411,7 +414,7 @@ func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, reco
 		}
 		judged := judgeSource(cfg, message.Subject, message.Keep.Origin, message.Data)
 		if copyrules.LaneMessageRefusal(message.Subject, message.HeaderBlock) == "" && judged.reason == "" {
-			if _, kind := takenMessage(message, record, true, base); kind == takenRoleCopy || kind == takenDirectCopy {
+			if _, kind := takenMessage(message, record, handover, base); kind == takenRoleCopy || kind == takenDirectCopy {
 				return true, nil
 			}
 		}

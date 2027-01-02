@@ -10,8 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -24,21 +22,11 @@ import (
 
 func seedComments(t *testing.T, database *store.Store, statements ...string) {
 	t.Helper()
-	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		for _, statement := range slices.Concat([]string{
-			`set local session_replication_role = replica`,
-			`alter table comments disable trigger comments_watermark, disable trigger comments_scope_marks`,
-		}, statements, []string{
-			`alter table comments enable always trigger comments_watermark, enable always trigger comments_scope_marks`,
-		}) {
-			if _, err := tx.Exec(t.Context(), statement); err != nil {
-				return fmt.Errorf("%s: %w", statement, err)
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("seed the comments: %v", err)
-	}
+	storetest.PastTheTriggers(t, database, "seed the comments", slices.Concat([]string{
+		`alter table comments disable trigger comments_watermark, disable trigger comments_scope_marks`,
+	}, statements, []string{
+		`alter table comments enable always trigger comments_watermark, enable always trigger comments_scope_marks`,
+	})...)
 }
 
 // The comments of a page that answer or quote one off it read that one too, and nothing else of its thread. A reply

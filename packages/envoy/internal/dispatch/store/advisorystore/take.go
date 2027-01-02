@@ -142,7 +142,7 @@ func (t Take) SQL() (string, []any) {
 }
 
 // Fragment returns the take's statement as its row holds it, and its args, for a statement of the
-// caller's that embeds it (Embed).
+// caller's that embeds it (Embed), or for store.ExecLockWait, which lifts the statement_timeout itself.
 func (t Take) Fragment() (string, []any) { return t.statement.sql, t.args }
 
 const clockSQL = `select clock_timestamp()`
@@ -318,6 +318,22 @@ func LockPullRequestLinkReadPairs(repos []string, numbers []int) Take {
 	}
 	t.keys = distinctKeys(t.keys)
 	return t
+}
+
+// LockPullRequestHeadIdentities locks each immutable repository and pull ID pair in key order.
+func LockPullRequestHeadIdentities(repositoryIDs, pullIDs []int64) Take {
+	args := PullRequestHeadIdentityArgs(repositoryIDs, pullIDs)
+	t := take(&PullRequestHeadIdentity, Exclusive, Transaction, "", args)
+	t.keys = args
+	return t
+}
+
+func PullRequestHeadIdentityArgs(repositoryIDs, pullIDs []int64) []string {
+	args := make([]string, 0, len(repositoryIDs))
+	for i, repositoryID := range repositoryIDs {
+		args = append(args, strconv.FormatInt(repositoryID, 10)+":"+strconv.FormatInt(pullIDs[i], 10))
+	}
+	return distinctKeys(args)
 }
 
 // LockMergeWindowPostBudget takes the lock of installation's rolling post budget.

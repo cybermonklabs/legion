@@ -361,9 +361,12 @@ _GATE_READER_GOLDENS = ["//packages/envoy/infra/core:testdata/authorization-%s.g
     "login-level-4",
     "login-level-5",
     "login-level-6",
+    "login-level-6-judge",
     "login-level-7",
     "login-level-8",
+    "login-level-8-judge",
     "login-level-none",
+    "login-level-none-judge",
     "login-level-none-queued",
     "no-callout-before-timeout",
 ]]
@@ -1030,14 +1033,6 @@ dispatch_release_build(
     ],
 )
 
-dispatch_release_build(
-    name = "dispatch_recipient_order_previous",
-    commit = "9e0815693078eba7e6fe1b0866ff832db26866f0",
-    recipe = dispatch_release_recipe("dispatch_recipient_order_previous_source"),
-    source = "@dispatch_recipient_order_previous_source//:release",
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
-)
-
 genrule(
     name = "pinned_jq",
     srcs = ["//bazel/tools:jq"],
@@ -1070,6 +1065,7 @@ sh_binary(
         "//bazel/go:test2json",
     ],
     visibility = [
+        "//packages/envoy/cipherfake:__pkg__",
         "//packages/envoy/cmd/cipherd:__pkg__",
         "//packages/envoy/infra/census/integration:__pkg__",
         "//packages/envoy/internal/cipher:__subpackages__",

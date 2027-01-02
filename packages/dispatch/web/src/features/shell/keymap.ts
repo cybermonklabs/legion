@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { PANEL_ATTRIBUTE, WAITING_PANEL_ATTRIBUTE } from "../../components/panel-attribute";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { MODIFIER_KEYS } from "../../lib/modifier-keys";
+import { valueStore } from "../../lib/value-store";
 
 export type KeymapScope =
   | "global"
@@ -102,6 +103,7 @@ interface KeyPress {
   ctrlKey: boolean;
   key: string;
   metaKey: boolean;
+  pressedAt: number;
   shiftKey: boolean;
 }
 
@@ -318,28 +320,21 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
   const byChord = new Map<string, Set<Registration>>();
   const byPrefix = new Map<string, Set<Registration>>();
   const scopes: KeymapScope[] = [];
-  const listeners = new Set<() => void>();
   let pending: KeyPress[] = [];
   let pendingTimer: number | undefined;
-  let pendingKeys = "";
+  const pendingKeys = valueStore("");
   let consumedKey: string | undefined;
 
-  const notify = () => {
-    pendingKeys = pending.map((press) => press.key).join(" ");
-    for (const listener of listeners) {
-      listener();
-    }
-  };
+  const showSign = (presses: readonly KeyPress[]) =>
+    pendingKeys.set(presses.map((press) => press.key).join(" "));
 
   const clearPending = () => {
     if (pendingTimer !== undefined) {
       unschedule(pendingTimer);
       pendingTimer = undefined;
     }
-    if (pending.length > 0) {
-      pending = [];
-      notify();
-    }
+    pending = [];
+    showSign(pending);
   };
 
   const reportConflict = (message: string) => {
@@ -450,11 +445,18 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       ctrlKey: event.ctrlKey,
       key: event.key === " " ? "Space" : event.key,
       metaKey: event.metaKey,
+      pressedAt: event.timeStamp,
       shiftKey: event.shiftKey,
     };
-    const presses = [...pending, press];
+    const last = pending.at(-1);
+    const tooLate =
+      pendingTimer === undefined &&
+      last !== undefined &&
+      event.timeStamp - last.pressedAt >= CHORD_TIMEOUT_MS;
+    const before = tooLate ? [] : pending;
+    const presses = [...before, press];
     const resolution = resolve(presses, editable);
-    if (resolution.exact === undefined && !resolution.partial && pending.length > 0) {
+    if (resolution.exact === undefined && !resolution.partial && before.length > 0) {
       return { presses: [press], resolution: resolve([press], editable) };
     }
     return { presses, resolution };
@@ -570,6 +572,7 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       }
       const read = readThePress(event);
       if (read === undefined) {
+        if (event.defaultPrevented && pendingTimer === undefined) clearPending();
         return;
       }
       const { presses, resolution } = read;
@@ -588,16 +591,14 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
         pending = presses;
         pendingTimer = schedule(() => {
           pendingTimer = undefined;
-          clearPending();
+          showSign([]);
         }, CHORD_TIMEOUT_MS);
-        notify();
+        showSign(pending);
         return;
       }
       clearPending();
     },
-    pending() {
-      return pendingKeys;
-    },
+    pending: pendingKeys.get,
     pushScope(scope) {
       scopes.push(scope);
       return () => {
@@ -635,12 +636,7 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
         }
       };
     },
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
+    subscribe: pendingKeys.subscribe,
   };
 }
 
