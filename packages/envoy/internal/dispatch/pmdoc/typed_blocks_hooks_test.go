@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
@@ -260,6 +261,65 @@ func TestMinutesAttributeRefusesInvalidForms(t *testing.T) {
 		if err := tree.Validate(); err != nil {
 			t.Errorf("a tree holding the count %v (%T): %v", value, value, err)
 		}
+	}
+}
+
+func TestAChangeIsRefusedTheMinutesThatItsWholeDocumentIs(t *testing.T) {
+	useTestBlockSchema(t, minutesTestSchema(nil))
+	random := rand.New(rand.NewPCG(7430, 5))
+	timed := func() *Node {
+		node := &Node{Type: "timed", Children: []*Node{{Type: "paragraph"}}}
+		if random.IntN(6) > 0 {
+			node.Attrs.BlockID = Some(fmt.Sprintf("timed-%d", 1+random.IntN(3)))
+		}
+		node.Attrs.Block = map[string]any{"duration": []any{30.0, 20000.0, 30000.0}[random.IntN(3)]}
+		if random.IntN(4) == 0 {
+			return &Node{Type: "blockquote", Children: []*Node{node}}
+		}
+		return node
+	}
+	refused, taken := 0, 0
+	for range 20000 {
+		before := &Node{Type: "doc"}
+		for range 1 + random.IntN(4) {
+			before.Children = append(before.Children, timed())
+		}
+		after := &Node{Type: "doc", Children: slices.Clone(before.Children)}
+		for range 1 + random.IntN(2) {
+			at := random.IntN(len(after.Children) + 1)
+			switch kind := random.IntN(4); {
+			case kind == 0 || at == len(after.Children):
+				after.Children = slices.Insert(after.Children, at, timed())
+			case kind == 1:
+				after.Children = slices.Delete(after.Children, at, at+1)
+			case kind == 2:
+				after.Children[0], after.Children[at] = after.Children[at], after.Children[0]
+			default:
+				after.Children[at] = timed()
+			}
+		}
+		got := refuseUncreatableChange(after, before, holdsUnnamedTypedBlock(before))
+		want := refuseUncreatable(after.Children, func() *Node { return before })
+		if fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Fatalf("the change of %s answers %v, and the whole document %v", described(before, after), got, want)
+		}
+		if len(after.Children) > 0 {
+			batch, err := ValidDocument{doc: before, schema: active.Load()}.ForEdits().Edited(&Node{Type: "doc", Children: slices.Clone(before.Children)}, "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := batch.validateChangedTransform(after); fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Fatalf("the change of %s in a batch answers %v, and the whole document %v", described(before, after), got, want)
+			}
+		}
+		if want != nil {
+			refused++
+		} else {
+			taken++
+		}
+	}
+	if refused < 1000 || taken < 1000 {
+		t.Errorf("%d changes are refused and %d taken, too few to compare", refused, taken)
 	}
 }
 

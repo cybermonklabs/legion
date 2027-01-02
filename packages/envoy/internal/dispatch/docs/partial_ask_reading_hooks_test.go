@@ -97,6 +97,45 @@ func TestAQuestionWithAnIDIsItsTypistsWhereTheDocumentCannotBeRead(t *testing.T)
 	}
 }
 
+func TestTheRoomWaitsForNoQuestionThatTheWriteRenamedAndRemoved(t *testing.T) {
+	t.Parallel()
+	const question = ":::ask{#shared urgency=\"med\" multiple=\"false\"}\nWhich region goes last?\n:::\n"
+	bob, agent := model.Actor{Kind: "user", ID: "bob"}, model.Actor{Kind: "session", ID: "session-agent-writer"}
+	for _, test := range []struct {
+		name    string
+		removed string
+		awaited int
+	}{
+		{"the question stays", "aside", 1},
+		{"the question goes", "holder", 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, "::::callout{#holder kind=\"note\" title=\"\"}\nHeld.\n::::\n\n::::callout{#aside kind=\"note\" title=\"\"}\nAside.\n::::\n\nLast.\n")
+			settleCurrentGeneration(t, service, artifactID)
+			if err := service.warmLiveDocument(t.Context(), artifactID); err != nil {
+				t.Fatal(err)
+			}
+			editAsBrowserPeer(t, service, artifactID, 1, bob, func(tree *pmdoc.Node) *pmdoc.Node {
+				holder := tree.Children[0]
+				holder.Children = append(holder.Children, askNodeOf(t, question))
+				return prependParagraphWithID(t, "Bob's preface.", "shared")(tree)
+			})
+			waitForLandedAppends(t, service, artifactID)
+			var renamed int
+			service.beforePublish = func(write *liveWrite) { renamed = len(write.renamedAskBlockIDs) }
+			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "delete", Block: test.removed}}, agent, nil); err != nil {
+				t.Fatalf("the agent's edit: %v", err)
+			}
+			if renamed != test.awaited {
+				t.Errorf("the room is told to wait for %d renamed questions, want %d", renamed, test.awaited)
+			}
+		})
+	}
+}
+
 func TestAQuestionThatAWriteStoresKeepsItsAuthorWhereTheRoomTakesItUnread(t *testing.T) {
 	t.Parallel()
 	const (

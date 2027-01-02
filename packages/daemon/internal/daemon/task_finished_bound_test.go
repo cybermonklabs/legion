@@ -146,6 +146,9 @@ type taskFinishedBoundRig struct {
 	// comments the outbox queues are posted (postComments) and read back as Dispatch recorded them.
 	// It is nil where the comments stay in the outbox.
 	board *scratchDispatch
+	// earlier is a notice row a test queued ahead of the rig's notice (newTaskFinishedRig's before),
+	// 0 where there is none.
+	earlier int64
 }
 
 // newTaskFinishedBoundRig queues the task-finished notice of a done task and, behind it, the
@@ -182,7 +185,9 @@ func newTaskFinishedTeardownRig(t *testing.T) *taskFinishedBoundRig {
 	return newTaskFinishedRig(t, true)
 }
 
-func newTaskFinishedRig(t *testing.T, treeDone bool) *taskFinishedBoundRig {
+// newTaskFinishedRig builds the rig. Each of before runs once the rig's store and clock are set and
+// before its notice is queued, so a row it queues is older than the notice.
+func newTaskFinishedRig(t *testing.T, treeDone bool, before ...func(*taskFinishedBoundRig)) *taskFinishedBoundRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -209,6 +214,9 @@ func newTaskFinishedRig(t *testing.T, treeDone bool) *taskFinishedBoundRig {
 	if treeDone {
 		rig.runner.handlers = []intake.Handler{workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
 			Steps: config.DesignGateRootIssues.Steps()}, rig.runner.log, workflowtest.Core)}
+	}
+	for _, queue := range before {
+		queue(rig)
 	}
 	rig.notice = rig.queue(mustOutboxRow(t, taskFinishedBoundIssue, record.Notice{
 		Kind: record.TaskFinishedNotice, Role: claim.RoleArchitect, Reason: "Task work of " + taskFinishedBoundIssue + " is done.",
@@ -513,8 +521,8 @@ func (r *taskFinishedBoundRig) wantFreed(stage string, age time.Duration, firstA
 	posted := r.comments()
 	if len(posted) != 1 || !strings.Contains(posted[0], "Task work of "+taskFinishedBoundIssue+" is done.") ||
 		!strings.Contains(posted[0], "Legion has not given this to the architect") ||
-		!strings.Contains(posted[0], "It first offered the notice at "+firstAttempt.Format(time.RFC3339)) ||
-		!strings.Contains(posted[0], "has offered it for "+age.Round(time.Second).String()+" since") ||
+		!strings.Contains(posted[0], "could not deliver, since "+firstAttempt.Format(time.RFC3339)) ||
+		!strings.Contains(posted[0], ": for "+age.Round(time.Second).String()+", which is more than its bound") ||
 		!strings.Contains(posted[0], "The notice stays queued") {
 		r.t.Fatalf("%s the outbox holds the comments %q, want one naming the task's end, %s of asking since the first attempt at %s, and the notice still queued",
 			stage, posted, age.Round(time.Second), firstAttempt.Format(time.RFC3339))
@@ -1179,14 +1187,67 @@ func TestATaskFinishedNoticeAPauseHeldCountsItsBoundFromTheResume(t *testing.T) 
 	}
 }
 
+// TestATaskFinishedNoticeAReleaseHeldCountsItsBoundFromTheFirstAttemptAfterIt holds a
+// task-finished notice through a project release that lasts past the bound, while its architect's
+// holder is unresponsive. A release holds the notice only after the outbox claims its row
+// (releaseHolds in outbox_lanes.go). A held claim offers the notice to no one, so it is no attempt
+// and must not start the bound: only the commit that keeps the first publish before it is sent
+// writes the first attempt (record's StampFirstAttempt). After the release the first failed attempt
+// keeps the close, and so does the retry one backoff after it, where a bound counted from the
+// release's first held claim is spent. Only the failed attempt a bound after the first attempt the
+// release let run frees the close, and the notice stays queued.
+func TestATaskFinishedNoticeAReleaseHeldCountsItsBoundFromTheFirstAttemptAfterIt(t *testing.T) {
+	t.Parallel()
+	rig := newTaskFinishedBoundRig(t)
+	queued := rig.clock
+	release := releasedMark(t)
+	rig.runner.release = release
+	rig.run("as the release begins")
+	rig.clock = queued.Add(taskFinishedUndeliveredAge + time.Minute)
+	rig.run("a bound and a minute into the release")
+	rig.wantAttempts("while the release holds the notice", 0)
+	rig.wantKept("while the release holds the notice")
+	var held int
+	if err := rig.pool.QueryRow(context.Background(), `select count(*) from outbox where id = $1 and attempts = 0 and last_error = $2`,
+		rig.notice, record.ReleaseHoldText(rig.notice, errProjectReleased.Error())).Scan(&held); err != nil || held != 1 {
+		t.Fatalf("the notice %d is held by the release in %d rows (%v), want the outbox to have claimed it and held it with no attempt", rig.notice, held, err)
+	}
+
+	release.unmark()
+	released := rig.noticeNextAt()
+	rig.clock = released
+	rig.run("at the first attempt after the release")
+	rig.wantAttempts("at the first attempt after the release", 1)
+	rig.wantKept("at the first attempt after the release")
+
+	// This second failure is the discriminating one. Counted from the release's first held claim
+	// its age is more than a bound, and the attempt floor no longer keeps it. Counted from the first
+	// attempt after the release it is one retry backoff old.
+	rig.clock = rig.noticeNextAt()
+	rig.run("one retry backoff after the first attempt after the release")
+	rig.wantAttempts("one retry backoff after the first attempt after the release", 2)
+	rig.wantKept(fmt.Sprintf("%s after the release first held the notice, %s after the first attempt after the release",
+		rig.clock.Sub(queued), rig.clock.Sub(released)))
+
+	rig.clock = released.Add(taskFinishedUndeliveredAge - fault.Backoff(2))
+	rig.run("one retry backoff before the bound counted from the first attempt after the release")
+	rig.wantAttempts("one retry backoff before the bound counted from the first attempt after the release", 3)
+	rig.wantKept("one retry backoff before the bound counted from the first attempt after the release")
+
+	rig.clock = released.Add(taskFinishedUndeliveredAge)
+	rig.run("at the bound counted from the first attempt after the release")
+	rig.wantAttempts("at the bound counted from the first attempt after the release", 4)
+	rig.wantFreed("at the bound counted from the first attempt after the release", taskFinishedUndeliveredAge, released)
+}
+
 // TestATaskFinishedNoticeFirstTriedPastItsBoundCountsItsBoundFromThatAttempt holds a notice the
 // daemon first offers long after it was queued, as after a daemon that was down for that long with
 // no pause to mark the gap. None of that time is time in which a holder failed to answer, so none
-// of it counts. The claim of the first attempt stamps the row with that attempt's own time
-// (claimRowSQL in record/store.go), so its failure reads an age of zero and keeps the close held.
+// of it counts. The first publish stamps the row with that attempt's own time (record's
+// StampFirstAttempt), so its failure reads an age of zero and keeps the close held.
 // The attempt floor (row.Attempts < 1) holds there too, but the stamp alone keeps the close, so
 // this test does not depend on the floor; the case only the floor keeps is
-// TestATaskFinishedNoticeWhoseFirstClaimNeverSettledKeepsItsCloseAtTheFirstAttemptThatDoes. A
+// TestATaskFinishedNoticeWhoseFirstPublishNeverSettledKeepsItsCloseAtTheFirstAttemptThatDoes. A
 // later attempt at a moment where the bound counted from the queueing is long spent keeps the
 // close held as well. Only a failure a full bound after that first attempt frees the close, with
 // the notice still queued.
@@ -1220,28 +1281,32 @@ func TestATaskFinishedNoticeFirstTriedPastItsBoundCountsItsBoundFromThatAttempt(
 	rig.wantFreed("at the bound counted from the first attempt", taskFinishedUndeliveredAge, first)
 }
 
-// TestATaskFinishedNoticeWhoseFirstClaimNeverSettledKeepsItsCloseAtTheFirstAttemptThatDoes holds
-// a notice whose first claim stamped its first attempt and whose attempt never settled, as when the
-// daemon stops while it runs: the row keeps no attempts and keeps the stamp (claimRowSQL in
-// record/store.go). The outbox makes the attempt that does settle a bound and a minute after that
+// TestATaskFinishedNoticeWhoseFirstPublishNeverSettledKeepsItsCloseAtTheFirstAttemptThatDoes holds
+// a notice whose first publish stamped its first attempt and whose attempt never settled, as when
+// the daemon stops while it sends: the claim writes no first attempt, the commit that keeps the
+// first publish before the send does (record's StampFirstAttempt), and the row keeps no attempts and
+// keeps the stamp. The outbox makes the attempt that does settle a bound and a minute after that
 // stamp. Counted from the stamp the bound is spent, but no holder has yet failed to answer once, so
 // the attempt floor (row.Attempts < 1 in freeUndeliveredTaskFinishedClose) keeps the close held: an
 // attempt whose row records no earlier one never frees it. Without the floor the stamp alone would
 // free the close at that first failure. The failure after it has a recorded attempt before it, and
 // it frees the close, counted from the stamp, with the notice still queued.
-func TestATaskFinishedNoticeWhoseFirstClaimNeverSettledKeepsItsCloseAtTheFirstAttemptThatDoes(t *testing.T) {
+func TestATaskFinishedNoticeWhoseFirstPublishNeverSettledKeepsItsCloseAtTheFirstAttemptThatDoes(t *testing.T) {
 	t.Parallel()
 	rig := newTaskFinishedBoundRig(t)
 	stamped := rig.clock
 	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		row, claimed, err := rig.records.ClaimRow(ctx, tx, rig.notice, stamped, time.Minute)
-		if err == nil && (!claimed || row.FirstAttemptAt == nil || !row.FirstAttemptAt.Equal(stamped) || row.Attempts != 0) {
-			return fmt.Errorf("claimed=%t first_attempt_at=%v attempts=%d, want the notice claimed, stamped at %s and with no attempts",
-				claimed, row.FirstAttemptAt, row.Attempts, stamped)
+		if err != nil {
+			return err
 		}
-		return err
+		if !claimed || row.FirstAttemptAt != nil || row.Attempts != 0 {
+			return fmt.Errorf("claimed=%t first_attempt_at=%v attempts=%d, want the notice claimed, with no first attempt and no attempts: a claim asks no one",
+				claimed, row.FirstAttemptAt, row.Attempts)
+		}
+		return record.StampFirstAttempt(ctx, tx, rig.notice, row.LeaseToken, stamped)
 	}); err != nil {
-		t.Fatalf("claim the notice and leave its attempt unsettled: %v", err)
+		t.Fatalf("claim the notice, stamp its first publish and leave its attempt unsettled: %v", err)
 	}
 
 	settled := "at the first attempt that settles, a bound and a minute after a claim that never did"
@@ -1258,8 +1323,9 @@ func TestATaskFinishedNoticeWhoseFirstClaimNeverSettledKeepsItsCloseAtTheFirstAt
 }
 
 // TestATaskFinishedNoticeFromBeforeTheColumnCountsItsBoundFromWhenItWasQueued holds a row that
-// predates the first-attempt column: it carries attempts but no first attempt, and the claim
-// leaves it that way rather than stamping its own time over a moment that was earlier. The bound
+// predates the first-attempt column: it carries attempts and a kept first publish but no first
+// attempt, and its later attempts send the kept publish again without stamping their own time over a
+// moment that was earlier. The bound
 // then falls back to the row's created_at, the earliest its first attempt could have been. A retry
 // backoff after the row was queued, that fallback reads an age of one backoff and keeps the close
 // held, where a null read as the zero time would read an age of centuries and free the close at
@@ -1287,6 +1353,187 @@ func TestATaskFinishedNoticeFromBeforeTheColumnCountsItsBoundFromWhenItWasQueued
 	rig.wantAttempts("at the bound counted from when the row was queued", 3)
 	rig.wantNoFirstAttemptRecorded("after the claim of a row that already had attempts")
 	rig.wantFreed("at the bound counted from when the row was queued", taskFinishedUndeliveredAge, queued)
+}
+
+// TestATaskFinishedNoticeThatWaitsPastItsBoundBeforeItsFirstPublishCountsItsBoundFromThatPublish
+// queues an earlier task end to the same architect ahead of the task-finished notice, due a bound
+// and two minutes later, as an earlier notice on its retry backoff is. The notice waits behind it
+// (waitForEarlierNotice): its attempt claims the row but publishes nothing and asks no one. Once the
+// earlier notice is gone, the first publish of the notice fails, as its architect's holder is
+// unresponsive. That failure, a bound after the first claim, keeps the close: the row has no first
+// attempt until that publish (record's StampFirstAttempt). So does the retry one backoff later,
+// which a bound counted from the first claim would free. Only the first failure a bound after the
+// first publish frees the close, with the notice still queued.
+func TestATaskFinishedNoticeThatWaitsPastItsBoundBeforeItsFirstPublishCountsItsBoundFromThatPublish(t *testing.T) {
+	t.Parallel()
+	rig := newTaskFinishedRig(t, false, func(rig *taskFinishedBoundRig) {
+		earlier := mustOutboxRow(t, taskFinishedBoundIssue, record.Notice{
+			Kind: record.TaskFinishedNotice, Role: claim.RoleArchitect, Reason: "Task first of " + taskFinishedBoundIssue + " is done.",
+			TaskFinished: &record.NoticeTaskFinished{Task: "first", Generation: 1, Ended: "done", Mark: taskFinishedBoundIssue + "/done/first/run-first"}}, rig.clock)
+		earlier.NextAt = rig.clock.Add(taskFinishedUndeliveredAge + 2*time.Minute)
+		rig.earlier = rig.queue(earlier)
+	})
+	queued := rig.clock
+	rig.run("at the first claim, behind the earlier notice")
+	rig.wantAttempts("at the first claim, behind the earlier notice", 0)
+	rig.wantNoFirstAttemptRecorded("after a claim that waited behind the earlier notice")
+	rig.wantKept("at the first claim, behind the earlier notice")
+
+	if _, err := rig.pool.Exec(context.Background(), `delete from outbox where id = $1`, rig.earlier); err != nil {
+		t.Fatalf("remove the earlier notice %d, as its delivery would: %v", rig.earlier, err)
+	}
+	rig.clock = rig.noticeNextAt()
+	published := rig.clock
+	if waited := published.Sub(queued); waited < taskFinishedUndeliveredAge {
+		t.Fatalf("the task end waited %s before it could publish, want more than its bound of %s: the case's premise", waited, taskFinishedUndeliveredAge)
+	}
+	rig.run("at the first publish, a bound after the first claim")
+	rig.wantAttempts("at the first publish, a bound after the first claim", 1)
+	rig.wantKept("at the first publish, a bound after the first claim")
+
+	// This retry is the discriminating one. Counted from the first claim its age is more than a
+	// bound and it has an attempt before it. Counted from the first publish it is one retry backoff old.
+	rig.clock = rig.noticeNextAt()
+	rig.run("one retry backoff after the first publish")
+	rig.wantAttempts("one retry backoff after the first publish", 2)
+	rig.wantKept(fmt.Sprintf("%s after the first claim, %s after the first publish", rig.clock.Sub(queued), rig.clock.Sub(published)))
+
+	bound := published.Add(taskFinishedUndeliveredAge)
+	for attempts := 3; rig.noticeNextAt().Before(bound); attempts++ {
+		rig.clock = rig.noticeNextAt()
+		stage := fmt.Sprintf("%s after the first publish", rig.clock.Sub(published))
+		rig.run(stage)
+		rig.wantAttempts(stage, attempts)
+		rig.wantKept(stage)
+	}
+	rig.clock = rig.noticeNextAt()
+	rig.run("at the first retry a bound after the first publish")
+	rig.wantFreed("at the first retry a bound after the first publish", rig.clock.Sub(published), published)
+}
+
+// TestATaskFinishedNoticeBehindANoticeThatFailsForGoodFreesItsCloseABoundAfterThatNoticesBound
+// queues, ahead of the task-finished notice, a notice of the child LEGION-2 to the same architect
+// that is stuck for good from a minute before the task end was queued: another runner holds it, and
+// its next retry is due two bounds later. It has failed since then, or, in one case, it was queued
+// then and never reached its first publish, as an owner-step that waits for a checkout does not. In
+// one case a second notice to that architect, never published, sits between them. The task end
+// waits behind the stuck notice, keeps its place and asks no one, so its own bound has not started.
+// It is tried again when the stuck notice has been undelivered for a bound, not at that notice's
+// next retry, and that attempt writes its first attempt with no publish (stampBehindUndelivered). A
+// bound later its own bound frees its close, with the task end still queued and never published.
+// A task end that waited behind the stuck notice for good would hold its architect's session end,
+// its issue's suspension and its linger close with no bound.
+func TestATaskFinishedNoticeBehindANoticeThatFailsForGoodFreesItsCloseABoundAfterThatNoticesBound(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		tried, between bool
+	}{
+		{name: "a notice that has failed since", tried: true},
+		{name: "a notice that has failed since, with an unpublished notice between them", tried: true, between: true},
+		{name: "a notice that never reached its first publish"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var stuckFrom time.Time
+			rig := newTaskFinishedRig(t, false, func(rig *taskFinishedBoundRig) {
+				rig.earlier = rig.queue(mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect,
+					Reason: "no pull request"}, rig.clock))
+				stuckFrom = rig.clock.Add(-time.Minute)
+				stuck := `update outbox set created_at = $2, attempts = 0, first_attempt_at = null, next_at = $3,
+					lease_token = 'another-runner', lease_until = $4 where id = $1`
+				if tc.tried {
+					stuck = `update outbox set attempts = 4, first_attempt_at = $2, next_at = $3,
+					lease_token = 'another-runner', lease_until = $4 where id = $1`
+				}
+				if _, err := rig.pool.Exec(context.Background(), stuck,
+					rig.earlier, stuckFrom, stuckFrom.Add(2*taskFinishedUndeliveredAge), rig.clock.Add(24*time.Hour)); err != nil {
+					t.Fatalf("make the earlier notice %d one that is stuck since %s: %v", rig.earlier, stuckFrom, err)
+				}
+				if tc.between {
+					rig.queue(mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect,
+						Reason: "still no pull request"}, rig.clock))
+				}
+			})
+			rig.run("behind the failing notice, a minute into its failures")
+			rig.wantAttempts("behind the failing notice, a minute into its failures", 0)
+			rig.wantNoFirstAttemptRecorded("after a claim that waited behind the failing notice")
+			rig.wantKept("behind the failing notice, a minute into its failures")
+
+			reached := stuckFrom.Add(taskFinishedUndeliveredAge)
+			if next := rig.noticeNextAt(); !next.Equal(reached) {
+				t.Fatalf("the task end is next tried at %s, want at %s, when the notice ahead of it has been undelivered for its bound", next, reached)
+			}
+			rig.clock = reached
+			rig.run("once the failing notice has been undelivered for its bound")
+			rig.wantAttempts("once the failing notice has been undelivered for its bound", 0)
+			rig.wantKept("once the failing notice has been undelivered for its bound")
+			var stamped *time.Time
+			if err := rig.pool.QueryRow(context.Background(), `select first_attempt_at from outbox where id = $1`, rig.notice).Scan(&stamped); err != nil {
+				t.Fatalf("read the first attempt of the task end %d: %v", rig.notice, err)
+			}
+			if stamped == nil || !stamped.Equal(reached) {
+				t.Fatalf("the task end records its first attempt as %v, want %s: the wait that found the notice ahead of it a bound undelivered starts its own bound", stamped, reached)
+			}
+
+			for rig.noticeNextAt().Before(reached.Add(taskFinishedUndeliveredAge)) {
+				rig.clock = rig.noticeNextAt()
+				stage := fmt.Sprintf("%s into the task end's own bound", rig.clock.Sub(reached))
+				rig.run(stage)
+				rig.wantAttempts(stage, 0)
+				rig.wantKept(stage)
+			}
+			rig.clock = rig.noticeNextAt()
+			rig.run("a bound after the task end's own bound started")
+			rig.wantAttempts("a bound after the task end's own bound started", 0)
+			rig.wantFreed("a bound after the task end's own bound started", rig.clock.Sub(reached), reached)
+		})
+	}
+}
+
+// TestATaskFinishedNoticeWhoseArchitectsClaimRecordsASessionItDoesNotHoldFreesItsCloseABoundLater
+// gives the architect's claim a session that another claim holds, as a pod stopped by hand and
+// launched again under the same name leaves it. The daemon publishes nothing to that claim
+// (heldBack), so the task end is refused before its first publish and asks no one, and the wait
+// lasts until a person stops one of the claims. The refusal writes the task end's first attempt
+// with no publish (stampRefusedTaskEnd), and a bound later the bound frees its close, with the task
+// end still queued and never published.
+func TestATaskFinishedNoticeWhoseArchitectsClaimRecordsASessionItDoesNotHoldFreesItsCloseABoundLater(t *testing.T) {
+	t.Parallel()
+	rig := newTaskFinishedBoundRig(t)
+	const shared = "ses_shared"
+	refusing, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	claims := refusing.deps.Store.(*outboxClaimStore)
+	holder := mustClaimToken(t, "LEGION-3", claim.RoleImplementer)
+	if _, err := claims.HoldSessions(t.Context(), "legion", holder, supervise.RecordedHolds(shared, "")); err != nil {
+		t.Fatalf("hold %s for %s, the claim that recorded it first: %v", shared, holder, err)
+	}
+	architectClaimOn(t, refusing, taskFinishedBoundIssue, supervise.StateWorking, shared)
+	rig.sup, rig.runner.supervisor = refusing, refusing
+
+	refused := rig.clock
+	rig.run("while another claim holds the session the architect's claim records")
+	rig.wantAttempts("while another claim holds the session the architect's claim records", 0)
+	rig.wantKept("while another claim holds the session the architect's claim records")
+	var stamped *time.Time
+	if err := rig.pool.QueryRow(context.Background(), `select first_attempt_at from outbox where id = $1`, rig.notice).Scan(&stamped); err != nil {
+		t.Fatalf("read the first attempt of the task end %d: %v", rig.notice, err)
+	}
+	if stamped == nil || !stamped.Equal(refused) {
+		t.Fatalf("the task end records its first attempt as %v, want %s: the refusal to publish to its architect's claim starts its bound", stamped, refused)
+	}
+
+	for rig.noticeNextAt().Before(refused.Add(taskFinishedUndeliveredAge)) {
+		rig.clock = rig.noticeNextAt()
+		stage := fmt.Sprintf("%s after the first refusal", rig.clock.Sub(refused))
+		rig.run(stage)
+		rig.wantAttempts(stage, 0)
+		rig.wantKept(stage)
+	}
+	rig.clock = rig.noticeNextAt()
+	rig.run("at the first refusal a bound after the first")
+	rig.wantAttempts("at the first refusal a bound after the first", 0)
+	rig.wantFreed("at the first refusal a bound after the first", rig.clock.Sub(refused), refused)
 }
 
 // TestATaskFinishedNoticeTheListenerCannotReachOutlivesItsBound holds a notice past its bound while

@@ -75,6 +75,36 @@ func TestAnEditQuoteThatTheFrontMatterRepeatsReadsTheFrontMatterOnce(t *testing.
 	}
 }
 
+//nolint:paralleltest // it counts the nodes that the whole process visits (CountTreeWorkForTest).
+func TestAQuoteThatEndsInASpaceReadsNoTableWhoseCellItEnds(t *testing.T) {
+	const quotes = 8
+	read := func(rows int) (nodes int) {
+		var markdown strings.Builder
+		markdown.WriteString("| Name | State |\n| --- | --- |\n")
+		for row := range rows {
+			fmt.Fprintf(&markdown, "| row %d done | open |\n", row)
+		}
+		for row := range quotes {
+			fmt.Fprintf(&markdown, "\nSays that row %d done is right.\n", row)
+		}
+		valid := validOf(t, parseFixture(t, markdown.String()))
+		whole, finder := NewQuoteFinder(valid.doc), valid.EditQuoteFinder()
+		for row := range quotes {
+			if row == searchesOfTheNodes+1 {
+				defer CountTreeWorkForTest(func(count int) { nodes += count })()
+			}
+			got, err := finder.Find(fmt.Sprintf("row %d done ", row), nil)
+			if want, wantErr := whole.Find(fmt.Sprintf("row %d done is right", row), nil); err != nil || wantErr != nil || got.From != want.From {
+				t.Fatalf("the words of row %d stand at %v, %v; want the start of %v, %v", row, got, err, want, wantErr)
+			}
+		}
+		return nodes
+	}
+	if few, many := read(20), read(2_000); few != many {
+		t.Errorf("the quotes visit %d nodes beside a table of 20 rows, and %d beside one of 2,000", few, many)
+	}
+}
+
 //nolint:paralleltest // it reads what the whole process allocates, which a parallel test would add to.
 func TestAQuoteWithALongSpaceIsReadOnceForAllItsPlaces(t *testing.T) {
 	const paragraphs, spaces = 1_024, 16_384
@@ -112,7 +142,7 @@ func TestAnEditFindsItsQuoteWithNoCopyOfTheText(t *testing.T) {
 		if allocated := after.TotalAlloc - before.TotalAlloc; allocated > most {
 			t.Errorf("the search for %q allocated %d bytes beside a text of %d, want at most %d", quote, allocated, markdown.Len(), most)
 		}
-		edited.parts.texts = [2]searched[blockText]{}
+		edited.parts.texts = [2]searched[[]unitText]{}
 	}
 }
 

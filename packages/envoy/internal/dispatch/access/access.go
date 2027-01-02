@@ -87,7 +87,7 @@ var VisibleProjectsSQL = visibleProjectsMarker + `
 // A function answers whether a project is private: the policy on projects hides that project from the request that asks.
 var visibleProjectsForCredential = `
 		with deployment as (
-			select public.dispatch_privacy_active() as private
+			select ` + privacyActiveSQL + ` as private
 		), person as (
 			select credential.person,
 				case when credential.person is null then null

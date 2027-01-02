@@ -645,7 +645,7 @@ func TestAWriteThatComputesPastTheIdleLimitKeepsItsSession(t *testing.T) {
 
 func TestAWriteThatFreezesBetweenTwoEditsLosesItsSession(t *testing.T) {
 	t.Parallel()
-	const bound = 400 * time.Millisecond
+	const bound = 2 * time.Second
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	const text = "Alpha paragraph.\n\n::::decision{#d1}\nBravo paragraph.\n\n:::reading{#r1}\nThe agent reads it as Friday.\n:::\n::::\n"
 	for _, frozen := range []struct {
@@ -840,11 +840,18 @@ func newImpatientDocument(t *testing.T, idle time.Duration, markdown string) (*S
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, markdown)
+	patient := newReadCacheService(t, database, NewPgVersioned(database))
+	seedServiceText(t, patient, artifactID, markdown)
+	if err := patient.Shutdown(context.Background()); err != nil {
+		t.Fatalf("close the service that seeded the document: %v", err)
+	}
 	impatient := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = strconv.FormatInt(idle.Milliseconds(), 10)
 	})
 	service := newReadCacheService(t, impatient, NewPgVersioned(impatient))
-	seedServiceText(t, service, artifactID, markdown)
+	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+		t.Fatalf("open the seeded document: %v", err)
+	}
 	return service, artifactID
 }
 

@@ -187,7 +187,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "requestApproval",
-    route: "POST /api/v1/artifacts/{id}/approval-requests",
+    route: "POST /api/v2/artifacts/{id}/approval-requests",
     call: (client) => client.requestApproval("doc-1", { actor, summary: "Approve it" }),
   },
   {

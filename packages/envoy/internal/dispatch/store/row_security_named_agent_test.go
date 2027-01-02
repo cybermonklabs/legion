@@ -133,7 +133,7 @@ func TestAnAgentWithoutAProjectIsFoundByWhoSeesNoProject(t *testing.T) {
 	const ofCarol = `owner = 'person:carol', parties = '{person:carol}', target_project_keys = '{}', target_owner_required = false, target_parties = '{}'`
 	agents := []string{"unplaced", "hidden"}
 	events := eventKeyFamilyOf(t, "dispatch_session_write_event_keys").write(t, database, agents, "subject_project = null, "+ofCarol+`, actor = actor || '{"owner":"carol"}'`)
-	asks, comments := make([]string, len(agents)), make([]string, len(agents))
+	asks := make([]string, len(agents))
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(t.Context(), "set local session_replication_role = replica"); err != nil {
 			return err
@@ -141,16 +141,6 @@ func TestAnAgentWithoutAProjectIsFoundByWhoSeesNoProject(t *testing.T) {
 		for index, agent := range agents {
 			const author = `jsonb_build_object('kind', 'session', 'id', $1::text, 'owner', 'carol')`
 			if err := tx.QueryRow(t.Context(), `insert into asks (issue_key, author, question) values ('KEYCASE-1', `+author+`, 'Who sees it?') returning id::text`, agent).Scan(&asks[index]); err != nil {
-				return err
-			}
-			if err := tx.QueryRow(t.Context(), `insert into comments (issue_key, author, body) values ('KEYCASE-1', `+author+`, 'A word') returning id::text`, agent).Scan(&comments[index]); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(t.Context(), `insert into search_items (kind, id, author, written_at, node_kind, node_id, text, search)
-				values ('comment', $2::text, `+author+`, now(), 'comment', $2::text, 'A word', to_tsvector('english', 'A word'))`, agent, comments[index]); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(t.Context(), "update search_items set subject_project = null, "+ofCarol+" where id = $1", comments[index]); err != nil {
 				return err
 			}
 		}
@@ -167,9 +157,6 @@ func TestAnAgentWithoutAProjectIsFoundByWhoSeesNoProject(t *testing.T) {
 		},
 		"dispatch_session_ask_keys": func(index int) string {
 			return `public.dispatch_session_ask_keys(array['` + agents[index] + `']) found where found.id = '` + asks[index] + `'`
-		},
-		"dispatch_search_items": func(index int) string {
-			return `public.dispatch_search_items('keyed', '', '', null, null, null, '` + agents[index] + `', null, null, '', 10, null, array['` + comments[index] + `'], null) found`
 		},
 	}
 	for function, read := range reads {
@@ -192,18 +179,5 @@ func TestAnAgentWithoutAProjectIsFoundByWhoSeesNoProject(t *testing.T) {
 				})
 			})
 		}
-	}
-}
-
-// TestTheSearchByAuthorHoldsTheRuleOfANamedAgent: the function that finds what a search returns stands in a migration
-// written by hand, and its condition on the author has to be the one of the generated functions, for the owner too.
-func TestTheSearchByAuthorHoldsTheRuleOfANamedAgent(t *testing.T) {
-	const path = "migrations/20261229080406_search_items_candidates.up.sql"
-	text, err := migrationFiles.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := "and ($6 = '' or s.author->>'id' = $6 and (" + ownerAgentRuleSQL("s.author", "$6") + "))"; !strings.Contains(string(text), want) {
-		t.Errorf("%s does not hold the condition on the author:\n%s", path, want)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"crypto/rand"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -66,11 +67,91 @@ func EnsureBlockIDs(tree *Node) bool {
 }
 
 func RepeatedBlockID(live, next, named *Node) error {
-	held := blockIDCounts(live)
-	written := blockIDCounts(next)
+	return repeatedBlockID(live, next, named, func(added map[string]int) map[string]bool {
+		held := map[string]bool{}
+		walkBlockIDs(live, func(id string) bool {
+			if added[id] > 0 {
+				held[id] = true
+			}
+			return true
+		})
+		return held
+	})
+}
+
+// RepeatedBlockID is the RepeatedBlockID of an edit of d. In a batch it reads the ids of a block
+// once, as long as no edit changes the block.
+func (d ValidDocument) RepeatedBlockID(next, named *Node) error {
+	return repeatedBlockID(d.doc, next, named, func(added map[string]int) map[string]bool {
+		held := map[string]bool{}
+		d.eachBlockID(func(id string) {
+			if added[id] > 0 {
+				held[id] = true
+			}
+		})
+		return held
+	})
+}
+
+func (d ValidDocument) eachBlockID(visit func(id string)) {
+	reads := d.NodeReads()
+	reads.idSearches++
+	for _, block := range d.doc.Children {
+		reads.eachBlockID(block, visit)
+	}
+}
+
+// HoldsOnce says whether one block of d alone has the id.
+func (d ValidDocument) HoldsOnce(blockID string) bool {
+	holders := 0
+	d.eachBlockID(func(id string) {
+		if id == blockID {
+			holders++
+		}
+	})
+	return holders == 1
+}
+
+// StampFreshBlockID gives node, one of the nodes that an edit made of d, a freshly minted id that no
+// block of d and none of made has.
+func (d ValidDocument) StampFreshBlockID(made []*Node, node *Node) {
+	for {
+		id := MintBlockID()
+		_, _, held := d.findBlock(id)
+		if held || slices.ContainsFunc(made, func(node *Node) bool { return node.ID() == id }) {
+			continue
+		}
+		node.SetID(id)
+		return
+	}
+}
+
+func repeatedBlockID(live, next, named *Node, heldAmong func(added map[string]int) map[string]bool) error {
+	written := blockIDCounts(named)
+	if len(written) == 0 {
+		return nil
+	}
+	added := map[string]int{}
+	count := func(by int) func(*Node) {
+		return func(node *Node) {
+			if id, ok := countedBlockID(node); ok && written[id] > 0 {
+				added[id] += by
+			}
+		}
+	}
+	var before []*Node
+	if live != nil {
+		before = live.Children
+	}
+	eachChangedNode(before, next.Children, count(-1), count(1))
+	maps.DeleteFunc(added, func(_ string, count int) bool { return count <= 0 })
+	if len(added) == 0 {
+		return nil
+	}
+	held := heldAmong(added)
 	var repeated error
 	walkBlockIDs(named, func(id string) bool {
-		if written[id] > 1 && written[id] > held[id] {
+		if added[id] > 1 || added[id] > 0 && held[id] {
 			repeated = fmt.Errorf("block id %q would name two blocks; give one of them another id, or omit {%s} to have one minted", id, TypedBlockIDAttribute(id))
 			return false
 		}
@@ -90,14 +171,18 @@ func blockIDCounts(tree *Node) map[string]int {
 
 func walkBlockIDs(tree *Node, visit func(id string) bool) {
 	Walk(tree, func(node *Node) bool {
-		if node.Type == "doc" || isInlineNodeType(node.Type) {
-			return true
-		}
-		if id, ok := storedBlockID(node); ok {
+		if id, ok := countedBlockID(node); ok {
 			return visit(id)
 		}
 		return true
 	})
+}
+
+func countedBlockID(node *Node) (string, bool) {
+	if node.Type == "doc" || isInlineNodeType(node.Type) {
+		return "", false
+	}
+	return storedBlockID(node)
 }
 
 func holdsBlockID(fragment, block *Node) bool {
@@ -169,21 +254,6 @@ func StampMissingBlockIDs(tree *Node, nodes ...*Node) {
 	}
 }
 
-// StampFreshBlockIDs assigns each non-nil node in nodes a freshly minted storable blockId that does
-// not repeat any storable blockId in tree or any id minted earlier in the call.
-func StampFreshBlockIDs(tree *Node, nodes ...*Node) {
-	if len(nodes) == 0 {
-		return
-	}
-	seen := blockIDSet(tree)
-	for _, node := range nodes {
-		if node == nil {
-			continue
-		}
-		node.Attrs = node.Attrs.withID(mintUniqueBlockID(seen, MintBlockID))
-	}
-}
-
 func blockIDSet(tree *Node) map[string]struct{} {
 	seen := make(map[string]struct{})
 	walkBlockIDs(tree, func(id string) bool {
@@ -217,17 +287,7 @@ func withBlockIDs(node *Node, seen map[string]struct{}, mint func() string) *Nod
 		out = shallowCopy(node)
 		out.Attrs = out.Attrs.withID(mintUniqueBlockID(seen, mint))
 	}
-	for index, child := range node.Children {
-		stamped := withBlockIDs(child, seen, mint)
-		if stamped == child {
-			continue
-		}
-		if out == node {
-			out = shallowCopy(node)
-		}
-		out.Children[index] = stamped
-	}
-	return out
+	return withChangedChildren(node, out, func(child *Node) *Node { return withBlockIDs(child, seen, mint) })
 }
 
 func mintUniqueBlockID(seen map[string]struct{}, mint func() string) string {
