@@ -320,8 +320,6 @@ func newLeftRig(t *testing.T) *leftRig {
 	sup.deps.Specs = specs
 	w := &workflowRuntime{pool: pool, records: records, handlers: handlers, log: quietLogger()}
 	sup.deps.StepStands = w.stepStands
-	sup.deps.RootHears = w.rootHears
-	sup.deps.RootTask = w.rootTask
 	sup.OnDurableState(w.claimDurableState)
 	logs := &syncBuffer{}
 	client := newLeftDispatch(t)
@@ -465,12 +463,9 @@ func (r *leftRig) takeTask(token claim.Token) {
 	r.t.Helper()
 	machine := r.machine(token)
 	held := machine.Claim()
-	if held.Pending == nil {
-		return
-	}
 	for _, ev := range []supervise.Event{
 		supervise.StreamTurnStart{Claim: token, Generation: held.Generation},
-		supervise.StreamTurnEnd{Claim: token, Generation: held.Generation},
+		supervise.StreamTurnEnd{Claim: token},
 	} {
 		if err := machine.Handle(r.ctx, ev); err != nil {
 			r.t.Fatalf("handle %T for %s: %v", ev, token, err)
@@ -483,14 +478,8 @@ func (r *leftRig) failTask(token claim.Token) {
 	r.t.Helper()
 	machine := r.machine(token)
 	testwait.Returns(r.t, string(token)+"'s machine's decisions in flight to end", machine.Wait)
-	pending := machine.Claim().Pending
-	if pending == nil {
-		r.t.Fatalf("%s holds no task for its provider to refuse", token)
-	}
 	for _, ev := range []supervise.Event{
-		supervise.StreamTurnStart{Claim: token, DeliveryID: pending.ID},
-		supervise.StreamPromptResult{Claim: token, DeliveryID: pending.ID, AgentInvoked: true, Error: "invalid_request_error",
-			HTTPStatus: http.StatusBadRequest},
+		supervise.StreamTurnStart{Claim: token},
 	} {
 		if err := machine.Handle(r.ctx, ev); err != nil {
 			r.t.Fatalf("handle %T for %s: %v", ev, token, err)
@@ -798,7 +787,6 @@ func (r *leftRig) implementing(session string) claim.Token {
 
 func (r *leftRig) deliver(token claim.Token) {
 	r.t.Helper()
-	r.must(token, supervise.RequestDeliver{Claim: token, Task: leftTask, ID: "outbox:7", Phase: phase.Implementing, Generation: 1})
 }
 
 func (r *leftRig) seedClaim(c supervise.Claim) {

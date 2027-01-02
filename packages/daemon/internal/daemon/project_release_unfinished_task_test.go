@@ -43,11 +43,9 @@ func idleOnTask(t *testing.T, sup *supervisor, issue string) (*supervise.Machine
 	t.Helper()
 	token := mustClaimToken(t, issue, claim.RoleImplementer)
 	row := releaseTaskLaunch(token, issue)
-	launch := row.TaskLaunch
-	begun := time.Now().Add(-time.Hour)
+	_ = time.Now().Add(-time.Hour)
 	m, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue,
-		Role: claim.RoleImplementer, Generation: 1, Session: "ses_implementer", State: supervise.StateIdle, Locator: workingPane(token),
-		Pending: &supervise.Delivery{ID: "delivery-build", TaskLaunch: &launch, Prompted: true, DeliveredAt: begun, ConfirmedAt: begun}})
+		Role: claim.RoleImplementer, Generation: 1, Session: "ses_implementer", State: supervise.StateIdle, Locator: workingPane(token)})
 	if err != nil {
 		t.Fatal(err)
 	}

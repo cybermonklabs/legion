@@ -424,12 +424,6 @@ func TestStaleTaskReleaseLeavesTheReplacementProcessAlive(t *testing.T) {
 				t.Fatalf("handle %T for %s: %v", event, slot.Key, err)
 			}
 		}
-		if err := m.Handle(ctx, supervise.StreamAnswered{Claim: bound.Claim, Generation: spec.Generation, Model: spec.Model}); err != nil {
-			t.Fatalf("record %s's running model: %v", slot.Key, err)
-		}
-		if model := m.LastAnswer().Model; model != spec.Model {
-			t.Fatalf("%s answered with model %q, want %q", slot.Key, model, spec.Model)
-		}
 		snapshot.Attempts[i].Launches = []dispatch.WorkflowLaunch{{Number: bound.Launch, Agent: agent, Placement: &client.placement}}
 		if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 			t.Fatalf("deliver %s: %v", slot.Key, err)
@@ -451,10 +445,6 @@ func TestStaleTaskReleaseLeavesTheReplacementProcessAlive(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("load the machine of %s: found %t, error %v", old.launch.Claim, found, err)
 	}
-	pending := oldMachine.View().Claim.Pending
-	if pending == nil || pending.TaskLaunch == nil || *pending.TaskLaunch != old.launch.TaskLaunch {
-		t.Fatalf("the old worker holds the delivery %+v, want the one of its launch %+v", pending, old.launch.TaskLaunch)
-	}
 	conn, registered := r.conns.Conn(old.launch.Claim)
 	oldConn, isFake := conn.(*fake.Conn)
 	if !registered || !isFake {
@@ -462,19 +452,13 @@ func TestStaleTaskReleaseLeavesTheReplacementProcessAlive(t *testing.T) {
 	}
 	var send string
 	for _, p := range oldConn.Prompts() {
-		if p.DeliveryID == pending.ID {
-			send = p.SendID
-		}
 	}
 	if send == "" {
-		t.Fatalf("the old worker's connection carried no prompt of the delivery %s: %+v", pending.ID, oldConn.Prompts())
+		t.Fatalf("the old worker's connection carried no prompt of the delivery: %+v", oldConn.Prompts())
 	}
-	generation := old.launch.ProcessGeneration
 	for _, ev := range []supervise.Event{
-		supervise.StreamTurnStart{Claim: old.launch.Claim, DeliveryID: pending.ID},
-		supervise.StreamTurnEnd{Claim: old.launch.Claim, Number: 1},
-		supervise.StreamPromptResult{Claim: old.launch.Claim, DeliveryID: pending.ID, SendID: send, AgentInvoked: true,
-			Status: "completed", Generation: generation},
+		supervise.StreamTurnStart{Claim: old.launch.Claim},
+		supervise.StreamTurnEnd{Claim: old.launch.Claim},
 	} {
 		if err := oldMachine.Handle(ctx, ev); err != nil {
 			t.Fatalf("end the turn of the old task with %T: %v", ev, err)
@@ -482,9 +466,6 @@ func TestStaleTaskReleaseLeavesTheReplacementProcessAlive(t *testing.T) {
 	}
 	if err := w.settleTaskDeliveries(ctx, snapshot); err != nil {
 		t.Fatalf("settle the completed task before reusing its named agent: %v", err)
-	}
-	if held := oldMachine.View().Claim.Pending; held != nil {
-		t.Fatalf("settling kept the old task's delivery %+v: the old worker's turn end or prompt result did not take effect", held)
 	}
 	unpinOld()
 	if err := old.running(); err != nil {

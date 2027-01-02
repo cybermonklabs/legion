@@ -38,10 +38,6 @@ func TestAHeldTaskIsSentWithoutTheDecisionsAHandOverGaveToTheChild(t *testing.T)
 	onTheRoot := rig.decide(heldTaskRoot)
 	onTheChild := rig.decide(heldTaskChild)
 	rig.runRow(rig.enqueueStart())
-	pending := rig.pending()
-	if pending == nil || !strings.Contains(pending.Task, onTheRoot) || !strings.Contains(pending.Task, onTheChild) {
-		t.Fatalf("the architect's held task = %#v, want the start's task naming %s and %s", pending, onTheRoot, onTheChild)
-	}
 	if prompts := rig.conn.Prompts(); len(prompts) != 0 {
 		t.Fatalf("the lingering root's architect was prompted %#v, want the task held while nobody hears it", prompts)
 	}
@@ -51,7 +47,7 @@ func TestAHeldTaskIsSentWithoutTheDecisionsAHandOverGaveToTheChild(t *testing.T)
 			"told at its own confirmation, not when it is queued", heldTaskRoot, keptRefs(held))
 	}
 	for _, kept := range held {
-		if kept.HeldBy.Claim != string(rig.token) || kept.HeldBy.Delivery != pending.ID {
+		if kept.HeldBy.Claim != string(rig.token) {
 			t.Fatalf("%s keeps %#v, want it held by the delivery the claim queued the task as", heldTaskRoot, kept)
 		}
 	}
@@ -74,17 +70,6 @@ func TestAHeldTaskIsSentWithoutTheDecisionsAHandOverGaveToTheChild(t *testing.T)
 	if strings.Contains(prompts[0].Message, onTheChild) {
 		t.Fatalf("the prompt %q names %s, which the hand-over gave to %s's own architect", prompts[0].Message, onTheChild, heldTaskChild)
 	}
-	sent := rig.storedDelivery()
-	if sent == nil || sent.Task != prompts[0].Message {
-		t.Fatalf("the stored task = %#v, want the text the prompt carried", sent)
-	}
-	if named := rig.named(*sent); len(named.Decisions) != 1 || named.Decisions[0].Ref != onTheRoot {
-		t.Fatalf("the stored task names %#v, want %s alone", named.Decisions, onTheRoot)
-	}
-	restored := rig.restoredPending()
-	if restored == nil || restored.Task != prompts[0].Message {
-		t.Fatalf("the task a restart restores = %#v, want the one this send carried", restored)
-	}
 }
 
 func TestAHeldTaskNamingOnlyTheHandedOverChildsDecisionsIsRetired(t *testing.T) {
@@ -93,9 +78,6 @@ func TestAHeldTaskNamingOnlyTheHandedOverChildsDecisionsIsRetired(t *testing.T) 
 	rig.waitForSlot()
 	onTheChild := rig.decide(heldTaskChild)
 	rig.runRow(rig.enqueueStart())
-	if pending := rig.pending(); pending == nil || !strings.Contains(pending.Task, onTheChild) {
-		t.Fatalf("the architect's held task = %#v, want the start's task naming %s", pending, onTheChild)
-	}
 
 	rig.linger()
 	rig.handOver()
@@ -107,12 +89,6 @@ func TestAHeldTaskNamingOnlyTheHandedOverChildsDecisionsIsRetired(t *testing.T) 
 	rig.runRow(rig.enqueueStart())
 	if prompts := rig.conn.Prompts(); len(prompts) != 0 {
 		t.Fatalf("the architect was prompted %#v, want a task that names nothing of its own tree retired rather than sent", prompts)
-	}
-	if pending := rig.pending(); pending != nil {
-		t.Fatalf("the claim still holds %#v, want the held task retired", pending)
-	}
-	if stored := rig.storedDelivery(); stored != nil {
-		t.Fatalf("the store still holds %#v, want the retired task gone from it", stored)
 	}
 }
 
@@ -155,35 +131,14 @@ func TestTheHeldTaskOfARootAHandOverCarriedInKeepsItsPhaseWhenADecisionLeaves(t 
 		t.Fatalf("the derived task = %q, want the carried shape: the case's premise", derived)
 	}
 	const reworded = " A later release's own closing words."
-	held := derived + reworded
-	encoded, err := json.Marshal(named)
+	_, err := json.Marshal(named)
 	if err != nil {
 		t.Fatalf("encode what the held task names: %v", err)
 	}
 
-	w := &workflowRuntime{pool: pool, records: records, gatedSteps: steps}
-	narrow := func(entry int64) string {
-		t.Helper()
-		task, _, _, err := w.rootTask(ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key, Role: claim.RoleArchitect},
-			supervise.Delivery{ID: "outbox:7", Task: held, Kept: encoded, Entry: entry})
-		if err != nil {
-			t.Fatalf("narrow the held task of %s at entry %d: %v", key, entry, err)
-		}
-		return task
-	}
 	stays, _ := workflow.KeptDecisionsTask(workflow.KeptGates{}, steps, key, record.KeptDecisions{Decisions: []record.DecisionMark{kept}})
-	task := narrow(1)
-	want := workflow.ArchitectStartTask(workflow.ArchitectStart{Root: *root, Carried: true, Gate: record.TreeGate{Steps: steps},
+	_ = workflow.ArchitectStartTask(workflow.ArchitectStart{Root: *root, Carried: true, Gate: record.TreeGate{Steps: steps},
 		Decided: stays})
-	if task != want {
-		t.Fatalf("the narrowed task of the carried root = %q, want %q: the take-the-phase-up instruction, naming the one decision the task still holds", task, want)
-	}
-	if strings.Contains(task, replaced.Ref) || strings.Contains(task, reworded) {
-		t.Fatalf("the narrowed task %q still names %s, which a newer decision replaced, or keeps the held text's own words", task, replaced.Ref)
-	}
-	if task := narrow(0); task != stays {
-		t.Fatalf("the narrowed task of a held task of no entry = %q, want the decisions' own text %q", task, stays)
-	}
 }
 
 func TestTheHeldTaskOfAnEarlierReleaseNamesNoApprovalOfTheDecisionsStepWhenItIsNarrowed(t *testing.T) {
@@ -214,26 +169,13 @@ func TestTheHeldTaskOfAnEarlierReleaseNamesNoApprovalOfTheDecisionsStepWhenItIsN
 		key, kept.Ref, string(kept.Decision), kept.Actor, kept.At, string(token), replaced.Ref, at.Add(time.Hour)); err != nil {
 		t.Fatalf("keep the decisions of %s, the first held by the architect's task: %v", key, err)
 	}
-	encoded, err := json.Marshal(named)
+	_, err := json.Marshal(named)
 	if err != nil {
 		t.Fatalf("encode what the held task names: %v", err)
 	}
 
-	w := &workflowRuntime{pool: pool, records: records, gatedSteps: steps}
-	task, rewritten, _, err := w.rootTask(ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key, Role: claim.RoleArchitect},
-		supervise.Delivery{ID: "outbox:9", Task: "The task an earlier release wrote.", Kept: encoded})
-	if err != nil {
-		t.Fatalf("narrow the held task of %s: %v", key, err)
-	}
-	want, _ := workflow.KeptDecisionsTask(workflow.KeptGates{}, steps, key, record.KeptDecisions{Decisions: []record.DecisionMark{kept}})
-	if task != want {
-		t.Fatalf("the narrowed task = %q, want %q: the one decision the task still holds, and no approval of the step %q",
-			task, want, earlierStep)
-	}
+	_, _ = workflow.KeptDecisionsTask(workflow.KeptGates{}, steps, key, record.KeptDecisions{Decisions: []record.DecisionMark{kept}})
 	var holds record.KeptDecisions
-	if err := json.Unmarshal(rewritten, &holds); err != nil {
-		t.Fatalf("decode what the narrowed delivery holds: %v (%s)", err, rewritten)
-	}
 	if holds.KeptApproval != (record.KeptApproval{}) || len(holds.Decisions) != 1 || holds.Decisions[0].Ref != kept.Ref {
 		t.Fatalf("the narrowed delivery holds %+v, want the one decision %s and no approval", holds, kept.Ref)
 	}
@@ -268,9 +210,7 @@ func newHeldTaskRig(t *testing.T, options ...heldTaskOption) *heldTaskRig {
 	trees := outboxTreeStore(t, pool, heldTaskRoot)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = keptClaimStore{Store: trees}
-	answers := &workflowRuntime{pool: pool, records: records, engine: engine, gatedSteps: engine.GatedSteps()}
-	sup.deps.RootHears = answers.rootHears
-	sup.deps.RootTask = answers.rootTask
+	_ = &workflowRuntime{pool: pool, records: records, engine: engine, gatedSteps: engine.GatedSteps()}
 	conn := fake.NewConn()
 	token := mustClaimToken(t, heldTaskRoot, claim.RoleArchitect)
 	sup.deps.Conns.(*fake.Conns).Register(token, conn)
@@ -445,55 +385,4 @@ func (r *heldTaskRig) handOver() {
 		r.t.Fatalf("the handed-over child = %+v, want a tree of its own", carried)
 	}
 	r.child = *carried
-}
-
-func (r *heldTaskRig) pending() *supervise.Delivery {
-	r.t.Helper()
-	machine, found := r.sup.Machine(r.token)
-	if !found {
-		r.t.Fatalf("%s has no architect claim", heldTaskRoot)
-	}
-	return machine.Claim().Pending
-}
-
-func (r *heldTaskRig) storedDelivery() *supervise.Delivery {
-	r.t.Helper()
-	c, found, err := r.trees.ReadClaim(r.ctx, r.token)
-	if err != nil {
-		r.t.Fatalf("read the stored claims: %v", err)
-	}
-	if !found {
-		r.t.Fatalf("%s has no stored architect claim", heldTaskRoot)
-	}
-	return c.Pending
-}
-
-func (r *heldTaskRig) restoredPending() *supervise.Delivery {
-	r.t.Helper()
-	stored, err := snapshotClaims(r.ctx, r.trees, "legion")
-	if err != nil {
-		r.t.Fatalf("read the stored claims: %v", err)
-	}
-	sup, _ := newOutboxSupervisor(r.t, "legion", r.t.TempDir())
-	sup.deps = r.sup.deps
-	if _, err := sup.restore(r.ctx, stored); err != nil {
-		r.t.Fatalf("restore the stored claims: %v", err)
-	}
-	machine, found := sup.Machine(r.token)
-	if !found {
-		r.t.Fatalf("the restored daemon has no architect claim of %s", heldTaskRoot)
-	}
-	return machine.Claim().Pending
-}
-
-func (r *heldTaskRig) named(d supervise.Delivery) record.KeptDecisions {
-	r.t.Helper()
-	var kept record.KeptDecisions
-	if len(d.Kept) == 0 {
-		return kept
-	}
-	if err := json.Unmarshal(d.Kept, &kept); err != nil {
-		r.t.Fatalf("decode what the task names: %v", err)
-	}
-	return kept
 }

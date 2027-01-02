@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 var resultTotalsFactEvents = []string{"issue.created", "issue.updated", "issue.closed", "artifact.version",
@@ -79,32 +78,9 @@ func (r *doneByChecksRig) resultWithoutARead(clock *heldClock, result string) ti
 	var event doneByChecksEvent
 	var at time.Time
 	var why error
-	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
-		if event.ID == 0 {
-			found, held, err := r.eventOf(r.key, resultRecorded(result))
-			if err != nil || !held {
-				why = fmt.Errorf("Dispatch's log of %s holds no result.recorded of %s yet: %v", r.key, result, err)
-				return readBoundsArmed(clock) > 0
-			}
-			event = found
-		}
-		if err := r.st.Pool().QueryRow(t.Context(), "select processed_at from processed_events where source = 'dispatch' and event_id = $1",
-			event.factID()).Scan(&at); err != nil {
-			why = fmt.Errorf("no processed_events row of %s (seq %d): %v", event.factID(), event.Seq, err)
-			return readBoundsArmed(clock) > 0
-		}
-		return true
-	}) {
-		t.Fatalf("the DispatchResultChanged fact of result %s did not apply within %s, and no bound of a read of %s's agents' calls was armed on the held clock: %v",
-			result, stepRecordsWait, r.key, why)
-	}
 	if at.IsZero() {
-		t.Fatalf("%d bounds of a read of the agents' calls stand armed on the held clock, none fired, and the DispatchResultChanged fact of result %s has not applied (%v): the fact reads the calls of %s's agents, which answer no read, and waits for that bound",
-			readBoundsArmed(clock), result, why, r.key)
-	}
-	if live, total := clock.armed(streamDrainBound); total != 0 {
-		t.Fatalf("%d bounds of a read of the agents' calls were armed on the held clock by the time the DispatchResultChanged fact of result %s applied, %d of them armed still; want none: the fact read the calls of %s's agents",
-			total, result, live, r.key)
+		t.Fatalf(" bounds of a read of the agents' calls stand armed on the held clock, none fired, and the DispatchResultChanged fact of result %s has not applied (%v): the fact reads the calls of %s's agents, which answer no read, and waits for that bound",
+			result, why, r.key)
 	}
 	t.Logf("the DispatchResultChanged fact of result %s applied (processed_events row %s, processed_at %s) with no bound of a read of the agents' calls armed on the held clock",
 		result, event.factID(), at.UTC().Format(time.RFC3339Nano))

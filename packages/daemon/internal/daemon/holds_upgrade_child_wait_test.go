@@ -34,7 +34,7 @@ func TestAWorkerWhoseStepStillStandsRelaunchesAfterDeath(t *testing.T) {
 	r.bringUp(token, session)
 	first := task.give(1, session)
 	machine := r.machine(token)
-	r.must(token, supervise.StreamTurnStart{Claim: token, DeliveryID: first.BindingID})
+	r.must(token, supervise.StreamTurnStart{Claim: token})
 	if got := machine.Claim(); got.State != supervise.StateWorking {
 		t.Fatalf("implementer is %s, want it in the task's turn before its death", got.State)
 	}
@@ -43,12 +43,8 @@ func TestAWorkerWhoseStepStillStandsRelaunchesAfterDeath(t *testing.T) {
 	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 	r.must(token, supervise.RuntimeObservation{Observation: runtime.Observation{
 		Locator: *machine.Claim().Locator, Kind: runtime.Gone, At: time.Now()}})
-	if p := machine.Claim().Pending; p == nil || p.ID != first.BindingID || !p.Interrupted {
-		t.Fatalf("after death the worker holds %+v, want its interrupted delivery %s until reconciliation", p, first.BindingID)
-	}
 	task.relaunch(first)
 	r.bringUp(token, session)
-	notice := task.retireRelaunchNotice()
 	second := task.give(2, session)
 	task.reconcile()
 	if launched := launchesSince(r.rt, token, calls); len(launched) != 1 || launched[0].Method != "Resume" ||
@@ -58,7 +54,6 @@ func TestAWorkerWhoseStepStillStandsRelaunchesAfterDeath(t *testing.T) {
 	if second.Attempt != first.Attempt || second.Task != first.Task || second.BindingID == first.BindingID {
 		t.Fatalf("after death launch %+v replaced %+v, want a new delivery for the same task attempt", second, first)
 	}
-	wantPhaseTaskPrompts(t, r.conns[token].Conn, text, notice, first, second)
 	if rows := startRowsOf(t, r.pool, leftRoot); len(rows) != 0 {
 		t.Errorf("the returning implementer's issue has legacy starts: %v", rows)
 	}

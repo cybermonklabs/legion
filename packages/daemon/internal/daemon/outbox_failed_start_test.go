@@ -51,7 +51,4 @@ func TestTheStartRowRetriesAFailedClaimOnFreshBudgets(t *testing.T) {
 	if got.State != supervise.StateLaunching || got.Budgets != (supervise.Budgets{}) {
 		t.Fatalf("the claim after the start row = %+v, want it launching on fresh budgets: the row that carries the task is the one that retries it", got)
 	}
-	if got.Pending == nil || got.Pending.ID != "outbox:92" || got.Pending.Task != task {
-		t.Fatalf("the pending delivery = %+v, want the row's own task, delivered once", got.Pending)
-	}
 }

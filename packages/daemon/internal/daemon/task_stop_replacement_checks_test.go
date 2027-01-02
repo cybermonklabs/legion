@@ -36,9 +36,6 @@ func checkStopReplacementStopped(t *testing.T, w *workflowRuntime, r *issueRig, 
 	if err := w.releaseSelectedTask(ctx, stopReplacementSnapshot(old.TeamRun, false), slot); err != nil {
 		t.Fatalf("release the stopped task: %v", err)
 	}
-	if p := m.Claim().Pending; p != nil && p.TaskLaunch != nil && *p.TaskLaunch == old.TaskLaunch {
-		t.Fatalf("the stopped task's delivery %+v is still pending after its release", p)
-	}
 	replaced, next, spawns := stopReplacementSnapshot(old.TeamRun, true), slot, len(r.rt.CallsOf("Spawn"))
 	next.Attempt = stopReplacementAttempt
 	if err := w.launchSelectedTask(ctx, replaced, next); err != nil || len(r.rt.CallsOf("Spawn")) != spawns {

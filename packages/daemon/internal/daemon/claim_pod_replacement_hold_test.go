@@ -158,7 +158,6 @@ func TestPodReplacementReleaseAcknowledgementPrecedesRetirementAndCanBeRecovered
 			rig.settleAll()
 			rig.wantHeld(worker, "outbox:42", rig.workers[worker])
 			rig.s.reconcilePodReplacementHolds(rig.ctx, rig.snapshot())
-			rig.awaitClaim(worker, "the acknowledged recovery to settle the finished turn", func(c supervise.Claim) bool { return c.Pending == nil })
 			if c, found, err := rig.st.ReadClaim(rig.ctx, rig.tokens[worker]); err != nil || !found || c.PodReplacement != (supervise.PodReplacementHold{}) {
 				t.Fatalf("recovery left the durable preparation %+v, found=%v, %v", c.PodReplacement, found, err)
 			}

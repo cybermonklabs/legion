@@ -20,12 +20,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 type idleRigTaskWork struct {
@@ -843,30 +841,5 @@ func idleRigTaskChanged(project, issue string, seq int64, task string) map[strin
 		"issue_key": issue, "project": project, "seq": seq, "type": report.TaskChangedEvent,
 		"actor": map[string]string{"kind": "system", "id": "task-workflow"}, "notify": true,
 		"created_at": time.Now().UTC().Format(time.RFC3339Nano), "payload": map[string]any{"task": task},
-	}
-}
-
-func (r *idleWakeRig) tookItsDelivery() func(api.OperatorClaim) bool {
-	r.t.Helper()
-	held := map[string]bool{}
-	rows, err := r.pool.Query(context.Background(), `select claim_token from pending_task_deliveries where task_launch is not null`)
-	if err != nil {
-		r.t.Fatalf("read the claims holding the delivery of a task launch: %v", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var token string
-		if err := rows.Scan(&token); err != nil {
-			r.t.Fatalf("read the claims holding the delivery of a task launch: %v", err)
-		}
-		held[token] = true
-	}
-	if err := rows.Err(); err != nil {
-		r.t.Fatalf("read the claims holding the delivery of a task launch: %v", err)
-	}
-	return func(c api.OperatorClaim) bool {
-		return c.Pending == nil || held[string(c.Token)] &&
-			(idleRigWorking(c) || claimHeldIn(c, supervise.StateIdle, nil) ||
-				c.State == string(api.ClaimQueued) && c.Locator == nil)
 	}
 }

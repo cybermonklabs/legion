@@ -80,14 +80,10 @@ func TestAStartOfATaskTheWorkflowCoreOwedTellsTheCoreItReachedItsClaim(t *testin
 				if err != nil {
 					t.Fatalf("create the implementer claim: %v", err)
 				}
-				if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: rig.token, Task: "Continue the earlier work.", ID: "outbox:40",
-					Phase: phase.Implementing, Generation: 1}); err != nil {
-					t.Fatalf("give the implementer the task of no entry: %v", err)
-				}
 				failed := fake.SpawnResult{Err: errors.New("pane launch failed")}
 				rig.rt.ScriptSpawn(failed, failed)
 				_ = machine.Handle(ctx, supervise.RequestSpawn{Claim: rig.token})
-				if got := machine.Claim(); got.State != supervise.StateExhausted || got.Pending == nil || got.Pending.ID != "outbox:40" {
+				if got := machine.Claim(); got.State != supervise.StateExhausted {
 					t.Fatalf("the claim before the start = %+v, want it exhausted holding the earlier task: the case's own premise", got)
 				}
 			}},
@@ -157,19 +153,13 @@ func TestADroppedStartClosesOnlyTheCancelledPlanTasksOwe(t *testing.T) {
 	issue := rig.issue
 	issue.Phase = phase.Implementing
 	const bText = "The replacement task B."
-	b := supervise.Delivery{ID: "outbox:82", PlanTask: "b", Entry: a.Entry + 1, Task: bText,
-		Phase: a.Phase, Generation: a.Generation, QueuedAt: time.Now().UTC()}
-	seedSharedClaimRuns(t, rig.pool, issue, rig.token, a.PlanTask,
-		record.RunEntry{Entry: a.Entry, Task: a.Task}, record.RunEntry{Entry: b.Entry, Task: b.Task}, a.Task, b.Task)
-	cancelSharedClaimTask(t, rig.pool, issue, rig.token, a.PlanTask, a.Entry, b.Entry)
 	if !stillOwed() {
 		t.Fatalf("test setup removed effect %d before the outbox could settle it", owed)
 	}
 	w := coreRuntime(t, rig.pool, rig.engine)
 	rig.sup.deps.StepStands = w.stepStands
 	machine, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-		Role: a.Role, State: supervise.StateReady, Generation: 1, Session: "ses-impl", SessionFile: "/tmp/impl.jsonl",
-		GivenEntry: b.Entry, Pending: &b})
+		Role: a.Role, State: supervise.StateReady, Generation: 1, Session: "ses-impl", SessionFile: "/tmp/impl.jsonl"})
 	if err != nil {
 		t.Fatalf("create the shared implementer with B's delivery: %v", err)
 	}
@@ -185,10 +175,6 @@ func TestADroppedStartClosesOnlyTheCancelledPlanTasksOwe(t *testing.T) {
 		t.Errorf("finishing the cancelled task's row did not settle its exact owed effect %d", owed)
 	}
 	got := machine.Claim()
-	if got.Pending == nil || got.Pending.ID != b.ID || got.Pending.PlanTask != b.PlanTask ||
-		got.Pending.Task != b.Task || got.Pending.Entry != b.Entry {
-		t.Fatalf("after the obsolete row, the shared claim holds %+v, want B's original delivery %+v", got.Pending, b)
-	}
 	if len(conn.Prompts()) != 0 {
 		t.Fatalf("the cancelled start sent %+v, want no prompt", conn.Prompts())
 	}
@@ -196,8 +182,8 @@ func TestADroppedStartClosesOnlyTheCancelledPlanTasksOwe(t *testing.T) {
 		t.Fatalf("connect the shared claim to send B's delivery: %v", err)
 	}
 	machine.Wait()
-	if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != b.ID || !strings.Contains(prompts[0].Message, bText) {
-		t.Fatalf("the shared claim received %+v, want only B's delivery %s", prompts, b.ID)
+	if prompts := conn.Prompts(); len(prompts) != 1 || !strings.Contains(prompts[0].Message, bText) {
+		t.Fatalf("the shared claim received %+v, want only B's delivery", prompts)
 	}
 }
 

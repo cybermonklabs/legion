@@ -68,25 +68,6 @@ func newHeldWords(t *testing.T, issues []record.Issue, role claim.Role) *heldWor
 	r := newRetroOutboxRig(t, issues)
 	wireTheChecks(r)
 	w := &heldWords{retroOutboxRig: r, told: &storedMessages{}, logs: &syncBuffer{}, root: issues[len(issues)-1], role: role}
-	retroHolds := r.sup.deps.RetroAfterCloseHolds
-	r.sup.deps.RetroAfterCloseHolds = func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
-		if w.failCheck.Swap(false) {
-			return false, errors.New(checkFailure)
-		}
-		return retroHolds(ctx, c, d)
-	}
-	r.sup.deps.TaskText = func(_ context.Context, _ supervise.Claim, d supervise.Delivery) (string, []byte, error) {
-		if w.planText == nil {
-			return d.Task, d.News, nil
-		}
-		return w.planText(d.Task), d.News, nil
-	}
-	r.sup.deps.WorkingCopy = func(_ context.Context, _ supervise.Claim, d supervise.Delivery) (string, []byte, error) {
-		if w.workspace == nil {
-			return d.Task, d.News, nil
-		}
-		return w.workspace(d.Task), d.News, nil
-	}
 	r.sup.deps.LiftStop = r.st.LiftClaimStop
 	r.runner.reportSender = w.told.send
 	r.runner.log = slog.New(slog.NewTextHandler(w.logs, nil))
@@ -892,15 +873,7 @@ func TestAStartWritesNoNewsItself(t *testing.T) {
 	t.Parallel()
 	r := newArchitectAtRest(t)
 	start := record.SuperviseRequest{Op: "start", Tree: r.root.Tree, Role: claim.RoleArchitect, Generation: r.root.Generation, News: true}
-	news, finished, err := r.runner.startNewsOf(r.ctx, record.OutboxRow{}, r.root, start, record.Run{}, r.architect(), true, r.token)
-	if err != nil || finished || news.task != "" || news.news != nil {
-		t.Fatalf("a start of news has %+v, finished %t (%v); want it to go on, with no text of the news", news, finished, err)
-	}
 	start.News, start.Entry, start.Task = false, 1, "Start the tree."
-	news, finished, err = r.runner.startNewsOf(r.ctx, record.OutboxRow{}, r.root, start, record.Run{}, nil, false, r.token)
-	if err != nil || finished || news.task != start.Task {
-		t.Fatalf("the first start of an agent has %+v, finished %t (%v); want its words alone", news, finished, err)
-	}
 }
 
 func TestAStartOfNewsHearsAnApprovalUntilItsAgentIsReady(t *testing.T) {

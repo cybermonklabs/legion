@@ -29,12 +29,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 type stepRecordsRig struct {
@@ -53,7 +51,6 @@ type stepRecordsRig struct {
 	logTo            io.Writer
 	logs             *syncBuffer
 	readClock        *switchClock
-	readHook         atomic.Pointer[func(agents []claim.Token, reads workflow.FactReads)]
 	spawnHold        atomic.Pointer[func(ctx context.Context) error]
 	heldOutbox       outboxHold
 	apply            func(context.Context, string, string, intake.Fact) (intake.Result, error)
@@ -195,12 +192,6 @@ func (r *stepRecordsRig) boot() {
 	o.environ = r.environ
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
-	o.totalsRead = func(agents []claim.Token, reads workflow.FactReads) {
-		if hook := r.readHook.Load(); hook != nil {
-			(*hook)(agents, reads)
-		}
-	}
-	o.totalsClock = r.readClock
 	if r.clock != nil {
 		o.clock = r.clock
 	}
@@ -213,14 +204,6 @@ func (r *stepRecordsRig) boot() {
 	}
 	logger := slog.New(slog.NewMultiHandler(own.Handler(), slog.NewJSONHandler(r.logs, nil)))
 	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
-}
-
-func (r *stepRecordsRig) onRead(f func(agents []claim.Token, reads workflow.FactReads)) {
-	if f == nil {
-		r.readHook.Store(nil)
-		return
-	}
-	r.readHook.Store(&f)
 }
 
 func (r *stepRecordsRig) holdSpawns() (release func()) {
@@ -447,7 +430,6 @@ func (r *stepRecordsRig) onTodaysLine(before bool) {
 func (r *stepRecordsRig) work(role claim.Role, word string, req api.HandoffCompleteRequest, next phase.Phase) {
 	r.t.Helper()
 	c := r.worker(role)
-	c.take()
 	r.finish(c, word, req, next)
 }
 
@@ -471,7 +453,6 @@ func (r *stepRecordsRig) finishOf(issue string, c *stepClaimant, word string, re
 
 func (r *stepRecordsRig) complete(c *stepClaimant, req api.HandoffCompleteRequest) (int, string) {
 	r.t.Helper()
-	req.GrantID = c.grant()
 	status, body := r.d.request(http.MethodPost, "/legion/v1/handoff/complete", req, false)
 	return status, string(body)
 }
@@ -488,7 +469,7 @@ func (r *stepRecordsRig) signOff(issue string) phase.Phase {
 	t.Helper()
 	c := r.worker(claim.RoleArchitect)
 	c.ownTurn()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": c.grant(), "issue": issue}, false)
+	status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"issue": issue}, false)
 	if status != http.StatusOK {
 		t.Fatalf("the architect's sign-off of %s = %d %s, want 200", issue, status, body)
 	}
@@ -745,23 +726,22 @@ const (
 )
 
 type usedRead struct {
-	Step        string                `json:"step"`
-	Issue       string                `json:"issue"`
-	Task        string                `json:"task"`
-	Kind        string                `json:"kind"`
-	Place       int                   `json:"place"`
-	StartedAt   string                `json:"startedAt"`
-	Side        string                `json:"side"`
-	Claim       string                `json:"claim"`
-	Generation  uint64                `json:"generation"`
-	Read        uint64                `json:"read"`
-	Final       bool                  `json:"final"`
-	SetModel    string                `json:"setModel"`
-	Counts      []shimwire.ModelCount `json:"counts"`
-	OutsideForm uint64                `json:"outsideForm"`
-	Overflowed  bool                  `json:"overflowed"`
-	ReadAt      time.Time             `json:"readAt"`
-	EndedBy     string                `json:"endedBy"`
+	Step        string    `json:"step"`
+	Issue       string    `json:"issue"`
+	Task        string    `json:"task"`
+	Kind        string    `json:"kind"`
+	Place       int       `json:"place"`
+	StartedAt   string    `json:"startedAt"`
+	Side        string    `json:"side"`
+	Claim       string    `json:"claim"`
+	Generation  uint64    `json:"generation"`
+	Read        uint64    `json:"read"`
+	Final       bool      `json:"final"`
+	SetModel    string    `json:"setModel"`
+	OutsideForm uint64    `json:"outsideForm"`
+	Overflowed  bool      `json:"overflowed"`
+	ReadAt      time.Time `json:"readAt"`
+	EndedBy     string    `json:"endedBy"`
 }
 
 type emptyRead struct {
@@ -963,7 +943,7 @@ func (c *stepClaimant) startTurn() {
 
 func (c *stepClaimant) endTurn() {
 	c.r.t.Helper()
-	c.r.d.tells(c.token, supervise.StreamTurnEnd{Claim: c.token, Generation: c.generation})
+	c.r.d.tells(c.token, supervise.StreamTurnEnd{Claim: c.token})
 }
 
 func (c *stepClaimant) ownTurn() {

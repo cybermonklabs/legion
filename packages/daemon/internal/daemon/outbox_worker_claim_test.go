@@ -90,9 +90,6 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 	if _, found := sup.Machine(own); found {
 		t.Fatalf("the tester's start made a claim %s, want it delivered to key a's claim %s", own, keyed)
 	}
-	if got := machine.Claim(); got.Pending == nil || got.Pending.ID != "outbox:57" {
-		t.Fatalf("key a's claim after the tester's start = %s holding %+v, want the start's task outbox:57", got.State, got.Pending)
-	}
 
 	launch := machine.Claim().Generation
 	if err := machine.Handle(ctx, supervise.RequestRegister{Claim: keyed, Generation: launch, Session: "ses-a", SessionFile: "/tmp/a.jsonl"}); err != nil {

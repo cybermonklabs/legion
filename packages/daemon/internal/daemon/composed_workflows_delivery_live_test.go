@@ -162,14 +162,13 @@ func (f *composedOutside) verifyClose(team composedTeam) string {
 func (f *composedOutside) verifyRootClose(team composedTeam) string {
 	f.t.Helper()
 	root, ok := team.rig.architects[team.issue]
-	if !ok || root.session == "" || root.secret == "" {
+	if !ok || root.session == "" {
 		f.t.Fatalf("UNKNOWN: no registered architect for root %s", team.issue)
 	}
 	before := len(f.proxy.landedSince(0))
 	status, body := team.rig.d.request(http.MethodPost, "/legion/v1/roots/close", map[string]any{
-		"grantId": sessionGrants(f.t, team.rig.d, root.session, root.secret, team.issue)(),
-		"issue":   team.issue,
-		"reason":  "The original document and its verification are complete.",
+		"issue":  team.issue,
+		"reason": "The original document and its verification are complete.",
 	}, false)
 	if status != http.StatusOK {
 		f.t.Fatalf("the original architect could not close %s: HTTP %d %s", team.issue, status, body)

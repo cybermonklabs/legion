@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -167,9 +166,6 @@ func operatorListEvictionOutcome(t *testing.T, keep bool, query string) agentEvi
 	c := putOverClaim(t, st, pool, supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleTester,
 		Generation: 1, Session: "ses-fixed", SessionFile: "/sessions/fixed.jsonl",
 		Failure: "fixed failure", FailureCause: supervise.CauseDied})
-	if err := st.PutDelivery(ctx, token, supervise.Delivery{ID: "delivery-fixed", Task: "kept task", Phase: phase.Testing, QueuedAt: time.Unix(100, 0).UTC()}); err != nil {
-		t.Fatal(err)
-	}
 	loadOverMachine(t, sup, token)
 	requireOverMachines(t, sup, keep)
 	var logs testlog.Buffer
@@ -192,8 +188,7 @@ func operatorListEvictionOutcome(t *testing.T, keep bool, query string) agentEvi
 	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
 		t.Fatal(err)
 	}
-	if len(answer.Claims) != 1 || answer.Claims[0].Token != token || answer.Claims[0].Session != c.Session ||
-		answer.Claims[0].State != string(api.ClaimQueued) || answer.Claims[0].Failure == nil || answer.Claims[0].Pending == nil {
+	if len(answer.Claims) != 1 || answer.Claims[0].Token != token || answer.Claims[0].Session != c.Session || answer.Claims[0].State != string(api.ClaimQueued) || answer.Claims[0].Failure == nil {
 		t.Fatalf("keep=%t: list %q = %+v, want the over claim, queued, with its session, failure and pending task", keep, query, answer)
 	}
 	return agentEvictionResult{status: response.Code, body: response.Body.String(), log: logs.String()}

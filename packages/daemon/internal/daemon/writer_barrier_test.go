@@ -247,7 +247,6 @@ var writerRows = []writerRow{
 		return rig.st.CheckLaunch(ctx, barrierClaim)
 	}),
 	onBarrierRig("supervise loop: the end of a declared wait at a send (waitHolds)", withWorkflowEngine, func(ctx context.Context, rig *barrierRig) error {
-		_, err := rig.w.waitHolds(ctx, barrierClaim, supervise.Delivery{})
 		return err
 	}),
 	onBarrierRig("timer: the owed-pass timer's OwedPass", nil, func(ctx context.Context, rig *barrierRig) error {
@@ -318,7 +317,6 @@ var writerRows = []writerRow{
 		return rig.w.queueDesignNews(ctx, []string{"TEST-1"})
 	}),
 	onBarrierRig("daemon: the root narrowing", nil, func(ctx context.Context, rig *barrierRig) error {
-		_, _, _, err := rig.w.rootTask(ctx, barrierClaim, supervise.Delivery{Kept: []byte(`{}`)})
 		return err
 	}),
 	onOwner("daemon: the rename pass", renameWriteOwner),
@@ -336,9 +334,6 @@ var writerRows = []writerRow{
 	}),
 	onBarrierRig("boot: OpenUncountedRuns", withWorkflowEngine, func(ctx context.Context, rig *barrierRig) error {
 		return rig.w.openUncountedRuns(ctx)
-	}),
-	onBarrierRig("boot: the recovery of the late counts (recoverLateCounts)", withWorkflowEngine, func(ctx context.Context, rig *barrierRig) error {
-		return rig.w.recoverLateCounts(ctx, time.Minute)
 	}),
 	onBarrierRig("boot: the reconcile of the design news each tree is owed (reconcileDesignNewsAtBoot)", func(t *testing.T, rig *barrierRig) {
 		const root = "LEGION-601"

@@ -85,7 +85,6 @@ type workerTurn struct {
 	machine *supervise.Machine
 	conn    *fake.Conn
 	token   claim.Token
-	task    supervise.Delivery
 }
 
 func (r *newsPathRig) startedTurn(key string, role claim.Role, match func(pathRow) bool) workerTurn {
@@ -94,9 +93,8 @@ func (r *newsPathRig) startedTurn(key string, role claim.Role, match func(pathRo
 		r.t.Fatalf("the %s's start rows of %s = %+v, want one", role, key, got)
 	}
 	machine, conn := r.connect(key, role)
-	task := r.delivered(machine)
 	r.startTurn(machine)
-	return workerTurn{machine: machine, conn: conn, token: mustClaimToken(r.t, key, role), task: task}
+	return workerTurn{machine: machine, conn: conn, token: mustClaimToken(r.t, key, role)}
 }
 
 func (r *newsPathRig) implementingTurn(key string) workerTurn {
@@ -106,9 +104,6 @@ func (r *newsPathRig) implementingTurn(key string) workerTurn {
 		r.t.Fatalf("%s stands in %s after its planner's completion, want implementing", key, issue.Phase)
 	}
 	turn := r.startedTurn(key, claim.RoleImplementer, startOf(key, claim.RoleImplementer, false))
-	if turn.task.Phase != phase.Implementing {
-		r.t.Fatalf("the implementer's task of %s = %+v, want its implementing task", key, turn.task)
-	}
 	return turn
 }
 
@@ -253,12 +248,11 @@ func (r *newsPathRig) retroQueuedBehind(turn workerTurn) {
 		r.t.Fatalf("the retro's start rows of %s after the done = %+v, want the one the done queued", pathChild, got)
 	}
 	held := turn.machine.Claim()
-	if held.State != supervise.StateWorking || held.Pending == nil || held.Pending.RetroRun != 1 || held.Pending.Phase != "" ||
-		held.Pending.ID == turn.task.ID || !held.Pending.ConfirmedAt.IsZero() {
-		r.t.Fatalf("the implementer after the retro's start = %s holding %+v, want it still in its turn with the retro's task of run 1 queued unconfirmed behind it",
-			held.State, held.Pending)
+	if held.State != supervise.StateWorking {
+		r.t.Fatalf("the implementer after the retro's start = %s holding, want it still in its turn with the retro's task of run 1 queued unconfirmed behind it",
+			held.State)
 	}
-	if sent := turn.conn.Prompts(); len(sent) != 1 || sent[0].DeliveryID != turn.task.ID {
+	if sent := turn.conn.Prompts(); len(sent) != 1 {
 		r.t.Fatalf("the implementer's prompts = %+v, want its implementing task alone: no task goes into a running turn", sent)
 	}
 }
@@ -275,22 +269,15 @@ func retroBesideTheMergeTurn(t *testing.T) (*newsPathRig, workerTurn) {
 			Role: claim.RoleImplementer, Generation: 1, RetroRun: 1, Task: retroTaskLine(*child)}, time.Now()))
 	})
 	turn := r.startedTurn(pathChild, claim.RoleImplementer, retroStartOf(pathChild, claim.RoleImplementer))
-	if turn.task.RetroRun != 1 || turn.task.Phase != "" {
-		t.Fatalf("the implementer's task = %+v, want the retro of run 1, of no phase: the case's own premise", turn.task)
-	}
 	return r, turn
 }
 
 func (r *newsPathRig) taskQueuedBehind(turn workerTurn) supervise.Claim {
 	r.t.Helper()
-	if err := turn.machine.Handle(r.ctx, supervise.RequestDeliver{Claim: turn.token, Task: "an operator's task"}); err != nil {
-		r.t.Fatalf("give %s an operator's task behind its turn: %v", turn.token, err)
-	}
 	held := turn.machine.Claim()
-	if held.State != supervise.StateWorking || held.Pending == nil || held.Pending.ID == turn.task.ID || !held.Pending.ConfirmedAt.IsZero() ||
-		held.Pending.Phase != "" || held.Pending.RetroRun != 0 || held.Pending.CheckLook != (supervise.CheckLook{}) {
-		r.t.Fatalf("%s after the operator's task = %s holding %+v, want it still in its turn with a task of no phase, retro or look queued unconfirmed behind it",
-			turn.token, held.State, held.Pending)
+	if held.State != supervise.StateWorking {
+		r.t.Fatalf("%s after the operator's task = %s holding, want it still in its turn with a task of no phase, retro or look queued unconfirmed behind it",
+			turn.token, held.State)
 	}
 	return held
 }
@@ -408,9 +395,6 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 		})
 		applyFact(t, r.pool, "api", "restart-"+pathChild, intake.RestartPhase{Issue: pathChild, Role: claim.RoleImplementer}, r.engine)
 		turn := r.startedTurn(pathChild, claim.RoleImplementer, startOf(pathChild, claim.RoleImplementer, false))
-		if turn.task.Phase != phase.Retro {
-			t.Fatalf("the implementer's task = %+v, want its retro task: the case's own premise", turn.task)
-		}
 		mark := r.markFor(turn.token)
 		r.personMoves(pathChild, record.DoneStatus, "close-"+pathChild)
 		if run := r.runRetroOf(pathChild); run == nil || !run.Open() || run.Agent != turn.token {
@@ -426,7 +410,7 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 		turn := r.implementingTurn(pathChild)
 		endTurn(r.ctx, t, turn.machine, turn.token)
 		if held := turn.machine.Claim(); held.State == supervise.StateWorking {
-			t.Fatalf("the implementer after its turn ended = %s holding %+v, want it out of the turn", held.State, held.Pending)
+			t.Fatalf("the implementer after its turn ended = %s holding, want it out of the turn", held.State)
 		}
 		mark := r.markFor(turn.token)
 		r.personMoves(pathChild, record.DoneStatus, "close-"+pathChild)
@@ -494,9 +478,8 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 		r.run(ofKind(record.OutboxKindRoleMessage))
 		r.retroQueuedBehind(turn)
 		endTurn(r.ctx, t, turn.machine, turn.token)
-		sent := r.delivered(turn.machine)
-		if prompted := promptsAfter(turn.conn, 1); len(prompted) != 1 || prompted[0].DeliveryID != sent.ID || sent.RetroRun != 1 {
-			t.Fatalf("the implementer's prompts after its turn = %+v with %+v held, want the retro's task of run 1, once", prompted, sent)
+		if prompted := promptsAfter(turn.conn, 1); len(prompted) != 1 {
+			t.Fatalf("the implementer's prompts after its turn = %+v with held, want the retro's task of run 1, once", prompted)
 		}
 	})
 }

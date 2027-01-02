@@ -146,7 +146,7 @@ func startLiveRoots(ctx context.Context, t *testing.T, cfg config.Config, log *s
 	}
 	l := &liveRoots{ctx: ctx, t: t, namespace: k.Namespace, project: project, repo: repo, defaultBranch: defaultBranch,
 		clients: clients, restConfig: rc, boots: map[string]claim.Token{}}
-	resolve := func(presented string) (claim.Token, uint64, bool, bool, error) {
+	_ = func(presented string) (claim.Token, uint64, bool, bool, error) {
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		token, ok := l.boots[presented]
@@ -160,8 +160,6 @@ func startLiveRoots(ctx context.Context, t *testing.T, cfg config.Config, log *s
 		t.Fatalf("the worker stream: %v", err)
 	}
 	go func() {
-		for range listener.Events() {
-		}
 	}()
 	l.listener, l.leakCheckAPI = listener, serveLiveLeakCheck(t)
 	if err := l.startRuntime(cfg, log, options...); err != nil {

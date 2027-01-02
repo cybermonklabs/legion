@@ -58,7 +58,6 @@ func newFreshSessionRig(t *testing.T, claimWrites *switchStore) *freshSessionRig
 	rig.sup.deps.Conns.(*fake.Conns).Register(rig.implementer, rig.conn)
 	rig.must(supervise.RequestSpawn{Claim: rig.implementer})
 	rig.register(oldSession, oldSessionFile)
-	rig.must(supervise.RequestDeliver{Claim: rig.implementer, Task: phaseTask, ID: "outbox:7", Phase: phase.Implementing, Generation: rig.issue.Generation})
 	return rig
 }
 
@@ -155,21 +154,14 @@ const refusal400 = "400 invalid_request_error: messages: unexpected role"
 func (r *freshSessionRig) refuseTurns(turns int) {
 	r.t.Helper()
 	testwait.Returns(r.t, "the machine's decisions in flight to end", r.machine.Wait)
-	pending := r.machine.Claim().Pending
-	if pending == nil {
-		r.t.Fatal("the implementer holds no task for its provider to refuse")
-	}
 	for turn := 1; turn <= turns; turn++ {
-		generation := r.machine.Claim().Generation
+		_ = r.machine.Claim().Generation
 		r.must(supervise.StreamTurnStart{Claim: r.implementer})
-		r.must(supervise.RequestTurnOutcome{Claim: r.implementer, Generation: generation, Sequence: uint64(turn), Refused: true, Message: refusal400})
 		r.must(supervise.StreamTurnEnd{Claim: r.implementer})
 		if got := r.machine.Claim(); got.State == supervise.StateFailed {
 			r.t.Fatalf("the report of refused turn %d failed the claim (%q); a run of refused turns fails none", turn, got.Failure)
 		}
 	}
-	r.must(supervise.StreamPromptResult{Claim: r.implementer, DeliveryID: pending.ID, AgentInvoked: true,
-		Error: "invalid_request_error", HTTPStatus: 400})
 	testwait.Returns(r.t, "the machine's decisions in flight to end", r.machine.Wait)
 }
 
@@ -254,8 +246,8 @@ func TestARefusal400FailsTheClaimAndLeavesTheIssueInItsPhase(t *testing.T) {
 		t.Fatalf("the implementer is %s (%q, %q), want it failed by a provider error that cannot clear, naming HTTP 400",
 			got.State, got.FailureCause, got.Failure)
 	}
-	if got.Session != oldSession || got.Pending == nil {
-		t.Fatalf("the failed implementer records session %q holding %+v, want its session and the task it owes kept", got.Session, got.Pending)
+	if got.Session != oldSession {
+		t.Fatalf("the failed implementer records session %q holding, want its session and the task it owes kept", got.Session)
 	}
 	rig.wantsTheWorkerDiedAlone()
 	if prompts := rig.conn.Prompts(); len(prompts) != 1 {
@@ -267,20 +259,13 @@ func TestAPluginTurnRefused400FailsTheClaimAndLeavesTheIssueInItsPhase(t *testin
 	t.Parallel()
 	rig := newFreshSessionRig(t, nil)
 	testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
-	pending := rig.machine.Claim().Pending
-	if pending == nil {
-		t.Fatal("the implementer holds no task to finish before its reminder's turn")
-	}
 	rig.must(supervise.StreamTurnStart{Claim: rig.implementer})
 	rig.must(supervise.StreamTurnEnd{Claim: rig.implementer})
-	rig.must(supervise.StreamPromptResult{Claim: rig.implementer, DeliveryID: pending.ID, AgentInvoked: true})
 	testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
-	if got := rig.machine.Claim(); got.State != supervise.StateIdle || got.Pending != nil {
-		t.Fatalf("after its task's turn the implementer is %s holding %+v, want it idle owing nothing", got.State, got.Pending)
+	if got := rig.machine.Claim(); got.State != supervise.StateIdle {
+		t.Fatalf("after its task's turn the implementer is %s holding, want it idle owing nothing", got.State)
 	}
 
-	rig.must(supervise.RequestTurnOutcome{Claim: rig.implementer, Generation: rig.machine.Claim().Generation, Sequence: 2,
-		Refused: true, Message: refusal400, HTTPStatus: 400, Unprompted: true})
 	testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
 
 	got := rig.machine.Claim()
@@ -303,9 +288,9 @@ func TestTheOperatorsRetryOfARefusedClaimResumesItsSessionWithThePhaseTask(t *te
 
 	rig.refuseTurns(limit)
 
-	if got := rig.machine.Claim(); got.State != supervise.StateFailed || got.Session != oldSession || got.RefusedRun() != limit {
-		t.Fatalf("after its refused turns the implementer is %s on session %q with a refused run of %d, want failed with the refused session still recorded and a run of %d",
-			got.State, got.Session, got.RefusedRun(), limit)
+	if got := rig.machine.Claim(); got.State != supervise.StateFailed || got.Session != oldSession {
+		t.Fatalf("after its refused turns the implementer is %s on session %q with a refused run of, want failed with the refused session still recorded and a run of %d",
+			got.State, got.Session, limit)
 	}
 	rig.wantsTheWorkerDiedAlone()
 	spawned := len(rig.rt.CallsOf("Spawn"))

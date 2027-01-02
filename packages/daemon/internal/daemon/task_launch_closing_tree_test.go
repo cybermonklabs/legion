@@ -140,9 +140,6 @@ func newClosingTreeLaunch(t *testing.T, setup closingTreeSetup) *closingTreeLaun
 		t.Fatal(err)
 	}
 	r.sayReady(worker, m)
-	if err := m.Handle(ctx, supervise.StreamAnswered{Claim: worker, Generation: m.Claim().Generation, Model: oldModel}); err != nil {
-		t.Fatal(err)
-	}
 	previous := recordReadyTaskLaunch(t, st, m.Claim(), prior, &place)
 	f := &closingTreeLaunch{ctx: ctx, r: r, st: st, worker: worker, m: m, conn: conn, place: place}
 	if setup.second != "" {

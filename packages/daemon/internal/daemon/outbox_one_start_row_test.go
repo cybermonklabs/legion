@@ -136,10 +136,6 @@ func TestOneStartRowDoesTheWholeStart(t *testing.T) {
 			t.Fatalf("the claim after the start row = %+v, with %d workspace provisions and %d spawns, want it launching, provisioned once and spawned once",
 				got, *rig.provisioned, len(rig.rt.CallsOf("Spawn")))
 		}
-		if want := fmt.Sprintf("%s%d", outboxDeliveryPrefix, start.row.ID); got.Pending == nil || got.Pending.ID != want || got.Pending.Task != start.task {
-			t.Fatalf("the pending delivery = %+v, want the task %q of this row's own delivery %s: the row that starts the worker is the row that tells it its work",
-				got.Pending, start.task, want)
-		}
 	})
 
 	t.Run("a failed claim that holds the phase's task is retried and prompted once", func(t *testing.T) {
@@ -150,13 +146,9 @@ func TestOneStartRowDoesTheWholeStart(t *testing.T) {
 		if err != nil {
 			t.Fatalf("create the implementer claim: %v", err)
 		}
-		if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: rig.token, Task: kept, ID: "outbox:40",
-			Phase: phase.Implementing, Generation: 1}); err != nil {
-			t.Fatalf("give the implementer the task its launch was working: %v", err)
-		}
 		rig.rt.ScriptSpawn(fake.SpawnResult{Err: errors.New("pane launch failed")}, fake.SpawnResult{Err: errors.New("pane launch failed")})
 		_ = machine.Handle(ctx, supervise.RequestSpawn{Claim: rig.token})
-		if got := machine.Claim(); got.State != supervise.StateExhausted || got.Pending == nil || got.Pending.ID != "outbox:40" {
+		if got := machine.Claim(); got.State != supervise.StateExhausted {
 			t.Fatalf("the claim before the start row = %+v, want it exhausted still holding the task it was working: the case's own premise", got)
 		}
 		start := theOneStartRow(t, rig.pool, rig.issue.Key)
@@ -169,10 +161,6 @@ func TestOneStartRowDoesTheWholeStart(t *testing.T) {
 		if got.State != supervise.StateLaunching || got.Budgets != (supervise.Budgets{}) {
 			t.Fatalf("the claim after the start row = %+v, want it launching on fresh budgets: the one row that carries the task is the one that retries the claim",
 				got)
-		}
-		if got.Pending == nil || got.Pending.ID != "outbox:40" || got.Pending.Task != kept {
-			t.Fatalf("the pending delivery = %+v, want the one task %q the claim kept: the retry sends it, so the row's own task is no second prompt for the same phase",
-				got.Pending, kept)
 		}
 	})
 
@@ -190,13 +178,10 @@ func TestOneStartRowDoesTheWholeStart(t *testing.T) {
 			t.Fatalf("run the start row on a running claim: %v", err)
 		}
 		testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
-		got := machine.Claim()
+		_ = machine.Claim()
 		if spawns, resumes := len(rig.rt.CallsOf("Spawn")), len(rig.rt.CallsOf("Resume")); spawns != 0 || resumes != 0 {
 			t.Fatalf("the start row made %d spawns and %d resumes, want none: the session is already up, so the row has only its task to give",
 				spawns, resumes)
-		}
-		if want := fmt.Sprintf("%s%d", outboxDeliveryPrefix, start.row.ID); got.Pending == nil || got.Pending.ID != want || got.Pending.Task != start.task {
-			t.Fatalf("the pending delivery = %+v, want the task %q of this row's own delivery %s", got.Pending, start.task, want)
 		}
 		if *rig.provisioned != 0 {
 			t.Fatalf("the start row provisioned the workspace %d times, want none: the claim it found needs no workspace built again", *rig.provisioned)

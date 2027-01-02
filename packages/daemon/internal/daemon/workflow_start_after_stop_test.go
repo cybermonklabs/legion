@@ -147,11 +147,6 @@ func seedSlottedMember(t *testing.T, dsn string, member record.Issue, worker sup
 	if _, err := st.AdmitClaim(ctx, worker); err != nil {
 		t.Fatalf("put %s: %v", worker.Token, err)
 	}
-	if worker.Pending != nil {
-		if err := st.PutDelivery(ctx, worker.Token, *worker.Pending); err != nil {
-			t.Fatalf("put the pending delivery of %s: %v", worker.Token, err)
-		}
-	}
 }
 
 func mergingPhase(t *testing.T, pool *store.Pool, key string) {

@@ -131,9 +131,8 @@ func newOlderLauncherRig(t *testing.T, failures int) *olderLauncherRig {
 	}, supervise.Claim{
 		Token: token, Project: olderLauncherProject, Tree: olderLauncherIssue, Issue: olderLauncherIssue, Role: claim.RoleImplementer,
 		Generation: 1, State: supervise.StateQueued, Session: olderLauncherSession,
-		Budgets:          supervise.Budgets{LaunchFailures: failures},
-		TurnOutcomes:     []supervise.TurnOutcome{{Generation: 1, Sequence: 1, Refused: true, Message: "overloaded"}},
-		ProviderErrorRun: 2,
+		Budgets:      supervise.Budgets{LaunchFailures: failures},
+		TurnOutcomes: []supervise.TurnOutcome{{Generation: 1, Sequence: 1, Refused: true, Message: "overloaded"}},
 	})
 
 	st, err := testpg.OpenStore(ctx, dsn)
@@ -164,7 +163,7 @@ func newOlderLauncherRig(t *testing.T, failures int) *olderLauncherRig {
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: conns, Store: st, Specs: r.specs, Clock: clock, Log: quietLogger(),
 		ClaimActivity: st.ClaimActivity,
-		Limits:        supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Limits:        supervise.Limits{LaunchFailures: 2},
 		Timeouts:      supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		Worker:        func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
 		SessionLost: func(c supervise.Claim, cause supervise.SessionLoss, detail string) {
@@ -452,8 +451,8 @@ func (r *olderLauncherRig) wantForgotAtTheNextTry(from, failures int) {
 	if c.Abandoned.Session != olderLauncherSession || c.Session != "" || c.SessionFile != "" {
 		r.t.Errorf("the claim abandoned %q and records session %q and file %q; want %s abandoned and no session recorded", c.Abandoned.Session, c.Session, c.SessionFile, olderLauncherSession)
 	}
-	if len(c.TurnOutcomes) != 0 || c.ProviderErrorRun != 0 {
-		r.t.Errorf("the claim keeps turn outcomes %+v and a run of %d provider errors; want both started again with the fresh session", c.TurnOutcomes, c.ProviderErrorRun)
+	if len(c.TurnOutcomes) != 0 {
+		r.t.Errorf("the claim keeps turn outcomes %+v and a run of provider errors; want both started again with the fresh session", c.TurnOutcomes)
 	}
 
 	r.awaitForgetTold(supervise.SessionLossNotResumedByID)

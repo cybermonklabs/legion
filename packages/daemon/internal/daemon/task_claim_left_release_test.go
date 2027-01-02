@@ -107,9 +107,6 @@ func (r *leftRig) taskLeftWorker(session string) claim.Token {
 	placement := client.placement
 	snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: 1, Placement: &placement}}
 	reconcile("deliver the implementer's task through its launch", slot)
-	if got := r.machine(token).Claim(); got.Pending == nil || got.Pending.TaskLaunch == nil || *got.Pending.TaskLaunch != launch.TaskLaunch {
-		r.t.Fatalf("%s ready on %s is %s and holds %+v, want the task of its launch %+v", token, session, got.State, got.Pending, launch.TaskLaunch)
-	}
 	r.takeTask(token)
 	return token
 }

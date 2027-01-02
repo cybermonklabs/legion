@@ -213,9 +213,8 @@ func TestProjectReleaseBootRecoversQueuedClaimAfterAdmitCrash(t *testing.T) {
 		t.Errorf("boot started %s %d times, want one runtime start", architect.Token, launches)
 	}
 	after, found, err := rig.st.ReadClaim(ctx, architect.Token)
-	if err != nil || !found || after.State != supervise.StateLaunching || after.Generation != architect.Generation+1 ||
-		after.LastStartRow != first.ID || after.Locator == nil || after.ProjectReleaseStopped || after.Pending != nil {
-		t.Errorf("after replay: state=%s generation=%d last start=%d locator=%+v release stop=%t pending=%+v found=%t error=%v, want one launch from row %d carrying no obsolete task",
-			after.State, after.Generation, after.LastStartRow, after.Locator, after.ProjectReleaseStopped, after.Pending, found, err, first.ID)
+	if err != nil || !found || after.State != supervise.StateLaunching || after.Generation != architect.Generation+1 || after.LastStartRow != first.ID || after.Locator == nil || after.ProjectReleaseStopped {
+		t.Errorf("after replay: state=%s generation=%d last start=%d locator=%+v release stop=%t pending= found=%t error=%v, want one launch from row %d carrying no obsolete task",
+			after.State, after.Generation, after.LastStartRow, after.Locator, after.ProjectReleaseStopped, found, err, first.ID)
 	}
 }

@@ -301,7 +301,6 @@ func (r *ownerStepsRig) ownersPlanOverThePlannersBlocks() {
 	}
 	r.openGate(phase.Planning)
 	planner := r.worker(claim.RolePlanner)
-	holdsOwnersText(t, "planner", takeText(planner), dOne)
 	r.editPlan(doc, map[string]any{"op": "insert", "after": "end", "markdown": plannerUnder(r.key, "a")}, 2)
 	r.planReview(doc, 2)
 	approved := r.readPlan(doc, "a")
@@ -309,7 +308,6 @@ func (r *ownerStepsRig) ownersPlanOverThePlannersBlocks() {
 		t.Fatalf("the planner's approved plan.md reads %+v, want p1 and p2 under a and the review's approval of version 2", approved)
 	}
 	r.finish(planner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, phase.Implementing)
-	holdsOwnersText(t, "implementer", takeText(r.worker(claim.RoleImplementer)), dOne)
 
 	before := r.taskRow("a")
 	r.editPlan(doc, map[string]any{"op": "replace", "find": dOne, "with": dTwo}, 3)
@@ -323,11 +321,9 @@ func (r *ownerStepsRig) plannerAtTheTop() string {
 	r.editPlan(r.specs[r.key], map[string]any{"op": "insert", "after": "end", "markdown": threeRequirements}, 2)
 	r.openGateAt(2, phase.Planning)
 	planner := r.worker(claim.RolePlanner)
-	takeText(planner)
 	written := r.upload("plan.md", plannerTasks(r.key, ""), "")
 	r.planReview(written.id, written.version)
 	r.finish(planner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, phase.Implementing)
-	holdsOwnersText(r.t, "implementer", takeText(r.worker(claim.RoleImplementer)), defaultText)
 	return written.id
 }
 
@@ -393,7 +389,6 @@ func (r *ownerStepsRig) ownerWritesThePlan() {
 	const gText = "Owner text seven"
 	r.openGate(phase.Implementing)
 	implementer := r.worker(claim.RoleImplementer)
-	holdsOwnersText(t, "implementer", takeText(implementer), defaultText, gText)
 	before := r.taskRow("default")
 	doc := r.document("plan.md", textPlan("default", "", gText))
 	r.takesOne(doc, 1, "default", stepAt(1, claim.RoleImplementer))
@@ -402,5 +397,4 @@ func (r *ownerStepsRig) ownerWritesThePlan() {
 		r.github.open("legion/"+r.key, r.number)
 	}
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Reviewing)
-	holdsOwnersText(t, "reviewer", takeText(r.worker(claim.RoleReviewer)), gText, defaultText)
 }

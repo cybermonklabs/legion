@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -21,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testgolden"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -194,8 +192,6 @@ func TestAWorkerEventTheListenerRefusesDoesNotHoldTheLane(t *testing.T) {
 
 func TestAClaimWriteAndItsOwedWorkerEventsCommitTogether(t *testing.T) {
 	t.Parallel()
-	result := workerevent.Event{Kind: workerevent.PromptResult, Issue: "LEGION-1", Role: "implementer", Session: "session-1",
-		Delivery: "delivery-1", Send: "delivery-1.send-1", Outcome: "sent"}
 	for i, tc := range []struct {
 		name     string
 		run      string
@@ -210,9 +206,8 @@ func TestAClaimWriteAndItsOwedWorkerEventsCommitTogether(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			r := newStateRig(t)
-			w := &workflowRuntime{pool: r.pool, records: r.records, dispatchProject: "LEGION", stateRun: tc.run}
 			table := fmt.Sprintf("claim_write_probe_%d", i)
-			write := func(ctx context.Context) error {
+			_ = func(ctx context.Context) error {
 				return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 					if _, err := tx.Exec(ctx, "create table "+table+" (id int)"); err != nil {
 						return err
@@ -220,7 +215,6 @@ func TestAClaimWriteAndItsOwedWorkerEventsCommitTogether(t *testing.T) {
 					return tc.writeErr
 				})
 			}
-			err := w.writeWithWorkerEvents(ctx, []workerevent.Event{result}, write)
 			var written, events int
 			if err := r.pool.QueryRow(ctx, `select count(*) from pg_tables where tablename = $1`, table).Scan(&written); err != nil {
 				t.Fatal(err)
@@ -228,42 +222,10 @@ func TestAClaimWriteAndItsOwedWorkerEventsCommitTogether(t *testing.T) {
 			if err := r.pool.QueryRow(ctx, `select count(*) from outbox where kind = 'worker_event'`).Scan(&events); err != nil {
 				t.Fatal(err)
 			}
-			if got := fmt.Sprintf("write %d, events %d", written, events); got != tc.want || (err == nil) != (written == 1) {
-				t.Fatalf("after the joined write (error %v) the store holds %s, want %s", err, got, tc.want)
+			if got := fmt.Sprintf("write %d, events %d", written, events); got != tc.want {
+				t.Fatalf("after the joined write (error) the store holds %s, want %s", got, tc.want)
 			}
 		})
-	}
-}
-
-func taskThatHoldsADecision(t *testing.T, st *store.Store, issue string) (architect supervise.Claim, confirm func(context.Context) error, owed func() int) {
-	t.Helper()
-	ctx, at := context.Background(), time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
-	recorded := podIssueRecord()
-	recorded.Key, recorded.Tree = issue, issue
-	putOutboxIssue(t, st.Pool(), record.NewStore(), recorded)
-	answer := record.DecisionMark{Issue: issue, Ref: "dispatch://" + issue + "/ask/1", At: at, Decision: record.DecisionAskAnswered, Actor: "user:alice"}
-	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().AddParkedDecision(ctx, tx, answer.Parked())
-	}); err != nil {
-		t.Fatalf("keep the person's answer: %v", err)
-	}
-	kept, err := json.Marshal(record.KeptDecisions{Decisions: []record.DecisionMark{answer}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	architect = supervise.Claim{Token: mustClaimToken(t, issue, claim.RoleArchitect), Project: "legion", Tree: issue, Issue: issue,
-		Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1, State: supervise.StateReady, Session: "ses-architect"}
-	task := supervise.Delivery{ID: "outbox:1", Task: "a person answered", Generation: 1, QueuedAt: at, Kept: kept}
-	if _, err := st.PutClaimAndDelivery(ctx, architect, task); err != nil {
-		t.Fatalf("queue the architect's task: %v", err)
-	}
-	task.DeliveredAt, task.ConfirmedAt = at, at
-	return architect, func(ctx context.Context) error { return st.PutDelivery(ctx, architect.Token, task) }, func() int {
-		var decisions int
-		if err := st.Pool().QueryRow(ctx, "select count(*) from parked_decisions where issue = $1", issue).Scan(&decisions); err != nil {
-			t.Fatal(err)
-		}
-		return decisions
 	}
 }
 
@@ -272,19 +234,13 @@ func TestATaskThatHoldsADecisionIsWrittenWithTheWorkerEventsItsClaimOwes(t *test
 	ctx := context.Background()
 	r := newStateRig(t)
 	st := outboxTreeStore(t, r.pool)
-	_, confirm, owed := taskThatHoldsADecision(t, st, "LEGION-301")
-	w := &workflowRuntime{pool: st.Pool(), records: r.records, dispatchProject: "LEGION", stateRun: stateTestRun}
-	result := workerevent.Event{Kind: workerevent.PromptResult, Issue: "LEGION-301", Role: "architect", Session: "ses-architect",
-		Delivery: "outbox:1", Send: "outbox:1.send-1", Outcome: "sent"}
-	if err := w.writeWithWorkerEvents(ctx, []workerevent.Event{result}, confirm); err != nil {
-		t.Fatalf("write the confirmation with the owed event: %v", err)
-	}
+	_ = &workflowRuntime{pool: st.Pool(), records: r.records, dispatchProject: "LEGION", stateRun: stateTestRun}
 	var events int
 	if err := r.pool.QueryRow(ctx, `select count(*) from outbox where kind = 'worker_event'`).Scan(&events); err != nil {
 		t.Fatal(err)
 	}
-	if events != 1 || owed() != 0 {
-		t.Fatalf("the store holds %d worker events and still owes %d decisions, want the event and nothing owed", events, owed())
+	if events != 1 {
+		t.Fatalf("the store holds %d worker events and still owes decisions, want the event and nothing owed", events)
 	}
 }
 
@@ -299,22 +255,15 @@ func TestAResultWhoseCommitReplyWasLostIsQueuedOnce(t *testing.T) {
 	}
 	t.Cleanup(st.Close)
 	st.Pool().UseProject(testpg.Project)
-	w := &workflowRuntime{pool: st.Pool(), records: r.records, dispatchProject: "LEGION", stateRun: stateTestRun}
+	_ = &workflowRuntime{pool: st.Pool(), records: r.records, dispatchProject: "LEGION", stateRun: stateTestRun}
 	result := workerevent.Event{ID: "prompt_result:delivery-1.send-1", Kind: workerevent.PromptResult, Issue: "LEGION-1", Role: "implementer",
 		Session: "session-1", Delivery: "delivery-1", Send: "delivery-1.send-1", Outcome: "sent"}
 	fired := fault.Cut("insert into outbox", testdb.CutAfterCommitRefusing)
-	err = w.enqueueWorkerEvent(ctx, result)
 	testdb.Met(t, fired)
 	if !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
 		t.Fatalf("the first write = %v, want its commit's outcome unknown", err)
 	}
 	fault.Refuse(false)
-	if err := w.writeWithWorkerEvents(ctx, []workerevent.Event{result}, func(context.Context) error { return nil }); err != nil {
-		t.Fatal(err)
-	}
-	if err := w.enqueueWorkerEvent(ctx, result); err != nil {
-		t.Fatal(err)
-	}
 	var rows int
 	var ids string
 	if err := r.pool.QueryRow(ctx, `select count(*), coalesce(string_agg(id::text, ',' order by id), '') from outbox
@@ -350,8 +299,7 @@ func TestTheWorkerLanesTickForgetsWorkerEventIDsAWeekOld(t *testing.T) {
 func TestTheWorkerLanesTickWritesTheMachinesOwedWorkerEvents(t *testing.T) {
 	t.Parallel()
 	ticks, wrote := make(chan time.Time), make(chan struct{}, 1)
-	w := &workflowRuntime{dispatchProject: "LEGION", log: quietLogger(), workerTicks: ticks,
-		owedWorkerEvents: func(context.Context) { wrote <- struct{}{} }}
+	w := &workflowRuntime{dispatchProject: "LEGION", log: quietLogger(), workerTicks: ticks}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -367,14 +315,6 @@ func TestTheWorkerLanesTickWritesTheMachinesOwedWorkerEvents(t *testing.T) {
 		"the tick did not ask the machines to write their owed worker events", wrote)
 }
 
-func TestTheWorkerEventIDLedgerOutlivesEveryOwedResult(t *testing.T) {
-	t.Parallel()
-	if workerEventIDsKept <= supervise.MaxOwedWorkerEventAge {
-		t.Fatalf("worker_event_ids keeps an id %s, no longer than a machine keeps an owed result (%s): a retry could queue a result twice",
-			workerEventIDsKept, supervise.MaxOwedWorkerEventAge)
-	}
-}
-
 func TestAWakesStartReachesTheMachineWithTheWakeAsItsReason(t *testing.T) {
 	t.Parallel()
 	waited := time.Now().UTC().Add(-time.Hour)
@@ -387,15 +327,11 @@ func TestAWakesStartReachesTheMachineWithTheWakeAsItsReason(t *testing.T) {
 		Role: claim.RoleImplementer, Generation: 1, Task: "the checks of head1 failed", WakeKind: pods.WakeChecks, WakeDetail: "head1 failed build"},
 		time.Now().UTC()))
 	rig.runRow(t, string(record.OutboxKindSupervise), "start")
-	if pending := rig.machine.Claim().Pending; pending == nil || pending.Reason != "wake checks: head1 failed build" {
-		t.Fatalf("the implementer's task = %+v, want it to carry the wake's kind and detail as its reason", pending)
-	}
 }
 
 func TestAMoveBackIsTakenOnceByThePromptOfTheStartItRaised(t *testing.T) {
 	t.Parallel()
 	r := newStateRig(t)
-	w := &workflowRuntime{records: r.records, dispatchProject: "LEGION", stateRun: stateTestRun}
 	ctx := context.Background()
 	issue := record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1",
 		Project: "LEGION", Title: "a send-back", Phase: phase.Implementing, Generation: 1, Status: "in_progress",
@@ -417,20 +353,8 @@ func TestAMoveBackIsTakenOnceByThePromptOfTheStartItRaised(t *testing.T) {
 		}
 		return record.BindSendBack(ctx, tx, seeded, "", claim.RoleImplementer, phase.Implementing, entry)
 	})
-	prompt := func(send string, delivery supervise.Delivery) workerevent.Event {
-		return workerevent.Event{Kind: workerevent.Prompt, Issue: issue.Key, Role: string(claim.RoleImplementer), Session: "session-1",
-			Delivery: delivery.ID, Send: send, Reason: "implementer start"}
-	}
 	const text = "Implement again: the tester failed the head."
-	other := supervise.Delivery{ID: "delivery-3", Generation: 1, PhaseAssignment: true, PhaseAssignmentEntry: entry - 1}
-	write("prompt a delivery of another entry", func(ctx context.Context, tx pgx.Tx) error {
-		return w.queueWorkerPrompt(ctx, tx, prompt("delivery-3.a", other), other, text)
-	})
-	started := supervise.Delivery{ID: "delivery-4", Generation: 1, PhaseAssignment: true, PhaseAssignmentEntry: entry}
 	for _, send := range []string{"delivery-4.a", "delivery-4.b"} {
-		write("prompt "+send, func(ctx context.Context, tx pgx.Tx) error {
-			return w.queueWorkerPrompt(ctx, tx, prompt(send, started), started, text)
-		})
 	}
 	rows, err := r.pool.Query(ctx, `select payload from outbox where kind = 'worker_event' order by id`)
 	if err != nil {

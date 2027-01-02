@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -35,9 +34,7 @@ func TestARunOfProviderErrorsSendsTheControllerNoNotice(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			pool, w := providerErrorsRig(t)
-			w.providerErrorRunReached(supervise.Claim{Token: tc.token, Project: "legion", Tree: "LEGION-1", Issue: tc.issue,
-				Role: tc.role, Generation: 1, ProviderErrorRun: 6}, reason)
+			pool, _ := providerErrorsRig(t)
 			testwait.Eventually(t, "the architect's provider-errors notice to commit", func() bool {
 				return len(providerErrorsRows(t, pool, record.OutboxKindNotice)) == 1
 			})

@@ -304,12 +304,11 @@ func (m *projectMove) awaitSettled(t *testing.T) {
 		if unsettled = m.unsettledStarts(t, m.unstarted); unsettled != "" {
 			return false
 		}
-		took := r.tookItsDelivery()
 		for token, c := range r.claimsByToken() {
-			if token == turn || token == unstarted || took(c) {
+			if token == turn || token == unstarted {
 				continue
 			}
-			unsettled = fmt.Sprintf("the claim %s, %s, holding the delivery %s of %q", token, c.State, c.Pending.ID, c.Pending.Task)
+			unsettled = fmt.Sprintf("the claim %s, %s, holding the delivery of", token, c.State)
 			return false
 		}
 		return true
@@ -460,9 +459,6 @@ func (m *projectMove) claimsNow() map[claim.Token]moveClaim {
 	for token, c := range r.claimsByToken() {
 		role := r.agents.role(agentKey(c), string(c.Role))
 		pending, pendingTask := "", ""
-		if c.Pending != nil {
-			pending, pendingTask = c.Pending.ID, c.Pending.Task
-		}
 		now[token] = moveClaim{issue: c.Issue, state: c.State, releaseStopped: marked[token], session: c.Session, pod: podOf(c.Locator),
 			pending: pending, pendingTask: pendingTask, generation: c.Generation, launchFailures: c.Budgets.LaunchFailures, deaths: c.Budgets.Deaths,
 			registered: role.Registered, prompts: len(role.Prompts), registeredAt: role.RegisteredAt}

@@ -547,10 +547,6 @@ func (r *keptRun) startDropRank(tree *keptTree, row record.OutboxRow) int {
 	}
 	held := r.runner.supervisedClaim(tree.token).Claim
 	generation := r.storedGeneration(tree.key)
-	if request.Generation == generation && supervise.SaidReady(held.State) && (request.Task == "" || held.Pending == nil) &&
-		!r.startRunningApplied(tree, row.ID) {
-		return 0
-	}
 	if request.Generation < generation && r.claimsKept(row.ID) && !slices.Contains(held.DeliveredRows, row.ID) {
 		return 1
 	}

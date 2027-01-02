@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -95,9 +94,6 @@ func checkTasksTakeTurnsOnAgent(t *testing.T, agent string) {
 				if spawns, prompts := len(c.r.rt.CallsOf("Spawn")), len(conn.Prompts()); spawns != 1 || prompts != 1 {
 					t.Fatalf("%s the key ran %d processes and holds %d prompts, want the one process with the test's prompt alone", when, spawns, prompts)
 				}
-				if p := m.View().Claim.Pending; p == nil || p.TaskLaunch == nil || *p.TaskLaunch != test.TaskLaunch {
-					t.Fatalf("%s the keyed worker holds %+v, want the test's delivery", when, p)
-				}
 			}
 			held("while the test's turn runs before its report,")
 			c.passed("test", test.Session)
@@ -105,7 +101,6 @@ func checkTasksTakeTurnsOnAgent(t *testing.T, agent string) {
 
 			for _, ev := range []supervise.Event{
 				supervise.StreamTurnEnd{Claim: worker},
-				supervise.StreamPromptResult{Claim: worker, DeliveryID: test.BindingID, AgentInvoked: true, Status: "completed"},
 			} {
 				if err := m.Handle(ctx, ev); err != nil {
 					t.Fatalf("end the test's turn with %T: %v", ev, err)
@@ -123,9 +118,6 @@ func checkTasksTakeTurnsOnAgent(t *testing.T, agent string) {
 					len(prompts) != 2 || prompts[1].DeliveryID != review.BindingID || len(c.r.rt.CallsOf("Spawn")) != 1 {
 					t.Fatalf("after the test's turn the review of role %s launched %+v (found %t) with %d prompts and %d processes; want it delivered on %s's session %s",
 						tc.role, review, found, len(prompts), len(c.r.rt.CallsOf("Spawn")), worker, test.Session)
-				}
-				if p := m.View().Claim.Pending; p == nil || p.TaskLaunch == nil || *p.TaskLaunch != review.TaskLaunch {
-					t.Fatalf("the keyed worker holds %+v once the review is delivered, want the review's delivery alone", p)
 				}
 				if bound := c.client.bindings(checksReviewAttempt); len(bound) == 0 || bound[0].Session != test.Session {
 					t.Fatalf("Dispatch confirmed the review on %+v, want the test's session %s", bound, test.Session)
@@ -159,7 +151,7 @@ func reviewInItsOwnSession(t *testing.T, c *checksRig, m *supervise.Machine, con
 	c.r.conns.Register(worker, fresh)
 	for _, ev := range []supervise.Event{
 		supervise.RequestRegister{Claim: worker, Generation: review.ProcessGeneration, Session: reviewSession,
-			SessionFile: "/sessions/reviewer.jsonl", PluginContract: api.DaemonAPIVersion},
+			SessionFile: "/sessions/reviewer.jsonl"},
 		supervise.RequestReady{Claim: worker, Generation: review.ProcessGeneration, Session: reviewSession},
 	} {
 		if err := m.Handle(t.Context(), ev); err != nil {
@@ -174,9 +166,6 @@ func reviewInItsOwnSession(t *testing.T, c *checksRig, m *supervise.Machine, con
 		len(prompts) != 1 || prompts[0].DeliveryID != review.BindingID || len(conn.Prompts()) != 1 || len(c.r.rt.CallsOf("Spawn")) != 2 {
 		t.Fatalf("the ready reviewer's process took the review launch %+v with %d prompts, the test's session holds %d and the key started %d processes; want the review on session %s alone",
 			review, len(prompts), len(conn.Prompts()), len(c.r.rt.CallsOf("Spawn")), reviewSession)
-	}
-	if p := m.View().Claim.Pending; p == nil || p.TaskLaunch == nil || *p.TaskLaunch != review.TaskLaunch {
-		t.Fatalf("the keyed worker holds %+v once the review is delivered, want the review's delivery alone", p)
 	}
 	if bound := c.client.bindings(checksReviewAttempt); len(bound) == 0 || slices.ContainsFunc(bound, func(b report.Binding) bool { return b.Session == test.Session }) {
 		t.Fatalf("Dispatch confirmed the review on %+v, want none on the test's session %s", bound, test.Session)

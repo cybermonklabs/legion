@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -170,8 +169,6 @@ func (r *pacingLive) idleRole(n int, issue, tree string, role claim.Role) superv
 }
 
 func (r *pacingLive) owing(n int, c supervise.Claim) supervise.Claim {
-	c.Pending = &supervise.Delivery{ID: "outbox:" + strconv.Itoa(n), Task: "Implement it.", Generation: 1,
-		Phase: phase.Implementing, QueuedAt: r.origin.Add(-time.Minute)}
 	return c
 }
 

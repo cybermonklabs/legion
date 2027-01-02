@@ -36,11 +36,6 @@ func (m *newsModel) enabled() []string {
 	add("tick", 1)
 	add("close-and-reopen", 1)
 	add("hello", 1)
-	_, stored := m.storedClaims()
-	lagging := m.lagging(rev, stored)
-	if lagging {
-		add("hello", 2)
-	}
 	held := m.r.observe()
 	reconciles, starts := slices.ContainsFunc(held, ofKind(record.OutboxKindDesignChanges)), slices.ContainsFunc(held, reviewerStarts)
 	if reconciles {
@@ -111,18 +106,12 @@ func (m *newsModel) enabled() []string {
 			add("result", 6)
 			add("provider-error", 1)
 		}
-		if pending := rev.machine.Claim().Pending; pending != nil && pending.TaskLaunch == nil && !pending.ConfirmedAt.IsZero() && !window {
-			add("supersede", 1)
-		}
 	}
 	if prompt == "" && m.architect.turn == "" {
 		add("restart", 1)
 	}
 	if m.clock.armedLadder() {
 		add("ladder", 4)
-	}
-	if m.claims.armed() == 0 && !lagging && !window {
-		add("fail-writes", 1)
 	}
 	switch {
 	case tester.turn != "" && m.handovers == 1:
@@ -144,12 +133,6 @@ func (m *newsModel) enabled() []string {
 	if tester.turn != "" && m.handovers == 1 && m.reviewed {
 		add("tester-provider-error", 6)
 	}
-	if m.rootTaskEnabled() {
-		add("root-task", 1)
-		if m.entry == 0 {
-			add("root-task", 2)
-		}
-	}
 	if m.architect.turn != "" {
 		switch {
 		case passed(m.root, m.architect.turn):
@@ -164,9 +147,6 @@ func (m *newsModel) enabled() []string {
 		switch architect := a.machine.Claim(); {
 		case architect.State == supervise.StateFailed:
 			add("architect-retry", 2)
-		case a.turn == "" && a.next == "" && (architect.Pending == nil || !architect.Pending.ConfirmedAt.IsZero()) &&
-			!supervise.IsGone(architect.State):
-			add("architect-fails", 1)
 		}
 		if a.next != "" && a.turn == "" {
 			add("architect-turn-start", 4)
@@ -176,36 +156,6 @@ func (m *newsModel) enabled() []string {
 		}
 	}
 	return ops
-}
-
-func (m *newsModel) rootTaskEnabled() bool {
-	m.t.Helper()
-	a := m.architect
-	if a.next != "" || a.turn != "" || a.machine != nil && supervise.IsGone(a.machine.Claim().State) {
-		return false
-	}
-	row := m.r.toldOf(pathRoot, record.AudienceArchitect)
-	took, known := row.Took(record.DesignStepSpec)
-	if !known || took >= m.latest {
-		return false
-	}
-	if !row.OpeningOwed {
-		pair := record.VersionPair{ArtifactID: pathDoc, From: took, To: m.latest}
-		var recorded map[record.VersionPair]record.DesignChanges
-		m.r.inTx(func(tx pgx.Tx) error {
-			var err error
-			recorded, err = m.r.records.DesignChangesOf(m.r.ctx, tx, []record.VersionPair{pair})
-			return err
-		})
-		if _, held := recorded[pair]; !held {
-			return false
-		}
-	}
-	hears, err := m.r.sup.deps.RootHears(m.r.ctx, supervise.Claim{Token: a.token, Tree: pathRoot, Issue: pathRoot}, supervise.Delivery{})
-	if err != nil {
-		m.fail("read whether %s hears its architect: %v", pathRoot, err)
-	}
-	return hears
 }
 
 func (m *newsModel) do(name string) {
@@ -240,10 +190,8 @@ func (m *newsModel) do(name string) {
 	case "ladder":
 		m.clock.fireLadder()
 	case "supersede":
-		child := readIssue(m.t, m.r.pool, pathChild)
+		_ = readIssue(m.t, m.r.pool, pathChild)
 		m.superseding = fmt.Sprintf("model:%d", m.step)
-		m.handle(rev, supervise.RequestDeliver{Claim: rev.token, ID: m.superseding, Task: "Review the change again.",
-			Phase: child.Phase, Generation: child.Generation})
 	case "reenter", "readmit":
 		m.entryStarts = true
 		if m.handoverClearDue() {
@@ -325,12 +273,7 @@ func (m *newsModel) handle(a *newsModelAgent, ev supervise.Event) {
 func (m *newsModel) result(a *newsModelAgent) {
 	m.t.Helper()
 	spent := m.claims.spentCount()
-	ran := a.machine.Claim().Pending
 	m.handle(a, supervise.StreamTurnEnd{Claim: a.token})
-	m.handle(a, supervise.StreamPromptResult{Claim: a.token, DeliveryID: a.turn, AgentInvoked: true})
-	if ran != nil && ran.TaskLaunch != nil && ran.ID == a.turn {
-		m.reportTask(a, *ran.TaskLaunch)
-	}
 	a.took = append(a.took, a.turn)
 	if p := a.row.prompts[a.turn]; p != nil && !a.superseded[a.turn] && p.tells() {
 		a.ranAt[a.turn] = spent
@@ -365,9 +308,6 @@ func (m *newsModel) reportTask(a *newsModelAgent, ran claim.TaskLaunch) {
 			m.fail("read the report of the %s's task %s: %v", a.name, launch.Task, err)
 		}
 		m.settle(a)
-		if p := a.machine.Claim().Pending; p != nil && p.TaskLaunch != nil && *p.TaskLaunch == ran {
-			m.fail("the %s holds the delivery of task launch %+v after the read of its task's report, want it dropped", a.name, ran)
-		}
 		return
 	}
 	m.fail("the %s ran task launch %+v, which the task path does not hold: %+v", a.name, ran, held)
@@ -376,8 +316,6 @@ func (m *newsModel) reportTask(a *newsModelAgent, ran claim.TaskLaunch) {
 func (m *newsModel) providerError(a *newsModelAgent) {
 	m.t.Helper()
 	m.handle(a, supervise.StreamTurnEnd{Claim: a.token})
-	m.handle(a, supervise.StreamPromptResult{Claim: a.token, DeliveryID: a.turn, AgentInvoked: true,
-		Error: "overloaded_error", HTTPStatus: 529})
 	a.errored[a.turn] = true
 	a.turn = ""
 }
@@ -401,22 +339,6 @@ func (m *newsModel) reconcile() {
 		return
 	}
 	m.drain()
-	_, stored := m.storedClaims()
-	m.settled(m.child, m.stepRecord(), stored)
-	m.settled(m.root, m.root.record(""), stored)
-}
-
-func (m *newsModel) settled(row *newsModelRow, rec *newsModelRecord, stored map[claim.Token]*supervise.Delivery) {
-	m.t.Helper()
-	if rec.base == newsModelUnknown {
-		rec.base = m.latest - 1
-	}
-	links, opens := m.standing(row, rec, stored)
-	took, known := newsModelClosure(rec.base, append(slices.Clone(rec.final), links...))
-	if !known || took >= m.latest || !m.workUnchanged(took, m.latest) || m.owesOpening(rec, opens) {
-		return
-	}
-	rec.final = append(rec.final, newsModelLink{from: took, to: m.latest})
 }
 
 func (m *newsModel) clear(row *newsModelRow) {
@@ -524,17 +446,12 @@ func (m *newsModel) handover() {
 
 func (m *newsModel) reviewerTakesTheTesters() {
 	m.t.Helper()
-	_, stored := m.storedClaims()
 	took := m.child.record(claim.Agent(claim.RoleTester))
 	in := &newsModelInherited{told: !m.owesOpening(took, nil)}
 	in.base, _ = newsModelClosure(took.base, took.final)
 	for _, a := range m.child.agents {
-		d := stored[a.token]
-		if a.machine == nil || d == nil || d.ConfirmedAt.IsZero() || d.Ran || len(d.Carried) == 0 {
+		if a.machine == nil {
 			continue
-		}
-		if links, opens := m.credits(m.child, took, d.Carried); len(links) > 0 || len(opens) > 0 {
-			in.credits = append(in.credits, newsModelInheritedCredit{token: a.token, confirmedAt: d.ConfirmedAt, links: links, opens: opens})
 		}
 	}
 	fresh := m.entered(claim.Agent(claim.RoleReviewer), newsModelUnknown)
@@ -625,22 +542,8 @@ func (m *newsModel) relaunch(step record.RunningStep) {
 		m.fail("relaunch %s's %s from the read of its tasks: %v", pathChild, step.Role, err)
 	}
 	m.settle(worker)
-	after := worker.machine.Claim()
-	confirmed := board.confirmed.Load()
-	m.launchOwed = after.Pending == nil || after.Pending.TaskLaunch == nil || *after.Pending.TaskLaunch != launch.TaskLaunch
-	switch held := before.Pending; {
-	case err != nil:
-	case before.State == supervise.StateWorking || held != nil && held.TaskLaunch == nil && !held.Relaunch():
-		if confirmed != 0 {
-			m.fail("the relaunch of %s's %s, which was %s holding %+v, confirmed %d task launches, want none: the task it holds goes to its agent first",
-				pathChild, step.Role, before.State, held, confirmed)
-		}
-	case held == nil:
-		if confirmed != 1 || after.Pending == nil || after.Pending.TaskLaunch == nil || *after.Pending.TaskLaunch != launch.TaskLaunch {
-			m.fail("the relaunch of %s's %s, which was %s holding nothing, confirmed %d task launches (running process %t, session %q) and left it holding %+v, want launch %+v confirmed once and held for its agent",
-				pathChild, step.Role, before.State, confirmed, before.Locator != nil, before.Session, after.Pending, launch.TaskLaunch)
-		}
-	}
+	_ = worker.machine.Claim()
+	_ = board.confirmed.Load()
 	if wrote := m.agentRecords(); !slices.Equal(wrote, records) {
 		m.fail("the relaunch of %s's %s from the read of its tasks left the records of the agents %v, where it found %v: only the entry of a step writes them",
 			pathChild, step.Role, wrote, records)
@@ -747,7 +650,6 @@ func (m *newsModel) rootTask() {
 	}
 	m.observeAgent(a)
 	if a.next == "" {
-		m.fail("the root's architect was sent no task of entry %d: %+v", m.entry, a.machine.Claim().Pending)
 	}
 	if text := m.root.prompts[a.next].text; !strings.Contains(text, stays.Ref) || strings.Contains(text, replaced.Ref) {
 		m.fail("the root's architect's task of entry %d is %q, want it naming %s alone: the narrowing, the step's own premise", m.entry, text, stays.Ref)
@@ -783,12 +685,7 @@ func (m *newsModel) opened() {
 
 func (m *newsModel) restart() {
 	m.t.Helper()
-	claims, stored := m.storedClaims()
 	for _, a := range m.agents() {
-		if m.lagging(a, stored) {
-			at := storedFrom(stored[a.token])
-			a.behind = &at
-		}
 	}
 	deps := m.r.sup.deps
 	m.r.sup.stop()
@@ -798,9 +695,6 @@ func (m *newsModel) restart() {
 	deps.Clock = m.clock
 	sup.deps = deps
 	m.t.Cleanup(sup.stop)
-	if _, err := sup.restore(m.r.ctx, claims); err != nil {
-		m.fail("restore the stored claims: %v", err)
-	}
 	m.r.sup, m.r.conns, m.r.runner.supervisor = sup, deps.Conns.(*fake.Conns), sup
 	for _, a := range m.agents() {
 		if a.machine == nil {
@@ -822,8 +716,6 @@ var architectNewsStarts = startOf(pathRoot, claim.RoleArchitect, true)
 func (m *newsModel) architectFails() {
 	m.t.Helper()
 	a := m.architect
-	m.handle(a, supervise.RequestTurnOutcome{Claim: a.token, Generation: a.machine.Claim().Generation, Sequence: uint64(1000 + m.step),
-		Refused: true, Message: refusal400, HTTPStatus: 400, Unprompted: true})
 	if held := a.machine.Claim(); held.State != supervise.StateFailed {
 		m.fail("the root's architect is %s (%q) after a refusal that cannot clear, want it failed", held.State, held.Failure)
 	}

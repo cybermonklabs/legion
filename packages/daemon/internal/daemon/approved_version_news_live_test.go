@@ -3,7 +3,6 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -458,11 +457,6 @@ func (r *versionNewsLive) connect(member *versionNewsIssue, role claim.Role, bef
 	c.secret = registered.Secret
 	d, st := r.d, r.st
 	c.sh.serve(func() { c.serve(d, st) })
-	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: token, SessionID: session, Secret: registered.Secret, Generation: launch.Generation,
-	}, false); status != http.StatusNoContent {
-		r.fail("ready %s = %d %s, want 204", token, status, body)
-	}
 	r.claimants[token] = c
 	return c
 }
@@ -505,16 +499,12 @@ func (c *versionNewsClaimant) serve(d *daemon, st *store.Store) {
 			continue
 		}
 		switch f := frame.(type) {
-		case shimwire.NegotiateProtocol:
-			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
 		case shimwire.GetState:
 			c.mu.Lock()
-			streaming := c.turn || c.promptTurn
 			c.mu.Unlock()
-			data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
-			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
+			c.send(shimwire.Response{ID: f.ID, Success: true})
 		case shimwire.Prompt:
-			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
+			c.send(shimwire.Response{ID: f.ID, Success: true})
 			c.mu.Lock()
 			var before, done chan struct{}
 			if !c.turn && !c.promptTurn {
@@ -543,7 +533,6 @@ func (c *versionNewsClaimant) workPrompt(ctx context.Context, d *daemon, st *sto
 		c.promptTurn = false
 		c.mu.Unlock()
 		if ctx.Err() == nil {
-			c.send(shimwire.AgentEnd{})
 			c.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
 		}
 		c.mu.Lock()
@@ -564,7 +553,6 @@ func (c *versionNewsClaimant) workPrompt(ctx context.Context, d *daemon, st *sto
 		return
 	}
 	sentAt := time.Now().UTC()
-	c.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
 	wait, cancel := context.WithTimeout(ctx, versionNewsWait)
 	started := testwait.Holds(versionNewsWait, 20*time.Millisecond, func() bool {
 		var working bool
@@ -580,12 +568,9 @@ func (c *versionNewsClaimant) workPrompt(ctx context.Context, d *daemon, st *sto
 	if !started {
 		fmt.Printf("   %s was not recorded working on %s within %s of AgentStart\n", c.name(), prompt.DeliveryID, versionNewsWait)
 	}
-	replies, cancelReplies := replyContext(d.t)
+	_, cancelReplies := replyContext(d.t)
 	defer cancelReplies()
 	defer context.AfterFunc(ctx, cancelReplies)()
-	if err := c.reportActivity(replies, d); err != nil {
-		fmt.Printf("   %s could not report turn-end activity: %v\n", c.name(), err)
-	}
 }
 
 func (c *versionNewsClaimant) send(frame shimwire.Frame) {
@@ -594,31 +579,6 @@ func (c *versionNewsClaimant) send(frame shimwire.Frame) {
 	if err := c.sh.writer.WriteFrame(frame); err != nil {
 		fmt.Printf("   %s could not send %s: %v\n", c.name(), frame.FrameType(), err)
 	}
-}
-
-func (c *versionNewsClaimant) reportActivity(ctx context.Context, d *daemon) error {
-	encoded, err := json.Marshal(claim.ActivityRequest{
-		ClaimToken: c.token, SessionID: c.session, Secret: c.secret,
-		Activity: claim.SessionActivity{At: time.Now().UTC(), BackgroundWork: claim.BackgroundWork{}},
-	})
-	if err != nil {
-		return fmt.Errorf("encode the activity report: %w", err)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.base+"/legion/v1/claims/activity", bytes.NewReader(encoded))
-	if err != nil {
-		return fmt.Errorf("build the activity request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	response, err := d.client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusNoContent {
-		body, _ := io.ReadAll(response.Body)
-		return fmt.Errorf("activity = %d %s, want 204", response.StatusCode, body)
-	}
-	return nil
 }
 
 func (c *versionNewsClaimant) name() string { return fmt.Sprintf("the %s of %s", c.role, c.issue) }
@@ -642,7 +602,6 @@ func (c *versionNewsClaimant) startTurn() {
 	}
 	c.turn = true
 	c.mu.Unlock()
-	c.send(shimwire.AgentStart{})
 	c.r.await(c.name()+" in a turn", versionNewsWait, func() (bool, string) {
 		served := c.r.d.claim(c.token)
 		return claimHeldIn(served, supervise.StateWorking, nil), fmt.Sprintf("served %s (inTurn %t)", served.State, served.InTurn)
@@ -651,16 +610,11 @@ func (c *versionNewsClaimant) startTurn() {
 
 func (c *versionNewsClaimant) endTurn() {
 	c.r.t.Helper()
-	replies, cancel := replyContext(c.r.t)
-	err := c.reportActivity(replies, c.r.d)
+	_, cancel := replyContext(c.r.t)
 	cancel()
-	if err != nil {
-		c.r.fail("%s could not report turn-end activity: %v", c.name(), err)
-	}
 	c.mu.Lock()
 	c.turn = false
 	c.mu.Unlock()
-	c.send(shimwire.AgentEnd{})
 	c.r.await(c.name()+" out of its turn", versionNewsWait, func() (bool, string) {
 		served := c.r.d.claim(c.token)
 		return !served.InTurn, fmt.Sprintf("served %s (inTurn %t)", served.State, served.InTurn)
@@ -703,7 +657,7 @@ func (c *versionNewsClaimant) awaitPrompt(what string, mark time.Time) versionNe
 func (c *versionNewsClaimant) grant() string {
 	c.r.t.Helper()
 	status, body := c.r.d.request(http.MethodPost, "/legion/v1/grants",
-		api.GrantRequest{SessionID: c.session, Secret: c.secret, Tree: c.tree, Issue: c.issue}, false)
+		api.GrantRequest{SessionID: c.session, Secret: c.secret}, false)
 	if status != http.StatusOK {
 		c.r.fail("the grant of %s = %d %s, want 200", c.token, status, body)
 	}
@@ -730,11 +684,6 @@ func (c *versionNewsClaimant) complete(req api.HandoffCompleteRequest) (int, api
 	c.r.t.Helper()
 	req.GrantID = c.grant()
 	return c.call("/legion/v1/handoff/complete", req)
-}
-
-func (c *versionNewsClaimant) backward(to phase.Phase, reason string) (int, api.Failure) {
-	c.r.t.Helper()
-	return c.call("/legion/v1/phase/backward", api.PhaseBackwardRequest{GrantID: c.grant(), To: to, Reason: reason})
 }
 
 func (r *versionNewsLive) register(architect *versionNewsClaimant, step record.DesignStep, artifact string, version int) {

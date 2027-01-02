@@ -114,7 +114,6 @@ func TestARequestedRoundReplacesItsPodOnceAndOpensNoSecondRound(t *testing.T) {
 	rig := newPodUpdateRig(t, readyWorker(roles[0]), readyWorker(roles[1]))
 	rig.answerControllersRound(roles...)
 	architect := roles[0]
-	rig.handle(architect, supervise.RequestDeliver{Claim: rig.tokens[architect], ID: held, Task: task, Generation: 1})
 	rig.settle(architect)
 	old := rig.workers[architect]
 	if sent := promptsOf(old, held); len(sent) != 0 {

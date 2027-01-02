@@ -324,11 +324,7 @@ func newTaskWaitDeadlineRig(t *testing.T) *taskWaitDeadlineRig {
 	})
 	g.launch("bind and deliver the first process's task", slot)
 	m.Wait()
-	active := g.persisted().Pending
-	if active == nil || active.TaskLaunch == nil || *active.TaskLaunch != g.first.TaskLaunch || active.ID != g.first.BindingID {
-		t.Fatalf("first process pending=%+v, want its bound task", active)
-	}
-	g.handle(supervise.StreamTurnStart{Claim: g.first.Claim, DeliveryID: active.ID})
+	g.handle(supervise.StreamTurnStart{Claim: g.first.Claim})
 	g.session = g.latest().Session
 	if g.session == "" {
 		t.Fatal("launch 1 recorded no session after its worker registered")

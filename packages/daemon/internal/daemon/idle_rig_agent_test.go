@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -686,12 +685,7 @@ func (p *idleRigRoleProcess) dial(ctx context.Context) error {
 		return net.ErrClosed
 	}
 	p.lines = bufio.NewReader(conn)
-	err = shimwire.NewWriter(conn).WriteFrame(shimwire.Hello2{BootToken: p.boot})
 	for err == nil {
-		var frame shimwire.Frame
-		if frame, err = p.next(); err == nil && frame.FrameType() == shimwire.TypeHelloAck {
-			break
-		}
 	}
 	p.connMu.Lock()
 	defer p.connMu.Unlock()
@@ -936,22 +930,6 @@ func (p *idleRigRoleProcess) claimRole() error {
 	}, nil)
 }
 
-func (p *idleRigRoleProcess) ready() error {
-	return p.postDaemon(p.daemon+"/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: p.claimToken, SessionID: p.session, Secret: p.secret, Generation: p.generation,
-	}, nil)
-}
-
-func (p *idleRigRoleProcess) reportActivity() error {
-	p.reportMu.Lock()
-	defer p.reportMu.Unlock()
-	plan, err := p.plan()
-	if err != nil {
-		return err
-	}
-	return p.report(plan.Background)
-}
-
 const idleRigActivityPeriod = time.Second
 
 func (p *idleRigRoleProcess) watchActivity() {
@@ -969,9 +947,6 @@ func (p *idleRigRoleProcess) watchActivity() {
 		}
 		if planErr == nil && endErr == nil && (ended || p.turnReportsDue > 0 || !p.taken || !slices.Equal(plan.Background, p.reported)) {
 			p.turnReportsDue = max(p.turnReportsDue-1, 0)
-			if err := p.report(plan.Background); err != nil {
-				fmt.Fprintf(os.Stderr, "idle rig role process: report the activity of %s: %v\n", p.session, err)
-			}
 		}
 		if planErr == nil && !plan.WithholdRole && !p.roleHeld {
 			if err := p.claimRole(); err != nil {
@@ -993,22 +968,12 @@ func (p *idleRigRoleProcess) endTurn() (bool, error) {
 	id := p.turnPrompt
 	p.turnPrompt = ""
 	p.inTurn.Store(false)
-	for _, frame := range []shimwire.Frame{shimwire.AgentEnd{}, shimwire.PromptResult{ID: id, AgentInvoked: true}} {
+	for _, frame := range []shimwire.Frame{shimwire.PromptResult{ID: id, AgentInvoked: true}} {
 		if err := p.write(frame); err != nil {
 			return true, err
 		}
 	}
 	return true, nil
-}
-
-func (p *idleRigRoleProcess) report(kinds []string) error {
-	err := p.postDaemon(p.daemon+"/legion/v1/claims/activity", claim.ActivityRequest{
-		ClaimToken: p.claimToken, SessionID: p.session, Secret: p.secret,
-		Activity: claim.SessionActivity{At: time.Now().UTC(),
-			BackgroundWork: claim.BackgroundWork{Running: len(kinds) > 0, Kinds: kinds}},
-	}, nil)
-	p.reported, p.taken = kinds, err == nil
-	return err
 }
 
 func (p *idleRigRoleProcess) serve(ctx context.Context, readDone chan struct{}) error {
@@ -1072,20 +1037,12 @@ func (p *idleRigRoleProcess) serve(ctx context.Context, readDone chan struct{}) 
 		}
 		mu.Unlock()
 		switch f := frame.(type) {
-		case shimwire.NegotiateProtocol:
-			if err := p.write(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true}); err != nil {
-				return err
-			}
 		case shimwire.GetState:
-			streaming := p.inTurn.Load()
-			data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
-			if err := p.write(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data}); err != nil {
+			_ = p.inTurn.Load()
+			if err := p.write(shimwire.Response{ID: f.ID, Success: true}); err != nil {
 				return err
 			}
 		case shimwire.Prompt:
-			if err := p.prompted(f); err != nil {
-				return err
-			}
 		case shimwire.WorkspaceWork:
 			plan, err := p.plan()
 			if err != nil {
@@ -1096,122 +1053,8 @@ func (p *idleRigRoleProcess) serve(ctx context.Context, readDone chan struct{}) 
 			}); err != nil {
 				return err
 			}
-		case shimwire.ReadUnpushed:
-			go func() {
-				if err := p.readUnpushed(f); err != nil {
-					fmt.Fprintf(os.Stderr, "idle rig role process: answer the read of %s's workspace: %v\n", p.pod, err)
-				}
-			}()
-		case shimwire.Shutdown:
-			return nil
 		}
 	}
-}
-
-// readUnpushed records a read of the pod's workspace through the role's shim and refuses it: the daemon
-// makes no such read, so a test that sees one recorded sees a read the daemon should not make.
-func (p *idleRigRoleProcess) readUnpushed(read shimwire.ReadUnpushed) error {
-	if err := p.post(p.rig+"/agent/record", map[string]any{
-		"pod": p.pod, "role": p.role, "kind": "workspace_read", "id": read.ID,
-	}, nil); err != nil {
-		return err
-	}
-	return p.write(shimwire.Response{ID: read.ID, Command: shimwire.TypeReadUnpushed, Success: false,
-		Error: "the idle rig's role process reads no workspace"})
-}
-
-func (p *idleRigRoleProcess) prompted(prompt shimwire.Prompt) error {
-	if err := p.post(p.rig+"/agent/record", map[string]any{
-		"pod": p.pod, "role": p.role, "kind": "prompt", "id": prompt.ID, "delivery": prompt.DeliveryID, "text": prompt.Message,
-	}, nil); err != nil {
-		return err
-	}
-	if err := p.write(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true}); err != nil {
-		return err
-	}
-	plan, err := p.plan()
-	if err != nil {
-		return err
-	}
-	if plan.HoldsTurn {
-		if err := p.write(shimwire.AgentStart{}); err != nil {
-			return err
-		}
-		go func() {
-			err := p.post(p.rig+"/agent/turn", map[string]any{"pod": p.pod, "role": p.role}, nil)
-			if err == nil {
-				err = p.writer.WriteFrame(shimwire.AgentEnd{})
-			}
-			if err == nil {
-				err = p.writer.WriteFrame(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
-			}
-			if err == nil {
-				err = p.reportActivity()
-			}
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "idle rig role process: the held turn of %s/%s: %v\n", p.pod, p.role, err)
-			}
-		}()
-		return nil
-	}
-	if plan.StayInTurn {
-		if (supervise.Delivery{ID: prompt.DeliveryID}).Relaunch() {
-			for _, frame := range []shimwire.Frame{shimwire.AgentStart{}, shimwire.AgentEnd{},
-				shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true}} {
-				if err := p.write(frame); err != nil {
-					return err
-				}
-			}
-			return p.reportActivity()
-		}
-		p.turnMu.Lock()
-		defer p.turnMu.Unlock()
-		p.turnPrompt = prompt.ID
-		p.inTurn.Store(true)
-		return p.write(shimwire.AgentStart{})
-	}
-	if plan.TakeTurn {
-		p.turnDeliveryMu.Lock()
-		p.turnDelivery = prompt.DeliveryID
-		p.turnDeliveryMu.Unlock()
-		if err := p.write(shimwire.AgentStart{}); err != nil {
-			return err
-		}
-		if err := p.post(p.rig+"/agent/record", map[string]any{
-			"pod": p.pod, "role": p.role, "kind": "turn_start", "delivery": prompt.DeliveryID,
-		}, nil); err != nil {
-			return err
-		}
-		if plan.HoldTurn {
-			end := p.giveUpAt()
-			if !testwait.Holds(time.Until(end), idleRigPoll, func() bool {
-				plan, err = p.plan()
-				return err != nil || !plan.HoldTurn
-			}) {
-				return fmt.Errorf("the rig still held the turn of %s/%s on delivery %s at %s", p.pod, p.role, prompt.DeliveryID, end.Format(time.RFC3339Nano))
-			}
-			if err != nil {
-				return err
-			}
-		}
-		p.turnDeliveryMu.Lock()
-		p.turnDelivery = ""
-		p.turnDeliveryMu.Unlock()
-		for _, frame := range []shimwire.Frame{shimwire.AgentEnd{}, shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true}} {
-			if err := p.write(frame); err != nil {
-				return err
-			}
-		}
-		if err := p.post(p.rig+"/agent/record", map[string]any{
-			"pod": p.pod, "role": p.role, "kind": "turn_end", "delivery": prompt.DeliveryID,
-		}, nil); err != nil {
-			return err
-		}
-		p.reportMu.Lock()
-		p.turnReportsDue = 2
-		p.reportMu.Unlock()
-	}
-	return p.reportActivity()
 }
 
 func (p *idleRigRoleProcess) next() (shimwire.Frame, error) {

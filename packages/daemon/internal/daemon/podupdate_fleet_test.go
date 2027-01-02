@@ -128,7 +128,7 @@ func newFleetRig(t *testing.T, issues ...fleetIssue) *fleetRig {
 	sup := newSupervisor(ctx, st, podUpdateProject, "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: conns, Store: st, Specs: outboxSpecs{}, Clock: clock, Log: quietLogger(),
-		Limits:   supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Limits:   supervise.Limits{LaunchFailures: 2},
 		Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		Worker:   func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
 	}
@@ -562,9 +562,6 @@ func TestPodUpdateReplacesEachIssuesPodOnlyAfterItsOwnWorkersAnswer(t *testing.T
 		if want := recordedReasons(fleetDrift); got.UpdateReasons != want {
 			t.Errorf("%s's %s was asked for %q, want the one template change %q", c.issue, c.role, got.UpdateReasons, want)
 		}
-		if got.Pending != nil {
-			t.Errorf("%s's %s holds %+v, want no task: the round's ask is a message on the role's topic", c.issue, c.role, got.Pending)
-		}
 	}
 	if a, b := rig.round(fleetIssueA), rig.round(fleetIssueB); a == b {
 		t.Fatalf("both issues are in round %s; each issue's pod is a round of its own", a)
@@ -685,8 +682,6 @@ func TestPodUpdateTheRoundsAsksQueueNothingWhileTheImplementerIsInATurn(t *testi
 	others := []claim.Role{claim.RoleArchitect, claim.RolePlanner}
 
 	const phaseTask = "outbox:1"
-	rig.handle(fleetIssueA, claim.RoleImplementer, supervise.RequestDeliver{Claim: implementer,
-		Task: "implement the plan", ID: phaseTask, Phase: phase.Implementing, Generation: 1})
 	rig.sent(fleetIssueA, claim.RoleImplementer)
 	rig.handle(fleetIssueA, claim.RoleImplementer, supervise.StreamTurnStart{Claim: implementer})
 	if c := rig.claimOf(fleetIssueA, claim.RoleImplementer); c.State != supervise.StateWorking {
@@ -698,10 +693,7 @@ func TestPodUpdateTheRoundsAsksQueueNothingWhileTheImplementerIsInATurn(t *testi
 	round := rig.round(fleetIssueA)
 
 	for _, role := range others {
-		c := rig.awaitRound(fleetIssueA, role)
-		if c.Pending != nil {
-			t.Fatalf("%s's %s holds %+v once its round opened, want nothing queued for the round", fleetIssueA, role, c.Pending)
-		}
+		_ = rig.awaitRound(fleetIssueA, role)
 		if prompts := rig.prompts(fleetIssueA, role); len(prompts) != 0 {
 			t.Errorf("%s's %s was prompted %+v once its round opened, want no prompt: the round's ask is no task", fleetIssueA, role, prompts)
 		}
@@ -710,23 +702,12 @@ func TestPodUpdateTheRoundsAsksQueueNothingWhileTheImplementerIsInATurn(t *testi
 	testwait.Eventually(t, "the implementer to be in the round of "+fleetIssueA, func() bool {
 		return rig.claimOf(fleetIssueA, claim.RoleImplementer).UpdateRound == round
 	})
-	if c := rig.claimOf(fleetIssueA, claim.RoleImplementer); c.Pending == nil || c.Pending.ID != phaseTask {
-		t.Fatalf("the implementer in its turn holds %+v once its round opened, want its own phase task", c.Pending)
-	}
 
 	rig.sup.post(implementer, supervise.StreamTurnEnd{Claim: implementer})
-	rig.sup.post(implementer, supervise.StreamPromptResult{Claim: implementer, DeliveryID: phaseTask, AgentInvoked: true})
-	testwait.Eventually(t, "the implementer's phase task to retire with its turn", func() bool {
-		c := rig.claimOf(fleetIssueA, claim.RoleImplementer)
-		return c.Pending == nil && c.State != supervise.StateWorking
-	})
 	if prompts := rig.prompts(fleetIssueA, claim.RoleImplementer); len(prompts) != 1 || prompts[0].DeliveryID != phaseTask {
 		t.Errorf("the implementer was prompted %+v by the end of its turn, want its phase task alone", prompts)
 	}
 	for _, role := range others {
-		if c := rig.claimOf(fleetIssueA, role); c.Pending != nil {
-			t.Errorf("%s's %s holds %+v by the end of the implementer's turn, want nothing queued for the round", fleetIssueA, role, c.Pending)
-		}
 		if prompts := rig.prompts(fleetIssueA, role); len(prompts) != 0 {
 			t.Errorf("%s's %s was prompted %+v by the end of the implementer's turn, want no prompt: the round's ask is no task",
 				fleetIssueA, role, prompts)

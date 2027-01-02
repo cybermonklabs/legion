@@ -118,19 +118,11 @@ func TestTheControllerOrphanSweepLive(t *testing.T) {
 		sandboxes: dyn.Resource(controllerSweepLiveSandboxes).Namespace(k.Namespace),
 		pvcs:      clients.CoreV1().PersistentVolumeClaims(k.Namespace), pods: clients.CoreV1().Pods(k.Namespace),
 	}
-	resolve := func(presented string) (claim.Token, uint64, bool, bool, error) {
-		if presented != r.bootToken {
-			return "", 0, false, false, nil
-		}
-		return token, 1, false, true, nil
-	}
 	listener, err := stream.Listen(ctx, "tcp://"+cfg.Bind+":0", stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log})
 	if err != nil {
 		t.Fatalf("the worker stream: %v", err)
 	}
 	go func() {
-		for range listener.Events() {
-		}
 	}()
 	if r.rt, err = controllerSweepKindRuntime(ctx, cfg, listener, st, serveLiveLeakCheck(t), log, nil); err != nil {
 		t.Fatalf("the Sandbox runtime: %v", err)

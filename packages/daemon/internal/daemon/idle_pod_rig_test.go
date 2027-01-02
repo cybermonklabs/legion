@@ -129,20 +129,15 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 		t.Fatalf("mint a locator: %v", err)
 	}
 	rt.sandboxName = sandbox.SandboxName(token)
-	pending := supervise.Delivery{ID: "outbox:7", Task: "implement it", Phase: phase.Implementing,
-		Generation: issue.Generation, QueuedAt: time.Now().UTC().Add(-time.Hour)}
 	stored := supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 		Role: claim.RoleImplementer, Generation: issue.Generation, ServingGeneration: issue.Generation,
 		State: supervise.StateIdle, Locator: &locator, Session: "ses-implementer",
-		SessionFile: "/tmp/implementer.jsonl", Pending: &pending}
+		SessionFile: "/tmp/implementer.jsonl"}
 	waits := issue.Phase == phase.AwaitingChildren
 	if waits {
-		stored.Pending = nil
 		if _, err := st.PutClaim(ctx, stored); err != nil {
 			t.Fatalf("seed the idle implementer: %v", err)
 		}
-	} else if _, err := st.PutClaimAndDelivery(ctx, stored, pending); err != nil {
-		t.Fatalf("seed the idle implementer: %v", err)
 	}
 	if _, err := sup.restore(ctx, []supervise.Claim{stored}); err != nil {
 		t.Fatalf("restore the idle implementer: %v", err)
@@ -151,7 +146,7 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 	if !ok {
 		t.Fatalf("no machine for %s", token)
 	}
-	if got := machine.Claim(); got.State != supervise.StateIdle || (got.Pending == nil) != waits {
+	if got := machine.Claim(); got.State != supervise.StateIdle {
 		t.Fatalf("the restored claim = %+v, want it idle, holding its phase's task where its phase runs", got)
 	}
 	if _, err := pool.Exec(ctx, `update claims set updated_at = now() - interval '30 minutes',

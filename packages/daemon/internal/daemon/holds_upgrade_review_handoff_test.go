@@ -194,8 +194,7 @@ func heldReviewHandoffRelease(t *testing.T, state string) {
 	phases = "retained_phases"
 	assertHandoff()
 	after, ok, err := st.ClaimOfProject(ctx, "legion", token)
-	if err != nil || !ok || after.State != supervise.StateFailed || after.GivenEntry != entry ||
-		after.ServedEntry != entry || after.Pending != nil || after.Session != session {
+	if err != nil || !ok || after.State != supervise.StateFailed || after.GivenEntry != entry || after.ServedEntry != entry || after.Session != session {
 		t.Fatalf("after migration, reviewer claim = %+v (found %t, error %v); want failed with session %s and entry 7 given and served, no pending delivery",
 			after, ok, err, session)
 	}

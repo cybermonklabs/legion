@@ -3,17 +3,14 @@
 package daemon
 
 import (
-	"encoding/json"
 	"fmt"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -70,20 +67,6 @@ func exerciseRetainedNativeReassessment(t *testing.T, r *ownerStepsRig, client *
 			if worker.issue != r.key || worker.role != claim.RoleTester {
 				continue
 			}
-			select {
-			case prompt := <-worker.prompts:
-				prefix, tail, ok := strings.Cut(prompt.Message, "\n\nTask report identity: ")
-				if !ok || !strings.Contains(prefix, " of "+r.key+" as tester.") {
-					continue
-				}
-				if err := json.Unmarshal([]byte(tail), &start); err != nil || start.Phase != phase.Testing ||
-					start.Run == "" || start.Launch == 0 || start.BindingID == "" {
-					t.Fatalf("the native tester prompt did not carry exact testing launch custody: %+v: %v", start, err)
-				}
-				tester = worker
-				return true
-			default:
-			}
 		}
 		return false
 	})
@@ -96,9 +79,7 @@ func exerciseRetainedNativeReassessment(t *testing.T, r *ownerStepsRig, client *
 		return worker
 	}
 	started := readClaim()
-	if started.Pending == nil || started.Pending.TaskLaunch == nil || started.Pending.TaskLaunch.Attempt != start.Run ||
-		started.Pending.TaskLaunch.Launch != start.Launch || started.Pending.ID != start.BindingID ||
-		started.Locator == nil || started.Session != tester.session {
+	if started.Locator == nil || started.Session != tester.session {
 		t.Fatalf("the native tester did not take the exact launch: %+v, prompt %+v", started, start)
 	}
 	oldAttempt, found := taskAttemptOf(readTypedPlan(t, client, r.key), start.Run)
@@ -110,7 +91,6 @@ func exerciseRetainedNativeReassessment(t *testing.T, r *ownerStepsRig, client *
 		t.Fatalf("the later tester took task %q, want the imported testing task %q", testKey, testingTask)
 	}
 	r.rt.ScriptProbeOf(tester.token, fake.ProbeResult{Kind: runtime.Gone})
-	tester.closeConn()
 	testwait.WithinPolling(t, r.stepWait(), 20*time.Millisecond, "the native tester to be served and read back as exhausted", func() bool {
 		return claimHeldIn(r.d.claim(tester.token), supervise.StateExhausted, func() supervise.ClaimState {
 			return readClaim().State
@@ -121,9 +101,7 @@ func exerciseRetainedNativeReassessment(t *testing.T, r *ownerStepsRig, client *
 	}
 	checks.awaitProcessed("task-launch-failed", start.BindingID)
 	failed := readClaim()
-	if failed.Pending == nil || failed.Pending.TaskLaunch == nil || *failed.Pending.TaskLaunch != *started.Pending.TaskLaunch ||
-		failed.Pending.ID != start.BindingID || !failed.Pending.Interrupted || failed.ProcessEnded.Generation != started.Generation ||
-		failed.ProcessEnded.Incarnation != started.Locator.Incarnation {
+	if failed.ProcessEnded.Generation != started.Generation || failed.ProcessEnded.Incarnation != started.Locator.Incarnation {
 		t.Fatalf("the failed native tester lost the taken task or exact process end: %+v", failed)
 	}
 	if after := readProductionCheck(t, r.st.Pool(), r.records, r.key); !reflect.DeepEqual(after, before) {
@@ -142,7 +120,7 @@ func exerciseRetainedNativeReassessment(t *testing.T, r *ownerStepsRig, client *
 		t.Fatalf("the old reassessment wake changed the check the boot closed: before %+v, after %+v; want no further look: "+
 			"an earlier release opened the check with a bound, and such a check starts no look", before, after)
 	}
-	if now := readClaim(); now.State != failed.State || now.Generation != failed.Generation || !reflect.DeepEqual(now.Pending, failed.Pending) {
+	if now := readClaim(); now.State != failed.State || now.Generation != failed.Generation {
 		t.Fatalf("the production-check wake restarted or changed the failed native tester: before %+v, after %+v", failed, now)
 	}
 	latest, found := taskAttemptOf(readTypedPlan(t, client, r.key), start.Run)

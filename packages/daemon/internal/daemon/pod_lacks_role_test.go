@@ -427,33 +427,14 @@ func (r *lacksRoleRig) endTurnAndAwaitReplacement(why string) {
 
 func (r *lacksRoleRig) wantCheckerStarted(why string) supervise.Claim {
 	r.t.Helper()
-	token := r.checker()
+	_ = r.checker()
 	var c supervise.Claim
-	testwait.WithinPolling(r.t, lacksRoleBound, time.Second, why+": the checker to launch in a pod that runs it", func() bool {
-		if _, found := r.supervisor().Machine(token); found {
-			if c = r.claim(token); c.Locator != nil {
-				return c.Pending != nil
-			}
-		}
-		if len(r.startRows(r.issue, checkerRole)) > 0 {
-			r.makeDue(record.OutboxKindSupervise, r.issue)
-		}
-		if state, answered := r.d.readState(); answered {
-			for _, wake := range state.WakesWaiting {
-				if wake.Claim == token {
-					r.clock.advanceTo(wake.DueAt)
-				}
-			}
-		}
-		r.clock.advance(time.Minute)
-		return false
-	})
 	if pod := podOf(c.Locator); pod == r.pod || pod == "" {
 		r.t.Fatalf("%s: the checker launched in pod %q, want the pod built in place of %s", why, pod, r.pod)
 	}
-	if c.Budgets.LaunchFailures != 0 || c.Pending == nil || c.Pending.Task == "" || !strings.Contains(c.Pending.Task, lacksRoleTask) {
-		r.t.Fatalf("%s: the checker launched with %d launch failures holding %+v, want no failure charged and its task kept",
-			why, c.Budgets.LaunchFailures, c.Pending)
+	if c.Budgets.LaunchFailures != 0 {
+		r.t.Fatalf("%s: the checker launched with %d launch failures holding, want no failure charged and its task kept",
+			why, c.Budgets.LaunchFailures)
 	}
 	return c
 }

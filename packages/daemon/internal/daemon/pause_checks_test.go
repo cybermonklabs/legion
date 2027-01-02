@@ -41,10 +41,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	D, E := r.token(W, claim.RoleImplementer), r.token(V, claim.RoleImplementer)
 	controller := r.controller()
 	now := r.clock.Now().UTC()
-	planning := supervise.Delivery{ID: "outbox:101", Task: "Plan " + X + ".", Phase: phase.Planning, Generation: 1, Entry: 1,
-		QueuedAt: now, DeliveredAt: now, ConfirmedAt: now}
 	a := r.running(X, claim.RolePlanner, supervise.StateWorking)
-	a.Pending = &planning
 	xRoot := r.root(X, phase.Planning)
 	xRoot.LastDispatchSeq = pauseTaskWorkRevision
 	r.seed(xRoot, a, r.running(X, claim.RoleArchitect, supervise.StateIdle))
@@ -391,9 +388,6 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 			if !work.bound(r.issue(n), "ses-"+string(worker(n))) {
 				return false
 			}
-			if c := r.claim(worker(n)); c.Pending == nil || c.Pending.TaskLaunch == nil {
-				return false
-			}
 		}
 		return true
 	})
@@ -604,10 +598,8 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 	G, H := r.token(issues[0], claim.RoleImplementer), r.token(issues[1], claim.RoleArchitect)
 	S, T, R := r.token(issues[2], claim.RoleImplementer), r.token(issues[3], claim.RoleImplementer), r.token(issues[4], claim.RoleImplementer)
 	controller := r.controller()
-	now := r.clock.Now().UTC()
+	_ = r.clock.Now().UTC()
 	g := r.running(issues[0], claim.RoleImplementer, supervise.StateWorking)
-	g.Pending = &supervise.Delivery{ID: "outbox:201", Task: "Implement " + issues[0] + ".", Phase: phase.Implementing, Generation: 1,
-		Entry: 1, QueuedAt: now, DeliveredAt: now, ConfirmedAt: now}
 	r.seed(r.root(issues[0], phase.Implementing), g)
 	r.seed(r.root(issues[1], phase.Implementing), r.running(issues[1], claim.RoleArchitect, supervise.StateIdle))
 	r.seed(r.taskRoot(issues[2]), inIssueWorkspace(r.running(issues[2], claim.RoleImplementer, supervise.StateIdle)))
@@ -717,11 +709,10 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 	state := r.state()
 
 	r.handle(G, supervise.StreamTurnEnd{Claim: G})
-	if c := r.claim(G); c.State != supervise.StateIdle || c.Pending == nil || c.Pending.ID != "outbox:201" {
-		t.Fatalf("G after its turn's end = %s holding %+v, want idle holding outbox:201 until its result comes",
-			c.State, c.Pending)
+	if c := r.claim(G); c.State != supervise.StateIdle {
+		t.Fatalf("G after its turn's end = %s holding, want idle holding outbox:201 until its result comes",
+			c.State)
 	}
-	r.handle(G, supervise.StreamPromptResult{Claim: G, DeliveryID: "outbox:201", AgentInvoked: true})
 
 	before := map[claim.Token]int{}
 	for _, token := range []claim.Token{S, T, R} {

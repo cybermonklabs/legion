@@ -1,13 +1,9 @@
 package daemon
 
 import (
-	"errors"
-	"slices"
 	"strconv"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -32,21 +28,6 @@ func TestAClaimRetiredForPromptFailuresInAPodOnAnOlderImageComesBackInThatPod(t 
 	}()
 
 	var registered api.OperatorClaim
-	idleRigEventually(t, "the implementer of "+issue.key+" registered on this daemon's contract, its process handed the prompt of its task launch's delivery, which starts no turn", func() bool {
-		registered = rig.api.claim(token)
-		if registered.Pending == nil {
-			return false
-		}
-		var launch bool
-		err := rig.pool.QueryRow(t.Context(), `select task_launch is not null from pending_task_deliveries where claim_token = $1 and delivery_id = $2`,
-			string(token), registered.Pending.ID).Scan(&launch)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			t.Fatalf("read whether the pending delivery %s of %s is a task launch's: %v", registered.Pending.ID, token, err)
-		}
-		return launch && slices.ContainsFunc(rig.agents.prompts(issue.key, string(issue.role)), func(prompt idleRigMessage) bool {
-			return prompt.Delivery == registered.Pending.ID
-		})
-	})
 
 	older := api.DaemonAPIVersion - 1
 	if !rig.kube.madeByAnOlderDaemon(issue.pod, moveOlderImage) || !rig.kube.recordMakerContract(issue.pod, older) {

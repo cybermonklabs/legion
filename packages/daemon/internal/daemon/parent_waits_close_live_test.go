@@ -90,12 +90,6 @@ func (r *parentWaitsCloseLive) parentWork() parentWaitsWork {
 		r.t.Fatalf("read the parent's persisted implementer: found %t, %v", found, err)
 	}
 	work.given, work.claimState = worker.GivenEntry, worker.State
-	if worker.Pending != nil {
-		work.deliveryID, work.task, work.deliveryEntry = worker.Pending.ID, worker.Pending.Task, worker.Pending.Entry
-		if !worker.Pending.ConfirmedAt.IsZero() {
-			work.confirmed = worker.Pending.ConfirmedAt.UnixMicro()
-		}
-	}
 	return work
 }
 

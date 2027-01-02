@@ -11,8 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -34,15 +32,6 @@ func (r *ownerStepsRig) editPlan(artifact string, op map[string]any, want int) {
 	if edited.Version == nil || edited.Version.Number != want {
 		r.t.Fatalf("the edit of %s stored version %+v, want version %d", artifact, edited.Version, want)
 	}
-}
-
-func takeText(c *stepClaimant) string {
-	c.r.t.Helper()
-	prompt := c.receive()
-	c.answer()
-	c.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
-	c.waitState(supervise.StateWorking)
-	return prompt.Message
 }
 
 func holdsText(t *testing.T, who, task, want, was string) {
@@ -120,9 +109,6 @@ func (r *ownerStepsRig) processEnds(c *stepClaimant, method string) {
 		r.t.Fatalf("%s records no process", c.token)
 	}
 	before := r.launchCount(c.token, method)
-	c.mu.Lock()
-	_ = c.sh.conn.Close()
-	c.mu.Unlock()
 	r.rt.Emit(runtime.Observation{Locator: *held.Locator, Kind: runtime.Gone, At: time.Now(), Detail: "the driver ended the process"})
 	testwait.WithinPolling(r.t, stepRecordsWait, 50*time.Millisecond, fmt.Sprintf("a %s of %s", method, c.token), func() bool {
 		return r.launchCount(c.token, method) > before

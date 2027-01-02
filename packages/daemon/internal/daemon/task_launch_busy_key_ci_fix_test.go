@@ -61,8 +61,6 @@ func TestABusyAgentHearsOfItsCIFailureAtOnceAndTakesTheFixAfterItsOtherTask(t *t
 	}
 	turn("the build's turn start", supervise.StreamTurnStart{Claim: worker})
 	c.passed("build", build.Session)
-	turn("the build's turn end", supervise.StreamTurnEnd{Claim: worker},
-		supervise.StreamPromptResult{Claim: worker, DeliveryID: build.BindingID, AgentInvoked: true, Status: "completed"})
 
 	c.launch("docs")
 	testwait.Returns(t, "the docs' delivery to settle", m.Wait)
@@ -118,16 +116,11 @@ func TestABusyAgentHearsOfItsCIFailureAtOnceAndTakesTheFixAfterItsOtherTask(t *t
 		if spawns, prompts := len(c.r.rt.CallsOf("Spawn")), len(conn.Prompts()); spawns != 1 || prompts != 2 {
 			t.Fatalf("%s the key ran %d processes and holds %d prompts, want the one process with the build's and the docs' prompts alone", when, spawns, prompts)
 		}
-		if p := m.View().Claim.Pending; p == nil || p.TaskLaunch == nil || *p.TaskLaunch != docs.TaskLaunch {
-			t.Fatalf("%s the key's worker holds %+v, want the docs' delivery", when, p)
-		}
 	}
 	held("while the docs' turn runs before its report,")
 	c.passed("docs", docs.Session)
 	held("while the docs' turn runs after its report,")
 
-	turn("the docs' turn end", supervise.StreamTurnEnd{Claim: worker},
-		supervise.StreamPromptResult{Claim: worker, DeliveryID: docs.BindingID, AgentInvoked: true, Status: "completed"})
 	c.launch("build")
 	testwait.Returns(t, "the fix's delivery to settle", m.Wait)
 	launched, found := c.find("build")

@@ -72,9 +72,6 @@ func TestAnEarlierStartStillStartsTheClaimTheProjectReleaseStopped(t *testing.T)
 				if held.State != supervise.StateLaunching {
 					t.Fatalf("the tester is %s, want its queued replacement start to launch it", held.State)
 				}
-				if held.Pending != nil {
-					t.Fatalf("the started tester holds the task %q, want the replacement start to carry no task", held.Pending.Task)
-				}
 			})
 		}
 	}

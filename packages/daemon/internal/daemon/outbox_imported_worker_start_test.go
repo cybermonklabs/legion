@@ -160,7 +160,7 @@ func TestImportedWorkerStartWaitsForTheCurrentTaskRead(t *testing.T) {
 		t.Fatal("the unmapped tester lost its supported start")
 	}
 	testwait.Returns(t, "the supported tester to finish starting", machine.Wait)
-	if got := machine.Claim(); len(r.rt.CallsOf("Spawn")) != 1 || got.Pending == nil || got.Pending.PlanTask != "b" || got.Pending.Entry != 3 || reads != 1 {
+	if got := machine.Claim(); len(r.rt.CallsOf("Spawn")) != 1 || reads != 1 {
 		t.Fatalf("the supported start produced claim %+v, runtime %v, Dispatch reads %d", got, r.rt.Methods(), reads)
 	}
 

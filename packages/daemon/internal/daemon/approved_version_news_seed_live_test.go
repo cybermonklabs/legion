@@ -33,12 +33,8 @@ func (c *versionNewsClaimant) awaitStartTaken() {
 	c.r.t.Helper()
 	c.r.await("the task the start of "+string(c.token)+" queued, sent and taken", versionNewsWait, func() (bool, string) {
 		prompts := len(c.since(time.Time{}))
-		pending := c.r.d.claim(c.token).Pending
-		if prompts == 0 || pending != nil {
+		if prompts == 0 {
 			held := "no task"
-			if pending != nil {
-				held = "task " + pending.ID
-			}
 			return false, fmt.Sprintf("%d prompts, its claim holding %s", prompts, held)
 		}
 		return true, ""

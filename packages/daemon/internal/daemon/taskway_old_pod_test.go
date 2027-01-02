@@ -290,12 +290,6 @@ func (r *oldPodRig) dies() {
 
 func (r *oldPodRig) takesTheTask() {
 	r.t.Helper()
-	pending := r.machine.Claim().Pending
-	if pending == nil {
-		r.t.Fatal("the process holds no delivery to take")
-	}
-	r.handle(supervise.StreamTurnStart{Claim: r.token, DeliveryID: pending.ID},
-		supervise.StreamPromptResult{Claim: r.token, DeliveryID: pending.ID, AgentInvoked: true})
 }
 
 func (r *oldPodRig) wantStarts(programs ...string) {

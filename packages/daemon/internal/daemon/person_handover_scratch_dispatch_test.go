@@ -366,9 +366,9 @@ func (r *personHandoverRig) heldStartTask(key string) storedTask {
 	case row == 0:
 		t.Errorf("no architect start of generation %d of %s had reached the hand-over when its claim was read, and the claim holds delivery %q of generation %d",
 			generation, key, task.ID, task.Generation)
-	case task.ID != fmt.Sprintf("%s%d", outboxDeliveryPrefix, row):
-		t.Errorf("the claim of the architect of %s holds delivery %q of generation %d, want %s%d, the start row the hand-over held",
-			key, task.ID, task.Generation, outboxDeliveryPrefix, row)
+	case task.ID != fmt.Sprintf("%d", row):
+		t.Errorf("the claim of the architect of %s holds delivery %q of generation %d, want %d, the start row the hand-over held",
+			key, task.ID, task.Generation, row)
 	}
 	return task
 }

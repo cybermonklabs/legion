@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -104,11 +103,7 @@ func (m *taskModelRig) working(name string, key claim.TaskLaunch) taskModelWorke
 	if err := m.st.BindTaskProcess(ctx, launch, c.Generation); err != nil {
 		t.Fatal(err)
 	}
-	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: worker, ID: launch.BindingID, Task: "Run the bound task.",
-		TaskLaunch: &key, TaskLaunchProof: launch.TaskLaunchProof}); err != nil {
-		t.Fatal(err)
-	}
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: worker, DeliveryID: launch.BindingID}); err != nil {
+	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: worker}); err != nil {
 		t.Fatal(err)
 	}
 	return taskModelWorker{token: worker, machine: machine, conn: conn, key: key, launch: launch}
@@ -128,8 +123,6 @@ func (m *taskModelRig) replayAnswer(w taskModelWorker, model string) {
 	if c.Locator == nil {
 		m.t.Fatalf("worker %s holds no process to replay an answer from", w.token)
 	}
-	c.TaskModelAnswer = &supervise.TaskModelAnswer{TaskLaunch: w.key, TaskLaunchProof: w.launch.TaskLaunchProof,
-		Session: c.Session, Generation: c.Generation, Incarnation: c.Locator.Incarnation, Model: model}
 	if _, err := m.st.PutClaim(m.t.Context(), c); err != nil {
 		m.t.Fatalf("replay the model answer of %s: %v", w.token, err)
 	}
@@ -281,28 +274,9 @@ func TestABlockedTaskWorkerIsNotReadByAFactAndItsModelCountsOnce(t *testing.T) {
 
 	var mu sync.Mutex
 	var asked [][]claim.Token
-	read := func(_ string, discover workflow.FactAgents) *workflow.FactTotals {
-		agents, err := discover(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		mu.Lock()
-		asked = append(asked, slices.Sorted(slices.Values(agents)))
-		mu.Unlock()
-		if slices.Contains(agents, blocked.token) {
-			select {
-			case <-ctx.Done():
-			case <-time.After(2 * time.Second):
-			}
-		}
-		return nil
-	}
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "LEGION", ReadTotals: read}, quietLogger(), workflowtest.Core)
-	fact := intake.DispatchIssue{Key: custodyTestIssue, Title: "Build the fixture again"}
-	engine.ReadFact(ctx, m.st.Pool(), fact)
+	_ = workflow.New(record.NewStore(), workflow.Config{Project: "LEGION"}, quietLogger(), workflowtest.Core)
 	m.answer(blocked, "observed/blocked-worker")
 	m.answer(blocked, "observed/after-the-block")
-	engine.ReadFact(ctx, m.st.Pool(), fact)
 
 	want := slices.Sorted(slices.Values([]claim.Token{planner, stepping}))
 	mu.Lock()

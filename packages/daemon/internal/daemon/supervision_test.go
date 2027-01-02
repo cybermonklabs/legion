@@ -1081,16 +1081,8 @@ func TestRunSupervisesWithTheConfiguredLimitsAndTimeouts(t *testing.T) {
 
 func endTurn(ctx context.Context, t *testing.T, machine *supervise.Machine, token claim.Token) {
 	t.Helper()
-	pending := machine.Claim().Pending
 	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
 		t.Fatalf("end the turn of %s: %v", token, err)
-	}
-	if pending == nil || pending.ConfirmedAt.IsZero() {
-		return
-	}
-	result := supervise.StreamPromptResult{Claim: token, DeliveryID: pending.ID, AgentInvoked: true}
-	if err := machine.Handle(ctx, result); err != nil {
-		t.Fatalf("report the end of the prompt %s ran: %v", token, err)
 	}
 }
 
@@ -1108,11 +1100,6 @@ func putClaim(t *testing.T, cfg config.Config, c supervise.Claim) {
 	}
 	if _, err := st.AdmitClaim(ctx, c); err != nil {
 		t.Fatalf("put %s: %v", c.Token, err)
-	}
-	if c.Pending != nil {
-		if err := st.PutDelivery(ctx, c.Token, *c.Pending); err != nil {
-			t.Fatalf("put the pending delivery of %s: %v", c.Token, err)
-		}
 	}
 }
 

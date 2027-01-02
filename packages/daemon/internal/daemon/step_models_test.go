@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-func readBoundsArmed(clock *heldClock) int {
-	live, _ := clock.armed(streamDrainBound)
-	return live
-}
-
 type stepModels struct {
 	result, setModel string
 	answers          *[]stepAnswerRead

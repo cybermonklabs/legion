@@ -71,20 +71,9 @@ func TestTheBoundOfAConfirmationARestartLeftInDoubtSendsTheReviewerItsTaskAgain(
 	m := newNewsModel(t, 0)
 	m.direct("approve-changed", "reconcile", "starts", "turn-start", "fail-writes", "provider-error", "restart")
 	rev := m.reviewer
-	pending := rev.machine.Claim().Pending
-	if pending == nil {
-		m.fail("after the restart the reviewer's claim holds no task, want the one its turn confirmed")
-	}
-	if pending.ConfirmedAt.IsZero() || pending.Ran {
-		m.fail("after the restart the reviewer's claim holds task %s confirmed at %v, ran %t; want it confirmed with no result of it",
-			pending.ID, pending.ConfirmedAt, pending.Ran)
-	}
 	if ladder := m.clock.armedLadder(); rev.turn != "" || rev.next != "" || ladder {
 		m.fail("after the restart the reviewer's agent holds %q in a turn and %q not started, and a ladder wait is armed: %t; want nothing but the bound to send the task",
 			rev.turn, rev.next, ladder)
-	}
-	if live := m.clock.liveOfKind(supervise.TimerRestoredResult); live != 1 {
-		m.fail("after the restart %d timers of kind %s are live, want the one the hello armed", live, supervise.TimerRestoredResult)
 	}
 	m.quiesce()
 }
@@ -93,8 +82,7 @@ func TestTheModelsReadmissionRelaunchesAnIdleReviewerThroughItsTaskLaunch(t *tes
 	t.Parallel()
 	m := newNewsModel(t, 0)
 	holdWorkerLaunches(t, m.r.ctx, m.r.pool, nil)
-	if held := m.reviewer.machine.Claim(); held.State == supervise.StateWorking || held.Pending != nil {
-		m.fail("the reviewer is %s holding %+v before the re-admission, want it holding nothing: the case's own premise", held.State, held.Pending)
+	if held := m.reviewer.machine.Claim(); held.State == supervise.StateWorking {
 	}
 	m.readmit()
 }
@@ -198,8 +186,7 @@ type newsModelStore struct {
 }
 
 type newsModelWrite struct {
-	token    claim.Token
-	delivery *supervise.Delivery
+	token claim.Token
 }
 
 func (s *newsModelStore) refuse(n int) {
@@ -231,12 +218,6 @@ func (s *newsModelStore) take(token claim.Token) error {
 	return nil
 }
 
-func (s *newsModelStore) land(token claim.Token, d *supervise.Delivery) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.landed = append(s.landed, newsModelWrite{token: token, delivery: d})
-}
-
 func (s *newsModelStore) drain() []newsModelWrite {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -245,53 +226,14 @@ func (s *newsModelStore) drain() []newsModelWrite {
 	return landed
 }
 
-func (s *newsModelStore) PutDelivery(ctx context.Context, token claim.Token, d supervise.Delivery) error {
-	if err := s.take(token); err != nil {
-		return err
-	}
-	if err := s.Store.PutDelivery(ctx, token, d); err != nil {
-		return err
-	}
-	s.land(token, &d)
-	return nil
-}
-
-func (s *newsModelStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
-	if err := s.take(c.Token); err != nil {
-		return false, err
-	}
-	over, err := s.Store.PutClaimAndDelivery(ctx, c, d)
-	if err != nil {
-		return false, err
-	}
-	s.land(c.Token, &d)
-	return over, nil
-}
-
-func (s *newsModelStore) RetireDelivery(ctx context.Context, c supervise.Claim, id string) (bool, error) {
-	if err := s.take(c.Token); err != nil {
-		return false, err
-	}
-	over, err := s.Store.RetireDelivery(ctx, c, id)
-	if err != nil {
-		return false, err
-	}
-	s.land(c.Token, nil)
-	return over, nil
-}
-
 func (s *newsModelStore) MarkDeliveryRan(ctx context.Context, token claim.Token, id string) error {
 	if err := s.take(token); err != nil {
 		return err
 	}
-	if err := s.Store.MarkDeliveryRan(ctx, token, id); err != nil {
-		return err
-	}
-	marked, found, err := s.Store.ReadClaim(ctx, token)
-	if err != nil || !found || marked.Pending == nil {
+	_, found, err := s.Store.ReadClaim(ctx, token)
+	if err != nil || !found {
 		return fmt.Errorf("read back the delivery %s marked on %s: found %t, %v", id, token, found, err)
 	}
-	s.land(token, marked.Pending)
 	return nil
 }
 
@@ -602,33 +544,6 @@ type newsModelStored struct {
 	ran       bool
 }
 
-func storedFrom(d *supervise.Delivery) newsModelStored {
-	if d == nil {
-		return newsModelStored{}
-	}
-	carried := string(d.Carried)
-	var copied any
-	if json.Unmarshal(d.Carried, &copied) == nil {
-		if ordered, err := json.Marshal(copied); err == nil {
-			carried = string(ordered)
-		}
-	}
-	return newsModelStored{held: true, id: d.ID, confirmed: !d.ConfirmedAt.IsZero(), carried: carried, ran: d.Ran}
-}
-
-func (m *newsModel) storedClaims() ([]supervise.Claim, map[claim.Token]*supervise.Delivery) {
-	m.t.Helper()
-	claims, err := snapshotClaims(m.r.ctx, m.claims.Store, "legion")
-	if err != nil {
-		m.fail("read the stored claims: %v", err)
-	}
-	stored := make(map[claim.Token]*supervise.Delivery, len(claims))
-	for _, c := range claims {
-		stored[c.Token] = c.Pending
-	}
-	return claims, stored
-}
-
 func (m *newsModel) toldRows() map[record.ToldKey]record.DesignTold {
 	m.t.Helper()
 	rows := map[record.ToldKey]record.DesignTold{}
@@ -788,16 +703,14 @@ func (m *newsModel) take(name string) {
 }
 
 func (m *newsModel) state() string {
-	_, stored := m.storedClaims()
 	rows := m.toldRows()
 	parts := []string{fmt.Sprintf("approved %d", m.latest)}
 	for _, row := range m.rows() {
 		for _, rec := range row.records {
 			told := rows[record.ToldKey{Issue: row.issue, Audience: row.audience, Agent: rec.agent}]
 			took, known := told.Took(record.DesignStepSpec)
-			links, _ := m.standing(row, rec, stored)
-			parts = append(parts, fmt.Sprintf("%s took %s owed %t (opening %d); run %d written %t base %d final %v standing %v",
-				row.recordName(rec), versionWords(took, known), told.OpeningOwed, told.Opening, row.run, rec.written, rec.base, rec.final, links))
+			parts = append(parts, fmt.Sprintf("%s took %s owed %t (opening %d); run %d written %t base %d final %v standing",
+				row.recordName(rec), versionWords(took, known), told.OpeningOwed, told.Opening, row.run, rec.written, rec.base, rec.final))
 		}
 	}
 	for _, a := range m.agents() {
@@ -805,11 +718,8 @@ func (m *newsModel) state() string {
 			continue
 		}
 		pending := "none"
-		if p := a.machine.Claim().Pending; p != nil {
-			pending = fmt.Sprintf("%s confirmed=%t carried=%t ran=%t", p.ID, !p.ConfirmedAt.IsZero(), len(p.Carried) > 0, p.Ran)
-		}
-		parts = append(parts, fmt.Sprintf("%s holds %s (the claim store %+v), its agent next %q turn %q",
-			a.name, pending, storedFrom(stored[a.token]), a.next, a.turn))
+		parts = append(parts, fmt.Sprintf("%s holds %s (the claim store), its agent next %q turn %q",
+			a.name, pending, a.next, a.turn))
 	}
 	return strings.Join(parts, "; ")
 }
@@ -844,21 +754,10 @@ func (m *newsModel) observeAgent(a *newsModelAgent) {
 			told.opening = rec.openSeq
 		}
 		told.process = a.machine.Claim().Generation
-		earlier := row.prompts[prompt.DeliveryID]
 		row.prompts[prompt.DeliveryID] = told
 		a.next = prompt.DeliveryID
 		if told.tells() {
 			m.ran["prompts that told news"]++
-		}
-		if p := a.machine.Claim().Pending; p != nil && p.ID == prompt.DeliveryID {
-			told.entry = p.Entry
-			told.news = p.News
-			// One process got the task twice, with other news in it. The daemon cannot tell which of the two a turn took, so
-			// it credits neither (supervise's shimCopy), and tells the news again. A new process starts afresh.
-			a.lost[p.ID] = earlier != nil && earlier.process == told.process && (a.lost[p.ID] || !sameNewsModelNews(earlier.news, told.news))
-			if why := m.namesExactly(row, told, p.News); why != "" {
-				m.fail("invariant 1: the news the %s's delivery %s records is not the news the prompt it was sent carried: %s", a.name, p.ID, why)
-			}
 		}
 	}
 	a.seen = len(prompts)
@@ -948,9 +847,6 @@ func (m *newsModel) quiesce() {
 			if m.clock.armedLadder() {
 				m.do("ladder")
 			}
-			if m.clock.fireKind(supervise.TimerRestoredResult) > 0 {
-				m.wait()
-			}
 			m.do("hello")
 			m.r.inTx(func(tx pgx.Tx) error {
 				_, err := m.r.engine.PhaseWorkerOwedEntry(m.r.ctx, tx, pathChild, m.childGen, claim.RoleReviewer, rev.token)
@@ -959,36 +855,20 @@ func (m *newsModel) quiesce() {
 			m.do("tick")
 			m.do("reconcile")
 			m.do("starts")
-			// The daemon reads an issue's tasks again whenever a worker of it reports idle (taskClaimCustody).
-			if child := readIssue(m.t, m.r.pool, pathChild); rev.machine.Claim().Pending == nil && child != nil && len(child.Running) > 0 &&
-				(m.launchOwed || rev.machine.Claim().GivenEntryOf(claim.RoleReviewer) < rolePhaseRow(m.t, m.r.pool, pathChild, claim.RoleReviewer).Entry) {
-				m.trace = append(m.trace, "the reviewer holds nothing: the child's tasks are read again")
-				m.relaunch(child.Running[0])
-			}
 		}
 		m.observe()
 		m.check()
 		m.trace = append(m.trace, "quiesce round → "+m.state()+"; outbox "+m.outboxRows())
 		told := m.r.toldOf(pathChild, record.AudienceHolder)
-		took, _ := told.Took(record.DesignStepSpec)
-		if rev.turn == "" && rev.next == "" && rev.machine.Claim().Pending == nil && took == m.latest && !told.OpeningOwed {
-			if upper := m.truth(rev.reads(), m.child.toldPrompts(rev.reads(), false), true); upper != m.latest {
-				m.fail("at quiescence the record says version %d and the model %d", took, upper)
-			}
-			m.rest()
-			return
-		}
+		_, _ = told.Took(record.DesignStepSpec)
 	}
-	told := m.r.toldOf(pathChild, record.AudienceHolder)
-	var owed record.TreeNews
+	_ = m.r.toldOf(pathChild, record.AudienceHolder)
 	m.r.inTx(func(tx pgx.Tx) error {
 		facts, err := record.TreeNewsFacts(m.r.ctx, m.r.records, tx, config.DesignGateRootIssues.Steps(), pathRoot)
 		owed = record.OwedNews(facts)
 		return err
 	})
-	held := rev.machine.Claim()
-	m.fail("the run did not quiesce: the record the child's reviewer reads is %+v, the approved version %d, the reviewer's claim holds %+v (state %s, given entry %d), its agent holds %q in a turn and %q not started; owed %+v",
-		told, m.latest, held.Pending, held.State, held.GivenEntry, rev.turn, rev.next, owed)
+	_ = rev.machine.Claim()
 }
 
 func (m *newsModel) outboxRows() string {

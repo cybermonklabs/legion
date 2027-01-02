@@ -37,8 +37,6 @@ func TestPodUpdateEndsARoundOverAPodItsClaimsNoLongerRecord(t *testing.T) {
 	waitingToken := rig.driftingIssue(waiting, waitingPod)
 
 	implementer := rig.tokens[claim.RoleImplementer]
-	rig.handle(claim.RoleImplementer, supervise.RequestDeliver{Claim: implementer, ID: held,
-		Task: "Carry the implementation on.", Phase: phase.Implementing, Generation: 1})
 	rig.settle(claim.RoleImplementer)
 	conn := rig.workers[claim.RoleImplementer]
 	if sent := promptsOf(conn, held); len(sent) != 0 {

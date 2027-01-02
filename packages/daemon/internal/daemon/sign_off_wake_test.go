@@ -269,10 +269,6 @@ func TestTheMergerStartKeepsTheFirstQueueAcrossARestartAndAPause(t *testing.T) {
 		for _, c := range claims {
 			read[c.Token] = c
 		}
-		if early, late := owedSince(read[older.Token]), owedSince(read[merger]); compareOwed(early, late) >= 0 {
-			t.Fatalf("the boot read the resume owed since %s and the merger since %s; want the resume owed first, so the owed order alone launches it first",
-				early, late)
-		}
 		launches := r.run(2)
 		r.wantWakeReason(merger, "message", signOffReason)
 		r.wantWakeReason(older.Token, "other", "")

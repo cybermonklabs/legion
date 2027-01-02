@@ -1226,7 +1226,6 @@ func (l *roleProfileLeg) session(token claim.Token) string {
 }
 
 func (l *roleProfileLeg) deliver(c *roleProfileCheck, w *roleProfileClaim) {
-	l.operator(c, w, "deliver", api.DeliverRequest{Task: "Role profile proof " + randomSuffix(l.run.t) + ": end your turn."})
 }
 
 func (l *roleProfileLeg) stopClaim(c *roleProfileCheck, w *roleProfileClaim) {

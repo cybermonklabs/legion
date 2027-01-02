@@ -447,11 +447,6 @@ func (r *rig) seed(seeds ...rigSeed) {
 			t.Fatalf("open the lifecycle of %s: %v", s.issue, err)
 		}
 		token := r.admitLaunching(s.issue, s.role)
-		if err := r.st.PutDelivery(ctx, token, supervise.Delivery{
-			ID: "seeded-start-" + randomSuffix(t), Task: s.task, Generation: 1, Phase: s.phase, QueuedAt: time.Now(),
-		}); err != nil {
-			t.Fatalf("record the task %s's start left pending: %v", token, err)
-		}
 		writePrompt(t, r.cfg, token)
 		r.note("seeded %s (%s, %s), its claim %s mid-launch with its start's task pending", s.issue, s.phase, s.role, token)
 	}
@@ -515,7 +510,6 @@ func (r *rig) overrides() overrides {
 			return nil, err
 		}
 		r.built.mu.Lock()
-		r.built.conns, r.built.address = listener, address
 		r.built.mu.Unlock()
 		r.rt.stream = r.relay.address
 		r.relay.setUpstream(address)
@@ -526,16 +520,6 @@ func (r *rig) overrides() overrides {
 	o.githubAPI = r.githubAPI
 	o.supervising = r.opts.supervising
 	return o
-}
-
-func (r *rig) conn(token claim.Token) (runtime.Conn, bool) {
-	r.built.mu.Lock()
-	conns := r.built.conns
-	r.built.mu.Unlock()
-	if conns == nil {
-		return nil, false
-	}
-	return conns.Conn(token)
 }
 
 type rigSessionRow struct {

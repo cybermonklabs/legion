@@ -128,7 +128,6 @@ func testBootRecoversLaunch(t *testing.T, releaseStopped, crashAfterRequeue bool
 		State: supervise.StateLaunching, Generation: 1,
 		BootTokenHash: supervise.HashBootToken("the previous daemon's launch"), ServingGeneration: 1,
 		ProjectReleaseStopped: releaseStopped,
-		Pending:               &supervise.Delivery{ID: deliveryID, Task: "plan the change", Phase: phase.Planning, Generation: 1, QueuedAt: time.Now().UTC()},
 	})
 
 	restore := func(st *store.Store) (*supervision, *fake.Runtime, []claim.Token) {
@@ -190,9 +189,6 @@ func testBootRecoversLaunch(t *testing.T, releaseStopped, crashAfterRequeue bool
 	if !requeued.BootRelaunchOwed || requeued.ProjectReleaseStopped != releaseStopped {
 		t.Fatalf("after the first boot's requeue, relaunch owed = %t and release stop = %t, want true and %t",
 			requeued.BootRelaunchOwed, requeued.ProjectReleaseStopped, releaseStopped)
-	}
-	if requeued.Pending == nil || requeued.Pending.ID != deliveryID {
-		t.Fatalf("the committed requeue left pending delivery %+v, want %s", requeued.Pending, deliveryID)
 	}
 	secondRuntime := fake.NewRuntime()
 	second := startDaemon(t, cfg, fakeRuntime(secondRuntime, &built{}))
@@ -301,7 +297,6 @@ func TestTheOutboxEndSessionCancelsACommittedBootRequeue(t *testing.T) {
 				Token: token, Project: project, Tree: key, Issue: key, Role: claim.RolePlanner,
 				State: supervise.StateLaunching, Generation: 1, ServingGeneration: 1,
 				BootTokenHash: supervise.HashBootToken("the previous daemon's launch"),
-				Pending:       &supervise.Delivery{ID: "boot-requeue-work", Task: "plan the change", Phase: phase.Planning, Generation: 1, QueuedAt: time.Now().UTC()},
 			})
 			first, firstRuntime, unfinished := restore(firstStore)
 			machine, found := first.supervisor.Machine(token)

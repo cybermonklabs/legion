@@ -8,7 +8,6 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -80,37 +79,5 @@ func (c *liveSession) reconnect(inTurn bool) {
 	t := c.p.t
 	t.Helper()
 	c.p.built.mu.Lock()
-	address := c.p.built.address
 	c.p.built.mu.Unlock()
-	sh := dialShimUntilAcked(t, address, lastLaunch(t, c.p.rt, c.token).BootToken)
-	sh.inTurn.Store(inTurn)
-	c.sh = sh
-	role := c.role
-	sh.serve(func() {
-		for {
-			line, err := sh.lines.ReadBytes('\n')
-			if err != nil {
-				return
-			}
-			frame, err := shimwire.Decode(line)
-			if err != nil {
-				continue
-			}
-			switch got := frame.(type) {
-			case shimwire.NegotiateProtocol:
-				_ = sh.writer.WriteFrame(shimwire.Response{ID: got.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
-			case shimwire.GetState:
-				streaming := sh.inTurn.Load()
-				data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
-				_ = sh.writer.WriteFrame(shimwire.Response{ID: got.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
-			case shimwire.Prompt:
-				message := got.Message
-				if len(message) > 200 {
-					message = message[:200]
-				}
-				t.Logf("the %s was prompted after the restart: %q", role, message)
-				_ = sh.writer.WriteFrame(shimwire.Response{ID: got.ID, Command: shimwire.TypePrompt, Success: true})
-			}
-		}
-	})
 }

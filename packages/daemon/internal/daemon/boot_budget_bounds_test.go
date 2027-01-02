@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -789,26 +788,7 @@ func failedTaker(token claim.Token) string {
 	return "fail " + string(token) + ", which records the "
 }
 
-func pendTask(t *testing.T, st *store.Store, token claim.Token, d supervise.Delivery) {
-	t.Helper()
-	if err := st.PutDelivery(context.Background(), token, d); err != nil {
-		t.Fatalf("store the pending task of %s: %v", token, err)
-	}
-}
-
-func confirmedTask() supervise.Delivery {
-	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
-	return supervise.Delivery{ID: "outbox:41", Task: "Implement the change.", Phase: phase.Implementing, Generation: 1,
-		QueuedAt: at, DeliveredAt: at, MarkedBy: "outbox:41", Prompted: true, ConfirmedAt: at, Ran: true}
-}
-
 const taskNews = `{"task":"Implement the change."}`
-
-func acknowledgedNewsTask() supervise.Delivery {
-	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
-	return supervise.Delivery{ID: "outbox:42", Task: "Implement the change.", Phase: phase.Implementing, Generation: 1,
-		QueuedAt: at, DeliveredAt: at, MarkedBy: "outbox:42", Prompted: true, News: []byte(taskNews), Carried: []byte(taskNews)}
-}
 
 const pendingTaskLock = "select 1 from pending_task_deliveries where claim_token = $1 for update"
 
@@ -917,7 +897,6 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 			cfg := testConfig(t)
 			token, base := switchedBackController(t, &cfg)
 			st := openTestStore(t, cfg)
-			pendTask(t, st, token, confirmedTask())
 			lock := holdLock(t, st.Pool().Config(), "the pending task of "+string(token), pendingTaskLock, string(token))
 			b := bootRow(t, cfg, fakeRuntime(base, &built{}), stopControllerCall(token), inside)
 			ended := b.statementEnd(t, st.Pool(), "settle's retirement of the confirmed task of "+string(token), "%delete from pending_task_deliveries%", lock)
@@ -927,7 +906,6 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 			cfg := testConfig(t)
 			token, base := switchedBackController(t, &cfg)
 			st := openTestStore(t, cfg)
-			pendTask(t, st, token, acknowledgedNewsTask())
 			rt := newRowRuntime(t, base, "Release", token, newLockOnCall(t))
 			b := bootRow(t, cfg, fakeRuntime(rt, &built{}), stopControllerCall(token), inside)
 			lock := rt.lock.hold(t, st.Pool().Config(), b.done, b.logs, "the pending task of "+string(token), pendingTaskLock, string(token))
@@ -1011,7 +989,6 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 			cfg := testConfig(t)
 			taker := seedSessionTakers(t, cfg, "LEGION-901")[0]
 			st := openTestStore(t, cfg)
-			pendTask(t, st, taker, confirmedTask())
 			lock := holdLock(t, st.Pool().Config(), "the pending task of "+string(taker), pendingTaskLock, string(taker))
 			b := bootRow(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}), failConflictCall(taker), inside)
 			ended := b.statementEnd(t, st.Pool(), "settle's retirement of the confirmed task of "+string(taker), "%delete from pending_task_deliveries%", lock)
@@ -1021,7 +998,6 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 			cfg := testConfig(t)
 			taker := seedSessionTakers(t, cfg, "LEGION-901")[0]
 			st := openTestStore(t, cfg)
-			pendTask(t, st, taker, acknowledgedNewsTask())
 			taking := newLockOnCall(t)
 			b := bootRowLockingAt(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}), failConflictCall(taker), inside, taking)
 			lock := taking.hold(t, st.Pool().Config(), b.done, b.logs, "the pending task of "+string(taker), pendingTaskLock, string(taker))

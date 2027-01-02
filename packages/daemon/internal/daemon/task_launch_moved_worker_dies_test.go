@@ -118,9 +118,6 @@ func TestAMovedChildsWorkerThatDiesStartsAgainInItsNewTree(t *testing.T) {
 	}
 
 	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
-	if err := m.Handle(ctx, supervise.StreamClosed{Claim: worker}); err != nil {
-		t.Errorf("the death of the worker answered %v", err)
-	}
 	testwait.Returns(t, "the dead worker to settle", m.Wait)
 	c := m.Claim()
 	t.Logf("after its death the claim is %s in tree %s, its process ended %t, %d deaths charged", c.State, c.Tree, !c.ProcessEndedAt().IsZero(), c.Budgets.Deaths)

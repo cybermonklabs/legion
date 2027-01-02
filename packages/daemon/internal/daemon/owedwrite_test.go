@@ -72,22 +72,6 @@ func (s *switchStore) PutClaim(ctx context.Context, c supervise.Claim) (bool, er
 	return s.now().PutClaim(ctx, c)
 }
 
-func (s *switchStore) PutDelivery(ctx context.Context, token claim.Token, d supervise.Delivery) error {
-	return s.now().PutDelivery(ctx, token, d)
-}
-
-func (s *switchStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
-	return s.now().PutClaimAndDelivery(ctx, c, d)
-}
-
-func (s *switchStore) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) (bool, error) {
-	return s.now().RetireDelivery(ctx, c, deliveryID)
-}
-
-func (s *switchStore) MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error {
-	return s.now().MarkDeliveryRan(ctx, token, deliveryID)
-}
-
 func (s *switchStore) PutClaimStep(ctx context.Context, token claim.Token, step supervise.StepRecord) (bool, error) {
 	return s.now().PutClaimStep(ctx, token, step)
 }
@@ -120,10 +104,6 @@ func (s *switchStore) ReadClaim(ctx context.Context, token claim.Token) (supervi
 	return s.now().ReadClaim(ctx, token)
 }
 
-func (s *switchStore) TellAnsweredFailures(ctx context.Context, token claim.Token, d supervise.Delivery, tell func(context.Context) error) (bool, error) {
-	return s.now().TellAnsweredFailures(ctx, token, d, tell)
-}
-
 type detachedWrites struct{ supervise.Store }
 
 func (s detachedWrites) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {
@@ -135,30 +115,12 @@ func (s detachedWrites) PutClaim(ctx context.Context, c supervise.Claim) (bool, 
 	return over, err
 }
 
-func (s detachedWrites) PutDelivery(ctx context.Context, token claim.Token, d supervise.Delivery) error {
-	return withoutTheClaimWriteDeadline(ctx, func(ctx context.Context) error { return s.Store.PutDelivery(ctx, token, d) })
-}
-
-func (s detachedWrites) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
-	var over bool
-	err := withoutTheClaimWriteDeadline(ctx, func(ctx context.Context) (err error) {
-		over, err = s.Store.PutClaimAndDelivery(ctx, c, d)
-		return err
-	})
-	return over, err
-}
-
 func (s detachedWrites) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) (bool, error) {
 	var over bool
 	err := withoutTheClaimWriteDeadline(ctx, func(ctx context.Context) (err error) {
-		over, err = s.Store.RetireDelivery(ctx, c, deliveryID)
 		return err
 	})
 	return over, err
-}
-
-func (s detachedWrites) MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error {
-	return withoutTheClaimWriteDeadline(ctx, func(ctx context.Context) error { return s.Store.MarkDeliveryRan(ctx, token, deliveryID) })
 }
 
 func (s detachedWrites) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, bool, error) {
@@ -194,20 +156,6 @@ func (s *claimWriteFault) PutClaim(ctx context.Context, c supervise.Claim) (bool
 		return false, s.fault(ctx)
 	}
 	return s.Store.PutClaim(ctx, c)
-}
-
-func (s *claimWriteFault) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
-	if c.Token == s.token {
-		return false, s.fault(ctx)
-	}
-	return s.Store.PutClaimAndDelivery(ctx, c, d)
-}
-
-func (s *claimWriteFault) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) (bool, error) {
-	if c.Token == s.token {
-		return false, s.fault(ctx)
-	}
-	return s.Store.RetireDelivery(ctx, c, deliveryID)
 }
 
 func refusing(behind supervise.Store, token claim.Token, err error) *claimWriteFault {
@@ -263,20 +211,6 @@ func (s slowClaimWrite) PutClaim(ctx context.Context, c supervise.Claim) (bool, 
 		return false, err
 	}
 	return s.Store.PutClaim(ctx, c)
-}
-
-func (s slowClaimWrite) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
-	if err := s.wait(ctx, c.Token); err != nil {
-		return false, err
-	}
-	return s.Store.PutClaimAndDelivery(ctx, c, d)
-}
-
-func (s slowClaimWrite) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) (bool, error) {
-	if err := s.wait(ctx, c.Token); err != nil {
-		return false, err
-	}
-	return s.Store.RetireDelivery(ctx, c, deliveryID)
 }
 
 type owedWriteRig struct {
@@ -337,7 +271,7 @@ func (r *owedWriteRig) boot() {
 	sup.deps = supervise.Deps{
 		Runtime: fake.NewRuntime(), Conns: fake.NewConns(), Store: switcher, Specs: outboxSpecs{},
 		Clock: stillClock{}, Log: slog.New(slog.NewJSONHandler(logs, nil)),
-		Limits: supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Limits: supervise.Limits{LaunchFailures: 2},
 		Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second,
 			Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond, ClaimWrite: r.write},
 		BoundWrite: pg.BoundAfterAcquire,
@@ -382,11 +316,6 @@ func (r *owedWriteRig) handle(role claim.Role, ev supervise.Event) error {
 func (r *owedWriteRig) turnStart(role claim.Role) supervise.Event {
 	r.t.Helper()
 	return supervise.StreamTurnStart{Claim: r.token(role)}
-}
-
-func (r *owedWriteRig) nudge(role claim.Role) supervise.Event {
-	r.t.Helper()
-	return supervise.StreamPromptResult{Claim: r.token(role), DeliveryID: "no delivery of this claim", AgentInvoked: true}
 }
 
 func (r *owedWriteRig) held(role claim.Role) supervise.ClaimState {
@@ -444,12 +373,8 @@ func TestTheRepairDeadlineEndsADecisionsWaitOnADatabaseThatHasStoppedAnswering(t
 	rig.block(claim.RoleArchitect)
 	rig.logs.Reset()
 	began := time.Now()
-	err := rig.handle(claim.RoleArchitect, rig.nudge(claim.RoleArchitect))
 	elapsed := time.Since(began)
 
-	if err != nil {
-		t.Fatalf("the decision under the blocked store = %v, want the dropped event's own nil: a repair that fails must not drop the event behind it", err)
-	}
 	if elapsed < claimWrite {
 		t.Fatalf("the decision returned after %s, sooner than the %s bound: its write was never put to the store", elapsed, claimWrite)
 	}
@@ -465,9 +390,6 @@ func TestTheRepairDeadlineEndsADecisionsWaitOnADatabaseThatHasStoppedAnswering(t
 
 	rig.answers()
 	rig.logs.Reset()
-	if err := rig.handle(claim.RoleArchitect, rig.nudge(claim.RoleArchitect)); err != nil {
-		t.Fatalf("the decision after the database answered again = %v, want none", err)
-	}
 	if got := rig.stored(claim.RoleArchitect); got != supervise.StateWorking {
 		t.Fatalf("the row reads %s after the repair, want the working claim the machine holds", got)
 	}
@@ -487,10 +409,9 @@ func TestNoDecisionWaitsOnTheClaimWhoseWriteTheDatabaseHasNotTaken(t *testing.T)
 	rig.owedTurnStart(claim.RoleArchitect)
 	rig.block(claim.RoleArchitect)
 
-	architect := rig.token(claim.RoleArchitect)
+	_ = rig.token(claim.RoleArchitect)
 	const decisions = 20
 	for range decisions {
-		rig.sup.post(architect, rig.nudge(claim.RoleArchitect))
 	}
 	testwait.Eventually(t, "the architect's machine to be deciding under the outage", func() bool {
 		return rig.machine(claim.RoleArchitect).Deciding() != nil
@@ -624,9 +545,6 @@ func TestTheOwedReportsReachTheDaemonOnceTheRepairLands(t *testing.T) {
 	}
 
 	rig.answers()
-	if err := rig.handle(claim.RoleArchitect, rig.nudge(claim.RoleArchitect)); err != nil {
-		t.Fatalf("the decision after the database answered again = %v, want none", err)
-	}
 	if got := rig.stored(claim.RoleArchitect); got != supervise.StateReady {
 		t.Fatalf("the architect's row reads %s after the repair, want ready", got)
 	}

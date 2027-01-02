@@ -33,9 +33,6 @@ func TestABootedCommandClaimDropsAnOldRelaunchWithoutALivingProcess(t *testing.T
 	if _, err := st.AdmitClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.PutClaimAndDelivery(ctx, c, supervise.Delivery{ID: "relaunch:old-daemon", Task: "old daemon recovery", QueuedAt: time.Now()}); err != nil {
-		t.Fatal(err)
-	}
 	m, release, found, err := r.sup.MachineOf(ctx, worker)
 	if err != nil || !found {
 		t.Fatalf("boot: found=%t err=%v", found, err)
@@ -69,8 +66,8 @@ func TestABootedCommandClaimDropsAnOldRelaunchWithoutALivingProcess(t *testing.T
 		t.Fatal(err)
 	}
 	got := m.Claim()
-	if got.Pending != nil || got.Locator == nil || got.Generation != 2 {
-		t.Fatalf("old recovery blocked next process: generation=%d locator=%+v pending=%+v", got.Generation, got.Locator, got.Pending)
+	if got.Locator == nil || got.Generation != 2 {
+		t.Fatalf("old recovery blocked next process: generation=%d locator=%+v pending=", got.Generation, got.Locator)
 	}
 	if got.EndedWork.Told {
 		t.Fatal("old-way interruption was marked told by the agent runner")

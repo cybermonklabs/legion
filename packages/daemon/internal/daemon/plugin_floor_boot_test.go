@@ -63,4 +63,3 @@ func olderPluginStarts(t *testing.T, r *pauseDaemonRig, issue string, role claim
 	}
 	return starts
 }
-

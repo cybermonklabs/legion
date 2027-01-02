@@ -5,9 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	goruntime "runtime"
-	"strings"
 	"testing"
-	"time"
 
 	"go.uber.org/goleak"
 
@@ -46,14 +44,10 @@ func TestOverClaimsLeaveTheSupervisor(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		pending := supervise.Delivery{ID: fmt.Sprintf("delivery-%d", i), Task: strings.Repeat("x", 4096), QueuedAt: time.Now()}
 		_, release, created, err := sup.Create(ctx, supervise.Claim{Token: token, Project: project, Tree: tree,
-			Issue: issue, Role: claim.RoleTester, State: supervise.StateQueued, Pending: &pending})
+			Issue: issue, Role: claim.RoleTester, State: supervise.StateQueued})
 		if err != nil || !created {
 			t.Fatalf("create %s: created=%t err=%v", token, created, err)
-		}
-		if err := sup.store.PutDelivery(ctx, token, pending); err != nil {
-			t.Fatal(err)
 		}
 		release()
 		return token

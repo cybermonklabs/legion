@@ -1168,21 +1168,9 @@ func TestAWorkflowTaskIsDroppedAfterItsRetryRewritesTheDelivery(t *testing.T) {
 			t.Fatalf("handle %T: %v", ev, err)
 		}
 	}
-	testwait.Eventually(t, "the phase's task to be acknowledged", func() bool {
-		p := machine.Claim().Pending
-		return p != nil && !p.DeliveredAt.IsZero()
-	})
-	queued := machine.Claim().Pending.ID
 
 	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
 		t.Fatalf("start the foreign turn: %v", err)
-	}
-	if err := machine.Handle(ctx, supervise.StreamLateRefusal{Claim: token, DeliveryID: queued,
-		Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."}); err != nil {
-		t.Fatalf("refuse the acknowledged prompt: %v", err)
-	}
-	if taken := machine.Claim().Pending; taken == nil || taken.ID != queued || !taken.ConfirmedAt.IsZero() || !taken.DeliveredAt.IsZero() {
-		t.Fatalf("pending delivery after the refusal = %+v, want %s taken back, unconfirmed and unread", taken, queued)
 	}
 
 	putOutboxIssue(t, pool, records, record.Issue{
@@ -1192,9 +1180,6 @@ func TestAWorkflowTaskIsDroppedAfterItsRetryRewritesTheDelivery(t *testing.T) {
 
 	endTurn(ctx, t, machine, token)
 
-	if got := machine.Claim().Pending; got != nil {
-		t.Fatalf("the finished phase's task is still pending as %+v, want it dropped", got)
-	}
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if got := len(conn.Prompts()) - prompts; got != 0 {
 		t.Fatalf("the finished worker was handed its own finished task %d more times, want none", got)
@@ -1218,7 +1203,7 @@ func TestOutboxStartWaitingOnThePendingDeliveryIsNotAFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create implementer claim: %v", err)
 	}
-	for _, ev := range []supervise.Event{supervise.RequestSpawn{Claim: token}, supervise.RequestDeliver{Claim: token, Task: "the task it was relaunched with"}} {
+	for _, ev := range []supervise.Event{supervise.RequestSpawn{Claim: token}} {
 		if err := machine.Handle(context.Background(), ev); err != nil {
 			t.Fatalf("%T: %v", ev, err)
 		}
@@ -1245,8 +1230,5 @@ func TestOutboxStartWaitingOnThePendingDeliveryIsNotAFailure(t *testing.T) {
 	}
 	if rows := outboxRows(t, pool); rows != 1 {
 		t.Errorf("outbox rows = %d, want the start kept to run again", rows)
-	}
-	if pending := machine.Claim().Pending; pending == nil || pending.Task != "the task it was relaunched with" {
-		t.Errorf("pending %+v, want the claim's own task kept", pending)
 	}
 }

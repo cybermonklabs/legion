@@ -278,18 +278,12 @@ func TestATakenOwnerStepTaskRecordsWhomTheStepReached(t *testing.T) {
 	}
 	put := func(t *testing.T, r *acceptanceRig, confirmed bool, kept []byte) error {
 		t.Helper()
-		c, found, err := r.st.ReadClaim(r.ctx, r.token)
+		_, found, err := r.st.ReadClaim(r.ctx, r.token)
 		if err != nil || !found {
 			t.Fatalf("read the owner's claim: found %t, %v", found, err)
 		}
-		run := supervise.OwnerStepRun{Task: r.task, Kind: "step", Place: 5, Starts: 1}
-		d := supervise.Delivery{ID: "outbox:9", Task: "Accept the widget.", Phase: phase.Accepting, Generation: 1, OwnerStep: &run,
-			QueuedAt: base.Add(-time.Second), Kept: kept}
 		if confirmed {
-			d.ConfirmedAt = base
 		}
-		c.Pending = &d
-		_, err = recordingOwnerTold(r.st, r.records).PutClaimAndDelivery(r.ctx, supervise.StoredClaim(c), d)
 		return err
 	}
 	write := func(t *testing.T, r *acceptanceRig, confirmed bool, kept []byte) {
@@ -372,15 +366,6 @@ func TestALatePauseStopReplayKeepsTheNewerOwnerStepMark(t *testing.T) {
 	}
 	stopped.BootRelaunchCancelled = true
 
-	step := supervise.OwnerStepRun{Task: r.task, Kind: "step", Place: 5, Starts: 1}
-	olderWork := supervise.Delivery{ID: "outbox:9", Task: "Accept the widget.", Phase: phase.Accepting, Generation: 1, OwnerStep: &step,
-		QueuedAt: base.Add(-2 * time.Minute), ConfirmedAt: base.Add(-time.Minute)}
-	newer, newerWork := stopped, olderWork
-	newer.Generation, newer.State = 2, supervise.StateIdle
-	newer.Session, newer.SessionFile = "ses-fresh", "/tmp/ses-fresh.jsonl"
-	newer.BootRelaunchCancelled = false
-	newerWork.ID, newerWork.QueuedAt, newerWork.ConfirmedAt = "outbox:10", base.Add(-time.Second), base
-
 	checkOwnerTold := func(when string) {
 		t.Helper()
 		var launch int64
@@ -394,26 +379,15 @@ func TestALatePauseStopReplayKeepsTheNewerOwnerStepMark(t *testing.T) {
 			t.Fatalf("%s, the open owner step records launch %d and session %q, want launch 2 and session %q", when, launch, session, "ses-fresh")
 		}
 	}
-	ownerStore := recordingOwnerTold(r.st, r.records)
-	if _, err := ownerStore.PutClaimAndDelivery(r.ctx, newer, newerWork); err != nil {
-		t.Fatalf("write the newer owner's confirmed delivery: %v", err)
-	}
 	checkOwnerTold("before replay")
 
-	if err := store.ReplayPauseStopWrite(r.ctx, pauseStopClaimOf(stopped), func(ctx context.Context) error {
-		_, err := ownerStore.PutClaimAndDelivery(ctx, stopped, olderWork)
-		return err
-	}); err != nil {
-		t.Fatalf("replay the late pause stop with its confirmed owner-step delivery: %v", err)
-	}
 	got, found, err := r.st.ReadClaim(r.ctx, r.token)
 	if err != nil || !found {
 		t.Fatalf("after replay, read the owner's claim: found %t, %v", found, err)
 	}
-	if got.Generation != 2 || got.Pending == nil || got.Pending.ID != "outbox:10" ||
-		got.Pending.Generation != 1 || !got.Pending.ConfirmedAt.Equal(base) {
-		t.Fatalf("after replay, claim generation %d holds delivery %+v, want generation 2 with confirmed delivery outbox:10 for issue generation 1",
-			got.Generation, got.Pending)
+	if got.Generation != 2 {
+		t.Fatalf("after replay, claim generation %d holds delivery, want generation 2 with confirmed delivery outbox:10 for issue generation 1",
+			got.Generation)
 	}
 	checkOwnerTold("after replay")
 }

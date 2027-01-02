@@ -57,12 +57,7 @@ func TestAStepOfATaskOnItsOwnBranchStartsInAPodOfAnEarlierImage(t *testing.T) {
 	if !found {
 		t.Fatal("the start made no claim in pod-1")
 	}
-	testwait.Eventually(t, "the task's delivery", func() bool {
-		pending := machine.Claim().Pending
-		return pending != nil && pending.Branch == branch
-	})
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-	delivery := machine.Claim().Pending.ID
 	conn := fake.NewConn()
 	sup.deps.Conns.(*fake.Conns).Register(token, conn)
 	launch := machine.Claim().Generation
@@ -74,7 +69,7 @@ func TestAStepOfATaskOnItsOwnBranchStartsInAPodOfAnEarlierImage(t *testing.T) {
 	testwait.Eventually(t, "the task sent to the agent", func() bool {
 		return len(conn.Prompts()) != 0
 	})
-	if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != delivery {
-		t.Fatalf("the agent was sent %+v, want the one task %s on %s", prompts, delivery, branch)
+	if prompts := conn.Prompts(); len(prompts) != 1 {
+		t.Fatalf("the agent was sent %+v, want the one task on %s", prompts, branch)
 	}
 }

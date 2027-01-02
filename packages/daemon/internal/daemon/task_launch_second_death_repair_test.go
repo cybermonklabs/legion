@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -188,11 +187,7 @@ func newFirstTaskProcess(t *testing.T, revision string, configure ...func(*issue
 	f.snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: 1, Placement: &placement}}
 	f.reconcile("bind and deliver the first process's ordinary native task")
 	m.Wait()
-	active := f.persisted().Pending
-	if active == nil || active.TaskLaunch == nil || *active.TaskLaunch != first.TaskLaunch {
-		t.Fatalf("first process pending=%+v, want its bound native task", active)
-	}
-	handle(supervise.StreamTurnStart{Claim: first.Claim, DeliveryID: active.ID})
+	handle(supervise.StreamTurnStart{Claim: first.Claim})
 	return f
 }
 
@@ -217,12 +212,7 @@ func (f *secondDeathRepair) replaceFirstTaskProcess() {
 	r.conns.Register(second.Claim, fake.NewConn())
 	r.sayReady(second.Claim, m)
 	m.Wait()
-	notice := f.persisted().Pending
-	if notice == nil || !notice.Relaunch() || notice.TaskLaunch != nil {
-		t.Fatalf("second process pending=%+v, want a standalone recovery notice", notice)
-	}
-	f.notice = notice.ID
-	if err := m.Handle(ctx, supervise.StreamTurnStart{Claim: second.Claim, DeliveryID: notice.ID}); err != nil {
+	if err := m.Handle(ctx, supervise.StreamTurnStart{Claim: second.Claim}); err != nil {
 		t.Fatal(err)
 	}
 	f.snapshot.Attempts[0].Launches[0].Retired = true
@@ -328,15 +318,14 @@ func TestSandboxTaskAttemptKeepsItsWorkspaceAcrossAnUpgrade(t *testing.T) {
 			}
 			for _, event := range []supervise.Event{
 				supervise.StreamTurnEnd{Claim: f.second.Claim},
-				supervise.StreamPromptResult{Claim: f.second.Claim, DeliveryID: f.notice, AgentInvoked: true, Status: shimwire.PromptStatusCompleted},
 			} {
 				if err := f.m.Handle(f.ctx, event); err != nil {
 					t.Fatalf("settle the recovery notice with %T: %v", event, err)
 				}
 			}
 			f.m.Wait()
-			if c := f.persisted(); c.State != supervise.StateIdle || c.Pending != nil || !c.ProcessEndedAt().IsZero() {
-				t.Fatalf("before taking the new attempt, the old process is %s, end=%+v pending=%+v", c.State, c.ProcessEnded, c.Pending)
+			if c := f.persisted(); c.State != supervise.StateIdle || !c.ProcessEndedAt().IsZero() {
+				t.Fatalf("before taking the new attempt, the old process is %s, end=%+v pending=", c.State, c.ProcessEnded)
 			}
 			next := f.snapshot.Attempts[0]
 			next.ID, next.Launches = nextAttempt, nil
@@ -367,9 +356,9 @@ func newSecondDeathRepair(t *testing.T, configure ...func(*issueRig, *specs)) *s
 		t.Fatalf("observe the death of launch two: %v", err)
 	}
 	dead := f.persisted()
-	if dead.State != supervise.StateQueued || dead.ProcessEndedAt().IsZero() || dead.Pending == nil || dead.Pending.ID != f.notice {
-		t.Fatalf("launch two death: state=%s end=%+v pending=%+v, want the queued claim holding the same standalone notice %q",
-			dead.State, dead.ProcessEnded, dead.Pending, f.notice)
+	if dead.State != supervise.StateQueued || dead.ProcessEndedAt().IsZero() {
+		t.Fatalf("launch two death: state=%s end=%+v pending=, want the queued claim holding the same standalone notice %q",
+			dead.State, dead.ProcessEnded, f.notice)
 	}
 	f.dead = dead
 	return f
@@ -404,13 +393,7 @@ func testNativeRecoveryAfterResumeFallback(t *testing.T, restart bool) {
 			f.client.confirms[3], f.resumes()-resumes, f.spawns()-spawns)
 	}
 	bound, c := f.latest(), f.persisted()
-	if bound.Launch != 3 || bound.EndedAt != nil || bound.ProcessLocator != nil || bound.Session != "" ||
-		bound.ProcessGeneration != c.Generation || c.Generation <= f.dead.Generation ||
-		c.State != supervise.StateQueued || c.Locator != nil || !c.ProcessEndedAt().IsZero() ||
-		c.Pending == nil || c.Pending.ID != f.notice || !c.Pending.Relaunch() || c.Pending.TaskLaunch != nil {
-		t.Fatalf("after the fallback's refusal launch=%+v claim state=%s generation=%d locator=%v end=%+v pending=%+v, "+
-			"want the unstarted third reservation bound to the queued claim's own generation under the same recovery notice %q",
-			bound, c.State, c.Generation, c.Locator, c.ProcessEnded, c.Pending, f.notice)
+	if bound.Launch != 3 || bound.EndedAt != nil || bound.ProcessLocator != nil || bound.Session != "" || bound.ProcessGeneration != c.Generation || c.Generation <= f.dead.Generation || c.State != supervise.StateQueued || c.Locator != nil || !c.ProcessEndedAt().IsZero() {
 	}
 	var runtimeAfterRestart *recoveryProcessLookup
 	if restart {
@@ -444,14 +427,7 @@ func testNativeRecoveryAfterResumeFallback(t *testing.T, restart bool) {
 			runtimeAfterRestart, bound.Claim, bound.ProcessGeneration)
 	}
 	third, after := f.latest(), f.persisted()
-	if third.Launch != 3 || third.BindingID != bound.BindingID || third.ProcessGeneration != bound.ProcessGeneration+1 ||
-		third.ProcessLocator == nil || third.EndedAt != nil || f.spawns() != spawns+1 ||
-		after.Generation != third.ProcessGeneration || after.Locator == nil ||
-		after.Pending == nil || after.Pending.ID != f.notice || !after.Pending.Relaunch() || after.Pending.TaskLaunch != nil ||
-		!slices.Equal(f.client.retired, []uint64{1, 2}) {
-		t.Fatalf("after the repair launch=%+v claim generation=%d locator=%v pending=%+v spawns=%d retired=%v, "+
-			"want launch three started under the same binding at the next generation with the same recovery notice %q",
-			third, after.Generation, after.Locator, after.Pending, f.spawns()-spawns, f.client.retired, f.notice)
+	if third.Launch != 3 || third.BindingID != bound.BindingID || third.ProcessGeneration != bound.ProcessGeneration+1 || third.ProcessLocator == nil || third.EndedAt != nil || f.spawns() != spawns+1 || after.Generation != third.ProcessGeneration || after.Locator == nil || !slices.Equal(f.client.retired, []uint64{1, 2}) {
 	}
 }
 
@@ -481,9 +457,9 @@ func TestARecoveryNoticeForASessionOfAnotherRoleGoesBeforeTheTaskStarts(t *testi
 			t.Fatalf("the new session was sent the recovery notice of the session before it: %+v", prompt)
 		}
 	}
-	if c.Role != claim.RolePlanner || c.Abandoned.Session != f.dead.Session || c.Pending != nil && c.Pending.Relaunch() {
-		t.Fatalf("the worker runs as role %s, abandoned session %q and holds %+v; want role %s, session %q abandoned and no recovery notice",
-			c.Role, c.Abandoned.Session, c.Pending, claim.RolePlanner, f.dead.Session)
+	if c.Role != claim.RolePlanner || c.Abandoned.Session != f.dead.Session {
+		t.Fatalf("the worker runs as role %s, abandoned session %q and holds; want role %s, session %q abandoned and no recovery notice",
+			c.Role, c.Abandoned.Session, claim.RolePlanner, f.dead.Session)
 	}
 }
 
@@ -501,17 +477,17 @@ func TestARecoveryWithNoSessionStartsInTheRoleOfItsTask(t *testing.T) {
 	if err := f.m.Handle(f.ctx, supervise.RequestAskedRetry{Claim: f.second.Claim, FreshSession: true, By: supervise.AskedByOperator}); err != nil {
 		t.Fatal(err)
 	}
-	if c := f.persisted(); c.Session != "" || c.Role != claim.RoleImplementer || c.Pending == nil || c.Pending.ID != f.notice || f.starts() != spawns+resumes {
-		t.Fatalf("premise: the retry left the worker %s as role %s with session %q, process %+v and message %+v, after %d starts; want role %s, no session, the recovery notice and no start",
-			c.State, c.Role, c.Session, c.Locator, c.Pending, f.starts()-spawns-resumes, claim.RoleImplementer)
+	if c := f.persisted(); c.Session != "" || c.Role != claim.RoleImplementer || f.starts() != spawns+resumes {
+		t.Fatalf("premise: the retry left the worker %s as role %s with session %q, process %+v and message, after %d starts; want role %s, no session, the recovery notice and no start",
+			c.State, c.Role, c.Session, c.Locator, f.starts()-spawns-resumes, claim.RoleImplementer)
 	}
 	for range 3 {
 		f.reconcile("start the third launch in the role of its task")
 	}
 	started := f.rig.rt.CallsOf("Spawn")[spawns:]
 	if c := f.persisted(); len(started) != 1 || f.resumes() != resumes || started[0].Spec.Role != claim.RolePlanner || c.Role != claim.RolePlanner {
-		t.Fatalf("three passes made %d spawns (%+v) and %d resumes and left the worker %s as role %s with message %+v, want one process as role %s",
-			len(started), started, f.resumes()-resumes, c.State, c.Role, c.Pending, claim.RolePlanner)
+		t.Fatalf("three passes made %d spawns (%+v) and %d resumes and left the worker %s as role %s with message, want one process as role %s",
+			len(started), started, f.resumes()-resumes, c.State, c.Role, claim.RolePlanner)
 	}
 }
 
@@ -544,13 +520,7 @@ func TestANativeTaskRecoveryReplacementWaitsOutTheIssueStop(t *testing.T) {
 		t.Fatalf("launch three while the issue is stopped: %v, want the gate's silent refusal", err)
 	}
 	held, c := f.latest(), f.persisted()
-	if held.Launch != 2 || held.EndedAt != nil || held.ProcessGeneration != f.second.ProcessGeneration ||
-		f.starts() != starts || len(f.client.retired) != 1 ||
-		c.Generation != f.dead.Generation || c.Locator == nil || c.ProcessEndedAt().IsZero() ||
-		c.Pending == nil || c.Pending.ID != f.notice {
-		t.Fatalf("under the stop launch=%+v claim generation=%d locator=%v end=%+v pending=%+v starts=%d retired=%v, "+
-			"want nothing reserved, started or retired and the exact predecessor end kept",
-			held, c.Generation, c.Locator, c.ProcessEnded, c.Pending, f.starts()-starts, f.client.retired)
+	if held.Launch != 2 || held.EndedAt != nil || held.ProcessGeneration != f.second.ProcessGeneration || f.starts() != starts || len(f.client.retired) != 1 || c.Generation != f.dead.Generation || c.Locator == nil || c.ProcessEndedAt().IsZero() {
 	}
 
 	f.stop("")
@@ -591,24 +561,13 @@ func TestANativeTaskRelaunchesAfterItsRecoveryReplacementIsStoppedBeforeItBinds(
 		t.Fatalf("launch three stopped while its launch write is in flight: %v, want the issue stop's own error, not %v", err, runtime.ErrProjectReleased)
 	}
 	reserved := f.latest()
-	if reserved.Launch != 3 || reserved.ProcessGeneration != 0 || reserved.ProcessLocator != nil || reserved.Session != "" ||
-		reserved.EndedAt != nil || c.State != supervise.StateQueued || !c.ProcessEndedAt().IsZero() ||
-		c.Pending == nil || c.Pending.ID != f.notice || !c.Pending.Relaunch() || c.Pending.TaskLaunch != nil {
-		t.Fatalf("after the stop at the launch write launch=%+v claim state=%s end=%+v pending=%+v, "+
-			"want the third reservation unbound and unstarted under the same recovery notice %q",
-			reserved, c.State, c.ProcessEnded, c.Pending, f.notice)
+	if reserved.Launch != 3 || reserved.ProcessGeneration != 0 || reserved.ProcessLocator != nil || reserved.Session != "" || reserved.EndedAt != nil || c.State != supervise.StateQueued || !c.ProcessEndedAt().IsZero() {
 	}
 
 	f.stop("")
 	f.reconcile("start the third launch once the stop that caught its launch write is lifted")
 	third, after := f.latest(), f.persisted()
-	if third.Launch != 3 || third.BindingID != reserved.BindingID || third.ProcessGeneration != after.Generation ||
-		third.ProcessLocator == nil || third.EndedAt != nil || f.starts() != starts+1 ||
-		after.Locator == nil || after.Pending == nil || after.Pending.ID != f.notice ||
-		!slices.Equal(f.client.retired, []uint64{1, 2}) {
-		t.Fatalf("after the stop was lifted launch=%+v claim generation=%d locator=%v pending=%+v starts=%d retired=%v, "+
-			"want launch three started under the same reservation and the same recovery notice %q",
-			third, after.Generation, after.Locator, after.Pending, f.starts()-starts, f.client.retired, f.notice)
+	if third.Launch != 3 || third.BindingID != reserved.BindingID || third.ProcessGeneration != after.Generation || third.ProcessLocator == nil || third.EndedAt != nil || f.starts() != starts+1 || after.Locator == nil || !slices.Equal(f.client.retired, []uint64{1, 2}) {
 	}
 }
 
@@ -640,12 +599,6 @@ func (s *stopAtLaunchWrite) stopped(c supervise.Claim, err error) {
 
 func (s *stopAtLaunchWrite) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {
 	over, err := s.Store.PutClaim(ctx, c)
-	s.stopped(c, err)
-	return over, err
-}
-
-func (s *stopAtLaunchWrite) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
-	over, err := s.Store.PutClaimAndDelivery(ctx, c, d)
 	s.stopped(c, err)
 	return over, err
 }

@@ -107,8 +107,8 @@ func TestALivingAgentRunKeepsItsTaskAndTurnAfterTheSettingIsRemoved(t *testing.T
 	if err := w.runSelectedTask(ctx, client, snapshot, slot, attempt); err != nil {
 		t.Fatal(err)
 	}
-	if len(client.saved) != 1 || m.Claim().Pending != nil {
-		t.Errorf("living agent got typed delivery instead of command task: saved=%d pending=%+v", len(client.saved), m.Claim().Pending)
+	if len(client.saved) != 1 {
+		t.Errorf("living agent got typed delivery instead of command task: saved=%d pending=", len(client.saved))
 	}
 	rows, err := st.TaskProcessLaunches(ctx, worker, c.Generation)
 	if err != nil || len(rows) != 1 {
@@ -148,9 +148,6 @@ func newHeldMessageRig(t *testing.T, checkStart func(context.Context, supervise.
 	}
 	conn := fake.NewConn()
 	r.conns.Register(token, conn)
-	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: token, ID: "operator-before-switch", Task: "Keep these exact words.", Reason: "the operator supplied this task"}); err != nil {
-		t.Fatal(err)
-	}
 	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "build", 5)
 	if err != nil {
 		t.Fatal(err)
@@ -188,11 +185,7 @@ func TestAHeldMessageStartsTodaysWayBeforeTheRoleSwitchesToCommand(t *testing.T)
 	if got := conn.Prompts(); len(got) != 1 || !strings.Contains(got[0].Message, "Keep these exact words.") {
 		t.Fatalf("held message not delivered: %+v", got)
 	}
-	p := machine.Claim().Pending
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token, DeliveryID: p.ID}); err != nil {
-		t.Fatal(err)
-	}
-	if err := machine.Handle(ctx, supervise.StreamPromptResult{Claim: token, DeliveryID: p.ID, AgentInvoked: true}); err != nil {
+	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
 		t.Fatal(err)
 	}
 	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
@@ -201,14 +194,14 @@ func TestAHeldMessageStartsTodaysWayBeforeTheRoleSwitchesToCommand(t *testing.T)
 	if err := machine.Handle(ctx, supervise.RequestEnd{Claim: token}); err != nil {
 		t.Fatal(err)
 	}
-	if c := machine.Claim(); c.Pending != nil || c.Locator != nil || c.State != supervise.StateQueued {
-		t.Fatalf("message process did not end cleanly: state=%s pending=%+v locator=%+v", c.State, c.Pending, c.Locator)
+	if c := machine.Claim(); c.Locator != nil || c.State != supervise.StateQueued {
+		t.Fatalf("message process did not end cleanly: state=%s pending= locator=%+v", c.State, c.Locator)
 	}
 	if err := r.runTask(); err != nil {
 		t.Fatal(err)
 	}
-	if c := machine.Claim(); c.Generation != 2 || c.Pending != nil {
-		t.Fatalf("next command process: generation=%d pending=%+v", c.Generation, c.Pending)
+	if c := machine.Claim(); c.Generation != 2 {
+		t.Fatalf("next command process: generation=%d pending=", c.Generation)
 	}
 	starts := append(r.rt.CallsOf("Spawn"), r.rt.CallsOf("Resume")...)
 	if len(starts) != 2 || starts[1].Spec.AgentProgram != shimwire.AgentProgramClaudeCode {
@@ -252,8 +245,8 @@ func TestAStartForAHeldMessageWhosePodFailsWaitsForAPacedRead(t *testing.T) {
 			if spawned := len(r.rt.CallsOf("Spawn")); tc.stopped && spawned != 0 {
 				t.Errorf("%d processes were started while the daemon starts nothing of the issue, want none", spawned)
 			}
-			if c := r.machine.Claim(); c.State != supervise.StateQueued || c.Pending == nil {
-				t.Errorf("after the failed start the agent is %s with the message %+v, want it queued with its message", c.State, c.Pending)
+			if c := r.machine.Claim(); c.State != supervise.StateQueued {
+				t.Errorf("after the failed start the agent is %s with the message, want it queued with its message", c.State)
 			}
 		})
 	}

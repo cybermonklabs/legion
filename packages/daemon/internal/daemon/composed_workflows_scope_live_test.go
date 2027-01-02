@@ -95,13 +95,12 @@ func (f *composedOutside) sourceApp(rigs ...*personHandoverRig) *composedSourceA
 func (f *composedOutside) requestDaemonTake(label string, team composedTeam, issue string, task composedOutsideSlot) (int, []byte, []proxyRecord) {
 	f.t.Helper()
 	architect, ok := team.rig.architects[team.issue]
-	if !ok || architect.session == "" || architect.secret == "" {
+	if !ok || architect.session == "" {
 		f.t.Fatalf("UNKNOWN: no authenticated architect for %s", team.issue)
 	}
 	mark := f.proxy.count()
 	status, body := team.rig.d.request(http.MethodPost, "/legion/v1/tasks/take", map[string]any{
-		"grantId": sessionGrants(f.t, team.rig.d, architect.session, architect.secret, team.issue)(),
-		"issue":   issue, "task": task.Key,
+		"issue": issue, "task": task.Key,
 	}, false)
 	var requests []proxyRecord
 	prefix := "/api/v2/issues/" + issue + "/tasks/"

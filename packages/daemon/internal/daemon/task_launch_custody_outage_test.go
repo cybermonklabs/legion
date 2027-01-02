@@ -115,11 +115,10 @@ func TestAWriterKeepsItsTurnThroughADispatchOutageAndTheNextLaunchStartsOnceConf
 	bound(0, "")
 	reconcile("build", "give the writer its task")
 	writing.Wait()
-	task := persisted(writer.Claim).Pending
-	if task == nil || task.ID != writer.BindingID || len(writerConn.Prompts()) != 1 {
-		t.Fatalf("the writer holds %+v and was sent %d tasks, want its launch's task once", task, len(writerConn.Prompts()))
+	if len(writerConn.Prompts()) != 1 {
+		t.Fatalf("the writer holds and was sent %d tasks, want its launch's task once", len(writerConn.Prompts()))
 	}
-	if err := writing.Handle(ctx, supervise.StreamTurnStart{Claim: writer.Claim, DeliveryID: task.ID}); err != nil {
+	if err := writing.Handle(ctx, supervise.StreamTurnStart{Claim: writer.Claim}); err != nil {
 		t.Fatal(err)
 	}
 	before := persisted(writer.Claim)
@@ -131,9 +130,7 @@ func TestAWriterKeepsItsTurnThroughADispatchOutageAndTheNextLaunchStartsOnceConf
 		t.Helper()
 		writing.Wait()
 		now := persisted(writer.Claim)
-		if now.State != supervise.StateWorking || now.Generation != before.Generation || now.Session != before.Session ||
-			now.Locator == nil || now.Locator.Incarnation != before.Locator.Incarnation || !now.ProcessEndedAt().IsZero() ||
-			now.Pending == nil || now.Pending.ID != task.ID {
+		if now.State != supervise.StateWorking || now.Generation != before.Generation || now.Session != before.Session || now.Locator == nil || now.Locator.Incarnation != before.Locator.Incarnation || !now.ProcessEndedAt().IsZero() {
 			t.Fatalf("%s: the writer is %+v, want the same process of generation %d in the same turn", stage, now, before.Generation)
 		}
 		if stops, releases := r.rt.CallsOf("Stop"), r.rt.CallsOf("Release"); len(stops) != 0 || len(releases) != 0 || len(writerConn.Prompts()) != 1 {

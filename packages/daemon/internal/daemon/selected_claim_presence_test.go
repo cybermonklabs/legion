@@ -172,10 +172,6 @@ func TestSelectedClaimAdmissionPublishesSyntheticPresenceOnce(t *testing.T) {
 		ctx := t.Context()
 		c := supervise.Claim{Token: taskImplementer.token, Project: "legion", Tree: r.issue, Issue: r.issue,
 			Role: taskImplementer.role, Generation: 1, Session: taskImplementer.session()}
-		delivery := supervise.Delivery{ID: "selected-delivery", Task: "implement it", Generation: 1,
-			QueuedAt: stateGoldenStart, DeliveredAt: stateGoldenStart, ConfirmedAt: stateGoldenStart}
-		otherDelivery := delivery
-		otherDelivery.ID = "same-state-delivery"
 		admit := func(next supervise.Claim) error {
 			var err error
 			c, err = r.claims.AdmitClaim(ctx, next)
@@ -209,14 +205,10 @@ func TestSelectedClaimAdmissionPublishesSyntheticPresenceOnce(t *testing.T) {
 			{"AdmitClaim", supervise.StateLaunching, admit, 1, `"starting"`, "false"},
 			{"repeated AdmitClaim", supervise.StateLaunching, admit, 0, `"starting"`, "false"},
 			{"PutClaim", supervise.StateRegistered, func(c supervise.Claim) error { _, err := r.claims.PutClaim(ctx, c); return err }, 0, `"starting"`, "false"},
-			{"PutClaimAndDelivery", supervise.StateWorking, func(c supervise.Claim) error { _, err := r.claims.PutClaimAndDelivery(ctx, c, delivery); return err }, 1, `"running"`, "true"},
-			{"repeated PutClaimAndDelivery", supervise.StateWorking, func(c supervise.Claim) error { _, err := r.claims.PutClaimAndDelivery(ctx, c, delivery); return err }, 0, `"running"`, "true"},
-			{"RetireDelivery", supervise.StateIdle, func(c supervise.Claim) error { _, err := r.claims.RetireDelivery(ctx, c, delivery.ID); return err }, 1, `"running"`, "false"},
-			{"same-state PutClaimAndDelivery", supervise.StateIdle, func(c supervise.Claim) error {
-				_, err := r.claims.PutClaimAndDelivery(ctx, c, otherDelivery)
-				return err
-			}, 0, `"running"`, "false"},
-			{"same-state RetireDelivery", supervise.StateIdle, func(c supervise.Claim) error { _, err := r.claims.RetireDelivery(ctx, c, otherDelivery.ID); return err }, 0, `"running"`, "false"},
+			{"PutClaim at work", supervise.StateWorking, func(c supervise.Claim) error { _, err := r.claims.PutClaim(ctx, c); return err }, 1, `"running"`, "true"},
+			{"repeated PutClaim at work", supervise.StateWorking, func(c supervise.Claim) error { _, err := r.claims.PutClaim(ctx, c); return err }, 0, `"running"`, "true"},
+			{"PutClaim after the turn", supervise.StateIdle, func(c supervise.Claim) error { _, err := r.claims.PutClaim(ctx, c); return err }, 1, `"running"`, "false"},
+			{"repeated PutClaim after the turn", supervise.StateIdle, func(c supervise.Claim) error { _, err := r.claims.PutClaim(ctx, c); return err }, 0, `"running"`, "false"},
 			{"readmitted claim", supervise.StateLaunching, admit, 1, `"starting"`, "false"},
 			{"queued claim", supervise.StateQueued, func(c supervise.Claim) error { _, err := r.claims.PutClaim(ctx, c); return err }, 1, `"queued"`, "false"},
 		} {
@@ -253,8 +245,6 @@ func TestControllerClaimWritesDoNotPublishSelectedPresence(t *testing.T) {
 	wakes := watchSelectedPresenceWakes(t, r.stateRig, r.workflow)
 	ctx := t.Context()
 	controller := supervise.Claim{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, Generation: 1}
-	delivery := supervise.Delivery{ID: "controller-delivery", Task: "test it", Generation: 1,
-		QueuedAt: stateGoldenStart, DeliveredAt: stateGoldenStart, ConfirmedAt: stateGoldenStart}
 	for _, step := range []struct {
 		name  string
 		state supervise.ClaimState
@@ -262,8 +252,8 @@ func TestControllerClaimWritesDoNotPublishSelectedPresence(t *testing.T) {
 	}{
 		{"AdmitClaim", supervise.StateLaunching, func(c supervise.Claim) error { _, err := st.AdmitClaim(ctx, c); return err }},
 		{"PutClaim", supervise.StateRegistered, func(c supervise.Claim) error { _, err := st.PutClaim(ctx, c); return err }},
-		{"PutClaimAndDelivery", supervise.StateWorking, func(c supervise.Claim) error { _, err := st.PutClaimAndDelivery(ctx, c, delivery); return err }},
-		{"RetireDelivery", supervise.StateIdle, func(c supervise.Claim) error { _, err := st.RetireDelivery(ctx, c, delivery.ID); return err }},
+		{"PutClaim at work", supervise.StateWorking, func(c supervise.Claim) error { _, err := st.PutClaim(ctx, c); return err }},
+		{"PutClaim after the turn", supervise.StateIdle, func(c supervise.Claim) error { _, err := st.PutClaim(ctx, c); return err }},
 		{"PutClaim", supervise.StateQueued, func(c supervise.Claim) error { _, err := st.PutClaim(ctx, c); return err }},
 	} {
 		controller.State = step.state
@@ -312,6 +302,8 @@ func TestRefusedClaimDeliveriesDoNotPublishSelectedPresence(t *testing.T) {
 	const issue = "LEGION-303"
 	c := supervise.Claim{Token: mustClaimToken(t, issue, claim.RoleTester), Project: "legion", Tree: issue, Issue: issue,
 		Role: claim.RoleTester, Generation: 1, State: supervise.StateWorking}
+	oversized := c
+	oversized.Generation = 1 << 63
 	wakes := watchSelectedPresenceWakes(t, r.stateRig, r.workflow)
 	var before int64
 	if err := r.pool.QueryRow(ctx, `select last_seq from state_publication where project = 'LEGION'`).Scan(&before); err != nil {
@@ -322,17 +314,13 @@ func TestRefusedClaimDeliveriesDoNotPublishSelectedPresence(t *testing.T) {
 		write func() error
 		want  func(error) bool
 	}{
-		{"a delivery whose generation does not fit", func() error {
-			_, err := r.claims.PutClaimAndDelivery(ctx, c, supervise.Delivery{ID: "refused", Task: "test it", Generation: 1 << 63, QueuedAt: stateGoldenStart})
+		{"a claim whose generation does not fit", func() error {
+			_, err := r.claims.PutClaim(ctx, oversized)
 			return err
 		}, func(err error) bool {
 			var row *supervise.RowRefusedError
 			return errors.As(err, &row) && row.Rule == supervise.RuleBigintFit
 		}},
-		{"a retirement of a delivery the claim does not hold", func() error {
-			_, err := r.claims.RetireDelivery(ctx, c, "not-held")
-			return err
-		}, func(err error) bool { return errors.Is(err, supervise.ErrNoSuchDelivery) }},
 		{"a commit refused after selected publication", func() error {
 			return store.Transact(ctx, r.claims.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				if _, err := r.claims.PutClaim(ctx, c); err != nil {
@@ -390,7 +378,7 @@ func TestRefusedClaimDeliveriesDoNotPublishSelectedPresence(t *testing.T) {
 		r.follow(t, "the launching claim")
 		r.agree(t, "the launching claim", taskTester)
 		beforeClaim, found, err := r.claims.ReadClaim(ctx, c.Token)
-		if err != nil || !found || beforeClaim.State != supervise.StateLaunching || beforeClaim.Pending != nil {
+		if err != nil || !found || beforeClaim.State != supervise.StateLaunching {
 			t.Fatalf("before the refusals the claim is %+v, found %t, error %v; want launching with no delivery", beforeClaim, found, err)
 		}
 		const baseline = `select to_jsonb(b)::text from selected_claim_states b where b.project = 'LEGION' and b.issue = $1`
@@ -403,31 +391,25 @@ func TestRefusedClaimDeliveriesDoNotPublishSelectedPresence(t *testing.T) {
 			t.Fatal(err)
 		}
 		wakes := watchSelectedPresenceWakes(t, r.stateRig, r.workflow)
-		working, idle := c, c
-		working.State, idle.State = supervise.StateWorking, supervise.StateIdle
-		delivery := supervise.Delivery{ID: "valid-after-refusals", Task: "test it", Generation: 1,
-			QueuedAt: stateGoldenStart, DeliveredAt: stateGoldenStart, ConfirmedAt: stateGoldenStart}
-		oversized := delivery
+		working := c
+		working.State = supervise.StateWorking
+		oversized := working
 		oversized.Generation = 1 << 63
 		for _, refused := range []struct {
 			name  string
 			write func() error
 			want  func(error) bool
 		}{
-			{"a delivery whose generation does not fit", func() error {
-				_, err := r.claims.PutClaimAndDelivery(ctx, working, oversized)
+			{"a claim whose generation does not fit", func() error {
+				_, err := r.claims.PutClaim(ctx, oversized)
 				return err
 			}, func(err error) bool {
 				var row *supervise.RowRefusedError
 				return errors.As(err, &row) && row.Rule == supervise.RuleBigintFit
 			}},
-			{"a retirement of a delivery the claim does not hold", func() error {
-				_, err := r.claims.RetireDelivery(ctx, idle, "not-held")
-				return err
-			}, func(err error) bool { return errors.Is(err, supervise.ErrNoSuchDelivery) }},
 			{"a commit refused after selected publication", func() error {
 				return store.Transact(ctx, r.claims.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-					if _, err := r.claims.PutClaimAndDelivery(ctx, working, delivery); err != nil {
+					if _, err := r.claims.PutClaim(ctx, working); err != nil {
 						return err
 					}
 					_, err := tx.Exec(ctx, `create temporary table selected_presence_existing_commit_refusal (id int unique deferrable initially deferred) on commit drop;
@@ -461,7 +443,7 @@ func TestRefusedClaimDeliveriesDoNotPublishSelectedPresence(t *testing.T) {
 			r.agree(t, refused.name, taskTester)
 		}
 		for i := range 2 {
-			if _, err := r.claims.PutClaimAndDelivery(ctx, working, delivery); err != nil {
+			if _, err := r.claims.PutClaim(ctx, working); err != nil {
 				t.Fatal(err)
 			}
 			events := 1 - i
@@ -475,8 +457,8 @@ func TestRefusedClaimDeliveriesDoNotPublishSelectedPresence(t *testing.T) {
 			if state, turn := r.reader[workerField{stateevent.FieldClaim, taskTester.role}], r.reader[workerField{stateevent.FieldInTurn, taskTester.role}]; state != `"running"` || turn != "true" {
 				t.Fatalf("the valid delivery reader holds state %s and inTurn %s, want running and true", state, turn)
 			}
-			if stored, found, err := r.claims.ReadClaim(ctx, c.Token); err != nil || !found || stored.State != supervise.StateWorking || stored.Pending == nil || stored.Pending.ID != delivery.ID {
-				t.Fatalf("after the valid delivery the claim is %+v, found %t, error %v; want working with delivery %s", stored, found, err, delivery.ID)
+			if stored, found, err := r.claims.ReadClaim(ctx, c.Token); err != nil || !found || stored.State != supervise.StateWorking {
+				t.Fatalf("after the valid delivery the claim is %+v, found %t, error %v; want working with delivery", stored, found, err)
 			}
 		}
 	})
@@ -521,8 +503,6 @@ func TestStandaloneClaimWritesDoNotPublishStateEvents(t *testing.T) {
 			}
 			c := supervise.Claim{Token: mustClaimToken(t, issue, claim.RoleTester), Project: "legion", Tree: issue, Issue: issue,
 				Role: claim.RoleTester, Generation: 1}
-			delivery := supervise.Delivery{ID: "standalone-delivery", Task: "test it", Generation: 1,
-				QueuedAt: stateGoldenStart, DeliveredAt: stateGoldenStart, ConfirmedAt: stateGoldenStart}
 			for _, step := range []struct {
 				name  string
 				state supervise.ClaimState
@@ -530,8 +510,8 @@ func TestStandaloneClaimWritesDoNotPublishStateEvents(t *testing.T) {
 			}{
 				{"AdmitClaim", supervise.StateLaunching, func(c supervise.Claim) error { _, err := st.AdmitClaim(ctx, c); return err }},
 				{"PutClaim", supervise.StateRegistered, func(c supervise.Claim) error { _, err := st.PutClaim(ctx, c); return err }},
-				{"PutClaimAndDelivery", supervise.StateWorking, func(c supervise.Claim) error { _, err := st.PutClaimAndDelivery(ctx, c, delivery); return err }},
-				{"RetireDelivery", supervise.StateIdle, func(c supervise.Claim) error { _, err := st.RetireDelivery(ctx, c, delivery.ID); return err }},
+				{"PutClaim at work", supervise.StateWorking, func(c supervise.Claim) error { _, err := st.PutClaim(ctx, c); return err }},
+				{"PutClaim after the turn", supervise.StateIdle, func(c supervise.Claim) error { _, err := st.PutClaim(ctx, c); return err }},
 			} {
 				c.State = step.state
 				if err := step.write(c); err != nil {

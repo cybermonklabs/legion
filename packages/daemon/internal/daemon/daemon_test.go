@@ -171,8 +171,6 @@ func testConfigOn(t *testing.T, dsn string) config.Config {
 		SlowCommandTimeout:                      300 * time.Second,
 		ProbeInterval:                           30 * time.Second,
 		LaunchFailureLimit:                      3,
-		PromptFailureLimit:                      3,
-		PromptRetireLimit:                       2,
 		OperatorTokenFile:                       tokenFile,
 		EnvoyURL:                                "http://127.0.0.1:9020",
 		ControllerLaunch:                        config.ControllerLaunchOperator,
@@ -1717,10 +1715,6 @@ func dialShim(t *testing.T, address, bootToken string) *shim {
 		t.Fatalf("dial the worker stream %s: %v", address, err)
 	}
 	s := newTestShim(t, conn)
-	s.send(shimwire.Hello2{BootToken: bootToken})
-	if frame := s.next(); frame.FrameType() != shimwire.TypeHelloAck {
-		t.Fatalf("the daemon answered the hello with %#v, want hello_ack", frame)
-	}
 	return s
 }
 
@@ -1752,10 +1746,6 @@ func (s *shim) ending() bool {
 func (s *shim) send(frame shimwire.Frame) {
 	s.t.Helper()
 	switch frame.(type) {
-	case shimwire.AgentStart:
-		s.inTurn.Store(true)
-	case shimwire.AgentEnd:
-		s.inTurn.Store(false)
 	}
 	if err := s.writer.WriteFrame(frame); err != nil {
 		s.t.Fatalf("send %s: %v", frame.FrameType(), err)
@@ -1801,10 +1791,7 @@ func (s *shim) prompt() shimwire.Prompt {
 	s.t.Helper()
 	for {
 		switch f := s.next().(type) {
-		case shimwire.NegotiateProtocol:
-			s.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
 		case shimwire.GetState:
-			s.answerState(f.ID, s.inTurn.Load())
 		case shimwire.Prompt:
 			return f
 		default:

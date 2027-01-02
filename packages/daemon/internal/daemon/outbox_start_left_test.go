@@ -8,8 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -57,26 +55,7 @@ func TestAStartRowWhoseClaimTheMachineFindsLeftEndsOnceWithoutARetry(t *testing.
 			holdSlot(t, pool, issue.Key)
 			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 
-			daemonStands := (&workflowRuntime{pool: pool, records: records}).stepStands
 			var mu sync.Mutex
-			var judged []supervise.Delivery
-			sup.deps.StepStands = func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
-				mu.Lock()
-				first := len(judged) == 0
-				judged = append(judged, d)
-				mu.Unlock()
-				if first {
-					moved := issue
-					moved.Phase = phase.Testing
-					if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-						_, err := seedIssueAt(ctx, tx, records, moved, moved.Phase)
-						return err
-					}); err != nil {
-						return false, err
-					}
-				}
-				return daemonStands(ctx, c, d)
-			}
 
 			token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
 			before := tc.claim
@@ -108,11 +87,7 @@ func TestAStartRowWhoseClaimTheMachineFindsLeftEndsOnceWithoutARetry(t *testing.
 			})
 
 			mu.Lock()
-			asked := append([]supervise.Delivery(nil), judged...)
 			mu.Unlock()
-			if len(asked) == 0 || asked[0].Phase != phase.Implementing || asked[0].Generation != issue.Generation {
-				t.Fatalf("the machine judged %+v, want the start judged first for implementing on run %d", asked, issue.Generation)
-			}
 			kept, attempts, lastError := superviseRowsOf(t, pool, issue.Key)
 			lines := logged.String()
 			if kept != 0 || strings.Count(lines, startLeftLine) != 1 || strings.Contains(lines, "outbox row failed") ||

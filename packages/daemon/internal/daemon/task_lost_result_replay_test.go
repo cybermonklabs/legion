@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -299,10 +298,7 @@ func (rig *lostResultRig) handle(ev supervise.Event) {
 
 func (rig *lostResultRig) turnStarts() {
 	rig.t.Helper()
-	rig.handle(supervise.StreamTurnStart{Claim: rig.worker, DeliveryID: rig.launch.BindingID})
-	if p := rig.machine.Claim().Pending; p == nil || p.ID != rig.launch.BindingID || p.ConfirmedAt.IsZero() {
-		rig.t.Fatalf("premise: after the turn's start the worker holds %+v, want delivery %s confirmed", p, rig.launch.BindingID)
-	}
+	rig.handle(supervise.StreamTurnStart{Claim: rig.worker})
 }
 
 // reportHeld gives the snapshot the worker's report, which Dispatch accepted and stores.
@@ -319,8 +315,8 @@ func (rig *lostResultRig) restart() {
 	rig.t.Helper()
 	t, ctx := rig.t, rig.ctx
 	saved, found, err := rig.st.ReadClaim(ctx, rig.worker)
-	if err != nil || !found || saved.Pending == nil || saved.Pending.ID != rig.launch.BindingID || saved.Pending.Ran {
-		t.Fatalf("premise: before the restart the store holds %+v (found %t, %v), want delivery %s not marked ran", saved.Pending, found, err, rig.launch.BindingID)
+	if err != nil || !found {
+		t.Fatalf("premise: before the restart the store holds (found %t, %v), want delivery %s not marked ran", found, err, rig.launch.BindingID)
 	}
 	rig.sup.stop()
 	conns := fake.NewConns()
@@ -342,10 +338,9 @@ func (rig *lostResultRig) restart() {
 	rig.read("the second daemon restored the claim; the prompt's result is lost")
 	conns.Register(rig.worker, rig.conn)
 	rig.handle(supervise.StreamHello{Claim: rig.worker, Generation: saved.Generation})
-	if c := rig.machine.Claim(); c.State != supervise.StateIdle || c.Pending == nil || c.Pending.ID != rig.launch.BindingID ||
-		c.Pending.ConfirmedAt.IsZero() || c.Pending.Ran {
-		t.Fatalf("premise: after the worker reconnected the second daemon holds %s with %+v, want idle with delivery %s confirmed and not ran",
-			c.State, c.Pending, rig.launch.BindingID)
+	if c := rig.machine.Claim(); c.State != supervise.StateIdle {
+		t.Fatalf("premise: after the worker reconnected the second daemon holds %s with, want idle with delivery %s confirmed and not ran",
+			c.State, rig.launch.BindingID)
 	}
 }
 
@@ -413,9 +408,6 @@ func (rig *lostResultRig) waitOut(when string) int {
 	if rig.restarted && len(repeats) == 0 {
 		rig.t.Fatalf("%s the restored-result timer sent nothing again, want the same delivery sent again", when)
 	}
-	if p := rig.machine.Claim().Pending; p == nil || p.ID != rig.launch.BindingID || p.TaskLaunch == nil || *p.TaskLaunch != rig.launch.TaskLaunch {
-		rig.t.Fatalf("%s the worker holds %+v, want delivery %s of attempt %s launch %d", when, p, rig.launch.BindingID, rig.launch.Attempt, rig.launch.Launch)
-	}
 	rig.t.Logf("RAN_RECORD point=%q repeats=%d", "after the wait "+when, len(repeats))
 	rig.wantHeld("the wait " + when)
 	rig.wantOneLaunch("the wait " + when)
@@ -427,9 +419,6 @@ func (rig *lostResultRig) waitOut(when string) int {
 // wantHeld requires the worker and the store to hold the delivery, its result not yet recorded.
 func (rig *lostResultRig) wantHeld(after string) {
 	rig.t.Helper()
-	if p := rig.machine.Claim().Pending; p == nil || p.ID != rig.launch.BindingID || p.Ran {
-		rig.t.Fatalf("after %s the worker holds %+v, want delivery %s held for its owed result", after, p, rig.launch.BindingID)
-	}
 	var id string
 	var ran bool
 	var launch []byte
@@ -557,8 +546,6 @@ var lostResultEnds = []lostResultEnd{
 		}
 		last := sent[len(sent)-1]
 		before := len(rig.conn.Prompts())
-		rig.handle(supervise.StreamPromptResult{Claim: rig.worker, DeliveryID: rig.launch.BindingID, SendID: last.SendID,
-			AgentInvoked: true, Status: shimwire.PromptStatusCompleted})
 		var ran bool
 		if err := rig.st.Pool().QueryRow(rig.ctx, `select carried_ran from pending_task_deliveries where claim_token = $1 and delivery_id = $2`,
 			string(rig.worker), rig.launch.BindingID).Scan(&ran); err != nil || !ran {
@@ -592,9 +579,6 @@ var lostResultEnds = []lostResultEnd{
 // task went out to nobody again, and the delivered work is still named by its one launch and receipt.
 func (rig *lostResultRig) wantEnded(after string, prompts int) {
 	rig.t.Helper()
-	if p := rig.machine.Claim().Pending; p != nil {
-		rig.t.Fatalf("after %s and a reconcile the worker still holds %+v, want the hold over", after, p)
-	}
 	var held bool
 	if err := rig.st.Pool().QueryRow(rig.ctx, `select exists (select 1 from pending_task_deliveries where claim_token = $1)`,
 		string(rig.worker)).Scan(&held); err != nil || held {
@@ -617,8 +601,8 @@ func TestAReportReconcileBetweenATurnsEndAndItsResultKeepsTheDelivery(t *testing
 			rig := newLostResultRig(t, nil)
 			rig.turnStarts()
 			rig.handle(supervise.StreamTurnEnd{Claim: rig.worker})
-			if c := rig.machine.Claim(); c.State != supervise.StateIdle || c.Pending == nil || c.Pending.Ran {
-				t.Fatalf("premise: after the turn's end the worker is %s holding %+v, want idle with the result owed", c.State, c.Pending)
+			if c := rig.machine.Claim(); c.State != supervise.StateIdle {
+				t.Fatalf("premise: after the turn's end the worker is %s holding, want idle with the result owed", c.State)
 			}
 			rig.reportHeld()
 			rig.read("the turn ended; Dispatch holds the report; the result is owed")

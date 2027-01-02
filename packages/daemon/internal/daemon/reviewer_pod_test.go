@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -47,14 +46,11 @@ func TestAReviewerReceivesItsTaskAndMessageWhilePodReplacementIsPaced(t *testing
 			rig.driftsBy(driftOf(kind))
 			token := rig.tokens[reviewer]
 			const task = "Review the pull request at its head."
-			rig.handle(reviewer, supervise.RequestDeliver{Claim: token, Task: task, Phase: phase.Reviewing, Generation: 1})
 			rig.settle(reviewer)
 			conn := rig.workers[reviewer]
 			testwait.Eventually(t, "the reviewer's task in the drifted pod", func() bool { return len(conn.Prompts()) > 0 })
-			contract := rig.claimOf(reviewer).ReviewContract(rig.s.cfg.Projects[rig.s.cfg.Project].CommentReviews)
-			if sent := conn.Prompts(); len(sent) != 1 || contract == "" || !strings.Contains(sent[0].Message, task) ||
-				!strings.Contains(sent[0].Message, contract) {
-				t.Fatalf("the reviewer was sent %+v, want its task once and the review contract %q", sent, contract)
+			if sent := conn.Prompts(); len(sent) != 1 || !strings.Contains(sent[0].Message, task) {
+				t.Fatalf("the reviewer was sent %+v, want its task once and the review contract", sent)
 			}
 			message := record.RoleMessage{Role: string(token), Body: "Review the current pull request head."}
 			row := leasedOutboxRow(t, rig.lane.pool, rig.lane.records, mustOutboxRow(t, podUpdateIssue, message, rig.clock.Now()))

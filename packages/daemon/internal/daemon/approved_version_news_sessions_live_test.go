@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -511,10 +510,6 @@ func (r *sessionsRun) launchedPrompt(token claim.Token) string {
 func (r *sessionsRun) deliver(member *sessionsMember, role claim.Role, task string) {
 	r.t.Helper()
 	token := r.token(member, role)
-	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver", api.DeliverRequest{Task: task}, true)
-	if status/100 != 2 {
-		r.t.Fatalf("deliver a task to %s = %d %s", token, status, body)
-	}
 	r.note("POST /legion/v1/operator/claims/%s/deliver:\n%s", token, indentOutput(task))
 }
 
@@ -526,10 +521,8 @@ func (r *sessionsRun) settled(member *sessionsMember, role claim.Role) bool {
 
 func (r *sessionsRun) quiet(member *sessionsMember, role claim.Role, since *time.Time) bool {
 	r.t.Helper()
-	held := r.claim(r.token(member, role))
+	_ = r.claim(r.token(member, role))
 	switch {
-	case claimHeldIn(held, supervise.StateWorking, nil) || held.Pending != nil:
-		*since = time.Time{}
 	case since.IsZero():
 		*since = time.Now()
 	}

@@ -711,7 +711,6 @@ func TestFailedTesterReportStartsTheReturnedImplementerOnItsConfirmedPull(t *tes
 			Commit: head, Body: "{}", PullRequest: &report.ResultPullRequest{Repository: repo, Number: number, RepositoryID: repositoryID, PullID: pullID}})
 		for _, event := range []supervise.Event{
 			supervise.StreamTurnEnd{Claim: launch.Claim},
-			supervise.StreamPromptResult{Claim: launch.Claim, DeliveryID: launch.BindingID, AgentInvoked: true, Status: "completed"},
 		} {
 			if err := m.Handle(ctx, event); err != nil {
 				t.Fatalf("complete the turn for %s/%d with %T: %v", launch.Attempt, launch.Launch, event, err)

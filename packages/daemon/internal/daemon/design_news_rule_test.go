@@ -116,8 +116,7 @@ func TestNewsRuleALookBesideAStartThatFindsNothing(t *testing.T) {
 	t.Logf("OBSERVED: the look beside the start that has begun queued a start of its own: %t", queued)
 	r.takesItsTasks()
 	looks, starts, messages := r.left()
-	pending := r.machine.Claim().Pending
-	t.Logf("OBSERVED: told of version %d, holds %+v; %d looks, %d starts, %d messages wait", r.architectTook(), pending, looks, starts, messages)
+	t.Logf("OBSERVED: told of version %d, holds; %d looks, %d starts, %d messages wait", r.architectTook(), looks, starts, messages)
 	if r.architectTook() != 6 {
 		t.Fatalf("version 6 is owed and the architect took version %d; %d looks, %d starts and %d messages wait", r.architectTook(),
 			looks, starts, messages)
@@ -128,10 +127,6 @@ func TestNewsRuleALookBesideAStartThatFindsNothing(t *testing.T) {
 // cannot clear, which fails the architect. Launch failures fail no architect: it retries them without a bound.
 func (r *newsRuleRig) anErrorThatCannotClearFailsIt() {
 	r.t.Helper()
-	if err := r.machine.Handle(r.ctx, supervise.RequestTurnOutcome{Claim: r.token, Generation: r.machine.Claim().Generation, Sequence: 100,
-		Refused: true, Message: refusal400, HTTPStatus: 400, Unprompted: true}); err != nil {
-		r.t.Fatal(err)
-	}
 	testwait.Returns(r.t, "the machine's decisions in flight to end", r.machine.Wait)
 	if held := r.machine.Claim(); held.State != supervise.StateFailed {
 		r.t.Fatalf("UNKNOWN: the architect is %s (%q), want failed", held.State, held.Failure)
@@ -163,11 +158,6 @@ func (r *newsRuleRig) takesItsTasks() {
 	r.t.Helper()
 	for range 4 {
 		testwait.Returns(r.t, "the machine's decisions in flight to end", r.machine.Wait)
-		if p := r.machine.Claim().Pending; p != nil && !p.DeliveredAt.IsZero() && p.ConfirmedAt.IsZero() {
-			r.t.Logf("OBSERVED: it is typed %.300q", p.Task)
-			r.startTurn(r.machine)
-			endTurn(r.ctx, r.t, r.machine, r.token)
-		}
 		r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
 	}
 }
@@ -192,8 +182,8 @@ func TestNewsRuleAnApprovalWhileTheArchitectIsFailed(t *testing.T) {
 	t.Parallel()
 	r := newNewsRuleRig(t)
 	before := len(r.sent)
-	if looks, starts, messages := r.left(); looks+starts+messages != 0 || r.machine.Claim().Pending != nil && r.machine.Claim().Pending.ConfirmedAt.IsZero() {
-		t.Fatalf("UNKNOWN: %d looks, %d starts, %d messages wait and it holds %+v, want nothing", looks, starts, messages, r.machine.Claim().Pending)
+	if looks, starts, messages := r.left(); looks+starts+messages != 0 {
+		t.Fatalf("UNKNOWN: %d looks, %d starts, %d messages wait and it holds, want nothing", looks, starts, messages)
 	}
 	r.anErrorThatCannotClearFailsIt()
 	r.approves(5)
@@ -312,9 +302,9 @@ func TestNewsRuleAPersonStopsTheFailedArchitect(t *testing.T) {
 	for range 2 {
 		r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
 	}
-	if held := r.machine.Claim(); held.State != supervise.StateQueued || !held.StopHolds() || held.Pending != nil {
-		t.Fatalf("after the stop the architect is %s, its stop holds: %t, and it holds %+v; want it to stay stopped with nothing",
-			held.State, held.StopHolds(), held.Pending)
+	if held := r.machine.Claim(); held.State != supervise.StateQueued || !held.StopHolds() {
+		t.Fatalf("after the stop the architect is %s, its stop holds: %t, and it holds; want it to stay stopped with nothing",
+			held.State, held.StopHolds())
 	}
 	r.comesBackBy(supervise.RequestAskedRetry{Claim: r.token, By: supervise.AskedByOperator})
 	r.wantsTold(before, 5)

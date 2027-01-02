@@ -115,9 +115,9 @@ func TestProjectReleaseTakesThePodOfATaskAgentWhoseProcessEnded(t *testing.T) {
 	t.Parallel()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	waiting, exited := startHeldTaskAgent(t, sup, "LEGION-212", true, false), startHeldTaskAgent(t, sup, "LEGION-214", false, true)
-	if c := exited.machine.View().Claim; c.State != supervise.StateIdle || c.Locator == nil || c.ProcessEndedAt().IsZero() || c.Pending == nil {
-		t.Fatalf("the premise: %s's implementer is %s at %+v with its process end at %s and the delivery %+v, want it idle, naming its process, with that process's end recorded and its begun task",
-			exited.issue, c.State, c.Locator, c.ProcessEndedAt(), c.Pending)
+	if c := exited.machine.View().Claim; c.State != supervise.StateIdle || c.Locator == nil || c.ProcessEndedAt().IsZero() {
+		t.Fatalf("the premise: %s's implementer is %s at %+v with its process end at %s and the delivery, want it idle, naming its process, with that process's end recorded and its begun task",
+			exited.issue, c.State, c.Locator, c.ProcessEndedAt())
 	}
 	ends := &taskEnds{}
 	waiting.read(ends, taskRunning)
@@ -167,12 +167,10 @@ func startHeldTaskAgent(t *testing.T, sup *supervisor, issue string, waiting, en
 	row := store.SavedTaskLaunch{Claim: token, Session: "ses_" + lower, ProcessGeneration: 1}
 	row.Issue, row.Task, row.Attempt, row.Launch = issue, "build", "attempt-"+lower, 1
 	row.TeamRun, row.BindingID = "team-"+lower, "binding-"+lower
-	launch := row.TaskLaunch
-	begun := time.Now().Add(-time.Hour)
+	_ = time.Now().Add(-time.Hour)
 	c := supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue,
 		Role: claim.RoleImplementer, Generation: row.ProcessGeneration, Session: row.Session, State: supervise.StateIdle,
-		Locator: workingPane(token), ActivityAt: time.Now(),
-		Pending: &supervise.Delivery{ID: "delivery-" + lower, TaskLaunch: &launch, Prompted: true, DeliveredAt: begun, ConfirmedAt: begun}}
+		Locator: workingPane(token), ActivityAt: time.Now()}
 	if ended {
 		c.ProcessEnded = supervise.EndedProcess{At: time.Now(), Generation: c.Generation, Incarnation: c.Locator.Incarnation}
 	}
@@ -225,11 +223,6 @@ func (a *heldTaskAgent) kept(t *testing.T, ends *taskEnds, rel *heldRelease) {
 		t.Errorf("%s's implementer is %s %s on session %q generation %d at %+v (release mark %t, process ended %s), want the original agent: idle on session %q generation %d at %+v",
 			a.issue, now.Token, now.State, now.Session, now.Generation, now.Locator, now.ProjectReleaseStopped, now.ProcessEndedAt(),
 			a.before.Session, a.before.Generation, a.before.Locator)
-	}
-	if p := now.Pending; p == nil || p.ID != a.before.Pending.ID || p.TaskLaunch == nil || *p.TaskLaunch != a.row.TaskLaunch ||
-		!p.ConfirmedAt.Equal(a.before.Pending.ConfirmedAt) {
-		t.Errorf("%s's implementer holds the delivery %+v, want its begun delivery %s of attempt %s launch %d", a.issue, p,
-			a.before.Pending.ID, a.row.Attempt, a.row.Launch)
 	}
 	if a.row.Claim != now.Token || a.row.Session != now.Session || a.row.ProcessGeneration != now.Generation || !ends.boundOpen(now) ||
 		ends.ended(a.row.TaskLaunch) {

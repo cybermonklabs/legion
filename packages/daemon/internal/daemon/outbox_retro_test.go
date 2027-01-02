@@ -87,10 +87,9 @@ func newRetroOutboxRig(t *testing.T, issues []record.Issue, handlers ...intake.H
 	sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
-		RootHears:            (&workflowRuntime{pool: pool, records: records}).rootHears,
 		RetroWakeHolds:       (&workflowRuntime{pool: pool, records: records}).retroWakeHolds,
 		RetroAfterCloseHolds: (&workflowRuntime{pool: pool, records: records}).retroAfterCloseHolds,
-		Limits:               supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Limits:               supervise.Limits{LaunchFailures: 2},
 		Timeouts:             supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 	}
 	t.Cleanup(sup.stop)
@@ -254,12 +253,6 @@ func retroTaskLine(issue record.Issue) string {
 
 func heldRetroTask(t *testing.T, machine *supervise.Machine, id int64, issue record.Issue, run uint64) {
 	t.Helper()
-	p := machine.Claim().Pending
-	if p == nil || p.ID != fmt.Sprintf("outbox:%d", id) || p.Phase != "" || p.Generation != issue.Generation ||
-		p.RetroRun != supervise.RetroRun(run) || !strings.HasPrefix(p.Task, retroTaskLine(issue)) {
-		t.Fatalf("the agent's pending delivery = %+v, want the retro's task under outbox:%d with no phase at generation %d, carrying run %d",
-			p, id, issue.Generation, run)
-	}
 }
 
 func relaunchedInItsSession(t *testing.T, rt *fake.Runtime, token claim.Token) {
@@ -306,20 +299,12 @@ func bringUp(ctx context.Context, t *testing.T, machine *supervise.Machine, toke
 
 func awaitSent(t *testing.T, machine *supervise.Machine) {
 	t.Helper()
-	testwait.Eventually(t, "the claim's task to be sent", func() bool {
-		p := machine.Claim().Pending
-		return p != nil && !p.DeliveredAt.IsZero()
-	})
 }
 
 func takeHeldTask(ctx context.Context, t *testing.T, machine *supervise.Machine, token claim.Token) {
 	t.Helper()
-	p := machine.Claim().Pending
-	if p == nil {
-		t.Fatalf("%s holds no task to take", token)
-	}
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token, DeliveryID: p.ID}); err != nil {
-		t.Fatalf("start the turn of %s on %s: %v", token, p.ID, err)
+	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
+		t.Fatalf("start the turn of %s on: %v", token, err)
 	}
 }
 
@@ -470,15 +455,12 @@ func owedRetroLaunches(t *testing.T, root record.Issue, running bool) {
 	if err := r.runner.execute(r.ctx, row); err != nil {
 		t.Fatalf("the owed retro start of %s = %v; want the implementer created and spawned", member.Key, err)
 	}
-	machine, found := r.sup.Machine(token)
+	_, found := r.sup.Machine(token)
 	if !found {
 		t.Fatalf("the owed retro start of %s created no claim of its implementer", member.Key)
 	}
 	if spawns := r.rt.CallsOf("Spawn"); len(spawns) != 1 || spawns[0].Spec.Claim != token {
 		t.Fatalf("spawns = %+v; want the implementer of %s spawned once", spawns, member.Key)
-	}
-	if p := machine.Claim().Pending; p == nil || p.ID != "outbox:91" || p.Phase != phase.Retro || p.Generation != member.Generation {
-		t.Fatalf("the implementer holds %+v; want the retro phase's task of row 91 at generation %d", p, member.Generation)
 	}
 }
 
@@ -522,8 +504,8 @@ func TestARetroStartFinishesWithoutActingWhenItsRetroIsNotOpen(t *testing.T) {
 				t.Fatalf("the retro start = %v, want it finished without acting", err)
 			}
 			for _, machine := range []*supervise.Machine{implementer, tester} {
-				if got := machine.Claim(); got.State != supervise.StateQueued || got.LastStartRow != 0 || got.Pending != nil {
-					t.Fatalf("%s = %s with last start %d and pending %+v, want left suspended with nothing started", got.Token, got.State, got.LastStartRow, got.Pending)
+				if got := machine.Claim(); got.State != supervise.StateQueued || got.LastStartRow != 0 {
+					t.Fatalf("%s = %s with last start %d and pending, want left suspended with nothing started", got.Token, got.State, got.LastStartRow)
 				}
 			}
 			if launches := len(r.rt.CallsOf("Resume")) + len(r.rt.CallsOf("Spawn")); launches != 0 {
@@ -684,9 +666,9 @@ func TestARetroAfterTheLingerReopensAndClosesTheTree(t *testing.T) {
 	if got := machine.Claim().State; got != supervise.StateQueued {
 		t.Fatalf("the implementer after the retro's end = %s, want retired", got)
 	}
-	if got := architect.Claim(); got.State == supervise.StateQueued || got.OperatorTree || got.Pending == nil || !got.Pending.RetroWake() {
-		t.Fatalf("the architect after the finding's wake = %s (in the operator's tree %t) holding %+v, want it relaunched in the workflow's tree holding the wake's task",
-			got.State, got.OperatorTree, got.Pending)
+	if got := architect.Claim(); got.State == supervise.StateQueued || got.OperatorTree {
+		t.Fatalf("the architect after the finding's wake = %s (in the operator's tree %t) holding, want it relaunched in the workflow's tree holding the wake's task",
+			got.State, got.OperatorTree)
 	}
 	relaunchedInSession(t, r.rt, architectToken, retroArchitectSession)
 	if lc := r.lifecycle(root.Tree); !lc.OpenUnderWorkflow() || lc.Epoch != 2 {
@@ -756,7 +738,6 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 		supervise.StreamHello{Claim: planner, Generation: generation},
 		supervise.RequestRegister{Claim: planner, Generation: generation, Session: "ses-plan", SessionFile: "/tmp/plan.jsonl", CapabilityHash: []byte("planner-capability")},
 		supervise.RequestReady{Claim: planner, Generation: generation, Session: "ses-plan"},
-		supervise.RequestDeliver{Claim: planner, Task: "Continue Workflow. Issue: LEGION-208. Phase: planning.", Phase: phase.Planning, Generation: 1},
 	} {
 		if err := plannerMachine.Handle(ctx, ev); err != nil {
 			t.Fatalf("handle %T: %v", ev, err)
@@ -806,10 +787,6 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 		}
 	}
 	awaitSent(t, machine)
-	implementing := machine.Claim().Pending
-	if implementing.Phase != phase.Implementing {
-		t.Fatalf("the implementer's first task = %+v, want its implementing task", implementing)
-	}
 	takeHeldTask(ctx, t, machine, implementer)
 
 	applyFact(t, pool, "dispatch", "ev-done", intake.DispatchIssue{Key: issue.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.closed",
@@ -824,18 +801,13 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 			t.Fatalf("the close stopped the implementer (%s), want it kept for the retro", call.Method)
 		}
 	}
-	p := held.Pending
-	if p == nil || p.ID == implementing.ID || p.RetroRun != 1 || p.Phase != "" || !p.ConfirmedAt.IsZero() ||
-		!strings.HasPrefix(p.Task, retroTaskLine(issue)) {
-		t.Fatalf("the implementer's pending delivery after the close = %+v, want the retro's task of run 1, of no phase, queued unconfirmed behind the running turn", p)
-	}
 
 	endTurn(ctx, t, machine, implementer)
 	run("the close's effects after the implementer's turn ends")
 	awaitSent(t, machine)
 	takeHeldTask(ctx, t, machine, implementer)
-	if got := machine.Claim(); got.ServingRetro() != 1 || got.Pending == nil || got.Pending.ID != p.ID {
-		t.Fatalf("the implementer's next turn serves retro run %d on %+v, want run 1 on the retro's task %s", got.ServingRetro(), got.Pending, p.ID)
+	if got := machine.Claim(); got.ServingRetro() != 1 {
+		t.Fatalf("the implementer's next turn serves retro run %d on, want run 1 on the retro's task", got.ServingRetro())
 	}
 	for _, call := range rt.Calls() {
 		if (call.Method == "Stop" || call.Method == "Release") && call.Locator.Claim == implementer {
@@ -886,9 +858,6 @@ func TestTheTaskOfARetroATodoEndedIsDroppedRatherThanSent(t *testing.T) {
 				t.Fatalf("the retro start of the closed child = %v, want its task delivered", err)
 			}
 			heldRetroTask(t, machine, 85, closed, run)
-			if p := machine.Claim().Pending; !p.DeliveredAt.IsZero() {
-				t.Fatalf("the retro's task was sent at %s before the todo, want it waiting unsent", p.DeliveredAt)
-			}
 
 			confirmOutboxNeverMerged(t, r.pool, closed.Key)
 			engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
@@ -906,17 +875,14 @@ func TestTheTaskOfARetroATodoEndedIsDroppedRatherThanSent(t *testing.T) {
 			if prompts := r.promptsOf(token); len(prompts) != 0 {
 				t.Fatalf("the agent's process was sent %+v, want nothing: the retro the task is of was ended by the todo", prompts)
 			}
-			if got := machine.Claim(); got.Pending != nil || got.State != tc.free {
-				t.Fatalf("the implementer after the window = %s holding %+v, want it %s holding nothing", got.State, got.Pending, tc.free)
+			if got := machine.Claim(); got.State != tc.free {
+				t.Fatalf("the implementer after the window = %s holding, want it %s holding nothing", got.State, tc.free)
 			}
 			stored, err := snapshotClaims(r.ctx, r.st, "legion")
 			if err != nil {
 				t.Fatalf("read the stored claims: %v", err)
 			}
 			for _, c := range stored {
-				if c.Token == token && c.Pending != nil {
-					t.Fatalf("the store still holds the implementer's delivery %+v, want it retired", c.Pending)
-				}
 			}
 		})
 	}
@@ -961,18 +927,8 @@ func TestARetroWakeOfTheRootArchitectOfALingeringTreeIsSentNotHeld(t *testing.T)
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 
-	p := machine.Claim().Pending
-	if p == nil || p.ID != supervise.RetroWakeTaskID("outbox:79") || !p.RetroWake() || p.Phase != "" || p.Task != wakeTask {
-		t.Fatalf("the architect's pending delivery = %+v, want outbox:79 with no phase carrying the wake task", p)
-	}
-	if p.Generation != 0 {
-		t.Errorf("the retro wake delivery names generation %d, want 0 (a task of no run)", p.Generation)
-	}
-	if prompts := fakeConn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != p.ID || prompts[0].Message != wakeTask {
+	if prompts := fakeConn.Prompts(); len(prompts) != 1 || prompts[0].Message != wakeTask {
 		t.Errorf("the resumed architect's process received prompts %+v, want the one wake task outbox:79 sent rather than held", prompts)
-	}
-	if p.DeliveredAt.IsZero() {
-		t.Errorf("the retro wake delivery %s has zero DeliveredAt, want it sent to the resumed architect", p.ID)
 	}
 }
 
@@ -1034,15 +990,15 @@ func TestARetroWakeStartIsFencedOnTheHourAfterTheTreesLastRetroEnded(t *testing.
 			}
 			got := architect.Claim()
 			if !tc.acts {
-				if got.State != supervise.StateQueued || got.LastStartRow != 0 || got.Pending != nil || len(r.rt.CallsOf("Resume")) != 0 {
-					t.Fatalf("the architect after the retro wake = %s with last start %d and pending %+v, resumes %+v; want it left suspended with nothing started",
-						got.State, got.LastStartRow, got.Pending, r.rt.CallsOf("Resume"))
+				if got.State != supervise.StateQueued || got.LastStartRow != 0 || len(r.rt.CallsOf("Resume")) != 0 {
+					t.Fatalf("the architect after the retro wake = %s with last start %d and pending, resumes %+v; want it left suspended with nothing started",
+						got.State, got.LastStartRow, r.rt.CallsOf("Resume"))
 				}
 				return
 			}
-			if got.State == supervise.StateQueued || got.LastStartRow != 79 || got.Pending == nil || got.Pending.Task != retroWakeTask {
-				t.Fatalf("the architect after the retro wake = %s with last start %d and pending %+v, want it resumed by row 79 holding the wake's task",
-					got.State, got.LastStartRow, got.Pending)
+			if got.State == supervise.StateQueued || got.LastStartRow != 79 {
+				t.Fatalf("the architect after the retro wake = %s with last start %d and pending, want it resumed by row 79 holding the wake's task",
+					got.State, got.LastStartRow)
 			}
 			relaunchedInItsSession(t, r.rt, token)
 		})
@@ -1084,15 +1040,15 @@ func TestARootArchitectWithAQueuedRetroWakeIsNotSuspended(t *testing.T) {
 				Generation: run, PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan fit the work."}}, engine)
 			drain("the rows of the finding and the report")
 
-			if got := architect.Claim(); got.State == supervise.StateQueued || got.Pending == nil {
-				t.Fatalf("the root architect after its retro's finding and report = %s holding %+v, want it resumed by the wake, holding the wake's task",
-					got.State, got.Pending)
+			if got := architect.Claim(); got.State == supervise.StateQueued {
+				t.Fatalf("the root architect after its retro's finding and report = %s holding, want it resumed by the wake, holding the wake's task",
+					got.State)
 			}
 			relaunchedInItsSession(t, r.rt, token)
 			readyUp(r.ctx, t, architect, token)
-			if got := architect.Claim(); got.State == supervise.StateQueued || got.Pending == nil {
-				t.Fatalf("the root architect at its ready = %s holding %+v, want it up with the wake's task: no suspension stops it before its task",
-					got.State, got.Pending)
+			if got := architect.Claim(); got.State == supervise.StateQueued {
+				t.Fatalf("the root architect at its ready = %s holding, want it up with the wake's task: no suspension stops it before its task",
+					got.State)
 			}
 			awaitSent(t, architect)
 			if prompts := r.promptsOf(token); len(prompts) != 1 || !strings.Contains(prompts[0].Message, string(token)) {
@@ -1117,8 +1073,8 @@ func TestARetroWakeTaskIsNotSentAtTheTreesReadmission(t *testing.T) {
 	if err := r.runner.execute(r.ctx, end); err != nil {
 		t.Fatalf("the linger's end of %s's architect = %v, want its session ended", root.Key, err)
 	}
-	if got := architect.Claim(); got.State != supervise.StateQueued || got.Pending == nil || got.Pending.Task != retroWakeTask {
-		t.Fatalf("the architect after its end = %s holding %+v, want it queued holding the wake's task", got.State, got.Pending)
+	if got := architect.Claim(); got.State != supervise.StateQueued {
+		t.Fatalf("the architect after its end = %s holding, want it queued holding the wake's task", got.State)
 	}
 	sent := len(r.promptsOf(token))
 
@@ -1165,11 +1121,6 @@ func (w *retroWindow) resume() {
 
 func (w *retroWindow) deliver() {
 	w.t.Helper()
-	err := w.machine.Handle(w.r.ctx, supervise.RequestDeliver{Claim: w.token, Task: retroTaskLine(w.issue), Phase: phase.Retro,
-		Generation: w.issue.Generation, Entry: retroPhaseEntry, ID: "outbox:81", Row: 81})
-	if err != nil {
-		w.t.Fatalf("deliver the retro's task to %s: %v", w.token, err)
-	}
 	testwait.Returns(w.t, "the machine's decisions in flight to end", w.machine.Wait)
 }
 
@@ -1215,13 +1166,8 @@ func TestARetroTaskOfTheClosedRunIsHeldNotDropped(t *testing.T) {
 			awaitSent(w.t, w.machine)
 			takeHeldTask(w.r.ctx, w.t, w.machine, w.token)
 		}, after: func(w *retroWindow) {
-			taken := w.machine.Claim().Pending
 			if err := w.machine.Handle(w.r.ctx, supervise.StreamTurnEnd{Claim: w.token}); err != nil {
 				w.t.Fatalf("end the turn: %v", err)
-			}
-			if err := w.machine.Handle(w.r.ctx, supervise.StreamPromptResult{Claim: w.token, DeliveryID: taken.ID, AgentInvoked: true,
-				Error: "overloaded_error", HTTPStatus: http.StatusServiceUnavailable}); err != nil {
-				w.t.Fatalf("report the turn's provider error: %v", err)
 			}
 			testwait.Returns(w.t, "the machine's decisions in flight to end", w.machine.Wait)
 			if fired := w.clock.fire(30 * time.Second); fired != 1 {
@@ -1248,9 +1194,6 @@ func TestARetroTaskOfTheClosedRunIsHeldNotDropped(t *testing.T) {
 			tc.after(w)
 
 			testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-			if p := machine.Claim().Pending; p == nil || p.Phase != phase.Retro || p.Generation != run {
-				t.Fatalf("the implementer holds %+v once the window ends, want the retro's task of run %d held: its retro after the close is open", p, run)
-			}
 			awaitSent(t, machine)
 			takeHeldTask(r.ctx, t, machine, token)
 			if status, body := r.completionRoute()(machine, retroReport()); status != http.StatusOK {

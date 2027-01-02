@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -17,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
@@ -80,18 +78,6 @@ func TestAWriteOfWhatACatchUpNamesWaitsForAPassBeforeItsFirstRow(t *testing.T) {
 				return notify.Published{}, &notify.EndedError{Reason: listenerwire.ReasonExpired}
 			}}
 			return func() error { return c.runner.notice(c.t.Context(), row, notice) }
-		},
-		"the narrowing of a start's task": func(c *publishedCatchUp) func() error {
-			named, err := json.Marshal(record.KeptDecisions{Decisions: []record.DecisionMark{c.answer.Mark()}})
-			if err != nil {
-				c.t.Fatal(err)
-			}
-			w := &workflowRuntime{pool: c.pool, records: c.runner.records, engine: c.runner.engine}
-			architect := supervise.Claim{Token: storedArchitect(c.t, "INFRA-12"), Tree: "INFRA-12", Issue: "INFRA-12", Role: claim.RoleArchitect}
-			return func() error {
-				_, _, _, err := w.rootTask(c.t.Context(), architect, supervise.Delivery{ID: "outbox:1", Task: "a person decided", Kept: named})
-				return err
-			}
 		},
 		"the end of a catch-up whose holder takes no message of its kind": func(c *publishedCatchUp) func() error {
 			row, notice := leaseCatchUp(c.t, c.pool, c.runner.records, "INFRA-12", c.clock)

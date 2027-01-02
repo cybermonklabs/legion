@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -774,12 +773,6 @@ func newOldProductionRig(t *testing.T, root string) *pacedLaunchRig {
 	running, key := m.Claim(), claim.TaskLaunch{Issue: p.issue, Task: production, Attempt: custodyTestAttempt, Launch: 1}
 	launch, err := p.st.ReserveTaskLaunch(p.ctx, key, p.dispatch.snapshot.Attempts[0].TeamRun, worker)
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := errors.Join(p.st.BindTaskProcess(p.ctx, launch, running.Generation), p.st.RecordTaskSession(p.ctx, launch, running.Session),
-		m.Handle(p.ctx, supervise.RequestDeliver{Claim: worker, ID: launch.BindingID, Task: "Check the delivered work.", PlanTask: production,
-			TaskLaunch: &key, TaskLaunchProof: launch.TaskLaunchProof}),
-		m.Handle(p.ctx, supervise.StreamTurnStart{Claim: worker, DeliveryID: launch.BindingID})); err != nil {
 		t.Fatal(err)
 	}
 	m.Wait()

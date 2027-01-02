@@ -210,7 +210,7 @@ func TestATaskOfAPlansRoleByCommandSavesItsTextAndTypesNothing(t *testing.T) {
 				t.Errorf("the report asks for %s, which Dispatch refuses from this role:\n%s", tc.never, section)
 			}
 			c, found, err := p.st.ReadClaim(t.Context(), p.launch().Claim)
-			if err != nil || !found || c.Pending != nil {
+			if err != nil || !found {
 				t.Fatalf("the started claim = %+v, found %t, %v, want it without a typed delivery", c, found, err)
 			}
 			if c.ServedRole() != tc.servesAs {
@@ -231,8 +231,6 @@ func TestAnAgentOfAPlansRoleGetsItsNextTaskOfABuiltInRoleByCommand(t *testing.T)
 		grantOwnTeamPlan(s)
 	})
 	board := &textSavingDispatch{pacedLaunchDispatch: p.dispatch}
-	p.sup.deps.Specs = planRoleSpecs(t, p.project, claim.RolesByCommand, []claim.Role{claim.RolePlanner})
-	p.w.dispatch, p.w.agentProgramOf = board, agentPrograms(func(role claim.Role) bool { return role == claim.RolePlanner }, onClaudeCode)
 	stored := supervise.Claim{Token: mustClaimToken(t, custodyTestIssue, claim.Role(agent)), Project: p.project, Tree: custodyTestIssue,
 		Issue: custodyTestIssue, Role: "prober", State: supervise.StateQueued, Generation: 1}
 	if _, err := p.st.PutClaim(p.ctx, stored); err != nil {

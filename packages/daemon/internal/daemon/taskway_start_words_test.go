@@ -73,7 +73,6 @@ func newCommandArchitect(t *testing.T) *commandArchitect {
 			gatedSteps: rig.engine.GatedSteps()}
 		rig.sup.deps.StepStands, rig.sup.deps.LookHolds = checks.stepStands, checks.lookHolds
 		rig.sup.deps.RetroWakeHolds, rig.sup.deps.RetroAfterCloseHolds = checks.retroWakeHolds, checks.retroAfterCloseHolds
-		rig.sup.deps.DesignNews = checks.designNews
 		rig.sup.deps.StopRow = outboxStopRow(rig.trees)
 		rig.sup.deps.WaitTaskCurrent = func(ctx context.Context, c supervise.Claim, id string) (bool, error) {
 			return (&workflowRuntime{pool: rig.pool, records: rig.records, engine: rig.engine, dispatch: rig.runner.dispatch}).waitTaskCurrent(ctx, c, id)
@@ -424,9 +423,6 @@ func TestWhatOnlyAStartRowSaysReachesAnArchitectByCommand(t *testing.T) {
 					t.Fatalf("the message also says the kept approval, which the catch-up says: %q", told.Text)
 				}
 				wantRowDone(t, r.pool, id)
-				if pending := r.architect().Claim().Pending; pending != nil || len(r.conn.Prompts()) != 0 {
-					t.Fatalf("the words are also typed: %+v, %d prompts", pending, len(r.conn.Prompts()))
-				}
 				if payload.Entry != 0 && r.architect().Claim().GivenEntryOf(claim.RoleArchitect) != payload.Entry {
 					t.Fatalf("the claim was given entry %d, want %d, else the sweep says the start again", r.architect().Claim().GivenEntryOf(claim.RoleArchitect), payload.Entry)
 				}
@@ -646,9 +642,6 @@ func TestWhatOnlyAStartRowSaysReachesAWorkerByCommand(t *testing.T) {
 			runLeased(t, r.runner, id)
 			oneMessage(t, told.sent, retroAgentSession, tc.says)
 			wantRowDone(t, r.pool, id)
-			if pending := machine.Claim().Pending; pending != nil || len(r.promptsOf(token)) != 0 {
-				t.Fatalf("the words are also typed: %+v, %d prompts", pending, len(r.promptsOf(token)))
-			}
 		})
 	}
 }

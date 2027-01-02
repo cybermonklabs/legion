@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -42,7 +41,7 @@ func (d *daemon) registers(token claim.Token, generation uint64, session string)
 	d.t.Helper()
 	d.tells(token, supervise.StreamHello{Claim: token, Generation: generation},
 		supervise.RequestRegister{Claim: token, Generation: generation, Session: session,
-			PluginContract: api.DaemonAPIVersion, Launcher: true})
+			Launcher: true})
 }
 
 // answers registers the agent of a launch under session, and the agent is ready.
@@ -63,7 +62,7 @@ func (d *daemon) joins(token claim.Token, generation uint64, session string) boo
 	defer release()
 	for _, ev := range []supervise.Event{
 		supervise.StreamHello{Claim: token, Generation: generation},
-		supervise.RequestRegister{Claim: token, Generation: generation, Session: session, PluginContract: api.DaemonAPIVersion, Launcher: true},
+		supervise.RequestRegister{Claim: token, Generation: generation, Session: session, Launcher: true},
 		supervise.RequestReady{Claim: token, Generation: generation, Session: session, Launcher: true},
 	} {
 		if m.Handle(context.Background(), ev) != nil {

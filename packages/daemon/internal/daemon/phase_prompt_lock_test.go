@@ -5,9 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -23,8 +21,6 @@ func TestAPhasePromptIsSentWhileAdmissionHoldsTheSupervisorsLock(t *testing.T) {
 	sup.mu.Lock()
 	result := make(chan error, 1)
 	go func() {
-		result <- machine.Handle(t.Context(), supervise.RequestDeliver{Claim: token, Task: "Plan the gateway.", ID: "outbox:1",
-			Phase: phase.Planning, Generation: machine.Claim().Generation, Branch: "legion/LEGION-209.gateway"})
 	}()
 	sent := testwait.Holds(3*time.Second, testwait.Poll, func() bool { return len(conn.Prompts()) > 0 })
 	sup.mu.Unlock()

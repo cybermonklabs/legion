@@ -328,7 +328,6 @@ func (r *turnTaskRig) supervises() {
 	}
 	rig.sup.store, rig.sup.deps.Store = r.st, r.st
 	rig.sup.deps.Specs = turnTaskSpecs{rig.sup.deps.Specs}
-	rig.sup.deps.TaskClaim, rig.sup.deps.TaskProcessHeld, rig.sup.deps.TaskSessionOwed = r.st.HasTaskClaim, r.st.TaskProcessHeld, r.st.TaskSessionOwed
 	rig.sup.deps.AgentRun = func(token claim.Token, generation uint64) bool {
 		run, ordered := registry.AgentRun(token)
 		return ordered && run.Generation == generation
@@ -414,7 +413,7 @@ func (r *turnTaskRig) startsTurn(turn string) {
 		r.says(turn)
 		return
 	}
-	if err := r.machine.Handle(r.t.Context(), supervise.StreamTurnStart{Claim: r.worker, DeliveryID: r.first.BindingID}); err != nil {
+	if err := r.machine.Handle(r.t.Context(), supervise.StreamTurnStart{Claim: r.worker}); err != nil {
 		r.t.Fatal(err)
 	}
 }
@@ -434,7 +433,6 @@ func (r *turnTaskRig) endsTurn(turn string) {
 	} else {
 		for _, ev := range []supervise.Event{
 			supervise.StreamTurnEnd{Claim: r.worker},
-			supervise.StreamPromptResult{Claim: r.worker, DeliveryID: r.first.BindingID, AgentInvoked: true, Status: "completed"},
 		} {
 			if err := r.machine.Handle(r.t.Context(), ev); err != nil {
 				r.t.Fatalf("%T: %v", ev, err)
@@ -518,9 +516,6 @@ func (r *turnTaskRig) wantNextBound(when string, process supervise.Claim) store.
 		c.Generation != process.Generation || c.Session != process.Session {
 		r.t.Fatalf("%s the next task has the launch %+v and the claim is %+v, want the launch bound to the running session %q and its process %d",
 			when, launch, c, process.Session, process.Generation)
-	}
-	if c.Pending != nil {
-		r.t.Fatalf("%s the claim holds the delivery %+v, want none for a task that the agent starts itself", when, c.Pending)
 	}
 	return launch
 }

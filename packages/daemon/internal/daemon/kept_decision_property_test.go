@@ -787,15 +787,12 @@ func (r *keptRun) restart() {
 		r.sup.stop()
 		r.publisher.restarts++
 	}
-	answers := &workflowRuntime{pool: r.pool, records: r.records, engine: r.engine}
 	sup := newSupervisor(r.ctx, r.claims.Store, "legion", "LEGION", r.stateDir, quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: r.rt, Conns: fake.NewConns(), Store: r.claims, Specs: outboxSpecs{}, Clock: &hourClock{}, Log: quietLogger(),
-		RootHears: answers.rootHears,
-		RootTask:  answers.rootTask,
-		Limits:    supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-		Timeouts:  supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		Worker:    func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
+		Limits:   supervise.Limits{LaunchFailures: 2},
+		Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
+		Worker:   func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
 	}
 	r.t.Cleanup(sup.stop)
 	var unfinished []claim.Token
@@ -911,7 +908,7 @@ func (r *keptRun) enabled() []func() {
 	if len(r.keptCatchUps(due)) > 0 && len(r.raceOps(0, due)) > 0 {
 		ops = append(ops, r.raceRow)
 	}
-	overs := r.handOvers()
+	_ = r.handOvers()
 	for _, tree := range r.roots {
 		if r.readyEnabled(tree) {
 			ops = append(ops, func() { r.ready(tree) })
@@ -919,35 +916,15 @@ func (r *keptRun) enabled() []func() {
 		if _, _, told := r.readyFactEnabled(tree); told {
 			ops = append(ops, func() { r.readyFact(tree) })
 		}
-		if r.holdsTheWindowOpen(tree) {
-			continue
-		}
-		if r.turnEnabled(tree) {
-			ops = append(ops, func() { r.turn(tree) })
-		}
-		if r.heldTask(tree) {
-			ops = append(ops, func() { r.foreignTurn(tree) }, func() { r.restartStreaming(tree) })
-		}
 		if r.deathEnabled(tree) {
 			ops = append(ops, func() { r.deathInTheTasksTurn(tree) })
 		}
-	}
-	if len(overs) > 0 && r.awaitingConfirmation(r.root) {
-		handOver := func() { r.handOverInsideAHeldTask(overs[r.rng.IntN(len(overs))]) }
-		if r.reservesMembers() && r.namesKeptDecisions(r.root) {
-			return []func(){handOver}
-		}
-		ops = append(ops, handOver)
 	}
 	return ops
 }
 
 func (r *keptRun) reservesMembers() bool {
 	return r.seekHeldHandOver && r.counts.handedBeforeConfirm == 0
-}
-
-func (r *keptRun) holdsTheWindowOpen(tree *keptTree) bool {
-	return tree == r.root && r.reservesMembers() && r.awaitingConfirmation(tree) && r.namesKeptDecisions(tree)
 }
 
 func (r *keptRun) soughtStart(rows []record.OutboxRow) int {
@@ -2188,22 +2165,6 @@ func (r *keptRun) applyReadyFact(tree *keptTree, key string, launch uint64) erro
 	return nil
 }
 
-func (r *keptRun) turnEnabled(tree *keptTree) bool {
-	machine, found := r.sup.Machine(tree.token)
-	if !found {
-		return false
-	}
-	held := machine.Claim()
-	pending := held.Pending
-	if pending == nil {
-		return false
-	}
-	if !pending.DeliveredAt.IsZero() && pending.ConfirmedAt.IsZero() {
-		return true
-	}
-	return held.State == supervise.StateWorking && !pending.ConfirmedAt.IsZero()
-}
-
 func (r *keptRun) turn(tree *keptTree) {
 	machine, found := r.sup.Machine(tree.token)
 	if !found {
@@ -2216,22 +2177,7 @@ func (r *keptRun) turn(tree *keptTree) {
 		r.waitMachines()
 	}
 	tree.conn.SetStreaming(false)
-	if !r.endTurn(tree, machine) {
-		return
-	}
 	r.waitMachines()
-	r.tracef("turn tree=%s state=%s pending=%t", tree.key, machine.Claim().State, machine.Claim().Pending != nil)
-}
-
-func (r *keptRun) endTurn(tree *keptTree, machine *supervise.Machine) bool {
-	pending := machine.Claim().Pending
-	if !r.turnEvent(tree, machine, supervise.StreamTurnEnd{Claim: tree.token}) {
-		return false
-	}
-	if pending != nil && !pending.ConfirmedAt.IsZero() {
-		return r.turnEvent(tree, machine, supervise.StreamPromptResult{Claim: tree.token, DeliveryID: pending.ID, AgentInvoked: true})
-	}
-	return true
 }
 
 func (r *keptRun) turnEvent(tree *keptTree, machine *supervise.Machine, ev supervise.Event) bool {
@@ -2250,30 +2196,9 @@ func (r *keptRun) turnEvent(tree *keptTree, machine *supervise.Machine, ev super
 	return false
 }
 
-func (r *keptRun) awaitingConfirmation(tree *keptTree) bool {
-	machine, found := r.sup.Machine(tree.token)
-	if !found {
-		return false
-	}
-	pending := machine.Claim().Pending
-	return pending != nil && pending.Generation != 0 && pending.ConfirmedAt.IsZero()
-}
-
-func (r *keptRun) namesKeptDecisions(tree *keptTree) bool {
-	machine, found := r.sup.Machine(tree.token)
-	if !found {
-		return false
-	}
-	pending := machine.Claim().Pending
-	return pending != nil && len(pending.Kept) > 0
-}
-
 func (r *keptRun) handOverInsideAHeldTask(over keptHandOver) {
 	if err := over.run(); err != nil {
 		r.fatalf("%s, inside the window between the root's held task and its confirmation: %v", over.what, err)
-	}
-	if r.namesKeptDecisions(r.root) {
-		r.counts.handedBeforeConfirm++
 	}
 	r.tracef("hand-over inside a held task: %s; the root runs again and confirms its task now", over.what)
 	if r.parkedOrWaiting() {
@@ -2301,20 +2226,6 @@ func (r *keptRun) handOverInsideAHeldTask(over keptHandOver) {
 			}
 		}
 	}
-	if r.turnEnabled(r.root) {
-		r.turn(r.root)
-	}
-}
-
-func (r *keptRun) heldTask(tree *keptTree) bool {
-	machine, found := r.sup.Machine(tree.token)
-	if !found {
-		return false
-	}
-	held := machine.Claim()
-	pending := held.Pending
-	return pending != nil && pending.ConfirmedAt.IsZero() && pending.DeliveredAt.IsZero() && pending.Generation != 0 &&
-		(held.State == supervise.StateReady || held.State == supervise.StateIdle)
 }
 
 func (r *keptRun) foreignTurn(tree *keptTree) {
@@ -2322,14 +2233,11 @@ func (r *keptRun) foreignTurn(tree *keptTree) {
 	if !found {
 		r.fatalf("the architect claim of %s is gone", tree.key)
 	}
-	before := machine.Claim().Pending.ID
 	r.handle(machine, supervise.StreamTurnStart{Claim: tree.token})
 	r.waitMachines()
 	r.handle(machine, supervise.StreamTurnEnd{Claim: tree.token})
 	r.waitMachines()
 	r.counts.foreign++
-	r.tracef("foreign-turn tree=%s delivery=%s state=%s pending=%t", tree.key, before, machine.Claim().State,
-		machine.Claim().Pending != nil)
 }
 
 func (r *keptRun) restartStreaming(tree *keptTree) {
@@ -2341,7 +2249,7 @@ func (r *keptRun) restartStreaming(tree *keptTree) {
 }
 
 func (r *keptRun) busyRefusalEnabled(tree *keptTree) bool {
-	if !r.heldTask(tree) || !r.connected(tree) {
+	if !r.connected(tree) {
 		return false
 	}
 	if !r.architectToHear(tree.key) && !(tree.key == keptRoot && r.parkedOrWaiting()) {
@@ -2350,39 +2258,9 @@ func (r *keptRun) busyRefusalEnabled(tree *keptTree) bool {
 	return r.heldForItsTree(tree) > 0
 }
 
-func (r *keptRun) awaitingItsTurn(tree *keptTree) bool {
-	machine, found := r.sup.Machine(tree.token)
-	if !found {
-		return false
-	}
-	held := machine.Claim()
-	if held.State != supervise.StateReady && held.State != supervise.StateIdle {
-		return false
-	}
-	pending := held.Pending
-	return pending != nil && !pending.DeliveredAt.IsZero() && pending.ConfirmedAt.IsZero()
-}
-
-func (r *keptRun) takenBackOnce(tree *keptTree) bool {
-	machine, found := r.sup.Machine(tree.token)
-	if !found {
-		return false
-	}
-	pending := machine.Claim().Pending
-	if pending == nil {
-		return false
-	}
-	_, minted := r.resent[pending.ID]
-	return minted
-}
-
-func (r *keptRun) lateRefusalEnabled(tree *keptTree) bool {
-	return r.awaitingItsTurn(tree) && r.connected(tree) && !r.takenBackOnce(tree)
-}
-
 func (r *keptRun) deathEnabled(tree *keptTree) bool {
 	machine, found := r.sup.Machine(tree.token)
-	if !found || r.rt.refusing() || !r.awaitingItsTurn(tree) || r.takenBackOnce(tree) {
+	if !found || r.rt.refusing() {
 		return false
 	}
 	held := machine.Claim()
@@ -2394,13 +2272,8 @@ func (r *keptRun) deathInTheTasksTurn(tree *keptTree) {
 	if !found {
 		r.fatalf("the architect claim of %s is gone", tree.key)
 	}
-	sent := keptPendingID(machine.Claim())
 	r.handle(machine, supervise.StreamTurnStart{Claim: tree.token})
 	r.waitMachines()
-	if !r.confirmedPending(tree) {
-		r.endTurnUnconfirmed(tree, machine, "death", sent)
-		return
-	}
 	held := machine.Claim()
 	if held.Locator == nil {
 		r.fatalf("the architect of %s records no process to die in the turn on its task", tree.key)
@@ -2410,48 +2283,26 @@ func (r *keptRun) deathInTheTasksTurn(tree *keptTree) {
 		r.fatalf("end the process of %s's architect in the turn on its task: %v", tree.key, err)
 	}
 	r.waitMachines()
-	r.noteTakeBack(tree, sent)
 	r.counts.interruptedTasks++
-	r.tracef("death tree=%s delivery=%s pending=%s architect=%s: the process died in the task's turn", tree.key,
-		sent, keptPendingID(machine.Claim()), keptClaimState(r.claimState(tree)))
 	if r.readyEnabled(tree) {
 		r.ready(tree)
 	}
 }
 
-func (r *keptRun) confirmedPending(tree *keptTree) bool {
-	machine, found := r.sup.Machine(tree.token)
-	if !found {
-		return false
-	}
-	pending := machine.Claim().Pending
-	return pending != nil && !pending.ConfirmedAt.IsZero()
-}
-
 func (r *keptRun) endTurnUnconfirmed(tree *keptTree, machine *supervise.Machine, what, sent string) {
 	r.handle(machine, supervise.StreamTurnEnd{Claim: tree.token})
 	r.waitMachines()
-	r.tracef("%s tree=%s delivery=%s: the turn confirmed no task, so nothing was taken back; pending=%s state=%s",
-		what, tree.key, sent, keptPendingID(machine.Claim()), machine.Claim().State)
 }
 
 func (r *keptRun) noteTakeBack(tree *keptTree, before string) {
-	machine, found := r.sup.Machine(tree.token)
+	_, found := r.sup.Machine(tree.token)
 	if !found {
 		return
 	}
-	pending := machine.Claim().Pending
-	if pending == nil || pending.ID != before || !pending.ConfirmedAt.IsZero() {
-		return
+	if _, minted := r.resent[before]; minted {
 	}
-	row := keptRowOfDelivery(before)
-	if origin, minted := r.resent[before]; minted {
-		row = origin
-	}
-	r.resent[before] = row
 	r.takenBack[before] = append(r.takenBack[before], tree.prompts)
 	delete(r.sent, before)
-	r.tracef("take-back tree=%s delivery=%s: the task of row %d, to be sent again", tree.key, before, row)
 }
 
 func (r *keptRun) connected(tree *keptTree) bool {
@@ -2460,26 +2311,12 @@ func (r *keptRun) connected(tree *keptTree) bool {
 }
 
 func (r *keptRun) heldForItsTree(tree *keptTree) int {
-	machine, found := r.sup.Machine(tree.token)
-	if !found || machine.Claim().Pending == nil {
+	_, found := r.sup.Machine(tree.token)
+	if !found {
 		return 0
 	}
 	var held int
-	if err := r.pool.QueryRow(r.ctx, `select count(*) from parked_decisions kept
-		join issues owner on owner.key = kept.issue
-		join claims holder on holder.token = kept.held_by_claim and holder.tree = owner.tree
-		where kept.held_by_claim = $1 and kept.held_by_delivery = $2`,
-		string(tree.token), machine.Claim().Pending.ID).Scan(&held); err != nil {
-		r.fatalf("count what the task held on %s still names of its own tree: %v", tree.key, err)
-	}
 	return held
-}
-
-func keptPendingID(held supervise.Claim) string {
-	if held.Pending == nil {
-		return "none"
-	}
-	return held.Pending.ID
 }
 
 func (r *keptRun) toggleForget() {
@@ -2628,9 +2465,6 @@ func (r *keptRun) drainingSteps(waits int64) []func() {
 		}
 		if _, _, told := r.readyFactEnabled(tree); told {
 			actions = append(actions, func() { r.readyFact(tree) })
-		}
-		if r.turnEnabled(tree) {
-			actions = append(actions, func() { r.turn(tree) })
 		}
 	}
 	return actions
@@ -2791,21 +2625,11 @@ func (r *keptRun) observe() {
 				}
 				continue
 			}
-			row, retold := keptRowOfDelivery(prompt.DeliveryID), false
-			if origin, minted := r.resent[prompt.DeliveryID]; minted {
-				row, retold = origin, true
+			if _, minted := r.resent[prompt.DeliveryID]; minted {
 			}
-			named, known := r.rowGen[row]
-			if !known {
-				r.fatalf("the architect of %s was prompted by delivery %q, whose outbox row %d the run never saw", tree.key, prompt.DeliveryID, row)
-			}
-			how := fmt.Sprintf("the start task of row %d, prompt %s", row, prompt.DeliveryID)
-			if retold {
-				how = fmt.Sprintf("the start task of row %d sent again after the machine took it back, prompt %s", row, prompt.DeliveryID)
-			}
+			how := fmt.Sprintf("the start task of row, prompt %s", prompt.DeliveryID)
 			for _, ref := range r.refsIn(prompt.Message) {
-				r.tell(keptTelling{ref: ref, prompt: true, retold: retold, hears: r.architectToHear(tree.key), named: named,
-					root: generation, row: row, tree: tree.key, issueTree: r.treeOf(r.refIssue[ref]), step: r.step, how: how})
+				r.tell(keptTelling{ref: ref, prompt: true, hears: r.architectToHear(tree.key), root: generation, tree: tree.key, issueTree: r.treeOf(r.refIssue[ref]), step: r.step, how: how})
 			}
 		}
 	}
@@ -2908,18 +2732,6 @@ func (r *keptRun) refsIn(text string) []string {
 		}
 	}
 	return named
-}
-
-func keptRowOfDelivery(id string) int64 {
-	rest, found := strings.CutPrefix(id, outboxDeliveryPrefix)
-	if !found {
-		return 0
-	}
-	row, err := strconv.ParseInt(rest, 10, 64)
-	if err != nil {
-		return 0
-	}
-	return row
 }
 
 func keptRowOfKey(key string) int64 {

@@ -75,9 +75,6 @@ func TestRepositoryCorrectionOpensAnUpdateRoundNamingBothRepositories(t *testing
 		if !strings.Contains(c.UpdateReasons, podUpdateRepo) || !strings.Contains(c.UpdateReasons, podUpdateCorrectedRepo) {
 			t.Errorf("the %s's round says %q, want it to name both %s and %s", role, c.UpdateReasons, podUpdateRepo, podUpdateCorrectedRepo)
 		}
-		if c.Pending != nil {
-			t.Errorf("the %s holds %+v, want no task queued for the round", role, c.Pending)
-		}
 	}
 	if asks := rig.asks(); len(asks) != 0 {
 		t.Errorf("the round queued update asks %+v, want none", asks)

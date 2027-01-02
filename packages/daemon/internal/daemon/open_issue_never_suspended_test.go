@@ -121,15 +121,8 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 	working := func(token claim.Token, id string, p phase.Phase) {
 		t.Helper()
 		machine, _ := sup.Machine(token)
-		if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: token, ID: id, Task: "Continue.", Phase: p, Generation: 1}); err != nil {
-			t.Fatalf("deliver %s: %v", token, err)
-		}
 		testwait.Returns(t, string(token)+"'s machine's decisions in flight to end", machine.Wait)
-		pending := machine.Claim().Pending
-		if pending == nil {
-			t.Fatalf("%s has no pending task", token)
-		}
-		if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token, DeliveryID: pending.ID}); err != nil {
+		if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
 			t.Fatalf("start %s turn: %v", token, err)
 		}
 	}

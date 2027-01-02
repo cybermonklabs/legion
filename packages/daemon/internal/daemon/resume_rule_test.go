@@ -246,10 +246,9 @@ func TestAStartResumesAClaimSuspendedBeforeItsSourceWasRecorded(t *testing.T) {
 	}
 	machine, _ := sup.Machine(tester)
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-	if got := machine.Claim(); len(resumesOf(rt, tester)) != 1 || got.State != supervise.StateLaunching || outboxRows(t, pool) != 0 ||
-		got.Pending == nil || got.Pending.Task != "Test it." {
-		t.Fatalf("after the start the tester is %s with %d resumes, %d rows and pending %+v; want its session relaunched once, the start run and its task held",
-			got.State, len(resumesOf(rt, tester)), outboxRows(t, pool), got.Pending)
+	if got := machine.Claim(); len(resumesOf(rt, tester)) != 1 || got.State != supervise.StateLaunching || outboxRows(t, pool) != 0 {
+		t.Fatalf("after the start the tester is %s with %d resumes, %d rows and pending; want its session relaunched once, the start run and its task held",
+			got.State, len(resumesOf(rt, tester)), outboxRows(t, pool))
 	}
 }
 
@@ -366,11 +365,6 @@ func seedWorkflowTreeIn(t *testing.T, st *store.Store, project string, root reco
 	for _, c := range claims {
 		if _, err := st.AdmitClaim(ctx, c); err != nil {
 			t.Fatalf("put %s: %v", c.Token, err)
-		}
-		if c.Pending != nil {
-			if err := st.PutDelivery(ctx, c.Token, *c.Pending); err != nil {
-				t.Fatalf("put the pending delivery of %s: %v", c.Token, err)
-			}
 		}
 	}
 }

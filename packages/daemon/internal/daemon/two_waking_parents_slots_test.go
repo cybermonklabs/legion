@@ -362,11 +362,6 @@ func (r *twoWakingParents) wake(i int) {
 	if launch.Number != bound.Launch || launch.Session != bound.Session || launch.Retired {
 		t.Fatalf("wake changed the bound launch for %s: %+v, want launch %d in %s", p.issue, launch, bound.Launch, bound.Session)
 	}
-	stillHeld, err := store.TaskDeliveryHeld(t.Context(), r.mounted.store.Pool(), bound.TaskLaunch, bound.TaskLaunchProof,
-		bound.Claim, bound.ProcessGeneration, bound.Session)
-	if err != nil || !stillHeld {
-		t.Fatalf("the original native launch lost its live session after waking %s: held %t, error %v", p.issue, stillHeld, err)
-	}
 	r.assertRetained("after waking " + p.issue)
 	t.Logf("delivered wait %s to %s in original slot %d of %s", p.wait.ID, message.TargetSession, r.original[p.issue].index, p.issue)
 }

@@ -116,7 +116,6 @@ func (r *tasksRig) boot() {
 	o.podLoadSettle = tasksRigLoadSettle
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.githubURL
-	o.totalsClock = r.readClock
 	logger := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
 	if r.tune != nil {
 		r.tune(&o)
@@ -727,11 +726,6 @@ func (r *tasksRig) startChange(c *stepClaimant, step taskStep) {
 	if err := r.pod.runWorkingCopy(c.token, branch, checkoutOnly); err != nil {
 		r.t.Fatalf("%s opening the working copy of %s: %v", c.token, branch, err)
 	}
-}
-
-func (r *tasksRig) nextStep(what string) (*stepClaimant, taskStep) {
-	r.t.Helper()
-	return r.stepWhere(what, func(taskStep) bool { return true })
 }
 
 func (r *tasksRig) workOf(task string) map[string]string {

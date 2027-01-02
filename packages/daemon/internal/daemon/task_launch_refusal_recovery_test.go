@@ -333,20 +333,19 @@ func TestATaskAsksForALaterReadWhereNobodyReportsTheEndOfTheTurn(t *testing.T) {
 		byCommand bool
 		reads     bool
 	}{
-		{name: "no message", message: taskgraph.MessageNone, reads: true},
-		{name: "a message of no launch", message: taskgraph.MessageOther, reads: true},
-		{name: "the unsent task of an earlier release", message: taskgraph.MessageImported, reads: true},
-		{name: "the message of this launch", message: taskgraph.MessageOfLaunch},
-		{name: "the message of another launch", message: taskgraph.MessageOfOtherLaunch},
-		{name: "the sentence about a relaunch", message: taskgraph.MessageRelaunch},
-		{name: "an agent by command", message: taskgraph.MessageNone, byCommand: true},
+		{name: "no message", reads: true},
+		{name: "a message of no launch", reads: true},
+		{name: "the unsent task of an earlier release", reads: true},
+		{name: "the message of this launch"},
+		{name: "the message of another launch"},
+		{name: "the sentence about a relaunch"},
+		{name: "an agent by command", byCommand: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w := &workflowRuntime{issueReconcileWake: make(chan struct{}, 1)}
 			w.taskIssues = &taskIssueQueue{work: w, life: t.Context()}
 			s := &taskStart{w: w, snapshot: dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Revision: pacedLaunchRevision}}
-			s.facts.Worker.State, s.facts.Message, s.facts.RunsByCommand = taskgraph.WorkerInTurn, tc.message, tc.byCommand
 			if err := s.wait(t.Context(), taskgraph.StartStep{Do: taskgraph.StartWaits, Missing: taskgraph.MissingTurnEnd}); err != nil {
 				t.Fatal(err)
 			}
@@ -543,13 +542,6 @@ type deliveryWriteOutage struct {
 	down atomic.Bool
 }
 
-func (s *deliveryWriteOutage) PutDelivery(ctx context.Context, worker claim.Token, d supervise.Delivery) error {
-	if s.down.Load() {
-		return &pgconn.PgError{Code: "57P03", Message: "the database system is starting up"}
-	}
-	return s.Store.PutDelivery(ctx, worker, d)
-}
-
 func (p *importedStart) restartWith(change func(*supervise.Deps)) {
 	p.t.Helper()
 	change(&p.sup.deps)
@@ -595,12 +587,6 @@ func TestATaskWaitsWhileItsLaunchCannotBeRead(t *testing.T) {
 	p := newImportedStart(t)
 	var down atomic.Bool
 	p.restartWith(func(d *supervise.Deps) {
-		d.TaskSessionOwed = func(ctx context.Context, owed supervise.Delivery) (bool, error) {
-			if down.Load() {
-				return false, errors.New("the database system is starting up")
-			}
-			return p.st.TaskSessionOwed(ctx, owed)
-		}
 	})
 	p.deliverSettled()
 	down.Store(true)

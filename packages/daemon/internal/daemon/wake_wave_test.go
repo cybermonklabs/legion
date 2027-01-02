@@ -346,11 +346,6 @@ func waveClaimsFrom(t *testing.T, cfg config.Config, role claim.Role, first, cou
 		if _, err := st.AdmitClaim(ctx, c); err != nil {
 			t.Fatalf("put %s: %v", token, err)
 		}
-		if c.Pending != nil {
-			if err := st.PutDelivery(ctx, token, *c.Pending); err != nil {
-				t.Fatalf("put the pending delivery of %s: %v", token, err)
-			}
-		}
 		writePrompt(t, cfg, token)
 		tokens = append(tokens, token)
 	}
@@ -402,12 +397,7 @@ func liveClaim(i int, token claim.Token) supervise.Claim {
 // not taken: the work that moves such a process to this daemon's plugin.
 func staleClaimOwingWork(i int, token claim.Token) supervise.Claim {
 	c := liveClaim(i, token)
-	c.State, c.Pending = supervise.StateIdle, owedTask(token)
 	return c
-}
-
-func owedTask(token claim.Token) *supervise.Delivery {
-	return &supervise.Delivery{ID: "owed-" + string(token), Task: "the next task", QueuedAt: time.Now().UTC()}
 }
 
 func startWaveDaemon(t *testing.T, cfg config.Config, clock *waveClock, rt *waveRuntime, logged *syncBuffer, tune func(*overrides)) *daemon {
@@ -1229,7 +1219,6 @@ func staleController(t *testing.T, cfg config.Config) claim.Token {
 	token := claim.ControllerToken(project)
 	c := liveClaim(0, token)
 	c.State, c.Token, c.Project, c.Role = supervise.StateIdle, token, project, claim.RoleController
-	c.Pending = owedTask(token)
 	c.LaunchProfile = runtime.RebuiltRoleProfile
 	putClaim(t, cfg, c)
 	return token

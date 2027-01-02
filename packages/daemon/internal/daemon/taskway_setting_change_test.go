@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -40,10 +39,6 @@ func TestALiveProcessOfTodaysWayStillReceivesItsTaskAfterTheSettingChanges(t *te
 				t.Fatal(err)
 			}
 			recordImportedQueuedStart(t, st, worker, claim.RoleImplementer, take.TeamRun)
-			if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: worker, ID: bootStoreQueuedDelivery,
-				Task: "the imported task", Generation: 1, Entry: 7, PlanTask: "build"}); err != nil {
-				t.Fatal(err)
-			}
 			before := len(conn.Prompts())
 			releaseHeld.Store(false)
 			registry := taskway.NewRegistry()

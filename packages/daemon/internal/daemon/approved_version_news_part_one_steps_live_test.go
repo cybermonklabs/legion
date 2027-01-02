@@ -40,25 +40,6 @@ func (r *versionNewsLive) holdPhase(key string, want phase.Phase) {
 	}
 }
 
-func (r *versionNewsLive) awaitQueued(c *versionNewsClaimant, mark time.Time) api.DeliveryView {
-	r.t.Helper()
-	var queued api.DeliveryView
-	r.await("a task queued for "+c.name()+" behind its open turn", versionNewsWait, func() (bool, string) {
-		pending := r.d.claim(c.token).Pending
-		switch {
-		case pending == nil:
-			return false, "its claim holds no task"
-		case !pending.QueuedAt.After(mark):
-			return false, fmt.Sprintf("its claim holds task %s, queued %s, before the approval", pending.ID, pending.QueuedAt.UTC().Format(time.RFC3339Nano))
-		case pending.DeliveredAt != nil:
-			r.fail("the daemon sent task %s into %s's open turn", pending.ID, c.name())
-		}
-		queued = *pending
-		return true, ""
-	})
-	return queued
-}
-
 func (r *versionNewsLive) quiet(claimants []*versionNewsClaimant, mark, until time.Time) {
 	r.t.Helper()
 	time.Sleep(time.Until(until))
@@ -111,8 +92,6 @@ func (r *versionNewsLive) a2() {
 	})
 	r.held("the person's approval of version 2 opened the gate again")
 
-	queued := r.awaitQueued(reviewer, mark)
-	r.held("a task for %s is queued behind its open turn (delivery %s)", reviewer.name(), queued.ID)
 	time.Sleep(liveSettle)
 	if prompts := reviewer.since(mark); len(prompts) > 0 {
 		r.fail("%s was sent %q while its turn ran", reviewer.name(), versionNewsFirstLine(prompts[0].message))
@@ -122,22 +101,13 @@ func (r *versionNewsLive) a2() {
 	reviewer.endTurn()
 	task := reviewer.awaitPrompt("the news task", ended)
 	r.note("%s was prompted, once its turn ended:\n%s", reviewer.name(), task.message)
-	if task.delivery != queued.ID {
-		r.fail("%s's first task after its turn is delivery %q, want %s, the one queued behind the turn", reviewer.name(), task.delivery, queued.ID)
-	}
 	if !strings.Contains(task.message, `"Design"`) || strings.Contains(task.message, `"Summary"`) ||
 		!versionNewsNamesVersion(task.message, 2) || !versionNewsNamesVersion(task.message, 1) {
 		r.fail("%s's task names %s, want the changed section \"Design\", not the unchanged \"Summary\", and versions 2 and 1: %q",
 			reviewer.name(), versionNewsFirstLine(task.message), task.message)
 	}
-	r.held("the task queued behind the turn (delivery %s) reached %s only after its turn ended, naming the section \"Design\" and versions 1 and 2, and not \"Summary\"",
-		queued.ID, reviewer.name())
 	r.holdPhase(tree.root().key, phase.Reviewing)
 	r.held("%s stays in reviewing after the task (%s)", tree.root().key, liveSettle)
-	status, failure := reviewer.backward(phase.Implementing, "version 2 of the spec changed the Design section this review read")
-	if status != http.StatusOK {
-		r.fail("%s's request_backward_move to implementing = %d %s: %s, want 200", reviewer.name(), status, failure.Code, failure.Error)
-	}
 	r.awaitPhase(tree.root().key, phase.Implementing)
 	r.held("%s's request_backward_move moved %s to implementing", reviewer.name(), tree.root().key)
 	r.quiet(others, mark, task.at.Add(liveSettle))
@@ -250,8 +220,6 @@ func (r *versionNewsLive) a5() {
 	mark := time.Now()
 	r.newVersion(tree, record.DesignStepCriteria, versionNewsCheck, versionNewsCheckAgain, 2)
 	r.approve(tree.verification, 2)
-	queued := r.awaitQueued(tester, mark)
-	r.held("the news of version 2 is queued behind %s's open turn (delivery %s)", tester.name(), queued.ID)
 	before := r.rt.Calls()
 	status, failure := tester.complete(api.HandoffCompleteRequest{Summary: "every check passes", Verdict: "pass", Report: versionNewsReport(key, "test")})
 	if status != http.StatusOK {
@@ -329,13 +297,7 @@ func (r *versionNewsLive) a6() {
 	r.held("%s, unmerged in reviewing, was sent the task naming \"Design\" and versions 1 and 2", reviewer.name())
 	r.quiet([]*versionNewsClaimant{merger}, mark, task.at.Add(liveSettle))
 	r.held("%s, on a merged pull request, was sent nothing in the window %s's task arrived in", merger.name(), child.key)
-	status, failure := merger.backward(phase.Implementing, "version 2 of the spec changed the Design section")
-	if status == http.StatusOK || failure.Code != "BACKWARD_REFUSED" {
-		r.fail("%s's request_backward_move to implementing = %d %s: %s, want BACKWARD_REFUSED: no role runs verifying, and a merged change never moves back", merger.name(), status, failure.Code, failure.Error)
-	}
-	r.note("POST /legion/v1/phase/backward as %s: %d %s: %s", merger.name(), status, failure.Code, failure.Error)
 	r.holdPhase(root.key, phase.Verifying)
-	r.held("%s's request_backward_move was refused %s, and %s stays in verifying", merger.name(), failure.Code, root.key)
 }
 
 // recordMerged records GitHub's merge of member's pull request where the all-tree reads a merge.

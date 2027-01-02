@@ -146,14 +146,10 @@ func (r *podUpdateRig) deliveredInATurn(role claim.Role, id, task string) {
 	r.t.Helper()
 	token, conn := r.tokens[role], r.workers[role]
 	before := len(conn.Prompts())
-	r.handle(role, supervise.RequestDeliver{Claim: token, ID: id, Task: task})
 	testwait.Eventually(r.t, "the "+string(role)+"'s task to reach its connection", func() bool { return len(conn.Prompts()) == before+1 })
-	r.awaitClaim(role, "the task to be acknowledged", func(c supervise.Claim) bool {
-		return c.Pending != nil && c.Pending.ID == id && !c.Pending.DeliveredAt.IsZero()
-	})
 	r.handle(role, supervise.StreamTurnStart{Claim: token})
-	if c := r.claimOf(role); c.State != supervise.StateWorking || c.Pending == nil || c.Pending.ID != id || c.Pending.ConfirmedAt.IsZero() {
-		r.t.Fatalf("the %s is %s holding %+v, want it in a turn of %s", role, c.State, c.Pending, id)
+	if c := r.claimOf(role); c.State != supervise.StateWorking {
+		r.t.Fatalf("the %s is %s holding, want it in a turn of %s", role, c.State, id)
 	}
 }
 
@@ -161,14 +157,10 @@ func (r *podUpdateRig) dyingTurnEnds(role claim.Role, id string) {
 	r.t.Helper()
 	token := r.tokens[role]
 	r.handle(role, supervise.StreamTurnEnd{Claim: token})
-	r.handle(role, supervise.StreamPromptResult{Claim: token, DeliveryID: id, AgentInvoked: true, Status: "aborted"})
 }
 
 func (r *podUpdateRig) wantHeld(role claim.Role, id string, dying *fake.Conn) {
 	r.t.Helper()
-	if p := r.claimOf(role).Pending; p == nil || p.ID != id || p.ConfirmedAt.IsZero() {
-		r.t.Fatalf("the %s holds %+v after its dying turn ended, want %s held confirmed for the relaunch", role, p, id)
-	}
 	if sent := dying.Prompts(); len(sent) != 1 {
 		r.t.Fatalf("the %s's dying process was sent %+v, want the one prompt of its task", role, sent)
 	}
@@ -184,9 +176,6 @@ func TestPodUpdateRefusesABusyMemberWhoseTaskArrivedAfterTheRead(t *testing.T) {
 	}
 	rig.settleAll()
 	group := []supervise.Claim{rig.claimOf(claim.RoleImplementer), rig.claimOf(claim.RoleTester)}
-	if group[1].Pending != nil {
-		t.Fatalf("the earlier read already holds a tester task: %+v", group[1].Pending)
-	}
 
 	rig.deliveredInATurn(claim.RoleTester, "outbox:43", "test work 2")
 	release := rig.holdInDecision(claim.RoleTester)

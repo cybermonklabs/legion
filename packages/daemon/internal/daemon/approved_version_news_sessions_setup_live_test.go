@@ -403,7 +403,7 @@ func (r *sessionsRun) seedClaim(ctx context.Context, member *sessionsMember, rol
 	token := r.token(member, role)
 	r.launchable[token] = true
 	now := time.Now()
-	task, roundNamed := member.tasks[role], false
+	task, _ := member.tasks[role], false
 	if note := member.notes[role]; note != "" {
 		noted, ok := sessionsNoteBeforeRound(start.Task, note)
 		if !ok || !start.RoundNamed {
@@ -430,12 +430,6 @@ func (r *sessionsRun) seedClaim(ctx context.Context, member *sessionsMember, rol
 	}
 	if task == "" {
 		return
-	}
-	if err := r.st.PutDelivery(ctx, token, supervise.Delivery{
-		ID: "seeded-start-" + randomSuffix(t), Task: task, Generation: start.Generation, Phase: start.Phase, Entry: start.Entry, QueuedAt: now,
-		RoundNamed: roundNamed,
-	}); err != nil {
-		t.Fatalf("record the start task of %s: %v", token, err)
 	}
 }
 

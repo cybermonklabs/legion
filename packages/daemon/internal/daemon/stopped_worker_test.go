@@ -159,15 +159,13 @@ func TestAnOperatorsStopOfASlottedWorkerKeepsItsSlotForItsNextStart(t *testing.T
 		t.Fatal(err)
 	}
 	sessionFile := filepath.Join(cfg.StateDir, "implementer.jsonl")
-	now := time.Now().UTC()
+	_ = time.Now().UTC()
 	seedWorkflowTree(t, cfg.PostgresDSN, project, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: cfg.Project, Tree: root, Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress",
 		DispatchStatus: "in_progress", HandedOver: true, Rank: "U"},
 		supervise.Claim{Token: implementer, Project: project, Tree: root, Issue: root, Role: claim.RoleImplementer, Generation: 1,
 			State: supervise.StateWorking, Session: "ses_implementer", SessionFile: sessionFile,
-			Locator: workingPane(implementer),
-			Pending: &supervise.Delivery{ID: "outbox:11", Task: "Carry on implementing.", Generation: 1, Phase: phase.Implementing,
-				QueuedAt: now, DeliveredAt: now, ConfirmedAt: now}})
+			Locator: workingPane(implementer)})
 	writePrompt(t, cfg, implementer)
 	d := startDaemon(t, cfg, o)
 

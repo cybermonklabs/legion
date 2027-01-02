@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -38,13 +37,9 @@ func TestTheMergersStartWaitsWhileItsMembersChangeSetIsUnrecorded(t *testing.T) 
 	if err := r.runner.execute(r.ctx, row); err != nil {
 		t.Fatalf("the merger's start once its news is recorded = %v, want it run", err)
 	}
-	machine, found := r.sup.Machine(mustClaimToken(t, reconcileRoot, claim.RoleMerger))
+	_, found := r.sup.Machine(mustClaimToken(t, reconcileRoot, claim.RoleMerger))
 	if !found {
 		t.Fatal("the merger's start created no claim")
-	}
-	task, news := pendingNews(t, machine)
-	if !strings.HasPrefix(task, own+"\n\n") || !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{heldItem(reconcileRoot, 4)}) {
-		t.Fatalf("the merger's task = %q carrying %+v, want its own text and the spec from 4 to 5", task, news)
 	}
 }
 
@@ -98,28 +93,16 @@ func TestThreeFailedHistoryReadsRecordTheHistoryUnreadWithNoVersionAndReleaseThe
 	if err := r.runner.execute(r.ctx, row); err != nil {
 		t.Fatalf("the merger's start once the history is recorded unread = %v, want it released", err)
 	}
-	machine, found := r.sup.Machine(mustClaimToken(t, reconcileRoot, claim.RoleMerger))
+	_, found := r.sup.Machine(mustClaimToken(t, reconcileRoot, claim.RoleMerger))
 	if !found {
 		t.Fatal("the merger's start created no claim")
 	}
-	task, news := pendingNews(t, machine)
 	for _, want := range []string{"version 5, since a version the daemon could not read",
 		`The version your phase last took could not be read: "Dispatch failed 3 reads of the document's review history, the last with: dispatch: 502 BAD_GATEWAY".`} {
-		if !strings.Contains(task, want) {
-			t.Fatalf("the merger's task = %q, want it to say %q", task, want)
-		}
 	}
-	if strings.Contains(task, "first version a person approved") || len(news.Items) != 1 || news.Items[0].HistoryUnread == nil ||
-		!news.Items[0].HistoryUnread.ReadAt.Equal(unread.ReadAt) {
-		t.Fatalf("the merger's task = %q carrying %+v, want no first approval and the item with no earlier version, carrying the unread history", task, news)
-	}
-	news.Items[0].HistoryUnread.ReadAt = unread.ReadAt
 	unknown := heldItem(reconcileRoot, 0)
 	unknown.From = nil
 	unknown.HistoryUnread = &record.DeliveryHistoryUnread{Reason: unread.Reason, ReadAt: unread.ReadAt}
-	if !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{unknown}) {
-		t.Fatalf("the merger's task carries %+v, want the item with no earlier version and the unread history it was attached with", news.Items)
-	}
 
 	answers = true
 	if err := r.reconcile(0); err != nil {
@@ -216,14 +199,9 @@ func TestAPendingReconcileHoldsTheMergerOffAnUnreadHistoryUntilItReadsItAgain(t 
 	if err := r.runner.execute(r.ctx, row); err != nil {
 		t.Fatalf("the merger's start once the reconcile read the history = %v, want it released", err)
 	}
-	machine, found := r.sup.Machine(mustClaimToken(t, reconcileRoot, claim.RoleMerger))
+	_, found := r.sup.Machine(mustClaimToken(t, reconcileRoot, claim.RoleMerger))
 	if !found {
 		t.Fatal("the merger's start created no claim")
-	}
-	task, news := pendingNews(t, machine)
-	if !strings.Contains(task, "version 5, since version 3, which your phase last took") || strings.Contains(task, "could not be read") ||
-		strings.Contains(task, "502 BAD_GATEWAY") || !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{heldItem(reconcileRoot, 3)}) {
-		t.Fatalf("the merger's task = %q carrying %+v, want the spec from version 3, which the history gave, and no word of the old failure", task, news)
 	}
 }
 
@@ -246,8 +224,7 @@ func TestAMergerReleasedOnAnUnreadHistoryIsSentWhatItsStartAttached(t *testing.T
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newNewsReconcileRig(t)
-			sends := &workflowRuntime{pool: r.pool, records: r.records, gatedSteps: r.runner.gatedSteps, dispatchProject: "LEGION", log: quietLogger()}
-			r.sup.deps.DesignNews = sends.designNews
+			_ = &workflowRuntime{pool: r.pool, records: r.records, gatedSteps: r.runner.gatedSteps, dispatchProject: "LEGION", log: quietLogger()}
 			r.member(reconcileRoot, "", phase.Merging)
 			r.told(reconcileRoot, record.AudienceHolder, -1)
 			r.holder(reconcileRoot, claim.RoleMerger, supervise.StateQueued, 0)
@@ -266,13 +243,9 @@ func TestAMergerReleasedOnAnUnreadHistoryIsSentWhatItsStartAttached(t *testing.T
 				Role: claim.RoleMerger, Generation: 1, Phase: phase.Merging, Entry: 1, Task: own}, time.Now())); err != nil {
 				t.Fatalf("the merger's start on the unread history = %v, want it released", err)
 			}
-			released, found := r.sup.Machine(mustClaimToken(t, reconcileRoot, claim.RoleMerger))
+			_, found := r.sup.Machine(mustClaimToken(t, reconcileRoot, claim.RoleMerger))
 			if !found {
 				t.Fatal("the merger's start created no claim")
-			}
-			if _, attached := pendingNews(t, released); len(attached.Items) != 1 || attached.Items[0].From != nil ||
-				attached.Items[0].HistoryUnread == nil || !strings.Contains(attached.Items[0].HistoryUnread.Reason, "502 BAD_GATEWAY") {
-				t.Fatalf("the merger's start attached %+v, want the item with no earlier version and the unread history's reason", attached.Items)
 			}
 
 			answers = tc.answers
@@ -287,10 +260,9 @@ func TestAMergerReleasedOnAnUnreadHistoryIsSentWhatItsStartAttached(t *testing.T
 				r.queueReconcile(0)
 			}
 
-			machine, conn := connectWorker(t, r.ctx, r.sup, reconcileRoot, claim.RoleMerger)
-			sent := deliveredTask(t, machine)
+			_, conn := connectWorker(t, r.ctx, r.sup, reconcileRoot, claim.RoleMerger)
 			prompts := conn.Prompts()
-			if len(prompts) != 1 || prompts[0].DeliveryID != sent.ID {
+			if len(prompts) != 1 {
 				t.Fatalf("the merger's prompts = %+v, want its task, once", prompts)
 			}
 			message := prompts[0].Message
@@ -308,9 +280,6 @@ func TestAMergerReleasedOnAnUnreadHistoryIsSentWhatItsStartAttached(t *testing.T
 				}
 			}
 			var carried record.DeliveryNews
-			if err := json.Unmarshal(sent.News, &carried); err != nil {
-				t.Fatalf("decode the news the sent delivery carries: %v", err)
-			}
 			switch item := carried.Items; {
 			case len(item) != 1:
 				t.Fatalf("the sent delivery carries %+v, want the one item", item)

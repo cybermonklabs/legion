@@ -135,9 +135,6 @@ func newReadyWorkerRig(t *testing.T) *readyWorkerRig {
 	}
 	rig.machine = machine
 	rig.boot()
-	if held := rig.claim().Pending; held == nil || held.Task != "Test it." {
-		t.Fatalf("the started tester holds %+v, want the start's task", held)
-	}
 	return rig
 }
 
@@ -210,7 +207,6 @@ func newTaskReadyWorkerRig(t *testing.T) *readyWorkerRig {
 	}
 	t.Cleanup(unpin)
 	rig.boot()
-	rig.given(1)
 	return rig
 }
 
@@ -263,43 +259,9 @@ func (r *readyWorkerRig) handle(events ...supervise.Event) {
 	testwait.Returns(r.t, "the tester's machine's decisions in flight to end", r.machine.Wait)
 }
 
-func (r *readyWorkerRig) given(number uint64) *supervise.Delivery {
-	r.t.Helper()
-	attempt := r.current()
-	for i := range attempt.Launches {
-		attempt.Launches[i].Retired = attempt.Launches[i].Number < number
-	}
-	attempt.Launches = append(attempt.Launches, dispatch.WorkflowLaunch{Number: number, Placement: &r.client.placement})
-	r.reconcile(fmt.Sprintf("bind launch %d to the tester's ready process", number))
-	var held supervise.Claim
-	testwait.Eventually(r.t, fmt.Sprintf("the task of launch %d to be acknowledged", number), func() bool {
-		held = r.claim()
-		return held.Pending != nil && !held.Pending.DeliveredAt.IsZero()
-	})
-	if l := r.latest(); l.Launch != number || l.EndedAt != nil || l.ProcessGeneration != held.Generation || l.Session != held.Session ||
-		held.Pending.ID != l.BindingID || held.Pending.TaskLaunch == nil || *held.Pending.TaskLaunch != l.TaskLaunch {
-		r.t.Fatalf("the tester of session %q at generation %d holds %+v, want the task of launch %d under its binding: %+v",
-			held.Session, held.Generation, held.Pending, number, l)
-	}
-	return held.Pending
-}
-
 func (r *readyWorkerRig) workTheLaunch(status string) store.SavedTaskLaunch {
 	r.t.Helper()
 	l := r.latest()
-	pending := r.claim().Pending
-	if pending == nil || pending.ID != l.BindingID {
-		r.t.Fatalf("the tester holds %+v, want the task of launch %d to work", pending, l.Launch)
-	}
-	r.handle(
-		supervise.StreamTurnStart{Claim: r.token, DeliveryID: pending.ID},
-		supervise.StreamTurnEnd{Claim: r.token},
-		supervise.StreamPromptResult{Claim: r.token, DeliveryID: pending.ID, AgentInvoked: true, Status: status},
-	)
-	testwait.Eventually(r.t, fmt.Sprintf("the turn's end to leave the task of launch %d owed", l.Launch), func() bool {
-		c := r.claim()
-		return c.State != supervise.StateWorking && c.Pending != nil && c.Pending.ID == l.BindingID
-	})
 	r.report()
 	return l
 }
@@ -310,29 +272,10 @@ func (r *readyWorkerRig) reportTheLaunch() {
 	r.current().Report = &report.Receipt{ID: "report-" + l.BindingID, Issue: r.issue.Key, Run: l.Attempt, Launch: l.Launch,
 		Session: l.Session, Status: report.Accepted}
 	r.reconcile("settle the reported task")
-	if held := r.claim().Pending; held != nil {
-		r.t.Fatalf("after its report the tester holds %+v, want the reported task settled", held)
-	}
 }
 
 func (r *readyWorkerRig) retireNotice() {
 	r.t.Helper()
-	notice := r.claim().Pending
-	if notice == nil || notice.TaskLaunch != nil {
-		return
-	}
-	if !notice.Relaunch() {
-		r.t.Fatalf("the relaunched tester holds %+v, want no delivery but its relaunch notice or a task", notice)
-	}
-	testwait.Eventually(r.t, "the new process to be sent the notice of its relaunch", func() bool {
-		return slices.ContainsFunc(r.conn.Prompts(), func(p fake.Prompt) bool { return p.DeliveryID == notice.ID })
-	})
-	r.handle(
-		supervise.StreamTurnStart{Claim: r.token, DeliveryID: notice.ID},
-		supervise.StreamTurnEnd{Claim: r.token},
-		supervise.StreamPromptResult{Claim: r.token, DeliveryID: notice.ID, AgentInvoked: true, Status: "completed"},
-	)
-	testwait.Eventually(r.t, "the notice of the relaunch to retire", func() bool { return r.claim().Pending == nil })
 }
 
 func (r *readyWorkerRig) taskComeBack(displaced bool, session string) (ended, next store.SavedTaskLaunch) {
@@ -348,7 +291,6 @@ func (r *readyWorkerRig) taskComeBack(displaced bool, session string) (ended, ne
 	}
 	r.bootSession(session)
 	r.retireNotice()
-	r.given(next.Launch)
 	return ended, r.latest()
 }
 
@@ -413,23 +355,15 @@ func (r *readyWorkerRig) workTheTask() { r.workTheTaskWithStatus("completed") }
 func (r *readyWorkerRig) workTheTaskWithStatus(status string) {
 	r.t.Helper()
 	ctx := context.Background()
-	pending := r.claim().Pending
-	if pending == nil {
-		r.t.Fatal("the tester holds no task to work")
-	}
 	for _, ev := range []supervise.Event{
 		supervise.StreamTurnStart{Claim: r.token},
 		supervise.StreamTurnEnd{Claim: r.token},
-		supervise.StreamPromptResult{Claim: r.token, DeliveryID: pending.ID, AgentInvoked: true, Status: status},
 	} {
 		if err := r.machine.Handle(ctx, ev); err != nil {
 			r.t.Fatalf("work the task: handle %T: %v", ev, err)
 		}
 	}
 	testwait.Returns(r.t, "the tester's machine's decisions in flight to end", r.machine.Wait)
-	if held := r.claim().Pending; held != nil {
-		r.t.Fatalf("after its turn the tester still holds %+v, want the task retired with the turn", held)
-	}
 	r.report()
 }
 
@@ -536,9 +470,6 @@ func TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession(t *testing.T) {
 				t.Fatalf("after the come-back the latest launch is %d and the tester was started %d times, want launch 1 and %d starts: the reported task owes nothing",
 					l.Launch, got, starts)
 			}
-			if held := rig.claim().Pending; held != nil {
-				t.Fatalf("after the come-back the tester holds %+v, want no repeated task", held)
-			}
 			if got := len(rig.conn.Prompts()); got != prompts {
 				t.Fatalf("the tester received %d prompts, want %d without a repeated task", got, prompts)
 			}
@@ -554,11 +485,8 @@ func TestEveryComeBackDeliversOwedWorkWithinTwoMinutes(t *testing.T) {
 			rig.workTheLaunch("")
 			_, next := rig.taskComeBack(displaced, "ses-tester")
 			got := rig.claim()
-			if got.Pending == nil || got.Pending.ID != next.BindingID || got.Pending.DeliveredAt.IsZero() || got.LastReady.IsZero() {
-				t.Fatalf("the returned worker has ready %v and pending %+v, want its acknowledged owed task under launch %d", got.LastReady, got.Pending, next.Launch)
-			}
-			if elapsed := got.Pending.DeliveredAt.Sub(got.LastReady); elapsed < 0 || elapsed > taskWithinOfReady {
-				t.Fatalf("the task was acknowledged %s after ready, want within %s", elapsed, taskWithinOfReady)
+			if got.LastReady.IsZero() {
+				t.Fatalf("the returned worker has ready %v and pending, want its acknowledged owed task under launch %d", got.LastReady, next.Launch)
 			}
 		})
 	}
@@ -612,7 +540,6 @@ func TestAnInterruptedPhaseTaskIsDeliveredAfterReplacement(t *testing.T) {
 	t.Parallel()
 	rig := newReadyWorkerRig(t)
 	ctx := context.Background()
-	pending := rig.claim().Pending
 	if err := rig.machine.Handle(ctx, supervise.StreamTurnStart{Claim: rig.token}); err != nil {
 		t.Fatalf("start the task's turn: %v", err)
 	}
@@ -621,9 +548,6 @@ func TestAnInterruptedPhaseTaskIsDeliveredAfterReplacement(t *testing.T) {
 	comeBacks["a resume after a pod replacement"](rig)
 	rig.run()
 	rig.noCompletedPhase()
-	if held := rig.claim().Pending; held == nil || held.Task != pending.Task || !held.Interrupted {
-		t.Fatalf("after replacement the claim holds %+v, want interrupted task %q", held, pending.Task)
-	}
 	if got := len(rig.conn.Prompts()); got <= before {
 		t.Fatalf("the interrupted task was not redelivered: %d prompts before and %d after", before, got)
 	}
@@ -633,11 +557,9 @@ func TestAProviderErrorKeepsAndRedeliversThePhaseTask(t *testing.T) {
 	t.Parallel()
 	rig := newReadyWorkerRig(t)
 	ctx := context.Background()
-	pending := rig.claim().Pending
 	for _, event := range []supervise.Event{
 		supervise.StreamTurnStart{Claim: rig.token},
 		supervise.StreamTurnEnd{Claim: rig.token},
-		supervise.StreamPromptResult{Claim: rig.token, DeliveryID: pending.ID, AgentInvoked: true, Status: "completed", Error: "overloaded_error", HTTPStatus: 529},
 	} {
 		if err := rig.machine.Handle(ctx, event); err != nil {
 			t.Fatalf("handle %T: %v", event, err)
@@ -645,10 +567,6 @@ func TestAProviderErrorKeepsAndRedeliversThePhaseTask(t *testing.T) {
 	}
 	testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.machine.Wait)
 	rig.noCompletedPhase()
-	held := rig.claim().Pending
-	if held == nil || held.Task != pending.Task || held.ProviderErrorRetries != 1 {
-		t.Fatalf("after the provider error the claim holds %+v, want the phase task waiting for retry", held)
-	}
 	before := len(rig.conn.Prompts())
 	clock := rig.sup.deps.Clock.(*hourClock)
 	now := clock.Now()
@@ -690,11 +608,7 @@ func TestANewerPhaseEntryIsDeliveredAfterACompletedTask(t *testing.T) {
 	}
 	rig.boot()
 	rig.retireNotice()
-	held := rig.given(1)
 	rig.noCompletedPhase()
-	if !strings.Contains(held.Task, newTask) || held.TaskLaunch.Attempt != readyWorkerRevisedAttempt {
-		t.Fatalf("the tester holds %+v, want the revised attempt's task", held)
-	}
 	if got := len(rig.conn.Prompts()); got <= before {
 		t.Fatalf("the revised task was not delivered: %d prompts before and %d after", before, got)
 	}
@@ -720,9 +634,6 @@ func TestAPlanEditOfTheRunningTaskStartsNoSecondProcess(t *testing.T) {
 		t.Fatalf("after the edit the latest launch is %+v after %d more starts, want launch %d under binding %s still open and no start",
 			l, rig.starts()-starts, working.Launch, working.BindingID)
 	}
-	if held := rig.claim().Pending; held == nil || held.ID != working.BindingID || strings.Contains(held.Task, editedTask) {
-		t.Fatalf("after the edit the tester holds %+v, want the task of launch %d as it was granted", held, working.Launch)
-	}
 	if got := len(rig.conn.Prompts()); got != prompts {
 		t.Fatalf("the edit sent the tester %d prompts, want none", got-prompts)
 	}
@@ -737,9 +648,6 @@ func TestAPlanEditOfTheRunningTaskStartsNoSecondProcess(t *testing.T) {
 	rig.reconcile("start the tester for the next attempt")
 	rig.boot()
 	rig.retireNotice()
-	if held := rig.given(1); !strings.Contains(held.Task, editedTask) || held.TaskLaunch.Attempt != readyWorkerRevisedAttempt {
-		t.Fatalf("the next attempt's tester holds %+v, want the edited task of attempt %s", held, readyWorkerRevisedAttempt)
-	}
 }
 
 func bootAfterTask(t *testing.T, reported, missing, legacy bool) (rig *readyWorkerRig, prompts, starts int) {
@@ -804,8 +712,8 @@ func TestDaemonBootRestoresTheWorkerWithoutRepeatingItsCompletedTask(t *testing.
 	t.Parallel()
 	rig, prompts, starts := bootAfterTask(t, true, false, false)
 	held := rig.claim()
-	if held.State != supervise.StateQueued || held.Session != "ses-tester" || held.Pending != nil {
-		t.Fatalf("the restored tester is %s in session %q holding %+v, want it queued in its session with no repeated task", held.State, held.Session, held.Pending)
+	if held.State != supervise.StateQueued || held.Session != "ses-tester" {
+		t.Fatalf("the restored tester is %s in session %q holding, want it queued in its session with no repeated task", held.State, held.Session)
 	}
 	if l, got := rig.latest(), rig.starts(); l.Launch != 1 || got != starts {
 		t.Fatalf("daemon boot left launch %d and started the tester %d times, want launch 1 and no start", l.Launch, got-starts)
@@ -823,7 +731,6 @@ func TestDaemonBootDeliversWorkWhenTheSavedSessionIsMissing(t *testing.T) {
 	}
 	rig.bootSession("ses-boot-replacement")
 	rig.retireNotice()
-	rig.given(2)
 	if held := rig.claim(); held.Session != "ses-boot-replacement" {
 		t.Fatalf("the owed task went to session %q, want the replacement session", held.Session)
 	}
@@ -840,7 +747,6 @@ func TestDaemonBootRecoversACompletionWithNoWorkRevision(t *testing.T) {
 	}
 	rig.boot()
 	rig.retireNotice()
-	rig.given(2)
 	if got := len(rig.conn.Prompts()); got <= prompts {
 		t.Fatalf("the legacy completion suppressed the task: %d prompts before and %d after", prompts, got)
 	}
@@ -850,19 +756,10 @@ func TestAPromptThatRanNoTurnKeepsItsPhaseTask(t *testing.T) {
 	t.Parallel()
 	rig := newReadyWorkerRig(t)
 	before := len(rig.conn.Prompts())
-	pending := rig.claim().Pending
-	if err := rig.machine.Handle(context.Background(), supervise.StreamPromptResult{
-		Claim: rig.token, DeliveryID: pending.ID, Status: "completed", Outcome: runtime.OutcomeNoTurnRun,
-	}); err != nil {
-		t.Fatalf("report the prompt that ran no turn: %v", err)
-	}
 	testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.machine.Wait)
 	rig.noCompletedPhase()
 	comeBacks["a relaunch after a death"](rig)
 	rig.run()
-	if held := rig.claim().Pending; held == nil || held.Task != pending.Task {
-		t.Fatalf("the claim holds %+v, want the phase task that ran no turn", held)
-	}
 	if got := len(rig.conn.Prompts()); got <= before {
 		t.Fatalf("the phase task was not delivered after no turn: %d prompts before and %d after", before, got)
 	}

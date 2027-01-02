@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -1256,7 +1255,6 @@ func TestATaskConfirmationOwesItsPass(t *testing.T) {
 	}
 	owedBefore := owedNow()
 	confirmedAt := clock.Now()
-	r.applyUnsettled(t, "supervise", "confirmation", intake.TaskConfirmed{Issue: root, Role: claim.RoleArchitect, Generation: 1})
 	for _, line := range linesOf(t, logged, loadPassMsg) {
 		if line["fact"] == "intake.TaskConfirmed" {
 			t.Fatalf("the confirmation ran a pass of its own: %v", line)

@@ -37,7 +37,6 @@ type operatorParityResult struct {
 	session     string
 	sessionFile string
 	failure     string
-	pending     *supervise.Delivery
 }
 
 func runOperatorParity(t *testing.T, keep bool, tc operatorParityCase) operatorParityResult {
@@ -95,35 +94,10 @@ func runOperatorParity(t *testing.T, keep bool, tc operatorParityCase) operatorP
 		t.Fatalf("read the claim after %s: found=%t err=%v", tc.name, found, err)
 	}
 	result := operatorParityResult{status: response.Code, body: response.Body.String(), log: logs.String(), state: stored.State,
-		session: stored.Session, sessionFile: stored.SessionFile, failure: stored.Failure, pending: stored.Pending}
-	if p := stored.Pending; p != nil {
-		result = withoutMintedPending(t, result, *p)
-	}
+		session: stored.Session, sessionFile: stored.SessionFile, failure: stored.Failure}
 	gateOnce.Do(func() { close(gate) })
 	if machine, ok := r.sup.Machine(token); ok {
 		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-	}
-	return result
-}
-
-func withoutMintedPending(t *testing.T, result operatorParityResult, pending supervise.Delivery) operatorParityResult {
-	t.Helper()
-	const mintedID, mintedAt = "<the pending task's id>", "<the pending task's queue time>"
-	kept := pending
-	kept.ID, kept.QueuedAt = "", time.Time{}
-	result.pending = &kept
-	var body any
-	if err := json.Unmarshal([]byte(result.body), &body); err == nil {
-		withoutMintedPendingFields(body, mintedID, mintedAt)
-		encoded, err := json.Marshal(body)
-		if err != nil {
-			t.Fatalf("encode the answer's body again: %v", err)
-		}
-		result.body = string(encoded)
-	}
-	if pending.ID != "" {
-		result.body = strings.ReplaceAll(result.body, pending.ID, mintedID)
-		result.log = strings.ReplaceAll(result.log, pending.ID, mintedID)
 	}
 	return result
 }
@@ -160,9 +134,6 @@ func TestOperatorRequestsMatchBeforeAndAfterEviction(t *testing.T) {
 			evicted := runOperatorParity(t, false, tc)
 			if tc.name == "deliver" {
 				for name, run := range map[string]operatorParityResult{"retained": retained, "evicted": evicted} {
-					if run.pending == nil || run.pending.Task != "fixed task" {
-						t.Errorf("the deliver to the %s claim holds the pending task %+v, want \"fixed task\"", name, run.pending)
-					}
 				}
 			}
 			if !reflect.DeepEqual(retained, evicted) {

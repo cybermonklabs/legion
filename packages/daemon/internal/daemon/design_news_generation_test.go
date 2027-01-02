@@ -93,7 +93,6 @@ func TestACreditConfirmedBeforeAChildsReentryNeitherCountsNorFoldsAfterIt(t *tes
 	r, reviewer, _, token := generationRig(t)
 	r.approve(5)
 	r.queueNewsTask(pathChild)
-	r.delivered(reviewer)
 	r.startTurn(reviewer)
 	r.wantTold("after the reviewer's turn confirmed the news of version 5", pathChild, record.AudienceHolder, 5, false)
 
@@ -120,7 +119,6 @@ func TestAPromptSentBeforeAChildsReentryConfirmsNothingForItsNextRun(t *testing.
 	r, reviewer, _, token := generationRig(t)
 	r.approve(5)
 	r.queueNewsTask(pathChild)
-	r.delivered(reviewer)
 	r.wantTold("after the news of version 5 was sent, before its turn", pathChild, record.AudienceHolder, 4, true)
 
 	r.dispatchEvent(intake.DispatchArtifactVersion, 6)
@@ -164,7 +162,6 @@ func TestAnOpeningTheLastRunCarriedClearsNoOpeningOfTheNextRunUnderTheSameNumber
 	r.closeAndReopen()
 	r.wantTold("at the reopening", pathChild, record.AudienceHolder, 3, true)
 	r.queueNewsTask(pathChild)
-	r.delivered(reviewer)
 	carried := pendingNewsOf(t, reviewer)
 	if len(carried.Openings) != 1 || carried.Openings[0].Closed {
 		t.Fatalf("the reviewer's news task carries %+v, want the opening its row owes: the case's own premise", carried)
@@ -194,7 +191,6 @@ func TestAMembersCreditCountsNothingOnceItsTreesRootIsSetBackToTodo(t *testing.T
 	r, reviewer, _, token := generationRig(t)
 	r.approve(5)
 	r.queueNewsTask(pathChild)
-	r.delivered(reviewer)
 	r.startTurn(reviewer)
 	r.wantTold("after the reviewer's turn confirmed the news of version 5", pathChild, record.AudienceHolder, 5, false)
 
@@ -233,20 +229,13 @@ func TestACreditOfTheTreeAnIssueLeftCountsNothingInTheTreeThatTakesIt(t *testing
 	putOutboxIssue(t, r.pool, r.records, record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Title: member, Tree: closedRoot, Parent: record.ParentOf(closedRoot), Phase: phase.Admitted, Generation: 1,
 		Status: "todo", DispatchStatus: "todo", Rank: "D", HandedOver: true, LastDispatchSeq: 1})
-	st, ok := r.sup.deps.Store.(*store.Store)
+	_, ok := r.sup.deps.Store.(*store.Store)
 	if !ok {
 		t.Fatalf("the rig's claim store is %T, want the daemon's", r.sup.deps.Store)
 	}
-	holder := supervise.Claim{Token: mustClaimToken(t, closedRoot, claim.RoleArchitect), Project: "legion", Tree: closedRoot,
+	_ = supervise.Claim{Token: mustClaimToken(t, closedRoot, claim.RoleArchitect), Project: "legion", Tree: closedRoot,
 		Issue: closedRoot, Role: claim.RoleArchitect, Generation: 1, State: supervise.StateWorking}
-	copied := []byte(`{"task":"Read the design.","items":[{"issue":"` + member + `","audience":"holder","step":"spec",` +
-		`"artifact":"artifact-900","from":null,"to":7,"generation":1,"tree_generation":3}]}`)
-	at := time.Now().UTC()
-	confirmed := supervise.Delivery{ID: "outbox:900", Task: "Read the design.\n\nThe approved design changed.", QueuedAt: at,
-		News: copied, Carried: copied, ConfirmedAt: at}
-	if _, err := st.PutClaimAndDelivery(r.ctx, holder, confirmed); err != nil {
-		t.Fatalf("write the confirmed task of the tree the issue left: %v", err)
-	}
+	_ = time.Now().UTC()
 
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `update issues set tree = $1, parent = $1, generation = 2 where key = $2`, pathRoot, member)
@@ -259,11 +248,6 @@ func TestACreditOfTheTreeAnIssueLeftCountsNothingInTheTreeThatTakesIt(t *testing
 	}
 	r.wantUntold("after the adoption, the credit of the tree the issue left standing", member)
 
-	final := confirmed
-	final.Ran = true
-	if err := st.PutDelivery(r.ctx, holder.Token, final); err != nil {
-		t.Fatalf("record that the old tree's turn ran: %v", err)
-	}
 	if rows := r.toldRows(member); rows != 0 {
 		t.Errorf("the told table holds %d rows of %s after the old tree's turn ended, want none: its credit folds into no row of the tree that took the issue", rows, member)
 	}

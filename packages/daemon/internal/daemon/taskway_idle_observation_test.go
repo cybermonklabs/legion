@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
@@ -143,7 +142,7 @@ func (r *idleTaskRig) passWhileWorking(delivery string) {
 
 func (r *idleTaskRig) passInTurn(delivery string) store.SavedTaskLaunch {
 	r.t.Helper()
-	if err := r.machine.Handle(r.t.Context(), supervise.StreamTurnStart{Claim: r.worker, DeliveryID: delivery}); err != nil {
+	if err := r.machine.Handle(r.t.Context(), supervise.StreamTurnStart{Claim: r.worker}); err != nil {
 		r.t.Fatal(err)
 	}
 	if exact, err := r.w.taskClaimCustody(r.machine.Claim(), supervise.StateReady); err != nil || !exact {
@@ -178,7 +177,7 @@ func (r *idleTaskRig) wantBoundAfterTurn() {
 	}
 	row, err := r.st.ReadTaskLaunch(r.t.Context(), r.launch.TaskLaunch, r.launch.TeamRun)
 	c := r.machine.Claim()
-	if err != nil || row.Session != c.Session || row.ProcessGeneration != c.Generation || c.Pending != nil {
+	if err != nil || row.Session != c.Session || row.ProcessGeneration != c.Generation {
 		r.t.Fatalf("idle observation left launch %+v, claim %+v, err %v", row, c, err)
 	}
 }
@@ -224,16 +223,13 @@ func TestATaskMadeCurrentDuringTheTurnOfTheTaskBeforeItBindsOnceThatOneEnded(t *
 					t.Fatalf("%T: %v", ev, err)
 				}
 			}
-			named := before.TaskLaunch
-			handle(supervise.RequestDeliver{Claim: r.worker, ID: before.BindingID, Task: "Do the task before it.", TaskLaunch: &named, TaskLaunchProof: before.TaskLaunchProof})
 			r.passWhileWorking(before.BindingID)
-			if c := r.machine.Claim(); c.State != supervise.StateWorking || c.Pending == nil || c.Pending.ID != before.BindingID {
-				t.Fatalf("the agent is %s holding %+v, want it at work on the task before", c.State, c.Pending)
+			if c := r.machine.Claim(); c.State != supervise.StateWorking {
+				t.Fatalf("the agent is %s holding, want it at work on the task before", c.State)
 			}
 			r.report(before)
 
 			ends := []supervise.Event{
-				supervise.StreamPromptResult{Claim: r.worker, DeliveryID: before.BindingID, AgentInvoked: true, Status: shimwire.PromptStatusCompleted},
 				supervise.StreamTurnEnd{Claim: r.worker},
 			}
 			if row.endFirst {
@@ -268,7 +264,7 @@ func TestANewAgentTurnBeforeTheTaskPassBindsInThatTurnAndStaysBoundAfterIt(t *te
 	t.Parallel()
 	r := newIdleTaskRig(t, false)
 	row, c := r.passInTurn(""), r.machine.Claim()
-	if c.State != supervise.StateWorking || row.Session != c.Session || row.ProcessGeneration != c.Generation || c.Pending != nil {
+	if c.State != supervise.StateWorking || row.Session != c.Session || row.ProcessGeneration != c.Generation {
 		t.Fatalf("the pass in the turn left launch %+v and claim %+v, want the launch bound to the agent that is in its turn", row, c)
 	}
 	if err := r.machine.Handle(t.Context(), supervise.StreamTurnEnd{Claim: r.worker}); err != nil {

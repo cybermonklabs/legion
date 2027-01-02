@@ -1317,9 +1317,6 @@ func checkOldLauncherCheckoutRefusal(t *testing.T, scopeEnded, lastCharge bool) 
 		defer unpin()
 		retry := supervise.TaskRetry{Generation: saved.Generation, StoppedRow: saved.StoppedStartRow,
 			Stopped: saved.StopHolds(), By: supervise.AskedByOperator}
-		if saved.Pending != nil {
-			retry.Launch, retry.Binding = saved.Pending.TaskLaunch, saved.Pending.ID
-		}
 		if err := m.PrepareTaskRetry(ctx, retry); err != nil {
 			t.Fatal(err)
 		}

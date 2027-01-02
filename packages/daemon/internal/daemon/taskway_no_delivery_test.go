@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -101,13 +100,6 @@ func TestAQueuedTaskOfAnAgentRunIsConsumedWithoutADelivery(t *testing.T) {
 						t.Fatal(err)
 					}
 					recordImportedQueuedStart(t, st, worker, claim.RoleImplementer, take.TeamRun)
-					if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: worker, ID: bootStoreQueuedDelivery,
-						Task: "the imported task", Generation: 1, Entry: 7, PlanTask: "build"}); err != nil {
-						t.Fatal(err)
-					}
-					if machine.Claim().Pending == nil {
-						t.Fatal("the fixture queued no delivery")
-					}
 					if got := conn.Prompts(); len(got) != 0 {
 						t.Fatalf("the held fixture already sent %d prompts", len(got))
 					}
@@ -130,12 +122,9 @@ func TestAQueuedTaskOfAnAgentRunIsConsumedWithoutADelivery(t *testing.T) {
 					if len(client.saved) != 1 {
 						t.Fatalf("Dispatch saved %d task texts, want one", len(client.saved))
 					}
-					if got := machine.Claim().Pending; got != nil {
-						t.Fatalf("the agent run still holds a delivery: %+v", got)
-					}
-					persisted, found, err := st.ReadClaim(ctx, worker)
-					if err != nil || !found || persisted.Pending != nil {
-						t.Fatalf("the persisted queue is not consumed: found %t, pending %+v, %v", found, persisted.Pending, err)
+					_, found, err := st.ReadClaim(ctx, worker)
+					if err != nil || !found {
+						t.Fatalf("the persisted queue is not consumed: found %t, pending, %v", found, err)
 					}
 					if got := conn.Prompts(); len(got) != 0 {
 						t.Fatalf("the agent run received %d prompts", len(got))

@@ -74,8 +74,6 @@ func turnEndedAt(end time.Time) func(*supervise.Claim) {
 func taskQueuedAt(queued time.Time) func(*supervise.Claim) {
 	return func(c *supervise.Claim) {
 		c.GivenEntry = 1
-		c.Pending = &supervise.Delivery{ID: "outbox:1", Task: "Implement " + onItsWayHolder + ".", Phase: phase.Implementing,
-			QueuedAt: queued, Generation: 1, Entry: 1}
 	}
 }
 
@@ -266,9 +264,6 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 				Session: c.Session, SessionFile: c.SessionFile})
 			r.wantSlot("registered", "working", raised)
 			h.handle(supervise.RequestReady{Claim: c.Token, Generation: c.Generation, Session: c.Session})
-			if p := h.m.Claim().Pending; p != nil {
-				r.t.Fatalf("the ready of an idle process with no background work owes an unexpected task: %+v", p)
-			}
 			return "idle", c.LastTurnEnd
 		}},
 		{name: "a claim displaced in its turn, holding no task, reads since its relaunch", seed: func(r *onItsWayRig) (string, time.Time) {
@@ -331,7 +326,6 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 			r.claim(claim.RoleImplementer, supervise.StateIdle, time.Time{}, func(c *supervise.Claim) {
 				c.LastTurnStart, c.LastTurnEnd = r.before(2*time.Hour), end
 				taskQueuedAt(r.before(150 * time.Minute))(c)
-				c.Pending.ConfirmedAt = r.before(2 * time.Hour)
 			})
 			return "idle", end
 		}},

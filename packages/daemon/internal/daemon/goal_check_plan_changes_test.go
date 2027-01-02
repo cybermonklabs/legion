@@ -23,15 +23,7 @@ func goalLiveReadPlan(document dispatch.DocumentVersion, reference string) (goal
 	read := goalLivePlanRead{serves: map[string]string{}}
 	for i, block := range document.Blocks {
 		blocks[i] = planmodel.Block(block)
-		if block.Type == planmodel.TaskBlockType {
-			read.serves[block.ID] = block.Attributes["serves"]
-		}
 	}
-	parsed, err := planmodel.FromBlocks(document.ArtifactID, reference, document.Version, blocks)
-	if err != nil {
-		return goalLivePlanRead{}, fmt.Errorf("read version %d of plan %s: %w", document.Version, document.ArtifactID, err)
-	}
-	read.plan = parsed
 	return read, nil
 }
 

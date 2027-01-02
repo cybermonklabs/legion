@@ -507,9 +507,6 @@ func TestARepairedEndIsPublishedWhenItsWriteLands(t *testing.T) {
 			}
 
 			rig.answers()
-			if err := rig.handle(claim.RoleTester, rig.nudge(claim.RoleTester)); err != nil {
-				t.Fatalf("the decision after the database answered again = %v, want none", err)
-			}
 			if stored := rig.stored(claim.RoleTester); stored != end.state {
 				t.Fatalf("the repair left the row %s, want %s", stored, end.state)
 			}

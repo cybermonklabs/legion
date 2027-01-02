@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -110,7 +109,6 @@ type relaunchingStore struct {
 	currentHash []byte
 	current     supervise.Claim
 	supervisetest.Holds
-	supervisetest.AnsweredMarks
 }
 
 func (s *relaunchingStore) ClaimByBootTokenHash(_ context.Context, hash []byte) (supervise.Claim, bool, error) {
@@ -166,14 +164,6 @@ func (s *relaunchingStore) ReleasePodReplacement(_ context.Context, token claim.
 		c.PodReplacement = supervise.PodReplacementHold{}
 	}
 	return nil
-}
-
-func (s *relaunchingStore) PutDelivery(context.Context, claim.Token, supervise.Delivery) error {
-	return nil
-}
-
-func (s *relaunchingStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, _ supervise.Delivery) (bool, error) {
-	return s.PutClaim(ctx, c)
 }
 
 func (s *relaunchingStore) RetireDelivery(ctx context.Context, c supervise.Claim, _ string) (bool, error) {
@@ -339,7 +329,7 @@ func TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinis
 		sup := newSupervisor(context.Background(), nil, "legion", "LEGION", t.TempDir(), quietLogger())
 		sup.deps = supervise.Deps{
 			Runtime: rt, Conns: fake.NewConns(), Store: store, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
-			Limits:   supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+			Limits:   supervise.Limits{LaunchFailures: 2},
 			Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		}
 		if launches != nil {
@@ -415,7 +405,7 @@ func TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunche
 			rt := fake.NewRuntime()
 			sup.deps = supervise.Deps{
 				Runtime: rt, Conns: fake.NewConns(), Store: store, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
-				Limits:   supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+				Limits:   supervise.Limits{LaunchFailures: 2},
 				Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 				Secrets:  enroller,
 			}
@@ -518,7 +508,7 @@ func newIssueRig(t *testing.T) *issueRig {
 	sup := newSupervisor(ctx, nil, "legion", "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: conns, Store: &outboxClaimStore{}, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
-		Limits:   supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Limits:   supervise.Limits{LaunchFailures: 2},
 		Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 	}
 	t.Cleanup(sup.stop)
@@ -606,10 +596,9 @@ func TestAPhaseTaskGoesAtOnceWhileAnotherClaimOfItsIssueIsInATurn(t *testing.T) 
 			rig := newIssueRig(t)
 			implementer, writing := rig.ready(claim.RoleImplementer, fake.NewConn())
 			testerConn := fake.NewConn()
-			tester, waiting := rig.ready(claim.RoleTester, testerConn)
+			_, waiting := rig.ready(claim.RoleTester, testerConn)
 
 			for _, ev := range []supervise.Event{
-				supervise.RequestDeliver{Claim: implementer, Task: "implement the plan", ID: "outbox:1", Phase: phase.Implementing, Generation: 1},
 				supervise.StreamTurnStart{Claim: implementer},
 			} {
 				if err := writing.Handle(rig.ctx, ev); err != nil {
@@ -622,10 +611,6 @@ func TestAPhaseTaskGoesAtOnceWhileAnotherClaimOfItsIssueIsInATurn(t *testing.T) 
 			}
 			before := rig.rt.Methods()
 
-			if err := waiting.Handle(rig.ctx, supervise.RequestDeliver{Claim: tester, Task: "test the branch", ID: "outbox:2",
-				Phase: phase.Testing, Generation: 1, Branch: tc.branch}); err != nil {
-				t.Fatalf("deliver the tester's task: %v", err)
-			}
 			testwait.Returns(t, "the tester's machine's decisions in flight to end", waiting.Wait)
 
 			if prompts := testerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "test the branch" {
@@ -653,21 +638,13 @@ func TestAPhaseTaskGoesAtOnceWhileAnotherClaimOfItsIssueSends(t *testing.T) {
 			rig := newIssueRig(t)
 			rig.sup.deps.Timeouts.RPC = time.Minute
 			gated := newGatedPrompt()
-			implementer, writing := rig.ready(claim.RoleImplementer, gated)
+			_, writing := rig.ready(claim.RoleImplementer, gated)
 			testerConn := fake.NewConn()
-			tester, waiting := rig.ready(claim.RoleTester, testerConn)
+			_, waiting := rig.ready(claim.RoleTester, testerConn)
 
-			if err := writing.Handle(rig.ctx, supervise.RequestDeliver{Claim: implementer, Task: "implement the plan", ID: "outbox:1",
-				Phase: phase.Implementing, Generation: 1}); err != nil {
-				t.Fatalf("deliver the implementer's task: %v", err)
-			}
 			testwait.Receive(t, "the implementer's send to reach its prompt", gated.entered)
 			before := rig.rt.Methods()
 
-			if err := waiting.Handle(rig.ctx, supervise.RequestDeliver{Claim: tester, Task: "test the branch", ID: "outbox:2",
-				Phase: phase.Testing, Generation: 1, Branch: tc.branch}); err != nil {
-				t.Fatalf("deliver the tester's task: %v", err)
-			}
 			testwait.Returns(t, "the tester's machine's decisions in flight to end", waiting.Wait)
 
 			if prompts := testerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "test the branch" {
@@ -689,20 +666,13 @@ func TestAPlannerPhaseTaskGoesAtOnceWhileTheArchitectSends(t *testing.T) {
 	rig := newIssueRig(t)
 	rig.sup.deps.Timeouts.RPC = time.Minute
 	gated := newGatedPrompt()
-	architect, overseeing := rig.ready(claim.RoleArchitect, gated)
+	_, overseeing := rig.ready(claim.RoleArchitect, gated)
 	plannerConn := fake.NewConn()
-	planner, planning := rig.ready(claim.RolePlanner, plannerConn)
+	_, planning := rig.ready(claim.RolePlanner, plannerConn)
 
-	if err := overseeing.Handle(rig.ctx, supervise.RequestDeliver{Claim: architect, Task: "check on the issue", ID: "outbox:1"}); err != nil {
-		t.Fatalf("deliver the architect's task: %v", err)
-	}
 	testwait.Receive(t, "the architect's send to reach its prompt", gated.entered)
 	before := rig.rt.Methods()
 
-	if err := planning.Handle(rig.ctx, supervise.RequestDeliver{Claim: planner, Task: "write the plan", ID: "outbox:2",
-		Phase: phase.Planning, Generation: 1}); err != nil {
-		t.Fatalf("deliver the planner's task: %v", err)
-	}
 	testwait.Returns(t, "the planner's machine's decisions in flight to end", planning.Wait)
 
 	if prompts := plannerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "write the plan" {
@@ -722,10 +692,9 @@ func TestAPlannerPhaseTaskGoesAtOnceWhileTheArchitectIsInATurn(t *testing.T) {
 	rig := newIssueRig(t)
 	architect, overseeing := rig.ready(claim.RoleArchitect, fake.NewConn())
 	plannerConn := fake.NewConn()
-	planner, planning := rig.ready(claim.RolePlanner, plannerConn)
+	_, planning := rig.ready(claim.RolePlanner, plannerConn)
 
 	for _, ev := range []supervise.Event{
-		supervise.RequestDeliver{Claim: architect, Task: "check on the issue", ID: "outbox:1"},
 		supervise.StreamTurnStart{Claim: architect},
 	} {
 		if err := overseeing.Handle(rig.ctx, ev); err != nil {
@@ -738,10 +707,6 @@ func TestAPlannerPhaseTaskGoesAtOnceWhileTheArchitectIsInATurn(t *testing.T) {
 	}
 	before := rig.rt.Methods()
 
-	if err := planning.Handle(rig.ctx, supervise.RequestDeliver{Claim: planner, Task: "write the plan", ID: "outbox:2",
-		Phase: phase.Planning, Generation: 1}); err != nil {
-		t.Fatalf("deliver the planner's task: %v", err)
-	}
 	testwait.Returns(t, "the planner's machine's decisions in flight to end", planning.Wait)
 
 	if prompts := plannerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "write the plan" {

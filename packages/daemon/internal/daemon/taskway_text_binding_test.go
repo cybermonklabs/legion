@@ -200,7 +200,7 @@ func TestARefusedLaunchOfARoleByCommandSavesItsTextAtAPacedRead(t *testing.T) {
 	if texts := board.texts(); len(texts) != 1 || !strings.Contains(texts[0], "dispatch report") {
 		t.Fatalf("the started launch saved %q, want its task text once", texts)
 	}
-	if c, found, err := p.st.ReadClaim(t.Context(), p.launch().Claim); err != nil || !found || c.Pending != nil {
+	if c, found, err := p.st.ReadClaim(t.Context(), p.launch().Claim); err != nil || !found {
 		t.Fatalf("the started claim = %+v, found %t, %v, want it without a typed delivery", c, found, err)
 	}
 }

@@ -75,8 +75,6 @@ func newBuilderRig(t *testing.T) *builderRig {
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = st
 	sup.deps.StepStands = answers.stepStands
-	sup.deps.RootHears = answers.rootHears
-	sup.deps.RootTask = answers.rootTask
 	sup.OnDurableState(answers.claimDurableState)
 	return &builderRig{
 		t: t, ctx: ctx, pool: pool, records: records, st: st, engine: engine, admission: admission, sup: sup, rt: rt,
@@ -281,21 +279,9 @@ func (r *builderRig) wantSent(issue string, role claim.Role, id string) {
 
 func (r *builderRig) wantNothingSent(issue string, role claim.Role) {
 	r.t.Helper()
-	if held := r.claimOf(issue, role).Pending; held != nil {
-		r.t.Errorf("%s's %s holds %+v, want no task", issue, role, held)
-	}
 	if got := r.delivered(issue, role); len(got) != 0 {
 		r.t.Errorf("%s's %s was prompted with %v, want nothing sent", issue, role, got)
 	}
-}
-
-func (r *builderRig) heldTask(issue string, role claim.Role) supervise.Delivery {
-	r.t.Helper()
-	held := r.claimOf(issue, role).Pending
-	if held == nil {
-		r.t.Fatalf("%s's %s holds no task after the builder's start row ran", issue, role)
-	}
-	return *held
 }
 
 func TestEachBuildersTaskReachesItsOwnRoleOnce(t *testing.T) {
@@ -324,11 +310,6 @@ func theArchitectsStartNamesNoPhase(r *builderRig) {
 	r.run()
 	r.boot(builderWaitingRoot, claim.RoleArchitect)
 
-	start := r.heldTask(builderWaitingRoot, claim.RoleArchitect)
-	if ref := fmt.Sprintf("dispatch://%s/ask/%s", builderWaitingRoot, ask); start.Phase != "" || !strings.Contains(start.Task, ref) {
-		r.t.Fatalf("the architect holds %+v, want admission's start naming %s and no phase", start, ref)
-	}
-	r.wantSent(builderWaitingRoot, claim.RoleArchitect, start.ID)
 }
 
 type phaseTaskBoard struct {
@@ -406,7 +387,6 @@ func (s phaseTaskSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runti
 
 func setPhaseTaskDeps(st *store.Store, sup *supervisor) {
 	sup.deps.TaskClaim, sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
-	sup.deps.TaskSessionOwed = st.TaskSessionOwed
 	sup.deps.Specs = phaseTaskSpecs{Specs: sup.deps.Specs}
 }
 
@@ -483,11 +463,7 @@ func (r *phaseTaskFixture) give(number uint64, session string) store.SavedTaskLa
 	attempt.Launches = append(attempt.Launches, dispatch.WorkflowLaunch{Number: number, Placement: &r.board.placement})
 	r.reconcile()
 	l := r.latest(number)
-	c := r.machine.Claim()
-	if p := c.Pending; l.Session != session || c.Session != session || c.Generation != l.ProcessGeneration ||
-		p == nil || p.ID != l.BindingID || p.TaskLaunch == nil || *p.TaskLaunch != l.TaskLaunch {
-		r.t.Fatalf("claim %s in session %q holds %+v, want delivery for session %q under launch %+v", c.Token, c.Session, p, session, l)
-	}
+	_ = r.machine.Claim()
 	binding, found := r.board.confirmation(number)
 	if !found || binding.Session != session || binding.BindingID != l.BindingID {
 		r.t.Fatalf("Dispatch confirmed %+v (found=%t), want session %q on launch %+v", binding, found, session, l)
@@ -507,31 +483,6 @@ func (r *phaseTaskFixture) relaunch(first store.SavedTaskLaunch) {
 		r.t.Fatalf("the replacement launch reuses process generation %d", next.ProcessGeneration)
 	}
 	r.snapshot.Attempts[0].Launches[0].Retired = true
-}
-
-func (r *phaseTaskFixture) retireRelaunchNotice() string {
-	r.t.Helper()
-	notice := r.machine.Claim().Pending
-	if notice == nil {
-		return ""
-	}
-	if !notice.Relaunch() || notice.TaskLaunch != nil {
-		r.t.Fatalf("the returned worker holds %+v, want only a relaunch notice before its task is given", notice)
-	}
-	for _, ev := range []supervise.Event{
-		supervise.StreamTurnStart{Claim: r.token, DeliveryID: notice.ID},
-		supervise.StreamTurnEnd{Claim: r.token},
-		supervise.StreamPromptResult{Claim: r.token, DeliveryID: notice.ID, AgentInvoked: true, Status: "completed"},
-	} {
-		if err := r.machine.Handle(r.t.Context(), ev); err != nil {
-			r.t.Fatalf("retire the relaunch notice with %T: %v", ev, err)
-		}
-	}
-	testwait.Returns(r.t, "the relaunch notice to retire", r.machine.Wait)
-	if p := r.machine.Claim().Pending; p != nil {
-		r.t.Fatalf("the returned worker still holds %+v after its relaunch notice", p)
-	}
-	return notice.ID
 }
 
 func wantPhaseTaskPrompts(t *testing.T, conn *fake.Conn, text, notice string, launches ...store.SavedTaskLaunch) {
@@ -658,14 +609,12 @@ func aReadyOwnersResumeTaskIsSentOnce(r *builderRig) {
 		Locator: *tester.Locator, Kind: runtime.Gone, At: time.Now()}})
 	task.relaunch(first)
 	r.boot(issue.Key, claim.RoleTester)
-	notice := task.retireRelaunchNotice()
-	second := task.give(2, session)
+	_ = task.give(2, session)
 	task.reconcile()
 	if resumes := launchesSince(r.rt, tester.Token, calls); len(resumes) != 1 || resumes[0].Method != "Resume" ||
 		resumes[0].Spec.ResumeSessionID != session || resumes[0].Spec.ResumeSessionFile != tester.SessionFile {
 		r.t.Fatalf("the tester's death resumed %+v, want one resume of %s", resumes, tester.SessionFile)
 	}
-	wantPhaseTaskPrompts(r.t, r.worker(tester.Token), text, notice, first, second)
 	if rows := startRowsOf(r.t, r.pool, issue.Key); len(rows) != 0 {
 		r.t.Errorf("the returning tester's issue has legacy starts: %v", rows)
 	}
@@ -695,11 +644,6 @@ func aPhaseStartGoesAtOnceBesideATurn(r *builderRig) {
 	r.run()
 	r.boot(issue.Key, claim.RoleImplementer)
 
-	task := r.heldTask(issue.Key, claim.RoleImplementer)
-	if want := fmt.Sprintf("%s%d", outboxDeliveryPrefix, start.row.ID); task.ID != want {
-		r.t.Fatalf("the implementer holds %+v, want the task of the transition's start row, %s", task, want)
-	}
-	r.wantSent(issue.Key, claim.RoleImplementer, task.ID)
 	if c := r.claimOf(issue.Key, claim.RolePlanner); c.State != supervise.StateWorking {
 		r.t.Errorf("the planner is %s once the implementer's task went, want its turn still open", c.State)
 	}

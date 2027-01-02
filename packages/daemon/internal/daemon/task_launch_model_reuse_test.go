@@ -86,8 +86,7 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 			}
 			r.sayReady(worker, prior)
 			held := prior.Claim()
-			if held.State != supervise.StateReady || held.Session == "" || held.Locator == nil || held.Pending != nil ||
-				held.WorkingRepository == nil || held.WorkingRepository.String() != repo {
+			if held.State != supervise.StateReady || held.Session == "" || held.Locator == nil || held.WorkingRepository == nil || held.WorkingRepository.String() != repo {
 				t.Fatalf("existing worker must be ready, registered, and free in %s: %+v", repo, held)
 			}
 			spawns := r.rt.CallsOf("Spawn")
@@ -96,12 +95,6 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 			}
 			if spec := spawns[0].Spec; spec.Model != firstModel || spec.Backend != runtime.BackendOmp {
 				t.Fatalf("existing worker launched with backend %q and model %q, want Oh My Pi and %q", spec.Backend, spec.Model, firstModel)
-			}
-			if err := prior.Handle(ctx, supervise.StreamAnswered{Claim: worker, Generation: held.Generation, Model: firstModel}); err != nil {
-				t.Fatal(err)
-			}
-			if got := prior.LastAnswer().Model; got != firstModel {
-				t.Fatalf("existing worker reported model %q, want %q", got, firstModel)
 			}
 			priorPlace := &issuePlace
 			if tc.missingWorkspace {
@@ -341,9 +334,6 @@ func TestATaskThatNeedsAnotherSessionDoesNotStartInTheSessionAnEndKept(t *testin
 				}
 				r.sayReady(worker, prior)
 				held := prior.Claim()
-				if err := prior.Handle(ctx, supervise.StreamAnswered{Claim: worker, Generation: held.Generation, Model: firstModel}); err != nil {
-					t.Fatal(err)
-				}
 				attempts = append(attempts, recordReadyTaskLaunch(t, st, held, priorTask, &issuePlace))
 				r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 				var ending supervise.Event = supervise.RequestStop{Claim: worker, By: supervise.AskedByOperator, Asked: true}
@@ -513,7 +503,7 @@ func TestAnAgentOfTwoRolesStartsAFreshSessionAtEachChangeOfRole(t *testing.T) {
 		fresh := now.Generation
 		for _, ev := range []supervise.Event{
 			supervise.RequestRegister{Claim: g.worker, Generation: fresh, Session: fmt.Sprintf("ses-step-%d", i+1),
-				SessionFile: fmt.Sprintf("/sessions/step-%d.jsonl", i+1), PluginContract: api.DaemonAPIVersion},
+				SessionFile: fmt.Sprintf("/sessions/step-%d.jsonl", i+1)},
 			supervise.RequestReady{Claim: g.worker, Generation: fresh, Session: fmt.Sprintf("ses-step-%d", i+1)},
 		} {
 			if err := g.m.Handle(g.ctx, ev); err != nil {
@@ -530,15 +520,10 @@ func TestAnAgentOfTwoRolesStartsAFreshSessionAtEachChangeOfRole(t *testing.T) {
 		if repeated := movedTaskStarts(g.r.rt, again); len(repeated) != 0 {
 			t.Fatalf("step %d, the next pass of the same task started %s, want none: its fresh session runs as its role", i+1, roleSessionStarts(repeated))
 		}
-		pending := g.m.Claim().Pending
-		if pending == nil || pending.TaskLaunch == nil || *pending.TaskLaunch != launch.TaskLaunch {
-			t.Fatalf("step %d, the fresh session holds %+v, want the task's launch %+v", i+1, pending, launch.TaskLaunch)
-		}
 		session := g.m.Claim().Session
 		for _, ev := range []supervise.Event{
-			supervise.StreamTurnStart{Claim: g.worker, DeliveryID: pending.ID},
+			supervise.StreamTurnStart{Claim: g.worker},
 			supervise.StreamTurnEnd{Claim: g.worker},
-			supervise.StreamPromptResult{Claim: g.worker, DeliveryID: pending.ID, AgentInvoked: true},
 		} {
 			if err := g.m.Handle(g.ctx, ev); err != nil {
 				t.Fatalf("step %d, handle %T: %v", i+1, ev, err)
@@ -746,9 +731,6 @@ func newRoleSessionRig(t *testing.T, agent string, role claim.Role, first dispat
 	}
 	g.r.sayReady(g.worker, g.m)
 	held := g.m.Claim()
-	if err := g.m.Handle(ctx, supervise.StreamAnswered{Claim: g.worker, Generation: held.Generation, Model: first.Model}); err != nil {
-		t.Fatal(err)
-	}
 	if held.State != supervise.StateReady || held.Session == "" || held.SessionRun.Role != role {
 		t.Fatalf("the first worker is %s with session %q, its session running as role %q; want it ready, in a session of role %s", held.State, held.Session, held.SessionRun.Role, role)
 	}
@@ -852,9 +834,6 @@ func testRetryAfterLostTaskConfirmation(t *testing.T, tc lostConfirmationRetry) 
 		t.Fatal(err)
 	}
 	r.sayReady(worker, m)
-	if err := m.Handle(ctx, supervise.StreamAnswered{Claim: worker, Generation: m.Claim().Generation, Model: model}); err != nil {
-		t.Fatal(err)
-	}
 	held := m.Claim()
 	previous := recordReadyTaskLaunch(t, st, held, prior, &place)
 	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, task, 5)
@@ -899,8 +878,8 @@ func testRetryAfterLostTaskConfirmation(t *testing.T, tc lostConfirmationRetry) 
 	if tc.retry {
 		c := m.Claim()
 		issues, err := st.TaskRetryIssues(ctx, c.Token)
-		if err != nil || !slices.Contains(issues, snapshot.Issue) || c.Pending != nil {
-			t.Fatalf("retry discovery: issues %v, pending %v, error %v; want its issue with no bound delivery", issues, c.Pending, err)
+		if err != nil || !slices.Contains(issues, snapshot.Issue) {
+			t.Fatalf("retry discovery: issues %v, pending, error %v; want its issue with no bound delivery", issues, err)
 		}
 		if tc.alive {
 			err := m.Handle(ctx, supervise.RequestAskedRetry{Claim: worker, FreshSession: true, By: supervise.AskedByOperator})

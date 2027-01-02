@@ -56,9 +56,6 @@ func TestTheMovesRetirementLeavesNoTaskOfTheStoppedPhase(t *testing.T) {
 	}, time.Now())); err != nil {
 		t.Fatalf("start the implementer on its phase: %v", err)
 	}
-	if p := machine.Claim().Pending; p == nil || p.Task != stopped {
-		t.Fatalf("pending after the start = %+v, want the phase's task held for the worker coming up", p)
-	}
 
 	waiting := issue
 	waiting.Phase = phase.AwaitingChildren
@@ -68,9 +65,6 @@ func TestTheMovesRetirementLeavesNoTaskOfTheStoppedPhase(t *testing.T) {
 		Op: "retire_task", Tree: issue.Tree, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, Entry: 1,
 	}, time.Now())); err != nil {
 		t.Fatalf("run the retirement: %v", err)
-	}
-	if p := machine.Claim().Pending; p != nil {
-		t.Fatalf("pending after the retirement = %+v, want none", p)
 	}
 
 	const back = "Continue Parent. Issue: LEGION-208. Phase: implementing. LEGION-208 waited on its children: merge forward."
@@ -106,9 +100,6 @@ func TestTheMovesRetirementLeavesNoTaskOfTheStoppedPhase(t *testing.T) {
 		}
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-	if pending, prompts := machine.Claim().Pending, conn.Prompts(); pending != nil || len(prompts) != 0 {
-		t.Fatalf("once the worker came up: pending %+v, prompts %+v; want neither: the stopped phase's task was retired", pending, prompts)
-	}
 
 	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, record.SuperviseRequest{
 		Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, Entry: 2, Task: back,

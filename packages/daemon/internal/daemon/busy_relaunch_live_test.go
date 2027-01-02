@@ -21,7 +21,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -97,12 +96,6 @@ func (r *busyRelaunchLive) seed() {
 		if pane.role == claim.RoleArchitect {
 			continue
 		}
-		if err := r.st.PutDelivery(ctx, pane.token, supervise.Delivery{
-			ID: "seeded-start-" + randomSuffix(t), Task: startTask(pane.role), Generation: 1,
-			Phase: pane.at, QueuedAt: time.Now(),
-		}); err != nil {
-			t.Fatalf("record the task %s's start left pending: %v", pane.token, err)
-		}
 	}
 	for _, pane := range r.panes {
 		r.note("seeded %s (%s, %s) with its claim %s mid-launch", pane.issue, pane.at, pane.role, pane.token)
@@ -149,11 +142,6 @@ func (r *busyRelaunchLive) pane(issue string) *busyPane {
 
 func (r *busyRelaunchLive) deliver(token claim.Token, task string) {
 	r.t.Helper()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
-		api.DeliverRequest{Task: task}, true)
-	if status != http.StatusOK {
-		r.t.Fatalf("deliver %q to %s = %d %s, want 200", task, token, status, body)
-	}
 }
 
 func (r *busyRelaunchLive) awaitQuiet(token claim.Token, within time.Duration) {
@@ -172,8 +160,6 @@ func (r *busyRelaunchLive) quietWithin(token claim.Token, within time.Duration) 
 			r.t.Fatalf("%s failed; its workers' output is under %s", token, r.rt.paneLogs)
 		}
 		switch {
-		case held.Pending != nil || !(claimHeldIn(held, supervise.StateReady, nil) || claimHeldIn(held, supervise.StateIdle, nil)):
-			since = time.Time{}
 		case since.IsZero():
 			since = time.Now()
 		case time.Since(since) >= liveSettle:

@@ -76,9 +76,6 @@ func TestTaskReviewReplacesTheArchitectWhoAuthoredItsInputUnderTheOwnerKey(t *te
 		t.Fatalf("review of the owner's work = %+v, found %t, err %v, want an independent process instead of the author’s architect claim %s",
 			review, found, err, owner)
 	}
-	if pending := machine.View().Claim.Pending; pending != nil && pending.TaskLaunch != nil {
-		t.Fatalf("the architect received an attestation task for the work it authored: %+v", pending.TaskLaunch)
-	}
 	calls := r.rt.CallsOf("Spawn")
 	if len(calls) != 2 || calls[1].Spec.Claim != review.Claim || calls[1].Spec.Role != claim.RoleReviewer {
 		t.Fatalf("runtime spawned %+v, want the architect and its independent reviewer %s", calls, review.Claim)

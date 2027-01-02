@@ -760,16 +760,12 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveGeneratedWorkers(t *testing.T) {
 			if err := st.RecordTaskSession(ctx, launch, c.Session); err != nil {
 				t.Fatal(err)
 			}
-			if err := retro.Handle(ctx, supervise.RequestDeliver{Claim: worker, ID: launch.BindingID, Task: "Check the delivered work.",
-				PlanTask: task, TaskLaunch: &key, TaskLaunchProof: launch.TaskLaunchProof}); err != nil {
-				t.Fatal(err)
-			}
-			if err := retro.Handle(ctx, supervise.StreamTurnStart{Claim: worker, DeliveryID: launch.BindingID}); err != nil {
+			if err := retro.Handle(ctx, supervise.StreamTurnStart{Claim: worker}); err != nil {
 				t.Fatal(err)
 			}
 			testwait.Returns(t, "the retro's turn to be recorded", retro.Wait)
-			if got := retro.Claim(); got.State != supervise.StateWorking || got.Pending == nil || got.Pending.ID != launch.BindingID {
-				t.Fatalf("before close the retro has state %s and delivery %+v, want its bound turn", got.State, got.Pending)
+			if got := retro.Claim(); got.State != supervise.StateWorking {
+				t.Fatalf("before close the retro has state %s and delivery, want its bound turn", got.State)
 			}
 
 			shown := dispatch.WorkflowLaunch{Number: 1, Session: c.Session, Agent: "task-worker"}
@@ -853,8 +849,8 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveGeneratedWorkers(t *testing.T) {
 			}
 			got := retro.Claim()
 			if tc.keeps {
-				if got.State != supervise.StateWorking || got.Session != c.Session || got.Pending == nil || got.Pending.ID != launch.BindingID {
-					t.Fatalf("the held retro lost its bound turn after verified close: state %s, session %s, delivery %+v", got.State, got.Session, got.Pending)
+				if got.State != supervise.StateWorking || got.Session != c.Session {
+					t.Fatalf("the held retro lost its bound turn after verified close: state %s, session %s, delivery", got.State, got.Session)
 				}
 				if got.ReviewLaunchHead != rightHead || got.ReviewLaunchGeneration != got.Generation {
 					t.Fatalf("right retro launched at %s/%d, want %s/%d", got.ReviewLaunchHead, got.ReviewLaunchGeneration, rightHead, got.Generation)

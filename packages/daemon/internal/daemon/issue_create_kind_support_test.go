@@ -251,7 +251,6 @@ func runIssueCreate(t *testing.T, in issueCreateInputs, arm issueCreateArm, use 
 			})
 		if err == nil {
 			r.built.mu.Lock()
-			r.built.conns, r.built.address = listener, address
 			r.built.mu.Unlock()
 		}
 		return rt, err
@@ -303,10 +302,6 @@ func seedIssueCreateArchitect(t *testing.T, r *rig, issue string, token claim.To
 	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{Token: token, Project: r.project, Tree: issue, Issue: issue, Role: claim.RoleArchitect,
 		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("issue-create-" + randomSuffix(t)), ServingGeneration: 1}); err != nil {
 		t.Fatalf("admit %s: %v", token, err)
-	}
-	if err := r.st.PutDelivery(ctx, token, supervise.Delivery{ID: "issue-create-" + randomSuffix(t), Task: "Run the issue-create probe.", Generation: 1,
-		Phase: phase.Implementing, QueuedAt: time.Now()}); err != nil {
-		t.Fatalf("queue %s's task: %v", token, err)
 	}
 	writePrompt(t, r.cfg, token)
 }

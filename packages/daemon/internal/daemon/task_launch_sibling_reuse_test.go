@@ -61,12 +61,8 @@ func TestTaskLaunchKeepsAReadySiblingThatNoTaskPlaced(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.sayReady(worker, sibling)
-	if err := sibling.Handle(ctx, supervise.StreamAnswered{Claim: worker, Generation: sibling.Claim().Generation, Model: model}); err != nil {
-		t.Fatal(err)
-	}
 	before := sibling.Claim()
-	if before.State != supervise.StateReady || before.Session == "" || before.Locator == nil || before.Pending != nil ||
-		before.WorkingRepository == nil || before.WorkingRepository.String() != repo {
+	if before.State != supervise.StateReady || before.Session == "" || before.Locator == nil || before.WorkingRepository == nil || before.WorkingRepository.String() != repo {
 		t.Fatalf("the sibling must be ready, registered and free in %s: %+v", repo, before)
 	}
 	if held, err := st.TaskClaimLaunches(ctx, worker); err != nil || len(held) != 0 {

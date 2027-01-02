@@ -102,9 +102,6 @@ func driveKeptFurtherReads(t *testing.T, count func(keptCounts)) {
 	drive("the child moves while the old tree's start waits for its turn, and that task is taken back", func(r *keptRun) {
 		r.keepTheChildsDecision()
 		r.act(r.readmit)
-		r.advance("the root's start with the child's decision waits for its turn", 0, func() bool {
-			return r.deathEnabled(r.root) && r.namesKeptDecisions(r.root)
-		})
 		r.act(r.parkClosed)
 		r.act(r.handOverChild)
 		r.act(func() { r.deathInTheTasksTurn(r.root) })

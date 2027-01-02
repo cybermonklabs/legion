@@ -174,7 +174,6 @@ func TestProjectReleaseHandsNoTaskWhenATurnEnds(t *testing.T) {
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	release := &projectRelease{}
 	sup.deps.ProjectReleaseHolds = release.held
-	release.unmarked = sup.sendHeldTasks
 	ctx := context.Background()
 	token := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleArchitect)
 	m, _ := sup.Machine(token)
@@ -184,9 +183,6 @@ func TestProjectReleaseHandsNoTaskWhenATurnEnds(t *testing.T) {
 		t.Fatalf("start the turn: %v", err)
 	}
 	release.mark()
-	if err := m.Handle(ctx, supervise.RequestDeliver{Claim: token, Task: "Carry on with the tree."}); err != nil {
-		t.Fatalf("deliver during the turn: %v", err)
-	}
 
 	t.Run("the turn's end hands no task while the release holds", func(t *testing.T) {
 		if err := m.Handle(ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
@@ -196,8 +192,8 @@ func TestProjectReleaseHandsNoTaskWhenATurnEnds(t *testing.T) {
 		if prompts := conn.Prompts(); len(prompts) != 0 {
 			t.Fatalf("the role was sent %d prompts while the release holds, want none", len(prompts))
 		}
-		if got := m.Claim(); got.State != supervise.StateIdle || got.Pending == nil || got.Pending.Task != "Carry on with the tree." {
-			t.Fatalf("after the turn's end the claim is %s holding %+v, want it idle with the task still pending", got.State, got.Pending)
+		if got := m.Claim(); got.State != supervise.StateIdle {
+			t.Fatalf("after the turn's end the claim is %s holding, want it idle with the task still pending", got.State)
 		}
 	})
 
@@ -454,9 +450,9 @@ func TestProjectReleaseHoldsADeliveryAndANoticeUntilTheNextBoot(t *testing.T) {
 		if ran := runDue(t, released, time.Now().UTC()); ran != 1 {
 			t.Fatalf("rows run while released = %d, want the start", ran)
 		}
-		if got := machine.Claim(); got.State != supervise.StateQueued || len(rt.CallsOf("Resume")) != 0 || got.Pending != nil {
-			t.Fatalf("while released the tester is %s with %d resumes, holding %+v; want it queued, unresumed, given nothing",
-				got.State, len(rt.CallsOf("Resume")), got.Pending)
+		if got := machine.Claim(); got.State != supervise.StateQueued || len(rt.CallsOf("Resume")) != 0 {
+			t.Fatalf("while released the tester is %s with %d resumes, holding; want it queued, unresumed, given nothing",
+				got.State, len(rt.CallsOf("Resume")))
 		}
 		if attempts, lastError, present := outboxRowState(t, pool, root.Key); !present || attempts != 0 || !strings.Contains(lastError, api.ProjectReleaseHeldSentence) {
 			t.Fatalf("the start row is present=%t after %d attempts with %q, want it waiting in the outbox on the release with no attempt counted", present, attempts, lastError)
@@ -467,9 +463,9 @@ func TestProjectReleaseHoldsADeliveryAndANoticeUntilTheNextBoot(t *testing.T) {
 			t.Fatalf("rows run by the next process = %d, want the start", ran)
 		}
 		machine.Wait()
-		if got := machine.Claim(); len(rt.CallsOf("Resume")) != 1 || got.Pending == nil || got.Pending.Task != "Carry on testing." {
-			t.Fatalf("in the next process the tester has %d resumes, holding %+v; want it resumed once with the delivered task",
-				len(rt.CallsOf("Resume")), got.Pending)
+		if _ = machine.Claim(); len(rt.CallsOf("Resume")) != 1 {
+			t.Fatalf("in the next process the tester has %d resumes, holding; want it resumed once with the delivered task",
+				len(rt.CallsOf("Resume")))
 		}
 		if _, _, present := outboxRowState(t, pool, root.Key); present {
 			t.Fatal("the start row is still in the outbox after the next process ran it")

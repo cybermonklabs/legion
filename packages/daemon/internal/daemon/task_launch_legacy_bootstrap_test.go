@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"context"
 	"errors"
 	"testing"
 
@@ -25,9 +24,6 @@ func TestArchitectResumesAStandingLegacyBootstrapAfterItsExactTaskEnds(t *testin
 	r.sup.deps.TaskClaim = st.HasTaskClaim
 	const bootstrap = "bootstrap"
 	const repository = "acme/widgets"
-	r.sup.deps.StepStands = func(_ context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
-		return c.Issue == custodyTestIssue && d.Phase == phase.Admitted && d.Generation == 1 && d.PlanTask == bootstrap, nil
-	}
 	owner, err := claim.NewToken(r.project, custodyTestIssue, claim.RoleArchitect)
 	if err != nil {
 		t.Fatal(err)
@@ -74,9 +70,6 @@ func TestArchitectResumesAStandingLegacyBootstrapAfterItsExactTaskEnds(t *testin
 		Run: launch.Attempt, Launch: launch.Launch, Session: launch.Session, Status: report.Accepted}
 	if err := w.settleTaskDeliveries(ctx, snapshot); err != nil {
 		t.Fatal(err)
-	}
-	if p := machine.View().Claim.Pending; p != nil {
-		t.Fatalf("the exact task's delivery remained queued after its receipt: %+v", p)
 	}
 	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 	if err := machine.StopTaskProcess(ctx, launch.ProcessGeneration); err != nil {

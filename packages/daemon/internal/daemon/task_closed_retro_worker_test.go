@@ -154,10 +154,6 @@ func newDoneIssueRig(t *testing.T, tasks ...retroWorkerTestTask) *retroWorkerRig
 		conn := fake.NewConn()
 		r.conns.Register(launch.Claim, conn)
 		r.sayReady(launch.Claim, machine)
-		// The worker's task turn is over: it reported the task below and waits.
-		if err := machine.DropTaskDelivery(ctx, launch.TaskLaunch); err != nil {
-			t.Fatal(err)
-		}
 		session := machine.Claim().Session
 		attempt := &rig.snapshot.Attempts[i]
 		attempt.Current, attempt.PassStands = true, true

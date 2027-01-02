@@ -882,7 +882,7 @@ func (r *pauseDaemonRig) controllerUp() {
 	launch := controllerLaunched(r.t, r.rt.Runtime, token)
 	r.d.answers(token, launch.Generation, "ses_controller")
 	r.d.tells(token, supervise.StreamTurnStart{Claim: token, Generation: launch.Generation},
-		supervise.StreamTurnEnd{Claim: token, Generation: launch.Generation})
+		supervise.StreamTurnEnd{Claim: token})
 	r.awaitState(token, supervise.StateIdle, "the controller's start turn has ended")
 }
 

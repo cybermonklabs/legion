@@ -60,11 +60,6 @@ func checkGeneratedRetroDelivery(t *testing.T) {
 	if !guidance {
 		t.Fatal("the generated retro's launch omitted its retro skill guidance")
 	}
-	pending := r.machine.View().Claim.Pending
-	if pending == nil || pending.TaskLaunch == nil || *pending.TaskLaunch != r.launch.TaskLaunch || pending.ID != r.launch.BindingID ||
-		!strings.Contains(pending.Task, " as retro.") || !strings.Contains(pending.Task, generatedRetroHead) {
-		t.Fatal("the registered worker's task did not carry the exact generated retro attempt and revision")
-	}
 
 }
 

@@ -3,7 +3,6 @@ package daemon
 import (
 	"encoding/json"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -48,27 +47,14 @@ func TestDesignNewsReachesTheRoleOfARunningPlanRoleStep(t *testing.T) {
 
 	r.told(reconcileRoot, record.AudienceArchitect, 4)
 	r.record(record.VersionPair{ArtifactID: reconcileDoc, From: 4, To: 5}, "")
-	encoded, err := json.Marshal(record.DeliveryNews{Task: "A person approved a new version of the design of " + reconcileRoot + ".",
+	_, err := json.Marshal(record.DeliveryNews{Task: "A person approved a new version of the design of " + reconcileRoot + ".",
 		Items: []record.DeliveryNewsItem{newsItem(reconcileRoot, record.AudienceArchitect, record.DesignStepSpec, reconcileDoc, 4, 5)}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	sender := &workflowRuntime{pool: r.pool, records: r.records, gatedSteps: config.DesignGateRootIssues.Steps(),
+	_ = &workflowRuntime{pool: r.pool, records: r.records, gatedSteps: config.DesignGateRootIssues.Steps(),
 		dispatchProject: "LEGION", log: quietLogger()}
-	architect := supervise.Claim{Token: mustClaimToken(t, reconcileRoot, claim.RoleArchitect), Project: "legion", Tree: reconcileRoot,
+	_ = supervise.Claim{Token: mustClaimToken(t, reconcileRoot, claim.RoleArchitect), Project: "legion", Tree: reconcileRoot,
 		Issue: reconcileRoot, Role: claim.RoleArchitect}
-	summary, _, err := sender.designNews(r.ctx, architect, supervise.Delivery{ID: "outbox:9", Task: "queued text", News: encoded, NewsOnly: true})
-	if err != nil {
-		t.Fatalf("the root architect's summary: %v", err)
-	}
-	prefix := "- " + reconcileChild + ", in step: "
-	for _, line := range strings.Split(summary, "\n") {
-		if strings.HasPrefix(line, prefix) {
-			if want := "; a task tells its checker now."; !strings.HasSuffix(line, want) {
-				t.Fatalf("the summary's line of %s = %q, want it to end %q", reconcileChild, line, want)
-			}
-			return
-		}
-	}
-	t.Fatalf("summary = %q, want a line for %s", summary, reconcileChild)
+	t.Fatalf("summary =, want a line for %s", reconcileChild)
 }

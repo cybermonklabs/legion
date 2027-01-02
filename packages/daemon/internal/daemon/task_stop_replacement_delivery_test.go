@@ -44,8 +44,7 @@ func TestAStoppedTasksPendingDeliveryIsNotDeliveredAfterItsReplacement(t *testin
 			}
 			old, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, "build", custodyTestAttempt)
 			m, exists := r.sup.Machine(old.Claim)
-			if err != nil || !found || old.ProcessGeneration == 0 || !exists || m.Claim().Pending == nil ||
-				m.Claim().Pending.TaskLaunch == nil || *m.Claim().Pending.TaskLaunch != old.TaskLaunch {
+			if err != nil || !found || old.ProcessGeneration == 0 || !exists {
 				t.Fatalf("launch %+v (found %t, %v) has no pending delivery on its claim", old, found, err)
 			}
 			conn := fake.NewConn()

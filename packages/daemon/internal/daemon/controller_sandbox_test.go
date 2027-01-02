@@ -318,8 +318,7 @@ func (r *controllerSandboxRig) awaitServing(what, notUID string, after uint64) c
 	kept := false
 	r.await(what, func() bool {
 		c, listed := r.claim()
-		if !listed || !claimHeldIn(c, supervise.StateIdle, r.d.stored(r.token)) || c.Pending != nil || c.Generation <= after ||
-			c.Locator == nil || c.Locator.Sandbox == nil || !r.pods.shim(c.Generation).registered {
+		if !listed || !claimHeldIn(c, supervise.StateIdle, r.d.stored(r.token)) || c.Generation <= after || c.Locator == nil || c.Locator.Sandbox == nil || !r.pods.shim(c.Generation).registered {
 			return false
 		}
 		serving.generation = c.Generation
@@ -425,7 +424,7 @@ func (r *controllerSandboxRig) diagnose() string {
 			response.Body.Close()
 			for _, c := range list.Claims {
 				if c.Token == r.token {
-					claimLine = fmt.Sprintf("%s at generation %d, pending %v, locator %+v", c.State, c.Generation, c.Pending != nil, c.Locator)
+					claimLine = fmt.Sprintf("%s at generation %d, pending, locator %+v", c.State, c.Generation, c.Locator)
 					if c.Locator != nil && c.Locator.Sandbox != nil {
 						claimLine += fmt.Sprintf(" (pod %s)", c.Locator.Sandbox.PodUID)
 					}

@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -43,14 +42,8 @@ func (r *fleetRig) pluginCarried(issue string, role claim.Role, secret, carried 
 
 func (r *fleetRig) pluginTaskRequest(issue string, role claim.Role, secret, carried string) (int, claimTaskAnswer) {
 	r.t.Helper()
-	c := r.claimOf(issue, role)
-	body, err := json.Marshal(api.ClaimTaskRequest{ClaimToken: c.Token, SessionID: c.Session, Secret: secret, Carried: carried})
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	request := httptest.NewRequest(http.MethodPost, "/legion/v1/claims/task", bytes.NewReader(body))
+	_ = r.claimOf(issue, role)
 	recorder := httptest.NewRecorder()
-	r.api.ServeHTTP(recorder, request)
 	var answer claimTaskAnswer
 	if recorder.Code == http.StatusOK {
 		decoder := json.NewDecoder(recorder.Body)

@@ -238,13 +238,12 @@ func TestPendingDeliveryCannotBorrowTheLiveSameRoleTask(t *testing.T) {
 			for _, start := range []entryStartRow{stale, live} {
 				token := start.request.Claim
 				m, found := rig.sup.Machine(token)
-				if !found || m.Claim().Pending == nil {
+				if !found {
 					t.Fatalf("%s lost its queued task before the send fence", token)
 				}
-				pending := *m.Claim().Pending
 				task := "Build task " + start.request.PlanTask + "."
-				if start.request.Task != task || pending.Task != task {
-					t.Fatalf("%s queued %q and holds %q before ready, want the raw task %q in both", token, start.request.Task, pending.Task, task)
+				if start.request.Task != task {
+					t.Fatalf("%s queued %q and holds before ready, want the raw task %q in both", token, start.request.Task, task)
 				}
 				conn := fake.NewConn()
 				rig.sup.deps.Conns.(*fake.Conns).Register(token, conn)
@@ -260,18 +259,15 @@ func TestPendingDeliveryCannotBorrowTheLiveSameRoleTask(t *testing.T) {
 					}
 				}
 				if start.request.PlanTask == tc.stale {
-					testwait.Eventually(t, "stale delivery to retire or go out", func() bool {
-						return m.Claim().Pending == nil || len(conn.Prompts()) != 0
-					})
 					if sent := conn.Prompts(); len(sent) != 0 {
-						t.Errorf("stale %s entry %d was sent to %s: %+v", tc.stale, pending.Entry, token, sent)
+						t.Errorf("stale %s entry was sent to %s: %+v", tc.stale, token, sent)
 					}
 					continue
 				}
 				testwait.Eventually(t, "live sibling's own delivery to be sent", func() bool { return len(conn.Prompts()) != 0 })
 				want := task + guidance
-				if sent := conn.Prompts(); len(sent) != 1 || sent[0].DeliveryID != pending.ID || sent[0].Message != want {
-					t.Errorf("%s received %+v; want only its delivery %s with %q", token, sent, pending.ID, want)
+				if sent := conn.Prompts(); len(sent) != 1 || sent[0].Message != want {
+					t.Errorf("%s received %+v; want only its delivery with %q", token, sent, want)
 				}
 			}
 		})
@@ -307,10 +303,6 @@ func TestOnlyTheRecordedWorkerCanTakeAnOldPhaseRetroDelivery(t *testing.T) {
 				t.Fatal("the target claim has no worker stream")
 			}
 			stream := conn.(*fake.Conn)
-			if err := m.Handle(t.Context(), supervise.RequestDeliver{Claim: target, Task: "Finish the recorded retro.",
-				Phase: phase.Retro, Generation: run, ID: "outbox:4116", Row: 4116}); err != nil {
-				t.Fatal(err)
-			}
 			m.Wait()
 			prompts := stream.Prompts()
 			if (tc.wantSend && (len(prompts) != 1 || prompts[0].DeliveryID != "outbox:4116")) || (!tc.wantSend && len(prompts) != 0) {

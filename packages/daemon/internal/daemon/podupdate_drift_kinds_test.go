@@ -206,7 +206,6 @@ func TestARoundOpenAtBootOverDrainingDriftEnds(t *testing.T) {
 	held := func(t *testing.T, rig *podUpdateRig, role claim.Role) string {
 		t.Helper()
 		task := "work the phase, " + string(role)
-		rig.handle(role, supervise.RequestDeliver{Claim: rig.tokens[role], Task: task, ID: "outbox:held-" + string(role)})
 		rig.settle(role)
 		if prompts := rig.workers[role].Prompts(); len(prompts) > 0 {
 			t.Fatalf("the %s was prompted %+v while its round was open, want its task held", role, prompts)

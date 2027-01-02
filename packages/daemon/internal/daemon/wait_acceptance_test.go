@@ -201,7 +201,7 @@ func taskTurn(d *daemon, launch store.SavedTaskLaunch, starts bool) {
 		d.tells(launch.Claim, supervise.StreamTurnStart{Claim: launch.Claim, Generation: launch.ProcessGeneration})
 		return
 	}
-	d.tells(launch.Claim, supervise.StreamTurnEnd{Claim: launch.Claim, Generation: launch.ProcessGeneration})
+	d.tells(launch.Claim, supervise.StreamTurnEnd{Claim: launch.Claim})
 }
 
 func (w *acceptedTaskWaits) declare(worker, reason string, deadline time.Time) report.TaskWait {
@@ -242,7 +242,7 @@ func (w *acceptedTaskWaits) agentTurn(worker string, starts bool) {
 		w.d.tells(launch.Claim, supervise.StreamTurnStart{Claim: launch.Claim, Generation: launch.ProcessGeneration})
 		return
 	}
-	w.d.tells(launch.Claim, supervise.StreamTurnEnd{Claim: launch.Claim, Generation: launch.ProcessGeneration})
+	w.d.tells(launch.Claim, supervise.StreamTurnEnd{Claim: launch.Claim})
 }
 
 func (w *acceptedTaskWaits) turnEnds(worker string, number uint64, saved ...string) {

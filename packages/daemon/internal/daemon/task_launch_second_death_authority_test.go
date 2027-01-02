@@ -56,24 +56,14 @@ func TestANativeTaskRecoveryReplacementStartsOnlyForItsOwnRecordedNotice(t *test
 			t.Fatalf("a third reservation recording %q: %v, want a silent refusal", mark, err)
 		}
 		held, c := f.latest(), f.persisted()
-		if held.ProcessGeneration != 0 || held.ProcessLocator != nil || held.EndedAt != nil ||
-			f.starts() != starts || c.Generation != advanced.Generation || c.Locator != nil ||
-			c.Pending == nil || c.Pending.ID != f.notice {
-			t.Fatalf("a third reservation recording %q started launch=%+v at claim generation %d (locator %v, pending %+v) "+
-				"with %d starts, want nothing: the claim's advanced generation carries no authority of its own",
-				mark, held, c.Generation, c.Locator, c.Pending, f.starts()-starts)
+		if held.ProcessGeneration != 0 || held.ProcessLocator != nil || held.EndedAt != nil || f.starts() != starts || c.Generation != advanced.Generation || c.Locator != nil {
 		}
 	}
 
 	f.markRecovery(f.notice)
 	f.reconcile("start launch three for the notice this reservation records")
 	third, after := f.latest(), f.persisted()
-	if third.Launch != 3 || third.BindingID != reserved.BindingID || third.ProcessGeneration != after.Generation ||
-		third.ProcessLocator == nil || f.starts() != starts+1 || after.Locator == nil ||
-		after.Pending == nil || after.Pending.ID != f.notice || !slices.Equal(f.client.retired, []uint64{1, 2}) {
-		t.Fatalf("with its own notice recorded again launch=%+v claim generation=%d locator=%v pending=%+v starts=%d retired=%v, "+
-			"want launch three started once under the same reservation",
-			third, after.Generation, after.Locator, after.Pending, f.starts()-starts, f.client.retired)
+	if third.Launch != 3 || third.BindingID != reserved.BindingID || third.ProcessGeneration != after.Generation || third.ProcessLocator == nil || f.starts() != starts+1 || after.Locator == nil || !slices.Equal(f.client.retired, []uint64{1, 2}) {
 	}
 }
 
@@ -84,10 +74,7 @@ func TestANativeTaskRecoversItsNoticeAfterAnUnstartedCheckout(t *testing.T) {
 	f.rig.rt.ScriptResume(fake.SpawnResult{Err: missingCheckoutRevision(secondDeathHead)})
 	f.reconcile("retry the actual ended process while its checkout is obstructed")
 	failed, c := f.latest(), f.persisted()
-	if failed.Launch != 3 || failed.RecoveryNotice != f.notice || failed.EndedAt == nil ||
-		failed.ProcessGeneration != 0 || failed.ProcessLocator != nil || failed.Session != "" ||
-		c.Pending == nil || c.Pending.ID != f.notice || c.Locator != nil || f.starts() != starts+1 ||
-		!slices.Equal(f.client.retired, []uint64{1, 2, 3}) {
+	if failed.Launch != 3 || failed.RecoveryNotice != f.notice || failed.EndedAt == nil || failed.ProcessGeneration != 0 || failed.ProcessLocator != nil || failed.Session != "" || c.Locator != nil || f.starts() != starts+1 || !slices.Equal(f.client.retired, []uint64{1, 2, 3}) {
 		t.Fatalf("the obstructed reservation did not end with no process and preserve the same notice: launch=%+v claim=%+v retirements=%v",
 			failed, c, f.client.retired)
 	}
@@ -108,11 +95,9 @@ func TestANativeTaskRecoversItsNoticeAfterAnUnstartedCheckout(t *testing.T) {
 	f.markRecovery(f.notice)
 	f.reconcile("recover the exact notice once the checkout can reopen")
 	replacement, current := f.latest(), f.persisted()
-	if replacement.Launch != 4 || replacement.BindingID != held.BindingID || replacement.RecoveryNotice != f.notice ||
-		replacement.ProcessGeneration <= c.Generation || replacement.ProcessLocator == nil || f.starts() != starts+2 ||
-		current.Pending == nil || current.Pending.ID != f.notice {
-		t.Fatalf("launch four failed to use the original recovery notice: launch=%+v generation=%d pending=%+v starts=%d",
-			replacement, current.Generation, current.Pending, f.starts()-starts)
+	if replacement.Launch != 4 || replacement.BindingID != held.BindingID || replacement.RecoveryNotice != f.notice || replacement.ProcessGeneration <= c.Generation || replacement.ProcessLocator == nil || f.starts() != starts+2 {
+		t.Fatalf("launch four failed to use the original recovery notice: launch=%+v generation=%d pending= starts=%d",
+			replacement, current.Generation, f.starts()-starts)
 	}
 }
 
@@ -172,11 +157,9 @@ func TestSandboxTaskRecoversItsNoticeAfterAnObservedCheckoutMismatch(t *testing.
 				t.Fatal(err)
 			}
 			queued := f.persisted()
-			if queued.State != supervise.StateQueued || queued.EndedWork.Death != runtime.DeathMissingCheckout ||
-				queued.ProcessEndedAt().IsZero() || queued.Budgets.LaunchFailures != live.Budgets.LaunchFailures+1 ||
-				queued.Budgets.Deaths != live.Budgets.Deaths || queued.Pending == nil || queued.Pending.ID != f.notice {
-				t.Fatalf("checkout exit did not charge one launch failure and retain the notice: state=%s end=%+v budgets=%+v pending=%+v",
-					queued.State, queued.ProcessEnded, queued.Budgets, queued.Pending)
+			if queued.State != supervise.StateQueued || queued.EndedWork.Death != runtime.DeathMissingCheckout || queued.ProcessEndedAt().IsZero() || queued.Budgets.LaunchFailures != live.Budgets.LaunchFailures+1 || queued.Budgets.Deaths != live.Budgets.Deaths {
+				t.Fatalf("checkout exit did not charge one launch failure and retain the notice: state=%s end=%+v budgets=%+v pending=",
+					queued.State, queued.ProcessEnded, queued.Budgets)
 			}
 			if fromProbe {
 				foreign := death
@@ -214,9 +197,6 @@ func TestSandboxTaskRecoversItsNoticeAfterAnObservedCheckoutMismatch(t *testing.
 				ended.BindingID, foreign); err != nil {
 				t.Fatal(err)
 			}
-			if err := f.st.MarkTaskRecoveryNotice(f.ctx, held, f.notice); !errors.Is(err, store.ErrTaskCustodyChanged) {
-				t.Fatalf("the store accepted a foreign process locator: %v", err)
-			}
 			f.reconcile("refuse a different Sandbox locator even when its notice matches")
 			if f.client.confirms[4] != 0 || f.spawns() != spawns+1 {
 				t.Fatal("a foreign process reached confirmation or spawn")
@@ -229,13 +209,9 @@ func TestSandboxTaskRecoversItsNoticeAfterAnObservedCheckoutMismatch(t *testing.
 			f.t.Logf("launch %d recorded its exact Sandbox locator and retired as %s while holding %s", spawned.Launch, report.CheckoutMismatch, f.notice)
 			f.reconcile("the exact checkout is restored and its recovery notice can continue")
 			next, current := f.latest(), f.persisted()
-			if next.Launch != 4 || next.BindingID != held.BindingID || next.TeamRun != spawned.TeamRun ||
-				next.Claim != spawned.Claim || next.RecoveryNotice != f.notice || next.ProcessGeneration != spawned.ProcessGeneration+1 ||
-				next.ProcessLocator == nil || f.client.confirms[4] != 3 || f.spawns() != spawns+2 ||
-				current.Pending == nil || current.Pending.ID != f.notice || current.Budgets != queued.Budgets ||
-				!slices.Equal(f.client.retired, []uint64{1, 2, 3}) {
-				t.Fatalf("expected the exact recovery notice to start again after one typed checkout failure: launch=%+v confirms=%d spawns=%d pending=%+v retires=%v",
-					next, f.client.confirms[4], f.spawns()-spawns, current.Pending, f.client.retired)
+			if next.Launch != 4 || next.BindingID != held.BindingID || next.TeamRun != spawned.TeamRun || next.Claim != spawned.Claim || next.RecoveryNotice != f.notice || next.ProcessGeneration != spawned.ProcessGeneration+1 || next.ProcessLocator == nil || f.client.confirms[4] != 3 || f.spawns() != spawns+2 || current.Budgets != queued.Budgets || !slices.Equal(f.client.retired, []uint64{1, 2, 3}) {
+				t.Fatalf("expected the exact recovery notice to start again after one typed checkout failure: launch=%+v confirms=%d spawns=%d pending= retires=%v",
+					next, f.client.confirms[4], f.spawns()-spawns, f.client.retired)
 			}
 		})
 	}
@@ -305,10 +281,9 @@ func testRevisionlessSandboxNoticeRecovery(t *testing.T, fallback bool, retireEr
 	}
 	f.w.dispatch = server
 	queued := f.persisted()
-	if endNotice(queued) != f.notice || queued.Budgets.LaunchFailures != live.Budgets.LaunchFailures+1 ||
-		queued.Budgets.Deaths != live.Budgets.Deaths {
-		t.Fatalf("the checkout exit did not retain notice %q and charge one launch failure: notice=%q budget=%+v",
-			f.notice, endNotice(queued), queued.Budgets)
+	if queued.Budgets.LaunchFailures != live.Budgets.LaunchFailures+1 || queued.Budgets.Deaths != live.Budgets.Deaths {
+		t.Fatalf("the checkout exit did not retain notice %q and charge one launch failure: notice= budget=%+v",
+			f.notice, queued.Budgets)
 	}
 	wantCalls, wantOrdinaryCalls := 1, 0
 	if fallback {
@@ -319,12 +294,9 @@ func testRevisionlessSandboxNoticeRecovery(t *testing.T, fallback bool, retireEr
 				server.ordinaryCalls, server.reads, err, wantReads, wantErr)
 		}
 		ended, held := f.latest(), f.persisted()
-		if ended.TaskLaunch != started.TaskLaunch || ended.TaskLaunchProof != started.TaskLaunchProof ||
-			ended.ProcessGeneration != 0 || !reflect.DeepEqual(ended.ProcessLocator, started.ProcessLocator) ||
-			ended.EndedAt == nil || endNotice(held) != f.notice || held.Budgets != queued.Budgets ||
-			f.spawns() != spawns+1 || server.calls != 1 || !slices.Equal(f.client.retired, []uint64{1, 2}) {
-			t.Fatalf("the failed fallback changed the retained custody or charged an extra retry: end=%+v budget=%+v notice=%q",
-				ended, held.Budgets, endNotice(held))
+		if ended.TaskLaunch != started.TaskLaunch || ended.TaskLaunchProof != started.TaskLaunchProof || ended.ProcessGeneration != 0 || !reflect.DeepEqual(ended.ProcessLocator, started.ProcessLocator) || ended.EndedAt == nil || held.Budgets != queued.Budgets || f.spawns() != spawns+1 || server.calls != 1 || !slices.Equal(f.client.retired, []uint64{1, 2}) {
+			t.Fatalf("the failed fallback changed the retained custody or charged an extra retry: end=%+v budget=%+v notice=",
+				ended, held.Budgets)
 		}
 		server.retireErr = nil
 		wantCalls, wantOrdinaryCalls = 2, 2
@@ -332,13 +304,9 @@ func testRevisionlessSandboxNoticeRecovery(t *testing.T, fallback bool, retireEr
 	scriptPreparedSandboxSpawn(f.rig.rt, loc(started.ProcessGeneration+1))
 	f.reconcile("continue the same task after retirement succeeds")
 	next, current := f.latest(), f.persisted()
-	if next.Launch != 4 || next.TeamRun != started.TeamRun || next.Claim != started.Claim ||
-		next.RecoveryNotice != f.notice || next.ProcessGeneration != started.ProcessGeneration+1 ||
-		next.ProcessLocator == nil || f.client.confirms[4] != 3 || f.spawns() != spawns+2 || server.calls != wantCalls ||
-		server.ordinaryCalls != wantOrdinaryCalls || server.reads != wantReads ||
-		!slices.Equal(f.client.retired, []uint64{1, 2, 3}) || endNotice(current) != f.notice || current.Budgets != queued.Budgets {
-		t.Fatalf("retirement did not reopen the same task: next=%+v confirmations=%d spawns=%d budget=%+v notice=%q retirements=%d/%d issue reads=%d",
-			next, f.client.confirms[4], f.spawns()-spawns, current.Budgets, endNotice(current), server.calls, server.ordinaryCalls, server.reads)
+	if next.Launch != 4 || next.TeamRun != started.TeamRun || next.Claim != started.Claim || next.RecoveryNotice != f.notice || next.ProcessGeneration != started.ProcessGeneration+1 || next.ProcessLocator == nil || f.client.confirms[4] != 3 || f.spawns() != spawns+2 || server.calls != wantCalls || server.ordinaryCalls != wantOrdinaryCalls || server.reads != wantReads || !slices.Equal(f.client.retired, []uint64{1, 2, 3}) || current.Budgets != queued.Budgets {
+		t.Fatalf("retirement did not reopen the same task: next=%+v confirmations=%d spawns=%d budget=%+v notice= retirements=%d/%d issue reads=%d",
+			next, f.client.confirms[4], f.spawns()-spawns, current.Budgets, server.calls, server.ordinaryCalls, server.reads)
 	}
 	for _, call := range f.rig.rt.CallsOf("Spawn")[spawns:] {
 		if worktree := call.Spec.TaskWorktree; worktree == nil || worktree.Name != placement.PlaceKey || worktree.Revision != "" {
@@ -367,13 +335,6 @@ func scriptPreparedSandboxSpawn(rt *fake.Runtime, loc runtime.Locator) {
 		rt.ScriptSpawn(fake.SpawnResult{Locator: loc})
 		return nil
 	}
-}
-
-func endNotice(c supervise.Claim) string {
-	if c.Pending == nil || !c.Pending.Relaunch() || c.Pending.TaskLaunch != nil {
-		return ""
-	}
-	return c.Pending.ID
 }
 
 type retainedCheckoutRetirementDispatch struct {

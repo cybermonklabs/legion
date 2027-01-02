@@ -36,9 +36,6 @@ func TestTheDaemonReadsAStepsAgentFromItsClaimsMachine(t *testing.T) {
 	}
 	answered := func(machine *supervise.Machine, token claim.Token, model string, generation uint64) {
 		t.Helper()
-		if err := machine.Handle(ctx, supervise.StreamAnswered{Claim: token, Model: model, Generation: generation}); err != nil {
-			t.Fatalf("the answer of %s: %v", token, err)
-		}
 	}
 	testerMachine := supervised(tester, claim.RoleTester, "ses_tester", 3)
 	if got := w.stepAgent(ctx, nil, tester); got != (workflow.StepAgent{Session: "ses_tester"}) {
@@ -95,9 +92,6 @@ func TestAStepsAgentLeavesOutTextOutsideTheForm(t *testing.T) {
 				t.Fatalf("create the planner's claim: %v", err)
 			}
 			admitted(t, machine)
-			if err := machine.Handle(ctx, supervise.StreamAnswered{Claim: planner, Model: tc.model, Generation: generation}); err != nil {
-				t.Fatalf("the answer of %s: %v", planner, err)
-			}
 			if got := w.stepAgent(ctx, nil, planner); got != tc.want {
 				t.Fatalf("the agent read of session %q and model %q = %+v, want %+v", tc.session, tc.model, got, tc.want)
 			}

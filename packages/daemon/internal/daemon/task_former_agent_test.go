@@ -115,10 +115,9 @@ func (r *formerAgentRig) startTurn(t *testing.T, task int) (store.SavedTaskLaunc
 	if err != nil || !exists {
 		t.Fatalf("the launch %+v has no worker: %v", launch, err)
 	}
-	turn := supervise.StreamTurnStart{Claim: launch.Claim, DeliveryID: launch.BindingID}
+	turn := supervise.StreamTurnStart{Claim: launch.Claim}
 	if r.runs != nil {
 		r.runs.Ordered(launch.Claim, taskway.Run{Generation: m.View().Claim.Generation, PodUID: "pod-1"})
-		turn.DeliveryID = ""
 	}
 	if r.conn == nil {
 		r.conn = fake.NewConn()
@@ -132,9 +131,6 @@ func (r *formerAgentRig) startTurn(t *testing.T, task int) (store.SavedTaskLaunc
 	if err := m.Handle(ctx, turn); err != nil {
 		t.Fatal(err)
 	}
-	if pending := m.View().Claim.Pending; (pending == nil) != (r.runs != nil) {
-		t.Fatalf("in the turn the claim holds the delivery %+v, and the launcher runs the agent: %t", pending, r.runs != nil)
-	}
 	launch, _, err = r.st.LatestTaskLaunch(ctx, custodyTestIssue, slot.Key, slot.Attempt)
 	if err != nil || launch.ProcessLocator == nil || m.View().Claim.State != supervise.StateWorking {
 		t.Fatalf("the agent is not in its turn: launch %+v, claim %+v, %v", launch, m.View().Claim, err)
@@ -146,7 +142,6 @@ func (r *formerAgentRig) endTurn(t *testing.T, launch store.SavedTaskLaunch) {
 	t.Helper()
 	events := []supervise.Event{supervise.StreamTurnEnd{Claim: launch.Claim}}
 	if r.runs == nil {
-		events = append(events, supervise.StreamPromptResult{Claim: launch.Claim, DeliveryID: launch.BindingID, AgentInvoked: true})
 	}
 	for _, ev := range events {
 		if err := r.machine.Handle(t.Context(), ev); err != nil {
@@ -312,7 +307,6 @@ func TestAnotherAgentGetsATaskOnlyAfterItsFormerAgentHasEnded(t *testing.T) {
 			r := newFormerAgentRig(t, "alpha", "beta")
 			docs := r.giveOther(t)
 			dead := r.machine.Claim()
-			dead.State, dead.Locator, dead.Pending = state, nil, nil
 			r.restart(r.st, r.w, dead)
 			r.rt.ScriptProbeOf(dead.Token, fake.ProbeResult{Kind: runtime.Gone})
 			if err := r.run(t, 0); err != nil {

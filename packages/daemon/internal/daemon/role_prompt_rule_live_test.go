@@ -281,12 +281,6 @@ func (r *rolePromptRuleLive) seed() {
 		if seeded.role == claim.RoleArchitect {
 			continue
 		}
-		if err := r.st.PutDelivery(ctx, token, supervise.Delivery{
-			ID: "seeded-start-" + randomSuffix(t), Task: startTask(seeded.role), Generation: 1,
-			Phase: seeded.phase, QueuedAt: time.Now(),
-		}); err != nil {
-			t.Fatalf("record the task %s's start left pending: %v", token, err)
-		}
 	}
 	var seededNames []string
 	for _, seeded := range r.seededRoles() {
@@ -373,20 +367,7 @@ func (r *rolePromptRuleLive) carriesItsComposition(seeded ruleRole) int {
 	}
 	at := r.holdsComposition(token, seeded.composition, parts.RolePromptPaths)
 	addressing := r.launchOf(token).Prompt.Addressing
-	r.await(string(token)+"'s pending delivery, the task its launch carried, to be delivered", paneReady, func() bool {
-		for _, held := range r.d.claims() {
-			if held.Token == token {
-				return held.Pending == nil
-			}
-		}
-		return false
-	})
 	task := "Reply ready for the role guidance check: " + string(token)
-	status, _ := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
-		api.DeliverRequest{Task: task}, true)
-	if status != http.StatusOK {
-		t.Fatalf("deliver a task to %s: HTTP %d", token, status)
-	}
 	pane := r.panes[token]
 	testwait.Eventually(t, string(token)+" to send its task to the model", func() bool {
 		return pane.turnsHolding(task) > 0

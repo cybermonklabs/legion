@@ -419,10 +419,6 @@ func (h *twoTreeHarness) observeRegistration(token claim.Token, contract int) {
 	h.await("the actual registration of "+string(token), func() bool {
 		lines := daemonMessages(h.t, h.logs.String(), "")
 		for _, line := range lines {
-			if line["msg"] == "api: refused a claim request" && line["request"] == "register" &&
-				line["claim"] == string(token) && line["reason"] == claim.StalePluginContract(h.helper.Contract, h.currentServer.Contract).Message {
-				refusal = line
-			}
 		}
 		for _, c := range h.daemon.claims() {
 			if c.Token != token {

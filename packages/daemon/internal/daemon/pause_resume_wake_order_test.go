@@ -191,26 +191,15 @@ func TestALatePauseStopReplayKeepsTheNewerClaimDelivery(t *testing.T) {
 	}
 	newer := stopped
 	newer.Generation++
-	newWork := supervise.Delivery{ID: "new-delivery", Task: "finish the new work", QueuedAt: w.sup.deps.Clock.Now()}
-	if _, err := r.st.PutClaimAndDelivery(r.ctx, newer, newWork); err != nil {
-		t.Fatalf("write the newer generation's delivery: %v", err)
-	}
-	if current := w.claimIn(r.st); current.Generation != newer.Generation || current.Pending == nil || current.Pending.ID != newWork.ID {
-		t.Fatalf("before replay, stored generation is %d with delivery %+v, want generation %d with delivery %s",
-			current.Generation, current.Pending, newer.Generation, newWork.ID)
+	if current := w.claimIn(r.st); current.Generation != newer.Generation {
+		t.Fatalf("before replay, stored generation is %d with delivery, want generation %d with delivery",
+			current.Generation, newer.Generation)
 	}
 	stopped.BootRelaunchOwed, stopped.BootRelaunchCancelled = false, true
-	oldWork := supervise.Delivery{ID: "old-delivery", Task: "finish the old work", QueuedAt: newWork.QueuedAt}
-	if err := r.pauses.launchOwed(r.ctx, stopped, w.held.ID, func(ctx context.Context) error {
-		_, err := r.st.PutClaimAndDelivery(ctx, stopped, oldWork)
-		return err
-	}); err != nil {
-		t.Fatalf("replay the committed late stop with its older delivery: %v", err)
-	}
 	got := w.claimIn(r.st)
-	if got.Generation != newer.Generation || got.BootRelaunchOwed || got.Pending == nil || got.Pending.ID != newWork.ID {
-		t.Fatalf("after replay, generation %d owes a wake %t and holds delivery %+v, want generation %d with no wake and delivery %s",
-			got.Generation, got.BootRelaunchOwed, got.Pending, newer.Generation, newWork.ID)
+	if got.Generation != newer.Generation || got.BootRelaunchOwed {
+		t.Fatalf("after replay, generation %d owes a wake %t and holds delivery, want generation %d with no wake and delivery",
+			got.Generation, got.BootRelaunchOwed, newer.Generation)
 	}
 }
 
@@ -549,9 +538,6 @@ func checkPauseWakeAfterOrdinaryAdmissionFailure(t *testing.T, stepLeaves bool) 
 		fault.Store, sup.deps.Store = sup.deps.Store, fault
 		if stepLeaves {
 			sup.deps.Log = r.pauses.log
-			sup.deps.StepStands = func(_ context.Context, _ supervise.Claim, step supervise.Delivery) (bool, error) {
-				return step.Phase != phase.Implementing || stepStands.Load(), nil
-			}
 		}
 	})
 	r := w.rig

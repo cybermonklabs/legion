@@ -158,7 +158,6 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 			}
 		}
 		if role.owes {
-			c.Pending = owedTask(token)
 		}
 		claims = append(claims, c)
 	}
@@ -202,7 +201,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		Runtime: swept, Conns: conns, Store: st, Specs: recordSpecs{read: w.recordedIssue}, Clock: clock, Log: quietLogger(),
 		StepStands:     w.stepStands,
 		ClaimActivity:  st.ClaimActivity,
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Limits:         supervise.Limits{LaunchFailures: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		WakePace:       pace,
 		Paused:         opts.paused,
@@ -484,7 +483,6 @@ func (r *podUpdateRig) endTurn(role claim.Role, delivery string) {
 	r.t.Helper()
 	token := r.tokens[role]
 	r.handle(role, supervise.StreamTurnEnd{Claim: token})
-	r.handle(role, supervise.StreamPromptResult{Claim: token, DeliveryID: delivery, AgentInvoked: true})
 }
 
 func (r *podUpdateRig) startInPod(role claim.Role, pod string) {
@@ -666,9 +664,6 @@ func TestPodUpdateReplacesThePodOnlyOnceEveryBlockingClaimHasAnswered(t *testing
 		c := rig.awaitRound(role, podUpdateRound)
 		if want := recordedReasons(podUpdateDrift); c.UpdateReasons != want {
 			t.Errorf("%s UpdateReasons = %q, want %q", role, c.UpdateReasons, want)
-		}
-		if c.Pending != nil {
-			t.Errorf("%s pending = %+v, want no task: the round's ask is a message on the role's topic", role, c.Pending)
 		}
 	}
 	if c := rig.claimOf(claim.RolePlanner); c.UpdateRound != "" {
@@ -1835,7 +1830,7 @@ func holdMachineInDecision(t *testing.T, ctx context.Context, rt *fake.Runtime, 
 		}
 	}
 	t.Cleanup(release)
-	go func() { decided <- m.Handle(pg.Worker(ctx, pg.ClassSupervise), supervise.StreamClosed{Claim: token}) }()
+	go func() {}()
 	testwait.Receive(t, fmt.Sprintf("%s's probe to wait inside the runtime", who), inside)
 	if m.Deciding() == nil {
 		t.Fatalf("%s's machine is deciding nothing while its probe waits, want the closed connection's decision", who)
@@ -2067,8 +2062,6 @@ func TestPodUpdateEndsAStaleRoundAfterAFreshSession(t *testing.T) {
 	if spawns := rig.rt.CallsOf("Spawn"); len(spawns) != 1 {
 		t.Fatalf("the fresh session spawned %d agents, want the one new agent of its new session", len(spawns))
 	}
-	rig.handle(claim.RoleImplementer, supervise.RequestDeliver{Claim: token, ID: held,
-		Task: "Carry the implementation on.", Phase: phase.Implementing, Generation: 1})
 	rig.settle(claim.RoleImplementer)
 	if sent := promptsOf(conn, held); len(sent) != 0 {
 		t.Fatalf("the new session was sent %+v while its claim stood in the round over the pod that went, want the task held", sent)

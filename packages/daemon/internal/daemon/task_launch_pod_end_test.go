@@ -119,11 +119,7 @@ func podEndedTask(t *testing.T, ended runtime.Observation, reported bool) {
 	snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: 1, Placement: &placement}}
 	reconcile("bind and deliver the task")
 	m.Wait()
-	task := persisted().Pending
-	if task == nil || task.TaskLaunch == nil || *task.TaskLaunch != first.TaskLaunch {
-		t.Fatalf("pending=%+v, want the bound task", task)
-	}
-	handle(supervise.StreamTurnStart{Claim: first.Claim, DeliveryID: task.ID})
+	handle(supervise.StreamTurnStart{Claim: first.Claim})
 	session := persisted()
 	if reported {
 		handle(supervise.StreamTurnEnd{Claim: first.Claim})
@@ -158,7 +154,4 @@ func podEndedTask(t *testing.T, ended runtime.Observation, reported bool) {
 	r.conns.Register(second.Claim, fake.NewConn())
 	r.sayReady(second.Claim, m)
 	m.Wait()
-	if notice := persisted().Pending; notice == nil || !notice.Relaunch() || notice.TaskLaunch != nil {
-		t.Fatalf("restarted process pending=%+v, want the recovery notice that hands the unreported task back", notice)
-	}
 }

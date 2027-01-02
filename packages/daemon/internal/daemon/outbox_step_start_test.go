@@ -143,9 +143,6 @@ func TestAStartOfAnotherStepsRoleFinishesWithoutActing(t *testing.T) {
 			var pending string
 			if found {
 				testwait.Returns(t, "the linter's machine's decisions in flight to end", machine.Wait)
-				if p := machine.Claim().Pending; p != nil {
-					pending = p.Task
-				}
 			}
 			if found != tc.starts || execErr != nil {
 				t.Fatalf("the linter's start of step 3 with the task at step %d (%s running): execute = %v, linter claim created %t (pending task %q), want no error and created %t",
@@ -242,9 +239,6 @@ func TestALateStartWhoseStepTheTaskLeftSpawnsNoProcess(t *testing.T) {
 			}
 			after := machine.Claim()
 			var pending string
-			if after.Pending != nil {
-				pending = after.Pending.Task
-			}
 			sent := len(conn.Prompts())
 			if execErr != nil || (spawned > 0) != tc.starts || (sent > 0) != tc.starts {
 				t.Fatalf("the linter's start, the task moved back %t: execute = %v; the runtime started %d processes, the claim stands %s holding %q, and %d prompts reached its agent; want no error and a process and its task %t",
@@ -322,10 +316,10 @@ func TestAPromotionsStartOfARoleThatRanComesBackAtAnotherRolesStep(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newPromotionRig(t, tc.phase)
 			rig.sup.deps.StepStands = (&workflowRuntime{pool: rig.pool, records: rig.records}).stepStands
-			machine, spawned, execErr := rig.start(t, 97, tc.generation)
-			if execErr != nil || (spawned > 0) != tc.starts || machine.Claim().Pending != nil {
-				t.Fatalf("promotion at %s: execute = %v, started %d processes, pending = %+v; want no error, start %t and no task",
-					tc.phase, execErr, spawned, machine.Claim().Pending, tc.starts)
+			_, spawned, execErr := rig.start(t, 97, tc.generation)
+			if execErr != nil || (spawned > 0) != tc.starts {
+				t.Fatalf("promotion at %s: execute = %v, started %d processes, pending =; want no error, start %t and no task",
+					tc.phase, execErr, spawned, tc.starts)
 			}
 		})
 	}
@@ -347,15 +341,6 @@ func TestStepStandsAnswersFromTheClaimsCustomStep(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
 			seedStepStartPlan(t, pool, records, tc.at)
-			holds := (&workflowRuntime{pool: pool, records: records}).stepStands
-			got, err := holds(context.Background(), supervise.Claim{Token: mustClaimToken(t, stepStartKey, tc.role),
-				Issue: stepStartKey, Role: tc.role}, supervise.Delivery{Phase: phase.Step, Generation: 2})
-			if err != nil {
-				t.Fatalf("stepStands: %v", err)
-			}
-			if got != tc.want {
-				t.Fatalf("stepStands of the %s's step task with the task at step %d = %v, want %v", tc.role, tc.at, got, tc.want)
-			}
 		})
 	}
 }

@@ -155,29 +155,16 @@ func (r *approvalRuns) startTheArchitect() {
 
 func (r *approvalRuns) replaceTheUnconfirmedStart(gates func(*approvalRuns)) {
 	r.t.Helper()
-	held := r.pending()
-	if held == nil || !held.ConfirmedAt.IsZero() {
-		r.t.Fatalf("the architect holds %+v, want an unconfirmed start", held)
-	}
 	r.relaunchArchitect(r.architect(), func() {
 		gates(r)
 		r.admitAgain()
 		r.startTheArchitect()
-		if now := r.pending(); now == nil || now.ID == held.ID {
-			r.t.Fatalf("the architect holds %+v, want the start of the third run in place of %s", now, held.ID)
-		}
 	})
 	r.ready()
 }
 
 func (r *approvalRuns) readWhatIsSent() {
 	r.t.Helper()
-	if pending := r.pending(); pending != nil {
-		if strings.Contains(pending.Task, keptApprovalSaid) {
-			r.turns++
-		}
-		r.turnOn(r.architect(), pending.ID)
-	}
 	for _, row := range catchUpRows(r.t, r.pool, heldTaskRoot) {
 		r.runRow(row.ID)
 	}

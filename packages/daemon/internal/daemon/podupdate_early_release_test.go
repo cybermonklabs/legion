@@ -22,16 +22,12 @@ func TestPodUpdateEarlyReleaseAnAnsweredClaimIsHandedNoTaskUntilTheRoundEnds(t *
 	conn := rig.workers[claim.RoleImplementer]
 	before := len(conn.Prompts())
 
-	rig.handle(claim.RoleImplementer, supervise.RequestDeliver{Claim: rig.tokens[claim.RoleImplementer], Task: task})
 	for _, at := range []time.Duration{time.Minute, 10 * time.Minute} {
 		rig.clockAt(podUpdateStart.Add(at))
 		rig.tick()
 		rig.settle(claim.RoleImplementer)
 		if sent := conn.Prompts()[before:]; len(sent) != 0 {
 			t.Fatalf("at %s the answered implementer was sent %+v, want nothing until its round ends", rig.clock.Now(), sent)
-		}
-		if p := rig.claimOf(claim.RoleImplementer).Pending; p == nil || p.Task != task || !p.ConfirmedAt.IsZero() {
-			t.Fatalf("at %s the implementer holds %+v, want the task %q held and unconfirmed", rig.clock.Now(), p, task)
 		}
 	}
 

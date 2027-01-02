@@ -31,9 +31,6 @@ func TestTheArchitectEntryNumbersStandThroughAStartOfNoEntryTheArchitectConfirms
 		Role: claim.RoleArchitect, Generation: r.issue().Generation, Task: task}, time.Now().UTC()))
 	r.runStarts()
 
-	if pending := r.machine().Claim().Pending; pending == nil || pending.Task != task || pending.Entry != 0 {
-		t.Fatalf("the architect's pending task after the start = %#v, want the start's own task of no entry", pending)
-	}
 	r.takeTheTask()
 
 	if held := r.machine().Claim(); held.GivenEntry != 1 || held.ServedEntry != 1 {

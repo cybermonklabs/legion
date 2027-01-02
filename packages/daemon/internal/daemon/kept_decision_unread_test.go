@@ -530,9 +530,6 @@ func (r *keptRun) standingOf(ref, tree string, besides int64) keptStanding {
 	holder := r.holderOf(ref)
 	switch {
 	case slices.ContainsFunc(r.told[ref], func(telling keptTelling) bool { return telling.tree == tree }):
-		if own := r.treeRow(tree); own != nil && r.awaitingConfirmation(own) && r.namesKeptDecisions(own) {
-			return keptStandsSent
-		}
 		return keptStandsConfirmed
 	case holder.claim != "":
 		return keptStandsHeld

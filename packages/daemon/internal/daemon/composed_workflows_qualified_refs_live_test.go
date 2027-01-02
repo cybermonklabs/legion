@@ -854,13 +854,12 @@ type qrefsRegistration struct {
 func (q *qrefsRun) register(label string, team composedTeam, artifact string) qrefsRegistration {
 	q.t.Helper()
 	architect, ok := team.rig.architects[team.issue]
-	if !ok || architect.session == "" || architect.secret == "" {
+	if !ok || architect.session == "" {
 		q.t.Fatalf("UNKNOWN: no authenticated architect for %s", team.issue)
 	}
-	grant := sessionGrants(q.t, team.rig.d, architect.session, architect.secret, team.issue)()
 	mark := q.f.proxy.count()
 	status, body := team.rig.d.request(http.MethodPost, "/legion/v1/plans/register", map[string]any{
-		"grantId": grant, "issue": team.issue, "artifactId": artifact, "version": 1,
+		"issue": team.issue, "artifactId": artifact, "version": 1,
 	}, false)
 	var puts []proxyRecord
 	prefix := "/api/v2/issues/" + team.issue + "/plans/"

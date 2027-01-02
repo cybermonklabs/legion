@@ -165,7 +165,6 @@ func TestAnEarlierReleasesFinishLeavesTheNewerReleasesPause(t *testing.T) {
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	mark := &projectRelease{}
 	sup.deps.ProjectReleaseHolds = mark.held
-	mark.unmarked = sup.sendHeldTasks
 	ctx := t.Context()
 	token := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleArchitect)
 	m, _ := sup.Machine(token)
@@ -176,9 +175,6 @@ func TestAnEarlierReleasesFinishLeavesTheNewerReleasesPause(t *testing.T) {
 	}
 	mark.mark()
 	mark.recorded(2)
-	if err := m.Handle(ctx, supervise.RequestDeliver{Claim: token, Task: "Carry on with the tree."}); err != nil {
-		t.Fatalf("deliver during the turn: %v", err)
-	}
 	if err := m.Handle(ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
 		t.Fatalf("end the turn: %v", err)
 	}

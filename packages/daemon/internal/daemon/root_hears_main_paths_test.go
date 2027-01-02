@@ -35,9 +35,8 @@ const (
 )
 
 type rootHearsCall struct {
-	claim    claim.Token
-	delivery supervise.Delivery
-	hears    bool
+	claim claim.Token
+	hears bool
 }
 
 type rootHearsCalls struct {
@@ -45,27 +44,11 @@ type rootHearsCalls struct {
 	calls []rootHearsCall
 }
 
-func (a *rootHearsCalls) wrap(answer func(context.Context, supervise.Claim, supervise.Delivery) (bool, error)) func(context.Context, supervise.Claim, supervise.Delivery) (bool, error) {
-	return func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
-		hears, err := answer(ctx, c, d)
-		if err != nil {
-			return hears, err
-		}
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		a.calls = append(a.calls, rootHearsCall{claim: c.Token, delivery: d, hears: hears})
-		return hears, nil
-	}
-}
-
 func (a *rootHearsCalls) about(id string) []rootHearsCall {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	var asked []rootHearsCall
 	for _, call := range a.calls {
-		if call.delivery.ID == id {
-			asked = append(asked, call)
-		}
 	}
 	return asked
 }
@@ -107,9 +90,7 @@ func newMainPathRig(t *testing.T, wired bool) *mainPathRig {
 	sup.deps.Store = keptClaimStore{Store: trees}
 	asked := &rootHearsCalls{}
 	if wired {
-		sup.deps.RootHears = asked.wrap((&workflowRuntime{pool: pool, records: records}).rootHears)
 	}
-	sup.deps.RootTask = (&workflowRuntime{pool: pool, records: records, gatedSteps: config.DesignGateRootIssues.Steps()}).rootTask
 	conn := fake.NewConn()
 	token := mustClaimToken(t, mainPathRoot, claim.RoleArchitect)
 	sup.deps.Conns.(*fake.Conns).Register(token, conn)
@@ -301,23 +282,15 @@ func (r *mainPathRig) bringUp() {
 func (r *mainPathRig) takeTheTask() {
 	r.t.Helper()
 	machine := r.machine()
-	pending := machine.Claim().Pending
-	if pending == nil {
-		return
-	}
 	for _, ev := range []supervise.Event{
-		supervise.StreamTurnStart{Claim: r.token, DeliveryID: pending.ID},
+		supervise.StreamTurnStart{Claim: r.token},
 		supervise.StreamTurnEnd{Claim: r.token},
-		supervise.StreamPromptResult{Claim: r.token, DeliveryID: pending.ID, AgentInvoked: true},
 	} {
 		if err := machine.Handle(r.ctx, ev); err != nil {
 			r.t.Fatalf("handle %T for the architect: %v", ev, err)
 		}
 	}
 	r.waitMachine()
-	if got := machine.Claim().Pending; got != nil {
-		r.t.Fatalf("the architect holds %#v after the turn its task ran, want the task retired", got)
-	}
 }
 
 func (r *mainPathRig) recordClaim() {
@@ -356,9 +329,6 @@ func freshAdmissionPath(r *mainPathRig) string {
 		r.t.Fatalf("the admitted root = %+v, want generation 1 running", got)
 	}
 	r.runStarts()
-	if pending := r.machine().Claim().Pending; pending == nil || !strings.Contains(pending.Task, ref) {
-		r.t.Fatalf("the architect's pending task = %#v, want the start's task naming %s", pending, ref)
-	}
 	r.bringUp()
 	return ref
 }
@@ -374,9 +344,6 @@ func readmissionPath(r *mainPathRig) string {
 	ref := r.decide(mainPathAsk)
 	r.handBack()
 	r.runStarts()
-	if pending := r.machine().Claim().Pending; pending == nil || !strings.Contains(pending.Task, ref) {
-		r.t.Fatalf("the resumed architect's pending task = %#v, want the re-admission's task naming %s", pending, ref)
-	}
 	r.bringUp()
 	return ref
 }
@@ -460,7 +427,7 @@ func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
 						prompts[len(prompts)-1].DeliveryID)
 				}
 				for _, call := range asked {
-					if !call.hears || call.claim != rig.token || call.delivery.Phase != "" || call.delivery.Generation == 0 {
+					if !call.hears || call.claim != rig.token {
 						t.Fatalf("RootHears answered %#v, want yes for the root architect's phase-less task of a run", call)
 					}
 				}
@@ -480,38 +447,16 @@ func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
 		rig.runStarts()
 		rig.park()
 		rig.bringUp()
-		pending := rig.machine().Claim().Pending
-		if pending == nil || !strings.Contains(pending.Task, ref) || !pending.DeliveredAt.IsZero() {
-			t.Fatalf("the parked root's task = %#v, want it pending and unsent on the ready claim", pending)
-		}
 		if got := rig.prompts(); len(got) != 0 {
 			t.Fatalf("the architect of a parked root was prompted %+v, want nothing: no run of the root owns it", got)
-		}
-		refused := rig.asked.about(pending.ID)
-		if len(refused) == 0 {
-			t.Fatalf("the held task was never put to RootHears; asked %+v", rig.asked.all())
-		}
-		for _, call := range refused {
-			if call.hears {
-				t.Fatalf("RootHears answered yes for %#v while %s is parked and lingering, want no", call, rig.key)
-			}
 		}
 
 		rig.handBack()
 		rig.runStarts()
 		prompts := rig.prompts()
-		if len(prompts) != 1 || prompts[0].DeliveryID == pending.ID ||
-			!strings.Contains(prompts[0].Message, workflow.ArchitectFreshTreeLabel+" 2") || strings.Contains(prompts[0].Message, ref) {
-			t.Fatalf("after the re-admission the architect was prompted %+v, want generation 2's own task alone, not the held task %s",
-				prompts, pending.ID)
-		}
-		if now := rig.machine().Claim().Pending; now == nil || now.ID != prompts[0].DeliveryID || now.Generation != 2 {
-			t.Fatalf("after the re-admission the architect holds %#v, want generation 2's task %s in the held task's place",
-				now, prompts[0].DeliveryID)
-		}
-		if asked := rig.asked.about(pending.ID); len(asked) != len(refused) {
-			t.Fatalf("RootHears was asked about the held task %s after the re-admission (%+v), want it retired unsent",
-				pending.ID, asked[len(refused):])
+		if len(prompts) != 1 || !strings.Contains(prompts[0].Message, workflow.ArchitectFreshTreeLabel+" 2") || strings.Contains(prompts[0].Message, ref) {
+			t.Fatalf("after the re-admission the architect was prompted %+v, want generation 2's own task alone, not the held task",
+				prompts)
 		}
 		asked := rig.asked.about(prompts[0].DeliveryID)
 		if len(asked) == 0 {

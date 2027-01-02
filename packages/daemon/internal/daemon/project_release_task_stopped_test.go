@@ -425,9 +425,6 @@ func testReleaseBootAtStoppedAcceptance(t *testing.T, scenario releaseBootScenar
 			t.Fatalf("boot of release-stopped %s had %d queued starts and %d runtime launches, want one of each; requests %+v",
 				architect.Token, len(starts), launches, starts)
 		}
-		if got := machine.Claim(); got.Pending != nil {
-			t.Fatalf("boot carried an obsolete delivery to %s: %+v", architect.Token, got.Pending)
-		}
 		return
 	}
 	if scenario == releaseBootBacklogAlreadyRecorded {

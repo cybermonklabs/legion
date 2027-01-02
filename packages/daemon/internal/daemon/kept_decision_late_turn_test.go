@@ -15,15 +15,11 @@ func (r *heldTaskRig) turnOn(machine *supervise.Machine, delivery string) {
 	for _, ev := range []supervise.Event{
 		supervise.StreamTurnStart{Claim: r.token},
 		supervise.StreamTurnEnd{Claim: r.token},
-		supervise.StreamPromptResult{Claim: r.token, DeliveryID: delivery, AgentInvoked: true},
 	} {
 		if err := machine.Handle(r.ctx, ev); err != nil {
 			r.t.Fatalf("handle %T: %v", ev, err)
 		}
 		testwait.Returns(r.t, "the machine's decisions in flight to end", machine.Wait)
-	}
-	if pending := r.pending(); pending != nil {
-		r.t.Fatalf("the architect still holds %#v after the turn on %s, want it settled", pending, delivery)
 	}
 }
 

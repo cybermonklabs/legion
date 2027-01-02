@@ -241,10 +241,11 @@ func newTaskRetryRigOf(t *testing.T, tune func(*supervise.Claim)) *taskRetryRig 
 	p.boot()
 	p.eventually("the boot to bind the implementer of "+r.issue+" to the launch of its task", func() bool {
 		c := p.claim(r.token)
-		if c.Pending == nil || c.Pending.TaskLaunch == nil || !work.bound(r.issue, c.Session) {
+		l := r.boundLaunch()
+		if !work.bound(r.issue, c.Session) || l.BindingID == "" {
 			return false
 		}
-		r.took, r.binding = *c.Pending.TaskLaunch, c.Pending.ID
+		r.took, r.binding = l.TaskLaunch, l.BindingID
 		return true
 	})
 	r.spawned = r.launches()
@@ -296,6 +297,19 @@ func (r *taskRetryRig) launchesOfTask() []store.SavedTaskLaunch {
 	return all
 }
 
+// boundLaunch is the first launch that the daemon bound for a task of the rig's issue, or an empty one.
+func (r *taskRetryRig) boundLaunch() store.SavedTaskLaunch {
+	r.t.Helper()
+	launches, err := r.st.TaskLaunches(r.ctx, r.issue, string(claim.RoleImplementer))
+	if err != nil {
+		r.t.Fatalf("read the launches of %s: %v", r.issue, err)
+	}
+	if len(launches) == 0 {
+		return store.SavedTaskLaunch{}
+	}
+	return launches[0]
+}
+
 func (r *taskRetryRig) latest() store.SavedTaskLaunch {
 	r.t.Helper()
 	var last store.SavedTaskLaunch
@@ -327,10 +341,10 @@ func (r *taskRetryRig) phaseStarts() int {
 func (r *taskRetryRig) say(what string) string {
 	c := r.claim(r.token)
 	l := r.latest()
-	return fmt.Sprintf("%s: %s stands %s, generation %d, process %+v, stop mark %d at last start row %d, delivery %+v; "+
+	return fmt.Sprintf("%s: %s stands %s, generation %d, process %+v, stop mark %d at last start row %d, start %+v; "+
 		"the latest launch of its task is %d (binding %s, ended %v, process generation %d); it made %d runtime launches in all; "+
 		"%d phase start rows wait in the outbox after %d task reads", what, r.token, c.State, c.Generation, c.Locator,
-		c.StoppedStartRow, c.LastStartRow, c.Pending, l.Launch, l.BindingID, l.EndedAt, l.ProcessGeneration, r.launches(),
+		c.StoppedStartRow, c.LastStartRow, c.Start, l.Launch, l.BindingID, l.EndedAt, l.ProcessGeneration, r.launches(),
 		r.phaseStarts(), r.front.passes())
 }
 
@@ -605,7 +619,7 @@ func TestAnOperatorRetryOfAStoppedTaskWorkerStartsItsNextLaunch(t *testing.T) {
 		r := newTaskRetryRig(t)
 		older := r.queueStart()
 		stopped := r.stop("the operator's stop ends its session and keeps its task")
-		if stopped.StoppedStartRow < older || stopped.Pending == nil || stopped.Pending.ID != r.binding {
+		if stopped.StoppedStartRow < older {
 			t.Fatalf("the premise does not stand. %s; want the stop mark at row %d or past it and the delivery %s kept",
 				r.say("after the stop"), older, r.binding)
 		}
@@ -622,8 +636,7 @@ func TestAnOperatorRetryOfAStoppedTaskWorkerStartsItsNextLaunch(t *testing.T) {
 		}
 		refused := testwait.Holds(taskRetryStart, testwait.Poll, func() bool { return refusedRow() != 0 && r.rowRan(older) })
 		after := r.claim(r.token)
-		if !refused || r.launches() != r.spawned || r.latest().Launch != r.took.Launch || after.State != supervise.StateQueued ||
-			!after.StopHolds() || after.Locator != nil || after.Pending == nil || after.Pending.ID != r.binding {
+		if !refused || r.launches() != r.spawned || r.latest().Launch != r.took.Launch || after.State != supervise.StateQueued || !after.StopHolds() || after.Locator != nil {
 			t.Fatalf("the retry row %d queued before the stop was not refused by the stop: the daemon logged that refusal %d times. %s; "+
 				"want the row refused, no runtime launch and the worker left queued with its stop holding and its delivery %s",
 				older, refusedRow(), r.say("after the older retry ran"), r.binding)
@@ -665,12 +678,8 @@ func TestAnOperatorRetryOfAStoppedTaskWorkerStartsItsNextLaunch(t *testing.T) {
 		heldBind, releaseBind := r.front.hold(taskRetryLaunchBind(r.took.Launch + 1))
 		r.retry("the first retry")
 		testwait.Receive(t, fmt.Sprintf("the reconcile of %s to bind launch %d after the retry", r.issue, r.took.Launch+1), heldBind)
-		between := r.claim(r.token)
+		_ = r.claim(r.token)
 		r.retry("the retry replayed between the bindings")
-		if between.Pending != nil && between.Pending.TaskLaunch != nil {
-			t.Fatalf("the replay did not land between the bindings: the worker still held the delivery %+v. %s",
-				between.Pending, r.say("at the replay"))
-		}
 		releaseBind()
 		next, successor := r.awaitNext("the retry and its replay")
 		replayed, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(r.token)+"/retry", nil, true)
@@ -875,10 +884,6 @@ func TestAnOperatorRetryOfAStoppedTaskWorkerStartsItsNextLaunch(t *testing.T) {
 		r.retry("the retry")
 		testwait.Receive(t, fmt.Sprintf("the reconcile of %s to bind launch %d after the retry", r.issue, r.took.Launch+1), heldBind)
 		waiting := r.claim(r.token)
-		if waiting.Pending != nil && waiting.Pending.TaskLaunch != nil {
-			t.Fatalf("the premise does not stand: the worker already holds the delivery %+v between the bindings, so no delivery-free window is under test. %s",
-				waiting.Pending, r.say("between the bindings"))
-		}
 		if !waiting.RunsNothing() {
 			t.Fatalf("the premise does not stand: the worker stands %s between the bindings, so it is not the window this case is about. %s",
 				waiting.State, r.say("between the bindings"))
@@ -1004,10 +1009,6 @@ func TestAnOperatorRetryOfAStoppedTaskWorkerStartsItsNextLaunch(t *testing.T) {
 		if waiting.State != supervise.StateQueued || waiting.StopHolds() || late >= waiting.LastStartRow {
 			t.Fatalf("the premise does not stand: the retry did not leave the worker queued with its stop lifted at a start newer than row %d. %s",
 				late, r.say("after the retry"))
-		}
-		if waiting.Pending != nil && waiting.Pending.TaskLaunch != nil {
-			t.Fatalf("the premise does not stand: the worker already holds the delivery %+v after the retry, so no delivery-free window is under test. %s",
-				waiting.Pending, r.say("after the retry"))
 		}
 		openRecord()
 		if !testwait.Holds(taskRetryStart, testwait.Poll, func() bool { return r.rowRan(late) }) {
@@ -1304,8 +1305,7 @@ func TestAFreshSessionRetryOfATaskWorkerQueuedForItsNextLaunchStartsThatLaunchIn
 	releaseRead := r.holdTaskReconcile()
 	r.retry("the plain retry")
 	waiting := r.claim(r.token)
-	if waiting.State != supervise.StateQueued || waiting.StopHolds() || waiting.Locator != nil || waiting.Pending == nil ||
-		waiting.Pending.TaskLaunch == nil || waiting.Session == "" || waiting.Session != stopped.Session || r.launches() != r.spawned {
+	if waiting.State != supervise.StateQueued || waiting.StopHolds() || waiting.Locator != nil || waiting.Session == "" || waiting.Session != stopped.Session || r.launches() != r.spawned {
 		releaseRead()
 		t.Fatalf("the premise does not stand: after the plain retry, while its reconcile waits on the workflow read, %s. %s; "+
 			"want it queued for its next launch with no process, its stop lifted, its task held and its session %s kept",

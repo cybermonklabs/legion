@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -152,7 +151,7 @@ func (r *openedRig) boot(c supervise.Claim) {
 	r.sup = newSupervisor(t.Context(), nil, "legion", "LEGION", t.TempDir(), quietLogger())
 	r.sup.deps = supervise.Deps{
 		Runtime: rt, Conns: taskway.Conns(registry, openedLauncher{conn: r.conn, turn: &r.turn}), Store: r.names, Specs: outboxSpecs{}, Clock: r.clock, Log: quietLogger(),
-		Limits:   supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Limits:   supervise.Limits{LaunchFailures: 2},
 		Timeouts: supervise.Timeouts{Boot: time.Minute, RegistrationIntervals: 2, RPC: 5 * time.Second, Probe: time.Hour, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		TaskClaim: func(_ context.Context, token claim.Token) (bool, error) {
 			return r.task.Load() && token == r.token, nil
@@ -592,14 +591,9 @@ func TestADaemonThatRestartsInATurnSendsTheAgentNoTask(t *testing.T) {
 				c = r.tells(openedPod, 1, conversation, "")
 			}
 			c.State = state
-			c.Pending = &supervise.Delivery{ID: "outbox:41", Task: "Implement the change.", Phase: phase.Implementing, Generation: 1, QueuedAt: r.clock.Now()}
 			r.boot(c)
 			r.want(r.tells(openedPod, 1, conversation, "turn-1"), supervise.StateWorking, conversation)
 			r.tells(openedPod, 1, conversation, "")
-			testwait.Eventually(t, "the machine to try the task that waits", func() bool {
-				p := r.machine.Claim().Pending
-				return len(r.conn.Prompts()) > 0 || (p != nil && p.SendFailures > 0)
-			})
 			if sent := r.conn.Prompts(); len(sent) > 0 {
 				t.Errorf("the daemon sent the agent %+v, want nothing", sent)
 			}

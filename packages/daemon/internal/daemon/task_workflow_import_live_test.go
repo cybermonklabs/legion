@@ -34,7 +34,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -409,7 +408,6 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, turn taskImportTu
 		}
 		return count
 	}
-	var endedBeforeReport int
 	if idleBetweenTurns {
 		endedBeforeReport = turnEnds()
 	}
@@ -423,11 +421,6 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, turn taskImportTu
 			return r.claim(worker).InTurn
 		})
 	} else if idleBetweenTurns {
-		r.await("the supervisor to observe the original implementer's turn end and retire its prompt", time.Minute, func() bool {
-			current := r.claim(worker)
-			assertUnchangedLaunch("while waiting for the turn to end", current)
-			return turnEnds() > endedBeforeReport && current.Pending == nil && claimHeldIn(current, supervise.StateIdle, nil)
-		})
 		t.Log("the original implementer is idle before the daemon restarts")
 	}
 	staged, err := store.ReadTaskWorkflowReports(t.Context(), r.st.Pool(), r.key)

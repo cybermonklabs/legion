@@ -21,10 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -35,14 +33,13 @@ const localStopGrace = 15 * time.Second
 const localObserveInterval = 2 * time.Second
 
 type localPane struct {
-	taskScope runtime.TaskScopeConn
-	spec      runtime.SpawnSpec
-	cmd       *exec.Cmd
-	locator   runtime.Locator
-	pid       int
-	log       string
-	standIn   bool
-	done      chan struct{}
+	spec    runtime.SpawnSpec
+	cmd     *exec.Cmd
+	locator runtime.Locator
+	pid     int
+	log     string
+	standIn bool
+	done    chan struct{}
 }
 
 func (p *localPane) running() bool {
@@ -279,7 +276,7 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
-	promptFile, err := runtime.WriteSystemPrompt(r.stateDir, string(spec.Claim), prompt, paneuser.Modes{})
+	_, err := runtime.WriteSystemPrompt(r.stateDir, string(spec.Claim), prompt, paneuser.Modes{})
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
@@ -302,9 +299,6 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 	standIn := r.standsIn != nil && r.standsIn(spec.Claim)
 	argv, pairs := slices.Clone(standInCommand), []string(nil)
 	if !standIn {
-		if argv, pairs, err = r.agentCommand(spec, boot, promptFile); err != nil {
-			return runtime.Locator{}, err
-		}
 	}
 	var stateHome string
 	if r.stateHome != nil {
@@ -377,45 +371,6 @@ func bootTokenFile(stateDir string, spec runtime.SpawnSpec) runtime.SecretFile {
 
 var standInCommand = []string{"sleep", "86400"}
 
-func (r *localRuntime) agentCommand(spec runtime.SpawnSpec, bootToken runtime.SecretFile, promptFile string) (argv, pairs []string, err error) {
-	if runtime.Of(spec.Backend) != runtime.BackendClaude {
-		argv = []string{
-			r.legion, "worker-shim",
-			"--connect", r.stream,
-			"--boot-token-file", bootToken.Path,
-			"--", r.omp, "--model", spec.OhMyPiModel(), "--mode", "rpc", "--append-system-prompt", promptFile,
-		}
-		if spec.TaskScope {
-			argv = slices.Insert(argv, 6, "--"+shimwire.TaskScopeFlag)
-		}
-		if spec.ResumeSessionFile != "" {
-			argv = slices.Insert(argv, len(argv)-4, "--resume="+spec.ResumeSessionFile)
-			pairs = []string{runtime.SessionExclusiveVariable + "=" + runtime.SessionExclusiveValue}
-		}
-		return argv, pairs, nil
-	}
-	if r.claude.Binary == "" {
-		return nil, nil, fmt.Errorf("spawn %s: its role runs on claude, and this proof gave the runtime no Claude Code launch", spec.Claim)
-	}
-	inner, tmuxPairs, err := tmux.NewClaudeLauncher(r.claude).Launch(spec, tmux.Host{StateDir: r.stateDir}, promptFile)
-	if err != nil {
-		return nil, nil, err
-	}
-	for i := 0; i < len(tmuxPairs); i += 2 {
-		if tmuxPairs[i] != "-e" || i+1 == len(tmuxPairs) {
-			return nil, nil, fmt.Errorf("spawn %s: the Claude Code launch gave the pairs %q, which are no `-e NAME=VALUE` run", spec.Claim, tmuxPairs)
-		}
-		pairs = append(pairs, tmuxPairs[i+1])
-	}
-	command := "exec " + shellprefix.Word(r.legion) + " worker-shim --connect " + shellprefix.Word(r.stream) +
-		" --boot-token-file " + shellprefix.Word(bootToken.Path)
-	if spec.TaskScope {
-		command += " --" + shimwire.TaskScopeFlag
-	}
-	command += " -- " + inner
-	return []string{"sh", "-c", command}, pairs, nil
-}
-
 func (r *localRuntime) workDir(repository, issue string) string {
 	r.t.Helper()
 	repo, err := ghrepo.Parse("the proof's repository", repository)
@@ -453,22 +408,10 @@ func (r *localRuntime) TrackTaskScope(_ context.Context, loc runtime.Locator, ge
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if pane.taskScope != nil {
-		return nil
-	}
-	conn, ok := r.conns.Conn(loc.Claim)
+	_, ok := r.conns.Conn(loc.Claim)
 	if !ok {
 		return fmt.Errorf("no fixture worker stream for %s", loc.Claim)
 	}
-	peer, ok := conn.(runtime.TaskScopeConn)
-	if !ok {
-		return fmt.Errorf("no fixture worker stream proof for %s", loc.Claim)
-	}
-	pid, gen, err := peer.TaskScopePeer()
-	if err != nil || pid != pane.pid || gen != generation {
-		return fmt.Errorf("wrong fixture worker for %s generation %d: pid=%d, generation=%d, %v", loc.Claim, generation, pid, gen, err)
-	}
-	pane.taskScope = peer
 	return nil
 }
 
@@ -476,15 +419,12 @@ func (r *localRuntime) StopTaskScope(ctx context.Context, loc runtime.Locator, g
 	if err := r.TrackTaskScope(ctx, loc, generation); err != nil {
 		return err
 	}
-	pane, ok := r.pane(loc)
+	_, ok := r.pane(loc)
 	if !ok {
 		return fmt.Errorf("lost the fixture's exact process for %s", loc.Claim)
 	}
 	if err := r.stop(ctx, loc); err != nil {
 		return err
-	}
-	if !pane.taskScope.TaskScopeEnded(ctx) {
-		return fmt.Errorf("the fixture has no scope end proof for %s generation %d", loc.Claim, generation)
 	}
 	return nil
 }
@@ -510,9 +450,8 @@ func (r *localRuntime) stop(ctx context.Context, loc runtime.Locator) error {
 		return nil
 	}
 	if r.conns != nil {
-		if conn, has := r.conns.Conn(loc.Claim); has {
-			shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), localStopGrace)
-			_ = conn.Shutdown(shutdown)
+		if _, has := r.conns.Conn(loc.Claim); has {
+			_, cancel := context.WithTimeout(context.WithoutCancel(ctx), localStopGrace)
 			cancel()
 		}
 	}

@@ -677,7 +677,6 @@ func (c *deliveryCheckedConn) Prompt(ctx context.Context, send runtime.Send, mes
 type importedStart struct {
 	*pacedLaunchRig
 	worker claim.Token
-	queued supervise.Delivery
 	conn   *deliveryCheckedConn
 	daemon string
 }
@@ -698,19 +697,12 @@ func newImportedStartOn(t *testing.T, task dispatch.WorkflowTask, change func(*d
 	t.Helper()
 	role := claim.Role(task.Role)
 	p := &importedStart{pacedLaunchRig: newPacedLaunchRig(t, task, change), worker: mustClaimToken(t, custodyTestIssue, role)}
-	p.sup.deps.TaskSessionOwed = p.st.TaskSessionOwed
 	recordImportedQueuedStart(t, p.st, p.worker, role, p.dispatch.snapshot.Attempts[0].TeamRun)
-	p.queued = supervise.Delivery{ID: bootStoreQueuedDelivery, Task: "Build it as the earlier release asked.", Role: role,
-		Generation: 1, Entry: 7, PlanTask: task.ID, QueuedAt: time.Now().UTC().Add(-time.Minute)}
 	held.Token, held.Project, held.Tree, held.Issue = p.worker, p.project, custodyTestIssue, custodyTestIssue
-	held.Role, held.Pending = role, &p.queued
-	if _, err := p.st.PutClaimAndDelivery(p.ctx, held, p.queued); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := p.sup.restore(p.ctx, []supervise.Claim{held}); err != nil {
 		t.Fatal(err)
 	}
-	p.conn = &deliveryCheckedConn{Conn: fake.NewConn(), mayRun: p.mayRun}
+	p.conn = &deliveryCheckedConn{Conn: fake.NewConn()}
 	p.conns.Register(p.worker, p.conn)
 	p.serve()
 	return p
@@ -722,16 +714,6 @@ func (p *importedStart) serve() {
 		Pause: retroLaunchPause{store: p.st}, Log: quietLogger()}).Handler)
 	p.t.Cleanup(server.Close)
 	p.daemon = server.URL
-}
-
-func (p *importedStart) mayRun(ctx context.Context, send runtime.Send) error {
-	spawns := p.rt.CallsOf("Spawn")
-	if send.TaskLaunch == nil || len(spawns) == 0 {
-		return errors.New("the task names no launch, or no process of it started")
-	}
-	spec := spawns[len(spawns)-1].Spec
-	return claim.TaskDeliveryRequest{BootCaller: claim.BootCaller{BootToken: spec.BootToken}, Generation: spec.Generation,
-		DeliveryID: send.Delivery, TaskLaunch: *send.TaskLaunch}.Check(ctx, http.DefaultClient, p.daemon)
 }
 
 func (p *importedStart) machine() *supervise.Machine {
@@ -794,13 +776,13 @@ func (p *importedStart) told(worker supervise.Claim) {
 			launch, c, len(p.rt.CallsOf("Spawn")), worker.Session, worker.Generation)
 	}
 	prompts, refused := p.conn.Prompts(), p.conn.refused.Load()
-	if len(prompts) != 1 || refused != 0 || prompts[0].DeliveryID != p.queued.ID || !strings.Contains(prompts[0].Message, pacedLaunchHead) {
+	if len(prompts) != 1 || refused != 0 || !strings.Contains(prompts[0].Message, pacedLaunchHead) {
 		p.t.Fatalf("the worker got %+v and refused %d, want the imported delivery once, naming %s", prompts, refused, pacedLaunchHead)
 	}
-	if c.Budgets != (supervise.Budgets{}) || c.Pending == nil || c.Pending.SendFailures != 0 {
-		p.t.Fatalf("the told worker's claim charges %+v and holds %+v, want no failed launch, prompt or send", c.Budgets, c.Pending)
+	if c.Budgets != (supervise.Budgets{}) {
+		p.t.Fatalf("the told worker's claim charges %+v and holds, want no failed launch, prompt or send", c.Budgets)
 	}
-	if err := machine.Handle(p.ctx, supervise.StreamTurnStart{Claim: p.worker, DeliveryID: p.queued.ID}); err != nil {
+	if err := machine.Handle(p.ctx, supervise.StreamTurnStart{Claim: p.worker}); err != nil {
 		p.t.Fatal(err)
 	}
 	if c := p.stored(); c.State != supervise.StateWorking {
@@ -865,7 +847,6 @@ func TestAPassLeavesATaskToItsWaitAfterAProviderError(t *testing.T) {
 			machine := p.machine()
 			ends := []supervise.Event{
 				supervise.StreamTurnEnd{Claim: p.worker},
-				supervise.StreamPromptResult{Claim: p.worker, DeliveryID: p.queued.ID, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529},
 			}
 			if resultFirst {
 				slices.Reverse(ends)
@@ -877,8 +858,8 @@ func TestAPassLeavesATaskToItsWaitAfterAProviderError(t *testing.T) {
 			}
 			p.deliverSettled()
 			machine.Wait()
-			if c, prompts := p.stored(), p.conn.Prompts(); len(prompts) != 1 || c.State != supervise.StateIdle || c.Pending == nil || c.Pending.ProviderErrorRetries != 1 {
-				t.Fatalf("the pass after the provider error sent %d prompts in all and left the claim %s holding %+v, want the one, and the task kept for its wait", len(prompts), c.State, c.Pending)
+			if c, prompts := p.stored(), p.conn.Prompts(); len(prompts) != 1 || c.State != supervise.StateIdle {
+				t.Fatalf("the pass after the provider error sent %d prompts in all and left the claim %s holding, want the one, and the task kept for its wait", len(prompts), c.State)
 			}
 		})
 	}
@@ -890,9 +871,6 @@ func TestAnImportedStartRefusedAfterItsAdoptionIsDeliveredOnce(t *testing.T) {
 	p.refuseBeforeTheProcess(staleLaunch)
 	p.deliverSettled()
 	p.waiting(1, staleLaunch.Code)
-	if c := p.stored(); c.Pending == nil || c.Pending.ID != p.queued.ID || c.Pending.TaskLaunch == nil {
-		t.Fatalf("the refused start's claim holds %+v, want the imported delivery bound to the launch", c.Pending)
-	}
 	p.nextPacedRead(2)
 	p.waiting(2, staleLaunch.Code)
 	const later = "Build it with the names of the later plan."

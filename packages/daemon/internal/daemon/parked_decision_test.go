@@ -357,12 +357,9 @@ func TestOnlyADeliveredStartHoldsTheDecisionsItNamed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("claim token: %v", err)
 	}
-	machine, found := sup.Machine(token)
+	_, found := sup.Machine(token)
 	if !found {
 		t.Fatal("the start created no architect claim")
-	}
-	if pending := machine.Claim().Pending; pending == nil || pending.ID != "outbox:58" {
-		t.Fatalf("the architect's pending task = %#v, want the start's delivery", pending)
 	}
 	left := keptDecisions(t, pool, records, "LEGION-1")
 	if len(left) != 2 {
@@ -427,7 +424,7 @@ func TestACatchUpLeavesOutWhatAQueuedStartClaims(t *testing.T) {
 		t.Fatalf("deliver the start: %v", err)
 	}
 	left := keptDecisions(t, pool, records, root.Key)
-	if len(left) != 1 || left[0].HeldBy.Delivery != fmt.Sprintf("%s%d", outboxDeliveryPrefix, start.ID) {
+	if len(left) != 1 || left[0].HeldBy.Delivery != fmt.Sprintf("%d", start.ID) {
 		t.Fatalf("kept after the start's delivery = %#v, want the one row held by that delivery", left)
 	}
 }
@@ -541,26 +538,16 @@ func TestAStartWhoseForgetFailedIsNotDeliveredAgainAfterItsTurn(t *testing.T) {
 			t.Fatalf("handle %T: %v", ev, err)
 		}
 	}
-	testwait.Eventually(t, "the start's task to be acknowledged", func() bool {
-		p := machine.Claim().Pending
-		return p != nil && !p.DeliveredAt.IsZero()
-	})
 	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
 		t.Fatalf("start the task's turn: %v", err)
 	}
 	endTurn(ctx, t, machine, token)
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-	if pending := machine.Claim().Pending; pending != nil {
-		t.Fatalf("the delivery after its turn ended = %#v, want it retired", pending)
-	}
 	prompts := len(conn.Prompts())
 	if err := runner.execute(ctx, start); err != nil {
 		t.Fatalf("retry the start row: %v", err)
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-	if pending := machine.Claim().Pending; pending != nil {
-		t.Fatalf("the retried start queued %#v again after the architect's turn on it ended; want each decision told once", pending)
-	}
 	if got := len(conn.Prompts()) - prompts; got != 0 {
 		t.Fatalf("the retried start prompted the architect %d more times, want none", got)
 	}
@@ -678,9 +665,6 @@ func TestAStartThatFindsTheRootArchitectRunningNamesEachKeptDecisionOnce(t *test
 	start := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect, Generation: 2, Task: task, Kept: kept}, time.Now())
 	if err := runner.execute(ctx, start); err != nil {
 		t.Fatalf("start the running architect for generation 2: %v", err)
-	}
-	if pending := machine.Claim().Pending; pending == nil || !strings.Contains(pending.Task, answer.Ref) {
-		t.Fatalf("the architect's pending task = %#v, want the start's task naming %s", pending, answer.Ref)
 	}
 	rows, err := pool.Query(ctx, "select coalesce(payload->'catch_up'->>'decided', '') from outbox where kind = 'notice' and payload->>'kind' = 'catch-up' order by id")
 	if err != nil {

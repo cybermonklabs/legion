@@ -30,7 +30,6 @@ func TestTheStartRowBringsBackAClaimThatHoldsItsTaskWhenTheSlotComes(t *testing.
 	}
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 		Role: claim.RoleImplementer, State: supervise.StateQueued, Generation: 1, Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl",
-		Pending: &supervise.Delivery{ID: "outbox:17", Task: kept, Phase: issue.Phase, Generation: issue.Generation},
 	})
 	if err != nil {
 		t.Fatalf("create the implementer claim: %v", err)
@@ -55,7 +54,7 @@ func TestTheStartRowBringsBackAClaimThatHoldsItsTaskWhenTheSlotComes(t *testing.
 		t.Fatalf("run the outbox while the issue holds no slot: %v", err)
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-	if got := machine.Claim(); got.State != supervise.StateQueued || got.Pending == nil || got.Pending.ID != "outbox:17" {
+	if got := machine.Claim(); got.State != supervise.StateQueued {
 		t.Fatalf("the claim while the issue holds no slot = %+v, want it still queued holding the task it kept: nothing brings it back before the slot", got)
 	}
 	if started := runtime.Calls(); len(started) != 0 {
@@ -76,9 +75,6 @@ func TestTheStartRowBringsBackAClaimThatHoldsItsTaskWhenTheSlotComes(t *testing.
 	}
 	if len(resumesOf(runtime, token)) != 1 {
 		t.Fatalf("the start resumed the kept session %d times, want exactly once", len(resumesOf(runtime, token)))
-	}
-	if got.Pending == nil || got.Pending.Task != owedTask {
-		t.Fatalf("the pending delivery = %+v, want the one task %q, delivered once: the start must not prompt the same phase twice", got.Pending, owedTask)
 	}
 	if left := outboxRows(t, pool); left != 0 {
 		t.Fatalf("outbox rows after the start = %d, want none left", left)

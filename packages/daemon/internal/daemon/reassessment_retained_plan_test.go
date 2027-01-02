@@ -113,7 +113,7 @@ func TestRetainedReassessmentFromTheReleasedPlanWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := &ownerStepsRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: board, github: newStepRecordsGitHub(t),
-		claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)}, specs: map[string]string{receipt.Issue: receipt.Spec}}
+		claims: map[claim.Token]*stepClaimant{}}, specs: map[string]string{receipt.Issue: receipt.Spec}}
 	r.github.url = github.url
 	r.issues = []walkIssue{{key: receipt.Issue, title: receipt.Title, number: receipt.Pull}}
 	r.on(receipt.Issue)

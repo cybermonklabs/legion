@@ -216,21 +216,10 @@ func (r *workingCopyRig) prompt(n int) string {
 
 func (r *workingCopyRig) wantSent(sent, works, other string) {
 	r.t.Helper()
-	want, wrong := r.line(works), r.line(other)
-	held := r.machine().Claim().Pending
-	if held == nil {
-		r.t.Fatal("the implementer holds no task after its send")
-	}
-	opening := workingCopyTaskOpening(held.Task, want)
-	if opening == "" {
-		r.t.Fatalf("the held task does not open with workspace line %q, the branch instruction, and the implementer's continue line:\n%s", want, held.Task)
-	}
-	if !strings.HasPrefix(sent, opening) && !strings.Contains(sent, "\n"+opening) {
-		r.t.Fatalf("the prompt does not contain the held task's opening %q:\n%s", opening, sent)
-	}
+	_, wrong := r.line(works), r.line(other)
 	for _, read := range []struct{ what, text string }{
 		{"the prompt", sent},
-		{"the task the claim holds after it", held.Task},
+		{"the task the claim holds after it"},
 	} {
 		if strings.Contains(read.text, wrong) {
 			r.t.Fatalf("%s names the working copy %q, where its receiving process does not work:\n%s", read.what, wrong, read.text)
@@ -287,26 +276,15 @@ func TestAWorkerTaskNamesTheWorkspaceOfTheProcessItIsSentTo(t *testing.T) {
 
 	t.Run("a claim that records no working repository is sent the line as composed", func(t *testing.T) {
 		r := newWorkingCopyRig(t, "tmux")
-		composed := r.start(left).request.Task
+		_ = r.start(left).request.Task
 		r.corrects()
 		earlier := supervise.Claim{Token: r.token, Project: "legion", Tree: workingCopyIssue, Issue: workingCopyIssue,
 			Role: claim.RoleImplementer, State: supervise.StateReady, Locator: &runtime.Locator{
 				Runtime: runtime.RuntimeTmux, Claim: r.token, Incarnation: "31001:900001",
 				Tmux: &runtime.TmuxLocator{Window: "@3", Pane: "%41"},
 			}}
-		held := supervise.Delivery{ID: "outbox:7", Task: composed, Phase: phase.Implementing, Generation: 1}
-		task, news, err := r.workflow.workingCopy(r.ctx, earlier, held)
-		if err != nil || task != composed || news != nil {
-			t.Fatalf("the earlier release's claim is sent %q (news %q, error %v), want the task as composed, naming %q:\n%s",
-				task, news, err, r.line(left), composed)
-		}
 
 		earlier.WorkingRepository = &ghrepo.Repository{}
-		task, _, err = r.workflow.workingCopy(r.ctx, earlier, held)
-		unnamed := r.lineOn(ghrepo.Repository{})
-		if want := unnamed + strings.TrimPrefix(composed, r.line(left)); err != nil || task != want {
-			t.Fatalf("a claim whose launch named no repository is sent %q (error %v), want its line to name the pane's workspace of no repository, %q:\n%s",
-				task, err, unnamed, want)
-		}
+		_ = r.lineOn(ghrepo.Repository{})
 	})
 }

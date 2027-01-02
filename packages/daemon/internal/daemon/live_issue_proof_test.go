@@ -226,18 +226,13 @@ func (p *liveIssueProof) register(role claim.Role, session string) *liveSession 
 func (c *liveSession) ready() {
 	t := c.p.t
 	t.Helper()
-	if status, body := c.p.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: c.token, SessionID: c.session, Secret: c.secret, Generation: c.generation,
-	}, false); status != http.StatusNoContent {
-		t.Fatalf("ready %s = %d %s, want 204", c.token, status, body)
-	}
 }
 
 func (c *liveSession) grant() string {
 	t := c.p.t
 	t.Helper()
 	status, body := c.p.d.request(http.MethodPost, "/legion/v1/grants",
-		api.GrantRequest{SessionID: c.session, Secret: c.secret, Tree: c.p.key, Issue: c.p.key}, false)
+		api.GrantRequest{SessionID: c.session, Secret: c.secret}, false)
 	if status != http.StatusOK {
 		t.Fatalf("the grant of %s = %d %s, want 200", c.token, status, body)
 	}
@@ -287,7 +282,6 @@ func (p *liveIssueProof) claimant(role claim.Role, session string) *liveClaimant
 func (c *liveClaimant) startTurn(prompt string) {
 	t := c.p.t
 	t.Helper()
-	c.sh.send(shimwire.AgentStart{})
 	c.turn = prompt
 	testwait.Eventually(t, fmt.Sprintf("the %s's turn running", c.role), func() bool {
 		return claimHeldIn(c.p.d.claim(c.token), supervise.StateWorking, nil)
@@ -297,10 +291,6 @@ func (c *liveClaimant) startTurn(prompt string) {
 func (c *liveClaimant) endTurn() {
 	t := c.p.t
 	t.Helper()
-	if err := c.p.d.reportActivity(c.token, c.session, c.secret, claim.BackgroundWork{}); err != nil {
-		t.Logf("the %s's turn-end report was not sent: %v", c.role, err)
-	}
-	c.sh.send(shimwire.AgentEnd{})
 	if c.turn != "" {
 		c.sh.send(shimwire.PromptResult{ID: c.turn, AgentInvoked: true})
 	}

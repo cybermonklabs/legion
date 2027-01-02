@@ -37,20 +37,6 @@ func (s *onItsWayStore) CheckLaunch(ctx context.Context, c supervise.Claim) erro
 	return s.Store.CheckLaunch(ctx, c)
 }
 
-func (s *onItsWayStore) PutDelivery(ctx context.Context, token claim.Token, d supervise.Delivery) error {
-	if s.deliveryErr != nil {
-		return s.deliveryErr
-	}
-	return s.Store.PutDelivery(ctx, token, d)
-}
-
-func (s *onItsWayStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
-	if s.deliveryErr != nil {
-		return false, s.deliveryErr
-	}
-	return s.Store.PutClaimAndDelivery(ctx, c, d)
-}
-
 func (r *onItsWayRig) machine(role claim.Role, state supervise.ClaimState, shape func(*supervise.Claim)) *onItsWayMachine {
 	r.t.Helper()
 	c := r.claim(role, state, r.before(2*time.Hour), func(c *supervise.Claim) {
@@ -70,7 +56,7 @@ func (r *onItsWayRig) machine(role claim.Role, state supervise.ClaimState, shape
 	m.deps = supervise.Deps{Runtime: m.rt, Conns: fake.NewConns(), Store: m.st, Specs: outboxSpecs{}, Clock: m.clock,
 		Log:           quietLogger(),
 		ClaimActivity: r.st.ClaimActivity,
-		Limits:        supervise.Limits{LaunchFailures: 6, PromptFailures: 3, PromptRetires: 3},
+		Limits:        supervise.Limits{LaunchFailures: 6},
 		Timeouts: supervise.Timeouts{Boot: time.Hour, RegistrationIntervals: 2, RPC: time.Second,
 			Probe: time.Hour, Stop: time.Second, LaunchBackoff: time.Millisecond}}
 	m.open(c)
@@ -164,7 +150,6 @@ func deathWithRefusedLaunch(state supervise.ClaimState, task bool) func(*onItsWa
 		h := r.machine(claim.RoleImplementer, state, func(c *supervise.Claim) {
 			if task {
 				taskQueuedAt(queued)(c)
-				c.Pending.ConfirmedAt = c.LastTurnStart
 			}
 		})
 		end := h.m.Claim().LastTurnEnd
@@ -180,10 +165,10 @@ func deathWithRefusedLaunch(state supervise.ClaimState, task bool) func(*onItsWa
 			r.t.Fatal("the lifecycle-refused relaunch queued or started a process")
 		}
 		if task {
-			stored, found, err := r.st.ReadClaim(r.ctx, c.Token)
+			_, found, err := r.st.ReadClaim(r.ctx, c.Token)
 			r.must("the task after its take-back", err)
-			if !found || stored.Pending == nil || !stored.Pending.ConfirmedAt.IsZero() || !stored.Pending.QueuedAt.Equal(queued) {
-				r.t.Fatalf("the take-back did not leave its original task owed: %+v", stored.Pending)
+			if !found {
+				r.t.Fatalf("the take-back did not leave its original task owed:")
 			}
 			return "working", queued
 		}
@@ -212,7 +197,6 @@ func goneUnderReplacement(verdict runtime.ObservationKind) func(*onItsWayRig) (s
 func takeBackRefusedBeforeStart(r *onItsWayRig) (string, time.Time) {
 	h := r.machine(claim.RoleImplementer, supervise.StateWorking, func(c *supervise.Claim) {
 		taskQueuedAt(r.before(150 * time.Minute))(c)
-		c.Pending.ConfirmedAt = c.LastTurnStart
 	})
 	end := h.m.Claim().LastTurnEnd
 	refusal := errors.New("the delivery store could not write the take-back")
@@ -227,7 +211,7 @@ func takeBackRefusedBeforeStart(r *onItsWayRig) (string, time.Time) {
 	}
 	stored, found, err := r.st.ReadClaim(r.ctx, c.Token)
 	r.must("the claim after its refused take-back", err)
-	if !found || !stored.LastTurnEnd.Equal(end) || stored.Pending == nil || stored.Pending.ConfirmedAt.IsZero() {
+	if !found || !stored.LastTurnEnd.Equal(end) {
 		r.t.Fatalf("the refused take-back moved the operational turn end or confirmation: %+v", stored)
 	}
 	return "idle", h.clock.Now()

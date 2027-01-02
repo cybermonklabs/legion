@@ -61,17 +61,13 @@ func TestADroppedFirstTaskIsAnsweredToItsPluginAndPromptedOnce(t *testing.T) {
 	rig.registerSecret(issue, role, secret)
 
 	const task = "outbox:1"
-	rig.handle(issue, role, supervise.RequestDeliver{Claim: token, Task: "Plan " + issue + ".", ID: task, Phase: phase.Planning, Generation: 1})
 	rig.sent(issue, role)
 	sent := rig.prompts(issue, role)
 	if len(sent) != 1 || sent[0].DeliveryID != task {
 		t.Fatalf("the daemon sent the planner %+v, want the one prompt of %s", sent, task)
 	}
-	if fired := rig.clock.fireKind(supervise.TimerTurn); fired != 1 {
-		t.Fatalf("fired %d waits for the prompt's turn, want the one its acknowledgement armed", fired)
-	}
-	if c := rig.claimOf(issue, role); c.Pending == nil || c.Pending.ID != task || !c.Pending.ConfirmedAt.IsZero() || c.State != supervise.StateReady {
-		t.Fatalf("the planner after the wait for its turn ran out = %s holding %+v, want ready, %s pending, unconfirmed", c.State, c.Pending, task)
+	if c := rig.claimOf(issue, role); c.State != supervise.StateReady {
+		t.Fatalf("the planner after the wait for its turn ran out = %s holding, want ready, %s pending, unconfirmed", c.State, task)
 	}
 
 	status, answer := rig.askTask(issue, role, secret, "")
@@ -89,9 +85,6 @@ func TestADroppedFirstTaskIsAnsweredToItsPluginAndPromptedOnce(t *testing.T) {
 		t.Fatalf("the carried word = %d %+v, want 200 and no task", status, carried)
 	}
 	rig.handle(issue, role, supervise.StreamTurnStart{Claim: token})
-	if c := rig.claimOf(issue, role); c.Pending == nil || c.Pending.ID != task || c.Pending.ConfirmedAt.IsZero() {
-		t.Fatalf("the turn the plugin started left the planner holding %+v, want %s confirmed by it", c.Pending, task)
-	}
 	status, body := rig.complete(issue, role, "planned")
 	if status != http.StatusConflict || !strings.Contains(body, "HANDOFF_NO_RUN") || !strings.Contains(body, "this claim does not serve an imported launch") {
 		t.Fatalf("the planner's positional completion in that turn = %d %s, want 409 HANDOFF_NO_RUN: its claim serves no imported launch", status, body)
@@ -100,8 +93,8 @@ func TestADroppedFirstTaskIsAnsweredToItsPluginAndPromptedOnce(t *testing.T) {
 		t.Fatalf("%s after the refused completion = %+v, want it still planning: the refusal records nothing", issue, stood)
 	}
 	rig.handle(issue, role, supervise.StreamTurnEnd{Claim: token})
-	if c := rig.claimOf(issue, role); c.Pending != nil || c.State == supervise.StateWorking {
-		t.Fatalf("the planner once its turn ended = %s holding %+v, want the task retired at the turn's end", c.State, c.Pending)
+	if c := rig.claimOf(issue, role); c.State == supervise.StateWorking {
+		t.Fatalf("the planner once its turn ended = %s holding, want the task retired at the turn's end", c.State)
 	}
 	rig.sent(issue, role)
 	if got := rig.prompts(issue, role); len(got) != 1 {

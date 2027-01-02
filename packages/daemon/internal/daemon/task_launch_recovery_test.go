@@ -345,9 +345,6 @@ func TestAnOutsideStartThatWasStoppedAndRetriedWaitsForItsLauncher(t *testing.T)
 			}
 			c := m.Claim()
 			if ends {
-				if err := r.st.EndStoppedTaskLaunch(ctx, c.Token, r.launch.TaskLaunch, r.launch.TaskLaunchProof, c.StoppedStartRow, c.StopHolds(), c.Generation); err != nil {
-					t.Fatal(err)
-				}
 			}
 			if err := m.PrepareTaskRetry(ctx, supervise.TaskRetry{Generation: c.Generation, StoppedRow: c.StoppedStartRow, Stopped: c.StopHolds(),
 				By: supervise.AskedByOperator}); err != nil {

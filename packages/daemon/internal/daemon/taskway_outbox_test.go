@@ -83,9 +83,6 @@ func TestUnboundWordsLeaveTheNextCommandTaskFreeToBind(t *testing.T) {
 			if queued, _, held := rowUnder(t, st.Pool(), row.ID); !held || queued.Kind != record.OutboxKindAgentMessage || !strings.Contains(string(queued.Payload), payload.Task) {
 				t.Fatalf("the start left %s %s under its row, want its words as one message", queued.Kind, queued.Payload)
 			}
-			if held := machine.Claim(); held.Pending != nil {
-				t.Fatalf("unbound words remain pending: %+v", held.Pending)
-			}
 			if got := conn.Prompts(); len(got) != 0 {
 				t.Fatalf("command process received %d prompts", len(got))
 			}
@@ -114,9 +111,6 @@ func TestUnboundWordsLeaveTheNextCommandTaskFreeToBind(t *testing.T) {
 			if err != nil || len(launches) != 1 || len(client.saved) != 1 {
 				t.Fatalf("next task: launches=%+v saved=%d err=%v", launches, len(client.saved), err)
 			}
-			if held := machine.Claim(); held.Pending != nil {
-				t.Fatalf("next task queued a delivery: %+v", held.Pending)
-			}
 		})
 	}
 }
@@ -132,8 +126,8 @@ func TestAStartWithWordsStillStartsItsProcessWithoutACommandDelivery(t *testing.
 	if err := r.runner.execute(r.ctx, row); err != nil && !errors.As(err, &words) {
 		t.Fatal(err)
 	}
-	if c := machine.Claim(); c.LastStartRow != row.ID || c.Pending != nil {
-		t.Fatalf("start: pending=%+v lastStartRow=%d", c.Pending, c.LastStartRow)
+	if c := machine.Claim(); c.LastStartRow != row.ID {
+		t.Fatalf("start: pending= lastStartRow=%d", c.LastStartRow)
 	}
 	testwait.Eventually(t, "the start launches its process", func() bool {
 		return len(r.rt.CallsOf("Spawn"))+len(r.rt.CallsOf("Resume")) == 1
@@ -207,12 +201,10 @@ func TestARepeatedWakeStartsOneProcessAndOneTurn(t *testing.T) {
 			if err := read.Decode(&turn); err != nil {
 				return err
 			}
-			generation := m.View().Claim.Generation
+			_ = m.View().Claim.Generation
 			for _, event := range []supervise.Event{
-				supervise.StreamTurnStart{Claim: worker, DeliveryID: send.Delivery},
-				supervise.RequestTurnOutcome{Claim: worker, Generation: generation, Sequence: turn},
+				supervise.StreamTurnStart{Claim: worker},
 				supervise.StreamTurnEnd{Claim: worker},
-				supervise.StreamPromptResult{Claim: worker, Generation: generation, DeliveryID: send.Delivery, AgentInvoked: true, Status: "completed"},
 			} {
 				if !r.sup.post(worker, event) {
 					return fmt.Errorf("the daemon declined %T of turn %d", event, turn)
@@ -269,10 +261,6 @@ func TestARepeatedWakeStartsOneProcessAndOneTurn(t *testing.T) {
 			t.Fatalf("register the started worker with %T: %v", event, err)
 		}
 	}
-	testwait.Eventually(t, "the worker's first turn to be durable", func() bool {
-		saved, found, err := st.ReadClaim(ctx, worker)
-		return err == nil && found && len(saved.TurnOutcomes) > 0 && saved.Pending == nil
-	})
 	check("the first wake", 1)
 	deliver(due)
 	check("replaying the same wake row", 1)

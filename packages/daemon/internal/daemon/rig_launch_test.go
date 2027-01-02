@@ -456,7 +456,7 @@ func rigLaunchComposing(t *testing.T, req rigLaunchRequest, skipPublish bool) ri
 	if err != nil {
 		t.Fatalf("compose the label's prompts: %v", err)
 	}
-	byCommand, err := prompts.NewFor(req.StateDir, prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
+	_, err := prompts.NewFor(req.StateDir, prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
 	if err != nil {
 		t.Fatalf("compose the label's prompts of roles that work by command: %v", err)
 	}
@@ -478,11 +478,9 @@ func rigLaunchComposing(t *testing.T, req rigLaunchRequest, skipPublish bool) ri
 	owner := strings.ToLower(repo.Owner())
 	s := specs{
 		stateDir: req.StateDir, project: project, prompts: composer, instructions: req.InstructionsFile,
-		commandPrompts: byCommand,
-		agentRole:      func(claim.Role) bool { return role == claim.RoleController },
-		backendFor:     func(claim.Role) runtime.Backend { return runtime.BackendOmp },
-		planGuidance:   guidance,
-		designSteps:    config.Gates{}.Steps(), secrets: map[string]string{"ENVOY_TOKEN": envoyToken},
+		backendFor:   func(claim.Role) runtime.Backend { return runtime.BackendOmp },
+		planGuidance: guidance,
+		designSteps:  config.Gates{}.Steps(), secrets: map[string]string{"ENVOY_TOKEN": envoyToken},
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: repo, DefaultBranch: req.DefaultBranch}, nil
 		},

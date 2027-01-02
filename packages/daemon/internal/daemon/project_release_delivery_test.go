@@ -503,9 +503,6 @@ func TestABootStartOfAStoppedPhaseOwnerStartsItAfterItsIssueLeftThePhase(t *test
 			if held.State != supervise.StateLaunching {
 				t.Fatalf("the claim is %s, want it started and launching", held.State)
 			}
-			if held.Pending != nil {
-				t.Fatalf("the started claim holds the task %q, want none: the start of a phase or entry the issue has left carries no task", held.Pending.Task)
-			}
 		})
 	}
 }
@@ -537,9 +534,6 @@ func TestAStartTakenOutByAnotherRolesStartStillStartsTheClaimTheProjectReleaseSt
 	held := machine.Claim()
 	if held.State != supervise.StateLaunching {
 		t.Fatalf("the tester's claim is %s, want it started and launching: the start the implementer's took out was its one start", held.State)
-	}
-	if held.Pending != nil {
-		t.Fatalf("the started tester holds the task %q, want none: the issue has left testing", held.Pending.Task)
 	}
 	rows, err := rig.pool.Query(ctx, `select payload->>'role' || ': ' || coalesce(payload->>'task', '') from outbox where issue = 'LEGION-208' order by id`)
 	if err != nil {

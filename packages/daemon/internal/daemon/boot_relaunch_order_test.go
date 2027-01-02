@@ -65,8 +65,7 @@ func newBootRigEdited(t *testing.T, n int, store supervise.Store, edit func([]su
 			t.Fatal(err)
 		}
 		r.claims = append(r.claims, supervise.Claim{Token: token, Project: project, Tree: issue, Issue: issue, Role: claim.RoleTester,
-			Generation: 1, State: supervise.StateLaunching,
-			Pending: &supervise.Delivery{ID: fmt.Sprintf("row-%d", i+1), Task: "test the change", QueuedAt: r.start.Add(-time.Duration(i+1) * time.Minute)}})
+			Generation: 1, State: supervise.StateLaunching})
 	}
 	if edit != nil {
 		edit(r.claims)
@@ -76,16 +75,11 @@ func newBootRigEdited(t *testing.T, n int, store supervise.Store, edit func([]su
 		if _, err := store.PutClaim(context.Background(), supervise.StoredClaim(c)); err != nil {
 			t.Fatal(err)
 		}
-		if c.Pending != nil {
-			if err := store.PutDelivery(context.Background(), c.Token, *c.Pending); err != nil {
-				t.Fatal(err)
-			}
-		}
 	}
 	r.sup = newSupervisor(context.Background(), nil, "legion", "LEGION", t.TempDir(), quietLogger())
 	r.sup.deps = supervise.Deps{
 		Runtime: r.rt, Conns: fake.NewConns(), Store: store, Specs: outboxSpecs{}, Clock: clock, Log: quietLogger(),
-		Limits:   supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Limits:   supervise.Limits{LaunchFailures: 2},
 		Timeouts: supervise.Timeouts{Boot: time.Hour, RegistrationIntervals: 2, RPC: time.Second, Probe: bootRigProbe, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		WakePace: wakePaceOf(wakepace.New(testWakeRate, testWakeBurst, nil), clock),
 	}
@@ -120,8 +114,8 @@ func (r *bootRig) wantWaitingAt(i, k int) {
 	held := m.View().WakeWaiting
 	want := r.start.Add(time.Duration(k) * testWakeInterval)
 	if held == nil || !held.At.Equal(want) {
-		r.t.Fatalf("%s, owed since %s, holds wake %+v, want one due at %s, turn %d from the start",
-			r.claims[i].Token, r.claims[i].Pending.QueuedAt.Format(time.TimeOnly), held, want, k)
+		r.t.Fatalf("%s, owed since, holds wake %+v, want one due at %s, turn %d from the start",
+			r.claims[i].Token, held, want, k)
 	}
 }
 
@@ -227,7 +221,6 @@ func recordedDeathOwed(t *testing.T, owed time.Time) supervise.Claim {
 	c := liveClaim(90, token)
 	c.Token, c.Project, c.Tree, c.Issue, c.Role = token, project, "LEGION-90", "LEGION-90", claim.RoleImplementer
 	c.DeathCharged, c.Budgets.Deaths, c.LastDeathCause = true, 1, "gone: pane %90 is gone"
-	c.Pending = &supervise.Delivery{ID: "row-90", Task: "implement the change", QueuedAt: owed, ConfirmedAt: owed, Interrupted: true}
 	return c
 }
 
@@ -235,7 +228,6 @@ func TestABootRelaunchOfAClaimHoldingOnlyItsRelaunchNoticeGoesBehindOwedWork(t *
 	t.Parallel()
 	const n = 4
 	r := newBootRigEdited(t, n, &outboxClaimStore{}, func(claims []supervise.Claim) {
-		claims[n-1].Pending.ID = "relaunch:the-last-process-ended"
 	})
 
 	if refused := r.s.launchUnfinished(context.Background(), waitingLaunches(unfinishedOf(r.claims))); len(refused) != 0 {

@@ -96,10 +96,10 @@ func TestABootWritesNoStartForALaunchItsOwnRelaunchTakesUp(t *testing.T) {
 			sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
 			sup.deps = supervise.Deps{
 				Runtime: rt, Conns: fake.NewConns(), Store: st, Specs: custodyPlacementSpecs{}, Clock: &hourClock{}, Log: quietLogger(),
-				Limits:    supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+				Limits:    supervise.Limits{LaunchFailures: 2},
 				Timeouts:  supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 				Worker:    func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
-				TaskClaim: st.HasTaskClaim, TaskProcessHeld: st.TaskProcessHeld, TaskSessionOwed: st.TaskSessionOwed,
+				TaskClaim: st.HasTaskClaim, TaskProcessHeld: st.TaskProcessHeld,
 			}
 			t.Cleanup(sup.stop)
 			stored, err := sup.LiveClaims(ctx)
@@ -224,7 +224,7 @@ func TestABootQueuesARuleResumeForAReleaseStoppedArchitectAndNoneForTheOneItsRel
 	sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: fake.NewRuntime(), Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: &hourClock{}, Log: quietLogger(),
-		Limits:   supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Limits:   supervise.Limits{LaunchFailures: 2},
 		Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		Worker:   func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
 	}
@@ -322,7 +322,6 @@ func TestAnImportedLaunchWhoseBootRelaunchIsDeclinedIsStartedByTheTaskPass(t *te
 			const session, generation = "ses-implementer", 3
 			p := newPacedLaunchRig(t, dispatch.WorkflowTask{ID: "build", Role: "implementer", Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull},
 				func(s *dispatch.WorkflowSnapshot) { s.PullRequests = openPullAt(pacedLaunchHead) })
-			p.sup.deps.TaskClaim, p.sup.deps.TaskProcessHeld, p.sup.deps.TaskSessionOwed = p.st.HasTaskClaim, p.st.TaskProcessHeld, p.st.TaskSessionOwed
 			if _, err := p.st.OpenTreeLifecycle(p.ctx, p.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
 				t.Fatal(err)
 			}
@@ -340,11 +339,6 @@ func TestAnImportedLaunchWhoseBootRelaunchIsDeclinedIsStartedByTheTaskPass(t *te
 				Claim: string(worker), Session: session, Generation: generation}
 			if tc.queued {
 				told, _ = bootStoreQueuedDelivery, bootStoreQueuedDelivery
-				if _, err := p.st.PutClaimAndDelivery(p.ctx, left, supervise.Delivery{ID: bootStoreQueuedDelivery,
-					Task: "Build it as the earlier release asked.", Role: left.Role, Phase: phase.Implementing, Generation: 1, Entry: 7,
-					PlanTask: "build", QueuedAt: time.Now().UTC().Add(-time.Minute)}); err != nil {
-					t.Fatal(err)
-				}
 			}
 			completeImport := func() {
 				t.Helper()
@@ -415,7 +409,7 @@ func TestAnImportedLaunchWhoseBootRelaunchIsDeclinedIsStartedByTheTaskPass(t *te
 			if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != told {
 				t.Fatalf("the resumed agent was sent %+v, want delivery %s once", prompts, told)
 			}
-			if err := m.Handle(p.ctx, supervise.StreamTurnStart{Claim: worker, DeliveryID: told}); err != nil {
+			if err := m.Handle(p.ctx, supervise.StreamTurnStart{Claim: worker}); err != nil {
 				t.Fatal(err)
 			}
 			p.deliverSettled()
@@ -609,7 +603,6 @@ func newImportedBehindRelaunch(t *testing.T, tree, session string, generation ui
 		func(s *dispatch.WorkflowSnapshot) { s.Attempts[0].ID, s.Tasks[0].Attempt = attempt, attempt })
 	client := newImportingLaunchDispatch(p.dispatch)
 	p.w.dispatch = client
-	p.sup.deps.TaskClaim, p.sup.deps.TaskProcessHeld, p.sup.deps.TaskSessionOwed = p.st.HasTaskClaim, p.st.TaskProcessHeld, p.st.TaskSessionOwed
 	if tree != custodyTestIssue {
 		if _, err := p.st.Pool().Exec(p.ctx, `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
 			values ($1, 'LEGION', $1, 'Own the tree', 'implementing', 1, 'in_progress', 'B', 1)`, tree); err != nil {
@@ -631,15 +624,8 @@ func newImportedBehindRelaunch(t *testing.T, tree, session string, generation ui
 	for _, edit := range change {
 		edit(&left)
 	}
-	queued := left.Pending
-	left.Pending = nil
 	if _, err := p.st.PutClaim(p.ctx, left); err != nil {
 		t.Fatal(err)
-	}
-	if queued != nil {
-		if _, err := p.st.PutClaimAndDelivery(p.ctx, left, *queued); err != nil {
-			t.Fatal(err)
-		}
 	}
 	if _, err := p.st.Pool().Exec(p.ctx, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
 		select $1::text, 'LEGION', $2::uuid, 1, $3::jsonb, $4::jsonb || jsonb_build_object('claims', jsonb_agg(jsonb_build_object(
@@ -742,7 +728,7 @@ func TestALaunchImportedBehindItsBootRelaunchGivesTheResumedAgentItsTask(t *test
 			if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != imported.BindingID {
 				t.Fatalf("the resumed agent was sent %+v, want delivery %s once", prompts, imported.BindingID)
 			}
-			if err := m.Handle(p.ctx, supervise.StreamTurnStart{Claim: worker, DeliveryID: imported.BindingID}); err != nil {
+			if err := m.Handle(p.ctx, supervise.StreamTurnStart{Claim: worker}); err != nil {
 				t.Fatal(err)
 			}
 			p.deliverSettled()
@@ -784,8 +770,6 @@ func TestALaunchImportedAfterItsBootRelaunchLostTheSessionPassesItsTaskToTheAgen
 			const lost, session, generation = "ses-earlier", "ses-implementer", 3
 			p := newImportedBehindRelaunch(t, tc.tree, lost, generation, func(c *supervise.Claim) {
 				if tc.queued {
-					c.Pending = &supervise.Delivery{ID: bootStoreQueuedDelivery, Task: "Build it as the earlier release asked.", Role: c.Role,
-						Phase: phase.Implementing, Generation: 1, Entry: 1, PlanTask: "build", QueuedAt: time.Now().UTC().Add(-time.Minute)}
 				}
 			})
 			p.rt.ScriptResume(fake.SpawnResult{Err: runtime.ErrSessionFileMissing})
@@ -841,12 +825,12 @@ func TestALaunchImportedAfterItsBootRelaunchLostTheSessionPassesItsTaskToTheAgen
 				m.Wait()
 			}
 			if tc.turns {
-				if err := m.Handle(p.ctx, supervise.StreamTurnStart{Claim: p.worker, DeliveryID: bootStoreQueuedDelivery}); err != nil {
+				if err := m.Handle(p.ctx, supervise.StreamTurnStart{Claim: p.worker}); err != nil {
 					t.Fatal(err)
 				}
 				p.deliverSettled()
 				m.Wait()
-				if c := m.Claim(); c.State != supervise.StateWorking || c.Pending == nil || c.Pending.ID != bootStoreQueuedDelivery {
+				if c := m.Claim(); c.State != supervise.StateWorking {
 					t.Fatalf("the pass left the agent in its turn %+v, want it working on delivery %s", c, bootStoreQueuedDelivery)
 				}
 				if bound := p.launched(); bound.Launch != generation+1 || bound.ProcessGeneration != running.Generation {
@@ -862,7 +846,6 @@ func TestALaunchImportedAfterItsBootRelaunchLostTheSessionPassesItsTaskToTheAgen
 				}
 				ends := []supervise.Event{
 					supervise.StreamTurnEnd{Claim: p.worker},
-					supervise.StreamPromptResult{Claim: p.worker, DeliveryID: bootStoreQueuedDelivery, AgentInvoked: true},
 				}
 				if tc.resultFirst {
 					slices.Reverse(ends)
@@ -901,7 +884,7 @@ func TestALaunchImportedAfterItsBootRelaunchLostTheSessionPassesItsTaskToTheAgen
 			if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != served.BindingID || served.BindingID == imported.BindingID {
 				t.Fatalf("the agent that runs was sent %+v, want delivery %s of a launch after %s once", prompts, served.BindingID, imported.BindingID)
 			}
-			if err := m.Handle(p.ctx, supervise.StreamTurnStart{Claim: p.worker, DeliveryID: served.BindingID}); err != nil {
+			if err := m.Handle(p.ctx, supervise.StreamTurnStart{Claim: p.worker}); err != nil {
 				t.Fatal(err)
 			}
 			p.deliverSettled()
@@ -934,8 +917,6 @@ func newLaunchThatDispatchNeverGot(t *testing.T) (*importedBehindRelaunch, *supe
 	t.Helper()
 	const imported = 3
 	p := newImportedBehindRelaunch(t, custodyTestIssue, "ses-earlier", imported, func(c *supervise.Claim) {
-		c.Pending = &supervise.Delivery{ID: bootStoreQueuedDelivery, Task: "Build it as the earlier release asked.", Role: c.Role,
-			Phase: phase.Implementing, Generation: 1, Entry: 1, PlanTask: "build", QueuedAt: time.Now().UTC().Add(-time.Minute)}
 	})
 	p.rt.ScriptResume(fake.SpawnResult{Err: runtime.ErrSessionFileMissing})
 	m := p.relaunch()
@@ -945,7 +926,7 @@ func newLaunchThatDispatchNeverGot(t *testing.T) (*importedBehindRelaunch, *supe
 	p.conns.Register(p.worker, fake.NewConn())
 	p.sayReady(p.worker, m)
 	m.Wait()
-	if err := m.Handle(p.ctx, supervise.StreamTurnStart{Claim: p.worker, DeliveryID: bootStoreQueuedDelivery}); err != nil {
+	if err := m.Handle(p.ctx, supervise.StreamTurnStart{Claim: p.worker}); err != nil {
 		t.Fatal(err)
 	}
 	p.deliverSettled()
@@ -1070,9 +1051,8 @@ func TestATaskStartsAgainAfterLaunchesThatDispatchNeverGotOrGotLate(t *testing.T
 				t.Fatalf("the agent of the new process was first sent %+v, want the notice of its relaunch", told)
 			}
 			for _, ev := range []supervise.Event{
-				supervise.StreamTurnStart{Claim: p.worker, DeliveryID: told[0].DeliveryID},
+				supervise.StreamTurnStart{Claim: p.worker},
 				supervise.StreamTurnEnd{Claim: p.worker},
-				supervise.StreamPromptResult{Claim: p.worker, DeliveryID: told[0].DeliveryID, AgentInvoked: true},
 			} {
 				if err := m.Handle(p.ctx, ev); err != nil {
 					t.Fatal(err)
@@ -1396,7 +1376,6 @@ func TestAFreshSessionsEarlierLaunchEndsOnlyWhenTheRuntimeSaysItsProcessEnded(t 
 	const earlier, session = "ses-earlier", "ses-implementer"
 	p := newPacedLaunchRig(t, dispatch.WorkflowTask{ID: "build", Role: "implementer", Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull},
 		func(s *dispatch.WorkflowSnapshot) { s.PullRequests = openPullAt(pacedLaunchHead) })
-	p.sup.deps.TaskClaim, p.sup.deps.TaskProcessHeld, p.sup.deps.TaskSessionOwed = p.st.HasTaskClaim, p.st.TaskProcessHeld, p.st.TaskSessionOwed
 	if _, err := p.st.OpenTreeLifecycle(p.ctx, p.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
 	}

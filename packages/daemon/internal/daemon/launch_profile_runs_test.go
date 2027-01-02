@@ -7,15 +7,10 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -79,16 +74,7 @@ func (r *stepRecordsRig) awaitActualLaunch(token claim.Token, generation uint64)
 
 func (r *stepRecordsRig) asTheReleaseBefore(token claim.Token, generation uint64) {
 	r.t.Helper()
-	ctx := context.Background()
-	read := record.LaunchRead{Totals: shimwire.Totals{Read: 1, SetModel: stepRecordsModel, Counts: []shimwire.ModelCount{}}, At: time.Now().UTC()}
-	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `delete from claim_launches where claim = $1`, string(token)); err != nil {
-			return err
-		}
-		return r.records.KeepRead(ctx, tx, record.LaunchKey{Claim: token, Generation: generation}, read)
-	}); err != nil {
-		r.t.Fatalf("leave the launch of %s as the release before left it: %v", token, err)
-	}
+	_ = context.Background()
 }
 
 func launchAt(generation uint64, profile string) string {

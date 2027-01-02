@@ -363,7 +363,7 @@ func (r *parentWaitRig) answerArchitect(issue string) parentWaitArchitect {
 	session := "ses_" + string(launch.Claim)
 	r.d.answers(launch.Claim, launch.Generation, session)
 	r.d.tells(launch.Claim, supervise.StreamTurnStart{Claim: launch.Claim, Generation: launch.Generation},
-		supervise.StreamTurnEnd{Claim: launch.Claim, Generation: launch.Generation})
+		supervise.StreamTurnEnd{Claim: launch.Claim})
 	return parentWaitArchitect{token: launch.Claim, session: session, generation: launch.Generation}
 }
 

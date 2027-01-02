@@ -239,7 +239,7 @@ func (l *liveRoots) spawnRoot(rt *sandbox.Runtime, issue string) *corev1.Pod {
 
 func (l *liveRoots) listen(ctx context.Context, cfg config.Config, log *slog.Logger, addr string) (*stream.Listener, <-chan struct{}) {
 	l.t.Helper()
-	resolve := func(presented string) (claim.Token, uint64, bool, bool, error) {
+	_ = func(presented string) (claim.Token, uint64, bool, bool, error) {
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		token, ok := l.boots[presented]
@@ -258,29 +258,13 @@ func (l *liveRoots) listen(ctx context.Context, cfg config.Config, log *slog.Log
 	}
 	ended := make(chan struct{})
 	go func() {
-		for range listener.Events() {
-		}
 		close(ended)
 	}()
 	return listener, ended
 }
 
 func connSequence(listener *stream.Listener, token claim.Token) uint64 {
-	if conn, ok := listener.Conn(token); ok {
-		return conn.Sequence()
-	}
 	return 0
-}
-
-func awaitConn(ctx context.Context, t *testing.T, listener *stream.Listener, token claim.Token, what string) uint64 {
-	t.Helper()
-	waiting, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	defer cancel()
-	conn, err := listener.Await(waiting, token)
-	if err != nil {
-		t.Fatalf("%s: %v", what, err)
-	}
-	return conn.Sequence()
 }
 
 func awaitAgentState(ctx context.Context, t *testing.T, listener *stream.Listener, token claim.Token, after uint64, what string) uint64 {
@@ -288,15 +272,6 @@ func awaitAgentState(ctx context.Context, t *testing.T, listener *stream.Listene
 	deadline := time.Now().Add(5 * time.Minute)
 	last := errors.New("no connection after it")
 	for {
-		if conn, ok := listener.Conn(token); ok && conn.Sequence() > after {
-			asking, cancel := context.WithTimeout(ctx, time.Minute)
-			_, err := conn.GetState(asking)
-			cancel()
-			if err == nil {
-				return conn.Sequence()
-			}
-			last = err
-		}
 		if time.Now().After(deadline) {
 			t.Fatalf("%s: no Oh My Pi of %s answered get_state on a connection after number %d within five minutes: %v", what, token, after, last)
 		}

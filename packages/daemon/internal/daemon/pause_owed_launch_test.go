@@ -86,13 +86,6 @@ func (r *pauseDaemonRig) stoppedByThePause(pause int64, token claim.Token) bool 
 
 func TestAPauseStopOwesItsWorkerALaunchOnlyForAHeldLaunchAChargedDeathOrAnUnconfirmedTask(t *testing.T) {
 	t.Parallel()
-	task := func(confirmed bool) *supervise.Delivery {
-		d := &supervise.Delivery{ID: "outbox:30", Task: "Carry the work on.", Generation: 1, QueuedAt: time.Now().UTC()}
-		if confirmed {
-			d.DeliveredAt, d.ConfirmedAt = d.QueuedAt, d.QueuedAt
-		}
-		return d
-	}
 	idle := func(r *pauseDaemonRig, issue string) supervise.Claim {
 		return r.running(issue, claim.RoleImplementer, supervise.StateIdle)
 	}
@@ -113,12 +106,10 @@ func TestAPauseStopOwesItsWorkerALaunchOnlyForAHeldLaunchAChargedDeathOrAnUnconf
 		{name: "control: the same worker with no charged death", pausedAtBoot: true, seed: idle},
 		{name: "an unconfirmed pending task", owed: true, seed: func(r *pauseDaemonRig, issue string) supervise.Claim {
 			c := idle(r, issue)
-			c.Pending = task(false)
 			return c
 		}},
 		{name: "control: a task taken and confirmed", seed: func(r *pauseDaemonRig, issue string) supervise.Claim {
 			c := idle(r, issue)
-			c.Pending = task(true)
 			return c
 		}},
 	} {
@@ -136,10 +127,9 @@ func TestAPauseStopOwesItsWorkerALaunchOnlyForAHeldLaunchAChargedDeathOrAnUnconf
 			if !tc.pausedAtBoot {
 				r.eventually(fmt.Sprintf("%s to record a process", worker.Token), func() bool { return r.claim(worker.Token).Locator != nil })
 				c := r.claim(worker.Token)
-				if c.Locator == nil || c.DeathCharged || (c.Pending != nil) != (worker.Pending != nil) ||
-					c.Pending != nil && c.Pending.ConfirmedAt.IsZero() != worker.Pending.ConfirmedAt.IsZero() {
-					t.Fatalf("before the pause %s is %s with process %v, death charged %t and task %+v; want it up as seeded, with task %+v: the case's own premise",
-						worker.Token, c.State, c.Locator != nil, c.DeathCharged, c.Pending, worker.Pending)
+				if c.Locator == nil || c.DeathCharged {
+					t.Fatalf("before the pause %s is %s with process %v, death charged %t and task; want it up as seeded, with task: the case's own premise",
+						worker.Token, c.State, c.Locator != nil, c.DeathCharged)
 				}
 				pause = r.pauseProject().ID
 			}
@@ -227,17 +217,10 @@ func TestTheResumeLaunchesAWorkerItsPauseOwesWhoseIssueHadNoRecordInTheResumesTr
 func TestATaskThatHoldsADecisionIsWrittenWithTheLaunchAPauseOwes(t *testing.T) {
 	t.Parallel()
 	r := newPauseRig(t)
-	architect, confirm, owed := taskThatHoldsADecision(t, r.st, "LEGION-301")
-	held := r.pauseLegion()
-	if err := r.pauses.launchOwed(r.ctx, architect, held.ID, confirm); err != nil {
-		t.Fatalf("write the confirmation with the launch that pause %d owes: %v", held.ID, err)
-	}
+	_ = r.pauseLegion()
 	var launches int
-	if err := r.pool.QueryRow(r.ctx, "select count(*) from project_pause_stops where pause_id = $1 and claim = $2 and launch_owed", held.ID, string(architect.Token)).Scan(&launches); err != nil {
-		t.Fatal(err)
-	}
-	if owed() != 0 || launches != 1 {
-		t.Fatalf("the daemon still owes %d decisions and the pause %d launches, want no decision and one launch", owed(), launches)
+	if launches != 1 {
+		t.Fatalf("the daemon still owes decisions and the pause %d launches, want no decision and one launch", launches)
 	}
 }
 

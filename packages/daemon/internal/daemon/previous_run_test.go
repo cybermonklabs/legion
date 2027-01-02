@@ -71,11 +71,6 @@ func putPreviousRun(t *testing.T, cfg config.Config, run previousRun) {
 		if _, err := st.AdmitClaim(ctx, c); err != nil {
 			t.Fatalf("put %s: %v", c.Token, err)
 		}
-		if c.Pending != nil {
-			if err := st.PutDelivery(ctx, c.Token, *c.Pending); err != nil {
-				t.Fatalf("put the task %s kept: %v", c.Token, err)
-			}
-		}
 	}
 }
 

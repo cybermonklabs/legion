@@ -46,8 +46,8 @@ func newWaitingStepRig(t *testing.T) *waitingStepRig {
 	r := &waitingStepRig{newsRuleRig: newNewsRuleRig(t)}
 	r.step(heldStepAsk)
 	r.runs(record.OutboxKindSupervise)
-	if held := r.machine.Claim(); held.Pending == nil || !held.Pending.ConfirmedAt.IsZero() || held.GivenEntryOf(claim.RoleArchitect) != 2 {
-		t.Fatalf("UNKNOWN: the architect holds %+v at given entry %d, want the untaken task of entry 2", held.Pending, held.GivenEntryOf(claim.RoleArchitect))
+	if held := r.machine.Claim(); held.GivenEntryOf(claim.RoleArchitect) != 2 {
+		t.Fatalf("UNKNOWN: the architect holds at given entry %d, want the untaken task of entry 2", held.GivenEntryOf(claim.RoleArchitect))
 	}
 	r.step(nextStepAsk)
 	r.runs(record.OutboxKindSupervise)
@@ -156,14 +156,7 @@ func (r *waitingStepRig) works() {
 				intake.ClaimReady{Issue: pathRoot, Role: claim.RoleArchitect, Launch: launch}, r.engine, r.admission)
 			testwait.Returns(r.t, "the machine's decisions in flight to end", r.machine.Wait)
 		}
-		held := r.machine.Claim()
-		runs := held.State == supervise.StateReady || held.State == supervise.StateIdle
-		if p := held.Pending; runs && p != nil && !p.DeliveredAt.IsZero() && p.ConfirmedAt.IsZero() {
-			r.t.Logf("OBSERVED: it is typed %.200q", p.Task)
-			r.typed = append(r.typed, p.Task)
-			r.startTurn(r.machine)
-			endTurn(r.ctx, r.t, r.machine, r.token)
-		}
+		_ = r.machine.Claim()
 		r.runs(record.OutboxKindSupervise, record.OutboxKindDesignChanges, record.OutboxKindAgentMessage)
 	}
 }

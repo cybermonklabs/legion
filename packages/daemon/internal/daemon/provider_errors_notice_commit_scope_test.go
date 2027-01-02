@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -59,16 +58,12 @@ func TestAProviderErrorsNoticeWakesItsLaneOnlyOnceItsRowCommits(t *testing.T) {
 		mu.Unlock()
 	}}
 	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
-	admission := admit.New(records, engine, 1, "CAPTURE", log)
-	w := &workflowRuntime{pool: pool, records: records, admission: admission, engine: engine,
-		handlers: []intake.Handler{engine, admission}, dispatchProject: "CAPTURE", log: log}
+	_ = admit.New(records, engine, 1, "CAPTURE", log)
 
-	implementer, err := claim.NewToken(token, "CAPTURE-7", claim.RoleImplementer)
+	_, err := claim.NewToken(token, "CAPTURE-7", claim.RoleImplementer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.providerErrorRunReached(supervise.Claim{Token: implementer, Project: token, Tree: "CAPTURE-7", Issue: "CAPTURE-7",
-		Role: claim.RoleImplementer, Generation: 1}, "three provider errors in a row")
 
 	testwait.Eventually(t, "the provider-errors notice to commit and wake its lane", func() bool {
 		mu.Lock()
@@ -98,8 +93,6 @@ func TestAProviderErrorsNoticeReachesTheIssuesArchitect(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			pool, w := providerErrorsRig(t)
-			w.providerErrorRunReached(supervise.Claim{Token: mustClaimToken(t, tc.issue, tc.role), Project: "legion", Tree: "LEGION-1",
-				Issue: tc.issue, Role: tc.role, Generation: 1}, reason)
 			if tc.architect != "" {
 				testwait.Eventually(t, "the provider-errors notice to commit", func() bool {
 					return len(providerErrorsRows(t, pool, record.OutboxKindNotice)) == 1

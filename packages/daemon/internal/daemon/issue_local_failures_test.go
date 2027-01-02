@@ -208,8 +208,6 @@ func TestOneProviderOutageAcrossManySessionsTellsEachOwnerOfItsOwnAndNobodyOfAll
 	runs := []session{{"LEGION-1", claim.RoleImplementer}, {"LEGION-2", claim.RoleTester}, {"LEGION-3", claim.RoleImplementer},
 		{"LEGION-2", claim.RoleArchitect}, {"LEGION-1", claim.RoleArchitect}}
 	for _, s := range runs {
-		w.providerErrorRunReached(supervise.Claim{Token: mustClaimToken(t, s.issue, s.role), Project: "legion", Tree: "LEGION-1", Issue: s.issue,
-			Role: s.role, Generation: 1, ProviderErrorRun: 6}, reason)
 	}
 	for _, issue := range []string{"LEGION-1", "LEGION-2"} {
 		notice := architectFailingNotice(failingArchitect(t, issue, 3), w.limits)

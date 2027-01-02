@@ -70,10 +70,6 @@ func TestReplacementTaskStartsAfterARecordedWorkerExit(t *testing.T) {
 					t.Fatalf("read the original worker: found %t, error %v", found, err)
 				}
 				defer unpin()
-				if err := m.Handle(r.ctx, supervise.RequestDeliver{Claim: old.Claim, ID: old.BindingID, Task: "Check the work",
-					PlanTask: slot.Key, TaskLaunch: &old.TaskLaunch, TaskLaunchProof: old.TaskLaunchProof}); err != nil {
-					t.Fatal(err)
-				}
 				var finish supervise.Event = supervise.RequestStop{Claim: old.Claim, By: supervise.AskedByDaemon}
 				if end == "failed" {
 					finish = supervise.SessionConflict{Claim: old.Claim, Reason: "the session name belongs to another worker"}
@@ -94,10 +90,7 @@ func TestReplacementTaskStartsAfterARecordedWorkerExit(t *testing.T) {
 					t.Fatalf("the original launch's recorded exit = %+v, error %v", old, err)
 				}
 				held, found, err := st.ReadClaim(r.ctx, old.Claim)
-				if err != nil || !found || held.Pending == nil || held.Pending.TaskLaunch == nil ||
-					*held.Pending.TaskLaunch != old.TaskLaunch ||
-					end == "failed" && held.State != supervise.StateFailed ||
-					end == "stopped" && held.State != supervise.StateQueued {
+				if err != nil || !found || end == "failed" && held.State != supervise.StateFailed || end == "stopped" && held.State != supervise.StateQueued {
 					t.Fatalf("the %s worker must still hold the old delivery in the store: %+v, found %t, error %v", end, held, found, err)
 				}
 				wantRepo := after
@@ -129,8 +122,8 @@ func TestReplacementTaskStartsAfterARecordedWorkerExit(t *testing.T) {
 				got := r.rt.CallsOf("Spawn")[starts:]
 				if len(got) != 1 || got[0].Spec.Repository.String() != wantRepo || r.launches(next.Attempt) != 1 {
 					worker := m.View().Claim
-					t.Fatalf("replacement %s started %d workers and has launch %d; want one worker in %s. Claim state %s, pending %+v",
-						next.Attempt, len(got), r.launches(next.Attempt), wantRepo, worker.State, worker.Pending)
+					t.Fatalf("replacement %s started %d workers and has launch %d; want one worker in %s. Claim state %s, pending",
+						next.Attempt, len(got), r.launches(next.Attempt), wantRepo, worker.State)
 				}
 				if len(r.rt.CallsOf("Stop")) != stops || len(r.rt.CallsOf("Release")) != releases || len(r.rt.CallsOf("Resume")) != 0 {
 					t.Fatal("the replacement touched the process or session of the ended launch")
@@ -213,9 +206,6 @@ func TestDispatchAgentsResumeTheirOwnWorkAfterThePodHoldIsReleased(t *testing.T)
 	r.reconcile("to give each worker its task")
 	for _, l := range first {
 		machines[l.Claim].Wait()
-		if task := claimRow(l.Claim).Pending; task == nil || task.TaskLaunch == nil || *task.TaskLaunch != l.TaskLaunch {
-			t.Fatalf("worker %s holds task %+v, want its Dispatch launch %+v", l.Claim, task, l.TaskLaunch)
-		}
 	}
 	if _, err := st.OpenTreeLifecycle(r.ctx, r.w.projectID, r.issue, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
@@ -232,10 +222,9 @@ func TestDispatchAgentsResumeTheirOwnWorkAfterThePodHoldIsReleased(t *testing.T)
 	handle(m, spawn)
 	register(m, "session-architect")
 	const architectTask = "architect-original-task"
-	handle(m, supervise.RequestDeliver{Claim: architect, ID: architectTask, Task: "Review the two checks."})
 	m.Wait()
 	savedArchitect := claimRow(architect)
-	if savedArchitect.Pending == nil || savedArchitect.Pending.ID != architectTask || savedArchitect.Locator == nil || starts() != 3 {
+	if savedArchitect.Locator == nil || starts() != 3 {
 		t.Fatalf("architect holds %+v after %d starts, want its original task on the third process", savedArchitect, starts())
 	}
 	fail := func(n int) {
@@ -344,12 +333,10 @@ func TestDispatchAgentsResumeTheirOwnWorkAfterThePodHoldIsReleased(t *testing.T)
 		t.Fatalf("after retry Dispatch lists %d tasks and the runtime started %d processes with %d resumes, want two worker tasks and three resumes after the original starts",
 			len(after.Tasks), starts(), len(resumed))
 	}
-	if c := claimRow(architect); c.Pending == nil || c.Pending.ID != architectTask ||
-		c.Generation <= savedArchitect.Generation || c.Budgets != savedArchitect.Budgets ||
-		!slices.ContainsFunc(resumed, func(call fake.Call) bool {
-			return call.Spec.Claim == architect && call.Spec.ResumeSessionID == savedArchitect.Session &&
-				call.Spec.ResumeSessionFile == savedArchitect.SessionFile && call.Spec.AgentProgram == ""
-		}) {
+	if c := claimRow(architect); c.Generation <= savedArchitect.Generation || c.Budgets != savedArchitect.Budgets || !slices.ContainsFunc(resumed, func(call fake.Call) bool {
+		return call.Spec.Claim == architect && call.Spec.ResumeSessionID == savedArchitect.Session &&
+			call.Spec.ResumeSessionFile == savedArchitect.SessionFile && call.Spec.AgentProgram == ""
+	}) {
 		t.Fatalf("architect recovery left %+v with resumes %+v, want its original task, session, budget, and protocol", c, resumed)
 	}
 	for _, slot := range after.Tasks {

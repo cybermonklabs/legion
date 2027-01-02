@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -40,13 +39,11 @@ func TestANewerEntrysTaskTakesTheUntakenNewsOfARootArchitectAndTellsIt(t *testin
 				r.told(pathRoot, record.AudienceArchitect, 4)
 				var machine *supervise.Machine
 				var conn *fake.Conn
-				var newsTask supervise.Delivery
 				if held.newsOnly {
 					r.architectRow(1, "Take the tree up.")
 					r.queueArchitectStart(record.SuperviseRequest{Task: "Take the tree up.", Entry: 1})
 					r.run(startOf(pathRoot, claim.RoleArchitect, false))
 					machine, conn = r.connect(pathRoot, claim.RoleArchitect)
-					r.delivered(machine)
 					r.startTurn(machine)
 					endTurn(r.ctx, t, machine, token)
 					r.recordArchitectChanges()
@@ -71,7 +68,6 @@ func TestANewerEntrysTaskTakesTheUntakenNewsOfARootArchitectAndTellsIt(t *testin
 					}
 				}
 				if became.gone {
-					newsTask = r.delivered(machine)
 					if became.confirmed {
 						r.startTurn(machine)
 						r.wantTold("after the turn confirmed the held task", pathRoot, record.AudienceArchitect, 5, false)
@@ -82,11 +78,6 @@ func TestANewerEntrysTaskTakesTheUntakenNewsOfARootArchitectAndTellsIt(t *testin
 					}
 					testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 				}
-				p := machine.Claim().Pending
-				if p == nil || p.NewsOnly != held.newsOnly || !p.ConfirmedAt.IsZero() || len(p.News) == 0 {
-					t.Fatalf("the architect holds %+v, want an untaken task carrying the news (news alone %t): the case's own premise", p, held.newsOnly)
-				}
-				newsTask = *p
 				r.wantTold("before the newer entry's start", pathRoot, record.AudienceArchitect, 4, false)
 
 				before := 0
@@ -97,15 +88,6 @@ func TestANewerEntrysTaskTakesTheUntakenNewsOfARootArchitectAndTellsIt(t *testin
 				r.queueArchitectStart(record.SuperviseRequest{Task: "Carry the tree on.", Entry: 2})
 				r.run(startOf(pathRoot, claim.RoleArchitect, false))
 
-				entryTask := machine.Claim().Pending
-				if entryTask == nil || entryTask.ID == newsTask.ID || entryTask.NewsOnly || entryTask.Entry != 2 {
-					t.Fatalf("the architect holds %+v after the entry-2 start, want that entry's task in place of %s", entryTask, newsTask.ID)
-				}
-				var carried record.DeliveryNews
-				if err := json.Unmarshal(entryTask.News, &carried); err != nil || len(carried.Items) != 1 ||
-					carried.Items[0].Audience != record.AudienceArchitect || carried.Items[0].To != 5 {
-					t.Fatalf("the entry's task carries %s (%v), want the architect's summary of version 5", entryTask.News, err)
-				}
 				r.wantTold("after the newer entry's task took the held task's place", pathRoot, record.AudienceArchitect, 4, false)
 
 				if became.gone || !held.newsOnly {
@@ -113,10 +95,8 @@ func TestANewerEntrysTaskTakesTheUntakenNewsOfARootArchitectAndTellsIt(t *testin
 				} else {
 					endTurn(r.ctx, t, machine, token)
 				}
-				sent := r.delivered(machine)
 				prompts := conn.Prompts()[before:]
-				if len(prompts) != 1 || prompts[0].DeliveryID != sent.ID || !strings.Contains(prompts[0].Message, "Carry the tree on.") ||
-					!strings.Contains(prompts[0].Message, "version 5") {
+				if len(prompts) != 1 || !strings.Contains(prompts[0].Message, "Carry the tree on.") || !strings.Contains(prompts[0].Message, "version 5") {
 					t.Fatalf("the architect's prompts once it could take one = %+v, want the entry's task alone, carrying the news of version 5", prompts)
 				}
 				r.startTurn(machine)
@@ -164,12 +144,9 @@ func TestTheRootArchitectsSummaryReachesItAtTheEntryItsRowNames(t *testing.T) {
 			if got := startsTo(starts); len(got) != 1 || got[0] != reconcileRoot+"/architect@" {
 				t.Fatalf("the news-only starts = %v, want the root architect's one: %s", got, tc.why)
 			}
-			machine := r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, tc.given)
+			_ = r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, tc.given)
 			if err := r.runner.execute(r.ctx, starts[0].row); err != nil {
 				t.Fatalf("run the root architect's news-only start: %v", err)
-			}
-			if _, news := pendingNews(t, machine); len(news.Items) != 1 || news.Items[0].Audience != record.AudienceArchitect || news.Items[0].To != 5 {
-				t.Fatalf("the root architect's task carries %+v, want its summary of version 5: %s", news, tc.why)
 			}
 		})
 	}

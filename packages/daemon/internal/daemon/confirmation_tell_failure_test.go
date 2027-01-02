@@ -99,11 +99,9 @@ func toldInATurnWhoseConfirmationIsRefused(t *testing.T) refusedConfirmationTurn
 		}
 	}
 	machine, _ := r.sup.Machine(r.token)
-	sent := machine.Claim().Pending.ID
 	for _, ev := range []supervise.Event{
 		supervise.StreamTurnStart{Claim: r.token},
 		supervise.StreamTurnEnd{Claim: r.token},
-		supervise.StreamPromptResult{Claim: r.token, DeliveryID: sent, AgentInvoked: true},
 	} {
 		_ = machine.Handle(r.ctx, ev)
 		testwait.Returns(t, "the architect's machine's decisions in flight to end", machine.Wait)
@@ -116,7 +114,7 @@ func toldInATurnWhoseConfirmationIsRefused(t *testing.T) refusedConfirmationTurn
 			t.Fatalf("let the store take writes again: %v", err)
 		}
 	}
-	return refusedConfirmationTurn{rig: r, clock: clock, machine: machine, ref: ref, sent: sent}
+	return refusedConfirmationTurn{rig: r, clock: clock, machine: machine, ref: ref}
 }
 
 func (turn refusedConfirmationTurn) repairAfterTheWindow(t *testing.T) {

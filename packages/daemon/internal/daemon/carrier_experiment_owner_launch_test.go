@@ -39,7 +39,7 @@ func TestCarrierOwnerAloneReceivesImplementation(t *testing.T) {
 	rig.ready(issue.Key)
 	owner := architect.launch
 	rig.d.tells(owner.Claim, supervise.StreamTurnStart{Claim: owner.Claim, Generation: owner.Generation},
-		supervise.StreamTurnEnd{Claim: owner.Claim, Generation: owner.Generation})
+		supervise.StreamTurnEnd{Claim: owner.Claim})
 	stored := rig.d.stored(owner.Claim)
 	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the architect's first turn to settle before it takes implementation", func() bool {
 		return claimHeldIn(rig.d.claim(owner.Claim), supervise.StateIdle, stored)

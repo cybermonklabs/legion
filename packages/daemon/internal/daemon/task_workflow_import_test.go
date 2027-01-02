@@ -455,9 +455,7 @@ func TestTaskWorkflowImportKeepsOnlyTheExactLiveEarlierLaunch(t *testing.T) {
 			}
 			launches := imported.Attempts[0].Launches
 			process := processes[0]
-			if len(launches) != 1 || launches[0].Placement == nil || launches[0].Placement.PlaceKey != branch ||
-				launches[0].Placement.Revision != revision || process.BindingID != binding || process.Session != session ||
-				process.Attempt != runID || process.Launch != 3 || process.DeliveryID != "queued-work" {
+			if len(launches) != 1 || launches[0].Placement == nil || launches[0].Placement.PlaceKey != branch || launches[0].Placement.Revision != revision || process.BindingID != binding || process.Session != session || process.Attempt != runID || process.Launch != 3 {
 				t.Fatalf("the retained launch lost its workspace, checkout or delivery: launches %+v, process %+v", launches, process)
 			}
 		})
@@ -503,7 +501,7 @@ func TestTaskWorkflowImportDistinguishesServedAndQueuedEarlierRuns(t *testing.T)
 		t.Fatalf("the queued attempt must have no report authority: %+v", waiting)
 	}
 	processes := source.processes(issue, input)
-	if len(processes) != 1 || processes[0].Attempt != live || processes[0].DeliveryID != "" {
+	if len(processes) != 1 || processes[0].Attempt != live {
 		t.Fatalf("the older process acquired the queued delivery: %+v", processes)
 	}
 

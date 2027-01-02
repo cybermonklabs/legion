@@ -417,13 +417,6 @@ func checkPhaseEntryUpgrade(t *testing.T, wayBack bool) {
 		if !found {
 			t.Fatalf("the admission pass lost the claim for %s", shape.key)
 		}
-		if shape.delivery == "" && c.Pending != nil {
-			t.Fatalf("the admission pass queued a legacy delivery for %s: %+v", shape.key, c.Pending)
-		}
-		if shape.delivery != "" && (c.Pending == nil || c.Pending.ID != "outbox:"+shape.key ||
-			c.Pending.Entry != 1 || c.Pending.Task != deliveryTask) {
-			t.Fatalf("the admission pass left delivery %+v for %s, want its original task at entry 1", c.Pending, shape.key)
-		}
 	}
 }
 

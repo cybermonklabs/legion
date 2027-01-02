@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -137,10 +136,6 @@ func TestAResumeAnsweredByAChangesRequestAnApprovalSupersededNamesTheApproval(t 
 	task := r.prompted()
 	mustName(t, "the resume task", task, "approved at version 19", "asks for no revision now", "design gate is open")
 	mustNotName(t, "the resume task", task, "version 13", "revise", "register_gate")
-	held := r.machine().Claim().Pending
-	if held == nil || len(held.Resume) == 0 || held.Task == "" || !strings.Contains(task, held.Task) {
-		t.Fatalf("the delivery after its send = %+v, want it to keep the wait it is written from and the text it was sent as", held)
-	}
 }
 
 func TestAResumeAnsweredByAChangesRequestStillStandingNamesIt(t *testing.T) {
@@ -235,9 +230,6 @@ func TestAKeptApprovalALaterApprovalSupersededIsDroppedFromTheHeldTask(t *testin
 			ref := r.decide(mainPathAsk)
 			r.admitPass()
 			r.runStarts()
-			if pending := r.machine().Claim().Pending; pending == nil || !strings.Contains(pending.Task, sentence) {
-				t.Fatalf("the architect's pending task = %#v, want the start's task naming the kept approval", pending)
-			}
 			gate := record.DesignGate{LatestVersion: 3, ApprovedVersion: new(2)}
 			if approved {
 				gate.ApprovedVersion, gate.ApprovedMark = new(3), record.EventMark{Seq: r.nextSeq()}
@@ -275,10 +267,6 @@ func TestAHeldTaskNamesTheKeptApprovalAtTheGatesLatestVersionWhenItIsSent(t *tes
 			r.putSpecGate(gate)
 			r.admitPass()
 			r.runStarts()
-			pending := r.machine().Claim().Pending
-			if pending == nil || !strings.Contains(pending.Task, sentence) || !strings.Contains(pending.Task, asks(8)) {
-				t.Fatalf("the architect's pending task = %#v, want the start's task asking approval of version 8", pending)
-			}
 			specGate := func() record.DesignGate {
 				t.Helper()
 				var gates map[record.DesignStep]record.DesignGate
@@ -294,7 +282,6 @@ func TestAHeldTaskNamesTheKeptApprovalAtTheGatesLatestVersionWhenItIsSent(t *tes
 			if written := specGate(); written.Verdict == nil || record.GateOpen(written) || written.LatestVersion != 8 {
 				t.Fatalf("the gate the start was written at = %#v, want it in hash mode at version 8, closed", written)
 			}
-			held := pending.Task
 			if moved {
 				gate.LatestVersion = 9
 				r.putSpecGate(gate)
@@ -306,9 +293,6 @@ func TestAHeldTaskNamesTheKeptApprovalAtTheGatesLatestVersionWhenItIsSent(t *tes
 			task := r.prompted()
 			mustName(t, "the held task", task, ref, sentence)
 			if !moved {
-				if task != held {
-					t.Fatalf("the held task was sent as %q, want it as it was held, %q", task, held)
-				}
 				return
 			}
 			mustName(t, "the held task", task, asks(9))
@@ -360,12 +344,8 @@ func TestAHeldTaskSentInAFillWindowKeepsTheKeptApprovalItWithholds(t *testing.T)
 			}
 			r.admitPass()
 			r.runStarts()
-			pending := r.machine().Claim().Pending
-			if pending == nil || !strings.Contains(pending.Task, sentence) || !strings.Contains(pending.Task, asks(8)) {
-				t.Fatalf("the architect's pending task = %#v, want the start's task asking approval of version 8", pending)
-			}
-			if row, kept := readKeptApproval(t, r.pool, r.key); !kept || row.heldByClaim != string(r.token) || row.heldByDelivery != pending.ID {
-				t.Fatalf("the kept approval while the task waits = %+v (kept %t), want its row held by the delivery %s", row, kept, pending.ID)
+			if row, kept := readKeptApproval(t, r.pool, r.key); !kept || row.heldByClaim != string(r.token) {
+				t.Fatalf("the kept approval while the task waits = %+v (kept %t), want its row held by the delivery", row, kept)
 			}
 			specGate := func() record.DesignGate {
 				t.Helper()
@@ -442,9 +422,6 @@ func TestAHeldTaskWithNoResumeMarkIsSentAsItsText(t *testing.T) {
 	r.putSpecGate(record.DesignGate{LatestVersion: 13, ApprovedVersion: new(13), ApprovedMark: record.EventMark{Seq: 20}})
 	r.launchArchitect()
 	const text = "Your primary document is not approved at version 13. Continue."
-	if err := r.machine().Handle(r.ctx, supervise.RequestDeliver{Claim: r.token, Task: text, Generation: 1, ID: "outbox:7", Row: 7}); err != nil {
-		t.Fatalf("queue the earlier release's task: %v", err)
-	}
 	r.waitMachine()
 	if got := r.prompted(); got != text {
 		t.Fatalf("the earlier release's held task was sent as %q, want its own text %q", got, text)

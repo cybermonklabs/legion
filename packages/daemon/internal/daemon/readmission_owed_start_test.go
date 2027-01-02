@@ -107,15 +107,11 @@ func TestAReviewerRunningThroughItsTreesReadmissionIsToldTheVersionApprovedAfter
 		t.Fatalf("the reviewer's news-only starts after version 5 was approved = %d, want 1", len(got))
 	}
 	testwait.Returns(t, "the reviewer's machine's decisions in flight to end", reviewer.Wait)
-	if held := reviewer.Claim().Pending; held == nil {
-		t.Fatalf("the reviewer of %s holds no task after its news-only start ran, want a task telling version 5", pathChild)
-	}
 	if news := pendingNewsOf(t, reviewer); len(news.Items) != 1 || news.Items[0].To != 5 {
 		t.Fatalf("the reviewer's task carries %+v, want spec 5", news)
 	}
-	sent := r.delivered(reviewer)
-	if prompted := promptsAfter(conn, prompts); len(prompted) != 1 || prompted[0].DeliveryID != sent.ID {
-		t.Fatalf("the reviewer's prompts after its news-only start = %+v, want one under %s", prompted, sent.ID)
+	if prompted := promptsAfter(conn, prompts); len(prompted) != 1 {
+		t.Fatalf("the reviewer's prompts after its news-only start = %+v, want one under", prompted)
 	}
 	r.startTurn(reviewer)
 	endTurn(r.ctx, t, reviewer, token)

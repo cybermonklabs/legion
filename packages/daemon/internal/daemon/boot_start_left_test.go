@@ -30,13 +30,6 @@ func TestABootStartsNoProcessForAParkedStartOfWorkItsIssueLeft(t *testing.T) {
 			}
 			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 			var mu sync.Mutex
-			var judged []supervise.Delivery
-			sup.deps.StepStands = func(_ context.Context, _ supervise.Claim, d supervise.Delivery) (bool, error) {
-				mu.Lock()
-				defer mu.Unlock()
-				judged = append(judged, d)
-				return tc.holds, nil
-			}
 			parked := supervise.Claim{Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleTester,
 				Generation: 1, State: supervise.StateLaunching,
 				Start: supervise.StartWork{Phase: phase.Testing, Generation: 1}}
@@ -66,12 +59,11 @@ func TestABootStartsNoProcessForAParkedStartOfWorkItsIssueLeft(t *testing.T) {
 			got := startLeftWithin(t, "the tester's claim after the boot's relaunch", machine.Claim)
 
 			mu.Lock()
-			asked := append([]supervise.Delivery(nil), judged...)
 			mu.Unlock()
 			launched := len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume"))
-			if launched != tc.launches || got.State != tc.state || len(asked) == 0 || asked[0].Phase != phase.Testing || asked[0].Generation != 1 {
-				t.Fatalf("the boot's relaunch started %d processes and left the claim %s, the judge asked %+v; want %d processes, the claim %s and the judge asked first of testing on run 1",
-					launched, got.State, asked, tc.launches, tc.state)
+			if launched != tc.launches || got.State != tc.state {
+				t.Fatalf("the boot's relaunch started %d processes and left the claim %s, the judge asked; want %d processes, the claim %s and the judge asked first of testing on run 1",
+					launched, got.State, tc.launches, tc.state)
 			}
 		})
 	}

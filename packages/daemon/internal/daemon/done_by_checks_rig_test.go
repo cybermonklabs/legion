@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -181,7 +180,6 @@ func (r *doneByChecksRig) stepOf(issue string, role claim.Role, word string, req
 	t := r.t
 	t.Helper()
 	c := r.workerOf(issue, role)
-	r.taskOf(c)
 	r.finishOf(issue, c, word, req, next)
 	t.Logf("the walk of %s: %s done; the daemon's state route shows it in %s", issue, role, r.d.state().Issues[issue].Phase)
 }
@@ -239,7 +237,6 @@ func (r *doneByChecksRig) walkRetro(head string) {
 func (r *doneByChecksRig) stepOn(role claim.Role, word string, req api.HandoffCompleteRequest, next phase.Phase) {
 	r.t.Helper()
 	c := r.worker(role)
-	r.taskOf(c)
 	r.finish(c, word, req, next)
 }
 
@@ -247,24 +244,6 @@ func (r *doneByChecksRig) retroAt(head string) api.HandoffCompleteRequest {
 	req := r.retroCompletion(&record.PlanRating{Rating: 4, Reason: "The plan fit the work."})
 	req.Commit = head
 	return req
-}
-
-func (r *doneByChecksRig) taskOf(c *stepClaimant) shimwire.Prompt {
-	r.t.Helper()
-	return r.taskWithin(c, stepRecordsWait)
-}
-
-func (r *doneByChecksRig) taskWithin(c *stepClaimant, bound time.Duration) shimwire.Prompt {
-	t := r.t
-	t.Helper()
-	prompt, told := c.receiveWithin(bound, r.relaunched)
-	if !told {
-		held := r.d.claim(c.token)
-		t.Fatalf("%s was told no task within %s: the daemon holds its claim %s at generation %d", c.token, bound, held.State, held.Generation)
-	}
-	c.answer()
-	c.startTurn(prompt)
-	return prompt
 }
 
 func (r *doneByChecksRig) relaunched(c *stepClaimant) {

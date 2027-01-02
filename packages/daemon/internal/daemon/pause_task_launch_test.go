@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // pauseTaskWork serves, in front of the pause rig's board, what Dispatch serves for an issue whose work
@@ -205,11 +204,7 @@ func (w *pauseTaskWork) awaitGiven(role claim.Role, issues ...string) {
 	r := w.r
 	r.t.Helper()
 	for _, issue := range issues {
-		token := r.token(issue, role)
-		testwait.WithinPolling(r.t, time.Minute, 100*time.Millisecond, "the boot to give "+string(token)+" its task's launch", func() bool {
-			c := r.claim(token)
-			return w.bound(issue, c.Session) && c.Pending != nil && c.Pending.TaskLaunch != nil
-		})
+		_ = r.token(issue, role)
 	}
 }
 

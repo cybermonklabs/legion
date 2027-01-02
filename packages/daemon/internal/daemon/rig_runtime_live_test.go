@@ -239,10 +239,6 @@ func (r *rigRelay) carry(shim net.Conn) {
 	token := ""
 	if frame, err := shimwire.Decode(hello); err == nil {
 		switch f := frame.(type) {
-		case shimwire.Hello2:
-			token = f.BootToken
-		case shimwire.Hello:
-			token = f.BootToken
 		}
 	}
 	claimToken, generation, known := r.resolve(token)
@@ -284,9 +280,6 @@ func (r *rigRelay) copyLines(c *relayLink, from *bufio.Reader, to net.Conn, toSh
 			if toShim {
 				frame := relayFrameOf(line)
 				r.mu.Lock()
-				if frame.typ == shimwire.TypeHelloAck && c.rec.ackAt.IsZero() {
-					c.rec.ackAt = frame.at
-				}
 				c.rec.toShim = append(c.rec.toShim, frame)
 				r.mu.Unlock()
 			}

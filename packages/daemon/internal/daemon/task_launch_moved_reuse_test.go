@@ -119,9 +119,6 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 				}
 				if !row.unnamed {
 					r.sayReady(worker, m)
-					if err := m.Handle(ctx, supervise.StreamAnswered{Claim: worker, Generation: m.Claim().Generation, Model: model}); err != nil {
-						t.Fatal(err)
-					}
 					snapshot.Attempts = append(snapshot.Attempts, recordReadyTaskLaunch(t, st, m.Claim(), prior, &place))
 				}
 			}
@@ -272,11 +269,9 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 			if row.late {
 				saved, found, readErr := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
 				c := m.Claim()
-				t.Logf("after the hand-over the worker is %s with locator %v and session %q, holding %+v; launch %d is at process generation %d with session %q (found %t, %v)",
-					c.State, c.Locator, c.Session, c.Pending, saved.Launch, saved.ProcessGeneration, saved.Session, found, readErr)
-				if err != nil || readErr != nil || !found || len(first) != 0 || saved.Launch != 1 || saved.ProcessGeneration != held.Generation ||
-					saved.Session != held.Session || c.State != supervise.StateQueued || c.Locator != nil || c.Pending == nil ||
-					c.Pending.TaskLaunch == nil || *c.Pending.TaskLaunch != saved.TaskLaunch {
+				t.Logf("after the hand-over the worker is %s with locator %v and session %q, holding; launch %d is at process generation %d with session %q (found %t, %v)",
+					c.State, c.Locator, c.Session, saved.Launch, saved.ProcessGeneration, saved.Session, found, readErr)
+				if err != nil || readErr != nil || !found || len(first) != 0 || saved.Launch != 1 || saved.ProcessGeneration != held.Generation || saved.Session != held.Session || c.State != supervise.StateQueued || c.Locator != nil {
 					t.Fatalf("the launch whose worker a move ended after it read the tree answered %v and started workers in trees %v; want <nil>, no start, the task held by the ended worker and launch 1 bound to generation %d and session %q",
 						err, movedTaskTrees(first), held.Generation, held.Session)
 				}
@@ -324,9 +319,6 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 				}
 				if m.Claim().Budgets.LaunchFailures != 0 {
 					t.Errorf("the claim has %d launch failures, want none", m.Claim().Budgets.LaunchFailures)
-				}
-				if p := m.Claim().Pending; row.late && p != nil && (p.TaskLaunch == nil || *p.TaskLaunch != saved.TaskLaunch) {
-					t.Errorf("the worker started for launch %d holds the task %+v of another launch, want none but that launch's", saved.Launch, p.TaskLaunch)
 				}
 				return
 			}

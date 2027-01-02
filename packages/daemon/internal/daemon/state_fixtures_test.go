@@ -167,7 +167,7 @@ func armedStateFixtureMachines(t *testing.T, cfg config.Config, clock *heldClock
 	t.Helper()
 	deps := supervise.Deps{
 		Clock: clock, Runtime: fake.NewRuntime(),
-		Limits: supervise.Limits{LaunchFailures: cfg.LaunchFailureLimit, PromptFailures: cfg.PromptFailureLimit, PromptRetires: cfg.PromptRetireLimit},
+		Limits: supervise.Limits{LaunchFailures: cfg.LaunchFailureLimit},
 		Timeouts: supervise.Timeouts{Boot: cfg.WorkerBootTimeout, RegistrationIntervals: cfg.WorkerBootRegistrationDeadlineIntervals,
 			RPC: cfg.WorkerRPCTimeout, Probe: cfg.ProbeInterval, Stop: cfg.WorkerStopTimeout, LaunchBackoff: time.Millisecond},
 	}
@@ -368,15 +368,6 @@ func (s *seeding) claimMovedTo(c supervise.Claim) supervise.Claim {
 
 func (s *seeding) writeAdmitted(c supervise.Claim) supervise.Claim {
 	s.t.Helper()
-	if pending := c.Pending; pending != nil {
-		c.Pending = nil
-		_, err := s.st.PutClaimAndDelivery(s.ctx, c, *pending)
-		s.must("the claim "+string(c.Token)+" and its task", err)
-		c.Pending = pending
-	} else {
-		_, err := s.st.PutClaim(s.ctx, c)
-		s.must("the claim "+string(c.Token), err)
-	}
 	if !c.Step.At.IsZero() {
 		known, err := s.st.PutClaimStep(s.ctx, c.Token, c.Step)
 		s.must("the step of claim "+string(c.Token), err)

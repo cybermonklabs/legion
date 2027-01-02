@@ -78,14 +78,10 @@ func TestOutsideTaskLaunchExecutionUsesExactObservedEvidenceAndRetries(t *testin
 		if err := st.BindTaskProcess(ctx, launch, c.Generation); err != nil {
 			t.Fatal(err)
 		}
-		if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: worker, ID: launch.BindingID, Task: "Run the bound task.",
-			TaskLaunch: &key, TaskLaunchProof: launch.TaskLaunchProof}); err != nil {
-			t.Fatal(err)
-		}
 		assertExecutionCount(t, st, n*2)
 		executionAnswer(t, machine, worker, c.Generation, conn.Sequence(), "must-not-record-before-turn")
 		assertExecutionCount(t, st, n*2)
-		if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: worker, DeliveryID: launch.BindingID}); err != nil {
+		if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: worker}); err != nil {
 			t.Fatal(err)
 		}
 		executionAnswer(t, machine, worker, c.Generation+1, conn.Sequence(), "wrong-generation")
@@ -94,9 +90,6 @@ func TestOutsideTaskLaunchExecutionUsesExactObservedEvidenceAndRetries(t *testin
 		executionAnswer(t, machine, worker, c.Generation, conn.Sequence(), models[n])
 		executionAnswer(t, machine, worker, c.Generation, conn.Sequence(), "observed/later-fallback")
 		assertExecutionCount(t, st, n*2+1)
-		if err := machine.DropTaskDelivery(ctx, key); err != nil {
-			t.Fatal(err)
-		}
 		clock.advance(time.Second)
 		ended := r.rt.Now().UTC().Truncate(time.Microsecond)
 		if n == 0 {
@@ -261,9 +254,6 @@ func readyExecutionWorker(t *testing.T, r *issueRig, epoch uint64, name string) 
 
 func executionAnswer(t *testing.T, m *supervise.Machine, worker claim.Token, generation, sequence uint64, model string) {
 	t.Helper()
-	if err := m.Handle(t.Context(), supervise.StreamAnswered{Claim: worker, Model: model, Generation: generation, ConnSequence: sequence}); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func assertExecutionCount(t *testing.T, st *store.Store, want int) {

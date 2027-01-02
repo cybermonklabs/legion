@@ -967,18 +967,13 @@ func (r *busRig) registerArchitect(key string) busArchitect {
 	if err := json.Unmarshal(body, &registered); err != nil {
 		t.Fatalf("decode the registration of %s: %v", token, err)
 	}
-	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: token, SessionID: session, Secret: registered.Secret, Generation: launch.Generation,
-	}, false); status != http.StatusNoContent {
-		t.Fatalf("ready %s = %d %s, want 204", token, status, body)
-	}
 	return busArchitect{root: key, session: session, secret: registered.Secret}
 }
 
 func (p *parentWaitsTree) closeRoot(architect busArchitect, reason string) {
 	p.t.Helper()
 	status, answer := p.d.request(http.MethodPost, "/legion/v1/grants",
-		api.GrantRequest{SessionID: architect.session, Secret: architect.secret, Tree: architect.root, Issue: architect.root}, false)
+		api.GrantRequest{SessionID: architect.session, Secret: architect.secret}, false)
 	if status != http.StatusOK {
 		p.t.Fatalf("the architect's grant on %s = %d %s, want 200", architect.root, status, answer)
 	}

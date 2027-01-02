@@ -795,15 +795,8 @@ func (m *projectMove) handDeletion(t *testing.T) {
 	holding.StayInTurn = true
 	r.agents.setPlan(m.silent.key, role, holding)
 	promptCount := len(r.agents.prompts(m.silent.key, role))
-	attempt, text := m.giveTaskWork(t, m.silent)
+	attempt, _ := m.giveTaskWork(t, m.silent)
 	m.publishTaskChange(m.silent)
-	moveEventually(t, "the silent role in a turn on the newly given task", func() bool {
-		c := r.api.claim(token)
-		return c.InTurn && c.Pending != nil && c.Pending.ConfirmedAt != nil &&
-			slices.ContainsFunc(r.agents.prompts(m.silent.key, role)[promptCount:], func(prompt idleRigMessage) bool {
-				return prompt.Delivery == c.Pending.ID && strings.Contains(prompt.Text, text)
-			})
-	})
 	before := m.claimsNow()
 	r.stopDaemon()
 	var held bool
@@ -938,10 +931,6 @@ func TestAConfirmedTaskRecoversWhenItsSessionWasNotRecorded(t *testing.T) {
 				return len(r.agents.prompts(worker.key, role)) > 0
 			})
 			r.reportTask(worker)
-			moveEventually(t, "the worker's reported task to release its delivery", func() bool {
-				c := r.api.claim(token)
-				return idleRigRunningWord(c.State) && c.Pending == nil && !c.InTurn
-			})
 			before := r.api.claim(token)
 			move := &projectMove{rig: r}
 			attempt, text := move.giveTaskWork(t, worker)

@@ -518,7 +518,7 @@ func (r *heldMergeCloseLive) foldLeavesTheChecksAndParent() {
 			found, stopped.State, stopped.Locator, len(stopped.CapabilityHash) != 0, err)
 	}
 	status, body = r.d.request(http.MethodPost, "/legion/v1/grants", api.GrantRequest{
-		SessionID: architect.session, Secret: architect.secret, Tree: r.key, Issue: r.key,
+		SessionID: architect.session, Secret: architect.secret,
 	}, false)
 	var refusal api.Failure
 	if err := json.Unmarshal(body, &refusal); status != http.StatusForbidden || err != nil || refusal.Code != "INVALID_SESSION_SECRET" {

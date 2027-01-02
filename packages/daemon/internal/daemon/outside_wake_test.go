@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -31,9 +30,6 @@ func (r *priorityWakeRig) bootOwing(owed ...owedWork) []supervise.Claim {
 	r.t.Helper()
 	r.sup.stop()
 	for i, w := range owed {
-		if err := r.st.PutDelivery(r.t.Context(), w.token, supervise.Delivery{ID: fmt.Sprintf("owed-%d", i), Task: "Owed work", QueuedAt: w.at}); err != nil {
-			r.t.Fatal(err)
-		}
 	}
 	r.st = outboxTreeStore(r.t, r.pool)
 	claims, err := snapshotClaims(r.t.Context(), r.st, "legion")

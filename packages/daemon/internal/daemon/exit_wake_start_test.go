@@ -60,9 +60,9 @@ func TestAStartForARootArchitectWhoseOwnExitEndedItsSessionStartsIt(t *testing.T
 				(launches[0].Spec.ResumeSessionFile != "/tmp/root.jsonl" && launches[0].Spec.ResumeSession != "ses-root") {
 				t.Fatalf("the start launched %+v, want one resume of the session the exit kept, ses-root (/tmp/root.jsonl)", launches)
 			}
-			if held := machine.Claim(); held.Session != "ses-root" || held.Pending == nil || held.Pending.Task != start.Task {
-				t.Fatalf("the started architect records session %q and task %+v; want its kept session ses-root and the start's task %q",
-					held.Session, held.Pending, start.Task)
+			if held := machine.Claim(); held.Session != "ses-root" {
+				t.Fatalf("the started architect records session %q and task; want its kept session ses-root and the start's task %q",
+					held.Session, start.Task)
 			}
 		})
 	}

@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -17,15 +16,7 @@ func TestAnOutOfMemoryEndTellsTheRoleWhoseTurnItCutAcrossARestart(t *testing.T) 
 	worked, idle := claim.RoleImplementer, claim.RoleTester
 	rig := newPodUpdateRig(t, readyWorker(worked), readyWorker(idle))
 
-	rig.handle(worked, supervise.RequestDeliver{Claim: rig.tokens[worked], Task: task, ID: "outbox:1229",
-		Phase: phase.Implementing, Generation: 1})
 	rig.handle(worked, supervise.StreamTurnStart{Claim: rig.tokens[worked]})
-	if c := rig.claimOf(worked); c.Pending == nil || c.Pending.ConfirmedAt.IsZero() {
-		t.Fatalf("the %s holds %+v in state %s, want a confirmed delivery it is working", worked, c.Pending, c.State)
-	}
-	if c := rig.claimOf(idle); c.Pending != nil {
-		t.Fatalf("the %s holds %+v, want no pending delivery at all", idle, c.Pending)
-	}
 
 	for _, role := range []claim.Role{worked, idle} {
 		token := rig.tokens[role]
@@ -40,9 +31,6 @@ func TestAnOutOfMemoryEndTellsTheRoleWhoseTurnItCutAcrossARestart(t *testing.T) 
 
 	next := rig.restart()
 
-	if p := next.claimOf(worked).Pending; p == nil || !p.Interrupted || !p.OutOfMemory {
-		t.Fatalf("the daemon that restarted read back %+v, want the task waiting, interrupted by an out-of-memory end", p)
-	}
 	for _, role := range []claim.Role{worked, idle} {
 		next.registerInto(role, podUpdateReplacementPod)
 		next.settle(role)

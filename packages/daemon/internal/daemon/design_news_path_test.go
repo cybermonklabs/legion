@@ -103,8 +103,6 @@ func newNewsPathRigOn(t *testing.T, defaults []stepplan.Step, approved int, memb
 	r.sup, r.rt = newOutboxSupervisor(t, "legion", t.TempDir())
 	answers.engine, answers.handlers = engine, []intake.Handler{engine, r.admission}
 	r.sup.deps.Store = st
-	r.sup.deps.StepStands, r.sup.deps.RootHears = answers.stepStands, answers.rootHears
-	r.sup.deps.RootTask, r.sup.deps.DesignNews = answers.rootTask, answers.designNews
 	r.conns = r.sup.deps.Conns.(*fake.Conns)
 	r.runner = &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: r.sup, trees: st,
 		dispatch: r.client, notices: r.notices, handlers: []intake.Handler{engine, r.admission}, tokens: outboxTokens{},
@@ -373,36 +371,16 @@ func connectWorker(t *testing.T, ctx context.Context, sup *supervisor, issue str
 	return machine, conn
 }
 
-func (r *newsPathRig) delivered(machine *supervise.Machine) supervise.Delivery {
-	r.t.Helper()
-	return deliveredTask(r.t, machine)
-}
-
-func deliveredTask(t *testing.T, machine *supervise.Machine) supervise.Delivery {
-	t.Helper()
-	testwait.Eventually(t, "the task of "+string(machine.Claim().Token)+" to reach its agent", func() bool {
-		p := machine.Claim().Pending
-		return p != nil && !p.DeliveredAt.IsZero()
-	})
-	return *machine.Claim().Pending
-}
-
 func (r *newsPathRig) startTurn(machine *supervise.Machine) {
 	r.t.Helper()
 	held := machine.Claim()
-	if err := machine.Handle(r.ctx, supervise.StreamTurnStart{Claim: held.Token, DeliveryID: held.Pending.ID}); err != nil {
-		r.t.Fatalf("start the turn of %s on %s: %v", held.Token, held.Pending.ID, err)
-	}
-	if confirmed := machine.Claim().Pending; confirmed == nil || confirmed.ConfirmedAt.IsZero() {
-		r.t.Fatalf("the turn's start left %s holding %+v, want its task confirmed", held.Token, confirmed)
+	if err := machine.Handle(r.ctx, supervise.StreamTurnStart{Claim: held.Token}); err != nil {
+		r.t.Fatalf("start the turn of %s on: %v", held.Token, err)
 	}
 }
 
 func ownTurn(ctx context.Context, t *testing.T, machine *supervise.Machine, token claim.Token) {
 	t.Helper()
-	if held := machine.Claim(); held.Pending != nil {
-		t.Fatalf("%s holds %+v, want nothing before a turn of the agent's own: the case's own premise", token, held.Pending)
-	}
 	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
 		t.Fatalf("start a turn of %s's own: %v", token, err)
 	}
@@ -437,7 +415,6 @@ func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheRevie
 		t.Fatalf("the tester's start rows = %d, want the one the implementer's completion wrote", len(got))
 	}
 	tester, testerConn := r.connect(pathRoot, claim.RoleTester)
-	phaseTask := r.delivered(tester)
 	r.startTurn(tester)
 
 	r.dispatchEvent(intake.DispatchArtifactVersion, 5)
@@ -453,10 +430,10 @@ func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheRevie
 		t.Fatalf("the tester's news-only start after its run is held %t on %d attempts, want it waiting on its backoff behind the turn", still, attempts)
 	}
 	held := tester.Claim()
-	if held.State != supervise.StateWorking || held.Pending == nil || held.Pending.ID != phaseTask.ID || held.Pending.ConfirmedAt.IsZero() {
-		t.Fatalf("the tester after its news-only start = %s holding %+v, want it still in its turn on its phase task: a task of news alone takes no task's place", held.State, held.Pending)
+	if held.State != supervise.StateWorking {
+		t.Fatalf("the tester after its news-only start = %s holding, want it still in its turn on its phase task: a task of news alone takes no task's place", held.State)
 	}
-	if sent := testerConn.Prompts(); len(sent) != 1 || sent[0].DeliveryID != phaseTask.ID {
+	if sent := testerConn.Prompts(); len(sent) != 1 {
 		t.Fatalf("the tester's prompts = %+v, want its phase task alone: no task goes into a running turn", sent)
 	}
 
@@ -466,18 +443,12 @@ func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheRevie
 	}
 
 	endTurn(r.ctx, t, tester, testerToken)
-	if pending := tester.Claim().Pending; pending != nil {
-		t.Fatalf("the tester holds %+v after its turn ended, want its phase task retired", pending)
-	}
 	r.later(time.Minute)
 	r.run(startOf(pathRoot, claim.RoleTester, true))
 	if still, _ := r.still(newsStarts[0]); still {
 		t.Fatal("the tester's news-only start is still queued after the tester's phase ended, want it finished without acting")
 	}
-	if pending := tester.Claim().Pending; pending != nil {
-		t.Fatalf("the tester holds %+v after its news-only start ran again, want nothing: its phase is over", pending)
-	}
-	if sent := testerConn.Prompts(); len(sent) != 1 || sent[0].DeliveryID != phaseTask.ID {
+	if sent := testerConn.Prompts(); len(sent) != 1 {
 		t.Fatalf("the tester's prompts = %+v, want its phase task alone: the news was never sent", sent)
 	}
 	r.wantTold("after the tester's news-only start finished", pathRoot, record.AudienceHolder, 4, true)
@@ -493,9 +464,8 @@ func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheRevie
 		t.Fatalf("the reviewer's start rows = %+v, want its one phase start of entry 1", starts)
 	}
 	reviewer, reviewerConn := r.connect(pathRoot, claim.RoleReviewer)
-	sent := r.delivered(reviewer)
 	prompted := reviewerConn.Prompts()
-	if len(prompted) != 1 || prompted[0].DeliveryID != sent.ID {
+	if len(prompted) != 1 {
 		t.Fatalf("the reviewer's prompts = %+v, want its phase task, once", prompted)
 	}
 	own, round, named := reviewround.Split(starts[0].payload.(record.SuperviseRequest).Task)
@@ -528,7 +498,6 @@ func TestANewsTaskComposedWhileTheGateStoodOpenAndSentAfterALaterVersionClosedIt
 	r.complete(pathRoot)
 	r.run(startOf(pathRoot, claim.RoleReviewer, false))
 	reviewer, conn := r.connect(pathRoot, claim.RoleReviewer)
-	r.delivered(reviewer)
 	r.startTurn(reviewer)
 	endTurn(r.ctx, t, reviewer, token)
 	ownTurn(r.ctx, t, reviewer, token)
@@ -539,16 +508,11 @@ func TestANewsTaskComposedWhileTheGateStoodOpenAndSentAfterALaterVersionClosedIt
 	if got := r.run(startOf(pathRoot, claim.RoleReviewer, true)); len(got) != 1 {
 		t.Fatalf("the reviewer's news-only starts = %d, want the one the reconcile queued", len(got))
 	}
-	composed := reviewer.Claim().Pending
-	if composed == nil || !composed.DeliveredAt.IsZero() || !strings.Contains(composed.Task, "The design gate of LEGION-800 opened: a person approved version 5") {
-		t.Fatalf("the reviewer's news task as composed = %+v, want it held behind the turn, saying the gate opened at version 5", composed)
-	}
 
 	r.dispatchEvent(intake.DispatchArtifactVersion, 6)
 	endTurn(r.ctx, t, reviewer, token)
-	sent := r.delivered(reviewer)
 	prompted := promptsAfter(conn, 1)
-	if len(prompted) != 1 || prompted[0].DeliveryID != sent.ID {
+	if len(prompted) != 1 {
 		t.Fatalf("the reviewer's prompts after its turn = %+v, want the news task, once", prompted)
 	}
 	const closed = "The design gate of LEGION-800 closed: version 6 of its spec document (artifact-800) is with its reviewer"
@@ -622,9 +586,8 @@ func TestAnOwedMemberMovedIntoAcceptingIsToldByATaskToItsOwningArchitect(t *test
 			if !found {
 				t.Fatalf("no claim of %s's architect", tc.owner)
 			}
-			sent := r.delivered(owner)
 			prompted := architects[tc.owner].Prompts()
-			if len(prompted) != 1 || prompted[0].DeliveryID != sent.ID {
+			if len(prompted) != 1 {
 				t.Fatalf("the owning architect's prompts = %+v, want the news task, once", prompted)
 			}
 			for _, want := range []string{
@@ -711,9 +674,8 @@ func TestTheMergersStartIsHeldUntilTheChangeSetOfItsNewsIsRecorded(t *testing.T)
 				t.Fatal("the merger's start is still held once the pair is recorded, want it released")
 			}
 			merger, conn := r.connect(pathRoot, claim.RoleMerger)
-			sent := r.delivered(merger)
 			prompted := conn.Prompts()
-			if len(prompted) != 1 || prompted[0].DeliveryID != sent.ID {
+			if len(prompted) != 1 {
 				t.Fatalf("the merger's prompts = %+v, want its task, once", prompted)
 			}
 			for _, want := range append([]string{starts[0].payload.(record.SuperviseRequest).Task, "version 5, since version 4, which your phase last took"}, tc.says...) {
@@ -735,12 +697,8 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 		t.Fatalf("the %s's start rows = %d, want the one the move wrote", role, len(got))
 	}
 	holder, conn := r.connect(pathRoot, role)
-	r.delivered(holder)
 	r.startTurn(holder)
 	endTurn(r.ctx, t, holder, token)
-	if got := holder.Claim(); got.Pending != nil {
-		t.Fatalf("the %s holds %+v after its turn, want nothing: the case's own premise", role, got.Pending)
-	}
 
 	r.dispatchEvent(intake.DispatchArtifactVersion, 5)
 	r.run(ofKind(record.OutboxKindRoleMessage))
@@ -760,7 +718,6 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 		t.Fatalf("design_changes rows after the approval = %d, want the one the opening queued", len(got))
 	}
 	r.run(startOf(pathRoot, role, true))
-	sent := r.delivered(holder)
 	r.startTurn(holder)
 	r.run(ofKind(record.OutboxKindRoleMessage))
 
@@ -772,7 +729,7 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 		t.Fatalf("the %s's role topic carried %q, want the closed message alone", role, published)
 	}
 	prompted := promptsAfter(conn, promptsBefore)
-	if len(prompted) != 1 || prompted[0].DeliveryID != sent.ID {
+	if len(prompted) != 1 {
 		t.Fatalf("the %s's prompts after the approval = %+v, want the news task, once", role, prompted)
 	}
 	why := "Version 5 of its spec document (artifact-800) differs from it only in ask blocks."

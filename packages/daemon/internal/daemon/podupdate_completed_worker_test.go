@@ -15,13 +15,8 @@ func TestAReplacedWorkerWhoseTaskIsCompleteWorksAgainInTheReplacementPod(t *test
 	rig, _ := aWorkerWithItsPhasesTask(t)
 	worker := claim.RoleImplementer
 	token := rig.tokens[worker]
-	delivery := rig.claimOf(worker).Pending.ID
 	rig.handle(worker, supervise.StreamTurnStart{Claim: token})
 	rig.handle(worker, supervise.StreamTurnEnd{Claim: token})
-	rig.handle(worker, supervise.StreamPromptResult{Claim: token, DeliveryID: delivery, AgentInvoked: true, Status: "completed"})
-	rig.awaitClaim(worker, "the completed assignment to retire", func(c supervise.Claim) bool {
-		return c.Pending == nil && c.CompletedPhase.Session != ""
-	})
 	rig.drifts(podUpdateDrift)
 	rig.tick()
 	rig.awaitRound(worker, podUpdateRound)

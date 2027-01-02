@@ -116,9 +116,7 @@ func newChildArchitectRigWithWire(t *testing.T, taskNative bool) *childArchitect
 	if !taskNative {
 		rootClaims = append(rootClaims, supervise.Claim{
 			Token: mustClaimToken(t, doorRoot, claim.RoleImplementer), Project: "legion", Tree: doorRoot, Issue: doorRoot, Role: claim.RoleImplementer,
-			State: supervise.StateWorking, Generation: 1, Session: "ses-root-implementer", SessionFile: "/sessions/root-implementer.jsonl",
-			Pending: &supervise.Delivery{ID: "outbox:1", Task: "Continue root. Issue: LEGION-1. Phase: implementing.", Generation: 1,
-				Phase: phase.Implementing, QueuedAt: time.Now(), DeliveredAt: time.Now(), ConfirmedAt: time.Now()}})
+			State: supervise.StateWorking, Generation: 1, Session: "ses-root-implementer", SessionFile: "/sessions/root-implementer.jsonl"})
 	}
 	for _, c := range rootClaims {
 		if _, err := st.PutClaim(ctx, c); err != nil {
@@ -133,8 +131,6 @@ func newChildArchitectRigWithWire(t *testing.T, taskNative bool) *childArchitect
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.store, sup.deps.Store = st, st
 	sup.deps.StepStands = answers.stepStands
-	sup.deps.RootHears = answers.rootHears
-	sup.deps.RootTask = answers.rootTask
 	sup.OnDurableState(answers.claimDurableState)
 	published := &outboxPublisher{}
 	client := &outboxDispatch{issue: dispatch.Issue{Key: doorChild, Status: "todo"}, statusApplied: true}

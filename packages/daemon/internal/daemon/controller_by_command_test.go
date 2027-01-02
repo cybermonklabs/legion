@@ -88,9 +88,6 @@ func TestTheDaemonRecordsAControllerByCommandAndSendsItsStartMessageOnce(t *test
 	if len(r.sent) != 1 || r.sent[0] != want {
 		t.Errorf("two passes of the keeper sent %+v, want one message %+v", r.sent, want)
 	}
-	if pending := controllerOf(t, r.sup).Pending; pending != nil {
-		t.Errorf("the controller has the typed task %+v, want none", pending)
-	}
 	record := r.record()
 	if record.Session != "ses_controller" || record.Generation != 1 || !slices.Equal(r.revoked, []uint64{1}) {
 		t.Errorf("the record is generation %d of session %q with the grants below %v revoked, want generation 1 of ses_controller, written once",

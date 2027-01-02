@@ -54,13 +54,10 @@ func holdName(t *testing.T, role claim.Role) string {
 // delivery between turns and in a declared wait until Dispatch takes its report.
 func withTask(c supervise.Claim) supervise.Claim {
 	c = withUnbegunTask(c)
-	c.Pending.Prompted, c.Pending.DeliveredAt, c.Pending.ConfirmedAt = true, podUpdateStart, podUpdateStart
 	return c
 }
 
 func withUnbegunTask(c supervise.Claim) supervise.Claim {
-	c.Pending = &supervise.Delivery{ID: "delivery-" + string(c.Role),
-		TaskLaunch: &claim.TaskLaunch{Issue: podUpdateIssue, Task: "task-" + string(c.Role), Attempt: "1", Launch: 1}}
 	return c
 }
 

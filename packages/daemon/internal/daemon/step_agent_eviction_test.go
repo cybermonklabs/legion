@@ -51,9 +51,6 @@ func overStepAgent(t *testing.T, keep bool) (workflow.StepAgent, *store.Store, c
 		t.Fatalf("keep=%t: create the tester's claim: created=%t err=%v", keep, created, err)
 	}
 	admitted(t, machine)
-	if err := machine.Handle(ctx, supervise.StreamAnswered{Claim: token, Model: "second/tester-model", Generation: 3}); err != nil {
-		t.Fatalf("keep=%t: the tester's answer: %v", keep, err)
-	}
 	if _, err := pool.Exec(ctx, `update issues set status = 'done' where key = 'LEGION-209'`); err != nil {
 		t.Fatalf("keep=%t: close LEGION-209: %v", keep, err)
 	}
