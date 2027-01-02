@@ -1,14 +1,14 @@
 import { type RefObject, useLayoutEffect, useRef } from "react";
 import { Checkbox } from "../ui/Checkbox";
-import { TOUCH_TARGET } from "../ui/control-size";
+import { CONTROL_FACE, TOUCH_TARGET } from "../ui/control-size";
 import { useTooltipsOn } from "../ui/TooltipsOff";
 import type { CardHeaderIssue, CardHeaderMarks } from "./card-head-data";
-import { type Drawn, HEIGHT, type MovedPart, MUTED } from "./card-head-drawn";
+import { type Drawn, type MovedPart, MUTED } from "./card-head-drawn";
 import { useFittedTitle } from "./card-head-fit";
 
 const MARK_PRESS =
   "md:any-pointer-coarse:[&_button]:before:absolute md:any-pointer-coarse:[&_button]:before:-inset-y-[15px] md:any-pointer-coarse:[&_button]:before:-left-[29px] md:any-pointer-coarse:[&_button]:before:right-0 md:any-pointer-coarse:[&_button]:before:content-['']";
-const LINK = `${TOUCH_TARGET} flex ${HEIGHT} min-w-0 flex-1 items-center rounded-sm text-sm hover:underline`;
+const LINK = `${TOUCH_TARGET} flex ${CONTROL_FACE} min-w-0 flex-1 items-center rounded-sm text-sm hover:underline`;
 const TEXT_LINK = "min-w-0 py-1 text-sm text-page-ink hover:underline";
 
 const MOVED_CONTROL: Readonly<Record<MovedPart, string>> = {

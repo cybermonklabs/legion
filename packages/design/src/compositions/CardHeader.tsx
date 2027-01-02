@@ -252,7 +252,7 @@ export function CardHeader({
     );
   }
   const wraps = flow === "wrap";
-  const lines = stacked ? `gap-y-1 ${wraps ? "pointer-coarse:pt-1 pointer-coarse:pb-0" : ""}` : "";
+  const lines = stacked ? `gap-y-1 ${wraps ? "pt-1 pb-0" : ""}` : "";
   const reading = place === "reading";
   return (
     <div className="@container/cardhead relative">

@@ -23,8 +23,7 @@ const BASE = `${CONTROL_TARGET} inline-flex shrink-0 cursor-pointer select-none 
 
 const BARE = `${CONTROL_FACE} bg-transparent px-2 not-aria-disabled:hover:bg-surface-hover`;
 
-export const CARD_HEAD_LOOK =
-  "inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium pointer-coarse:h-9";
+export const CARD_HEAD_LOOK = `${CONTROL_FACE} inline-flex shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium`;
 
 export const HELD =
   "aria-disabled:not-data-palette:opacity-60 aria-disabled:data-palette:text-text-disabled";

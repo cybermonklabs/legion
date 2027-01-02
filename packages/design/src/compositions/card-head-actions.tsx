@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Button } from "../ui/Button";
 import { CARD_HEAD_LOOK } from "../ui/button-look";
-import { TOUCH_TARGET } from "../ui/control-size";
+import { CONTROL_FACE, TOUCH_TARGET } from "../ui/control-size";
 import { Icon } from "../ui/Icon";
 import { IconButton } from "../ui/IconButton";
 import { PaletteScope } from "../ui/PaletteScope";
@@ -42,7 +42,7 @@ function GivesWay({
     // biome-ignore lint/a11y/noStaticElementInteractions: when a narrower window moves the focused control into More, More takes the focus; the control inside is the interactive element
     <span
       {...marks[place]}
-      className={`hidden shrink-0 items-center pointer-coarse:[&_button]:h-9 ${GIVES_WAY[place]}`}
+      className={`hidden shrink-0 items-center ${GIVES_WAY[place]}`}
       data-place={place}
       onBlur={({ currentTarget, relatedTarget, target }) => {
         if (relatedTarget !== null || !target.isConnected || target.getClientRects().length > 0)
@@ -206,7 +206,7 @@ function MorePlace({
   const tooltips = useTooltipsOn();
   return (
     <span
-      className={`relative inline-flex [&>button]:h-7 [&>button]:w-8 pointer-coarse:[&>button]:h-9 @max-card-head-tight/cardhead:[&>button]:w-7 @max-[14rem]/cardhead:pointer-fine:[&>button]:w-6 ${PRESS_WIDTH}`}
+      className={`relative inline-flex [&>button]:w-8 @max-card-head-tight/cardhead:[&>button]:w-7 @max-[14rem]/cardhead:pointer-fine:[&>button]:w-6 ${PRESS_WIDTH}`}
       data-place="more"
     >
       <PaletteScope name={palette ?? null}>
@@ -250,7 +250,7 @@ export function ActionsPlace({
 }) {
   const tooltips = useTooltipsOn();
   const wraps = flow === "wrap";
-  const room = place === "reading" ? "min-h-9" : dismiss === undefined ? "" : "max-md:min-h-8";
+  const room = place === "reading" ? "min-h-9" : "";
   const ofThread =
     dismiss === undefined
       ? ""
@@ -282,7 +282,7 @@ export function ActionsPlace({
       {dismiss === undefined ? null : (
         <span
           {...marks.dismiss}
-          className="inline-flex shrink-0 items-center [&_button]:h-7 pointer-coarse:[&_button]:h-9"
+          className={`inline-flex shrink-0 ${CONTROL_FACE}`}
           data-place="dismiss"
         >
           <Button

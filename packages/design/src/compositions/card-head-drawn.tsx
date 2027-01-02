@@ -13,7 +13,6 @@ export interface Drawn extends CardHeaderProps {
   readonly stacked: boolean;
 }
 
-export const HEIGHT = "h-7 pointer-coarse:h-9";
 export const MUTED = "text-page-muted";
 
 export function ListButton({
