@@ -893,7 +893,7 @@ func TestLoginLevelFollowNamesEachKind(t *testing.T) {
 
 	_, err := connectSession(t, url, r.session, nil)
 	require.NoError(t, err)
-	users := map[string]nats.Option{natsgrant.KindClickHouse: nats.UserInfo(natscred.ClickHouseUser, r.clickHouse)}
+	users := map[string]nats.Option{natsgrant.KindClickHouse + " jwt": nats.UserInfo(natscred.ClickHouseUser, r.clickHouse)}
 	for _, kind := range config.NATSServiceKinds() {
 		users[string(kind)] = nats.UserInfo(config.NATSService{Kind: kind}.User(), string(kind)+"-token")
 	}

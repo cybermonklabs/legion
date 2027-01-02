@@ -44,6 +44,7 @@ type answerSubject struct {
 	path       sessionpath.Path
 	phase      natsgrant.OperatorPhase
 	step       natslayout.Step
+	userJWT    bool
 }
 
 func (s answerSubject) String() string {
@@ -53,6 +54,9 @@ func (s answerSubject) String() string {
 	}
 	if s.user != "" {
 		details = append(details, "user "+s.user)
+	}
+	if s.userJWT {
+		details = append(details, "user JWT")
 	}
 	if s.phase != "" {
 		details = append(details, "hold phase "+string(s.phase))
@@ -187,7 +191,7 @@ func admittedClients(settings Settings, deps Deps, userKey string) []admittedCli
 		}})
 	}
 	if deps.ClickHouseIssuer != "" {
-		clients = append(clients, admittedClient{answerSubject{kind: credentialClickHouse}, labels(clickHouseRecord), func(layout natslayout.Layout) (Decision, bool, error) {
+		clients = append(clients, admittedClient{answerSubject{kind: credentialClickHouse, userJWT: true}, labels(clickHouseRecord), func(layout natslayout.Layout) (Decision, bool, error) {
 			decision, placed := clickHouseDecision(userKey, layout)
 			return decision, placed, nil
 		}})

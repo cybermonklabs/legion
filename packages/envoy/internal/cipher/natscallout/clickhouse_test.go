@@ -155,12 +155,12 @@ func TestClickHouseCredentialRefusals(t *testing.T) {
 		{"a JWT living over 30 days", issuerPublic, jwtOf(issuer, now, now.Add(31*24*time.Hour)), labelTokenTooLong, false},
 		{"a JWT issued a year ahead, expiring 30 days after that", issuerPublic, jwtOf(issuer, now.Add(365*24*time.Hour), now.Add(395*24*time.Hour)), labelTokenTooLong, false},
 		{"a JWT issued 20 days ago, expiring in 9 days", issuerPublic, jwtOf(issuer, now.Add(-20*24*time.Hour), now.Add(9*24*time.Hour)), "", false},
-		{"a password that is no JWT", issuerPublic, "a-platform-token", labelUserJWTInvalid, true},
+		{"a password that is no JWT, read as a platform token", issuerPublic, "a-platform-token", labelServiceToken, true},
 		{"no issuer configured", "", jwtOf(issuer, now, now.Add(time.Hour)), labelNoCredential, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			req := Request{UserNkey: "UNKEY", ServerID: "server", Received: now, User: natscred.ClickHouseUser, Password: row.password, Host: "127.0.0.1"}
-			decision, err := Decide(t.Context(), Deps{ClickHouseIssuer: row.issuer, Now: func() time.Time { return now }}, nil, req)
+			decision, err := Decide(t.Context(), Deps{ClickHouseIssuer: row.issuer, ServiceToken: serviceTokens(nil), Now: func() time.Time { return now }}, nil, req)
 			if row.label == "" {
 				require.NoError(t, err)
 				require.Equal(t, natsgrant.ClickHouse(), decision.Grant)

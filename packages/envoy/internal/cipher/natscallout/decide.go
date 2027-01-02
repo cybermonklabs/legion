@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nats-io/jwt/v2"
@@ -66,16 +67,18 @@ type Deps struct {
 	Log          *slog.Logger
 	Metrics      *Metrics
 	Hold         *HoldView
-	// StreamsOperatorMade is BROKER_NATS_STREAMS_OPERATOR_MADE: true, every client but the operator
-	// and the topology service is answered its grant less any stream create, update, delete or
-	// restore (natsgrant.ForCallout), except that the two audit drills keep the delete of
+	// StreamsOperatorMade is BROKER_NATS_STREAMS_OPERATOR_MADE: true, every client but the operator,
+	// the topology service and the buckets Job is answered its grant less any stream create, update,
+	// delete or restore (natsgrant.ForCallout), except that the two audit drills keep the delete of
 	// audit/drill, a stream that cannot exist. The topology service keeps natsgrant.Topology whole,
 	// the create and update of each stream of its table by name, the update of the log, to which it
 	// adds lanes, and the delete of topology.LeftoverStream, since the topology Job makes the first
-	// and removes the last. It is for a hub whose every other program beside the auth service
-	// starts with ENVOY_STREAMS_OPERATOR_MADE=1, reads its streams and makes none. False, the
-	// default, answers each its grant whole, stream calls included, so a program that makes its own
-	// streams keeps the calls its start sends.
+	// and removes the last. The buckets Job keeps natsgrant.BucketsCreate whole, the create of each
+	// operator-managed bucket, since it makes them, and only while the writer hold is released
+	// (decideBuckets). It is for a hub whose every other program beside the auth service starts with
+	// ENVOY_STREAMS_OPERATOR_MADE=1, reads its streams and makes none. False, the default, answers
+	// each its grant whole, stream calls included, so a program that makes its own streams keeps the
+	// calls its start sends.
 	StreamsOperatorMade bool
 	ClickHouseIssuer    string
 	// MayServe returns once this process may answer the hub, and reports whether it had to wait for that.
@@ -217,6 +220,7 @@ const (
 	labelLayoutUnknown     = "layout_unknown"
 	labelOperatorNotHeld   = "operator_user_not_held"
 	labelConnectionCutHeld = "connection_cut_held"
+	labelBucketsUnreleased = "buckets_not_released"
 	labelPathGetNewToken   = "path_get_new_token"
 	labelPathNotMoved      = "path_not_moved"
 	labelPathTryAgain      = "path_try_again"
@@ -234,9 +238,25 @@ func credentialKind(req Request) string {
 	case natscred.IsServiceUser(req.User) && req.Password != "":
 		return credentialService
 	case req.User == natscred.ClickHouseUser && req.Password != "":
-		return credentialClickHouse
+		if natsSigned(req.Password) {
+			return credentialClickHouse
+		}
+		return credentialService
 	}
 	return credentialNone
+}
+
+func natsSigned(password string) bool {
+	encoded, _, found := strings.Cut(password, ".")
+	if !found {
+		return false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(encoded, "="))
+	if err != nil {
+		return false
+	}
+	var header jwt.Header
+	return json.Unmarshal(raw, &header) == nil && jwt.IsAllowedAlgorithm(header.Algorithm)
 }
 
 func serviceGrant(entry config.NATSService) natsgrant.Permissions {
@@ -303,6 +323,10 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.ConnectionCut()
 	case config.NATSSessionWatch:
 		return natsgrant.SessionWatch()
+	case config.NATSClickHouse:
+		return natsgrant.ClickHouse()
+	case config.NATSBuckets:
+		return natsgrant.BucketsCreate()
 	case config.NATSProbe:
 		return natsgrant.HoldProbe()
 	}
@@ -336,6 +360,8 @@ func ownerOf(entry config.NATSService) natsgrant.ConsumerOwner {
 		return natsgrant.OSSVFindOwner()
 	case config.NATSSessionWatch:
 		return natsgrant.SessionWatchOwner()
+	case config.NATSClickHouse:
+		return natsgrant.ClickHouseOwner()
 	case config.NATSOSSVFindConsumers:
 		return natsgrant.OSSVFindConsumersOwner()
 	case config.NATSTopology:
@@ -476,19 +502,24 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // unless its pod or its account has ended (Deps.Ended). While that cannot be read every other
 // service is refused but the operator's; the connection-cut login gets in too then, since an
 // unread end would else keep ended connections. Both last a minute at most then (loginEnd).
-// While Deps.StreamsOperatorMade is true, every answer but the operator's and the topology
-// service's is the grant so decided less any stream create, update, delete or restore
+// The CONNECT user clickhouse with a password that a NATS key signed, a user JWT, is ClickHouse's
+// reader (decideClickHouse); with any other password it is a service's, the reader's platform
+// token for a clickhouse entry, with the same grant.
+// While Deps.StreamsOperatorMade is true, every answer but the operator's, the topology
+// service's and the buckets Job's is the grant so decided less any stream create, update, delete or restore
 // (natsgrant.ForCallout, applied to whatever natsgrant.Session with its role sends,
 // Deps.NativeGrant or scopeGrant returns, never in place of them), except that the two audit
 // drills keep the delete of audit/drill, a stream that cannot exist, so no connection it admits
-// but those two makes or changes a stream, and only the operator's removes one, beside the topology
+// but those three makes or changes a stream, and only the operator's removes one, beside the topology
 // service's delete of topology.LeftoverStream, while what a kind
 // may reach and the projects it is held to stay scopeGrant's; while it is false, every answer is
 // the grant so decided, stream calls included. The operator entry's grant is the writer hold's
 // phase's (decideOperator). While the hold row cannot be read, it is natsgrant.Operator's of no
 // phase, and every other client it would admit is refused (outsideTheHold), but for the
 // connection-cut login, which is refused while that row reads held and admitted while it cannot
-// be read (decideConnectionCut). Each reads the row once, after the credential verified, so a
+// be read (decideConnectionCut). The buckets Job is admitted only while the row reads released, and
+// refused while it reads prepare or held or cannot be read (decideBuckets); a broker that reads no
+// row (BROKER_NATS_HOLD_READ false) admits it as it admits every other client. Each reads the row once, after the credential verified, so a
 // client refused for its credential costs the broker's
 // Postgres nothing. A session's answer is held to its deadline after each later step of its
 // decision that can wait: that read, the read of its path, and on sessionpath.Native the store of
@@ -873,6 +904,9 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		if entry.Kind == config.NATSTopology {
 			deps.StreamsOperatorMade = false
 		}
+		if entry.Kind == config.NATSBuckets {
+			return decideBuckets(ctx, deps, *entry, grant, caller, labels, layout)
+		}
 		decision, placed := serviceDecision(*entry, req.User, grant, layout)
 		if !placed {
 			return Decision{}, noAccount(natslayout.Occupant{Kind: string(entry.Kind), User: req.User})
@@ -923,6 +957,32 @@ func decideConnectionCut(ctx context.Context, deps Deps, entry config.NATSServic
 	}
 	decision, _ := serviceDecision(entry, entry.User(), serviceGrant(entry), natslayout.Layout{})
 	decision.Expires, decision.Labels, decision.HoldUnread = caller.Expiry, labels, holdErr != nil
+	return decision, nil
+}
+
+func bucketsUnreleasedReason(phase natsgrant.OperatorPhase) string {
+	return "buckets_not_released: the buckets Job is admitted only while the NATS writer hold is released, and the hold reads " + string(phase)
+}
+
+// decideBuckets answers the buckets Job with natsgrant.BucketsCreate whole, its stream create
+// included whether or not Deps.StreamsOperatorMade is set, since the Job makes the operator-managed
+// buckets. It reads the hold row once and admits the Job only while the row reads released: it
+// refuses it while the row reads prepare or held, so a Job that connects again while the hold is
+// prepared gets no create, and while the row cannot be read, as outsideTheHold refuses every other
+// client then.
+func decideBuckets(ctx context.Context, deps Deps, entry config.NATSService, grant natsgrant.Permissions, caller identity.Caller, labels []string, layout natslayout.Layout) (Decision, error) {
+	phase, err := deps.Hold.phase(ctx)
+	if err != nil {
+		return Decision{}, refuse(labelHoldUnknown, holdUnknownReason).because(err)
+	}
+	if phase != natsgrant.OperatorPhaseReleased {
+		return Decision{}, refuse(labelBucketsUnreleased, bucketsUnreleasedReason(phase))
+	}
+	decision, placed := serviceDecision(entry, entry.User(), grant, layout)
+	if !placed {
+		return Decision{}, noAccount(natslayout.Occupant{Kind: string(entry.Kind), User: entry.User()})
+	}
+	decision.Expires, decision.Labels = caller.Expiry, labels
 	return decision, nil
 }
 

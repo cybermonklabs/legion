@@ -338,6 +338,7 @@ go_test(
         "role_test.go",
         "room_grant_test.go",
         "scrape_test.go",
+        "service_kinds_test.go",
         "session_list_test.go",
         "session_path_test.go",
         "shared_commit_test.go",

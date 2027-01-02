@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/infra/internal/flagerr"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 type Runner func(ctx context.Context, name string, args ...string) ([]byte, error)
@@ -56,7 +57,7 @@ func operatorEnvironment(env func(string) (string, bool)) func(string) (string, 
 	}
 }
 
-const InboxPrefix = "_INBOX_envoy_buckets"
+const InboxPrefix = natsgrant.BucketsInbox
 
 const connectionName = "envoy-infra-buckets"
 

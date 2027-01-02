@@ -180,6 +180,9 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 			case config.NATSCatchupStore:
 				owner = natsgrant.CatchupStoreOwner()
 				kept = []string{"$JS.API.CONSUMER.RESET.ENVOY_MAILBOXES.catchup-old-mail", "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.catchup-old-mail"}
+			case config.NATSClickHouse:
+				owner = natsgrant.ClickHouseOwner()
+				kept = []string{"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.clickhouse-notifications"}
 			case config.NATSSessionWatch:
 				owner = natsgrant.SessionWatchOwner()
 				kept = []string{

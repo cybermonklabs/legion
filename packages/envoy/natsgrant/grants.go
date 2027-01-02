@@ -47,6 +47,7 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, jetStre
 		"OSSVFindConsumers()": OSSVFindConsumers(),
 		"SessionWatch()":      SessionWatch(),
 		"Topology()":          Topology(),
+		"BucketsCreate()":     BucketsCreate(),
 		"Fanout()":            Fanout(),
 		"FanoutAnswer()":      FanoutAnswer(),
 		"ClickHouse()":        ClickHouse(),

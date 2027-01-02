@@ -252,24 +252,30 @@ func TestNoLoginReachesFanoutButItsOwners(t *testing.T) {
 					if login.kind != "" && login.kind != occupant.Kind {
 						continue
 					}
-					req := login.rig.request(t, occupant, tags)
-					_, user, refused := login.rig.answered(t, req)
-					if refused != nil {
-						byStep := login.notAtAStep && tag != "" && refused.Label == labelPathTryAgain
-						if i < placed && !byStep && refused.Label != labelOperatorNotHeld && refused.Label != labelConnectionCutHeld {
-							t.Errorf("the test cannot get the rights of the login %s/%s, %s: %s", occupant.Kind, occupant.User, login.name, refused.Reason)
+					reqs := []Request{login.rig.request(t, occupant, tags)}
+					if occupant == clickHouseOccupant {
+						reqs = append(reqs, login.rig.clickHouseToken(tags...))
+					}
+					for _, req := range reqs {
+						_, user, refused := login.rig.answered(t, req)
+						if refused != nil {
+							byStep := login.notAtAStep && tag != "" && refused.Label == labelPathTryAgain
+							bucketsUnreleased := refused.Label == labelBucketsUnreleased && occupant.Kind == natsgrant.KindBuckets && login.phase != natsgrant.OperatorPhaseReleased
+							if i < placed && !byStep && refused.Label != labelOperatorNotHeld && refused.Label != labelConnectionCutHeld && !bucketsUnreleased {
+								t.Errorf("the test cannot get the rights of the login %s/%s, %s: %s", occupant.Kind, occupant.User, login.name, refused.Reason)
+							}
+							continue
 						}
-						continue
-					}
-					judged++
-					got := natsgrant.FanoutCallsOf(natsgrant.Permissions{Publish: user.Pub.Allow, PublishDeny: user.Pub.Deny})
-					kept := keptFanoutCalls(t, layout, occupant, login.phase)
-					more := slices.DeleteFunc(slices.Clone(got), func(call natsgrant.FanoutCall) bool { return slices.Contains(kept, call) })
-					if len(more) > 0 {
-						t.Errorf("the login %s/%s, %s, reaches what fan-out keeps by %d calls, the first %s", occupant.Kind, occupant.User, login.name, len(more), more[0].Subject)
-					}
-					if len(got)-len(more) != len(kept) {
-						t.Errorf("the login %s/%s, %s, has %d of the %d calls that it keeps", occupant.Kind, occupant.User, login.name, len(got)-len(more), len(kept))
+						judged++
+						got := natsgrant.FanoutCallsOf(natsgrant.Permissions{Publish: user.Pub.Allow, PublishDeny: user.Pub.Deny})
+						kept := keptFanoutCalls(t, layout, occupant, login.phase)
+						more := slices.DeleteFunc(slices.Clone(got), func(call natsgrant.FanoutCall) bool { return slices.Contains(kept, call) })
+						if len(more) > 0 {
+							t.Errorf("the login %s/%s, %s, reaches what fan-out keeps by %d calls, the first %s", occupant.Kind, occupant.User, login.name, len(more), more[0].Subject)
+						}
+						if len(got)-len(more) != len(kept) {
+							t.Errorf("the login %s/%s, %s, has %d of the %d calls that it keeps", occupant.Kind, occupant.User, login.name, len(got)-len(more), len(kept))
+						}
 					}
 				}
 				if i < placed && judged == before {

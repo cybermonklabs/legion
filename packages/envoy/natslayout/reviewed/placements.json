@@ -49,6 +49,7 @@
     "account": "CLIENTS"
   },
   { "step": "first-hold", "kind": "session-watch", "user": "service", "account": "CLIENTS" },
+  { "step": "first-hold", "kind": "buckets", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "connection-cut", "user": "connection-cut", "account": "$SYS" },
   { "step": "first-hold", "kind": "probe", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "consumer-age", "user": "service", "account": "CLIENTS" },
@@ -143,6 +144,7 @@
     "account": "CLIENTS"
   },
   { "step": "containment", "kind": "session-watch", "user": "service", "account": "CLIENTS" },
+  { "step": "containment", "kind": "buckets", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "connection-cut", "user": "connection-cut", "account": "$SYS" },
   { "step": "containment", "kind": "probe", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "consumer-age", "user": "service", "account": "CLIENTS" },

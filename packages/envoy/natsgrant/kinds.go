@@ -37,6 +37,7 @@ const (
 	KindConnectionCut     = natscred.ConnectionCutUser
 	KindSessionMove       = "session-move"
 	KindSessionWatch      = "session-watch"
+	KindBuckets           = "buckets"
 	KindClickHouse        = natscred.ClickHouseUser
 	KindFanout            = natscred.FanoutUser
 	KindFanoutAnswer      = natscred.FanoutAnswerUser

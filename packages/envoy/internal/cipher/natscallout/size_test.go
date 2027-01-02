@@ -36,7 +36,7 @@ const noHub = "nats://127.0.0.1:1"
 var largestSubject = answerSubject{kind: "edge-listener", step: "first-hold"}
 
 var sizedKinds = []config.NATSServiceKind{
-	config.NATSAuditDrill, config.NATSAuditDrillControl, config.NATSAuditRead, config.NATSBrokerWake,
+	config.NATSAuditDrill, config.NATSAuditDrillControl, config.NATSAuditRead, config.NATSBrokerWake, config.NATSBuckets, config.NATSClickHouse,
 	config.NATSCaptureRead, config.NATSCatchupAnswer, config.NATSCatchupStore, config.NATSConnectionCut, config.NATSConsumerAge, config.NATSConsumerDrill, config.NATSDaemon, config.NATSDispatch, config.NATSDispatchListener,
 	config.NATSEdgeListener, config.NATSFanout, config.NATSFanoutAnswer, config.NATSIntakeReceiver, config.NATSJSRead, config.NATSListener, config.NATSMeasure,
 	config.NATSOperator, config.NATSOSSVFind, config.NATSOSSVFindConsumers, config.NATSProbe, config.NATSProofFrontier,
@@ -155,6 +155,11 @@ func (r *sizeRig) sent(t *testing.T, settings Settings, subject answerSubject) i
 		tags = []string{"envoy-layout-" + string(subject.step)}
 	}
 	req := r.request(t, occupant, tags)
+	if subject.kind == string(config.NATSClickHouse) && !subject.userJWT {
+		token := serviceRequest(subject.kind + "-token")
+		token.User, token.Received, token.ServerTags = occupant.User, req.Received, req.ServerTags
+		req = token
+	}
 	req.UserNkey, req.ServerID = r.userKey, r.server
 	deps := r.deps
 	deps.NeedsLayout = subject.step == natslayout.StepNative
@@ -174,7 +179,7 @@ func sizedSubjects(t *testing.T) []answerSubject {
 	require.ElementsMatch(t, config.NATSServiceKinds(), sizedKinds, "a kind that this test does not measure")
 	var subjects []answerSubject
 	for _, step := range []natslayout.Step{"", "first-hold", "containment"} {
-		subjects = append(subjects, answerSubject{kind: "session", step: step}, answerSubject{kind: "clickhouse", step: step})
+		subjects = append(subjects, answerSubject{kind: "session", step: step}, answerSubject{kind: "clickhouse", step: step, userJWT: true})
 		for _, kind := range sizedKinds {
 			if kind != config.NATSOperator {
 				subjects = append(subjects, answerSubject{kind: string(kind), step: step})
@@ -286,7 +291,7 @@ func TestLoginSizeMeasuresTheLongestAccountName(t *testing.T) {
 	sent := map[answerSubject]int{}
 	for _, step := range []natslayout.Step{"", "first-hold", "containment"} {
 		for _, kind := range []string{"session", "clickhouse", "daemon"} {
-			subject := answerSubject{kind: kind, step: step}
+			subject := answerSubject{kind: kind, step: step, userJWT: kind == string(config.NATSClickHouse)}
 			sent[subject] = r.sent(t, settings, subject)
 		}
 	}
@@ -306,7 +311,7 @@ func TestLoginSizeMeasuresADaemonHeldToItsProjects(t *testing.T) {
 	sent := map[answerSubject]int{}
 	for _, step := range []natslayout.Step{"", "first-hold", "containment"} {
 		for _, kind := range []string{"session", "clickhouse", "daemon"} {
-			subject := answerSubject{kind: kind, step: step}
+			subject := answerSubject{kind: kind, step: step, userJWT: kind == string(config.NATSClickHouse)}
 			sent[subject] = r.sent(t, settings, subject)
 		}
 	}

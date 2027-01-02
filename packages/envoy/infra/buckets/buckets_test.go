@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 type world struct {
@@ -1190,5 +1191,33 @@ func TestABucketNamedTwiceIsOneBucket(t *testing.T) {
 	}
 	if got, want := requests.take(t), []string{"INFO." + stream, "INFO." + stream, "CREATE." + stream, "INFO." + stream, "INFO." + stream}; !slices.Equal(got, want) {
 		t.Fatalf("create --break-glass with %s named twice sent %v, want %v", bus.SessionBucket, got, want)
+	}
+}
+
+// envoy-infra buckets create makes every operator-managed bucket as a user granted exactly
+// natsgrant.BucketsCreate, the grant that the auth service answers the buckets Job with, and that
+// grant is the command's static grant less each restore and restore chunk.
+func TestCreateRunsUnderTheCalloutsGrantWithNoRestore(t *testing.T) {
+	t.Setenv(bus.ReplicasEnvVar, "")
+	publish, subscribe := Grant()
+	grant := natsgrant.BucketsCreate()
+	lessRestore := slices.DeleteFunc(slices.Clone(publish), func(subject string) bool { return strings.Contains(subject, "RESTORE") })
+	if len(lessRestore) == len(publish) {
+		t.Fatal("Grant() holds no restore, so the comparison takes nothing out")
+	}
+	if !slices.Equal(slices.Sorted(slices.Values(grant.Publish)), slices.Sorted(slices.Values(lessRestore))) || !slices.Equal(grant.Subscribe, subscribe) {
+		t.Fatalf("natsgrant.BucketsCreate() = %v %v, want Grant() less its restores, %v %v", grant.Publish, grant.Subscribe, lessRestore, subscribe)
+	}
+	seed, public := testnats.User(t)
+	_, uri := testnats.StartConfig(t, grantConfig(t, public, grant.Publish, grant.Subscribe), []string{"-js"}, false)
+	t.Setenv("NATS_NKEY_SEED", seed)
+	code, stdout, stderr := runCommand(t, &world{}, nil, "create", "--nats", uri)
+	if code != 0 {
+		t.Fatalf("create as a user granted exactly natsgrant.BucketsCreate() = %d:\n%s%s", code, stdout, stderr)
+	}
+	for _, bucket := range bus.CopiedBuckets() {
+		if !strings.Contains(stdout, "created "+bucket+" (1 copies)") {
+			t.Errorf("create made no %s:\n%s", bucket, stdout)
+		}
 	}
 }
