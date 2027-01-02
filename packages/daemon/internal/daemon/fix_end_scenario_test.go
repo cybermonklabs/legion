@@ -31,6 +31,7 @@ func TestFixEndScenario(t *testing.T) {
 	}{
 		{"A_pending_then_failed_job", fixEndPendingThenFailed},
 		{"B_unchanged_fix_then_passing_job", fixEndUnchangedFixThenPass},
+		{"C_containing_tester_returns_named_input", fixEndContainingTester},
 		{"D_failure_while_the_retro_runs", TestCIFailureDuringRetroAndMergeWaitsForTheMerger},
 		{"fallback_architect_without_implementer_or_checker", fixEndArchitectFallback},
 	} {
@@ -130,18 +131,18 @@ func pullFacts(summary, head string, pull int) report.Facts {
 	return report.Facts{Summary: summary, Commit: head, Body: "{}", PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: pull}}
 }
 
-// ci records one provider run of the required build at head, with conclusion empty for a run still in progress, and
-// waits until Dispatch shows the build's state there. It returns the run's log address.
-func (f *fixEnd) ci(head, branch, conclusion string) string {
+// recordCI writes one provider run of the required build at head, with conclusion empty for a run still in
+// progress. It returns the run number and the run's log address.
+func (f *fixEnd) recordCI(head, branch, conclusion string) (int, string) {
 	t := f.t
 	t.Helper()
 	f.runs++
 	run := f.runs
 	logURL := fixEndLogURL + strconv.Itoa(run)
 	status, done := "completed", "now()"
-	var ended any = conclusion
+	ended := conclusion
 	if conclusion == "" {
-		status, done, ended = "in_progress", "null", nil
+		status, done, ended = "in_progress", "null", ""
 	}
 	delivery := fmt.Sprintf("fix-end-build-%d", run)
 	_, err := f.provider.Exec(t.Context(), `with suite as (
@@ -168,6 +169,15 @@ func (f *fixEnd) ci(head, branch, conclusion string) string {
 	if _, err := f.provider.Exec(t.Context(), `select check_states_owe($1)`, f.r.key); err != nil {
 		t.Fatalf("mark the provider build %d for settlement: %v", run, err)
 	}
+	return run, logURL
+}
+
+// ci records one provider run of the required build at the pull's current head and waits until Dispatch shows the
+// build's state there. It returns the run's log address.
+func (f *fixEnd) ci(head, branch, conclusion string) string {
+	t := f.t
+	t.Helper()
+	run, logURL := f.recordCI(head, branch, conclusion)
 	state, ci := "no", conclusion
 	switch conclusion {
 	case "success":
@@ -187,6 +197,26 @@ func (f *fixEnd) ci(head, branch, conclusion string) string {
 		var details any
 		f.r.person(http.MethodGet, "/api/v2/issues/"+f.r.key+"/checks?at="+head, nil, http.StatusOK, &details)
 		t.Fatalf("Dispatch did not settle build run %d (%q) at %s: %+v. Check details: %+v", run, conclusion, head, observed, details)
+	}
+	return logURL
+}
+
+// ciFormer records one provider build conclusion at a head the pull has already left and waits until Dispatch
+// records that build there. It returns the run's log address.
+func (f *fixEnd) ciFormer(head, branch, conclusion string) string {
+	t := f.t
+	t.Helper()
+	run, logURL := f.recordCI(head, branch, conclusion)
+	var observed []dispatch.WorkflowCheckSet
+	if !testwait.Holds(20*time.Second, 50*time.Millisecond, func() bool {
+		observed = f.view().Checks
+		return slices.ContainsFunc(observed, func(set dispatch.WorkflowCheckSet) bool {
+			return set.Repository == liveRepo && set.Head == head && slices.ContainsFunc(set.Checks, func(check dispatch.WorkflowCheck) bool {
+				return check.ID == fixEndCheck && check.CI == conclusion && check.Cursor > 0
+			})
+		})
+	}) {
+		t.Fatalf("Dispatch did not record former-head build run %d (%q) at %s: %+v", run, conclusion, head, observed)
 	}
 	return logURL
 }
@@ -250,8 +280,8 @@ type fixEndDelivery struct {
 	body   string
 }
 
-// architectComments lists Dispatch's comment deliveries to the architect's session whose body holds every fragment.
-func (f *fixEnd) architectComments(fragments ...string) []fixEndDelivery {
+// commentsTo lists Dispatch's comment deliveries to the given session whose body holds every fragment.
+func (f *fixEnd) commentsTo(session string, fragments ...string) []fixEndDelivery {
 	f.t.Helper()
 	db, err := pgx.Connect(f.t.Context(), f.r.dispatch.database)
 	if err != nil {
@@ -260,9 +290,9 @@ func (f *fixEnd) architectComments(fragments ...string) []fixEndDelivery {
 	defer db.Close(f.t.Context())
 	rows, err := db.Query(f.t.Context(), `select d.target, c.body from comments c
 		join comment_deliveries d on d.comment_id = c.id
-		where c.issue_key = $1 and d.target = $2 order by c.id`, f.r.key, "session:"+f.architect.session)
+		where c.issue_key = $1 and d.target = $2 order by c.id`, f.r.key, "session:"+session)
 	if err != nil {
-		f.t.Fatalf("read Dispatch's deliveries to the architect: %v", err)
+		f.t.Fatalf("read Dispatch's deliveries to %s: %v", session, err)
 	}
 	defer rows.Close()
 	var got []fixEndDelivery
@@ -276,6 +306,12 @@ func (f *fixEnd) architectComments(fragments ...string) []fixEndDelivery {
 		}
 	}
 	return got
+}
+
+// architectComments lists Dispatch's comment deliveries to the architect's session whose body holds every fragment.
+func (f *fixEnd) architectComments(fragments ...string) []fixEndDelivery {
+	f.t.Helper()
+	return f.commentsTo(f.architect.session, fragments...)
 }
 
 func (f *fixEnd) returns(view dispatch.WorkflowSnapshot, of string) []dispatch.WorkflowAttempt {
@@ -647,11 +683,20 @@ Bring the change in.
 :::
 `
 	})
+	// The joiner merges itself, so it is the implementer of the head it reports. The failed job runs on a second pull
+	// request of the same issue that a person opened and no task of the plan holds: for that job the issue has
+	// neither an implementer nor a checker.
 	join := f.take("join", "joiner", f.base, 0)
-	branch := f.branchOf(join)
-	head := f.r.repo.Commit(t, branch, map[string]string{"change.txt": "the joined change\n"}, "Bring the change in")
+	joined := f.branchOf(join)
+	joinedHead := f.r.repo.Commit(t, joined, map[string]string{"change.txt": "the joined change\n"}, "Bring the change in")
+	_, joinedPull := attestationPull(f.r, joined, joinedHead, f.base)
+	f.report(join, pullFacts("Brought the change in.", joinedHead, joinedPull))
+	const branch = "person-follow-up"
+	head := f.r.repo.Commit(t, branch, map[string]string{"follow-up.txt": "a person's follow-up\n"}, "Follow up by hand")
 	_, pull := attestationPull(f.r, branch, head, f.base)
-	f.report(join, pullFacts("Brought the change in.", head, pull))
+	if pull == joinedPull {
+		t.Fatalf("the person's pull request reused the joined pull #%d", pull)
+	}
 	f.ci(head, branch, "failure")
 	var told []fixEndNotice
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the failure notice with no implementer or checker", func() bool {
@@ -665,4 +710,125 @@ Bring the change in.
 	if testwait.Holds(3*time.Second, testwait.Poll, func() bool { return len(f.notices()) != 1 }) {
 		t.Fatalf("the failure was told again: %+v", f.notices())
 	}
+}
+
+const fixEndContainedPlan = `:::plan_task{#p role="implementer" merges="false" workspace="worktree"}
+Implement the change.
+:::
+
+:::plan_task{#contain role="tester" needs=%[1]q attests=%[1]q merges="true" workspace="worktree"}
+Test the change on the joined pull request. If the required build fails, name only the failed input.
+:::
+
+:::plan_task{#review role="reviewer" needs=%[2]q attests=%[2]q}
+Review the tested head.
+:::
+`
+
+// fixEndContainingTester proves C: P's work reaches main only through a containing tester task that attests it and
+// has no implementer of its own. A required build that fails at the tester's edited head, or at P's former head,
+// starts no fix and returns no work; the assigned tester alone hears the current failure from Dispatch; and only the
+// tester's report naming P returns P, once, before the corrected input is checked and delivered.
+func fixEndContainingTester(t *testing.T) {
+	f := newFixEnd(t, false, func(link func(...string) string) string {
+		return fmt.Sprintf(fixEndContainedPlan, link("p"), link("contain"))
+	})
+
+	// P finishes its unmerged work and opens the pull request the containing tester delivers.
+	p := f.take("p", claim.RoleImplementer, f.base, 0)
+	branch := f.branchOf(p)
+	headP := f.r.repo.Commit(t, branch, map[string]string{"change.txt": "the change\n"}, "Implement the change")
+	db, pull := attestationPull(f.r, branch, headP, f.base)
+	pOriginal := f.report(p, pullFacts("Implemented the change.", headP, pull))
+	pStarts := taskRoleRuntimeStarts(f.r, claim.RoleImplementer)
+
+	// The containing tester starts on P's head, then its behaviour-preserving edit moves the pull to a head of its
+	// own, where the tester relaunches bound to the edit it is to test.
+	onFormer := f.take("contain", claim.RoleTester, headP, pull)
+	headEdit := f.r.repo.Commit(t, branch, map[string]string{"format.txt": "tidy without changing behaviour\n"}, "Tidy the change")
+	moveAttestationPull(f.r, db, pull, headP, headEdit)
+	tester := f.take("contain", claim.RoleTester, headEdit, pull)
+	if tester.start.Run == onFormer.start.Run && tester.start.Launch == onFormer.start.Launch {
+		t.Fatalf("the containing tester did not relaunch on its edited head %s: %+v", headEdit, tester.start)
+	}
+	if got := attestationAttempt(t, f.view(), tester.start.Run).Inputs; len(got) != 1 || !got[0].Attests || got[0].Attempt != pOriginal.Run {
+		t.Fatalf("the containing tester does not attest P's exact attempt %s: %+v", pOriginal.Run, got)
+	}
+
+	// The required build fails at the tester's edited head. Dispatch tells the assigned tester alone; no fix starts.
+	failLog := f.ci(headEdit, branch, "failure")
+	var told []fixEndDelivery
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch's current failure to the containing tester", func() bool {
+		told = f.commentsTo(tester.worker.session, fixEndCheck, headEdit)
+		return len(told) != 0
+	})
+	if len(told) != 1 || !strings.Contains(told[0].body, failLog) || !strings.Contains(told[0].body, "build") {
+		t.Fatalf("the containing tester heard %+v, want one notice of the current failure naming the check, the job and its log %s", told, failLog)
+	}
+	if got := f.architectComments(fixEndCheck); len(got) != 0 {
+		t.Fatalf("the architect heard the containing tester's failure: %+v", got)
+	}
+	if got := f.notices(); len(got) != 0 {
+		t.Fatalf("the daemon authored a failure notice in place of Dispatch's delivery to the tester: %+v", got)
+	}
+	if view := f.view(); len(view.CIFailures) != 0 || typedPlanSlot(t, view, "p").Attempt != pOriginal.Run ||
+		taskRoleRuntimeStarts(f.r, claim.RoleImplementer) != pStarts || taskRoleRuntimeStarts(f.r, claim.RoleMerger) != 0 {
+		t.Fatalf("the current failure started a fix or returned P: failures %+v, P %s, implementer starts %d (was %d), merger starts %d",
+			view.CIFailures, typedPlanSlot(t, view, "p").Attempt, taskRoleRuntimeStarts(f.r, claim.RoleImplementer), pStarts, taskRoleRuntimeStarts(f.r, claim.RoleMerger))
+	}
+
+	// An obsolete failure at P's former head wakes no one and returns nothing.
+	f.ciFormer(headP, branch, "failure")
+	if testwait.Holds(3*time.Second, testwait.Poll, func() bool {
+		view := f.view()
+		return len(f.commentsTo(tester.worker.session, fixEndCheck)) != 1 || typedPlanSlot(t, view, "p").Attempt != pOriginal.Run ||
+			len(view.CIFailures) != 0 || len(f.returns(view, pOriginal.Run)) != 0
+	}) {
+		t.Fatalf("the obsolete failure at %s woke the tester or returned P: notices %d, P %s, returns %+v",
+			headP, len(f.commentsTo(tester.worker.session, fixEndCheck)), typedPlanSlot(t, f.view(), "p").Attempt, f.returns(f.view(), pOriginal.Run))
+	}
+
+	// Only the tester's report naming P returns P, and it returns once.
+	f.report(tester, report.Facts{Summary: "The build fails on the change. Repair P.", Commit: headEdit, Verdict: "fail", FailedTasks: []string{"p"}})
+	returned := f.awaitReturn("p", pOriginal.Run, "the tester's report to return P")
+	if back := f.returns(returned, pOriginal.Run); len(back) != 1 {
+		t.Fatalf("the tester's report returned P %d times, want once: %+v", len(back), back)
+	}
+
+	// P repairs its work; the containing tester checks the corrected input before the gate opens and the merge delivers.
+	fix := f.take("p", claim.RoleImplementer, headEdit, pull)
+	if fix.worker.token != p.worker.token || fix.start.Run == pOriginal.Run {
+		t.Fatalf("P's return did not resume its own work: first %+v, return %+v", p.worker, fix.worker)
+	}
+	headFix := f.r.repo.Commit(t, branch, map[string]string{"change.txt": "the corrected change\n"}, "Repair the change")
+	moveAttestationPull(f.r, db, pull, headEdit, headFix)
+	fixReport := f.report(fix, pullFacts("Repaired the change.", headFix, pull))
+	fresh := f.take("contain", claim.RoleTester, headFix, pull)
+	if fresh.start.Run == tester.start.Run {
+		t.Fatalf("the containing tester did not relaunch on the corrected head %s: %+v", headFix, fresh.start)
+	}
+	if review := typedPlanSlot(t, f.view(), "review"); review.Attempt != "" || review.Ready || review.LaunchReady {
+		t.Fatalf("the review started before the corrected input was tested: %+v", review)
+	}
+	f.ci(headFix, branch, "success")
+	f.report(fresh, report.Facts{Summary: "The corrected change behaves as planned.", Commit: headFix, Verdict: "pass"})
+	reviewer := f.take("review", claim.RoleReviewer, headFix, pull)
+	f.report(reviewer, report.Facts{Summary: "Reviewed the tested corrected head.", Commit: headFix, Verdict: "pass"})
+	view := f.view()
+	merger := f.take(f.mergerID(view, "contain"), claim.RoleMerger, headFix, pull)
+	status, merge, message := f.merge(pull, headFix)
+	if status != http.StatusOK || merge == "" || !f.r.ancestor(headFix, merge) {
+		t.Fatalf("the protected merge of #%d at %s answered %d %q at %q, want the merge", pull, headFix, status, message, merge)
+	}
+	f.recordMerge(pull, headFix, merge)
+	f.report(merger, report.Facts{Summary: "Merged the tested change.", Commit: headFix, Verdict: "pass"})
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to record the delivery of the containing task", func() bool {
+		view = f.view()
+		current := typedPlanSlot(t, view, "contain").Attempt
+		return current != "" && attestationAttempt(t, view, current).Delivered
+	})
+	if back := f.returns(view, pOriginal.Run); len(back) != 1 {
+		t.Fatalf("P returned %d times across the whole case, want once: %+v", len(back), back)
+	}
+	_ = fixReport
 }
