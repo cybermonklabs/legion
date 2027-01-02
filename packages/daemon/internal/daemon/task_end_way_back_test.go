@@ -407,8 +407,8 @@ func TestAParkedTaskEndWhoseIssueIsGoneComesBackWithoutStoppingTheBootAndRunsAsA
 }
 
 // endRowState reads what the outbox's runs left of the row id of issue: finished, or queued with
-// its attempts and its last error, which names the issue's key as <issue> so that the rows of two
-// issues compare.
+// its attempts and its last error, which names the issue's key as <issue> and the row's id as <row>
+// so that the rows of two issues compare.
 func endRowState(t *testing.T, pool *store.Pool, id int64, issue string) string {
 	t.Helper()
 	var attempts int
@@ -420,7 +420,8 @@ func endRowState(t *testing.T, pool *store.Pool, id int64, issue string) string 
 	if err != nil {
 		t.Fatalf("read the outbox row %d: %v", id, err)
 	}
-	return fmt.Sprintf("queued after %d attempts, last error %q", attempts, strings.ReplaceAll(lastError, issue, "<issue>"))
+	shown := strings.NewReplacer(issue, "<issue>", fmt.Sprintf("notice row %d:", id), "notice row <row>:").Replace(lastError)
+	return fmt.Sprintf("queued after %d attempts, last error %q", attempts, shown)
 }
 
 // The projects of the second daemon's pool and of the write that holds its barrier while both boot
