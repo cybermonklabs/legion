@@ -45,6 +45,7 @@ go_test(
     ],  # keep
     deadline = 60,  # keep
     embed = [":checkwait"],
+    race = "on",  # keep
     services = ["postgres"],  # keep
     shards = 1,  # keep
     deps = [

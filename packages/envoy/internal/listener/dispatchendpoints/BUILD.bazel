@@ -30,6 +30,7 @@ go_test(
     ],
     deadline = 60,  # keep
     embed = [":dispatchendpoints"],
+    race = "on",  # keep
     shards = 1,  # keep
     deps = [
         "//packages/envoy/clock",

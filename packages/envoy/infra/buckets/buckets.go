@@ -82,9 +82,9 @@ const bestEffortWarning = `envoy-infra buckets: WARNING: this proof is best effo
   - an omitted host or dev box: only the --kube-context, --host and --this-machine you name are checked;
   - a renamed binary: a host is checked by process name (envoy-listener, listener, dispatch, ...);
   - an unheld restore: check holds nothing through a later nats stream restore.
-Before a check, stop every envoy-listener and every envoy-dispatch of the deployment and confirm
-on each host that it has ended. A create takes no proof: it makes only a bucket that is absent. A
-server-side hold, which leaves no writer a connection, replaces this.
+Before a check, stop every envoy-listener and every envoy-dispatch of the deployment, and
+confirm on each host that it has ended. A create takes no proof: it makes only a bucket that is
+absent. A server-side hold, which leaves no writer a connection, replaces this.
 `
 
 const usage = `usage: envoy-infra buckets create|recreate|check --nats URL [options]

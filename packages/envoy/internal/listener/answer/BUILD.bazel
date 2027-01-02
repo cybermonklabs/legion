@@ -25,6 +25,7 @@ go_test(
     ],
     deadline = 60,  # keep
     embed = [":answer"],
+    race = "on",  # keep
     shards = 1,  # keep
     deps = ["//packages/envoy/listenerwire"],
 )

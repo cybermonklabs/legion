@@ -32,6 +32,7 @@ go_test(
     ],
     deadline = 60,  # keep
     embed = [":intakerun"],
+    race = "on",  # keep
     shards = 1,  # keep
     deps = [
         "//packages/envoy/internal/intake/delivery",

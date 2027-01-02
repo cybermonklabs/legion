@@ -825,6 +825,14 @@ func TestIntakeReplayRetriesPushUntilMergeStateIsOpen(t *testing.T) {
 	openIntakeReplayRoutes(t, second, replacement, replacement, nil, nil, merge, stamp, intakeRotatedSecret)
 	startIntakeReplay(t, second, stamp, intakeRotatedSecret, nil, taken, failed)
 	taken.confirm(t, eventID)
+	testwait.Until(t, "the merge state to take the push out of its notes", func() (error, bool) {
+		noted := false
+		err := bucket.Scan(ctx, "merge_push.*", func(_ string, notes []byte) error {
+			noted = noted || string(notes) != "[]"
+			return nil
+		})
+		return err, err == nil && !noted
+	})
 	stopWorking()
 	for _, loop := range loops {
 		testwait.Receive(t, "the merge state to work off its pushes and end", loop)

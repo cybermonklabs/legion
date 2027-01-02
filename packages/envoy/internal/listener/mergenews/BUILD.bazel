@@ -32,6 +32,7 @@ go_test(
     ],
     deadline = 60,  # keep
     embed = [":mergenews"],
+    race = "on",  # keep
     shards = 1,  # keep
     deps = [
         "//packages/envoy/clock",

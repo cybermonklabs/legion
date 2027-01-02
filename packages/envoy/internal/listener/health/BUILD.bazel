@@ -24,8 +24,8 @@ go_library(
 
 go_test(
     name = "health_test",
-    size = "small",
-    timeout = "short",
+    size = "medium",  # keep
+    timeout = "moderate",  # keep
     srcs = [
         "ci_watcher_test.go",
         "healthz_jetstream_stall_test.go",
@@ -43,8 +43,9 @@ go_test(
         "self_health_test.go",
         "testmain_test.go",
     ],
-    deadline = 60,  # keep
+    deadline = 270,  # keep
     embed = [":health"],
+    race = "on",  # keep
     shards = 1,  # keep
     deps = [
         "//packages/envoy/clock",
