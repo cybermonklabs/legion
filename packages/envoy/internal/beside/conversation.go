@@ -405,9 +405,7 @@ func (c *Conversation) answered(ctx context.Context, e *entry, err error, at mom
 		e.state = toSend
 		c.change()
 	case acpclient.Reason(err) == legionacp.ReasonAdmissionClosed:
-		e.state, c.closed = toSend, time.Now().Add(closedWait)
-		c.log.Info("the launcher takes no messages now; they are sent again", "message", e.ID)
-		c.change()
+		go c.settle(e.ID, "")
 	default:
 		e.state, e.after = toSend, time.Now().Add(e.wait())
 		c.log.Warn("the launcher refused a message; it is sent again", "message", e.ID, "error", err)
