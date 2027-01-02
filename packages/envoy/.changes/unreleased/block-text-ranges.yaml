@@ -3,8 +3,8 @@ body: |-
   Dispatch can store a long past document block text once, in its document version. A worker pass,
   which starts paused, replaces a matching past text of 4,096 bytes or more with its byte range,
   SHA-256 and opening. `document_block_history` still returns the whole text. It refuses a text
-  whose version is missing or changed, instead of returning another text or reporting the block
-  removed. The table column is now `kept_text`. A save or second indexing through
+  whose version is missing, or whose own bytes there have changed, instead of returning another
+  text or reporting the block removed. The table column is now `kept_text`. A save or second indexing through
   `document_block_text_store` restores the row to a whole text.
 
   Start the pass 12 hours or more after the deploy of this release with `UPDATE
