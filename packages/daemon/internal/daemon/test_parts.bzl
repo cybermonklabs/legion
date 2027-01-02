@@ -158,6 +158,21 @@ _STOPPED_WAITS = {
     "daemon_wait_time_stopped_test": "TestAWaitWhoseTimeComesReachesAStoppedWorkerOnceItIsRetried",
 }
 
+_READBACK_INTAKE = {
+}
+
+_READBACK_CLOSE_RANK = {
+}
+
+_READBACK_DEPENDENCY = {
+}
+
+_READBACK_ROLE_WAKE = {
+}
+
+_READBACK_BACKLOG = {
+}
+
 PART_TESTS = (
     _PLUGIN_PACK
     + _KEPT_PROPERTY
@@ -184,6 +199,11 @@ PART_TESTS = (
     + sorted(_ATTESTATION.values())
     + sorted(_STOPPED_WAITS.values())
     + sorted(_MSGID_CLOSURE.values())
+    + sorted(_READBACK_INTAKE.values())
+    + sorted(_READBACK_CLOSE_RANK.values())
+    + sorted(_READBACK_DEPENDENCY.values())
+    + sorted(_READBACK_ROLE_WAKE.values())
+    + sorted(_READBACK_BACKLOG.values())
 )
 
 def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
@@ -652,6 +672,146 @@ def daemon_test_parts(daemon_test_env):
             args = [
                 "-test.run",
                 anchored([test]),
+            ],
+            deadline = 60,
+            images = [],
+            services = [
+                "nats_jetstream_pool",
+                "postgres",
+            ],
+            shared = True,
+            tags = [
+                "cpu:4",
+                "x86_64",
+            ],
+            tools = [
+                "jj",
+                "tmux",
+            ],
+        )
+
+    for name, test in _READBACK_INTAKE.items():
+        go_test_part(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            args = [
+                "-test.run",
+                anchored([test]),
+                "-test.v",
+            ],
+            deadline = 60,
+            images = [],
+            services = [
+                "nats_jetstream_pool",
+                "postgres",
+            ],
+            shared = True,
+            tags = [
+                "cpu:4",
+                "x86_64",
+            ],
+            tools = [
+                "jj",
+                "tmux",
+            ],
+        )
+
+    for name, test in _READBACK_CLOSE_RANK.items():
+        go_test_part(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            args = [
+                "-test.run",
+                anchored([test]),
+                "-test.v",
+            ],
+            deadline = 60,
+            images = [],
+            services = [
+                "nats_jetstream_pool",
+                "postgres",
+            ],
+            shared = True,
+            tags = [
+                "cpu:4",
+                "x86_64",
+            ],
+            tools = [
+                "jj",
+                "tmux",
+            ],
+        )
+
+    for name, test in _READBACK_DEPENDENCY.items():
+        go_test_part(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            args = [
+                "-test.run",
+                anchored([test]),
+                "-test.v",
+            ],
+            deadline = 60,
+            images = [],
+            services = [
+                "nats_jetstream_pool",
+                "postgres",
+            ],
+            shared = True,
+            tags = [
+                "cpu:4",
+                "x86_64",
+            ],
+            tools = [
+                "jj",
+                "tmux",
+            ],
+        )
+
+    for name, test in _READBACK_ROLE_WAKE.items():
+        go_test_part(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            args = [
+                "-test.run",
+                anchored([test]),
+                "-test.v",
+            ],
+            deadline = 60,
+            images = [],
+            services = [
+                "nats_jetstream_pool",
+                "postgres",
+            ],
+            shared = True,
+            tags = [
+                "cpu:4",
+                "x86_64",
+            ],
+            tools = [
+                "jj",
+                "tmux",
+            ],
+        )
+
+    for name, test in _READBACK_BACKLOG.items():
+        go_test_part(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            args = [
+                "-test.run",
+                anchored([test]),
+                "-test.v",
             ],
             deadline = 60,
             images = [],
