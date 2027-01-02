@@ -1,0 +1,20 @@
+Fault: the second read of one request is taken as a new request: a start of a change that is already running starts another one.
+Expect: after retrying request [0-9]+, [A-Z]+-[0-9]+ has generation [0-9]+, 2 changes
+diff --git a/packages/daemon/internal/workflow/task_root_reopen.go b/packages/daemon/internal/workflow/task_root_reopen.go
+index cb6c7c41f5fb..c9970e94ee4d 100644
+--- a/packages/daemon/internal/workflow/task_root_reopen.go
++++ b/packages/daemon/internal/workflow/task_root_reopen.go
+@@ -11,5 +11,4 @@ import (
+ 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+ 	"github.com/sjawhar/legion/daemon/internal/intake"
+-	"github.com/sjawhar/legion/daemon/internal/phase"
+ 	"github.com/sjawhar/legion/daemon/internal/record"
+ )
+@@ -88,7 +87,4 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
+ 		return nil, nil
+ 	}
+-	if record.OnNextChange(*issue) && issue.Phase != phase.Done {
+-		return nil, nil
+-	}
+ 	carry := place.Carry
+ 	if carry == nil {
