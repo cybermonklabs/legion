@@ -72,7 +72,8 @@ const (
 	// this number up to that update are no longer in the conversation.
 	KeyFrom = Namespace + "/from"
 	// KeyDeliveryIDs is on UpdateSessionRewound: the KeyDeliveryID of each message that went, in their order.
-	// A message without a known one is not in it, and without any the key is missing.
+	// A message without a known one is not in it, and without any the key is missing. One that waited for a later
+	// turn goes with that turn, so it can be in it with a line before KeyFrom.
 	KeyDeliveryIDs = Namespace + "/deliveryIds"
 )
 

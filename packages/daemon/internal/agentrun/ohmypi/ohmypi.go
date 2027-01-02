@@ -197,6 +197,33 @@ func (o *OhMyPi) Capabilities() acp.ClientCapabilities {
 	return acp.ClientCapabilities{Meta: acp.Meta{"omp": json.RawMessage(`{"agentTurns":true,"agentMessageCalls":true}`)}}
 }
 
+// Forks is true for an Oh My Pi that can answer a side question aside. An older one offers session/fork too, and opens
+// a whole second agent with it.
+func (o *OhMyPi) Forks(offered *acp.SessionForkCapabilities) bool {
+	return offered != nil && aside(offered.Meta)
+}
+
+// Fork gives an aside, which answers as /btw does in the terminal: the same model, with tools that only read. Oh My Pi
+// saves nothing of it.
+func (o *OhMyPi) Fork(ctx context.Context, session *acpclient.Session) (*acpclient.Session, acp.UnstableForkSessionResponse, error) {
+	meta, err := acp.NewMeta(map[string]any{"omp": map[string]any{"aside": true}})
+	if err != nil {
+		return nil, acp.UnstableForkSessionResponse{}, err
+	}
+	copied, answer, err := session.Fork(ctx, acp.UnstableForkSessionRequest{Cwd: o.settings.Directory, McpServers: []acp.McpServer{}, Meta: meta})
+	if err != nil || aside(answer.Meta) {
+		return copied, answer, err
+	}
+	return nil, answer, errors.Join(errors.New("Oh My Pi opened a whole session for a side question"), copied.Close(ctx))
+}
+
+func aside(meta acp.Meta) bool {
+	var omp struct {
+		Aside bool `json:"aside"`
+	}
+	return meta.Get("omp", &omp) == nil && omp.Aside
+}
+
 // Withholds names /plan, which turns the plan mode of Oh My Pi 19 on. Oh My Pi 18 has no such command.
 func (o *OhMyPi) Withholds() map[string]string {
 	return map[string]string{"plan": legionacp.ReasonPlanMode}
