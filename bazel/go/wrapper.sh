@@ -228,6 +228,7 @@ if [ -n "$stored_file" ] && [ -s "$stored_file" ]; then
       esac
       if ! grep -qxF -- "$name" "$declared"; then
         echo "wrapper.sh: $stored_target: the stored passes name $name, which is no test of $inner, so the list is wrong and no test ran" >&2
+        rm -f -- "$GO_TEST_LEFT_OUT_TESTS"
         exit 1
       fi
       grep -qxF -- "$name" "$here" || continue

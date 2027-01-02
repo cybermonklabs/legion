@@ -288,6 +288,7 @@ if stored_wrapper "$work/stored-inner" -test.v; then
 fi
 grep -qF 'the stored passes name TestZ, which is no test of' "$work/stored.err"
 [ ! -e "$work/stored-args" ] || { echo 'the inner ran its tests with a wrong list' >&2; exit 1; }
+[ ! -s "$stored_outputs/left-out-tests.tsv" ] || { echo 'a wrong list still named tests as left out' >&2; exit 1; }
 printf 'Test.A\n' > "$stored_list"
 if stored_wrapper "$work/stored-inner" -test.v; then
   echo 'a list with a name that is no Go name passed' >&2
