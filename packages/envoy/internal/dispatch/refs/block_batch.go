@@ -398,6 +398,39 @@ func compareLinks(a, b blockPairKey) int {
 		cmp.Compare(a.target.Kind, b.target.Kind), cmp.Compare(a.target.ID, b.target.ID))
 }
 
+// readAheadBlocks is how many blocks one statement of ReadAheadOfLastBatch reads for: a page that is not in memory
+// takes a read of the disk, and the pool bounds each statement.
+const readAheadBlocks = 1000
+
+// ReadAheadOfLastBatch brings into memory the pages that the last batch writes for those of blocks that
+// the index lacks and the issue tree lists. That batch writes all of them under one owner's lock. The
+// other indexes keep the blocks of a document together, but one that hashes the node has another page
+// for almost every block, and a batch that reads them from the disk holds the lock for as long again.
+func ReadAheadOfLastBatch(ctx context.Context, q store.Queryer, artifactID string, blocks []pmdoc.BlockOffset) error {
+	var listed []string
+	for _, block := range blocks {
+		if slices.Contains(IssueTreeBlockTypes, block.Type) {
+			listed = append(listed, block.ID)
+		}
+	}
+	for some := range slices.Chunk(listed, readAheadBlocks) {
+		var found *int64
+		if err := q.QueryRow(ctx, `
+			select sum((select count(*) from document_blocks b where b.node_id = added.node)
+			         + (select count(*) from block_refs r where r.from_node = added.node))
+			from (
+				select a.ref_key || '#' || listed.id as node
+				from artifacts a cross join unnest($2::text[]) as listed (id)
+				where a.id = $1::uuid and not exists (
+					select from document_blocks held where held.artifact_id = a.id and held.block_id = listed.id)
+			) added
+		`, artifactID, some).Scan(&found); err != nil {
+			return fmt.Errorf("read the pages of the new blocks of %s: %w", artifactID, err)
+		}
+	}
+	return nil
+}
+
 // newestRecordedTexts is the newest version at which a text of each of blocks is recorded, or its
 // deletion. A block with no such record is left out.
 func newestRecordedTexts(ctx context.Context, q store.Queryer, artifactID string, blocks []string) (map[string]int, error) {

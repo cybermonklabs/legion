@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type ownerLockTracer struct {
@@ -143,5 +144,34 @@ func TestAPassReadsAndRendersBeforeItTakesTheLock(t *testing.T) {
 		if event.MatchString(strings.ReplaceAll(statement, ownEvents, "")) && !appends.MatchString(statement) {
 			t.Errorf("under the lock, the pass reads an event:\n%s", statement)
 		}
+	}
+}
+
+// nodeReads notes the blocks whose pages a statement reads by their node, until an owner's lock is asked for.
+type nodeReads struct {
+	ownerLockTracer
+	beforeLock []string
+}
+
+func (r *nodeReads) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "b.node_id = added.node") && !r.asked() {
+		for _, arg := range data.Args {
+			blocks, _ := arg.([]string)
+			r.beforeLock = append(r.beforeLock, blocks...)
+		}
+	}
+	return r.ownerLockTracer.TraceQueryStart(ctx, conn, data)
+}
+
+func TestAPassReadsThePagesOfTheListedBlocksBeforeItTakesTheLock(t *testing.T) {
+	t.Parallel()
+	database, writer := batchService(t)
+	d := newBatchedDocument(t, database, writer, "read-ahead", "A paragraph.\n\n"+requirements(3))
+	reads := &nodeReads{}
+	d.watch(blockIndexProcess(t, storetest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = reads }), ""))
+	d.requirePass(testwait.Context(t), t, "the first index")
+	slices.Sort(reads.beforeLock)
+	if want := []string{"r0", "r1", "r2"}; !slices.Equal(reads.beforeLock, want) {
+		t.Errorf("before the lock, the pass read the pages of the blocks %v, want those of the %d requirements: %v", reads.beforeLock, len(want), want)
 	}
 }

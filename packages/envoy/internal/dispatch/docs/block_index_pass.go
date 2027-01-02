@@ -261,6 +261,9 @@ func (s *Service) batchesOfOneRead(ctx context.Context, artifactID string, settl
 			return batchResult{outcome: batchGone}, err
 		}
 		s.blockPasses.update(artifactID, func(state *blockPassState) { state.keepAges(pass.ages) })
+		if err := refs.ReadAheadOfLastBatch(ctx, s.store.Pool, artifactID, pass.blocks); err != nil {
+			return batchResult{}, err
+		}
 		result, err = s.writeNextBatch(ctx, &pass, settle)
 	} else {
 		pass, result, err = s.batchFromLockedRead(ctx, artifactID, settle, state.ages)
