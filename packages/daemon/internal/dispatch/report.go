@@ -67,10 +67,10 @@ func (c *HTTPClient) requireDurableReportRoute(ctx context.Context) error {
 	if err := c.decodeResponse(http.MethodGet, path, payload, &catalogue); err != nil {
 		return fmt.Errorf("could not confirm Dispatch supports durable run reports: %v", err)
 	}
+	cache.supported = &digest
 	if catalogue.Paths[durableReportRoute].Put == nil {
 		return errors.New("Dispatch does not advertise durable run reports")
 	}
-	cache.supported = &digest
 	return nil
 }
 
