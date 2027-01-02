@@ -168,7 +168,7 @@ func (r *sharedReads) nearestRead(kinds []string) sharedRead {
 		if r.parameters.Project != "" {
 			scope = meaningOneProject
 		}
-		statement := searchAsOfNearestQuery(*r.parameters.keyedIn(tx).Versions, scope, r.parameters.Kinds, kinds)
+		statement := searchAsOfNearestQuery(searchVersionsIn(tx, *r.parameters.Versions), scope, r.parameters.Kinds, kinds)
 		planned, err := r.plan(ctx, tx, statement, r.arguments, searchVectorParam)
 		if err != nil {
 			return err
@@ -188,7 +188,7 @@ func (r *sharedReads) nearestRead(kinds []string) sharedRead {
 }
 
 func (r *sharedReads) planPage(ctx context.Context, tx pgx.Tx, _ searchVector) error {
-	page, err := r.plan(ctx, tx, searchAsOfHeldPageQuery(*r.parameters.keyedIn(tx).Versions, r.parameters.Kinds),
+	page, err := r.plan(ctx, tx, searchAsOfHeldPageQuery(searchVersionsIn(tx, *r.parameters.Versions), r.parameters.Kinds),
 		append(slices.Clone(r.arguments), nil, nil), searchWordsParam, searchNearestParam)
 	r.keep(func() { r.page, r.pageTx = page, tx })
 	return err
@@ -248,7 +248,7 @@ func searchNearestParts(kinds SearchKinds) [][]string {
 	return slices.DeleteFunc([][]string{asks, others}, func(part []string) bool { return len(part) == 0 })
 }
 
-func searchAsOfNearestQuery(versions store.TextVersions, scope meaningProjectScope, kinds SearchKinds, read []string) string {
+func searchAsOfNearestQuery(versions searchVersions, scope meaningProjectScope, kinds SearchKinds, read []string) string {
 	lists := make([]string, len(read))
 	for at, kind := range read {
 		lists[at] = `
@@ -261,7 +261,7 @@ func searchAsOfNearestQuery(versions store.TextVersions, scope meaningProjectSco
 select held from nearest where ` + searchParam(searchVectorParam) + ` is not null`
 }
 
-func searchAsOfHeldPageQuery(versions store.TextVersions, kinds SearchKinds) string {
+func searchAsOfHeldPageQuery(versions searchVersions, kinds SearchKinds) string {
 	var held strings.Builder
 	for _, read := range searchNearestParts(kinds) {
 		for _, kind := range read {

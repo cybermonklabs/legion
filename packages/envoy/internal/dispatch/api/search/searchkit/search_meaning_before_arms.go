@@ -201,24 +201,24 @@ func relatedOtherProjectsArguments(vector []float32, project, identity string, v
 		refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer)}
 }
 
-func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, kinds SearchKinds) string {
+func searchAsOfMeaningQuery(versions searchVersions, ranksFirst bool, kinds SearchKinds) string {
 	return searchAsOfMeaningQueryWithin(versions, ranksFirst, meaningEveryProject, kinds)
 }
 
-func searchAsOfMeaningScopedQuery(versions store.TextVersions, ranksFirst bool, kinds SearchKinds) string {
+func searchAsOfMeaningScopedQuery(versions searchVersions, ranksFirst bool, kinds SearchKinds) string {
 	return searchAsOfMeaningQueryWithin(versions, ranksFirst, meaningOneProject, kinds)
 }
 
-func searchAsOfMeaningQueryWithin(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, kinds SearchKinds) string {
+func searchAsOfMeaningQueryWithin(versions searchVersions, ranksFirst bool, scope meaningProjectScope, kinds SearchKinds) string {
 	return searchQOpener(12, true) + searchAsOfMeaningTexts(versions, ranksFirst, kinds) +
 		searchAsOfMeaningBody(versions, ranksFirst, scope, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
 }
 
-func searchAsOfMeaningBody(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, exclude string, seen int, kinds SearchKinds) string {
+func searchAsOfMeaningBody(versions searchVersions, ranksFirst bool, scope meaningProjectScope, exclude string, seen int, kinds SearchKinds) string {
 	return searchAsOfMeaningArms(searchAsOfLiteral(versions), scope, seen, kinds) + searchAsOfMeaningPage(versions, ranksFirst, exclude, seen, kinds)
 }
 
-func searchAsOfMeaningPage(versions store.TextVersions, ranksFirst bool, exclude string, seen int, kinds SearchKinds) string {
+func searchAsOfMeaningPage(versions searchVersions, ranksFirst bool, exclude string, seen int, kinds SearchKinds) string {
 	counted := "kinds"
 	if ranksFirst {
 		counted = "(select kind, id from kinds union all select kind, id from text_others"
@@ -263,11 +263,12 @@ func searchAsOfMeaningArms(cut string, scope meaningProjectScope, seen int, kind
 		searchAsOfPostWindows("ask_part", cut, scope,
 			searchAsOfVisibleItem("ask", windowItemUUID+"::text", seen), `
                 select jsonb_build_object('issue_key', k.issue_key, 'created_at', k.created_at)
-                from `+askrows.Now(askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.BlockID, askrows.Anchor,
-				askrows.Author, askrows.Question, askrows.Options, askrows.RowAnswer, askrows.CreatedAt, askrows.EditedAt))+` k
+                from `+store.KeyOf("k", store.Key{Column: "id", Value: windowItemUUID})+`
+                join `+askrows.Now(askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.BlockID, askrows.Anchor,
+				askrows.Author, askrows.Question, askrows.Options, askrows.RowAnswer, askrows.CreatedAt, askrows.EditedAt))+` k on k.id = k_key.id
                 join `+searchAsOfVersionThen("ask", "k", cut)+`
                   on v.body = k.question || ' ' || ask_search_suffix(k.options, k.row_answer), q
-               where k.id = `+windowItemUUID+` and `+askProject+" and "+searchAsOfOwnedReadable("(k.issue_key is not null or "+searchAsOfAskSessionNow+" is null)", "v.project_key", searchAsOfAskSessionNow)+searchAuthorFilter("k.author")+searchAsOfPostFilters(askrows.Judged(askrows.ID, askrows.EditedAt), "k", cut),
+               where `+askProject+" and "+searchAsOfOwnedReadable("(k.issue_key is not null or "+searchAsOfAskSessionNow+" is null)", "v.project_key", searchAsOfAskSessionNow)+searchAuthorFilter("k.author")+searchAsOfPostFilters(askrows.Judged(askrows.ID, askrows.EditedAt), "k", cut),
 			searchAsOfAskWindowProject(cut, scope))) + `,
 ` + searchMeaningAskProjection
 	return joinMeaningSearchArms(kinds|searchMeaningUnindexedKinds, [...]string{issue, "", "", ask})
@@ -353,8 +354,9 @@ func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, visibl
 
 func searchAsOfPostWindows(kind, cut string, scope meaningProjectScope, visible, item, held string) string {
 	return searchAsOfWindows(kind, cut, windowItemUUID, scope, visible, "entry.kept", `
-                  from (select (`+item+`
-                 limit 1) as kept offset 0) entry, q
+                  from (select entry_item.kept, entry_item.kept->>'issue_key' as issue_key
+                          from (select (`+item+`
+                 limit 1) as kept offset 0) entry_item offset 0) entry, q
                  where case when entry.kept is null then false else `+held+` end`, strconv.Itoa(searchWindowCandidates))
 }
 
@@ -378,7 +380,6 @@ func searchAsOfWalkedIssues(arm, cut, columns, walk string) string {
   select ` + columns + `, i.title as issue_title, i.status as issue_status,
          coalesce(i.updated_at, (w.kept->>'created_at')::timestamptz) as updated_at, w.distance
     from ` + walked + ` w
-    left join lateral ` + searchKeyOf("i", "key", "w.kept->>'issue_key'") + ` on true
-    left join ` + issues + ` i on i.key = i_key.key
+    left join ` + issues + ` i on i.key = w.kept->>'issue_key'
 )`
 }

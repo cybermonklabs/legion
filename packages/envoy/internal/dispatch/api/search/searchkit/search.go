@@ -367,7 +367,7 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 	trace := SearchTraceOf(ctx)
 	clock := parameters.boundClock()
 	outcome := func(err error) string { return searchOutcome(ctx, SearchFailed(ctx, SearchEndedAt(err, bound))) }
-	statement := parameters.keywordStatement()
+	statement := parameters.keywordStatement(tx)
 	arguments := searchQueryArguments(ctx, parameters)
 	var read searchBM25Read
 	if parameters.Versions == nil {
@@ -406,12 +406,12 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 	return response, nil
 }
 
-func (p SearchParameters) keywordStatement() string {
+func (p SearchParameters) keywordStatement(tx pgx.Tx) string {
 	if p.wordsAloneAtACut() && !p.KeywordsOnly {
-		return searchAsOfKeywordQuery(*p.Versions, p.ranksFirstAtACut(), p.Kinds, true)
+		return searchAsOfKeywordQuery(searchVersionsIn(tx, *p.Versions), p.ranksFirstAtACut(), p.Kinds, true)
 	}
 	if p.Versions != nil {
-		return searchAsOfQuery(*p.Versions, p.ranksFirstAtACut(), p.Kinds)
+		return searchAsOfQuery(searchVersionsIn(tx, *p.Versions), p.ranksFirstAtACut(), p.Kinds)
 	}
 	statements := p.pageStatements()
 	switch several, until := p.projectScope() == searchSeveralProjects, p.Until != nil; {
@@ -556,7 +556,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 			}
 		}
 		slog.Warn(searchEmbeddingUnavailableLine, "error", err)
-		statement, shape, degraded = parameters.keywordStatement(), searchShapeKeywordDegraded, contracts.SearchDegradedEmbedderUnavailable
+		statement, shape, degraded = parameters.keywordStatement(tx), searchShapeKeywordDegraded, contracts.SearchDegradedEmbedderUnavailable
 		arguments = searchQueryArguments(ctx, parameters)
 		parameters.noteShape(ctx, shape)
 		if parameters.Versions != nil {
@@ -567,7 +567,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		if shared == nil {
 			arguments = searchMeaningQueryArguments(ctx, parameters, vector, identity)
 			if parameters.Versions != nil {
-				statement, _ = meaningStatementAtACut(parameters)
+				statement, _ = meaningStatementAtACut(parameters, tx)
 			}
 			if ranksFirst {
 				arguments = append(arguments, words.encoded())
@@ -690,8 +690,8 @@ func meaningShapeAtACut(parameters SearchParameters) string {
 	return searchShapeMeaningAsOf
 }
 
-func meaningStatementAtACut(parameters SearchParameters) (statement, shape string) {
-	versions, ranksFirst, shape := *parameters.Versions, parameters.ranksFirstAtACut(), meaningShapeAtACut(parameters)
+func meaningStatementAtACut(parameters SearchParameters, tx pgx.Tx) (statement, shape string) {
+	versions, ranksFirst, shape := searchVersionsIn(tx, *parameters.Versions), parameters.ranksFirstAtACut(), meaningShapeAtACut(parameters)
 	if parameters.Project != "" {
 		return searchAsOfMeaningScopedQuery(versions, ranksFirst, parameters.Kinds), shape
 	}

@@ -29,7 +29,11 @@ const (
 
 func originSearchAnswer(t *testing.T, handler http.Handler, ctx context.Context, login string) map[string]json.RawMessage {
 	t.Helper()
-	target := "/api/v1/search/results?" + url.Values{"q": {"zqorigin"}, "keywords_only": {"true"}}.Encode()
+	return searchAnswerOf(t, handler, ctx, "/api/v1/search/results?"+url.Values{"q": {"zqorigin"}, "keywords_only": {"true"}}.Encode(), login)
+}
+
+func searchAnswerOf(t *testing.T, handler http.Handler, ctx context.Context, target, login string) map[string]json.RawMessage {
+	t.Helper()
 	request := apitest.SearchAs(target, login, "").WithContext(ctx)
 	request.Header.Set("Dispatch-Trees", "1")
 	response := apitest.ServeSearch(handler, request)

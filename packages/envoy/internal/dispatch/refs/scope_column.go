@@ -34,14 +34,19 @@ func (visible scopeVisibility) and(kind, address string) string {
 	return ` and ` + visible(kind, address)
 }
 
+func artifactByKey(alias, id string) string {
+	return `left join lateral ` + store.KeyOf(alias, store.Key{Column: "id", Value: id}) + ` on true
+			left join artifacts ` + alias + ` on ` + alias + `.id = ` + alias + `_key.id`
+}
+
 func askScopeFrom(id string, visible scopeVisibility) string {
 	return `from asks k ` + askScopeJoin + `
-			left join artifacts s on s.id = ` + askScope + `
+			` + artifactByKey("s", askScope) + `
 			where k.id = ` + id + visible.and("ask", `k.id::text`) + visible.and("artifact", `s.ref_key`)
 }
 
 var commentStepJoins = commentOwnScopeJoin + ` ` + commentSpecJoin + `
-		left join artifacts own on own.id = ` + commentOwnScope
+		` + artifactByKey("own", commentOwnScope)
 
 func commentStepTests(visible scopeVisibility) (own, spec, comment string) {
 	return visible.of("artifact", `own.ref_key`), visible.of("artifact", `cs.ref_key`), visible.and("comment", `c.id::text`)

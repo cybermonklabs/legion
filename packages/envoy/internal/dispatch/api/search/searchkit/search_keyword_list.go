@@ -562,7 +562,6 @@ func (s *Server) searchReaderIn(ctx context.Context, tx pgx.Tx, parameters Searc
 		return ctx, parameters, err
 	}
 	parameters.Viewer = viewer
-	parameters = parameters.keyedIn(tx)
 	if parameters.everyProjectOfARestrictedMember() && !s.Deps.SearchOneListRestricted {
 		parameters.lists = SearchKindLists
 	}

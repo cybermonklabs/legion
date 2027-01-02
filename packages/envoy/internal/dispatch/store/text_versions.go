@@ -31,17 +31,9 @@ func textVersionsTime(t time.Time) string {
 // EndsMissing is whether a row may lack its end (search_text_versions.ended_at, migration
 // 20261230191500): it is set until the fill has written the ends of the versions stored before
 // that migration (search_text_versions_fill.ends_written).
-//
-// Keyed is whether the statement that reads the relation runs as the request role, under the
-// viewer settings RunsAsRequest finds: a reader then finds the rows a query's words match through
-// the key function dispatch_text_version_search_keys (migration 20261229080514), by the item
-// column, since under the row rules the request role cannot match match_search through the index.
-// The function answers rows only under those settings, so a reader on the owner's pool, which
-// installs none, matches match_search.
 type TextVersions struct {
 	Cut         time.Time
 	EndsMissing bool
-	Keyed       bool
 }
 
 // TextVersionsRules is the version of the fill's event rules that the relation needs
@@ -106,8 +98,9 @@ func (p TextVersionParts) Whole() string {
 // read sees a row whole and unmarked or narrowed and marked.
 //
 // item is the row's ctid, the item dispatch_text_version_search_keys answers for each row whose
-// stored vector matches the words it is given: a Keyed reader matches the words as item = any of
-// those items, in place of match_search, and the relation's other columns are the same.
+// stored vector matches the words it is given: a reader that runs as the request role matches the
+// words as item = any of those items, in place of match_search, and the relation's other columns
+// are the same.
 //
 // A mark counts only while its fill_token is the token of the fill's cursor row
 // (search_text_versions_fill.token), which the statement reads once, an uncorrelated scalar
