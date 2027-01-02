@@ -108,10 +108,10 @@ type Reach = RowNames | "whole";
  * body, such as a 404 a later event cannot change (`answeredNotFound`). For a query with a fetch
  * out - a first load or a refetch - it runs on the response that lands, not on the data that
  * response replaces, which is then fetched again if `when` accepts it; a body composed after the
- * event is not. With `rows`, on a list that holds rows while its whole read is out
- * (`meta.readsRows`), it runs on those rows first, and if it accepts them, `rows` are read beside
- * that read. With `discardData`, a query it reaches drops its data and any fetch out before it
- * fetches again, so no answer read before the refresh is shown.
+ * event is not. With `rows`, on a list that holds rows (`meta.readsRows`), it runs on those rows at
+ * once, also while a fetch is out or a whole read is owed, and if it accepts them, `rows` are read
+ * by name, beside a whole read. With `discardData`, a query it reaches drops its data and any
+ * fetch out before it fetches again, so no answer read before the refresh is shown.
  */
 export interface RefreshTarget {
   readonly queryKey: QueryKey;
@@ -456,18 +456,22 @@ function lackAll(state: SchedulerState, hash: string): void {
   state.wanted.delete(hash);
 }
 
+const holdsRows = (query: Query): boolean =>
+  query.meta?.readsRows === true && query.state.data !== undefined;
+
 function acceptedReaches(checks: readonly ReachCheck[], data: unknown, query: Query): Reach[] {
   const accepted: Reach[] = [];
   for (const { rows, when } of checks) {
-    if (!when(data, query)) continue;
-    accepted.push(rows);
-    if (rows === "whole") break;
+    if (accepted.includes("whole") && !holdsRows(query)) break;
+    if (when(data, query)) accepted.push(rows);
   }
   return accepted;
 }
 
-const holdsRows = (query: Query): boolean =>
-  query.meta?.readsRows === true && query.state.data !== undefined;
+function checksOfShownRows(checks: readonly ReachCheck[], query: Query): ReachCheck[] {
+  if (!holdsRows(query)) return [];
+  return checks.filter(({ rows, when }) => rows !== "whole" && when(query.state.data, query));
+}
 
 function beginPaying(state: SchedulerState, hash: string, named: RowNames | undefined): void {
   state.paying.set(hash, named ?? "whole");
@@ -562,12 +566,14 @@ function readBeside(
   const reader = state.readers.get(hash);
   const rows = state.wanted.get(hash);
   if (reader === undefined || rows === undefined) return;
+  const query = queryClient.getQueryCache().get(hash);
   state.wanted.delete(hash);
   reader.out = true;
   const next = Date.now() + MIN_REFETCH_INTERVAL_MS;
   void readingAs(context, () => reader.read(rows))
     .catch(() => {
-      if (state.readers.get(hash) === reader) return;
+      const kept = query !== undefined && queryClient.getQueryCache().get(hash) === query;
+      if (!kept || !holdsRows(query) || state.readers.get(hash) === reader) return;
       want(state, hash, [rows]);
       driveBeside(state, queryClient, hash);
     })
@@ -1013,27 +1019,24 @@ export function refreshQueries(
       if (isLiveQuery(query)) {
         continue;
       }
-      if (checks.length > 0 && !reaches.includes("whole")) {
-        // A fetch is out: its response replaces the data here, so the test waits for it, unless it
-        // accepts the rows that a list shows while its whole read is out.
-        if (query.state.fetchStatus !== "idle") {
-          const { queryHash: hash } = query;
-          const besideWhole = state.paying.get(hash) === "whole" && holdsRows(query);
-          const shown = checks.filter(
-            ({ rows, when }) => besideWhole && rows !== "whole" && when(query.state.data, query)
-          );
-          reaches.push(...shown.map(({ rows }) => rows));
-          const waiting = checks.filter((check) => !shown.includes(check));
-          if (waiting.length > 0) {
-            const pending = state.deferred.get(hash);
-            state.deferred.set(hash, {
-              checks: [...(pending?.checks ?? []), ...waiting],
-              named: byEvent || pending?.named === true,
-              requestedAt: Math.max(pending?.requestedAt ?? requestedAt, requestedAt),
-            });
-          }
-        } else {
+      const readWhole = reaches.includes("whole");
+      if (query.state.fetchStatus === "idle") {
+        if (!readWhole || holdsRows(query)) {
           reaches.push(...acceptedReaches(checks, query.state.data, query));
+        }
+      } else {
+        const shown = checksOfShownRows(checks, query);
+        reaches.push(...shown.map(({ rows }) => rows));
+        const waiting = checks.filter((check) => !shown.includes(check));
+        // A fetch is out: its response replaces the data here, so the test waits for it, unless a
+        // whole read is owed, which begins after this refresh.
+        if (waiting.length > 0 && !readWhole) {
+          const pending = state.deferred.get(query.queryHash);
+          state.deferred.set(query.queryHash, {
+            checks: [...(pending?.checks ?? []), ...waiting],
+            named: byEvent || pending?.named === true,
+            requestedAt: Math.max(pending?.requestedAt ?? requestedAt, requestedAt),
+          });
         }
       }
       if (reaches.length > 0) due.set(query, reaches);

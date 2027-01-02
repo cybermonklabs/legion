@@ -666,6 +666,73 @@ test.each([
   }
 );
 
+const ownChecks = [
+  { list: advancesIssuesQuery({ advances: PRIORITY }), name: "a priority's list" },
+  {
+    list: documentIssueQuery({ labels: [], priorities: [], projects: ["CORE"], statuses: [] }),
+    name: "a document's table",
+  },
+].flatMap((shownList) =>
+  (["no read", "a read by name", "a whole read"] as const).flatMap((out) =>
+    (["outright", "by a check"] as const).map((owed) => ({ ...shownList, out, owed }))
+  )
+);
+
+test.each(ownChecks)(
+  "$name shows a new title beside the whole read that the same refresh owes it $owed, with $out out",
+  async ({ list, out, owed }) => {
+    server = rowsTo(3).map((row) => ({ ...row, advances: inPriority }));
+    const client = pageClient();
+    const { queryKey } = list;
+    show(client, list as Parameters<typeof show>[1]);
+    await advance(1_500);
+    wholeMs = 3_000;
+    namedMs = 400;
+    if (out === "a read by name") tell(client, issueEvent("CORE-2", ["title"]));
+    if (out === "a whole read")
+      readingAs(backgroundRead(), () => void client.refetchQueries({ exact: true, queryKey }));
+    await advance(200);
+    write("CORE-1", { title: "Renamed" });
+    const title = eventRefreshTargets(issueEvent("CORE-1", ["title"]), "alice");
+    refreshQueries(
+      client,
+      [],
+      [{ queryKey, ...(owed === "outright" ? {} : { when: () => true }) }, ...title]
+    );
+    await advance(1_500);
+    expect(client.isFetching({ exact: true, queryKey })).toBe(1);
+    expect(shown(client, queryKey)[0]?.title).toBe("Renamed");
+    await advance(8_000);
+    expect(shown(client, queryKey)).toEqual(server);
+    expect(client.isFetching()).toBe(0);
+  }
+);
+
+test("the next login of a page reads no row by name that the last one was reading", async () => {
+  server = rowsTo(3);
+  const client = pageClient();
+  show(client);
+  await advance(1_500);
+  wholeMs = 3_000;
+  namedMs = 500;
+  readingAs(
+    backgroundRead(),
+    () => void client.refetchQueries({ exact: true, queryKey: projectKey })
+  );
+  await advance(500);
+  tell(client, issueEvent("CORE-1", ["title"]));
+  await advance(100);
+  expect(named).toEqual([["CORE-1"]]);
+  client.clear();
+  await advance(600);
+  show(client);
+  await advance(500);
+  refreshQueries(client, [{ queryKey: projectKey }]);
+  await advance(8_000);
+  expect(shown(client)).toHaveLength(3);
+  expect(named).toEqual([["CORE-1"]]);
+});
+
 test("a priority's list loses no new title that comes while another is read by name", async () => {
   server = rowsTo(3).map((row) => ({ ...row, advances: inPriority }));
   const client = pageClient();
