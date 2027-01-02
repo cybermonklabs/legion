@@ -1,0 +1,4 @@
+exports_files(
+    ["3.patch"],
+    visibility = ["//packages/envoy/internal/dispatch/workflowstore:__pkg__"],
+)

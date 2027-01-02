@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -76,7 +77,7 @@ func TestBoundTesterWaitsForItsExactPullHead(t *testing.T) {
 			if receipt.ID == "" || receipt.Status != report.Accepted || receipt.Commit != "" {
 				t.Fatalf("tester receipt = %+v, want an accepted receipt with no reported commit", receipt)
 			}
-			requireWaiting := func(stage string) {
+			requireWaiting := func(stage, head string) {
 				t.Helper()
 				view := f.Workflow(t)
 				got := apitest.TaskAttemptIn(t, view, attempt)
@@ -84,13 +85,13 @@ func TestBoundTesterWaitsForItsExactPullHead(t *testing.T) {
 					t.Fatal("bound tester report used the launch revision without a head for its pull")
 				}
 				next := apitest.TaskSlotIn(t, view, "next")
-				if !got.Current || got.Report == nil || got.Report.ID != receipt.ID || got.TestedCommit != "" || got.Decision != report.TaskWaiting || got.PassStands ||
+				if !got.Current || got.Report == nil || got.Report.ID != receipt.ID || got.TestedCommit != head || got.Decision != report.TaskWaiting || got.PassStands ||
 					next.Ready || next.Attempt != "" || len(view.Attempts) != 2 || len(view.FailureRounds) != 0 {
 					t.Fatalf("%s: test = %+v, dependent = %+v, attempts = %d, rounds = %+v; want the original report waiting with neither a dependent nor a failure round", stage, got, next, len(view.Attempts), view.FailureRounds)
 				}
 				requireMissingHeadNotice(t, f, owner.Token, receipt.ID)
 			}
-			requireWaiting("report with no stored pull head")
+			requireWaiting("report with no stored pull head", "")
 			assertReplay := func(key string) {
 				t.Helper()
 				if replay := submit(f, key); !reflect.DeepEqual(replay, receipt) {
@@ -98,7 +99,7 @@ func TestBoundTesterWaitsForItsExactPullHead(t *testing.T) {
 				}
 			}
 			assertReplay(key)
-			requireWaiting("report replay")
+			requireWaiting("report replay", "")
 			brokerProof, proven := f.BrokerAnswer(tester.Token)
 			if !proven {
 				t.Fatal("the tester's broker proof is missing")
@@ -116,7 +117,7 @@ func TestBoundTesterWaitsForItsExactPullHead(t *testing.T) {
 			if err != nil || sent != 0 {
 				t.Fatalf("the restarted wait-notice sweep sent %d notices (%v), want none after the original notice", sent, err)
 			}
-			requireWaiting("report replay through a fresh Dispatch server")
+			requireWaiting("report replay through a fresh Dispatch server", "")
 
 			const otherPull = missingHeadPull + 1
 			_, otherPullID := apitest.TestPullIDs(missingHeadRepo, otherPull)
@@ -129,7 +130,7 @@ func TestBoundTesterWaitsForItsExactPullHead(t *testing.T) {
 				state = "no"
 			}
 			requireMissingHeadCheck(t, settle(), missingHeadActual, otherPull, "other-check", state)
-			requireWaiting("a result for another pull at the same commit")
+			requireWaiting("a result for another pull at the same commit", "")
 
 			actual := func() {
 				observe(missingHeadRepo, missingHeadPull, repositoryID, pullID, at.Add(2*time.Second), "synchronize", claim,
@@ -139,7 +140,7 @@ func TestBoundTesterWaitsForItsExactPullHead(t *testing.T) {
 			actual()
 			set := settle()
 			requireMissingHeadCheck(t, set, missingHeadActual, missingHeadPull, "our-check", "no")
-			requireWaiting("only a result for this pull's earlier commit")
+			requireWaiting("only a result for this pull's earlier commit", missingHeadActual)
 
 			recordMissingHeadCheck(t, f, "our-check", verdict, missingHeadActual)
 			settle()
@@ -243,13 +244,14 @@ func requireMissingHeadCheck(t *testing.T, events []apitest.CheckStatesEvent, he
 func TestTesterMissingPullHeadControls(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, unusableHead                      string
-		wrongRepo, wrongPull, unbound, explicit bool
+		name, unusableHead                                string
+		wrongRepo, wrongPull, replaced, unbound, explicit bool
 	}{
 		{name: "malformed", unusableHead: "invalid-head"},
 		{name: "zero", unusableHead: strings.Repeat("0", 40)},
 		{name: "wrong_repository_id", wrongRepo: true},
 		{name: "wrong_pull_id", wrongPull: true},
+		{name: "wrong_pull_id_before_report", replaced: true},
 		{name: "unbound", unbound: true},
 		{name: "explicit_no_change", explicit: true},
 	} {
@@ -289,6 +291,16 @@ func TestTesterMissingPullHeadControls(t *testing.T) {
 			facts := report.Facts{Summary: "Tested the launch revision without changing it", Body: "{}"}
 			if tc.explicit {
 				facts.Commit = missingHeadLaunch
+			}
+			if tc.replaced {
+				observe := startSignedPullIntake(t, f.TaskWorkflowRig)
+				observe(missingHeadRepo, missingHeadPull, repositoryID, pullID+1, time.Now().UTC(), "opened", "Dispatch: "+f.Issue.Key)
+				requireStoredMissingHeadPull(t, f, repositoryID, pullID+1, missingHeadLaunch)
+				apitest.RequireRefused(t, f.Submit(t, attempt, binding, tester, facts), http.StatusConflict, apicode.RunReportConflict.Name())
+				if got := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); got.Report != nil {
+					t.Fatalf("first report was retained on a replacement pull: %+v", got.Report)
+				}
+				return
 			}
 			receipt := f.ReportFor(t, attempt, binding, tester, facts)
 			if tc.wrongPull {
