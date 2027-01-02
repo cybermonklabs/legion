@@ -10,6 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
+// OwnerShared is the owner of a secret that nobody owns alone, so no service has it for its name.
+const OwnerShared = "shared"
+
 type Kind string
 
 type Account struct {

@@ -10,6 +10,7 @@ import {
   runWithPrivateStack,
   withTransformCache,
 } from "./cross-build-driver";
+import { procStat } from "./harness-reaper";
 
 const protocol = fileURLToPath(new URL("./cross-build-channel.ts", import.meta.url));
 const driver = fileURLToPath(new URL("./cross-build-driver.ts", import.meta.url));
@@ -85,6 +86,64 @@ test.each([
     await rm(temporary, { recursive: true, force: true });
   }
 });
+
+async function expectGone(pid: number): Promise<void> {
+  const limit = Date.now() + 3_000;
+  while (procStat(pid)?.ended === false) {
+    if (Date.now() >= limit) throw new Error(`process ${pid} still runs`);
+    await sleep(10);
+  }
+}
+
+const staysAfterItsExitEvent = `
+  import { writeFileSync } from "node:fs";
+  const { receivePrivateStack } = await import(process.argv[1]);
+  writeFileSync(process.argv[2], String(process.pid));
+  await receivePrivateStack(["TEST_CONTROL_PORT"]);
+  process.on("SIGINT", () => {});
+  process.on("exit", () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0));
+  process.exit(Number(process.argv[3]));
+`;
+
+test.each([
+  ["passed", 0, false],
+  ["failed", 1, true],
+] as const)(
+  "a browser command that %s and then does not close ends the run with its own exit code",
+  async (_name, exitCode, expectedKeepLogs) => {
+    const temporary = await mkdtemp(join(tmpdir(), "cross-build-supervisor-"));
+    const pidFile = join(temporary, "browser-pid");
+    let stopped: boolean | undefined;
+    try {
+      const status = await runWithPrivateStack(
+        [
+          "node",
+          "--input-type=module",
+          "-e",
+          staysAfterItsExitEvent,
+          protocol,
+          pidFile,
+          String(exitCode),
+        ],
+        async () => ({
+          index: 0,
+          env: { DATABASE_URL: "the private database", TEST_CONTROL_PORT: "14033" },
+        }),
+        async (keepLogs) => {
+          stopped = keepLogs;
+        }
+      );
+      expect(status).toBe(exitCode);
+      expect(stopped).toBe(expectedKeepLogs);
+      const pid = Number(await readFile(pidFile, "utf8"));
+      expect(pid).toBeGreaterThan(0);
+      await expectGone(pid);
+    } finally {
+      await rm(temporary, { recursive: true, force: true });
+    }
+  },
+  15_000
+);
 
 test("a stack stop that fails fails the run after its browser command passed", async () => {
   const temporary = await mkdtemp(join(tmpdir(), "cross-build-supervisor-"));

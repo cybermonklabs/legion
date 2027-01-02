@@ -211,7 +211,7 @@ func TestActivationWaitsForTheLastOldIssuance(t *testing.T) {
 	if err := s.CreateAccessTokenSession(oauthstore.WithTx(old, tx), "last-old", request); err != nil {
 		t.Fatal(err)
 	}
-	activation := oauthstore.New(storetest.RepeatableReadByDefault(t, &brokerstore.Store{Pool: pool}))
+	activation := oauthstore.New(storetest.RepeatableReadByDefault(t, brokerstore.Over(pool)))
 	activated := make(chan error, 1)
 	go func() { activated <- activation.ActivateIssuerKey(t.Context(), id) }()
 	storetest.AwaitLockWaiters(t, pool, tx, 1)

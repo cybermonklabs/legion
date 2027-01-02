@@ -1,7 +1,7 @@
 package main
 
 import (
-	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -11,7 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
-	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/natslogin"
+	"github.com/sjawhar/envoy/internal/cipher/oauth"
 )
 
 func operatorEntry(services []config.NATSService) (config.NATSService, bool) {
@@ -41,18 +42,7 @@ func refuseHoldReadWithoutOperator(cfg config.Config) error {
 		strings.Join(missing, " and no "))
 }
 
-func migratedSchema(ctx context.Context, st *store.Store) (string, error) {
-	var schema string
-	if err := st.Pool.QueryRow(ctx, `select current_schema()`).Scan(&schema); err != nil {
-		return "", fmt.Errorf("read the schema the broker's tables are in: %w", err)
-	}
-	if schema == "" {
-		return "", fmt.Errorf("the database's search path names no schema the broker's tables are in")
-	}
-	return schema, nil
-}
-
-func holdRoutes(cfg config.Config, login *loginDatabase, services []config.NATSService, tokens natscallout.PlatformTokens, apiCallers []identity.CallerVerifier, floor *signedrecord.Floor) api.NATSHold {
+func holdRoutes(cfg config.Config, login *natslogin.Database, services []config.NATSService, tokens natscallout.PlatformTokens, apiCallers []identity.CallerVerifier, floor *signedrecord.Floor) api.NATSHold {
 	hold := api.NATSHold{
 		Store: natshold.Store{Pool: login.Pool, Schema: login.Schema}, Keys: cfg.NATS.HoldSigningKeys, RowFloor: floor,
 		Readers: cfg.NATSHoldReaders, HoldRead: cfg.NATS.HoldRead,
@@ -64,4 +54,30 @@ func holdRoutes(cfg config.Config, login *loginDatabase, services []config.NATSS
 		hold.OperatorToken, hold.OperatorAccount, hold.OperatorIssuers = tokens.Verify, operator.Account, operator.Issuers
 	}
 	return hold
+}
+
+func pathsInTokens(paths natslogin.Paths) oauth.PathSettings {
+	return oauth.PathSettings{
+		Tell:        paths.Tell,
+		Stored:      paths.Standing(paths.Store.Stored),
+		Serves:      paths.Standing(paths.Store.Serves),
+		Hub:         config.NATSAuthReader(),
+		ListDiffers: paths.ListDiffers,
+		Install:     paths.Install,
+	}
+}
+
+func pathRoutes(cfg config.Config, paths natslogin.Paths, tokens natscallout.PlatformTokens) api.SessionPaths {
+	routes := api.SessionPaths{Store: paths.Store, Rules: paths.Rules, Movers: cfg.NATS.SessionMovers()}
+	if len(tokens.Verifiers) > 0 {
+		routes.Token = tokens.Verify
+	}
+	return routes
+}
+
+func loginErrorOfTheAPI(err error) error {
+	if errors.Is(err, natscallout.ErrLoginRefused) {
+		return api.ErrLoginRefused
+	}
+	return err
 }

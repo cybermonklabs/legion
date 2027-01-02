@@ -1,10 +1,10 @@
 # nats-sets-new-servers-after-todays: the auth service dials the new servers only once today's have taken it.
 # package: ./cmd/cipherd/
 # must fail: TestOneSetAwayStopsNothingOnTheOther/todays_servers_at_the_start
---- a/packages/envoy/cmd/cipherd/nats_sets.go
-+++ b/packages/envoy/cmd/cipherd/nats_sets.go
-@@ -83,6 +83,9 @@
- func (s *natsSets) answerNewServers(ctx context.Context, nats config.NATSCallout, deps natscallout.Deps, answering func()) {
+--- a/packages/envoy/internal/cipher/natslogin/sets.go
++++ b/packages/envoy/internal/cipher/natslogin/sets.go
+@@ -106,6 +106,9 @@
+ func (s *Sets) answerNewServers(ctx context.Context, nats config.NATSCallout, deps natscallout.Deps, answering func()) {
  	settings := calloutSettings(nats)
  	settings.URLs, settings.URLsSetting = nats.NativeURLs, config.NativeNATSURLsVariable
 +	if _, err := s.today.Load().Answering(ctx); err != nil {
