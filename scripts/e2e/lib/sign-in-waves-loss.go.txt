@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/ciphercontrol"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
@@ -166,7 +167,7 @@ func (l *wavesLoss) stand(t *testing.T, turn int) (lose func() map[string]any) {
 
 // tell sends the loss to the first process alone until that one says yes, as Dispatch does.
 func (l *wavesLoss) tell(ctx context.Context, bearer string, sent time.Time) (answers []string) {
-	client := &http.Client{Timeout: wire.LossesDeadline + wire.CallerMargin}
+	client := &http.Client{Timeout: ciphercontrol.LossesTimeout}
 	defer client.CloseIdleConnections()
 	body, err := json.Marshal(wire.AccessLosses{Losses: []wire.AccessLoss{{ID: uuid.NewString(), Person: wavesLossPerson, Project: wavesLossProject, RecordedAt: sent.UTC()}}})
 	if err != nil {

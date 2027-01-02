@@ -54,12 +54,17 @@ def unmeasured(where, side, event, configuration):
     return failures
 
 
-def lost(loss):
+def lost(event):
     """What is wrong with how the connections of a person ended who lost their project in a wave."""
-    if not loss:
+    loss = event.get("loss")
+    if not loss or not loss["connections"]:
         return ["not measured, since no person lost a project in it"]
-    found = []
-    if loss["gone_before"]:
+    found, last = [], (loss["answers"] or ["nothing"])[-1]
+    if not last.startswith("204 "):
+        found.append(f"not measured, since the first process never took the loss, and answered last: {last}")
+    elif event["in"] and event["last_ms"] <= loss["after_ms"]:
+        found.append(f"not measured, since the last session was in after {event['last_ms']} ms, and the loss came after {loss['after_ms']} ms")
+    elif loss["gone_before"]:
         found.append(f"not measured, since {loss['gone_before']} of {loss['connections']} connections were gone before their person lost the project")
     elif loss["gone_within_ten_seconds"] != loss["connections"]:
         found.append(f"{loss['gone_within_ten_seconds']} of {loss['connections']} connections were gone ten seconds after their person lost the project")
@@ -105,7 +110,11 @@ def judge_again(configuration, waves):
                 failures.append(f"{where}: not measured, since {event['in']} sessions were in and {event['renewed']} stored that their path is in use")
             if event["in_after_five_minutes"] != event["sessions"]:
                 failures.append(f"{where}: {event['in_after_five_minutes']} of {event['sessions']} sessions were in after five minutes, and {event['in']} at the end")
-            failures += [f"{where}: {found}" for found in lost(event.get("loss"))] + beside(where, event, configuration)
+            failures += [f"{where}: {found}" for found in lost(event)] + beside(where, event, configuration)
+            failures += [
+                f"{where}: not measured, since the longest time without a {what} could not be read"
+                for what in ("beat", "look") if event.get(f"longest_without_{what}_ms", 0) is None
+            ]
         table.append({
             "wave": "again", "hang_ms": 0, "side": side, "waves": len(each), "refused": median([e["refused"] for e in each.values()]),
             "last_ms": median([e["last_ms"] for e in each.values() if e["in"]]),
@@ -244,7 +253,7 @@ def judge(events):
     unlike_production, disk = commits(configuration, events)
     return {
         "passed": not failures, "qualifies": full and not failures and not unlike_production, "failures": failures, "unlike_production": unlike_production, "commits": disk,
-        "table": table, "use": use(configuration, events), "configuration": configuration,
+        "table": table, "services_judged": SERVICES_JUDGED, "use": use(configuration, events), "configuration": configuration,
     }
 
 
@@ -256,7 +265,7 @@ def show_table(columns, rows):
 
 def show(summary):
     show_table(("wave", "hang_ms", "side", "refused", "refused_to_main", "last_ms", "ratio", "calm_ratio", "service_sign_ins", "service_refused", "service_ms", "slow_stretches", "connection_cut", "ended_rows"), summary["table"])
-    if not SERVICES_JUDGED and any("service_refused" in row for row in summary["table"]):
+    if summary.get("services_judged") is False and any("service_refused" in row for row in summary["table"]):
         print("\nThe refusals of the service are told and not judged yet: a run that passes does not show that services get in")
     if summary.get("use"):
         print()

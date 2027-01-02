@@ -118,7 +118,7 @@ func (s *wavesSide) wave(t *testing.T, server *wavesServer, kind string, during 
 	})
 	var service map[string]any
 	beside.Go(func() { service = s.serviceSignsIn(t.Context(), serviceToken, in) })
-	var beat, look int64
+	var beat, look *int64
 	var own []int64
 	if again {
 		beside.Go(func() { beat = s.longest(t, s.mainURL, wavesSinceBeat, in) })

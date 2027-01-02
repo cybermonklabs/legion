@@ -206,60 +206,116 @@ const (
 	wavesSinceLook = `select (extract(epoch from max(clock_timestamp() - done_at)) * 1000)::bigint from nats_cut_looks where part = 'hub'`
 )
 
-// longest asks the database at url five times a second until in is closed, and gives the largest answer.
-func (s *wavesSide) longest(t *testing.T, url, asks string, in <-chan struct{}) (most int64) {
+const wavesReadLasts = 10 * time.Second
+
+// longest asks the database at url five times a second until in is closed, and gives the largest answer. It gives
+// none where a question fails or has no answer within wavesReadLasts.
+func (s *wavesSide) longest(t *testing.T, url, asks string, in <-chan struct{}) *int64 {
 	t.Helper()
-	conn, err := pgx.Connect(t.Context(), url)
-	if err != nil {
+	limited := func(do func(ctx context.Context) error) error {
+		ctx, cancel := context.WithTimeout(t.Context(), wavesReadLasts)
+		defer cancel()
+		return do(ctx)
+	}
+	var conn *pgx.Conn
+	if err := limited(func(ctx context.Context) (err error) {
+		conn, err = pgx.Connect(ctx, url)
+		return err
+	}); err != nil {
 		t.Errorf("%s: %v", s.name, err)
-		return 0
+		return nil
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
+	most := int64(0)
 	for ended := false; !ended; {
 		var ms int64
-		if err := conn.QueryRow(t.Context(), asks).Scan(&ms); err != nil {
+		if err := limited(func(ctx context.Context) error { return conn.QueryRow(ctx, asks).Scan(&ms) }); err != nil {
 			t.Errorf("%s: %s: %v", s.name, asks, err)
-			return most
+			return nil
 		}
 		most = max(most, ms)
 		_, ended = testwait.Within(in, 200*time.Millisecond)
 	}
-	return most
+	return &most
 }
 
 // wavesLastLook is when any process was last done with a look, in whole seconds, as a process reads it at the start
 // of each look of its own. So it stays as it is in a process that begins none, and also while none is finished.
 var wavesLastLook = regexp.MustCompile(`(?m)^broker_nats_cut_last_look_timestamp_seconds\{part="hub"\} (\S+)$`)
 
-// longestOwn is the longest time in ms in which that time stayed as it was in each process, until in is closed. A
-// process whose counters do not answer counts as one in which it stayed.
+// longestOwn is the longest time in ms in which that time stayed as it was in each process, until in is closed.
 func (s *wavesSide) longestOwn(t *testing.T, in <-chan struct{}) []int64 {
 	t.Helper()
-	most, last, began, client := make([]int64, len(s.brokers)), make([]string, len(s.brokers)), make([]time.Time, len(s.brokers)), &http.Client{Timeout: time.Second}
-	for i := range began {
-		began[i] = time.Now()
+	most := make([]int64, len(s.brokers))
+	var reading sync.WaitGroup
+	for i, broker := range s.brokers {
+		address := broker.MetricsAddr(t)
+		reading.Go(func() {
+			client := &http.Client{Timeout: time.Second}
+			defer client.CloseIdleConnections()
+			most[i] = wavesLongestSame(func() string { return wavesLastLookOf(client, address) }, in).Milliseconds()
+		})
 	}
-	read := func(address string) string {
-		response, err := client.Get("http://" + address + "/metrics")
-		if err != nil {
-			return ""
-		}
-		body, err := io.ReadAll(response.Body)
-		if found := wavesLastLook.FindSubmatch(body); errors.Join(err, response.Body.Close()) == nil && found != nil {
-			return string(found[1])
-		}
+	reading.Wait()
+	return most
+}
+
+func wavesLastLookOf(client *http.Client, address string) string {
+	response, err := client.Get("http://" + address + "/metrics")
+	if err != nil {
 		return ""
 	}
-	for ended := false; !ended; {
-		for i, broker := range s.brokers {
-			if now := read(broker.MetricsAddr(t)); now != "" && now != last[i] {
-				last[i], began[i] = now, time.Now()
-			}
-			most[i] = max(most[i], time.Since(began[i]).Milliseconds())
-		}
-		_, ended = testwait.Within(in, time.Second)
+	body, err := io.ReadAll(response.Body)
+	if found := wavesLastLook.FindSubmatch(body); errors.Join(err, response.Body.Close()) == nil && found != nil {
+		return string(found[1])
 	}
-	return most
+	return ""
+}
+
+const wavesSameEvery = 500 * time.Millisecond
+
+// wavesLongestSame is the longest time in which read gave the same answer, until in is closed. No answer counts as
+// the same one. An answer came to be at some moment after the last read that gave the one before, so its time counts
+// from the start of that read: it can be too long, by twice the time from one read to the next, and never too short.
+func wavesLongestSame(read func() string, in <-chan struct{}) (most time.Duration) {
+	last, since, answered := "", time.Now(), time.Now()
+	for ended := false; ; _, ended = testwait.Within(in, wavesSameEvery) {
+		asked := time.Now()
+		now := read()
+		most = max(most, time.Since(since))
+		if ended {
+			return most
+		}
+		if now == "" {
+			continue
+		}
+		if now != last {
+			last, since = now, answered
+		}
+		answered = asked
+	}
+}
+
+// wavesSameIsNeverTooShort holds wavesLongestSame to a process that stands still, and then does not answer.
+func wavesSameIsNeverTooShort(t *testing.T) {
+	const stood = 2200 * time.Millisecond
+	began, in := time.Now(), make(chan struct{})
+	time.AfterFunc(4*time.Second, func() { close(in) })
+	most := wavesLongestSame(func() string {
+		switch at := time.Since(began); {
+		case at < time.Second:
+			return "1"
+		case at < time.Second+stood/2:
+			return "2"
+		case at < time.Second+stood:
+			testwait.Pause(300 * time.Millisecond)
+			return ""
+		}
+		return strconv.Itoa(3 + int(time.Since(began)/wavesSameEvery))
+	}, in)
+	if most < stood || most > stood+3*wavesSameEvery {
+		t.Errorf("an answer stood for %s, and the longest time is %s", stood, most)
+	}
 }
 
 func (s *wavesSide) withoutPaths(t *testing.T, do func()) {

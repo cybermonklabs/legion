@@ -10,7 +10,7 @@ spec.loader.exec_module(judge)
 
 LAST = {"legacy": 3000, "main": 6000, "candidate": 3500}
 REFUSED = {"legacy": 300, "main": 900, "candidate": 0}
-LOSS = {"connections": 30, "gone_before": 0, "gone_within_ten_seconds": 30, "other_stays": True}
+LOSS = {"after_ms": 3000, "answers": ["503  after 9 ms", "204  after 900 ms"], "connections": 30, "gone_before": 0, "gone_within_ten_seconds": 30, "other_stays": True}
 
 
 def wave(configuration, **values):
@@ -208,6 +208,11 @@ class Judge(unittest.TestCase):
             ({"gone_within_ten_seconds": 29}, ["main, again, turn 4: 29 of 30 connections were gone ten seconds after their person lost the project"]),
             ({"gone_before": 1, "gone_within_ten_seconds": 29}, ["main, again, turn 4: not measured, since 1 of 30 connections were gone before their person lost the project"]),
             ({"other_stays": False}, ["main, again, turn 4: a connection was cut whose person had lost nothing"]),
+            ({"answers": ["204  after 900 ms", "0 timeout after 20000 ms"], "gone_within_ten_seconds": 0}, ["main, again, turn 4: not measured, since the first process never took the loss, and answered last: 0 timeout after 20000 ms"]),
+            ({"answers": []}, ["main, again, turn 4: not measured, since the first process never took the loss, and answered last: nothing"]),
+            ({"connections": 0, "gone_within_ten_seconds": 0}, ["main, again, turn 4: not measured, since no person lost a project in it"]),
+            ({"after_ms": 149999}, []),
+            ({"after_ms": 150000}, ["main, again, turn 4: not measured, since the last session was in after 150000 ms, and the loss came after 150000 ms"]),
         ):
             with self.subTest(values):
                 other = copy.deepcopy(again)
@@ -215,6 +220,17 @@ class Judge(unittest.TestCase):
                 self.assertEqual(self.failures(other), says)
         del again[-1]["loss"]
         self.assertEqual(self.failures(again), ["main, again, turn 4: not measured, since no person lost a project in it"])
+
+    def test_a_time_that_could_not_be_read_makes_the_wave_not_measured(self):
+        for values, says in (
+            ({"longest_without_beat_ms": 0, "longest_without_look_ms": 90000}, []),
+            ({"longest_without_beat_ms": None}, ["main, again, turn 4: not measured, since the longest time without a beat could not be read"]),
+            ({"longest_without_look_ms": None}, ["main, again, turn 4: not measured, since the longest time without a look could not be read"]),
+        ):
+            with self.subTest(values):
+                again = evidence(again=["main"])
+                again[-1] |= values
+                self.assertEqual(self.failures(again), says)
 
     def test_no_service_is_refused_beside_a_wave(self):
         served = evidence(again=["main"], service_every_ms=200)
@@ -224,7 +240,7 @@ class Judge(unittest.TestCase):
         refused = copy.deepcopy(served)
         refused[-1]["service"]["refused"] = 20
         result = judge.judge(refused)
-        self.assertEqual((result["passed"], result["table"][-1]["service_sign_ins"], result["table"][-1]["service_refused"]), (True, 100, 20), "told and not judged yet")
+        self.assertEqual((result["passed"], result["table"][-1]["service_sign_ins"], result["table"][-1]["service_refused"], result["services_judged"]), (True, 100, 20, False), "told and not judged yet")
         self.addCleanup(setattr, judge, "SERVICES_JUDGED", judge.SERVICES_JUDGED)
         judge.SERVICES_JUDGED = True
         self.assertEqual(self.failures(served), [])

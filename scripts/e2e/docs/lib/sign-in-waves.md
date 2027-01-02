@@ -9,12 +9,13 @@ They are not production source.
 
 - `sign-in-waves-stops.go.txt` stops the commits of the server and has the plans.
 
-- `sign-in-waves-size.go.txt` has what `--copies`, `--processors` and `--pool-connections` ask for: the turns of the processes of a side and the size of a pool.
+- `sign-in-waves-size.go.txt` has what `--copies`, `--processors`, `--pool-connections` and `--projects` ask for: the turns of the processes of a side, the size of a pool and how many connections the processes can open.
 
 - `sign-in-waves-again.go.txt` has the wave `again`: what a session does until it is in, and the waits of the client.
   At the hub they are those of `brokerRedialWaitBounds` in `packages/envoy-client/src/nats-connection.ts`, and for a token those of `packages/cipher-client/src/token-client.ts`.
   When a session drops its token is `REFUSALS_BEFORE_DROP` in `packages/envoy-client/src/nats-credential.ts`.
   The configuration in the evidence names the waits.
+  It also reads how long the processes went without a beat and without a look for ended rights.
 
 - `sign-in-waves-loss.go.txt` has the person who loses a project in the wave `again`: their connections, the loss as Dispatch sends it (`lossnotes`), and when each connection was gone.
 

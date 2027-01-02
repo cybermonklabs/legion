@@ -75,7 +75,8 @@ bash scripts/e2e/sign-in-waves.sh --baseline <40-character-commit> --evidence-di
   Nothing holds connections back from a real process in that way.
   Without the three options every token request goes to the first process.
 
-- Each round of the plan `stops` also has a wave `again` on `main`.
+- Each round of the plan `stops` also has a wave `again`, on `main` alone.
+  A run without one of the three options has none.
 
 Without the three options each side has two processes without a limit.
 
@@ -198,17 +199,24 @@ It shows what a hang does to a sign-in that shares its commit with nobody.
 
 - In the plan `alone`, a hang of up to 500 ms refuses no session of the candidate.
 
+- A wave `again` runs on `main` alone, and only with `--copies`, `--processors` or `--pool-connections`.
+  So its two limits below hold the baseline, and a run can qualify that never tried them on the candidate.
+  To hold a build to them, name its commit as the baseline.
+
 - In each wave `again`, all sessions are in after five minutes, and no connection is cut after it got in.
   The wave is not measured where the sessions that were in are not as many as the paths that were stored as in use.
 
 - In each wave `again`, all connections of the person who loses a project are gone within ten seconds, and the connection of somebody who lost nothing stays.
-  The wave is not measured where its record tells of no loss.
+  The wave is not measured where its record tells of no loss, where the first process never took it, or where the last session was in before it.
+
+- The time without a beat and the time without a look in such a wave are told and not judged, but the wave is not measured where one of them could not be read.
 
 The refusals of the sessions are told and not judged: the table has the median of each side, and its ratio to that of `main` (`refused_to_main`).
 What counts is when the last session is in, and a better build can refuse more, since a session that is refused sooner also asks again sooner.
 Two equal builds differ by a third from wave to wave.
 
 The sign-ins of the service are told and not judged yet, so a run that passes does not show that services get in.
+`services_judged` in `summary.json` says so too.
 `service_sign_ins` and `service_refused` count over all rounds, and `service_ms` is the slowest one that got in, in the median wave.
 With `SERVICES_JUDGED` in the judge, a run fails where a service is refused beside a wave of the candidate or a wave `again`.
 
@@ -261,18 +269,22 @@ It writes the verdict into the second file, prints the table and each missed lim
   A wave `again` also says how many sessions were in after five minutes, how many dropped their token (`refused_twice`), how many refusals met a session whose token named no path (`refused_without_a_path`), how many paths were stored as in use (`renewed`), what came of the token requests that brought no usable token (`tokens`, a refused one by its status and the last sentence of its answer), and when the last token came.
   `longest_without_beat_ms` is the longest time in the wave that one of the processes went without a beat, and `longest_without_look_ms` the longest time in which none of them was done with a look for ended rights.
   A process beats every 5 seconds and looks every 2, and both times are read from the databases five times a second.
-  `longest_without_own_look_ms` is for each process the longest time in which its counter of the last look stood still, to about a second.
+  Where one of them could not be read, or not within ten seconds, it is `null`.
+  `longest_without_own_look_ms` is for each process the longest time in which its counter of the last look stood still.
+  It can be about a second too long, and longer where the process answers late, but never too short.
   A process reads that counter at the start of each look, and it says when any process last finished one.
   So it stands still where this process begins no look, and also where none finishes one.
   `loss` tells of the person who lost a project: when each connection was gone after the loss was first sent, by the process that gave its token (`gone_ms`), and what the first process answered (`answers`).
   `service` tells of the service beside the wave: how often it signed in and was refused, what it was told then, and how long the slowest of its other sign-ins took.
   `refused_at_ms` has for each refusal when that sign-in began, from the start of the wave, and how long it waited for its answer.
-  `service_reasons` has the auth service's own reasons for these refusals.
+  `service_reasons` has the auth service's own reasons for refusing services.
+  It also counts its own sign-in for the cut of connections.
+  A sign-in that it dropped unread stands with the sessions in `reasons`, since it does not know whose that was, so a refused service can lack its reason.
   A line `broken_wave` is a wave whose record is not whole, since the driver ended after it, as where a process died.
   A line `tokens` says which requests were sent again while the sessions got their tokens between the waves.
   The script prints each of these lines at once, after the word `WAVES`, so the output of a run that was cut off still has its finished waves.
 
-  The first lines are the database's settings and the configuration, with the number of processes, the processors of each and of the pod, the connections of a pool, and the client's waits at the hub and for a token.
+  The first lines are the database's settings and the configuration, with the number of processes and projects, the processors of each process and of the pod, the connections of a pool, the time between two sign-ins of the service, and the client's waits at the hub and for a token.
 
 - The lines `commit` in `events.jsonl` come with `--commit-us`.
   One before each round says how long a commit took before (`before_us`), the shortest time of a write that was set then (`floor_us`), and how long a commit, the write in it and the rest of it take since (`one_commit_us`, `write_us`, `beside_us`).

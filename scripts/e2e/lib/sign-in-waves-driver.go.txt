@@ -398,8 +398,13 @@ func wavesPong(conn net.Conn, in *bufio.Reader) error {
 }
 
 func TestSignInWaves(t *testing.T) {
-	if !t.Run("the shortest time of a write settles on each disk", wavesDiskSettles) {
-		t.FailNow()
+	for name, holds := range map[string]func(*testing.T){
+		"the shortest time of a write settles on each disk": wavesDiskSettles,
+		"the longest time of an answer is never too short":  wavesSameIsNeverTooShort,
+	} {
+		if !t.Run(name, holds) {
+			t.FailNow()
+		}
 	}
 	var limit syscall.Rlimit
 	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
