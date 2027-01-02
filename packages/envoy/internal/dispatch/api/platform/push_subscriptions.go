@@ -97,8 +97,7 @@ func (s *Server) postPushSubscription(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidBody, "keys.auth must encode 16 bytes in base64url without padding")
 		return
 	}
-	pool, err := s.ReadyPool()
-	if err != nil {
+	if _, err := s.ReadyPool(); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -107,6 +106,7 @@ func (s *Server) postPushSubscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	pool := s.StoreOf(ctx).Pool
 	stop := core.AuthTimeOf(ctx).Span()
 	generation, found, err := peoplestore.NewPgSessionStore(pool).CurrentSessionGeneration(ctx, actor.ID)
 	stop()
