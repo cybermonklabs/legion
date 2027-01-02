@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/app/humadoc"
 	"github.com/sjawhar/envoy/internal/dispatch/app/humadoc/humadoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -94,7 +95,7 @@ func differencesFromEmitted(t *testing.T, moved []routing.OperationFacts) []stri
 		}
 	}
 	var values []any
-	for _, route := range api.OpenAPIRoutesForTest(core.ApiV2) {
+	for _, route := range api.OpenAPIRoutesForTest(core.ApiV2, apptest.Composed(false)) {
 		if taken[route.Method+" "+route.Pattern] {
 			continue
 		}
@@ -106,7 +107,7 @@ func differencesFromEmitted(t *testing.T, moved []routing.OperationFacts) []stri
 	if len(values) == 0 {
 		t.Fatal("the table holds no /api/v2 row")
 	}
-	sets, err := api.SchemaSets(api.OpenAPIFile{Version: 2}, operations)
+	sets, err := api.SchemaSets(api.OpenAPIFile{Version: 2}, apptest.Composed(false), operations)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +342,7 @@ func TestAMemberThatItsTypeStatesIsHeldToTheBase(t *testing.T) {
 	t.Parallel()
 	var row core.ApiRoute
 	var rest []core.ApiRoute
-	for _, route := range api.OpenAPIRoutesForTest(core.ApiV2) {
+	for _, route := range api.OpenAPIRoutesForTest(core.ApiV2, apptest.Composed(false)) {
 		if route.Method+" "+route.Pattern == "PUT /api/v2/projects/{key}/controller" {
 			row = route
 		} else {
@@ -351,7 +352,7 @@ func TestAMemberThatItsTypeStatesIsHeldToTheBase(t *testing.T) {
 	if reflect.TypeOf(row.Body.Type) != reflect.TypeFor[core.ProjectControllerInput]() {
 		t.Fatalf("the row's body is a %T", row.Body.Type)
 	}
-	base, err := api.RenderV2OpenAPIDocumentForTest(api.OpenAPIRoutesForTest(core.ApiV2), false)
+	base, err := api.RenderV2OpenAPIDocumentForTest(api.OpenAPIRoutesForTest(core.ApiV2, apptest.Composed(false)), false)
 	if err != nil {
 		t.Fatal(err)
 	}

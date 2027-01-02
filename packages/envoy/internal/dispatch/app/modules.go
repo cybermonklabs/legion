@@ -19,7 +19,8 @@ import (
 // Served names each operation of the module whose address the server served before the module took it
 // over, by its method and its path, as "GET /agents" or, under /api/internal alone,
 // "GET /api/internal/agents". The server's decoder goes on reading the requests of these, so no answer
-// changes, and Huma reads those of every other operation.
+// changes, and Huma reads those of every other operation. An address leaves the
+// list once nobody can tell the two readers apart; until then Huma refuses no request there.
 type Module struct {
 	Name   string
 	Build  func(core.Deps) Built
@@ -47,8 +48,9 @@ func (module Module) build(deps core.Deps) (built Built, faults []string) {
 
 // Built is what a module built for one server. Rows are the routes of a module whose routes package
 // api declares, and Operations a module's own, each bound to its handler. Background
-// puts the module's loops in the background of the server it was built for, and is nil where it has
-// none.
+// gets the background of the server that the module was built for, before it serves: a module puts its
+// loops there, and takes from it the server that its operations run on. It is nil where a module needs
+// neither.
 type Built struct {
 	Rows       []core.Route
 	Operations []routing.Binding
@@ -58,6 +60,9 @@ type Built struct {
 var modules = []Module{
 	{Name: core.ModuleAPI, Build: rowsOf(api.Bindings)},
 	{Name: core.ModuleV1Legacy, Build: rowsOf(api.V1LegacyBindings)},
+	{Name: "priorities", Build: priorities, Served: []string{
+		"GET /priorities", "POST /priorities", "PATCH /priorities/{id}", "DELETE /priorities/{id}",
+	}},
 }
 
 func rowsOf(bindings func(core.Deps) []core.Route) func(core.Deps) Built {
