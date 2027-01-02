@@ -234,7 +234,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		if statement.sql == pullRequestLinkReadPairsSQL {
 			return LockPullRequestLinkReadPairs([]string{in["repo"]}, []int{number})
 		}
-		return LockPullRequestLinkRead(in["repo"], number)
+		return take(&PullRequestLinkRead, mode, Transaction, linkReadIdentity(in["repo"], int64(number)), in["repo"], number)
 	case &RepositoryDefaultBranch:
 		if mode == Shared {
 			return LockRepositoryHeadWrites([]string{in["repo"]})

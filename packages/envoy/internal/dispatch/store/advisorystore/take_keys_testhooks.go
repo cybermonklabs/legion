@@ -293,6 +293,7 @@ var keyRules = map[*Row]keyRule{
 	&OwnerIssue:              {triesShared: true},
 	&OwnerArtifact:           {triesShared: true},
 	&OwnerProject:            {triesShared: true},
+	&PullRequestLinkRead:     {triesShared: true},
 	&SessionOwner:            {takesKeysByText: true},
 	&DeployProgramSet:        {waitsForOneKey: true},
 	&DeployProgram:           {severalOnlyShared: true},
