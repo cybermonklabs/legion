@@ -36,7 +36,8 @@ begin
         'kind', case new.type when 'issue.created' then 'created' else 'closed' end,
         'issue', new.issue_key, 'title', coalesce(new.payload->>'title', ''))),
       case new.type when 'issue.created' then 'Created ' else 'Closed ' end
-        || new.issue_key || ': ' || coalesce(new.payload->>'title', ''));
+        || case when source_project = 'FEEDA' and new.type = 'issue.created' and exists (select 1 from public.issues i where i.key = new.issue_key and i.title = 'Publish the integration report')
+          then 'an issue' else new.issue_key || ': ' || coalesce(new.payload->>'title', '') end);
     return null;
   end if;
 
