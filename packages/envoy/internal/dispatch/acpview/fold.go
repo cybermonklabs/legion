@@ -72,6 +72,7 @@ type fold struct {
 	state map[string]stateFrame
 	kids  []*subagent
 	names map[string]string
+	jobs  map[string]job
 }
 
 type logID struct {
@@ -100,6 +101,7 @@ type row struct {
 	author     *shownAuthor
 	state      *sendState
 	model      string
+	jobs       []shownJob
 }
 
 type part struct {
@@ -310,13 +312,22 @@ func (f *fold) closeReply(l line) {
 
 func (f *fold) userMessage(l line, saved bool) {
 	u := l.update
-	if u.Meta.DeliveryID+u.Meta.ActingFor == "" && strings.HasPrefix(wordsOf(readBlocks(u.Content)), claudeInterrupted) {
+	unnamed := u.Meta.DeliveryID+u.Meta.ActingFor == ""
+	if unnamed && strings.HasPrefix(wordsOf(readBlocks(u.Content)), claudeInterrupted) {
 		return
 	}
 	r := f.writing
 	if r == nil || u.MessageID == "" || r.sent != u.sending() {
 		if saved {
 			f.endPart(l.number - 1)
+		}
+		if unnamed {
+			text := wordsOf(readBlocks(u.Content))
+			if jobs := endedJobs(text); jobs != nil {
+				r = f.jobsEnded(l, text, jobs)
+				r.sent, f.writing = u.sending(), r
+				return
+			}
 		}
 		id := u.Meta.DeliveryID
 		if u.Meta.ActingFor != "" {
@@ -494,6 +505,10 @@ func (f *fold) learnModel(model string) {
 
 func (f *fold) toolCall(l line, begins bool) {
 	u := l.update
+	if u.Meta.TaskEnded != "" {
+		f.event(l, "", "notice", taskEndHeading, u.Meta.TaskEnded)
+		return
+	}
 	c := f.calls[u.ToolCallID]
 	if c == nil {
 		c = &call{id: u.ToolCallID, first: l.number, cut: !begins && !f.log.loaded(l.came)}
@@ -516,6 +531,7 @@ func (f *fold) toolCall(l line, begins bool) {
 		c.row.touch(l)
 	}
 	output := c.take(l, ends || c.ended != 0)
+	f.jobSaid(l, c, output)
 	f.taskProgress(l, output)
 	if ends {
 		c.failed = c.failed || u.Status == "failed" || u.Status == "" && u.Meta.Exit.Code != nil && *u.Meta.Exit.Code != 0
@@ -576,6 +592,10 @@ func (c *call) take(l line, ended bool) toolOutput {
 	u := l.update
 	if u.Meta.Output != nil {
 		c.streamed.add(u.Meta.Output.Data, contracts.AgentStreamToolChars)
+	}
+	if u.Meta.Whole != nil {
+		c.streamed, c.output, c.cut = capped{}, "", false
+		c.streamed.add(u.Meta.Whole.Data, contracts.AgentStreamToolChars)
 	}
 	output, words := readToolOutput(u, ended)
 	if words != "" {
@@ -868,6 +888,7 @@ func (f *fold) forget(rows int) {
 		}
 	}
 	f.done = slices.DeleteFunc(f.done, func(c *call) bool { return !shown(c.ended) })
+	maps.DeleteFunc(f.jobs, func(_ string, j job) bool { return j.ended != 0 && !shown(j.ended) })
 	text := 0
 	for _, c := range slices.SortedFunc(maps.Values(f.calls), func(a, b *call) int { return cmp.Compare(b.said, a.said) }) {
 		if c.ended == 0 || shown(c.ended) {
