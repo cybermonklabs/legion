@@ -3331,6 +3331,9 @@
         "serviceAccountIssuer": "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-dispatch",
         "serviceAccountSubject": "system:serviceaccount:example-dispatch:example-dispatch",
         "serviceAccountUid": "example-dispatch-uid",
+        "signInFrontendClusterIp": "",
+        "signInFrontendPort": 0,
+        "signInFrontendService": "",
         "url": "https://example-dispatch.example-tailnet.ts.net"
       },
       "type": "envoy-infra:gcp:Dispatch"
@@ -6675,6 +6678,9 @@
         "serviceAccountIssuer": "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-dispatch",
         "serviceAccountSubject": "system:serviceaccount:example-dispatch:example-dispatch",
         "serviceAccountUid": "example-dispatch-uid",
+        "signInFrontendClusterIp": "",
+        "signInFrontendPort": 0,
+        "signInFrontendService": "",
         "url": "https://example-dispatch.example-tailnet.ts.net"
       },
       "type": "envoy-infra:gcp:Dispatch"
@@ -15016,6 +15022,9 @@
         "serviceAccountIssuer": "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-dispatch",
         "serviceAccountSubject": "system:serviceaccount:example-dispatch:example-dispatch",
         "serviceAccountUid": "example-dispatch-uid",
+        "signInFrontendClusterIp": "",
+        "signInFrontendPort": 0,
+        "signInFrontendService": "",
         "url": "https://example-dispatch.example-tailnet.ts.net"
       },
       "type": "envoy-infra:gcp:Dispatch"

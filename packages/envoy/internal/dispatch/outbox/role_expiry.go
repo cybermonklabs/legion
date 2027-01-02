@@ -91,6 +91,9 @@ func settleRecordedKeptEnd(ctx context.Context, deps Deps, instance uuid.UUID, e
 		if err := deps.Broker.LockOwners(ctx, tx, attempts.owner); err != nil {
 			return holderWrite{}, err
 		}
+		if err := store.LockRoleAttempts(ctx, tx, end.PostID, end.Role); err != nil {
+			return holderWrite{}, err
+		}
 		var found bool
 		if how, found, err = store.ReadKeptDeliveryExpiry(ctx, tx, end); err != nil || !found {
 			return holderWrite{}, err
