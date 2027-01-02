@@ -338,9 +338,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		wakePacer.UseCapacityHoldEvents(func(hold wakepace.CapacityHold) {
 			log.Info(capacityHoldBeganLine, "project", cfg.Project, "until", hold.Until, "refusals", hold.Cause)
 			refresh()
-		}, func(hold wakepace.CapacityHold) {
-			log.Info(capacityHoldExtendedLine, "project", cfg.Project, "until", hold.Until, "refusals", hold.Cause)
-		}, func() {
+		}, func(wakepace.CapacityHold) {}, func() {
 			log.Info(capacityHoldEndedLine, "project", cfg.Project, "cause", "deadline")
 			refresh()
 		})
