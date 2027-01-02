@@ -2,8 +2,10 @@
 // refused when the index no longer shows it.
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import path from "node:path";
 import { test } from "node:test";
-import { bucketsOf } from "./flow-helpers.mjs";
+import { repositoryDir } from "../lib/podstore.mjs";
+import { bucketsOf, ENGINE, ID, REPO } from "./flow-helpers.mjs";
 import { checkoutAt, run } from "./helpers.mjs";
 import { age, fourBases, query, ready, receipt, withdraw } from "./withdraw-helpers.mjs";
 
@@ -19,19 +21,20 @@ test("with no loop read, the read before a command refreshes marks older than on
 
 test("a stored base that the index no longer shows is still refused when the pod read its mark before", async () => {
   const { e, source, gens } = await fourBases();
-  ready(e, source, source.commits[1]);
   ready(e, source, source.commits[2]);
+  const bases = path.join(repositoryDir(e.CODEGRAPH_BASES_STORE, ENGINE, REPO, ID), "bases");
+  assert.ok(fs.existsSync(path.join(bases, gens[2])), "the store holds G2");
   assert.equal(withdraw(e, gens[2]).code, 0);
   assert.equal(run(["marks"], e).code, 0);
-  // Both indexes become unreadable (as when the bucket cannot be reached): the store still holds G2 and G1.
+  // Both indexes become unreadable (as when the bucket cannot be reached): the store is the only source, and it holds
+  // withdrawn G2 at the checkout's own commit.
   fs.rmSync(bucketsOf(e), { recursive: true, force: true });
   const fresh = checkoutAt(source.dir, source.commits[2]);
   const r = run(["prepare", fresh], e);
-  assert.equal(r.code, 0, r.stdout + r.stderr);
   assert.notEqual(
-    r.json.generation,
+    r.json?.generation,
     gens[2],
     "the pod step does not pick withdrawn G2 from the store"
   );
-  assert.equal(r.json.source, "store");
+  assert.deepEqual([r.code, r.json?.state], [3, "base-missing"], r.stdout + r.stderr);
 });
