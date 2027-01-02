@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	causes "github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/nativeclient"
 	"github.com/sjawhar/envoy/natscred"
 )
@@ -159,7 +160,8 @@ func (p *paths) askAgain(ctx context.Context) error {
 }
 
 func (p *paths) moved(ctx context.Context, why error) bool {
-	if _, is := pathRefusal(why); !is {
+	said, is := pathRefusal(why)
+	if !is {
 		return false
 	}
 	if err := p.askAgain(ctx); err != nil {
@@ -168,7 +170,7 @@ func (p *paths) moved(ctx context.Context, why error) bool {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.path != pathLegacy
+	return p.path != pathLegacy && (p.path != "" || said.Reason != causes.NotRequested.String())
 }
 
 func (p *paths) holds(rights nativeclient.Rights) bool {

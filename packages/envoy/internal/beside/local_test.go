@@ -23,6 +23,9 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testtmp"
@@ -731,7 +734,7 @@ func startLink(t *testing.T, state string, answer func(path string, body map[str
 
 func pathRefused(reason string) (int, any) {
 	status := http.StatusServiceUnavailable
-	if reason == "path_too_old" || reason == "not_requested" {
+	if reason == "path_too_old" || reason == "path_ended" || reason == "not_requested" {
 		status = http.StatusConflict
 	}
 	return status, listenerwire.DeliveryRefusal{Error: "install the plugin 9.9.9 or later", Reason: reason}
@@ -740,9 +743,13 @@ func pathRefused(reason string) (int, any) {
 // A move of the session's mail refuses the session for some minutes, and the agent lost nothing then.
 func TestTheAgentHearsOnceThatItsMailIsOnAnotherPath(t *testing.T) {
 	t.Parallel()
-	for _, reason := range []string{"path_too_old", "path_elsewhere"} {
+	for _, reason := range []string{"path_too_old", "path_ended", "path_elsewhere"} {
 		t.Run(reason, func(t *testing.T) {
 			t.Parallel()
+			says := "No message from Envoy comes into this conversation now"
+			if reason == "path_ended" {
+				says = "No message from Envoy comes into this conversation any more"
+			}
 			state, refused := t.TempDir(), ""
 			start := func() (*link, *[]Message) {
 				return startLink(t, state, func(string, map[string]any) (int, any) {
@@ -767,8 +774,9 @@ func TestTheAgentHearsOnceThatItsMailIsOnAnotherPath(t *testing.T) {
 				}
 				require.Len(t, *told, 2*lost+1)
 				require.False(t, (*told)[2*lost].Quiet, "an idle agent does not hear it")
-				require.Contains(t, text((*told)[2*lost]), "No message from Envoy comes into this conversation now")
+				require.Contains(t, text((*told)[2*lost]), says)
 				require.Contains(t, text((*told)[2*lost]), "install the plugin 9.9.9 or later")
+				require.Equal(t, reason != "path_ended", strings.Contains(text((*told)[2*lost]), "moved to another path"))
 				require.Contains(t, l.fault(), reason)
 
 				refused = ""
@@ -788,6 +796,9 @@ func TestTheAgentHearsOnceThatItsMailIsOnAnotherPath(t *testing.T) {
 			require.NotEqual(t, (*told)[0].ID, (*told)[2].ID)
 
 			refused = "path_too_old"
+			if reason == "path_ended" {
+				refused = reason
+			}
 			require.NoError(t, l.register(t.Context()))
 			last := (*told)[4]
 			for _, saved := range []bool{false, true} {
@@ -816,6 +827,53 @@ func TestTheAgentHearsOnceThatItsMailIsOnAnotherPath(t *testing.T) {
 			require.Contains(t, text((*told)[0]), "come into this conversation again")
 		})
 	}
+}
+
+// The program's update helps against the first refusal, and nothing but a new session helps against the second.
+func TestAnAgentWithoutMailHearsThatItsPathHasEnded(t *testing.T) {
+	t.Parallel()
+	refused := "path_too_old"
+	l, told := startLink(t, t.TempDir(), func(string, map[string]any) (int, any) { return pathRefused(refused) })
+	var forgotten []string
+	l.forget = func(id string) bool { forgotten = append(forgotten, id); return true }
+	require.NoError(t, l.register(t.Context()))
+	refused = "path_ended"
+	for range 2 {
+		require.NoError(t, l.register(t.Context()))
+	}
+	refused = "path_too_old"
+	require.NoError(t, l.register(t.Context()))
+	require.Len(t, *told, 2)
+	require.Contains(t, text((*told)[0]), "comes into this conversation now")
+	require.Contains(t, text((*told)[1]), "comes into this conversation any more")
+	require.False(t, (*told)[1].Quiet, "an idle agent does not hear it")
+	require.Equal(t, []string{(*told)[0].ID}, forgotten, "the older notice still waits for the agent")
+}
+
+// The broker names no path to a program that starts after the end, only the problem.
+func TestAProgramThatStartsAfterItsPathEndedTellsTheAgent(t *testing.T) {
+	t.Parallel()
+	l, told := startLink(t, t.TempDir(), func(string, map[string]any) (int, any) { return pathRefused("path_ended") })
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token": "token", "token_type": "DPoP", "expires_in": 3600, "envoy_path_problem": "old_path_ended",
+		})
+	}))
+	t.Cleanup(broker.Close)
+	identity := filepath.Join(t.TempDir(), "identity")
+	require.NoError(t, os.WriteFile(identity, []byte("an identity that the stub does not read"), 0o600))
+	key, err := proof.NewKey()
+	require.NoError(t, err)
+	client, err := cipherclient.New(cipherclient.Config{
+		BrokerURL: cipheraddr.New(broker.URL), Key: key, Subject: cipherclient.NewProjectedToken(identity), Session: ownSession, NoLauncherCredential: true, Paths: MailPaths,
+	})
+	require.NoError(t, err)
+	l.paths = &paths{l: l, login: NativeLogin{Client: client}}
+
+	require.NoError(t, l.register(t.Context()))
+	require.Len(t, *told, 1)
+	require.Contains(t, text((*told)[0]), "comes into this conversation any more")
 }
 
 func TestTheNewsOfAnotherPathGoesOverOnceWhileItWaits(t *testing.T) {

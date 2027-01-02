@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `envoy-agent` tells its agent once that no message comes any more, where the listener refuses the session with `path_ended`. It does so also where it started only after the path had ended, and it then drops an earlier notice of a lost path that the agent has not read yet.
+time: 2027-01-02T09:00:00Z
+custom:
+  Issue: INFRA-9590

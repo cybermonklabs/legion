@@ -1263,9 +1263,9 @@ with it reads the stored paths and ends the old path, once and for every copy. F
 - Every copy of the listener runs a release that refuses a session whose path has ended, with the reason
   `path_ended`. An older one goes on serving a session that had gone back to the old path and was then
   ended.
-- Every pod whose program beside the agent is `envoy-agent` runs a release whose `envoy-agent` knows the
-  reason `path_ended`. The one of this release does not yet: it only logs the reason and asks again, and
-  its agent does not hear that no message comes any more.
+- Every pod whose program beside the agent is `envoy-agent` runs this release or a later one. An older
+  `envoy-agent` does not know the reason `path_ended`: it only logs it and asks again, and its agent does
+  not hear that no message comes any more.
 - `BROKER_NATS_NEW_SESSION_PATH` is `native`. With another value the start is refused.
 - No move is open: each `envoy-admin session move` has brought its move to an end, and the alarm
   `envoy_session_move_unfinished` is quiet.

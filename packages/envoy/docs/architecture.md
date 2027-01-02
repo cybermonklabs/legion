@@ -2869,6 +2869,8 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 - `path_ended` (`sessionDelivery.consumerFor`): the old path has ended for the session and it gets no other one, answered 409 with the line that says to start a new session in its place.
   The login's word alone says so, and it counts before every record of the session's moves.
   A message to such a session goes to Legion's daemon, as one to a session on the old path whose agent has stopped.
+  `envoy-agent` tells its agent once, in a message that starts a turn, also where it has told of `path_too_old` before.
+  It first asks the broker as for `path_too_old`, and here also tells the agent if the broker names no path, since a session whose path has ended is told none.
 
 - `registry_unavailable` (`subscribeHandler`): the read or the write of the session's entry failed, answered with the store's error: 503 where the bus gave no answer, and 403 where the NATS server refuses the listener that read or write; fault-only
 

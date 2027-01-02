@@ -265,14 +265,18 @@ func (l *link) unfollowed(topics []string) {
 const (
 	elsewhereHolds = 15 * time.Minute
 	pathNews       = "envoy-path:"
+	lostNews       = pathNews + "lost:"
+	endedNews      = pathNews + "ended:"
 )
+
+var pathRefusals = []string{causes.PathTooOld.String(), causes.PathElsewhere.String(), causes.PathEnded.String()}
 
 func pathRefusal(why error) (said listenerwire.DeliveryRefusal, is bool) {
 	var refused *refusal
 	if !errors.As(why, &refused) || json.Unmarshal([]byte(refused.body), &said) != nil {
 		return said, false
 	}
-	return said, said.Reason == causes.PathTooOld.String() || said.Reason == causes.PathElsewhere.String()
+	return said, slices.Contains(pathRefusals, said.Reason)
 }
 
 func (l *link) cutOff(why error) bool {
@@ -280,15 +284,17 @@ func (l *link) cutOff(why error) bool {
 	if !is {
 		return false
 	}
-	final := said.Reason == causes.PathTooOld.String()
+	ended := said.Reason == causes.PathEnded.String()
+	final := said.Reason != causes.PathElsewhere.String()
 	if l.elsewhere.IsZero() {
 		l.elsewhere = time.Now()
 	}
 	own := l.wants()
+	worse := ended && own.CutOff != "" && !strings.HasPrefix(own.CutOff, endedNews)
 	switch {
 	case l.early.Load() || own.CutOff == "" && !final && time.Since(l.elsewhere) < elsewhereHolds:
 		return false
-	case own.CutOff != "":
+	case own.CutOff != "" && !worse:
 		for _, one := range own.News {
 			if one.ID == own.CutOff {
 				l.say(one)
@@ -296,10 +302,17 @@ func (l *link) cutOff(why error) bool {
 		}
 		return true
 	}
+	if worse && l.forget(own.CutOff) {
+		l.said(own.CutOff)
+	}
+	if ended {
+		l.Log.Warn("the agent gets no messages: the path of its mail has ended", "error", why)
+		return l.tellPath("No message from Envoy comes into this conversation any more, also none for this session's role. Envoy says: \""+said.Error+"\".", endedNews)
+	}
 	l.Log.Warn("the agent gets no messages: its mail is on a path that this program does not read", "error", why)
 	return l.tellPath("No message from Envoy comes into this conversation now, also none for this session's role. "+
 		"The session's mail moved to another path, or is moving, and the program beside this agent cannot read it there. Envoy says: \""+said.Error+"\". "+
-		"This conversation hears when its messages come again.", true)
+		"This conversation hears when its messages come again.", lostNews)
 }
 
 func (l *link) served() {
@@ -310,12 +323,13 @@ func (l *link) served() {
 func (l *link) reached() {
 	if cutOff := l.wants().CutOff; cutOff != "" && l.forget(cutOff) {
 		l.said(cutOff)
-		l.tellPath("Messages from Envoy come into this conversation again. For a time none came, because Envoy refused this session.", false)
+		l.tellPath("Messages from Envoy come into this conversation again. For a time none came, because Envoy refused this session.", pathNews)
 	}
 }
 
-func (l *link) tellPath(text string, cutOff bool) bool {
-	one := news{ID: pathNews + id.New(), Text: text, Wakes: cutOff}
+func (l *link) tellPath(text, kind string) bool {
+	cutOff := kind != pathNews
+	one := news{ID: kind + id.New(), Text: text, Wakes: cutOff}
 	err := l.change(func(a *asked) {
 		a.forgetPath()
 		a.News = append(a.News, one)
