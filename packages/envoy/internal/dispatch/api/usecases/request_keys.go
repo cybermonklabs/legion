@@ -1,6 +1,8 @@
 package usecases
 
 import (
+	"bytes"
+	"io"
 	"net/http"
 
 	"context"
@@ -15,11 +17,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	apiplatform "github.com/sjawhar/envoy/internal/dispatch/api/platform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"log/slog"
 	"sync/atomic"
@@ -56,7 +60,26 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			return s.RequireCallerReads(&core.ReplayedRefusal{ResponseWriter: w}, r.WithContext(ctx), missing(r.PathValue("id")), mounted.ProjectOf)
 		}
 	}
+	answerRoute := conversations.AnswerCallbackRoute(pattern)
 	return func(w http.ResponseWriter, r *http.Request) {
+		if answerRoute != "" {
+			permanent, err := s.usesPermanentAnswer(r, answerRoute, mounted.BodyLimit)
+			if err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+			if permanent {
+				// A keyed answer, or any reply to a protected delivery, is held to its permanent
+				// reservation (answer_post_keys), which replays the first answer across writers and
+				// logins; a request key's stored answer would replay one writer's response only.
+				if _, refused := r.Context().Value(requestkit.GoingRunRefusedKey{}).(requestkit.GoingRunRefused); refused {
+					apigoing.WriteGoingRequestNotFound(w, r)
+					return
+				}
+				run(w, r)
+				return
+			}
+		}
 		prepared := requestkit.PreparedKeyedRequestOf(r)
 		var key core.ParsedRequestKey
 		present, err := prepared != nil, error(nil)
@@ -588,4 +611,25 @@ func (s *Server) replayAnswer(w http.ResponseWriter, r *http.Request, route core
 		return
 	}
 	s.ReplayStoredAnswer(w, r, route, held, ended)
+}
+
+// usesPermanentAnswer reads whether a delivery reply that carries an Idempotency-Key is held to the
+// permanent answer reservation in place of the request-key store. It reads the body once and puts
+// it back for the handler.
+func (s *Server) usesPermanentAnswer(r *http.Request, route string, limit routing.BodyLimit) (bool, error) {
+	if _, present, err := core.RequestKeyHeader(r); !present || err != nil {
+		return false, nil
+	}
+	var body []byte
+	if decoded, ok := core.DecodedV2(r); ok && decoded.BodyRead {
+		body = core.V2BodyBytes(r)
+	} else if r.Body != nil && r.Body != http.NoBody {
+		var err error
+		body, err = core.ReadBounded(r, limit)
+		if err != nil {
+			return false, err
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+	}
+	return (&conversations.Server{Server: s.Server}).UsesPermanentAnswer(r, route, body)
 }

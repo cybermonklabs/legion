@@ -5,6 +5,8 @@ go_library(
     srcs = [
         "agent_interrupts.go",
         "agent_settings.go",
+        "answer_delivery.go",
+        "answer_replies.go",
         "ask_as_of.go",
         "bridge_access_testhooks.go",
         "bridge_conversations_testhooks.go",
@@ -151,6 +153,7 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/answerstore",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api/access",

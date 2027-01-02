@@ -26,10 +26,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type CommentReplyInput struct {
 	posts.CommentReply
+	AnswerRequest
 	Actor          *model.Actor                       `json:"actor"`
 	CommandOutcome *model.SessionAnswerCommandOutcome `json:"command_outcome,omitempty" enum:"ran,refused,not_sent" description:"Terminal outcome reported by the original session of an accepted direct command Send or Aside. Omit while the command is still running."`
 }
@@ -197,8 +199,13 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	}) {
 		return
 	}
-	actor, ok := s.RequireActor(w, r, input.Actor)
+	caller, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
+		return
+	}
+	actor, err := s.RecordedActor(r, caller, human, input.Actor)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	input.Body, input.Error = core.LineFeedsOf(input.Body), core.LineFeedsOf(input.Error)
@@ -210,9 +217,19 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, followUpErr)
 		return
 	}
+	keyed := input.AnswerRequest.supplied()
+	plain := input.Body != nil && input.Error == nil && !followUp && input.CommandOutcome == nil &&
+		input.ReplyToBlock == nil && input.Quote == nil && input.Occurrence == nil
+	// A message's answer grant names no target: the message has one recipient.
+	answerRoute, answerPost, answerTarget := listenerwire.AnswerCommentReply, listenerwire.DispatchPostComment, input.Target
+	if conversationkit.OnMessageRoute(r.Context()) {
+		answerRoute, answerPost, answerTarget = listenerwire.AnswerMessageReply, listenerwire.DispatchPostMessage, nil
+	}
+	if s.precheckAnswer(w, r, caller, actor, input.AnswerRequest, answerRoute, answerTarget, input.Attempt, plain) {
+		return
+	}
 	var roleReply core.RoleHolderReply
-	var err error
-	if core.FitsIntegerColumn(input.Attempt) {
+	if !keyed && core.FitsIntegerColumn(input.Attempt) {
 		roleReply, err = s.roleHolderReplyOf(r, actor, r.PathValue("id"), `
 		select m.target, d.session_id
 		from comment_mentions m
@@ -227,15 +244,18 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		}
 	}
 
-	kept, err := s.KeptMentionReplier(r.Context(), r.PathValue("id"), input.Attempt, input.Target)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	var kept KeptRoleReplier
+	if !keyed {
+		kept, err = s.KeptMentionReplier(r.Context(), r.PathValue("id"), input.Attempt, input.Target)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 	}
 	tx, comment, lock, err := s.beginStoredCommentWrite(r.Context(), r.PathValue("id"), nil)
 	if err != nil {
 		if core.Unaddressed(err) {
-			if s.answerDefinitionFrame(w, r, actor, input.Body) {
+			if !keyed && s.answerDefinitionFrame(w, r, actor, input.Body) {
 				return
 			}
 			core.WriteError(w, r, apicode.CommentNotFound, "comment not found")
@@ -245,6 +265,18 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	defer tx.Rollback(r.Context())
+	answer, err := authorizeAnswer(r.Context(), tx, caller, input.AnswerRequest, answerRoute, comment.ID, answerTarget, input.Attempt, plain)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if answer.replay != "" {
+		s.replayReservedAnswer(w, r, tx, answer.replay, actor)
+		return
+	}
+	if answer.key != "" && input.Target == nil {
+		input.Target = &answer.grant.Recipient
+	}
 	if err := DeletedPostReplyRefusal(r.Context(), tx, comment, input, actor, roleReply); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -292,7 +324,17 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if !AttemptIsFor(core.Deref(attempt.SessionID), actor.ID) && !intentNamesActor && !roleReply.Allows(attempt.Target) {
+	if answer.key == "" {
+		unkeyedTarget := &target
+		if answerRoute == listenerwire.AnswerMessageReply {
+			unkeyedTarget = nil
+		}
+		if _, err := authorizeAnswer(r.Context(), tx, caller, AnswerRequest{}, answerRoute, comment.ID, unkeyedTarget, input.Attempt, false); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
+	if answer.key == "" && !AttemptIsFor(core.Deref(attempt.SessionID), actor.ID) && !intentNamesActor && !roleReply.Allows(attempt.Target) {
 		dropDirectRefusal(r.Context(), comment)
 		shown, err := ShowsAttempt(r.Context(), tx, attempt)
 		if err == nil && !shown {
@@ -309,6 +351,21 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		attempt.SessionID = &actor.ID
 	}
 	session := s.answeredBy(attempt.Target, core.Deref(attempt.SessionID), attempt.State, actor.ID)
+	if answer.key != "" {
+		if attempt.ReplyID != nil {
+			s.keyedReplyAtAnsweredAttempt(w, r, tx, answer, actor, answerRoute == listenerwire.AnswerCommentReply)
+			return
+		}
+		replay, err := answer.reserve(r.Context(), tx, plan.id)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		if replay != "" {
+			s.replayReservedAnswer(w, r, tx, replay, actor)
+			return
+		}
+	}
 	if err := CommandOutcomeRefusal(input.CommandOutcome != nil, comment, attempt, actor); err != nil {
 		if core.Deref(attempt.SessionID) != actor.ID {
 			dropDirectRefusal(r.Context(), comment)
@@ -475,6 +532,12 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			s.WriteHandlerError(w, r, err)
 			return
 		}
+		if err := recordProtectedCallback(r.Context(), tx, answer, caller,
+			listenerwire.DispatchPost{Kind: answerPost, ID: comment.ID},
+			target, input.Attempt, core.Deref(attempt.SessionID), reply.ID); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 	}
 	artifactName, err := conversationkit.Of(s.Server).CommentArtifactName(r.Context(), tx, reply)
 	if err != nil {
@@ -559,6 +622,16 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	conversationkit.Of(s.Server).StoreBodyDisplayTrees(r.Context(), reply.ID, reply.Body)
 	reply.AnswerTarget = &attempt.Target
 	conversationkit.AnswerPost(w, r, http.StatusCreated, core.CommentWriteResponse{ShapedComment: texttrees.NewShapedComment(reply, texttrees.Wanted(r)), AskWaitingOn: waitingOn})
+}
+
+// replayReservedAnswer answers a keyed reply with the stored answer id, in the shape of the route
+// the reply came in on.
+func (s *Server) replayReservedAnswer(w http.ResponseWriter, r *http.Request, tx pgx.Tx, id string, actor model.Actor) {
+	if conversationkit.OnMessageRoute(r.Context()) {
+		s.replayReservedMessage(w, r, tx, id, actor)
+		return
+	}
+	s.replayReservedComment(w, r, tx, id, actor)
 }
 
 func (s *Server) followUpOf(

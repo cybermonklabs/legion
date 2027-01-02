@@ -101,6 +101,7 @@ const roleHolderWait = roleholder.KeptRoleWindow
 
 type MessageReplyInput struct {
 	posts.MessageReply
+	AnswerRequest
 	Actor *model.Actor `json:"actor"`
 }
 
@@ -138,7 +139,7 @@ func (input MessageReplyInput) CommentReply(ctx context.Context, q core.Queryer,
 			Target: target, Attempt: input.Attempt, Body: input.Body, Error: input.Error,
 			ReplyToBlock: input.InReplyToBlock, Quote: input.Quote, Occurrence: input.Occurrence,
 		},
-		Actor: input.Actor, CommandOutcome: (*model.SessionAnswerCommandOutcome)(input.CommandOutcome),
+		Actor: input.Actor, CommandOutcome: (*model.SessionAnswerCommandOutcome)(input.CommandOutcome), AnswerRequest: input.AnswerRequest,
 	}, err
 }
 
