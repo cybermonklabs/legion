@@ -33,6 +33,11 @@ type listed struct {
 	Type        string `json:"task_type"`
 }
 
+type paused struct {
+	listed
+	call string
+}
+
 type turn struct {
 	model  string
 	cost   float64
@@ -172,6 +177,8 @@ func (c *Claude) Call(update acpclient.Update) agentrun.ToolCall {
 // end when the last list named the task, which no list does for a task that a tool call waited for, and when the task
 // is not one of a subagent. A command that ended by itself has Claude Code's summary. The summary of a subagent is its
 // report, and that of a task that was stopped is its description, so those ends are told from the list and the status.
+// A subagent that ended while a command of its own runs only waits: Claude Code goes on with it, and tells its end
+// once more, which can lack the tool call that the first one named. A subagent of its own does not make it wait.
 func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signal {
 	if method != rawMessage {
 		return agentrun.Signal{}
@@ -296,20 +303,30 @@ func (c *Claude) taskEnd(session acp.SessionId, message json.RawMessage) json.Ra
 		Status  string `json:"status"`
 		Summary string `json:"summary"`
 	}
-	if json.Unmarshal(message, &ended) != nil || ended.Call == "" {
+	if json.Unmarshal(message, &ended) != nil {
 		return nil
 	}
-	at := slices.IndexFunc(c.listed, func(task listed) bool { return task.ID == ended.Task })
-	if at < 0 || c.listed[at].Parent != "" {
+	task := c.paused[ended.Task]
+	if at := slices.IndexFunc(c.listed, func(task listed) bool { return task.ID == ended.Task }); at >= 0 {
+		task.listed = c.listed[at]
+	}
+	task.call = cmp.Or(ended.Call, task.call)
+	if task.ID == "" || task.Parent != "" || task.call == "" {
 		return nil
 	}
-	waits := slices.ContainsFunc(c.listed, func(task listed) bool { return task.Parent == ended.Task && task.Ambient != true })
-	said := c.listed[at].end(ended.Status, ended.Summary, waits)
+	waits := task.Type == "local_agent" && ended.Status == "completed" && slices.ContainsFunc(c.listed, func(child listed) bool {
+		return child.Parent == ended.Task && child.Ambient != true && child.Type != "local_agent"
+	})
+	delete(c.paused, ended.Task)
+	if waits {
+		c.paused[ended.Task] = task
+	}
+	said := task.end(ended.Status, ended.Summary, waits)
 	if said == "" {
 		return nil
 	}
 	update, err := json.Marshal(map[string]any{"sessionId": session, "update": map[string]any{
-		"sessionUpdate": "tool_call_update", "toolCallId": ended.Call,
+		"sessionUpdate": "tool_call_update", "toolCallId": task.call,
 		"_meta": map[string]any{legionacp.KeyTaskEnded: said},
 	}})
 	if err != nil {

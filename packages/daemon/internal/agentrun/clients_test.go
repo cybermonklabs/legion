@@ -340,6 +340,8 @@ func TestTheClientsHearWhatClaudeCodeSaysOfTheEndOfABackgroundTask(t *testing.T)
 			{"task_id": "a3", "task_type": "local_agent", "description": "Look again"},
 			{"task_id": "a4", "task_type": "local_agent", "description": "Break"},
 			{"task_id": "w1", "task_type": "local_workflow", "description": "Check all"},
+			{"task_id": "a5", "task_type": "local_agent", "description": "Ask another"},
+			{"task_id": "a6", "task_type": "local_agent", "description": "Of a subagent", "parent_task_id": "a5"},
 		}})
 		for _, ended := range []map[string]any{
 			{"task_id": "b1", "tool_use_id": "toolu_1", "summary": `Background command "Add" completed (exit code 0)`},
@@ -354,11 +356,16 @@ func TestTheClientsHearWhatClaudeCodeSaysOfTheEndOfABackgroundTask(t *testing.T)
 			{"task_id": "a3", "tool_use_id": "toolu_10", "summary": "Look again", "status": "stopped"},
 			{"task_id": "a4", "tool_use_id": "toolu_11", "summary": "Break", "status": "failed"},
 			{"task_id": "w1", "tool_use_id": "toolu_12", "summary": "All is well."},
+			{"task_id": "a5", "tool_use_id": "toolu_13", "summary": "I asked.", "summary_is_report": true},
+			{"task_id": "a6", "tool_use_id": "toolu_14", "summary": "I answered.", "summary_is_report": true},
 		} {
 			message := map[string]any{"type": "system", "subtype": "task_notification", "status": "completed", "output_file": "/tmp/o", "uuid": "u"}
 			maps.Copy(message, ended)
 			r.agent.Raw(message)
 		}
+		r.agent.Raw(map[string]any{"type": "system", "subtype": "background_tasks_changed", "uuid": "u", "tasks": []map[string]any{}})
+		r.agent.Raw(map[string]any{"type": "system", "subtype": "task_notification", "status": "completed", "output_file": "/tmp/o", "uuid": "u",
+			"task_id": "a1", "summary": "It is 1523.", "summary_is_report": true})
 		v.wants(
 			`the task of toolu_1 ended: Background command "Add" completed (exit code 0)`,
 			`the task of toolu_6 ended: Background command "Sleep" was stopped`,
@@ -368,6 +375,8 @@ func TestTheClientsHearWhatClaudeCodeSaysOfTheEndOfABackgroundTask(t *testing.T)
 			`the task of toolu_10 ended: Agent "Look again" was stopped`,
 			`the task of toolu_11 ended: Agent "Break" failed`,
 			`the task of toolu_12 ended: Background task "Check all" finished`,
+			`the task of toolu_13 ended: Agent "Ask another" finished`,
+			`the task of toolu_8 ended: Agent "Wait for a command" finished`,
 		)
 	})
 }
