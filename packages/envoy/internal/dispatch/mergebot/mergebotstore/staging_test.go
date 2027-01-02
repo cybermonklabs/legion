@@ -787,14 +787,12 @@ func TestRecordLandingDepartureKeepsItsLogLine(t *testing.T) {
 	t.Parallel()
 	s, _, g := stagingFixture(t)
 	const line = "pkg/x.go:3:2: undefined: y"
-	for _, l := range []mergebot.StagingLeft{
+	if err := s.RecordLandingDeparture(t.Context(), []mergebot.StagingLeft{
 		{Repo: g.Repo, Staging: g.ID, Number: 1, Head: "head-1", Reason: mergebot.LeftOwnFailure, Run: 401, Test: "//pkg:x_test", Log: line},
 		{Repo: g.Repo, Staging: g.ID, Number: 2, Head: "head-2", Reason: mergebot.LeftConflict, Test: "pkg/y.go"},
 		{Repo: g.Repo, Staging: g.ID, Number: 3, Head: "head-3", Reason: mergebot.LeftOwnFailure, Run: 401, Test: "//pkg:z_test", Log: "FAIL\x00 here"},
-	} {
-		if err := s.RecordLandingDeparture(t.Context(), l); err != nil {
-			t.Fatalf("record #%d's departure, with log line %q: %v", l.Number, l.Log, err)
-		}
+	}...); err != nil {
+		t.Fatalf("record the departures, #3's with a NUL in its log line: %v", err)
 	}
 	untold, err := s.UntoldLeft(t.Context(), g.Repo, 10)
 	if err != nil || len(untold) != 3 {
@@ -806,5 +804,78 @@ func TestRecordLandingDepartureKeepsItsLogLine(t *testing.T) {
 	}
 	if logs[1] != line || logs[2] != "" || logs[3] != "FAIL\uFFFD here" {
 		t.Fatalf("departure log lines %v; want #1's %q, none for #2, and #3's with U+FFFD for the NUL", logs, line)
+	}
+}
+
+func landingDepartureState(t *testing.T, s *mergebotstore.Store, p *store.Pool, g mergebot.Staging) (map[int]string, bool) {
+	t.Helper()
+	departed, err := s.LandingDepartures(t.Context(), g.Repo, g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var waits bool
+	if err := p.QueryRow(t.Context(), `select landing_wait is not null from merge_bot_stagings where repo=$1 and id=$2`, g.Repo, g.ID).Scan(&waits); err != nil {
+		t.Fatal(err)
+	}
+	return departed, waits
+}
+
+// RecordLandingDeparture writes the departures of one landing, whose wait they end. Departures of
+// two landings are refused whole: no member leaves, and each landing keeps its wait.
+func TestRecordLandingDepartureTakesTheDeparturesOfOneLanding(t *testing.T) {
+	t.Parallel()
+	s, p, g := stagingFixture(t)
+	other := mergebot.Staging{Repo: "acme/gadgets", ID: newID(t), Group: newID(t), BaseSHA: "base", Members: []mergebot.Member{{Number: 1, Head: "head-1"}}, StartedMode: mergebot.ModeLand}
+	if ok, err := s.StartStaging(t.Context(), other, nil); !ok || err != nil {
+		t.Fatalf("StartStaging = %v, %v", ok, err)
+	}
+	for _, landing := range []mergebot.Staging{g, other} {
+		if err := s.SetLandingWait(t.Context(), landing.Repo, landing.ID, &mergebot.LandingHold{Reason: "GitHub does not answer", Member: 1, Since: time.Now().UTC()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recordErr := s.RecordLandingDeparture(t.Context(), []mergebot.StagingLeft{
+		{Repo: g.Repo, Staging: g.ID, Number: 1, Head: "head-1", Reason: mergebot.LeftNotReady},
+		{Repo: other.Repo, Staging: other.ID, Number: 1, Head: "head-1", Reason: mergebot.LeftNotReady},
+	}...)
+	for _, landing := range []mergebot.Staging{g, other} {
+		if departed, waits := landingDepartureState(t, s, p, landing); recordErr == nil || len(departed) != 0 || !waits {
+			t.Fatalf("RecordLandingDeparture of two landings = %v; %s staging %s: departures %v, wait held %t; want a refusal, no departure and the wait",
+				recordErr, landing.Repo, landing.ID, departed, waits)
+		}
+	}
+}
+
+// A member and the stack layer above it leave their landing together or not at all: where the upper
+// layer's departure cannot be written, neither is, and the landing keeps its wait. Once the write
+// goes through, both leave and the wait ends.
+func TestAStackLeavesItsLandingWholeOrNotAtAll(t *testing.T) {
+	t.Parallel()
+	s, p, g := stagingFixture(t)
+	ctx := t.Context()
+	if err := s.SetLandingWait(ctx, g.Repo, g.ID, &mergebot.LandingHold{Reason: "GitHub does not answer", Member: 1, Since: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	left := []mergebot.StagingLeft{
+		{Repo: g.Repo, Staging: g.ID, Number: 1, Head: "head-1", Reason: mergebot.LeftConflict, Test: "pkg/x.go"},
+		{Repo: g.Repo, Staging: g.ID, Number: 2, Head: "head-2", Reason: mergebot.LeftNotReady},
+	}
+	if _, err := p.Exec(ctx, `alter table merge_bot_staging_left add constraint planted_failure check (number <> 2)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordLandingDeparture(ctx, left...); err == nil || !strings.Contains(err.Error(), "planted_failure") {
+		t.Fatalf("RecordLandingDeparture with the upper layer's departure refused = %v; want the planted failure", err)
+	}
+	if departed, waits := landingDepartureState(t, s, p, g); len(departed) != 0 || !waits {
+		t.Fatalf("after the upper layer's departure was refused: departures %v, wait held %t; want none and the wait", departed, waits)
+	}
+	if _, err := p.Exec(ctx, `alter table merge_bot_staging_left drop constraint planted_failure`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordLandingDeparture(ctx, left...); err != nil {
+		t.Fatal(err)
+	}
+	if departed, waits := landingDepartureState(t, s, p, g); len(departed) != 2 || departed[1] != "head-1" || departed[2] != "head-2" || waits {
+		t.Fatalf("after the write went through: departures %v, wait held %t; want #1 and #2 and no wait", departed, waits)
 	}
 }

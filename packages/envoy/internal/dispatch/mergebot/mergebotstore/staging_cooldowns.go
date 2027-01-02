@@ -20,9 +20,15 @@ func stagingCooldownUntil(endedAt, level string) string {
 	return `(` + endedAt + `+case when ` + level + `<=1 then interval '30 minutes' when ` + level + `=2 then interval '1 hour' when ` + level + `=3 then interval '2 hours' else interval '4 hours' end)`
 }
 
+func verdictForMember(staging, repo, number, head string) string {
+	return `case when exists (select 1 from merge_bot_merges j where j.repo=` + repo + ` and j.staging=` + staging + `.id and j.refused_kind in ('github_refused','stack_merge_failed')
+ and j.layers @> jsonb_build_array(jsonb_build_object('number',` + number + `,'head',` + head + `))
+ group by jsonb_path_query_array(j.layers,'$[*].head') having count(*)>1) then 'stalled' else ` + staging + `.verdict end`
+}
+
 func memberCooldownLevel(repo, number, head, endedAt, id string) string {
 	return `(select coalesce(min(e.n) filter (where e.verdict not in ` + stagingInfrastructureVerdicts + ` or not e.same_head)-1,count(*)) from (
- select x.verdict,x.members @> jsonb_build_array(jsonb_build_object('number',` + number + `,'head',` + head + `)) same_head,
+ select ` + verdictForMember("x", repo, number, head) + ` verdict,x.members @> jsonb_build_array(jsonb_build_object('number',` + number + `,'head',` + head + `)) same_head,
  row_number() over (order by x.ended_at desc,x.id desc) n from merge_bot_stagings x
  where x.repo=` + repo + ` and x.ended_at is not null and (x.ended_at,x.id)<=(` + endedAt + `,` + id + `)
  and x.members @> jsonb_build_array(jsonb_build_object('number',` + number + `))
@@ -32,7 +38,7 @@ func memberCooldownLevel(repo, number, head, endedAt, id string) string {
 var stagingMemberCooldownsQuery = `select c.number,c.until,c.until>now() from (
  select k.number,` + stagingCooldownUntil("l.ended_at", memberCooldownLevel("$1", "k.number", "k.head", "l.ended_at", "l.id")) + ` as until
  from unnest($2::int[],$3::text[]) k(number,head)
- cross join lateral (select s.ended_at,s.id,s.verdict from merge_bot_stagings s where s.repo=$1 and s.ended_at is not null
+ cross join lateral (select s.ended_at,s.id,` + verdictForMember("s", "$1", "k.number", "k.head") + ` verdict from merge_bot_stagings s where s.repo=$1 and s.ended_at is not null
   and s.members @> jsonb_build_array(jsonb_build_object('number',k.number,'head',k.head)) order by s.ended_at desc,s.id desc limit 1) l
  where l.verdict in ` + stagingInfrastructureVerdicts + `) c`
 
@@ -56,7 +62,8 @@ func (r holdReader) StagingMemberCooldowns(ctx context.Context, repo string, mem
 }
 
 // StagingMemberCooldowns reads each member's retry deadline at its head. It holds while the latest
-// staging that held the member at that head ended stalled or thrice cancelled. Its level is the row
+// staging that held the member at that head ended stalled or thrice cancelled, or GitHub twice refused
+// the merge of one unit with the member in that staging, whatever became of the others. Its level is the row
 // of such endings of the member at that head, whatever else each of them held; any other ending of
 // the member, or a staging of it at another head, ends the row: 30 minutes for one, then 1 hour,
 // 2 hours and 4 hours.
