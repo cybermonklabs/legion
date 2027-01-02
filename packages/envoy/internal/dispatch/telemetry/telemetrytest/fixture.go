@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -95,7 +96,11 @@ func restoreFixture(ctx context.Context, endpoint, dir string, held bool) (err e
 	if err := admin.Exec(ctx, "CREATE USER "+Schema.User+" IDENTIFIED WITH sha256_password BY "+quote(Schema.Password)); err != nil {
 		return err
 	}
-	for _, statement := range append(boot.Roles, boot.Grants...) {
+	grants, err := grantsByGrantee(boot.Grants)
+	if err != nil {
+		return err
+	}
+	for _, statement := range append(boot.Roles, grants...) {
 		if err := admin.Exec(ctx, statement); err != nil {
 			return err
 		}
@@ -157,6 +162,28 @@ func restoreFixture(ctx context.Context, endpoint, dir string, held bool) (err e
 		return awaitHeldViews(ctx, admin)
 	}
 	return nil
+}
+
+var grantForm = regexp.MustCompile(`^GRANT (.+ ON \S+) TO (\w+(?: WITH GRANT OPTION)?)$`)
+
+func grantsByGrantee(grants []string) ([]string, error) {
+	var grantees []string
+	elements := map[string][]string{}
+	for _, grant := range grants {
+		match := grantForm.FindStringSubmatch(grant)
+		if match == nil {
+			return nil, fmt.Errorf("a grant of the fixture is not GRANT <privileges> ON <object> TO <grantee>: %q", grant)
+		}
+		if _, ok := elements[match[2]]; !ok {
+			grantees = append(grantees, match[2])
+		}
+		elements[match[2]] = append(elements[match[2]], match[1])
+	}
+	statements := make([]string, 0, len(grantees))
+	for _, grantee := range grantees {
+		statements = append(statements, "GRANT "+strings.Join(elements[grantee], ", ")+" TO "+grantee)
+	}
+	return statements, nil
 }
 
 const heldViewsWithin = 10 * time.Second
