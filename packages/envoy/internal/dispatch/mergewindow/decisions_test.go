@@ -132,26 +132,33 @@ func TestDecisionJournalUsesObservedConflictAtTheCurrentBase(t *testing.T) {
 	checkConflict(MergeableUnknown)
 }
 
-// The decision journal records the kind of the admission a pass gave a pull request at its head, or
-// "none" where the pass gave it none there, as where a reviewer requested changes and the verdict
-// stayed free. Each verdict kind has its own name, so a kind never reads as another or as the ""
-// of a row written before the journal kept admissions.
+// The decision journal records the kind of the admission a pass gave a pull request at its head.
+// Where the pass gave it none there, as where a reviewer requested changes and the verdict stayed
+// free, it records "none", or "repository_unread" where the pass read the whole repository as
+// unread, so a pass that admits nobody for that reason differs from one that admits nobody for a
+// fact of the pull request's own. Each verdict kind has its own name, so a kind never reads as
+// another, as either of those, or as the "" of a row written before the journal kept admissions.
 func TestDecisionJournalRecordsTheAdmissionAtTheHead(t *testing.T) {
 	t.Parallel()
 	p := PullRequest{Number: 1, Head: "head", BaseRef: "main"}
-	s := Snapshot{DefaultBranch: "main", BaseSHA: "base", PullRequests: []PullRequest{p}}
 	e := Evaluation{Heads: []HeadVerdict{{Head: p.Head, PullRequests: []PullRequestVerdict{{Number: p.Number, Kind: Free}}}}}
 	for _, row := range []struct {
 		name       string
+		unread     string
+		bot        *BotFacts
 		admissions []Admission
 		want       string
 	}{
-		{"admitted_free", []Admission{{Number: 1, Head: "head", Kind: Free}}, "free"},
-		{"waits_for_the_cap", []Admission{{Number: 1, Head: "head", Kind: WaitsForCap}}, "waits_for_cap"},
-		{"no_admission", nil, "none"},
-		{"an_admission_at_another_head", []Admission{{Number: 1, Head: "old-head", Kind: Free}}, "none"},
-		{"another_pull_requests_admission", []Admission{{Number: 2, Head: "head", Kind: Free}}, "none"},
+		{"admitted_free", "", nil, []Admission{{Number: 1, Head: "head", Kind: Free}}, "free"},
+		{"waits_for_the_cap", "", nil, []Admission{{Number: 1, Head: "head", Kind: WaitsForCap}}, "waits_for_cap"},
+		{"no_admission", "", nil, nil, "none"},
+		{"an_admission_at_another_head", "", nil, []Admission{{Number: 1, Head: "old-head", Kind: Free}}, "none"},
+		{"another_pull_requests_admission", "", nil, []Admission{{Number: 2, Head: "head", Kind: Free}}, "none"},
+		{"the_repository_unread", "the merge queue", nil, nil, "repository_unread"},
+		{"the_bots_facts_unread", "", &BotFacts{Unread: "the merge bot's staging"}, nil, "repository_unread"},
+		{"admitted_while_the_repository_is_unread", "the merge queue", nil, []Admission{{Number: 1, Head: "head", Kind: NotJudged}}, "not_judged"},
 	} {
+		s := Snapshot{DefaultBranch: "main", BaseSHA: "base", PullRequests: []PullRequest{p}, Unread: row.unread, Bot: row.bot}
 		e.Admissions = row.admissions
 		got := decisionsOf(s, e)
 		if len(got) != 1 || got[0].verdict != journalFree || got[0].admission != row.want {
@@ -161,7 +168,7 @@ func TestDecisionJournalRecordsTheAdmissionAtTheHead(t *testing.T) {
 	names := map[string]VerdictKind{}
 	for kind := Free; kind <= WaitsForLayer; kind++ {
 		name, ok := journalAdmissionKinds[kind]
-		if !ok || name == "" || name == journalNotAdmitted {
+		if !ok || name == "" || name == journalNotAdmitted || name == journalRepositoryUnread {
 			t.Errorf("verdict kind %d has the journal name %q", kind, name)
 		}
 		if other, seen := names[name]; seen {

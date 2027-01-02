@@ -22,10 +22,11 @@ const (
 )
 
 const (
-	journalHeld        = "held"
-	journalFree        = "free"
-	journalUnread      = "unread"
-	journalNotAdmitted = "none"
+	journalHeld             = "held"
+	journalFree             = "free"
+	journalUnread           = "unread"
+	journalNotAdmitted      = "none"
+	journalRepositoryUnread = "repository_unread"
 )
 
 var journalAdmissionKinds = map[VerdictKind]string{
@@ -40,9 +41,12 @@ type decision struct {
 	peerReadUntil                       time.Time
 }
 
-func journalAdmission(e Evaluation, number int, head string) string {
+func journalAdmission(s Snapshot, e Evaluation, number int, head string) string {
 	i := slices.IndexFunc(e.Admissions, func(a Admission) bool { return a.Number == number && a.Head == head })
-	if i < 0 {
+	switch {
+	case i < 0 && (s.Unread != "" || s.Bot != nil && s.Bot.Unread != ""):
+		return journalRepositoryUnread
+	case i < 0:
 		return journalNotAdmitted
 	}
 	if name, ok := journalAdmissionKinds[e.Admissions[i].Kind]; ok {
@@ -215,9 +219,11 @@ func (v PullRequestVerdict) unreadFacts() []string {
 // JournalDecision is what the window's decision journal (merge_window_decisions) records of a pull
 // request: the head it judged, its verdict ("held", "free" or "unread"), GitHub's conflict result
 // at its base, and the kind of the admission the pass gave it at that head ("free",
-// "waits_for_cap" and the other verdict kinds in snake case), or "none" where it gave none. A
-// reviewer who requests changes takes the admission away and leaves the verdict free. A row written
-// before the journal kept admissions reads "", which no pass writes.
+// "waits_for_cap" and the other verdict kinds in snake case). Where the pass gave it none, the
+// admission is "repository_unread" if the pass read the repository as unread (Snapshot.Unread, or
+// the merge bot's BotFacts.Unread), and "none" otherwise. A reviewer who requests changes takes the
+// admission away and leaves the verdict free. A row written before the journal kept admissions
+// reads "", which no pass writes.
 type JournalDecision struct {
 	Head, Verdict, Mergeable, Admission string
 }
@@ -246,7 +252,7 @@ func decisionsOf(s Snapshot, e Evaluation) []decision {
 			if !ok || v.Kind == MergeGroup {
 				continue
 			}
-			d := decision{number: v.Number, head: p.Head, verdict: journalFree, admission: journalAdmission(e, v.Number, p.Head),
+			d := decision{number: v.Number, head: p.Head, verdict: journalFree, admission: journalAdmission(s, e, v.Number, p.Head),
 				holders: []HeadRef{}, peerReadUntil: v.PeerReadUntil}
 			if s.Unread == "" {
 				base := s.BaseSHA
