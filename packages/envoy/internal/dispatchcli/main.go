@@ -88,6 +88,18 @@ func (r *registrar) Add(parent, cmd *cobra.Command, command Command) {
 	if command.Tool != "" && cmd.Flags().Lookup("dry-run") == nil {
 		cmd.Flags().Bool("dry-run", false, "Print the parsed input before sending any writes")
 	}
+	switch command.Declaration.Kind {
+	case clikit.Resource, clikit.List, clikit.Composite, clikit.Check, clikit.Interactive:
+		flags := cmd.Flags()
+		switch {
+		case flags.Lookup("json") == nil && flags.Lookup("fields") == nil:
+			clikit.AddOutputFlags(cmd)
+		case flags.Lookup("json") == nil:
+			flags.Bool("json", false, "Print JSON")
+		case flags.Lookup("fields") == nil:
+			flags.String("fields", "", "Select comma-separated field names or JSON Pointers")
+		}
+	}
 	if command.Run != nil {
 		cmd.RunE = func(cmd *cobra.Command, args []string) error {
 			selected, err := selectTool(cmd, decl, alternatives)
