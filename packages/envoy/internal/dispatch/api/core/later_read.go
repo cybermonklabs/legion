@@ -3,6 +3,8 @@ package core
 import (
 	"context"
 	"sync"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 // LaterRead shares one read among the callers that ask for it at about the same time. An answer never comes from a read
@@ -21,23 +23,25 @@ type laterAnswer[T any] struct {
 }
 
 // Get returns the answer of a read that begins after the call. A caller whose ctx ends stops waiting, and the read goes on
-// for the others. So read holds no context of its caller's, and bounds itself.
-func (l *LaterRead[T]) Get(ctx context.Context, read func() (T, error)) (T, error) {
+// for the others. So read holds no context of its caller's, and bounds itself. The read counts on work, and once work is
+// stopped, a caller who would start one gets ErrShuttingDown at once.
+func (l *LaterRead[T]) Get(ctx context.Context, work *duty.Work, read func() (T, error)) (T, error) {
+	var none T
 	l.mu.Lock()
+	if !l.running && !work.Go(func() { l.run(read) }) {
+		l.mu.Unlock()
+		return none, ErrShuttingDown
+	}
+	l.running = true
 	if l.next == nil {
 		l.next = &laterAnswer[T]{done: make(chan struct{})}
 	}
 	answer := l.next
-	if !l.running {
-		l.running = true
-		go l.run(read)
-	}
 	l.mu.Unlock()
 	select {
 	case <-answer.done:
 		return answer.value, answer.err
 	case <-ctx.Done():
-		var none T
 		return none, ctx.Err()
 	}
 }

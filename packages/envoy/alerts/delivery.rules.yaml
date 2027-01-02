@@ -7,7 +7,7 @@
 rules:
   - name: envoy_registration_refused
     summary: Listeners refused more registrations of one cause in 10 minutes than the threshold allows.
-    expr: sum by (cause) (increase(envoy_registrations_refused_total[10m])) > ${count}
+    expr: sum by (cause) (increase(envoy_registrations_refused_total{cause!="path_elsewhere"}[10m])) > ${count}
     for: 0s
     params:
       count:
@@ -71,6 +71,15 @@ rules:
         value: 600
         reason: A listener looks every 20 seconds, so 10 minutes are 30 looks without a complete one. Until the next one, a listener that starts anew can serve a session that has moved.
 
+  - name: envoy_session_move_program_left_behind
+    summary: A program of a session still asks for the old path more than 30 minutes after the session's move to the new path ended, so it gets no mail.
+    expr: max(last_over_time(envoy_session_moves_late_old_path_sessions[5m])) > ${sessions}
+    for: 0s
+    params:
+      sessions:
+        value: 0
+        reason: The listener counts a session only where its program asked within the last 5 minutes, and more than 30 minutes after the hub stored the closed record of the session's move. So one such session is a fault, and a batch of any size in which each program changes over in time counts as none.
+
   - name: envoy_probe_delivery_overdue
     summary: A delivery probe message had no receipt 60 seconds after its send.
     expr: sum by (path) (increase(envoy_probe_overdue_messages_total[2m])) > ${messages}
@@ -118,6 +127,42 @@ rules:
       differ:
         value: 0
         reason: The minute pass writes the record that counts into the other store, and the next scrape comes within a minute, so a difference that still stands after 5 minutes needs a person. The roles go on with one store meanwhile, and only the loss of both stops them.
+
+  - name: envoy_role_no_listener
+    summary: For 3 minutes no listener has taken the sends that the role service hands over, so the messages for roles that the listeners serve wait.
+    expr: '(max(last_over_time(envoy_listener_role_pass_subscribed[2m])) < ${listeners} or max(absent_over_time(envoy_listener_role_pass_subscribed[2m]))) and on() sum(kube_deployment_spec_replicas{deployment=~".+-role-service"}) > ${wanted}'
+    for: 3m
+    params:
+      listeners:
+        value: 1
+        reason: One listener that takes the sends is enough, and the listener beside Dispatch never takes one. A listener that restarts or signs in again shows 0 or no sample for a moment, and the 3 minutes pass over it. The 2-minute range outlasts a failed scrape, and ends a series that has gone without a staleness marker. The absent clause fires where no listener serves the series.
+      wanted:
+        value: 0
+        reason: A Deployment that asks for one replica is meant to run. Where it asks for none, or there is none, nobody hands a send over, so a listener that takes none is no fault.
+
+  - name: envoy_role_no_service
+    summary: For 3 minutes no copy of the role service has been ready, so every message that a program sends through it waits.
+    expr: '(max(last_over_time(envoy_role_service_ready[2m])) < ${copies} or max(absent_over_time(envoy_role_service_ready[2m]))) and on() sum(kube_deployment_spec_replicas{deployment=~".+-role-service"}) > ${wanted}'
+    for: 3m
+    params:
+      copies:
+        value: 1
+        reason: One ready copy answers every caller. A copy that restarts alone is away for a moment, and the 3 minutes pass over it. The 2-minute range outlasts a failed scrape, and ends a series that has gone without a staleness marker. The absent clause fires where no copy serves the series.
+      wanted:
+        value: 0
+        reason: A Deployment that asks for one replica is meant to run. One that asks for none, or no Deployment, is no fault.
+
+  - name: envoy_role_sends_all_fail
+    summary: In 10 minutes one kind of caller has made more sends to the role service than the threshold allows, and none of them had a result.
+    expr: 'sum by (caller_kind) (round(increase(envoy_role_service_sends_total[10m]))) > ${sends} unless on(caller_kind) sum by (caller_kind) (increase(envoy_role_service_sends_total{outcome!~"unavailable|error",reason!="forbidden_caller"}[10m])) > ${results}'
+    for: 0s
+    params:
+      sends:
+        value: 4
+        reason: A few sends can fail while a listener or a store restarts, and the callers repeat them. Five in 10 minutes without one result are a fault of the way that this kind of caller takes. increase() extrapolates, so each series is rounded to whole sends.
+      results:
+        value: 0
+        reason: One send with a result shows that the way works for this kind of caller. A refusal is a result too, except forbidden_caller, which each send of a caller without the right to send gets.
 
   - name: envoy_role_group_listeners_differ
     summary: Two listeners have followed records of a different number for one group of roles for a minute, so one of them may serve roles that have moved.
@@ -527,7 +572,7 @@ rules:
   - name: envoy_fanout_unreported
     owner: fanout
     summary: For 2 minutes one of fan-out's 8 slices has reported no value, so nobody knows whether its sessions get their mail.
-    expr: '(count(max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m]))) < ${slices} or absent_over_time(envoy_fanout_partition_late_seconds[1m])) and on() sum(kube_deployment_spec_replicas{deployment=~".+-fanout"}) > ${wanted}'
+    expr: '(count(max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m]))) < ${slices} or max(absent_over_time(envoy_fanout_partition_late_seconds[1m]))) and on() sum(kube_deployment_spec_replicas{deployment=~".+-fanout"}) > ${wanted}'
     for: 1m
     params:
       slices:

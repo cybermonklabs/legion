@@ -4,7 +4,7 @@
 # must fail: TestEachWayToLoseAProjectWritesItsNote/a_member_who_sees_no_project_becomes_limited
 --- a/packages/envoy/internal/dispatch/access/members.go
 +++ b/packages/envoy/internal/dispatch/access/members.go
-@@ -160,11 +160,6 @@
+@@ -162,15 +162,22 @@
  	if _, err := tx.Exec(ctx, `update people set member_kind = $2 where email = $1`, login, string(kind)); err != nil {
  		return model.Member{}, fmt.Errorf("write a member's kind: %w", err)
  	}
@@ -16,13 +16,19 @@
  	if len(seen) > 0 {
  		if err := accessrule.RecordReachedProjects(ctx, tx, seen, []string{login}); err != nil {
  			return model.Member{}, err
-@@ -178,6 +173,9 @@
  		}
- 		if lost {
- 			if err := store.RecordMachineLoginRevocation(ctx, tx, login); err != nil {
++		var lost bool
++		if err := tx.QueryRow(ctx, `
++			select exists (select 1 from projects p where p.key = any($2) and not coalesce(`+
++			accessrule.PersonSeesProjectSQL("$1", "'restricted'", "p")+`, false))
++		`, login, seen).Scan(&lost); err != nil {
++			return model.Member{}, fmt.Errorf("read whether a member made restricted lost a project: %w", err)
++		}
++		if lost {
++			if err := noteLimited(ctx, tx, login); err != nil {
 +				return model.Member{}, err
 +			}
-+			if err := noteLimited(ctx, tx, login); err != nil {
- 				return model.Member{}, err
- 			}
- 		}
++		}
+ 	}
+ 	if err := store.AnnounceAccessChange(ctx, tx); err != nil {
+ 		return model.Member{}, err

@@ -31,6 +31,7 @@ import {
 } from "./dispatch-retired-commands";
 import { messageFor } from "./errors";
 import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
+import { printable } from "./runner-log";
 import { shellQuote } from "./shell-quote";
 import { realZodSchemaApi } from "./zod-schema-api";
 
@@ -41,6 +42,9 @@ export interface CommandOutsideTheSpecs {
   readonly name: string;
   readonly sentence: string;
   readonly help: () => string;
+  readonly nearest?: { readonly name: string; readonly why: string };
+  readonly replaces?: string;
+  readonly until?: { readonly ends: string; readonly deletedBy: string };
 }
 
 export const COMMANDS_OUTSIDE_THE_SPECS: readonly CommandOutsideTheSpecs[] = [
@@ -168,6 +172,7 @@ const POSITIONAL_SURFACES: Readonly<Record<string, PositionalSurface>> = {
       "       set also takes [--issue-member KEY ... | --clear-issues]",
       "                     [--wait-for-milestone ID ... --wait-for-issue KEY ... --wait-for-ask ID ... | --clear-waits]",
       "                     [--expected-at TIME | --clear-expected]",
+      "                     [--status STATUS [--status-note NOTE] | --clear-status]",
       "       dispatch milestone done --issue KEY --id ID",
       "       dispatch milestone reopen --issue KEY --id ID",
       "       dispatch milestone due --issue KEY --id ID --due-date DAY",
@@ -175,7 +180,7 @@ const POSITIONAL_SURFACES: Readonly<Record<string, PositionalSurface>> = {
     ],
     refusal: "Choose list, set, done, reopen, due or remove.",
     introduction:
-      "While Legion holds the plan, its architect can change milestones, and anyone who can set the issue's due date can set a milestone deadline.",
+      "While Legion holds the plan, only its architect can change milestones, and anyone who can set the issue's due date can set a milestone deadline.",
   },
 };
 
@@ -509,6 +514,8 @@ const BLOCKED_BY_RETIRED = `is no flag of dispatch issue-update any more: it rep
 const INCLUDE_PARENT_RETIRED =
   "is no flag of dispatch issue-update any more: Dispatch ignores include_parent in status-change requests. Reopening an issue moves its closed ancestors in listed projects to in_progress, so send the status change without it";
 
+const SPEC_CHECK_READS_RETIRED = `is no flag of dispatch results any more: the list of Dispatch's own reads of CI has no new entries. dispatch ${commandName("dispatch_results")} --project KEY --commit SHA lists the results`;
+
 const RETIRED_FLAGS: readonly {
   readonly tool: string;
   readonly flag: string;
@@ -538,6 +545,18 @@ const RETIRED_FLAGS: readonly {
     flag: "--no-include-parent",
     takesValue: false,
     why: INCLUDE_PARENT_RETIRED,
+  },
+  {
+    tool: "dispatch_results",
+    flag: "--reads",
+    takesValue: false,
+    why: SPEC_CHECK_READS_RETIRED,
+  },
+  {
+    tool: "dispatch_results",
+    flag: "--no-reads",
+    takesValue: false,
+    why: SPEC_CHECK_READS_RETIRED,
   },
 ];
 
@@ -829,6 +848,8 @@ export function parseCommand(
         problem = `${flag} is empty, so the call names no ${noun}: a variable that gives it may be empty or unset`;
       } else if (goBlankPattern.test(value)) {
         problem = `${flag} is only white space, so the call names no ${noun}`;
+      } else if (/\p{Cc}/u.test(value.trimEnd())) {
+        problem = `${flag} is "${printable(value)}", which holds a control character, so the call names no ${noun}`;
       } else if (path === true && pathNamesNothingPattern.test(value)) {
         problem = `${flag} is "${value.replace(goSpaceAtEnds, "")}", only dots and slashes, so the call names no ${noun}`;
       }

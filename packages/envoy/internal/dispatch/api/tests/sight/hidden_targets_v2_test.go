@@ -352,12 +352,12 @@ func hiddenTargetsWalk(step testserver.TourStep) string {
 }
 
 var tellsNoReader = []string{
+	"POST /api/internal/access/logins",
 	"GET /api/v2/issues: across projects, every filter",
 	"GET /api/v2/asks: a source's question map",
 	"GET /api/v2/priorities",
 	"GET /api/v2/related-check-stats",
 	"GET /api/v2/search-records: the newest page below a position",
-	"PUT /api/v2/projects/{key}/privacy-state/acks/{store}",
 }
 
 var sendsARow, sendsNothing = []string{}, []string{}

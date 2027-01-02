@@ -33,10 +33,9 @@ const (
 // KeyPart is one component of a PostgreSQL advisory key. A pair of int4s and a bigint
 // occupy different key spaces, even where their bits are equal.
 type KeyPart struct {
-	Form      KeyForm
-	Number    int64
-	Text      string
-	Transform InputTransform
+	Form   KeyForm
+	Number int64
+	Text   string
 }
 
 type KeyForm uint8
@@ -53,11 +52,10 @@ const (
 	InputNumber
 	// HashInputSlot is the last 8 bits of the hashtext of an input: one of 256 keys.
 	HashInputSlot
+	// HashNamedInputSlot is the hashtext of a table's name with its last 10 bits replaced by those of
+	// the hashtext of an input: one of 1024 keys for each table.
+	HashNamedInputSlot
 )
-
-type InputTransform uint8
-
-const LowerBTrim InputTransform = 1
 
 // Key has one bigint part, or two int4 parts when Second is nonzero.
 type Key struct {
@@ -68,6 +66,7 @@ func literal(n int64) KeyPart              { return KeyPart{Form: Literal, Numbe
 func hashName(name string) KeyPart         { return KeyPart{Form: HashLiteral, Text: name} }
 func hashInput(prefix string) KeyPart      { return KeyPart{Form: HashInput, Text: prefix} }
 func hashInputSlot() KeyPart               { return KeyPart{Form: HashInputSlot} }
+func hashNamedInputSlot() KeyPart          { return KeyPart{Form: HashNamedInputSlot} }
 func extendedHash(prefix string) KeyPart   { return KeyPart{Form: ExtendedHashInput, Text: prefix} }
 func extendedHashName(name string) KeyPart { return KeyPart{Form: ExtendedHashLiteral, Text: name} }
 func single(part KeyPart) Key              { return Key{First: part} }
@@ -142,7 +141,7 @@ type Row struct {
 
 // Rows lists the key families, including those taken only in SQL. Do not mutate these rows.
 var Rows = []*Row{
-	&OwnerIssue, &OwnerArtifact, &OwnerProject, &SessionOwner, &SessionTie, &MachineLoginApprovals,
+	&OwnerIssue, &OwnerArtifact, &OwnerProject, &SessionOwner, &SessionTie,
 	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies, &LensKind,
 	&DeploymentIssueDependencies, &DependencyTree, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
 	&StoretestTemplateHold, &StoretestRun, &DashboardAssets, &DeployProgramSet, &DeployProgram, &DeliverySessionGroups,
@@ -151,7 +150,7 @@ var Rows = []*Row{
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&WorkflowTaskAttemptKeysFill,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &PullRequestHeadIdentity, &MergeWindowPostBudget, &PriorityMembers,
-	&PersonNodesSession, &PersonNodesPerson,
+	&PersonNodesSession, &PersonNodesPerson, &SourceValue,
 	&MeaningVectorIndexBuild, &MeaningGraphBuilds, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &CommandBarItem, &GitHubSnippetCache, &MergeBotStagingStart,
 	&SessionMoves, &CILaneControls, &CILoss, &GitHubSendAllowances, &MergeWindowBase, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &OwedIndexBuild, &BacklinkCountsExpansion, &BacklinkCountsAsk,
 	&GitHubGraphQLSlot, &MigrationRun, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
@@ -171,7 +170,10 @@ var SQLFunctions = map[string][]*Row{
 	"finish_qualified_need_activation":         {&DeploymentIssueDependencies},
 	"going_copies_lock":                        {&CommandBarItem},
 	"going_request_sources_row_security_stamp": {&SessionFirstUse},
+	"issue_external_links_item_claims":         {&SourceValue},
+	"issues_value_lock":                        {&SourceValue},
 	"legion_fence_activation":                  {&LegionFenceActivation},
+	"lock_unfound_item_sources":                {&SourceValue},
 	"meaning_vectors_delete_copies":            {&MeaningVectorsOwner},
 	"meaning_vectors_embedding_clear_stmt":     {&MeaningVectorsOwner},
 	"meaning_vectors_embedding_delete_stmt":    {&MeaningVectorsOwner},
@@ -186,5 +188,7 @@ var SQLFunctions = map[string][]*Row{
 	"qualified_need_track_legacy_instance":     {&DeploymentIssueDependencies},
 	"search_coverage_issue_refresh":            {&SearchCoverageIssue},
 	"session_owners_row_security_stamp":        {&SessionFirstUse},
+	"settle_pull_request_item_claim_marks":     {&PullRequestLinkRead, &SourceValue},
+	"settled_pull_request_item_claims":         {&SourceValue},
 	"write_suggestions_row_security_stamp":     {&SessionFirstUse},
 }

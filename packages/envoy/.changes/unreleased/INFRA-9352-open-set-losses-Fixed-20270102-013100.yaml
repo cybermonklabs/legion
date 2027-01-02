@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A session is told of a message that expired before it read it, also where that message waited
+  behind two earlier ones: one that expired too, and one that the session had been shown again.
+  Before, the loss of the second one counted as the last, and the session never heard of the
+  message behind it. Where nothing waited behind the two, the session can now get a notice of a
+  possible loss that was none, more than once until it has read up to there.
+time: 2027-01-02T01:31:00Z
+custom:
+  Issue: INFRA-9352
