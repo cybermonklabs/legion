@@ -184,14 +184,13 @@ func TestALaterResolutionRecordedUnderAnOlderEventMovesTheRole(t *testing.T) {
 
 func recordResolution(t *testing.T, deps Deps, role string, event int64, holder string, resolvedAt time.Time) {
 	t.Helper()
-	reached := resolvedRoleWrite(t, deps, role, event, holder, resolvedAt)
+	reached := resolvedRoleWrite(role, event, holder, resolvedAt)
 	if _, _, err := recordBatch(context.Background(), deps, []outcome{{id: event, state: released}}, uuid.New(), reached); err != nil {
 		t.Fatalf("record event %d: %v", event, err)
 	}
 }
 
-func resolvedRoleWrite(t *testing.T, deps Deps, role string, event int64, holder string, resolvedAt time.Time) graphWrite {
-	t.Helper()
+func resolvedRoleWrite(role string, event int64, holder string, resolvedAt time.Time) graphWrite {
 	resolution := roleresolution.Resolution{State: roleresolution.Unclaimed}
 	if holder != "" {
 		resolution = roleresolution.Resolution{State: roleresolution.Live, Holder: holder}
@@ -203,11 +202,7 @@ func resolvedRoleWrite(t *testing.T, deps Deps, role string, event int64, holder
 			forward: forwardOf("", role, contracts.Envelope{}, resolution, nil, resolvedAt),
 		}},
 	}
-	reads, err := readGraphFacts(context.Background(), deps, []*batchEvent{routed})
-	if err != nil {
-		t.Fatalf("read the graph facts of event %d: %v", event, err)
-	}
-	return deliveredGraph([]*batchEvent{routed}, reads, fixtureTime)
+	return deliveredGraph([]*batchEvent{routed}, nil, fixtureTime)
 }
 
 func tuplesUnder(t *testing.T, database *store.Store, event int64) int {

@@ -20,7 +20,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients/recipientstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -373,13 +372,11 @@ func TestABatchThatLosesItsTakeLeavesTheRecordedRecipientsToTheNext(t *testing.T
 	scene := newLaneScene(t)
 	scene.routeToReader(t)
 	written := make([]model.Event, 5)
-	comments := make([]string, len(written))
 	ids := make([]int64, len(written))
 	for index := range written {
-		comments[index] = uuid.NewString()
 		written[index] = writeEvent(t, scene.database, model.Event{
 			IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: map[string]any{"id": comments[index], "body": "copied"},
+			Payload: map[string]any{"id": uuid.NewString(), "body": "copied"},
 		})
 		ids[index] = written[index].ID
 	}
@@ -423,10 +420,6 @@ func TestABatchThatLosesItsTakeLeavesTheRecordedRecipientsToTheNext(t *testing.T
 		if row.publishedAt != nil || row.attempts != 0 || row.nextAttempt != nil || !slices.Equal(row.destinations, wantDestinations) {
 			t.Errorf("event %d after take loss is %+v, want it unpublished and unscheduled with destinations %v", event.ID, row, wantDestinations)
 		}
-		deliveries := history(t, scene.database, graphstore.KindComment, comments[index], graphstore.TupleDeliveredTo)
-		if want := map[bool]int{true: 1, false: 0}[index == 0]; len(deliveries) != want {
-			t.Errorf("event %d after take loss has deliveries %+v, want %d", event.ID, deliveries, want)
-		}
 	}
 	if got := snapshot(); got != before {
 		t.Fatalf("take loss changed the recorded recipients from %s to %s", before, got)
@@ -463,10 +456,6 @@ func TestABatchThatLosesItsTakeLeavesTheRecordedRecipientsToTheNext(t *testing.T
 			}) {
 				t.Errorf("the next holder did not send event %d alone to %s", event.ID, subject)
 			}
-		}
-		deliveries := history(t, scene.database, graphstore.KindComment, comments[index], graphstore.TupleDeliveredTo)
-		if len(deliveries) != 1 || deliveries[0].ToKind != graphstore.KindSession || deliveries[0].ToID != laneReader || deliveries[0].SourceEvent != event.ID {
-			t.Errorf("recovered event %d has deliveries %+v, want one to %s", event.ID, deliveries, laneReader)
 		}
 	}
 	if got := snapshot(); got != before {

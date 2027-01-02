@@ -481,7 +481,6 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answered := answeredDelivery{session: session, was: attempt.State, itemKind: graphstore.KindComment, itemID: comment.ID}
 	writes := writequeue.New(tx, writequeue.Hooks{})
 	defer writes.Discard()
 	if err := writes.Queue(func(b *store.WriteBatch) error {
@@ -510,7 +509,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		if followsUp != nil {
 			return nil
 		}
-		if err := queueAnsweredDelivery(b, answered, actor, event.CreatedAt, event.ID); err != nil {
+		if err := queueAnsweredSession(b, session, actor, event.CreatedAt, event.ID); err != nil {
 			return err
 		}
 		if !receipted {
@@ -653,30 +652,13 @@ func (s *Server) queueReplyReceipt(
 	return nil
 }
 
-type answeredDelivery struct {
-	session  string
-	was      string
-	itemKind string
-	itemID   string
-}
-
-func queueAnsweredDelivery(
-	b *store.WriteBatch, answered answeredDelivery, actor model.Actor, at time.Time, event int64,
-) error {
-	session := strings.TrimSpace(answered.session)
+func queueAnsweredSession(b *store.WriteBatch, session string, actor model.Actor, at time.Time, event int64) error {
+	session = strings.TrimSpace(session)
 	if session == "" {
 		return nil
 	}
 	if err := graphstore.QueueSessionRecorded(b, session, actor, at, event); err != nil {
 		return fmt.Errorf("record the session the answered attempt reached: %w", err)
 	}
-	if answered.itemID == "" || model.DeliveryTaken(answered.was) || !graphstore.AddressFits(session) {
-		return nil
-	}
-	graphstore.QueueWrite(b, nil, []graphstore.Tuple{{
-		FromKind: answered.itemKind, FromID: answered.itemID, Kind: graphstore.LinkDeliveredTo,
-		ToKind: graphstore.KindSession, ToID: session,
-		At: at, Who: actor, SourceEvent: event, Asserted: true,
-	}})
 	return nil
 }

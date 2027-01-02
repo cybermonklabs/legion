@@ -277,7 +277,7 @@ func TestTheStoreHoldsEachPointerToItsTypeRule(t *testing.T) {
 				FromKind: KindRisk, FromID: riskAstray, Kind: LinkPartOf, ToKind: KindLens, ToID: lensPreMortem,
 				At: pointerAt, Who: pointerWho, SourceEvent: NoEvent,
 			}
-			if _, _, _, err := writeArms(1, nil, nil, []Claim{claim}, ConditionalTuples{}, false); !errors.Is(err, errPointerInArms) {
+			if _, _, _, err := writeArms(1, nil, nil, []Claim{claim}, false); !errors.Is(err, errPointerInArms) {
 				t.Errorf("writeArms of a risk's part_of claim = %v, want errPointerInArms", err)
 			}
 			page := Claim{
@@ -420,7 +420,7 @@ func TestTheArmsRefuseEveryPartOfOutOfALens(t *testing.T) {
 			return arms, err
 		}},
 		{"writeArms", "claim", KindArtifact, func() (string, error) {
-			arms, _, _, err := writeArms(1, nil, nil, []Claim{claim}, ConditionalTuples{}, false)
+			arms, _, _, err := writeArms(1, nil, nil, []Claim{claim}, false)
 			return arms, err
 		}},
 	} {
