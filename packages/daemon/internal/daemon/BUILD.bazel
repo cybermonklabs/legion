@@ -1,8 +1,8 @@
 load("@owner_order//:order.bzl", "OWNER_ORDER")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_tagged_test", "go_test_part")
-load("//bazel/go:slices.bzl", "go_sliced_test", "slice_family")
+load("//bazel/go:slices.bzl", "go_cut_test", "go_sliced_test", "slice_family")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load(":test_parts.bzl", "PART_TESTS", "TASK_LIFECYCLE_TESTS", "composed_workflow_test_parts", "daemon_test_parts")  # keep
+load(":test_parts.bzl", "PART_TESTS", "RIG_TESTS", "TASK_LIFECYCLE_TESTS", "composed_workflow_test_parts", "daemon_test_parts")  # keep
 
 # gazelle:build_tags composed_review_hold_writer
 # gazelle:build_tags composed_v87_plan_writer
@@ -178,9 +178,11 @@ exports_files(
 )
 
 _DAEMON_TEST_PLAIN_DATA = glob(["testdata/**"]) + [
-    "//packages/contracts:files_all",  # keep
     "//packages/contracts:files_fixtures_daemon_api_any",  # keep
+    "//packages/contracts:files_fixtures_daemon_notice_any",  # keep
+    "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
     "//packages/contracts:files_fixtures_hash_gate_all",  # keep
+    "//packages/contracts:files_schemas_dispatch_openapi_v2_components_schemas_any",  # keep
     "//packages/contracts:fixtures/capability-redaction.json",  # keep
     "//packages/daemon/internal/intake:files_testdata_dispatch_readback_any",  # keep
     "//packages/daemon/internal/intake:files_testdata_dispatch_resolved_any",  # keep
@@ -462,6 +464,7 @@ go_tagged_test(
     name = "notice_delivery_replay_test",
     size = "small",
     timeout = "short",
+    srcs = glob(["*_test.go"]),
     of = "daemon_test",
     check = "//tests/models:notice_delivery_replay_cases",
     data = [
@@ -481,10 +484,10 @@ go_tagged_test(
 )
 
 # keep
-go_test_part(
+go_cut_test(
     name = "step_records_writer_live_test",
     size = "small",
-    timeout = "short",
+    srcs = glob(["*_test.go"]),
     of = "daemon_test",
     args = [
         "-test.run",
@@ -494,11 +497,15 @@ go_test_part(
     data = _DAEMON_TEST_DATA,
     deadline = 60,
     env = _DAEMON_TEST_ENV,
-    gotags = ["e2e"],
-    images = [],
+    only = RIG_TESTS,
     race = "off",
     services = ["postgres_dispatch"],
-    shared_inner = True,
+    tagged = "e2e",
+    tags = [
+        "cpu:10",
+        "resources:memory:2560",
+        "x86_64",
+    ],
     tools = [
         "git",
         "jj",
@@ -584,7 +591,7 @@ go_test_part(
 # keep
 go_tagged_inner(
     name = "rig_binary",
-    of = "daemon_test",
+    of = "step_records_writer_live_test",
     data = [],
     tag = "e2e",
     visibility = [
@@ -629,7 +636,7 @@ go_srcs(
     name = "test_go_srcs",
     testonly = True,
     visibility = ["//packages/pi-legion:__pkg__"],
-    deps = [":daemon_test_inner"],
+    deps = [":notice_delivery_replay_test_inner"],
 )
 
 # keep

@@ -16,9 +16,9 @@ The slices are in families. A slice_family after the first names package-qualifi
 `needs`, and takes the tests that reach one of them. Its `data` and `env` are for its shards alone, so
 a change to them leaves the results of the other families.
 
-The names are those of a go_test with `shards`: `<name>_shard_<n>`, `<name>_inner` with every test of the
-package, which go_test_part, go_tagged_test and go_tagged_inner take from `of = <name>`, and the
-suite `<name>`.
+The names are those of a go_test with `shards`: `<name>_shard_<n>`, the suite `<name>`, and
+`<name>_inner`, the binary of the tests in `skip`, which a go_test_part with `of = <name>` and `shared`
+runs. go_cut_test is a part with a binary of its own, for the tests of a build tag.
 
 This macro is apart from bazel/go/defs.bzl because an edit of that file selects every Go test of the
 repository in CI.
@@ -31,7 +31,7 @@ load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:all_files.bzl", "all_files")
 load("//bazel/go:defs.bzl", "anchored")
 load("//bazel/go:services.bzl", "SERVICES", "service_data", "service_env", "service_test_tags")
-load("//bazel/go:test_pipeline.bzl", "PART_OF", "go_case_cap", "part_names")
+load("//bazel/go:test_pipeline.bzl", "PART_OF", "go_case_cap", "part_names", "part_of")
 load("//bazel/go:vet.bzl", "vet_twin")
 load("//bazel/sh:defs.bzl", "harness_test", "service_deadline_test", "test_tags")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes")
@@ -50,9 +50,13 @@ def _go_test_slice_impl(ctx):
     args.use_param_file("%s", use_always = True)
     args.add("-out", cut[0].dirname)
     args.add("-tests", tests)
-    args.add("-slice", str(ctx.attr.slice))
-    args.add("-seed=" + ctx.attr.seed)
-    args.add_all(ctx.attr.families, before_each = "-slices")
+    if ctx.attr.families:
+        args.add("-slice", str(ctx.attr.slice))
+        args.add("-seed=" + ctx.attr.seed)
+        args.add_all(ctx.attr.families, before_each = "-slices")
+    if ctx.attr.tagged:
+        args.add("-tagged", ctx.attr.tagged)
+    args.add_all(ctx.attr.only, before_each = "-only")
     args.add_all(ctx.attr._tags[BuildSettingInfo].value, before_each = "-tag")
     args.add_all(ctx.attr.skip, before_each = "-skip")
     args.add_all(ctx.files.srcs)
@@ -73,14 +77,16 @@ go_test_slice = rule(
     implementation = _go_test_slice_impl,
     attrs = {
         "srcs": attr.label_list(allow_files = ["_test.go"], mandatory = True, doc = "The package's test files."),
-        "families": attr.string_list(mandatory = True, doc = "The -slices argument of each family."),
-        "skip": attr.string_list(doc = "The tests that other targets run."),
-        "seed": attr.string(doc = "The word that deals the files to the slices."),
-        "slice": attr.int(mandatory = True, doc = "The slice, counted from 0 over all families."),
+        "families": attr.string_list(doc = "The -slices argument of each family."),
+        "only": attr.string_list(doc = "Without families, the tests of the binary."),
+        "skip": attr.string_list(doc = "With families, the tests that other targets run."),
+        "seed": attr.string(doc = "With families, the word that deals the files to the slices."),
+        "slice": attr.int(doc = "With families, the slice, counted from 0 over all of them."),
+        "tagged": attr.string(doc = "Without families, a build tag whose own tests the binary holds too."),
         "_tags": attr.label(default = "@rules_go//go/config:tags"),
         "_testslices": attr.label(default = "//bazel/go/internal/testslices", cfg = "exec", executable = True),
     },
-    doc = "The package's test files, each cut down to what one slice of its tests needs.",
+    doc = "The package's test files, each cut down to what the tests of one binary need.",
 )
 
 def slice_family(slices, needs = [], data = [], env = {}):
@@ -112,7 +118,7 @@ def go_sliced_test(name, shards, families, srcs, services, deadline, tools, data
       data: runtime files of every shard.
       env: variables of every shard.
       tags: the tags of every shard.
-      skip: the tests that other targets run.
+      skip: the tests that go_test_part targets run, from the binary `<name>_inner`.
       seed: the word that deals the test files to the slices. Another word can part long tests
         that share a shard.
       case_caps: the label of the test's case cap fragment.
@@ -134,9 +140,17 @@ def go_sliced_test(name, shards, families, srcs, services, deadline, tools, data
     for family in families:
         whole_data = merge_data(whole_data, family.data)
         whole_env = whole_env | family.env
+    go_test_slice(
+        name = name + "_named",
+        testonly = True,
+        srcs = srcs,
+        only = skip,
+        tags = ["manual"],
+        visibility = ["//visibility:private"],
+    )
     _go_test_binary(
         name = name + "_inner",
-        srcs = srcs,
+        srcs = [":" + name + "_named"],
         data = service_data(services, whole_data),
         env = whole_env,
         tags = ["ci-inner"],
@@ -208,6 +222,66 @@ def go_sliced_test(name, shards, families, srcs, services, deadline, tools, data
         args = ["$(rootpaths :%s_slice_tests)" % name, "--", native.package_name()] + skip,
         data = srcs + [":%s_slice_tests" % name],
         tags = ["block-network"],
+    )
+
+def go_cut_test(name, of, srcs, args, services, deadline, tools, data = [], env = {}, tags = [], tagged = None, only = [], case_caps = None, size = None, **kwargs):
+    """A part of the go_sliced_test `of`, run from a binary of its own that holds the tests it names.
+
+    go_test_part with `of = <name>` and `shared`, and go_tagged_inner with `of = <name>`, take its binary.
+
+    Args:
+      name: the public test's name.
+      of: the go_sliced_test whose package's tests it runs.
+      srcs: the package's test files.
+      args: the test's arguments.
+      services: the servers that the test starts.
+      deadline: the test's hard outer deadline, in whole seconds.
+      tools: the names of the tools that the test runs.
+      data: its runtime files.
+      env: its variables.
+      tags: its tags.
+      tagged: a build tag of the binary, which then holds each test of a file that needs the tag.
+      only: the tests that the binary holds beside these.
+      case_caps: the label of its case cap fragment.
+      size: its size.
+      **kwargs: passed to the Go test binary.
+    """
+    base = native.existing_rule(of + "_inner")
+    go_test_slice(
+        name = name + "_cut",
+        testonly = True,
+        srcs = srcs,
+        only = only,
+        tagged = tagged,
+        tags = ["manual"],
+        visibility = ["//visibility:private"],
+    )
+    own_data = service_data(services, data)
+    _go_test_binary(
+        name = name + "_inner",
+        srcs = [":" + name + "_cut"],
+        data = own_data,
+        embed = base["embed"],
+        env = env,
+        gotags = [tagged] if tagged else [],
+        tags = ["ci-inner"],
+        testonly = True,
+        deps = base["deps"],
+        **kwargs
+    )
+    _shard(
+        name = name,
+        inner = name + "_inner",
+        shard = [],
+        args = ["-test.paniconexit0"] + args,
+        data = own_data,
+        env = env,
+        tags = tags + ["go-case-cap"] + part_of(of),
+        services = services,
+        deadline = deadline,
+        tools = tools,
+        case_caps = case_caps,
+        size = size,
     )
 
 def _shard(name, inner, shard, args, data, env, tags, services, deadline, tools, case_caps, size):
