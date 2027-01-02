@@ -54,8 +54,6 @@ const (
 	sessionOwnersTail = `
 		order by tied.login offset 0) as lost`
 	sessionOwnersExclusive      = sessionOwnersHead + `from unnest($1::text[]) as tied (login)` + sessionOwnersTail
-	machineLoginExclusive       = `select pg_advisory_xact_lock(hashtextextended('machine_login_approvals:' || lower(btrim($1)), 0))`
-	machineLoginTry             = `select pg_try_advisory_xact_lock(hashtextextended('machine_login_approvals:' || lower(btrim($1)), 0))`
 	accessGroupNameSQL          = `select pg_advisory_xact_lock(hashtextextended('access_group:' || $1, 0))`
 	slackChannelsSQL            = `select pg_advisory_xact_lock(hashtext('dispatch-slack-channel'), 0)`
 	groupOwnerSQL               = `select pg_advisory_xact_lock(hashtext('dispatch-group-owner'), hashtext($1))`

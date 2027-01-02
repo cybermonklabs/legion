@@ -157,10 +157,6 @@ func (p sightPlanter) plantWork() {
 	apitest.SeedExec(t, tour.Database, "record HIDDEN's spec check", `insert into spec_check_results
 		(project_key, repository, check_id, commit_sha, procedure_digest, job, leg, check_run_id, run_id, attempt, verdict, attestation, session)
 		values ($1, 'legion/arch', 'k1', $2, 'digest', 'spec', 'leg', 1, 1, 1, 'pass', '{"_type": "planted39attestation"}', $3)`, apitest.SightHidden, apitest.HeadCommit, apitest.SightHiddenSession)
-	apitest.SeedExec(t, tour.Database, "record Dispatch's read of HIDDEN's CI run", `insert into spec_check_run_reads
-		(repository, run_id, attempt, project_key, workflow_path, event, head_sha, outcome, results)
-		values ('legion/arch', 1, 1, $1, '.github/workflows/' || $3 || '.yaml', 'push', $2, 'recorded', 1)`, apitest.SightHidden, apitest.HeadCommit,
-		f.Plant("planted39workflow", "the workflow of HIDDEN's CI run that Dispatch read", "spec_check_run_reads"))
 	f.Plant("planted39attestation", "the kind of a result of HIDDEN's spec check", "spec_check_results")
 	standard, reference := f.Plant("planted29constraint", "the standard of a constraint", issue.Key), f.Plant("planted29reference", "the reference of a constraint", issue.Key)
 	for _, proposed := range []bool{false, true} {

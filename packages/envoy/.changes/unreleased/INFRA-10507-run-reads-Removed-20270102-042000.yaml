@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+  Dispatch no longer serves `GET /api/v2/projects/{key}/spec-check-run-reads`, the list of its own past
+  reads of CI runs. Nothing has written to that list since the results come from CI itself. The address
+  answers `410 API_ROUTE_ENDED`. `GET /api/v1/projects/{key}/results` answers `results` alone, without
+  `run_reads`.
+time: 2027-01-02T04:20:00Z
+custom:
+    Issue: INFRA-10507

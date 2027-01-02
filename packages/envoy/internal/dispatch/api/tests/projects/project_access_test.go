@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestALimitedMemberReadsOnlyItselfAndTheOwner(t *testing.T) {
@@ -590,6 +591,46 @@ func TestTheOwnersListDecidesWhoReadsAPrivateProject(t *testing.T) {
 	}
 }
 
+// A removal takes nothing of the lock that an earlier release takes for the same removal, so each release's removal
+// stands while a transaction of the other is open. Both end the person's access at once.
+func TestARemovalWaitsForNoRemovalOfAnEarlierRelease(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{})
+	issues := map[string]string{"SECRET": f.Project(t, "SECRET"), "OTHER": f.Project(t, "OTHER")}
+	for key := range issues {
+		f.MakePrivate(t, key)
+		apitest.WantAccess(t, "the owner lists the restricted member on "+key, f.Send(t, http.MethodPut,
+			"/api/v2/projects/"+key+"/access/persons/"+apitest.AccessRestricted, nil, apitest.AccessOwner), http.StatusOK, apicode.Code{})
+	}
+	read := func(key string) int {
+		return f.Send(t, http.MethodGet, "/api/v2/issues/"+issues[key], nil, apitest.AccessRestricted).Code
+	}
+	for key := range issues {
+		if code := read(key); code != http.StatusOK {
+			t.Fatalf("the listed restricted member's read of %s's issue: %d, want 200", key, code)
+		}
+	}
+	earlier, err := f.Database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer earlier.Rollback(context.Background())
+	if _, err := earlier.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('machine_login_approvals:' || $1::text, 0))`, apitest.AccessRestricted); err != nil {
+		t.Fatalf("take the lock of an earlier release's removal: %v", err)
+	}
+	removal := apitest.NewDispatchRequest(t, http.MethodDelete, "/api/v2/projects/SECRET/access/persons/"+apitest.AccessRestricted, nil, apitest.AccessOwner)
+	removed := httptest.NewRecorder()
+	f.Handler.ServeHTTP(removed, removal.WithContext(ctx))
+	apitest.WantAccess(t, "the owner takes the restricted member off SECRET", removed, http.StatusOK, apicode.Code{})
+	if err := earlier.Commit(ctx); err != nil {
+		t.Errorf("the removal answered only once the server had ended the earlier release's transaction: %v", err)
+	}
+	if secret, other := read("SECRET"), read("OTHER"); secret != http.StatusNotFound || other != http.StatusOK {
+		t.Errorf("the person taken off SECRET reads its issue with %d and OTHER's with %d, want 404 and 200", secret, other)
+	}
+}
+
 // An administrator not on a private project's list reads and writes its access record, and still
 // reads none of its content; each write is recorded as theirs.
 func TestAnAdminReachesEveryProjectsAccessRecordAndNoneOfItsContent(t *testing.T) {
@@ -837,25 +878,21 @@ func TestARestrictedMembersTokenIsHeldToItsProjectInACascadeAndAnOpenChildRefusa
 }
 
 // No release before E6b makes a person a restricted member: the route refuses the kind restricted
-// to the administrator before it writes, so the person's kind, the machine-login
-// revocations and the event log stay as they were. That holds for a person who owns a project too,
+// to the administrator before it writes, so the person's kind and the
+// event log stay as they were. That holds for a person who owns a project too,
 // whose 409 MEMBER_OWNS comes back with E6b. Making a person full stands. E6b lifts the refusal,
 // and its test of an administrator making a person restricted comes with it.
 func TestMakingARestrictedMemberIsNotYetAvailable(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{})
 	f.Project(t, "OPEN")
-	count := func(what, query string) int {
+	events := func() int {
 		t.Helper()
 		var n int
-		if err := f.Database.Pool.QueryRow(context.Background(), query).Scan(&n); err != nil {
-			t.Fatalf("count %s: %v", what, err)
+		if err := f.Database.Pool.QueryRow(context.Background(), `select count(*) from events`).Scan(&n); err != nil {
+			t.Fatalf("count the events: %v", err)
 		}
 		return n
-	}
-	events := func() int { return count("the events", `select count(*) from events`) }
-	revocations := func() int {
-		return count("the machine-login revocations", `select count(*) from machine_login_revocations`)
 	}
 	kindOf := func(email string) model.MemberKind {
 		t.Helper()
@@ -865,7 +902,7 @@ func TestMakingARestrictedMemberIsNotYetAvailable(t *testing.T) {
 		}
 		return kind
 	}
-	eventsBefore, revocationsBefore := events(), revocations()
+	eventsBefore := events()
 	for _, email := range []string{apitest.AccessFull, apitest.AccessOwner} {
 		apitest.WantAccess(t, "the administrator makes "+email+" restricted", f.Send(t, http.MethodPut, "/api/v2/members/"+email,
 			map[string]any{"member_kind": "restricted"}, apitest.AccessAdmin), http.StatusConflict, apicode.RestrictedMemberUnavailable)
@@ -875,9 +912,6 @@ func TestMakingARestrictedMemberIsNotYetAvailable(t *testing.T) {
 	}
 	if after := events(); after != eventsBefore {
 		t.Errorf("the refused writes moved the event log from %d events to %d", eventsBefore, after)
-	}
-	if after := revocations(); after != revocationsBefore {
-		t.Errorf("the refused writes moved the machine-login revocations from %d to %d", revocationsBefore, after)
 	}
 	apitest.WantAccess(t, "the administrator makes the restricted member full", f.Send(t, http.MethodPut, "/api/v2/members/"+apitest.AccessRestricted,
 		map[string]any{"member_kind": "full"}, apitest.AccessAdmin), http.StatusOK, apicode.Code{})
@@ -944,11 +978,6 @@ func TestAnAdminListsARestrictedMemberAndMakesThemFull(t *testing.T) {
 	}
 	if code := readIssue(); code != http.StatusNotFound {
 		t.Errorf("the restricted member's read of a public project that does not list them: %d, want 404", code)
-	}
-	var owed bool
-	if err := f.Database.Pool.QueryRow(context.Background(),
-		`select exists (select 1 from machine_login_revocations where email = $1 and done_at is null)`, apitest.AccessFull).Scan(&owed); err != nil || !owed {
-		t.Errorf("a revocation of the restricted member's machine logins is owed=%t (%v), want owed: they lost OPEN", owed, err)
 	}
 	listed := f.Send(t, http.MethodGet, "/api/v2/members", nil, apitest.AccessAdmin)
 	apitest.WantAccess(t, "the administrator lists the members", listed, http.StatusOK, apicode.Code{})

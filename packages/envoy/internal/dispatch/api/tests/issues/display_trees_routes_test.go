@@ -323,7 +323,6 @@ var plainTextFields = []plainTextField{
 	{toolspec.ToolField{}, "Description", plainProgramWords},
 	{search.SearchRecordReadForTest{}, "Words", "the words that a person typed into the search"},
 	{search.SearchRecordReadForTest{}, "FallbackReason", plainProgramWords},
-	{model.SpecCheckRunRead{}, "Reason", plainProgramWords},
 	{specform.Finding{}, "Excerpt", "the words of a spec that its form check quotes, taken out as plain words"},
 	{core.SpecFormUnreadForTest{}, "Line", "the line of a spec that its form check could not read, quoted as written"},
 	{model.CommentDelivery{}, "Error", plainProgramWords},

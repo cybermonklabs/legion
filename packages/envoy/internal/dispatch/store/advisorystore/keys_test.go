@@ -146,8 +146,6 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return take(&SessionOwner, Exclusive, Transaction, in["login"], []string{in["login"]})
 	case &SessionTie:
 		return LockSessionTie(in["session"])
-	case &MachineLoginApprovals:
-		return LockMachineLoginApprovals(in["email"], mode)
 	case &AccessGroupName:
 		return LockAccessGroupName(in["name"])
 	case &SlackChannels:

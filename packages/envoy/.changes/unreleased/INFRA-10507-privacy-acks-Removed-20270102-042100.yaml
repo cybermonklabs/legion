@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+  A store that holds a copy of a project's data no longer tells Dispatch that it holds a private project
+  back: `PUT /api/v2/projects/{key}/privacy-state/acks/{store}` answers `410 API_ROUTE_ENDED`, and its
+  second address, `PUT /api/internal/projects/{key}/privacy/acks/{store}`, is gone. Dispatch never read
+  what a store wrote there. `GET /api/v2/projects/{key}/privacy-state` stays as it is.
+time: 2027-01-02T04:21:00Z
+custom:
+    Issue: INFRA-10507

@@ -22,13 +22,12 @@ func TestATakeOfARowIsTheRowsTakeAndRefusesWhatTheRowDoesNotList(t *testing.T) {
 		}
 	}
 	for name, build := range map[string]func() Take{
-		"a mode the row does not list":                func() Take { return TakeOf(&StoretestRun, Exclusive, Session, "1") },
-		"a scope the row does not list":               func() Take { return TakeOf(&StoretestRun, Tried, Transaction, "1") },
-		"fewer inputs than input parts":               func() Take { return TakeOf(&StoretestTemplateHold, Shared, Session, "class") },
-		"more inputs than input parts":                func() Take { return TakeOf(&SpecTerms, Exclusive, Transaction, "ACME-1", "ACME-2") },
-		"a number input that is no number":            func() Take { return TakeOf(&StoretestRun, Tried, Session, "run") },
-		"a statement that binds a namespace":          func() Take { return TakeOf(&PersonMarks, Exclusive, Transaction, "alice") },
-		"a key form that folds its input in Postgres": func() Take { return TakeOf(&MachineLoginApprovals, Exclusive, Transaction, "a@example.com") },
+		"a mode the row does not list":       func() Take { return TakeOf(&StoretestRun, Exclusive, Session, "1") },
+		"a scope the row does not list":      func() Take { return TakeOf(&StoretestRun, Tried, Transaction, "1") },
+		"fewer inputs than input parts":      func() Take { return TakeOf(&StoretestTemplateHold, Shared, Session, "class") },
+		"more inputs than input parts":       func() Take { return TakeOf(&SpecTerms, Exclusive, Transaction, "ACME-1", "ACME-2") },
+		"a number input that is no number":   func() Take { return TakeOf(&StoretestRun, Tried, Session, "run") },
+		"a statement that binds a namespace": func() Take { return TakeOf(&PersonMarks, Exclusive, Transaction, "alice") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			defer func() {

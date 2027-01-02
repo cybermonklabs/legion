@@ -1,7 +1,6 @@
 package checks
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -44,14 +43,8 @@ type specCheckResultsV2Query struct {
 	core.PageQuery `dispatch:"private"`
 }
 
-type specCheckRunReadsV2Query struct {
-	Commit         string `query:"commit" required:"true"`
-	core.PageQuery `dispatch:"private"`
-}
-
 type specCheckResults struct {
-	Results  []model.SpecCheckResult  `json:"results"`
-	RunReads []model.SpecCheckRunRead `json:"run_reads" nullable:"false"`
+	Results []model.SpecCheckResult `json:"results"`
 }
 
 func (s *Server) RecordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
@@ -246,20 +239,20 @@ func (s *Server) JobRefusal(r *http.Request, err error) error {
 func (s *Server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	commit, check := query.Get("commit"), query.Get("check")
-	if !requireSpecCommit(w, r, commit, "results") {
+	if !requireSpecCommit(w, r, commit) {
 		return
 	}
-	answer, err := s.readSpecCheckResults(r.Context(), r.PathValue("key"), commit, check)
+	results, err := specresults.Results(r.Context(), s.Deps.Store.Pool, r.PathValue("key"), commit, check)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, specCheckResults{Results: results})
 }
 
-func requireSpecCommit(w http.ResponseWriter, r *http.Request, commit, read string) bool {
+func requireSpecCommit(w http.ResponseWriter, r *http.Request, commit string) bool {
 	if !commitid.Valid(commit) {
-		core.WriteError(w, r, apicode.InvalidQuery, "commit is the commit whose "+read+" to read: "+commitid.Words)
+		core.WriteError(w, r, apicode.InvalidQuery, "commit is the commit whose results to read: "+commitid.Words)
 		return false
 	}
 	return true
@@ -267,7 +260,7 @@ func requireSpecCommit(w http.ResponseWriter, r *http.Request, commit, read stri
 
 func (s *Server) listSpecCheckResultsV2(w http.ResponseWriter, r *http.Request) {
 	query, project := core.V2Query[specCheckResultsV2Query](r), r.PathValue("key")
-	if !s.RequireProjectV2(w, r, project) || !requireSpecCommit(w, r, query.Commit, "results") {
+	if !s.RequireProjectV2(w, r, project) || !requireSpecCommit(w, r, query.Commit) {
 		return
 	}
 	results, err := specresults.Results(r.Context(), s.Deps.Store.Pool, project, query.Commit, query.Check)
@@ -276,34 +269,4 @@ func (s *Server) listSpecCheckResultsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, core.PageOf(results, query.PageQuery))
-}
-
-func (s *Server) listSpecCheckRunReadsV2(w http.ResponseWriter, r *http.Request) {
-	query, project := core.V2Query[specCheckRunReadsV2Query](r), r.PathValue("key")
-	if !s.RequireProjectV2(w, r, project) || !requireSpecCommit(w, r, query.Commit, "run reads") {
-		return
-	}
-	reads, err := specresults.ReadsAt(r.Context(), s.Deps.Store.Pool, project, query.Commit)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(reads, query.PageQuery))
-}
-
-func (s *Server) readSpecCheckResults(ctx context.Context, project, commit, check string) (specCheckResults, error) {
-	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
-	if err != nil {
-		return specCheckResults{}, fmt.Errorf("read spec check results: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	results, err := specresults.Results(ctx, tx, project, commit, check)
-	if err != nil {
-		return specCheckResults{}, err
-	}
-	reads, err := specresults.ReadsAt(ctx, tx, project, commit)
-	if err != nil {
-		return specCheckResults{}, err
-	}
-	return specCheckResults{Results: results, RunReads: reads}, tx.Commit(ctx)
 }
