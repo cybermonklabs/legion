@@ -21,6 +21,14 @@ const PERSON = { id: "alice@example.com", kind: "user" } as const;
 const POST_ROW = `comment/${IDS.post}`;
 const POST_ADDRESS = `dispatch://${KEY}/comment/${IDS.post}`;
 const LENS_ROW = analysisRowId("lens", lensAddress(1));
+const LATER_POST = "c-post-2";
+const LATER_ROW = `comment/${LATER_POST}`;
+
+const INVOKED = lensRead(1, POST_ADDRESS, {
+  author: { id: PERSON.id, kind: "person" },
+  kind: { id: "inversion", words: "Inversion" },
+  verdict: null,
+});
 
 const KINDS: LensKindsRead = {
   items: [
@@ -40,6 +48,7 @@ const restores: (() => void)[] = [];
 
 afterEach(() => {
   for (const restore of restores.splice(0)) restore();
+  window.localStorage.clear();
 });
 
 function post(partial: Partial<ConversationNode> = {}): ConversationNode {
@@ -141,7 +150,7 @@ test("an issue with no lens and no reading sends no lens request", async () => {
   });
 });
 
-test("a row's Lens item lists the lens kinds; a pick adds the lens, reads the tree again, and the new lens row takes the focus on screen", async () => {
+function watchScroll(): Element[] {
   const scrolled: Element[] = [];
   const scroll = spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(function (
     this: HTMLElement
@@ -149,24 +158,61 @@ test("a row's Lens item lists the lens kinds; a pick adds the lens, reads the tr
     scrolled.push(this);
   });
   restores.push(() => scroll.mockRestore());
+  return scrolled;
+}
+
+async function frames(count: number): Promise<void> {
+  await act(async () => {
+    for (let frame = 0; frame < count; frame += 1) {
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    }
+  });
+}
+
+async function leaveMenu(drawn: Drawn): Promise<void> {
+  for (
+    let press = 0;
+    press < 3 && document.querySelector("[data-tree-menu]") !== null;
+    press += 1
+  ) {
+    await drawn.user.keyboard("{Escape}");
+  }
+  await waitFor(() => expect(document.querySelector("[data-tree-menu]")).toBeNull());
+  await waitFor(() => expect(document.activeElement).toBe(drawn.row(POST_ROW)));
+}
+
+function laterPost(): ConversationNode {
+  return treeNode({
+    author: [PERSON],
+    id: LATER_POST,
+    kind: "comment",
+    made_at: "2026-12-20T11:00:00Z",
+    rank: "a1",
+    text: "Then roll out to everyone.",
+  });
+}
+
+function lensAddedLater(): { readonly server: Server; readonly answer: () => void } {
+  const answer = Promise.withResolvers<unknown>();
+  const server: Server = {
+    kinds: () => Promise.resolve(KINDS),
+    page: conversationPage([post(), laterPost()]),
+    send: () => {
+      server.page = conversationPage([post({ lenses: [INVOKED] }), laterPost()]);
+      return answer.promise;
+    },
+  };
+  return { answer: () => answer.resolve(INVOKED), server };
+}
+
+test("a row's Lens item lists the lens kinds; a pick adds the lens, reads the tree again, and the new lens row takes the focus on screen", async () => {
+  const scrolled = watchScroll();
   const server: Server = {
     kinds: () => Promise.resolve(KINDS),
     page: conversationPage([post()]),
     send: () => {
-      server.page = conversationPage([post({ lenses: [lensRead(1, POST_ADDRESS)] })]);
-      return Promise.resolve({
-        address: lensAddress(1),
-        author: { id: PERSON.id, kind: "person" },
-        created_at: "2026-12-21T01:00:00Z",
-        findings: [],
-        id: lensAddress(1).slice("dispatch://lens/".length),
-        kind: "inversion",
-        on: POST_ADDRESS,
-        state: "live",
-        triggered_by: null,
-        verdict: null,
-        visibility: "project",
-      });
+      server.page = conversationPage([post({ lenses: [INVOKED] })]);
+      return Promise.resolve(INVOKED);
     },
   };
   await withTree(server, async (drawn) => {
@@ -186,6 +232,50 @@ test("a row's Lens item lists the lens kinds; a pick adds the lens, reads the tr
     await openLens(drawn);
     await screen.findByRole("menuitem", { name: "Inversion" });
     expect(drawn.gets().filter((path) => path === "/api/v2/lens-kinds").length).toBe(1);
+  });
+});
+
+test("a reader who moves to another row while the lens is being added keeps their focus and scroll", async () => {
+  const scrolled = watchScroll();
+  const { answer, server } = lensAddedLater();
+  await withTree(server, async (drawn) => {
+    await openLens(drawn);
+    await pick(drawn, "Inversion");
+    await waitFor(() => expect(drawn.sent().length).toBe(1));
+    await leaveMenu(drawn);
+    await drawn.user.keyboard("{ArrowDown}");
+    await waitFor(() => expect(document.activeElement).toBe(drawn.row(LATER_ROW)));
+    const before = scrolled.length;
+    answer();
+    await waitFor(() => expect(drawn.row(LENS_ROW)).not.toBeNull());
+    await frames(40);
+    expect(document.activeElement).toBe(drawn.row(LATER_ROW));
+    expect(scrolled.slice(before)).toEqual([]);
+  });
+});
+
+test("a reader who begins to write while the lens is being added keeps the caret", async () => {
+  const scrolled = watchScroll();
+  const { answer, server } = lensAddedLater();
+  await withTree(server, async (drawn) => {
+    await openLens(drawn);
+    await pick(drawn, "Inversion");
+    await waitFor(() => expect(drawn.sent().length).toBe(1));
+    await leaveMenu(drawn);
+    await drawn.user.keyboard("{Enter}");
+    const field = await waitFor(() => {
+      const found = document.activeElement;
+      if (!(found instanceof HTMLTextAreaElement)) throw new Error("no field holds the caret");
+      return found;
+    });
+    await drawn.user.keyboard("Also");
+    const before = scrolled.length;
+    answer();
+    await waitFor(() => expect(drawn.row(LENS_ROW)).not.toBeNull());
+    await frames(40);
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe("Also");
+    expect(scrolled.slice(before)).toEqual([]);
   });
 });
 
@@ -232,5 +322,26 @@ test("lens kinds that cannot be read say so, and Read again reads them", async (
     await pick(drawn, WORDS.readAgain);
     expect(await screen.findByRole("menuitem", { name: "Inversion" })).not.toBeNull();
     expect(reads).toBe(2);
+  });
+});
+
+test("lenses on the issue itself stand among the top rows of the drawn tree", async () => {
+  const issueLens = lensRead(2, `dispatch://${KEY}`, { created_at: "2026-12-20T10:30:00Z" });
+  const server: Server = {
+    kinds: () => Promise.resolve(KINDS),
+    page: { ...conversationPage([post(), laterPost()]), lenses: [issueLens] },
+    send: () => Promise.reject(new Error("nothing is sent")),
+  };
+  await withTree(server, async ({ row }) => {
+    const lens = await waitFor(() => {
+      const found = row(analysisRowId("lens", lensAddress(2)));
+      if (found === null) throw new Error("the issue's lens draws no row");
+      return found;
+    });
+    expect(lens.getAttribute("data-tree-parent")).toBeNull();
+    const tops = [...document.querySelectorAll("[data-tree-row]:not([data-tree-parent])")].map(
+      (drawn) => drawn.getAttribute("data-tree-row")
+    );
+    expect(tops).toEqual([POST_ROW, analysisRowId("lens", lensAddress(2)), LATER_ROW]);
   });
 });

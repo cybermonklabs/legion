@@ -2,20 +2,30 @@ import { memo, type ReactNode, useLayoutEffect, useState } from "react";
 
 import { QueryError } from "../../components/QueryError";
 import { type AssembledTree, assembleTree } from "./assemble";
-import type { ConversationNode } from "./conversation-wire";
 import { TreeRefreshLine } from "./TreeRefreshLine";
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { TREE_WORDS } from "./tree-words";
-import { treeReadError, useConversationTree } from "./useConversationTree";
+import {
+  type ConversationTreeRead,
+  treeReadError,
+  useConversationTree,
+} from "./useConversationTree";
 import { TreeView, type TreeViewName, type TreeViewProps, type ViewPlan } from "./views/TreeView";
 
-const ASSEMBLED = new WeakMap<readonly ConversationNode[], AssembledTree>();
+type TreeRead = Pick<ConversationTreeRead, "issueLenses" | "nodes">;
 
-function assembledOnce(nodes: readonly ConversationNode[]): AssembledTree {
+interface Assembled {
+  readonly issueLenses: TreeRead["issueLenses"];
+  readonly tree: AssembledTree;
+}
+
+const ASSEMBLED = new WeakMap<TreeRead["nodes"], Assembled>();
+
+function assembledOnce({ issueLenses, nodes }: TreeRead): AssembledTree {
   const known = ASSEMBLED.get(nodes);
-  if (known !== undefined) return known;
-  const tree = assembleTree(nodes);
-  ASSEMBLED.set(nodes, tree);
+  if (known !== undefined && known.issueLenses === issueLenses) return known.tree;
+  const tree = assembleTree(nodes, issueLenses);
+  ASSEMBLED.set(nodes, { issueLenses, tree });
   return tree;
 }
 
@@ -83,10 +93,16 @@ export default function TreeViewTab({
   readonly plan?: ViewPlan;
 }): ReactNode {
   const read = useConversationTree(issueKey, visible);
-  const [held, setHeld] = useState(read.nodes);
-  if (visible && held !== read.nodes) setHeld(read.nodes);
-  const nodes = visible ? read.nodes : held;
-  const tree = assembledOnce(nodes);
+  const [held, setHeld] = useState<TreeRead>(() => ({
+    issueLenses: read.issueLenses,
+    nodes: read.nodes,
+  }));
+  if (visible && (held.nodes !== read.nodes || held.issueLenses !== read.issueLenses)) {
+    setHeld({ issueLenses: read.issueLenses, nodes: read.nodes });
+  }
+  const shown = visible ? read : held;
+  const { nodes } = shown;
+  const tree = assembledOnce(shown);
   const titles = useTreeTitles(issueKey, nodes);
   const drawn = read.first !== undefined;
   useLayoutEffect(() => {

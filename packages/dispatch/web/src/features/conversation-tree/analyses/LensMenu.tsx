@@ -1,6 +1,6 @@
 import { MenuItem, MenuPopup, MenuSub, MenuSubTrigger } from "@legion/design/ui";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ApiError, api, invokeLensRequest } from "../../../api/client";
 import { LoadingLine } from "../../../components/LoadingLine";
 import { pageMenu, pageMenuItem } from "../../../theme/classes";
@@ -15,20 +15,25 @@ import { analysisRowId } from "./analysis-rows";
 
 const WORDS = TREE_WORDS.analyses;
 
-const LANDING_FRAMES = 120;
+const LANDING_FRAMES = 30;
 
 export interface LensTarget {
   readonly issueKey: string;
   readonly on: string;
-  readonly under: string;
+  readonly row: string;
+  readonly show: (row: string) => void;
 }
 
-export function lensTargetOf(row: TreeRow, issueKey: string): LensTarget {
+export function lensTargetOf(
+  row: TreeRow,
+  issueKey: string,
+  show: (row: string) => void
+): LensTarget {
   const on =
     row.analysis !== undefined && row.address !== undefined
       ? row.address
       : (rowReference(row.node, issueKey) ?? nodeAddress(row.node));
-  return { issueKey, on, under: row.kind === "answer" ? (row.parent ?? row.id) : row.id };
+  return { issueKey, on, row: row.id, show };
 }
 
 export function lensKindsQuery() {
@@ -65,20 +70,28 @@ function nextFrame(): Promise<void> {
   return promise;
 }
 
-async function landOn(read: Promise<unknown>, row: string, under: string): Promise<void> {
+function readerStayed(row: string, menus: readonly Element[]): boolean {
+  const now = document.activeElement;
+  return (
+    now === null ||
+    now === document.body ||
+    now.getAttribute(ROW_ATTRIBUTE) === row ||
+    menus.some((menu) => menu.contains(now))
+  );
+}
+
+async function landOn(
+  read: Promise<unknown>,
+  target: LensTarget,
+  menus: readonly Element[],
+  lens: string
+): Promise<void> {
   await read.catch(() => undefined);
-  await nextFrame();
   for (let frame = 0; frame < LANDING_FRAMES; frame += 1) {
     await nextFrame();
-    const found = document.querySelector<HTMLElement>(`[${ROW_ATTRIBUTE}="${CSS.escape(row)}"]`);
-    if (found !== null) {
-      found.focus({ preventScroll: true });
-      found.scrollIntoView({ block: "nearest" });
-      return;
-    }
-    document
-      .querySelector<HTMLElement>(`[data-fold-mark="${CSS.escape(under)}"][aria-expanded="false"]`)
-      ?.click();
+    if (document.activeElement?.getAttribute(ROW_ATTRIBUTE) === lens) return;
+    if (!readerStayed(target.row, menus)) return;
+    target.show(lens);
   }
 }
 
@@ -94,7 +107,15 @@ export function LensMenu({
   const [refusal, setRefusal] = useState<string | undefined>(undefined);
   const kinds = useQuery({ ...lensKindsQuery(), enabled: open });
   const client = useQueryClient();
-  const { issueKey, on, under } = target;
+  const drawn = useRef(false);
+  const menus = useRef<readonly Element[]>([]);
+  useEffect(() => {
+    drawn.current = true;
+    return () => {
+      drawn.current = false;
+    };
+  }, []);
+  const { issueKey, on } = target;
   const readAgain = () => client.invalidateQueries({ queryKey: conversationTreeKey(issueKey) });
   const invoke = useKeyedWrite({
     inline: true,
@@ -103,9 +124,10 @@ export function LensMenu({
     method: "POST",
     write: (kind: string, bounds) => api.send(invokeLensRequest(issueKey, { kind, on }), bounds),
     onSuccess: (invoked) => {
-      onClose();
+      if (drawn.current) onClose();
       const read = readAgain();
-      if (invoked !== null) void landOn(read, analysisRowId("lens", invoked.address), under);
+      if (invoked === null) return;
+      void landOn(read, target, menus.current, analysisRowId("lens", invoked.address));
     },
     onError: (error) => {
       setPicked(undefined);
@@ -153,6 +175,10 @@ export function LensMenu({
               onClick={(event) => {
                 event.preventBaseUIHandler();
                 if (picked !== undefined) return;
+                menus.current = [
+                  event.currentTarget.closest("[data-tree-lens-menu]"),
+                  document.querySelector("[data-tree-menu]"),
+                ].filter((menu) => menu !== null);
                 setRefusal(undefined);
                 setPicked(kind.id);
                 invoke.mutate(kind.id);

@@ -254,7 +254,7 @@ function ReadersTree({
     return keepStanding(answered, standing.current, needed);
   }, [answered, lines.lines]);
   standing.current = nodes;
-  const readTree = useMemo(() => assembleTree(nodes), [nodes]);
+  const readTree = useMemo(() => assembleTree(nodes, read.issueLenses), [nodes, read.issueLenses]);
   const tree = useMemo(() => withAnswered(readTree, lines.answered), [lines.answered, readTree]);
   const decided = useMemo(() => ({ hrefOf: (id: string) => `#${rowDomId(id)}`, tree }), [tree]);
   treeNow.current = tree;
@@ -1230,6 +1230,7 @@ function ReadersTree({
           acts.reopen(row);
         }
       },
+      show: showRow,
       stopAnswer: (id: string) => {
         setAnswering((now) => (now === id ? null : now));
         setSelected(id);
@@ -1247,6 +1248,7 @@ function ReadersTree({
       openBeside,
       openUnder,
       select,
+      showRow,
       startEdit,
       toggleFold,
       writeLine,

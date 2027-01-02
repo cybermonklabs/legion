@@ -37,10 +37,6 @@ interface Made {
 
 const DISPATCH = "dispatch://";
 
-const NO_LENSES: readonly LensRead[] = [];
-
-const ISSUE_LENSES = new WeakMap<readonly ConversationNode[], readonly LensRead[]>();
-
 function ownPath(kind: AnalysisKind, address: string): string {
   const path = address.startsWith(DISPATCH) ? address.slice(DISPATCH.length) : address;
   return path.startsWith(`${kind}/`) ? path.slice(kind.length + 1) : path;
@@ -48,18 +44,6 @@ function ownPath(kind: AnalysisKind, address: string): string {
 
 export function analysisRowId(kind: AnalysisKind, address: string): string {
   return rowIdOf(kind, ownPath(kind, address).replaceAll(/[^\w-]/gu, "-"));
-}
-
-export function holdIssueLenses(
-  nodes: readonly ConversationNode[],
-  lenses: readonly LensRead[] | null | undefined
-): readonly ConversationNode[] {
-  if (Array.isArray(lenses) && lenses.length > 0) ISSUE_LENSES.set(nodes, lenses);
-  return nodes;
-}
-
-export function issueLensesOf(nodes: readonly ConversationNode[]): readonly LensRead[] {
-  return ISSUE_LENSES.get(nodes) ?? NO_LENSES;
 }
 
 function shown<Item extends { readonly address: string; readonly state: string }>(

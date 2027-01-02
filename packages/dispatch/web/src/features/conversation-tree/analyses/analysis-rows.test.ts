@@ -4,7 +4,7 @@ import type { ConversationNode } from "../conversation-wire";
 import { rowIdOf } from "../row-id";
 import { answered, IDS, KEY, READER, sampleNodes, treeNode } from "../tree-fixtures";
 import { findingRead, lensAddress, lensRead, readingOf, riskRead } from "./analysis-fixtures";
-import { analysisRowId, holdIssueLenses } from "./analysis-rows";
+import { analysisRowId } from "./analysis-rows";
 
 const POST = `comment/${IDS.post}`;
 const POST_ADDRESS = `dispatch://${KEY}/comment/${IDS.post}`;
@@ -174,7 +174,7 @@ test("lenses on the issue stand among the top rows by the time each was made, so
   });
   const issue = `dispatch://${KEY}`;
   const lenses = [lensRead(1, issue), lensRead(3, issue), lensRead(4, lensAddress(1))];
-  const tree = assembleTree(holdIssueLenses([early, late], lenses));
+  const tree = assembleTree([early, late], lenses);
   expect(tree.roots).toEqual([`comment/${IDS.c1}`, lensRow(1), `comment/${IDS.c2}`, lensRow(3)]);
   expect(tree.rows.get(lensRow(1))?.children).toEqual([lensRow(4)]);
   expect(tree.rows.get(lensRow(3))?.depth).toBe(0);

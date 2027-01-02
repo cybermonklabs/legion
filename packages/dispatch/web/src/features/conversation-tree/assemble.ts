@@ -1,4 +1,5 @@
 import type { Actor, Ask, DisplayTree } from "@legion/contracts";
+import type { LensRead } from "@legion/contracts/dispatch-api-v2";
 import { referenceSpans } from "@legion/contracts/reference-spans";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import { storedReading } from "../decision-card/stored-reading";
@@ -10,7 +11,6 @@ import {
   type Analysis,
   type AnalysisDraft,
   type AnalysisKind,
-  issueLensesOf,
   lensDrafts,
   placeByTime,
   readingDrafts,
@@ -171,7 +171,7 @@ function madeAfterAnswer(draft: Draft, answeredAt: string): boolean {
 
 export function assembleTree(
   nodes: readonly ConversationNode[],
-  issueLenses = issueLensesOf(nodes)
+  issueLenses?: readonly LensRead[]
 ): AssembledTree {
   const drafts = new Map<string, Draft>();
   const roots: string[] = [];

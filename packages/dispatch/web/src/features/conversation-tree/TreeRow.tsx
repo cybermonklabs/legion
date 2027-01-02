@@ -51,6 +51,7 @@ export interface RowHands {
   draft(id: string, text: string): void;
   holdDatePicker(id: string, open: boolean): void;
   leave(id: string): void;
+  show(id: string): void;
   stopAnswer(id: string): void;
 }
 
@@ -573,7 +574,7 @@ function TreeRowView({
           <TreeBulletMenu
             items={menuItems}
             label={menuWords(row)}
-            lens={lensTargetOf(row, issueKey)}
+            lens={lensTargetOf(row, issueKey, hands.show)}
             onAct={(act) => hands.menuAct(row.id, act)}
             onClose={() => hands.closeMenu(row.id)}
             row={row.id}

@@ -1,3 +1,4 @@
+import type { LensRead } from "@legion/contracts/dispatch-api-v2";
 import { useQuery } from "@tanstack/react-query";
 import { assembleTree } from "../conversation-tree/assemble";
 import type { ConversationNode } from "../conversation-tree/conversation-wire";
@@ -16,8 +17,11 @@ export interface TreeCounts {
   readonly verification: number;
 }
 
-export function treeCounts(nodes: readonly ConversationNode[]): TreeCounts {
-  const tree = assembleTree(nodes);
+export function treeCounts(
+  nodes: readonly ConversationNode[],
+  issueLenses?: readonly LensRead[]
+): TreeCounts {
+  const tree = assembleTree(nodes, issueLenses);
   const checks = new Set(verificationEntries(tree).flatMap((entry) => entry.checks));
   return {
     spec: specGroups(tree).reduce((sum, group) => sum + group.requirements.length, 0),
@@ -26,7 +30,10 @@ export function treeCounts(nodes: readonly ConversationNode[]): TreeCounts {
 }
 
 export function treeCountsOf(read: ConversationPages): TreeCounts {
-  return treeCounts(read.pages.flatMap((page) => page.nodes));
+  return treeCounts(
+    read.pages.flatMap((page) => page.nodes),
+    read.pages[0]?.lenses
+  );
 }
 
 const drawsTree = (views: TreeViewsDrawn): boolean => views === "tree" || views === "both";

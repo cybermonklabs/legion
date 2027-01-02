@@ -1,10 +1,10 @@
+import type { LensRead } from "@legion/contracts/dispatch-api-v2";
 import { type InfiniteData, useQuery } from "@tanstack/react-query";
 import { useCallback } from "react";
 
 import { ApiError, isInvalidQuery } from "../../api/client";
 import { queryRetry, useFailedRead } from "../../api/query-client";
 import { sameRead } from "../../api/read-purpose";
-import { holdIssueLenses } from "./analyses/analysis-rows";
 import { conversationTreeKey } from "./conversation-tree-key";
 import {
   type ConversationNode,
@@ -18,6 +18,7 @@ export type ConversationPages = InfiniteData<ConversationPage, string | null>;
 
 export interface ConversationTreeRead {
   readonly nodes: readonly ConversationNode[];
+  readonly issueLenses?: readonly LensRead[] | undefined;
   readonly first: ConversationPage | undefined;
   readonly loading: boolean;
   readonly readAt: number;
@@ -78,10 +79,7 @@ function nodesOf(data: ConversationPages | undefined): readonly ConversationNode
   if (data === undefined) return NO_NODES;
   const known = NODES.get(data);
   if (known !== undefined) return known;
-  const nodes = holdIssueLenses(
-    data.pages.flatMap((page) => page.nodes),
-    data.pages[0]?.lenses
-  );
+  const nodes = data.pages.flatMap((page) => page.nodes);
   NODES.set(data, nodes);
   return nodes;
 }
@@ -98,6 +96,7 @@ export function useConversationTree(issueKey: string, visible: boolean): Convers
   return {
     error: read.error ?? (data === undefined && read.isFetching ? (failed ?? null) : null),
     first: data?.pages[0],
+    issueLenses: data?.pages[0]?.lenses,
     loading: read.isPending,
     nodes,
     readAt: read.dataUpdatedAt,
