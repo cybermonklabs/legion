@@ -2,7 +2,6 @@ package server_test
 
 import (
 	"cmp"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,77 +18,29 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/roleservice"
-	"github.com/sjawhar/envoy/internal/rolestore"
-	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
-	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/topology"
 )
 
 type groupMover struct {
 	p         *programs
+	group     string
 	listeners []*programs
 	agents    []*agent
 	away      []*agent
-	roles     []string
-	inFlight  func() int64
 	note      roles.Group
-	first     uint64
+	openings  []opening
+
+	replicasEndStops bool
 }
 
 type letter struct {
 	role rolelease.Role
 	at   uint64
-	from string
 	key  string
 	item contracts.Envelope
-}
-
-func (m *groupMover) moves(t *testing.T, goal roles.GroupSide) {
-	t.Helper()
-	m.note = m.p.group(t, bus.RoleGroupRest)
-	from := m.note.Side
-	m.note.Goal, m.note.StartedAt = goal, time.Now()
-	m.writesNote(t)
-	m.first = m.note.Number
-	received := m.cutsOff(t, goal)
-	m.awaitNote(t)
-
-	m.note.Side, m.note.From = roles.GroupMoving, from
-	m.writesNote(t)
-	began := time.Now()
-	left := m.cutsOff(t, from)
-	var mail []letter
-	var holders []rolelease.Lease
-	if goal == roles.GroupService {
-		mail = m.mailToTheService(t, m.note.Place.Number, left[len(left)-1].Number)
-		holders = m.holdersToTheService(t)
-		m.note.Place = left[len(left)-1]
-	} else {
-		m.awaitEveryCallToWait(t)
-		testwait.Until(t, "the service to go by the note of the stop", func() (native.RoleLeaseRead, bool) {
-			read := m.p.daemon.asks(t, m.roles[0])
-			return read, read.Result == native.LeaseResultUnavailable
-		})
-		place := received[0]
-		mail, place.Void = m.mailToTheListeners(t)
-		holders = m.holdersToTheListeners(t)
-		m.note.Place = place
-	}
-	m.bringsBack(t)
-	require.Equal(t, m.note.Number, m.p.group(t, bus.RoleGroupRest).Number, "the number of the stop that another program ended")
-	m.note.Side, m.note.From = goal, ""
-	m.writesNote(t)
-	t.Logf("the stop on the way to the %s lasted %s, with %d messages and %d holders", goal, time.Since(began).Round(time.Millisecond), len(mail), len(holders))
-
-	m.empties(t, from, mail, holders)
-	m.note.Goal, m.note.StartedAt = "", time.Time{}
-	m.writesNote(t)
 }
 
 func (m *groupMover) bringsBack(t *testing.T) {
@@ -104,76 +55,30 @@ func (m *groupMover) bringsBack(t *testing.T) {
 	m.away = nil
 }
 
-func (m *groupMover) writesNote(t *testing.T) {
-	t.Helper()
-	m.note.Number++
-	for _, bucket := range groupStores {
-		rolestoretest.PutGroup(t, m.p.admin, bucket, bus.RoleGroupRest, m.note)
-	}
-}
-
-func (m *groupMover) cutsOff(t *testing.T, side roles.GroupSide) []rolelease.Place {
-	t.Helper()
-	value, key := contracts.CutoffValue(m.note.Number), contracts.CutoffKey(contracts.CutoffRest)
-	if side == roles.GroupService {
-		for stream := range topology.RoleMailStreams {
-			for number := range uint64(topology.RoleMailStreams) {
-				_, err := m.p.stream.Publish(contracts.RoleMailboxCutoffSubject(uint64(stream), contracts.CutoffRest, number, m.note.Number), value)
-				require.NoError(t, err)
-			}
-		}
-		for range rolestore.KeptValues {
-			rolestoretest.Put(t, m.p.admin, bus.RoleLeasesBucket, key, value)
-		}
-		return nil
-	}
-	var places []rolelease.Place
-	for number := range uint64(topology.RoleMailStreams) {
-		stored, err := m.p.stream.Publish(contracts.KeptCutoffSubject(contracts.CutoffRest, number), value)
-		require.NoError(t, err)
-		cutoff, err := m.p.stream.GetMsg(bus.Stream, stored.Sequence)
-		require.NoError(t, err)
-		places = append(places, rolelease.Place{Number: stored.Sequence, At: cutoff.Time.Truncate(time.Millisecond)})
-	}
-	rolestoretest.Put(t, m.p.admin, bus.RoleClaimBucket, key, value)
-	return places
-}
-
-const listenerLooks = 2 * time.Second
+const (
+	listenerLooks = 2 * time.Second
+	replicaLooks  = 5 * time.Second
+)
 
 func (m *groupMover) awaitNote(t *testing.T) {
 	t.Helper()
+	written := time.Now()
 	m.awaitNoteRead(t)
 	seen := time.Now()
-	testwait.Eventually(t, "each listener to end the long pause that it was in", func() bool { return time.Since(seen) >= listenerLooks })
+	testwait.Eventually(t, "each listener and each replica to end the long pause that it was in", func() bool {
+		return time.Since(seen) >= listenerLooks && (!m.replicasEndStops || time.Since(written) >= replicaLooks)
+	})
 }
 
 func (m *groupMover) awaitNoteRead(t *testing.T) {
 	t.Helper()
-	series := fmt.Sprintf("envoy_listener_role_group_number{group=%q,side=%q} %d\n", bus.RoleGroupRest, m.note.Side, m.note.Number)
+	series := fmt.Sprintf("envoy_listener_role_group_number{group=%q,side=%q} %d\n", m.group, m.note.Side, m.note.Number)
 	for _, listener := range m.listeners {
 		testwait.Until(t, listener.listener.URL+" to go by note "+strconv.FormatUint(m.note.Number, 10), func() (string, bool) {
 			metrics := listener.metrics(t)
 			return metrics, strings.Contains(metrics, series)
 		})
 	}
-}
-
-func (m *groupMover) awaitEveryCallToWait(t *testing.T) {
-	t.Helper()
-	m.awaitNoteRead(t)
-	testwait.Until(t, "every call for a role to wait for the end of the stop", func() (string, bool) {
-		open, waiting := m.inFlight(), int64(0)
-		for _, listener := range m.listeners {
-			_, after, found := strings.Cut(listener.metrics(t), "\nenvoy_listener_role_calls_waiting ")
-			require.True(t, found, "the listener does not say how many calls wait")
-			value, _, _ := strings.Cut(after, "\n")
-			count, err := strconv.ParseInt(value, 10, 64)
-			require.NoError(t, err)
-			waiting += count
-		}
-		return fmt.Sprintf("%d of %d calls wait", waiting, open), waiting == open
-	})
 }
 
 func (m *groupMover) role(t *testing.T, name string) rolelease.Role {
@@ -185,59 +90,8 @@ func (m *groupMover) role(t *testing.T, name string) rolelease.Role {
 	return role
 }
 
-func (m *groupMover) mailToTheService(t *testing.T, after, through uint64) []letter {
-	t.Helper()
-	log := m.p.read(t, bus.Stream, "notifications.>", after+1, func(message *nats.Msg, at uint64, _ uint64) bool { return at >= through })
-	mail := m.unreadInTheLog(t, log)
-	var subjects []string
-	for _, one := range mail {
-		sender := rolelease.Sender{Kind: rolelease.CallerSession, Session: one.item.SourceSession}
-		record, err := rolelease.NewCopy(rolelease.Message{
-			To: one.role, Public: func(string) rolelease.Answer { return rolelease.No }, From: sender, ID: one.key, Origin: one.item.Topic,
-			Mentions: rolelease.Mentions{Projects: []string{one.role.Project}, Placed: true}, NoticeID: id.New(), NoticeEventID: id.New(),
-		})
-		require.NoError(t, err)
-		record.Move = m.first
-		text, err := rolelease.EncodeCopy(record)
-		require.NoError(t, err)
-		body, err := json.Marshal(one.item)
-		require.NoError(t, err)
-		mailbox, _ := strings.CutPrefix(one.role.Mailbox(), native.RoleMailboxPrefix)
-		subject := topology.RoleMailStreamOf(one.role.Project, one.role.Name).Prefix() + mailbox + "." + m.copyID(one)
-		subjects = append(subjects, subject)
-		_, err = m.p.stream.PublishMsgAsync(&nats.Msg{Subject: subject, Data: body, Header: nats.Header{
-			nats.ExpectedLastSubjSeqHdr: {"0"}, "Envoy-Role-Record": {base64.StdEncoding.EncodeToString(text)},
-		}})
-		require.NoError(t, err)
-	}
-	m.awaitStored(t)
-	still := m.unreadInTheLog(t, log)
-	for i, one := range mail {
-		if !holds(still, one) {
-			require.NoError(t, m.p.stream.PurgeStream(mailStreamOf(subjects[i]), &nats.StreamPurgeRequest{Subject: subjects[i]}))
-		}
-	}
-	return still
-}
-
-func (m *groupMover) copyID(one letter) string {
-	sender := rolelease.Sender{Kind: rolelease.CallerSession, Session: one.item.SourceSession}
-	return rolelease.CopyID(sender, fmt.Sprintf("%s in move %d", one.key, m.first), one.role)
-}
-
 func holds(mail []letter, one letter) bool {
 	return slices.ContainsFunc(mail, func(other letter) bool { return other.role == one.role && other.key == one.key })
-}
-
-func mailStreamOf(subject string) string {
-	number, _, _ := strings.Cut(strings.TrimPrefix(subject, native.RoleMailboxPrefix), ".")
-	return "ENVOY_ROLE_MAILBOXES_" + number
-}
-
-func (m *groupMover) awaitStored(t *testing.T) {
-	t.Helper()
-	testwait.Receive(t, "the copies of a move to be stored", m.p.stream.PublishAsyncComplete())
-	require.Zero(t, m.p.stream.PublishAsyncPending())
 }
 
 func (m *groupMover) unreadInTheLog(t *testing.T, log []readMessage) []letter {
@@ -305,28 +159,6 @@ func (m *groupMover) awaitNothingUnread(t *testing.T) {
 	})
 }
 
-func (m *groupMover) mailToTheListeners(t *testing.T) (mail []letter, void []string) {
-	t.Helper()
-	mail = m.unreadAtTheService(t)
-	for _, one := range mail {
-		body, err := json.Marshal(one.item)
-		require.NoError(t, err)
-		_, err = m.p.stream.PublishMsgAsync(&nats.Msg{Subject: bus.KeptRoleSubject(one.role.Key()), Data: body, Header: nats.Header{
-			nats.MsgIdHdr: {m.copyID(one)}, native.RoleMoveHeader: {strconv.FormatUint(m.first, 10)}, native.HeaderOriginSubject: {one.item.Topic},
-			bus.KeptSinceHeader: {strconv.FormatInt(time.Now().UnixMilli(), 10)},
-		}})
-		require.NoError(t, err)
-	}
-	m.awaitStored(t)
-	still := m.unreadAtTheService(t)
-	for _, one := range mail {
-		if !holds(still, one) {
-			void = append(void, m.copyID(one))
-		}
-	}
-	return still, void
-}
-
 func (m *groupMover) unreadAtTheService(t *testing.T) []letter {
 	t.Helper()
 	got := map[string]bool{}
@@ -355,101 +187,11 @@ func (m *groupMover) unreadAtTheService(t *testing.T) []letter {
 				return nil, false
 			}
 			if name := strings.TrimPrefix(item.Topic, contracts.RoleTopicPrefix); name != servedRole {
-				mail = append(mail, letter{role: m.role(t, name), at: message.at, from: message.Subject, key: item.DedupeKey, item: item})
+				mail = append(mail, letter{role: m.role(t, name), at: message.at, key: item.DedupeKey, item: item})
 			}
 		}
 		return mail, true
 	})
-}
-
-func (m *groupMover) holdersToTheService(t *testing.T) []rolelease.Lease {
-	t.Helper()
-	var holders []rolelease.Lease
-	for _, name := range m.roles {
-		role := m.role(t, name)
-		stored, found := m.p.record(t, bus.RoleClaimBucket, role.Key())
-		if !found {
-			continue
-		}
-		claim, err := store.DecodeRoleClaim(stored.Data)
-		require.NoError(t, err)
-		lease := rolelease.Lease{Role: role, Epoch: claim.HolderEpoch(), Holder: &rolelease.Holder{
-			Session: claim.HolderSessionID, Process: claim.ClientInstanceID, ClaimedAt: time.UnixMilli(claim.ClaimedAt),
-		}}
-		for _, agent := range m.agents {
-			if agent.identity == claim.HolderSessionID {
-				lease.Holder.Principal = roleservice.PrincipalOf(agent.scope)
-				lease.Holder.Sees = rolelease.Visibility{Known: true, Projects: agent.scope.Projects}
-			}
-		}
-		m.writesLease(t, lease)
-		holders = append(holders, lease)
-	}
-	return holders
-}
-
-func (m *groupMover) writesLease(t *testing.T, lease rolelease.Lease) {
-	t.Helper()
-	value, err := rolelease.EncodeLease(lease)
-	require.NoError(t, err)
-	rolestoretest.Put(t, m.p.admin, bus.RoleLeasesBucket, lease.Role.Key(), value)
-}
-
-func (m *groupMover) holdersToTheListeners(t *testing.T) []rolelease.Lease {
-	t.Helper()
-	var holders []rolelease.Lease
-	for _, name := range m.roles {
-		role := m.role(t, name)
-		stored, found := m.p.record(t, bus.RoleLeasesBucket, role.Key())
-		if !found {
-			continue
-		}
-		lease, err := rolelease.DecodeLease(role, stored.Data)
-		require.NoError(t, err)
-		if lease.Holder == nil {
-			continue
-		}
-		claim, err := json.Marshal(store.RoleClaim{
-			HolderSessionID: lease.Holder.Session, ClaimedAt: lease.Holder.ClaimedAt.UnixMilli(), ClientInstanceID: lease.Holder.Process,
-			GrantID: strconv.FormatUint(lease.Epoch, 10) + "-" + id.New(), RenewedAt: time.Now().UnixMilli(), RenewedWithoutProcess: lease.Holder.Process == "",
-		})
-		require.NoError(t, err)
-		rolestoretest.Put(t, m.p.admin, bus.RoleClaimBucket, role.Key(), claim)
-		holders = append(holders, lease)
-	}
-	return holders
-}
-
-func (m *groupMover) empties(t *testing.T, side roles.GroupSide, mail []letter, holders []rolelease.Lease) {
-	t.Helper()
-	if side == roles.GroupService {
-		for _, lease := range holders {
-			m.writesLease(t, rolelease.Lease{Role: lease.Role, Epoch: lease.Epoch, GapAt: lease.GapAt, ReleasedAt: time.Now()})
-		}
-		for _, one := range mail {
-			require.NoError(t, m.p.stream.PurgeStream(mailStreamOf(one.from), &nats.StreamPurgeRequest{Subject: one.from}))
-		}
-		return
-	}
-	for _, lease := range holders {
-		_, err := m.p.stream.PublishMsg(&nats.Msg{Subject: "$KV." + bus.RoleClaimBucket + "." + lease.Role.Key(), Header: nats.Header{
-			"KV-Operation": {"DEL"}, "Envoy-Holder-Epoch": {strconv.FormatUint(lease.Epoch, 10)},
-		}})
-		require.NoError(t, err)
-	}
-	mark, err := json.Marshal(bus.KeptRoleCursor{Kept: m.note.Place.Number})
-	require.NoError(t, err)
-	for _, name := range m.roles {
-		key := m.role(t, name).Key()
-		switch _, err := m.p.stream.GetLastMsg(bus.Stream, bus.KeptRoleSubject(key)); {
-		case errors.Is(err, nats.ErrMsgNotFound):
-			continue
-		default:
-			require.NoError(t, err)
-		}
-		_, err := m.p.stream.Publish(bus.KeptRoleCursorSubject(key), mark)
-		require.NoError(t, err)
-	}
 }
 
 func (p *programs) metrics(t *testing.T) string {
@@ -471,7 +213,8 @@ func (p *programs) record(t *testing.T, bucket, key string) (*nats.RawStreamMsg,
 
 type readMessage struct {
 	*nats.Msg
-	at uint64
+	at   uint64
+	time time.Time
 }
 
 func (p *programs) read(t *testing.T, stream, subjects string, from uint64, last func(message *nats.Msg, at, behind uint64) bool) []readMessage {
@@ -489,7 +232,7 @@ func (p *programs) read(t *testing.T, stream, subjects string, from uint64, last
 		require.NoError(t, err)
 		place, err := message.Metadata()
 		require.NoError(t, err)
-		read = append(read, readMessage{message, place.Sequence.Stream})
+		read = append(read, readMessage{message, place.Sequence.Stream, place.Timestamp})
 		if last(message, place.Sequence.Stream, place.NumPending) {
 			slices.SortFunc(read, func(a, b readMessage) int { return cmp.Compare(a.at, b.at) })
 			return read
