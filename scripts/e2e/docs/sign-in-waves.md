@@ -187,8 +187,6 @@ It shows what a hang does to a sign-in that shares its commit with nobody.
 
 - Above 500 ms, the candidate's ratio is at most 0.1 higher than that of `main`.
 
-- In every wave, with a hang or without, the candidate's median wave refuses no more than that of `main`.
-
 - No connection of the candidate is cut after it got in, and no session is without a stored path.
 
 - In the plan `alone`, a hang of up to 500 ms refuses no session of the candidate.
@@ -198,6 +196,10 @@ It shows what a hang does to a sign-in that shares its commit with nobody.
 
 - In each wave `again`, all connections of the person who loses a project are gone within ten seconds, and the connection of somebody who lost nothing stays.
   The wave is not measured where its record tells of no loss.
+
+The refusals of a wave are told and not judged: the table has the median of each side, and its ratio to that of `main` (`refused_to_main`).
+What counts is when the last session is in, and a better build can refuse more, since a session that is refused sooner also asks again sooner.
+Two equal builds differ by a third from wave to wave.
 
 The judge takes the number of processes from the record of the run.
 A wave is not measured, and the run fails, where a process did not log `NATS connection cut` with the `state` `on`, or where a table did not hold the ended rows right before the wave.

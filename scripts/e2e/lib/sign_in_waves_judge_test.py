@@ -102,15 +102,22 @@ class Judge(unittest.TestCase):
 
     def test_each_limit_is_held_at_its_edge(self):
         for hang, last in ((0, 3600), (200, 3600), (500, 3600), (1000, 6300)):
-            for name, most, says in (
-                ("last_ms", last, f"times legacy, over {last / LAST['legacy']:.2f}"),
-                ("refused", REFUSED["main"], "the median wave refuses 901, over 900"),
-            ):
-                with self.subTest(hang=hang, limit=name):
-                    over = {"hang_ms": hang, name: most + 1}
-                    self.assertEqual(self.failures(changed(evidence(), hang_ms=hang, **{name: most})), [])
-                    self.assertEqual([says in failure for failure in self.failures(changed(evidence(), **over))], [True])
-                    self.assertEqual(self.failures(changed(evidence(), turns=(0, 1), **over)), [], "two waves of five do not move the median")
+            with self.subTest(hang=hang):
+                over = {"hang_ms": hang, "last_ms": last + 1}
+                self.assertEqual(self.failures(changed(evidence(), hang_ms=hang, last_ms=last)), [])
+                self.assertEqual([f"times legacy, over {last / LAST['legacy']:.2f}" in failure for failure in self.failures(changed(evidence(), **over))], [True])
+                self.assertEqual(self.failures(changed(evidence(), turns=(0, 1), **over)), [], "two waves of five do not move the median")
+
+    def test_the_refusals_are_told_beside_mains_and_not_judged(self):
+        for main, candidate, told in ((900, 1800, 2), (900, 0, 0), (0, 300, None)):
+            with self.subTest(main=main, candidate=candidate):
+                events = changed(evidence(hangs_ms=[0]), hang_ms=0, refused=candidate)
+                for event in events:
+                    if event.get("side") == "main":
+                        event["refused"] = main
+                result = judge.judge(events)
+                self.assertEqual(result["failures"], [])
+                self.assertEqual([row["refused_to_main"] for row in result["table"] if (row["wave"], row["side"]) == ("known", "candidate")], [told])
 
     def test_one_wave_that_loses_somebody_fails(self):
         for values in ({"cut": 1}, {"without_a_path": 1}, {"hub_lost": 1}, {"listen_drops": 1}):

@@ -122,6 +122,8 @@ def judge_stops(configuration, events):
                     "connection_cut": " ".join(map(str, first.get("connection_cut", []))),
                     "ended_rows": " ".join(f"{table}={count}" for table, count in sorted(first.get("ended_rows", {}).items())),
                 }
+            for row in rows.values():
+                row["refused_to_main"] = row["refused"] / rows["main"]["refused"] if row["waves"] and rows["main"]["refused"] else None
             table += rows.values()
             candidate, main = rows["candidate"], rows["main"]
             if None in (candidate["ratio"], main["ratio"]):
@@ -133,8 +135,6 @@ def judge_stops(configuration, events):
                 failures.append(f"{where}: {candidate['ratio']:.2f} times legacy, over {limit:.2f}")
             if candidate["calm_ratio"] is not None and against_legacy and (candidate["ratio"] > LIMIT) != (candidate["calm_ratio"] > LIMIT):
                 failures.append(f"{where}: not decided, since the waves without a slow stretch of the disk give {candidate['calm_ratio']:.2f}")
-            if candidate["refused"] > main["refused"]:
-                failures.append(f"{where}: the median wave refuses {candidate['refused']:g}, over {main['refused']:g}")
     again, rows = judge_again(configuration, waves)
     return failures + again, table + rows
 
@@ -225,7 +225,7 @@ def show_table(columns, rows):
 
 
 def show(summary):
-    show_table(("wave", "hang_ms", "side", "refused", "last_ms", "ratio", "calm_ratio", "slow_stretches", "connection_cut", "ended_rows"), summary["table"])
+    show_table(("wave", "hang_ms", "side", "refused", "refused_to_main", "last_ms", "ratio", "calm_ratio", "slow_stretches", "connection_cut", "ended_rows"), summary["table"])
     if summary.get("use"):
         print()
         show_table(("wave", "hang_ms", "side", "process", "seconds", "highest", "full_s", "idle_s", "refused_full", "refused_idle"), summary["use"])
