@@ -2,7 +2,6 @@ import type { DisplayTree } from "@legion/contracts";
 import { drawCellLineWidths, type ProseMirrorNode } from "@legion/proof-editor/display";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import {
-  type ComponentType,
   type ReactNode,
   type RefObject,
   useContext,
@@ -11,14 +10,16 @@ import {
   useRef,
   useState,
 } from "react";
-import { createPortal } from "react-dom";
+import {
+  type MarkdownTableViews,
+  useMarkdownTableViews,
+} from "../../components/markdown-table-state";
 import { keepTheReadersPlace } from "../../lib/readers-place";
 import type { AskBlockHost } from "../doc/typed-block-drawing";
 import { drawAgentTimestamps } from "./agent-timestamps";
-import { readAuthoredAttributes } from "./authored-attributes";
 import { drawCodeHighlights } from "./code-highlighting";
 import { registerBodyReferences } from "./copy-references";
-import { DispatchPicture, FramedPicture, type PictureAnchor } from "./DispatchPicture";
+import type { PictureAnchor } from "./DispatchPicture";
 import { drawGitHubSnippets } from "./github-snippets";
 import { releaseHeldImages, useHeldMarkdown } from "./held-markdown";
 import {
@@ -37,6 +38,7 @@ import {
 import { TextAskCard } from "./markdown-cards";
 import {
   type AnswerSlot,
+  loadedTablePart,
   type MarkdownEngine,
   type MarkdownRendering,
   type RawHtml,
@@ -54,21 +56,24 @@ import {
   paintOutlets,
   paintsAcrossTasks,
 } from "./markdown-paint";
+import { MarkdownPortals as BodyPortals, type PortalledParts } from "./markdown-portals";
+import type { TableClipboardEngine } from "./markdown-table-copy";
+import type { PostTableEntry } from "./markdown-table-post-host";
 import {
   drawMermaidDiagrams,
   endsInOpenMermaidFence,
   lastMermaidCodeBlock,
 } from "./mermaid-diagrams";
-import { type ReferenceAnchor, type ReferenceLinking, RefLink } from "./RefLink";
+import { PostTableFrames } from "./post-table-frames";
 import type { PaintOutlets, SliceYield } from "./reconcile-markdown";
-import { useReferenceHost } from "./reference-host";
+import type { ReferenceAnchor, ReferenceLinking } from "./RefLink";
+import { hostLinksReferences, useReferenceHost } from "./reference-host";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import {
   type ClassifyStandaloneParagraph,
   collectParagraphHosts,
   NO_PARAGRAPH_HOSTS,
   ParagraphReadTiming,
-  portalKey,
   type StandaloneParagraphHost,
   type TimedParagraphHost,
 } from "./standalone-paragraphs";
@@ -89,17 +94,18 @@ export type PaintMarkdown = (
   parsed: ProseMirrorNode,
   engine: Pick<MarkdownEngine, "renderSpec" | "serializer">,
   taskComments: TaskCommentScope,
-  beforeAttach?: BeforeMarkdownAttach
+  beforeAttach?: BeforeMarkdownAttach,
+  tableKey?: string
 ) => void;
 
-interface PortalledParts {
-  readonly asks: readonly AskBlockHost[];
-  readonly Card: ComponentType<{ host: AskBlockHost }> | undefined;
-  readonly paragraphs: readonly TimedParagraphHost[];
-  readonly pictures: readonly PictureAnchor[];
-  readonly pictureVariant: "block" | "framed" | "inline";
-  readonly preserving: boolean;
-  readonly references: readonly ReferenceAnchor[];
+interface TablePortals {
+  readonly engine: TableClipboardEngine;
+  readonly frames: readonly PostTableEntry[];
+  readonly views: MarkdownTableViews;
+}
+
+interface RenderedPortals extends PortalledParts {
+  readonly tables?: TablePortals;
 }
 
 export interface RenderedMarkdown {
@@ -107,7 +113,7 @@ export interface RenderedMarkdown {
   isFallback: boolean;
   isPending: boolean;
   isSource: boolean;
-  portals: PortalledParts;
+  portals: RenderedPortals;
 }
 
 export type PaintMarkdownInSlices = (
@@ -115,13 +121,15 @@ export type PaintMarkdownInSlices = (
   parsed: ProseMirrorNode,
   engine: MarkdownEngine,
   taskComments: TaskCommentScope,
-  beforeAttach?: BeforeMarkdownAttach
+  beforeAttach?: BeforeMarkdownAttach,
+  tableKey?: string
 ) => Generator<SliceYield>;
 
 type BuildMarkdownInSlices = (
   parsed: ProseMirrorNode,
   engine: MarkdownEngine,
-  taskComments: TaskCommentScope
+  taskComments: TaskCommentScope,
+  tableKey?: string
 ) => Generator<undefined, HTMLElement>;
 
 export type RenderedMarkdownOptions = {
@@ -137,6 +145,7 @@ export type RenderedMarkdownOptions = {
   softBreaks?: SoftBreaks;
   rawHtml?: RawHtml;
   references?: ReferenceLinking;
+  tableKey?: string;
   wholeText?: boolean;
   taskComments: TaskCommentScope;
 } & (
@@ -173,6 +182,7 @@ export function useRenderedMarkdown(
     rawHtml = "refuse",
     references,
     softBreaks = "space",
+    tableKey,
     wholeText = false,
     tracksDrawnReferences = false,
     taskComments,
@@ -202,6 +212,8 @@ export function useRenderedMarkdown(
   tracksDrawn.current = tracksDrawnReferences;
   const Card = useContext(TextAskCard);
   const host = useReferenceHost();
+  const tableScope = hostLinksReferences(host) ? tableKey : undefined;
+  const views = useMarkdownTableViews();
   const holdsTreeRow = useHoldsTreeRow();
   const held = useContext(ReferenceReadsHeld);
   const heldForPaint = useRef(held);
@@ -216,6 +228,8 @@ export function useRenderedMarkdown(
   const [askHosts, setAskHosts] = useState<readonly AskBlockHost[]>(NO_ASK_HOSTS);
   const [paragraphHosts, setParagraphHosts] =
     useState<readonly TimedParagraphHost[]>(NO_PARAGRAPH_HOSTS);
+  const [tables, setTables] = useState<TablePortals>();
+  const drawnTables = useRef<TablePortals>(undefined);
   const [paragraphReads] = useState(() => new ParagraphReadTiming());
   const [isFallback, setIsFallback] = useState(false);
   const [isPending, setIsPending] = useState(false);
@@ -229,6 +243,7 @@ export function useRenderedMarkdown(
         readonly fromMarkdown: boolean;
         readonly large: boolean;
         readonly outlets: PaintOutlets;
+        readonly tableScope: string | undefined;
       }
     | undefined
   >(undefined);
@@ -247,6 +262,7 @@ export function useRenderedMarkdown(
     () => () => {
       focusHold.current?.hold.release();
       focusHold.current = undefined;
+      drawnTables.current = undefined;
       replacingPaint.current?.();
       const active = preservingPaint.current;
       preservingPaint.current = undefined;
@@ -309,6 +325,11 @@ export function useRenderedMarkdown(
       return hold;
     }
 
+    function releaseFocus(hold: FocusHold): void {
+      hold.release();
+      if (focusHold.current?.hold === hold) focusHold.current = undefined;
+    }
+
     function settleFocus(
       hold: FocusHold,
       anchors: PortalAnchors,
@@ -320,8 +341,7 @@ export function useRenderedMarkdown(
         focusHold.current = { anchors, asks, hold };
         return;
       }
-      hold.release();
-      focusHold.current = undefined;
+      releaseFocus(hold);
     }
 
     function showSource(carried?: FocusedNode): void {
@@ -329,6 +349,8 @@ export function useRenderedMarkdown(
       element.replaceChildren(document.createTextNode(markdown));
       markSource(true);
       setAskHosts(NO_ASK_HOSTS);
+      drawnTables.current = undefined;
+      setTables(undefined);
       paragraphReads.clear();
       setParagraphHosts(NO_PARAGRAPH_HOSTS);
       const anchors = portalAnchors(
@@ -436,6 +458,36 @@ export function useRenderedMarkdown(
           );
         setAskHosts(asks);
         setAnchors(anchors);
+        const previousFrames = drawnTables.current?.frames;
+        const block = blockPaint.current;
+        const swapped =
+          block === undefined || previousFrames === undefined
+            ? undefined
+            : new Map<HTMLElement, HTMLElement>();
+        const frames =
+          tableScope === undefined
+            ? undefined
+            : loadedTablePart()?.postTableHosts(
+                element,
+                parsed,
+                tableScope,
+                views,
+                previousFrames,
+                swapped
+              );
+        if (block !== undefined && swapped !== undefined && swapped.size > 0) {
+          const outlets = new Map(block.outlets);
+          for (const [fresh, kept] of swapped) {
+            const outlet = outlets.get(fresh);
+            if (outlet === undefined) continue;
+            outlets.delete(fresh);
+            outlets.set(kept, outlet);
+          }
+          blockPaint.current = { ...block, outlets };
+        }
+        drawnTables.current =
+          frames === undefined || frames.length === 0 ? undefined : { engine, frames, views };
+        setTables(drawnTables.current);
         let stopDecorations: (() => void) | undefined;
         startDecorations.current = () => {
           if (stopDecorations !== undefined) return;
@@ -481,7 +533,7 @@ export function useRenderedMarkdown(
           releaseTheirPlace = keepTheReadersPlace(element);
         }
         if (replaceInSlices === undefined) {
-          paint(element, parsed, paintEngine, taskComments, beforeAttach);
+          paint(element, parsed, paintEngine, taskComments, beforeAttach, tableScope);
           painted.current = markdown;
           paintedTree.current = tree;
           finish();
@@ -490,10 +542,6 @@ export function useRenderedMarkdown(
         setIsPending(true);
         const restoresSource = showsSource.current;
         let running = true;
-        const letGo = (): void => {
-          hold.release();
-          if (focusHold.current?.hold === hold) focusHold.current = undefined;
-        };
         const fail = (): void => {
           replacingPaint.current = undefined;
           try {
@@ -501,11 +549,11 @@ export function useRenderedMarkdown(
             if (running) markSource(restoresSource);
             if (!settlePending()) onPaintFailedRef.current?.();
           } finally {
-            letGo();
+            releaseFocus(hold);
           }
         };
         const stop = paintAcrossTasks(
-          replaceInSlices(element, parsed, paintEngine, taskComments, beforeAttach),
+          replaceInSlices(element, parsed, paintEngine, taskComments, beforeAttach, tableScope),
           () => {
             markSource(false);
             layoutBatch();
@@ -530,14 +578,16 @@ export function useRenderedMarkdown(
               markSource(restoresSource);
               return unmatched;
             } finally {
-              letGo();
+              releaseFocus(hold);
             }
           };
         }
         return;
       }
 
-      const previous = blockPaint.current?.element === element ? blockPaint.current : undefined;
+      const last = blockPaint.current;
+      const previous =
+        last?.element === element && last.tableScope === tableScope ? last : undefined;
       const large = paintsAcrossTasks(parsed);
       const inSlices = (previous === undefined || first) && (large || previous?.large === true);
       let reconciling = false;
@@ -552,9 +602,9 @@ export function useRenderedMarkdown(
             engine.parse(source, softBreaks, rawHtml)
           );
         const draft = inSlices
-          ? yield* retained.build(parsed, paintEngine, taskComments)
+          ? yield* retained.build(parsed, paintEngine, taskComments, tableScope)
           : document.createElement("div");
-        if (!inSlices) paint(draft, parsed, paintEngine, taskComments);
+        if (!inSlices) paint(draft, parsed, paintEngine, taskComments, undefined, tableScope);
         beforeAttach?.(draft);
         const prepared = {
           asks: askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(draft, askDocument),
@@ -570,7 +620,11 @@ export function useRenderedMarkdown(
           ),
         };
         const outlets = paintOutlets(prepared);
+        if (tableScope !== undefined) loadedTablePart()?.opaqueFrameControls(draft, outlets);
         yield;
+        if (drawnTables.current !== undefined) {
+          focus = holdTheFocus(undefined, inSlices);
+        }
         reconciling = true;
         markSource(false);
         const kept = yield* engine.reconcile(
@@ -583,7 +637,7 @@ export function useRenderedMarkdown(
           fromMarkdown && previous?.fromMarkdown === true
         );
         const { outlets: liveOutlets, paint: bound } = bindPaint(prepared, outlets, kept);
-        blockPaint.current = { element, fromMarkdown, large, outlets: liveOutlets };
+        blockPaint.current = { element, fromMarkdown, large, outlets: liveOutlets, tableScope };
         painted.current = markdown;
         paintedTree.current = tree;
         reconciling = false;
@@ -601,10 +655,17 @@ export function useRenderedMarkdown(
                 painted.current = undefined;
                 paintedTree.current = undefined;
                 setIsFallback(!pending);
-                showSource();
+                showSource(focus?.focused());
               }
             } finally {
               if (!queued) onPaintFailedRef.current?.();
+            }
+          }
+          if (focus !== undefined && focusHold.current?.hold === focus) {
+            try {
+              focus.restore();
+            } finally {
+              releaseFocus(focus);
             }
           }
         }
@@ -664,10 +725,12 @@ export function useRenderedMarkdown(
     references,
     root,
     softBreaks,
+    tableScope,
     taskComments,
     transformReferences,
     tree,
     wholeText,
+    views,
   ]);
 
   useLayoutEffect(() => {
@@ -710,87 +773,16 @@ export function useRenderedMarkdown(
       paragraphs: paragraphHosts,
       pictureVariant: pictures,
       preserving,
+      tables: tableScope === undefined ? undefined : tables,
     },
   };
 }
 
-export function MarkdownPortals({
-  asks,
-  Card,
-  paragraphs,
-  pictures,
-  pictureVariant,
-  preserving,
-  references,
-}: PortalledParts): ReactNode {
+export function MarkdownPortals({ tables, ...body }: RenderedPortals): ReactNode {
   return (
     <>
-      {references.map(
-        ({
-          address,
-          anchor,
-          host,
-          holdsPicture,
-          key,
-          marked,
-          nativeHref,
-          reads,
-          route,
-          text,
-          wordsKept,
-        }) =>
-          createPortal(
-            <RefLink
-              address={address}
-              anchor={anchor}
-              holdsPicture={holdsPicture}
-              marked={marked}
-              nativeHref={nativeHref}
-              readAuthoredAttributes={readAuthoredAttributes}
-              reads={reads}
-              route={route}
-              text={text}
-              wordsKept={wordsKept}
-            />,
-            host,
-            preserving ? `ref-${portalKey(host)}` : key
-          )
-      )}
-      {pictures.map((picture) =>
-        createPortal(
-          picture.route === undefined ? (
-            <FramedPicture
-              caption={picture.caption}
-              linked={picture.linked}
-              linkRoute={picture.linkRoute}
-              src={picture.src}
-            />
-          ) : (
-            <DispatchPicture
-              caption={picture.caption}
-              inText
-              linked={picture.linked}
-              linkRoute={picture.linkRoute}
-              route={picture.route}
-              variant={pictureVariant}
-            />
-          ),
-          picture.anchor,
-          preserving ? `picture-${portalKey(picture.anchor)}` : picture.key
-        )
-      )}
-      {Card === undefined
-        ? null
-        : asks.map((host) => (
-            <Card host={host} key={preserving ? portalKey(host.header) : host.key} />
-          ))}
-      {paragraphs.map(({ element, ordinal, paragraph, readAfter }) =>
-        createPortal(
-          paragraph.children(ordinal, readAfter),
-          element,
-          `paragraph-${portalKey(element)}`
-        )
-      )}
+      <BodyPortals {...body} />
+      {tables === undefined || tables.frames.length === 0 ? null : <PostTableFrames {...tables} />}
     </>
   );
 }

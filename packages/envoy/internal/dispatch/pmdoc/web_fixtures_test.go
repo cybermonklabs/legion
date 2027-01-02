@@ -128,6 +128,10 @@ func webFixtureTexts(t *testing.T) []webFixtureText {
 		},
 		{"ordered-from-3", "3. Keep the old page.\n4. Then drop it.\n"},
 		{"a-document-with-a-footer", "Notes on the " + webSnippetStart + "relay" + webSnippetStop + "\n\n" + webLegionFooter},
+		{"table-five", "| Item | State |\n| --- | --- |\n| Fern | Ready |\n| Pine | Held |\n| Ash | Ready |\n| Birch | Held |\n| Oak | Ready |\n"},
+		{"table-fifty-one", "| Item | State |\n| --- | --- |\n" + strings.Repeat("| Early | Ready |\n", 50) + "| Last | Held |\n"},
+		{"table-in-list", "- Inventory\n\n  | Item | State |\n  | --- | --- |\n  | Willow | Ready |\n"},
+		{"table-reference", "| Item | Reference |\n| --- | --- |\n| Elm | dispatch://CORE-1 |\n"},
 	}
 }
 

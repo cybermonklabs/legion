@@ -1,12 +1,17 @@
-import type { EditorTableFrame, ProseMirrorNode } from "@legion/proof-editor";
+import type { DOMSerializer, ProseMirrorNode } from "@legion/proof-editor/display";
+import type { TableFrameHost } from "@legion/proof-editor/table-frame-dom";
 import {
   absoluteAddresses,
   cloneSelected,
   renderedText,
   selectedReferenceCopy,
   writeSelectedReferences,
-} from "../refs/copy-references";
-import type { MarkdownEngine } from "../refs/markdown-engine";
+} from "./copy-references";
+
+export interface TableClipboardEngine {
+  readonly serializer: DOMSerializer;
+  serialize(document: ProseMirrorNode): string;
+}
 
 const FORMATTING: Readonly<Record<string, true>> = {
   emphasis: true,
@@ -31,9 +36,9 @@ export function removeTableBlockIds(element: Element): void {
 }
 
 export function tableProjection(
-  frame: EditorTableFrame,
+  frame: TableFrameHost,
   indexes: readonly number[],
-  engine: Pick<MarkdownEngine, "serializer">
+  engine: Pick<TableClipboardEngine, "serializer">
 ): DocumentFragment {
   const document = frame.frame.ownerDocument;
   const rows = document.createDocumentFragment();
@@ -54,7 +59,7 @@ interface ClipboardTable {
   readonly html: HTMLElement;
 }
 
-function isFirstPage({ frame, projected }: EditorTableFrame): boolean {
+function isFirstPage({ frame, projected }: TableFrameHost): boolean {
   return projected.hidden && frame.hasAttribute("data-markdown-table-first-page");
 }
 
@@ -66,9 +71,9 @@ function containsRange(outer: Range, inner: Range): boolean {
 }
 
 function clipboardTable(
-  frame: EditorTableFrame,
+  frame: TableFrameHost,
   range: Range,
-  engine: Pick<MarkdownEngine, "serialize" | "serializer">,
+  engine: TableClipboardEngine,
   order: readonly number[] | undefined
 ): ClipboardTable {
   const { contentDOM, node, projected } = frame;
@@ -106,11 +111,11 @@ function clipboardTable(
   return { html, text: engine.serialize(node.type.schema.topNodeType.create(null, clean)) };
 }
 
-export function copyVisibleTables(
+function copyVisibleTables(
   event: ClipboardEvent,
-  frames: readonly EditorTableFrame[],
-  engine: Pick<MarkdownEngine, "serialize" | "serializer">,
-  orders: WeakMap<EditorTableFrame, readonly number[]>
+  frames: readonly TableFrameHost[],
+  engine: TableClipboardEngine,
+  orderOf: (frame: TableFrameHost) => readonly number[] | undefined
 ): void {
   const { clipboardData, target } = event;
   if (event.defaultPrevented || clipboardData === null) return;
@@ -139,7 +144,7 @@ export function copyVisibleTables(
     if (!covered.some((frame) => isFirstPage(frame) && !frame.editable)) return;
   }
   const copies = new Map(
-    covered.map((frame) => [frame.frame, clipboardTable(frame, range, engine, orders.get(frame))])
+    covered.map((frame) => [frame.frame, clipboardTable(frame, range, engine, orderOf(frame))])
   );
   const only = covered[0];
   const one = copies.get(only.frame);
@@ -173,4 +178,53 @@ export function copyVisibleTables(
   clipboardData.setData("text/plain", renderedText(text));
   clipboardData.setData("text/html", absoluteAddresses(html).innerHTML);
   event.preventDefault();
+}
+
+interface FrameCopies {
+  readonly frames: readonly TableFrameHost[];
+  readonly orders: WeakMap<TableFrameHost, readonly number[]>;
+}
+
+interface PageCopies {
+  readonly entries: Set<FrameCopies>;
+  readonly copy: (event: ClipboardEvent) => void;
+}
+
+const pageCopies = new WeakMap<Document, PageCopies>();
+
+export function registerTableCopies(
+  frames: readonly TableFrameHost[],
+  engine: TableClipboardEngine,
+  orders: WeakMap<TableFrameHost, readonly number[]>
+): (() => void) | undefined {
+  const document = frames[0]?.frame.ownerDocument;
+  if (document === undefined) return;
+  let page = pageCopies.get(document);
+  if (page === undefined) {
+    const entries = new Set<FrameCopies>();
+    const copy = (event: ClipboardEvent): void => {
+      if (event.defaultPrevented) return;
+      const tableOrders = new Map<TableFrameHost, readonly number[] | undefined>();
+      for (const entry of entries) {
+        for (const table of entry.frames) {
+          if (table.frame.isConnected) tableOrders.set(table, entry.orders.get(table));
+        }
+      }
+      copyVisibleTables(event, [...tableOrders.keys()], engine, (table) => tableOrders.get(table));
+    };
+    page = { entries, copy };
+    pageCopies.set(document, page);
+    document.addEventListener("copy", copy, true);
+    document.addEventListener("cut", copy, true);
+  }
+  const { entries, copy } = page;
+  const current = { frames, orders };
+  entries.add(current);
+  return () => {
+    entries.delete(current);
+    if (entries.size !== 0) return;
+    document.removeEventListener("copy", copy, true);
+    document.removeEventListener("cut", copy, true);
+    pageCopies.delete(document);
+  };
 }

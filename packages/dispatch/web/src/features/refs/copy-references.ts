@@ -1,7 +1,7 @@
 import type { ReferenceReading } from "@legion/contracts";
 
 import { AGENT_TIMESTAMP_ATTRIBUTE, AGENT_TIMESTAMP_SELECTOR } from "./agent-timestamps";
-import { markdownClassName } from "./markdown-engine";
+import { markdownClassName } from "./markdown-class-name";
 import type { ReferenceAnchor } from "./RefLink";
 import { buildDispatchReference } from "./routes";
 import { TIME_LINK_ATTRIBUTE, TIME_LINK_SELECTOR } from "./time-link";

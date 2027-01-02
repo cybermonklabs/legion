@@ -1,5 +1,5 @@
 import { Button, Chip } from "@legion/design/ui";
-import type { EditorTableFrame } from "@legion/proof-editor";
+import type { TableFrameHost } from "@legion/proof-editor/table-frame-dom";
 import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ColumnFilter } from "../../components/ColumnFilter";
@@ -21,13 +21,14 @@ import {
   tableViewActive,
 } from "../../components/markdown-table-state";
 import { PageControls } from "../../components/Pager";
-import { registerBodyReferences } from "../refs/copy-references";
-import { collectPictureAnchors } from "../refs/DispatchPicture";
-import { citedReferences, loadedEngine, type MarkdownEngine } from "../refs/markdown-engine";
-import { collectReferenceAnchors, linkifyDispatchRefs, WordedLinksMarked } from "../refs/RefLink";
-import { MarkdownPortals } from "../refs/useRenderedMarkdown";
+import { registerBodyReferences } from "./copy-references";
+import { collectPictureAnchors } from "./DispatchPicture";
+import { citedReferences } from "./markdown-engine";
+import { collectReferenceAnchors, linkifyDispatchRefs, WordedLinksMarked } from "./RefLink";
+import { MarkdownPortals } from "./markdown-portals";
 import { readMarkdownTable } from "./markdown-table-cells";
-import { copyVisibleTables, tableProjection } from "./markdown-table-copy";
+import { registerTableCopies, type TableClipboardEngine, tableProjection } from "./markdown-table-copy";
+import { needsTableControls } from "./markdown-table-press";
 
 const ROWS = { many: "rows", one: "row" };
 const NOUN: RowNoun = { ...ROWS, group: { many: "groups", one: "group" }, line: ROWS };
@@ -37,16 +38,16 @@ const ALL_ROWS = Number.MAX_SAFE_INTEGER;
 const PAGE_SIZES = [25, 50, 100, ALL_ROWS] as const;
 
 interface FrameEntry {
-  readonly frame: EditorTableFrame;
+  readonly frame: TableFrameHost;
   readonly stateKey: string;
 }
 
-type RecordCopyOrder = (frame: EditorTableFrame, order: readonly number[] | undefined) => void;
+type RecordCopyOrder = (frame: TableFrameHost, order: readonly number[] | undefined) => void;
 
 interface FrameProps extends FrameEntry {
-  readonly engine: MarkdownEngine;
+  readonly engine: TableClipboardEngine;
   readonly stable: boolean;
-  readonly takeSearchFocus: (frame: EditorTableFrame) => boolean;
+  readonly takeSearchFocus: (frame: TableFrameHost) => boolean;
   readonly view: MarkdownTableView;
   readonly views: MarkdownTableViews;
   readonly recordCopyOrder: RecordCopyOrder;
@@ -322,18 +323,19 @@ function MarkdownTableFrame({
 }
 
 export function MarkdownTableFrames({
+  engine,
   frames,
   stable,
   takeSearchFocus,
   views,
 }: {
+  readonly engine: TableClipboardEngine;
   readonly frames: readonly FrameEntry[];
   readonly stable: boolean;
-  readonly takeSearchFocus: (frame: EditorTableFrame) => boolean;
+  readonly takeSearchFocus: (frame: TableFrameHost) => boolean;
   readonly views: MarkdownTableViews;
 }): ReactNode {
-  const engine = loadedEngine();
-  const copyOrders = useMemo(() => new WeakMap<EditorTableFrame, readonly number[]>(), []);
+  const copyOrders = useMemo(() => new WeakMap<TableFrameHost, readonly number[]>(), []);
   const recordCopyOrder = useMemo<RecordCopyOrder>(
     () => (frame, order) => {
       if (order === undefined) copyOrders.delete(frame);
@@ -342,27 +344,12 @@ export function MarkdownTableFrames({
     [copyOrders]
   );
   useLayoutEffect(() => {
-    const document = frames[0]?.frame.frame.ownerDocument;
-    if (document === undefined || engine === undefined) return;
-    const copy = (event: ClipboardEvent) =>
-      copyVisibleTables(
-        event,
-        frames.map(({ frame }) => frame),
-        engine,
-        copyOrders
-      );
-    document.addEventListener("copy", copy, true);
-    document.addEventListener("cut", copy, true);
-    return () => {
-      document.removeEventListener("copy", copy, true);
-      document.removeEventListener("cut", copy, true);
-    };
+    return registerTableCopies(frames.map(({ frame }) => frame), engine, copyOrders);
   }, [copyOrders, engine, frames]);
-  if (engine === undefined) return null;
   return frames.map(({ frame, stateKey }) => {
     const view = views.read(stateKey);
     const modeled = view.open || tableViewActive(view);
-    if (!modeled && view.page === null && frame.node.childCount <= frame.pageSize + 1) return null;
+    if (!needsTableControls(frame, view)) return null;
     const Frame = modeled ? ModeledTableFrame : MarkdownTableFrame;
     return (
       <Frame
