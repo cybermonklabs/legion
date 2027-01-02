@@ -52,6 +52,9 @@ func TestShapeTableRefusesAMissingFieldOrAnUnknownValueByName(t *testing.T) {
 	}{
 		{"a missing scope", func(m map[string]any) { delete(testTableShapeAt(m, 1), "scope") }, []string{"large-48", "scope"}},
 		{"a missing tier", func(m map[string]any) { delete(testTableShapeAt(m, 0), "tier") }, []string{"prod-32", "tier"}},
+		{"fleet arguments of no fleet", func(m map[string]any) { testTableShapeAt(m, 0)["fleet_args"] = []any{"--flag", "max_connections=2600"} }, []string{"prod-32", "fleet_args", "--flag"}},
+		{"a fleet argument without a value", func(m map[string]any) { testTableShapeAt(m, 0)["fleet_args"] = []any{"--api-replicas"} }, []string{"prod-32", "fleet_args", "pairs"}},
+		{"connections below 0", func(m map[string]any) { testTableShapeAt(m, 0)["max_connections"] = -1 }, []string{"prod-32", "max_connections", "-1"}},
 		{"an unknown case", func(m map[string]any) { testTableShapeAt(m, 2)["case"] = "together" }, []string{"alone-32", "case", "together"}},
 		{"an unknown copy", func(m map[string]any) { testTableShapeAt(m, 0)["copy"] = "fresh" }, []string{"prod-32", "copy", "fresh"}},
 		{"an unknown restart", func(m map[string]any) { testTableShapeAt(m, 5)["restarts"] = []any{"reboot"} }, []string{"ep-32-cache", "reboot"}},

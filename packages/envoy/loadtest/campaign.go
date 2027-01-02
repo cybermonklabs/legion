@@ -6503,7 +6503,7 @@ func (c *campaign) recordRun(j *campaignJob) error {
 	if err != nil {
 		return err
 	}
-	servers := map[string]any{"name": fleet.Name, "args": fleet.Args}
+	servers := map[string]any{"name": fleet.Name, "args": shape.fleetOf(fleet).Args}
 	if len(fleet.Differences) > 0 {
 		servers["differences"] = fleet.Differences
 	}
@@ -7776,8 +7776,8 @@ func (c *campaign) sizeArgs(shape tableShape, r campaignPlannedRun, store *campa
 	if r.Fleet == f.Larger.Name {
 		f = *f.Larger
 	}
-	args = append(args, cfg.SQLProxy.fleetArgs(f)...)
-	args = append(args, cfg.UpArgs...)
+	args = append(args, cfg.SQLProxy.fleetArgs(shape.fleetOf(f))...)
+	args = append(args, shape.upArgs(cfg.UpArgs)...)
 	args = append(args, "--warmup", clusterSeconds(cfg.Warmup), "--duration", clusterSeconds(cfg.Window))
 	if cfg.Schedule != "" {
 		start := strconv.Itoa(cfg.ScheduleStart)
