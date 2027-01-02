@@ -196,7 +196,8 @@ type Hooks struct {
 // ReadsRow is whether the caller may still read what the write is on, and its error refuses the repeat. It runs
 // before an answer of Recovery, and before a kept answer whose handler called core.MarkReadCheckPassed. Any other
 // kept answer goes back with no such check, a success too, so a handler under this rule makes that call as soon as
-// it has let the caller through.
+// it has let the caller through. A refusal that answers 404 says that the row is out of the caller's sight, and goes
+// back with Idempotency-Replayed, as the refusal of a row's own HidesRow does.
 //
 // AuthorizeStoredSuccess and Recovery are as in Hooks, and stand together under ReplaysEach alone. The Recovery
 // may answer another type than the operation's output, so whoever returns the rule answers a form that the

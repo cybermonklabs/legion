@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/humaserve"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
@@ -63,7 +64,13 @@ func (s *server) keyedByRule(route core.ApiRoute, rule routing.KeyedRule) core.K
 	keyed.Resumes, keyed.Fault = rule.Resumes, ruleFault(route, rule)
 	if check := rule.ReadsRow; check != nil {
 		keyed.ReadsRow = func(w http.ResponseWriter, r *http.Request) bool {
-			return humaserve.Authorize(s.Server, &core.ReplayedRefusal{ResponseWriter: w}, r, check, s.answersBrokerLookup)
+			refused := &core.ReplayedRefusal{ResponseWriter: w}
+			return humaserve.Authorize(s.Server, refused, r, func(ctx context.Context, request *routing.Request) error {
+				err := check(ctx, request)
+				refusal, ok := errors.AsType[*apicode.Refused](err)
+				refused.Hidden = ok && refusal.Code.Status() == http.StatusNotFound
+				return err
+			}, s.answersBrokerLookup)
 		}
 	}
 	if check := rule.AuthorizeStoredSuccess; check != nil {
