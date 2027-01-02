@@ -1,0 +1,12 @@
+Fault: The mark that the controller was told is not kept, so the same freeze reported again after a restart queues a second notice in the joined scenario.
+Expect: the same freeze reported again after the restart leaves 2 controller notices of \S+, want the one kept
+diff --git a/packages/daemon/internal/daemon/pod_cannot_start.go b/packages/daemon/internal/daemon/pod_cannot_start.go
+index 5a28a02bb32..4a987407970 100644
+--- a/packages/daemon/internal/daemon/pod_cannot_start.go
++++ b/packages/daemon/internal/daemon/pod_cannot_start.go
+@@ -166,5 +166,2 @@ func (w *workflowRuntime) tellRootArchitectCannotStart(ctx context.Context, tx p
+ func (w *workflowRuntime) tellController(ctx context.Context, tx pgx.Tx, issue string, at time.Time, unlessAfter *time.Time, role claim.Role, reason string) error {
+-	if first, err := record.PodTroubleTold(ctx, tx, issue, at, unlessAfter); err != nil || !first {
+-		return err
+-	}
+ 	row, err := record.NewOutboxRow(issue, record.ControllerNotice{Kind: "worker-died", Role: role, Reason: reason}, w.clockNow())

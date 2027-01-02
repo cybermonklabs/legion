@@ -1,0 +1,11 @@
+Fault: The start gate of the older role skips the pod hold, so the old-protocol architect starts while its issue is held in the joined scenario.
+Expect: while held the runtime started [0-9]+ processes in total, want the original [0-9]+
+diff --git a/packages/daemon/internal/daemon/launchgate.go b/packages/daemon/internal/daemon/launchgate.go
+index f01d33540b4..c1172578109 100644
+--- a/packages/daemon/internal/daemon/launchgate.go
++++ b/packages/daemon/internal/daemon/launchgate.go
+@@ -42,3 +42,3 @@ func (s launchGatedStore) CheckLaunch(ctx context.Context, c supervise.Claim) er
+ 	}
+-	for _, check := range []func(context.Context, supervise.Claim) error{s.check, s.podTries} {
++	for _, check := range []func(context.Context, supervise.Claim) error{s.check} {
+ 		if check == nil {

@@ -1,0 +1,11 @@
+Fault: After a release only one agent of the issue resumes in the joined scenario.
+Expect: after the retry of \S+: \S+ resumed 0 times, want once
+diff --git a/packages/daemon/internal/daemon/pod_cannot_start.go b/packages/daemon/internal/daemon/pod_cannot_start.go
+index 5a28a02bb32..4bc9aab8a58 100644
+--- a/packages/daemon/internal/daemon/pod_cannot_start.go
++++ b/packages/daemon/internal/daemon/pod_cannot_start.go
+@@ -230,3 +230,3 @@ func (w *workflowRuntime) podTriesStopped(ctx context.Context, c supervise.Claim
+ 		return fmt.Errorf("%w: %w", supervise.ErrLaunchWaits, err)
+-	case stopped:
++	case stopped, !c.ProcessEndedAt().IsZero() && func() bool { one, _ := w.podRounds.LoadOrStore("resume/"+c.Issue, c.Token); return one != c.Token }():
+ 		return wait.Routine(fmt.Errorf("nothing of %s starts, because %w, until the controller or a person lets the tries go on: %w",

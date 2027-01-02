@@ -50,6 +50,7 @@ type mixedPodAgent struct {
 
 type mixedPodRig struct {
 	*backlogReopenRig
+	top     *testing.T
 	st      *store.Store
 	rt      *fake.Runtime
 	clock   *heldClock
@@ -92,7 +93,7 @@ func newMixedPodRig(t *testing.T, issues int, closes bool) *mixedPodRig {
 		log: quietLogger(), now: clock.Now, records: record.NewStore()}
 	r := &backlogReopenRig{t: t, ctx: ctx, board: board, client: client, w: w}
 	r.restart()
-	m := &mixedPodRig{backlogReopenRig: r, st: st, rt: r.rt, clock: clock, closes: closes, issues: keys,
+	m := &mixedPodRig{backlogReopenRig: r, top: t, st: st, rt: r.rt, clock: clock, closes: closes, issues: keys,
 		heads: map[string]string{}, agents: map[string][]*mixedPodAgent{}}
 	m.rt.Now = clock.Now
 	oldPrompts, err := prompts.New(t.TempDir())
@@ -205,7 +206,7 @@ func newMixedPodRig(t *testing.T, issues int, closes bool) *mixedPodRig {
 		}
 		m.reconcile("to give each worker its original task")
 		a, unpin, _, err := m.sup.Create(ctx, supervise.Claim{Token: architect, Project: m.w.projectID, Tree: key, Issue: key,
-			Role: claim.RoleArchitect, State: supervise.StateQueued, Generation: 1, ServingGeneration: 1})
+			Role: claim.RoleArchitect, State: supervise.StateQueued})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -252,7 +253,7 @@ func (m *mixedPodRig) machine(token claim.Token) *supervise.Machine {
 	if err != nil || !found {
 		m.t.Fatalf("load %s: found %t, err %v", token, found, err)
 	}
-	m.t.Cleanup(unpin)
+	m.top.Cleanup(unpin)
 	return machine
 }
 
@@ -336,18 +337,27 @@ func (m *mixedPodRig) lose(issue string) {
 		if c.Locator == nil {
 			m.t.Fatalf("%s has no process to lose with its pod", agent.token)
 		}
-		m.rt.ScriptProbeOf(agent.token, fake.ProbeResult{Kind: runtime.Gone})
+		if err := m.rt.Stop(m.ctx, *c.Locator); err != nil {
+			m.t.Fatalf("end the process of %s with its pod: %v", agent.token, err)
+		}
 		err := machine.Handle(m.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *c.Locator,
 			Kind: runtime.Gone, At: m.clock.Now(), Cause: runtime.DeathCause{Kind: runtime.DeathPodFroze}}})
 		if err != nil && !errors.Is(err, errPodTriesStopped) {
 			m.t.Fatalf("observe the frozen pod of %s: %v", agent.token, err)
 		}
 		machine.Wait()
+		if after := machine.Claim(); after.Locator != nil && after.Locator.Incarnation == c.Locator.Incarnation {
+			m.t.Fatalf("the end of the pod left %s %s on its process %s: launch owed %t, waiting wake %+v, observation answered %v, stored %+v",
+				agent.token, after.State, c.Locator.Incarnation, machine.BootRelaunchOwed(), machine.WaitingWake(), err, m.claimRow(agent.token).Locator)
+		}
 	}
 }
 
 func (m *mixedPodRig) restartDaemon() {
 	m.t.Helper()
+	current := m.t
+	m.t = m.top
+	defer func() { m.t = current }()
 	m.restart()
 	m.boot()
 }

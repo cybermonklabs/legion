@@ -1,0 +1,11 @@
+Fault: After a person's Todo of a stopped issue whose pod was held, the old-protocol architect stays held while both workers resume in the joined scenario.
+Expect: after the person's Todo: \S+ resumed 0 times, want once
+diff --git a/packages/daemon/internal/daemon/pod_cannot_start.go b/packages/daemon/internal/daemon/pod_cannot_start.go
+index 5a28a02bb325..879daf30f939 100644
+--- a/packages/daemon/internal/daemon/pod_cannot_start.go
++++ b/packages/daemon/internal/daemon/pod_cannot_start.go
+@@ -225,3 +225,3 @@ func (w *workflowRuntime) podTriesStopped(ctx context.Context, c supervise.Claim
+ 		round, err = record.PodRound(ctx, tx, c.Issue)
+-		return false, err
++		return c.Role == claim.RoleArchitect && round > 1, err
+ 	})

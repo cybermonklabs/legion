@@ -1,0 +1,10 @@
+Fault: A released worker resumes without its last pushed revision in the joined scenario.
+Expect: resumed at revision [0-9a-f]+, want its last pushed revision [0-9a-f]+
+diff --git a/packages/daemon/internal/daemon/specs.go b/packages/daemon/internal/daemon/specs.go
+index 48718df7b8f..2cdc382f3ee 100644
+--- a/packages/daemon/internal/daemon/specs.go
++++ b/packages/daemon/internal/daemon/specs.go
+@@ -348,2 +348,3 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
+ 		}
++		spec.ReviewHead = baseCommit
+ 	}

@@ -1,0 +1,11 @@
+Fault: A repeated report of one frozen pod across a daemon restart is recorded as a new freeze, so one failure counts toward the pod limit twice in the joined scenario.
+Expect: after two frozen pods of \S+ and one of them reported again across a restart the issue is held, want a pod failure counted once
+diff --git a/packages/daemon/internal/daemon/pod_cannot_start.go b/packages/daemon/internal/daemon/pod_cannot_start.go
+index 5a28a02bb32..96bf10a7fac 100644
+--- a/packages/daemon/internal/daemon/pod_cannot_start.go
++++ b/packages/daemon/internal/daemon/pod_cannot_start.go
+@@ -105,3 +105,3 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
+ 	case f.Frozen:
+-		source, key = record.PodFrozeSource, f.PodUID
++		source, key = record.PodFrozeSource, f.PodUID+"/"+at
+ 	}

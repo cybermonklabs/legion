@@ -1,0 +1,12 @@
+Fault: The architect of a stopped issue starts again after a restart in the joined scenario.
+Expect: while one issue is stopped and the other closed the runtime started [0-9]+ processes in total after the restart, want the original [0-9]+
+diff --git a/packages/daemon/internal/daemon/launchgate.go b/packages/daemon/internal/daemon/launchgate.go
+index f01d33540b41..b9532fbf24f1 100644
+--- a/packages/daemon/internal/daemon/launchgate.go
++++ b/packages/daemon/internal/daemon/launchgate.go
+@@ -94,5 +94,2 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
+ 	}
+-	if issue.StoppedBy != "" {
+-		return fmt.Errorf("the architect of %s is stopped by %s: %w", c.Issue, issue.StoppedBy, supervise.ErrLaunchWaits)
+-	}
+ 	if record.HeldAcceptanceArchitect(*issue, c.Role) {
