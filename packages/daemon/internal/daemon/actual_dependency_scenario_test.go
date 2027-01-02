@@ -25,8 +25,9 @@ const dependencyWait = 20 * time.Second
 
 // TestAnIssueWithOnlyUnchangedWorkMeetsItsWaiterOnVerifiedClose runs real Dispatch and the daemon under
 // the controlled runtime on a root issue whose task needs a whole child issue, and the child holds only
-// an unchanged merge task. The unchanged pass opens no pull request and does not start the waiter.
-// Once the child's agreed check passes, the daemon closes the child as verified and the waiter starts.
+// unchanged work and the merge task that names it. The unchanged passes open no pull request and do not
+// start the waiter. Once the child's agreed check passes, the daemon closes the child as verified and the
+// waiter starts.
 func TestAnIssueWithOnlyUnchangedWorkMeetsItsWaiterOnVerifiedClose(t *testing.T) {
 	t.Parallel()
 	s := newDependencyStory(t)
@@ -36,15 +37,20 @@ func TestAnIssueWithOnlyUnchangedWorkMeetsItsWaiterOnVerifiedClose(t *testing.T)
 The trunk still builds.
 :::
 `)
-	s.plan(only, `:::plan_task{#same role="planner" merges="true" workspace="worktree"}
+	s.plan(only, `:::plan_task{#same role="planner" workspace="worktree"}
 Confirm nothing needs a change.
 :::
+
+:::plan_task{#deliver role="merger" merge_of="same" workspace="worktree"}
+Deliver the confirmed work if it changed.
+:::
 `)
-	s.plan(root, fmt.Sprintf(`:::plan_task{#only role="implementer" merges="false" needs=%q}
+	s.plan(root, fmt.Sprintf(`:::plan_task{#only role="implementer" needs=%q}
 Use the child.
 :::
 `, "dispatch://"+only))
-	s.unchanged(only, "same")
+	s.unchanged(only, "same", claim.RolePlanner)
+	s.unchanged(only, "deliver", claim.RoleMerger)
 	s.holds("only unchanged work passed and the child is open", root, "only")
 	s.unchangedLeftNoTrace(only, 0)
 	if state := s.closeState(only); state.State == "closed" {
@@ -307,9 +313,9 @@ func (s *dependencyStory) starts(issue, id string) attestationTask {
 	return s.take(issue, id, claim.RoleImplementer, "")
 }
 
-func (s *dependencyStory) unchanged(issue, id string) {
+func (s *dependencyStory) unchanged(issue, id string, role claim.Role) {
 	s.t.Helper()
-	task := s.take(issue, id, claim.RolePlanner, "")
+	task := s.take(issue, id, role, "")
 	task.submit(s.t, s.client, report.Facts{Summary: "The work needed no change.", Body: "{}"})
 	task.worker.endTurn()
 }
