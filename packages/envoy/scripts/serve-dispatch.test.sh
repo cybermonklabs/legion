@@ -44,7 +44,7 @@ serve() {
     bash "$script" "$work/$build" "$@" 3<<<socket >"$work/out" 2>&1 &
   started=$!
   if [[ $step_exit == held ]]; then
-    until grep -q '^held$' "$work/calls"; do sleep 0.02; done
+    until grep -q '^held$' "$work/calls" || ! kill -0 "$started" 2>/dev/null; do sleep 0.02; done
     kill -TERM "$started"
   fi
   wait "$started"
