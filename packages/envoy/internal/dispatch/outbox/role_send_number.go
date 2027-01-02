@@ -43,8 +43,11 @@ func (f *roleForward) refusedUnderID(err error) (refused, tooLarge bool) {
 		return false, false
 	}
 	answered := f.service.answered.Load()
-	if answered == nil || answered.Outcome != rolesend.Refused {
+	if answered == nil || answered.Outcome != rolesend.Refused && answered.Outcome != rolesend.Unavailable {
 		return false, false
+	}
+	if answered.Outcome == rolesend.Unavailable {
+		return true, false
 	}
 	_, final := endedForGood(err)
 	tooLarge = !final && answered.Reason == rolesend.TooLarge

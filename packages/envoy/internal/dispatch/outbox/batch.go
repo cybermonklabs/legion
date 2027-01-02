@@ -782,6 +782,9 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				deps.countPublishFailure("send_window")
 			case send.awaitsRoleService():
 				deps.countPublishFailure("role_service")
+				if refused, tooLarge := send.dest.forward.refusedUnderID(err); refused {
+					_ = deps.takeNewID(ctx, send, tooLarge)
+				}
 			case forwardUnanswered(send.dest.forward != nil, err):
 				deps.countPublishFailure("unanswered")
 			default:
