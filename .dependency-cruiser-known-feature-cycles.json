@@ -1118,6 +1118,12 @@
   {
     "rule": "feature-cycle",
     "from": "priorities",
+    "to": "issue",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "priorities",
     "to": "project",
     "owner": "INFRA-7732"
   },

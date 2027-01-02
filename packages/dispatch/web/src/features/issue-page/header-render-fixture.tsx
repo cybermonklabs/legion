@@ -10,9 +10,9 @@ import { decisionsAndReadMarkHandlers } from "../../__tests__/proof-document";
 import { api } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import type { IssueCoverage, IssueDetails, UserIssueState } from "../../api/types";
-import { parseIssuePath } from "../refs/page-routes";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { useKeymapScope } from "../../hooks/keymap";
+import { parseIssuePath } from "../refs/page-routes";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { HeaderSlot } from "./slots/header";
 import { IssueWritesProvider } from "./useIssueHeaderWrites";
@@ -47,9 +47,9 @@ function CachedHeader(): ReactNode {
 export function renderIssueHeader(
   shown: IssueDetails,
   {
-    beside,
+    children,
     state = UNPINNED,
-  }: { readonly beside?: ReactNode; readonly state?: UserIssueState } = {}
+  }: { readonly children?: ReactNode; readonly state?: UserIssueState } = {}
 ): RenderedHeader {
   const client = new QueryClient({
     defaultOptions: {
@@ -88,7 +88,7 @@ export function renderIssueHeader(
             <Routes>
               <Route element={<CachedHeader />} path="/issues/:key/*" />
             </Routes>
-            {beside}
+            {children}
           </main>
           <PendingWritesIndicator />
         </KeymapProvider>

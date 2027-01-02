@@ -138,7 +138,7 @@ test("a click on the page's text saves the title and closes its editor, and the 
   const patches = answerIssuePatches().mockImplementation(async (_key, input) =>
     patchAnswer(issue, input)
   );
-  const header = renderIssueHeader(issue, { beside: <p>{PAGE_TEXT}</p> });
+  const header = renderIssueHeader(issue, { children: <p>{PAGE_TEXT}</p> });
   const user = userEvent.setup();
   try {
     const editor = await openTitleEditor(user);
@@ -398,7 +398,7 @@ test("a choice of the parent-status question that lands as already made hands th
 
 test("the title's paint is the header's time on the issue page's first load", async () => {
   const header = renderIssueHeader(issue, {
-    beside: (
+    children: (
       <div role="tabpanel">
         <p {...{ elementtiming: "issue-page-content" }}>{PAGE_TEXT}</p>
       </div>

@@ -9,7 +9,6 @@ import {
   type IssueRoute,
   isTreeModeKind,
   parseIssuePath,
-  routeProjectOf,
 } from "../refs/page-routes";
 import { rowIdOf } from "./row-id";
 import { holdsUnsavedLine } from "./unsaved-line";

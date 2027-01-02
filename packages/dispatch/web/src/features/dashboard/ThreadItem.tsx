@@ -103,7 +103,13 @@ function EntryView({ entry, source }: { entry: Entry; source: TextSource | undef
   );
 }
 
-function ThreadLink({ id, issueKey }: { readonly id: string; readonly issueKey: string }): ReactNode {
+function ThreadLink({
+  id,
+  issueKey,
+}: {
+  readonly id: string;
+  readonly issueKey: string;
+}): ReactNode {
   const { search } = useLocation();
   const to = threadPath(issueKey, id, search);
   return (

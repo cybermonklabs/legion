@@ -12,8 +12,8 @@ import { useRetryHandOff } from "../../../hooks/useFocusHandOff";
 import { pageRowHoverBg } from "../../../theme/classes";
 import { pageInkText, pageQuietText } from "../../../theme/shell-classes";
 import { artifactSign } from "../../artifacts/artifact-signs";
-import { GitHubLink, isPullRequestLink } from "../../issue/GitHubLink";
 import { RowFailureReport } from "../../issue/details-refusal";
+import { GitHubLink, isPullRequestLink } from "../../issue/GitHubLink";
 import {
   ADD_SOURCE_PATH,
   COMPONENT_CHIP,

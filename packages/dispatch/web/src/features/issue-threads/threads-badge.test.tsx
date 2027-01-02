@@ -17,12 +17,12 @@ import {
   standingResultsQuery,
   whoAmIQuery,
 } from "../../api/queries";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { dashboardRepliesQuery } from "../dashboard/unread-replies";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { openAsk } from "../inbox/ask-card-fixture";
 import { NewIssueTabs } from "../issue-page/NewIssueTabs";
 import { issue } from "../margin/margin-fixture";
-import { KeymapProvider } from "../../components/KeymapProvider";
 
 const { happyDOM, innerWidth } = window as unknown as {
   happyDOM: { setViewport(size: { width: number }): void };

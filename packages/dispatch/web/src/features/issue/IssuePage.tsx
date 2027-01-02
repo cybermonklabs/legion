@@ -415,10 +415,7 @@ function IssueDetail({
   const queriedSettles =
     queried !== undefined && itemTab?.kind !== "waits" && queriedInView !== undefined;
   const bodyShown = useShownOnce(
-    issue.data !== undefined &&
-      !state.isPending &&
-      landing?.kind !== "pending" &&
-      !waitsOnThreads
+    issue.data !== undefined && !state.isPending && landing?.kind !== "pending" && !waitsOnThreads
   );
   const { pathname } = usePageAddress();
   const conversationTree =

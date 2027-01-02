@@ -162,7 +162,7 @@ for (const form of FORMS) {
   test(`${form.name}: a first page that Dispatch refuses draws the failure line with no Retry`, async () => {
     const reads = stubReads();
     reads.page.mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "no" }));
-    openList(form, reads);
+    openList(reads);
 
     expect(await within(panel()).findByText("Referenced by unavailable.")).toBeInTheDocument();
     expect(within(panel()).queryByRole("button", { name: "Retry" })).toBeNull();
