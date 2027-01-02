@@ -888,6 +888,7 @@ To add such a column, in two migrations:
    Repair nothing there: a row that differs is a defect of a writer.
 
 5. State the column as `derived` in `statedColumns`, and let the server write null for it after the node.
+   Where the same function has just written the node and its facts, it can give the value that it put there, as `goingrun.Create` does: the fill then reads nothing, and the guard still compares.
 
 The guard refuses a row that a test writes by hand without a node.
 `storetest/facts` runs the statement and makes the graph follow the rows in the same transaction; its `RowWithoutFacts` stores a row that the guard refuses, for a test whose subject is such a row.
