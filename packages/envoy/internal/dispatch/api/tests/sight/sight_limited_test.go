@@ -18,7 +18,7 @@ import (
 
 type sightWorld int
 
-const sightInsidePerson, sightInsideSession = "guest-of-hidden@example.com", "session-of-limited-4"
+const sightInsidePerson, sightInsideSession = "guest-of-hidden@example.com", "session-of-guest-of-hidden"
 
 const (
 	sightWhilePrivate sightWorld = iota
