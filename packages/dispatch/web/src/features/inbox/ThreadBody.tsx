@@ -144,6 +144,7 @@ import { rowApprovalGate, threadDocument, threadOwner } from "./list-row";
 import { ListedReadContext } from "./listed-read";
 import { PaneCardColumn } from "./pane-card-column";
 import { PANE_FILL, usePaneScroll } from "./pane-scroll";
+import { PostReplyBox, PostReplyContext, PostReplyLine, usePostReply } from "./post-reply";
 import { ApprovalLines } from "./ReadingPaneHead";
 import { replyDraft } from "./reply-drafts";
 import { threadMentionFailures } from "./ThreadMentionFailures";
@@ -326,6 +327,10 @@ const ThreadTurnView = memo(function ThreadTurnView({
   const drawnNote = note === undefined ? undefined : <CommentTurnNote {...note} />;
   const whole = read || !turn.piece;
   const framed = useContext(FramedThread);
+  const reply =
+    read && turn.deleted === null ? (
+      <PostReplyLine className={framed ? "col-start-2" : ""} id={turn.id} />
+    ) : null;
   const post = (
     <PostBody
       taskComments={whole ? WHOLE_TEXT : EMPTY_CUT}
@@ -398,6 +403,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
         </p>
         {words}
         <div className="col-start-2">{drawnNote}</div>
+        {reply}
       </div>
     );
   }
@@ -436,6 +442,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
       </p>
       {words}
       {drawnNote}
+      {reply}
     </div>
   );
 });
@@ -931,6 +938,7 @@ function CommentThreadBody({
   );
   const root = read?.comment;
   const known = root ?? (gone ? undefined : rootOfRow(thread));
+  const reply = usePostReply(thread.thread_id, posts);
   const checkIn = useQuery({
     ...issueCheckInQuery(issueKey ?? ""),
     enabled: issueKey !== undefined && thread.check_in !== undefined,
@@ -948,60 +956,70 @@ function CommentThreadBody({
     [hereCheckIn, read?.replies, reminders, root]
   );
   return (
-    <QuotableReplyThread
-      checkInFoot={
-        issueKey === undefined || hereCheckIn === undefined
-          ? undefined
-          : { checkIn: hereCheckIn, issueKey }
+    <PostReplyContext
+      value={
+        known === undefined || owner === undefined || postDeletion(known) !== null ? null : reply
       }
-      checkInLines={checkInLines}
-      opening={opening}
-      openAtFirstUnread={openAtFirstUnread}
-      owner={owner}
-      replies={replies}
-      root={root === undefined ? undefined : issueTurn(root, thread.thread_id, posts)}
-      sending={sending}
-      stale={
-        failed === undefined || opening !== undefined
-          ? undefined
-          : { error: failed.error, retry: refetch, retrying: comments.isFetching }
-      }
-      thread={thread}
-      turnActions={turnActions}
     >
-      {known === undefined || owner === undefined ? null : postDeletion(known) !== null ? (
-        <KeptReplyToDeleted
-          actor={known.author}
-          mutationKey={threadSendKey(thread.thread_id)}
-          parentKind="comment"
-        />
-      ) : (
-        <StoredReplies key={`composer:${thread.thread_id}`} value={posts}>
-          <MentionComposer
-            box="inbox-thread-reply"
-            closed={issue.data !== undefined && issue.data.closed_at !== null}
-            frame="mt-2"
-            inline
-            kind="comment"
+      <QuotableReplyThread
+        checkInFoot={
+          issueKey === undefined || hereCheckIn === undefined
+            ? undefined
+            : { checkIn: hereCheckIn, issueKey }
+        }
+        checkInLines={checkInLines}
+        opening={opening}
+        openAtFirstUnread={openAtFirstUnread}
+        owner={owner}
+        replies={replies}
+        root={root === undefined ? undefined : issueTurn(root, thread.thread_id, posts)}
+        sending={sending}
+        stale={
+          failed === undefined || opening !== undefined
+            ? undefined
+            : { error: failed.error, retry: refetch, retrying: comments.isFetching }
+        }
+        thread={thread}
+        turnActions={turnActions}
+      >
+        {known === undefined || owner === undefined ? null : postDeletion(known) !== null ? (
+          <KeptReplyToDeleted
+            actor={known.author}
             mutationKey={threadSendKey(thread.thread_id)}
-            onClose={noReturn}
-            onSent={noReturn}
-            owner={owner}
-            readPending={root === undefined}
-            replyParent={known}
-            replyTo={{
-              actor: known.author,
-              excerpt: "",
-              id: known.id,
-              parentKind: "comment",
-              thread: root === undefined ? undefined : agentThreadOf(root, [root, ...posts]),
-              questionDocument: known.question_document,
-            }}
-            standing
+            parentKind="comment"
           />
-        </StoredReplies>
-      )}
-    </QuotableReplyThread>
+        ) : (
+          <StoredReplies key={`composer:${thread.thread_id}`} value={posts}>
+            <PostReplyBox root={known}>
+              {(parent) => (
+                <MentionComposer
+                  box="inbox-thread-reply"
+                  closed={issue.data !== undefined && issue.data.closed_at !== null}
+                  frame="mt-2"
+                  inline
+                  kind="comment"
+                  mutationKey={threadSendKey(thread.thread_id)}
+                  onClose={noReturn}
+                  onSent={noReturn}
+                  owner={owner}
+                  readPending={root === undefined}
+                  replyParent={parent}
+                  replyTo={{
+                    actor: parent.author,
+                    excerpt: "",
+                    id: parent.id,
+                    parentKind: "comment",
+                    thread: root === undefined ? undefined : agentThreadOf(root, [root, ...posts]),
+                    questionDocument: parent.question_document,
+                  }}
+                  standing
+                />
+              )}
+            </PostReplyBox>
+          </StoredReplies>
+        )}
+      </QuotableReplyThread>
+    </PostReplyContext>
   );
 }
 

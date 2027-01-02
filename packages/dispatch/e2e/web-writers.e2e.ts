@@ -251,22 +251,26 @@ test("New thread in the Threads view is a comment that mentions its agent in the
     );
     if (!("id" in answer)) throw new Error(`the answer stored no reply: ${JSON.stringify(answer)}`);
     const answerId = answer.id;
-    await expect(
-      shippedTurn(page, answerId),
-      "the agent's answer comes into its thread"
-    ).toBeVisible();
+    const turn = shippedTurn(page, answerId);
+    await expect(turn, "the agent's answer comes into its thread").toBeVisible();
+    await turn.getByRole("button", { exact: true, name: REPLY }).click();
     const box = shippedPane(page);
     await box.getByRole("textbox", { exact: true, name: REPLY_BOX }).fill("Thanks.");
     const replySent = posted(page, commentsPath);
     await box.getByRole("button", { exact: true, name: SEND }).click();
-    const reply = await postedId(await replySent);
+    const replyResponse = await replySent;
+    expect(
+      replyResponse.request().postDataJSON(),
+      "the reply names the post it answers"
+    ).toMatchObject({ reply_to: answerId });
+    const reply = await postedId(replyResponse);
     const { comment } = await getComment(reply);
     expect({
       answers: comment.answers,
       body: comment.body,
       mentions: (comment.mentions ?? []).map(({ target }) => target),
       replyTo: comment.reply_to,
-    }).toEqual({ answers: root, body: "Thanks.", mentions: [AGENT_TARGET], replyTo: root });
+    }).toEqual({ answers: answerId, body: "Thanks.", mentions: [AGENT_TARGET], replyTo: root });
     expect(messageRoutes, "the requests the page sent to a message route").toEqual([]);
   } finally {
     await alice.close();

@@ -25,19 +25,8 @@ export function composerField(page: Page): Locator {
   return composer(page).locator("textarea:visible");
 }
 
-export function composerTarget(page: Page): Locator {
-  return composer(page).locator("[data-composer-target]:visible");
-}
-
 export function composerKind(page: Page, kind: "ask" | "comment"): Locator {
   return composer(page).locator(`[data-composer-kind="${kind}"]`);
-}
-
-export async function sendFromComposer(page: Page, text: string): Promise<void> {
-  const field = composerField(page).first();
-  await field.fill(text);
-  await field.press("Enter");
-  await expect(field).toHaveValue("");
 }
 
 export async function expectSentLanded(page: Page, id: string): Promise<void> {
