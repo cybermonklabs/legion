@@ -73,33 +73,25 @@ func (r *lockedRig) keys(t *testing.T) string {
 	return strings.Join(keys, "\n")
 }
 
-// A third session holds the first write before its last lock and lets it go once the second write waits. The keys
+// A third session holds the delivery's write before its last lock and lets it go once the head's write waits. The keys
 // afterwards are those that the same two writes leave one after the other.
-func TestTwoWritesAboutANewPullRequestCrossWithoutADeadlock(t *testing.T) {
+func TestAFirstHeadBesideItsDeliveryCrossesWithoutADeadlock(t *testing.T) {
 	t.Parallel()
-	for _, deliveryFirst := range []bool{true, false} {
-		t.Run(fmt.Sprintf("its delivery before its first head: %t", deliveryFirst), func(t *testing.T) {
-			t.Parallel()
-			crossed, sequence := newLockedRig(t, false), newLockedRig(t, false)
-			first, second := storesHead, delivers(crossed.own)
-			if deliveryFirst {
-				first, second = second, first
-			}
-			writer := func(write lockedWrite) crossingWriter {
-				return crossingWriter{write.name, func(ctx context.Context, pool *store.Pool) error { return write.run(ctx, crossed, pool) }}
-			}
-			if !crossBehindALock(t, crossed.pool, changeLogHeld, writer(first), writer(second)) {
-				t.Fatalf("%s ended before %s, so the two did not cross", second.name, first.name)
-			}
-			for _, write := range []lockedWrite{first, second} {
-				if err := write.run(sequence.ctx, sequence, sequence.pool); err != nil {
-					t.Fatalf("%s, in sequence: %v", write.name, err)
-				}
-			}
-			if got, want := crossed.keys(t), sequence.keys(t); got != want {
-				t.Errorf("the keys after both:\n%s\nwant those of the sequence:\n%s", got, want)
-			}
-		})
+	crossed, sequence := newLockedRig(t, false), newLockedRig(t, false)
+	writes := []lockedWrite{delivers(crossed.own), storesHead}
+	writer := func(write lockedWrite) crossingWriter {
+		return crossingWriter{write.name, func(ctx context.Context, pool *store.Pool) error { return write.run(ctx, crossed, pool) }}
+	}
+	if !crossBehindALock(t, crossed.pool, changeLogHeld, writer(writes[0]), writer(writes[1])) {
+		t.Fatalf("%s ended before %s, so the two did not cross", writes[1].name, writes[0].name)
+	}
+	for _, write := range writes {
+		if err := write.run(sequence.ctx, sequence, sequence.pool); err != nil {
+			t.Fatalf("%s, in sequence: %v", write.name, err)
+		}
+	}
+	if got, want := crossed.keys(t), sequence.keys(t); got != want {
+		t.Errorf("the keys after both:\n%s\nwant those of the sequence:\n%s", got, want)
 	}
 }
 

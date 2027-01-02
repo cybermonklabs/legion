@@ -230,6 +230,9 @@ func recordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Br
 	if !found || left != nil && *left != issue {
 		return nil, fmt.Errorf("the head of %s#%d cannot be attributed to %s", repo, number, issue)
 	}
+	if err := lockHeadNumber(ctx, tx, repo, number); err != nil {
+		return nil, fmt.Errorf("lock the number of %s#%d: %w", repo, number, err)
+	}
 	head := PullRequestHead{Repo: repo, Number: number, IssueKey: &issue,
 		AttributionSource: string(sourceTaskBinding), AttributionReason: taskPullAttributionReason, AttributionComplete: true}
 	if err := tx.QueryRow(ctx, `
@@ -242,7 +245,8 @@ func recordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Br
 	if err != nil {
 		return nil, err
 	}
-	return appended, followHeadIssue(ctx, tx, head)
+	_, err = tx.Exec(ctx, followHeadIssue, repo, number, issue)
+	return appended, err
 }
 
 const legacyTaskPullRepositoryObservation = `
