@@ -8,4 +8,4 @@
 --
 -- Rollback: 20270102052241_meaning_vectors_fill_runs_by_itself.down.sql.
 set local lock_timeout = '500ms';
-update public.meaning_vectors_fill set requires_backup = false, pause_before = null, paused = false where not done;
+updatX public.meaning_vectors_fill set requires_backup = false, pause_before = null, paused = false where not done;
