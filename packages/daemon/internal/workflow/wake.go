@@ -46,6 +46,9 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 		return intake.Result{}, err
 	}
 	if !found {
+		if fact.Kind == intake.ListenerWakeRole && fact.Kept {
+			intake.PendingFirstMessages.Store(fact.Role, true)
+		}
 		return unknown, nil
 	}
 	if err := e.markMessage(ctx, tx, named.Token, fact.At); err != nil {
