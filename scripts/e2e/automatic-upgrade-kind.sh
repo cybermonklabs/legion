@@ -208,9 +208,11 @@ case " ${runs[*]} " in
   *" old-workspace-hold "*)
     python3 "$root/scripts/e2e/lib/automatic-upgrade-old-hold.py" "$root/packages/daemon/internal/daemon/podupdate.go" "$work" ||
       fail "could not apply the old workspace hold control"
-    CGO_ENABLED=1 go -C "$root/packages/daemon" test -c "${nats_flags[@]}" -tags e2e \
-      -overlay "$work/old-workspace-hold.json" -o "$work/old-workspace-hold.test" ./internal/daemon ||
-      fail "the old workspace hold control did not build"
+    if [ "$released" -eq 0 ]; then
+      CGO_ENABLED=1 go -C "$root/packages/daemon" test -c "${nats_flags[@]}" -tags e2e \
+        -overlay "$work/old-workspace-hold.json" -o "$work/old-workspace-hold.test" ./internal/daemon ||
+        fail "the old workspace hold control did not build"
+    fi
     ;;
 esac
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
@@ -245,6 +247,14 @@ begin image
 kind_sandbox_load_image "$image"
 if [ "$released" -eq 1 ]; then
   kind_sandbox_load_image "$old_image"
+  old_worker=$(docker run --rm --network none --entrypoint /opt/legion/bin/legion "$old_image" version)
+  [[ ${old_worker%%$'\n'*} == "legion "*" commit $old_commit" ]] ||
+    fail "the signed worker image does not report $old_commit"
+  candidate_worker=$(docker run --rm --network none --entrypoint /opt/legion/bin/legion "$image" version)
+  [[ ${candidate_worker%%$'\n'*} == "legion "*" commit $head" ]] ||
+    fail "the candidate worker image does not report $head"
+  note "signed worker $old_commit $old_image"
+  note "candidate worker $head $image"
   docker run --rm --network none --entrypoint /bin/cat "$image" /opt/legion/bin/legiond >"$work/bin/legiond"
   chmod 0755 "$work/bin/legiond"
   revision=$("$work/bin/legiond" version)
@@ -429,6 +439,9 @@ run_driver() {
   local want=${control_step[$control]} reason=${control_reason[$control]} got
   got=$(awk '/^FAIL / { print; exit }' "$out/proof.log")
   [ "$status" -ne 0 ] || fail "the control $control ran to a pass, where it must fail at $want"
+  if [ "$status" -ne 1 ] || ! grep -Fq -- "--- FAIL: $test_name (" "$out/proof.log"; then
+    fail "the control $control did not finish with a failed Go test (exit $status); see $out/proof.log"
+  fi
   [[ "$got" == "FAIL $want: $reason"* ]] ||
     fail "the control $control failed with ${got:-no driver failure line}, where it must fail at $want with \"$reason\"; see $out/proof.log"
   case "$control" in

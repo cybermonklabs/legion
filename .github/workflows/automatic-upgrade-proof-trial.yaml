@@ -1,4 +1,4 @@
-name: Automatic upgrade proof trial
+name: Automatic upgrade proofs
 
 on:
   push:
@@ -10,11 +10,19 @@ on:
       - scripts/e2e/lib/automatic-upgrade-predecessor.sh
       - scripts/e2e/lib/automatic-upgrade-old-hold.py
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      tested_sha:
+        required: true
+        type: string
 
 permissions:
   contents: read
   attestations: read
 cache-mode: read
+env:
+  TESTED_SHA: ${{ inputs.tested_sha || github.sha }}
+  PROOF_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
 
 jobs:
   preflight:
@@ -46,6 +54,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ env.TESTED_SHA }}
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -60,8 +69,9 @@ jobs:
         id: source
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          stamp=$(bash scripts/daemon-contract-order.sh --stamp "$GITHUB_SHA")
+          test "$TESTED_SHA" = "$PROOF_HEAD"
+          test "$(git rev-parse HEAD)" = "$TESTED_SHA"
+          stamp=$(bash scripts/daemon-contract-order.sh --stamp "$TESTED_SHA")
           test -n "$stamp"
           omp_pin=$(<.omp-pin)
           printf 'stamp=%s\nomp=%s\nrepository=ghcr.io/%s-worker\n' "$stamp" "${omp_pin##*@}" "$GITHUB_REPOSITORY" >> "$GITHUB_OUTPUT"
@@ -86,26 +96,29 @@ jobs:
           platforms: linux/amd64
           provenance: false
           push: true
-          tags: ${{ steps.source.outputs.repository }}:automatic-upgrade-proof-${{ github.sha }}
+          tags: ${{ steps.source.outputs.repository }}:automatic-upgrade-proof-${{ env.TESTED_SHA }}
           labels: |
-            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.revision=${{ env.TESTED_SHA }}
             dev.legion.omp-version=${{ steps.source.outputs.omp }}
           build-args: |
-            LEGION_REVISION=${{ github.sha }}
+            LEGION_REVISION=${{ env.TESTED_SHA }}
             LEGION_CONTRACT_ORDER=${{ steps.source.outputs.stamp }}
 
   proof:
     needs: worker
-    name: automatic-upgrade-kind-trial
+    name: automatic-upgrade-kind (${{ matrix.arm }})
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [positive, all-published, controller-minute, replace-unsafe, discard-task, discard-work, discard-pushed, old-workspace-hold]
     env:
-      LEGION_E2E_TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       LEGION_E2E_IMAGE: ${{ needs.worker.outputs.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ env.LEGION_E2E_TESTED_SHA }}
+          ref: ${{ env.TESTED_SHA }}
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -123,22 +136,129 @@ jobs:
         env:
           AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR: ${{ runner.temp }}/kind-proof
           GH_TOKEN: ${{ github.token }}
+          LEGION_E2E_TESTED_SHA: ${{ env.TESTED_SHA }}
+          ARM: ${{ matrix.arm }}
         run: |
           set -euo pipefail
+          test "$LEGION_E2E_TESTED_SHA" = "$PROOF_HEAD"
           test "$(git rev-parse HEAD)" = "$LEGION_E2E_TESTED_SHA"
           [[ $LEGION_E2E_IMAGE =~ @sha256:[a-f0-9]{64}$ ]]
           mkdir -p "$AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR"
-          printf 'checkout=%s\nimage=%s\nrun=%s\nattempt=%s\n' "$LEGION_E2E_TESTED_SHA" "$LEGION_E2E_IMAGE" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" | tee "$AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR/input.txt"
-          bash scripts/e2e/automatic-upgrade-kind.sh --released --positive 2>&1 | tee "$AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR/output.log"
+          printf 'checkout=%s\nimage=%s\nrun=%s\nattempt=%s\narm=%s\n' \
+            "$LEGION_E2E_TESTED_SHA" "$LEGION_E2E_IMAGE" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$ARM" \
+            | tee "$AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR/input.txt"
+          case "$ARM" in
+            positive|all-published) args=("--$ARM") ;;
+            *) args=(--control "$ARM") ;;
+          esac
+          bash scripts/e2e/automatic-upgrade-kind.sh --released "${args[@]}" 2>&1 | tee "$AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR/output.log"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: automatic-upgrade-kind-trial
+          name: automatic-upgrade-kind-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arm }}
           path: |
             ${{ runner.temp }}/kind-proof/input.txt
             ${{ runner.temp }}/kind-proof/output.log
             ${{ runner.temp }}/kind-proof/predecessor.json
-            ${{ runner.temp }}/kind-proof/positive/proof.log
-            ${{ runner.temp }}/kind-proof/positive/observations.json
+            ${{ runner.temp }}/kind-proof/${{ matrix.arm }}/proof.log
+            ${{ runner.temp }}/kind-proof/${{ matrix.arm }}/observations.json
           if-no-files-found: error
           retention-days: 14
+
+  bazel:
+    uses: ./.github/workflows/test-target-run.yaml
+    with:
+      tested_sha: ${{ inputs.tested_sha || github.sha }}
+      labels: >-
+        //packages/daemon/internal/daemon:daemon_automatic_upgrade_authority_test
+        //packages/daemon/internal/runtime/sandbox:sandbox_test_shard_1
+      evidence: go-cases
+      request_id: ${{ format('automatic-upgrade-{0}-{1}', github.run_id, github.run_attempt) }}
+
+  count:
+    name: infra-3570/c-automatic-upgrades
+    needs: [worker, proof, bazel]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      KIND_ARTIFACT: automatic-upgrade-kind-${{ github.run_id }}-${{ github.run_attempt }}
+      WORKER_IMAGE: ${{ needs.worker.outputs.image }}
+      DAEMON_LABEL: //packages/daemon/internal/daemon:daemon_automatic_upgrade_authority_test
+      EVICTION_LABEL: //packages/daemon/internal/runtime/sandbox:sandbox_test_shard_1
+    steps:
+      - name: Require this attempt’s jobs
+        env:
+          WORKER_RESULT: ${{ needs.worker.result }}
+          KIND_RESULT: ${{ needs.proof.result }}
+          BAZEL_RESULT: ${{ needs.bazel.result }}
+        run: |
+          set -euo pipefail
+          test "$TESTED_SHA" = "$PROOF_HEAD"
+          [[ $WORKER_IMAGE =~ @sha256:[a-f0-9]{64}$ ]]
+          test "$WORKER_RESULT" = success
+          test "$KIND_RESULT" = success
+          test "$BAZEL_RESULT" = success
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: automatic-upgrade-kind-${{ github.run_id }}-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/kind
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: test-target-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bazel
+      - name: Verify every receipt belongs to this run head and attempt
+        run: |
+          set -euo pipefail
+          at="$RUNNER_TEMP/kind/$KIND_ARTIFACT"
+          predecessor="$at-positive/predecessor.json"
+          old=$(jq -er '.commit | select(test("^[0-9a-f]{40}$"))' "$predecessor")
+          old_version=$(jq -er '.version | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))' "$predecessor")
+          old_image=$(jq -er '.workerImage | select(test("@sha256:[0-9a-f]{64}$"))' "$predecessor")
+          test "$old" != "$PROOF_HEAD"
+          test "$old_image" != "$WORKER_IMAGE"
+          for arm in positive all-published controller-minute replace-unsafe discard-task discard-work discard-pushed old-workspace-hold; do
+            receipt="$at-$arm"
+            cmp "$receipt/input.txt" <(printf 'checkout=%s\nimage=%s\nrun=%s\nattempt=%s\narm=%s\n' \
+              "$PROOF_HEAD" "$WORKER_IMAGE" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$arm")
+            cmp "$predecessor" "$receipt/predecessor.json"
+            grep -Fxq -- "   signed worker $old $old_image" "$receipt/output.log"
+            grep -Fxq -- "   candidate worker $PROOF_HEAD $WORKER_IMAGE" "$receipt/output.log"
+            if [[ $arm == positive || $arm == all-published ]]; then
+              grep -Fq -- '--- PASS: TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive (' "$receipt/$arm/proof.log"
+              jq -e --arg old "$old" --arg head "$PROOF_HEAD" --arg old_image "$old_image" --arg image "$WORKER_IMAGE" \
+                --arg old_version "$old_version" \
+                --arg arm "$arm" '
+                .allPublished == ($arm == "all-published") and
+                (.daemonBoots | length == 2 and
+                 .[0].commit == $old and .[0].version == $old_version and
+                 .[1].commit == $head and .[1].version != $old_version and
+                 .[0].image == $old_image and .[1].image == $image) and
+                .originalProcess.pid > 0 and .volumeOwnerUID == .evictedUID and
+                .originalExited != null and .originalGoneAt != null and
+                .successor.uid != .evictedUID and .successorTurn > 0
+              ' "$receipt/$arm/observations.json" >/dev/null
+            else
+              grep -Fq -- "the control $arm failed as expected:" "$receipt/output.log"
+              grep -Fq -- '--- FAIL: TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive (' "$receipt/$arm/proof.log"
+            fi
+          done
+          bazel="$RUNNER_TEMP/bazel"
+          jq -e --arg head "$PROOF_HEAD" --arg daemon "$DAEMON_LABEL" --arg eviction "$EVICTION_LABEL" \
+            --arg request "automatic-upgrade-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" '
+            .tested_sha == $head and .request_id == $request and (.labels | sort) == ([$daemon, $eviction] | sort) and
+            .evidence == "go-cases" and .execution_status == "passed" and .certification_status == "accepted" and
+            .skipped_cases[$daemon] == 0 and .skipped_cases[$eviction] == 0
+          ' "$bazel/proof.json" >/dev/null
+          has_cases() {
+            local label=$1 path case
+            shift
+            path=$(jq -er --arg label "$label" '.report_evidence[$label] | select(length == 1) | .[0].events' "$bazel/proof.json")
+            for case in "$@"; do
+              jq -es --arg case "$case" 'any(.[]; .Action == "pass" and .Test == $case)' "$bazel/$path" >/dev/null
+            done
+          }
+          has_cases "$DAEMON_LABEL" \
+            TestADueUpdateEvictsAPublishedADirtyAndAnUnpushedPodAlikeAndReadsNone \
+            TestAWaitingStartForAnAdditionalSlotOpensItsRound
+          has_cases "$EVICTION_LABEL" TestADueReplacementEvictsItsPodByUIDBeforeItSuspendsTheSandbox

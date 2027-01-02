@@ -126,6 +126,11 @@ _POD_UPDATE_ORDERS = [
     "TestPodUpdateEndsTheRoundForEachPodAndMemberOrder",
 ]
 
+_AUTOMATIC_UPGRADE = [
+    "TestADueUpdateEvictsAPublishedADirtyAndAnUnpushedPodAlikeAndReadsNone",
+    "TestAWaitingStartForAnAdditionalSlotOpensItsRound",
+]
+
 # Each of these tests runs a daemon, a Dispatch server and workers for one task after another, and
 # two together do not fit one small test's 60 s on a busy runner. In a shard of daemon_test, such a
 # test can start after most of the shard's time is gone. So each has a part of its own.
@@ -143,6 +148,7 @@ PART_TESTS = (
     + _NATS_GRANT_SERVERS
     + _PROJECT_MOVE
     + _WORKER_STREAM_TLS
+    + _AUTOMATIC_UPGRADE
     + _STATE_EVENT_WIRE
     + _TASK_LAUNCH_ROLES
     + _HELD_CHILD_START
@@ -553,6 +559,23 @@ def daemon_test_parts(daemon_test_env):
         args = [
             "-test.run",
             anchored(_POD_UPDATE_ORDERS),
+        ],
+        deadline = 60,
+        images = [],
+        services = ["postgres"],
+        shared = True,
+        tags = ["x86_64"],
+        tools = ["jj"],
+    )
+
+    go_test_part(
+        name = "daemon_automatic_upgrade_authority_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_AUTOMATIC_UPGRADE),
         ],
         deadline = 60,
         images = [],
