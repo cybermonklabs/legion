@@ -9,25 +9,24 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"time"
 
 	"github.com/google/uuid"
 )
 
-// Prover signs the enrolment proof of one TLS connection. The executor's prover signs only
-// through the broker client's harness enrolment signer, with its own exporter value for the
-// connection, so it refuses a proofURL that is not this connection's enrolment URL for its claim
-// at its configured broker.
+// Prover signs the enrolment proof of one TLS connection. Open calls it only for this connection's
+// enrolment URL at the client's broker; the executor's prover signs through the broker client's
+// harness enrolment signer, which checks the same URL again against its own exporter value.
 type Prover interface {
 	Prove(state tls.ConnectionState, claim, proofURL string) (string, error)
 }
 
-// Enrolment is the executor key's enrolment with the broker.
+// Enrolment is the executor key's enrolment with the broker. Pending answers what a log link sends
+// while the key has no enrolment, or ok false once it has one; Enrolled keeps the enrolment ID the
+// harness relayed from the daemon.
 type Enrolment interface {
-	// Pending answers what a log link sends while the key has no enrolment, or ok false once it
-	// has one.
 	Pending() (enrol Enrol, ok bool, err error)
-	// Enrolled keeps the enrolment ID the harness relayed from the daemon.
 	Enrolled(enrollmentID string) error
 }
 
@@ -35,11 +34,15 @@ type Enrolment interface {
 type Client struct {
 	// Address is the harness's executor listener, host:port.
 	Address string
-	// TLS verifies the harness: RootCAs and ServerName. Open requires TLS 1.3 whatever it says.
+	// TLS verifies the harness: RootCAs and ServerName. Open requires TLS 1.3 whatever it says,
+	// and refuses a config that skips the certificate check.
 	TLS        *tls.Config
 	Claim      string
 	Generation uint64
-	Prover     Prover
+	// Broker is the HTTPS URL of the broker the executor's key is enrolled with. The executor
+	// signs <Broker>/v1/harness-enrollments/<Claim>/<this connection's nonce> and nothing else.
+	Broker string
+	Prover Prover
 	// Enrolment is asked on log links that register; nil means the key is enrolled already.
 	Enrolment Enrolment
 	// Dial opens the TCP connection; nil dials with a net.Dialer.
@@ -52,6 +55,13 @@ type Client struct {
 func (c *Client) Open(ctx context.Context, link string, incarnation uuid.UUID) (*tls.Conn, error) {
 	if c.TLS == nil || c.TLS.ServerName == "" || c.TLS.RootCAs == nil {
 		return nil, errors.New("tunnel: the harness link needs its CA and its server name")
+	}
+	if c.TLS.InsecureSkipVerify {
+		// The hello carries the pod's token, and the links carry the registration's token.
+		return nil, errors.New("tunnel: the harness link must verify the harness's certificate; the TLS config skips it")
+	}
+	if err := checkBroker(c.Broker); err != nil {
+		return nil, err
 	}
 	if c.Prover == nil {
 		return nil, errors.New("tunnel: the harness link needs a prover")
@@ -68,6 +78,7 @@ func (c *Client) Open(ctx context.Context, link string, incarnation uuid.UUID) (
 	}
 	cfg := c.TLS.Clone()
 	cfg.MinVersion, cfg.MaxVersion = tls.VersionTLS13, tls.VersionTLS13
+	cfg.InsecureSkipVerify = false
 	cfg.NextProtos = nil
 	conn := tls.Client(raw, cfg)
 	deadline, _ := ctx.Deadline()
@@ -133,7 +144,11 @@ func (c *Client) handshake(ctx context.Context, conn *tls.Conn, link string, inc
 	if !ok {
 		return unexpected(next, TypeChallenge)
 	}
-	proof, err := c.Prover.Prove(conn.ConnectionState(), c.Claim, challenge.ProofURL)
+	state := conn.ConnectionState()
+	if err := c.checkChallenge(state, challenge.ProofURL); err != nil {
+		return err
+	}
+	proof, err := c.Prover.Prove(state, c.Claim, challenge.ProofURL)
 	if err != nil {
 		return fmt.Errorf("tunnel: refuse to sign the challenge: %w", err)
 	}
@@ -150,6 +165,32 @@ func (c *Client) handshake(ctx context.Context, conn *tls.Conn, link string, inc
 	}
 	if want := ExecutorID(c.Claim, c.Generation); accepted.ExecutorID != want {
 		return fmt.Errorf("tunnel: the harness accepted executor %q, not %q", accepted.ExecutorID, want)
+	}
+	return nil
+}
+
+// checkBroker refuses a broker URL the enrolment signer would refuse, before anything is dialled.
+func checkBroker(broker string) error {
+	u, err := url.Parse(broker)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return fmt.Errorf("tunnel: the broker URL %q is not a plain HTTPS URL", broker)
+	}
+	return nil
+}
+
+// checkChallenge keeps a harness from using the executor's key as a signer for any other URL: a
+// proof for another broker, claim or connection would be a credential the harness could spend.
+func (c *Client) checkChallenge(state tls.ConnectionState, proofURL string) error {
+	nonce, err := Nonce(state, c.Claim)
+	if err != nil {
+		return fmt.Errorf("tunnel: %w", err)
+	}
+	want, err := url.JoinPath(c.Broker, "v1", "harness-enrollments", c.Claim, nonce)
+	if err != nil {
+		return fmt.Errorf("tunnel: the enrolment URL of this connection: %w", err)
+	}
+	if proofURL != want {
+		return fmt.Errorf("tunnel: refuse to sign %q: this connection's enrolment URL is %q", proofURL, want)
 	}
 	return nil
 }

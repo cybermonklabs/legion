@@ -11,6 +11,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -81,9 +82,10 @@ type verifierEvent struct {
 
 type fakeVerifier struct {
 	podUID    string
-	proofHost string
+	proofURL  func(claim, nonce string) string
 	enrolErr  error
 	verifyErr error
+	admitErr  error
 
 	mu     sync.Mutex
 	events []verifierEvent
@@ -114,11 +116,10 @@ func (f *fakeVerifier) Enrol(_ context.Context, claim string, generation uint64,
 
 func (f *fakeVerifier) ProofURL(claim, nonce string) (string, error) {
 	f.record("challenge", nonce)
-	host := f.proofHost
-	if host == "" {
-		host = testBroker
+	if f.proofURL != nil {
+		return f.proofURL(claim, nonce), nil
 	}
-	return host + "/v1/harness-enrollments/" + claim + "/" + nonce, nil
+	return testBroker + "/v1/harness-enrollments/" + claim + "/" + nonce, nil
 }
 
 func (f *fakeVerifier) Verify(_ context.Context, claim string, generation uint64, nonce, proof string) (string, error) {
@@ -129,25 +130,37 @@ func (f *fakeVerifier) Verify(_ context.Context, claim string, generation uint64
 	return f.podUID, nil
 }
 
-// bindingProver signs only its own connection's enrolment URL at testBroker, as the broker
-// client's signer does with the executor's own exporter value.
-type bindingProver struct {
-	mu      sync.Mutex
-	refused []string
+func (f *fakeVerifier) Admit(_ context.Context, p Peer) error {
+	f.record("admit", fmt.Sprintf("%s %s %s %s", p.Link, p.ExecutorID, p.Incarnation, p.PodUID))
+	return f.admitErr
 }
 
-func (p *bindingProver) Prove(state tls.ConnectionState, claim, proofURL string) (string, error) {
-	nonce, err := Nonce(state, claim)
+// recordingProver signs whatever Open hands it, so a test sees what Open let through. Its nonce is
+// derived here from the connection, with the exporter's label and size written out rather than
+// taken from the package, so a package that derived another value would fail the proof check.
+type recordingProver struct {
+	mu     sync.Mutex
+	urls   []string
+	nonces []string
+}
+
+func (p *recordingProver) Prove(state tls.ConnectionState, claim, proofURL string) (string, error) {
+	ekm, err := state.ExportKeyingMaterial("EXPORTER-legion-harness-enrollment", []byte(claim), 32)
 	if err != nil {
 		return "", err
 	}
-	if want := testBroker + "/v1/harness-enrollments/" + claim + "/" + nonce; proofURL != want {
-		p.mu.Lock()
-		p.refused = append(p.refused, proofURL)
-		p.mu.Unlock()
-		return "", fmt.Errorf("the challenge %q is not this connection's enrolment URL", proofURL)
-	}
+	nonce := base64.RawURLEncoding.EncodeToString(ekm)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.urls = append(p.urls, proofURL)
+	p.nonces = append(p.nonces, nonce)
 	return "proof-for-" + nonce, nil
+}
+
+func (p *recordingProver) signed() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.urls...)
 }
 
 type fakeEnrolment struct {
@@ -195,7 +208,7 @@ func harness(t *testing.T, cfg *tls.Config, v Verifier) (string, <-chan accepted
 }
 
 func client(addr string, cfg *tls.Config, p Prover, e Enrolment) *Client {
-	return &Client{Address: addr, TLS: cfg, Claim: testClaim, Generation: testGeneration, Prover: p, Enrolment: e}
+	return &Client{Address: addr, TLS: cfg, Claim: testClaim, Generation: testGeneration, Broker: testBroker, Prover: p, Enrolment: e}
 }
 
 func receive(t *testing.T, results <-chan accepted) accepted {
@@ -214,7 +227,7 @@ func TestServeLinkReversesHTTP2Roles(t *testing.T) {
 	v := &fakeVerifier{podUID: "pod-1"}
 	addr, results := harness(t, serverTLS, v)
 	incarnation := uuid.New()
-	conn, err := client(addr, clientTLS, &bindingProver{}, nil).Open(context.Background(), LinkServe, incarnation)
+	conn, err := client(addr, clientTLS, &recordingProver{}, nil).Open(context.Background(), LinkServe, incarnation)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -259,7 +272,7 @@ func TestLogLinkEnrolsBeforeTheChallenge(t *testing.T) {
 	v := &fakeVerifier{podUID: "pod-1"}
 	addr, results := harness(t, serverTLS, v)
 	enrol := &fakeEnrolment{pending: true}
-	conn, err := client(addr, clientTLS, &bindingProver{}, enrol).Open(context.Background(), LinkLog, uuid.Nil)
+	conn, err := client(addr, clientTLS, &recordingProver{}, enrol).Open(context.Background(), LinkLog, uuid.Nil)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -284,7 +297,7 @@ func TestLogLinkEnrolsBeforeTheChallenge(t *testing.T) {
 		t.Fatalf("relayed %q", v.events[0].detail)
 	}
 	// Enrolled now: the next log link sends no enrolment.
-	conn, err = client(addr, clientTLS, &bindingProver{}, enrol).Open(context.Background(), LinkLog, uuid.Nil)
+	conn, err = client(addr, clientTLS, &recordingProver{}, enrol).Open(context.Background(), LinkLog, uuid.Nil)
 	if err != nil {
 		t.Fatalf("second Open: %v", err)
 	}
@@ -299,7 +312,8 @@ func TestBothSidesDeriveTheSameNonceAndItBindsTheConnection(t *testing.T) {
 	serverTLS, clientTLS := testTLS(t)
 	v := &fakeVerifier{podUID: "pod-1"}
 	addr, results := harness(t, serverTLS, v)
-	c := client(addr, clientTLS, &bindingProver{}, nil)
+	prover := &recordingProver{}
+	c := client(addr, clientTLS, prover, nil)
 	for range 2 {
 		conn, err := c.Open(context.Background(), LinkServe, uuid.New())
 		if err != nil {
@@ -314,7 +328,13 @@ func TestBothSidesDeriveTheSameNonceAndItBindsTheConnection(t *testing.T) {
 	if len(nonces) != 2 || nonces[0] == nonces[1] || len(nonces[0]) != 43 {
 		t.Fatalf("nonces = %q: want two different 43-character nonces", nonces)
 	}
+	prover.mu.Lock()
+	own := append([]string(nil), prover.nonces...)
+	prover.mu.Unlock()
 	for i, n := range nonces {
+		if own[i] != n {
+			t.Fatalf("the harness's nonce %d is %q, and the exporter of the executor's side of the connection is %q", i, n, own[i])
+		}
 		if want := fmt.Sprintf("claim-a/3 %s proof-for-%s", n, n); verified[i] != want {
 			t.Fatalf("verified %q, want %q", verified[i], want)
 		}
@@ -323,29 +343,88 @@ func TestBothSidesDeriveTheSameNonceAndItBindsTheConnection(t *testing.T) {
 
 func TestExecutorSignsNothingForAnotherURL(t *testing.T) {
 	serverTLS, clientTLS := testTLS(t)
-	for _, tc := range []struct{ name, host string }{
-		{"another broker", "https://other.test"},
-		{"another route", testBroker + "/v1/secrets/read?x="},
+	enrolments := testBroker + "/v1/harness-enrollments/"
+	zeros := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+	for _, tc := range []struct {
+		name string
+		url  func(claim, nonce string) string
+	}{
+		{"another broker", func(c, n string) string { return "https://other.test/v1/harness-enrollments/" + c + "/" + n }},
+		{"another route", func(_, n string) string { return testBroker + "/v1/secrets/read?x=" + n }},
+		{"another claim", func(_, n string) string { return enrolments + "claim-b/" + n }},
+		{"another nonce", func(c, _ string) string { return enrolments + c + "/" + zeros }},
+		{"a short nonce", func(c, n string) string { return enrolments + c + "/" + n[:20] }},
+		{"a query", func(c, n string) string { return enrolments + c + "/" + n + "?x=1" }},
+		{"plain HTTP", func(c, n string) string { return "http://broker.test/v1/harness-enrollments/" + c + "/" + n }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			v := &fakeVerifier{podUID: "pod-1", proofHost: tc.host}
+			v := &fakeVerifier{podUID: "pod-1", proofURL: tc.url}
 			addr, results := harness(t, serverTLS, v)
-			prover := &bindingProver{}
+			prover := &recordingProver{}
 			_, err := client(addr, clientTLS, prover, nil).Open(context.Background(), LinkServe, uuid.New())
-			if err == nil {
-				t.Fatal("Open signed a challenge for another URL")
+			if err == nil || !strings.Contains(err.Error(), "refuse to sign") {
+				t.Fatalf("Open = %v, want a refusal to sign", err)
 			}
-			r := receive(t, results)
-			if r.err == nil {
+			if r := receive(t, results); r.err == nil {
 				t.Fatal("Accept accepted a link that sent no proof")
 			}
-			if len(prover.refused) != 1 {
-				t.Fatalf("the prover saw %v", prover.refused)
+			if got := prover.signed(); len(got) != 0 {
+				t.Fatalf("the executor's key signed %v", got)
 			}
 			if got := v.seen("verify"); len(got) != 0 {
 				t.Fatalf("the harness verified %v", got)
 			}
 		})
+	}
+}
+
+func TestOpenRefusesBeforeDialling(t *testing.T) {
+	_, clientTLS := testTLS(t)
+	skips := clientTLS.Clone()
+	skips.InsecureSkipVerify = true
+	for _, tc := range []struct {
+		name   string
+		tls    *tls.Config
+		broker string
+	}{
+		{"a TLS config that skips the certificate check", skips, testBroker},
+		{"a broker over plain HTTP", clientTLS, "http://broker.test"},
+		{"a broker URL with a query", clientTLS, testBroker + "?x=1"},
+		{"no broker", clientTLS, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dialled := false
+			c := client("127.0.0.1:1", tc.tls, &recordingProver{}, &fakeEnrolment{pending: true})
+			c.Broker = tc.broker
+			c.Dial = func(context.Context, string, string) (net.Conn, error) {
+				dialled = true
+				return nil, errors.New("dialled")
+			}
+			if _, err := c.Open(context.Background(), LinkLog, uuid.Nil); err == nil {
+				t.Fatal("Open went ahead")
+			}
+			if dialled {
+				t.Fatal("Open dialled the harness, where the pod token would follow")
+			}
+		})
+	}
+}
+
+func TestAStaleServeLinkIsRefusedBeforeItIsAccepted(t *testing.T) {
+	serverTLS, clientTLS := testTLS(t)
+	v := &fakeVerifier{podUID: "pod-1", admitErr: &Refusal{Code: CodeIncarnation, Reason: "replaced"}}
+	addr, results := harness(t, serverTLS, v)
+	incarnation := uuid.New()
+	_, err := client(addr, clientTLS, &recordingProver{}, nil).Open(context.Background(), LinkServe, incarnation)
+	var refusal *Refusal
+	if !errors.As(err, &refusal) || refusal.Code != CodeIncarnation {
+		t.Fatalf("Open = %v, want an incarnation refusal in the handshake", err)
+	}
+	if r := receive(t, results); !errors.As(r.err, &refusal) || refusal.Code != CodeIncarnation {
+		t.Fatalf("Accept = %v, want an incarnation refusal", r.err)
+	}
+	if got := v.seen("admit"); len(got) != 1 || got[0] != fmt.Sprintf("serve claim-a/3 %s pod-1", incarnation) {
+		t.Fatalf("admitted %v", got)
 	}
 }
 
@@ -363,7 +442,7 @@ func TestRefusalsReachTheExecutorWithTheirCode(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			v := &fakeVerifier{podUID: "pod-1", verifyErr: tc.err}
 			addr, results := harness(t, serverTLS, v)
-			_, err := client(addr, clientTLS, &bindingProver{}, nil).Open(context.Background(), LinkServe, uuid.New())
+			_, err := client(addr, clientTLS, &recordingProver{}, nil).Open(context.Background(), LinkServe, uuid.New())
 			var refusal *Refusal
 			if !errors.As(err, &refusal) || refusal.Code != tc.code {
 				t.Fatalf("Open = %v, want a %s refusal", err, tc.code)
@@ -403,19 +482,34 @@ func TestOnlyTLS13(t *testing.T) {
 			t.Fatalf("the harness challenged a TLS 1.2 link: %v", got)
 		}
 	})
-	t.Run("the executor refuses a harness without TLS 1.3", func(t *testing.T) {
+	t.Run("the executor offers TLS 1.3 alone", func(t *testing.T) {
+		offered := make(chan []uint16, 1)
 		old := serverTLS.Clone()
 		old.MinVersion, old.MaxVersion = tls.VersionTLS12, tls.VersionTLS12
+		old.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			offered <- hello.SupportedVersions
+			return nil, nil
+		}
 		addr, _ := harness(t, old, &fakeVerifier{podUID: "pod-1"})
-		if _, err := client(addr, clientTLS, &bindingProver{}, nil).Open(context.Background(), LinkServe, uuid.New()); err == nil {
+		cfg := clientTLS.Clone()
+		cfg.MinVersion = tls.VersionTLS12
+		if _, err := client(addr, cfg, &recordingProver{}, nil).Open(context.Background(), LinkServe, uuid.New()); err == nil {
 			t.Fatal("Open completed with a TLS 1.2 harness")
+		}
+		select {
+		case versions := <-offered:
+			if len(versions) != 1 || versions[0] != tls.VersionTLS13 {
+				t.Fatalf("the executor offered %x, want TLS 1.3 alone", versions)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatal("the harness saw no ClientHello")
 		}
 	})
 	t.Run("the executor refuses another server name", func(t *testing.T) {
 		addr, _ := harness(t, serverTLS, &fakeVerifier{podUID: "pod-1"})
 		cfg := clientTLS.Clone()
 		cfg.ServerName = "other.test"
-		if _, err := client(addr, cfg, &bindingProver{}, nil).Open(context.Background(), LinkServe, uuid.New()); err == nil {
+		if _, err := client(addr, cfg, &recordingProver{}, nil).Open(context.Background(), LinkServe, uuid.New()); err == nil {
 			t.Fatal("Open trusted a certificate for another name")
 		}
 	})
@@ -465,8 +559,12 @@ func TestReadLineLeavesTheRestUnread(t *testing.T) {
 	if string(rest) != "PRI * HTTP/2.0" {
 		t.Fatalf("left %q unread, want the HTTP/2 preface", rest)
 	}
-	if _, err := readLine(strings.NewReader(strings.Repeat("a", MaxLine+1))); err == nil {
-		t.Fatal("readLine took a line longer than MaxLine")
+	if line, err := readLine(strings.NewReader(strings.Repeat("a", MaxLine-1) + "\n")); err != nil || len(line) != MaxLine-1 {
+		t.Fatalf("a line of MaxLine bytes with its newline: %d bytes, %v", len(line), err)
+	}
+	_, err = readLine(strings.NewReader(strings.Repeat("a", MaxLine) + "\n"))
+	if err == nil || errors.Is(err, io.EOF) || !strings.Contains(err.Error(), "longer than") {
+		t.Fatalf("readLine of a line one byte over MaxLine = %v, want the length refusal", err)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 
@@ -34,6 +35,23 @@ type fakeLog struct {
 	reporters []sessionlog.ExecutorCredential
 	appended  []uuid.UUID
 	renewed   []string
+	written   int
+	// owner is the executor ownSession's workspace names; ownID when empty.
+	owner string
+	// fail is what FullChunks answers, when set.
+	fail error
+}
+
+func (f *fakeLog) moveWorkspace(to string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.owner = to
+}
+
+func (f *fakeLog) failWith(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.fail = err
 }
 
 func (f *fakeLog) report(c sessionlog.ExecutorCredential) {
@@ -45,7 +63,13 @@ func (f *fakeLog) report(c sessionlog.ExecutorCredential) {
 func (f *fakeLog) Head(_ context.Context, sid uuid.UUID) (sessionlog.Head, error) {
 	switch sid {
 	case ownSession:
-		return sessionlog.Head{ID: sid, Spec: sessionlog.SessionSpec{Workspace: &event.WorkspaceRef{ExecutorID: ownID, Dir: "/w"}}, OpenTurn: 7}, nil
+		f.mu.Lock()
+		owner := f.owner
+		f.mu.Unlock()
+		if owner == "" {
+			owner = ownID
+		}
+		return sessionlog.Head{ID: sid, Spec: sessionlog.SessionSpec{Workspace: &event.WorkspaceRef{ExecutorID: owner, Dir: "/w"}}, OpenTurn: 7}, nil
 	case otherSession:
 		return sessionlog.Head{ID: sid, Spec: sessionlog.SessionSpec{Workspace: &event.WorkspaceRef{ExecutorID: "claim-b/1", Dir: "/w"}}}, nil
 	}
@@ -53,6 +77,9 @@ func (f *fakeLog) Head(_ context.Context, sid uuid.UUID) (sessionlog.Head, error
 }
 
 func (f *fakeLog) Write(_ context.Context, sid uuid.UUID, _ int64, evs ...event.Event) ([]int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.written += len(evs)
 	return []int64{int64(len(evs))}, nil
 }
 
@@ -67,7 +94,14 @@ func (f *fakeLog) AppendResult(_ context.Context, sid uuid.UUID, evs ...event.Ev
 	return seqs, nil
 }
 
-func (f *fakeLog) FullChunks(context.Context, uuid.UUID, string, int) (int, error) { return 2, nil }
+func (f *fakeLog) FullChunks(context.Context, uuid.UUID, string, int) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail != nil {
+		return 0, f.fail
+	}
+	return 2, nil
+}
 
 func (f *fakeLog) CanStopToolSession(context.Context, uuid.UUID, int64) (bool, error) {
 	return true, nil
@@ -127,23 +161,40 @@ func (f *fakeLog) FinishExecutorStop(_ context.Context, reporter sessionlog.Exec
 }
 
 type fakeRegistrar struct {
+	mu         sync.Mutex
 	credential sessionlog.ExecutorCredential
 	registered []sessionlog.Registration
 	resumed    []uuid.UUID
 }
 
-func (r *fakeRegistrar) Register(_ context.Context, reg sessionlog.Registration) (sessionlog.ExecutorCredential, error) {
+func (r *fakeRegistrar) Register(_ context.Context, _ Peer, reg sessionlog.Registration) (sessionlog.ExecutorCredential, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.registered = append(r.registered, reg)
 	return r.credential, nil
 }
 
-func (r *fakeRegistrar) Resume(_ context.Context, incarnation uuid.UUID) (sessionlog.ExecutorCredential, error) {
+func (r *fakeRegistrar) Resume(_ context.Context, _ Peer, incarnation uuid.UUID) (sessionlog.ExecutorCredential, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.resumed = append(r.resumed, incarnation)
 	if incarnation != r.credential.Incarnation {
 		return sessionlog.ExecutorCredential{}, &Refusal{Code: CodeIncarnation, Reason: "replaced"}
 	}
 	return r.credential, nil
 }
+
+// replace stands for a newer registration of the executor, or the expiry of this one.
+func (r *fakeRegistrar) replace() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.credential.Incarnation = uuid.New()
+}
+
+var (
+	evidence = event.Event{Kind: event.KindProcessesEnded, Author: event.AuthorExecutor}
+	result   = event.Event{Kind: event.KindToolResult, Author: event.AuthorExecutor}
+)
 
 // toServer sends every request to the test server, whatever host it names.
 type toServer struct{ base *url.URL }
@@ -156,7 +207,12 @@ func (t toServer) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func logLink(t *testing.T, log Log, reg Registrar, peer Peer) *LogClient {
 	t.Helper()
-	srv := httptest.NewServer(LogHandler(log, reg, peer))
+	return logLinkWith(t, log, reg, peer, nil)
+}
+
+func logLinkWith(t *testing.T, log Log, reg Registrar, peer Peer, logf func(string, ...any)) *LogClient {
+	t.Helper()
+	srv := httptest.NewServer(LogHandler(log, reg, peer, logf))
 	t.Cleanup(srv.Close)
 	base, err := url.Parse(srv.URL)
 	if err != nil {
@@ -175,15 +231,18 @@ func TestLogLinkReportsWithTheRegistrationsCredential(t *testing.T) {
 	if _, err := c.Head(ctx, ownSession); !errors.Is(err, ErrUnregistered) {
 		t.Fatalf("Head before the registration = %v, want ErrUnregistered", err)
 	}
-	got, err := c.Register(ctx, sessionlog.Registration{Executor: sessionlog.Executor{ID: ownID}, HostRef: "pod:forged", Evidence: "cgroup"})
+	got, err := c.Register(ctx, sessionlog.Registration{
+		Executor: sessionlog.Executor{ID: ownID}, HostRef: "pod:forged", Evidence: "cgroup",
+		Pod: &sessionlog.PodPlacement{Namespace: "ns", Name: "another-pod", Container: "legion"},
+	})
 	if err != nil {
 		t.Fatalf("Register: %v", err)
 	}
 	if got != credential {
 		t.Fatalf("Register = %+v, want %+v", got, credential)
 	}
-	if len(reg.registered) != 1 || reg.registered[0].Evidence != "cgroup" {
-		t.Fatalf("the registrar got %+v", reg.registered)
+	if len(reg.registered) != 1 || reg.registered[0].Evidence != "cgroup" || reg.registered[0].HostRef != "pod:pod-1" || reg.registered[0].Pod != nil {
+		t.Fatalf("the registrar got %+v, want the pod's own reference and no placement from the request", reg.registered)
 	}
 	forged := sessionlog.ExecutorCredential{ExecutorID: "claim-b/1", Incarnation: uuid.New(), Token: "forged"}
 	if _, err := c.ReserveToolAttempt(ctx, ownSession, forged, 4, sessionlog.LaunchRequest{AttemptID: uuid.New()}); err != nil {
@@ -193,7 +252,7 @@ func TestLogLinkReportsWithTheRegistrationsCredential(t *testing.T) {
 	if err != nil || !granted {
 		t.Fatalf("ConsumeLaunchTicket = %v, %v", granted, err)
 	}
-	if _, err := c.AppendEvidence(ctx, ownSession, forged, event.Event{}); err != nil {
+	if _, err := c.AppendEvidence(ctx, ownSession, forged, evidence); err != nil {
 		t.Fatalf("AppendEvidence: %v", err)
 	}
 	if err := c.FinishExecutorStop(ctx, forged, sessionlog.ExecutorStop{Session: ownSession, Call: "call-1", Epoch: 2}); err != nil {
@@ -235,16 +294,16 @@ func TestLogLinkRefusesAnotherExecutorsSession(t *testing.T) {
 	if _, err := c.Register(ctx, sessionlog.Registration{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.AppendResult(ctx, otherSession, event.Event{}); !errors.Is(err, ErrOtherSession) {
+	if _, err := c.AppendResult(ctx, otherSession, result); !errors.Is(err, ErrOtherSession) {
 		t.Fatalf("AppendResult of another executor's session = %v, want ErrOtherSession", err)
 	}
-	if _, err := c.AppendEvidence(ctx, otherSession, sessionlog.ExecutorCredential{}, event.Event{}); !errors.Is(err, ErrOtherSession) {
+	if _, err := c.AppendEvidence(ctx, otherSession, sessionlog.ExecutorCredential{}, evidence); !errors.Is(err, ErrOtherSession) {
 		t.Fatalf("AppendEvidence of another executor's session = %v, want ErrOtherSession", err)
 	}
-	if _, err := c.AppendResult(ctx, uuid.New(), event.Event{}); !errors.Is(err, sessionlog.ErrNoSession) {
+	if _, err := c.AppendResult(ctx, uuid.New(), result); !errors.Is(err, sessionlog.ErrNoSession) {
 		t.Fatalf("AppendResult of an unknown session = %v, want ErrNoSession", err)
 	}
-	seqs, err := c.AppendResult(ctx, ownSession, event.Event{}, event.Event{})
+	seqs, err := c.AppendResult(ctx, ownSession, result, result)
 	if err != nil || len(seqs) != 2 || seqs[1] != 11 {
 		t.Fatalf("AppendResult of its own session = %v, %v", seqs, err)
 	}
@@ -271,6 +330,57 @@ func TestLogLinkKeepsTheLogsErrors(t *testing.T) {
 			t.Fatalf("%s crossed the link as %v", known.code, back)
 		}
 	}
+	// The executor tells these apart by errors.Is. The list is written out, not read from
+	// logErrors, so an error missing from the table, or one a wider error shadows, fails here.
+	for _, want := range []error{
+		sessionlog.ErrStopping, sessionlog.ErrCancelled, sessionlog.ErrStaleGeneration, sessionlog.ErrNoSession,
+		sessionlog.ErrStarted, sessionlog.ErrAttemptConflict, sessionlog.ErrLaunchConflict, sessionlog.ErrFenced,
+		sessionlog.ErrHeld, sessionlog.ErrNotPlanned, sessionlog.ErrResultExists, sessionlog.ErrForbidden,
+		sessionlog.ErrCgroupRetired, sessionlog.ErrWriter, sessionlog.ErrNoExecutor, sessionlog.ErrNoTicket,
+		sessionlog.ErrNoDrain, sessionlog.ErrNotDrained, sessionlog.ErrStaleReport, sessionlog.ErrDirectoryRetiring,
+		sessionlog.ErrIncarnationTaken, sessionlog.ErrBadRegistration, sessionlog.ErrCommitOutcomeUnknown,
+	} {
+		log.failWith(fmt.Errorf("wrapped: %w", want))
+		_, err := c.FullChunks(ctx, ownSession, "call-1", 4096)
+		if !errors.Is(err, want) {
+			t.Fatalf("%v crossed the link as %v", want, err)
+		}
+	}
+	log.failWith(fmt.Errorf("wrapped: %w", sessionlog.ErrCancelled))
+	if _, err := c.FullChunks(ctx, ownSession, "call-1", 4096); errors.Is(err, sessionlog.ErrStopping) {
+		t.Fatalf("a plain cancellation crossed the link as a pending stop: %v", err)
+	}
+}
+
+func TestLogLinkTellsThePodNothingOfTheHarnessesInternals(t *testing.T) {
+	log := &fakeLog{}
+	reg := &fakeRegistrar{credential: sessionlog.ExecutorCredential{ExecutorID: ownID, Incarnation: uuid.New(), Token: "token-1"}}
+	var said []string
+	var mu sync.Mutex
+	c := logLinkWith(t, log, reg, Peer{Link: LinkLog, ExecutorID: ownID}, func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		said = append(said, fmt.Sprintf(format, args...))
+	})
+	ctx := context.Background()
+	if _, err := c.Register(ctx, sessionlog.Registration{}); err != nil {
+		t.Fatal(err)
+	}
+	const internal = "dial tcp db.internal.example:5432: password authentication failed for user harness"
+	log.failWith(errors.New(internal))
+	_, err := c.FullChunks(ctx, ownSession, "call-1", 4096)
+	var logErr *LogError
+	if !errors.As(err, &logErr) || logErr.Code != codeInternal || logErr.Status != http.StatusInternalServerError {
+		t.Fatalf("FullChunks = %v, want an internal failure", err)
+	}
+	if strings.Contains(err.Error(), "db.internal") || strings.Contains(err.Error(), "password") {
+		t.Fatalf("the pod was told %q", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(said) != 1 || !strings.Contains(said[0], internal) {
+		t.Fatalf("the harness's own log got %q, want the cause", said)
+	}
 }
 
 func TestLogLinkResumesItsIncarnation(t *testing.T) {
@@ -280,7 +390,7 @@ func TestLogLinkResumesItsIncarnation(t *testing.T) {
 	ctx := context.Background()
 
 	c := logLink(t, log, reg, Peer{Link: LinkLog, ExecutorID: ownID, Incarnation: credential.Incarnation})
-	if _, err := c.AppendEvidence(ctx, ownSession, sessionlog.ExecutorCredential{}, event.Event{}); err != nil {
+	if _, err := c.AppendEvidence(ctx, ownSession, sessionlog.ExecutorCredential{}, evidence); err != nil {
 		t.Fatalf("AppendEvidence on a resumed link: %v", err)
 	}
 	if len(reg.resumed) != 1 || log.reporters[0] != credential {
@@ -310,7 +420,7 @@ func TestLogLinkOverTheHandshake(t *testing.T) {
 		if r.err != nil {
 			return
 		}
-		(&http2.Server{}).ServeConn(r.peer.Conn, &http2.ServeConnOpts{Handler: LogHandler(log, reg, r.peer)})
+		(&http2.Server{}).ServeConn(r.peer.Conn, &http2.ServeConnOpts{Handler: LogHandler(log, reg, r.peer, nil)})
 	}()
 	conn, err := client(addr, clientTLS, &bindingProver{}, nil).Open(context.Background(), LinkLog, uuid.Nil)
 	if err != nil {
@@ -329,5 +439,119 @@ func TestLogLinkOverTheHandshake(t *testing.T) {
 	n, err := c.FullChunks(context.Background(), ownSession, "call-1", 4096)
 	if err != nil || n != 2 {
 		t.Fatalf("FullChunks over the link = %d, %v", n, err)
+	}
+}
+
+func TestLogLinkWritesOnlyTheExecutorsOwnToolStarted(t *testing.T) {
+	log := &fakeLog{}
+	credential := sessionlog.ExecutorCredential{ExecutorID: ownID, Incarnation: uuid.New(), Token: "token-1"}
+	reg := &fakeRegistrar{credential: credential}
+	c := logLink(t, log, reg, Peer{Link: LinkLog, ExecutorID: ownID})
+	ctx := context.Background()
+	if _, err := c.Register(ctx, sessionlog.Registration{}); err != nil {
+		t.Fatal(err)
+	}
+	started := func(author event.Author, id, incarnation string) event.Event {
+		t.Helper()
+		ev, err := event.New(event.KindToolStarted, author, event.ToolStarted{CallID: "call-1", ExecutorID: id, ExecutorIncarnation: incarnation, Generation: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ev
+	}
+	reply, err := event.New(event.KindModelReply, event.AuthorDriver, map[string]string{"text": "forged"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := started(event.AuthorExecutor, ownID, credential.Incarnation.String())
+	for _, tc := range []struct {
+		name string
+		evs  []event.Event
+	}{
+		{"a driver's model reply", []event.Event{reply}},
+		{"a driver's tool_started", []event.Event{started(event.AuthorDriver, ownID, credential.Incarnation.String())}},
+		{"another executor's tool_started", []event.Event{started(event.AuthorExecutor, "claim-b/1", credential.Incarnation.String())}},
+		{"another incarnation's tool_started", []event.Event{started(event.AuthorExecutor, ownID, uuid.New().String())}},
+		{"its own tool_started with a driver event", []event.Event{own, reply}},
+		{"no event", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := c.Write(ctx, ownSession, 4, tc.evs...)
+			var logErr *LogError
+			if !errors.As(err, &logErr) || logErr.Code != codeNotExecutorEvent || logErr.Status != http.StatusForbidden {
+				t.Fatalf("Write = %v, want a refusal of the events", err)
+			}
+		})
+	}
+	if _, err := c.AppendResult(ctx, ownSession, result, reply); err == nil {
+		t.Fatal("AppendResult carried a driver's model reply")
+	}
+	if _, err := c.AppendEvidence(ctx, ownSession, sessionlog.ExecutorCredential{}, reply); err == nil {
+		t.Fatal("AppendEvidence carried a driver's model reply")
+	}
+	if log.written != 0 {
+		t.Fatalf("the log got %d refused events", log.written)
+	}
+	if _, err := c.Write(ctx, ownSession, 4, own); err != nil {
+		t.Fatalf("Write of its own tool_started: %v", err)
+	}
+	if log.written != 1 {
+		t.Fatalf("the log got %d events, want its own tool_started", log.written)
+	}
+}
+
+func TestLogLinkStopsWritingWhenTheWorkspaceMoves(t *testing.T) {
+	log := &fakeLog{}
+	credential := sessionlog.ExecutorCredential{ExecutorID: ownID, Incarnation: uuid.New(), Token: "token-1"}
+	reg := &fakeRegistrar{credential: credential}
+	c := logLink(t, log, reg, Peer{Link: LinkLog, ExecutorID: ownID})
+	ctx := context.Background()
+	if _, err := c.Register(ctx, sessionlog.Registration{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.AppendResult(ctx, ownSession, result); err != nil {
+		t.Fatalf("AppendResult while the workspace is its own: %v", err)
+	}
+	log.moveWorkspace("claim-a/4")
+	if _, err := c.AppendResult(ctx, ownSession, result); !errors.Is(err, ErrOtherSession) {
+		t.Fatalf("AppendResult after the workspace moved = %v, want ErrOtherSession", err)
+	}
+	if _, err := c.Head(ctx, ownSession); !errors.Is(err, ErrOtherSession) {
+		t.Fatalf("Head after the workspace moved = %v, want ErrOtherSession", err)
+	}
+	// The call it started is still its own to acknowledge a stop for.
+	if err := c.FinishExecutorStop(ctx, sessionlog.ExecutorCredential{}, sessionlog.ExecutorStop{Session: ownSession, Call: "call-1", Epoch: 2}); err != nil {
+		t.Fatalf("FinishExecutorStop after the workspace moved: %v", err)
+	}
+	if n := len(log.reporters); n != 1 || log.reporters[0] != credential {
+		t.Fatalf("reporters = %+v, want the registration's", log.reporters)
+	}
+}
+
+func TestLogLinkStopsWhenItsRegistrationIsReplaced(t *testing.T) {
+	log := &fakeLog{}
+	reg := &fakeRegistrar{credential: sessionlog.ExecutorCredential{ExecutorID: ownID, Incarnation: uuid.New(), Token: "token-1"}}
+	c := logLink(t, log, reg, Peer{Link: LinkLog, ExecutorID: ownID})
+	ctx := context.Background()
+	if _, err := c.Register(ctx, sessionlog.Registration{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Head(ctx, ownSession); err != nil {
+		t.Fatalf("Head while registered: %v", err)
+	}
+	reg.replace()
+	for name, call := range map[string]func() error{
+		"Head":          func() error { _, err := c.Head(ctx, ownSession); return err },
+		"AppendResult":  func() error { _, err := c.AppendResult(ctx, ownSession, result); return err },
+		"FullChunks":    func() error { _, err := c.FullChunks(ctx, ownSession, "call-1", 4096); return err },
+		"RenewExecutor": func() error { return c.RenewExecutor(ctx, ownID, uuid.Nil) },
+	} {
+		var refusal *Refusal
+		if err := call(); !errors.As(err, &refusal) || refusal.Code != CodeIncarnation {
+			t.Fatalf("%s after the registration was replaced = %v, want an incarnation refusal", name, err)
+		}
+	}
+	if len(log.appended) != 0 || len(log.renewed) != 0 {
+		t.Fatalf("a replaced registration appended %v and renewed %v", log.appended, log.renewed)
 	}
 }
