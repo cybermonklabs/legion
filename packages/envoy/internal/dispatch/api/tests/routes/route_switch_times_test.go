@@ -281,7 +281,7 @@ func TestAFailureToReadTheCallerIsLoggedOnceAtASwitch(t *testing.T) {
 func TestTheServerStartsWithATryThatOnlyACaseServes(t *testing.T) {
 	t.Parallel()
 	registries := testserver.RegistriesInPlaceOf([]string{"POST /issues/{key}/results/dry-run"}, func(s *core.Server) core.RouteRow {
-		return resultsRowOf(func(pattern string) core.RouteRowForTest {
+		return resultsRowOf(s, func(pattern string) core.RouteRowForTest {
 			return testserver.RegisteredRow(s, http.MethodPost, pattern)
 		})
 	})

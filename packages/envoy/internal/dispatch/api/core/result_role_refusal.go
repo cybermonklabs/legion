@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -31,13 +32,11 @@ func NamedRoleRefusal(body []byte) error {
 	return nil
 }
 
-// RefuseResultRole answers a result write whose body names a role with NamedRoleRefusal, logs
-// NamedRoleRefusalLog with the issue or project (target is "issue" or "project", and the key is the
-// path's), the session or actor and the route, keeps no keyed answer for the refusal, and says
-// whether it answered. supplied is the body's actor, which names the session of a bearer caller.
+// RefuseResultRole answers a result write whose body names a role with ResultRoleRefusal and says whether
+// it answered. target is "issue" or "project", and the key is the path's. supplied is the body's actor,
+// which names the session of a bearer caller.
 func (s *Server) RefuseResultRole(w http.ResponseWriter, r *http.Request, body []byte, supplied *model.Actor, target string) bool {
-	err := NamedRoleRefusal(body)
-	if err == nil {
+	if NamedRoleRefusal(body) == nil {
 		return false
 	}
 	caller, human, _ := AdmittedCallerOf(r)
@@ -47,6 +46,18 @@ func (s *Server) RefuseResultRole(w http.ResponseWriter, r *http.Request, body [
 			actor = recorded
 		}
 	}
+	s.WriteHandlerError(w, r, s.ResultRoleRefusal(r.Context(), body, actor, target, r.PathValue("key")))
+	return true
+}
+
+// ResultRoleRefusal is NamedRoleRefusal for a result of the issue or project (target) key. For a refusal it
+// logs NamedRoleRefusalLog with the target, the session or actor and the route, and keeps no keyed answer.
+func (s *Server) ResultRoleRefusal(ctx context.Context, body []byte, actor model.Actor, target, key string) error {
+	err := NamedRoleRefusal(body)
+	if err == nil {
+		return nil
+	}
+	caller, _, _ := AdmittedCallerIn(ctx)
 	who, id := "actor", actor.ID
 	switch {
 	case actor.Kind == "session" && actor.ID != "":
@@ -56,8 +67,7 @@ func (s *Server) RefuseResultRole(w http.ResponseWriter, r *http.Request, body [
 	case actor.Service != nil && id == "":
 		id = *actor.Service
 	}
-	s.Log().InfoContext(r.Context(), NamedRoleRefusalLog, target, r.PathValue("key"), who, id, "route", r.Pattern)
-	DropKeyedAnswer(r.Context())
-	s.WriteHandlerError(w, r, err)
-	return true
+	s.Log().InfoContext(ctx, NamedRoleRefusalLog, target, key, who, id, "route", RouteName(ctx))
+	DropKeyedAnswer(ctx)
+	return err
 }

@@ -3,6 +3,7 @@ package checks
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchops/speccheckresults"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -23,6 +24,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Successor:    core.SuccessorIs(http.MethodPost, "/projects/{key}/spec-check-results"),
 	ResultsScope: true,
 	Shape: core.RouteShape{
-		Status: http.StatusCreated, Response: model.SpecCheckResult{}, Request: specCheckResultInput{},
+		Status: http.StatusCreated, Response: model.SpecCheckResult{}, Request: speccheckresults.SpecCheckResultInput{},
 	},
 })

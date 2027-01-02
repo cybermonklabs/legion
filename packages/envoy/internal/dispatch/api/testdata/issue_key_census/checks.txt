@@ -122,8 +122,8 @@ checks.RetractResultStateInput actor.proven none
 checks.RetractResultStateInput actor.service none
 checks.RetractResultStateInput reason none
 checks.RetractResultStateInput state none
-checks.specCheckResultInput check none
-checks.specCheckResultInput commit none
-checks.specCheckResultInput observed none
-checks.specCheckResultInput verdict none
+speccheckresults.SpecCheckResultInput check none
+speccheckresults.SpecCheckResultInput commit none
+speccheckresults.SpecCheckResultInput observed none
+speccheckresults.SpecCheckResultInput verdict none
 path results/{id} none
