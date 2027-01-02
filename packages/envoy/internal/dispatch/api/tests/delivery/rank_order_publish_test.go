@@ -440,6 +440,30 @@ func TestALateOrderIsNotPublishedOnceAnEarlierServerTookItsRows(t *testing.T) {
 	}
 }
 
+func TestAnOrderReadBeforeARereadIsNotPublishedAfterIt(t *testing.T) {
+	t.Parallel()
+	rig := newOrderRig(t)
+	keys := rig.todo(t, "CORE", "m", "n")
+	rig.save(t, keys[0], "in_progress")
+	late := rig.readPending(t, "CORE")
+	apitest.SeedExec(t, rig.database, "owe CORE a reread", `insert into delivery_rank_order_wakes (writer, project_key) values (0, 'CORE')`)
+	if err := api.ServerPublishOwedRereadForTest(rig.publisher, t.Context(), "CORE"); err != nil {
+		t.Fatalf("publish the reread: %v", err)
+	}
+	rig.publish(t, late)
+	if orders := rig.published(t, "CORE"); len(orders) != 0 {
+		t.Errorf("the publisher stored %+v after the reread, which is older than the reread's revision", orders)
+	}
+	if waiting := rig.waiting(t, "CORE"); waiting != 0 {
+		t.Errorf("%d rows wait after the late order, want none", waiting)
+	}
+	rig.save(t, keys[1], "done")
+	rig.publishAll(t)
+	if orders := rig.published(t, "CORE"); len(orders) != 1 || !slices.Equal(orders[0].Keys, keys[:1]) {
+		t.Errorf("after the next save the publisher stored %+v, want one order of %v", orders, keys[:1])
+	}
+}
+
 func (rig orderRig) publishOfAnEarlierServer(t *testing.T, project string) {
 	t.Helper()
 	if err := pgx.BeginFunc(t.Context(), rig.database.Pool, func(tx pgx.Tx) error {

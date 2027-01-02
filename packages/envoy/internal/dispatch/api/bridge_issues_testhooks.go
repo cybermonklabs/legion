@@ -86,6 +86,10 @@ func ServerPublishRankOrderForTest(v *server, ctx context.Context, pending apiis
 	return apiissues.ServerPublishRankOrderForTest(&apiissues.Server{Server: v.Server}, ctx, pending)
 }
 
+func ServerPublishOwedRereadForTest(v *server, ctx context.Context, project string) error {
+	return apiissues.ServerPublishOwedRereadForTest(&apiissues.Server{Server: v.Server}, ctx, project)
+}
+
 // ServerPublishRankOrdersForTest publishes until no project's order waits.
 func ServerPublishRankOrdersForTest(v *server, ctx context.Context) error {
 	return apiissues.ServerPublishRankOrdersForTest(&apiissues.Server{Server: v.Server}, ctx)

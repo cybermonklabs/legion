@@ -152,6 +152,8 @@ var ServerReadPendingRankOrderForTest = (*Server).readPendingRankOrder
 
 var ServerPublishRankOrderForTest = (*Server).publishRankOrder
 
+var ServerPublishOwedRereadForTest = (*Server).publishOwedReread
+
 func ServerPublishRankOrdersForTest(s *Server, ctx apicontext.Context) error {
 	for {
 		waiting, err := s.projectsAwaitingRankOrder(store.WithSystemWork(ctx))
@@ -159,7 +161,7 @@ func ServerPublishRankOrdersForTest(s *Server, ctx apicontext.Context) error {
 			return err
 		}
 		for _, project := range waiting {
-			if err := s.computeRankOrder(ctx, project); err != nil {
+			if err := s.serveRankOrder(ctx, project); err != nil {
 				return err
 			}
 		}

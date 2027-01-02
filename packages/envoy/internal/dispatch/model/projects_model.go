@@ -61,8 +61,9 @@ type ProjectRankOrder struct {
 }
 
 // ProjectUpdatedEventPayload is `project.updated`: the project as the write left it. The write of a
-// project's rank order alone names that field in Changed and carries the order; every other write
-// leaves both out.
+// project's rank order alone names that field in Changed and carries the order. One that names the
+// field and carries no order asks the project's Legion daemon to read its issues and its order again.
+// Every other write leaves both out.
 type ProjectUpdatedEventPayload struct {
 	Project
 	Changed   []string          `json:"changed,omitempty"`
