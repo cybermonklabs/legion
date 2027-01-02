@@ -14,7 +14,7 @@ import (
 func MountTableForTest(registries core.RouteRegistriesForTest) func(api.RouteMux, context.Context, core.Deps) *api.ServerForTest {
 	return func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest {
 		var served *api.ServerForTest
-		Build(ModulesForTest(registries), deps).mount(mux, lifetime, func(mux api.RouteMux, lifetime context.Context, deps core.Deps) api.Background {
+		Build(ModulesForTest(registries), deps).mount(comparing{mux}, lifetime, func(mux api.RouteMux, lifetime context.Context, deps core.Deps) api.Background {
 			served = api.RegisterWithForTest(mux, lifetime, deps, registries)
 			return api.ServerBackgroundForTest(served)
 		})
