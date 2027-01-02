@@ -22,6 +22,47 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
+func TestAnImportedAttemptCycleKeepsItsLivePredecessorOnce(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	worker := rig.Worker(t, "session-cyclic-predecessor")
+	importID, planID, team := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	a, b := uuid.NewString(), uuid.NewString()
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
+		"import_id": importID, "team_run": team,
+		"plan": map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": []map[string]any{
+			{"id": "work", "role": "implementer", "type": "implementation", "merges": false},
+		}},
+		"attempts": []map[string]any{
+			{"id": a, "task": "work", "team_run": team, "previous_attempt": b, "launches": []map[string]any{
+				{"number": 1, "session": worker.Token, "binding_id": uuid.NewString(),
+					"placement": map[string]any{"workspace": "issue", "place_key": "default/work"}},
+			}},
+			{"id": b, "task": "work", "team_run": team, "current": true, "previous_attempt": a},
+		},
+	}), importID, planID, 1)
+
+	workflow, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.Database.Pool, rig.Issue.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slot := apitest.TaskSlotIn(t, *workflow, "work")
+	held, earlier := workflow.Attempt(b), workflow.Attempt(a)
+	if slot.Attempt != b || held == nil || earlier == nil || held.Previous != a || earlier.Previous != b {
+		t.Fatalf("the import did not retain the selected attempt and both predecessor links: slot %+v, held %+v, earlier %+v", slot, held, earlier)
+	}
+	count := 0
+	for attempt, launch := range workflow.UnendedTaskLaunches(held) {
+		if count != 0 || attempt.ID != a || launch.Number != 1 || launch.Session != worker.Token {
+			t.Fatalf("unexpected launch in the imported custody: attempt %s, launch %d", attempt.ID, launch.Number)
+		}
+		count++
+	}
+	if count != 1 {
+		t.Fatal("the launch census skipped the imported live predecessor")
+	}
+}
+
 func TestTaskCutoverImportedPlanKeepsRunningWhenAnEquivalentSelectionIsRefused(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	team := uuid.NewString()

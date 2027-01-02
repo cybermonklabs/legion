@@ -51,3 +51,28 @@ func TestAWalkOverEarlierAttemptsEndsAtACircle(t *testing.T) {
 		}
 	}
 }
+
+func TestUnendedTaskLaunchesVisitImportedCycleOnce(t *testing.T) {
+	t.Parallel()
+	w := &TaskWorkflow{byAttempt: map[string]taskAttemptState{}}
+	for _, a := range []TaskAttempt{
+		{ID: "held", Previous: "a"},
+		{ID: "a", Previous: "b"},
+		{ID: "b", Previous: "a"},
+	} {
+		a.TaskKey, a.TeamRun = "default/repair", "team"
+		w.addAttempt(a)
+	}
+	w.Attempt("a").Launches = []AttemptLaunch{{Number: 1, Session: "repair-a"}}
+	w.Attempt("b").Launches = []AttemptLaunch{{Number: 1, Session: "repair-b"}}
+	var owners []string
+	for attempt, launch := range w.UnendedTaskLaunches(w.Attempt("held")) {
+		owners = append(owners, attempt.ID)
+		if len(owners) > 2 {
+			t.Fatalf("the unended launch walk revisited %s on %s", attempt.ID, launch.Session)
+		}
+	}
+	if len(owners) != 2 || owners[0] != "a" || owners[1] != "b" {
+		t.Fatalf("unended launch owners = %v, want both predecessors once", owners)
+	}
+}

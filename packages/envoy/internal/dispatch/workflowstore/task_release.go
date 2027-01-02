@@ -46,7 +46,9 @@ func (w *TaskWorkflow) retiredOutsideLaunchesWithoutEnd(slot *TaskSlot) []Launch
 // UnendedTaskLaunches yields each launch that still needs an end under the held custody, with the attempt that owns it.
 func (w *TaskWorkflow) UnendedTaskLaunches(held *TaskAttempt) iter.Seq2[*TaskAttempt, *AttemptLaunch] {
 	return func(yield func(*TaskAttempt, *AttemptLaunch) bool) {
-		for attempt := held; attempt != nil; attempt = w.custodyPredecessor(attempt) {
+		seen := make(map[string]bool)
+		for attempt := held; attempt != nil && !seen[attempt.ID]; attempt = w.custodyPredecessor(attempt) {
+			seen[attempt.ID] = true
 			outside := attempt.TeamIssue != "" && attempt.TeamIssue != w.Issue
 			for i := range attempt.Launches {
 				launch := &attempt.Launches[i]

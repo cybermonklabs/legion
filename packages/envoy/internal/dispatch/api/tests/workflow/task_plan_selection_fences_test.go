@@ -1018,7 +1018,8 @@ func TestNativePlanSizeEditKeepsTheRunningAttempt(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	doc := testserver.CreateIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md",
-		":::plan_task{#work size=\"45\"}\nBuild the widget.\n:::\n\n:::plan_task{#check}\nCheck the widget.\n:::\n")
+		":::plan_task{#work size=\"45\"}\nBuild the widget.\n:::\n\n"+
+			":::plan_task{#docs}\nWrite the widget guide.\n:::\n\n:::plan_task{#check}\nCheck the widget and guide.\n:::\n")
 	testserver.AwaitSettled(t, rig.Database, doc.ID)
 	team := testserver.ActivateTaskTeam(t, rig)
 	architect := rig.Worker(t, "session-architect")
@@ -1032,17 +1033,18 @@ func TestNativePlanSizeEditKeepsTheRunningAttempt(t *testing.T) {
 		t.Fatalf("the fixture must hold the plan task for team %s: %+v", team, custody)
 	}
 	planID := uuid.NewString()
-	register := func(version int) {
+	register := func(version int) model.PlanRecord {
 		t.Helper()
-		apitest.WantStatus(t, fmt.Sprintf("register plan version %d", version),
+		return apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, fmt.Sprintf("register plan version %d", version),
 			rig.Call(t, http.MethodPut, "/plans/"+planID, rig.Daemon, map[string]any{
 				"source": "owner", "plan_group": "owner", "generation": 1, "artifact_id": doc.ID, "version": version,
 				"plan_attempt": custody.Attempt, "architect_session": architect.Token,
 				"tasks": []map[string]any{
 					{"id": "work", "role": "implementer", "type": "implementation", "merges": false},
-					apitest.GraphTester("check", "work"),
+					{"id": "docs", "role": "implementer", "type": "implementation", "merges": false},
+					apitest.GraphTester("check", "work", "docs"),
 				},
-			}), http.StatusOK)
+			}), http.StatusOK))
 	}
 	requireSelectedSize := func(state legionkit.IssueWorkflowSnapshotForTest, version int, size string) {
 		t.Helper()
@@ -1056,13 +1058,24 @@ func TestNativePlanSizeEditKeepsTheRunningAttempt(t *testing.T) {
 			t.Fatalf("read stored plan version %d, want %d", saved.Number, version)
 		}
 		apitest.RequireTaskAttribute(t, fmt.Sprintf("the stored plan at version %d", version), saved, "size",
-			pmdoc.BlockAttributeMinutes, map[string]string{"work": size, "check": ""})
+			pmdoc.BlockAttributeMinutes, map[string]string{"work": size, "docs": "", "check": ""})
 	}
 	register(1)
 	slot := apitest.TaskSlotIn(t, *read().TaskWorkflow, "work")
 	attempt := testserver.TakeDispositionTask(t, rig, slot, team)
 	worker := rig.Worker(t, "session-sized-plan-implementer")
 	binding := rig.Confirm(t, attempt, team, worker)
+	docs := apitest.TaskSlotIn(t, *read().TaskWorkflow, "docs")
+	waiting := testserver.TakeDispositionTask(t, rig, docs, team)
+	writer := rig.Worker(t, "session-sized-plan-writer")
+	waitBinding := rig.Confirm(t, waiting, team, writer)
+	wait := report.TaskWaitDeclaration{
+		TaskWaitProof: report.TaskWaitProof{Task: docs.Key, Attempt: waiting, Launch: 1,
+			Session: writer.Token, TeamRun: team, BindingID: waitBinding},
+		WaitingOn: "the guide input", WakeAt: time.Now().Add(time.Hour),
+	}
+	apitest.WantStatus(t, "declare a wait on the guide attempt", rig.Call(t, http.MethodPut, "/workflow/waits/"+uuid.NewString(),
+		rig.Daemon, map[string]any{"task_wait": wait}), http.StatusOK)
 
 	requireRunning := func(when string, state legionkit.IssueWorkflowSnapshotForTest) {
 		t.Helper()
@@ -1093,7 +1106,15 @@ func TestNativePlanSizeEditKeepsTheRunningAttempt(t *testing.T) {
 	}}, "")
 	apitest.WantStatus(t, "change only the running task's size", rig.Serve(edit), http.StatusOK)
 	testserver.AwaitSettled(t, rig.Database, doc.ID)
-	register(2)
+	reply := register(2)
+	wantAttempts := []model.PlanAttemptSummary{
+		{Task: "work", TaskKey: slot.Key, Attempt: attempt, State: "running"},
+		{Task: "docs", TaskKey: docs.Key, Attempt: waiting, State: "waiting"},
+	}
+	if reply.ID != planID || reply.ArtifactID == nil || *reply.ArtifactID != doc.ID || reply.Version == nil || *reply.Version != 2 ||
+		len(reply.Attempts) != len(wantAttempts) || !slices.Contains(reply.Attempts, wantAttempts[0]) || !slices.Contains(reply.Attempts, wantAttempts[1]) {
+		t.Fatalf("selected version 2 must reply with retained attempts %+v; got %+v", wantAttempts, reply.Attempts)
+	}
 
 	after := read()
 	requireSelectedSize(after, 2, "90")

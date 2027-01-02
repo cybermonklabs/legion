@@ -491,6 +491,14 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	record := core.PlanRecord(written)
+	reply := record
+	if taskForm && written.Source == workflowstore.PlanSourceOwner && written.Document != nil && len(written.Tasks) > 0 && (selected != nil || len(set) == 0) {
+		reply.Attempts, _, err = selectedPlanAttempts(legionkit.TaskDependencyContext(ctx, writer.CallerProject), tx, written)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
 	if hasDisposition {
 		if dispositionWrite == nil || selected == nil || selected.ID != written.ID ||
 			selected.Document != nil && selected.Document.Version != dispositionWrite.version ||
@@ -498,17 +506,17 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			core.WriteError(w, r, apicode.PlanInput, "task dispositions require a newly selected plan version")
 			return
 		}
-		s.commitPlanDisposition(w, r, tx, dispositionWrite, actor, set, record, selected, dependencies.Waiting, cancelledWorkers, obsoletePulls, appended)
+		s.commitPlanDisposition(w, r, tx, dispositionWrite, actor, set, record, reply, selected, dependencies.Waiting, cancelledWorkers, obsoletePulls, appended)
 		return
 	}
 	if len(dependencies.Waiting) != 0 && selected != nil && selected.ID == written.ID {
-		s.commitPlanWithNotices(w, r, tx, actor, written, set, selected, dependencies.Waiting, appended)
+		s.commitPlanWithNotices(w, r, tx, actor, record, reply, set, selected, dependencies.Waiting, appended)
 		return
 	}
 	// A plan's plan.recorded is a record about its issue that no issue owns, so it moves no issue's sequence.
 	s.commitRecordWrite(w, r, tx, set, func(changed []string) model.Event {
 		return model.PlanRecorded.New(model.Event{}, actor, model.PlanRecordedEventPayload{PlanRecord: record, Changed: changed})
-	}, record, appended...)
+	}, reply, appended...)
 }
 
 type planDispositionWrite struct {
@@ -549,7 +557,7 @@ func (s *Server) answerPlanDispositionReplay(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, tx pgx.Tx, sent *planDispositionWrite,
-	actor model.Actor, set []string, record model.PlanRecord, selected *workflowstore.Plan, waiting issuekit.RemovedTaskWaits, cancelledWorkers, obsoletePulls []legionkit.TaskNoticeMessage,
+	actor model.Actor, set []string, record, reply model.PlanRecord, selected *workflowstore.Plan, waiting issuekit.RemovedTaskWaits, cancelledWorkers, obsoletePulls []legionkit.TaskNoticeMessage,
 	appended []model.Event,
 ) {
 	ctx, ledger := s.Deps.Docs.Join(r.Context(), tx)
@@ -587,14 +595,14 @@ func (s *Server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, t
 		}
 		_, err := tx.Exec(ctx, `insert into workflow_plan_cancellation_answers
 			(plan_id, plan_version, request_body, answer, event_id, event_ids)
-			values ($1, $2, $3, $4, $5, $6)`, sent.id, sent.version, sent.body, record, event.ID, ids)
+			values ($1, $2, $3, $4, $5, $6)`, sent.id, sent.version, sent.body, reply, event.ID, ids)
 		return err
 	}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.PublishAt(ctx, ledger.CommittedAt(), committed...)
-	routing.WriteJSON(w, http.StatusOK, record)
+	routing.WriteJSON(w, http.StatusOK, reply)
 }
 
 // refuseLegacyPlanWrite runs under the issue owner lock, before a positional plan is written. Once the
@@ -700,11 +708,10 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 }
 
 func (s *Server) commitPlanWithNotices(w http.ResponseWriter, r *http.Request, tx pgx.Tx, actor model.Actor,
-	written workflowstore.Plan, set []string, selected *workflowstore.Plan, waiting issuekit.RemovedTaskWaits, appended []model.Event,
+	record, reply model.PlanRecord, set []string, selected *workflowstore.Plan, waiting issuekit.RemovedTaskWaits, appended []model.Event,
 ) {
 	ctx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	record := core.PlanRecord(written)
 	planEvent, err := s.QueueEvent(ledger, model.PlanRecorded.New(model.Event{}, actor,
 		model.PlanRecordedEventPayload{PlanRecord: record, Changed: workflowstore.RecordFields(set)}))
 	if err != nil {
@@ -721,7 +728,7 @@ func (s *Server) commitPlanWithNotices(w http.ResponseWriter, r *http.Request, t
 		return
 	}
 	s.PublishAt(ctx, ledger.CommittedAt(), append(core.AppendedEvents(append([]*model.Event{planEvent}, notices...)...), appended...)...)
-	routing.WriteJSON(w, http.StatusOK, record)
+	routing.WriteJSON(w, http.StatusOK, reply)
 }
 
 func changesTaskPlanGraph(previous *workflowstore.Plan, planID string, tasks []workflowstore.PlanTask) bool {
