@@ -1,0 +1,17 @@
+{
+  "properties": {
+    "label": {
+      "description": "A label that an issue may carry, or empty for none. The space around it is not kept.",
+      "type": "string"
+    },
+    "session": {
+      "description": "A session id, or empty for no conversation. Where a session is stored that the caller may not see, an empty one leaves it. The space around it is not kept.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "label",
+    "session"
+  ],
+  "type": "object"
+}

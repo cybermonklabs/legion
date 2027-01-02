@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/cipherwire"
+	"github.com/sjawhar/envoy/dispatchops/settings"
 	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
 	issuewire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -316,6 +317,7 @@ var plainTextFields = []plainTextField{
 	{delivery.MergeBotStagingPushCancelV2ForTest{}, "Reason", plainFixedWord},
 	{delivery.MergeBotStagingV2ForTest{}, "Verdict", plainFixedWord},
 	{core.NewIssueSettings{}, "Label", "it is the name of the label that a new issue gets"},
+	{settings.NewIssue{}, "Label", "it is the name of the label that a new issue gets"},
 	{core.RouteIndexEntry{}, "Description", plainProgramWords},
 	{core.RouteIndexV2Entry{}, "Description", plainProgramWords},
 	{toolspec.ToolField{}, "Description", plainProgramWords},

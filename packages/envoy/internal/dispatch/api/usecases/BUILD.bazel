@@ -49,6 +49,7 @@ go_library(
         "server.go",
         "server_embedding.go",
         "session_tuples.go",
+        "settings_operations.go",
         "sight.go",
         "v2_issues.go",
         "write_attempts.go",
@@ -59,6 +60,7 @@ go_library(
     deps = [
         "//packages/envoy/ciphertoken",
         "//packages/envoy/clock",
+        "//packages/envoy/dispatchops/settings",
         "//packages/envoy/dispatchwire/invocations",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",

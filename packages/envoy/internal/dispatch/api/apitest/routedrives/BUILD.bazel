@@ -28,6 +28,7 @@ go_library(
         "module_priorities.go",
         "module_projects.go",
         "module_search.go",
+        "module_settings.go",
         "outside_task_grants.go",
         "read_class_drive.go",
         "read_class_drive_seed.go",

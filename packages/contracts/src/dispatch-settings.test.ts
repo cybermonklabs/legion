@@ -4,6 +4,9 @@ import { resolve } from "node:path";
 import { DISPATCH_SETTINGS, dispatchSettingWriteMethods } from "./dispatch-api-core";
 
 const OMITTED: Record<string, string> = {
+  "GET /api/v2/settings":
+    "Answers every setting at once; dispatch config reads new-issue at an address of its own.",
+  "PATCH /api/v2/settings": "Writes new_issue; dispatch config writes it at an address of its own.",
   "GET /api/v2/settings/delivery":
     "No command and no page reads these settings; the route answers those of an earlier release.",
   "PUT /api/v2/settings/delivery":
@@ -96,6 +99,7 @@ function settingOperations(paths: OpenApiPaths): string[] {
     Object.keys(methods)
       .filter(
         (method) =>
+          path === "/api/v2/settings" ||
           path.startsWith("/api/v2/settings/") ||
           (path.startsWith("/api/v2/projects/{key}") && method !== "get")
       )

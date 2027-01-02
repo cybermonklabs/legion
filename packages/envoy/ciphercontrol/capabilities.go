@@ -40,12 +40,13 @@ type brokerMetadata struct {
 
 // Capabilities answers what the broker last said, read again after five seconds. A failed read
 // answers the last good one; before there is one, it answers a default beside the read's error.
+// An ended ctx counts as a failed read, and the read goes on for the next caller.
 func (a *Approver) Capabilities(ctx context.Context) (Capabilities, error) {
 	m := &a.metadata
 	if served, fresh := m.fresh(); fresh {
 		return served, nil
 	}
-	answer, err, _ := m.flight.Do(metadataPath, func() (any, error) {
+	flight := m.flight.DoChan(metadataPath, func() (any, error) {
 		if served, fresh := m.fresh(); fresh {
 			return served, nil
 		}
@@ -57,8 +58,15 @@ func (a *Approver) Capabilities(ctx context.Context) (Capabilities, error) {
 		m.keep(served)
 		return served, nil
 	})
-	if err == nil {
-		return answer.(Capabilities), nil
+	var err error
+	select {
+	case answer := <-flight:
+		if answer.Err == nil {
+			return answer.Val.(Capabilities), nil
+		}
+		err = answer.Err
+	case <-ctx.Done():
+		err = ctx.Err()
 	}
 	if served, read := m.last(); read {
 		return served, nil
