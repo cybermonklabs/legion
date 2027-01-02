@@ -85,6 +85,8 @@ f.save()
 f=F(T+'inbox/inbox_dismiss_race_test.go')
 f.rep('apiinbox.InboxDismissLockAgentThreadsForTest','apiinbox.InboxDismissLockAgentRootsForTest')
 f.rep('TestAPersonsOwnAgentReplyAndADismissOfItsRootNeitherWaitsOnTheOther','TestAPersonsOwnAgentReplyAndADismissOfItsRootRunOneAfterTheOther')
+before='func TestDismissLeavesAnAgentThreadWhoseOlderReplyCommitsAtItsRoot('
+f.rep(before, open(__import__('os').path.dirname(__import__('os').path.abspath(__file__))+'/locks_order_test.go.txt').read().lstrip('\n')+'\n'+before)
 f.save()
 f=F(T+'inbox/inbox_read_test.go')
 f.rep('core.LockPersonMarksForTest(ctx, tx, "alice", core.MarksAloneForTest)','core.LockPersonMarksForTest(ctx, tx, "alice")')
