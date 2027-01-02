@@ -41,7 +41,12 @@ const (
 	storeZone       = providerRegion + "a"
 	storeLatestAmi  = "ami-0123456789abcdef0"
 
-	storeSeedArn = "arn:aws:secretsmanager:example-region-1:000000000000:secret:example/event-store/nats-seed-AbCdEf"
+	storeSeedArn         = "arn:aws:secretsmanager:example-region-1:000000000000:secret:example/event-store/nats-seed-AbCdEf"
+	storeNatsAudience    = "example-nats-audience"
+	storeRoleName        = "example-store-reader"
+	storeRoleArn         = "arn:aws:iam::000000000000:role/envoy/" + storeRoleName
+	storeReplicaRoleName = "example-store-copy-reader"
+	storeReplicaRoleArn  = "arn:aws:iam::000000000000:role/envoy/" + storeReplicaRoleName
 )
 
 var storePasswordFixtures = map[string]string{
@@ -127,8 +132,10 @@ func exampleStoreArgs() *envoyaws.EventStoreArgs {
 	return &envoyaws.EventStoreArgs{
 		Image:               "example.registry/clickhouse-server@sha256:" + strings.Repeat("1", 64),
 		ReaderImage:         "example.registry/connect@sha256:" + strings.Repeat("2", 64),
+		EnvoyImage:          "example.registry/envoy@sha256:" + strings.Repeat("5", 64),
 		NatsUrls:            pulumi.StringArray{pulumi.String("nats://example-bus.example-namespace.internal.example:4222")},
-		NatsSeedSecretArn:   pulumi.String(storeSeedArn),
+		NatsAudience:        storeNatsAudience,
+		InstanceRoleArn:     pulumi.String(storeRoleArn),
 		NatsSecurityGroupId: pulumi.String("example-nats-sg"),
 		VpcId:               pulumi.String("example-vpc"),
 		SubnetId:            pulumi.String("example-subnet-a"),
@@ -141,8 +148,16 @@ func exampleStoreArgs() *envoyaws.EventStoreArgs {
 func minimalStoreArgs() *envoyaws.EventStoreArgs {
 	full := exampleStoreArgs()
 	return &envoyaws.EventStoreArgs{
-		Image: full.Image, ReaderImage: full.ReaderImage, NatsUrls: full.NatsUrls, NatsSeedSecretArn: full.NatsSeedSecretArn,
+		Image: full.Image, ReaderImage: full.ReaderImage, EnvoyImage: full.EnvoyImage, NatsUrls: full.NatsUrls,
+		NatsAudience: full.NatsAudience, InstanceRoleArn: full.InstanceRoleArn,
 	}
+}
+
+func replicatedStoreArgs() *envoyaws.EventStoreArgs {
+	args := exampleStoreArgs()
+	args.ReplicaSubnetIds = []pulumi.StringInput{pulumi.String("example-subnet-b"), pulumi.String("example-subnet-c")}
+	args.ReplicaInstanceRoleArn = pulumi.String(storeReplicaRoleArn)
+	return args
 }
 
 type storeOutput struct {
@@ -315,8 +330,7 @@ func TestEventStoreKeepsItsDataVolume(t *testing.T) {
 }
 
 func TestEventStoreCreatesItsDataVolumeFromPreparedMedia(t *testing.T) {
-	args := exampleStoreArgs()
-	args.ReplicaSubnetIds = []pulumi.StringInput{pulumi.String("example-subnet-b"), pulumi.String("example-subnet-c")}
+	args := replicatedStoreArgs()
 	children, _, err := runStoreOn(t, zonedStoreMocks(), args)
 	require.NoError(t, err)
 	source := children["example-store-data-seed"]
@@ -572,8 +586,7 @@ func TestEventStoreFitsSeedLambdaNamesForLongComponentNames(t *testing.T) {
 }
 
 func TestEventStoreRefusesAVolumeWithoutAVerifiedSeed(t *testing.T) {
-	args := exampleStoreArgs()
-	args.ReplicaSubnetIds = []pulumi.StringInput{pulumi.String("example-subnet-b"), pulumi.String("example-subnet-c")}
+	args := replicatedStoreArgs()
 	m := zonedStoreMocks()
 	computed := m.Computed
 	m.Computed = func(args pulumi.MockResourceArgs) (string, resource.PropertyMap) {
@@ -744,17 +757,49 @@ func TestEventStoreGroupAdmitsOnlyItsClients(t *testing.T) {
 
 func TestEventStoreRoleReadsOnlyTheReadersSecrets(t *testing.T) {
 	children, _ := mustRunStore(t, exampleStoreArgs())
-	read := inputsOf(t, children, "example-store-instance-secrets-read")["policy"].(string)
-	requireEventStoreGrant(t, read, "secretsmanager:GetSecretValue", storeSeedArn, true)
+	secrets := inputsOf(t, children, "example-store-instance-secrets-read")
+	require.Equal(t, storeRoleName, secrets["role"], "the grant is on the role that the caller made")
+	read := secrets["policy"].(string)
 	requireEventStoreGrant(t, read, "secretsmanager:GetSecretValue", "arn:example:example-store-connect-password", true)
+	requireEventStoreGrant(t, read, "secretsmanager:GetSecretValue", storeSeedArn, false)
 	requireEventStoreGrant(t, read, "secretsmanager:GetSecretValue", "arn:example:example-store-schema-password", false)
-	requireEventStoreGrant(t, read, "secretsmanager:PutSecretValue", storeSeedArn, false)
+	requireEventStoreGrant(t, read, "secretsmanager:PutSecretValue", "arn:example:example-store-connect-password", false)
 	logs := inputsOf(t, children, "example-store-instance-logs-write")["policy"].(string)
 	requireEventStoreGrant(t, logs, "logs:CreateLogStream", "arn:example:example-store-log-group:log-stream:clickhouse", true)
 	requireEventStoreGrant(t, logs, "logs:PutLogEvents", "arn:example:example-store-log-group:log-stream:clickhouse", true)
 	requireEventStoreGrant(t, logs, "logs:PutLogEvents", "arn:example:another-log-group:log-stream:clickhouse", false)
 	requireEventStoreGrant(t, logs, "logs:DeleteLogStream", "arn:example:example-store-log-group:log-stream:clickhouse", false)
-	require.Contains(t, inputsOf(t, children, "example-store-instance-role")["assumeRolePolicy"], `"ec2.amazonaws.com"`)
+	require.Equal(t, storeRoleName, inputsOf(t, children, "example-store-instance-profile")["role"])
+	require.NotContains(t, children, "example-store-instance-role", "the caller makes the reader's role, so that the broker can list it")
+}
+
+func TestEventStoreRolesMintNATSTokensForTheirAudienceAlone(t *testing.T) {
+	children, _, err := runStoreOn(t, zonedStoreMocks(), replicatedStoreArgs())
+	require.NoError(t, err)
+	for machine, role := range map[string]string{"example-store": storeRoleName, "example-store-replica": storeReplicaRoleName} {
+		require.Equal(t, role, inputsOf(t, children, machine+"-instance-profile")["role"], machine)
+		require.NotContains(t, children, machine+"-instance-role", machine)
+		mint := inputsOf(t, children, machine+"-instance-mint-role-tokens")
+		require.Equal(t, role, mint["role"], machine)
+		var document struct {
+			Statement []struct {
+				Effect, Action, Resource string
+				Condition                map[string]map[string]any
+			}
+		}
+		require.NoError(t, json.Unmarshal([]byte(mint["policy"].(string)), &document), machine)
+		require.Len(t, document.Statement, 1, machine)
+		statement := document.Statement[0]
+		require.Equal(t, "Allow", statement.Effect, machine)
+		require.Equal(t, "sts:GetWebIdentityToken", statement.Action, machine)
+		require.Equal(t, []any{storeNatsAudience}, statement.Condition["ForAllValues:StringEquals"]["sts:IdentityTokenAudience"], machine)
+		require.Equal(t, "false", statement.Condition["Null"]["sts:IdentityTokenAudience"], machine)
+		require.Equal(t, float64(3600), statement.Condition["NumericLessThanEquals"]["sts:DurationSeconds"], machine)
+	}
+	for _, keeper := range []string{"example-store-keeper-1", "example-store-keeper-2", "example-store-keeper-3"} {
+		require.Contains(t, inputsOf(t, children, keeper+"-instance-role")["assumeRolePolicy"], `"ec2.amazonaws.com"`, "a keeper keeps a role of its own")
+		require.NotContains(t, children, keeper+"-instance-mint-role-tokens", "a keeper signs in to no NATS")
+	}
 }
 
 func TestEventStoreSSMCommandAndSessionRights(t *testing.T) {
@@ -762,7 +807,7 @@ func TestEventStoreSSMCommandAndSessionRights(t *testing.T) {
 		args := exampleStoreArgs()
 		args.SsmSessions = sessions
 		children, _ := mustRunStore(t, args)
-		const role = "example-store-instance-role-autonamed"
+		const role = storeRoleName
 		var policies []string
 		for name, registration := range children {
 			if raw, ok := registration.Inputs["role"]; !ok || !raw.IsString() || raw.StringValue() != role {
@@ -821,7 +866,7 @@ func TestEventStoreOutputs(t *testing.T) {
 		require.True(t, outputs[password].secret, "%s is a secret", password)
 	}
 	require.Equal(t, storeOutput{"example-store-instance-id", false}, outputs["instanceId"])
-	require.Equal(t, storeOutput{"arn:example:role/example-store-instance-role", false}, outputs["roleArn"])
+	require.Equal(t, storeOutput{storeRoleArn, false}, outputs["roleArn"])
 	require.Equal(t, storeVolumeID, outputs["volumeId"].value)
 	require.Equal(t, "example-subnet-a", outputs["subnetId"].value)
 	require.Equal(t, "example-store-sg-id", outputs["securityGroupId"].value)
@@ -841,8 +886,15 @@ func TestEventStoreRefusals(t *testing.T) {
 	}{
 		{"image", func(a *envoyaws.EventStoreArgs) { a.Image = "example.registry/clickhouse-server:26.8" }},
 		{"readerImage", func(a *envoyaws.EventStoreArgs) { a.ReaderImage = "example.registry/connect:latest" }},
+		{"envoyImage", func(a *envoyaws.EventStoreArgs) { a.EnvoyImage = "example.registry/envoy:latest" }},
 		{"natsUrls", func(a *envoyaws.EventStoreArgs) { a.NatsUrls = nil }},
-		{"natsSeedSecretArn", func(a *envoyaws.EventStoreArgs) { a.NatsSeedSecretArn = nil }},
+		{"natsSeedSecretArn", func(a *envoyaws.EventStoreArgs) { a.NatsSeedSecretArn = pulumi.String(storeSeedArn) }},
+		{"natsAudience", func(a *envoyaws.EventStoreArgs) { a.NatsAudience = "" }},
+		{"instanceRoleArn", func(a *envoyaws.EventStoreArgs) { a.InstanceRoleArn = nil }},
+		{"replicaInstanceRoleArn", func(a *envoyaws.EventStoreArgs) { a.ReplicaInstanceRoleArn = pulumi.String(storeReplicaRoleArn) }},
+		{"alarmTopicArn", func(a *envoyaws.EventStoreArgs) {
+			a.AlarmTopicArn = pulumi.String("arn:aws:sqs:example-region-1:000000000000:alarms")
+		}},
 		{"subnetId", func(a *envoyaws.EventStoreArgs) { a.SubnetId = nil }},
 		{"vpcId", func(a *envoyaws.EventStoreArgs) { a.VpcId = nil }},
 		{"natsSecurityGroupId", func(a *envoyaws.EventStoreArgs) { a.VpcId, a.SubnetId = nil, nil }},
@@ -865,6 +917,61 @@ func TestEventStoreRefusals(t *testing.T) {
 			requireInputError(t, err, tc.input)
 		})
 	}
+}
+
+func TestEventStoreRefusesRolesItsHostsCannotSignInWith(t *testing.T) {
+	for _, tc := range []struct {
+		name, input, want string
+		edit              func(*envoyaws.EventStoreArgs)
+	}{
+		{"a seed secret", "natsSeedSecretArn", "clickhouse/-/*=<role ARN>", func(a *envoyaws.EventStoreArgs) { a.NatsSeedSecretArn = pulumi.String(storeSeedArn) }},
+		{"an audience with a space", "natsAudience", "no whitespace", func(a *envoyaws.EventStoreArgs) { a.NatsAudience = "example nats" }},
+		{"a user in instanceRoleArn", "instanceRoleArn", "the ARN of an IAM role", func(a *envoyaws.EventStoreArgs) {
+			a.InstanceRoleArn = pulumi.String("arn:aws:iam::000000000000:user/example-store-reader")
+		}},
+		{"no ARN in instanceRoleArn", "instanceRoleArn", "the ARN of an IAM role", func(a *envoyaws.EventStoreArgs) { a.InstanceRoleArn = pulumi.String(storeRoleName) }},
+		{"a copy without its role", "replicaInstanceRoleArn", "a role of its own", func(a *envoyaws.EventStoreArgs) { a.ReplicaInstanceRoleArn = nil }},
+		{"a copy with the primary's role", "replicaInstanceRoleArn", "must differ from instanceRoleArn", func(a *envoyaws.EventStoreArgs) {
+			a.ReplicaInstanceRoleArn = pulumi.String(storeRoleArn)
+		}},
+		{"a copy's role that is no role", "replicaInstanceRoleArn", "the ARN of an IAM role", func(a *envoyaws.EventStoreArgs) {
+			a.ReplicaInstanceRoleArn = pulumi.String("arn:aws:iam::000000000000:policy/example")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := replicatedStoreArgs()
+			tc.edit(args)
+			_, _, err := runStoreOn(t, zonedStoreMocks(), args)
+			requireInputError(t, err, tc.input)
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+	for _, tc := range []struct {
+		name, want string
+		edit       func(*envoyaws.EventStoreArgs)
+	}{
+		{"a user in instanceRoleArn once it resolves", "instanceRoleArn must be the ARN of an IAM role", func(a *envoyaws.EventStoreArgs) {
+			a.InstanceRoleArn = pulumi.String("arn:aws:iam::000000000000:user/example-store-reader").ToStringOutput()
+		}},
+		{"a copy with the primary's role once it resolves", "replicaInstanceRoleArn must differ from instanceRoleArn", func(a *envoyaws.EventStoreArgs) {
+			a.InstanceRoleArn = pulumi.String(storeRoleArn).ToStringOutput()
+			a.ReplicaInstanceRoleArn = pulumi.String(storeRoleArn).ToStringOutput()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := replicatedStoreArgs()
+			tc.edit(args)
+			_, _, err := runStoreOn(t, zonedStoreMocks(), args)
+			require.ErrorContains(t, err, eventStoreType+" example-store: "+tc.want)
+		})
+	}
+	t.Run("a recovering store without a copy's role", func(t *testing.T) {
+		args := replicatedStoreArgs()
+		args.ReplicaCount, args.ReplicaInstanceRoleArn = pulumi.IntRef(1), nil
+		children, _, err := runStoreOn(t, zonedStoreMocks(), args)
+		require.NoError(t, err, "a store that runs no copy needs no role for it")
+		require.NotContains(t, children, "example-store-replica-instance")
+	})
 }
 
 func TestEventStoreConstructTakesInputsFromAnotherResource(t *testing.T) {

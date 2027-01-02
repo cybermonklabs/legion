@@ -6,7 +6,6 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws/arn"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/cloudwatch"
@@ -180,14 +179,16 @@ func resolveEventStore(name string, args *EventStoreArgs) (eventStoreSettings, e
 		value pulumi.StringInput
 	}{{"instanceRoleArn", args.InstanceRoleArn}, {"replicaInstanceRoleArn", args.ReplicaInstanceRoleArn}} {
 		if plain, ok := in.value.(pulumi.String); ok {
-			if _, err := eventStoreRoleName(in.input, string(plain)); err != nil {
+			if _, err := roleNameFromArn(in.input, string(plain)); err != nil {
 				return eventStoreSettings{}, err
 			}
 		}
 	}
 	primaryRole, primaryPlain := args.InstanceRoleArn.(pulumi.String)
-	if copyRole, ok := args.ReplicaInstanceRoleArn.(pulumi.String); ok && primaryPlain && copyRole == primaryRole {
-		return eventStoreSettings{}, core.InputErrorf("replicaInstanceRoleArn", "replicaInstanceRoleArn must differ from instanceRoleArn: the primary's role writes the backups, and the copy's role must not")
+	if copyRole, ok := args.ReplicaInstanceRoleArn.(pulumi.String); ok && primaryPlain {
+		if err := checkEventStoreRoles(string(primaryRole), string(copyRole)); err != nil {
+			return eventStoreSettings{}, err
+		}
 	}
 	if topic, ok := args.AlarmTopicArn.(pulumi.String); ok {
 		if parsed, err := arn.Parse(string(topic)); err != nil || parsed.Service != "sns" {
@@ -287,7 +288,7 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 		return nil, err
 	}
 	region := resolveRegion(ctx, args.Region, invoke)
-	role, profile, roleWaits, err := newEventStoreRole(ctx, name, "instanceRoleArn", args.InstanceRoleArn, args, logins.busWriter.secretArn, logGroup.Arn, tags, child)
+	role, profile, roleWaits, err := newEventStoreRole(ctx, name, name, "instanceRoleArn", args.InstanceRoleArn, args, logins.busWriter.secretArn, logGroup.Arn, tags, child)
 	if err != nil {
 		return nil, err
 	}
@@ -364,7 +365,13 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 		if err != nil {
 			return nil, err
 		}
-		replicaRole, replicaProfile, replicaWaits, err := newEventStoreRole(ctx, replica.name, "replicaInstanceRoleArn", args.ReplicaInstanceRoleArn, args,
+		copyRole := pulumi.All(args.InstanceRoleArn, args.ReplicaInstanceRoleArn).ApplyT(func(v []any) (string, error) {
+			if err := checkEventStoreRoles(v[0].(string), v[1].(string)); err != nil {
+				return "", fmt.Errorf("%s %s: %w", eventStoreType, name, err)
+			}
+			return v[1].(string), nil
+		}).(pulumi.StringOutput)
+		replicaRole, replicaProfile, replicaWaits, err := newEventStoreRole(ctx, name, replica.name, "replicaInstanceRoleArn", copyRole, args,
 			logins.busWriter.secretArn, logGroup.Arn, tags, child)
 		if err != nil {
 			return nil, err
@@ -466,11 +473,22 @@ func eventStoreAmi(ctx *pulumi.Context, name string, amiId pulumi.StringInput, i
 	}, invoke).InsecureValue()).(pulumi.StringOutput)
 }
 
-func newEventStoreRole(ctx *pulumi.Context, name, input string, roleArn pulumi.StringInput, args *EventStoreArgs,
+func checkEventStoreRoles(primary, replica string) error {
+	if primary == replica {
+		return core.InputErrorf("replicaInstanceRoleArn", "replicaInstanceRoleArn must differ from instanceRoleArn: the primary's role writes the backups, and the copy's role must not")
+	}
+	return nil
+}
+
+func newEventStoreRole(ctx *pulumi.Context, component, name, input string, roleArn pulumi.StringInput, args *EventStoreArgs,
 	passwordSecret, logGroupArn pulumi.StringOutput, tags pulumi.StringMap, child []pulumi.ResourceOption,
 ) (pulumi.StringOutput, *iam.InstanceProfile, []pulumi.Resource, error) {
 	role := roleArn.ToStringOutput().ApplyT(func(arn string) (string, error) {
-		return eventStoreRoleName(input, arn)
+		role, err := roleNameFromArn(input, arn)
+		if err != nil {
+			return "", fmt.Errorf("%s %s: %w", eventStoreType, component, err)
+		}
+		return role, nil
 	}).(pulumi.StringOutput)
 	profile, err := iam.NewInstanceProfile(ctx, name+"-instance-profile", &iam.InstanceProfileArgs{
 		Role: role, Path: pulumi.String(cmp.Or(args.IamPath, "/")), Tags: tags,
@@ -494,15 +512,6 @@ func newEventStoreRole(ctx *pulumi.Context, name, input string, roleArn pulumi.S
 		return pulumi.StringOutput{}, nil, nil, err
 	}
 	return role, profile, []pulumi.Resource{profile, read, logs, mint}, nil
-}
-
-func eventStoreRoleName(input, value string) (string, error) {
-	parsed, err := arn.Parse(value)
-	name := parsed.Resource[strings.LastIndex(parsed.Resource, "/")+1:]
-	if err != nil || parsed.Service != "iam" || parsed.AccountID == "" || !strings.HasPrefix(parsed.Resource, "role/") || name == "" {
-		return "", core.InputErrorf(input, "%s must be the ARN of an IAM role, arn:<partition>:iam::<account>:role/<path><name>", input)
-	}
-	return name, nil
 }
 
 func newEventStoreTokenAlarm(ctx *pulumi.Context, name, namespace, logGroup string, topic pulumi.StringInput, tags pulumi.StringMap,

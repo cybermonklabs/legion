@@ -6,8 +6,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
 	p "github.com/pulumi/pulumi-go-provider"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/tokens"
@@ -15,12 +18,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/buckets"
-	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -28,8 +31,10 @@ const (
 	bucketCreateCommandType = "command:local:Command"
 	bucketCreateName        = "example-listener-buckets-create"
 	bucketTaskName          = "example-listener-buckets-task"
-	bucketSecretURN         = "urn:pulumi:s::p::aws:secretsmanager/secret:Secret::buckets-seed"
-	bucketSeedArn           = listenerSecretArn + "buckets-seed-a1B2c3"
+	bucketRoleURN           = "urn:pulumi:s::p::aws:iam/role:Role::buckets-role"
+	bucketRoleArn           = "arn:aws:iam::000000000000:role/envoy/example-listener-buckets"
+	bucketAudience          = "fixture-nats-login"
+	bucketTokenFile         = "/var/run/secrets/envoy-buckets/token"
 	bucketNATSCluster       = "example-nats-cluster"
 	bucketNATSService       = "arn:aws:ecs:example-region-1:000000000000:service/" + bucketNATSCluster + "/example-nats"
 	bucketNATSTask          = "arn:aws:ecs:example-region-1:000000000000:task-definition/example-nats:4"
@@ -37,16 +42,20 @@ const (
 	bucketNATSTaskURN       = resource.URN("urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:ecs/taskDefinition:TaskDefinition::nats-task")
 )
 
-func constructListenerWithBucketTask(t *testing.T, tokenMode bool, natsURLs ...string) *pulumitest.Mocks {
+func bucketTaskInputs(t *testing.T) map[string]property.Value {
 	t.Helper()
 	in := listenerInputs(t, fromUpstream)
-	in["bucketsSeedSecretArn"] = property.New(bucketSeedArn).WithDependencies([]resource.URN{resource.URN(bucketSecretURN)})
+	in["bucketsTaskRoleArn"] = property.New(bucketRoleArn).WithDependencies([]resource.URN{bucketRoleURN})
 	in["natsServiceArn"] = property.New(bucketNATSService).WithDependencies([]resource.URN{natsService})
 	in["natsTaskDefinitionArn"] = property.New(bucketNATSTask).WithDependencies([]resource.URN{bucketNATSTaskURN})
-	if tokenMode {
-		delete(in, "seedSecretArn")
-		in["natsAudience"] = property.New("fixture-nats-login")
-	}
+	delete(in, "seedSecretArn")
+	in["natsAudience"] = property.New(bucketAudience)
+	return in
+}
+
+func constructListenerWithBucketTask(t *testing.T, natsURLs ...string) *pulumitest.Mocks {
+	t.Helper()
+	in := bucketTaskInputs(t)
 	if len(natsURLs) > 0 {
 		urls := make([]property.Value, len(natsURLs))
 		for i, url := range natsURLs {
@@ -55,64 +64,85 @@ func constructListenerWithBucketTask(t *testing.T, tokenMode bool, natsURLs ...s
 		in["natsUrls"] = property.New(property.NewArray(urls))
 		delete(in, "natsReplicas")
 	}
+	m, err := constructWithCommandProvider(t, in)
+	require.NoError(t, err)
+	return m
+}
+
+func constructWithCommandProvider(t *testing.T, in map[string]property.Value) (*pulumitest.Mocks, error) {
+	t.Helper()
 	m := newMocks()
 	_, err := pulumitest.Construct(t, m, webhookListenerType, "example-listener", in, false, map[tokens.Package]p.ProviderReference{
 		"aws":     {Urn: resource.URN(providerURN), ID: "example-aws-id"},
 		"command": {Urn: "urn:pulumi:s::p::pulumi:providers:command::example-command", ID: "example-command-id"},
 	})
-	require.NoError(t, err)
-	return m
+	return m, err
+}
+
+type bucketTaskContainer struct {
+	Name, Image string
+	Essential   bool
+	EntryPoint  []string
+	Command     []string
+	Secrets     []struct{ Name, ValueFrom string }
+	MountPoints []struct {
+		SourceVolume, ContainerPath string
+		ReadOnly                    bool
+	}
 }
 
 func TestWebhookListenerConstructWaitsForBucketTask(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-infra", Dir: filepath.Join("..", "cmd", "envoy-infra")})
-	operatorSeed, operator := testnats.User(t)
-	readerSeed, reader := testnats.User(t)
+	token := "example-header.example-payload.example_signature-0"
 	publish, subscribe := buckets.Grant()
-	full := &core.Rules{Allow: []string{">"}}
-	conf, err := (core.Authorization{Users: []core.User{
-		{Name: "bucket-operator", NKey: operator, Publish: &core.Rules{Allow: publish}, Subscribe: &core.Rules{Allow: subscribe}},
-		{Name: "test-inspector", NKey: reader, Publish: full, Subscribe: full},
-	}}).Render(nil)
-	require.NoError(t, err)
-	_, uri := testnats.StartConfig(t, conf, []string{"-js"}, false)
-	m := constructListenerWithBucketTask(t, true, uri, "nats://unused.example:4222")
+	hub := testnats.StartGranted(t, testnats.GrantedUser{User: natscred.ServiceUser, Password: token,
+		Grant: testnats.Grant{Publish: testnats.GrantRules{Allow: publish}, Subscribe: testnats.GrantRules{Allow: subscribe}}})
+	m := constructListenerWithBucketTask(t, hub.URL(), "nats://unused.example:4222")
 	children := listenerRegistrationChildren(t, m)
 	requireWaitsFor(t, children, "example-listener-service", bucketCreateName)
 	requireWaitsFor(t, children, bucketCreateName, bucketTaskName)
 	require.Contains(t, children[bucketCreateName].RPC.GetDependencies(), string(natsService))
 	require.Contains(t, children[bucketCreateName].RPC.GetPropertyDependencies()["create"].GetUrns(), string(bucketNATSTaskURN))
 	task := m.Named(t, taskDefinitionType, bucketTaskName)
-	require.Contains(t, task.RPC.GetPropertyDependencies()["containerDefinitions"].GetUrns(), bucketSecretURN)
-	var containers []struct {
-		Image      string
-		EntryPoint []string
-		Command    []string
-		Secrets    []struct{ Name, ValueFrom string }
-	}
+	require.Equal(t, bucketRoleArn, task.Inputs["taskRoleArn"].StringValue(), "the task signs in as the role that the broker lists as buckets")
+	require.Contains(t, task.RPC.GetPropertyDependencies()["taskRoleArn"].GetUrns(), bucketRoleURN)
+	require.Equal(t, []any{map[string]any{"name": "buckets-role-token"}}, inputsOf(t, children, bucketTaskName)["volumes"])
+	var containers []bucketTaskContainer
 	require.NoError(t, json.Unmarshal([]byte(task.Inputs["containerDefinitions"].StringValue()), &containers))
-	require.Len(t, containers, 1)
-	require.Equal(t, exampleListenerArgs().Image, containers[0].Image)
-	require.NotEmpty(t, containers[0].EntryPoint)
-	require.Equal(t, filepath.Base(binary), filepath.Base(containers[0].EntryPoint[0]))
-	require.Len(t, containers[0].Secrets, 1)
-	require.Equal(t, bucketSeedArn, containers[0].Secrets[0].ValueFrom)
-	require.Equal(t, "NATS_NKEY_SEED", containers[0].Secrets[0].Name)
-	require.False(t, task.Inputs["taskRoleArn"].HasValue(), "only the listener task can mint role tokens")
-	listenerTask := children["example-listener-task"]
-	require.NotContains(t, listenerTask.Inputs["containerDefinitions"].StringValue(), bucketSeedArn)
+	require.Len(t, containers, 2)
+	main, sidecar := containers[0], containers[1]
+	require.Equal(t, "envoy-buckets", main.Name)
+	require.Equal(t, exampleListenerArgs().Image, main.Image)
+	require.Empty(t, main.Secrets, "the task reads no seed")
+	require.Equal(t, []string{"/bin/sh", "-c"}, main.EntryPoint)
+	require.Len(t, main.Command, 1)
+	require.Contains(t, main.Command[0], " --token-file "+bucketTokenFile)
+	require.Len(t, main.MountPoints, 1)
+	require.Equal(t, "buckets-role-token", main.MountPoints[0].SourceVolume)
+	require.True(t, main.MountPoints[0].ReadOnly)
+	require.Equal(t, "buckets-role-token", sidecar.Name)
+	require.False(t, sidecar.Essential, "the task ends when the bucket command ends")
+	require.Equal(t, []string{"envoy-infra", "aws-role-token"}, sidecar.EntryPoint)
+	require.Equal(t, []string{"--audience", bucketAudience, "--file", bucketTokenFile, "--owner", "envoy"}, sidecar.Command)
+	require.Empty(t, sidecar.Secrets)
+	require.NotContains(t, task.Inputs["containerDefinitions"].StringValue(), "NATS_NKEY_SEED")
 	listener := listenerTaskContainers(t, m)["envoy-listener"]
 	require.NotEmpty(t, listener.env(t)["NATS_SERVICE_TOKEN_FILE"])
 	for _, secret := range listener.Secrets {
 		require.NotEqual(t, "NATS_NKEY_SEED", secret.Name)
 	}
-	cmd := exec.CommandContext(testwait.Context(t), binary, append(containers[0].EntryPoint[1:], containers[0].Command...)...)
-	cmd.Env = []string{containers[0].Secrets[0].Name + "=" + operatorSeed}
+
+	file := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(file, []byte(token), 0o600))
+	script := strings.NewReplacer(bucketTokenFile, file, "/usr/local/bin/envoy-infra", binary).Replace(main.Command[0])
+	require.NotEqual(t, main.Command[0], script, "the rig runs the task's own command on a file and a binary of its own")
+	cmd := exec.CommandContext(testwait.Context(t), main.EntryPoint[0], append(main.EntryPoint[1:], script)...)
+	cmd.Env = []string{"PATH=/usr/bin:/bin"}
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, "%s", output)
 
-	conn, err := testnats.ConnectSeed(t, uri, readerSeed)
+	conn, err := natsgo.Connect(hub.AdminURL)
 	require.NoError(t, err)
 	defer conn.Close()
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -128,7 +158,7 @@ func TestWebhookListenerConstructWaitsForBucketTask(t *testing.T) {
 
 func TestWebhookListenerBucketTaskWaitsForHealthyNATSDeployment(t *testing.T) {
 	t.Parallel()
-	m := constructListenerWithBucketTask(t, false)
+	m := constructListenerWithBucketTask(t)
 	command := m.Named(t, bucketCreateCommandType, bucketCreateName)
 	script := command.Inputs["create"].StringValue()
 	require.Equal(t, script, command.Inputs["update"].StringValue())
@@ -293,14 +323,60 @@ func TestWebhookListenerConstructRequiresNATSServiceForBucketProvisioning(t *tes
 	t.Parallel()
 	for _, field := range []string{"natsServiceArn", "natsTaskDefinitionArn"} {
 		t.Run(field, func(t *testing.T) {
-			in := listenerInputs(t, fromUpstream)
-			in["natsServiceArn"] = property.New(bucketNATSService)
-			in["natsTaskDefinitionArn"] = property.New(bucketNATSTask)
-			in["bucketsSeedSecretArn"] = property.New(bucketSeedArn)
+			in := bucketTaskInputs(t)
 			delete(in, field)
 			m, _, err := construct(t, webhookListenerType, "example-listener", in, true)
 			require.ErrorContains(t, err, field)
 			require.Empty(t, m.Registrations())
+		})
+	}
+}
+
+func TestWebhookListenerBucketTaskNeedsARoleTokenForItsOwnRole(t *testing.T) {
+	t.Parallel()
+	resolved := func(v string) property.Value {
+		return property.New(v).WithDependencies([]resource.URN{bucketRoleURN})
+	}
+	for _, tc := range []struct {
+		name, input, want string
+		registers         bool
+		edit              func(map[string]property.Value)
+	}{
+		{"the removed seed", "bucketsSeedSecretArn", "buckets/-/*=<role ARN>", false, func(in map[string]property.Value) {
+			in["bucketsSeedSecretArn"] = property.New(listenerSecretArn + "buckets-seed-a1B2c3")
+		}},
+		{"a seeded listener", "bucketsTaskRoleArn", "needs natsAudience", false, func(in map[string]property.Value) {
+			delete(in, "natsAudience")
+			in["seedSecretArn"] = property.New(listenerSecretArn + "nats-seed")
+		}},
+		{"a user's ARN", "bucketsTaskRoleArn", "the ARN of an IAM role", false, func(in map[string]property.Value) {
+			in["bucketsTaskRoleArn"] = property.New("arn:aws:iam::000000000000:user/example-listener-buckets")
+		}},
+		{"the listener's own role", "bucketsTaskRoleArn", "must differ from taskRoleArn", false, func(in map[string]property.Value) {
+			in["taskRoleArn"] = property.New(bucketRoleArn)
+			in["bucketsTaskRoleArn"] = property.New(bucketRoleArn)
+		}},
+		{"a user's ARN once it resolves", "bucketsTaskRoleArn", "the ARN of an IAM role", true, func(in map[string]property.Value) {
+			in["bucketsTaskRoleArn"] = resolved("arn:aws:iam::000000000000:user/example-listener-buckets")
+		}},
+		{"the listener's own role once it resolves", "bucketsTaskRoleArn", "must differ from taskRoleArn", true, func(in map[string]property.Value) {
+			in["taskRoleArn"] = resolved(bucketRoleArn)
+			in["bucketsTaskRoleArn"] = resolved(bucketRoleArn)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := bucketTaskInputs(t)
+			tc.edit(in)
+			m, err := constructWithCommandProvider(t, in)
+			require.ErrorContains(t, err, tc.input)
+			require.ErrorContains(t, err, tc.want)
+			if !tc.registers {
+				require.Empty(t, m.Registrations())
+				return
+			}
+			require.ErrorContains(t, err, webhookListenerType+" example-listener: "+tc.input)
+			require.False(t, slices.ContainsFunc(m.Registrations(), func(r pulumitest.Registration) bool { return r.Name == bucketTaskName }),
+				"the bucket task is not defined with a role the broker cannot list as buckets")
 		})
 	}
 }
