@@ -184,6 +184,9 @@ func (w *Writer) nextDue(ctx context.Context, q store.Queryer) (time.Time, error
 // round decides one round of due marks. more is true where the round read a full round, so more
 // may be due.
 func (w *Writer) round(ctx context.Context, lease *pgxpool.Conn) (more bool, err error) {
+	if err := w.CatchUp(ctx); err != nil {
+		return false, err
+	}
 	return w.drainIssues(ctx, lease)
 }
 
