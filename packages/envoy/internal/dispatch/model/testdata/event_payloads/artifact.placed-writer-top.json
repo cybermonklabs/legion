@@ -1,0 +1,9 @@
+{
+  "type": "artifact.placed",
+  "payload": {
+    "artifact_id": "47474747-4747-4747-8747-474747474747",
+    "slug": "notes-md",
+    "folder_id": null,
+    "previous_folder_id": "7b7b7b7b-7b7b-4b7b-8b7b-7b7b7b7b7b7b"
+  }
+}

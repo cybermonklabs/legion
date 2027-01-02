@@ -1,0 +1,23 @@
+{
+  "type": "folder.created",
+  "payload": {
+    "folder": {
+      "id": "7b7b7b7b-7b7b-4b7b-8b7b-7b7b7b7b7b7b",
+      "issue_key": "ACME-1",
+      "project": "ACME",
+      "name": "Drafts",
+      "parent_id": "7a7a7a7a-7a7a-4a7a-8a7a-7a7a7a7a7a7a",
+      "documents": [],
+      "created_by": {
+        "kind": "session",
+        "id": "session-builder",
+        "origin": {
+          "host": "builder-pod",
+          "session_title": "Build widgets"
+        },
+        "service": "system:serviceaccount:agents:builder"
+      },
+      "created_at": "2026-12-01T10:00:00.123456Z"
+    }
+  }
+}
