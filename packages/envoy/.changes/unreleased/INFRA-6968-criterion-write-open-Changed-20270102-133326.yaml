@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `POST /api/v2/issues/{key}/node-operations` writes criteria on an issue with no parent issue. On a
+  child issue, a view of its parent, a create or a restore of a criterion, and a create or a move that
+  places a node under one or moves one, are 400 NODE_NEEDS_SOURCE naming the issue. The conversation
+  read with `include=criteria` answers `may_write_criteria` true where the reader may write an issue
+  with no parent issue.
+time: 2027-01-02T13:33:26Z
+custom:
+  Issue: INFRA-6968

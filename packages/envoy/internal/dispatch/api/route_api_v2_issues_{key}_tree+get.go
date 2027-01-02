@@ -47,7 +47,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Without include=criteria no criterion is listed, and each node under one is listed in the criterion's place, " +
 			"under the criterion's own parent, so an issue with no criterion reads the same with it and without it, " +
 			"but for may_write_criteria, which only a read with include=criteria answers: whether the reader may write the " +
-			"issue and the issue takes criterion writes, which no issue does yet; a client offers a criterion write only where it is true. " +
+			"issue and the issue takes criterion writes, which an issue with no parent issue does; a client offers a criterion write only where it is true. " +
 			"Where the issue holds a criterion, a cursor of a page read with include=criteria is refused without it, and the other way round. " +
 			"The roots, and the children of each node, stand in one order: by rank where the writer gave a place, " +
 			"else by when each was made, so a new node comes last and no node moves. " +
