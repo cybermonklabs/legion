@@ -631,6 +631,8 @@ It differs in these points:
 
 - **Model and thinking level.**
   Choosing one changes the agent's setting directly and puts no message into the conversation.
+  So does `/model <name>` or `/effort <level>` in the message box, with a value that the agent offers.
+  With another value nothing is sent: a line under the box names the values, and your text stays in the box.
   If the agent refuses the change, the line under the message box gives its reason.
 
 - **After a restart of the program.**
