@@ -547,6 +547,9 @@ func (r *Runtime) ExecutionScopeEnd(ctx context.Context, loc runtime.Locator, ge
 	if err != nil || found && !scope.EndedAt.IsZero() {
 		return scope.EndKind, err
 	}
+	if found && scope.StopReason != "" {
+		return r.scopeEndFromPane(ctx, loc)
+	}
 	if loc.LauncherID() != "" {
 		if loc.Tmux.Generation == generation && r.launcherScopeEnded(loc, generation) {
 			return runtime.ScopeLocalEnded, nil
@@ -576,8 +579,15 @@ func (r *Runtime) StopTaskScope(ctx context.Context, loc runtime.Locator, genera
 	if err != nil || found && !scope.EndedAt.IsZero() {
 		return err
 	}
-	if scope.StopReason != "" {
-		return scopeEndUnconfirmed(loc, generation, errors.New(scope.StopReason))
+	if found && scope.StopReason != "" {
+		return r.stopScopeViaPane(ctx, scope)
+	}
+	if found && !scope.Locator.OutsideTask && r.paneHasPreScopeShim(ctx, loc) {
+		scope.StopReason = "the worker shim started before scope receipts were enabled"
+		if err := r.executionScopes.RequestExecutionScopeStop(ctx, scope); err != nil {
+			return err
+		}
+		return r.stopScopeViaPane(ctx, scope)
 	}
 	conn, peer, err := r.taskScopeConn(ctx, loc, generation)
 	if err != nil {
@@ -592,6 +602,75 @@ func (r *Runtime) StopTaskScope(ctx context.Context, loc runtime.Locator, genera
 		return fmt.Errorf("stop task %s generation %d: the shim did not prove its process scope ended", loc.Claim, generation)
 	}
 	return nil
+}
+
+func (r *Runtime) paneHasPreScopeShim(ctx context.Context, loc runtime.Locator) bool {
+	pane, inc, err := r.paneOf(loc)
+	if err != nil {
+		return false
+	}
+	v, err := r.verifyPane(ctx, pane, inc)
+	if err != nil || !v.verified() {
+		return false
+	}
+	hasReceiptFlag := false
+	_, _, err = r.paneProgram(inc, "worker shim", func(cmdline []byte) bool {
+		args := bytes.Split(cmdline, []byte{0})
+		if len(args) < 3 || string(args[1]) != "worker-shim" {
+			return false
+		}
+		for _, arg := range args[2:] {
+			if string(arg) == "--" {
+				break
+			}
+			if key, _, _ := strings.Cut(string(arg), "="); key == "--task-process-scope" {
+				hasReceiptFlag = true
+			}
+		}
+		return true
+	})
+	return err == nil && !hasReceiptFlag
+}
+
+func (r *Runtime) scopeEndFromPane(ctx context.Context, loc runtime.Locator) (runtime.ExecutionScopeEndKind, error) {
+	pane, inc, err := r.paneOf(loc)
+	if err != nil {
+		return "", err
+	}
+	v, err := r.readPane(ctx, pane, inc)
+	if err != nil || v.reason != reasonPaneGone && v.reason != reasonStatUnreadable {
+		return "", err
+	}
+	ticks, alive, err := r.startTicks(inc.pid)
+	if err != nil || alive && ticks == inc.ticks {
+		return "", err
+	}
+	if saved := loc.Tmux.LauncherIncarnation; saved != "" && saved != loc.Incarnation {
+		launcher, err := parseIncarnation(saved)
+		if err != nil {
+			return "", err
+		}
+		ticks, alive, err := r.startTicks(launcher.pid)
+		if err != nil || alive && ticks == launcher.ticks {
+			return "", err
+		}
+	}
+	return runtime.ScopeLocalEnded, nil
+}
+
+func (r *Runtime) stopScopeViaPane(ctx context.Context, scope runtime.ExecutionScope) error {
+	loc := *scope.Locator
+	if err := r.stop(ctx, loc); err != nil {
+		return scopeEndUnconfirmed(loc, scope.Generation, fmt.Errorf("%s: %w", scope.StopReason, err))
+	}
+	kind, err := r.scopeEndFromPane(ctx, loc)
+	if err != nil {
+		return scopeEndUnconfirmed(loc, scope.Generation, fmt.Errorf("%s: %w", scope.StopReason, err))
+	}
+	if kind == "" {
+		return scopeEndUnconfirmed(loc, scope.Generation, fmt.Errorf("%s: its recorded pane process has no confirmed end", scope.StopReason))
+	}
+	return r.executionScopes.ResolveExecutionScope(ctx, scope.End(kind, r.now()))
 }
 
 func (r *Runtime) storedScope(ctx context.Context, loc runtime.Locator, generation uint64) (runtime.ExecutionScope, bool, error) {
@@ -653,8 +732,8 @@ func (r *Runtime) stopLauncherScope(ctx context.Context, loc runtime.Locator, ge
 		}
 	}
 	if !r.launcherScopeEnded(loc, generation) {
-		if scope.StopReason != "" {
-			return scopeEndUnconfirmed(loc, generation, errors.New(scope.StopReason))
+		if found && scope.StopReason != "" {
+			return r.stopScopeViaPane(ctx, scope)
 		}
 		if err := r.requestLauncherScopeEnd(ctx, loc, generation); err != nil {
 			return err

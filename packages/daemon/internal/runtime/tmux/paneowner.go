@@ -20,6 +20,7 @@ var _ runtime.PaneUserHelloChecker = (*Runtime)(nil)
 
 type paneReplacement struct {
 	locator runtime.Locator
+	scope   *runtime.ExecutionScope
 	detail  string
 	ended   bool
 }
@@ -100,8 +101,11 @@ func (r *Runtime) reconcilePaneUsers(ctx context.Context, located []retainedPane
 			kept = append(kept, loc)
 			continue
 		}
-		if err := r.recordPaneUserStop(ctx, p, uid, account); err != nil {
+		scope, err := r.recordPaneUserStop(ctx, p, uid, account)
+		if err != nil {
 			failures = append(failures, err)
+			kept = append(kept, loc)
+			continue
 		}
 		detail := fmt.Sprintf("its pane's worker shim ran as uid %d, and runtime.tmux.pane_user is %s (uid %d): the daemon stopped that pane", uid, account.Name, account.UID)
 		r.log.Warn("tmux runtime: stopping a pane whose agent runs as another Unix user than the pane user",
@@ -115,7 +119,7 @@ func (r *Runtime) reconcilePaneUsers(ctx context.Context, located []retainedPane
 		if r.paneReplaced == nil {
 			r.paneReplaced = map[string]paneReplacement{}
 		}
-		r.paneReplaced[loc.Incarnation] = paneReplacement{locator: loc, detail: detail}
+		r.paneReplaced[loc.Incarnation] = paneReplacement{locator: loc, scope: scope, detail: detail}
 		r.trackedMu.Unlock()
 		r.awaitReplacementEnded(ctx, loc)
 	}
@@ -131,20 +135,23 @@ func (r *Runtime) reconcilePaneUsers(ctx context.Context, located []retainedPane
 	return kept, errors.Join(failures...)
 }
 
-func (r *Runtime) recordPaneUserStop(ctx context.Context, p retainedPane, uid int, account paneuser.Account) error {
+func (r *Runtime) recordPaneUserStop(ctx context.Context, p retainedPane, uid int, account paneuser.Account) (*runtime.ExecutionScope, error) {
 	generation := p.locator.Tmux.Generation
 	if generation == 0 {
 		generation = p.generation
 	}
 	if generation == 0 || r.executionScopes == nil {
-		return nil
+		return nil, nil
 	}
 	scope, found, err := r.storedScope(ctx, p.locator, generation)
 	if err != nil || !found || !scope.EndedAt.IsZero() {
-		return err
+		return nil, err
 	}
 	scope.StopReason = fmt.Sprintf("the pane user is no longer allowed: its process ran as uid %d and runtime.tmux.pane_user is %s (uid %d)", uid, account.Name, account.UID)
-	return r.executionScopes.RequestExecutionScopeStop(ctx, scope)
+	if err := r.executionScopes.RequestExecutionScopeStop(ctx, scope); err != nil {
+		return nil, err
+	}
+	return &scope, nil
 }
 
 func (r *Runtime) readPaneUser(ctx context.Context, p retainedPane) (uid int, verified bool, err error) {
@@ -166,7 +173,7 @@ func (r *Runtime) readPaneUser(ctx context.Context, p retainedPane) (uid int, ve
 }
 
 func (r *Runtime) awaitReplacementEnded(ctx context.Context, loc runtime.Locator) {
-	if r.replacementEnded(loc) {
+	if r.replacementEnded(ctx, loc) {
 		return
 	}
 	deadline := r.clock.NewTimer(r.stopGrace)
@@ -178,17 +185,17 @@ func (r *Runtime) awaitReplacementEnded(ctx context.Context, loc runtime.Locator
 		case <-ctx.Done():
 			return
 		case <-deadline.C():
-			r.replacementEnded(loc)
+			r.replacementEnded(ctx, loc)
 			return
 		case <-tick.C:
-			if r.replacementEnded(loc) {
+			if r.replacementEnded(ctx, loc) {
 				return
 			}
 		}
 	}
 }
 
-func (r *Runtime) replacementEnded(loc runtime.Locator) bool {
+func (r *Runtime) replacementEnded(ctx context.Context, loc runtime.Locator) bool {
 	r.trackedMu.Lock()
 	replacement, ok := r.paneReplaced[loc.Incarnation]
 	r.trackedMu.Unlock()
@@ -198,12 +205,7 @@ func (r *Runtime) replacementEnded(loc runtime.Locator) bool {
 	if replacement.ended {
 		return true
 	}
-	_, inc, err := r.paneOf(loc)
-	if err != nil {
-		return false
-	}
-	ticks, alive, err := r.startTicks(inc.pid)
-	if err != nil || (alive && ticks == inc.ticks) {
+	if !r.provePaneReplacement(ctx, replacement) {
 		return false
 	}
 	r.trackedMu.Lock()
@@ -215,7 +217,26 @@ func (r *Runtime) replacementEnded(loc runtime.Locator) bool {
 	return true
 }
 
-func (r *Runtime) endedReplacements() []runtime.Observation {
+func (r *Runtime) provePaneReplacement(ctx context.Context, p paneReplacement) bool {
+	if p.scope != nil {
+		kind, err := r.scopeEndFromPane(ctx, p.locator)
+		if err == nil && kind != "" {
+			err = r.executionScopes.ResolveExecutionScope(ctx, p.scope.End(kind, r.now()))
+		}
+		if err != nil {
+			r.log.Warn("tmux runtime: could not record the end of the replaced pane", "claim", p.locator.Claim, "err", err)
+		}
+		return err == nil && kind != ""
+	}
+	_, inc, err := r.paneOf(p.locator)
+	if err != nil {
+		return false
+	}
+	ticks, alive, err := r.startTicks(inc.pid)
+	return err == nil && (!alive || ticks != inc.ticks)
+}
+
+func (r *Runtime) endedReplacements(ctx context.Context) []runtime.Observation {
 	r.trackedMu.Lock()
 	pending := make([]runtime.Locator, 0, len(r.paneReplaced))
 	for _, replacement := range r.paneReplaced {
@@ -224,7 +245,7 @@ func (r *Runtime) endedReplacements() []runtime.Observation {
 	r.trackedMu.Unlock()
 	var out []runtime.Observation
 	for _, loc := range pending {
-		if obs, ok := r.replacementObservation(loc); ok {
+		if obs, ok := r.replacementObservation(ctx, loc); ok {
 			out = append(out, obs)
 		}
 	}
@@ -234,8 +255,8 @@ func (r *Runtime) endedReplacements() []runtime.Observation {
 	return out
 }
 
-func (r *Runtime) replacementObservation(loc runtime.Locator) (runtime.Observation, bool) {
-	if !r.replacementEnded(loc) {
+func (r *Runtime) replacementObservation(ctx context.Context, loc runtime.Locator) (runtime.Observation, bool) {
+	if !r.replacementEnded(ctx, loc) {
 		return runtime.Observation{}, false
 	}
 	r.trackedMu.Lock()

@@ -246,23 +246,77 @@ func TestPaneUserCutoverKeepsAnUnprovedScopeWithTheStopReason(t *testing.T) {
 			ledger := &paneScopeLedger{scope: runtime.ExecutionScope{Claim: loc.Claim, Generation: generation, Locator: &loc}}
 			s.executionScopes = ledger
 			known := []runtime.Known{{Claim: loc.Claim, Generation: generation, Locator: &loc, UnresolvedScope: true}}
+			s.killFails = true
+			if err := s.ReconcileOrphans(ctx, known, 0); err == nil {
+				t.Fatal("the cutover reported success while tmux refused to stop the old pane")
+			}
+			kind, err := s.ExecutionScopeEnd(ctx, loc, generation)
+			if err != nil || kind != "" || ledger.scope.StopRequestedAt.IsZero() || !ledger.scope.EndedAt.IsZero() ||
+				!strings.Contains(ledger.scope.StopReason, "the pane user is no longer allowed") ||
+				ledger.scope.Locator != &loc || ledger.scope.Generation != generation {
+				t.Fatalf("end after refused cutover = %q, %v; scope = %+v", kind, err, ledger.scope)
+			}
+			s.panePID = 4243
+			if err := s.StopTaskScope(ctx, loc, generation); err == nil || s.killed() != 1 || !ledger.scope.EndedAt.IsZero() {
+				t.Fatalf("Stop after the pane switched processes = %v, %d kill requests; scope = %+v", err, s.killed(), ledger.scope)
+			}
+			s.panePID = 4242
+			s.killFails = false
 			if err := s.ReconcileOrphans(ctx, known, 0); err != nil {
 				t.Fatal(err)
 			}
-			if s.killed() != 1 || s.CheckPaneUserHello(loc.Claim) == nil {
+			if s.killed() != 2 || s.CheckPaneUserHello(loc.Claim) == nil {
 				t.Fatal("the disallowed pane was kept or could reconnect")
 			}
-			s.swept(t)
-			if kind, err := s.ExecutionScopeEnd(ctx, loc, generation); err != nil || kind != "" {
-				t.Fatalf("the removed pane supplied proof %q: %v", kind, err)
+			if got := s.swept(t); len(got) != 1 || got[0].Kind != runtime.Gone || !got[0].Displaced ||
+				got[0].Locator.Incarnation != loc.Incarnation || ledger.scope.EndKind != runtime.ScopeLocalEnded {
+				t.Fatalf("replacement before durable proof: observations %+v; scope %+v", got, ledger.scope)
 			}
-			err := s.StopTaskScope(ctx, loc, generation)
-			if err == nil || !strings.Contains(err.Error(), "the pane user is no longer allowed") {
-				t.Fatalf("exact Stop after pane-user cutover = %v", err)
+			if again := s.swept(t); len(again) != 0 {
+				t.Fatalf("replacement was reported a second time: %+v", again)
 			}
-			if ledger.scope.StopRequestedAt.IsZero() || !ledger.scope.EndedAt.IsZero() ||
-				ledger.scope.Locator != &loc || ledger.scope.Generation != generation {
-				t.Fatalf("pane-user cutover changed or lost its unproved Stop: %+v", ledger.scope)
+			if err := s.StopTaskScope(ctx, loc, generation); err != nil {
+				t.Fatalf("replacement stays blocked after pane-user cutover: %v", err)
+			}
+			if kind, err := s.ExecutionScopeEnd(ctx, loc, generation); err != nil || kind != runtime.ScopeLocalEnded ||
+				ledger.scope.EndKind != kind || ledger.scope.Locator != &loc || ledger.scope.Generation != generation {
+				t.Fatalf("end after proved cutover = %q, %v; scope = %+v", kind, err, ledger.scope)
+			}
+		})
+	}
+}
+
+func TestAPreScopeShimStopKeepsItsObligationWithoutIncarnationProof(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"unkillable", "changed pane PID", "reused PID", "process outlives pane"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			shim := paneProc{uids: same(os.Getuid()), argv: shimArgv(), parent: 1, ticks: paneTicks}
+			s := newPaneUserServer(t, false, map[int]paneProc{4242: shim})
+			loc := paneLocator()
+			const generation = 7
+			ledger := &paneScopeLedger{scope: runtime.ExecutionScope{Claim: loc.Claim, Generation: generation, Locator: &loc}}
+			s.executionScopes = ledger
+			wantKills := 0
+			switch name {
+			case "unkillable":
+				s.killFails, wantKills = true, 1
+			case "changed pane PID":
+				s.panePID = 4243
+			case "reused PID":
+				shim.ticks++
+				s.procs[4242] = shim
+			case "process outlives pane":
+				s.lingering, wantKills = true, 1
+			}
+			if err := s.StopTaskScope(t.Context(), loc, generation); err == nil {
+				t.Fatal("the Stop succeeded without proof of the recorded process ending")
+			}
+			if s.killed() != wantKills {
+				t.Fatalf("kill-pane requests = %d, want %d", s.killed(), wantKills)
+			}
+			if kind, err := s.ExecutionScopeEnd(t.Context(), loc, generation); err != nil || kind != "" || !ledger.scope.EndedAt.IsZero() {
+				t.Fatalf("end = %q, %v; scope = %+v", kind, err, ledger.scope)
 			}
 		})
 	}

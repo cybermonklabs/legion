@@ -110,7 +110,7 @@ func (r *Runtime) sweep(ctx context.Context, out chan<- runtime.Observation) boo
 		}
 		r.forgetDisplaced(loc)
 	}
-	for _, obs := range r.endedReplacements() {
+	for _, obs := range r.endedReplacements(ctx) {
 		select {
 		case <-ctx.Done():
 			return false

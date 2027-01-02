@@ -357,7 +357,7 @@ func (r *Runtime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Obser
 		return r.displacedObservation(loc), nil
 	}
 	if r.isReplacement(loc) {
-		if obs, ended := r.replacementObservation(loc); ended {
+		if obs, ended := r.replacementObservation(ctx, loc); ended {
 			return obs, nil
 		}
 		return runtime.Observation{Locator: loc, Kind: runtime.Uncertain, At: r.now(),
