@@ -288,6 +288,8 @@ func isAskedNow(ctx context.Context) bool {
 	return marked || fresh(ctx)
 }
 
+type membershipSinceKey struct{}
+
 // MembershipPath is the path of the broker's read of a project's membership.
 func MembershipPath(project string) string {
 	return "/api/v2/projects/" + url.PathEscape(project) + "/membership"
@@ -297,7 +299,8 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 	key := accessKey{project: project, person: record.CanonicalLogin(person)}
 	ctx = Expect(ctx, key.person, project)
 	basis := c.basisOf(ctx, key.names()...)
-	if cached, ok := c.cachedAnswer(key); ok && !fresh(ctx) && basis.takes(cached.counts, cached.refuses(basis)) {
+	since, _ := ctx.Value(membershipSinceKey{}).(time.Time)
+	if cached, ok := c.cachedAnswer(key); ok && !fresh(ctx) && !cached.at.Before(since) && basis.takes(cached.counts, cached.refuses(basis)) {
 		if cached.projectNotFound {
 			return Answer{}, &ProjectNotFoundError{Project: project, AskedAt: cached.at}
 		}
@@ -453,6 +456,15 @@ func Visible(ctx context.Context, a Access, person string, projects []string) er
 }
 
 func VisibleAsOf(ctx context.Context, a Access, person string, projects []string) (time.Time, error) {
+	return visibleAsOf(ctx, a, person, projects, false)
+}
+
+// SecretMembershipAsOf checks membership as of the project status read and refuses restricted members.
+func SecretMembershipAsOf(ctx context.Context, a Access, person, project string, statusAskedAt time.Time) (time.Time, error) {
+	return visibleAsOf(context.WithValue(ctx, membershipSinceKey{}, statusAskedAt), a, person, []string{project}, true)
+}
+
+func visibleAsOf(ctx context.Context, a Access, person string, projects []string, rejectRestricted bool) (time.Time, error) {
 	asked := make(map[string]time.Time, len(projects))
 	ctx = Expect(ctx, person, projects...)
 	pending := projects
@@ -468,7 +480,7 @@ func VisibleAsOf(ctx context.Context, a Access, person string, projects []string
 			if err != nil {
 				return time.Time{}, err
 			}
-			if !answer.Visible {
+			if !answer.Visible || rejectRestricted && answer.MemberKind == MemberRestricted {
 				return time.Time{}, &NotVisibleError{Project: project}
 			}
 			asked[project] = answer.AskedAt

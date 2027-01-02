@@ -54,7 +54,7 @@ type Reconcile struct {
 	branches        *Branches
 	prCloses        PullRequestCloses
 	ciRepair        *cievents.RepairStep
-	ciRepairLimit   time.Duration
+	testHooks       reconcileHooks
 	appCoverage     ProjectAppCoverage
 	interval        time.Duration
 	gitHubReads     githubreads.Recorder
@@ -166,17 +166,20 @@ func (r *Reconcile) pullReplayOnly() bool {
 	return r.replayPulls && r.withoutApp == nil && !r.HasApp()
 }
 
+func (r *Reconcile) idle() bool {
+	return !r.HasApp() && r.withoutApp == nil && !r.replayPulls
+}
+
 func (r *Reconcile) Run(ctx context.Context, leases duty.Leases) {
-	idle := !r.HasApp() && r.withoutApp == nil && !r.replayPulls
 	switch {
-	case idle:
+	case r.idle():
 		slog.Info("dispatch delivery: no GitHub App key — the reconcile is idle")
 	case r.replayPulls && r.withoutApp == nil && !r.HasApp():
 		slog.Info("dispatch delivery: the reconcile replays kept pull request events without a GitHub reader")
 	case !r.HasApp():
 		slog.Info("dispatch delivery: no GitHub App key — the reconcile only does the work of the kept events")
 	}
-	duty.RunJittered(ctx, r.tickInterval(), func() bool { return idle }, func(ctx context.Context, due time.Time) { r.leasedPass(ctx, leases, due) })
+	duty.RunJittered(ctx, r.tickInterval(), r.idle, func(ctx context.Context, due time.Time) { r.leasedPass(ctx, leases, due) })
 }
 
 func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time.Time) {
@@ -448,7 +451,7 @@ func (r *Reconcile) reconcilePartialPullRequests(ctx context.Context) error {
 }
 
 func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time) error {
-	stale, err := listStalePullRequestHeads(ctx, r.pool, PullRequestHeadBatch, now, now.Add(-r.tickInterval()/2))
+	stale, err := StalePullRequestHeads(ctx, r.pool, PullRequestHeadBatch, now, now.Add(-r.tickInterval()/2))
 	if err != nil {
 		return err
 	}
@@ -706,7 +709,7 @@ func (r *Reconcile) reconcileChecksWorkflow(ctx context.Context, owner, repo str
 		return nil
 	}
 
-	if listErr := ListWorkflowRuns(githubapp.Unconditional(ctx), r.clock, r.github, owner, repo, workflowPath, since, until, runsWindow, githubapp.WorkflowRunsPageSize, nil, visit); listErr != nil {
+	if listErr := ListWorkflowRuns(githubapp.Unconditional(ctx), r.clock, r.github, owner, repo, workflowPath, since, until, runsWindow, githubapp.WorkflowRunsPageSize, visit); listErr != nil {
 		return fmt.Errorf("list PR-checks workflow runs: %w", listErr)
 	}
 	if len(failures) > 0 {
@@ -745,7 +748,7 @@ func (r *Reconcile) storeListedCheckRun(ctx context.Context, owner, repo, repoFu
 		return fmt.Errorf("list jobs: %w", err)
 	}
 	jobs := RunJobs(repoFull, run.RunID, fetchedJobs, production)
-	return UpsertRunJobs(ctx, r.pool, repoFull, run.RunID, run.RunAttempt, jobs, listedAfterEnd(run.RunAttempt, whole))
+	return UpsertRunJobs(ctx, r.pool, repoFull, run.RunID, run.RunAttempt, jobs, listedAfterEnd(run.RunAttempt, whole).withJobAttempts(fetchedJobs))
 }
 
 func mapRunConclusionPtr(raw *string) *DeliveryRunConclusion {

@@ -16,8 +16,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -172,8 +172,8 @@ func CredentialClasses(t *testing.T, issuer *apitest.ServiceTokenIssuer, cut aso
 	pod.PersonPod = true
 	delegated := apitest.PersonScopedTokenAnswer(caller.Jkt)
 	delegated.Subject, delegated.Scope = apitest.BrokerTestSession, ""
-	delegated.ProjectScope, delegated.Projects = ciphertoken.ProjectScopeDelegated, []string{apitest.BrokerTestProject}
-	delegated.Act = &oauthwire.Actor{Subject: ciphertoken.LegionDaemonSessionPrefix + apitest.BrokerTestProject}
+	delegated.ProjectScope, delegated.Projects = cipheroauth.ProjectScopeDelegated, []string{apitest.BrokerTestProject}
+	delegated.Act = &cipheroauth.Actor{Subject: cipheroauth.LegionDaemonSessionPrefix + apitest.BrokerTestProject}
 	return []apitest.CredentialClass{
 		{Name: "browser", Request: browser},
 		broker("person-broker", "person", apitest.PersonScopedTokenAnswer(caller.Jkt)),
@@ -324,7 +324,7 @@ func (rig WriteRig) SendRequest(t *testing.T, pattern string, request *http.Requ
 	response := rig.Serve(request)
 	result := apitest.CallResult{Status: response.Code, Body: response.Body.String(), Method: request.Method, Path: request.URL.EscapedPath()}
 	if response.Code >= http.StatusBadRequest {
-		result.Code = apitest.DecodeBody[core.ErrorBodyForTest](t, response).Code
+		result.Code = apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code
 		holdCallRefusal(t, request.Method+" "+pattern, response)
 	}
 	return result

@@ -129,11 +129,9 @@ func prepareAwaitedMeaningGraphs(ctx context.Context, coordinator *pgx.Conn) ([]
 		if !slices.ContainsFunc(builds, func(b MeaningGraphBuild) bool { return b.Partition == partition && !meaningSliceExact(b.Kind, b.Rows) }) {
 			continue
 		}
-		if err := coordinatorStatement(ctx, coordinator, StatementTimeout(meaningPartitionAnalyzeBound), func() error {
-			return analyzeMeaningPartition(ctx, coordinator, partition)
-		}); err != nil {
+		if err := analyzeForIndexes(ctx, coordinator, partition); err != nil {
 			if ctx.Err() != nil || errors.Is(err, ErrIndexBuildGaveWay) {
-				return nil, fmt.Errorf("analyze %s: %w", partition, err)
+				return nil, err
 			}
 			slog.Warn(meaningPartitionAnalyzeFailedLine, "partition", partition, "error", err)
 		}
@@ -142,18 +140,6 @@ func prepareAwaitedMeaningGraphs(ctx context.Context, coordinator *pgx.Conn) ([]
 }
 
 const meaningPartitionAnalyzeFailedLine = "dispatch: analyzing a meaning vector partition before its first graph build failed; its graphs are built, and a search can read a large slice of it exactly until an autovacuum analyzes it"
-
-const meaningPartitionAnalyzeBound = pgmigrate.MigrationStatementTimeout
-
-func analyzeMeaningPartition(ctx context.Context, conn *pgx.Conn, partition string) error {
-	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, StatementTimeoutSetting(meaningPartitionAnalyzeBound)); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `analyze `+pgx.Identifier{"public", partition}.Sanitize())
-		return err
-	})
-}
 
 func awaitedMeaningGraphs(ctx context.Context, conn *pgx.Conn) (builds []MeaningGraphBuild, first []string, err error) {
 	type graph struct {

@@ -27,7 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/sessionmove"
-	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/sessionmove/live/livetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -76,7 +76,7 @@ func newMoveStand(t *testing.T) *moveStand {
 	if _, err := s.js.CreateKeyValue(&nats.KeyValueConfig{Bucket: native.TransfersBucket, Storage: nats.MemoryStorage}); err != nil {
 		t.Fatal(err)
 	}
-	s.listener = listenertest.Start(t, listenertest.Options{NATSURL: s.hub, MachineID: "moves-a", Token: movesClientToken, Env: env, Unprovisioned: true})
+	s.listener = listenertest.Start(t, listenertest.Options{NATSURL: s.hub, MachineID: livetest.Machine, Token: movesClientToken, Env: env, Unprovisioned: true})
 	testwait.Until(t, "the listener to serve, with its own consumer", func() (string, bool) {
 		answer, err := http.Get(s.listener.URL + "/healthz")
 		if err != nil {
@@ -476,26 +476,8 @@ func (m *realMover) requireLegacy(t *testing.T, changes int) {
 
 func (m *realMover) followsAnOldTopic(t *testing.T) {
 	t.Helper()
-	stands := m.consumer(t)
-	if stands == nil {
-		t.Fatalf("%s has no consumer that can follow %s", m.id, onlyOnTheOldPath)
-	}
-	config := stands.Config
-	config.FilterSubjects = bus.SessionConsumerFilters(bus.SessionOwnSubjects(m.id), append(contracts.GithubSessionTopics(onlyOnTheOldPath), m.follows))
-	if _, err := m.js.UpdateConsumer(bus.Stream, &config); err != nil {
-		t.Fatal(err)
-	}
-	kv, err := m.js.KeyValue(bus.InterestBucket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := json.Marshal(store.Interest{SessionID: m.id, MachineID: "moves-a", UpdatedAt: 1, Topics: []string{m.follows, onlyOnTheOldPath}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := kv.Put(m.id, raw); err != nil {
-		t.Fatal(err)
-	}
+	hub := livetest.Hub{JS: m.js, ID: m.id, Follows: m.follows}
+	hub.FollowsToo(t, m.consumer(t), onlyOnTheOldPath)
 }
 
 func (m *realMover) ends(t *testing.T, code int, begins string, holds ...string) {

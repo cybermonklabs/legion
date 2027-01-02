@@ -81,9 +81,20 @@ func readTargetFailureRecords(stems []string, workspace, label string, rule fail
 
 const runnerPathChar = `[^/:=,;|&(){}\[\]<>[:space:]"']`
 
+// bazelWorkspaceName is one path segment of the characters Bazel allows in a repository name
+// (A-Z, a-z, 0-9, '-', '_', '.' and '+'), which is what names the execution root's own
+// directory: `_main` under Bzlmod, and the WORKSPACE name otherwise.
+const bazelWorkspaceName = `[A-Za-z0-9_.+-]+`
+
+// runnerWork is what an Actions runner's work directory holds: the job's checkout, under
+// <owner>/<repository>, or its temporary files.
+const runnerWork = `(?:_temp/|` + runnerPathChar + `+/` + runnerPathChar + `+/)`
+
 var (
-	executionRoot = regexp.MustCompile(`/(?:` + runnerPathChar + `+/)*execroot/(?:_main|legion)/`)
-	runnerRoot    = regexp.MustCompile(`/home/runner` + runnerPathChar + `*/work/(?:_temp/|` + runnerPathChar + `+/` + runnerPathChar + `+/)`)
+	executionRoot = regexp.MustCompile(`/(?:` + runnerPathChar + `+/)*execroot/` + bazelWorkspaceName + `/`)
+	// A GitHub-hosted runner's work directory is /home/runner/work; a self-hosted runner's is
+	// _work under the directory its service runs from, wherever the operator installed it.
+	runnerRoot = regexp.MustCompile(`(?:/home/runner` + runnerPathChar + `*/work/|/(?:` + runnerPathChar + `+/)*_work/)` + runnerWork)
 )
 
 func readFailureRecords(stem, workspace, label string, rule failedRule) (records, paths []string) {

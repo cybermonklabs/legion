@@ -63,12 +63,31 @@ func loadedCharge(t *testing.T, service *Service, id string) int64 {
 	if err := decodeStoredState(live, loaded.Update); err != nil {
 		t.Fatalf("decode the history of document %s: %v", id, err)
 	}
-	content := stateContentOf(loaded.Update)
-	content.pieces, content.writers = piecesOf(live)
-	content.valueBytes += int64(len(loaded.guarded))
-	stored := storedLogOf(t, service, id)
-	return min(stored.charge(), content.charge(int64(len(loaded.Update)+len(loaded.guarded)))+stored.clients*roomHeapPerClient)
+	if err := joinGuardedPart(live, loaded.guarded); err != nil {
+		t.Fatalf("decode the guarded part of document %s: %v", id, err)
+	}
+	return openCharge(live, int64(len(loaded.Update)+len(loaded.guarded)), storedLogOf(t, service, id).clients) + blocksCharge(live)
 }
+
+func blocksCharge(live *crdt.Doc) (charge int64) {
+	live.GetXmlFragment(fragmentName).EachChild(func(int, crdt.XMLNode) bool {
+		charge += roomHeapPerBlock
+		return true
+	})
+	return charge
+}
+
+func openDocumentCharge(t *testing.T, service *Service, id string) int64 {
+	t.Helper()
+	stored, live := storedLogOf(t, service, id), service.srv.GetDoc(id)
+	return openCharge(live, stored.bytes, stored.clients) + blocksCharge(live)
+}
+
+const mostThatARootTakes = 512
+
+func chargedAs(charge, want int64) bool { return charge <= want && charge > want-mostThatARootTakes }
+
+const heapPerCharacter = 2 + roomHeapPerShownByte
 
 func markdownRows(t *testing.T, markdown string) [][]byte {
 	t.Helper()
@@ -260,6 +279,38 @@ func TestAPageThatComesWhileItsDocumentClosesIsHeldToTheLimit(t *testing.T) {
 	}
 }
 
+func TestAPageWaitsForTheSpaceOfADocumentThatCloses(t *testing.T) {
+	t.Parallel()
+	service, server := newTestServiceInstance(t, storetest.Open(t))
+	service.srv.RoomIdleTimeout = time.Hour
+	ids := denseDocuments(t, service, 2, 1)
+	openWithNoPage(t, service, ids[0])
+	waiting, closed, letClose := holdAClose(t, service, ids[0])
+
+	page := dialSocketAsync(t, server.URL, ids[1])
+	testwait.UntilBeforeAnswer(t, "the page of the other document to wait for the close", "the page", page, func() (bool, bool) {
+		select {
+		case <-waiting:
+			return true, true
+		default:
+			return false, false
+		}
+	})
+	letClose()
+	if err := testwait.Receive(t, "the close to end", closed); err != nil {
+		t.Fatalf("close the unused document: %v", err)
+	}
+	opened := testwait.Receive(t, "the page to open once the other document closed", page)
+	if opened.err != nil {
+		t.Fatalf("open the page: %v", opened.err)
+	}
+	testcleanup.Add(t, func() { _ = opened.connection.Close() })
+	_ = opened.connection.SetReadDeadline(socketDeadline(t))
+	if _, _, err := opened.connection.ReadMessage(); err != nil {
+		t.Errorf("the page's first frame: %v, want the document's sync", err)
+	}
+}
+
 func TestAFullLimitRefusesOnlyAPageThatOpensAnotherDocument(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelInfo)
@@ -318,7 +369,11 @@ func TestAPageWhoseDocumentIsSweptBeforeItJoinsKeepsTheSpace(t *testing.T) {
 	testwait.Receive(t, "a page to be let in to the open document", admitted)
 	beforeLoad := storedLogOf(t, service, ids[0]).charge()
 	sweepIdleRoomsNow(service)
-	testwait.Until(t, "the idle sweep to unload the document", func() (bool, bool) {
+	if !service.roomLoadedHere(ids[0]) {
+		t.Error("the idle pass closed a document that a page is joining, want it left open")
+	}
+	service.srv.SweepIdleRooms(time.Now().Add(service.srv.RoomIdleTimeout))
+	testwait.Until(t, "ygo's sweep, which counts no joining page, to unload the document", func() (bool, bool) {
 		loaded := service.roomLoadedHere(ids[0])
 		return loaded, !loaded
 	})
@@ -406,22 +461,13 @@ func TestAPageThatLeavesWhileItWaitsForSpaceIsNotRefused(t *testing.T) {
 
 func TestAPageThatLeftTakesNoSpace(t *testing.T) {
 	t.Parallel()
-	for name, turnTaken := range map[string]bool{"while it waited for the turn": true, "before it took the turn": false} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			service := New(Deps{})
-			testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
-			if turnTaken {
-				service.limitTurn <- struct{}{}
-				testcleanup.Add(t, func() { <-service.limitTurn })
-			}
-			page, leave := context.WithCancel(t.Context())
-			leave()
-			fits, _ := service.makeSpace(page, page.Done(), "a document", roomHeapFixed)
-			if charged := chargedSum(service); fits || charged != 0 {
-				t.Errorf("a page that left takes space %t with %d bytes charged, want none", fits, charged)
-			}
-		})
+	service := New(Deps{})
+	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	page, leave := context.WithCancel(t.Context())
+	leave()
+	fits, err := service.takeSpace(page, "a document", roomHeapFixed)
+	if charged := chargedSum(service); fits || !errors.Is(err, context.Canceled) || charged != 0 {
+		t.Errorf("a page that left takes space %t (%v) with %d bytes charged, want none and its page's end", fits, err, charged)
 	}
 }
 
@@ -488,7 +534,7 @@ func TestAPageThatComesWhileAWriteLoadsItsDocumentIsHeldToTheLimit(t *testing.T)
 	if _, _, err := opened.connection.ReadMessage(); err != nil {
 		t.Errorf("the page's first frame: %v, want the room's sync", err)
 	}
-	if charge, want := chargeOf(service, ids[1]), loadedCharge(t, service, ids[1]); charge != want {
+	if charge, want := chargeOf(service, ids[1]), openDocumentCharge(t, service, ids[1]); !chargedAs(charge, want) {
 		t.Errorf("the document that a write loaded and a page joined is charged %d, want it charged once, %d", charge, want)
 	}
 }
@@ -782,13 +828,13 @@ func TestTheChargeFollowsWhatAnotherProcessStores(t *testing.T) {
 	if held := strings.Count(liveMarkdown(t, here, id), "x"); held != typed {
 		t.Fatalf("the first process holds %d of the %d relayed edits", held, typed)
 	}
-	var relayed int64
+	want := opened + typed*roomHeapPerBlock
 	for _, update := range relay.Updates {
-		relayed += int64(len(update))
+		want += takenCharge(update)
 	}
 	raised := chargeOf(here, id)
-	if want := opened + relayed*roomHeapPerStoredByte; raised != want {
-		t.Errorf("the first process charges %d after it took %d bytes of the second's edits, want %d", raised, relayed, want)
+	if raised != want {
+		t.Errorf("the first process charges %d after it took %d of the second's edits, want %d", raised, len(relay.Updates), want)
 	}
 	rereadRooms(t, here)
 	if charge := chargeOf(here, id); charge != raised {
@@ -802,7 +848,7 @@ func TestTheChargeFollowsWhatAnotherProcessStores(t *testing.T) {
 
 	foldAgedRows(t, there, id)
 	rereadRooms(t, here)
-	folded := loadedCharge(t, here, id)
+	folded := openDocumentCharge(t, here, id)
 	if charge := chargeOf(here, id); charge >= raised || charge < folded {
 		t.Errorf("the first process charges %d after the second folded the rows, want less than %d and at least the %d of what is left", charge, raised, folded)
 	}
@@ -913,8 +959,8 @@ func TestADocumentIsChargedForTheClientsItRefuses(t *testing.T) {
 		if held := storedLogOf(t, service, id).clients; held != clients {
 			t.Errorf("%s, the document refuses %d clients, want %d", when, held, clients)
 		}
-		want := loadedCharge(t, service, id)
-		if charge := chargeOf(service, id); charge != want {
+		want := openDocumentCharge(t, service, id)
+		if charge := chargeOf(service, id); !chargedAs(charge, want) {
 			t.Errorf("%s, the document is charged %d, want %d with its %d clients", when, charge, want, clients)
 		}
 	}
@@ -955,16 +1001,16 @@ func TestUpdatesThatWaitForAMissingEditAreChargedOnce(t *testing.T) {
 		sent += size
 		testwait.Until(t, "the updates that wait for a missing edit to be charged", func() (int64, bool) {
 			charge := chargeOf(service, id)
-			return charge, charge >= opened+sent*roomHeapPerStoredByte
+			return charge, charge >= opened+sent*heapPerCharacter
 		})
 	}
 	for range 4 {
 		sendWaiting()
 	}
 	service.reviseRoomCharge(ctx, id)
-	if charge := chargeOf(service, id); charge < opened+sent*roomHeapPerStoredByte {
+	if charge := chargeOf(service, id); charge < opened+sent*heapPerCharacter {
 		t.Errorf("the document is charged %d after a fold while %d bytes that it holds are not stored, want at least %d",
-			charge, sent, opened+sent*roomHeapPerStoredByte)
+			charge, sent, opened+sent*heapPerCharacter)
 	}
 
 	table, err := service.store.Pool.Begin(ctx)
@@ -989,9 +1035,9 @@ func TestUpdatesThatWaitForAMissingEditAreChargedOnce(t *testing.T) {
 		t.Fatalf("let the read of the stored rows go on: %v", err)
 	}
 	testwait.Receive(t, "the charge to be read anew", revised)
-	if charge := chargeOf(service, id); charge < opened+sent*roomHeapPerStoredByte {
+	if charge := chargeOf(service, id); charge < opened+sent*heapPerCharacter {
 		t.Errorf("the document is charged %d after a fold during which it took an update, want at least %d for the %d bytes it holds",
-			charge, opened+sent*roomHeapPerStoredByte, sent)
+			charge, opened+sent*heapPerCharacter, sent)
 	}
 
 	storeThem()
@@ -1000,7 +1046,7 @@ func TestUpdatesThatWaitForAMissingEditAreChargedOnce(t *testing.T) {
 		return stored, stored >= sent
 	})
 	charged := chargeOf(service, id)
-	if want := opened + sent*roomHeapPerStoredByte; charged < want {
+	if want := opened + sent*heapPerCharacter; charged < want {
 		t.Errorf("the document is charged %d once the %d bytes that wait are stored, want at least %d", charged, sent, want)
 	}
 
@@ -1010,7 +1056,7 @@ func TestUpdatesThatWaitForAMissingEditAreChargedOnce(t *testing.T) {
 		return placed, int64(placed)*size == sent
 	})
 	waitForLandedAppends(t, service, id)
-	if charge := chargeOf(service, id); charge < charged || charge >= charged+size*roomHeapPerStoredByte {
+	if charge := chargeOf(service, id); charge < charged || charge >= charged+size*heapPerCharacter {
 		t.Errorf("the charge went from %d to %d once the missing edit placed the waiting updates, want it raised by that edit alone", charged, charge)
 	}
 }
@@ -1022,7 +1068,7 @@ func TestAWriteThatPassesTheLimitClosesAnUnusedDocument(t *testing.T) {
 	ids := denseDocuments(t, service, 2, 2)
 	page := connectWriter(t, server.URL, ids[0], "alice")
 	openWithNoPage(t, service, ids[1])
-	if _, err := page.Send(limitParagraph(strings.Repeat("a", int(service.roomSlots.limit/roomHeapPerStoredByte)))); err != nil {
+	if _, err := page.Send(limitParagraph(strings.Repeat("a", int(service.roomSlots.limit/heapPerCharacter)))); err != nil {
 		t.Fatalf("type past the limit: %v", err)
 	}
 	testwait.Until(t, "the unused document to close once an edit passed the limit", func() ([]string, bool) {

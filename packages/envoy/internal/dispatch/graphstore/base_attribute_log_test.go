@@ -31,7 +31,7 @@ func TestABaseAttributeThatMovesIsStatedInTheLog(t *testing.T) {
 	at := time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC)
 	who := model.Actor{Kind: "user", ID: "alice"}
 	node := Node{
-		Kind: authorOnlyTestKind, ID: "base-attribute-move", Supertag: authorOnlyTestKind,
+		Type: NodeType{kind: authorOnlyTestKind, supertag: authorOnlyTestKind}, ID: "base-attribute-move",
 		Visibility: VisibilityProject, State: StateLive,
 		MadeAt: at, MadeBy: who, SourceEvent: NoEvent,
 	}
@@ -45,13 +45,13 @@ func TestABaseAttributeThatMovesIsStatedInTheLog(t *testing.T) {
 	var row string
 	if err := database.Pool.QueryRow(ctx,
 		`select visibility from graph_nodes where kind = $1 and id = $2`,
-		node.Kind, node.ID).Scan(&row); err != nil {
+		node.Type.Kind(), node.ID).Scan(&row); err != nil {
 		t.Fatalf("read the node row: %v", err)
 	}
 	if row != VisibilityAuthor {
 		t.Fatalf("the row's visibility reads %q after the second write, want %q", row, VisibilityAuthor)
 	}
-	value, held, err := graphstoretest.CurrentValue(ctx, database.Pool, node.Kind, node.ID, AttributeVisibility)
+	value, held, err := graphstoretest.CurrentValue(ctx, database.Pool, node.Type.Kind(), node.ID, AttributeVisibility)
 	if err != nil {
 		t.Fatalf("read the node's visibility out of the log: %v", err)
 	}
@@ -59,7 +59,7 @@ func TestABaseAttributeThatMovesIsStatedInTheLog(t *testing.T) {
 		t.Errorf("the row's visibility is %q and the log's newest value is %q (held %t): the row is not the projection of its tuples",
 			row, value, held)
 	}
-	history, err := History(ctx, database.Pool, node.Kind, node.ID, AttributeVisibility)
+	history, err := History(ctx, database.Pool, node.Type.Kind(), node.ID, AttributeVisibility)
 	if err != nil {
 		t.Fatalf("read the visibility history: %v", err)
 	}
@@ -74,7 +74,7 @@ func TestAWriteThatWaitedOnANodeStatesTheStateItMoved(t *testing.T) {
 	at := time.Date(2026, 11, 15, 0, 0, 0, 0, time.UTC)
 	who := model.Actor{Kind: "user", ID: "alice"}
 	node := Node{
-		Kind: KindPerson, ID: "state-interleaved", Supertag: "person",
+		Type: TypePerson, ID: "state-interleaved",
 		Visibility: VisibilityProject, State: StateLive,
 		MadeAt: at, MadeBy: who, SourceEvent: NoEvent,
 	}
@@ -100,13 +100,13 @@ func TestAWriteThatWaitedOnANodeStatesTheStateItMoved(t *testing.T) {
 
 	var row string
 	if err := database.Pool.QueryRow(ctx,
-		`select state from graph_nodes where kind = $1 and id = $2`, node.Kind, node.ID).Scan(&row); err != nil {
+		`select state from graph_nodes where kind = $1 and id = $2`, node.Type.Kind(), node.ID).Scan(&row); err != nil {
 		t.Fatalf("read the node row: %v", err)
 	}
 	if row != StateLive {
 		t.Fatalf("the row's state reads %q after the second write committed, want %q", row, StateLive)
 	}
-	value, held, err := graphstoretest.CurrentValue(ctx, database.Pool, node.Kind, node.ID, AttributeState)
+	value, held, err := graphstoretest.CurrentValue(ctx, database.Pool, node.Type.Kind(), node.ID, AttributeState)
 	if err != nil {
 		t.Fatalf("read the node's state out of the log: %v", err)
 	}
@@ -114,7 +114,7 @@ func TestAWriteThatWaitedOnANodeStatesTheStateItMoved(t *testing.T) {
 		t.Errorf("the row's state is %q and the log's newest state is %q (held %t): the second write compared against the row as it stood before the first committed",
 			row, value, held)
 	}
-	history, err := History(ctx, database.Pool, node.Kind, node.ID, AttributeState)
+	history, err := History(ctx, database.Pool, node.Type.Kind(), node.ID, AttributeState)
 	if err != nil {
 		t.Fatalf("read the state history: %v", err)
 	}

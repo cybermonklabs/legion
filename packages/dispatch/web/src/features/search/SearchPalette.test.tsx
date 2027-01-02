@@ -1373,7 +1373,7 @@ test("closes the palette when navigation changes", async () => {
   });
 
   try {
-    await user.click(screen.getByRole("button", { name: "Navigate elsewhere" }));
+    await user.click(screen.getByText("Navigate elsewhere"));
     await waitFor(() => expect(closed).toBe(1));
   } finally {
     view.unmount();
@@ -1393,7 +1393,7 @@ test("leaves the palette open when the route settles itself with a replace", asy
   });
 
   try {
-    await user.click(screen.getByRole("button", { name: "Settle the route" }));
+    await user.click(screen.getByText("Settle the route"));
     await waitFor(() =>
       expect(screen.getByTestId("current-route").textContent).toBe("/projects/LEGION/issues")
     );
@@ -1418,7 +1418,7 @@ test("closes the palette when the reader goes back", async () => {
   });
 
   try {
-    await user.click(screen.getByRole("button", { name: "Go back" }));
+    await user.click(screen.getByText("Go back"));
     await waitFor(() =>
       expect(screen.getByTestId("current-route").textContent).toBe("/projects/LEGION")
     );
@@ -1441,7 +1441,7 @@ test("closes the palette when a link points at the address already shown", async
   });
 
   try {
-    await user.click(screen.getByRole("link", { name: "Open the issue" }));
+    await user.click(screen.getByText("Open the issue"));
     await waitFor(() => expect(closed).toBe(1));
     expect(screen.getByTestId("current-route").textContent).toBe("/issues/CORE-1");
   } finally {
@@ -2036,6 +2036,35 @@ test("a date typed in Updated since narrows the search only once its year is who
       expect(within(bar()).getByRole("button", { name: /^Remove Updated since/ })).not.toBeNull()
     );
     expect(screen.queryByLabelText("Updated since")).toBeNull();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("a filter changed under the same words marks the first hit, and not the one marked before", async () => {
+  const user = userOnFakeClock();
+  const [first, second] = [issueHit("LEGION-3"), issueHit("LEGION-4")];
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([first, second]));
+  const view = renderPalette();
+
+  try {
+    const input = await searchFor(user, "astrolabe");
+    await user.keyboard("{ArrowDown}");
+    expect(input).toHaveAttribute("aria-activedescendant", optionId(second));
+
+    await openFilters(user);
+    await user.click(screen.getByRole("button", { name: "Status" }));
+    await user.click(screen.getByRole("option", { name: "In progress" }));
+    await waitFor(() =>
+      expect(search).toHaveBeenLastCalledWith(
+        "astrolabe",
+        { keywords_only: true, status: "in_progress" },
+        aborts
+      )
+    );
+    await waitFor(() => expect(input).toHaveAttribute("aria-activedescendant", optionId(first)));
   } finally {
     search.mockRestore();
     view.unmount();

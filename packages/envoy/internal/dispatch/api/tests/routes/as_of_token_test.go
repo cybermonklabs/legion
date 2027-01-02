@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -28,15 +28,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// cutTokenRoutes are one route of each API version. What a cut token's as_of does is decided once,
-// before any route's handler.
-var cutTokenRoutes = []string{"GET /api/v1/issues/{key}/comments", "GET /api/v2/me/inbox"}
+// cutTokenRoutes are one route of each API version and one case of a route with cases. What a cut
+// token's as_of does is decided once, before any route's handler.
+var cutTokenRoutes = []string{"GET /api/v1/issues/{key}/comments", "GET /api/v2/me/inbox", testserver.MadeUpReadingOfAnIssue}
 
-// aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends sends a cut token with four forms of as_of to
-// cutTokenRoutes. It holds every other route of kind answers to a read in the harness, whose test
-// reads each with a cut token.
+// aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends sends a cut token with seven forms of as_of to
+// cutTokenRoutes, a case at the address of its route. It holds every other route of kind answers to
+// a read in the harness, whose test reads each with a cut token.
 func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []core.ApiRouteForTest) {
-	rig := testserver.NewAsOfRig(t)
+	rig := testserver.NewTracedAsOfRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
 	rig.Settle(t)
 	cut := rig.Cut(t)
@@ -57,15 +57,17 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []cor
 	t.Logf("the cut is %s; the token's as_of is none, %s, %s and %q", cut, earlier, later, apitest.MalformedAsOf)
 
 	rows := map[string]testserver.AsOfRow{}
-	for _, row := range testserver.AsOfEqualityRows {
+	for _, row := range append(slices.Clone(testserver.AsOfEqualityRows), testserver.MadeUpAsOfRow) {
 		rows[row.Route] = row
 	}
 	sent := 0
-	reads := testserver.DeclaredReads(declarationsOf(routes))
-	for _, name := range slices.Sorted(maps.Keys(reads)) {
-		if reads[name].AsOf != core.AsOfAnswersForTest {
+	visits := apptest.VisitsOfEntries(t, true, testserver.RowAnswersAsOf)
+	for _, route := range core.RoutesAndEntries(routes) {
+		if !testserver.RowAnswersAsOf(route) {
 			continue
 		}
+		name := apptest.RouteName(route)
+		visits.Add(route)
 		row, held := rows[name]
 		if !held {
 			t.Errorf("%s answers as_of, and the harness holds no read of it", name)
@@ -76,7 +78,11 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []cor
 		}
 		sent++
 		t.Run(name, func(t *testing.T) {
-			for _, read := range row.Reads(world) {
+			reads := row.ReadsAt(t, routes, world)
+			if len(reads) == 0 {
+				t.Fatal("the harness's row holds no read")
+			}
+			for _, read := range reads {
 				want := rig.Read(t, reference, testserver.WithAsOf(t, read.Target, cut), false)
 				if problem := answeredAsOfTheCut(read, want, cut); problem != "" {
 					t.Fatalf("%s as %s, %s with as_of at the cut: %s", name, reference.Name, read.Target, problem)
@@ -159,7 +165,7 @@ const (
 )
 
 func cutClassOf(credential *model.Credential, route core.ApiRouteForTest) string {
-	name, entry := route.Method+" "+route.Pattern, testserver.DeclaredClass(route)
+	name, entry := route.Method+" "+route.Pattern, route.Read
 	switch {
 	case !route.CallerIntrospection && (route.Method != http.MethodGet || entry.Writes != core.ReadWritesNothingForTest):
 		return cutNoRead
@@ -298,8 +304,10 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 					if len(recorder.Runs) != 0 {
 						t.Errorf("%s holds no past answer, and its handler ran %d times, want none", name, len(recorder.Runs))
 					}
-					if why := testserver.CutTokenRefusalDifference(response, cut, name); why != "" {
-						t.Errorf("%s %s, want 403 %s %q", name, why, contracts.DispatchAsOfTokenNotServed, testserver.CutTokenRefusal(cut, name))
+					method, pattern := route.CalledAddress()
+					called := method + " " + pattern
+					if why := testserver.CutTokenRefusalDifference(response, cut, called); why != "" {
+						t.Errorf("%s %s, want 403 %s %q", name, why, contracts.DispatchAsOfTokenNotServed, testserver.CutTokenRefusal(cut, called))
 					}
 					refused++
 				}

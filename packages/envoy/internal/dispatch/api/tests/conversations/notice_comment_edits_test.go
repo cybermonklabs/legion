@@ -10,12 +10,13 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func noticeEditFingerprint(t *testing.T, rig *noticeReceiverRig, id string) string {
+func noticeEditFingerprint(t *testing.T, rig *testserver.NoticeReceiverRig, id string) string {
 	t.Helper()
 	var state string
 	if err := rig.Database.Pool.QueryRow(context.Background(), `select md5(concat(
@@ -33,7 +34,7 @@ func noticeEditFingerprint(t *testing.T, rig *noticeReceiverRig, id string) stri
 	return state
 }
 
-func requireNoticeEditSource(t *testing.T, rig *noticeReceiverRig, id, want string) {
+func requireNoticeEditSource(t *testing.T, rig *testserver.NoticeReceiverRig, id, want string) {
 	t.Helper()
 	var stored string
 	if err := rig.Database.Pool.QueryRow(context.Background(), `select body from comments where id=$1`, id).Scan(&stored); err != nil {
@@ -61,14 +62,14 @@ func TestAnEnlargedNoticeIsShortenedOrDeletedByItsAuthor(t *testing.T) {
 	const sentence = "Dispatch refused the full list that this comment links, with status 403 and code PROJECT_SCOPE."
 	const mentions = "Ready for [@Bob](dispatch://person/bob@example.com) and dispatch://role/a."
 	const shortened = `Ready for [@Bob](dispatch\://person/bob@example.com) and dispatch\://role/a.` + marker
-	newRig := func(t *testing.T) *noticeReceiverRig {
+	newRig := func(t *testing.T) *testserver.NoticeReceiverRig {
 		t.Helper()
-		rig := newNoticeReceiverRig(t)
+		rig := testserver.NewNoticeReceiverRig(t)
 		apitest.SeedPeople(t, rig.Database, apitest.MentionBob)
 		apitest.SeedExec(t, rig.Database, "make the notice project private", `update projects set owner='alice',visibility='private' where key='TEST'`)
 		apitest.SeedExec(t, rig.Database, "give the fixture person read access", `insert into project_access (project_key,principal_kind,principal,added_by)
 		values ('TEST','person',$1,'{"kind":"user","id":"alice"}')`, apitest.MentionBob)
-		delivering := rig.AsPerson(t, http.MethodPost, "/api/v2/issues/"+rig.issue+"/comments", map[string]any{"body": mentions})
+		delivering := rig.AsPerson(t, http.MethodPost, "/api/v2/issues/"+rig.Issue+"/comments", map[string]any{"body": mentions})
 		apitest.WantStatus(t, "answer", delivering, http.StatusCreated)
 		deliveringID := apitest.DecodeBody[model.Comment](t, delivering).ID
 		for _, query := range []string{
@@ -80,7 +81,7 @@ func TestAnEnlargedNoticeIsShortenedOrDeletedByItsAuthor(t *testing.T) {
 				t.Fatalf("the unescaped text reaches nobody, so the escaped one proves nothing: %s", query)
 			}
 		}
-		apitest.SeedExec(t, rig.Database, "close the private issue", `update issues set status='done',closed_at=now() where key=$1`, rig.issue)
+		apitest.SeedExec(t, rig.Database, "close the private issue", `update issues set status='done',closed_at=now() where key=$1`, rig.Issue)
 		return rig
 	}
 
@@ -107,9 +108,9 @@ func TestAnEnlargedNoticeIsShortenedOrDeletedByItsAuthor(t *testing.T) {
 		if len(blocks) != kind.blocks || units != kind.units {
 			t.Fatalf("%s: the stored notice has %d blocks, the largest of %d units, want %d and %d", kind.name, len(blocks), units, kind.blocks, kind.units)
 		}
-		post := func(t *testing.T, rig *noticeReceiverRig) string {
+		post := func(t *testing.T, rig *testserver.NoticeReceiverRig) string {
 			t.Helper()
-			input := rig.input(kind.raw)
+			input := rig.Input(kind.raw)
 			if kind.refusal != nil {
 				input["artifact_refusal"] = kind.refusal
 			}
@@ -133,7 +134,7 @@ func TestAnEnlargedNoticeIsShortenedOrDeletedByItsAuthor(t *testing.T) {
 				path := "/api/" + route.version + "/comments/" + id + route.tail
 				tag := ""
 				if route.method == http.MethodPut {
-					read := rig.Serve(rig.caller.Presenting(t, http.MethodGet, path, daemon, nil))
+					read := rig.Serve(rig.Caller.Presenting(t, http.MethodGet, path, daemon, nil))
 					apitest.WantStatus(t, "answer", read, http.StatusOK)
 					tag = read.Header().Get("ETag")
 				}
@@ -151,10 +152,10 @@ func TestAnEnlargedNoticeIsShortenedOrDeletedByItsAuthor(t *testing.T) {
 				}
 				person := apitest.WithPerson(apitest.BrokerRequest(t, route.method, path, map[string]any{"body": shortened}, "", ""), apitest.BrokerTestPerson)
 				refusals := []refusedEdit{
-					{"the unchanged text", rig.caller.Presenting(t, route.method, path, daemon, rig.input(kind.stored)), http.StatusBadRequest, "CAP_EXCEEDED"},
-					{"another session", rig.caller.Presenting(t, route.method, path, "notice-session", map[string]any{"body": shortened}), http.StatusForbidden, "NOT_AUTHOR"},
+					{"the unchanged text", rig.Caller.Presenting(t, route.method, path, daemon, rig.Input(kind.stored)), http.StatusBadRequest, "CAP_EXCEEDED"},
+					{"another session", rig.Caller.Presenting(t, route.method, path, "notice-session", map[string]any{"body": shortened}), http.StatusForbidden, "NOT_AUTHOR"},
 					{"a person", person, http.StatusForbidden, "NOT_AUTHOR"},
-					{"another project's daemon", rig.caller.Presenting(t, route.method, path, "notice-other-daemon",
+					{"another project's daemon", rig.Caller.Presenting(t, route.method, path, "notice-other-daemon",
 						map[string]any{"body": shortened, "actor": model.Actor{Kind: "session", ID: "legion-daemon:OTHER"}}), http.StatusForbidden, "PROJECT_SCOPE"},
 				}
 				if kind.editedOnce {
@@ -170,7 +171,7 @@ func TestAnEnlargedNoticeIsShortenedOrDeletedByItsAuthor(t *testing.T) {
 						t.Fatalf("%s: the refused edit changed the comment, its blocks, its history, an event or an audience", refused.name)
 					}
 				}
-				apitest.WantStatus(t, "answer", edit(rig.caller.Presenting(t, route.method, path, daemon, rig.input(shortened))), http.StatusOK)
+				apitest.WantStatus(t, "answer", edit(rig.Caller.Presenting(t, route.method, path, daemon, rig.Input(shortened))), http.StatusOK)
 				requireNoticeEditSource(t, rig, id, shortened)
 			})
 		}
@@ -178,8 +179,8 @@ func TestAnEnlargedNoticeIsShortenedOrDeletedByItsAuthor(t *testing.T) {
 			t.Parallel()
 			rig := newRig(t)
 			path := "/api/v2/comments/" + post(t, rig)
-			apitest.WantStatus(t, "answer", rig.Serve(rig.caller.Presenting(t, http.MethodDelete, path, daemon, nil)), http.StatusOK)
-			read := rig.Serve(rig.caller.Presenting(t, http.MethodGet, path, daemon, nil))
+			apitest.WantStatus(t, "answer", rig.Serve(rig.Caller.Presenting(t, http.MethodDelete, path, daemon, nil)), http.StatusOK)
+			read := rig.Serve(rig.Caller.Presenting(t, http.MethodGet, path, daemon, nil))
 			apitest.WantStatus(t, "answer", read, http.StatusOK)
 			if stored := apitest.DecodeBody[model.Comment](t, read); stored.DeletedAt == nil || stored.Body != "" {
 				t.Fatalf("the deleted notice reads back with %d bytes, deleted at %v", len(stored.Body), stored.DeletedAt)

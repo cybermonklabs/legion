@@ -78,14 +78,29 @@ func requireRows(t testing.TB, database *store.Store, want []Written, only bool)
 	}
 }
 
-// WrongEnds counts the versions whose ended_at is not the earliest start of the later versions of their item.
+const wrongEnds = `
+	select count(*) from search_text_versions v
+	 where v.ended_at <> coalesce((
+	         select min(l.started_at) from search_text_versions l
+	          where l.kind = any(case when v.kind in ('comment', 'message') then '{comment,message}' else array[v.kind] end)
+	            and l.id = v.id and l.event_seq > v.event_seq), 'infinity')`
+
+// WrongEnds counts the versions whose ended_at is not the earliest start of the later versions of their item. A comment and
+// the message with its id are one item.
 func WrongEnds(t testing.TB, database *store.Store) int {
 	t.Helper()
-	var wrong int
-	if err := database.Pool.QueryRow(t.Context(), `
-		select count(*) from search_text_versions v
-		 where v.ended_at <> coalesce((select min(l.started_at) from search_text_versions l
-		                                where l.kind = v.kind and l.id = v.id and l.event_seq > v.event_seq), 'infinity')`).Scan(&wrong); err != nil {
+	return countWrongEnds(t, database, wrongEnds)
+}
+
+// WrongEndsOf counts them among the versions with one id.
+func WrongEndsOf(t testing.TB, database *store.Store, id string) int {
+	t.Helper()
+	return countWrongEnds(t, database, wrongEnds+` and v.id = $1`, id)
+}
+
+func countWrongEnds(t testing.TB, database *store.Store, query string, args ...any) (wrong int) {
+	t.Helper()
+	if err := database.Pool.QueryRow(t.Context(), query, args...).Scan(&wrong); err != nil {
 		t.Fatalf("count the versions with a wrong end: %v", err)
 	}
 	return wrong

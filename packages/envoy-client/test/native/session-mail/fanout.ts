@@ -1,3 +1,4 @@
+import { AGENT_TOPIC_PREFIX } from "@legion/contracts";
 import {
   decodeSessionLiveCopy,
   formatNatsTimeStamp,
@@ -25,9 +26,6 @@ import type { Delivery, Entry, FanoutRow, LogEntry, Message } from "./types";
 
 const bytes = new TextEncoder();
 
-/** @internal Topics are not copied for a replaced session, and its direct mail goes to the one that reads for it. */
-const DIRECT = "notifications.agent.";
-
 interface FanoutLoss {
   readonly last_lost_log_seq?: bigint;
   readonly reason: string;
@@ -41,7 +39,8 @@ export class Fanout {
     readonly send: (session: string, entry: Entry) => void
   ) {}
 
-  store(session: string, input: StoredMessage): Entry | undefined {
+  /** @internal One entry of the log for these sessions: its copy has the same number of the log in each mailbox. */
+  store(sessions: readonly string[], input: StoredMessage): readonly (Entry | undefined)[] {
     const { state, clock } = this.ledger;
     const message: Message = {
       id: input.id,
@@ -50,6 +49,7 @@ export class Fanout {
       kind: input.kind ?? "message",
       isDamaged: input.isDamaged ?? false,
       ...(input.isInstruction === undefined ? {} : { isInstruction: input.isInstruction }),
+      mentions: input.mentions ?? [],
       first_at: clock.now(),
       log_id: state.log.id,
       log_seq: growLog(state, clock.now()),
@@ -59,9 +59,9 @@ export class Fanout {
       publisher: input.publisher ?? "dispatch",
       ...(input.event === undefined ? {} : { event: input.event }),
     };
-    state.log.entries.push({ kind: "message", session, message });
+    for (const session of sessions) state.log.entries.push({ kind: "message", session, message });
     this.read();
-    return this.#copyOf(session, message.id);
+    return sessions.map((session) => this.#copyOf(session, message.id));
   }
 
   /** @internal The mailbox into which mail for this session goes: that of the session at the end of its handovers, or its own. */
@@ -175,6 +175,7 @@ export class Fanout {
     return entry;
   }
 
+  /** @internal Topics are not copied for a replaced session, and its direct mail goes to the one that reads for it. */
   copy(session: string, message: Message): Entry | undefined {
     const row = this.ledger.state.fanout.rows.get(session);
     const isWanted =
@@ -183,7 +184,7 @@ export class Fanout {
       row.list.came_by === this.ledger.state.cameBy.get(session) &&
       message.first_at - row.writtenAt < RETAIN_MS &&
       !this.ledger.state.back.has(session) &&
-      (row.handover === undefined || message.origin_subject.startsWith(DIRECT));
+      (row.handover === undefined || message.origin_subject.startsWith(AGENT_TOPIC_PREFIX));
     if (!isWanted) return undefined;
     const mailbox = this.#mailboxOf(session);
     const reader = this.ledger.state.fanout.rows.get(mailbox) ?? row;

@@ -76,4 +76,4 @@ else
 fi
 
 echo "test-rules.sh: promtool check rules and promtool test rules"
-(cd -- "$alerts" && "$promtool" check rules delivery.rules.rendered.yaml && "$promtool" test rules delivery.rules.test.yaml)
+(cd -- "$alerts" && "$promtool" check rules delivery.rules.rendered.yaml && "$promtool" test rules delivery.rules.test.yaml fanout-day.rules.test.yaml)

@@ -141,17 +141,52 @@ func TestBlockNumbersRiseAfterAnyEdit(t *testing.T) {
 	}
 }
 
+// keepNumbers numbers the blocks, and fails where one that has a number gets another.
+func keepNumbers(t *testing.T, what string, blocks []storedNumber) {
+	t.Helper()
+	numbers := numberBlocks(blocks, true)
+	for at, number := range numbers {
+		if held := blocks[at].number; held != nil && *held != number {
+			t.Fatalf("%s: block %d of %d gets the number %d, want its %d kept", what, at, len(blocks), number, *held)
+		}
+		blocks[at].number = &numbers[at]
+	}
+}
+
 func TestADocumentThatGrowsAtItsEndKeepsItsNumbers(t *testing.T) {
 	t.Parallel()
-	blocks := make([]storedNumber, 2000)
-	for entry := range 400 {
-		numbers := numberBlocks(blocks, true)
-		for at, number := range numbers {
-			if held := blocks[at].number; held != nil && *held != number {
-				t.Fatalf("entry %d at the end of %d blocks gives block %d the number %d, want its %d kept", entry, len(blocks)-3, at, number, *held)
-			}
-			blocks[at].number = &numbers[at]
+	wholeRange := make([]storedNumber, 2000)
+	for at := range wholeRange {
+		number := int32((at + 1) * (lastBlockNumber / (len(wholeRange) + 1)))
+		wholeRange[at].number = &number
+	}
+	for _, start := range []struct {
+		name    string
+		blocks  []storedNumber
+		entries int
+	}{
+		{"with half of the numbers free at the end", make([]storedNumber, 2000), 600},
+		{"with the blocks spread over all numbers", wholeRange, 200},
+	} {
+		blocks := start.blocks
+		for entry := range start.entries {
+			keepNumbers(t, fmt.Sprintf("%s, entry %d", start.name, entry), blocks)
+			blocks = append(blocks, make([]storedNumber, 3)...)
 		}
-		blocks = append(blocks, make([]storedNumber, 3)...)
+	}
+}
+
+func TestBlocksAddedBeforeANewLastOneLeaveTheOthersTheirNumbers(t *testing.T) {
+	t.Parallel()
+	blocks, now := make([]storedNumber, 2000), time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	keepNumbers(t, "the first version", blocks)
+	for edit := range 9 {
+		added, before := 6, 1
+		if edit == 0 {
+			added, before = 1, 0
+		}
+		joined := slices.Repeat([]storedNumber{{joined: now.Add(time.Duration(edit) * time.Second)}}, added)
+		blocks = slices.Insert(blocks, len(blocks)-before, joined...)
+		keepNumbers(t, fmt.Sprintf("edit %d", edit), blocks)
 	}
 }

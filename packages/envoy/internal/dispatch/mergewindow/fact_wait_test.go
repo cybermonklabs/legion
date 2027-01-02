@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -483,6 +484,11 @@ func missingFactRig(t *testing.T) (*verdictRig, *heldLabels) {
 //   - bot_takes_nothing_on_kept_check: #1's passing check stays while whether #2 holds it is not
 //     read, and the group the merge bot builds from the pass (mergebot.Build) does not hold #1.
 //     The control is the pass before #2's push, whose group holds #1.
+//   - owed_read_moves_label_with_check: #1 holds #2, and a read of #1 is owed from a moment with no
+//     event after it. A second before the owed read reaches the bound, #2's check run and label
+//     stay. Once it passes the bound, the fact has been missing for the bound already, so the
+//     check says "Not judged" and names it, and the label goes in the same pass. Fails where the
+//     label waits a bound of its own from that pass while the check has given way.
 func TestMergeWindowMissingFact(t *testing.T) {
 	t.Parallel()
 	const bound = mergewindow.GitHubReadBound
@@ -647,6 +653,29 @@ func TestMergeWindowMissingFact(t *testing.T) {
 				t.Fatalf("%s: the merge bot's group holds #1 on its kept check, though whether #2 holds it is not read", step)
 			}
 		}
+	})
+
+	t.Run("owed_read_moves_label_with_check", func(t *testing.T) {
+		t.Parallel()
+		r, labels := missingFactRig(t)
+		r.issue("ACME-1", "ACME", 1, "A")
+		r.issue("ACME-2", "ACME", 2, "M")
+		r.open(1, "ACME-1", true, "s.txt")
+		lower := r.open(2, "ACME-2", true, "s.txt")
+		r.pass(true)
+		r.requireHeld(t, "the first pass", 2, 1)
+		requireWrites(t, "the first pass", labels, "add "+mergewindowtest.Repo+" #2")
+		before := posted(t, r, "the first pass", lower, "failure", "Held by #1")
+		owed := r.h.Clock.Now()
+		r.h.Exec(`insert into merge_window_repairs (repo, number, reason, owed_at, read_owed) values ($1, 1, 'marker', $2, true)`,
+			mergewindowtest.Repo, owed)
+		r.later(bound - time.Second)
+		keeps(t, r, "a read of #1 owed for a second less than the bound", lower, before)
+		requireWrites(t, "a read of #1 owed for a second less than the bound", labels)
+		r.later(2 * time.Second)
+		fact := "the GitHub facts of #1, not read since " + owed.UTC().Format(time.RFC3339)
+		r.requireRun(t, "a read of #1 owed past the bound", lower, "action_required", "Not judged: #2 waits for whether #1 holds it; "+fact)
+		requireWrites(t, "a read of #1 owed past the bound", labels, "remove "+mergewindowtest.Repo+" #2")
 	})
 }
 
@@ -922,6 +951,269 @@ func TestAPassThatCannotWriteTheTimesRunsAgainInAMinute(t *testing.T) {
 	r.requireNoRun(t, "a minute later", head)
 	r.later(mergewindow.GitHubReadBound)
 	r.requireRun(t, "a bound after that", head, "action_required", "Not judged: #1 waits for its required checks")
+}
+
+type unreadStackRig struct {
+	h     *mergewindowtest.Harness
+	mu    sync.Mutex
+	last  mergewindow.Evaluation
+	count int
+}
+
+func newUnreadStackRig(t *testing.T) *unreadStackRig {
+	t.Helper()
+	requireDatabaseInCI(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Clock = clocktest.New(h.Clock.Now().UTC().Truncate(time.Microsecond))
+	h.Evaluator.Clock = h.Clock
+	h.ReadOnClock()
+	h.RequireChecks("ci-ok", checknames.MergeWindowCheck)
+	h.Evaluator.QueueCaps = mergewindow.QueueCaps{mergewindowtest.Repo: 2}
+	base := h.Origin.SHA("main")
+	lower := h.Commit(base, "#1 adds l.txt", map[string]string{"l.txt": "#1\n"})
+	heads := map[int]string{1: lower, 2: h.Commit(lower, "#2 adds u.txt", map[string]string{"u.txt": "#2\n"})}
+	for n := 3; n <= 4; n++ {
+		heads[n] = h.Commit(base, fmt.Sprintf("#%d adds its own file", n), map[string]string{fmt.Sprintf("p%d.txt", n): fmt.Sprintf("#%d\n", n)})
+	}
+	for _, row := range []struct {
+		n          int
+		rank, onto string
+	}{{1, "0050", "main"}, {2, "0030", "b1"}, {3, "0040", "main"}, {4, "0010", "main"}} {
+		issue := fmt.Sprintf("ACME-%d", row.n)
+		h.Issue(issue, "ACME", 2, row.rank)
+		h.Open(row.n, issue, heads[row.n], fmt.Sprintf("b%d", row.n), row.onto)
+		h.Approve(row.n, heads[row.n])
+		h.Settle(row.n, heads[row.n])
+	}
+	h.Stack(1, 7, "main")
+	h.GitHub.Edit(2, func(p *mergewindowtest.Pull) { p.Stack = &mergewindowtest.PullStack{} })
+	r := &unreadStackRig{h: h}
+	h.Evaluator.OnEvaluation = func(_ context.Context, _ string, _ mergewindow.Snapshot, e mergewindow.Evaluation) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.last, r.count = e, r.count+1
+	}
+	return r
+}
+
+func (r *unreadStackRig) judge() time.Time {
+	r.h.Reconcile()
+	now := r.h.Clock.Now()
+	r.h.Exec(`update merge_window_repositories set read_at = $1`, now)
+	r.h.Exec(`update merge_window_queues set read_at = $1`, now)
+	return r.h.Pass()
+}
+
+func (r *unreadStackRig) judged() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.count
+}
+
+func (r *unreadStackRig) rerank(n int, rank string) {
+	r.h.Issue(fmt.Sprintf("ACME-%d", n), "ACME", 2, rank)
+}
+
+func (r *unreadStackRig) require(t *testing.T, step string, n int, kind mergewindow.VerdictKind, unread string) {
+	t.Helper()
+	r.mu.Lock()
+	e, count := r.last, r.count
+	r.mu.Unlock()
+	if count == 0 {
+		t.Fatalf("%s: no pass judged the repository", step)
+	}
+	_, v := verdictOf(t, e.Heads, n)
+	if v.Kind != kind || unread != "" && !slices.Contains(v.Unread, unread) {
+		t.Fatalf("%s: #%d = kind %d on %q held by %v; want kind %d on %q", step, n, v.Kind, v.Unread, holderNumbers(v), kind, unread)
+	}
+}
+
+// A stack that GitHub leaves unread at every judgement for GitHubReadBound holds, from then on,
+// only its own layers and the pull requests that an outcome of it holds (unreadStackRig): #3 is Not
+// judged on the stack of #2 until the bound, the first pass asks to run again by then, and #3 is
+// Free from the bound on. The time stands in the repository's pass row, so it lasts from pass to
+// pass; a judgement that finds the stack read ends it, so a later failure of the read starts a new
+// wait.
+//
+// Fails where the time does not last from pass to pass: #3 is still Not judged at the bound.
+func TestAStackUnreadAtEveryJudgementForTheReadBoundHoldsOnlyWhatAnOutcomeOfItHolds(t *testing.T) {
+	t.Parallel()
+	const fact = "the stack of #2"
+	r := newUnreadStackRig(t)
+	start := r.h.Clock.Now()
+	if due := r.judge(); due.IsZero() || due.After(start.Add(mergewindow.GitHubReadBound)) {
+		t.Errorf("the first pass asks to run again at %s, want no later than %s, when the stack of #2 reaches the bound", due, start.Add(mergewindow.GitHubReadBound))
+	}
+	r.require(t, "the first pass", 3, mergewindow.NotJudged, fact)
+	r.require(t, "the first pass", 2, mergewindow.NotJudged, fact)
+	r.h.Clock.Advance(mergewindow.GitHubReadBound - time.Second)
+	r.judge()
+	r.require(t, "a second before the bound", 3, mergewindow.NotJudged, fact)
+	r.h.Clock.Advance(time.Second)
+	r.judge()
+	r.require(t, "at the bound", 3, mergewindow.Free, "")
+	r.require(t, "at the bound", 2, mergewindow.NotJudged, fact)
+
+	r.h.GitHub.Edit(2, func(p *mergewindowtest.Pull) { p.Stack = nil })
+	r.h.Clock.Advance(time.Second)
+	r.judge()
+	r.require(t, "the stack of #2 read as none", 3, mergewindow.Free, "")
+	r.h.GitHub.Edit(2, func(p *mergewindowtest.Pull) { p.Stack = &mergewindowtest.PullStack{} })
+	r.h.Clock.Advance(time.Second)
+	r.judge()
+	r.require(t, "the stack of #2 unread again", 3, mergewindow.NotJudged, fact)
+}
+
+// The times stacks have been unread from stand in the repository's pass row
+// (merge_window_passes.unread_stacks), with the input of the judgement that wrote them, in the
+// statement that makes that input the pending one. A read-only judgement writes them too, since the
+// end of a wait changes the verdicts its decision journal records. A pass that cannot read them,
+// here because the column holds a value of another shape, or cannot write them, judges nothing and
+// has the repository judged again within a minute, and a stack then counts from the next
+// judgement. A pass that cannot mint the Checks token judges nothing and starts no time, so a stack
+// counts from the first judgement; it keeps each time that already runs, so a refused mint on a
+// replica with no token does not start a running wait again. A judgement by a build that writes no
+// times leaves them as they were, though it may have read the stack, so the next judgement starts
+// each wait again.
+//
+// Fails where a read-only judgement writes no time, where a pass judges without reading or writing
+// the times, where a wait counts from a pass that judged nothing, where a refused mint ends a wait
+// that runs, or where times outlast a judgement that wrote none.
+func TestTheTimesStacksAreUnreadFromStandInThePassRow(t *testing.T) {
+	t.Parallel()
+	const fact = "the stack of #2"
+	t.Run("a read-only judgement writes them", func(t *testing.T) {
+		t.Parallel()
+		r := newUnreadStackRig(t)
+		r.h.Evaluator.ReadOnly = true
+		start := r.h.Clock.Now()
+		r.judge()
+		var stored struct {
+			Input string               `json:"input"`
+			Since map[string]time.Time `json:"since"`
+		}
+		if err := r.h.Store.Pool.QueryRow(t.Context(), `select coalesce(unread_stacks, '{}') from merge_window_passes where repo = $1`, mergewindowtest.Repo).Scan(&stored); err != nil {
+			t.Fatalf("read the times stacks are unread from: %v", err)
+		}
+		if stored.Input == "" || len(stored.Since) != 1 || !stored.Since["2"].Equal(start) {
+			t.Fatalf("the read-only judgement wrote %+v, want its input and the stack of #2 unread from %s", stored, start)
+		}
+	})
+	t.Run("a pass that cannot read them judges nothing and runs again in a minute", func(t *testing.T) {
+		t.Parallel()
+		r := newUnreadStackRig(t)
+		r.judge()
+		judged := r.judged()
+		r.h.Exec(`update merge_window_passes set unread_stacks = '{"input": 5}' where repo = $1`, mergewindowtest.Repo)
+		r.rerank(4, "0009")
+		r.h.Clock.Advance(time.Minute)
+		now := r.h.Clock.Now()
+		due := r.judge()
+		if got := r.judged(); got != judged {
+			t.Fatalf("the pass that cannot read the times judged the repository %d more time(s), want none", got-judged)
+		}
+		if due.IsZero() || due.After(now.Add(time.Minute)) {
+			t.Fatalf("the pass that cannot read the times asks to run again at %s, want no later than %s", due, now.Add(time.Minute))
+		}
+		r.h.Exec(`update merge_window_passes set unread_stacks = null where repo = $1`, mergewindowtest.Repo)
+		r.h.Clock.Advance(time.Minute)
+		r.judge()
+		if r.judged() == judged {
+			t.Fatalf("the pass that reads the times again judged nothing")
+		}
+		r.require(t, "with the times again", 3, mergewindow.NotJudged, fact)
+	})
+	t.Run("a pass that cannot write them judges nothing and runs again in a minute", func(t *testing.T) {
+		t.Parallel()
+		r := newUnreadStackRig(t)
+		r.h.Exec(`create function refuse_unread_stacks() returns trigger language plpgsql as $$
+			begin if new.unread_stacks is not null then raise exception 'the column takes no write'; end if; return new; end $$`)
+		r.h.Exec(`create trigger refuse_unread_stacks before insert or update on merge_window_passes for each row execute function refuse_unread_stacks()`)
+		start := r.h.Clock.Now()
+		due := r.judge()
+		if judged := r.judged(); judged != 0 {
+			t.Fatalf("the pass that cannot write the times judged the repository %d time(s), want none", judged)
+		}
+		if due.IsZero() || due.After(start.Add(time.Minute)) {
+			t.Fatalf("the pass that cannot write the times asks to run again at %s, want no later than %s", due, start.Add(time.Minute))
+		}
+		r.h.Exec(`drop trigger refuse_unread_stacks on merge_window_passes`)
+		r.h.Clock.Advance(time.Minute)
+		r.judge()
+		r.h.Clock.Advance(mergewindow.GitHubReadBound - time.Minute)
+		r.judge()
+		r.require(t, "a bound after the pass that could not write", 3, mergewindow.NotJudged, fact)
+		r.h.Clock.Advance(time.Minute)
+		r.judge()
+		r.require(t, "a bound after the next pass", 3, mergewindow.Free, "")
+	})
+	t.Run("a pass that cannot mint the Checks token starts no wait", func(t *testing.T) {
+		t.Parallel()
+		r := newUnreadStackRig(t)
+		r.h.Reconcile()
+		r.h.GitHub.RefuseCheckMints(mergewindowtest.Repo, http.StatusBadGateway, 1)
+		r.h.Pass()
+		if judged := r.judged(); judged != 0 {
+			t.Fatalf("the pass whose mint GitHub refused judged the repository %d time(s), want none", judged)
+		}
+		r.h.Clock.Advance(time.Minute)
+		r.judge()
+		r.require(t, "the first judgement", 3, mergewindow.NotJudged, fact)
+		r.h.Clock.Advance(mergewindow.GitHubReadBound - time.Minute)
+		r.judge()
+		r.require(t, "a bound after the pass whose mint GitHub refused", 3, mergewindow.NotJudged, fact)
+		r.h.Clock.Advance(time.Minute)
+		r.judge()
+		r.require(t, "a bound after the first judgement", 3, mergewindow.Free, "")
+	})
+	t.Run("a pass that cannot mint the Checks token keeps the waits that run", func(t *testing.T) {
+		t.Parallel()
+		r := newUnreadStackRig(t)
+		start := r.h.Clock.Now()
+		r.judge()
+		r.require(t, "the first judgement", 3, mergewindow.NotJudged, fact)
+		fresh := replica(r.h.Evaluator)
+		fresh.QueueCaps, fresh.OnEvaluation = r.h.Evaluator.QueueCaps, r.h.Evaluator.OnEvaluation
+		r.h.Evaluator = fresh
+		r.rerank(4, "0009")
+		r.h.Clock.Advance(time.Minute)
+		r.h.GitHub.RefuseCheckMints(mergewindowtest.Repo, http.StatusBadGateway, 1)
+		judged := r.judged()
+		r.judge()
+		if got := r.judged(); got != judged {
+			t.Fatalf("the pass whose mint GitHub refused judged the repository %d more time(s), want none", got-judged)
+		}
+		r.h.Clock.Advance(time.Minute)
+		r.judge()
+		if r.judged() == judged {
+			t.Fatalf("the replica judged nothing after the refused mint")
+		}
+		r.require(t, "the judgement after the refused mint", 3, mergewindow.NotJudged, fact)
+		r.h.Clock.Advance(mergewindow.GitHubReadBound - 2*time.Minute - time.Second)
+		r.judge()
+		r.require(t, "a second before a bound after the first judgement", 3, mergewindow.NotJudged, fact)
+		r.h.Clock.Advance(time.Second)
+		r.judge()
+		if now := r.h.Clock.Now(); !now.Equal(start.Add(mergewindow.GitHubReadBound)) {
+			t.Fatalf("UNKNOWN: the clock reads %s, want a bound after the first judgement, %s", now, start.Add(mergewindow.GitHubReadBound))
+		}
+		r.require(t, "a bound after the first judgement", 3, mergewindow.Free, "")
+	})
+	t.Run("a judgement that writes no times starts each wait again", func(t *testing.T) {
+		t.Parallel()
+		r := newUnreadStackRig(t)
+		r.judge()
+		r.h.Clock.Advance(mergewindow.GitHubReadBound)
+		r.judge()
+		r.require(t, "at the bound", 3, mergewindow.Free, "")
+		r.h.Exec(`update merge_window_passes set completed = 'the input of a build that writes no times', pending = '' where repo = $1`, mergewindowtest.Repo)
+		r.h.Clock.Advance(time.Second)
+		r.judge()
+		r.require(t, "after a judgement that wrote no times", 3, mergewindow.NotJudged, fact)
+		r.h.Clock.Advance(mergewindow.GitHubReadBound)
+		r.judge()
+		r.require(t, "a bound after that", 3, mergewindow.Free, "")
+	})
 }
 
 func workerWithoutAnswersOn(t *testing.T, worker *conflicts.Client, protected string) *conflicts.Client {

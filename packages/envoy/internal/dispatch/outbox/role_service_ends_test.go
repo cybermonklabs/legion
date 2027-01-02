@@ -259,7 +259,7 @@ func (rig *servedRig) requirePostTold(t *testing.T, post sentPost, says ...strin
 	rig.requireTimes(t, reference, body, rig.firstTried(t, post))
 }
 
-var toldTimes = regexp.MustCompile(`It was first tried at (.+? UTC), and Dispatch stopped at (.+? UTC): `)
+var toldTimes = regexp.MustCompile(`It was first tried at (.+? UTC), and Dispatch stopped at (.+? UTC)[:.] `)
 
 func (rig *servedRig) requireTimes(t *testing.T, what, body string, first time.Time) {
 	t.Helper()
@@ -302,6 +302,8 @@ const (
 	noReadSeen   = "No read of "
 	sendAgain    = "send it the work again"
 	lookFirst    = rolesend.MayHaveArrivedAdvice
+
+	inTheServersLog = "The details are in the server's log"
 )
 
 func TestEachEndOfARoleSendIsTold(t *testing.T) {
@@ -339,7 +341,7 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 				t.Errorf("the requests of %s are %+v, want one that names its project and the other issue's", eventType, asked)
 			}
 			rig.requireTold(t, eventType, func() int { return len(sent()) },
-				notDelivered+"an event to the role `"+rig.route+"`. The details are in the server's log.")
+				notDelivered+"an event to the role `"+rig.route+"`. "+inTheServersLog+".")
 		}
 	})
 
@@ -565,7 +567,7 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 		{"expired", noReadSeen, "was recorded", lookFirst},
 		{"recipient_refused", notDelivered, "the session that held the role could not take it", sendAgain},
 		{rolesend.TooLarge, mayBeThere, "it is too large for Envoy", lookFirst},
-		{"a_later_word", mayBeThere, "`a_later_word`", lookFirst},
+		{"a_later_word", mayBeThere, inTheServersLog, lookFirst},
 	} {
 		t.Run("ended, "+row.word, func(t *testing.T) {
 			t.Parallel()
@@ -618,6 +620,13 @@ func TestTheEndOfARetrySaysWhatAnEarlierAttemptLeftOpen(t *testing.T) {
 			rig.pass(t)
 			rig.exec(t, `update message_deliveries set claimed_at = claimed_at - interval '5 minutes' where message_id = $1`, post.id)
 		}, "aside", doubt},
+		{"a session got it and reported an error", []func(*servedRig, *testing.T) sentPost{comment, message}, func(t *testing.T, rig *servedRig, post sentPost) {
+			const reader = "ses_reported_an_error"
+			rig.told.tell(rolesend.Answer{Outcome: rolesend.Delivered, Holder: reader})
+			rig.pass(t)
+			agentWrite(t, &relayRig{handler: rig.handler}, http.MethodPost, "/api/v1/"+post.kind+"s/"+post.id+"/reply", reader,
+				map[string]any{"attempt": 1, "error": "No active model on session"})
+		}, "steer", doubt},
 		{"it was refused", []func(*servedRig, *testing.T) sentPost{comment, message}, func(t *testing.T, rig *servedRig, post sentPost) {
 			rig.told.tell(taken)
 			rig.pass(t)

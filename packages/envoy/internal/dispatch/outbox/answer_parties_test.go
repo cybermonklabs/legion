@@ -104,11 +104,10 @@ func TestAnAnswerGoesToEachAgentAndRoleItsTextNames(t *testing.T) {
 	defer stop()
 
 	want := []string{
-		"notifications.dispatch.issue.T-1.ask.answered",
+		"notifications.dispatch.issue.TT.T-1.ask.answered",
 		"notifications.agent.session-asker",
 		"notifications.agent.session-named",
 		subjectnamestest.RoleTopic("answer-reviewer"),
-		"notifications.dispatch.issue.TT.T-1.ask.answered",
 	}
 	waitFor(t, "the answer's publication", func() bool { return publishedAt(t, database, event) != nil })
 	var copies []contracts.Envelope
@@ -140,21 +139,19 @@ func TestAnAnswersNamedPartiesTakeOneCopyAndAnAnswerNamingNobodyGoesWhereItWent(
 				"session:session-asker", "session:session-follower", "session:session-named", "role:answer-reviewer",
 			},
 			want: []string{
-				"notifications.dispatch.issue.T-1.ask.answered",
+				"notifications.dispatch.issue.TT.T-1.ask.answered",
 				"notifications.agent.session-asker",
 				"notifications.agent.session-follower",
 				"notifications.agent.session-named",
 				subjectnamestest.RoleTopic("answer-reviewer"),
-				"notifications.dispatch.issue.TT.T-1.ask.answered",
 			},
 		},
 		{
 			name: "no named party",
 			want: []string{
-				"notifications.dispatch.issue.T-1.ask.answered",
+				"notifications.dispatch.issue.TT.T-1.ask.answered",
 				"notifications.agent.session-asker",
 				"notifications.agent.session-follower",
-				"notifications.dispatch.issue.TT.T-1.ask.answered",
 			},
 		},
 	} {
@@ -221,13 +218,13 @@ func TestTheRolesAnAnswerNamesAreRolesItsEventAddresses(t *testing.T) {
 	}
 	write := deliveredGraph(answered, reads, time.Now())
 	for _, node := range []graphstore.Node{
-		{Kind: graphstore.KindRole, ID: "answer-reviewer"},
-		{Kind: graphstore.KindPage, ID: graphstore.RolePageID("answer-reviewer")},
+		{Type: graphstore.TypeRole, ID: "answer-reviewer"},
+		{Type: graphstore.TypePage, ID: graphstore.RolePageID("answer-reviewer")},
 	} {
 		if !slices.ContainsFunc(write.nodes, func(written graphstore.Node) bool {
-			return written.Kind == node.Kind && written.ID == node.ID && written.SourceEvent == event.ID
+			return written.Type.Kind() == node.Type.Kind() && written.ID == node.ID && written.SourceEvent == event.ID
 		}) {
-			t.Fatalf("the record of the answer writes the nodes %+v, want %s %s caused by event %d", write.nodes, node.Kind, node.ID, event.ID)
+			t.Fatalf("the record of the answer writes the nodes %+v, want %s %s caused by event %d", write.nodes, node.Type.Kind(), node.ID, event.ID)
 		}
 	}
 }

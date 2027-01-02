@@ -9,7 +9,7 @@ import (
 
 func (l RowSecurityList) batchStatement(name string) (string, error) {
 	aliases, strayed := l.comparedRow(name)
-	return l.keyStatementAnswering(name, l.fillRows(name), false, "returning "+aliases+strayed+" as strayed",
+	return l.keyStatementAnswering(name, l.fillRows(name), "returning "+aliases+strayed+" as strayed",
 		"(select count(*) from stale), (select count(*) from changed), (select count(*) from changed where strayed)")
 }
 
@@ -18,7 +18,7 @@ func (l RowSecurityList) fillRows(name string) string {
 	if markers := l.reachableMarkers()[name]; len(markers) != 0 {
 		compared += " or (" + l[name].holdsMarker("t."+l[name].TargetColumn(), markers) + ")"
 	}
-	if l.missingSource(l[name].Parents, nil) != "" && !l[name].TargetOnly {
+	if l.missingSource(l[name].Parents, inPlace{}) != "" && !l[name].TargetOnly {
 		compared += " or t." + l[name].KeyColumn() + " = '" + NobodyTarget + "'"
 	}
 	for _, marker := range l[name].ownMarkers() {
@@ -28,12 +28,7 @@ func (l RowSecurityList) fillRows(name string) string {
 	for _, on := range follows {
 		compared += " or exists (select from public." + name + " p where " + on + ")"
 	}
-	waits := ""
-	if waiting := waitingRows(name); waiting != "" {
-		waits = " and not (" + waiting + ")"
-	}
-	return `select t.ctid as row_place, t.* from public.` + name + ` t where (` + compared + `)` + waits +
-		` and ` + plannedAsFewRows("t")
+	return `select t.ctid as row_place, t.* from public.` + name + ` t where (` + compared + `) and ` + plannedAsFewRows("t")
 }
 
 func plannedAsFewRows(t string) string {
@@ -83,11 +78,11 @@ func (l RowSecurityList) followers(name string) (statements followerStatements, 
 	aliases, strayed := l.comparedRow(name)
 	returning := "returning " + aliases + "held.id::text, " + strayed + " as strayed"
 	const answer = "(select count(*) from stale), array(select id from changed), (select count(*) from changed where strayed)"
-	if statements.walk, err = l.keyStatementAnswering(name, l.fillRows(name), false, returning, answer); err != nil {
+	if statements.walk, err = l.keyStatementAnswering(name, l.fillRows(name), returning, answer); err != nil {
 		return followerStatements{}, false, err
 	}
 	rows := "select t.ctid as row_place, t.* from public." + name + " t where t.id = any($3::uuid[])"
-	if statements.fill, err = l.keyStatementAnswering(name, rows, false, returning, answer); err != nil {
+	if statements.fill, err = l.keyStatementAnswering(name, rows, returning, answer); err != nil {
 		return followerStatements{}, false, err
 	}
 	for index, on := range conditions {
@@ -98,15 +93,19 @@ func (l RowSecurityList) followers(name string) (statements followerStatements, 
 	return statements, true, nil
 }
 
-func (l RowSecurityList) keyStatement(name, rows string, copying bool) (string, error) {
-	return l.keyStatementAnswering(name, rows, copying, "", "count(*) from stale")
+func (l RowSecurityList) keyStatement(name, rows string) (string, error) {
+	return l.keyStatementAnswering(name, rows, "", "count(*) from stale")
 }
 
-func (l RowSecurityList) keyStatementAnswering(name, rows string, copying bool, returning, answer string) (string, error) {
-	keys, stale, err := l.staleKeys(name, copying)
+func (l RowSecurityList) keyStatementAnswering(name, rows, returning, answer string) (string, error) {
+	keys, stale, err := l.staleKeys(name)
 	if err != nil {
 		return "", err
 	}
+	return l.keyStatementOf(name, rows, keys, stale, returning, answer), nil
+}
+
+func (l RowSecurityList) keyStatementOf(name, rows, keys, stale, returning, answer string) string {
 	columns := l.KeyColumns(name)
 	assignments := make([]string, len(columns))
 	for index, column := range columns {
@@ -125,28 +124,23 @@ func (l RowSecurityList) keyStatementAnswering(name, rows string, copying bool, 
 			where held.ctid = stale.row_place
 			` + returning + `
 		)
-		select ` + answer, nil
+		select ` + answer
 }
 
-func (l RowSecurityList) staleKeys(name string, copying bool) (keys, stale string, err error) {
-	if keys, err = l.keysOfRowFrom(name, copying, copying, true, !copying, nil); err != nil {
+func (l RowSecurityList) staleKeys(name string) (keys, stale string, err error) {
+	if keys, err = l.keysOfRowFrom(name, inPlace{}); err != nil {
 		return "", "", err
 	}
-	columns := l.KeyColumns(name)
-	stale = "(t." + strings.Join(columns, ", t.") + ") is distinct from (k.key_" + strings.Join(columns, ", k.key_") + ")"
-	if !copying {
-		if pending := l.markedCopyPending(name, "t"); pending != "" {
-			stale = "((" + stale + ") or ((" + pending + ") and (" + l.copiedSourcesReady(name) + ")))"
-		}
+	stale = l.storesOtherKeys(name)
+	if pending := l.markedCopyPending(name, "t"); pending != "" {
+		stale = "((" + stale + ") or ((" + pending + ") and (" + l.copiedSourcesReady(name) + ")))"
 	}
 	return keys, stale, nil
 }
 
-func waitingRows(name string) string {
-	if name == "going_request_sources" {
-		return unnamedHolderWaits
-	}
-	return ""
+func (l RowSecurityList) storesOtherKeys(name string) string {
+	columns := l.KeyColumns(name)
+	return "(t." + strings.Join(columns, ", t.") + ") is distinct from (k.key_" + strings.Join(columns, ", k.key_") + ")"
 }
 
 func (t RowSecurityTable) holdsMarker(target string, markers []string) string {
@@ -171,12 +165,66 @@ func (l RowSecurityList) markedCopyPending(name, row string) string {
 	return "(" + l[name].holdsMarker(row+"."+l[name].TargetColumn(), markers) + ") and (" + row + ".copied_project_keys is null or array_position(" + row + ".copied_project_keys, null) is not null)"
 }
 
-// keysOfRowFrom answers the keys that row t should hold. keepsPlacement answers the placement by its writer that a row with
-// keys stores, as its trigger does, and not the one that the writer's session would give it today.
-func (l RowSecurityList) keysOfRowFrom(name string, copying, copiesFilled, retainCopies, keepsPlacement bool, read stampReader) (string, error) {
+// rowHome is a place that a row can take its keys from: the SQL of the keys, and the rows that hold them.
+type rowHome struct{ project, owner, parties, rows, decides, origin string }
+
+func (l RowSecurityList) storedHome(name string) rowHome {
+	table := l[name]
+	home := rowHome{project: "t." + table.KeyColumn(), owner: "null::text", parties: "null::text[]", decides: "t.writer_decides", origin: "t.writer_origin"}
+	if l.HoldsOwner(name) {
+		home.owner, home.parties = "t."+table.OwnerColumn(), "t."+table.PartiesColumn()
+	}
+	return home
+}
+
+// placedByWriter selects the rows that their writer places, and of them those that also meet condition.
+func (t RowSecurityTable) placedByWriter(condition string) string {
+	conditions := slices.DeleteFunc([]string{condition, t.WriterWhen}, func(one string) bool { return one == "" })
+	if len(conditions) == 0 {
+		return ""
+	}
+	return "where " + strings.Join(conditions, " and ")
+}
+
+func (l RowSecurityList) writtenHome(name string, read stampReader) rowHome {
+	rows := strings.TrimRight("from "+read.writerKeys(l, name)+" writer "+l[name].placedByWriter(""), " ")
+	return rowHome{"writer.project_key", "writer.owner", "writer.parties", rows, "true", "writer.writer_origin"}
+}
+
+func (l RowSecurityList) sourceHomes(name string, parent RowSecurityParent, read stampReader) ([]rowHome, error) {
+	above, found := l[parent.Table]
+	if !found {
+		return nil, fmt.Errorf("%s takes its project from unknown parent %s", name, parent.Table)
+	}
+	if above.Unkeyed {
+		return nil, nil
+	}
+	project := "p." + above.KeyColumn()
+	if parent.Second {
+		if above.EachTarget {
+			project = "(p." + above.TargetColumn() + ")[1]"
+		} else {
+			project = "nullif(p." + above.TargetColumn() + ", '')"
+		}
+	}
+	owner, parties := "null::text", "null::text[]"
+	if l.HoldsOwner(parent.Table) {
+		owner, parties = "p."+above.OwnerColumn(), "p."+above.PartiesColumn()
+	}
+	predicate := ""
+	if name == "going_requests" && parent.Table == "projects" || name == "going_runs" && (parent.Table == "issues" || parent.Table == "projects") {
+		predicate = "t.writer_decides is distinct from true"
+	}
+	project, owner, parties, rows := read.home(parent, project, owner, parties, predicate)
+	unplaced := "case when " + project + " is null and " + owner + " is null then "
+	return []rowHome{{project, owner, parties, rows, unplaced + "null::boolean else false end", unplaced + "'unknown' else 'parent' end"}}, nil
+}
+
+// keysOfRowFrom answers the keys that row t should hold.
+func (l RowSecurityList) keysOfRowFrom(name string, read keyReader) (string, error) {
 	table := l[name]
 	reachable := l.reachableMarkers()
-	targets, err := l.targetKeysOfRow(name, copiesFilled, copying || retainCopies, reachable[name], read)
+	targets, err := l.targetKeysOfRow(name, reachable[name], read)
 	if err != nil {
 		return "", err
 	}
@@ -185,14 +233,9 @@ func (l RowSecurityList) keysOfRowFrom(name string, copying, copiesFilled, retai
 	}
 	key := table.KeyColumn()
 	holdsOwner := l.HoldsOwner(name)
-	var homes []string
+	var homes []rowHome
 	home := func(project, owner, parties, rows, decides, origin string) {
-		placement := ""
-		if table.Writer {
-			placement = ", (" + decides + ")::boolean as writer_decides, (" + origin + ")::text as writer_origin"
-		}
-		homes = append(homes, fmt.Sprintf(`select %d as place, (%s)::text as project, (%s)::text as owner, (%s)::text[] as parties%s %s`,
-			len(homes), project, owner, parties, placement, rows))
+		homes = append(homes, rowHome{project, owner, parties, rows, decides, origin})
 	}
 	if name == "agent_sessions" {
 		home("t.project_key", "'session:' || t.id", "array_remove(array['person:' || public.dispatch_session_reader_person(t.person, t.first_at, t.seen_before)], null)", "", "false", "'owner'")
@@ -201,91 +244,47 @@ func (l RowSecurityList) keysOfRowFrom(name string, copying, copiesFilled, retai
 		if markers := reachable[parent.Table]; parent.Second && len(markers) != 0 && l[parent.Table].EveryProjectStops == "" {
 			return "", fmt.Errorf("row security: %s takes its home project from %s, whose target can be a marker (%s)", name, parent.Table, strings.Join(markers, " "))
 		}
-		if !copying && retainCopies && parent.Copy {
-			owner, parties := "null::text", "null::text[]"
-			filled := "t." + key + " is not null"
-			if holdsOwner {
-				owner, parties = "t."+table.OwnerColumn(), "t."+table.PartiesColumn()
-				filled += " or t." + table.OwnerColumn() + " is not null"
-			}
-			home("t."+key, owner, parties, "where "+filled, "t.writer_decides", "t.writer_origin")
+		var above []rowHome
+		if parent.Copy {
+			above, err = read.copiedHomes(l, name, parent)
+		} else {
+			above, err = l.sourceHomes(name, parent, read)
 		}
-		if copying && parent.Copy {
-			owner, parties := "null::text", "null::text[]"
-			if holdsOwner {
-				owner, parties = "t."+table.OwnerColumn(), "t."+table.PartiesColumn()
-			}
-			home("t."+key, owner, parties, "", "t.writer_decides", "t.writer_origin")
-			continue
+		if err != nil {
+			return "", err
 		}
-		above, found := l[parent.Table]
-		if !found {
-			return "", fmt.Errorf("%s takes its project from unknown parent %s", name, parent.Table)
-		}
-		if above.Unkeyed {
-			continue
-		}
-		project := "p." + above.KeyColumn()
-		if parent.Second {
-			if above.EachTarget {
-				project = "(p." + above.TargetColumn() + ")[1]"
-			} else {
-				project = "nullif(p." + above.TargetColumn() + ", '')"
-			}
-		}
-		owner, parties := "null::text", "null::text[]"
-		if l.HoldsOwner(parent.Table) {
-			owner, parties = "p."+above.OwnerColumn(), "p."+above.PartiesColumn()
-		}
-		predicate := ""
-		if retainCopies && (name == "going_requests" && parent.Table == "projects" || name == "going_runs" && (parent.Table == "issues" || parent.Table == "projects")) {
-			predicate = "t.writer_decides is distinct from true"
-		}
-		rows := "from public." + parent.Table + " p where " + parent.On
-		if predicate != "" {
-			rows += " and " + predicate
-		}
-		if read != nil {
-			project, owner, parties, rows = read.home(parent, project, owner, parties, predicate)
-		}
-		home(project, owner, parties, rows, "case when "+project+" is null and "+owner+" is null then null::boolean else false end", "case when "+project+" is null and "+owner+" is null then 'unknown' else 'parent' end")
+		homes = append(homes, above...)
 	}
 	if table.Writer {
-		if copying {
-			home("t."+key, "t."+table.OwnerColumn(), "t."+table.PartiesColumn(), "", "t.writer_decides", "t.writer_origin")
-		} else {
-			if keepsPlacement {
-				home("t."+key, "t."+table.OwnerColumn(), "t."+table.PartiesColumn(), "where not ("+l.unfilledRow(name, "t")+")", "t.writer_decides", "t.writer_origin")
-			}
-			writer := l.writerKeys(name)
-			if read != nil {
-				writer = "(select recorded_writer.project_key as project_key, recorded_writer.owner as owner, recorded_writer.parties as parties, recorded_writer.writer_origin as writer_origin)"
-			}
-			home("writer.project_key", "writer.owner", "writer.parties", "from "+writer+" writer", "true", "writer.writer_origin")
-		}
+		homes = append(homes, read.writerHomes(l, name)...)
 	}
 	if missing := l.missingSource(table.Parents, read); missing != "" {
 		home("'"+NobodyTarget+"'", "null::text", "null::text[]", "where "+missing, "false", "'parent'")
 	}
 	if table.Owner != "" {
-		owner := table.Owner
-		if read != nil {
-			owner = read.ownerValue(owner)
-		}
-		home("null::text", owner, "array(select distinct person from unnest(array[("+owner+")::text]) person where person like 'person:%')", "", "false", "'owner'")
+		owner := read.ownerValue(table.Owner)
+		home("null::text", owner, "array(select distinct person from unnest(array[("+owner+")::text]) person where person like 'person:%')", table.placedByWriter(""), "false", "'owner'")
 	}
 	if len(homes) == 0 {
 		home("t."+key, "null::text", "null::text[]", "", "false", "'parent'")
 	}
+	places := make([]string, len(homes))
+	for index, home := range homes {
+		placement := ""
+		if table.Writer {
+			placement = ", (" + home.decides + ")::boolean as writer_decides, (" + home.origin + ")::text as writer_origin"
+		}
+		places[index] = fmt.Sprintf(`select %d as place, (%s)::text as project, (%s)::text as owner, (%s)::text[] as parties%s %s`,
+			index, home.project, home.owner, home.parties, placement, home.rows)
+	}
 	selected := []string{"home.project as key_" + key}
 	if holdsOwner {
 		parties := "home.parties"
-		if name == "messages" {
-			thread := "select unnest(parent.parties) as person from public.messages parent where parent.id = t.in_reply_to and parent.project_key is null"
-			if read != nil {
-				thread = read.rows(rowOf("messages", "p.id = t.in_reply_to"), "unnest(p.parties)", "person", "p.project_key is null", stampPeople)
+		if table.Answered.Table != "" {
+			parties = "array(select distinct person from (select unnest(home.parties) as person union all " + read.answeredPeople(table.Answered) + table.unseenRecipientReaders() + ") thread where " + table.threadReader("person") + " order by person)"
+			if table.WriterWhen != "" {
+				parties = "case when " + table.WriterWhen + " then " + parties + " else home.parties end"
 			}
-			parties = "array(select distinct person from (select unnest(home.parties) as person union all " + thread + table.unseenRecipientReaders() + ") thread where " + table.threadReader("person") + " order by person)"
 		}
 		selected = append(selected, "case when home.project is null then home.owner end as key_"+table.OwnerColumn(), "case when home.project is null then "+parties+" end as key_"+table.PartiesColumn())
 	}
@@ -294,7 +293,7 @@ func (l RowSecurityList) keysOfRowFrom(name string, copying, copiesFilled, retai
 		selected = append(selected, "home.writer_decides as key_writer_decides", "home.writer_origin as key_writer_origin")
 	}
 	return "select " + strings.Join(selected, ", ") + ` from (values (0)) one left join lateral (
-		select * from (` + strings.Join(homes, " union all ") + `) homes
+		select * from (` + strings.Join(places, " union all ") + `) homes
 		order by homes.place, homes.project limit 1) home on true`, nil
 }
 
@@ -324,7 +323,7 @@ func (l RowSecurityList) reachableMarkers() map[string][]string {
 	for _, marker := range reservedTargets {
 		holds := map[string]bool{}
 		for name, table := range l {
-			if table.markerWhen(marker) != "" || marker == NobodyTarget && table.HasTargets() && l.missingTarget(name, nil) != "" {
+			if table.markerWhen(marker) != "" || marker == NobodyTarget && table.HasTargets() && l.missesSource(name) {
 				holds[name] = true
 			}
 		}
@@ -345,22 +344,21 @@ func (l RowSecurityList) reachableMarkers() map[string][]string {
 	return reachable
 }
 
-func (l RowSecurityList) targetKeysOfRow(name string, copying, retain bool, markers []string, read stampReader) ([]string, error) {
+func (l RowSecurityList) targetKeysOfRow(name string, markers []string, read keyReader) ([]string, error) {
 	table := l[name]
 	var selected []string
 	keep := func(column, expression string) { selected = append(selected, expression+" as key_"+column) }
-	if table.SourceRuleFor != "" && retain {
-		outlives := l.outlivesSource(name, read)
+	if outlives := read.outlives(l, name); outlives != "" {
 		keep = func(column, expression string) {
 			selected = append(selected, "case when "+outlives+" then t."+column+" else "+expression+" end as key_"+column)
 		}
 	}
 	if table.HasTargets() {
-		target, err := l.targetOfRow(name, copying, markers, read)
+		target, err := l.targetOfRow(name, markers, read)
 		if err != nil {
 			return nil, err
 		}
-		required, parties, err := l.ownerGuard(name, copying, read)
+		required, parties, err := l.ownerGuard(name, read)
 		if err != nil {
 			return nil, err
 		}
@@ -429,19 +427,11 @@ func (l RowSecurityList) targetRowsFrom(name string, copied bool, read stampRead
 				column = "unnest(" + column + ")"
 			}
 		}
-		rows := "select " + column + " as project from public." + parent.Table + " p where " + parent.On
-		if read != nil {
-			rows = read.rows(parent, column, "project", "", stampProjects)
-		}
-		targets = append(targets, rows)
+		targets = append(targets, read.projects(parent, column))
 	}
 	if !copied {
 		for _, marker := range table.ownMarkers() {
-			when := table.markerWhen(marker)
-			if read != nil {
-				when = markerVariables[marker]
-			}
-			targets = append(targets, "select '"+marker+"'::text as project where ("+when+")")
+			targets = append(targets, "select '"+marker+"'::text as project where ("+read.marker(table, marker)+")")
 		}
 		if missing := l.missingTarget(name, read); missing != "" {
 			targets = append(targets, "select '"+NobodyTarget+"'::text as project where "+missing)
@@ -453,21 +443,20 @@ func (l RowSecurityList) targetRowsFrom(name string, copied bool, read stampRead
 	return strings.Join(targets, " union all "), nil
 }
 
-func (l RowSecurityList) targetOfRow(name string, copying bool, markers []string, read stampReader) (string, error) {
+func (l RowSecurityList) targetOfRow(name string, markers []string, read keyReader) (string, error) {
 	table := l[name]
 	live, err := l.targetRowsFrom(name, false, read)
 	if err != nil {
 		return "", err
 	}
-	copied := "select unnest(t.copied_project_keys) as project"
-	if !copying {
-		sources, err := l.targetRowsFrom(name, true, read)
-		if err != nil {
-			return "", err
-		}
-		copied += " union all select project from (" + sources + ") source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null"
+	sources, err := read.unfilledCopies(func() (string, error) {
+		rows, err := l.targetRowsFrom(name, true, read)
+		return " union all select project from (" + rows + ") source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null", err
+	})
+	if err != nil {
+		return "", err
 	}
-	targets := "(" + live + " union all " + copied + ") targets where targets.project is not null and targets.project <> ''"
+	targets := "(" + live + " union all select unnest(t.copied_project_keys) as project" + sources + ") targets where targets.project is not null and targets.project <> ''"
 	pending := "not (" + l.liveTargetsReady(name, read) + ") or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (" + l.copiedSourcesReadyFrom(name, read) + "))"
 	reaches := func(marker string) string {
 		return "exists (select from " + targets + " and targets.project = '" + marker + "')"

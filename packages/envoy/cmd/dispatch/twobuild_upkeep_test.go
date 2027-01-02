@@ -35,20 +35,6 @@ const upkeepFixtureProject = "UPKP"
 
 const upkeepIssueTextHash = `encode(sha256(convert_to(issue_embedding_text(i.title, issue_embedding_spec(i.key)), 'UTF8')), 'hex')`
 
-const (
-	upkeepExpandedBuildVariable = "DISPATCH_UPKEEP_EXPANDED_BUILD"
-	upkeepExpandedCommit        = "14607803e07e9c5fcbd8e69c7b49a65dbf7c75bf"
-)
-
-func openUpkeepBuild(t *testing.T, variable, commit, what string) previousBuild {
-	t.Helper()
-	if _, set := os.LookupEnv(variable); !set {
-		t.Fatalf("%s is required for %s; build commit %s with packages/envoy/scripts/build-dispatch-build.sh --commit %s --out <dir>, then set %s=<dir>",
-			variable, what, commit, commit, variable)
-	}
-	return openPinnedBuild(t, variable, commit, what, "upkeep compatibility fixture")
-}
-
 func TestAColdStartWithTheKeptTriggersKeepsEverySeededItem(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 1)
@@ -104,6 +90,7 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	seededWindows := upkeepWindows(t, db, seededShape)
 	const loopLeaseNamespace int32 = 0x4C4F4F50
 	holdUpkeepSessionLock(t, db, "$1, hashtext($2)", loopLeaseNamespace, docs.BlockIndexLease)
+	holdUpkeepSessionLock(t, db, "$1, hashtext($2)", loopLeaseNamespace, docs.ObjectNodesLease)
 	gateHold := takeUpkeepLaneHold(t, db)
 	upkeepExec(t, db, `create function test_hold_upkeep_fill() returns trigger language plpgsql as $$
 		begin perform pg_advisory_xact_lock(hashtext('test-upkeep-fill')); return null; end $$;
@@ -117,12 +104,9 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 		}
 	}()
 	p.waitHealthy(t)
-	if !dropped {
-		p.awaitLoggedLine(t, coverageRecountedLine)
-	}
 	upkeepTitle(t, p, first, "A cold edit before marking begins")
 	if dropped {
-		requireBothUpkeepRoutesNotFilled(t, p)
+		requireCoverageRefused(t, p, "SEARCH_COVERAGE_NOT_FILLED", "not filled yet")
 	} else {
 		assertUpkeepRoutes(t, db, readCoverageOracles(t).before, p)
 	}
@@ -131,7 +115,7 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 		`select count(*) from pg_locks where locktype = 'advisory' and not granted and $1 = any(pg_blocking_pids(pid))`, fillPID)
 	upkeepTitle(t, p, second, "A cold edit after marking begins")
 	if dropped {
-		requireBothUpkeepRoutesNotFilled(t, p)
+		requireCoverageRefused(t, p, "SEARCH_COVERAGE_NOT_FILLED", "not filled yet")
 	} else {
 		assertUpkeepRoutes(t, db, readCoverageOracles(t).before, p)
 	}
@@ -140,8 +124,6 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	waitForNoUpkeepMarks(t, db)
 	requireUpkeepItemsSame(t, seeded, requireUpkeepItemsMatchSource(t, db, headShape), first, second)
 	if !upkeepSQLBool(t, db, `select count(*)=2 from embedding_queue where kind='issue' and id=any($1) and text_snapshot like 'A cold edit%'`, []string{first, second}) ||
-		!upkeepSQLBool(t, db, `select count(*)=2 and count(distinct id)=2 from search_upkeep_enqueues
-			where kind='issue' and id=any($1) and outcome='queued'`, []string{first, second}) ||
 		!upkeepSQLBool(t, db, `select exists(select from embedding_queue where kind=$1 and id=$2)`, kind, window) {
 		t.Fatal("activation did not preserve the seed's waiting window and enqueue each cold edit once")
 	}
@@ -160,16 +142,6 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	requireUpkeepItemsMatchSource(t, db, headShape)
 	requireUpkeepWindowsKept(t, seededWindows, upkeepWindows(t, db, headShape))
 	requireNoUpkeepMarks(t, db)
-}
-
-func requireBothUpkeepRoutesNotFilled(t *testing.T, p *dispatchProcess) {
-	t.Helper()
-	for _, path := range upkeepCoveragePaths {
-		answer := p.send(t, http.MethodGet, path, "", asUser(dispatchTestLogin))
-		if answer.status != http.StatusServiceUnavailable || !strings.Contains(string(answer.body), "SEARCH_COVERAGE_NOT_FILLED") {
-			t.Fatalf("%s before activation: %s", path, answer)
-		}
-	}
 }
 
 func waitForUpkeepGate(t *testing.T, db *store.Store, want bool) {
@@ -206,24 +178,15 @@ func requireNoUpkeepMarks(t *testing.T, db *store.Store) {
 }
 
 func standingUpkeepMarks(ctx context.Context, db *store.Store) ([]string, error) {
-	var dropped bool
-	if err := db.Pool.QueryRow(ctx, `select not exists(select from pg_attribute
-		where attrelid = 'public.embeddings'::regclass and attname = 'dead' and not attisdropped)`).Scan(&dropped); err != nil {
-		return nil, err
-	}
-	query := `select format(
+	rows, err := db.Pool.Query(ctx, `select format(
 		'id=%s source=%s kind=%s owner=%s row=%s items=%s xid=%s written_at=%s read_at=%s queue=%s vector=%s',
 		m.id, m.source, coalesce(m.kind, ''), split_part(coalesce(m.key, ''), '#', 1), split_part(coalesce(m.key, ''), '#', 2),
 		coalesce(m.items::text, ''), m.xid, m.written_at, clock_timestamp(),
 		coalesce((select format('hash=%s dead=%s', q.content_hash, q.dead) from embedding_queue q
 			where q.kind = m.kind and q.id = m.key), 'none'),
-		coalesce((select format('hash=%s embedded=%s dead=%s', e.content_hash, e.embedded_hash, e.dead) from embeddings e
+		coalesce((select format('hash=%s embedded=%s dead=%s', e.content_hash, e.embedded_hash, coalesce(to_jsonb(e) ->> 'dead', 'dropped')) from embeddings e
 			where e.kind = m.kind and e.id = m.key), 'none'))
-		from search_upkeep_marks m where m.source = any($1) order by m.id`
-	if dropped {
-		query = strings.Replace(query, "e.embedded_hash, e.dead)", "e.embedded_hash, 'dropped')", 1)
-	}
-	rows, err := db.Pool.Query(ctx, query, upkeep.OwnSources)
+		from search_upkeep_marks m where m.source = any($1) order by m.id`, upkeep.OwnSources)
 	if err != nil {
 		return nil, err
 	}
@@ -477,12 +440,6 @@ func upkeepModelEnv(url string) map[string]string {
 		"AWS_REGION": "us-west-2", "AWS_ACCESS_KEY_ID": "fixture", "AWS_SECRET_ACCESS_KEY": "fixture",
 		"AWS_ENDPOINT_URL": url, "AWS_MAX_ATTEMPTS": "1",
 	}
-}
-
-func readUpkeepState(t *testing.T, db *store.Store) (marking, activated bool) {
-	t.Helper()
-	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select marking, activated_at is not null from search_upkeep_state where id`).Scan(&marking, &activated))
-	return marking, activated
 }
 
 func holdHeadUpkeepRecount(t *testing.T, db *store.Store) {

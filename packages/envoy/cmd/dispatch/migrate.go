@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -82,7 +83,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 	if err := events.RaiseIDs(ctx, database.Pool); err != nil {
 		return fmt.Errorf("raise event ids: %w", err)
 	}
-	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {
+	if err := store.CheckTextTreesPartitioned(ctx, database.Pool); err != nil {
 		return err
 	}
 	if err := ensureTextTreePartitionAtBoot(ctx, database.Pool, pmdoc.DisplayTreeVersionNow(), textTreePartitionBootWindow); err != nil {
@@ -170,8 +171,6 @@ func migrateWait(ctx context.Context, env settingValues, timeout time.Duration, 
 			database.Pool.Close()
 		}
 	}()
-	retry := time.NewTicker(2 * time.Second)
-	defer retry.Stop()
 	databaseMissing := []string{"database"}
 	missing := databaseMissing
 	for ctx.Err() == nil {
@@ -191,10 +190,7 @@ func migrateWait(ctx context.Context, env settingValues, timeout time.Duration, 
 			missing = databaseMissing
 		}
 		boot.afterMigrateWaitPass(cancel)
-		select {
-		case <-ctx.Done():
-		case <-retry.C:
-		}
+		_ = clock.Real().Sleep(ctx, 2*time.Second)
 	}
 	for _, name := range missing {
 		if !printCommandOutput(stderr, "migrate wait: missing %s\n", name) {

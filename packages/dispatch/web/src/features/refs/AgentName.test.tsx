@@ -598,7 +598,7 @@ test("an agent whose name is not known has the agent's sign, not letters, in bot
   try {
     await act(async () => {});
     expect(view.container.textContent).toBe("");
-    expect(view.container.querySelectorAll('svg[data-kind-glyph="agent"]')).toHaveLength(2);
+    expect(view.container.querySelectorAll('svg[data-sign="agent"]')).toHaveLength(2);
   } finally {
     view.unmount();
     agents.mockRestore();

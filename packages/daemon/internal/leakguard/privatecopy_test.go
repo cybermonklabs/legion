@@ -196,11 +196,11 @@ func TestAProgramSwappedInAfterTheDigestHeldNeverJudgesTheWrite(t *testing.T) {
 		t.Run(shape.name, func(t *testing.T) {
 			check, digest := swapInstall(t, swapLauncher(), swapRefuses)
 			dir := filepath.Dir(check)
-			marks := t.TempDir()
+			marks, copies := t.TempDir(), t.TempDir()
 			goFile, ranFile := filepath.Join(marks, "go"), filepath.Join(marks, "ran")
 			env := append(fixtureenv.Isolated(t.TempDir()), CheckVar+"="+check, CheckerVar+"="+digest, "SWAP_GO="+goFile, "SWAP_RAN="+ranFile)
 			guard := func() *Guard {
-				return New(Options{Visibility: answers(Private, nil), Env: env})
+				return New(Options{Visibility: answers(Private, nil), Env: env, PrivateCopyBase: copies})
 			}
 
 			fd := watchInstall(t, dir)
@@ -301,11 +301,8 @@ func TestACheckUnderTheDigestRunsFromAPrivateCopyThatIsGoneAfter(t *testing.T) {
 	// Not parallel: t.Setenv changes the process's TMPDIR to check that the private copy is made outside it.
 	tmpdir := t.TempDir()
 	t.Setenv("TMPDIR", tmpdir)
-	base, err := copyBase(PrivateCopyBase, privateCopyFallback)
+	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
-		t.Fatal(err)
-	}
-	if base, err = filepath.EvalSymlinks(base); err != nil {
 		t.Fatal(err)
 	}
 	roleTmp, err := filepath.EvalSymlinks(tmpdir)
@@ -340,7 +337,7 @@ func TestACheckUnderTheDigestRunsFromAPrivateCopyThatIsGoneAfter(t *testing.T) {
 	}
 	guard := func(t *testing.T, check, record string, extra ...string) *Guard {
 		env := append(fixtureenv.Isolated(t.TempDir()), CheckVar+"="+check, "LEAK_CHECK_RECORD="+record, "TMPDIR="+tmpdir)
-		return New(Options{Visibility: answers(Private, nil), Env: append(env, extra...)})
+		return New(Options{Visibility: answers(Private, nil), Env: append(env, extra...), PrivateCopyBase: base})
 	}
 	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {

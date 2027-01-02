@@ -3,6 +3,7 @@ import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants"
 import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import {
   Button,
+  CONTROL_GAP,
   Icon,
   Select,
   SelectItem,
@@ -77,6 +78,7 @@ import { useLiveViews } from "./live-views";
 import { useColumnWidth } from "./reasoning-body";
 import { SessionSettings, SessionSwitchLines } from "./SessionSettings";
 import { SubagentTranscript } from "./SubagentTranscript";
+import { heldLine } from "./send-status";
 import { SubagentOpener, useOpenedSubagent } from "./subagent-opener";
 import {
   HIDDEN_WITH_KEYBOARD,
@@ -479,11 +481,14 @@ export function AgentConversationPage({
           ← Agents
         </Link>
         {}
-        <h1 className={`min-w-0 truncate text-lg font-semibold ${textPrimaryOnCanvas}`}>
+        <h1
+          className={`min-w-0 truncate text-xl font-semibold ${textPrimaryOnCanvas}`}
+          title={label}
+        >
           <AgentName kind="static" sessionId={sessionId} storedTitle={undefined} />
         </h1>
         {presence === undefined ? null : (
-          <span className="flex items-center gap-1.5" title={presence.title}>
+          <span className="flex items-center gap-2" title={presence.title}>
             <span
               aria-hidden="true"
               className={`inline-block h-2 w-2 rounded-full ${presence.dot}`}
@@ -519,7 +524,7 @@ export function AgentConversationPage({
           pinned={pinned}
           title={pinned ? "Unpin agent" : "Pin agent"}
         />
-        <div className="ml-auto flex shrink-0 items-center gap-2">
+        <div className={`ml-auto flex shrink-0 items-center ${CONTROL_GAP}`}>
           {paneHasRoom ? (
             <span className={paneFits ? "flex" : "invisible flex"}>
               <Button
@@ -527,7 +532,6 @@ export function AgentConversationPage({
                 aria-expanded={paneShown}
                 data-testid="agent-activity-toggle"
                 onClick={() => setPaneOpen(!paneOpen)}
-                variant="secondary-compact"
               >
                 Activity
               </Button>
@@ -550,6 +554,11 @@ export function AgentConversationPage({
       {current && agent !== undefined && noDelivery !== undefined ? (
         <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-takes-no-messages">
           {noDelivery}
+        </p>
+      ) : null}
+      {current && agent?.held_messages?.count ? (
+        <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-holds-messages">
+          {heldLine(agent.held_messages.count, agent.held_messages.reason)}
         </p>
       ) : null}
       {switchRefusal === null ? null : (
@@ -597,6 +606,7 @@ export function AgentConversationPage({
           sendAgain={{ pending: sendingAgain, press: onSend }}
           sendDisabled={switchPending}
           sessionId={sessionId}
+          sessionHeld={current ? agent?.held_messages : undefined}
           sessionListed={current ? agent !== undefined : undefined}
           stop={{
             control:

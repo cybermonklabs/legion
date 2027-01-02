@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -29,6 +30,7 @@ import (
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -77,15 +79,29 @@ func (state *startupState) stopEarlyHTTP() {
 func (state *startupState) exitBoot() {
 	state.cancel()
 	state.stopEarlyHTTP()
-	if state.stopping.registration != nil {
-		deregisterAfterDrain(state.stopping.registration)()
-	}
+	state.endBootWrites(time.Now().Add(deregisterTimeout))
 	closeAccessLines(state.accessLines, accessDrainBound)
 	if state.boot.MigrateStep && state.signals.Err() != nil {
 		slog.Info("dispatch: stopped before opening application routes")
 		state.exit(0)
 	}
 	state.exit(1)
+}
+
+func (state *startupState) endBootWrites(by time.Time) {
+	sendLast := state.sendLastStamps
+	if sendLast == nil && state.broker != nil {
+		sendLast = lastStamps(state.ctx, clock.Real(), nil, state.broker.Delivery(), state.database.Pool)
+	}
+	deregisterBeside(func() {
+		if sendLast != nil {
+			sendLast(by)
+		}
+	}, func() {
+		if state.stopping.registration != nil {
+			deregisterAfterDrain(clock.Real(), state.stopping.registration)(by)
+		}
+	})
 }
 
 func (state *startupState) registerBeforeLoops() bool {
@@ -182,14 +198,10 @@ func (state *startupState) prepareServer() {
 	}
 	waitFill := func() { waitForJob(fillStopped) }
 	applyCoverageSettings(boot)
-	countsStopped := runner.startTrackedJob(jobSearchCoverageCounts, func() {
-		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
-	})
 	upkeepRecountStopped := runner.startTrackedJob(jobSearchUpkeepRecount, func() {
 		embedqueue.RunUpkeepRecount(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
 	})
 	state.countStops = []stopStep{
-		{jobs[jobSearchCoverageCounts].name, func() { waitForJob(countsStopped) }},
 		{jobs[jobSearchUpkeepRecount].name, func() { waitForJob(upkeepRecountStopped) }},
 	}
 	waitPush := state.startPush()
@@ -287,6 +299,16 @@ func (state *startupState) serve() {
 	registered.Store(registration)
 	refreshRegistrySchema(ctx, registration)
 	registerPoolMetrics(met, database.Pool, registration)
+	state.sendLastStamps = startCommitStamps(ctx, clock.Real(), runner, state.broker.Delivery(), database.Pool)
+	deregister := deregisterAfterDrain(clock.Real(), registration)
+	var exitDeadline time.Time
+	beginStop := func(by time.Time) {
+		exitDeadline = by
+		state.beginStop(by)
+	}
+	afterDrain := func() {
+		deregisterBeside(func() { state.sendLastStamps(exitDeadline) }, func() { deregister(exitDeadline) })
+	}
 	ciInstance.set(registration.ID)
 	state.embeddingStopped = state.startEmbeddingQueue()
 	runner.startJob(jobSearchCoverageReport, func() {
@@ -338,13 +360,33 @@ func (state *startupState) serve() {
 	if !boot.MigrateStep {
 		state.serveErr = startServing(ctx, cancel, state.server, state.listener)
 	}
-	exitDeadline, err := serveUntilStopped(ctx, cancel, state.serveErr, registration.Lost(), state.beginStop,
-		state.planShutdown(&repairWorkers, deregisterAfterDrain(registration)))
+	exitDeadline, err := serveUntilStopped(ctx, cancel, state.serveErr, registration.Lost(), beginStop,
+		state.planShutdown(&repairWorkers, afterDrain))
 	state.exitDeadline = exitDeadline
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)
 		state.stopping.wait(jobs[jobGitHubRatePublisher].name, state.stopGitHubRate)
 		state.exit(1)
+	}
+}
+
+func deregisterBeside(sendLast, deregister func()) {
+	var sending sync.WaitGroup
+	sending.Go(sendLast)
+	deregister()
+	sending.Wait()
+}
+
+func startCommitStamps(ctx context.Context, c clock.Clock, runner *jobRunner, delivery *events.LiveDelivery, pool *store.Pool) (sendLast func(by time.Time)) {
+	return lastStamps(ctx, c, runner.startTrackedJob(jobCommitStamps, func() { delivery.Run(ctx, pool) }), delivery, pool)
+}
+
+func lastStamps(ctx context.Context, c clock.Clock, stopped <-chan struct{}, delivery *events.LiveDelivery, pool *store.Pool) func(by time.Time) {
+	return func(by time.Time) {
+		waitForJob(stopped)
+		sending, cancel := c.WithDeadline(context.WithoutCancel(ctx), by)
+		defer cancel()
+		delivery.SendLast(sending, pool)
 	}
 }
 

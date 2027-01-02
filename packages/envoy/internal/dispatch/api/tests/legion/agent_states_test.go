@@ -88,7 +88,7 @@ func TestTheAgentsListStillAnswersAsBefore(t *testing.T) {
 		}
 	}
 
-	paged := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents?limit=200", nil, "alice")
+	paged := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents?limit=200&sort=-last_seen", nil, "alice")
 	if paged.Code != http.StatusOK {
 		t.Fatalf("GET /api/v2/agents: status %d: %s", paged.Code, paged.Body.String())
 	}

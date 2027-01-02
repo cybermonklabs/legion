@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func taskSubagentOf(owner string) string {
@@ -46,10 +47,11 @@ const (
 	hiddenUndecoded    = "ses_priv_undecoded"
 	hiddenAgentAlone   = "ses_priv_agent_alone"
 	hiddenShownAgent   = "ses_priv_shown_agent"
+	hiddenOnNewPath    = "ses_priv_new_path"
 	shownHiddenAgent   = "ses_infra_hidden_agent"
 )
 
-var hiddenTargets = []string{hiddenRunning, hiddenRunningAgent, hiddenUnresponsive, hiddenStopped, hiddenStoppedAgent, hiddenUnrecorded, hiddenUndecoded, hiddenAgentAlone, hiddenShownAgent, shownHiddenAgent}
+var hiddenTargets = []string{hiddenRunning, hiddenRunningAgent, hiddenUnresponsive, hiddenStopped, hiddenStoppedAgent, hiddenUnrecorded, hiddenUndecoded, hiddenAgentAlone, hiddenShownAgent, hiddenOnNewPath, shownHiddenAgent}
 
 type hiddenTargetRig struct {
 	*privateRig
@@ -111,6 +113,8 @@ func newHiddenTargetRig(t *testing.T) *hiddenTargetRig {
 		_, undecoded := rig.deps.known.Get(hiddenUndecoded)
 		return unresponsive == session.Unresponsive && stopped == session.Gone && recorded && record.ScopeRecorded() && !undecoded
 	})
+	rig.readsListEntries(t)
+	rig.putListEntry(t, hiddenOnNewPath, "PRIV", nil)
 	h.outsider, h.insider = rig.namedToken(privIntruder, "INFRA"), rig.personToken(privIntruder, "INFRA", "PRIV")
 	requireStatus(t, rig.subscribe(t, h.outsider, privIntruder), http.StatusOK, "the INFRA session's registration")
 	rig.makePrivate(t, "PRIV")
@@ -142,7 +146,8 @@ func (h *hiddenTargetRig) readsOf(t *testing.T, sessionID string, do func()) []s
 			if err != nil {
 				t.Fatalf("read a request the tap holds: %v", err)
 			}
-			if request := message.Subject + " " + string(message.Data); strings.Contains(message.Subject, ".KV_") && strings.Contains(request, sessionID) {
+			request := message.Subject + " " + string(message.Data)
+			if log := strings.Contains(message.Subject, ".STREAM.MSG.GET.") && strings.Contains(request, native.SessionListPrefix); (log || strings.Contains(message.Subject, ".KV_")) && strings.Contains(request, sessionID) {
 				reads = append(reads, strings.ReplaceAll(request, sessionID, "<id>"))
 			}
 		}
@@ -257,6 +262,11 @@ func TestAHiddenTargetIsAnsweredAsAMissingOne(t *testing.T) {
 				}
 			}
 		}}, false, statuses{send: 404, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
+		{"the log without an answer", []fault{func(t *testing.T, h *hiddenTargetRig) { h.losesTheLog(t) }}, false,
+			statuses{send: 503, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
+		{"the records of moves without an answer", []fault{func(t *testing.T, h *hiddenTargetRig) {
+			followMoves(t, h.sessionConsumerRig).reads.fail.Store(true)
+		}}, false, statuses{send: 503, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
 		{"no list of private projects", []fault{noList}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 503, successors: 503, interests: 503, child: 503}},
 		{"no list and the agent registry not open", []fault{noList, registryNotOpen}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 503, successors: 503, interests: 503, child: 503}},
 		{"no list and the session bucket without an answer", []fault{noList, sessionsUnanswered}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 503, successors: 503, interests: 503, child: 503}},
@@ -1102,10 +1112,10 @@ func TestAListsTitleFilterTellsNothingOfASessionTheRuleCannotJudge(t *testing.T)
 	}
 }
 
-func TestNoSelectorPassesOverAPrivateTopicOfASessionWithNoEntry(t *testing.T) {
-	t.Parallel()
-	const recorded, principal = "ses_infra_recorded_priv_topic", "named:INFRA:fleet@example.com"
-	h := newHiddenTargetRig(t)
+func recordedWithPrivateTopic(t *testing.T) (h *hiddenTargetRig, recorded string) {
+	t.Helper()
+	const principal = "named:INFRA:fleet@example.com"
+	h, recorded = newHiddenTargetRig(t), "ses_infra_recorded_priv_topic"
 	admission, err := h.deps.known.AdmitRegistration(testwait.Context(t), recorded, principal, nil, nil)
 	if err != nil {
 		t.Fatalf("admit %s: %v", recorded, err)
@@ -1120,6 +1130,38 @@ func TestNoSelectorPassesOverAPrivateTopicOfASessionWithNoEntry(t *testing.T) {
 		record, found := h.deps.known.Get(recorded)
 		return found && record.ScopeRecorded() && slices.Contains(record.Topics, privTopic)
 	})
+	return h, recorded
+}
+
+func TestASelectorLeavesOutASessionThatTheListCanJudgeOnlyOnceItHasProbedIt(t *testing.T) {
+	t.Parallel()
+	h, recorded := recordedWithPrivateTopic(t)
+	answering, err := h.tap.Subscribe(bus.DeliverSubject(recorded), func(probe *natsgo.Msg) {
+		h.offset.Store(0)
+		_ = probe.Respond(nil)
+	})
+	if err != nil {
+		t.Fatalf("answer the probes of %s: %v", recorded, err)
+	}
+	t.Cleanup(func() { _ = answering.Unsubscribe() })
+	if err := h.tap.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the answering subscription: %v", err)
+	}
+	for selector, isListed := range map[string]bool{"": true, "&exclude_ids=" + recorded: false, "&machine=another-machine": false, "&untitled=false": false} {
+		h.offset.Store(int64(privateProjectsStale + time.Minute))
+		answer := h.call(t, http.MethodGet, h.outsider, "/v1/sessions?include=unresponsive&ids="+recorded+selector, "")
+		if h.offset.Load() != 0 {
+			t.Errorf("UNKNOWN: the list with the selector %q did not probe %s", selector, recorded)
+		}
+		if row, found := listed(t, answer)[recorded]; found != isListed || slices.Contains(row.Topics, privTopic) {
+			t.Errorf("with the list of private projects back during the probe, the list with the selector %q shows %s %t with topics %v, want it shown %t and without %s", selector, recorded, found, row.Topics, isListed, privTopic)
+		}
+	}
+}
+
+func TestNoSelectorPassesOverAPrivateTopicOfASessionWithNoEntry(t *testing.T) {
+	t.Parallel()
+	h, recorded := recordedWithPrivateTopic(t)
 	h.answerProbes(t, recorded)
 	list := func(selector string) *httptest.ResponseRecorder {
 		return h.call(t, http.MethodGet, h.outsider, "/v1/sessions?include=unresponsive&ids="+recorded+selector, "")

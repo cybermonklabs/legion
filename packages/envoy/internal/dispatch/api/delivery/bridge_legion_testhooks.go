@@ -47,6 +47,8 @@ var GateReaderReturnUncarriedTaskHeadsForTest = (*GateReader).returnUncarriedTas
 
 var GateReaderSettleJoinedTaskMergesForTest = (*GateReader).settleJoinedTaskMerges
 
+var GateReaderReadJoinedBaseTipForTest = (*GateReader).readJoinedBaseTip
+
 func HeadStatesPullChecksForTest(v *headStates) *[]workflowstore.PullCheckScope { return &v.pullChecks }
 
 func NewCheckStateKeyForTest(f CheckStateKeyFieldsForTest) *checkStateKey {

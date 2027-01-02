@@ -372,7 +372,7 @@ func requireCommentQuietPublished(t *testing.T, process *cmdtest.Process, conn *
 	require.NoError(t, json.Unmarshal(answer, &created))
 	require.NotEmpty(t, created.Key, "Dispatch named no issue key: %s", answer)
 
-	topic := "notifications.dispatch.issue." + created.Key + ".comment.created"
+	topic := contracts.DispatchIssueSubject("ACME", created.Key, "comment.created")
 	subscription, err := conn.SubscribeSync(topic)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })

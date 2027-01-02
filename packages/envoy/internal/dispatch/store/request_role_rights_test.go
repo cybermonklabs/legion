@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -162,7 +164,7 @@ func TestARightOnAClosedTableOpensItForNobody(t *testing.T) {
 	if err := applyLaterFile(t, database, "20991231000001_later_right", mistake); err != nil {
 		t.Fatalf("the right on a closed table stops the run: %v", err)
 	}
-	if rows, err := rowsOf("row_security_switch", `select`); !ReadSQLState(err).Is("42501") {
+	if rows, err := rowsOf("row_security_switch", `select`); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 		t.Errorf("after the run dispatch_open reads %d rows of the closed table (%v), want SQLSTATE 42501", rows, err)
 	}
 	contentWant(t, database, `select count(*)::text from pg_policy where polrelid = 'public.row_security_switch'::regclass and polname = 'dispatch_open_role'`, "0")
@@ -217,7 +219,7 @@ func TestTheOpenRoleReadsNoTableThatShowsARequestNoRow(t *testing.T) {
 				}
 				return tx.QueryRow(t.Context(), `select count(*) from public.`+c.table).Scan(&rows)
 			})
-			if err != nil && !ReadSQLState(err).Is("42501") {
+			if err != nil && !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 				t.Fatal(err)
 			}
 			if rows != c.rows {

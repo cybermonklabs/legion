@@ -34,6 +34,10 @@ const (
 	modeAllowed = "bypassPermissions"
 )
 
+const stopText = `
+
+When a person stops your work, the conversation shows "[Request interrupted by user]" or "[Request interrupted by user for tool use]". The request before that line is over. Do not go on with it, also not when a background job ends later and you hear of it. Say what the job gave, and wait for the next message. A message after that line is a new request, also when it asks for the same again: carry it out.`
+
 // Settings are what a start of Claude Code needs. Each path is absolute, as the program sees it.
 //
 // Adapter is the command of the ACP adapter, and Claude the binary of Claude Code. Environment is
@@ -72,8 +76,18 @@ type Claude struct {
 	over     []turn
 	spent    float64
 	children map[acp.SessionId]bool
-	jobs     int
-	owed     bool
+	jobs     []agentrun.Job
+	unread   []agentrun.Job
+	missed   int
+
+	owed      bool
+	worked    bool
+	subagents bool
+
+	// tasks and taskEnded are for Busy: the tasks that are not ambient in the last list, and the end of a task
+	// that Claude Code told with no reason and has not taken up (until its next idle).
+	tasks     int
+	taskEnded bool
 
 	reading sync.Mutex
 	kept    conversation
@@ -106,7 +120,9 @@ func (c *Claude) Skills() (host, directory string) {
 	return "claude", filepath.Join(c.settings.ConfigDir, "skills")
 }
 
-// Capabilities ask the adapter for the sessions of subagents, and for the output of a command while it runs.
+// Capabilities let the adapter answer a prompt at its own result while a subagent still runs. Without
+// subagents it holds that answer back until Claude Code has worked on the subagent's end. Each update of a
+// subagent then comes on a session of its own. They also ask for the output of a command while it runs.
 // They do not name JetBrains AIR, for which the adapter sends its updates in another form and leaves out the
 // text of a file that Claude Code read.
 func (c *Claude) Capabilities() acp.ClientCapabilities {
@@ -116,9 +132,14 @@ func (c *Claude) Capabilities() acp.ClientCapabilities {
 	}
 }
 
-// Background gives no job. When Claude Code opens the conversation again, it tells the agent itself which of
-// its background jobs did not end.
-func (c *Claude) Background() []agentrun.Job { return nil }
+// Background gives the jobs of Claude Code's own list, and each one that left it until the model has its result:
+// Claude Code puts that into its next request, and can say up to three seconds later that it works. When it opens
+// the conversation again, it writes itself which jobs did not end, but it starts no turn for that.
+func (c *Claude) Background() []agentrun.Job {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Concat(c.unread, c.jobs)
+}
 
 // Busy says that a background task of Claude Code runs, as its last list of them since this start of the program
 // says (background_tasks_changed), or that a task ended and Claude Code has not yet taken up its end. An ambient
@@ -136,7 +157,7 @@ func (c *Claude) Background() []agentrun.Job { return nil }
 func (c *Claude) Busy() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.jobs > 0 || c.owed
+	return c.tasks > 0 || c.taskEnded
 }
 
 // Command starts the adapter, which starts Claude Code when the conversation opens.
@@ -161,7 +182,7 @@ func (c *Claude) Command() agentrun.Command {
 // Open opens the conversation, and lets Claude Code use each tool without a question.
 func (c *Claude) Open(ctx context.Context, conn *acpclient.Conn, id string) (*acpclient.Session, error) {
 	c.mu.Lock()
-	c.jobs, c.owed = 0, false
+	c.tasks, c.taskEnded = 0, false
 	c.mu.Unlock()
 	meta, err := acp.NewMeta(c.meta())
 	if err != nil {
@@ -219,7 +240,7 @@ func (c *Claude) meta() map[string]any {
 		options["settings"] = json.RawMessage(c.route.Inline)
 	}
 	return map[string]any{
-		"systemPrompt": map[string]any{"append": c.roleText, "snapshot": false},
+		"systemPrompt": map[string]any{"append": c.roleText + stopText, "snapshot": false},
 		"claudeCode": map[string]any{
 			"options": options,
 			"emitRawSDKMessages": []map[string]any{
@@ -229,6 +250,7 @@ func (c *Claude) meta() map[string]any {
 				{"type": "system", "subtype": "background_tasks_changed"},
 				{"type": "system", "subtype": "task_notification"},
 				{"type": "system", "subtype": "api_retry"},
+				{"type": "system", "subtype": "status"},
 			},
 		},
 	}
@@ -245,6 +267,12 @@ func (c *Claude) Ask(ctx context.Context, _ *acpclient.Conn, session *acpclient.
 
 // Withholds names nothing: Claude Code has no command that turns its plan mode on.
 func (c *Claude) Withholds() map[string]string { return nil }
+
+// Asks is true: Claude Code says when it requests from the model, retries a request and compacts.
+func (c *Claude) Asks() bool { return true }
+
+// Keeps is false: Claude Code forgets what a stop left unread.
+func (c *Claude) Keeps() bool { return false }
 
 // Takes follows the adapter, which drops a sound, and each picture and file of a kind that the
 // model's API does not know, without a word.

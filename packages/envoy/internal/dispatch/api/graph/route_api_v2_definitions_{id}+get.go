@@ -21,7 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A request whose Accept names text/event-stream gets the definition's draft in its place, as server-sent events. " +
 			"A draft frame carries the meanings so far as {\"definitions\":[{\"words\",\"meaning\"}]}, or null when a new " +
 			"attempt starts. The end frame carries {}: read the JSON for the completed result. The stream ends with no end " +
-			"frame once the credential that opened it no longer resolves.",
+			"frame once the credential that opened it no longer resolves, or its reader loses the project.",
 		Handler:  (&Server{Server: s}).getDefinition,
 		Resource: "definitions", Kind: routing.KindItem, Key: "{id}",
 		Shape: core.RouteShape{

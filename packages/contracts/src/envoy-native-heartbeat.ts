@@ -40,7 +40,9 @@ export type HeartbeatMailRequest =
  * its copies that the host does not have yet. `list_write` is the id of the list in `list_seq`; both are
  * null when no list is in force. A number or id different from the library's own is a reason for `list`.
  * `list_read` says fan-out read that number and id; only with the library's own list and `gaps` false does
- * this heartbeat confirm the list stood when sent.
+ * this heartbeat confirm the list stood when sent. `given_again` says that a copy given again, or one that
+ * came late, is not confirmed. In one heartbeat about every ten minutes it also says that a copy told as
+ * missing can still come, or that what a move lost is not judged yet.
  */
 export type HeartbeatMail =
   | {

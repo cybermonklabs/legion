@@ -3,7 +3,7 @@ import type { Page } from "@playwright/test";
 import { createDecoder, readVarUint } from "lib0/decoding";
 
 import { SYNC_STEP_2, SYNC_UPDATE, syncMessage } from "./document-frames";
-import type { SeededReadMarks } from "./review-routes";
+import type { SeededReadMarks } from "./review-kit";
 
 const WRITE_METHODS: Record<string, true> = { DELETE: true, PATCH: true, POST: true, PUT: true };
 

@@ -32,8 +32,11 @@ func (j *specFormJudge) approvedUnder(ctx context.Context, root string) (approve
 			return approvedSpec{}, err
 		}
 	}
-	approved, err := j.form.approvedSpecTexts(ctx, j.q, root)
-	if err != nil {
+	var approved approvedSpec
+	if err := store.AsOwnerIn(ctx, j.q, store.OwnerJudgesSpecForm, func(q store.Queryer) (err error) {
+		approved, err = j.form.approvedSpecTexts(ctx, q, root)
+		return err
+	}); err != nil {
 		return approvedSpec{}, err
 	}
 	j.approved[root] = approved
@@ -117,7 +120,7 @@ var approvedSpecTextsQuery = `
 	`
 
 // A parent approval covers the child's work, not shared definitions.
-func (f SpecForm) approvedSpecTexts(ctx context.Context, q Queryer, root string) (approvedSpec, error) {
+func (f SpecForm) approvedSpecTexts(ctx context.Context, q store.Queryer, root string) (approvedSpec, error) {
 	issues, err := refs.IssueDescendants(ctx, q, EveryReader, root)
 	if err != nil {
 		return approvedSpec{}, fmt.Errorf("read the issues under %s: %w", root, err)
@@ -325,7 +328,7 @@ var definitionJoinsQuery = `
 	order by ap.artifact_id, ap.newest
 `
 
-func definitionJoins(ctx context.Context, q Queryer, root string, roots []string, documents []approvedSpecDocument, contested map[int][]string) (map[definitionOf]joinOrder, []specFormUnread, error) {
+func definitionJoins(ctx context.Context, q store.Queryer, root string, roots []string, documents []approvedSpecDocument, contested map[int][]string) (map[definitionOf]joinOrder, []specFormUnread, error) {
 	joins := map[definitionOf]joinOrder{}
 	if len(contested) == 0 {
 		return joins, nil, nil
