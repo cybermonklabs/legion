@@ -1,7 +1,6 @@
+import type { Agent } from "@legion/contracts";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { type ReactNode, type RefObject, useState } from "react";
-
-import type { Agent } from "../../../api/types";
 import type { MenuField } from "../../../components/field-menu";
 import { ControlRow } from "../../../components/list/ControlRow";
 import { commaListText } from "../../../lib/page-address";

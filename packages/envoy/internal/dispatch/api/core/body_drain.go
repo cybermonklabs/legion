@@ -1,7 +1,9 @@
 package core
 
 import (
+	"cmp"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 
@@ -26,4 +28,15 @@ func UnreadableBody(r *http.Request, err error) *apicode.Refused {
 			append([]any{"code", apicode.RequestBodyUnreadable.Name(), "operation", RouteName(r.Context())}, apirefusal.LogFields(err)...)...)
 	}
 	return Errorf(apicode.RequestBodyUnreadable, "could not read the request body")
+}
+
+type endedBody struct {
+	io.Reader
+	end error
+}
+
+func (b *endedBody) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	b.end = cmp.Or(err, b.end)
+	return n, err
 }

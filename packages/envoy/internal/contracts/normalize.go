@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/prtext"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // LegionDaemonSessionPrefix mirrors oauthwire for packages that cannot import Cipher.
@@ -108,7 +109,9 @@ func GithubRepositoryCacheEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
 }
 
 // GithubReadinessEnvelope normalizes an invalidation from the configured readiness App's
-// webhook. The ordinary GitHub event normalizer never emits this readiness envelope.
+// webhook. The ordinary GitHub event normalizer never emits this readiness envelope. The listener
+// publishes a ruleset's alone; the envelopes of a check run and a status are those that a listener
+// of an older release sends, which Dispatch still has to read.
 func GithubReadinessEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
 	if input.Event == "repository_ruleset" {
 		return githubRulesetWake(input)
@@ -144,13 +147,6 @@ func GithubReadinessEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
 // name, so no repository's subject has it.
 const GithubOrganizationSegment = "~organization"
 
-// githubRulesetWake is the readiness envelope of a repository_ruleset delivery: kind "ruleset", with
-// repo where a repository's ruleset changed and org where an organization's did. Dispatch reads a
-// branch's rules from GitHub where it decides on them, so the envelope carries no rules: it only
-// starts a decision of each repository the change can reach. A tag or push ruleset applies no rule
-// to a branch, so its delivery makes no envelope; one whose target the delivery omits is taken as a
-// branch ruleset. A body that holds a repository is a repository's ruleset, whatever the repository
-// is named.
 func githubRulesetWake(input GithubEnvelopeInput) (Envelope, bool) {
 	ruleset, ok := input.Body["repository_ruleset"].(map[string]any)
 	if !ok {
@@ -261,13 +257,6 @@ func withGithubBodyCopy(items []Envelope, item Envelope, input GithubEnvelopeInp
 	return append(items, item)
 }
 
-// githubBodyCopied reports whether a delivery of event that carries its body ends with the body
-// copy: a pull request, a review and a push, whose own envelopes carry a cut of it, so that the
-// copy is where the whole body is read. A retry of a delivery with a copy reads the envelope the
-// stream holds for it (package webhook), which a retry of a delivery without one never does. The
-// events are those githubbody cuts (its slimProjections; githubbody imports this package, so this
-// one cannot read them): where the two part, the webhook's tests of the cut kinds
-// (TestTheRouteProjectsRecordedGitHubBodies) or of the kinds without a copy (ctxServe) fail.
 func githubBodyCopied(event string) bool {
 	switch event {
 	case "pull_request", "pull_request_review", "push":
@@ -889,8 +878,6 @@ func githubRepo(body map[string]any) (string, string) {
 	return owner, repo
 }
 
-// githubRepoNamed is the owner and name of the repository a delivery's body holds, each empty where
-// the body names none.
 func githubRepoNamed(body map[string]any) (string, string) {
 	owner, repo, _ := strings.Cut(nestedString(body, "repository", "full_name"), "/")
 	if owner == "" || repo == "" {
@@ -1441,7 +1428,7 @@ func githubPayload(event string, body map[string]any) string {
 		if action == "edited" {
 			data["body_changed"] = "true"
 		} else {
-			addCappedBody(data, commentBody, maxEnvelopeBodyRunes)
+			addCappedCommentBody(data, commentBody)
 		}
 	case "pull_request_review_comment":
 		commentBody := nestedString(body, "comment", "body")
@@ -1466,7 +1453,7 @@ func githubPayload(event string, body map[string]any) string {
 		if action == "edited" {
 			data["body_changed"] = "true"
 		} else {
-			addCappedBody(data, commentBody, maxEnvelopeBodyRunes)
+			addCappedCommentBody(data, commentBody)
 		}
 	case "pull_request_review":
 		reviewBody := nestedString(body, "review", "body")
@@ -1674,6 +1661,18 @@ func addCappedBody(data map[string]string, body string, maxRunes int) {
 	data["body"] = capped
 	if truncated {
 		data["body_truncated"] = "true"
+	}
+}
+
+var commentRelayKeyMarker = regexp.MustCompile(`\n\n<!-- legion-key: [0-9A-Za-z_-]{1,64} -->\z`)
+
+func addCappedCommentBody(data map[string]string, body string) {
+	addCappedBody(data, body, maxEnvelopeBodyRunes)
+	if data["body_truncated"] != "true" {
+		return
+	}
+	if marker := commentRelayKeyMarker.FindString(body); marker != "" {
+		data["body"] = string([]rune(body)[:maxEnvelopeBodyRunes-utf8.RuneCountInString(marker)]) + marker
 	}
 }
 
@@ -2155,27 +2154,12 @@ func first(s string, maxRunes int) string {
 // FirstNonEmptyLine is the first line of s that holds more than whitespace, without its leading
 // spaces, tabs and carriage returns: the line OneLineSummary cuts, and the line Dispatch cuts
 // where no reference crosses the cut (refs.FirstLine).
-func FirstNonEmptyLine(s string) string {
-	for line := range strings.SplitSeq(s, "\n") {
-		line = strings.TrimLeft(line, " \t\r")
-		if strings.TrimSpace(line) != "" {
-			return line
-		}
-	}
-	return ""
-}
+func FirstNonEmptyLine(s string) string { return native.FirstNonEmptyLine(s) }
 
 // OneLineSummary returns the first non-empty message line, capped at 160 runes
 // including its ellipsis. It is the common human-facing summary contract for
 // normalized webhooks, listener API messages, and settled CI notifications.
-func OneLineSummary(s string) string {
-	line := FirstNonEmptyLine(s)
-	runes := []rune(line)
-	if len(runes) <= 160 {
-		return line
-	}
-	return string(runes[:159]) + "…"
-}
+func OneLineSummary(s string) string { return native.OneLineSummary(s) }
 
 func truncateWithEllipsis(s string, maxRunes int) string {
 	if utf8.RuneCountInString(s) <= maxRunes {

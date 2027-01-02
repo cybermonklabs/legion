@@ -128,34 +128,32 @@ func (s *Server) outageJoin(w http.ResponseWriter, r *http.Request, project stri
 
 func (s *Server) joinExistingOutage(w http.ResponseWriter, r *http.Request, project, issue string, input core.LegionOutageInput, writer core.IssueWriter, recovery core.RecoveryHandle[core.OutageRecovery]) {
 	ctx := r.Context()
-	tx, err := s.Begin(ctx)
+	var ended, seen bool
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		ended, seen = false, false
+		if err := store.LockOwner(ctx, tx, store.IssueOwner(issue)); err != nil {
+			return err
+		}
+		if err := store.LockOwner(ctx, tx, store.ProjectOwner(project)); err != nil {
+			return err
+		}
+		var current string
+		var found bool
+		current, ended, found, err = core.ReadOutageItem(ctx, tx, project, input.Item)
+		if err != nil {
+			return err
+		}
+		if !found || current != issue {
+			return pgx.ErrNoRows
+		}
+		seen, err = core.ReadOutageEffect(ctx, tx, project, input)
+		return err
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	if err := store.LockOwner(ctx, tx, store.IssueOwner(issue)); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if err := store.LockOwner(ctx, tx, store.ProjectOwner(project)); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	current, ended, found, err := core.ReadOutageItem(ctx, tx, project, input.Item)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if !found || current != issue {
-		s.WriteHandlerError(w, r, pgx.ErrNoRows)
-		return
-	}
-	seen, err := core.ReadOutageEffect(ctx, tx, project, input)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	answer := core.LegionOutageRecord{Project: project, Item: input.Item, Issue: issue, Ended: ended}
 	if seen {
 		if err := recovery.Bind(ctx, tx, core.OutageRecovery{Answer: answer}); err != nil {

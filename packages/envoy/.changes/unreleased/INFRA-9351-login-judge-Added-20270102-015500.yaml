@@ -1,0 +1,5 @@
+kind: Added
+body: '**A NATS hub can let a second program see each sign-in.** With the new input `loginJudge` of `gcp:ClusteredNatsHub`, or of `authorization` in `aws:NatsService`, a program that holds the login user''s key can listen in the queue `envoy-auth-judge` while the auth service goes on answering. It is off by default, and the file of a hub without it does not change. Turning it on or off restarts the servers one after another. `infra/docs/nats-hub.md`, "The judge''s queue", says what to check first.'
+time: 2027-01-02T01:55:00.000000Z
+custom:
+  Issue: INFRA-9351
