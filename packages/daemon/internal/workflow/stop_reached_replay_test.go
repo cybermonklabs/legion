@@ -192,6 +192,13 @@ func (r *replayRig) fenceAnswered(want ...stopAnswer) {
 	}
 }
 
+type resumedMeanwhile struct{ *replayRig }
+
+func (r resumedMeanwhile) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {
+	r.resume()
+	return intake.Result{}, nil
+}
+
 func TestAStopFromAnotherProjectAppliesOnceAcrossReplay(t *testing.T) {
 	t.Parallel()
 	t.Run("the same fact twice", func(t *testing.T) {
@@ -269,6 +276,18 @@ func TestAStopFromAnotherProjectAppliesOnceAcrossReplay(t *testing.T) {
 		r.mustDeliverBy(replayOther, 4)
 		r.stands("after another source's stop of the recipient Dispatch now shows done", replaySource,
 			map[string]int{replaySource: 1, replayOther: 0}, map[string]int64{replaySource: 3})
+	})
+	t.Run("a stop older than the issue's own todo, which commits while the stop waits", func(t *testing.T) {
+		t.Parallel()
+		r := newReplayRig(t)
+		r.mustDeliver(3)
+		r.seq++
+		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(r.pool), "dispatch", "stop-that-waits",
+			intake.StopReached{Issue: replayMember, By: replayOther, Cause: record.StopBacklog, BySeq: 4, Seq: r.seq},
+			resumedMeanwhile{r}, r.engine); err != nil {
+			t.Fatalf("deliver the stop that waits: %v", err)
+		}
+		r.stands("after the stop that waited for its todo", "", map[string]int{replaySource: 1, replayOther: 0}, map[string]int64{replaySource: 3})
 	})
 	t.Run("a stop with no source sequence", func(t *testing.T) {
 		t.Parallel()

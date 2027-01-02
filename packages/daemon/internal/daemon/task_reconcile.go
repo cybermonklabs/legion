@@ -439,6 +439,11 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 				q.oweWaitingNotices(hint, scan.waiting)
 			}
 		}()
+		if hint.Kind == "issue.closed" && snapshot.Parent == nil && snapshot.Status == record.DoneStatus {
+			if err := q.takeStopBeforeClose(ctx, snapshot, before, &scan); err != nil {
+				return withReconcileErrors(err)
+			}
+		}
 		reads, err := q.readsMissedStops(ctx, snapshot)
 		if err != nil {
 			return withReconcileErrors(err)
@@ -912,8 +917,9 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 }
 
 // takeStopNotice applies a stop notice, or reports that it waits for an older move of its recipient. A
-// done root keeps the notice for the todo that a listing hands over in front of it, unless the root
-// has no legion label: no todo alone starts such a root, and a kept notice would hold every listing.
+// done root keeps the notice only for a move to todo before it that its record has not taken. Any other
+// notice of a done root is spent, since a kept one would hold every listing. labeled says that Dispatch
+// shows the recipient with its legion label: without the label no todo starts a root.
 func (q *taskIssueQueue) takeStopNotice(ctx context.Context, event int64, fact intake.StopReached, labeled bool) (bool, error) {
 	id := intake.DispatchEventID(event)
 	taken, err := intake.Applied(ctx, q.work.pool, "dispatch", []string{id})
@@ -926,11 +932,14 @@ func (q *taskIssueQueue) takeStopNotice(ctx context.Context, event int64, fact i
 	}
 	var moved int64
 	if recipient != nil {
-		checked := !labeled
-		if !claim.IsTreeRoot(recipient.Key, recipient.Tree) {
-			if moved, checked, err = q.readStopNoticeHistory(ctx, *recipient, fact.By, fact.Seq); err != nil {
-				return false, err
-			}
+		var checked bool
+		if claim.IsTreeRoot(recipient.Key, recipient.Tree) {
+			checked, err = q.noTodoBeforeNotice(ctx, *recipient, fact.Seq, labeled)
+		} else {
+			moved, checked, err = q.readStopNoticeHistory(ctx, *recipient, fact.By, fact.Seq)
+		}
+		if err != nil {
+			return false, err
 		}
 		if checked {
 			ctx = workflow.WithStopNoticeHistory(ctx, fact, recipient.LastDispatchSeq)
@@ -950,6 +959,29 @@ func (q *taskIssueQueue) takeStopNotice(ctx context.Context, event int64, fact i
 		return false, err
 	}
 	return false, q.wakeUnheldBeneath(ctx, fact.Issue, fact.By)
+}
+
+func (q *taskIssueQueue) noTodoBeforeNotice(ctx context.Context, root record.Issue, seq int64, labeled bool) (bool, error) {
+	if !labeled {
+		return true, nil
+	}
+	if root.Phase != phase.Done || root.Status != record.DoneStatus {
+		return false, nil
+	}
+	statuses := []string{root.DispatchStatus}
+	if root.Behind(seq - 1) {
+		unread, err := intake.ReadStatusesThrough(ctx, q.work.dispatch.EventsPage, root.Key, root.LastDispatchSeq, seq-1)
+		if errors.Is(err, intake.ErrTaskLogUnusable) {
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("read the event log of the root %s from %d through %d for a todo before its stop notice at %d: %w", root.Key, root.LastDispatchSeq, seq-1, seq, err)
+		}
+		if len(unread) > 0 {
+			statuses = unread
+		}
+	}
+	return !slices.Contains(statuses, "todo"), nil
 }
 
 func (q *taskIssueQueue) readStopNoticeHistory(ctx context.Context, recipient record.Issue, by string, seq int64) (move int64, checked bool, err error) {
@@ -2403,6 +2435,9 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 	}
 	scan.parentChanged = scan.parentChanged || parentChanged
 	scan.through, scan.seen = through, local
+	if snapshot.Open && snapshot.Status == record.DoneStatus {
+		missed = afterLastTodo(missed)
+	}
 	held, took := local.StoppedBy != "", scan.took
 	root := claim.IsTreeRoot(local.Key, local.Tree)
 	defer func() { scan.took = took }()
@@ -2488,6 +2523,26 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 		}
 	}
 	return nil
+}
+
+func (q *taskIssueQueue) takeStopBeforeClose(ctx context.Context, closed dispatch.WorkflowSnapshot, through int64, scan *missedStopScan) error {
+	closed.Open, closed.Lifecycle = true, nil
+	err := q.recoverMissedTaskStop(ctx, closed, through, 0, scan, fromScanEnd)
+	if errors.Is(err, intake.ErrTaskLogUnusable) {
+		q.work.log.Warn("workflow: a close is taken with no stop before it, since Dispatch's log cannot show one",
+			"issue", closed.Issue, "sequence", closed.Revision, "error", err)
+		return nil
+	}
+	return err
+}
+
+func afterLastTodo(missed []intake.TaskMissedEvent) []intake.TaskMissedEvent {
+	for i := len(missed) - 1; i >= 0; i-- {
+		if life := missed[i].Lifecycle; life != nil && (life.Change.Resumed || life.Change.OwnTodo) {
+			return missed[i+1:]
+		}
+	}
+	return missed
 }
 
 func (q *taskIssueQueue) readTaskIssue(ctx context.Context, what, key string) (*record.Issue, error) {
@@ -2704,6 +2759,11 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 		// delivery without applying its custody or workflow writes.
 		_, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", intake.DispatchEventID(hint.Event), fact)
 		return false, err
+	}
+	if !stop && snapshot.Status == "todo" && fact.Parent != "" {
+		if waits, err := q.work.todoWaitsForStopAbove(ctx, &fact); err != nil || waits {
+			return false, err
+		}
 	}
 	if resume && !change.Reopened && !recovered && snapshot.Status == "todo" &&
 		snapshot.Parent == nil && snapshot.Labeled && snapshot.Admission.Eligible {
@@ -3301,7 +3361,7 @@ func (q *taskIssueQueue) requireStopRelease(ctx context.Context, snapshot dispat
 	}
 	pending := waiting != ""
 	if pending {
-		q.wakeLifecycleIssue(ctx, snapshot.Issue)
+		q.readSoon(intake.IssueHint{Issue: snapshot.Issue, Reload: true})
 	}
 	sources := q.outsideOfTeam(snapshot.Issue)
 	if q.work.bootStore != nil {
@@ -3633,6 +3693,9 @@ func (q *taskIssueQueue) retryTold(issue string) {
 // The timer of all owed reads grows to ten minutes.
 func (q *taskIssueQueue) readSoon(hint intake.IssueHint) {
 	q.deferRead(hint)
+	if q.life == nil {
+		return
+	}
 	if _, set := q.soon.LoadOrStore(hint.Issue, true); set {
 		return
 	}
