@@ -432,7 +432,6 @@ describe("DispatchClient's writes", () => {
     expect(new Set(keys).size).toBe(keys.length);
     expect([...new Set(changes.map(({ by }) => by))].sort()).toEqual([
       "acceptCommentDelivery",
-      "answerAsk",
       "claimIssue",
       "deleteArtifact",
       "deleteMessage",
@@ -440,7 +439,6 @@ describe("DispatchClient's writes", () => {
       "releaseIssueClaim",
       "reportUnsubscribeRequest",
       "reportWorkflowRun",
-      "resolveAsk",
       "retractResult",
       "sendRoute",
       "unfollowAsk",

@@ -110,8 +110,8 @@
           "body": null
         },
         {
-          "method": "PUT",
-          "path": "/api/v2/asks/01234567-0000-4000-8000-000000000001/state",
+          "method": "POST",
+          "path": "/api/v2/answers",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -129,11 +129,12 @@
                 "session_title": "Record the command surface"
               }
             },
+            "ask": "<id>",
             "expected_edited_at": null,
+            "outcome": "answered",
             "selected": [
               "Ship"
             ],
-            "state": "answered",
             "text": null
           }
         }
@@ -534,7 +535,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v2/issues/DSP-1/asks?dry_run=true",
+          "path": "/api/v2/asks?dry_run=true",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -553,6 +554,7 @@
               }
             },
             "comparison": "<id>",
+            "issue": "DSP-1",
             "options": [
               {
                 "description": "Release three days late, after a migration review.",
@@ -568,7 +570,7 @@
         },
         {
           "method": "POST",
-          "path": "/api/v2/issues/DSP-1/asks",
+          "path": "/api/v2/asks",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -587,6 +589,7 @@
               }
             },
             "comparison": "<id>",
+            "issue": "DSP-1",
             "options": [
               {
                 "description": "Release three days late, after a migration review.",
@@ -3439,8 +3442,8 @@
       },
       "requests": [
         {
-          "method": "PUT",
-          "path": "/api/v2/asks/01234567-0000-4000-8000-000000000001/state",
+          "method": "PATCH",
+          "path": "/api/v2/asks/01234567-0000-4000-8000-000000000001",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3657,7 +3660,7 @@
         },
         {
           "method": "POST",
-          "path": "/api/v2/artifacts/01234567-0000-4000-8000-00000000000a/reviews",
+          "path": "/api/v2/answers",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3675,8 +3678,13 @@
                 "session_title": "Record the command surface"
               }
             },
-            "state": "approved",
-            "version": 2
+            "artifacts": [
+              {
+                "id": "<id>",
+                "version": 2
+              }
+            ],
+            "outcome": "approved"
           }
         }
       ],

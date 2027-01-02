@@ -15,7 +15,8 @@ approve_allow_list() {
       {"method": "DELETE", "pathPrefix": "/api/"}]'
     return
   fi
-  printf '%s' '[{"method": "POST", "pathPrefix": "/api/v2/artifacts/"},
+  printf '%s' '[{"method": "POST", "pathPrefix": "/api/v2/answers"},
+    {"method": "POST", "pathPrefix": "/api/v2/artifacts/"},
     {"method": "POST", "pathPrefix": "/api/v1/credential-requests/"},
     {"method": "PUT", "pathPrefix": "/api/v2/credential-requests/"},
     {"method": "POST", "pathPrefix": "/api/v2/machine-login-lookups"},

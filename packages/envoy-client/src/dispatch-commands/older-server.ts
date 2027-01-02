@@ -74,16 +74,6 @@ export function refuseUnplacedComment(
   throw new Error(`Dispatch posted comment ${comment.id} ${lost}`);
 }
 
-export function refuseUnplacedAsk(
-  ask: { readonly id: string; readonly under?: string | null },
-  under: string | undefined,
-  respondsTo: string | undefined
-): void {
-  const lost = unplaced(under, respondsTo);
-  if (lost === undefined || ask.under != null) return;
-  throw new Error(`Dispatch opened ask ${ask.id} ${lost}`);
-}
-
 export function needsChangeFrom(
   command: string,
   issue: { readonly key: string } & IssueNeedsAnswer,

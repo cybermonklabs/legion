@@ -2911,7 +2911,7 @@ Dispatch admits that token on the approve routes in both API versions and on cal
 Among asks it may answer only approval requests.
 Every other route refuses it with `403 APPROVE_ONLY_TOKEN` before it runs, including the mint and change of a personal token.
 The block's `allow` list narrows what reaches Dispatch by method and path prefix alone (`POST
-/api/v2/artifacts/`, `POST /api/v1/asks/` and the like), so a request under one of those prefixes
+/api/v2/answers`, `POST /api/v2/artifacts/` and the like), so a request under one of those prefixes
 that is no approve route, a document's comment or an ask's decline among them, reaches Dispatch,
 and Dispatch refuses it; a request under no prefix, an issue's comment or any `GET`, is refused at
 the proxy before any token is minted for it.

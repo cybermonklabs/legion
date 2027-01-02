@@ -151,8 +151,8 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "ask",
-    route: "POST /api/v2/issues/{key}/asks",
-    call: (client) => client.ask("ACME-1", { question: "Which?", actor }),
+    route: "POST /api/v2/asks",
+    call: (client) => client.ask({ kind: "issue", issue: "ACME-1" }, { question: "Which?", actor }),
     never: {
       status: 200,
       branch: 0,
@@ -176,12 +176,12 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "resolveAsk",
-    route: "PUT /api/v2/asks/{id}/state",
+    route: "PATCH /api/v2/asks/{id}",
     call: (client) => client.resolveAsk("ask-1", { state: "resolved", reason: "done", actor }),
   },
   {
     method: "answerAsk",
-    route: "PUT /api/v2/asks/{id}/state",
+    route: "POST /api/v2/answers",
     call: (client) =>
       client.answerAsk("ask-1", { selected: ["Ship"], expected_edited_at: null, actor }),
   },
@@ -208,7 +208,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "reviewArtifact",
-    route: "POST /api/v2/artifacts/{id}/reviews",
+    route: "POST /api/v2/answers",
     call: (client) => client.reviewArtifact("doc-1", 2, { state: "approved" }),
   },
   {
@@ -252,16 +252,6 @@ const CASES: readonly WriteRowCase[] = [
     method: "comment",
     route: "POST /api/v1/issues/{key}/comments",
     call: (client) => client.comment("ACME-1", { body: "A comment", actor }),
-  },
-  {
-    method: "artifactAsk",
-    route: "POST /api/v2/artifacts/{id}/asks",
-    call: (client) => client.artifactAsk("doc-1", { question: "Which?", actor }),
-    never: {
-      status: 200,
-      branch: 0,
-      why: "the verdict of a dry run, which only compareAsk asks for",
-    },
   },
   {
     method: "suggest",
@@ -648,9 +638,12 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
   });
 
   test("review and approval answers retain unknown additive members", async () => {
-    const answers = captured("write-answers.json") as Record<string, Record<string, unknown>>;
+    const answers: Record<string, Record<string, unknown>> = {
+      ...(captured("write-answers.json") as Record<string, Record<string, unknown>>),
+      v2_answers: routeAnswer("POST /api/v2/answers", { outcome: "approved" }, 201),
+    };
     for (const { method, answer, status } of [
-      { method: "reviewArtifact", answer: "v2_reviews", status: 201 },
+      { method: "reviewArtifact", answer: "v2_answers", status: 201 },
       { method: "planApprove", answer: "v2_plan_reviews", status: 201 },
       { method: "requestApproval", answer: "v2_approval_requests_open", status: 201 },
       { method: "requestApproval", answer: "v2_approval_requests_standing", status: 200 },
@@ -670,7 +663,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
         const text = JSON.stringify(answered);
         const read = await outcome(row, status, "application/json", text, "this");
         const expected =
-          method === "requestApproval" ? { ...answered, recorded: status === 201 } : answered;
+          method === "planApprove" ? answered : { ...answered, recorded: status === 201 };
         expect(read.answered, `${method} ${answer}`).toEqual(expected);
       }
     }
