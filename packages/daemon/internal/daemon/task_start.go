@@ -128,6 +128,9 @@ func (s *taskStart) take(ctx context.Context, step taskgraph.StartStep) (over bo
 	case taskgraph.AttachProcess:
 		return true, s.attach(ctx, step)
 	case taskgraph.AwaitSession:
+		if err := s.w.taskTreeHold(ctx, s.issue, s.m.View().Claim); err != nil {
+			return true, err
+		}
 		_, err := s.bindText(ctx)
 		return true, err
 	case taskgraph.ResumeSession, taskgraph.StartProcess, taskgraph.ReplaceSession, taskgraph.RestartProcess:

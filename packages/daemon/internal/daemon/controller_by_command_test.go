@@ -47,12 +47,9 @@ func commandedControllerOn(t *testing.T, state supervise.ClaimState, session str
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	r := &commandedController{t: t, records: outboxTreeStore(t, pool), opened: make(chan struct{}, 1)}
-	r.keeper, r.sup, _, _ = keptController(t, supervise.Claim{State: state, Session: session}, byCommand)
+	r.keeper, r.sup, _, _ = keptController(t, supervise.Claim{State: state, Session: session})
 	r.restart()
 	return r
-}
-
-func byCommand(sup *supervisor) {
 }
 
 func (r *commandedController) restart() {
@@ -83,7 +80,6 @@ func TestTheDaemonRecordsAControllerByCommandAndSendsItsStartMessageOnce(t *test
 	t.Parallel()
 	r := newCommandedController(t, supervise.StateReady)
 	r.keep()
-	r.keeper.ready(controllerOf(t, r.sup))
 	r.keep()
 
 	token := claim.ControllerToken("legion")
@@ -264,23 +260,19 @@ func TestTheKeeperActsAtOnceWhenItsControllerOpens(t *testing.T) {
 	t.Parallel()
 	runs, sent := newTaskwayRuns(), make(chan notify.Message, 1)
 	opened, asked := make(chan struct{}), make(chan struct{}, 1)
-	k, _, _, _ := keptController(t, supervise.Claim{State: supervise.StateReady, Session: "ses_controller"}, func(sup *supervisor) {
-		sup.deps.TaskByCommand = func(supervise.Claim) bool {
+	k, _, _, _ := keptController(t, supervise.Claim{State: supervise.StateReady, Session: "ses_controller"})
+	refused := make(chan struct{}, 1)
+	k.byCommand = &controllerByCommand{records: outboxTreeStore(t, isolatedOutboxPool(t)), lock: new(sync.Mutex), revoke: func(uint64) {},
+		send: func(_ context.Context, m notify.Message) error {
 			select {
 			case <-opened:
-				return true
 			default:
 				select {
 				case asked <- struct{}{}:
 				default:
 				}
-				return false
+				return errors.New("no live session")
 			}
-		}
-	})
-	refused := make(chan struct{}, 1)
-	k.byCommand = &controllerByCommand{records: outboxTreeStore(t, isolatedOutboxPool(t)), lock: new(sync.Mutex), revoke: func(uint64) {},
-		send: func(_ context.Context, m notify.Message) error {
 			select {
 			case refused <- struct{}{}:
 				return errors.New("no live session")
@@ -318,7 +310,6 @@ func TestABootedDaemonRecordsAndStartsItsControllerByCommand(t *testing.T) {
 	t.Cleanup(envoy.Close)
 	cfg := workflowConfig(t, workflowNATS(t))
 	cfg.ControllerLaunch, cfg.EnvoyURL = config.ControllerLaunchDaemon, envoy.URL
-	cfg.ACPRoles = []claim.Role{claim.RoleController}
 	cfg.WorkerBackends = map[claim.Role]runtime.Backend{claim.RoleController: runtime.BackendClaude}
 	rt, booted := fake.NewRuntime(), make(chan *taskwayRuns, 1)
 	o := fakeRuntime(agentProgramRuntime{Runtime: rt}, &built{})

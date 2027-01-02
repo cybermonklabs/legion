@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -18,10 +17,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -169,7 +166,7 @@ func newOldPodRigWithRegistrar(t *testing.T, backendFor func(claim.Role) runtime
 	}
 	deps := &r.sup.deps
 	r.sup.store, deps.Store = r.st, r.st
-	deps.Runtime, deps.Conns = r.pods, taskway.Conns(r.conns, registry, launcherConnections{pods: r.pods, identity: r.conn})
+	deps.Runtime, deps.Conns = r.pods, taskway.Conns(registry, launcherConnections{pods: r.pods, identity: r.conn})
 	deps.TaskClaim, deps.TaskProcessHeld = r.st.HasTaskClaim, r.st.TaskProcessHeld
 	deps.ProjectReleaseHolds = r.holdSend.Load
 	deps.AgentRun = runs.ordered
@@ -182,7 +179,7 @@ func newOldPodRigWithRegistrar(t *testing.T, backendFor func(claim.Role) runtime
 	}
 	deps.Specs = taskLeftSpecs{repository: ghrepo.MustParse("acme/widgets"), Specs: specs{
 		stateDir: t.TempDir(), project: r.project, prompts: composer, appOwners: noAppOwners, log: log,
-		backendFor: backendFor, runtime: r.pods, models: []string{anotherModel},
+		backendFor: backendFor, models: []string{anotherModel},
 	}}
 	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)

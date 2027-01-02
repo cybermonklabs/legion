@@ -45,9 +45,9 @@ func (b askedReads) WorkflowSnapshot(_ context.Context, issue string) (dispatch.
 	return dispatch.WorkflowSnapshot{}, &dispatch.Error{Status: http.StatusNotFound, Code: "ISSUE_NOT_FOUND"}
 }
 
-func newEndedWaitRig(t *testing.T, deadline, byCommand bool) *endedWaitRig {
+func newEndedWaitRig(t *testing.T, deadline bool) *endedWaitRig {
 	t.Helper()
-	r := &endedWaitRig{waitingStepRig: &waitingStepRig{newsRuleRig: newNewsRuleRig(t, byCommand)}, board: answeredWait(pathRoot),
+	r := &endedWaitRig{waitingStepRig: &waitingStepRig{newsRuleRig: newNewsRuleRig(t)}, board: answeredWait(pathRoot),
 		asked: askedReads{issues: make(chan string, 1)}}
 	if deadline {
 		wait, past := &r.board.People.Waits[0], time.Now().Add(-time.Minute)
@@ -69,14 +69,6 @@ func newEndedWaitRig(t *testing.T, deadline, byCommand bool) *endedWaitRig {
 	}
 	r.boots()
 	r.hello(r.machine)
-	if byCommand {
-		return r
-	}
-	r.step(heldStepAsk)
-	r.runs(record.OutboxKindSupervise)
-	if held := r.machine.Claim(); held.Pending == nil || !held.Pending.ConfirmedAt.IsZero() {
-		t.Fatalf("UNKNOWN: the architect holds %+v, want a task that it has not taken", held.Pending)
-	}
 	return r
 }
 

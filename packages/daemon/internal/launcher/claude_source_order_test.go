@@ -67,7 +67,7 @@ func TestClaudeKeeperRestoreRemembersGrowthBeforeTheLocalListIsCutBack(t *testin
 	write(t, c.sources, first, time.Now())
 	write(t, c.transcript, "{\"n\":1}\n", time.Now())
 	c.save()
-	k, err := newClaudeKeeper(c.env, c.transcript, "", c.log)
+	k, err := newKeeper(claudeProgram, c.env, "", c.log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,7 +271,7 @@ func TestClaudeKeeperAcquisitionMarksAnUnreadableLocalFileIncompleteBeforeRestor
 			if _, _, err := readHead(c.transcript, 1); unreadable != c.transcript && !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("the transcript read = %v, want a missing file", err)
 			}
-			k, err := newClaudeKeeper(c.env, c.transcript, "", c.log)
+			k, err := newKeeper(claudeProgram, c.env, "", c.log)
 			if err != nil {
 				t.Fatal(err)
 			}

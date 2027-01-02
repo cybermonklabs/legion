@@ -101,7 +101,7 @@ func (end *daemonEnd) read(conn net.Conn) {
 	default:
 		_ = conn.Close()
 		switch frame.(type) {
-		case nil, shimwire.Raw, shimwire.Hello, shimwire.Hello2, shimwire.LauncherHello:
+		case nil, shimwire.Raw, shimwire.LauncherHello:
 			end.t.Logf("the daemon end closed a connection from %s that opened with no opening of the code under test (%.200q, %v)",
 				conn.RemoteAddr(), line, readErr)
 		default:

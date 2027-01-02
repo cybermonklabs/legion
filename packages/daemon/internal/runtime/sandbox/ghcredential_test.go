@@ -1743,9 +1743,6 @@ func TestARecreatedControllerPodWhoseDefaultOwnerLeftIsReplacedAtLaunch(t *testi
 			if got := startEnv(start)["GH_CONFIG_DIR"]; got != wantDir {
 				t.Errorf("the resumed controller's GH_CONFIG_DIR is %q, want %q", got, wantDir)
 			}
-			if start.ResumeFile != resumeSession {
-				t.Errorf("the resumed controller's session is %q, want %q", start.ResumeFile, resumeSession)
-			}
 		})
 	}
 }

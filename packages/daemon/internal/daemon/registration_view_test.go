@@ -46,7 +46,7 @@ func TestTheClaimViewServesTheRegistrationDeadlineAndTheLaunchFailures(t *testin
 
 		r.clock.advance(time.Minute)
 		helloAt := r.clock.Now()
-		r.dialShim(launch.BootToken)
+		r.d.tells(c.Token, supervise.StreamHello{Claim: c.Token, Generation: launch.Generation})
 		r.awaitState(c.Token, supervise.StateShimConnected, "the first shim hello")
 		r.machine(c.Token).Wait()
 		for route, body := range registrationBodies(t, r, issue) {
@@ -291,7 +291,7 @@ func registrationBodies(t *testing.T, r *pauseDaemonRig, issue string) map[strin
 	for name, path := range map[string]string{"state": "/legion/v1/state", "record": "/legion/v1/issues/" + issue + "/record"} {
 		status, body := untilStateAnswers(t, func() (int, []byte) { return registrationRequest(t, r, path) })
 		if status != http.StatusOK {
-			t.Fatalf("%s at %d = %d: %s", path, contract, status, body)
+			t.Fatalf("%s = %d: %s", path, status, body)
 		}
 		bodies[name] = body
 	}

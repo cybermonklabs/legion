@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -1623,23 +1624,6 @@ func TestTheBrokerEnrollerSendsTheClaim(t *testing.T) {
 }
 
 type lockedBuffer = testlog.Buffer
-
-func TestAHelloWithAnIdentityMapsToTheMachinesEvent(t *testing.T) {
-	t.Parallel()
-	ev, err := superviseEvent(stream.Hello{Claim: "legion-LEGION-209-implementer", Generation: 2,
-		AgentSecrets: &stream.AgentSecretsIdentity{Thumbprint: "tp", PodToken: "a.b.c"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	hello := ev.(supervise.StreamHello)
-	if hello.Generation != 2 || hello.AgentSecrets == nil || hello.AgentSecrets.Thumbprint != "tp" || hello.AgentSecrets.PodToken != "a.b.c" {
-		t.Fatalf("mapped %+v", hello)
-	}
-	ev, _ = superviseEvent(stream.Hello{Claim: "legion-LEGION-209-implementer", Generation: 2})
-	if ev.(supervise.StreamHello).AgentSecrets != nil {
-		t.Fatal("a hello with no identity mapped to one")
-	}
-}
 
 func TestProbeBudgetIsTheLargerOfTheTwoTimeoutsPlusAMargin(t *testing.T) {
 	t.Parallel()

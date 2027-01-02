@@ -210,7 +210,7 @@ func TestARealMicroVMRunOverACPIsAdmittedAndItsChildIsRefused(t *testing.T) {
 	if !inMicroVMStage(t) {
 		return
 	}
-	g := startPeerGenerationBy(t, true, true)
+	g := startPeerGeneration(t, true)
 	defer g.release()
 	_, agent := g.requireAgentAdmittedAndChildRefused()
 	if dumpableAsTheCheckReads(t, agent.PID) {
