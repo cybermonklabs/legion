@@ -1,10 +1,5 @@
-import type {
-  GraphEdgeWithTrees,
-  GraphExcerpt,
-  GraphNode,
-  IssueReferences,
-  ReferenceLink,
-} from "./dispatch-api.generated";
+import type { IssueReferences, ReferenceLink } from "./dispatch-api.generated";
+import type { GraphEdgeWithTrees, GraphExcerpt, GraphNode } from "./dispatch-api-v2.generated";
 
 export type GraphEdge = Omit<GraphEdgeWithTrees, "excerpt"> & { readonly excerpt?: GraphExcerpt };
 
