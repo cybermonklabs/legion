@@ -68,6 +68,21 @@ type StoredList struct {
 	Body     []byte      `json:"body"`
 }
 
+// ListsAt finds where the day's list changes of w stand in the log, for Loaded.ListSeqs, and how many of them have no
+// entry among entries, which are in the log's order. decoder reads them.
+func (w *Window) ListsAt(decoder route.ListDecoder, entries []StoredList) (seqs []uint64, absent int, err error) {
+	by := map[string][]route.ListEntry{}
+	for _, entry := range entries {
+		list, err := decoder.DecodeList(entry.Subject, entry.Header, entry.Body)
+		if err != nil {
+			return nil, 0, fmt.Errorf("read the list at %d of the log: %w", entry.Seq, err)
+		}
+		list.Seq = entry.Seq
+		by[list.Session] = append(by[list.Session], list)
+	}
+	return w.stood(by)
+}
+
 // ListsStood finds where the day's list changes of w came into the log past the number after, for Loaded.ListSeqs,
 // and gives the entries that it found there. decoder reads them. It waits up to listsWithin for those of changes at
 // the load's end.
@@ -80,18 +95,12 @@ func (b *Beside) ListsStood(ctx context.Context, decoder route.ListDecoder, w *W
 		if err != nil {
 			return nil, nil, err
 		}
-		entries, stored := map[string][]route.ListEntry{}, []StoredList(nil)
+		var stored []StoredList
 		readErr := b.log.eachEntry(ctx, jetstream.OrderedConsumerConfig{FilterSubjects: []string{native.SessionListPrefix + ">"}}, after+1, info.State.LastSeq, func(entry jetstream.Msg, meta *jetstream.MsgMetadata) error {
-			list, err := decoder.DecodeList(entry.Subject(), entry.Headers(), entry.Data())
-			if err != nil {
-				return fmt.Errorf("read the list at %d of the log: %w", meta.Sequence.Stream, err)
-			}
-			list.Seq = meta.Sequence.Stream
-			entries[list.Session] = append(entries[list.Session], list)
-			stored = append(stored, StoredList{Seq: list.Seq, Subject: entry.Subject(), StoredAt: meta.Timestamp.UnixNano(), Header: entry.Headers(), Body: entry.Data()})
+			stored = append(stored, StoredList{Seq: meta.Sequence.Stream, Subject: entry.Subject(), StoredAt: meta.Timestamp.UnixNano(), Header: entry.Headers(), Body: entry.Data()})
 			return nil
 		})
-		seqs, absent, err := w.stood(entries)
+		seqs, absent, err := w.ListsAt(decoder, stored)
 		if err = errors.Join(readErr, err); err != nil || absent == 0 || time.Now().After(until) {
 			return seqs, stored, err
 		}

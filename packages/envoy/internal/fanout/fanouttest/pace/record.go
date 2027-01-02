@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/route"
 )
 
 // Record is what a run did, before any rule judges it: its settings and use in Result, and the raw
@@ -41,6 +42,15 @@ func (rec *Record) ReadHosts(dirs []string) (err error) {
 		return errors.New("the record is that of a run with the harness's own replica, whose sessions no load driver plays")
 	}
 	rec.hosts, err = fanouttest.ReadHosts(dirs)
+	return err
+}
+
+// FindLists looks anew, by this build's rules, where the day's list changes came into the log. The record holds the
+// entries, which decoder reads. One from before that keeps what its own build found.
+func (rec *Record) FindLists(decoder route.ListDecoder) (err error) {
+	if len(rec.Lists) != 0 {
+		rec.Loaded.ListSeqs, _, err = rec.window.ListsAt(decoder, rec.Lists)
+	}
 	return err
 }
 

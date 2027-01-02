@@ -159,6 +159,10 @@ func TestAPlayBesideServicesThatRunNamesTheOneCopyThatIsGone(t *testing.T) {
 			t.Fatalf("the record holds the lists' entries %+v, %v; want that of set %d as the log has it at %d, and no other than the sets' own", rec.Lists, err, set, seq)
 		}
 	}
+	clear(l.ListSeqs)
+	if err := rec.FindLists(fanouttest.FixtureLists{}); err != nil || !slices.Equal(l.ListSeqs, wrote[:]) {
+		t.Fatalf("a later judge finds the lists of the record at %v, %v; want them at %v", l.ListSeqs, err, wrote)
+	}
 	var ours []fanouttest.StoredCopy
 	for _, c := range rec.Stored {
 		for _, seq := range l.Seqs {
