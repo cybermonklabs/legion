@@ -406,7 +406,7 @@ func Register(mux *http.ServeMux, deps Deps) {
 		s.verificationURI = deps.OAuth.VerificationURL()
 	}
 	for _, route := range routes() {
-		if deps.OAuth == nil && (strings.HasPrefix(route.Pattern, oauthRoutes) || route.Pattern == metadataPath || route.Pattern == accessLossesPath) {
+		if deps.OAuth == nil && (strings.HasPrefix(route.Pattern, oauthRoutes) || route.Pattern == metadataPath || route.Pattern == accessLossesPath || route.Pattern == sessionTokensPath) {
 			continue
 		}
 		if deps.OAuth != nil && !deps.OAuth.DeviceGrant() && route.Pattern == deviceAuthorizationPath {

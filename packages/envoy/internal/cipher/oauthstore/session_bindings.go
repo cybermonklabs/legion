@@ -366,6 +366,19 @@ func (s *Store) HolderEnrollment(ctx context.Context, session, holder, thumbprin
 	return enrollment, nil
 }
 
+// NameRegistered reports whether session is the name of a pod's or a pane's session, or of a session that
+// anybody but person ever enrolled.
+func (s *Store) NameRegistered(ctx context.Context, session, person string) (registered bool, err error) {
+	err = s.db(ctx).QueryRow(ctx, `select exists (select from pod_session_registrars where session_name = $1)
+		or exists (select from pane_session_registrars where session_name = $1)
+		or exists (select from enrollments where session_id = $1 and lower(coalesce(operator, '') collate "C") <> $2)`,
+		session, fold.Login(person)).Scan(&registered)
+	if err != nil {
+		return false, fmt.Errorf("read who registered a session name: %w", err)
+	}
+	return registered, nil
+}
+
 func (s *Store) SetSessionHandovers(handovers []SessionHandover) {
 	declared := make(map[string]SessionHandover, len(handovers))
 	for _, handover := range handovers {

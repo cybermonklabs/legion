@@ -394,6 +394,8 @@ func (s Store) write(ctx context.Context, alone keyQueryer, session, statement s
 
 func newSessionsPath(rules Rules, r TokenRequest, programs []Path, replaced *Path) (Path, error) {
 	switch {
+	case r.NativeAlone && rules.Offer == Offered && native.ValidNativeSessionID(r.Session):
+		return Native, nil
 	case r.AwayFromHub && !r.Actor, !native.ValidNativeSessionID(r.Session), !slices.Contains(canRun(r.Actor, programs), Native):
 		return Legacy, nil
 	case replaced != nil && !replaced.Known():

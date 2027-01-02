@@ -4664,7 +4664,7 @@ below its caller's timeout too (the last row).
 | Routes | Bound | Their callers' timeouts |
 | --- | --- | --- |
 | `POST /v1/grants/{id}/values`, `POST /v1/secrets/{name}/reread` | 25 seconds | 30 seconds: `agent-secrets`, `agent-secrets-helper` and the broker's other Go clients |
-| `GET /v1/pending`, `GET /v1/pending/count`, `POST /v1/grants/{id}/revoke-by-approver` | 4 seconds | 5 seconds: Dispatch, their one caller |
+| `GET /v1/pending`, `GET /v1/pending/count`, `POST /v1/grants/{id}/revoke-by-approver`, `POST /v1/session-tokens` | 4 seconds | 5 seconds: Dispatch, their one caller |
 | `POST /v1/access-losses` | 15 seconds | 20 seconds: Dispatch, its one caller |
 | `POST /v1/oauth/device_authorization`, `POST /v1/oauth/token`, `POST /v1/oauth/revoke` | 8 seconds | 10 seconds for Dispatch's sign-in to a broker that is its issuer, the shortest; 15 seconds and more for the TypeScript client; 30 seconds for the Go clients |
 | The airlock's grant reads and hold check: those of each request on its proxy port, and a watch's read of a grant's values ([The watch of carried calls](#the-watch-of-carried-calls)), whose read of the grant and hold check have 3 seconds | 25 seconds | The commands an agent runs through the airlock, whose timeouts are their own, or none |

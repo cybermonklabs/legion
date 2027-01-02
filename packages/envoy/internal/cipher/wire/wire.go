@@ -582,8 +582,9 @@ const AppOperationAnswerLimit = 4 << 20
 const MaxAccessLosses = 500
 
 // AccessLoss is one loss of access that Dispatch tells the broker of: a person's in one project, a
-// person's who became a limited member, or everybody's in a project that turned private. ID is Dispatch's
-// own for the loss, so the broker can tell a repeated note from a second loss.
+// person's who became a limited member, everybody's in a project that turned private, or that of each
+// session that signs in with one agent token. ID is Dispatch's own for the loss, so the broker can tell
+// a repeated note from a second loss.
 type AccessLoss struct {
 	// Dispatch's id for the loss, a UUID.
 	ID string `json:"id"`
@@ -593,6 +594,8 @@ type AccessLoss struct {
 	Project string `json:"project,omitempty"`
 	// Whether the person became a limited member, who sees only the projects that name them.
 	Limited bool `json:"limited,omitempty"`
+	// Dispatch's id of an agent token that was revoked, a UUID. Such a loss names no person and no project.
+	AgentToken string `json:"agent_token,omitempty"`
 	// When Dispatch recorded the loss (RFC 3339).
 	RecordedAt time.Time `json:"recorded_at"`
 }
@@ -602,4 +605,50 @@ type AccessLoss struct {
 type AccessLosses struct {
 	// The losses, 1 to 500 of them.
 	Losses []AccessLoss `json:"losses"`
+}
+
+// SessionTokenRequest is the body that POST /v1/session-tokens takes: the session for which Dispatch asks
+// for a token, and the agent token that the session has shown to Dispatch. Dispatch has checked the agent
+// token. The broker checks the session's proof of its key, which Dispatch passes on as it came.
+type SessionTokenRequest struct {
+	// The session that the token is for.
+	Session string `json:"session"`
+	// The login of the person whose agent token it is.
+	Person string `json:"person"`
+	// The keys of the projects that the agent token may use now, at most 16. An empty list is every
+	// project that the person sees, and is refused for a limited member.
+	Projects []string `json:"projects"`
+	// Dispatch's id of the agent token, a UUID.
+	AgentToken string `json:"agent_token"`
+	// When the agent token ends (RFC 3339); absent for one that has no end.
+	AgentTokenExpiresAt *time.Time `json:"agent_token_expires_at,omitempty"`
+	// The SHA-256 of the agent token in base64url without padding, which the proof's ath must be.
+	AgentTokenHash string `json:"agent_token_hash"`
+	// The session's DPoP proof (RFC 9449), signed with the key that the token is to be bound to.
+	Proof string `json:"proof"`
+	// The method of the session's request to Dispatch, which the proof's htm must be.
+	ProofMethod string `json:"proof_method"`
+	// The address of the session's request to Dispatch, which the proof's htu must be. Its path names the
+	// session.
+	ProofURL string `json:"proof_url"`
+}
+
+// SessionToken is the answer of POST /v1/session-tokens, in the field names of the token endpoint's.
+type SessionToken struct {
+	// The token. Only the Envoy hub takes it, with a proof of the session's key.
+	AccessToken string `json:"access_token"`
+	// Always "DPoP".
+	TokenType string `json:"token_type"`
+	// For how many seconds the token is good: an hour at most, and never longer than the agent token.
+	ExpiresIn int64 `json:"expires_in"`
+	// The rights of the token, in the text from which the session computes its context id.
+	Authority json.RawMessage `json:"authority"`
+	// The session's mail path, always "native".
+	Path string `json:"envoy_path"`
+	// The place of the session's newest change of its path, 0 where it never changed.
+	PathPlace *int64 `json:"envoy_path_place,omitempty"`
+	// "another_list" where the session still holds connections with other rights, which it has to close first.
+	PathProblem string `json:"envoy_path_problem,omitempty"`
+	// The parts in which those rights differ, joined by one space.
+	ListDiffers string `json:"envoy_list_differs,omitempty"`
 }

@@ -105,6 +105,7 @@ func TestALossIsKeptAsTheNoteTellsIt(t *testing.T) {
 		{ID: uuid.NewString(), Person: " Ada@Example.com", Project: "ACME", RecordedAt: recorded},
 		{ID: uuid.NewString(), Project: "OTHER", RecordedAt: recorded.Add(time.Second)},
 		{ID: uuid.NewString(), Person: "BOB@example.com", Limited: true, RecordedAt: recorded.Add(2 * time.Second)},
+		{ID: uuid.NewString(), AgentToken: uuid.NewString(), RecordedAt: recorded.Add(3 * time.Second)},
 	}
 	if err := s.EndLost(ctx, told); err != nil {
 		t.Fatal(err)
@@ -114,7 +115,7 @@ func TestALossIsKeptAsTheNoteTellsIt(t *testing.T) {
 		if err := s.Sweep(ctx); err != nil {
 			t.Fatal(err)
 		}
-		rows, err := pool.Query(ctx, `select id::text, person, project, limited, recorded_at from access_losses order by recorded_at`)
+		rows, err := pool.Query(ctx, `select id::text, person, project, limited, agent_token, recorded_at from access_losses order by recorded_at`)
 		if err != nil {
 			t.Fatal(err)
 		}

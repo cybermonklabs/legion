@@ -86,6 +86,8 @@ func TestAListedAccountReachesOnlyItsOwnRoutes(t *testing.T) {
 			contentType: "application/json", body: `{"person":"` + powersApprover + `","issuer":"https://accounts.google.com","subject":"1","holder_subject":"1"}`, caller: dispatchCaller},
 		{method: http.MethodPost, pattern: "/v1/access-losses", path: "/v1/access-losses",
 			contentType: "application/json", body: `{}`, caller: dispatchCaller},
+		{method: http.MethodPost, pattern: "/v1/session-tokens", path: "/v1/session-tokens",
+			contentType: "application/json", body: `{}`, caller: dispatchCaller},
 		{method: http.MethodGet, pattern: grantLogRoute, path: grantLogQuery, caller: reviewCaller},
 	} {
 		for _, who := range callers {

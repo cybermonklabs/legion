@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  Dispatch can ask the broker for a token of the Envoy hub for a session that runs on a person's own machine and
+  has shown Dispatch an agent token of that person: the new route `POST /v1/session-tokens`. The session then
+  gets its messages from the hub itself. The token opens the hub and nothing else: no secret, no grant, no
+  approval and no trade for another token. It carries the projects of the agent token, each of which the person
+  must see at that moment, it is bound to the session's own key, and it is good for an hour at most and never
+  longer than the agent token.
+
+  A loss at `POST /v1/access-losses` can now also be that of an agent token that was revoked
+  (`agent_token`). It ends each token that was given for that agent token, cuts their connections at the hub
+  as for every other loss, and no token is given for it again. An older broker refuses a note with such a
+  loss with 400, so Dispatch tells one only for an agent token for which it asked this release for a token.
+
+  The route gives tokens only on a stack that offers the native path (`BROKER_NATS_SESSION_PROFILES` is `legacy,native`), whichever
+  sessions the stack names for it.
+
+  Migrations 0093 and 0094 come with this release, so a broker that has run it cannot go back to an older one.
+time: 2027-01-02T07:00:00Z
+custom:
+    Issue: INFRA-3862
