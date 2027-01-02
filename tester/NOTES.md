@@ -24,3 +24,10 @@ Still to do after them: read each set, give a fresh reader the evidence, record 
 - store_test: ours at c5aef53665 20270102T065312Z-c5aef536659d-f495 (8 red, shard 28 is ours and repaired), plain main be922da588 20270102T072001Z-be922da58872-ff71 (1 red: store_one_source_test), ours at cae0c65691 20270102T061240Z-cae0c656911d-1f9e (52 pass). Their test logs: gs://theorem-build-io-us-central1/results/legion/<run>/artifacts.tar.gz. Open: are the seven other reds ours or a slow machine? Compare by test and by time.
 - main be922da588..a81f3478b3 adds no migration; server changes: outbox task wakes, routing answer types, draftstream. Plan: carry c-values-kept if kept passes and an independent reader agrees; run store_test at the new head.
 - Drafts: result/*.final. Open in them: @N1020, @N1023, @SLOW (from the kept run), and the head.
+
+## Settled at 07:47Z: the seven other red store parts are a slow machine
+Compared run f495 (ours, c5aef53665) with ff71 (plain main be922da588) by part and by start time. Parts that started before 07:05Z took 0.6 to 1.4 times main's time, median about 1. Parts that started from 07:05Z on took up to 2.2 times as long, whatever they test: store_down_files_1 x1.89 where files_3, 5, 6 and 9 had x1.0, store_builtin_ranker x2.23. All red parts started at 07:05Z or later. Ours at cae0c65691 (run 1f9e) took as long as main. main has one red of the same kind (store_one_source_test). TestNoWriteLimitsAPersonFromAFixedSnapshot met another session of its own database in an open transaction (update row_security_switch), and our diff names that table nowhere.
+
+## New head on GitHub since 07:44Z: d25a01fdebef530c27c7fb7cc3e1ff30ba396e5d
+Ours against c5aef53665: search_term_queue_off_migration_test.go alone. main: be922da588..a81f3478b3, nothing in internal/dispatch/store.
+To do after the pod change: read the kept run f43f in the bucket; store.sh at d25a01fdeb; independent reader for the carry; ci; fresh reader; record; handoff. Implementer's run at c5aef53665: 20270102T064551Z-c5aef536659d-1193.
