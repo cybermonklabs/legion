@@ -85,12 +85,16 @@ type storeCheckRun struct {
 	signals  *storeCheckSignals
 
 	phaseTimeout, rewriteEvery, rewriteFor, doneAgainEvery, doneAgainFor time.Duration
+
+	// rewriteBound makes the rewrite phase's bounded context (context.WithDeadline), so that a test can
+	// give it a bound that passes at a moment of the test's choosing.
+	rewriteBound func(context.Context, time.Time) (context.Context, context.CancelFunc)
 }
 
 func newStoreCheckRun(check storeCheckPhases, gauges *storeCheckGauges, snapshot func(context.Context) ([]telemetry.Visibility, error), signals *storeCheckSignals) *storeCheckRun {
 	return &storeCheckRun{check: check, gauges: gauges, snapshot: snapshot, signals: signals,
 		phaseTimeout: storeCheckPhaseTimeout, rewriteEvery: storeCheckRewriteEvery, rewriteFor: storeCheckRewriteFor,
-		doneAgainEvery: storeCheckDoneAgainEvery, doneAgainFor: storeCheckDoneAgainFor}
+		doneAgainEvery: storeCheckDoneAgainEvery, doneAgainFor: storeCheckDoneAgainFor, rewriteBound: context.WithDeadline}
 }
 
 // run runs the boot phase at once; once the migrations have applied, the rewrite phase; and once the
@@ -154,7 +158,7 @@ func (r *storeCheckRun) phase(ctx context.Context, read func(context.Context) te
 // What it has published it does not write again: /metrics may be reading it.
 func (r *storeCheckRun) rewrite(ctx context.Context) {
 	end := time.Now().Add(r.rewriteFor)
-	bounded, cancel := context.WithDeadline(ctx, end)
+	bounded, cancel := r.rewriteBound(ctx, end)
 	defer cancel()
 	var previous telemetry.CheckResult
 	var watched []int

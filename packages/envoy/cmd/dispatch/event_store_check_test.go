@@ -449,3 +449,60 @@ func TestARefusedCopyStaysStaleAtTheRewriteBound(t *testing.T) {
 		}
 	}
 }
+
+// boundAfterOneLook is a rewrite bound that passes right after the phase first asks whether it has:
+// the first Err is nil and each later one is context.DeadlineExceeded. So the bound passes inside
+// the first round, after the round has looked once, which a real timer can also do.
+type boundAfterOneLook struct {
+	context.Context
+	mu    sync.Mutex
+	looks int
+}
+
+func (b *boundAfterOneLook) Err() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.looks++
+	if b.looks == 1 {
+		return nil
+	}
+	return context.DeadlineExceeded
+}
+
+// A rewrite still open when the bound passes in the middle of a round ends unknown: the round looks
+// at the bound once, so it does not publish the open reading as if there were time left and then
+// stop because there is none. Control: the same phase with the bound not yet passed reads again.
+func TestARewriteOpenWhenTheBoundPassesMidRoundIsUnknown(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name      string
+		passes    bool
+		wantState string
+		wantReads int
+	}{
+		{name: "the bound passes after the round's first look", passes: true, wantState: "unknown", wantReads: 2},
+		{name: "control: the bound does not pass", passes: false, wantState: "pass", wantReads: 3},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			check := &hangingCheck{open: 2}
+			registry := metrics.New()
+			run := newStoreCheckRun(check, registerStoreCheckGauges(registry, 1), nil, newStoreCheckSignals())
+			run.rewriteEvery, run.rewriteFor = time.Millisecond, time.Hour
+			if c.passes {
+				run.rewriteBound = func(ctx context.Context, _ time.Time) (context.Context, context.CancelFunc) {
+					return &boundAfterOneLook{Context: ctx}, func() {}
+				}
+			}
+			run.rewrite(t.Context())
+			text := string(registry.Text(storeCheckOutcomeMetric))
+			want := fmt.Sprintf(`envoy_dispatch_event_store_check_outcome{phase="rewrite",copy="0",item="rewrite",state=%q} 1`, c.wantState)
+			if !strings.Contains(text, want+"\n") {
+				t.Errorf("/metrics lacks %s:\n%s", want, text)
+			}
+			if got := check.rewrites; got != c.wantReads {
+				t.Errorf("the phase read the rewrite %d times, want %d", got, c.wantReads)
+			}
+		})
+	}
+}
