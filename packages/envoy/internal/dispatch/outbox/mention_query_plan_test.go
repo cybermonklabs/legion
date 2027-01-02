@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -17,18 +18,18 @@ func TestTheMentionQueryReadsItsOwnersOwedEventsHoweverManyOtherOwnersOwe(t *tes
 	fewest := map[string]float64{}
 	for _, others := range []int{1000, 10000} {
 		database, mention := seedMentionAmongOwed(t, own, others)
-		trace := &statementTracer{}
+		trace := &storetest.StatementArgsRecorder{}
 		holder, err := copyrule.Holder(t.Context(), tracedStore(t, database, trace).Pool, mention, "notifications.agent.mentioned", nil)
 		if err != nil || holder != nil {
 			t.Fatalf("beside %d events of other owners the mention waits behind %+v, want nothing: %v", others, holder, err)
 		}
-		queries := trace.matching("event_delivery_outstanding")
+		queries := trace.Matching("event_delivery_outstanding")
 		if len(queries) != 1 {
 			t.Fatalf("the read of what the mention waits behind ran %d statements, want one", len(queries))
 		}
 		for _, planMode := range explaintest.PlanCacheModes {
 			plan := explaintest.ExplainBuffered(t, t.Context(), database.Pool,
-				explaintest.Statement{SQL: queries[0].sql, Args: queries[0].args}, planMode, "json")
+				explaintest.Statement{SQL: queries[0].SQL, Args: queries[0].Args}, planMode, "json")
 			read := map[string]float64{}
 			for _, scan := range explaintest.ScanReads(t, plan) {
 				read[scan.Relation] += scan.RowsRead
