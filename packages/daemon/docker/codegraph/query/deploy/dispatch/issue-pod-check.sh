@@ -79,15 +79,17 @@ const AI = 'theorem-labs/agent-infra';
 // One call row: pass; fail; wait (the harness asks again: the service is preparing or busy, the tool sent no request,
 // GitHub gave no head for the ref, or the head moved during the call); or inconclusive. ownReadsAgentInfra: whether this
 // pod's own credential could git ls-remote agent-infra (undefined: not known). With the pod's own credential an arm
-// takes 200 to a request that carried a bearer token, with an answer of the commit the tool names that requested the
-// ref's head as GitHub gave it just before and just after the call (at an exact ref, the answer is of that head too);
-// with no credential, 401.
+// takes 200 to a request that carried a bearer token (hasBearer: an Authorization header of the Bearer scheme with a
+// token, as the service reads it), with an answer of the commit the tool names that requested the ref's head as GitHub
+// gave it just before and just after the call (at an exact ref, the answer is of that head too); with no credential
+// (no Authorization header of any scheme: hasAuthorization), 401.
 export function classify(row, ownReadsAgentInfra) {
   const http = row.http ?? null;
   if (!row.requestSent) return { kind: 'wait', reason: 'the tool sent no request' };
   if (http === null) return { kind: 'fail', reason: 'the request got no HTTP response' };
   if (row.identity === 'none') {
-    if (row.hasBearer) return { kind: 'inconclusive', reason: 'the tool sent a credential in the no-credential arm' };
+    if (row.hasAuthorization || row.hasBearer)
+      return { kind: 'inconclusive', reason: 'the tool sent an Authorization header in the no-credential arm' };
     return http === 401 ? { kind: 'pass' } : { kind: 'fail', reason: `HTTP ${http} with no credential (401 expected)` };
   }
   if (http === 200 && row.hasBearer !== true)
@@ -174,7 +176,10 @@ const rawFetch = globalThis.fetch;
 let tap: any = null;
 globalThis.fetch = async (input: any, init?: any) => {
   if (!tap) return rawFetch(input, init);
-  tap.sent = { at: now(), hasBearer: new Headers(init?.headers).get('authorization') !== null, request: JSON.parse(init.body) };
+  const auth = new Headers(init?.headers).get('authorization');
+  // A bearer token as the service reads one (src/server.mjs bearer()): the Bearer scheme, then one token.
+  const hasBearer = auth !== null && /^Bearer\s+\S+\s*$/i.test(auth);
+  tap.sent = { at: now(), hasAuthorization: auth !== null, hasBearer, request: JSON.parse(init.body) };
   const res = await rawFetch(input, init);
   tap.http = res.status;
   tap.body = await res.clone().json().catch(() => null);
@@ -206,7 +211,8 @@ async function call(label: string, repo: string, ref: string, args: Record<strin
   const after = gitRef ? await head(repo, gitRef) : null;
   const row: any = {
     check: 'call', label, identity, repo, ref, action: args.action, exact, at: sent?.at ?? now(), ms,
-    serviceCode, github: before, githubAfter: after, requestSent: !!sent, hasBearer: sent?.hasBearer ?? null, http, state: b.state ?? null,
+    serviceCode, github: before, githubAfter: after, requestSent: !!sent, hasAuthorization: sent?.hasAuthorization ?? null,
+    hasBearer: sent?.hasBearer ?? null, http, state: b.state ?? null,
     requestedCommit: b.requestedCommit ?? null, commit: b.commit ?? null, toolCommit: details?.hosted?.commit ?? null, exitCode: b.exitCode ?? null,
     stdoutSha256: typeof b.stdout === 'string' ? sha(b.stdout) : null, stdoutBytes: typeof b.stdout === 'string' ? Buffer.byteLength(b.stdout) : null,
     stderrSha256: typeof b.stderr === 'string' ? sha(b.stderr) : null, stderrBytes: typeof b.stderr === 'string' ? Buffer.byteLength(b.stderr) : null,
@@ -299,7 +305,7 @@ emit({ check: 'c-r35', answered: pick('legion-'), unanswered: keys.filter((k) =>
 Object.assign(process.env, { GIT_CONFIG_COUNT: '0', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_ASKPASS: '/bin/false', SSH_ASKPASS: '/bin/false', GIT_TERMINAL_PROMPT: '0', GH_TOKEN: '', GITHUB_TOKEN: '' });
 const noneAi = await call('agent-infra-default', AI, '', search, 'none');
 const noneLegion = await call('legion-default', LEGION, '', search, 'none');
-emit({ check: 'c-r18-hosted', own: pick('agent-infra-')['agent-infra-default/search'] ?? 'no answer and no refusal within the deadline', none: { agentInfra: { http: noneAi.http, hasBearer: noneAi.hasBearer }, legion: { http: noneLegion.http, hasBearer: noneLegion.hasBearer } } });
+emit({ check: 'c-r18-hosted', own: pick('agent-infra-')['agent-infra-default/search'] ?? 'no answer and no refusal within the deadline', none: { agentInfra: { http: noneAi.http, hasAuthorization: noneAi.hasAuthorization, hasBearer: noneAi.hasBearer }, legion: { http: noneLegion.http, hasAuthorization: noneLegion.hasAuthorization, hasBearer: noneLegion.hasBearer } } });
 TS
 
 mkdir -p "$work/cwd"

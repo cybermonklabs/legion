@@ -361,6 +361,36 @@ describe("issue-pod-check.sh, whole, against a loopback fake service", {
     assert.equal(arm(r, "own:legion-branch/search")?.verdict, "PASS", show(r));
   });
 
+  // F07: an Authorization header of another scheme is no bearer token (the service reads only `Bearer <token>`).
+  test("a 200 to an own-credential request whose Authorization header is not a bearer token: FAIL, exit 1", async () => {
+    const r = await check(
+      (q) =>
+        q.auth?.startsWith("Basic ") && q.ref === "infra-6812/hs-test-branch" && q.action === "node"
+          ? answered(q.repo, q.ref, HEADS.branch)
+          : goodAnswer(q),
+      { FAKE_BASIC_AUTH: "infra-6812/hs-test-branch/node" }
+    );
+    const sent = r.rows.filter(
+      (row) => row.check === "call" && row.identity === "own" && row.label === "legion-branch"
+    );
+    assert.deepEqual(
+      sent.map((row) => [row.action, row.hasAuthorization, row.hasBearer]),
+      [
+        ["search", true, true],
+        ["node", true, false],
+      ],
+      `the branch's node call did not alone send a Basic Authorization header, recorded as no bearer token\n${show(r)}`
+    );
+    assert.equal(
+      r.status,
+      1,
+      `an own-credential 200 with a Basic Authorization header did not fail the check\n${show(r)}`
+    );
+    assert.equal(arm(r, "own:legion-branch/node")?.verdict, "FAIL", show(r));
+    assert.match(arm(r, "own:legion-branch/node").reason, /no bearer token/);
+    assert.equal(arm(r, "own:legion-branch/search")?.verdict, "PASS", show(r));
+  });
+
   // F07: at the default ref the service must request the head that GitHub gives both before and after the call.
   test("a default-ref answer that requests another commit than the branch's stable head: FAIL, exit 1", async () => {
     const r = await check((q) => {
@@ -484,6 +514,7 @@ const callRow = (identity, label, http, extra = {}) => {
     action: "search",
     repo: label.startsWith("agent-infra") ? "theorem-labs/agent-infra" : "cybermonklabs/legion",
     requestSent: true,
+    hasAuthorization: identity === "own",
     hasBearer: identity === "own",
     http,
     github: { commit: head },
@@ -529,6 +560,10 @@ test("verdict.mjs: a pod credential that cannot read agent-infra, a credential i
       "the no-credential arm sent a credential",
       good.map((r) => (r.identity === "none" ? { ...r, hasBearer: true } : r)),
     ],
+    [
+      "the no-credential arm sent an Authorization header of another scheme than Bearer",
+      good.map((r) => (r.identity === "none" ? { ...r, hasAuthorization: true, hasBearer: false } : r)),
+    ],
     ["the harness exited 1", good.map((r) => (r.check === "end" ? { ...r, harnessExit: 1 } : r))],
     ["no arms row", good.filter((r) => r.check !== "arms")],
   ];
@@ -546,6 +581,11 @@ test("verdict.mjs: an own-credential 200 with no bearer token and a default-ref 
     [
       "an own-credential 200 whose request carried no bearer token",
       GOOD_ROWS.map((r) => (own(r) ? { ...r, hasBearer: false } : r)),
+      [1, "FAIL"],
+    ],
+    [
+      "an own-credential 200 whose request carried an Authorization header of another scheme than Bearer",
+      GOOD_ROWS.map((r) => (own(r) ? { ...r, hasAuthorization: true, hasBearer: false } : r)),
       [1, "FAIL"],
     ],
     [
