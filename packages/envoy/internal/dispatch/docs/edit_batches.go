@@ -124,17 +124,8 @@ func (s *Service) applyOps(ctx context.Context, artifactID string, ops []model.E
 			}
 			tree := start.node
 			start.asRead, start.rendered = write.asRead, joinedLiveWrite(ctx, artifactID).rendered
-			read := cmp.Or(write.asRead, tree)
-			if err := checkEditPrecondition(read, *precondition); err != nil {
-				mutationErr = adviseRemovedPreconditionBlock(start, ops, err)
-				return
-			}
-			if mutationErr = checkReviewedDocument(ctx, read, precondition.Document); mutationErr != nil {
-				return
-			}
-			stamped := stampAskBlockIDs(tree)
-			var unguarded []model.EditBlockPrecondition
-			if write.batch, unguarded, err = write.run(start); err != nil {
+			stamped, unguarded, err := write.runGuarded(ctx, start)
+			if err != nil {
 				mutationErr = err
 				return
 			}
@@ -174,6 +165,19 @@ type batchWrite struct {
 	working      stillWorking
 	asRead       *pmdoc.Node
 	edited       pmdoc.ValidDocument
+}
+
+func (w *batchWrite) runGuarded(ctx context.Context, start *batchTree) (stamped []stampedAsk, unguarded []model.EditBlockPrecondition, err error) {
+	read := cmp.Or(w.asRead, start.node)
+	if err := checkEditPrecondition(read, *w.precondition); err != nil {
+		return nil, nil, adviseRemovedPreconditionBlock(start, w.ops, err)
+	}
+	if err := checkReviewedDocument(ctx, read, w.precondition.Document); err != nil {
+		return nil, nil, err
+	}
+	stamped = stampAskBlockIDs(start.node)
+	w.batch, unguarded, err = w.run(start)
+	return stamped, unguarded, err
 }
 
 func (w *batchWrite) run(start *batchTree) (editBatch, []model.EditBlockPrecondition, error) {
@@ -262,6 +266,10 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, batch edit
 			return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
 		}
 	}
+	return writtenBatch(batch, ops, previous, working)
+}
+
+func writtenBatch(batch editBatch, ops int, previous func() (*pmdoc.RenderedDocument, error), working stillWorking) (EditOutcome, pmdoc.ValidDocument, renderedTree, error) {
 	outcome, written, err := batch.outcome(ops)
 	if err != nil {
 		return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
@@ -348,7 +356,9 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 		tree := start.node
 		start.rendered = joinedLiveWrite(ctx, artifactID).rendered
 		stamped := stampAskBlockIDs(tree)
-		if write.batch, err = s.applyOperations(ctx, artifactID, start, ops, write.removal, working); err != nil {
+		if write.batch, err = applyUnguardedBatch(start, ops, write.removal, func(tree *batchTree, op model.EditOp) error {
+			return s.validateTableEditAnchors(ctx, artifactID, tree, op)
+		}, working); err != nil {
 			return err
 		}
 		if write.outcome, write.valid, write.written, err = s.finishBatch(ctx, artifactID, write.batch, len(ops), dropperOf(ctx, actor), previous, working); err != nil {

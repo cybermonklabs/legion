@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+# gazelle:build_tags testhooks
+go_test(
+    name = "editcompare_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "edits_test.go",
+        "judge_test.go",
+    ],
+    deps = [
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/doctext/compare",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+    ],
+)

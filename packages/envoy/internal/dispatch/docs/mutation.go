@@ -368,9 +368,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 		ledgerFrom(ctx).stageRemovedMarks(write, removed)
 	}
 	judge := func(previous, written renderedTree) ([]pmdoc.StoredMisread, error) {
-		return s.refuseWrittenTree(ctx, op.tx, write.artifactID, growth{before: previous.markdown, after: written.markdown, unchanged: previous.markdown == written.markdown, margin: margin, anchors: anchorWatch{before: previous.tree, after: written.tree}, serverState: func() bool {
-			return previous.tree != nil && written.tree.EqualOutsideServerState(previous.tree)
-		}}, was, written, opts.refuse)
+		return s.refuseWrittenTree(ctx, op.tx, write.artifactID, growthOf(previous, written, margin), was, written, opts.refuse)
 	}
 	previous := renderedTree{tree: weighedFrom, markdown: beforeMarkdown}
 	if opts.rendered != nil {
@@ -425,6 +423,17 @@ type writtenOperation struct {
 }
 
 func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID string, g growth, before *pmdoc.RenderedDocument, written renderedTree, judge *batchWrite) ([]pmdoc.StoredMisread, error) {
+	excused, err := judgeWrittenTree(g, before, written, judge)
+	if err != nil {
+		return nil, err
+	}
+	if err := refuseWrittenBlocks(ctx, tx, artifactID, written.tree, g.anchors.before, written.offsets); err != nil {
+		return nil, err
+	}
+	return excused, nil
+}
+
+func judgeWrittenTree(g growth, before *pmdoc.RenderedDocument, written renderedTree, judge *batchWrite) ([]pmdoc.StoredMisread, error) {
 	judged := judge != nil && !g.unchanged
 	if judge != nil {
 		judge.reading = pmdoc.TextReading{}
@@ -436,19 +445,10 @@ func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID s
 	if err := refuseGrowth(g); err != nil {
 		return nil, err
 	}
-	prior := g.anchors.before
-	var excused []pmdoc.StoredMisread
-	if judged {
-		var err error
-		excused, err = judge.judgeStored(prior != nil, g.before, written)
-		if err != nil {
-			return nil, err
-		}
+	if !judged {
+		return nil, nil
 	}
-	if err := refuseWrittenBlocks(ctx, tx, artifactID, written.tree, prior, written.offsets); err != nil {
-		return nil, err
-	}
-	return excused, nil
+	return judge.judgeStored(g.anchors.before != nil, g.before, written)
 }
 
 // refuseWrittenBlocks holds the blocks that a write introduces to each rule for them. An owed index is answered
