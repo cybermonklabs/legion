@@ -28,6 +28,9 @@ export function workCoverageLabel(partial: number, sessions?: number) {
 
 const count = z.int().nonnegative();
 const buckets = z.array(count).max(168);
+const text = z.string().min(1);
+const nullableString = z.string().nullable();
+const trueOrAbsent = z.literal(true).optional();
 export const timePartsSchema = z.strictObject({
   work: count,
   waiting: count,
@@ -106,7 +109,7 @@ export function workTimeParts(rows: readonly WorkStateDuration[]): TimeParts | n
 }
 
 const measures = {
-  timeByState: z.record(z.string().min(1), count).nullable(),
+  timeByState: z.record(text, count).nullable(),
   timeByPart: timePartsSchema.nullable(),
   partialWorkSessions: count,
   activityThrough: timestampSchema.nullable(),
@@ -129,7 +132,7 @@ const evidence = z.enum([
  * so they are not sent. The inspector lists every event of a bucket from `/api/timeline/markers`.
  */
 const marks = z
-  .array(z.strictObject({ bucket: count.max(167), kind: z.string().min(1) }))
+  .array(z.strictObject({ bucket: count.max(167), kind: text }))
   .refine((list) => new Set(list.map(({ bucket }) => bucket)).size === list.length, {
     message: "One mark per bucket",
   });
@@ -168,8 +171,8 @@ const sourceLink = z
 
 export const issueRowSchema = z.strictObject({
   key: issueKeySchema,
-  title: z.string().nullable(),
-  status: z.string().nullable(),
+  title: nullableString,
+  status: nullableString,
   href: sourceLink.optional(),
   sessions: count,
   buckets,
@@ -184,15 +187,15 @@ export const experimentRowSchema = z.strictObject({
   marks,
 });
 export const roleRowSchema = z.strictObject({
-  role: z.string().min(1),
+  role: text,
   sessions: count,
   buckets,
   ...measures,
 });
 export const sessionRowSchema = z.strictObject({
-  host: z.string().min(1),
-  sessionId: z.string().min(1),
-  title: z.string().nullable(),
+  host: text,
+  sessionId: text,
+  title: nullableString,
   // The session's recorded time in the generation: its first recorded event, and the exclusive
   // end after its last one, clipped to the generation.
   startedAt: timestampSchema,
@@ -201,24 +204,24 @@ export const sessionRowSchema = z.strictObject({
   buckets,
   ...measures,
   partialWorkSessions: count.max(1),
-  workBeingMeasuredAgain: z.literal(true).optional(),
+  workBeingMeasuredAgain: trueOrAbsent,
   cutCoverage: sessionCutCoverageSchema.optional(),
 });
 /** A marker label holds at most this many characters (Unicode code points). */
 export const markerLabelCharacters = 600;
 export const markerSchema = z.strictObject({
-  id: z.string().min(1),
+  id: text,
   at: timestampSchema,
-  kind: z.string().min(1),
-  label: z.string().min(1),
+  kind: text,
+  label: text,
   href: sourceLink,
   // Present when the source label was longer than `markerLabelCharacters` and was cut.
-  truncated: z.literal(true).optional(),
+  truncated: trueOrAbsent,
 });
 export const entrySchema = z.strictObject({
-  id: z.string().min(1),
+  id: text,
   at: timestampSchema,
-  kind: z.string().min(1),
+  kind: text,
   text: z.string(),
 });
 export const summarySchema = z
@@ -236,12 +239,14 @@ export const summarySchema = z
       ? totals.issues === 0 && totals.experiments !== undefined
       : totals.experiments === undefined
   );
+const issuePage = pageSchema(issueRowSchema);
+const experimentPage = pageSchema(experimentRowSchema).optional();
 export const timelineSchema = summarySchema
   .safeExtend({
     bucketMs: z.int().positive(),
     density: buckets,
-    issues: pageSchema(issueRowSchema),
-    experiments: pageSchema(experimentRowSchema).optional(),
+    issues: issuePage,
+    experiments: experimentPage,
   })
   .refine(({ density, issues, experiments, receipt }) => {
     if (
@@ -263,8 +268,8 @@ export const timelineSchema = summarySchema
 export const timelineMoreSchema = z
   .strictObject({
     receipt: receiptSchema,
-    issues: pageSchema(issueRowSchema),
-    experiments: pageSchema(experimentRowSchema).optional(),
+    issues: issuePage,
+    experiments: experimentPage,
   })
   .refine(({ issues, experiments, receipt }) =>
     receipt.scope.kind === "experiments"
