@@ -709,20 +709,13 @@ func (a *Admission) applyReread(ctx context.Context, tx pgx.Tx, reread map[strin
 			return fmt.Errorf("read admission issue %s: %w", key, err)
 		}
 		if stored == nil || stored.Status != "todo" || stored.StoppedBy != "" ||
-			!claim.IsTreeRoot(stored.Key, stored.Tree) || read.Seq < stored.LastDispatchSeq {
+			!claim.IsTreeRoot(stored.Key, stored.Tree) {
 			continue
 		}
 		if err := a.store.PutDispatchIssue(ctx, tx, record.DispatchReading{
 			Key: key, Project: stored.Project, Seq: read.Seq, Parent: record.Carry(read.Parent),
 		}); err != nil {
 			return err
-		}
-		seq, err := a.store.DispatchParentSeq(ctx, tx, key)
-		if err != nil {
-			return err
-		}
-		if seq > read.Seq {
-			continue
 		}
 		ancestry, err := a.engine.Ancestry(ctx, tx, *stored, read.Chain)
 		if err != nil {
