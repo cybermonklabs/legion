@@ -74,13 +74,13 @@ func TestThePolicyLayerRunsTheChainAroundTheHandler(t *testing.T) {
 	}
 	built, written := 0, 0
 	server := serve(t, layeredChain(&built, &written), func(*http.Request) *Request {
-		return &Request{Body: boundBody{Title: "body"}, Version: 2}
+		return &Request{Body: boundBody{Title: "body"}, Version: 1}
 	}, bindings...)
 	if built != 4 {
 		t.Errorf("the composition built the chain %d times, want once for each of the 2 operations at each of the 2 versions", built)
 	}
 
-	status, header, body := send(t, http.MethodPost, server.URL+"/api/v2/typed", http.Header{"Accept": {"application/x-other"}})
+	status, header, body := send(t, http.MethodPost, server.URL+"/api/v1/typed", http.Header{"Accept": {"application/x-other"}})
 	if status != http.StatusOK || header.Get("X-Layer") != "scratch" || header.Get("Content-Type") != "application/json" ||
 		!strings.Contains(string(body), `"title":"chain & body"`) {
 		t.Errorf("the typed operation answered %d %v: %s, want 200 JSON through the chain, its mark on the handler's context", status, header, body)
@@ -92,7 +92,7 @@ func TestThePolicyLayerRunsTheChainAroundTheHandler(t *testing.T) {
 		t.Errorf("the chain's writer passed %d bytes, and the answer holds %d: Huma did not write through the chain's writer", written, len(body))
 	}
 
-	status, _, body = send(t, http.MethodPost, server.URL+"/api/v2/refused", nil)
+	status, _, body = send(t, http.MethodPost, server.URL+"/api/v1/refused", nil)
 	if status != http.StatusForbidden || reached["refused"] || !strings.Contains(string(body), "the layer refused") {
 		t.Errorf("the refused operation answered %d: %s (handler reached %t), want the layer's 403 before the handler", status, body, reached["refused"])
 	}
@@ -160,7 +160,7 @@ func TestTheCompositionRefusesABindingThatCannotServeItsOperation(t *testing.T) 
 			config.OpenAPIPath, config.DocsPath, config.SchemasPath = "", "", ""
 			layer := testLayer(nil, func(*http.Request) *Request { return &Request{} }, every)
 			mux := http.NewServeMux()
-			err := Compose(humago.New(mux, config), layer, served([]Binding{Bind(fit, handler, all), c.binding}))
+			err := Compose(humago.New(mux, config), layer, []Binding{Bind(fit, handler, all), c.binding})
 			if err == nil || !strings.Contains(err.Error(), c.names) || !strings.Contains(err.Error(), c.binding.Facts().Ref.Path) ||
 				!strings.Contains(err.Error(), "scratch") {
 				t.Errorf("the composition answered %v, want a refusal naming %s, the route and its module", err, c.names)
@@ -184,7 +184,7 @@ func TestTheCompositionRefusesABindingThatCannotServeItsOperation(t *testing.T) 
 			config := huma.DefaultConfig("routing test", "1")
 			config.OpenAPIPath, config.DocsPath, config.SchemasPath = "", "", ""
 			layer := testLayer(nil, func(*http.Request) *Request { return &Request{} }, every)
-			if err := Compose(humago.New(http.NewServeMux(), config), layer, served([]Binding{binding})); err != nil {
+			if err := Compose(humago.New(http.NewServeMux(), config), layer, []Binding{binding}); err != nil {
 				t.Error(err)
 			}
 		})

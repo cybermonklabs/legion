@@ -73,9 +73,6 @@ func TestAListedModuleNeedsNoRow(t *testing.T) {
 		Policy: routing.Policy{Kind: routing.KindItem, Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory}},
 	})
 	operations := slices.Concat(scratchops.Operations.Operations(), loans.Operations())
-	for index, facts := range operations {
-		operations[index].ServedBefore = facts.Ref != scratchops.CreateTint.Ref()
-	}
 	for _, difference := range differencesFromEmitted(t, api.OpenAPIRoutesForTest(core.ApiV2, apptest.Composed(false)), operations) {
 		t.Error(difference)
 	}
@@ -90,7 +87,7 @@ func differencesFromEmitted(t *testing.T, table []core.ApiRoute, moved []routing
 	var routes []core.ApiRoute
 	taken := map[string]bool{}
 	for _, each := range moved {
-		if registered, served := each.Registration(2); served && each.ServedBefore {
+		if registered, served := each.Registration(2); served {
 			operation := humaserve.StampedOperation{Facts: each, Version: core.ApiV2}
 			facts, operations, routes = append(facts, each), append(operations, operation), append(routes, operation.Route())
 			taken[registered.Method+" "+registered.Path] = true

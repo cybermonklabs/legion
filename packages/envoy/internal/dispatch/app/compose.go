@@ -128,9 +128,7 @@ func BuildSets(modules []Module, sets []*routing.Set, deps core.Deps) Compositio
 	composition := Composition{deps: deps, sets: sets}
 	var faults []string
 	for _, module := range modules {
-		built, unserved := module.build(deps)
-		composition.built = append(composition.built, built)
-		faults = append(faults, unserved...)
+		composition.built = append(composition.built, module.Build(deps))
 	}
 	composedBy := map[string]string{}
 	compose := func(module string, route core.Route) {

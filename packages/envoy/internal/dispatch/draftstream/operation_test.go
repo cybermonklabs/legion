@@ -73,9 +73,9 @@ func TestAnOperationAnswersADraftAsAHandlerDoes(t *testing.T) {
 	})
 	config := huma.DefaultConfig("draftstream test", "1")
 	config.OpenAPIPath, config.DocsPath, config.SchemasPath, config.CreateHooks = "", "", "", nil
-	mixed := func(path string) routing.Binding {
+	mixed := func(path string, versions routing.Versions) routing.Binding {
 		return routing.Bind(routing.Operation[readMixInput, routing.JSONOrEvents[mix]]{
-			Huma: huma.Operation{Method: http.MethodGet, Path: path}, Policy: routing.Policy{Versions: routing.OnlyV2},
+			Huma: huma.Operation{Method: http.MethodGet, Path: path}, Policy: routing.Policy{Versions: versions},
 		}, func(ctx context.Context, in *readMixInput) (*routing.JSONOrEvents[mix], error) {
 			of := mixOf(in.Name)
 			if !routing.AsksEvents(ctx) {
@@ -92,7 +92,7 @@ func TestAnOperationAnswersADraftAsAHandlerDoes(t *testing.T) {
 			return &routing.Request{PathValue: r.PathValue, Headers: r.Header, Version: 2}
 		},
 		Needs: func(routing.OperationFacts) routing.HookNeeds { return routing.HookNeeds{} },
-	}, []routing.Binding{mixed("/huma/{name}"), mixed("/decoded/{name}").AtServedAddress()}); err != nil {
+	}, []routing.Binding{mixed("/huma/{name}", routing.OnlyV2), mixed("/decoded/{name}", routing.OnlyV1)}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -115,7 +115,7 @@ func TestAnOperationAnswersADraftAsAHandlerDoes(t *testing.T) {
 		if handler.Code != http.StatusOK || handler.Body.String() != test.body || !slices.Equal(handler.at, test.flushed) {
 			t.Errorf("the handler answers %s, asked for %s, with %d %q flushed at %v, want %q at %v", test.name, test.accept, handler.Code, handler.Body, handler.at, test.body, test.flushed)
 		}
-		for _, operation := range []string{"/api/v2/huma/", "/api/v2/decoded/"} {
+		for _, operation := range []string{"/api/v2/huma/", "/api/v1/decoded/"} {
 			got := ask(operation+test.name, test.accept)
 			if got.Code != handler.Code || got.Body.String() != handler.Body.String() || !slices.Equal(got.at, handler.at) || !reflect.DeepEqual(got.Header(), handler.Header()) {
 				t.Errorf("%s%s, asked for %s, answers %d %v %q flushed at %v, and the handler %d %v %q flushed at %v",

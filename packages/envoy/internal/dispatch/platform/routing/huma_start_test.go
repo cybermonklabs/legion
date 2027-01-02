@@ -25,6 +25,14 @@ func startsWith[I any](policy Policy, form BodyForm, change func(*Operation[I, s
 	return Bind(op, func(context.Context, *I) (*struct{}, error) { return nil, nil }, Hooks{})
 }
 
+// startFault is what the composition refuses binding for, or nothing.
+func startFault(binding Binding) string {
+	if err := Compose(humago.New(http.NewServeMux(), readConfig()), testLayer(nil, func(*http.Request) *Request { return &Request{} }, nil), []Binding{binding}); err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
 type checkedFlag string
 
 func (*checkedFlag) Resolve(huma.Context) []error { return nil }
@@ -53,7 +61,7 @@ func TestTheServerRefusesAtTheStartAnInputThatItsReaderCannotRead(t *testing.T) 
 		byHuma  string
 		decoded string
 	}{
-		{"an address that /api/v1 has too", startsWith(Policy{}, BodyForm{}, func(op *Operation[struct{}, struct{}]) { op.Policy.Versions = 0 }), "neither OnlyV2 nor OnlyInternal", ""},
+		{"an address that /api/v1 has too", startsWith(Policy{}, BodyForm{}, func(op *Operation[struct{}, struct{}]) { op.Policy.Versions = 0 }), "", ""},
 		{"an address of /api/v2 alone", startsWith[struct{}](Policy{}, BodyForm{}, nil), "", ""},
 		{"an address of /api/internal alone", startsWith(Policy{}, BodyForm{}, func(op *Operation[struct{}, struct{}]) { op.Policy.Versions = OnlyInternal }), "", ""},
 		{"a union", startsWith[struct{ Body any }](Policy{}, union, nil), "", ""},
@@ -143,24 +151,21 @@ func TestTheServerRefusesAtTheStartAnInputThatItsReaderCannotRead(t *testing.T) 
 			Body   *boundBody
 		}](Policy{Read: Read{AsOf: AsOfAnswers}, OwnPage: func(url.Values) bool { return true }}, BodyForm{}, nil), "", ""},
 	} {
-		for reader, want := range map[string]string{"Huma": test.byHuma, "the decoder": test.decoded} {
-			binding := test.binding
-			if reader == "the decoder" {
-				binding = binding.AtServedAddress()
-			}
-			err := Compose(humago.New(http.NewServeMux(), readConfig()), testLayer(nil, func(*http.Request) *Request { return &Request{} }, nil), []Binding{binding})
-			if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "POST /started")) {
-				t.Errorf("%s, which %s reads: the composition answered %v, want a refusal that says %q", test.name, reader, err, want)
-			}
+		if got := startFault(test.binding); (got == "") != (test.byHuma == "") || !strings.Contains(got, test.byHuma) || got != "" && !strings.Contains(got, "POST /started") {
+			t.Errorf("%s, which Huma reads: the composition answered %q, want a refusal that says %q", test.name, got, test.byHuma)
+		}
+		decoded := test.binding
+		decoded.facts.Policy.Versions = OnlyV1
+		if got := startFault(decoded); (got == "") != (test.decoded == "") || !strings.Contains(got, test.decoded) || got != "" && !strings.Contains(got, "POST /started") {
+			t.Errorf("%s, which the decoder reads: the composition answered %q, want a refusal that says %q", test.name, got, test.decoded)
 		}
 	}
 	both := startsWith(Policy{}, BodyForm{}, func(op *Operation[struct {
 		Issue *string `query:"issue"`
 	}, struct{}]) {
 		op.Policy.Versions = 0
-	}).HumaReadsV2()
-	err := Compose(humago.New(http.NewServeMux(), readConfig()), testLayer(nil, func(*http.Request) *Request { return &Request{} }, nil), []Binding{both})
-	if err == nil || !strings.Contains(err.Error(), "at /api/v2/started") || !strings.Contains(err.Error(), "routing.Optional") {
-		t.Errorf("a pointer for a key that Huma reads at /api/v2 alone: the composition answered %v, want a refusal that names that address", err)
+	})
+	if got := startFault(both); !strings.Contains(got, "at /api/v2/started") || !strings.Contains(got, "routing.Optional") {
+		t.Errorf("a pointer for a key that Huma reads at /api/v2 alone: the composition answered %q, want a refusal that names that address", got)
 	}
 }

@@ -44,7 +44,7 @@ func TestEachServerServesItsOwnHandlers(t *testing.T) {
 			Project: func(context.Context, routing.PathValues) (string, bool, error) {
 				return apitest.BrokerTestProject, false, nil
 			},
-		}).AtServedAddress()}}
+		})}}
 	}}
 	labels := []string{"red", "blue"}
 	var servers []*http.ServeMux
@@ -191,12 +191,6 @@ func TestTheServerRefusesAnOperationItCannotServe(t *testing.T) {
 			operation.Policy.Versions, operation.Policy.TestHook = routing.OnlyInternal, true
 			operation.Policy.Programs = []routing.Program{routing.WebPage}
 		}), testserver.Paints, routing.Hooks{})), "scratch: POST /projects/{key}/paints is served under /api/internal alone, and a test hook stands under /api/v2/_test"},
-		{"a served address that none of its operations has", app.Module{Name: "scratch", Served: []string{"GET /rusts"}, Build: func(core.Deps) app.Built {
-			return app.Built{Operations: []routing.Binding{bound}}
-		}}, "scratch: its line says that GET /rusts was served before, and it binds no such operation"},
-		{"one operation named by two served addresses", app.Module{Name: "scratch", Served: []string{"POST /projects/{key}/paints", "POST /api/v1/projects/{key}/paints"}, Build: func(core.Deps) app.Built {
-			return app.Built{Operations: []routing.Binding{bound}}
-		}}, "scratch: its line says that POST /api/v1/projects/{key}/paints was served before, and it binds no such operation"},
 		{"a path that names a project whose sight it does not read", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
 			operation.Policy.ProjectOf, operation.Policy.Scope, operation.Policy.Sight = routing.ProjectPathNone, routing.ScopeDeployment, routing.SightOpenOnly
 		}), testserver.Paints, routing.Hooks{})), path + ": its path names a row, which sightOpenOnly serves without reading whether its caller sees that row (sightPath)"},

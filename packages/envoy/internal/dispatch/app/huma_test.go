@@ -33,13 +33,7 @@ var scratchHooks = routing.Hooks{
 }
 
 func scratchModule() app.Module {
-	var served []string
-	for _, form := range scratchhandlers.Forms(scratchHooks) {
-		if ref := form.Binding.Facts().Ref; form.Row != nil {
-			served = append(served, ref.Method+" "+ref.Path)
-		}
-	}
-	return app.Module{Name: "scratch", Served: served, Build: func(core.Deps) app.Built {
+	return app.Module{Name: "scratch", Build: func(core.Deps) app.Built {
 		return app.Built{Operations: scratchhandlers.Bindings(scratchHooks)}
 	}}
 }
@@ -131,19 +125,13 @@ func TestAnOperationOfBothVersionsIsServedAtBoth(t *testing.T) {
 	}
 }
 
-// TestHumaReadsTheSecondVersionWhileTheDecoderReadsTheFirst names two operations of both versions by
-// their /api/v1 addresses: each request there is refused as it was, and the same one at /api/v2 with the
-// codes of a new address, where the input's own bounds hold too.
+// TestHumaReadsTheSecondVersionWhileTheDecoderReadsTheFirst sends one request to both addresses of an
+// operation: /api/v1 refuses it with the codes that its callers know, and /api/v2 with those of Huma's
+// reader, where the input's own bounds hold too.
 func TestHumaReadsTheSecondVersionWhileTheDecoderReadsTheFirst(t *testing.T) {
 	t.Parallel()
 	const paints = "/projects/{key}/scratch-paints"
-	module := scratchModule()
-	for index, name := range module.Served {
-		if method, path, _ := strings.Cut(name, " "); path == paints {
-			module.Served[index] = method + " /api/v1" + path
-		}
-	}
-	server := apptest.New(t, apptest.WithModule(module))
+	server := apptest.New(t, apptest.WithModule(scratchModule()))
 	for _, sent := range []struct {
 		why, method, query, body string
 		first, second            int

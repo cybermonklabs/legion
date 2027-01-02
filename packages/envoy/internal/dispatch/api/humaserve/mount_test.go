@@ -181,7 +181,7 @@ func TestEachFormAnswersAsItsRowDoes(t *testing.T) {
 	forms := slices.DeleteFunc(scratchhandlers.Forms(routing.Hooks{}), func(form scratchhandlers.Form) bool { return form.Row == nil })
 	bindings := make([]routing.Binding, len(forms))
 	for index, form := range forms {
-		bindings[index] = form.Binding.AtServedAddress()
+		bindings[index] = form.Binding
 	}
 	operations := mount(t, server, func(facts routing.OperationFacts, next http.Handler) http.Handler {
 		unversioned := facts

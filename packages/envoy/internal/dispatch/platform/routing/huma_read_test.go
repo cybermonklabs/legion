@@ -67,7 +67,8 @@ var readOperation = Operation[readInput, struct{}]{
 const keyFreed = "X-Key-Freed"
 
 // serveRead serves bindings as a server does: a chain that refuses a request first, reads its body, and
-// answers each error with its code. Huma reads each operation, or the decoder where decoded is set.
+// answers each error with its code. Huma reads each operation, or the decoder where decoded is set, which
+// serves them at /api/v1 in place of /api/v2.
 func serveRead(t *testing.T, decoded bool, bindings ...Binding) http.Handler {
 	t.Helper()
 	ClosedSets["read-test-kind"] = []string{"a", "b"}
@@ -81,7 +82,9 @@ func serveRead(t *testing.T, decoded bool, bindings ...Binding) http.Handler {
 		delete(ClosedSets, "read-test-kind")
 	})
 	if decoded {
-		bindings = served(bindings)
+		for index := range bindings {
+			bindings[index].facts.Policy.Versions = OnlyV1
+		}
 	}
 	layer := testLayer(func(OperationFacts) func(http.Handler) http.Handler {
 		return func(next http.Handler) http.Handler {
@@ -171,7 +174,7 @@ func TestAHandlerReadsTheSameInputWhoeverReadTheRequest(t *testing.T) {
 		header             http.Header
 		want               func(*readInput)
 	}{
-		{"a full request", "/api/v2/read/r%201?limit=3&offset=4&issue=ISS-1&state=open&name=a&name=b,c&labels=x,y&ready=true&since=2026-01-02T03:04:05Z&color=b&sort=name&session=s",
+		{"a full request", "/read/r%201?limit=3&offset=4&issue=ISS-1&state=open&name=a&name=b,c&labels=x,y&ready=true&since=2026-01-02T03:04:05Z&color=b&sort=name&session=s",
 			`{"title":"a & b","kind":"a","depth":2,"tags":["t"],"unstated":1}`, http.Header{"If-Match": {`"v1"`}}, func(in *readInput) {
 				in.ID, in.Limit, in.Offset, in.State, in.Sort = "r 1", 3, 4, "open", "name"
 				in.Issue, in.IfMatch = Optional[string]{Value: "ISS-1", Set: true}, Optional[string]{Value: `"v1"`, Set: true}
@@ -179,24 +182,24 @@ func TestAHandlerReadsTheSameInputWhoeverReadTheRequest(t *testing.T) {
 				in.Since = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 				in.Body = &readBody{Title: "a & b", Kind: "a", Depth: new(2), Tags: []string{"t"}}
 			}},
-		{"nothing but the path", "/api/v2/read/1", "", nil, func(*readInput) {}},
-		{"a session with no value", "/api/v2/read/1?session=", "", nil, func(*readInput) {}},
-		{"no rows", "/api/v2/read/1?limit=0", "", nil, func(in *readInput) { in.Limit = 0 }},
-		{"a 0 and a false beside a body, where the keys have a default", "/api/v2/read/1?limit=0&whole=false", `{"title":"t"}`, nil, func(in *readInput) {
+		{"nothing but the path", "/read/1", "", nil, func(*readInput) {}},
+		{"a session with no value", "/read/1?session=", "", nil, func(*readInput) {}},
+		{"no rows", "/read/1?limit=0", "", nil, func(in *readInput) { in.Limit = 0 }},
+		{"a 0 and a false beside a body, where the keys have a default", "/read/1?limit=0&whole=false", `{"title":"t"}`, nil, func(in *readInput) {
 			in.Limit, in.Whole, in.Body = 0, false, &readBody{Title: "t"}
 		}},
-		{"a key that is given with no value", "/api/v2/read/1?issue=", "", nil, func(in *readInput) { in.Issue.Set = true }},
-		{"a list given twice where its commas split it", "/api/v2/read/1?labels=a,b&labels=c", "", nil, func(in *readInput) { in.Labels = []string{"a", "b", "c"} }},
-		{"a list that ends in a comma", "/api/v2/read/1?labels=a,", "", nil, func(in *readInput) { in.Labels = []string{"a", ""} }},
-		{"that list as the address of a next page gives it", "/api/v2/read/1?labels=a&labels=", "", nil, func(in *readInput) { in.Labels = []string{"a", ""} }},
-		{"a key that is written with an escape", "/api/v2/read/1?lim%69t=7", "", nil, func(in *readInput) { in.Limit = 7 }},
-		{"half of a surrogate pair", "/api/v2/read/1", `{"title":"\ud800b"}`, nil, func(in *readInput) { in.Body = &readBody{Title: "\ufffdb"} }},
-		{"a byte that is not UTF-8", "/api/v2/read/1", "{\"title\":\"\xffb\"}", nil, func(in *readInput) { in.Body = &readBody{Title: "\ufffdb"} }},
-		{"a member that is null", "/api/v2/read/1", `{"title":"t","depth":null}`, nil, func(in *readInput) { in.Body = &readBody{Title: "t"} }},
+		{"a key that is given with no value", "/read/1?issue=", "", nil, func(in *readInput) { in.Issue.Set = true }},
+		{"a list given twice where its commas split it", "/read/1?labels=a,b&labels=c", "", nil, func(in *readInput) { in.Labels = []string{"a", "b", "c"} }},
+		{"a list that ends in a comma", "/read/1?labels=a,", "", nil, func(in *readInput) { in.Labels = []string{"a", ""} }},
+		{"that list as the address of a next page gives it", "/read/1?labels=a&labels=", "", nil, func(in *readInput) { in.Labels = []string{"a", ""} }},
+		{"a key that is written with an escape", "/read/1?lim%69t=7", "", nil, func(in *readInput) { in.Limit = 7 }},
+		{"half of a surrogate pair", "/read/1", `{"title":"\ud800b"}`, nil, func(in *readInput) { in.Body = &readBody{Title: "\ufffdb"} }},
+		{"a byte that is not UTF-8", "/read/1", "{\"title\":\"\xffb\"}", nil, func(in *readInput) { in.Body = &readBody{Title: "\ufffdb"} }},
+		{"a member that is null", "/read/1", `{"title":"t","depth":null}`, nil, func(in *readInput) { in.Body = &readBody{Title: "t"} }},
 	}
-	for reader, decoded := range map[string]bool{"Huma": false, "the decoder": true} {
+	for reader, root := range map[string]string{"Huma": "/api/v2", "the decoder": "/api/v1"} {
 		var got *heard
-		handler := serveRead(t, decoded, Bind(readOperation, func(_ context.Context, in *readInput) (*struct{}, error) {
+		handler := serveRead(t, root == "/api/v1", Bind(readOperation, func(_ context.Context, in *readInput) (*struct{}, error) {
 			got = &heard{readInput: *in, raw: string(in.Raw()), members: len(in.Members()), address: in.Address().RequestURI()}
 			got.Chain = Chain{}
 			return &struct{}{}, nil
@@ -204,7 +207,8 @@ func TestAHandlerReadsTheSameInputWhoeverReadTheRequest(t *testing.T) {
 		for _, test := range requests {
 			t.Run(reader+" reads "+test.name, func(t *testing.T) {
 				got = nil
-				answer := sendRead(handler, test.target, test.body, test.header)
+				target := root + test.target
+				answer := sendRead(handler, target, test.body, test.header)
 				if answer.Code != http.StatusNoContent || got == nil {
 					t.Fatalf("answered %d %s, want 204 from the handler", answer.Code, answer.Body)
 				}
@@ -213,8 +217,8 @@ func TestAHandlerReadsTheSameInputWhoeverReadTheRequest(t *testing.T) {
 				if !reflect.DeepEqual(got.readInput, want) {
 					t.Errorf("the handler read\n%+v\nwant\n%+v", got.readInput, want)
 				}
-				if members := strings.Count(test.body, `":`); got.raw != test.body || got.members != members || got.address != test.target {
-					t.Errorf("the handler read the body %q of %d members at %s, want %q of %d at %s", got.raw, got.members, got.address, test.body, members, test.target)
+				if members := strings.Count(test.body, `":`); got.raw != test.body || got.members != members || got.address != target {
+					t.Errorf("the handler read the body %q of %d members at %s, want %q of %d at %s", got.raw, got.members, got.address, test.body, members, target)
 				}
 			})
 		}

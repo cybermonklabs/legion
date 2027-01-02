@@ -4,6 +4,7 @@ package humadoc
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -36,12 +37,10 @@ func TestTheHumaPartStatesAnOperationThatHumaReads(t *testing.T) {
 		IfMatch routing.Optional[string] `header:"If-Match"`
 		Body    newNote
 	}, noteOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/pages/{id}", Description: "Page notes."}})
-	for name, decodes := range map[string]bool{"Huma": false, "the decoder": true} {
-		inputs := testInputs(2)
-		facts := set.Operations()[0]
-		facts.ServedBefore = decodes
-		inputs.Operations = []Operation{{Facts: facts, Version: 2, Responses: []routing.ResponseEntry{{Status: http.StatusNoContent}}}}
-		part, err := Build(2, inputs)
+	for name, version := range map[string]int{"Huma": 2, "the decoder": 1} {
+		inputs := testInputs(version)
+		inputs.Operations = []Operation{{Facts: set.Operations()[0], Version: version, Responses: []routing.ResponseEntry{{Status: http.StatusNoContent}}}}
+		part, err := Build(version, inputs)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -49,7 +48,7 @@ func TestTheHumaPartStatesAnOperationThatHumaReads(t *testing.T) {
 			Parameters []json.RawMessage `json:"parameters"`
 			Body       json.RawMessage   `json:"requestBody"`
 		}
-		if err := json.Unmarshal(part.Paths["/api/v2/pages/{id}"]["post"], &stated); err != nil {
+		if err := json.Unmarshal(part.Paths[fmt.Sprintf("/api/v%d/pages/{id}", version)]["post"], &stated); err != nil {
 			t.Fatal(err)
 		}
 		want := map[string]string{
@@ -62,7 +61,7 @@ func TestTheHumaPartStatesAnOperationThatHumaReads(t *testing.T) {
 			"If-Match": `{"name":"If-Match","in":"header","schema":{"type":"string"}}`,
 			"session":  sessionParameter,
 		}
-		if decodes {
+		if version == 1 {
 			want["issue"] = `{"name":"issue","in":"query","schema":{"type":"string"}}`
 			want["labels"] = `{"name":"labels","in":"query","x-comma-list":true,"schema":{"type":"array","items":{"type":"string"}}}`
 			delete(want, "If-Match")
@@ -94,19 +93,20 @@ func TestTheHumaPartStatesAnAnswerOfJSONOrEvents(t *testing.T) {
 		Huma:    huma.Operation{Method: http.MethodGet, Path: "/drafts", Description: "Read a draft."},
 		Answers: routing.AnswerForm{Opaque: "the events of a draft", OpaqueContentTypes: []string{routing.EventStreamType}},
 	})
-	for reader, facts := range map[string]routing.OperationFacts{"Huma": set.Operations()[0], "the decoder": servedBefore(set)[0]} {
-		inputs := testInputs(2)
-		inputs.Operations = []Operation{{Facts: facts, Version: 2, Responses: []routing.ResponseEntry{
+	facts := set.Operations()[0]
+	for reader, version := range map[string]int{"Huma": 2, "the decoder": 1} {
+		inputs := testInputs(version)
+		inputs.Operations = []Operation{{Facts: facts, Version: version, Responses: []routing.ResponseEntry{
 			{Status: facts.Answers.Status, Bodies: []routing.StatusBody{{Body: facts.Answers.Response}}, ContentTypes: facts.Answers.OpaqueContentTypes},
 		}}}
-		part, err := Build(2, inputs)
+		part, err := Build(version, inputs)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var read struct {
 			Responses json.RawMessage `json:"responses"`
 		}
-		if err := json.Unmarshal(part.Paths["/api/v2/drafts"]["get"], &read); err != nil {
+		if err := json.Unmarshal(part.Paths[fmt.Sprintf("/api/v%d/drafts", version)]["get"], &read); err != nil {
 			t.Fatal(err)
 		}
 		requireJSON(t, "the operation that "+reader+" reads", read.Responses, `{"200":{"description":"OK",`+namesCaller+`"content":{
