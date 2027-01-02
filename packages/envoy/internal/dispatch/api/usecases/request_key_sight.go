@@ -175,7 +175,7 @@ func (s *Server) refuseKept(w http.ResponseWriter, r *http.Request, names routin
 		return nil
 	}
 	if names == routing.KeptCheck {
-		seen, err := results.Of(s.Server).SeesTheCheckOf(ctx, stored)
+		seen, err := results.Of(s.Server).SeesKeptResult(ctx, stored)
 		if err == nil && !seen {
 			err = errKeptUnjudged
 		}
