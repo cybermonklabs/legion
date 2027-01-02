@@ -344,7 +344,7 @@ func TestWhileTheStoresOfTheMailAreOutOfReachEachPresenceStands(t *testing.T) {
 	require.InDelta(t, w.r.clock.Now().Unix(), w.r.metric(t, "envoy_catchup_own_record_timestamp_seconds"), (2 * recordEvery).Seconds(), "the service's own record grows old")
 	w.r.comeBack(t)
 	letsIn()
-	w.comes("all three logins to be renewed", w.r, func() bool { return w.r.closed() == 3 })
+	w.comes("all four logins to be renewed", w.r, func() bool { return w.r.closed() == 4 })
 	w.isOwedAll()
 }
 

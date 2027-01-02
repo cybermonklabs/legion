@@ -103,6 +103,7 @@ func TestADaemonHearsOfNoSessionThatItMayNotSee(t *testing.T) {
 	r.knowsList(t, visible.ListWhole, "ACME", "PEER")
 	l := h.login(everyone)
 	const private, shared, open, moved = "ses_private", "ses_shared", "ses_open", "ses_moved"
+	const ended, replaced, broken = "ses_ended", "ses_replaced", "ses_broken"
 	h.signsInFor(l, private, "PEER")
 	h.signsInFor(l, shared, "PEER", "ALPHA")
 	h.signsInFor(l, open)
@@ -111,26 +112,41 @@ func TestADaemonHearsOfNoSessionThatItMayNotSee(t *testing.T) {
 	left.Topics, left.Ended, left.LeftBy, left.ListID = []string{}, "move", new(uint64(7)), newRequestID()
 	h.plants(moved, left)
 	require.Equal(t, listentry.MoveEnd, h.lastEntry(moved).Kind())
+	for _, session := range []string{ended, replaced, broken} {
+		h.signsInFor(l, session, "ACME")
+	}
+	over := h.lastEntry(ended).List
+	over.Topics, over.Ended, over.ListID = []string{}, "session", newRequestID()
+	h.plants(ended, over)
+	require.Equal(t, listentry.OwnEnd, h.lastEntry(ended).Kind())
+	handed := h.lastEntry(replaced).List
+	handed.ListID, handed.Handover = newRequestID(), &listentry.HandoverTo{To: open, Since: 1, OfList: 1, OfWrite: newRequestID()}
+	h.plants(replaced, handed)
+	require.Equal(t, listentry.Handover, h.lastEntry(replaced).Kind())
+	_, err := h.log.stored.PublishMsg(&natsgo.Msg{Subject: native.SessionListPrefix + broken, Data: []byte("no list")})
+	require.NoError(t, err)
 
 	acme, peer := h.daemon("acme"), h.daemon("peer")
 	entry := peer.finds(private)["instance-"+private]
 	require.NotZero(t, entry.Revision, "its own daemon finds the session")
-	ended := entry.StoredAt.Add(time.Millisecond)
+	endedAt := entry.StoredAt.Add(time.Millisecond)
 	for _, session := range []string{private, moved, "ses_unknown"} {
 		require.Equal(t, &native.DaemonSessionState{Status: native.DaemonSessionNotHere}, acme.reads(session).Result, session)
-		require.Equal(t, native.DaemonSessionStop{Status: native.DaemonSessionNotHere}, acme.stops(session, entry, ended), session)
+		require.Equal(t, native.DaemonSessionStop{Status: native.DaemonSessionNotHere}, acme.stops(session, entry, endedAt), session)
 	}
 	require.Equal(t, []string{"instance-" + private}, h.log.instances(t, private), "the daemon of another project stopped a private session")
-	for _, session := range []string{shared, open} {
+	for _, session := range []string{shared, open, ended, replaced} {
 		require.Len(t, acme.finds(session), 1, session)
 	}
+	require.Equal(t, native.SessionCallRefusalUnavailable, acme.reads(broken).Refusal.Code)
+	require.Equal(t, native.SessionCallRefusalUnavailable, acme.asksToStop(broken, entry, endedAt).Refusal.Code)
 
 	synced := testnats.LastSequence(t, h.log.admin, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey)
 	require.NoError(t, kvpublish.Delete(testnats.Context(t), h.log.admin, privateKeys+bus.PrivateProjectsSyncedKey, synced))
 	r.knowsList(t, visible.ListPartial)
 	for _, session := range []string{private, shared} {
 		require.Equal(t, native.SessionCallRefusalUnavailable, acme.reads(session).Refusal.Code, session)
-		require.Equal(t, native.SessionCallRefusalUnavailable, acme.asksToStop(session, entry, ended).Refusal.Code, session)
+		require.Equal(t, native.SessionCallRefusalUnavailable, acme.asksToStop(session, entry, endedAt).Refusal.Code, session)
 	}
 	require.Equal(t, []string{"instance-" + private}, h.log.instances(t, private), "a stop went by a list that cannot be read")
 	require.Equal(t, entry, peer.finds(private)[entry.ClientInstanceID], "a daemon needs no list for a session of its own project")

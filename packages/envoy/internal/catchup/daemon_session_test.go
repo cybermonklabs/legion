@@ -214,22 +214,32 @@ func TestSessionsAreServedWhereTheHubLetsNoDaemonCallIn(t *testing.T) {
 		return strings.Contains(subject, ".daemon.")
 	})
 	require.Len(t, earlier.Subscribe, len(natsgrant.CatchupAnswer().Subscribe)-2)
-	for name, with := range map[string]benchWith{
-		"no-login-on-the-logs-servers":   {twoSets: true, logRefuses: true},
-		"no-right-to-the-calls":          {grant: &earlier},
-		"no-right-to-the-calls-two-sets": {twoSets: true, grant: &earlier},
+	for name, with := range map[string]struct {
+		benchWith
+		loses bool
+	}{
+		"no-login-on-the-logs-servers":          {benchWith: benchWith{twoSets: true, logRefuses: true}},
+		"the-login-on-the-logs-servers-is-lost": {benchWith: benchWith{twoSets: true}, loses: true},
+		"no-right-to-the-calls":                 {benchWith: benchWith{grant: &earlier}},
+		"no-right-to-the-calls-two-sets":        {benchWith: benchWith{twoSets: true, grant: &earlier}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			with.calls = &fakeCalls{list: func(calls.Caller, native.SessionListRequest, func() error) (native.SessionListResult, error) {
 				return listEnded, nil
 			}}
-			b := startBench(t, with)
-			require.Equal(t, &listEnded, b.list(t, endsItsList, stating(t, native.RoleRequestAuthority{Scope: &benchScope})).Result)
+			b := startBench(t, with.benchWith)
+			if with.loses {
+				b.service.DaemonsLogin().Close()
+			}
 			subject, err := native.DaemonSessionSubject(native.DaemonSessionReadVerb, "acme")
 			require.NoError(t, err)
-			_, err = b.js.Conn().RequestWithContext(testnats.Context(t), subject, nil)
-			require.ErrorIs(t, err, natsgo.ErrNoResponders)
+			testwait.Until(t, "the log's servers to know that nobody answers a daemon", func() (error, bool) {
+				_, err := b.js.Conn().Request(subject, nil, time.Second)
+				return err, errors.Is(err, natsgo.ErrNoResponders)
+			})
+			require.Equal(t, native.HeartbeatPresenceStands, b.beat(t, "c1", nil).Presence)
+			require.Equal(t, &listEnded, b.list(t, endsItsList, stating(t, native.RoleRequestAuthority{Scope: &benchScope})).Result)
 			status, body := b.get("/readyz")
 			require.Equal(t, http.StatusOK, status, body)
 			require.NoError(t, b.stop())

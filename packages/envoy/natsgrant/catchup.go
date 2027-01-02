@@ -42,6 +42,16 @@ func CatchupOperatorCalls() []string {
 	return []string{native.CatchupOperatorReportSubject, native.CatchupOperatorGiveAgainSubject, native.CatchupOperatorSetPlaceSubject}
 }
 
+// CatchupDaemonCalls are the subjects on which the Legion daemons ask the read service about a session, those of each
+// project on the last token.
+func CatchupDaemonCalls() []string {
+	calls := make([]string, len(daemonSessionVerbs))
+	for i, verb := range daemonSessionVerbs {
+		calls[i] = native.CatchupPrefix + verb + ".daemon.*"
+	}
+	return calls
+}
+
 // CatchupStore grants leader reads without store administration or reply publication, and of the one consumer that reads
 // old mail its state, its reset, its next copies and the move of its lead, never its making or its end.
 // Of the CI events it reads one by the number that a reference in the log names, and nothing else of their store.
@@ -90,8 +100,8 @@ func CatchupAnswer() Permissions {
 		subscribe = append(subscribe, call+" "+CatchupQueue)
 	}
 	subscribe = append(subscribe, CatchupMoveEnds+" "+CatchupQueue)
-	for _, verb := range daemonSessionVerbs {
-		subscribe = append(subscribe, native.CatchupPrefix+verb+".daemon.* "+CatchupQueue)
+	for _, call := range CatchupDaemonCalls() {
+		subscribe = append(subscribe, call+" "+CatchupQueue)
 	}
 	return built(Permissions{
 		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", CatchupOperatorInbox + ".>", CatchupSessionMoveInbox + ".>", native.DaemonInboxPrefix + "*." + catchupReplyToken + ".>", LoginSubject, CatchupOldMail, CatchupAnswerInbox + ".>"},
