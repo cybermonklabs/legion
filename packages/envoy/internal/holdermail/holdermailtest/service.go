@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -184,6 +185,7 @@ func (s *Service) end(ctx context.Context, by native.VerifiedDelegatedCaller, as
 
 // Receipt ends a copy that its holder has taken.
 func (s *Service) Receipt(ctx context.Context, by native.VerifiedDelegatedCaller, ask native.RoleReceiptRequest) (native.RoleEndAnswer, error) {
+	defer time.Sleep(300 * time.Millisecond)
 	return s.end(ctx, by, ask, &s.receipts, ask.Copy)
 }
 
