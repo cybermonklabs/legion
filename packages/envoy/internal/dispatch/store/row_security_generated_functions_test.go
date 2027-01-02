@@ -318,6 +318,7 @@ func generatedStatements(t *testing.T) []string {
 		},
 		RowSecurityMilestoneEventsSQL,
 		held("20270102002800_comment_act_tables"),
+		held(RowSecurityClasses[threadFollows].Leaving),
 		held(nodeCarryKeysMigration),
 	} {
 		text, err := render()

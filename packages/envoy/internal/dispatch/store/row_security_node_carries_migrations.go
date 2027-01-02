@@ -24,7 +24,8 @@ func beforeNodeCarries(source RowSecurityList) RowSecurityList {
 // RowSecurityNodeCarriesSQL renders the stamp and the propagations that give a carry of a check node's pass the keys of
 // that pass.
 func RowSecurityNodeCarriesSQL() (string, error) {
-	changed, err := changedStatements(beforeNodeCarries(contentNewestRegistry()), contentNewestRegistry())
+	classes := contentLeftThrough(nodeCarryKeysMigration)
+	changed, err := changedStatements(beforeNodeCarries(classes), classes)
 	if err != nil {
 		return "", err
 	}
