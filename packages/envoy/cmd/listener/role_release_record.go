@@ -73,6 +73,14 @@ func (l *reapedRoleLook) mayHoldUnread(ctx context.Context, role, holder string)
 
 func (l *reapedRoleLook) holdsUnread(ctx context.Context, role, holder string) (bool, error) {
 	if l.mail == nil {
+		mayRead, err := l.cfg.holdsConsumerGrant(ctx)
+		if err != nil {
+			return false, err
+		}
+		if !mayRead {
+			l.gaveUp = true
+			return true, nil
+		}
 		mail, err := listAllMail(ctx, l.cfg.client)
 		if err != nil {
 			return false, err
