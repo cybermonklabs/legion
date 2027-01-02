@@ -1189,6 +1189,10 @@ func (mp *copyMultiplier) maps(ctx context.Context, tables []string) error {
 				}
 			}
 			if table == "events" {
+				if _, err := tx.Exec(ctx, `insert into loadtest_copy.uuid_set
+					select (payload->>'write_id')::uuid from events where type like 'issue.%' and payload->>'write_id' is not null on conflict do nothing`); err != nil {
+					return fmt.Errorf("uuid set of the events' write ids: %w", err)
+				}
 				continue
 			}
 			src := quoteIdent("src_" + table)
