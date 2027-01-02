@@ -3,6 +3,7 @@ package asking
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -32,8 +33,7 @@ type Showing struct {
 	// Held queues the refusal that the request reads before the asks in the same round trip. Its error
 	// wins over theirs. It may be nil.
 	Held Held
-	// first holds what else goes before them there.
-	first *store.ReadBatch
+	AsOf *time.Time
 	// Beside queues what else the request reads of the asks that were found. It may be nil.
 	Beside func(b *store.ReadBatch, answer *asks.Answer)
 	// Threads asks for what followed each ask, and Answers for every answer that it was given.
@@ -47,7 +47,7 @@ type Showing struct {
 	WithoutRoutes bool
 }
 
-// Shown are the asks of a case.
+// Shown are the asks of a case. Where Showing.Held judged the request now, Viewer is what it judged by.
 type Shown struct {
 	asks.Answer
 	// Threads is nil where the request asked for none, and can be nil where no ask was found.
@@ -82,9 +82,9 @@ func (a *Asks) Show(ctx context.Context, tx store.Tx, reader asks.Reader, c asks
 }
 
 func (a *Asks) show(ctx context.Context, reads *asks.Reads, reader asks.Reader, c asks.Case, show Showing) (Shown, error) {
-	first := show.first
-	if first == nil {
-		first = &store.ReadBatch{}
+	first := &store.ReadBatch{}
+	if show.AsOf != nil {
+		queueAsOf(ctx, first, show.AsOf)
 	}
 	var seen *model.Viewer
 	if show.Held != nil {
@@ -115,6 +115,7 @@ func (a *Asks) show(ctx context.Context, reads *asks.Reads, reader asks.Reader, 
 	if viewer == nil {
 		viewer = seen
 	}
+	shown.Viewer = viewer
 	if viewer != nil {
 		access.KeepReader(ctx, *viewer)
 	}
@@ -127,6 +128,14 @@ func (a *Asks) show(ctx context.Context, reads *asks.Reads, reader asks.Reader, 
 		err = a.completeThreads(ctx, reads.Tx(), Completing{Who: reader.Who, Viewer: viewer, OfOne: c.IsOne(), Trees: show.Trees}, shown.Threads, show)
 	}
 	return shown, err
+}
+
+func queueAsOf(ctx context.Context, first *store.ReadBatch, at *time.Time) {
+	if cut, past := asof.CutFrom(ctx); past {
+		*at = cut.Time()
+		return
+	}
+	asks.QueueSnapshotTime(first, at)
 }
 
 // Thread is what followed an ask: its history and the replies to it.

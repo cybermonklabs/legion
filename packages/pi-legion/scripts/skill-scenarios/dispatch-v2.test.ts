@@ -8,7 +8,7 @@ import { bet992Refusal, withheldRead } from "./bet-992";
 import { v1Routes } from "./captured-v2";
 import { capturedAnswer } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
-import { declaredAt, STAND_INS } from "./dispatch-v2";
+import { declaredAt, STAND_INS, without } from "./dispatch-v2";
 import { includedAt } from "./dispatch-v2-reads";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { RebuildCase, StagedCase } from "./rebuild-case";
@@ -274,7 +274,9 @@ const askV2 = {
   issue: { key: "DEMO-1", title: issue.title, status: "todo", assignee: null },
   last_reply: null,
   priority: null,
+  priority_from: null,
   ref: "dispatch://DEMO-1/ask/ask-1",
+  resolved_priority: 2,
   scope_artifact_id: "art-1",
 };
 const {
@@ -561,6 +563,7 @@ test("a read at the case's cut names the cut at both addresses, where the route 
   for (const route of [
     "/api/v1/issues/DEMO-1/comments",
     "/api/v2/issues/DEMO-1",
+    "/api/v2/asks/ask-1",
     "/api/v2/artifacts/art-1",
   ]) {
     const plain = await server.get(route);
@@ -911,6 +914,12 @@ const GAPS: readonly {
       { ...open, ...resolvedAsk, artifact_id: open.artifact_id, issue_key: open.issue_key },
     ]),
     answer: { items: [{ id: "ask-2", state: "resolved" }], total: 1 },
+  })),
+  ...["resolved_priority", "priority_from"].map((member) => ({
+    read: "/api/v2/asks/ask-1?include=thread",
+    partial: replaced(issueRoute, without(issue, [member])),
+    whole: replaced(issueRoute, { ...issue, resolved_priority: 1, priority_from: "DEMO-9" }),
+    answer: { priority: null, resolved_priority: 1, priority_from: "DEMO-9" },
   })),
   {
     read: "/api/v2/asks?from=2026-02-01T00:00:00Z",

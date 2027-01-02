@@ -118,8 +118,10 @@ type AskEditV2 struct {
 
 type AskV2 struct {
 	AskWriteV2
-	Thread *AskThread `json:"thread,omitempty"`
-	Mark   *AskMarkV2 `json:"mark,omitempty"`
+	ResolvedPriority *int       `json:"resolved_priority"`
+	PriorityFrom     *string    `json:"priority_from"`
+	Thread           *AskThread `json:"thread,omitempty"`
+	Mark             *AskMarkV2 `json:"mark,omitempty"`
 }
 
 type AskMarkV2 struct {
