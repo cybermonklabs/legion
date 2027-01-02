@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchops/deploys"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
@@ -36,18 +37,6 @@ func validDeployFingerprint(fingerprint string) bool {
 	return length >= 1 && length <= deployFingerprintMax
 }
 
-type DeployInput struct {
-	Repo              string             `json:"repo" required:"true"`
-	Program           string             `json:"program" required:"true"`
-	Commit            string             `json:"commit" required:"true"`
-	DeployedAt        *time.Time         `json:"deployed_at"`
-	URL               string             `json:"url"`
-	Generation        *int64             `json:"generation"`
-	ImageDigest       *string            `json:"image_digest"`
-	ConfigFingerprint *string            `json:"config_fingerprint"`
-	ApplyReceipt      *applyReceiptInput `json:"apply_receipt"`
-}
-
 type deploysResponse struct {
 	Repo    string         `json:"repo"`
 	Deploys []model.Deploy `json:"deploys"`
@@ -60,23 +49,6 @@ type deploysQuery struct {
 	RunID              string `query:"run_id"`
 	RunAttempt         string `query:"run_attempt"`
 	RecordKey          string `query:"record_key"`
-}
-
-type deploysV2Query struct {
-	core.PageQuery     `dispatch:"private"`
-	Repo               string `query:"repo"`
-	Program            string `query:"program"`
-	OriginRepositoryID string `query:"origin_repository_id"`
-	RunID              string `query:"run_id"`
-	RunAttempt         string `query:"run_attempt"`
-	RecordKey          string `query:"record_key"`
-}
-
-func (q deploysV2Query) key() deployKeyQuery {
-	return deployKeyQuery{
-		Program: q.Program, OriginRepositoryID: q.OriginRepositoryID,
-		RunID: q.RunID, RunAttempt: q.RunAttempt, RecordKey: q.RecordKey,
-	}
 }
 
 func deployWriterOf(actor model.Actor) model.Actor {
@@ -160,28 +132,7 @@ func ParseDeployRecorderRows(value string) (core.DeployRecorderRows, error) {
 	return rows, nil
 }
 
-func (s *Server) createDeployV2(w http.ResponseWriter, r *http.Request) {
-	actor, _, ok := s.AdmittedCaller(w, r)
-	if !ok {
-		return
-	}
-	deploy, created, err := s.recordDeploy(r, actor, core.V2Body[DeployInput](r))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, deployStatus(created), deploy)
-}
-
-func deployStatus(created bool) int {
-	if created {
-		return http.StatusCreated
-	}
-	return http.StatusOK
-}
-
-func (s *Server) recordDeploy(r *http.Request, actor model.Actor, input DeployInput) (model.Deploy, bool, error) {
-	ctx := r.Context()
+func (s *Server) recordDeploy(ctx context.Context, actor model.Actor, input deploys.DeployInput) (model.Deploy, bool, error) {
 	repo, err := DeployRepository(input.Repo)
 	if err != nil {
 		return model.Deploy{}, false, err
@@ -195,9 +146,9 @@ func (s *Server) recordDeploy(r *http.Request, actor model.Actor, input DeployIn
 	if err := DeployProvenanceRefusal(input.Generation, input.ImageDigest); err != nil {
 		return model.Deploy{}, false, err
 	}
-	apiform.WarnLoneCR(r.Context(), "url", input.URL)
+	apiform.WarnLoneCR(ctx, "url", input.URL)
 	if input.ConfigFingerprint != nil {
-		apiform.WarnLoneCR(r.Context(), "config_fingerprint", *input.ConfigFingerprint)
+		apiform.WarnLoneCR(ctx, "config_fingerprint", *input.ConfigFingerprint)
 	}
 	if err := DeployFingerprintRefusal(input.ConfigFingerprint); err != nil {
 		return model.Deploy{}, false, err
@@ -251,16 +202,6 @@ func (s *Server) listDeploys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	routing.WriteJSON(w, http.StatusOK, deploysResponse{Repo: repo, Deploys: deploys})
-}
-
-func (s *Server) listDeploysV2(w http.ResponseWriter, r *http.Request) {
-	query := core.V2Query[deploysV2Query](r)
-	_, deploys, err := s.deploysIn(r.Context(), query.Repo, query.key())
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, core.PageOf(deploys, query.PageQuery))
 }
 
 func (s *Server) deploysIn(ctx context.Context, value string, key deployKeyQuery) (string, []model.Deploy, error) {
