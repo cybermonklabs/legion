@@ -1,0 +1,22 @@
+{
+  "name": "bad-json",
+  "hook": "session-end",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-hook.ts",
+    "session-end"
+  ],
+  "stdin": "{",
+  "env": {
+    "CODEX_HOME": "${ROOT}/home/.codex",
+    "PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "note": "spec-codex E1",
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: codex-hook: JSON Parse error: Expected '}'\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

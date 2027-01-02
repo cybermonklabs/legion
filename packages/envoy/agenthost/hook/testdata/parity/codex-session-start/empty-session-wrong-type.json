@@ -1,0 +1,29 @@
+{
+  "name": "empty-session-wrong-type",
+  "hook": "session-start",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-hook.ts",
+    "session-start"
+  ],
+  "stdin": "{\"session_id\":\"\",\"cwd\":\"/x\",\"transcript_path\":5}",
+  "env": {
+    "CODEX_HOME": "${ROOT}/home/.codex",
+    "ENVOY_CONFIG_FILE": "${ROOT}/off.json",
+    "PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "files": [
+    {
+      "path": "off.json",
+      "text": "{\"envoy\":{\"enabled\":false},\"dispatch\":{\"enabled\":false}}"
+    }
+  ],
+  "note": "spec-codex S5",
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: codex-hook: [\n  {\n    \"origin\": \"string\",\n    \"code\": \"too_small\",\n    \"minimum\": 1,\n    \"inclusive\": true,\n    \"path\": [\n      \"session_id\"\n    ],\n    \"message\": \"Too small: expected string to have >=1 characters\"\n  },\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"transcript_path\"\n    ],\n    \"message\": \"Invalid input: expected string, received number\"\n  }\n]\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

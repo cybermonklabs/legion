@@ -1,0 +1,54 @@
+{
+  "name": "removes-ended-marker",
+  "hook": "session-start",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-hook.ts",
+    "session-start"
+  ],
+  "stdin": "{\"session_id\":\"01a2c32f-41ea-7930-af61-c1b043981a73\",\"cwd\":\"/w\",\"transcript_path\":\"${ROOT}/t.json\",\"source\":\"resume\"}",
+  "env": {
+    "CODEX_HOME": "${ROOT}/home/.codex",
+    "ENVOY_CONFIG_FILE": "${ROOT}/off.json",
+    "PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "files": [
+    {
+      "path": "off.json",
+      "text": "{\"envoy\":{\"enabled\":false},\"dispatch\":{\"enabled\":false}}"
+    },
+    {
+      "path": "pd/codex-sessions/${PPID}.01a2c32f-41ea-7930-af61-c1b043981a73.ended",
+      "text": ""
+    }
+  ],
+  "note": "spec-codex S19",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "pd/codex-sessions/${PPID}.01a2c32f-41ea-7930-af61-c1b043981a73.ended": {
+        "mode": "",
+        "deleted": true
+      },
+      "pd/codex-sessions/${PPID}.json": {
+        "text": "{\"codex_executable\":\"${SELF}\",\"codex_home\":\"${ROOT}/home/.codex\",\"codex_started\":\"${PARENT_START}\",\"cwd\":\"/w\",\"session_id\":\"01a2c32f-41ea-7930-af61-c1b043981a73\",\"source\":\"resume\",\"transcript_path\":\"${ROOT}/t.json\"}",
+        "mode": "0600"
+      },
+      "pd/sessions": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}/session-id": {
+        "text": "01a2c32f-41ea-7930-af61-c1b043981a73\n",
+        "mode": "0600"
+      }
+    },
+    "requests": null
+  }
+}

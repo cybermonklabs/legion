@@ -1,0 +1,71 @@
+{
+  "name": "shared-gate-timeout",
+  "hook": "session-start",
+  "host": "codex",
+  "bun": [
+    "${ROOT}/plugin/dist/codex-hook.js",
+    "session-start"
+  ],
+  "stdin": "{\"session_id\":\"01a2c32f-41ea-7930-af61-c1b043981a73\",\"cwd\":\"/w\",\"transcript_path\":\"${ROOT}/t.json\",\"source\":\"startup\"}",
+  "env": {
+    "CODEX_HOME": "${ROOT}/home/.codex",
+    "ENVOY_CONFIG_FILE": "${ROOT}/off.json",
+    "PLUGIN_DATA": "${ROOT}/pd",
+    "PLUGIN_ROOT": "${ROOT}/plugin"
+  },
+  "files": [
+    {
+      "path": "off.json",
+      "text": "{\"envoy\":{\"enabled\":false},\"dispatch\":{\"enabled\":false}}"
+    },
+    {
+      "path": "plugin/dist/.keep",
+      "text": ""
+    }
+  ],
+  "ignore": [
+    "plugin/dist/codex-hook.js"
+  ],
+  "normalize": [
+    {
+      "pattern": "re:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
+      "replace": "${UUID}"
+    }
+  ],
+  "parent": {
+    "name": "codex",
+    "args": [
+      "app-server"
+    ],
+    "setup": "[ -d \"${REPO}/packages\" ] && { mkdir -p ${ROOT}/plugin/dist && bun build --target=bun --outfile=${ROOT}/plugin/dist/codex-hook.js ${REPO}/packages/claude-envoy/hooks/codex-hook.ts >/dev/null 2>&1; } || true\nd=${ROOT}/pd/codex-servers/${PPID}/mutations-${PARENT_START} && mkdir -p $d && printf '%s' '{\"pid\":${PPID},\"started\":\"${PARENT_START}\"}' > $d/1.json"
+  },
+  "note": "codex-shared.test.ts \"shared-record gate\": another live holder keeps the ticket, so after 3000 ms the thread is not recorded",
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: this thread was not recorded because the shared-record gate was not acquired within 3000 ms. It gets no Envoy messages.\n",
+    "exit": 0,
+    "files": {
+      "pd": {
+        "mode": "0755",
+        "dir": true
+      },
+      "pd/codex-servers": {
+        "mode": "0755",
+        "dir": true
+      },
+      "pd/codex-servers/${PPID}": {
+        "mode": "0755",
+        "dir": true
+      },
+      "pd/codex-servers/${PPID}/mutations-${PARENT_START}": {
+        "mode": "0755",
+        "dir": true
+      },
+      "pd/codex-servers/${PPID}/mutations-${PARENT_START}/1.json": {
+        "text": "{\"pid\":${PPID},\"started\":\"${PARENT_START}\"}",
+        "mode": "0644"
+      }
+    },
+    "requests": null
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "name": "no-record",
+  "hook": "session-end",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-hook.ts",
+    "session-end"
+  ],
+  "stdin": "{\"session_id\": \"01a2c32f-41ea-7930-af61-c1b043981a73\"}",
+  "env": {
+    "CODEX_HOME": "${ROOT}/home/.codex",
+    "PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "note": "spec-codex E4: silent, no files",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

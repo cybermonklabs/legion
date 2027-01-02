@@ -1,0 +1,33 @@
+{
+  "name": "prune-fails",
+  "hook": "session-start",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-hook.ts",
+    "session-start"
+  ],
+  "stdin": "{\"session_id\":\"01a2c32f-41ea-7930-af61-c1b043981a73\",\"cwd\":\"/w\",\"transcript_path\":\"${ROOT}/t.json\",\"source\":\"startup\"}",
+  "env": {
+    "CODEX_HOME": "${ROOT}/home/.codex",
+    "ENVOY_CONFIG_FILE": "${ROOT}/off.json",
+    "PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "files": [
+    {
+      "path": "off.json",
+      "text": "{\"envoy\":{\"enabled\":false},\"dispatch\":{\"enabled\":false}}"
+    },
+    {
+      "path": "pd/codex-sessions",
+      "text": "not a directory"
+    }
+  ],
+  "note": "spec-codex S21",
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: could not prune old session records — ENOTDIR: not a directory, scandir '${ROOT}/pd/codex-sessions'\nenvoy: could not record the session id — ENOTDIR: not a directory, open '${ROOT}/pd/codex-sessions/${PPID}.json'\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "name": "empty-stdin",
+  "hook": "session-start",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-hook.ts",
+    "session-start"
+  ],
+  "stdin": "",
+  "env": {
+    "CODEX_HOME": "${ROOT}/home/.codex",
+    "ENVOY_CONFIG_FILE": "${ROOT}/off.json",
+    "PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "files": [
+    {
+      "path": "off.json",
+      "text": "{\"envoy\":{\"enabled\":false},\"dispatch\":{\"enabled\":false}}"
+    }
+  ],
+  "note": "spec-codex S2",
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: codex-hook: JSON Parse error: Unexpected EOF\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}
