@@ -28,16 +28,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const (
-	wrongCopyAt     = `2001-02-03T04:05:06Z`
-	wrongAnswer     = `{"user":"mallory@example.com","selected":["Wrong"],"text":"A wrong answer.","at":"` + wrongCopyAt + `","act":{"session":"session-of-mallory"}}`
-	wrongResolution = `{"kind":"retracted","reason":"A wrong reason.","actor":{"kind":"user","id":"mallory@example.com"},"at":"` + wrongCopyAt + `"}`
+	wrongAt         = `2001-02-03T04:05:06Z`
+	wrongAnswer     = `{"user":"mallory@example.com","selected":["Wrong"],"text":"A wrong answer.","at":"` + wrongAt + `","act":{"session":"session-of-mallory"}}`
+	wrongResolution = `{"kind":"retracted","reason":"A wrong reason.","actor":{"kind":"user","id":"mallory@example.com"},"at":"` + wrongAt + `"}`
 
-	followsInTheGraphAlone = "session-follows-marshlantern"
-	followsInTheTableAlone = "session-follows-in-the-table-alone"
+	followsMarshlantern = "session-follows-marshlantern"
+	followsByAWrongFact = "session-follows-by-a-wrong-fact"
 )
 
 type readSource string
@@ -48,21 +47,21 @@ const (
 	fromDocument readSource = "document"
 )
 
-type copiedRead struct {
+type sourcedRead struct {
 	target string
 	past   bool
 	source readSource
 }
 
-func readsNow(source readSource, targets ...string) []copiedRead {
-	reads := []copiedRead{}
+func readsNow(source readSource, targets ...string) []sourcedRead {
+	reads := []sourcedRead{}
 	for _, target := range targets {
-		reads = append(reads, copiedRead{target: target, source: source})
+		reads = append(reads, sourcedRead{target: target, source: source})
 	}
 	return reads
 }
 
-func readsInThePast(source readSource, targets ...string) []copiedRead {
+func readsInThePast(source readSource, targets ...string) []sourcedRead {
 	reads := readsNow(source, targets...)
 	for index := range reads {
 		reads[index].past = true
@@ -97,29 +96,19 @@ func withNoTrigger(t *testing.T, database *store.Store, statements ...statement)
 }
 
 var (
-	wrongCopies = []statement{
-		{`update asks set answer = $1 where state = 'answered'`, []any{wrongAnswer}},
-		{`update asks set resolution = $1 where state = 'resolved'`, []any{wrongResolution}},
-		{`insert into ask_followers (ask_id, session_id, node_kind, node_address) select id, $1, 'ask', id::text from asks`, []any{followsInTheTableAlone}},
-		{`update ask_followers set since = $1::text::timestamptz`, []any{wrongCopyAt}},
-		{`update going_requests set words = 'mallory asks this', card_person = 'mallory@example.com',
-			created_at = now() + interval '1 day', ends_at = now() + interval '1 day'`, nil},
-		{`insert into going_events (request_id, sequence, name, data, created_at) select id, 101, 'end', '{"wrong":true}', 'epoch' from going_requests`, nil},
-	}
 	wrongFacts = []statement{
 		{`select by_hand.write_answer(id::text, case state when 'open' then 'answered' else state end,
-			case when state <> 'resolved' then $1::jsonb end, resolution) from asks`, []any{wrongAnswer}},
-		{`select by_hand.unfollow(id, $1) from asks`, []any{followsInTheGraphAlone}},
-		{`select by_hand.write('ask', ask_id::text, since, jsonb_build_object('kind', 'session', 'id', session_id), array[('session', session_id, null, null)::by_hand.node],
-			array[('followed_by', 'session', session_id)::by_hand.fact]) from ask_followers where session_id = $1`, []any{followsInTheTableAlone}},
-		{`update graph_tuples set at = $1::text::timestamptz where from_kind = 'ask' and kind in ('answer_state', 'followed_by')`, []any{wrongCopyAt}},
+			case when state <> 'resolved' then $1::jsonb end, case when state = 'resolved' then $2::jsonb end) from asks`, []any{wrongAnswer, wrongResolution}},
+		{`select by_hand.unfollow(id, $1) from asks`, []any{followsMarshlantern}},
+		{`select by_hand.follow(id, $1) from asks`, []any{followsByAWrongFact}},
+		{`update graph_tuples set at = $1::text::timestamptz where from_kind = 'ask' and kind in ('answer_state', 'followed_by')`, []any{wrongAt}},
 		{`update graph_tuples set to_id = replace(to_id, 'marshlantern', 'mallory') where from_kind = 'interaction' and kind = 'frame'`, nil},
 	}
 	wrongEvents = []statement{
 		{`update events set payload = payload || jsonb_build_object('author', jsonb_build_object('kind', 'session', 'id', $3::text))
 				|| case when jsonb_typeof(payload->'answer') = 'object' then jsonb_build_object('answer', $1::jsonb) else '{}' end
 				|| case when jsonb_typeof(payload->'resolution') = 'object' then jsonb_build_object('resolution', $2::jsonb) else '{}' end
-			where type like 'ask.%' and payload ? 'question'`, []any{wrongAnswer, wrongResolution, followsInTheTableAlone}},
+			where type like 'ask.%' and payload ? 'question'`, []any{wrongAnswer, wrongResolution, followsByAWrongFact}},
 	}
 )
 
@@ -136,22 +125,6 @@ func comparableAnswer(t *testing.T, rig *testserver.BrokerTokenRig, target strin
 		body = ofOneAnswersPoll.ReplaceAllString(body, "")
 	}
 	return body
-}
-
-func requireSameAnswers(t *testing.T, before, after map[string]string) {
-	t.Helper()
-	for _, target := range slices.Sorted(maps.Keys(before)) {
-		want, got := before[target], after[target]
-		if got == want {
-			continue
-		}
-		at := 0
-		for at < min(len(got), len(want)) && got[at] == want[at] {
-			at++
-		}
-		from := max(0, at-120)
-		t.Errorf("GET %s reads a copy: with the copies changed it answers\n%.400s\nand before\n%.400s", target, got[from:], want[from:])
-	}
 }
 
 func answerShortly(t *testing.T, rig *testserver.BrokerTokenRig, of answeredProject, ending ...going.Event) string {
@@ -200,7 +173,7 @@ func projectAnsweredEveryWay(t *testing.T) (*testserver.BrokerTokenRig, answered
 
 // answersOf names the source of each read, and gives a function that sends them all. Each call asks for
 // another number of rows, so that no list comes from the memory of the server.
-func answersOf(t *testing.T, rig *testserver.BrokerTokenRig, past asof.Cut, reads []copiedRead) (map[string]readSource, func() map[string]string) {
+func answersOf(t *testing.T, rig *testserver.BrokerTokenRig, past asof.Cut, reads []sourcedRead) (map[string]readSource, func() map[string]string) {
 	t.Helper()
 	sources := map[string]readSource{}
 	for _, read := range reads {
@@ -222,14 +195,13 @@ func answersOf(t *testing.T, rig *testserver.BrokerTokenRig, past asof.Cut, read
 	}
 }
 
-func requireNothingReadsTheCopies(t *testing.T, readsOf func(of answeredProject) []copiedRead) {
+// requireEachReadShowsItsSource changes the facts, and then the events, to wrong ones: each read that says it reads the one
+// answers otherwise then.
+func requireEachReadShowsItsSource(t *testing.T, readsOf func(of answeredProject) []sourcedRead) {
 	t.Helper()
 	rig, of, past := projectAnsweredEveryWay(t)
 	sources, answers := answersOf(t, rig, past, readsOf(of))
 	before := answers()
-	withNoTrigger(t, rig.Database, wrongCopies...)
-	got := answers()
-	requireSameAnswers(t, before, got)
 	for _, step := range []struct {
 		source readSource
 		wrong  []statement
@@ -237,56 +209,15 @@ func requireNothingReadsTheCopies(t *testing.T, readsOf func(of answeredProject)
 		withNoTrigger(t, rig.Database, step.wrong...)
 		changed := answers()
 		for _, target := range slices.Sorted(maps.Keys(sources)) {
-			if sources[target] == step.source && changed[target] == got[target] {
-				t.Errorf("GET %s shows nothing of the wrong %s, so it cannot tell whether it reads the copies: %.600s", target, step.source, changed[target])
+			if sources[target] == step.source && changed[target] == before[target] {
+				t.Errorf("GET %s shows nothing of the wrong %s: %.600s", target, step.source, changed[target])
 			}
 		}
 	}
 }
 
-// withoutTheOldColumns gives another name to each column and each table that repeats a fact and goes, so
-// that a statement that still names one fails. The function that gives a short answer its keys names one
-// until the release that drops them, and gets the new name.
-func withoutTheOldColumns(t *testing.T, database *store.Store) {
-	t.Helper()
-	facts.DropHandWrittenRows(t, database.Pool)
-	var keys []string
-	if err := database.Pool.QueryRow(t.Context(), `
-		select array(select pg_get_functiondef(oid) from pg_proc
-			where pronamespace = 'public'::regnamespace and proname like 'going\_requests\_row\_security\_%' and prosrc ~ '\mwords\M')`).Scan(&keys); err != nil {
-		t.Fatalf("read the functions that give a short answer its keys: %v", err)
-	}
-	if len(keys) != 1 {
-		t.Fatalf("%d functions of the keys of a short answer name its words, want the one that this test changes", len(keys))
-	}
-	for _, statement := range []string{
-		`alter table asks rename column answer to gone_answer`,
-		`alter table asks rename column resolution to gone_resolution`,
-		`alter table ask_followers rename to gone_ask_followers`,
-		`alter table going_events rename to gone_going_events`,
-		`alter table going_requests rename column words to gone_words`,
-		`alter table going_requests rename column created_at to gone_created_at`,
-		`alter table going_requests rename column ends_at to gone_ends_at`,
-		`alter table going_requests rename column card_person to gone_card_person`,
-		regexp.MustCompile(`\bwords\b`).ReplaceAllString(keys[0], "gone_words"),
-	} {
-		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
-			t.Fatalf("%.200s: %v", statement, err)
-		}
-	}
-}
-
-func requireEachReadWorksWithoutTheOldColumns(t *testing.T, readsOf func(of answeredProject) []copiedRead) {
-	t.Helper()
-	rig, of, past := projectAnsweredEveryWay(t)
-	_, answers := answersOf(t, rig, past, readsOf(of))
-	before := answers()
-	withoutTheOldColumns(t, rig.Database)
-	requireSameAnswers(t, before, answers())
-}
-
-func readsInAQuestion(of answeredProject) []copiedRead {
-	reads := []copiedRead{}
+func readsInAQuestion(of answeredProject) []sourcedRead {
+	reads := []sourcedRead{}
 	for _, ask := range of.marks[1:] {
 		reads = append(reads, readsNow(fromFacts, "/api/v1/asks/"+ask, "/api/v2/asks/"+ask, "/api/v2/asks/"+ask+"?include=thread")...)
 		reads = append(reads, readsInThePast(fromEvents, "/api/v1/asks/"+ask)...)
@@ -294,17 +225,12 @@ func readsInAQuestion(of answeredProject) []copiedRead {
 	return reads
 }
 
-func TestNothingReadsACopyThatGoesInAQuestion(t *testing.T) {
+func TestEachReadShowsItsSourceInAQuestion(t *testing.T) {
 	t.Parallel()
-	requireNothingReadsTheCopies(t, readsInAQuestion)
+	requireEachReadShowsItsSource(t, readsInAQuestion)
 }
 
-func TestEachReadWorksWithoutTheOldColumnsInAQuestion(t *testing.T) {
-	t.Parallel()
-	requireEachReadWorksWithoutTheOldColumns(t, readsInAQuestion)
-}
-
-func readsInAListOfQuestions(of answeredProject) []copiedRead {
+func readsInAListOfQuestions(of answeredProject) []sourcedRead {
 	issue, text := "/issues/"+of.Issue, "/api/v1/artifacts/"+of.spec+"/text"
 	return slices.Concat(
 		readsNow(fromFacts,
@@ -323,17 +249,12 @@ func readsInAListOfQuestions(of answeredProject) []copiedRead {
 	)
 }
 
-func TestNothingReadsACopyThatGoesInAListOfQuestions(t *testing.T) {
+func TestEachReadShowsItsSourceInAListOfQuestions(t *testing.T) {
 	t.Parallel()
-	requireNothingReadsTheCopies(t, readsInAListOfQuestions)
+	requireEachReadShowsItsSource(t, readsInAListOfQuestions)
 }
 
-func TestEachReadWorksWithoutTheOldColumnsInAListOfQuestions(t *testing.T) {
-	t.Parallel()
-	requireEachReadWorksWithoutTheOldColumns(t, readsInAListOfQuestions)
-}
-
-func readsInTheInbox(answeredProject) []copiedRead {
+func readsInTheInbox(answeredProject) []sourcedRead {
 	return slices.Concat(
 		readsNow(fromFacts, "/api/v1/inbox", "/api/v2/me/inbox", "/api/v2/me/inbox?waiting_on=anyone", "/api/v1/me/replies?state=inbox&limit=200",
 			"/api/v2/me/threads", "/api/v1/me/asks/by-session", "/api/v2/me/asks/by-session"),
@@ -341,17 +262,12 @@ func readsInTheInbox(answeredProject) []copiedRead {
 	)
 }
 
-func TestNothingReadsACopyThatGoesInTheInbox(t *testing.T) {
+func TestEachReadShowsItsSourceInTheInbox(t *testing.T) {
 	t.Parallel()
-	requireNothingReadsTheCopies(t, readsInTheInbox)
+	requireEachReadShowsItsSource(t, readsInTheInbox)
 }
 
-func TestEachReadWorksWithoutTheOldColumnsInTheInbox(t *testing.T) {
-	t.Parallel()
-	requireEachReadWorksWithoutTheOldColumns(t, readsInTheInbox)
-}
-
-func readsInASearch(answeredProject) []copiedRead {
+func readsInASearch(answeredProject) []sourcedRead {
 	return slices.Concat(
 		readsNow(fromFacts, "/api/v1/search?limit=50&q="+wordOfEveryAnswer, "/api/v1/search/results?kind=ask&limit=50&q="+wordOfEveryAnswer,
 			"/api/v2/search-results?kind=ask&limit=50&q="+wordOfEveryAnswer),
@@ -359,17 +275,12 @@ func readsInASearch(answeredProject) []copiedRead {
 	)
 }
 
-func TestNothingReadsACopyThatGoesInASearch(t *testing.T) {
+func TestEachReadShowsItsSourceInASearch(t *testing.T) {
 	t.Parallel()
-	requireNothingReadsTheCopies(t, readsInASearch)
+	requireEachReadShowsItsSource(t, readsInASearch)
 }
 
-func TestEachReadWorksWithoutTheOldColumnsInASearch(t *testing.T) {
-	t.Parallel()
-	requireEachReadWorksWithoutTheOldColumns(t, readsInASearch)
-}
-
-func readsInTheOpenQuestions(of answeredProject) []copiedRead {
+func readsInTheOpenQuestions(of answeredProject) []sourcedRead {
 	bySession, ofProject := "/api/v1/asks/open?author_session="+askingInBothProjects, "/api/v1/asks/open?project="+of.Key
 	return slices.Concat(
 		readsNow(fromFacts, bySession, ofProject, "/api/v2/asks?state=open&project="+of.Key),
@@ -377,17 +288,12 @@ func readsInTheOpenQuestions(of answeredProject) []copiedRead {
 	)
 }
 
-func TestNothingReadsACopyThatGoesInTheOpenQuestions(t *testing.T) {
+func TestEachReadShowsItsSourceInTheOpenQuestions(t *testing.T) {
 	t.Parallel()
-	requireNothingReadsTheCopies(t, readsInTheOpenQuestions)
+	requireEachReadShowsItsSource(t, readsInTheOpenQuestions)
 }
 
-func TestEachReadWorksWithoutTheOldColumnsInTheOpenQuestions(t *testing.T) {
-	t.Parallel()
-	requireEachReadWorksWithoutTheOldColumns(t, readsInTheOpenQuestions)
-}
-
-func readsInTheAnswers(of answeredProject) []copiedRead {
+func readsInTheAnswers(of answeredProject) []sourcedRead {
 	return slices.Concat(
 		readsNow(fromFacts, "/api/v1/me/answers?limit=200", "/api/v2/me/answers?limit=200", "/api/v1/me/agreements?limit=200",
 			"/api/v1/agents/"+askingInBothProjects+"/answers", "/api/v2/agents/"+askingInBothProjects+"/answers", "/api/v1/agents/"+of.session+"/answers"),
@@ -395,39 +301,29 @@ func readsInTheAnswers(of answeredProject) []copiedRead {
 	)
 }
 
-func TestNothingReadsACopyThatGoesInTheAnswers(t *testing.T) {
+func TestEachReadShowsItsSourceInTheAnswers(t *testing.T) {
 	t.Parallel()
-	requireNothingReadsTheCopies(t, readsInTheAnswers)
+	requireEachReadShowsItsSource(t, readsInTheAnswers)
 }
 
-func TestEachReadWorksWithoutTheOldColumnsInTheAnswers(t *testing.T) {
-	t.Parallel()
-	requireEachReadWorksWithoutTheOldColumns(t, readsInTheAnswers)
-}
-
-func readsInTheFollowers(of answeredProject) []copiedRead {
+func readsInTheFollowers(of answeredProject) []sourcedRead {
 	followed := of.marks[2]
-	sessions := "?id=" + followsInTheGraphAlone + "&id=" + followsInTheTableAlone
+	sessions := "?id=" + followsMarshlantern + "&id=" + followsByAWrongFact
 	edges := "/references?from=" + url.QueryEscape("dispatch://"+of.Issue+"/ask/"+followed)
 	return slices.Concat(
 		readsNow(fromFacts, "/api/v1/asks/"+followed+"/followers", "/api/v1/agents/known"+sessions, "/api/v2/known-sessions"+sessions,
-			"/api/v1/agents/"+followsInTheGraphAlone+"/answers", "/api/v2/agents/"+followsInTheGraphAlone+"/answers",
+			"/api/v1/agents/"+followsMarshlantern+"/answers", "/api/v2/agents/"+followsMarshlantern+"/answers",
 			"/api/v1"+edges, "/api/v2"+edges),
-		readsInThePast(fromEvents, "/api/v1/agents/"+followsInTheGraphAlone+"/answers"),
+		readsInThePast(fromEvents, "/api/v1/agents/"+followsMarshlantern+"/answers"),
 	)
 }
 
-func TestNothingReadsACopyThatGoesInTheFollowers(t *testing.T) {
+func TestEachReadShowsItsSourceInTheFollowers(t *testing.T) {
 	t.Parallel()
-	requireNothingReadsTheCopies(t, readsInTheFollowers)
+	requireEachReadShowsItsSource(t, readsInTheFollowers)
 }
 
-func TestEachReadWorksWithoutTheOldColumnsInTheFollowers(t *testing.T) {
-	t.Parallel()
-	requireEachReadWorksWithoutTheOldColumns(t, readsInTheFollowers)
-}
-
-func readsInTheEvents(of answeredProject) []copiedRead {
+func readsInTheEvents(of answeredProject) []sourcedRead {
 	issue, spec := "/issues/"+of.Issue+"/events", "/artifacts/"+of.Document+"/events"
 	return slices.Concat(
 		readsNow(fromEvents, "/api/v1"+issue+"?limit=200", "/api/v2"+issue+"?limit=200", "/api/v1"+spec, "/api/v2"+spec,
@@ -436,34 +332,24 @@ func readsInTheEvents(of answeredProject) []copiedRead {
 	)
 }
 
-func TestNothingReadsACopyThatGoesInTheEvents(t *testing.T) {
+func TestEachReadShowsItsSourceInTheEvents(t *testing.T) {
 	t.Parallel()
-	requireNothingReadsTheCopies(t, readsInTheEvents)
+	requireEachReadShowsItsSource(t, readsInTheEvents)
 }
 
-func TestEachReadWorksWithoutTheOldColumnsInTheEvents(t *testing.T) {
-	t.Parallel()
-	requireEachReadWorksWithoutTheOldColumns(t, readsInTheEvents)
-}
-
-func readsInAShortAnswer(of answeredProject) []copiedRead {
+func readsInAShortAnswer(of answeredProject) []sourcedRead {
 	node := "/references?from=" + url.QueryEscape("dispatch://interaction/"+of.shortAnswer)
 	return readsNow(fromFacts, "/api/v2/going-requests/"+of.shortAnswer+"/stream", "/api/v1"+node, "/api/v2"+node)
 }
 
-func TestNothingReadsACopyThatGoesInAShortAnswer(t *testing.T) {
+func TestEachReadShowsItsSourceInAShortAnswer(t *testing.T) {
 	t.Parallel()
-	requireNothingReadsTheCopies(t, readsInAShortAnswer)
+	requireEachReadShowsItsSource(t, readsInAShortAnswer)
 }
 
-func TestEachReadWorksWithoutTheOldColumnsInAShortAnswer(t *testing.T) {
-	t.Parallel()
-	requireEachReadWorksWithoutTheOldColumns(t, readsInAShortAnswer)
-}
-
-// TestNothingReadsACopyThatGoesWhenAQuestionGetsOtherWords: the triggers on the words of a question write
+// TestAQuestionWithOtherWordsKeepsItsAnswerInTheSearch: the triggers on the words of a question write
 // its text for the search, which has its answer too.
-func TestNothingReadsACopyThatGoesWhenAQuestionGetsOtherWords(t *testing.T) {
+func TestAQuestionWithOtherWordsKeepsItsAnswerInTheSearch(t *testing.T) {
 	t.Parallel()
 	rig, of, _ := projectAnsweredEveryWay(t)
 	answered := of.marks[2]
@@ -471,7 +357,6 @@ func TestNothingReadsACopyThatGoesWhenAQuestionGetsOtherWords(t *testing.T) {
 	before := apitest.DecodeBody[struct {
 		Answer json.RawMessage `json:"answer"`
 	}](t, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/asks/"+answered, nil, apitest.SightControl)).Answer
-	withNoTrigger(t, rig.Database, wrongCopies...)
 	apitest.WantStatus(t, "give an open question other words", apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v2/asks/"+of.asked,
 		map[string]any{"question": "Is it marshlantern under quillfeather words?"}, apitest.SightControl), http.StatusOK)
 	apitest.SeedExec(t, rig.Database, "give an answered question other words", `update asks set question = 'Is it marshlantern in quillfeather words?' where id = $1`, answered)
@@ -484,9 +369,6 @@ func TestNothingReadsACopyThatGoesWhenAQuestionGetsOtherWords(t *testing.T) {
 	}
 	if found := read(search + wordOfEveryAnswer); !strings.Contains(found, answered) {
 		t.Errorf("a search for the answer does not find the question: %.600s", found)
-	}
-	if found := read(search + "wrong"); strings.Contains(found, answered) {
-		t.Errorf("a search finds the question by the answer of its row: %.600s", found)
 	}
 	var ofTheGraph bool
 	if err := rig.Database.Pool.QueryRow(t.Context(), `
@@ -502,19 +384,18 @@ func TestNothingReadsACopyThatGoesWhenAQuestionGetsOtherWords(t *testing.T) {
 	}
 }
 
-func TestEachReadWorksWithoutTheOldColumnsAfterEachWrite(t *testing.T) {
+func TestEachReadShowsWhatEachWriteStored(t *testing.T) {
 	t.Parallel()
 	rig, of, _ := projectAnsweredEveryWay(t)
 	pool, person := rig.Database.Pool, model.Actor{
 		Kind: "user", ID: apitest.SightControl, Credential: &model.Credential{Scopes: []string{model.ScopePerson, model.ScopeApprove}},
 	}
-	withoutTheOldColumns(t, rig.Database)
 	send := func(what, method, target string, body map[string]any) string {
 		t.Helper()
 		return apitest.WantStatus(t, what, apitest.DispatchRequest(t, rig.Handler, method, target, body, apitest.SightControl), http.StatusOK).Body.String()
 	}
 
-	ask := testserver.OpenAskAs(t, rig.Handler, of.Issue, askingInBothProjects, "Is it marshlantern without the old columns?")
+	ask := testserver.OpenAskAs(t, rig.Handler, of.Issue, askingInBothProjects, "Is it marshlantern after each write?")
 	first := apitest.DecodeBody[struct {
 		Answer struct {
 			At string `json:"at"`
@@ -523,7 +404,7 @@ func TestEachReadWorksWithoutTheOldColumnsAfterEachWrite(t *testing.T) {
 		map[string]any{"text": "The first marshlantern.", "expected_edited_at": nil}, apitest.SightControl), http.StatusOK)).Answer.At
 	send("change the answer", http.MethodPost, "/api/v1/asks/"+ask+"/answer",
 		map[string]any{"text": "The second marshlantern.", "expected_edited_at": nil, "expected_answer_at": first})
-	followed := apitest.DispatchRequest(t, rig.Handler, http.MethodPut, "/api/v1/asks/"+ask+"/followers/"+followsInTheGraphAlone, nil, apitest.SightControl)
+	followed := apitest.DispatchRequest(t, rig.Handler, http.MethodPut, "/api/v1/asks/"+ask+"/followers/"+followsMarshlantern, nil, apitest.SightControl)
 	if followed.Code >= http.StatusMultipleChoices {
 		t.Fatalf("follow: %d %s", followed.Code, followed.Body)
 	}
@@ -562,7 +443,7 @@ func TestEachReadWorksWithoutTheOldColumnsAfterEachWrite(t *testing.T) {
 
 	for target, want := range map[string]string{
 		"/api/v1/asks/" + ask:                               "The second marshlantern.",
-		"/api/v1/asks/" + ask + "/followers":                followsInTheGraphAlone,
+		"/api/v1/asks/" + ask + "/followers":                followsMarshlantern,
 		"/api/v1/asks/" + resolved:                          "The marshlantern reason.",
 		"/api/v2/going-requests/" + ended + "/stream":       "event: end",
 		"/api/v2/going-requests/" + cancelled + "/stream":   going.AnswerStopped,

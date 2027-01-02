@@ -773,8 +773,8 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	open(world.Issue, "never closed")
 	answered := open(world.Issue, "answered after the cut")
 	resolved := open(world.Issue, "resolved after the cut")
-	stampedEarly := open(world.Issue, "its row closed before the cut, its event after it")
-	unstamped := open(world.Issue, "closed after the cut with no time on its row")
+	stampedEarly := open(world.Issue, "its answer dated before the cut, its event after it")
+	unstamped := open(world.Issue, "closed after the cut with no time in its resolution")
 	datedLate := open(world.Issue, "its row dated after the cut, its event before it")
 	answer(open(world.Issue, "answered before the cut"))
 	twice, late := issue("ASOO", "Closed and reopened before the cut"), issue("ASOO", "Reopened after the cut")
@@ -794,9 +794,9 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	alone := open(issue("ASOP", "One closed ask"), "opened and closed three hours before the cut")
 	answer(alone)
 	exec(`update events set created_at = created_at - interval '3 hours' where type in ('ask.opened', 'ask.answered') and payload->>'id' = $1`, alone)
-	facts.ExecItems(t, database.Pool, `update asks set created_at = created_at - interval '3 hours',
-		answer = jsonb_set(given.answer, '{at}', to_jsonb((given.answer->>'at')::timestamptz - interval '3 hours'))
-		from ask_answers given where given.ask_id = asks.id and asks.id = $1`, alone)
+	facts.ExecItems(t, database.Pool, `update asks set created_at = created_at - interval '3 hours' where id = $1`, alone)
+	exec(`select by_hand.settle(ask_id, 'answered', jsonb_set(answer, '{at}', to_jsonb((answer->>'at')::timestamptz - interval '3 hours')))
+		from ask_answers where ask_id = $1`, alone)
 
 	cut := takeCut()
 	apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
@@ -809,8 +809,8 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	}
 	reopen(late)
 	setAuthor(open(late, "opened after the cut"), "asks-after-the-cut")
-	exec(`update asks set answer = jsonb_set(given.answer, '{at}', to_jsonb($2::timestamptz)) from ask_answers given where given.ask_id = asks.id and asks.id = $1`, stampedEarly, cut.Time().Add(-30*time.Minute))
-	exec(`update asks set resolution = given.resolution - 'at' from ask_answers given where given.ask_id = asks.id and asks.id = $1`, unstamped)
+	exec(`select by_hand.settle(ask_id, 'answered', jsonb_set(answer, '{at}', to_jsonb($2::timestamptz))) from ask_answers where ask_id = $1`, stampedEarly, cut.Time().Add(-30*time.Minute))
+	exec(`select by_hand.settle(ask_id, 'resolved', null, resolution - 'at') from ask_answers where ask_id = $1`, unstamped)
 	facts.ExecItems(t, database.Pool, `update asks set created_at = $2 where id = $1`, datedLate, cut.Time().Add(30*time.Minute))
 	world.Settle(t)
 
@@ -824,8 +824,8 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 		return found
 	}
 	atTheCut := []string{
-		"answered after the cut", "closed after the cut with no time on its row",
-		"closed and reopened before the cut, closed again after it", "its row closed before the cut, its event after it",
+		"answered after the cut", "closed after the cut with no time in its resolution",
+		"closed and reopened before the cut, closed again after it", "its answer dated before the cut, its event after it",
 		"its row dated after the cut, its event before it", "never closed", "resolved after the cut",
 	}
 	now := []string{"closed before the cut, reopened after it", "its row dated after the cut, its event before it", "never closed"}
