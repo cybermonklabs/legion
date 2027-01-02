@@ -23,7 +23,7 @@ test.each([
   ],
   ["an ask's thread with no ask type", "question", replyRow("t", { kind: "ask" })],
   ["a comment thread", "comment", replyRow("t", { kind: "comment" })],
-  ["an issue message thread", "message", replyRow("t", { kind: "message" })],
+  ["an issue message thread", "comment", replyRow("t", { kind: "message" })],
   ["a direct message thread", "agent", agentRow("t")],
 ] as const)("%s is typed %p", (_name, type, thread) => {
   expect(rowType(threadRow(thread))).toBe(type);

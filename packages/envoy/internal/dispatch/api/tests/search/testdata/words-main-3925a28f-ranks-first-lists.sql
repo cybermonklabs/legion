@@ -43,13 +43,7 @@ select * from (
          i.title, i.status, null::text, null::text, null::text, coalesce(i.updated_at, k.created_at),
          false, k.r
     from text_posts k
-    left join text_issues i on i.key = k.issue_key where k.kind = 'ask'
-  union all
-  select 'message' as kind, 'keyword', m.issue_key, null::uuid, null::uuid, m.id::text, null::text,
-         null::text, null::text[],
-         i.title, i.status, null::text, null::text, null::text, i.updated_at,
-         false, m.r
-    from text_posts m join text_issues i on i.key = m.issue_key where m.kind = 'message') kept
+    left join text_issues i on i.key = k.issue_key where k.kind = 'ask') kept
   union all
   select w.kind, 'keyword', null::text, null::uuid, null::uuid, w.id, null::text,
          null::text, null::text[],

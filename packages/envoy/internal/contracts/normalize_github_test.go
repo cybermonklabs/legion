@@ -372,6 +372,8 @@ func TestGithubEnvelopesDefaultBranchWorkflowRunCopyNamesItsEvent(t *testing.T) 
 	}
 }
 
+// An associated pull request adds the run's pull request copy and keeps a scheduled default-branch
+// run's own envelopes.
 func TestGithubEnvelopesDefaultBranchWorkflowRunWithAPullRequestIsRelayed(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

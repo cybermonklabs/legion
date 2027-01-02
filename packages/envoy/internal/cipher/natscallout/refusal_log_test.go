@@ -24,10 +24,12 @@ type writeGate struct {
 	entered  chan struct{}
 	once     sync.Once
 	released chan struct{}
+	release  func()
 }
 
 func newWriteGate() *writeGate {
-	return &writeGate{entered: make(chan struct{}), released: make(chan struct{})}
+	released := make(chan struct{})
+	return &writeGate{entered: make(chan struct{}), released: released, release: sync.OnceFunc(func() { close(released) })}
 }
 
 func (g *writeGate) hold() {
@@ -35,7 +37,7 @@ func (g *writeGate) hold() {
 	<-g.released
 }
 
-func (g *writeGate) releaseAtCleanup(t *testing.T) { t.Cleanup(func() { close(g.released) }) }
+func (g *writeGate) releaseAtCleanup(t *testing.T) { t.Cleanup(g.release) }
 
 func (g *writeGate) awaitHeld(t *testing.T, what string) {
 	t.Helper()

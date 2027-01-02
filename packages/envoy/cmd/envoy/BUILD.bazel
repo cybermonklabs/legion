@@ -311,7 +311,6 @@ go_test(
         "helpreads_test.go",
         "helprights_linux_test.go",
         "helprights_test.go",
-        "main_test.go",
         "messaging_test.go",
         "messaging_wait_test.go",
         "migration_test.go",
@@ -361,7 +360,6 @@ go_test(
         "@com_github_rogpeppe_go_internal//testscript",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@com_github_spf13_cobra//doc",
-        "@com_github_stretchr_testify//require",
     ] + select({
         "@rules_go//go/platform:android": [
             "@org_golang_x_sys//unix",

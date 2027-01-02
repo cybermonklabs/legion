@@ -254,7 +254,6 @@ wait_until_nothing_is_owed() {
       case when exists (select from refs_grammar_owed) or exists (select from refs_forms_owed) then 'references' end,
       case when exists (select from document_block_versions where windows_owed_at is not null)
         or exists (select from comment_block_state where windows_owed_at is not null)
-        or exists (select from message_block_state where windows_owed_at is not null)
         or exists (select from ask_block_state where windows_owed_at is not null) then 'embedding windows' end)") ||
       fail "could not read what the database $1 owes its server"
     [ -n "$owed" ] || return 0

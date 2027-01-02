@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  In the live view of a Codex session, a command that Codex leaves running in the background now
+  reads running until Codex records its end. It then shows completed or failed, with the time the
+  command ended, live, after a reload and on earlier pages. A command that was still running when
+  its Codex process ended reads incomplete. Before, such a command read completed as soon as Codex
+  answered that it had started.
+time: 2027-01-02T00:46:44Z
+custom:
+  Issue: LINUX-2501
