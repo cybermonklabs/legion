@@ -84,6 +84,9 @@ func (h nodeHandlers) admitKeyed(ctx context.Context, request *routing.Request) 
 }
 
 func (h nodeHandlers) judgeKept(ctx context.Context, request *routing.Request, stored []byte) ([]byte, error) {
+	if err := h.admitKeyed(ctx, request); err != nil {
+		return nil, err
+	}
 	caller, err := admittedCaller(request.Callers)
 	if err != nil {
 		return nil, err

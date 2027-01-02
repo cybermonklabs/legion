@@ -25,6 +25,7 @@ import (
 	apinodes "github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -602,16 +603,20 @@ func TestANodeWriteSentTwiceIsWrittenOnceAndJudgedByItsIssue(t *testing.T) {
 }
 
 // TestAKeptNodeIsJudgedByItsParent gives the judge of a kept answer each form in which a node names
-// the issue or the document that it stands under.
+// the issue or the document that it stands under, and a request under an issue that its sender does
+// not see.
 func TestAKeptNodeIsJudgedByItsParent(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
 	open, hidden := testserver.SeedProject(t, rig, "OPN", "Open"), testserver.SeedProject(t, rig, "HID", "Hidden")
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, "HID")
-	server := &apinodes.Server{Server: rig.Served.Server}
 	reader := model.Viewer{Person: "reader@example.com", Open: true, AnyPrivate: true, Sees: []string{"OPN"}}
-	judge := func(viewer model.Viewer, stored string) string {
-		err := apinodes.ServerAdmitKeptParentForTest(server, core.WithHeldViewer(t.Context(), viewer), http.Header{}, model.Actor{}, []byte(stored))
+	judge := func(viewer model.Viewer, issue, stored string) string {
+		request := &routing.Request{
+			Raw: []byte(`{"issue":"` + issue + `"}`), Headers: http.Header{},
+			Callers: routing.Callers{Admitted: func() (any, bool, error) { return model.Actor{}, false, nil }},
+		}
+		err := apinodes.JudgeKeptNodeForTest(core.WithHeldViewer(t.Context(), viewer), rig.Served.Server, request, []byte(stored))
 		if refused, ok := errors.AsType[*apicode.Refused](err); ok {
 			return refused.Code.Name()
 		}
@@ -621,20 +626,21 @@ func TestAKeptNodeIsJudgedByItsParent(t *testing.T) {
 		return ""
 	}
 	noIssue, noDocument, unplaced := apicode.IssueNotFound.Name(), apicode.ArtifactNotFound.Name(), apicode.AnswerNotKept.Name()
-	for _, row := range []struct{ name, stored, want string }{
-		{"an issue", `{"issue_key":"` + open.Issue + `"}`, ""},
-		{"a hidden issue", `{"issue_key":"` + hidden.Issue + `"}`, noIssue},
-		{"a hidden issue and a document that is seen", `{"issue_key":"` + hidden.Issue + `","document":{"artifact_id":"` + open.Document + `"}}`, noIssue},
-		{"a document", `{"issue_key":null,"document":{"artifact_id":"` + open.Document + `"}}`, ""},
-		{"a hidden document", `{"issue_key":null,"document":{"artifact_id":"` + hidden.Document + `"}}`, noDocument},
-		{"a document by no id", `{"document":{"artifact_id":"notes"}}`, unplaced},
-		{"neither", `{"id":"` + open.Issue + `"}`, unplaced},
-		{"no JSON", `{`, unplaced},
+	for _, row := range []struct{ name, issue, stored, want string }{
+		{"an issue", open.Issue, `{"issue_key":"` + open.Issue + `"}`, ""},
+		{"a hidden issue", open.Issue, `{"issue_key":"` + hidden.Issue + `"}`, noIssue},
+		{"a hidden issue and a document that is seen", open.Issue, `{"issue_key":"` + hidden.Issue + `","document":{"artifact_id":"` + open.Document + `"}}`, noIssue},
+		{"a document", open.Issue, `{"issue_key":null,"document":{"artifact_id":"` + open.Document + `"}}`, ""},
+		{"a document that is seen, to a request under a hidden issue", hidden.Issue, `{"issue_key":null,"document":{"artifact_id":"` + open.Document + `"}}`, noIssue},
+		{"a hidden document", open.Issue, `{"issue_key":null,"document":{"artifact_id":"` + hidden.Document + `"}}`, noDocument},
+		{"a document by no id", open.Issue, `{"document":{"artifact_id":"notes"}}`, unplaced},
+		{"neither", open.Issue, `{"id":"` + open.Issue + `"}`, unplaced},
+		{"no JSON", open.Issue, `{`, unplaced},
 	} {
-		if got := judge(reader, row.stored); got != row.want {
+		if got := judge(reader, row.issue, row.stored); got != row.want {
 			t.Errorf("an answer that names %s is refused with %q, want %q", row.name, got, row.want)
 		}
-		if got := judge(*model.ServerViewer, row.stored); got != "" {
+		if got := judge(*model.ServerViewer, row.issue, row.stored); got != "" {
 			t.Errorf("an answer that names %s is refused with %q for a reader who sees every project, want it given", row.name, got)
 		}
 	}
