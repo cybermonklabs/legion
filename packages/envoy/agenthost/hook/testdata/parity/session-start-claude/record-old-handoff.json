@@ -1,0 +1,38 @@
+{
+  "name": "record-old-handoff",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"source\":\"fork\",\"hook_event_name\":\"SessionStart\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "CLAUDE_PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "files": [
+    {
+      "path": "pd/sessions/${PPID}/session-id",
+      "text": "s-0\n",
+      "mode": "0600",
+      "mtime": "${TIME:-2h}"
+    }
+  ],
+  "note": "claude-session.ts servedBefore: a handoff written before the parent started served nothing; a fork then names no source",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "pd/sessions/${PPID}": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}/session-id": {
+        "text": "s-1\n",
+        "mode": "0600"
+      }
+    },
+    "requests": null
+  }
+}

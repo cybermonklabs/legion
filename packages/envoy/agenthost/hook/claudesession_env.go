@@ -5,6 +5,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/sjawhar/envoy/agenthost/dispatchsettings"
 	"github.com/sjawhar/envoy/agenthost/hookkit"
@@ -124,7 +125,7 @@ func writeAtomically(path string, contents []byte) error {
 		}
 		return hookkit.NodeError(closeErr, "close", "", "")
 	}
-	if err := os.Rename(temporary, path); err != nil {
+	if err := syscall.Rename(temporary, path); err != nil {
 		_ = os.Remove(temporary)
 		return hookkit.NodeError(err, "rename", temporary, path)
 	}

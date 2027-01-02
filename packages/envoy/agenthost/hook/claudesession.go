@@ -57,7 +57,7 @@ func recordClaudeSession(ctx context.Context, run *Run, input openAsksInput) {
 func (r *Run) takeSessionHandoff(file string, claudePid int, session string, isFork bool) (servedBefore, error) {
 	before := r.servedBefore(file, claudePid)
 	if err := writeSessionHandoff(file, session, isFork); err != nil {
-		if removeErr := removeFileForce(file); removeErr != nil {
+		if removeErr := hookkit.RemoveFile(file); removeErr != nil {
 			return before, removeErr
 		}
 		return before, err
@@ -114,7 +114,7 @@ func writeSessionHandoff(file, session string, isFork bool) error {
 			if err := hookkit.WriteAtomicStateFile(forkedFrom, []byte(strings.Join(lines, "\n")+"\n")); err != nil {
 				return err
 			}
-		} else if err := removeFileForce(forkedFrom); err != nil {
+		} else if err := hookkit.RemoveFile(forkedFrom); err != nil {
 			return err
 		}
 	}
@@ -159,21 +159,4 @@ func readFileNode(path string) ([]byte, error) {
 		return nil, hookkit.NodeError(err, "read", "", "")
 	}
 	return raw, nil
-}
-
-func removeFileForce(path string) error {
-	info, err := os.Lstat(path)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
-		}
-		return hookkit.NodeError(err, "rm", path, "")
-	}
-	if info.IsDir() {
-		return &JSError{Class: "SystemError", Message: "Path is a directory: rm returned EISDIR (is a directory) " + path}
-	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return hookkit.NodeError(err, "rm", path, "")
-	}
-	return nil
 }

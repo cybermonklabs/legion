@@ -155,7 +155,7 @@ func WriteAtomicStateFile(file string, contents []byte) error {
 	if err := writeNew(temporary, contents, 0o600); err != nil {
 		return err
 	}
-	if err := os.Rename(temporary, file); err != nil {
+	if err := syscall.Rename(temporary, file); err != nil {
 		return NodeError(err, "rename", temporary, file)
 	}
 	return nil
@@ -243,6 +243,7 @@ var errnoDescriptions = map[string]string{
 	"EMFILE":       "too many open files",
 	"ENAMETOOLONG": "name too long",
 	"EXDEV":        "cross-device link not permitted",
+	"EFAULT":       "bad address in system call argument",
 }
 
 var errnoCodes = map[syscall.Errno]string{

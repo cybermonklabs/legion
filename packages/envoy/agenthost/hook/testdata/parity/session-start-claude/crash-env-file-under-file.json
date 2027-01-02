@@ -1,0 +1,21 @@
+{
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"source\":\"startup\",\"hook_event_name\":\"SessionStart\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "CLAUDE_PLUGIN_DATA": "${ROOT}/pd",
+    "CLAUDE_ENV_FILE": "${ROOT}/f/env"
+  },
+  "files": [
+    {
+      "path": "f",
+      "text": "x"
+    }
+  ],
+  "stderrCrash": true,
+  "note": "spec 2.2 step 4: CLAUDE_ENV_FILE under a file crashes in appendOnce's read with Node's ENOTDIR and its path"
+}

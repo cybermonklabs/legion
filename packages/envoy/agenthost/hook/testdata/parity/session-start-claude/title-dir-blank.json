@@ -1,0 +1,19 @@
+{
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"source\":\"startup\",\"hook_event_name\":\"SessionStart\",\"cwd\":\"${ROOT}/work\",\"session_title\":\"\"}",
+  "env": {
+    "CLAUDE_PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "files": [
+    {
+      "path": "pd/titles/s-1.txt",
+      "dir": true
+    }
+  ],
+  "note": "session-state.ts removeChosenTitle: rm without recursive refuses a directory with Bun's SystemError"
+}

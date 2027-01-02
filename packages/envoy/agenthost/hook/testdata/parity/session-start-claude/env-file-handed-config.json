@@ -1,0 +1,45 @@
+{
+  "name": "env-file-handed-config",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"source\":\"startup\",\"hook_event_name\":\"SessionStart\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "CLAUDE_CONFIG_DIR": "${ROOT}/cc",
+    "CLAUDE_ENV_FILE": "${ROOT}/env",
+    "CLAUDE_PLUGIN_DATA": "${ROOT}/pd",
+    "ENVOY_CONFIG_FILE": "${ROOT}/other.json"
+  },
+  "note": "open-asks-hook.test.ts:876: a Claude session hands on its own envoy.json, not an inherited ENVOY_CONFIG_FILE, when CLAUDE_CONFIG_DIR is set",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "env": {
+        "text": "export DISPATCH_HOST=claude\nexport ENVOY_CONFIG_FILE='${ROOT}/cc/envoy.json'\n",
+        "mode": "0644"
+      },
+      "pd": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}/session-id": {
+        "text": "s-1\n",
+        "mode": "0600"
+      }
+    },
+    "requests": null
+  }
+}

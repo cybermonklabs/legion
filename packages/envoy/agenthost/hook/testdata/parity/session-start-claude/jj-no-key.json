@@ -1,0 +1,64 @@
+{
+  "name": "jj-no-key",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"source\":\"startup\",\"hook_event_name\":\"SessionStart\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "CLAUDE_ENV_FILE": "${ROOT}/env",
+    "CLAUDE_PLUGIN_DATA": "${ROOT}/pd",
+    "LEGION_STATE_DIR": "${ROOT}/state",
+    "LEGION_WORKSPACE": "${ROOT}/ws"
+  },
+  "files": [
+    {
+      "path": "state",
+      "dir": true
+    },
+    {
+      "path": "ws/.jj/repo",
+      "dir": true
+    },
+    {
+      "path": "bin/jj",
+      "text": "#!/bin/sh\nprintf '%s\\n' '${ROOT}/jj-user.toml'\n",
+      "mode": "0755"
+    }
+  ],
+  "note": "open-asks-hook.test.ts:1201: no issue key, so the session line alone",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "env": {
+        "text": "export DISPATCH_HOST=claude\nexport ENVOY_CONFIG_FILE='${ROOT}/home/.config/legion/envoy.json'\nexport JJ_CONFIG='${ROOT}/jj-user.toml:${ROOT}/state/omp-attribution-s-1.toml'\n",
+        "mode": "0644"
+      },
+      "pd": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}/session-id": {
+        "text": "s-1\n",
+        "mode": "0600"
+      },
+      "state/omp-attribution-s-1.toml": {
+        "text": "[templates]\ncommit_trailers = '\"Omp-Session: s-1\"'\nrevert_description = '''\nconcat(\n  'Revert \"' ++ description.first_line() ++ '\"' ++ \"\\n\",\n  \"\\n\",\n  \"This reverts commit \" ++ commit_id ++ \".\\n\",\n  \"\\n\",\n  \"Omp-Session: s-1\\n\",\n)\n'''\nduplicate_description = '''\nconcat(\n  description,\n  if(description && trailers.any(|t| t.key() == \"Legion-Role\"), concat(\n    if(!trailers, \"\\n\"),\n    if(!trailers.any(|t| t.key() == \"Omp-Session\" && t.value() == \"s-1\"), \"Omp-Session: s-1\\n\"),\n  )),\n)\n'''\n",
+        "mode": "0644"
+      }
+    },
+    "requests": null
+  }
+}

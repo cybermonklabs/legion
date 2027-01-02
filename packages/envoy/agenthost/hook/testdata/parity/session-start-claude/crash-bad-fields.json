@@ -1,0 +1,19 @@
+{
+  "name": "crash-bad-fields",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":1,\"cwd\":null,\"session_title\":2,\"source\":[],\"transcript_path\":{}}",
+  "stderrCrash": true,
+  "note": "spec 1.3: one issue for each bad field, in schema order",
+  "recorded": {
+    "stdout": "",
+    "stderr": "ZodError: [\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"session_id\"\n    ],\n    \"message\": \"Invalid input: expected string, received number\"\n  },\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"cwd\"\n    ],\n    \"message\": \"Invalid input: expected string, received null\"\n  },\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"session_title\"\n    ],\n    \"message\": \"Invalid input: expected string, received number\"\n  },\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"source\"\n    ],\n    \"message\": \"Invalid input: expected string, received array\"\n  },\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"transcript_path\"\n    ],\n    \"message\": \"Invalid input: expected string, received object\"\n  }\n]\n",
+    "exit": 1,
+    "files": {},
+    "requests": null
+  }
+}

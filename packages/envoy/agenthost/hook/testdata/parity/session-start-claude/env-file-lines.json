@@ -1,0 +1,50 @@
+{
+  "name": "env-file-lines",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"source\":\"startup\",\"hook_event_name\":\"SessionStart\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "CLAUDE_ENV_FILE": "${ROOT}/env",
+    "CLAUDE_PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "files": [
+    {
+      "path": "env",
+      "text": "export A=1",
+      "mode": "0640"
+    }
+  ],
+  "note": "open-asks-hook.test.ts:820 and spec 6.1 row 28: the host and envoy.json lines follow what another hook wrote (no trailing newline)",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "env": {
+        "text": "export A=1\nexport DISPATCH_HOST=claude\nexport ENVOY_CONFIG_FILE='${ROOT}/home/.config/legion/envoy.json'\n",
+        "mode": "0640"
+      },
+      "pd": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}/session-id": {
+        "text": "s-1\n",
+        "mode": "0600"
+      }
+    },
+    "requests": null
+  }
+}
