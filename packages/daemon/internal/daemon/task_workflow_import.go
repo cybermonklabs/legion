@@ -1144,6 +1144,7 @@ func legacyResult(issue string, attempt dispatch.TaskImportAttempt, run store.Le
 		Launch: launch.Number, Session: launch.Session, Status: report.Applied,
 		Facts: report.Facts{Verdict: verdict, Commit: cmp.Or(run.EndCommit, run.Record.EndCommit), ReturnTo: run.Record.ReturnTo},
 	}
+	receipt.Rating, receipt.RatingReason = run.RetrospectiveRating, run.RetrospectiveRatingReason
 	if handoff, err := uuid.Parse(run.Record.Report); err == nil {
 		receipt.HandoffID = handoff.String()
 	}

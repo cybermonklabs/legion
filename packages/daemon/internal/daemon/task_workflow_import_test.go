@@ -1297,6 +1297,7 @@ func TestTaskWorkflowImportBindsEarlierRetroToItsOriginalResult(t *testing.T) {
 		{"earlier duty ended without a Dispatch Step", "work", "ended", "", "", first.Add(3 * time.Second), false},
 		{"earlier duty has a stopped Dispatch Step", "work", "ended", "stopped", "", first.Add(3 * time.Second), false},
 		{"earlier duty cannot use another Step", "work", "ended", "other-step", "", first.Add(3 * time.Second), false},
+		{"earlier duty has two records for one Step", "work", "ended", "duplicate-step", "", first.Add(3 * time.Second), false},
 		{"earlier duty has a queued delivery", "work", "open", "", "queued", first.Add(3 * time.Second), true},
 		{"a confirmed delivery of the later run cannot bind this one", "work", "open", "", "other", first.Add(3 * time.Second), true},
 		{"later run cannot provide earlier authority", "work", "open", "", "", first.Add(-time.Second), false},
@@ -1313,11 +1314,19 @@ func TestTaskWorkflowImportBindsEarlierRetroToItsOriginalResult(t *testing.T) {
 				step := report.StepRecord{ID: retroID, Issue: issue, Task: tc.task, Generation: 1, Kind: "retro",
 					Role: "implementer", Agent: worker, Session: session, StartedAt: &tc.when,
 					EndedAt: new(tc.when.Add(time.Second)), Result: tc.result}
+				if tc.result == "passed" {
+					step.Rating, step.RatingReason = new(4), new("The plan named the queue's owner.")
+				}
 				if tc.result == "other-step" {
 					step.ID, step.Result = later, "passed"
 				}
 				retro.EndedAt = step.EndedAt
 				steps = []report.StepRecord{step}
+				if tc.result == "duplicate-step" {
+					step.Result = "stopped"
+					steps[0].Result = "passed"
+					steps = []report.StepRecord{step, steps[0]}
+				}
 			}
 			source := legacyTaskWorkflow{LegacyTaskSource: store.LegacyTaskSource{Runs: []store.LegacyTaskRun{
 				pass(earlier, "work", 1, first), pass(original, "work", 1, first.Add(2*time.Second)),
@@ -1361,6 +1370,8 @@ func TestTaskWorkflowImportBindsEarlierRetroToItsOriginalResult(t *testing.T) {
 				t.Fatalf("expected only the original generation's latest prior passing producer %s: %+v", original, duty)
 			}
 			if tc.result == "passed" && (duty.Report == nil || duty.Decision != "pass" ||
+				duty.Report.Rating == nil || *duty.Report.Rating != 4 ||
+				duty.Report.RatingReason == nil || *duty.Report.RatingReason != "The plan named the queue's owner." ||
 				duty.Report.Session != session || duty.Report.Run != retroID || duty.Report.Status != report.Applied) {
 				t.Fatalf("the earlier reported duty lost its receipt: %+v", duty.Report)
 			}

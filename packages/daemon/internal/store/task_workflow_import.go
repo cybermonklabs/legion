@@ -102,9 +102,11 @@ type LegacyTaskRun struct {
 	Uncounted bool `json:"uncounted,omitempty"`
 	// EnteredAt is when the release before raised the entry of a step it walked past before it
 	// counted starts, as that step's completed phase row kept it; such a run kept no start.
-	EnteredAt           *time.Time `json:"-"`
-	FailedWork          bool       `json:"-"`
-	AmbiguousCompletion bool       `json:"-"`
+	EnteredAt                 *time.Time `json:"-"`
+	FailedWork                bool       `json:"-"`
+	AmbiguousCompletion       bool       `json:"-"`
+	RetrospectiveRating       *int       `json:"-"`
+	RetrospectiveRatingReason *string    `json:"-"`
 }
 
 func (r LegacyTaskRun) ID(issue string) string {
@@ -937,12 +939,15 @@ func (s LegacyTaskSource) WithRetrospectiveCompletions(issue string, readSteps f
 	var reported map[string]*report.StepRecord
 	for i := range steps {
 		step := &steps[i]
-		if step.Issue != issue || step.Kind != "retro" || step.Step != 0 || step.Result != "passed" ||
-			step.StartedAt == nil || step.EndedAt == nil || step.EndedAt.Before(*step.StartedAt) || step.ReturnedTo != nil {
+		if step.Issue != issue {
 			continue
 		}
 		if reported == nil {
 			reported = make(map[string]*report.StepRecord)
+		}
+		if _, duplicate := reported[step.ID]; duplicate {
+			reported[step.ID] = nil
+			continue
 		}
 		reported[step.ID] = step
 	}
@@ -952,7 +957,9 @@ func (s LegacyTaskSource) WithRetrospectiveCompletions(issue string, readSteps f
 			continue
 		}
 		step := reported[run.ID(issue)]
-		if step == nil || step.Generation != run.Generation || step.Task != run.Task || step.Role != run.Role ||
+		if step == nil || step.Kind != "retro" || step.Step != 0 || step.Result != "passed" ||
+			step.StartedAt == nil || step.EndedAt == nil || step.EndedAt.Before(*step.StartedAt) || step.ReturnedTo != nil ||
+			step.Generation != run.Generation || step.Task != run.Task || step.Role != run.Role ||
 			step.Agent != run.Claim || !sameLegacyTime(step.StartedAt, run.StartedAt) ||
 			run.EndedAt != nil && !sameLegacyTime(step.EndedAt, run.EndedAt) || legacyText(step.EndCommit) != run.EndCommit ||
 			run.Record.Session != "" && run.Record.Session != step.Session {
@@ -963,6 +970,7 @@ func (s LegacyTaskSource) WithRetrospectiveCompletions(issue string, readSteps f
 		}
 		run.Record.EndedAt, run.Record.Result, run.Record.EndCommit = step.EndedAt, step.Result, legacyText(step.EndCommit)
 		run.Record.Session, run.Record.Model, run.Record.Report = step.Session, step.Model, legacyText(step.Report)
+		run.RetrospectiveRating, run.RetrospectiveRatingReason = step.Rating, step.RatingReason
 		restored[i] = run
 	}
 	if restored != nil {
