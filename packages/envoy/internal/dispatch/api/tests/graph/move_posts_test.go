@@ -328,6 +328,7 @@ func TestAnOpNamesAPostOnlyByItsUUID(t *testing.T) {
 				{"a move under ", "UNDER_INPUT", moveOp(root, post)},
 				{"a move after ", "UNDER_INPUT", moveOp(root, question, "after", post)},
 				{"a requirement under ", "NODE_NEEDS_SOURCE", map[string]any{"op": "create", "kind": "requirement", "text": "Writes keep their order.", "under": post}},
+				{"a requirement informed by ", "NODE_OPERATION_INPUT", map[string]any{"op": "create", "kind": "requirement", "text": "Writes keep their order.", "under": question, "informed_by": []string{post}}},
 				{"a supersession under ", "NODE_NEEDS_SOURCE", map[string]any{"op": "create", "kind": "supersession", "under": post}},
 			} {
 				rig.refused(refused.name+post, rig.send("alice", refused.op), http.StatusBadRequest, refused.code)
@@ -337,11 +338,18 @@ func TestAnOpNamesAPostOnlyByItsUUID(t *testing.T) {
 		}
 	}
 	rig.wantOrder("the refused ops leave the posts where they stood", issue, question, root)
-	moved := rig.write("a move that names the post in capitals", "alice", moveOp(issue+"/comment/"+strings.ToUpper(addressedNode(root).ID), question))
+	capitals := issue + "/comment/" + strings.ToUpper(addressedNode(root).ID)
+	moved := rig.write("a move that names the post in capitals", "alice", moveOp(capitals, question))
 	if moved[0].Address != root {
 		t.Errorf("the move that names the post in capitals answers %s, want %s", moved[0].Address, root)
 	}
-	rig.wantOrder("the post named in capitals stands under the question", question, root)
+	second, third := rig.post("A second thought.", "", ""), rig.post("A third thought.", "", "")
+	rig.write("a move after the post in capitals", "alice", moveOp(third, question, "after", capitals))
+	rig.wantOrder("the post named in capitals, and the one placed after it", question, root, third)
+	rig.write("a move under the post in capitals", "alice", moveOp(second, capitals))
+	rule := rig.write("a requirement under the post in capitals", "alice",
+		map[string]any{"op": "create", "kind": "requirement", "text": "Writes keep their order.", "under": capitals})[0].Address
+	rig.wantOrder("the nodes written under the post in capitals", root, second, rule)
 }
 
 // A root comment moves under an ask and under another comment: the move writes one part_of, which

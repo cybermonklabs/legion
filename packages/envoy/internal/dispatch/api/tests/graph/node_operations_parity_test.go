@@ -466,22 +466,31 @@ func (r *likeRig) raw(class apitest.CredentialClass, name, op string, body map[s
 	})
 }
 
-// TestAStateOrPointersOperationRefusesAMisspelledAddressAsItsRouteDoes compares the same two ways for a
-// node and for each end of a pointer whose address is misspelled.
-func TestAStateOrPointersOperationRefusesAMisspelledAddressAsItsRouteDoes(t *testing.T) {
+// TestAStateOrPointersOperationRefusesAMisspelledNodeAsItsRouteDoes compares the same two ways for a
+// node whose address is misspelled.
+func TestAStateOrPointersOperationRefusesAMisspelledNodeAsItsRouteDoes(t *testing.T) {
 	t.Parallel()
 	rig := newLikeRig(t)
 	browser := rig.Class(t, "browser")
-	const has, triggered, constrained, prevented = graphstore.TupleHasKind, graphstore.TupleTriggeredBy, graphstore.TupleConstrainedBy, graphstore.TuplePreventedBy
+	rig.pair[0].misspells()
+	for _, name := range rig.pair[1].misspells() {
+		rig.state(browser, name, graphstore.StateOvertaken)
+		rig.pointer(browser, name, likePointer{graphstore.TupleHasKind, issuekit.PointerRetarget, "botec", "conway"})
+	}
+	rig.sawRefused(apicode.NotFound, apicode.NULCharacter)
+}
+
+// TestAPointersOperationRefusesAMisspelledEndAsItsRouteDoes compares the same two ways for each end of
+// a pointer whose address is misspelled.
+func TestAPointersOperationRefusesAMisspelledEndAsItsRouteDoes(t *testing.T) {
+	t.Parallel()
+	rig := newLikeRig(t)
+	browser := rig.Class(t, "browser")
+	const triggered, constrained, prevented = graphstore.TupleTriggeredBy, graphstore.TupleConstrainedBy, graphstore.TuplePreventedBy
 	const appends, retargets = issuekit.PointerAppend, issuekit.PointerRetarget
 
 	rig.pair[0].misspells()
-	misspelled := rig.pair[1].misspells()
-	for _, name := range misspelled {
-		rig.state(browser, name, graphstore.StateOvertaken)
-		rig.pointer(browser, name, likePointer{has, retargets, "botec", "conway"})
-	}
-	for _, name := range misspelled {
+	for _, name := range rig.pair[1].misspells() {
 		switch {
 		case strings.HasPrefix(name, "a constraint"):
 			rig.pointer(browser, "a requirement block", likePointer{constrained, appends, name, ""})
@@ -492,8 +501,7 @@ func TestAStateOrPointersOperationRefusesAMisspelledAddressAsItsRouteDoes(t *tes
 			rig.pointer(browser, "a lens", likePointer{triggered, retargets, "an earlier lens", name})
 		}
 	}
-
-	rig.sawRefused(apicode.NotFound, apicode.NULCharacter)
+	rig.sawRefused(apicode.NotFound, apicode.InvalidPointer, apicode.NULCharacter)
 }
 
 // TestAStateOrPointersOperationRefusesAMisspelledMemberAsItsRouteDoes compares the same two ways for a
