@@ -32,6 +32,7 @@ A pod is a tree of processes that sees the worker image's files, its own volumes
 The programs that `agent-system-build.sh` made lie over those of the image.
 
 - With `--without-plugins`, no pod has the Envoy and Legion plugins of the image, so an agent can use the commands `dispatch` and `envoy` only.
+  The pod with which the daemon tests the image keeps them, as the build made them.
 
 - What a container writes outside its volumes is in memory.
 

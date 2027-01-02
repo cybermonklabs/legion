@@ -30,11 +30,10 @@ export type NodeSettings = {
   directory: string;
   /** The port and certificate at which the API server reads the logs of containers. */
   logs: { port: number; cert: string; key: string };
-  /**
-   * Files and directories that stand over those of the image: path to source. A path to "" is not
-   * there, but for the pod with which the daemon tests the image: that test wants the plugins.
-   */
+  /** Files and directories that stand over those of the image: path to source. */
   over: Record<string, string>;
+  /** Paths that no pod has but the one with which the daemon tests the image: that test wants the plugins. */
+  gone: string[];
   env: Record<string, string>;
   /** Names of programs outside the cluster, which run on this machine too. */
   hosts: string[];
@@ -132,13 +131,10 @@ class Container {
 
   private mounts(): string {
     const { volumes, settings, directory } = this.pod;
+    const gone = this.pod.pod.metadata.name.startsWith("legion-probe-") ? [] : settings.gone;
     const over = Object.entries(settings.over)
-      .filter(([, source]) => source || !this.pod.pod.metadata.name.startsWith("legion-probe-"))
-      .map(([path, source]) => ({
-        path,
-        source: source || "-",
-        how: source ? "ro" : "gone",
-      }));
+      .filter(([path]) => !gone.includes(path))
+      .map(([path, source]) => ({ path, source, how: "ro" }));
     const own = (this.spec.volumeMounts ?? []).map((mount: Kube) => {
       const root = volumes.paths.get(mount.name);
       if (!root) throw new Error(`the pod has no volume ${mount.name}`);
@@ -153,6 +149,7 @@ class Container {
     const depth = ({ path }: { path: string }) => path.split("/").filter(Boolean).length;
     return [
       ...over,
+      ...gone.map((path) => ({ path, source: "-", how: "gone" })),
       { path: "/etc/hosts", source: join(directory, "hosts"), how: "ro" },
       { path: "/etc/hostname", source: join(directory, "hostname"), how: "ro" },
       ...own.toSorted((a: { path: string }, b: { path: string }) => depth(a) - depth(b)),
