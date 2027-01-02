@@ -208,10 +208,13 @@ func TestARepeatedRejectionGivesALimitedMemberWhoLostASourceTheFirstAnswer(t *te
 	if res := apitest.DispatchRequest(t, w.Alice, http.MethodDelete, "/api/v1/comments/"+comment, nil, ""); res.Code/100 != 2 {
 		t.Fatalf("delete the comment: HTTP %d %s", res.Code, res.Body)
 	}
+	read := apitest.DispatchRequest(t, w.Bob, http.MethodGet, path+"/plan", nil, "")
+	apitest.RequireCommandStatus(t, "read the plan after bob lost the comment", read, http.StatusOK)
+	current := apitest.DecodeBody[goingplan.Plan](t, read)
 	reject := func(stage string, kept bool) (string, goingplan.Plan) {
 		t.Helper()
 		req := apitest.NewDispatchRequest(t, http.MethodPut, path+"/plan-review",
-			apiMoveGoing.GoingReviewInputForTest{Decision: "reject", Plan: plan.Number, Version: plan.Version}, "")
+			apiMoveGoing.GoingReviewInputForTest{Decision: "reject", Plan: current.Number, Version: current.Version}, "")
 		req.Header.Set(contracts.IdempotencyKeyHeader, "reject-after-the-loss")
 		res := httptest.NewRecorder()
 		w.Bob.ServeHTTP(res, req)
