@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch no longer shows `in_progress` for a root that a removed label, a park or a stop from above ended before the daemon wrote that status.
+time: 2026-12-31T08:02:00Z
+custom:
+  Issue: INFRA-8526

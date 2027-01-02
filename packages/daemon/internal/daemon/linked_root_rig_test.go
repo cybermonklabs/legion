@@ -224,6 +224,7 @@ var rootHistories = []rootHistory{
 	{name: "close, failed check, a person's close, edit, todo", steps: []rootStep{provenClose, failedCheck, askedTodo, otherClose, editRoot, todoRoot}, ends: "runs", kept: 1, unkeptWhenListed: 1},
 	{name: "a known person's close, todo, label removed, edit, label", known: 1, steps: []rootStep{otherClose, todoRoot, unlabelled, editRoot, relabelled}, ends: "stopped"},
 	{name: "a known person's close, todo, a stop from above, edit", known: 1, steps: []rootStep{otherClose, todoRoot, stopFromAbove, editRoot}, ends: "stopped"},
+	{name: "a known person's close, todo, a session's in_progress, a stop from above, edit", known: 1, steps: []rootStep{otherClose, todoRoot, begunBySome, stopFromAbove, editRoot}, ends: "stopped"},
 	{name: "a known person's park, todo, close, edit, a session's in_progress", known: 1, steps: []rootStep{parkRoot, todoRoot, otherClose, editRoot, begunBySome}, ends: "stopped"},
 	{name: "known park and todo, a person's close, edit, a session's in_progress", known: 2, steps: []rootStep{parkRoot, todoRoot, otherClose, editRoot, begunBySome}, ends: "stopped"},
 	{name: "known park and todo, close, edit, a session's in_progress", known: 2, steps: []rootStep{parkRoot, todoRoot, provenClose, editRoot, begunBySome}, ends: "stopped"},
@@ -534,7 +535,10 @@ func historyRigOf(t *testing.T, edit rootEdit, shape xpShape) *historyRig {
 	h.board.put(idleParent, "in_progress", "", false)
 	h.board.mu.Lock()
 	h.board.issues[xpRoot].parent, h.board.issues[xpRoot].taskParent = edit.before, edit.bound
+	h.board.issues[xpRoot].seq = 0
 	h.board.mu.Unlock()
+	h.board.store(xpRoot, "issue.created", gcPerson, map[string]any{"key": xpRoot, "title": xpRoot, "rank": "Y", "resolved_repo": gcRepo,
+		"status": "in_progress", "parent": edit.before, "labels": []string{dispatch.LegionLabel}})
 	return h
 }
 
