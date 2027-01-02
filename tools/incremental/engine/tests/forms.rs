@@ -182,6 +182,37 @@ fn a_mount_that_may_only_be_read_counts() {
     println!("tried with a mount");
 }
 
+/// The time of a file is the same for each user, and its right to read is not.
+#[test]
+fn what_one_user_could_read_of_a_file_is_no_answer_for_another_user() {
+    let scratch = Scratch::new();
+    scratch.write("secret", "1");
+    let closed = std::os::unix::fs::PermissionsExt::from_mode(0);
+    std::fs::set_permissions(scratch.path("secret"), closed).unwrap();
+    if std::fs::read(scratch.path("secret")).is_ok() {
+        return println!("NOT CHECKED: this user may read each file");
+    }
+    let line = r#"run() { sleep 0.1; "$@" run --store "$store" --root . --watch -- "$plugin" "$unit" | sed -n '/ u: /p'; }
+        root="unshare --user --map-root-user"
+        $root cat secret > /dev/null || { echo "no root"; exit; }
+        run $root "$1"; run $root "$1"; run "$1"; run "$1"; run $root "$1""#;
+    let mut shell = Command::new("/bin/sh");
+    shell.args(["-c", line, "sh", env!("CARGO_BIN_EXE_incremental-engine")]).env("store", scratch.store_dir());
+    shell.env("plugin", env!("CARGO_BIN_EXE_marked-plugin")).env("unit", "u=shell:cat secret 2> /dev/null; true");
+    let done = shell.current_dir(scratch.path("")).output().unwrap();
+    let said = String::from_utf8(done.stdout).unwrap();
+    if said.contains("no root") {
+        return println!(
+            "NOT CHECKED: the kernel gives this user no namespace: {}",
+            String::from_utf8_lossy(&done.stderr)
+        );
+    }
+    let words: Vec<&str> = said.lines().filter_map(|line| line.split_whitespace().next()).collect();
+    // The last one is kept by the record of the first: that one is still there, and its user reads the same again.
+    assert_eq!(words, ["ran", "kept", "ran", "kept", "kept"], "{said}{}", String::from_utf8_lossy(&done.stderr));
+    println!("tried with two users");
+}
+
 #[test]
 fn what_changes_after_a_unit_used_it_and_before_its_end_counts_in_every_form() {
     forms::rights_bind();
