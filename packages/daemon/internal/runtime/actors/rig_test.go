@@ -446,18 +446,25 @@ func (g *rig) launch(actor substrate.Actor) {
 	if reconnects && len(prior) > 0 {
 		// A resumed actor's role launchers are the processes that ran before its suspend: they connect
 		// again on their own, with the agent each runs, and an adoption after it starts none of them again.
+		// They connect while ResumeActor answers, so the runtime may not yet have recorded the activation
+		// that the resume answered; role says hello again until it has, as a launcher does.
 		last := prior[len(prior)-1]
-		tokens := make([]claim.Token, 0, len(last.Roles))
-		for _, slot := range slices.Sorted(maps.Keys(last.Roles)) {
+		slots := slices.Sorted(maps.Keys(last.Roles))
+		tokens := make([]claim.Token, 0, len(slots))
+		for _, slot := range slots {
 			started[slot] = true
 			tokens = append(tokens, g.claimOf(last.Issue, claim.Agent(slot)))
-			g.role(actor, token, last.Issue, claim.Agent(slot))
 		}
 		g.mu.Lock()
 		g.firstRoles[actor.UID] = tokens
 		g.mu.Unlock()
 		adopted = true
-		close(rolesUp)
+		go func() {
+			defer close(rolesUp)
+			for _, slot := range slots {
+				g.role(actor, token, last.Issue, claim.Agent(slot))
+			}
+		}()
 	}
 	go func() {
 		writer, reader := shimwire.NewWriter(conn), shimwire.NewReader(conn)
@@ -558,6 +565,12 @@ func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent)
 		running = 0
 	}
 	conn, refusal := g.hello(hello)
+	// A launcher whose hello is refused says it again after a pause (serveUntil): a role launcher of a resumed
+	// actor is refused until the runtime has recorded the activation that the resume answered.
+	for again := time.Now().Add(30 * time.Second); refusal == refuseRecorded && time.Now().Before(again) && g.ctx.Err() == nil; {
+		time.Sleep(20 * time.Millisecond)
+		conn, refusal = g.hello(hello)
+	}
 	if refusal != "" {
 		g.t.Errorf("the role hello of %s in %s was refused: %s", slot, actor.Name, refusal)
 		return

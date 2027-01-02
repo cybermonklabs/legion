@@ -106,7 +106,7 @@ type resumedClient struct {
 func (c resumedClient) ResumeActor(ctx context.Context, ref substrate.Ref) (substrate.Actor, error) {
 	actor, err := c.Client.ResumeActor(ctx, ref)
 	if err == nil {
-		c.q.connect(actor)
+		go c.q.connectRecorded(actor)
 	}
 	return actor, err
 }
@@ -217,12 +217,19 @@ func (q *quietActors) actor(issue string) (substrate.Actor, quiet.Agent) {
 	if err != nil {
 		q.t.Fatal(err)
 	}
-	if _, err := owners.Bind(q.ctx, q.atespace, name, created.UID); err != nil {
+	bound, err := owners.Bind(q.ctx, q.atespace, name, created.UID)
+	if err != nil {
 		q.t.Fatal(err)
 	}
 	actor, err := q.client.ResumeActor(q.ctx, created.Ref)
 	if err != nil || actor.State != substrate.StateRunning {
 		q.t.Fatalf("the actor of %s is %+v (%v), want running", issue, actor, err)
+	}
+	// The runtime's spawn records what the resume answered (recordAnswer); each role's hello is admitted only in the
+	// activation that the record holds.
+	if _, err := owners.RecordActor(q.ctx, created.UID, bound.Revision,
+		actors.Answer{Activation: actor.ActivationUID, Volumes: actor.Volumes, WorkerPool: actor.WorkerPool}); err != nil {
+		q.t.Fatal(err)
 	}
 	q.verifier.add(q.atespace, actor)
 	q.mu.Lock()
@@ -252,15 +259,33 @@ func (q *quietActors) agent(issue, uid string) quiet.Agent {
 	return quiet.Agent{Token: token, PodUID: uid, Generation: run.Generation, Connection: run.Connection}
 }
 
-// connect connects the actor's PID 1 and the tester's launcher to the runtime, as the launchers in the actor do.
+// connect connects the actor's PID 1 and the tester's launcher to the runtime, as the launchers in the actor do, in
+// the activation that the actor's resume answered.
 func (q *quietActors) connect(actor substrate.Actor) {
 	q.mu.Lock()
 	issue := q.issues[actor.UID]
 	q.mu.Unlock()
-	q.serve(shimwire.LauncherHello{Token: actor.UID, Sandbox: actor.Name, PodUID: actor.UID, LauncherID: "pid1-" + actor.UID, Actor: true}, "")
+	q.serve(shimwire.LauncherHello{Token: actor.UID, Sandbox: actor.Name, PodUID: actor.UID, LauncherID: "pid1-" + actor.UID, Actor: true,
+		ActivationUID: actor.ActivationUID}, "")
 	q.serve(shimwire.LauncherHello{Token: actor.UID, Sandbox: actor.Name, PodUID: actor.UID, Role: string(claim.RoleTester),
-		LauncherID: "role-tester-" + actor.UID, Orders: []string{shimwire.LauncherOrderAdmission, shimwire.LauncherOrderRelease},
+		LauncherID: "role-tester-" + actor.UID, ActivationUID: actor.ActivationUID, Orders: []string{shimwire.LauncherOrderAdmission, shimwire.LauncherOrderRelease},
 		AgentPrograms: []string{"/opt/omp/bin/omp"}}, q.tester(issue))
+}
+
+// connectRecorded connects the launchers of a resumed actor once its owner record holds the activation that the
+// resume answered. The runtime records it after ResumeActor returns, and a launcher whose hello is refused before
+// then says it again after a pause, so the launchers connect in that activation.
+func (q *quietActors) connectRecorded(actor substrate.Actor) {
+	owners := actorOwners{st: q.st, project: testpg.Project}
+	recorded := testwait.Holds(30*time.Second, 20*time.Millisecond, func() bool {
+		owner, ok, err := owners.ByUID(q.ctx, actor.UID)
+		return err == nil && ok && owner.Activation == actor.ActivationUID
+	})
+	if !recorded {
+		q.t.Errorf("the owner record of actor %s did not take the activation %s that its resume answered", actor.Name, actor.ActivationUID)
+		return
+	}
+	q.connect(actor)
 }
 
 // serve connects one launcher of the hello to the runtime. A launcher of token runs the agent of generation 3 and
