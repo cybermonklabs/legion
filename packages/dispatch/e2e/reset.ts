@@ -394,7 +394,10 @@ const keptWorkflowStepOrder =
  * restoreStatements), which follows from the triggers that write it:
  * - `restored`: an ordinary trigger of a table the restore puts back writes it. The restore runs
  *   under session_replication_role = replica, where no ordinary trigger fires, so the snapshot
- *   holds this table too and the restore puts it back with the rest.
+ *   holds this table too and the restore puts it back with the rest. A table that a step of the
+ *   worker fills from such a table (workerWrites) has this class too: left as it stands, it would
+ *   keep what the step had added to it, and the step would add the rows the restore brings back
+ *   a second time.
  * - `fires`: only ENABLE ALWAYS (or REPLICA) triggers write it, and they fire under the restore's
  *   role too, so the restore's own deletes and loads keep it as the reset's do. An ordinary
  *   trigger that only touches its keys (restampedKeys, e2e/harness-postgres.ts) gives it no class:
@@ -743,6 +746,11 @@ const keptIfPresent: Readonly<Record<string, Kept>> = {
   },
 };
 
+const workerWrites: Readonly<Record<string, string>> = {
+  search_word_counts: "the worker's search_word_changes_apply adds search_word_changes to it",
+  search_word_projects: "the worker's search_word_changes_apply adds search_word_changes to it",
+};
+
 export const keptTables: readonly string[] = Object.keys(kept);
 
 export const keptIfPresentTables: readonly string[] = Object.keys(keptIfPresent);
@@ -824,12 +832,14 @@ export async function readSnapshotClasses(): Promise<{
       }
       const writers = reading.written.get(table);
       const enabled = writers?.enabled ?? "";
-      const read: KeptClass = enabled.includes("O")
-        ? "restored"
-        : /[AR]/u.test(enabled)
-          ? "fires"
-          : "server";
-      const by = writers?.by ?? "no trigger of the set writes it";
+      const step = workerWrites[table];
+      const read: KeptClass =
+        enabled.includes("O") || step !== undefined
+          ? "restored"
+          : /[AR]/u.test(enabled)
+            ? "fires"
+            : "server";
+      const by = writers?.by ?? step ?? "no trigger of the set writes it";
       lines.push(`${label} ${table}: catalog ${read}, declared ${entry.class} (${by})`);
       if (read !== entry.class) {
         faults.push(`${table} is declared ${entry.class}, the catalog's class is ${read} (${by})`);
