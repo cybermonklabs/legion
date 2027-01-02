@@ -30,7 +30,9 @@ import (
 
 func listedCopy(projects ...string) *privateProjects {
 	copied := newPrivateProjects(nil, logging.New("test"))
-	copied.recordRead(projects, "", copied.now())
+	readAt := time.Now()
+	copied.now = func() time.Time { return readAt }
+	copied.recordRead(projects, "", readAt)
 	return copied
 }
 
