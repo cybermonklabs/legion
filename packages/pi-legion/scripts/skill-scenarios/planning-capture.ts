@@ -7,7 +7,7 @@ import { DOCUMENT_READ } from "./bet-992";
 import { capturedArtifact } from "./captured-lookups";
 import { goPathSegments } from "./go-request-path";
 import { parsedJson } from "./json-text";
-import type { CapturedRead } from "./owner-cases-contracts";
+import type { CapturedRead } from "./replay-contracts";
 import { parseInstant } from "./production-dispatch";
 import type { CaseWorld, RebuildCase, StagedCase } from "./rebuild-case";
 import { isJson } from "./replay-values";

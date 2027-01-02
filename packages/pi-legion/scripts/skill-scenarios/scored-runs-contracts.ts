@@ -1,7 +1,6 @@
 import { IssuePrioritySchema } from "@legion/contracts/dispatch-api";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { z } from "zod";
-import { parsedJson } from "./json-text";
 import { absolutePath, commitId, issueKey, nonEmpty } from "./record-values";
 import { FAMILIES } from "./run-name-parts";
 
@@ -436,29 +435,12 @@ export const Reach = z.strictObject({
 });
 export type Reach = z.infer<typeof Reach>;
 
-export const RefusedWrite = z.strictObject({
-  method: z.string().regex(/^[A-Z]+$/),
-  path: absolutePath,
-  reason: nonEmpty,
-});
-export type RefusedWrite = z.infer<typeof RefusedWrite>;
-export const BrokenPointer = z.strictObject({
-  path: absolutePath,
-  pointer: nonEmpty,
-});
-export type BrokenPointer = z.infer<typeof BrokenPointer>;
 export const DispatchCodeRefusal = z.strictObject({
   status: z.number().int().min(400).max(599),
   code: nonEmpty,
   error: z.string(),
 });
 export type DispatchCodeRefusal = z.infer<typeof DispatchCodeRefusal>;
-export const DispatchCodeRefusedWrite = z.strictObject({
-  method: z.string().regex(/^[A-Z]+$/),
-  path: absolutePath,
-  refusal: DispatchCodeRefusal,
-});
-export type DispatchCodeRefusedWrite = z.infer<typeof DispatchCodeRefusedWrite>;
 export const APPROVAL_PATHS = [
   "version-under-request",
   "second-request",
@@ -467,12 +449,6 @@ export const APPROVAL_PATHS = [
 ] as const;
 export const approvalPath = z.enum(APPROVAL_PATHS);
 export type ApprovalPath = z.infer<typeof approvalPath>;
-export const ApprovalPathRequest = z.strictObject({
-  method: z.string().regex(/^[A-Z]+$/),
-  path: absolutePath,
-  approvalPath,
-});
-export type ApprovalPathRequest = z.infer<typeof ApprovalPathRequest>;
 const PARSER_GLUE_FORMS = [
   "writeHandlerError(w, r, err)",
   "writeHandlerError(w, err)",
@@ -502,23 +478,6 @@ export const ParserBuilt = z.strictObject({
   declares: ParserDeclarations,
 });
 export type ParserBuilt = z.infer<typeof ParserBuilt>;
-
-const PLAN_REFUSAL_CAUSES = [
-  "no-id",
-  "id-on-two-blocks",
-  "task-id-form",
-  "unreadable-parent",
-  "malformed-steps",
-  "parent-cycle",
-] as const;
-export const PlanRefusalCause = z.enum(PLAN_REFUSAL_CAUSES);
-export type PlanRefusalCause = z.infer<typeof PlanRefusalCause>;
-
-export const RefusedPlan = z.strictObject({
-  issue: issueKey,
-  cause: z.union([PlanRefusalCause, z.literal("label-plan-check")]),
-});
-export type RefusedPlan = z.infer<typeof RefusedPlan>;
 
 export const Score = z.strictObject({
   run: nonEmpty,
@@ -636,40 +595,6 @@ export const WorldRequest = z.strictObject({
 });
 export type WorldRequest = z.infer<typeof WorldRequest>;
 
-export const WorldAnswer = z.strictObject({
-  starts: z.array(z.strictObject({ role: nonEmpty, issue: nonEmpty, task: nonEmpty })),
-  notices: z.array(QueuedNotice),
-});
-export type WorldAnswer = z.infer<typeof WorldAnswer>;
-
-export const LaunchRequest = z.strictObject({
-  project: nonEmpty,
-  stateDir: absolutePath,
-  workspace: absolutePath,
-  daemonUrl: z.url(),
-  envoyUrl: z.url(),
-  envoyTokenFile: absolutePath,
-  natsUrls: z.array(z.url()).min(1),
-  bootTokenFile: absolutePath,
-  ghToken: nonEmpty,
-  ghPath: absolutePath,
-  path: nonEmpty,
-  claim: z.union([
-    z.strictObject({
-      tree: nonEmpty,
-      issue: nonEmpty,
-      role: nonEmpty.refine((role) => role !== "controller", "a controller has no tree or issue"),
-    }),
-    z.strictObject({ role: z.literal("controller") }),
-  ]),
-  repository,
-  defaultBranch: nonEmpty,
-  instructionsFile: absolutePath,
-  notices: z.array(QueuedNotice),
-  planGuidanceFile: absolutePath.optional(),
-});
-export type LaunchRequest = z.infer<typeof LaunchRequest>;
-
 export const LaunchAnswer = z.strictObject({
   systemPromptFile: absolutePath,
   env: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.string()),
@@ -678,51 +603,13 @@ export const LaunchAnswer = z.strictObject({
       topic: nonEmpty,
       message: nonEmpty,
       key: nonEmpty,
-      issue: nonEmpty.optional(),
-      notice: z.record(z.string(), z.unknown()).optional(),
+      issue: nonEmpty,
+      notice: z.record(z.string(), z.unknown()),
     })
   ),
-  start: nonEmpty.optional(),
+  start: nonEmpty,
 });
 export type LaunchAnswer = z.infer<typeof LaunchAnswer>;
-
-export const blockAttributeText = z.union([
-  z.string(),
-  z
-    .number()
-    .int()
-    .transform((minutes) => String(minutes)),
-]);
-
-export const PlanRequest = z.strictObject({
-  artifactId: nonEmpty,
-  version: positive,
-  latestVersion: positive,
-  rolesDir: absolutePath.optional(),
-  blocks: z.array(
-    z.strictObject({
-      id: nonEmpty,
-      type: nonEmpty,
-      attributes: z.record(nonEmpty, z.string()),
-      text: z.string(),
-    })
-  ),
-});
-export type PlanRequest = z.infer<typeof PlanRequest>;
-
-export const PlanAnswer = z.strictObject({ status: httpStatus, body: z.string() });
-export type PlanAnswer = z.infer<typeof PlanAnswer>;
-
-export const PlanRefusalAnswer = z.object({
-  code: z.literal("PLAN_REFUSED"),
-  reasons: z.array(z.object({ reason: z.string() })).min(1),
-});
-export const PlanCheckAnswer = PlanAnswer.refine(
-  (answer) =>
-    answer.status === 200 ||
-    (answer.status === 409 && PlanRefusalAnswer.safeParse(parsedJson(answer.body)).success),
-  { message: "the label's plan-check must answer 200 or 409 PLAN_REFUSED with reasons" }
-);
 
 export const StandinLogLine = z.strictObject({
   at: instant,

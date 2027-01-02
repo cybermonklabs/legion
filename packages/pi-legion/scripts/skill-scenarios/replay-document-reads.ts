@@ -15,7 +15,7 @@ import {
   type ParserRefusal,
 } from "./dispatch-blocks";
 import { goPathSegments } from "./go-request-path";
-import type { CapturedRead } from "./owner-cases-contracts";
+import type { CapturedRead } from "./replay-contracts";
 import type { HeldDocument } from "./replay-memory";
 import { isJson, type Json, text } from "./replay-values";
 import { jsonRead, type ServedRead } from "./stand-in-answers";

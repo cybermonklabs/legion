@@ -160,9 +160,7 @@ const rigBuilds: readonly RigBuild[] = [
       "e2e",
       "-o",
       `${programs}/`,
-      "./internal/workflow",
       "./internal/daemon",
-      "./internal/api",
     ],
     built: (programs) => ({ SKILL_SCENARIOS_PREBUILT_TEXTS: programs }),
   },
@@ -399,7 +397,7 @@ interface RpcLine {
   got?: { type?: string; message?: { details?: Record<string, unknown> } };
 }
 test.skipIf(skip)(
-  "controller-p0 TEXTS: the label's default world, launch and plan checks pass independently",
+  "controller-p0 TEXTS: the label's default launch check passes independently",
   () => {
     useRowGuard(60_000);
     const work = path.join(workRoot, "default-texts");
@@ -421,8 +419,7 @@ cat "$P/label-texts.log"
 `
     );
     const output = runShell(work, [script, here], { timeout: 55_000 });
-    for (const name of ["TestRigWorld", "TestRigLaunch", "TestRigPlanCheck"])
-      expect(output).toMatch(new RegExp(`^--- PASS: ${name} \\(`, "m"));
+    expect(output).toMatch(/^--- PASS: TestRigLaunch \(/m);
   },
   60_000
 );

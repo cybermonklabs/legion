@@ -1,6 +1,5 @@
 load("@legion_workspace_packages//:packages.bzl", "PACKAGES")  # keep
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
-load("@rules_shell//shell:sh_test.bzl", "sh_test")  # keep
 load("//bazel/bun:defs.bzl", "bun_script_test")  # keep
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
@@ -34,20 +33,7 @@ rig_binaries(
     name = "rig_test_binaries",
     testonly = True,
     binaries = {"//packages/daemon/internal/daemon:rig_executable": "daemon.test"},
-    untagged_binaries = {
-        "//packages/daemon/internal/api:rig_binary": "api.test",
-        "//packages/daemon/internal/workflow:rig_binary": "workflow.test",
-    },
     visibility = ["//packages/pi-legion:__pkg__"],
-)
-
-# keep
-sh_test(
-    name = "untagged_sources_test",
-    size = "small",
-    srcs = ["untagged-sources.test.sh"],
-    args = ["$(rootpath untagged-sources.sh)"],
-    data = ["untagged-sources.sh"],
 )
 
 bun_script_test(

@@ -9,7 +9,7 @@ Put the pinned release first on `PATH`.
 
 `//packages/pi-legion:bun_test_controller_p0_t36` runs the controller with the daemon's start, and `:bun_test_controller_p0_t37` runs the scratch Dispatch writes and Envoy sends row.
 Each target selects one case and keeps a 60-second deadline.
-`:bun_test_controller_p0_texts` independently runs `label-texts.sh build` with its default `TestRigWorld`, `TestRigLaunch` and `TestRigPlanCheck` assertions.
+`:bun_test_controller_p0_texts` independently runs `label-texts.sh build` with its default `TestRigLaunch` assertions.
 `:bun_test_controller_p0_api_fields` refuses a text field or query parameter of either API that the credential judge's lists do not sort.
 
 `:rig_plugins` packs both plugins through `scripts/e2e/lib/plugin_pack.bzl` before the process target starts.

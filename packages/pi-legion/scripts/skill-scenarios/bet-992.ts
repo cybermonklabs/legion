@@ -1,6 +1,6 @@
 import { parsedJson } from "./json-text";
 import { closesFence, fenceOpener } from "./markdown-blocks";
-import { type CapturedRead, DocumentText } from "./owner-cases-contracts";
+import { type CapturedRead, DocumentText } from "./replay-contracts";
 
 export const BET_992 = "bet-992";
 

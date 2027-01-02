@@ -876,15 +876,6 @@ function ledgerOf(runDir: string, session: string): LedgerLine[] {
 }
 const toolOf = (call: DispatchCall) =>
   toolForCommand(call.command) ?? `dispatch_${call.command.replace(/[- ]/g, "_")}`;
-export function dispatchOperations(
-  entries: SessionEntry[]
-): { command: string; tool: string; refusal: string | undefined }[] {
-  return operations(entries).flatMap((operation) => {
-    if (operation.kind !== "dispatch") return [];
-    const { call, refusal } = operation;
-    return [{ command: call.command, tool: toolOf(call), refusal }];
-  });
-}
 function refusalBlocks(
   runDir: string,
   entries: SessionEntry[],

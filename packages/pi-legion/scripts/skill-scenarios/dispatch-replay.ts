@@ -23,7 +23,7 @@ import type {
   DispatchReadLine,
   ROUND_TRIP_PATHS,
   StandInFault,
-} from "./owner-cases-contracts";
+} from "./replay-contracts";
 import { parseInstant } from "./production-dispatch";
 import { isJson } from "./replay-values";
 import type { ReplayWrites } from "./replay-writes";

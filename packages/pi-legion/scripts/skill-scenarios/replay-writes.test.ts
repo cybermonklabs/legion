@@ -15,7 +15,7 @@ import {
   type CapturedRead,
   isAnsweredWrite,
   type StandInFault,
-} from "./owner-cases-contracts";
+} from "./replay-contracts";
 import { shellWord } from "./rebuild";
 import type { AnsweredWorld } from "./replay-memory";
 import type { Json } from "./replay-values";

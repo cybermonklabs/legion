@@ -258,10 +258,6 @@ export function pathSegments(path: string): string[] {
   }
 }
 
-export function atV1(path: string): string {
-  return path.replace(/^\/api\/v2\//, "/api/v1/");
-}
-
 export const priorityRoute = routes(PRIORITY_WRITE_ROUTES);
 export const credentialRoute = routes(CREDENTIAL_ROUTES);
 export const textRoute = routes([...TEXT_ROUTES, ...OTHER_TEXT_ROUTES]);

@@ -31,10 +31,6 @@
 #                                                  or label tree <base> when given, in the
 #                                                  patch's lines alone, reversed
 #                                                  (cmd_unpatch_holds)
-#   rig.sh source-features <checkout>              reads the source head's label features
-#                                                  (label-features.ts), using the batch's services
-#                                                  for the label's own tests; writes
-#                                                  <work>/source-features.json
 #   rig.sh batch-scored <scenario> <count> <label>...
 #                                                  starts the scratch services and runs each
 #                                                  label's cell of the case the scenario's case
@@ -345,14 +341,12 @@
 #                                 (batch_scored_cell). A run that ends at its bound with no turn is
 #                                 a rig error, so a cell whose every run ends so launches until this
 #                                 cap. Production never sets this.
-#   SKILL_SCENARIOS_TEXTS_BIN     the one directory label-texts.sh builds every tree's test binaries
-#                                 in, keyed by its commit and digest, in place of the work
-#                                 directory's label-texts/ (cmd_source_features) and each
-#                                 checkout's directory under it (load_label), so the original head
-#                                 read before the controls is not built again for `head`
-#   SKILL_SCENARIOS_PREBUILT_TEXTS  absolute directory of the current checkout's three Go test
-#                                 executables, named workflow.test, daemon.test and api.test
-#   SKILL_SCENARIOS_PREBUILT_KEY   label-texts.sh key of the tree the executables and plugin
+#   SKILL_SCENARIOS_TEXTS_BIN     the one directory label-texts.sh builds every tree's test binary
+#                                 in, keyed by its commit and digest, in place of each checkout's
+#                                 directory under the work directory's label-texts/ (load_label)
+#   SKILL_SCENARIOS_PREBUILT_TEXTS  absolute directory of the current checkout's Go test
+#                                 executable, daemon.test
+#   SKILL_SCENARIOS_PREBUILT_KEY   label-texts.sh key of the tree the executable and plugin
 #                                 archives were built from
 #   SKILL_SCENARIOS_PREBUILT_LISTENER, SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS,
 #   SKILL_SCENARIOS_PREBUILT_CONNECTIONS, SKILL_SCENARIOS_PREBUILT_DISPATCH,
@@ -465,10 +459,6 @@ work=$(realpath -m -- "$work")
 
 worker_repo=$(jq -er .repository "$here/rig-world.json") || {
   echo "skill-scenarios: $here/rig-world.json names no repository" >&2
-  exit 1
-}
-worker_base=$(jq -er .defaultBranch "$here/rig-world.json") || {
-  echo "skill-scenarios: $here/rig-world.json names no defaultBranch" >&2
   exit 1
 }
 
@@ -2388,12 +2378,12 @@ controller_launch_request() {
     --arg daemon "$2" --arg state "$R/state" --arg workspace "$R/cwd" \
     --arg envoy "$(service_value ENVOY_URL)" --arg envoyToken "$(service_value ENVOY_TOKEN_FILE)" \
     --arg boot "$R/secrets/boot" --arg gh "$R/bin/gh" --arg path "$R/bin:$PATH" --arg guard "${LEGION_E2E_DOCKER_GUARD:-}" \
-    --arg repository "$worker_repo" --arg branch "$worker_base" --arg instructions "$R/instructions.md" '
+    --arg repository "$worker_repo" --arg instructions "$R/instructions.md" '
     {project: $tick.issue, stateDir: $state, workspace: $workspace, daemonUrl: $daemon,
      envoyUrl: $envoy, envoyTokenFile: $envoyToken, natsUrls: [$ENV.LAUNCH_NATS_URL],
      bootTokenFile: $boot, ghToken: "rig-gh-token", ghPath: $gh,
      path: ($path | split(":") | map(select($guard == "" or . != $guard)) | join(":")),
-     claim: {role: "controller"}, repository: $repository, defaultBranch: $branch,
+     claim: {role: "controller"}, repository: $repository,
      instructionsFile: $instructions, notices: [$tick]}'
 }
 
@@ -3187,30 +3177,6 @@ cmd_check_stored() {
   fi
 }
 
-read_label_features() {
-  local features
-  features=$(
-    [ -z "${5:-}" ] || exec 2>>"$5"
-    "$bun_bin" "$here/label-features.ts" "$1" "$work/features"
-  ) || fail "$4"
-  cp -- "$features" "$2"
-  printf '%s %s\n' "$3" "$(<"$2")"
-}
-
-cmd_source_features() {
-  [ $# = 1 ] || fail "usage: rig.sh source-features <checkout>"
-  local co=$1 P=$work/source-features
-  require_label_texts "$co" source
-  mkdir -p "$P"
-  export RIG_TEXTS_BIN=${SKILL_SCENARIOS_TEXTS_BIN:-$work/label-texts}
-  lock_services
-  on_exit services_down
-  services_up 1
-  label_texts build
-  read_label_features "$co" "$work/source-features.json" "source head features" \
-    "the original source head's features could not be read"
-}
-
 cmd_batch_scored() {
   [ $# -ge 3 ] || fail "usage: rig.sh batch-scored <scored scenario> <count> <label>..."
   local scenario=$1 count=$2 label case case_var case_reader run_command cell_command
@@ -3434,7 +3400,6 @@ profile) shift && cmd_profile "$@" ;;
 live-read) shift && cmd_live_read "$@" ;;
 batch) shift && cmd_batch "$@" ;;
 batch-scored) shift && cmd_batch_scored "$@" ;;
-source-features) shift && cmd_source_features "$@" ;;
 restore-stored) shift && cmd_restore_stored "$@" ;;
 check-stored) shift && cmd_check_stored "$@" ;;
 run) shift && cmd_run "$@" ;;

@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "workflow",
@@ -120,22 +119,6 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//jetstream",
     ],
-)
-
-# keep
-alias(
-    name = "rig_binary",
-    testonly = True,
-    actual = ":workflow_test_inner",
-    visibility = ["//packages/daemon:__pkg__"],
-)
-
-# keep
-go_srcs(
-    name = "test_go_srcs",
-    testonly = True,
-    visibility = ["//packages/pi-legion:__pkg__"],
-    deps = [":workflow_test_shard_1"],
 )
 
 # keep

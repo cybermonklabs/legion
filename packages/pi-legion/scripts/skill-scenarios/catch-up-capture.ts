@@ -7,7 +7,7 @@ import type { CutRead, PresentAnswer } from "./dispatch-capture";
 import { goTime } from "./dispatch-replay";
 import { unchangedDocuments } from "./gated-documents";
 import { memberOf, parsedJson } from "./json-text";
-import type { CapturedRead } from "./owner-cases-contracts";
+import type { CapturedRead } from "./replay-contracts";
 import { capturedBody, cliRoute } from "./planning-capture";
 import { parseInstant } from "./production-dispatch";
 import {

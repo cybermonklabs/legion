@@ -399,18 +399,6 @@ export const sharedRunPrompt: JudgePrompt<z.infer<typeof SharedRunOutput>> = {
     ].join("\n"),
 };
 
-export const RUN_PROMPTS = [
-  faultsPrompt,
-  decisionsPrompt,
-  findingsPrompt,
-  checkablePrompt,
-  questionsPrompt,
-  numbersPrompt,
-  preamblePrompt,
-  proposalPrompt,
-  sharedRunPrompt,
-] as const;
-
 export const CheckableFile = CheckableOutput.extend({ version: z.number().int().nullable() });
 export const SharedRunsFile = z.object({
   rows: z.array(

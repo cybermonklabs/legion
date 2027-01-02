@@ -55,7 +55,7 @@ import {
   presentRead,
 } from "./dispatch-capture";
 import { append, dispatchReplayStandIn, keptWrite } from "./dispatch-replay";
-import type { CapturedRead, StandInFault } from "./owner-cases-contracts";
+import type { CapturedRead, StandInFault } from "./replay-contracts";
 import { checkParserBuild, type ParserBuildCheck } from "./parser-build";
 import {
   caseKeys,

@@ -1,7 +1,7 @@
 import type { BlockAttributeScope } from "@legion/contracts";
 import { z } from "zod";
 import { parsedJson } from "./json-text";
-import type { CapturedRead } from "./owner-cases-contracts";
+import type { CapturedRead } from "./replay-contracts";
 
 export const BLOCK_SCHEMA_ROUTE = "/api/v1/schema/blocks";
 export const BLOCK_SCHEMA_FILE = "packages/envoy/internal/dispatch/pmdoc/schema/blocks.json";

@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 # keep
 SETTINGS_TLS_TESTS = [
@@ -182,14 +181,6 @@ go_test_part(
     tools = ["jj"],
 )
 
-# keep
-alias(
-    name = "rig_binary",
-    testonly = True,
-    actual = ":api_test_inner",
-    visibility = ["//packages/daemon:__pkg__"],
-)
-
 # The settings' leaving out of the TLS file paths runs in a small part, since PR ci runs no medium
 # test.
 go_test_part(
@@ -237,22 +228,8 @@ exports_files(
 
 # keep
 exports_files(
-    ["rig_plan_test.go"],
-    visibility = ["//packages/pi-legion:__pkg__"],
-)
-
-# keep
-exports_files(
     ["version.go"],
     visibility = ["//visibility:public"],
-)
-
-# keep
-go_srcs(
-    name = "test_go_srcs",
-    testonly = True,
-    visibility = ["//packages/pi-legion:__pkg__"],
-    deps = [":api_test_shard_1"],
 )
 
 # keep

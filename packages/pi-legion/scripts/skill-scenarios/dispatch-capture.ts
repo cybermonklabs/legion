@@ -8,7 +8,7 @@ import { outage } from "@legion/contracts/http-status";
 import { z } from "zod";
 import { withoutQueryMember } from "./dispatch-replay";
 import { parsedJson } from "./json-text";
-import { CapturedRead } from "./owner-cases-contracts";
+import { CapturedRead } from "./replay-contracts";
 import { DispatchRefusal, PLANS_ROUTE } from "./planning-capture";
 import {
   type DispatchCredentials,

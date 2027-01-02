@@ -17,7 +17,7 @@ import { v1Write, v2WriteAnswer } from "./dispatch-v2-writes";
 import { chosenComponents, chosenDependencies, filedIssue } from "./filed-issue";
 import { badRequestPath, goPathSegments } from "./go-request-path";
 import { parsedJson } from "./json-text";
-import type { CapturedRead } from "./owner-cases-contracts";
+import type { CapturedRead } from "./replay-contracts";
 import { planTasks, type StoredText } from "./plan-tasks";
 import { parsedText } from "./replay-document-reads";
 import { type AnsweredWorld, type HeldDocument, RunMemory } from "./replay-memory";

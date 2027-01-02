@@ -4,49 +4,38 @@ set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 label=$(cd "$here/../../../.." && pwd)
 daemon="$label/packages/daemon"
+package="$daemon/internal/daemon"
+test_file=rig_launch_test.go
+test_name=TestRigLaunch
 
 usage() {
-  echo "usage: label-texts.sh build [--compile] | launch|plan-check <request> <answer> | key <checkout>" >&2
+  echo "usage: label-texts.sh build [--compile] | launch <request> <answer> | key <checkout>" >&2
   exit 2
 }
 
-tests=(
-  "workflow rig_world_test.go TestRigWorld"
-  "daemon rig_launch_test.go TestRigLaunch"
-  "api rig_plan_test.go TestRigPlanCheck"
-)
-
-require_tests() {
-  local entry pkg file name missing=0
-  for entry in "${tests[@]}"; do
-    read -r pkg file name <<<"$entry"
-    if [ ! -f "$daemon/internal/$pkg/$file" ]; then
-      echo "label-texts: this label lacks packages/daemon/internal/$pkg/$file, which holds $name" >&2
-      missing=1
-    fi
-  done
-  [ "$missing" -eq 0 ] || exit 2
+require_test() {
+  if [ ! -f "$package/$test_file" ]; then
+    echo "label-texts: this label lacks packages/daemon/internal/daemon/$test_file, which holds $test_name" >&2
+    exit 2
+  fi
 }
 
-check_built_tests() {
-  local entry pkg name binary listed
+check_built_test() {
+  local binary listed
   local -a test_env
   test_binary_env RIG_TEXTS_REQUEST RIG_TEXTS_ANSWER
-  for entry in "${tests[@]}"; do
-    read -r pkg _ name <<<"$entry"
-    binary=$(require_binary "$pkg") || return
-    listed=$(cd "$daemon/internal/$pkg" && "${test_env[@]}" "$binary" -test.list "^$name\$") || return
-    if ! grep -Fxq -- "$name" <<<"$listed"; then
-      echo "label-texts: $binary has no $name" >&2
-      return 1
-    fi
-  done
+  binary=$(require_binary) || return
+  listed=$(cd "$package" && "${test_env[@]}" "$binary" -test.list "^$test_name\$") || return
+  if ! grep -Fxq -- "$test_name" <<<"$listed"; then
+    echo "label-texts: $binary has no $test_name" >&2
+    return 1
+  fi
 }
 
 require_bin() {
   local given=${RIG_TEXTS_BIN:-} real top
   if [ -z "$given" ]; then
-    echo "label-texts: RIG_TEXTS_BIN is unset: name the directory, outside this label's checkout, that the three test binaries are built in" >&2
+    echo "label-texts: RIG_TEXTS_BIN is unset: name the directory, outside this label's checkout, that the test binary is built in" >&2
     exit 2
   fi
   case $given in
@@ -60,7 +49,7 @@ require_bin() {
   top=$(cd "$label" && pwd -P)
   case "$real/" in
     "$top"/*)
-      echo "label-texts: RIG_TEXTS_BIN $given is inside the label's checkout $label, where git would list the binaries and jj would snapshot them" >&2
+      echo "label-texts: RIG_TEXTS_BIN $given is inside the label's checkout $label, where git would list the binary and jj would snapshot it" >&2
       exit 2
       ;;
   esac
@@ -119,8 +108,8 @@ use_prebuilt() {
 }
 
 require_binary() {
-  local binary="$out/$1.test"
-  if use_prebuilt; then binary="$RIG_TEXTS_PREBUILT_DIR/$1.test"; fi
+  local binary="$out/daemon.test"
+  if use_prebuilt; then binary="$RIG_TEXTS_PREBUILT_DIR/daemon.test"; fi
   if [ ! -x "$binary" ]; then
     echo "label-texts: there is no $binary for this label's tree: run label-texts.sh build first" >&2
     exit 1
@@ -129,9 +118,9 @@ require_binary() {
 }
 
 require_pass() {
-  local name=$1 binary=$2
-  if ! grep -qE "^--- PASS: $name \("; then
-    echo "label-texts: $binary printed no '--- PASS: $name' line, so it ran no $name" >&2
+  local binary=$1
+  if ! grep -qE "^--- PASS: $test_name \("; then
+    echo "label-texts: $binary printed no '--- PASS: $test_name' line, so it ran no $test_name" >&2
     exit 1
   fi
 }
@@ -168,52 +157,48 @@ run_go_case() {
     "$binary" -test.run "$pattern"
 }
 
-# run_test <package> <test> [<request> <answer>] runs one built binary in its package's directory,
-# as go test runs a test binary (test_binary_env), and exits 1 unless the test ran and passed.
+# run_test [<request> <answer>] runs the built binary in its package's directory, as go test runs a
+# test binary (test_binary_env), and exits 1 unless the test ran and passed.
 run_test() {
-  local pkg=$1 name=$2 request=${3:-} answer=${4:-}
+  local request=${1:-} answer=${2:-}
   local binary output status=0
   local rig_runfiles=${TEST_SRCDIR:-}
   local -a test_env
-  binary=$(require_binary "$pkg")
+  binary=$(require_binary)
   if [ -n "$request" ]; then
     rm -f -- "$answer"
     test_binary_env
-    output=$(cd "$daemon/internal/$pkg" &&
+    output=$(cd "$package" &&
       export RIG_TEXTS_REQUEST=$request RIG_TEXTS_ANSWER=$answer &&
-      run_go_case "$binary" "^$name\$" 2>&1) || status=$?
+      run_go_case "$binary" "^$test_name\$" 2>&1) || status=$?
   else
     test_binary_env RIG_TEXTS_REQUEST RIG_TEXTS_ANSWER
-    output=$(cd "$daemon/internal/$pkg" && run_go_case "$binary" "^$name\$" 2>&1) || status=$?
+    output=$(cd "$package" && run_go_case "$binary" "^$test_name\$" 2>&1) || status=$?
   fi
   printf '%s\n' "$output" >&2
   output=${output//$'\026'/}
   if [ "$status" -ne 0 ]; then
-    echo "label-texts: $name failed: $binary exited $status" >&2
+    echo "label-texts: $test_name failed: $binary exited $status" >&2
     exit 1
   fi
-  require_pass "$name" "$binary" <<<"$output"
+  require_pass "$binary" <<<"$output"
   if [ -n "$answer" ] && [ ! -s "$answer" ]; then
-    echo "label-texts: $name passed and wrote no answer file $answer" >&2
+    echo "label-texts: $test_name passed and wrote no answer file $answer" >&2
     exit 1
   fi
-  grep -E "^--- PASS: $name \(" <<<"$output"
+  grep -E "^--- PASS: $test_name \(" <<<"$output"
 }
 
 compile() {
   local bin=$1
   cd "$daemon" || return 1
-  go test -c $("$label/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e,testhooks -count=1 -p 4 -o "$bin/" ./internal/workflow ./internal/daemon ./internal/api
+  go test -c $("$label/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e,testhooks -count=1 -p 4 -o "$bin/" ./internal/daemon
 }
 
 build() {
   local key
   key=$(label_key) || exit 1
   local only_compile=$1
-  if [ "$only_compile" = no ] && [ -z "${LEGION_TEST_PG_DSN:-}" ]; then
-    echo "label-texts: LEGION_TEST_PG_DSN is empty, so the label's default tests would skip their database subtests and still print PASS" >&2
-    exit 2
-  fi
   mkdir -p "$bin_root"
   out="$bin_root/$key"
   if [ "${RIG_TEXTS_REQUIRE_PREBUILT:-}" = 1 ]; then
@@ -233,26 +218,21 @@ build() {
     fi
   fi
   if use_prebuilt; then
-    local pkg
-    for pkg in workflow daemon api; do require_binary "$pkg" >/dev/null; done
+    require_binary >/dev/null
   elif [ ! -f "$out/built" ]; then
     local bin
     bin=$(mktemp -d "$bin_root/build.XXXXXX")
     if ! (compile "$bin"); then
       rm -rf -- "$bin"
-      echo "label-texts: go test -c of the three packages failed in $daemon" >&2
+      echo "label-texts: go test -c failed in $package" >&2
       exit 1
     fi
     touch "$bin/built"
     mv -T -- "$bin" "$out" 2>/dev/null || rm -rf -- "$bin"
   fi
-  check_built_tests
+  check_built_test
   [ "$only_compile" = no ] || return 0
-  local entry pkg name
-  for entry in "${tests[@]}"; do
-    read -r pkg _ name <<<"$entry"
-    run_test "$pkg" "$name"
-  done
+  run_test
 }
 
 require_request() {
@@ -279,13 +259,13 @@ case $verb in
       1:--compile) only_compile=yes ;;
       *) usage ;;
     esac
-    require_tests
+    require_test
     require_bin
     build "$only_compile"
     ;;
-  launch | plan-check)
+  launch)
     [ "$#" -eq 2 ] || usage
-    require_tests
+    require_test
     require_bin
     require_request "$1"
     existing_parent "$2" answer
@@ -293,10 +273,7 @@ case $verb in
     answer=$(realpath -m -- "$2")
     key=$(label_key) || exit 1
     out="$bin_root/$key"
-    case $verb in
-      launch) run_test daemon TestRigLaunch "$request" "$answer" ;;
-      plan-check) run_test api TestRigPlanCheck "$request" "$answer" ;;
-    esac
+    run_test "$request" "$answer"
     ;;
   key)
     [ "$#" -eq 1 ] || usage

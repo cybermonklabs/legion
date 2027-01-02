@@ -8,9 +8,6 @@ export function clauseOf(clauses: readonly ScoreClause[], id: string): ScoreClau
   return found;
 }
 
-export const planOf = (steps: string, text: string) =>
-  `# Plan\n\n:::plan_task{#a steps="${steps}"}\n${text}\n:::\n`;
-
 const task = (steps = "implementer reviewer", id = "#build") =>
   `:::plan_task{${id} steps="${steps}"}\nImplement on Claude, review on GPT.\n:::\n`;
 export const PLAN_PARSER_CASES = [

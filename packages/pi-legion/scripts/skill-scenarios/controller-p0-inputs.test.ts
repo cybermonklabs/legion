@@ -151,18 +151,13 @@ const DECLARED: Readonly<Record<string, string>> = {
   "packages/envoy-client/bin/dispatch.ts": "the Dispatch CLI the case's writes run",
 };
 
-const LABEL_TEST = "label-texts.sh, the label's test by its package and file";
-
 const SCORED_RUN_DECLARED: Readonly<Record<string, string>> = {
   "packages/pi-envoy/package.json": "install-plugin-profile.sh, the requested package's manifest",
   "packages/pi-shared/src": BUN_LISTS,
   skills:
     "find in rig.sh profile, which lists the whole tree below it for the skills digest, so skills stands for each directory under it",
-  "packages/contracts/fixtures/daemon-api/contracts":
-    "daemon-standin.ts, the daemon's contract entries",
-  "packages/daemon/internal/api/rig_plan_test.go": LABEL_TEST,
-  "packages/daemon/internal/daemon/rig_launch_test.go": LABEL_TEST,
-  "packages/daemon/internal/workflow/rig_world_test.go": LABEL_TEST,
+  "packages/daemon/internal/api/version.go": "daemon-standin.ts, the daemon's contract number",
+  "packages/daemon/internal/daemon/rig_launch_test.go": "label-texts.sh, the label's test",
 };
 
 const CAPTURE_DECLARED: Readonly<Record<string, string>> = {

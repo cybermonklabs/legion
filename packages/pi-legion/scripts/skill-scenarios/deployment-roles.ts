@@ -25,7 +25,3 @@ export const DeploymentRoles = z
   .refine(eachNamedOnce, { message: "the roles name each role once" });
 
 export const ROLES_DIR = ".legion/roles";
-
-export function roleFileText({ type, prompt }: DeploymentRole): string {
-  return `---\ntype: ${type}\n---\n${prompt.endsWith("\n") ? prompt : `${prompt}\n`}`;
-}

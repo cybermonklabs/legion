@@ -2,7 +2,7 @@ import { LEGION_PHASES } from "@legion/contracts/legion-api";
 import { isCut } from "@legion/envoy-client/dispatch-config";
 import { z } from "zod";
 import { capturedAtV1, overridesAtV1, withheldPaths } from "./captured-v2";
-import { type DeploymentRole, DeploymentRoles } from "./deployment-roles";
+import { DeploymentRoles } from "./deployment-roles";
 import { ClassificationReply } from "./forward-classification";
 import {
   CaseBase,
@@ -11,7 +11,7 @@ import {
   namedCase,
   pullBaseProblem,
 } from "./forward-world";
-import { CapturedRead, ReadPath, rolesAndFactFaults } from "./owner-cases-contracts";
+import { CapturedRead, ReadPath } from "./replay-contracts";
 import { caseKeys, filedPlans } from "./planning-capture";
 import { commitId, issueKey, nonEmpty } from "./record-values";
 import {
@@ -194,10 +194,8 @@ export const CaseWorld = z
     }
     if (
       world.moment === "planning" &&
-      rolesAndFactFaults(undefined, {
-        roles: world.roles !== undefined,
-        fact: world.fact !== undefined,
-      }).lacks.length > 0
+      world.roles !== undefined &&
+      world.fact === undefined
     ) {
       context.addIssue({
         code: "custom",
@@ -226,10 +224,6 @@ export type CaseWorld = z.infer<typeof CaseWorld>;
 
 export function servedCommit(world: CaseWorld): string | undefined {
   return world.moment === "planning" ? world.served : undefined;
-}
-
-export function deploymentRoles(world: CaseWorld): DeploymentRole[] | undefined {
-  return world.moment === "planning" ? world.roles : undefined;
 }
 
 const OLD_PLANS_ROUTE = /^\/api\/v1\/projects\/[^/?]+\/plans(?:\?|$)/;

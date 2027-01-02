@@ -393,7 +393,6 @@
 ["TestRetryKeepsTheTreeAnOperatorStillHolds"]	300
 ["TestRetryOfRetiredReviewerUsesItsIssuesCurrentTree"]	300
 ["TestReviewSubmitAnswerGolden"]	300
-["TestRigPlanCheck"]	300
 ["TestRunEndCancelsItsWaitWithoutChangingTheOriginalRunReference"]	300
 ["TestServerBindsTheConfiguredAddressOnly"]	300
 ["TestSettingsListATokenShapedProviderVariableByItsEntry"]	300

@@ -210,7 +210,7 @@ async function controllerNotice(body: unknown): Promise<Response> {
       ? outboxKeyRow(each.key)?.id === asked.id
       : outboxKeyRow(each.key)?.row === asked.row
   );
-  if (kept?.issue === undefined || kept.notice === undefined) {
+  if (kept === undefined) {
     return failure(
       404,
       "NOTICE_NOT_FOUND",

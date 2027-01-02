@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync } from "node:fs";
 import path from "node:path";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
 import { prebuiltProgram } from "../../test/prebuilt";
@@ -19,11 +19,9 @@ import {
 } from "./dispatch-blocks";
 import { goModuleFile } from "./dispatch-blocks-environment";
 import { type ParserBuildForms, SOURCE_FILES, selectParserBuild } from "./dispatch-blocks-glue";
-import { artifactSlug } from "./dispatch-model";
-import type { CapturedRead } from "./owner-cases-contracts";
+import type { CapturedRead } from "./replay-contracts";
 import type { ParserBuildCheck } from "./parser-build";
-import { type PlanTask, planTasks, type StoredText } from "./plan-tasks";
-import { shellWord } from "./rebuild";
+import type { StoredText } from "./plan-tasks";
 import { isJson, type Json } from "./replay-values";
 import type { ReplayWrites, WriteOutcome } from "./replay-writes";
 import type { DispatchCodeRefusal } from "./scored-runs-contracts";
@@ -176,23 +174,6 @@ export function builtParserCheck(
   };
 }
 
-export function parserProgramFor(directory: string, commit: string, killedOn?: string): string {
-  const { binary, glue, docsGlue, declares } = repositoryParser();
-  const program = path.join(directory, "dispatch-blocks");
-  writeFileSync(
-    program,
-    [
-      "#!/bin/sh",
-      `[ "$1" != built ] || { printf '%s\\n' ${shellWord(JSON.stringify({ commit, glue, docsGlue, declares }))}; exit 0; }`,
-      ...(killedOn === undefined ? [] : [`[ "$1" != ${shellWord(killedOn)} ] || kill -KILL $$`]),
-      `exec ${shellWord(binary)} "$@"`,
-      "",
-    ].join("\n"),
-    { mode: 0o755 }
-  );
-  return program;
-}
-
 let textParser: DispatchParser | undefined;
 const storedTexts = new Map<string, ParsedText>();
 
@@ -207,23 +188,6 @@ export function storedText(markdown: string): ParsedText {
   if (isRefusal(parsed)) throw new Error(`fixture text refused: ${parsed.body.error}`);
   storedTexts.set(markdown, parsed);
   return parsed;
-}
-
-export function storedPlanTasks(markdown: string): PlanTask[] {
-  return planTasks(storedText(markdown).blocks);
-}
-
-export function storedTextFor(
-  document: Pick<StoredText, "artifact" | "issue" | "name">,
-  markdown: string
-): StoredText {
-  const stored = storedText(markdown);
-  return {
-    ...document,
-    reference: `dispatch://${document.issue}/artifact/${artifactSlug(document.name)}`,
-    markdown: stored.markdown,
-    planTasks: planTasks(stored.blocks),
-  };
 }
 
 export const plansPath = (project: string) =>

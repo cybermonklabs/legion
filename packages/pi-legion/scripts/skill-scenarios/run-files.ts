@@ -126,34 +126,11 @@ export interface Transcript {
   readonly entries: SessionEntry[];
 }
 
-export function transcriptsOf(dir: string): Transcript[] {
-  return transcriptFiles(dir).map((file) => ({ file, entries: parsedSession(file) }));
-}
-
 export const textOf = (entry: SessionEntry) =>
   (entry.message?.content ?? [])
     .filter((part) => part.type === "text")
     .map((part) => part.text ?? "")
     .join("\n");
-
-export function answerAfter(
-  entries: SessionEntry[],
-  question: string
-): { asked: number; answer: string | undefined } {
-  const asked = entries.findIndex(
-    (entry) => entry.message?.role === "user" && textOf(entry).includes(question)
-  );
-  const answer =
-    asked < 0
-      ? undefined
-      : entries
-          .slice(asked + 1)
-          .filter((entry) => entry.message?.role === "assistant")
-          .map(textOf)
-          .filter((text) => text.trim() !== "")
-          .join("\n\n");
-  return { asked, answer };
-}
 
 export const BOUND_CLAUSE = { id: "bound", sentence: "the run ended within its bound" } as const;
 
@@ -172,35 +149,8 @@ export function boundClause(dir: string, withinBound: boolean): ScoreClause {
   };
 }
 
-export function exitOf(dir: string): string | undefined {
-  try {
-    return readFileSync(path.join(dir, "out.txt"), "utf8").trim().split("\n").at(-1) || undefined;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw error;
-  }
-}
-
-export function endedAtBound(dir: string): boolean {
-  return exitOf(dir) === "exit=bound";
-}
-
 export function heldToBound(row: ScoredRow): boolean {
   return row.clauses.some((clause) => clause.id === BOUND_CLAUSE.id && clause.pass === false);
-}
-
-export function judgedOnce(
-  file: string,
-  items: readonly { item: string }[],
-  ids: readonly string[],
-  unlisted: string
-): void {
-  const seen = new Set<string>();
-  for (const { item } of items) {
-    if (!ids.includes(item)) throw new Error(`${file} judges ${item}, which ${unlisted}`);
-    if (seen.has(item)) throw new Error(`${file} judges ${item} twice`);
-    seen.add(item);
-  }
 }
 
 export const byNumber = (a: { n: number; row: RunRow }, b: { n: number; row: RunRow }) =>

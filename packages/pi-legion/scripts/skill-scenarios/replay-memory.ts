@@ -30,7 +30,7 @@ import { goPathSegments } from "./go-request-path";
 import { issueAsksRead } from "./issue-asks";
 import { openApprovalNames } from "./issue-entries";
 import { parsedJson } from "./json-text";
-import type { CapturedRead } from "./owner-cases-contracts";
+import type { CapturedRead } from "./replay-contracts";
 import { type CapturedParse, parsedText, ReplayDocumentReads } from "./replay-document-reads";
 import { hex, isJson, type Json, text, tokenOf } from "./replay-values";
 import { jsonRead, type ServedRead } from "./stand-in-answers";

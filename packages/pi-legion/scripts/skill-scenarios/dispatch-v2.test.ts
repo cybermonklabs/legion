@@ -10,10 +10,9 @@ import { capturedAnswer } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import { declaredAt, STAND_INS } from "./dispatch-v2";
 import { includedAt } from "./dispatch-v2-reads";
-import type { CapturedRead } from "./owner-cases-contracts";
+import type { CapturedRead } from "./replay-contracts";
 import { RebuildCase, StagedCase } from "./rebuild-case";
 import { isJson, type Json } from "./replay-values";
-import { splitWorld } from "./split-world";
 
 const fresh = temporaryDirectories("skill-scenarios-dispatch-v2");
 const at = "2026-01-01T00:00:00Z";
@@ -1545,64 +1544,4 @@ test("a message a turn read at /api/v2 that holds a pasted run refuses its case"
       why: "a post that holds a pasted run",
     });
   }
-});
-
-test("a split case keeps no /api/v2 read of the children it turned into tasks, and each row of the project's plans", () => {
-  const plansRead = capturedAnswer(
-    "/api/v2/projects/DEMO/plans?limit=20",
-    page([plan, { ...plan, issue: "DEMO-2", title: "The child" }], 20)
-  );
-  const document = { ...spec, id: "art-plan", name: "plan.md", primary: false, slug: "plan-md" };
-  const child = { ...issue, key: "DEMO-2", title: "The child", artifacts: [], children: [] };
-  const parent = {
-    ...issue,
-    artifacts: [spec, document],
-    children: [
-      { key: "DEMO-2", status: "todo" },
-      { key: "DEMO-3", status: "todo" },
-    ],
-    plan_artifact_id: "art-plan",
-  };
-  const reads = [
-    capturedAnswer("/api/v1/issues/DEMO-1", parent),
-    capturedAnswer("/api/v1/issues/DEMO-2", { ...child, primary_artifact_id: "" }),
-    capturedAnswer("/api/v1/issues/DEMO-3", { ...child, key: "DEMO-3" }),
-    capturedAnswer("/api/v1/artifacts/art-plan", document),
-    capturedAnswer("/api/v1/artifacts/art-plan/text", { markdown: "# Plan\n" }),
-    capturedAnswer("/api/v1/artifacts/art-1/text", { markdown: "# Spec\n" }),
-    capturedAnswer("/api/v1/schema/blocks", { types: [{ name: "plan_task" }] }),
-    capturedAnswer("/api/v2/issues/DEMO-2", { key: "DEMO-2" }),
-    plansRead,
-  ];
-  const { staged, tasks } = splitWorld(
-    {
-      case: "demo1",
-      issue: "DEMO-1",
-      owner: "DEMO-1",
-      tree: "DEMO-1",
-      plans: ["DEMO-1"],
-      kind: "root",
-      set: "split",
-      links: [{ child: "DEMO-3", blocker: "DEMO-2" }],
-    },
-    {
-      version: 1,
-      id: "demo",
-      issue: { key: "DEMO-1", repository: "sample/public-demo" },
-      commit: "a".repeat(40),
-      at,
-      dispatch: reads,
-      withheld: [],
-      world: { moment: "planning", role: "architect", steps: ["architect"], github: [] },
-    }
-  );
-  expect(tasks.map(({ issue: key }) => key).sort()).toEqual(["DEMO-2", "DEMO-3"]);
-  expect(staged.dispatch.map((read) => read.path)).toEqual([
-    "/api/v1/issues/DEMO-1",
-    "/api/v1/artifacts/art-plan",
-    "/api/v1/artifacts/art-plan/text",
-    "/api/v1/schema/blocks",
-    "/api/v2/projects/DEMO/plans?limit=20",
-  ]);
-  expect(staged.dispatch.at(-1)).toEqual(plansRead);
 });

@@ -1,12 +1,11 @@
 import { expect, test } from "bun:test";
-import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import {
   AnsweredWriteLine,
   DispatchReadLine,
   DispatchReadsLine,
   DispatchWritesLine,
   ReplayWriteLine,
-} from "./owner-cases-contracts";
+} from "./replay-contracts";
 import {
   ambiguousJsonMemberNames,
   CellLine,
@@ -20,9 +19,6 @@ import {
   goJsonMemberName,
   Judgment,
   LaunchAnswer,
-  LaunchRequest,
-  PlanAnswer,
-  PlanRequest,
   PodCallLine,
   parseManifest,
   RunRow,
@@ -30,7 +26,6 @@ import {
   type ScoreClause,
   StandinIssues,
   StandinLogLine,
-  WorldAnswer,
   WorldRequest,
 } from "./scored-runs-contracts";
 
@@ -60,7 +55,6 @@ function refusal(run: () => unknown): string {
 const AT = "2026-11-24T10:00:00Z";
 const COMMIT = "0123456789abcdef0123456789abcdef01234567";
 const SHA256 = "0123456789abcdef".repeat(4);
-const GH_TOKEN = fixtureSecret("gh");
 
 const PLAN = { task: "rig-marker-task", steps: ["implementer", "reviewer"], text: "text-marker" };
 const WORLD_REQUEST = {
@@ -111,53 +105,25 @@ const WORLD_REQUEST = {
   moment: "step",
   role: "reviewer",
 };
-const NOTICE = { issue: "DEMO-1", kind: "catch-up", row: 12, payload: { kind: "catch-up" } };
-const WORLD_ANSWER = {
-  starts: [{ role: "reviewer", issue: "DEMO-2", task: "start-marker" }],
-  notices: [NOTICE],
-};
-const LAUNCH_REQUEST = {
-  project: "DEMO",
-  stateDir: "/work/run-1/state",
-  workspace: "/work/run-1/workspace",
-  daemonUrl: "http://127.0.0.1:9000",
-  envoyUrl: "http://127.0.0.1:9001",
-  envoyTokenFile: "/work/run-1/envoy-token",
-  natsUrls: ["nats://127.0.0.1:4222"],
-  bootTokenFile: "/work/run-1/boot-token",
-  ghToken: GH_TOKEN,
-  ghPath: "/work/run-1/bin/gh",
-  path: "/work/run-1/bin:/usr/bin",
-  claim: { tree: "DEMO-1", issue: "DEMO-1", role: "architect" },
-  repository: "example/widgets",
-  defaultBranch: "main",
-  instructionsFile: "/work/run-1/instructions.md",
-  notices: [NOTICE],
-};
 const LAUNCH_ANSWER = {
   systemPromptFile: "/work/run-1/texts/system-prompt.md",
   env: { LEGION_DAEMON_URL: "http://127.0.0.1:9000", EMPTY_VALUE: "" },
-  published: [{ topic: "notifications.role.marker", message: "catch-up DEMO-1", key: "outbox-12" }],
-};
-const PLAN_REQUEST = {
-  artifactId: "plan-artifact",
-  version: 2,
-  latestVersion: 2,
-  blocks: [
-    { id: "b-1", type: "plan_task", attributes: { id: "rig-marker-task" }, text: "text-marker" },
+  published: [
+    {
+      topic: "notifications.role.marker",
+      message: "tick on DEMO",
+      key: "outbox-12",
+      issue: "DEMO",
+      notice: { kind: "tick" },
+    },
   ],
+  start: "Start.",
 };
-const PLAN_ANSWER = { status: 409, body: '{"code":"PLAN_TASKS"}' };
 
 test("the entry's request and answer files parse, and a request with an unknown field does not", () => {
   const files = {
     "world request": [WorldRequest, WORLD_REQUEST],
-    "world answer": [WorldAnswer, WORLD_ANSWER],
-    "launch request": [LaunchRequest, LAUNCH_REQUEST],
     "launch answer": [LaunchAnswer, LAUNCH_ANSWER],
-    "launch answer of a controller": [LaunchAnswer, { ...LAUNCH_ANSWER, start: "Start." }],
-    "plan request": [PlanRequest, PLAN_REQUEST],
-    "plan answer": [PlanAnswer, PLAN_ANSWER],
   } as const;
   expect(parsing(files)).toEqual(Object.keys(files));
   expect(
@@ -171,68 +137,6 @@ test("the entry's request and answer files parse, and a request with an unknown 
         WorldRequest,
         { ...WORLD_REQUEST, plan: { ...PLAN, agentKeys: ["a"] } },
       ],
-      "launch request, a field of its own": [LaunchRequest, { ...LAUNCH_REQUEST, roles: [] }],
-      "launch request, a field of the claim": [
-        LaunchRequest,
-        { ...LAUNCH_REQUEST, claim: { ...LAUNCH_REQUEST.claim, generation: 1 } },
-      ],
-      "plan request, a field of its own": [PlanRequest, { ...PLAN_REQUEST, project: "DEMO" }],
-      "plan request, a field of a block": [
-        PlanRequest,
-        { ...PLAN_REQUEST, blocks: [{ ...PLAN_REQUEST.blocks[0], version: 2 }] },
-      ],
-    })
-  ).toEqual([]);
-});
-
-test("a launch request's claim is a tree's claim or the project's controller", () => {
-  const tick = { issue: "DEMO", kind: "tick", row: 1, payload: { kind: "tick" } };
-  const controller = {
-    ...LAUNCH_REQUEST,
-    claim: { role: "controller" },
-    notices: [tick],
-  } satisfies LaunchRequest;
-  expect(LaunchRequest.parse(controller)).toEqual(controller);
-  expect(LaunchRequest.parse(LAUNCH_REQUEST)).toEqual(LAUNCH_REQUEST);
-  expect(
-    parsing({
-      "controller with a tree": [
-        LaunchRequest,
-        { ...controller, claim: { ...controller.claim, tree: "DEMO-1" } },
-      ],
-      "controller with an issue": [
-        LaunchRequest,
-        { ...controller, claim: { ...controller.claim, issue: "DEMO-1" } },
-      ],
-      "controller with both tree fields": [
-        LaunchRequest,
-        { ...controller, claim: { ...LAUNCH_REQUEST.claim, role: "controller" } },
-      ],
-      "tree claim without an issue": [
-        LaunchRequest,
-        { ...LAUNCH_REQUEST, claim: without(LAUNCH_REQUEST.claim, "issue") },
-      ],
-    })
-  ).toEqual([]);
-});
-
-test("a launch request with an absolute planGuidanceFile parses, and one with a relative path does not", () => {
-  expect(
-    parsing({
-      "no guidance file": [LaunchRequest, LAUNCH_REQUEST],
-      "an absolute guidance file": [
-        LaunchRequest,
-        { ...LAUNCH_REQUEST, planGuidanceFile: "/work/run-1/guidance-first.md" },
-      ],
-    })
-  ).toEqual(["no guidance file", "an absolute guidance file"]);
-  expect(
-    parsing({
-      "a relative guidance file": [
-        LaunchRequest,
-        { ...LAUNCH_REQUEST, planGuidanceFile: "guidance-first.md" },
-      ],
-      "an empty guidance file": [LaunchRequest, { ...LAUNCH_REQUEST, planGuidanceFile: "" }],
     })
   ).toEqual([]);
 });
