@@ -224,7 +224,7 @@ func standInForLiveAgent(t *testing.T, url, session, replay string) (publish fun
 // have hiddenEvents take each viewer for one who sees every row and he is sent them on the socket and in
 // the replay; have readsSessionContent do so and he is told that the agent answers; subscribe a view that
 // is not seen to the agent's frames, however late it sends them, and the server holds two subscriptions;
-// drop the refusals of seenBy and holdSubsLocked and he is sent the Legion view.
+// drop the refusal of holdSubsLocked and he is sent the Legion view.
 func TestAReaderGetsTheLiveEventsItMayReadAndNoOther(t *testing.T) {
 	t.Parallel()
 	const (

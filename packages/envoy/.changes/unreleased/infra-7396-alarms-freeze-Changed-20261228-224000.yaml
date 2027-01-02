@@ -1,8 +1,7 @@
 kind: Changed
 body: |-
-  The tests of the HNSW freeze and the driver of `legionbench` read the log of Dispatch's server through
-  the public `dispatchlog`, in each form a line takes: slog's text, slog's JSON and the JSON that Cloud
-  Logging reads.
+  The tests of the HNSW freeze read the log of Dispatch's server through the public `dispatchlog`, in
+  each form a line takes: slog's text, slog's JSON and the JSON that Cloud Logging reads.
 
   The load-test cluster scrapes `/metrics` through Dispatch's HTTP Service on port 8766 instead of an
   unused metrics Service on port 6062.
