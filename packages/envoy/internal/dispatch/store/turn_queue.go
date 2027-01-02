@@ -191,9 +191,15 @@ func (q *turnQueue) claim(t *turn, locks []turnLock, mode turnMode, listed bool,
 	for _, lock := range locks {
 		q.learn(t, lock, mode, ask)
 	}
-	if slices.ContainsFunc(locks, func(lock turnLock) bool { return len(q.byLock[lock]) > 1 }) {
-		order := q.order()
-		if slices.ContainsFunc(locks, func(lock turnLock) bool { return t.claims[lock] < t.known[lock] && order.stopsAt(t, lock) }) {
+	var order *turnOrder
+	for _, lock := range locks {
+		if t.claims[lock] >= t.known[lock] || len(q.byLock[lock]) < 2 {
+			continue
+		}
+		if order == nil {
+			order = q.order()
+		}
+		if order.stopsAt(t, lock) {
 			t.found = nil
 			return false
 		}
@@ -432,7 +438,8 @@ func (q *turnQueue) leave(t *turn, locks []turnLock) {
 func (q *turnQueue) wakeAll() {
 	var order *turnOrder
 	for _, t := range q.turns {
-		if t.state != turnWaiting {
+		// A pending wake already makes the waiter recheck the queue under q.mu.
+		if t.state != turnWaiting || len(t.wake) > 0 {
 			continue
 		}
 		if order == nil {
