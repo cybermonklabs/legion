@@ -357,3 +357,39 @@ func TestActorLocatorRefusesWhatNoActorCouldRun(t *testing.T) {
 		})
 	}
 }
+
+// SameLauncherRun compares a pod member whole, and an actor member without its role: the role is the
+// claim's, and a search after a restart names it from the claim's slot. A pane names no launcher's run,
+// and a pod's run is never an actor's. Each case that is not the same run changes one field of it.
+func TestSameLauncherRunComparesThePodOrTheActorAndItsRoleGeneration(t *testing.T) {
+	edit := func(base func() Locator, change func(*Locator)) Locator {
+		l := base()
+		change(&l)
+		return l
+	}
+	for _, testCase := range []struct {
+		name string
+		a, b Locator
+		same bool
+	}{
+		{"the same pod", sandboxLocator(), sandboxLocator(), true},
+		{"another pod name", sandboxLocator(), edit(sandboxLocator, func(l *Locator) { l.Sandbox.Name = "legion-omp-legion-209" }), false},
+		{"another pod UID", sandboxLocator(), edit(sandboxLocator, func(l *Locator) { l.Sandbox.PodUID = "another-uid" }), false},
+		{"another pod generation", sandboxLocator(), edit(sandboxLocator, func(l *Locator) { l.Sandbox.Generation = 8 }), false},
+		{"the same actor", actorLocator(), actorLocator(), true},
+		{"the same actor under its slot's name for the role", actorLocator(), edit(actorLocator, func(l *Locator) { l.Actor.Role = "tester-2" }), true},
+		{"another atespace", actorLocator(), edit(actorLocator, func(l *Locator) { l.Actor.Atespace = "legion-other" }), false},
+		{"another actor name", actorLocator(), edit(actorLocator, func(l *Locator) { l.Actor.Name = "infra-208-zxcvbnm" }), false},
+		{"another actor UID", actorLocator(), edit(actorLocator, func(l *Locator) { l.Actor.UID = "another-uid" }), false},
+		{"another role generation", actorLocator(), edit(actorLocator, func(l *Locator) { l.Actor.RoleGeneration = 5 }), false},
+		{"a pod and an actor", sandboxLocator(), actorLocator(), false},
+		{"an actor and a pod", actorLocator(), sandboxLocator(), false},
+		{"a pane", tmuxLocator(), tmuxLocator(), false},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := testCase.a.SameLauncherRun(testCase.b); got != testCase.same {
+				t.Fatalf("SameLauncherRun(%+v, %+v) = %t, want %t", testCase.a, testCase.b, got, testCase.same)
+			}
+		})
+	}
+}
