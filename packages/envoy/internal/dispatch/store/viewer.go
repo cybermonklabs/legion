@@ -141,7 +141,7 @@ const requestRoleSQL = `set_config('role', set_config('dispatch.request_role', `
 // MayHideSQL says whether the row policies may hide something from somebody: row security is on, or a person is limited. It
 // is for the server's own work, which has no viewer and no step of a build to ask for a role with. In doubt it says yes. It
 // says nothing of a private project, which the server's own checks hide while row security is off.
-const MayHideSQL = `public.dispatch_may_hide()`
+const MayHideSQL = `exists (select from public.people hm where hm.member_kind is distinct from 'full')`
 
 const keptRoleSQL = `set_config('role', case current_setting('dispatch.request_role', true) ` +
 	`when '` + OpenRole + `' then '` + OpenRole + `' when 'none' then 'none' else '` + RequestRole + `' end, true)`

@@ -282,14 +282,15 @@ func ProjectClause(projectExpr, viewerParam string) string {
 // per statement.
 func EveryProjectClause(viewerParam string) string {
 	return clause("EveryProjectClause", `(`+ViewerFlag(viewerParam, "all")+` or (select
-		public.dispatch_projects_cover_all(array(select jsonb_array_elements_text(`+viewerParam+`::jsonb->'sees')))))`)
+		not exists (select hp.key from public.projects hp except select unnest(array(select jsonb_array_elements_text(`+viewerParam+`::jsonb->'sees'))))))`)
 }
 
 // HiddenPrivateProjectClause passes when keyExpr names a present private project outside the
 // supplied viewer's projects, independent of the request's row filtering and any as-of shadow.
 func HiddenPrivateProjectClause(keyExpr, viewerParam string) string {
 	return clause("HiddenPrivateProjectClause", `(not `+ViewerFlag(viewerParam, "all")+` and
-		public.dispatch_project_hidden_private((`+keyExpr+`), array(select jsonb_array_elements_text(`+viewerParam+`::jsonb->'sees'))))`)
+		(select exists (select from public.projects hp where hp.key = given.asked and hp.visibility is distinct from 'public' and not coalesce(hp.key = any(given.seen), false))
+			from (select (`+keyExpr+`)::text as asked, array(select jsonb_array_elements_text(`+viewerParam+`::jsonb->'sees')) as seen) given))`)
 }
 
 // HiddenProjectClause passes when keyExpr names a present project that is hidden from the viewer: a private one that an open
@@ -315,7 +316,9 @@ func SeesEveryRowClause(viewerParam string) string {
 // names.
 func WorkflowWriterClause(actorExpr, viewerParam string) string {
 	return clause("WorkflowWriterClause", `(`+SeesEveryRowClause(viewerParam)+`
-		or to_jsonb(public.workflow_step_writer_projects(`+actorExpr+`)) <@ (`+viewerParam+`::jsonb->'sees'))`)
+		or to_jsonb((select case when given.actor->>'kind' = 'session' then array_remove(array_remove(array[given.actor->>'project',
+			substring(given.actor->>'id' from '^legion-daemon:(.*)$'), substring(given.actor#>>'{act,session}' from '^legion-daemon:(.*)$')], null), '')
+			else array[]::text[] end from (select (`+actorExpr+`)::jsonb as actor) given)) <@ (`+viewerParam+`::jsonb->'sees'))`)
 }
 
 // PersonClause passes a person, by login, to an open viewer; to any other viewer, when it is the
@@ -430,7 +433,14 @@ var RosterSessionsSQL = Marker + "SessionClause */ " + `
 			offset 0
 		) unrecorded
 		where exists (select 1 from public.session_owners owner where owner.session_id = unrecorded.id collate "default" offset 0)
-			or id in (select id from placed) and public.dispatch_session_recorded(id collate "default")
+			or id in (select id from placed) and (select exists (
+				select from public.agent_sessions held where held.id = given.asked and (
+					held.person is not null or held.project_key is not null or held.target_project_keys <> '{}'
+					or held.used_without_list_by is not null
+					or exists (select from public.events e where e.actor ->> 'kind' = 'session' and e.actor ->> 'id' = given.asked)
+					or exists (select from public.events e where e.actor -> 'act' ->> 'session' = given.asked))
+			) or exists (select from public.session_owners owned where owned.session_id = given.asked)
+			from (select (id collate "default")::text as asked) given)
 	), own as materialized (
 		select listed.id from listed cross join viewer
 		where viewer.check_projects and not viewer.open_viewer and (
@@ -517,7 +527,35 @@ func SessionContentClause(sessionExpr, viewerParam string) string {
 // passes no viewer that sees less than its person, since an answer can hold whatever the person may see. An open viewer is
 // passed nothing: SessionClause says all for it.
 func AddressedSessionClause(sessionExpr, viewerParam string) string {
-	return clause("AddressedSessionClause", `(not `+ViewerFlag(viewerParam, "open")+` and session_addressed_visible((`+sessionExpr+`), `+viewerParam+`::jsonb))`)
+	return clause("AddressedSessionClause", `(not `+ViewerFlag(viewerParam, "open")+` and (select coalesce((
+			public.session_clause_visible(reader.asked, reader.viewer, reader.filled)
+			or exists (select from public.agent_sessions used where used.id = reader.asked and used.target_project_keys && reader.sees offset 0)
+				and (not reader.private or reader.filled and not exists (
+					select from (
+						select placed.project_key from public.session_projects placed where placed.session_id = reader.asked
+						union all
+						select reached.project_key from public.session_reached_projects reached where reached.session_id = reader.asked
+						union all
+						select unnest(used.target_project_keys || used.project_key) from public.agent_sessions used where used.id = reader.asked
+					) held
+					join public.projects hidden on hidden.key = held.project_key and hidden.visibility = 'private'
+					where not (held.project_key = any(reader.sees))
+					offset 0))
+			) and not exists (
+				select 1 from public.projects seen
+				left join public.people viewer_person on viewer_person.email = reader.person
+				where not (seen.key = any(reader.sees)) and (seen.owner = reader.person
+					or exists (select 1 from public.project_access listed
+						where listed.project_key = seen.key and listed.principal_kind = 'person' and listed.principal = reader.person offset 0)
+					or exists (select 1 from public.project_access listed
+						join public.access_group_members member on member.group_name = listed.principal
+						where listed.project_key = seen.key and listed.principal_kind = 'group' and member.person = reader.person offset 0)
+					or (seen.visibility = 'public' and viewer_person.member_kind = 'full'))
+				offset 0
+			), false)
+			from (select given.asked, given.viewer, coalesce((given.viewer->>'private')::boolean, false) as private, given.viewer->>'person' as person,
+				array(select jsonb_array_elements_text(given.viewer->'sees')) as sees, exists (select from public.session_projects_filled offset 0) as filled
+				from (select (`+sessionExpr+`)::text as asked, `+viewerParam+`::jsonb as viewer) given offset 0) reader))`)
 }
 
 func roleProjectsSQL(roleExpr string) string {
@@ -572,7 +610,12 @@ func RoleClause(roleExpr, viewerParam string) string {
 			and ((%[2]s and (not %[3]s or not %[4]s)) or %[5]s or not %[2]s and exists (
 				select from unnest(%[7]s) named(key) where %[8]s offset 0))))`,
 		ViewerFlag(viewerParam, "all"), ViewerFlag(viewerParam, "open"), ViewerFlag(viewerParam, "private"),
-		`public.dispatch_role_held_hidden((`+roleExpr+`), `+viewerParam+`::jsonb)`, holder, `(`+EveryRowSeen(viewerParam)+` or not exists (
+		`(select coalesce(not bool_or(public.session_clause_visible(holder.to_id, given.reader, record.filled)), false)
+			from (select (`+roleExpr+`)::text as asked, `+viewerParam+`::jsonb as reader) given cross join (select exists (select from public.session_projects_filled) as filled) record
+			cross join public.graph_tuples holder
+			where holder.from_kind = 'role' and holder.from_id = given.asked and holder.kind = 'held_by' and holder.to_kind = 'session' and holder.asserted
+				and not exists (select from public.graph_tuples later where later.from_kind = holder.from_kind and later.from_id = holder.from_id
+					and later.kind = holder.kind and later.to_kind = holder.to_kind and later.to_id = holder.to_id and later.seq > holder.seq))`, holder, `(`+EveryRowSeen(viewerParam)+` or not exists (
 				select from unnest(`+roleProjectsSQL(roleExpr)+`) named(key)
 				where not `+RoleProjectClause("named.key", viewerParam)+` offset 0))`, roleProjectsSQL(roleExpr), ProjectClause("named.key", viewerParam)))
 }

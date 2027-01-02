@@ -600,7 +600,9 @@ func newestSessionOwners(session string) string {
 // the person is hidden there, and a statement that read the table itself would take the session for one
 // that is nobody's.
 func SessionOfAnotherPersonSQL(session, login string) string {
-	return `public.dispatch_session_of_another(` + session + `, ` + login + `)`
+	return `(select exists (select from (
+			select so_tied.login from public.session_owners so_tied where so_tied.session_id = so_given.asked order by so_tied.first_at desc fetch first row with ties
+		) so_newest where so_newest.login <> so_given.login) from (select (` + session + `)::text as asked, (` + login + `)::text as login) so_given)`
 }
 
 // SessionOfAnotherPerson reports whether any newest tie names a person other than login.

@@ -40,8 +40,8 @@ func MissesListedProjectClause(viewerParam string) string {
 // unseenProjectSQL asks the tables' owner, since a request under the row policies can't tell a hidden project from a key that
 // no project holds. A statement bound at a cut judges by the projects of the present.
 func unseenProjectSQL(keys, viewerParam string) string {
-	return `(not ` + ViewerFlag(viewerParam, "all") + ` and public.dispatch_projects_unseen(` + keys + `,
-		array(select jsonb_array_elements_text(` + viewerParam + `::jsonb->'sees'))))`
+	return `(not ` + ViewerFlag(viewerParam, "all") + ` and (select exists (select from public.projects hp where hp.key = any(given.asked) and hp.key <> all(given.seen))
+		from (select (` + keys + `)::text[] as asked, array(select jsonb_array_elements_text(` + viewerParam + `::jsonb->'sees')) as seen) given))`
 }
 
 func ItemOwnerClause(issueExpr, artifactExpr, viewerParam string) string {
@@ -90,7 +90,7 @@ func ConversationPartiesSQL(idExpr string) string {
 }
 
 func directPartiesSQL(idExpr, writer string) string {
-	return `(select case when not (select public.dispatch_privacy_active() or ` + store.MayHideSQL + `) then held.parties
+	return `(select case when not (select ` + privacyActiveSQL + ` or ` + store.MayHideSQL + `) then held.parties
 			else held.parties || array(
 				select distinct stands.party
 				from (values ` + writer + `

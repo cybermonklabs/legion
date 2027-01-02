@@ -49,7 +49,7 @@ func hiddenSessionSQL(sessionExpr, ownExpr, unseenExpr string, hidden func(keyEx
 // (store.SetViewer) and not from viewerParam, and passes every session where the transaction has no
 // viewer. In any other role it takes the viewer bound at viewerParam.
 func HiddenSessionOfRequestClause(sessionExpr, viewerParam string) string {
-	return clause("HiddenSessionOfRequestClause", `public.dispatch_session_hidden((`+sessionExpr+`), `+viewerParam+`::jsonb)`)
+	return HiddenSessionClause(sessionExpr, viewerParam)
 }
 
 // UnfoundSessionClause passes a session that HiddenSessionClause passes and each other one that

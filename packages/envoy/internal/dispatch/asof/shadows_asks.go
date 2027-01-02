@@ -178,7 +178,7 @@ func asksShadow(cut string) string {
 		null::text as node_kind,
 		null::text as node_address,
 		a.project_key,
-		a.turn as turn
+		null::text as turn
 	from public.asks a
 	cross join lateral (
 		select ev.payload from (` + askEvents("a.id") + `) ev

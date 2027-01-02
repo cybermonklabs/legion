@@ -10,7 +10,9 @@ import (
 )
 
 // privacyActiveSQL is whether a project is private or being prepared to be private, as Resolve reads it.
-const privacyActiveSQL = `public.dispatch_privacy_active()`
+const privacyActiveSQL = `(exists (select from public.projects hp where hp.visibility is distinct from 'public') or exists (select from (
+				select distinct on (hq.project_key) hq.state from public.project_privacy_preparations hq order by hq.project_key, hq.revision desc) newest
+				where newest.state is distinct from 'cancelled'))`
 
 // Restrictions is what can make Resolve hide a row from a caller that is not the server itself.
 type Restrictions struct {
