@@ -18,13 +18,13 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-verdict=UNKNOWN said='' judged='' model=''
+verdict=UNKNOWN said='' judged='' model='' progress=''
 fail() { said=$*; exit 2; }
 finish() {
   local status
   trap - EXIT
   set +e
-  [ -z "$model" ] || kill "$model" 2>/dev/null
+  for each in $model $progress; do kill "$each" 2>/dev/null; done
   if [ -s "$evidence/copy.log" ]; then
     copy=$(sed -n 1p "$evidence/copy.log")
     if [ -d "$copy" ]; then
@@ -88,6 +88,20 @@ ran() {
   return "$answered"
 }
 export -f ran
+
+# tell_progress prints one line each minute, since the evidence of a case leaves its machine only at the end.
+tell_progress() {
+  local copy logs
+  while sleep 60; do
+    copy=$(sed -n 1p "$evidence/copy.log" 2>/dev/null)
+    logs=$copy/node/logs
+    printf 'CASE-NOW %s model calls %s, pods %s; daemon: %s\n' "$(date -u +%H:%M:%S)" "$(wc -l <"$evidence/model.jsonl" 2>/dev/null)" \
+      "$(find "$copy/node/running" -name '*.json' -printf '%f ' 2>/dev/null)" \
+      "$(cat "$logs"/legion_legion-daemon-*/*.log 2>/dev/null | grep -E '"level":"(WARN|ERROR)"' | tail -n 1 | cut -c1-400)"
+  done
+}
+tell_progress &
+progress=$!
 export evidence
 # shellcheck disable=SC2016 # the inner shell reads its own arguments
 bun "$root/scripts/e2e/agent-system.ts" --binaries "$binaries" --program "$program" --settings "$settings" \
