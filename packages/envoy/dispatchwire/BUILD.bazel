@@ -6,6 +6,7 @@ go_library(
     srcs = [
         "live_error.go",
         "page.go",
+        "prefer.go",
         "problem.go",
     ],
     importpath = "github.com/sjawhar/envoy/dispatchwire",

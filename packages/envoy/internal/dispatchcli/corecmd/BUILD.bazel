@@ -74,6 +74,7 @@ go_test(
         "//packages/envoy/clikit",
         "//packages/envoy/clitest",
         "//packages/envoy/dispatchclient",
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/tools",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/dispatch/api",

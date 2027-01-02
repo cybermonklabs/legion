@@ -11,19 +11,23 @@ import (
 
 	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/dispatchclient"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatchcli/cmdtest"
 )
 
 func TestAPIRequest(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, method, path, key, body string
-		flags                         []string
+		name, method, path, key, body, prefer string
+		flags                                 []string
 	}{
 		{name: "default GET", method: "GET", path: "/api/v2/openapi?x=a%2Fb&x=c"},
 		{name: "explicit GET", method: "GET", path: "/api/v2/lenses?on=node-id", flags: []string{"--method", "GET"}},
-		{name: "caller key", method: "POST", path: "/api/v1/issues/EX-1/comments", key: "caller-key", body: "{ \"text\": \"example\" }\n", flags: []string{"--method", "POST", "--idempotency-key", "caller-key", "--body", "{ \"text\": \"example\" }\n"}},
-		{name: "no generated key", method: "PATCH", path: "/api/v2/issues/EX-1", body: "not JSON", flags: []string{"--method", "PATCH", "--body", "not JSON"}},
+		{name: "caller key", method: "POST", path: "/api/v1/issues/EX-1/comments", key: "caller-key", body: "{ \"text\": \"example\" }\n", prefer: dispatchwire.RecipientPreference, flags: []string{"--method", "POST", "--idempotency-key", "caller-key", "--body", "{ \"text\": \"example\" }\n"}},
+		{name: "no generated key", method: "PATCH", path: "/api/v2/issues/EX-1", body: "not JSON", prefer: dispatchwire.RecipientPreference, flags: []string{"--method", "PATCH", "--body", "not JSON"}},
+		{name: "delete", method: "DELETE", path: "/api/v2/asks/01942af2-2000-7000-8000-000000000043/followers/s-1", prefer: dispatchwire.RecipientPreference, flags: []string{"--method", "DELETE"}},
+		{name: "session move reservation", method: "POST", path: "/api/v2/session-moves", body: "{}", flags: []string{"--method", "POST", "--body", "{}"}},
+		{name: "internal session move", method: "PUT", path: "/api/internal/session-moves/move-1", body: "{}", flags: []string{"--method", "PUT", "--body", "{}"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := []byte("answer\x00\xff\n")
@@ -35,7 +39,7 @@ func TestAPIRequest(t *testing.T) {
 				t.Fatalf("wanted one identity read and one raw request, got %d identity reads, %d raw and %d declared requests", x.SessionReads, len(x.RawCalls), len(x.Calls))
 			}
 			call := x.RawCalls[0]
-			if call.Method != tc.method || call.Path != tc.path || string(call.Body) != tc.body || call.Header.Get("Idempotency-Key") != tc.key {
+			if call.Method != tc.method || call.Path != tc.path || string(call.Body) != tc.body || call.Header.Get("Idempotency-Key") != tc.key || call.Header.Get("Prefer") != tc.prefer || len(call.Header.Values("Prefer")) > 1 {
 				t.Errorf("request = %#v", call)
 			}
 			if call.Header.Get("Dispatch-Invocation-Id") != "" || call.Header.Get("Dispatch-Invocation-Digest") != "" {

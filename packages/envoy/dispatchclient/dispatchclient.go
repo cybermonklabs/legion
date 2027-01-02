@@ -52,6 +52,9 @@ type Invocation struct {
 // the route's {name} parameters and Query holds the query keys. Body takes Multipart, *Multipart,
 // a dispatchwire value encoded as JSON, or nil. Key is the Idempotency-Key of a write and
 // Invocation adds its invocation headers. Keyless writes send neither and get one attempt.
+// Recipients asks a write for its recipients with the Prefer value dispatchwire.RecipientPreference;
+// an answer that applies it holds the written value in its value member, which Send decodes into
+// answer, and Answer.Body keeps the whole answer with its write_recipients member.
 // RetryTokenNotChecked lets a keyed write repeat a token check refusal at the server's Retry-After
 // or after one second if it supplies no usable wait. RetryDeadlineMargin is the end of the call's
 // deadline in which no retry starts: a wait that would end inside it, or a timer that wakes inside
@@ -63,6 +66,7 @@ type Request struct {
 	Body                 any
 	Key                  string
 	Keyless              bool
+	Recipients           bool
 	Invocation           *Invocation
 	RetryTokenNotChecked bool
 	RetryDeadlineMargin  time.Duration

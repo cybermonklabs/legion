@@ -52,19 +52,23 @@ const (
 // when Route is already final. The client sends them only after a change moves the step to them.
 // Writes is true for a step whose method is not GET or HEAD, and only for such a step: the write
 // mode and the guards apply to it. Keyless marks a write step whose route takes no key (no
-// Idempotency-Key header), and the client sends none on it.
+// Idempotency-Key header), and the client sends none on it. Recipients marks a write step on
+// which the client asks for the write's recipients with the Prefer value RecipientPreference of
+// package dispatchwire, as TypeScript asks on the same write; the server then names them in an
+// answer that is no JSON object too.
 // Condition says in words when the step runs, and is empty for a step that always runs. BuiltFrom
 // names the earlier read step whose answer builds this step's request; when that answer changed
 // since the first run, the step does not run and the command stops with conflict.
 type Step struct {
-	Name      string  `json:"name"`
-	Role      Role    `json:"role"`
-	Route     Route   `json:"route"`
-	Final     []Route `json:"final,omitempty"`
-	Writes    bool    `json:"writes"`
-	Keyless   bool    `json:"keyless,omitempty"`
-	Condition string  `json:"condition,omitempty"`
-	BuiltFrom string  `json:"built_from,omitempty"`
+	Name       string  `json:"name"`
+	Role       Role    `json:"role"`
+	Route      Route   `json:"route"`
+	Final      []Route `json:"final,omitempty"`
+	Writes     bool    `json:"writes"`
+	Keyless    bool    `json:"keyless,omitempty"`
+	Recipients bool    `json:"recipients,omitempty"`
+	Condition  string  `json:"condition,omitempty"`
+	BuiltFrom  string  `json:"built_from,omitempty"`
 }
 
 // Guard is a client check that runs before the step named Step, only when the command made that

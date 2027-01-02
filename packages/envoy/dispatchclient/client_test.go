@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/dispatchwire/tools"
 )
 
@@ -72,6 +73,37 @@ func TestSendDeclaredRequest(t *testing.T) {
 	}
 	if reads.Load() != 1 || writes.Load() != 1 {
 		t.Errorf("document reads %d, writes %d, want one of each", reads.Load(), writes.Load())
+	}
+}
+
+func TestSendAsksForRecipientsOnlyWhenTheStepDoes(t *testing.T) {
+	t.Parallel()
+	const recipients = `{"known":true,"items":[{"kind":"session","id":"s-1","state":"delivered"}],"event_ids":[7]}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v2/openapi" {
+			fmt.Fprint(w, issueDocument(false))
+			return
+		}
+		if r.Header.Get("Prefer") != dispatchwire.RecipientPreference {
+			fmt.Fprint(w, "[{\"key\":\"OPS-1\"}]\n")
+			return
+		}
+		w.Header().Set("Preference-Applied", dispatchwire.RecipientPreference)
+		fmt.Fprintf(w, "{\"value\":[{\"key\":\"OPS-1\"}],\"write_recipients\":%s}\n", recipients)
+	}))
+	defer server.Close()
+	client := New(Options{BaseURL: server.URL, Doer: server.Client()})
+	for _, asks := range []bool{true, false} {
+		request := issueRequest()
+		request.Recipients = asks
+		var decoded []struct{ Key string }
+		answer, err := client.Send(t.Context(), request, &decoded)
+		if err != nil || len(decoded) != 1 || decoded[0].Key != "OPS-1" {
+			t.Fatalf("recipients asked %t: decoded %+v, error %v, body %q", asks, decoded, err, answer.Body)
+		}
+		if named := strings.Contains(string(answer.Body), `"write_recipients":`+recipients); named != asks {
+			t.Errorf("recipients asked %t: answer body %q names the recipients: %t", asks, answer.Body, named)
+		}
 	}
 }
 

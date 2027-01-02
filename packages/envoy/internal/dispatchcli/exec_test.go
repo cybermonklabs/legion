@@ -113,6 +113,29 @@ func TestExecutorStepOrder(t *testing.T) {
 	}
 }
 
+func TestExecutorAsksForRecipientsOnTheStepsThatDeclareIt(t *testing.T) {
+	backend := &executorClient{}
+	x := &commandExec{cmd: &cobra.Command{Use: "sample"}, client: backend, index: backend, declaration: tools.Declaration{Steps: []tools.Step{
+		{Name: "read", Route: tools.Route{Method: http.MethodGet, Path: "/read"}},
+		{Name: "plain", Writes: true, Route: tools.Route{Method: http.MethodPost, Path: "/plain"}},
+		{Name: "asks", Writes: true, Recipients: true, Route: tools.Route{Method: http.MethodDelete, Path: "/asks"}},
+	}}}
+	for _, name := range []string{"read", "plain", "asks"} {
+		if _, err := x.Step(t.Context(), name, StepInput{}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var asked []string
+	for _, request := range backend.requests {
+		if request.Recipients {
+			asked = append(asked, request.Route.Path)
+		}
+	}
+	if len(backend.requests) != 3 || !reflect.DeepEqual(asked, []string{"/asks"}) {
+		t.Fatalf("%d requests, recipients asked on %v, want three requests and only /asks asking", len(backend.requests), asked)
+	}
+}
+
 func TestExecutorRefusesBeforeModeOrSend(t *testing.T) {
 	backend := &executorClient{checkErr: errors.New("the schema misses this operation")}
 	x := &commandExec{cmd: &cobra.Command{Use: "sample"}, client: backend, index: backend, declaration: tools.Declaration{

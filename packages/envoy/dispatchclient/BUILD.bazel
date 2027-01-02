@@ -34,5 +34,8 @@ go_test(
         "send_policy_test.go",
     ],
     embed = [":dispatchclient"],
-    deps = ["//packages/envoy/dispatchwire/tools"],
+    deps = [
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/tools",
+    ],
 )
