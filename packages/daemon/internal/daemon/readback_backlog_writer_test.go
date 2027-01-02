@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/hosttool"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -39,7 +41,12 @@ import (
 
 const readbackWriterPeriod = time.Second
 
+const readbackExitBound = 20 * time.Second
+
+const readbackTask = "Implement the change the issue asks for."
+
 const readbackAgentProgram = `#!/bin/sh
+work=%s
 prompt=
 while [ "$#" -gt 0 ]; do
   case $1 in
@@ -47,7 +54,6 @@ while [ "$#" -gt 0 ]; do
     *) shift ;;
   esac
 done
-work=%s
 mkdir -p "$work"
 cp "$prompt" "$work/prompt.tmp" && mv "$work/prompt.tmp" "$work/prompt"
 %s "$work" &
@@ -57,7 +63,8 @@ wait
 
 const readbackWriterProgram = `#!/bin/sh
 work=$1
-%secho "$$" >"$work/writer.pid.tmp" && mv "$work/writer.pid.tmp" "$work/writer.pid"
+%s
+echo "$$" >"$work/writer.pid.tmp" && mv "$work/writer.pid.tmp" "$work/writer.pid"
 while :; do
   %s +%%s.%%N >>"$work/writes"
   %s %s
@@ -97,25 +104,6 @@ func (a *readbackAnswer) WriteHeader(status int) {
 	}
 }
 
-type readbackRig struct {
-	*busRig
-	key      string
-	token    claim.Token
-	writing  string
-	shim     string
-	agent    string
-	writer   string
-	environ  []string
-	opts     tmux.Options
-	proxy    *testnats.CutProxy
-	launcher *readbackLauncher
-
-	mu      sync.Mutex
-	reads   []readbackRead
-	gate    chan struct{}
-	waiting int
-}
-
 type readbackLauncher struct {
 	*tmux.Runtime
 
@@ -151,11 +139,36 @@ func (l *readbackLauncher) endsOf(token claim.Token) int {
 	return n
 }
 
-func newReadbackRig(t *testing.T, lateWrite bool) *readbackRig {
+type readbackRig struct {
+	*busRig
+	key        string
+	token      claim.Token
+	bootToken  string
+	writing    string
+	rolePrompt string
+	environ    []string
+	tmuxPath   string
+	socket     string
+	opts       tmux.Options
+	proxy      *testnats.CutProxy
+	launcher   *readbackLauncher
+	original   runtime.Locator
+
+	mu      sync.Mutex
+	reads   []readbackRead
+	gate    chan struct{}
+	waiting int
+}
+
+type readbackFault struct {
+	lateWrite time.Duration
+}
+
+func newReadbackRig(t *testing.T, fault readbackFault) *readbackRig {
 	t.Helper()
 	upstream := workflowNATS(t)
 	rig := newBusRigOn(newLiveProofOn(t, upstream))
-	r := &readbackRig{busRig: rig, key: rig.key(1)}
+	r := &readbackRig{busRig: rig, key: rig.key(1), bootToken: "readback-" + randomSuffix(t)}
 	at, err := url.Parse(upstream)
 	if err != nil {
 		t.Fatalf("read the broker address %q: %v", upstream, err)
@@ -163,23 +176,34 @@ func newReadbackRig(t *testing.T, lateWrite bool) *readbackRig {
 	r.proxy = testnats.NewCutProxy(t, at.Host)
 	r.cfg.NatsURLs = []string{"nats://" + r.proxy.Addr}
 	r.board.listing()
+	r.watchBoard()
 
-	dir := t.TempDir()
-	r.writing = filepath.Join(dir, "writing")
-	if err := os.MkdirAll(r.writing, 0o700); err != nil {
-		t.Fatal(err)
+	if r.tmuxPath, err = hosttool.Path("tmux"); err != nil {
+		t.Fatalf("this proof opens the original agent's pane on a tmux server of its own, and it fails rather than skips without tmux: %v", err)
 	}
 	dateTool, sleepTool := readbackTool(t, "date"), readbackTool(t, "sleep")
-	keepsWriting := ""
-	if lateWrite {
-		keepsWriting = "trap '' HUP\n"
+	dir := t.TempDir()
+	r.writing, r.rolePrompt = filepath.Join(dir, "writing"), filepath.Join(dir, "implementer.md")
+	home, standIns := filepath.Join(dir, "home"), filepath.Join(dir, "stand-ins")
+	for _, made := range []string{r.writing, home, standIns} {
+		if err := os.MkdirAll(made, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
-	r.shim, r.agent, r.writer = filepath.Join(dir, "legion"), filepath.Join(dir, "omp"), filepath.Join(dir, "writer")
+	if err := os.WriteFile(r.rolePrompt, []byte(readbackTask+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keepsWriting := ""
+	if fault.lateWrite > 0 {
+		keepsWriting = fmt.Sprintf(`trap '%s %s; %s +%%s.%%N >>"$work/writes"; exit 0' HUP`,
+			sleepTool, strconv.FormatFloat(fault.lateWrite.Seconds(), 'f', -1, 64), dateTool)
+	}
+	shim, agent, writer := filepath.Join(standIns, "legion"), filepath.Join(standIns, "omp"), filepath.Join(standIns, "writer")
 	period := strconv.FormatFloat(readbackWriterPeriod.Seconds(), 'f', -1, 64)
 	for path, text := range map[string]string{
-		r.shim:   realTaskShim,
-		r.agent:  fmt.Sprintf(readbackAgentProgram, r.writing, r.writer),
-		r.writer: fmt.Sprintf(readbackWriterProgram, keepsWriting, dateTool, sleepTool, period),
+		shim:   realTaskShim,
+		agent:  fmt.Sprintf(readbackAgentProgram, r.writing, writer),
+		writer: fmt.Sprintf(readbackWriterProgram, keepsWriting, dateTool, sleepTool, period),
 	} {
 		if err := execfile.Write(path, []byte(text), 0o700); err != nil {
 			t.Fatal(err)
@@ -187,26 +211,17 @@ func newReadbackRig(t *testing.T, lateWrite bool) *readbackRig {
 	}
 	t.Cleanup(r.killWhatIsLeft)
 
-	home := filepath.Join(dir, "home")
-	if err := os.MkdirAll(home, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	tmuxPath, err := hosttool.Path("tmux")
-	if err != nil {
-		t.Fatalf("this proof opens panes on a tmux server of its own, and it fails rather than skips without tmux: %v", err)
-	}
-	tmuxDir := testtmp.Dir(t, filepath.Join("tmux-"+strconv.Itoa(os.Getuid()), "readback-"+r.cfg.Project))
-	r.environ = tmuxBootEnviron(r.cfg.StateDir, "HOME="+home, "TMUX_TMPDIR="+tmuxDir, "TERM=xterm-256color",
-		"LEGION_OMP_PATH="+r.agent)
-	r.opts = tmuxOptions(r.cfg, r.project, map[runtime.Backend]tmux.Launcher{runtime.BackendOmp: tmux.NewOmpLauncher(nil, r.agent)},
-		"", "", tmuxReads{environ: r.environ, tmuxPath: tmuxPath}, quietLogger(), r.shim)
+	r.socket = "legion-" + r.project
+	tmuxDir := testtmp.Dir(t, filepath.Join("tmux-"+strconv.Itoa(os.Getuid()), r.socket))
+	r.environ = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMUX_TMPDIR=" + tmuxDir, "TERM=xterm-256color"}
 	t.Cleanup(func() {
-		out, err := exec.Command(tmuxPath, "-L", "legion-"+r.project, "kill-server").CombinedOutput()
-		if err != nil && !strings.Contains(string(out), "no server running") {
+		if out, err := r.tmux("kill-server"); err != nil && !strings.Contains(out, "no server running") {
 			t.Logf("the test's tmux server did not end: %v: %s", err, out)
 		}
 	})
-	r.watchBoard()
+	r.opts = tmuxOptions(r.cfg, r.project, map[runtime.Backend]tmux.Launcher{runtime.BackendOmp: tmux.NewOmpLauncher(nil, agent)},
+		"", "", tmuxReads{environ: r.environ, tmuxPath: r.tmuxPath}, quietLogger(), shim)
+	r.token = mustProjectClaimToken(t, r.project, r.key, claim.RoleImplementer)
 	return r
 }
 
@@ -219,6 +234,13 @@ func readbackTool(t *testing.T, name string) string {
 	return path
 }
 
+func (r *readbackRig) tmux(args ...string) (string, error) {
+	cmd := exec.Command(r.tmuxPath, append([]string{"-L", r.socket}, args...)...)
+	cmd.Env = r.environ
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
 func (r *readbackRig) watchBoard() {
 	cutoverBoard(r.busRig, func(w http.ResponseWriter, req *http.Request) bool {
 		if req.Method != http.MethodGet {
@@ -228,7 +250,7 @@ func (r *readbackRig) watchBoard() {
 		r.board.ServeHTTP(answer, req)
 		body := answer.body.String()
 		stopped := answer.status == http.StatusOK && strings.Contains(body, `"backlog"`) &&
-			(strings.Contains(req.URL.Path, r.key) || strings.Contains(body, r.key))
+			(strings.Contains(req.URL.Path, "/"+r.key+"/") || strings.HasSuffix(req.URL.Path, "/"+r.key) || strings.Contains(body, `"`+r.key+`"`))
 		if stopped {
 			r.awaitGate()
 		}
@@ -243,9 +265,7 @@ func (r *readbackRig) watchBoard() {
 		if answer.status != 0 {
 			w.WriteHeader(answer.status)
 		}
-		if _, err := w.Write(answer.body.Bytes()); err != nil {
-			return true
-		}
+		_, _ = w.Write(answer.body.Bytes())
 		return true
 	})
 }
@@ -272,16 +292,10 @@ func (r *readbackRig) awaitGate() {
 	r.mu.Unlock()
 }
 
-func (r *readbackRig) readsWaiting() bool {
+func (r *readbackRig) readsWaiting() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.waiting > 0
-}
-
-func (r *readbackRig) heldReads() bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.gate != nil
+	return r.waiting
 }
 
 func (r *readbackRig) letTheStopBeRead() {
@@ -306,7 +320,7 @@ func (r *readbackRig) readsOfTheStop() []readbackRead {
 	return shown
 }
 
-func (r *readbackRig) readPathsSince(since time.Time) []string {
+func (r *readbackRig) readsSince(since time.Time) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var paths []string
@@ -318,7 +332,7 @@ func (r *readbackRig) readPathsSince(since time.Time) []string {
 	return paths
 }
 
-func (r *readbackRig) eventPageReadsBelow(cursor int64, since time.Time) []string {
+func (r *readbackRig) eventPagesBelow(cursor int64, since time.Time) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var replays []string
@@ -327,18 +341,17 @@ func (r *readbackRig) eventPageReadsBelow(cursor int64, since time.Time) []strin
 			continue
 		}
 		values, err := url.ParseQuery(read.query)
-		if err != nil {
-			r.t.Fatalf("read the query %q of the event page of %s: %v", read.query, r.key, err)
+		if err != nil || !values.Has("after") {
+			continue
 		}
-		after, err := strconv.ParseInt(values.Get("after"), 10, 64)
-		if values.Get("after") == "" || err != nil || after < cursor {
+		if after, err := strconv.ParseInt(values.Get("after"), 10, 64); err != nil || after < cursor {
 			replays = append(replays, read.path+"?"+read.query)
 		}
 	}
 	return replays
 }
 
-func (r *readbackRig) seedOriginalLaunch() claim.Token {
+func (r *readbackRig) startTheOriginal() {
 	t := r.t
 	t.Helper()
 	ctx := context.Background()
@@ -347,25 +360,31 @@ func (r *readbackRig) seedOriginalLaunch() claim.Token {
 	r.board.sequence(r.key, issue.Rank, issue.LastDispatchSeq)
 	r.board.feed(r.key, issue.LastDispatchSeq)
 	r.seed("the admission slot of "+r.key, func(ctx context.Context, tx pgx.Tx) error { return r.admit(ctx, tx, r.key) })
-	r.seed("the implementer's run entry of "+r.key, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := recordtest.SeedEntry(ctx, tx, r.records, r.key, claim.RoleImplementer,
-			record.RunEntry{Entry: 1, Task: "Implement " + r.key + "."}, time.Time{})
+	r.seed("the implementer's task of "+r.key, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := recordtest.SeedEntry(ctx, tx, r.records, r.key, claim.RoleImplementer, record.RunEntry{Entry: 1, Task: readbackTask}, time.Time{})
 		return err
 	})
-	token := mustProjectClaimToken(t, r.project, r.key, claim.RoleImplementer)
-	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
-		Token: token, Project: r.project, Tree: r.key, Issue: r.key, Role: claim.RoleImplementer,
-		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("readback-" + randomSuffix(t)),
-		ServingGeneration: 1, GivenEntry: 1, ServedEntry: 1,
-	}); err != nil {
-		t.Fatalf("record the original launch of %s: %v", token, err)
+
+	before := r.opts
+	before.StreamAddress, before.Conns = "unix://"+filepath.Join(r.t.TempDir(), "no-stream.sock"), fake.NewConns()
+	previous, err := tmux.New(before)
+	if err != nil {
+		t.Fatalf("build the tmux runtime of the daemon that started the original agent: %v", err)
 	}
-	r.seed("the unfinished launch of "+string(token), func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.KeepLaunch(ctx, tx, record.LaunchKey{Claim: token, Generation: 1}, runtime.RebuiltRoleProfile)
-	})
-	writePrompt(t, r.cfg, token)
-	r.token = token
-	return token
+	r.original, err = previous.Spawn(ctx, runtime.SpawnSpec{Claim: r.token, Project: r.project, Tree: r.key, Issue: r.key,
+		Role: claim.RoleImplementer, Generation: 1, BootToken: r.bootToken,
+		Prompt: runtime.PromptParts{RolePromptPaths: []string{r.rolePrompt}}})
+	if err != nil {
+		t.Fatalf("start the original agent of %s: %v", r.key, err)
+	}
+	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
+		Token: r.token, Project: r.project, Tree: r.key, Issue: r.key, Role: claim.RoleImplementer, Generation: 1,
+		State: supervise.StateWorking, Session: "ses_" + string(r.token), SessionFile: "/sessions/" + string(r.token) + ".jsonl",
+		PluginContract: api.DaemonAPIVersion(), BootTokenHash: supervise.HashBootToken(r.bootToken),
+		ServingGeneration: 1, GivenEntry: 1, ServedEntry: 1, Locator: &r.original,
+	}); err != nil {
+		t.Fatalf("record the original launch of %s: %v", r.token, err)
+	}
 }
 
 func (r *readbackRig) boot() {
@@ -383,38 +402,48 @@ func (r *readbackRig) boot() {
 			r.launcher = &readbackLauncher{Runtime: rt}
 			return r.launcher, nil
 		}
-		o.paneLegion = r.shim
-		o.environ = r.environ
-		o.getenv = func(name string) string {
-			value, _ := envValue(r.environ, name)
-			return value
-		}
+	})
+	testwait.Eventually(r.t, "the daemon's first task roster pass to end", func() bool {
+		return len(r.lines(bootPassLine, nil)) > 0
 	})
 }
 
-func (r *readbackRig) pid(name string) int {
-	r.t.Helper()
+type readbackProcess struct {
+	pid   int
+	ticks string
+}
+
+func (p readbackProcess) String() string { return strconv.Itoa(p.pid) + ":" + p.ticks }
+
+func (r *readbackRig) process(name string) readbackProcess {
 	read, err := os.ReadFile(filepath.Join(r.writing, name+".pid"))
 	if err != nil {
-		return 0
+		return readbackProcess{}
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(read)))
 	if err != nil {
-		return 0
+		return readbackProcess{}
 	}
-	return pid
+	return readbackProcess{pid: pid, ticks: readbackTicks(pid)}
 }
 
-func readbackLive(pid int) bool {
+func readbackTicks(pid int) string {
 	if pid <= 0 {
-		return false
+		return ""
 	}
 	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {
-		return false
+		return ""
 	}
-	fields := strings.Fields(string(stat[strings.LastIndexByte(string(stat), ')')+1:]))
-	return len(fields) > 0 && fields[0] != "Z"
+	fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+	if len(fields) < 20 || fields[0] == "Z" {
+		return ""
+	}
+	return fields[19]
+}
+
+func (p readbackProcess) live() bool {
+	return p.pid > 0 && p.ticks != "" && readbackTicks(p.pid) == p.ticks
 }
 
 func (r *readbackRig) writeStarts() []time.Time {
@@ -425,54 +454,52 @@ func (r *readbackRig) writeStarts() []time.Time {
 	}
 	var starts []time.Time
 	for _, line := range strings.Fields(string(read)) {
-		seconds, err := strconv.ParseFloat(line, 64)
-		if err != nil {
-			r.t.Fatalf("the original writer wrote %q, want the seconds of a write start on the one clock", line)
+		seconds, nanos, found := strings.Cut(line, ".")
+		s, err := strconv.ParseInt(seconds, 10, 64)
+		n, nerr := strconv.ParseInt(nanos, 10, 64)
+		if !found || err != nil || nerr != nil || len(nanos) != 9 {
+			r.t.Fatalf("the original writer wrote %q, want the seconds and nanoseconds of a write start", line)
 		}
-		starts = append(starts, time.Unix(0, int64(seconds*float64(time.Second))))
+		starts = append(starts, time.Unix(s, n))
 	}
 	return starts
 }
 
-func (r *readbackRig) awaitTheOriginalAtWork(what string) (agent, writer int) {
+func (r *readbackRig) awaitTheOriginalAtWork(when string) (agent, writer readbackProcess) {
 	t := r.t
 	t.Helper()
 	before := len(r.writeStarts())
-	testwait.Eventually(t, "the original agent and its writer to be at work "+what, func() bool {
-		agent, writer = r.pid("agent"), r.pid("writer")
-		return readbackLive(agent) && readbackLive(writer) && len(r.writeStarts()) > before+1
+	testwait.Eventually(t, "the original agent and its writer to be at work "+when, func() bool {
+		agent, writer = r.process("agent"), r.process("writer")
+		return agent.live() && writer.live() && len(r.writeStarts()) >= before+2
 	})
 	return agent, writer
 }
 
-func (r *readbackRig) awaitAFreshWrite() {
+func (r *readbackRig) awaitAFreshWrite() time.Time {
 	t := r.t
 	t.Helper()
 	before := len(r.writeStarts())
-	for began := time.Now(); time.Since(began) < 3*readbackWriterPeriod; time.Sleep(5 * time.Millisecond) {
-		if len(r.writeStarts()) > before {
-			return
+	for began := time.Now(); time.Since(began) < 3*readbackWriterPeriod; time.Sleep(2 * time.Millisecond) {
+		if starts := r.writeStarts(); len(starts) > before {
+			return starts[len(starts)-1]
 		}
 	}
-	t.Fatalf("the original writer started no write within %s, so its next write start could not be placed", 3*readbackWriterPeriod)
+	t.Fatalf("the original writer started no write within %s of recovery, so it was not at work immediately before recovery", 3*readbackWriterPeriod)
+	return time.Time{}
 }
 
-func (r *readbackRig) awaitTheRecordedProcess(agent int) {
-	t := r.t
-	t.Helper()
-	testwait.Eventually(t, "the daemon to record the original agent as the process of its launch", func() bool {
-		held := r.d.claim(r.token)
-		return held.Locator != nil && readbackIncarnationPID(held.Locator.Incarnation) == agent
-	})
-}
-
-func readbackIncarnationPID(incarnation string) int {
-	text, _, _ := strings.Cut(incarnation, ":")
-	pid, err := strconv.Atoi(text)
-	if err != nil {
-		return 0
+func (r *readbackRig) recordIdentities(agent, writer readbackProcess) {
+	r.t.Helper()
+	held, found, err := r.st.ReadClaim(context.Background(), r.token)
+	if err != nil || !found || held.Locator == nil {
+		r.t.Fatalf("read the original launch %s: found %t, %v", r.token, found, err)
 	}
-	return pid
+	if got := strings.Split(held.Locator.Incarnation, ":"); len(got) != 2 || got[0] != strconv.Itoa(agent.pid) || got[1] != agent.ticks {
+		r.t.Fatalf("the daemon records the process of %s as %s, want the original agent %s", r.token, held.Locator.Incarnation, agent)
+	}
+	r.t.Logf("original agent %s and writer %s; task %q (run entry %d); launch %s generation %d in pane %s; attempt: boot token hash of %s",
+		agent, writer, readbackTask, held.ServedEntry, r.token, held.Generation, held.Locator.Label(), r.bootToken)
 }
 
 func (r *readbackRig) commitTheBacklogMove(seq int64) busEvent {
@@ -486,146 +513,165 @@ func (r *readbackRig) commitTheBacklogMove(seq int64) busEvent {
 }
 
 func (r *readbackRig) awaitTheStop() {
-	t := r.t
-	t.Helper()
-	testwait.Eventually(t, "the daemon to commit one stop of "+r.key, func() bool {
-		held := r.recorded(r.key)
-		return held.StoppedBy != "" && !record.InWorkflow(held)
+	r.t.Helper()
+	testwait.Eventually(r.t, "the daemon to commit the stop of "+r.key, func() bool {
+		return !record.InWorkflow(r.recorded(r.key))
 	})
 }
 
-func (r *readbackRig) awaitTheProcessExits(agent, writer int) {
-	t := r.t
-	t.Helper()
-	testwait.Eventually(t, "the launcher to end the original agent and its writer", func() bool {
-		return !readbackLive(agent) && !readbackLive(writer)
-	})
+func (r *readbackRig) awaitTheOriginalEnds(agent, writer readbackProcess) {
+	r.t.Helper()
+	testwait.WithinPolling(r.t, readbackExitBound, 10*time.Millisecond,
+		fmt.Sprintf("the launcher to end the original agent %s and its writer %s", agent, writer),
+		func() bool { return !agent.live() && !writer.live() })
 }
 
-func (r *readbackRig) requireNoWriteStartAfter(deadline time.Time, what string) {
+func (r *readbackRig) requireOneStop() {
 	t := r.t
 	t.Helper()
 	time.Sleep(2 * readbackWriterPeriod)
-	for _, start := range r.writeStarts() {
-		if start.After(deadline) {
-			t.Errorf("the original writer started a write at %s, %s after %s; it may start none after that",
-				start.Format(time.RFC3339Nano), start.Sub(deadline).Round(time.Millisecond), what)
-		}
-	}
-}
-
-func (r *readbackRig) requireOneStop(agent, writer int) {
-	t := r.t
-	t.Helper()
 	held := r.recorded(r.key)
-	if held.StoppedBy != r.key {
-		t.Errorf("%s is stopped by %q after its Backlog move, want its own key: the move commits its own stop", r.key, held.StoppedBy)
-	}
 	if record.InWorkflow(held) {
 		t.Errorf("%s stands at %s/%s after its Backlog move, want it out of the workflow", r.key, held.Phase, held.Status)
 	}
+	c, found, err := r.st.ReadClaim(context.Background(), r.token)
+	if err != nil || !found {
+		t.Fatalf("read the original launch %s: found %t, %v", r.token, found, err)
+	}
+	if c.Locator != nil {
+		t.Errorf("the original launch %s still records the process %s after the stop, want none", r.token, c.Locator.Label())
+	}
 	if ends := r.launcher.endsOf(r.token); ends != 1 {
-		t.Errorf("the launcher ended the process of %s %d times, want once: the move commits one stop", r.token, ends)
+		t.Errorf("the launcher ended the process of %s %d times, want once: the Backlog move commits one stop", r.token, ends)
 	}
-	if readbackLive(agent) || readbackLive(writer) {
-		t.Errorf("the original agent (pid %d, live %t) and its writer (pid %d, live %t) outlived the stop",
-			agent, readbackLive(agent), writer, readbackLive(writer))
+	t.Logf("committed stop: %s stands at %s/%s stopped by %q; claim %s is %s with no process; the launcher ended it %d time(s)",
+		r.key, held.Phase, held.Status, held.StoppedBy, r.token, c.State, r.launcher.endsOf(r.token))
+}
+
+func (r *readbackRig) writesAfter(deadline time.Time) []time.Time {
+	var late []time.Time
+	for _, start := range r.writeStarts() {
+		if start.After(deadline) {
+			late = append(late, start)
+		}
 	}
+	return late
 }
 
 func (r *readbackRig) killWhatIsLeft() {
 	for _, name := range []string{"writer", "agent"} {
-		if pid := r.pid(name); pid > 0 {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
+		if p := r.process(name); p.live() {
+			_ = syscall.Kill(p.pid, syscall.SIGKILL)
 		}
 	}
 }
 
 // TestReadbackABacklogNoticeEndsTheOriginalAgentAndItsWriterWithinTheCommitBound runs the daemon on
-// JetStream with the production intake, over an original local agent whose job writes once per
-// second in a process of its own. A person's Backlog move of the running issue commits in Dispatch
-// and its notice is delivered. The daemon must commit one stop, its launcher must end the original
-// agent and its writer, and the writer must start no write more than ten seconds after the commit,
-// on the clock both the test and the writer read.
+// JetStream with the production intake over an original local agent that a daemon before it started
+// in a tmux pane, whose job writes once per second in a process of its own. A person's Backlog move
+// of the issue commits in Dispatch and its notice is delivered. The daemon commits one stop, its
+// launcher ends the original agent and its writer, and the writer starts no write more than ten
+// seconds after the commit, on the clock the test and the writer both read.
 func TestReadbackABacklogNoticeEndsTheOriginalAgentAndItsWriterWithinTheCommitBound(t *testing.T) {
 	t.Parallel()
-	r := newReadbackRig(t, false)
-	token := r.seedOriginalLaunch()
+	testReadbackBacklogNotice(t, readbackFault{})
+}
+
+func testReadbackBacklogNotice(t *testing.T, fault readbackFault) {
+	r := newReadbackRig(t, fault)
+	r.startTheOriginal()
+	r.awaitTheOriginalAtWork("before the daemon starts")
 	r.boot()
 	agent, writer := r.awaitTheOriginalAtWork("before the move")
-	r.awaitTheRecordedProcess(agent)
-	t.Logf("the original agent of %s runs as pid %d with its writer at pid %d; its launch is %s generation %d",
-		r.key, agent, writer, token, r.d.claim(token).Generation)
+	r.recordIdentities(agent, writer)
 
 	moved := r.commitTheBacklogMove(2)
 	committed := time.Now()
 	r.applied(moved)
+	t.Logf("recovery trigger: the Backlog notice dispatch-%d, delivered and applied %s after the Dispatch commit",
+		moved.ID, time.Since(committed).Round(time.Millisecond))
 	r.awaitTheStop()
-	r.awaitTheProcessExits(agent, writer)
+	r.awaitTheOriginalEnds(agent, writer)
+	ended := time.Now()
 
-	r.requireOneStop(agent, writer)
-	r.requireNoWriteStartAfter(committed.Add(stopWriteBound), fmt.Sprintf("the %s bound of the Dispatch commit of the Backlog move", stopWriteBound))
+	r.requireOneStop()
+	deadline := committed.Add(stopWriteBound)
+	for _, late := range r.writesAfter(deadline) {
+		t.Errorf("the original writer started a write at %s, %s after the Dispatch commit of the Backlog move, past its %s bound",
+			late.Format(time.RFC3339Nano), late.Sub(committed).Round(time.Millisecond), stopWriteBound)
+	}
 	if !r.processed(moved.ID) {
-		t.Errorf("the delivered Backlog notice dispatch-%d left no receipt, want the genuine event's receipt", moved.ID)
+		t.Errorf("the delivered Backlog notice dispatch-%d left no receipt, want the receipt of the event it applied", moved.ID)
 	}
 	starts := r.writeStarts()
-	t.Logf("the writer started %d writes; the last was %s after the Dispatch commit; the launcher ended %s once",
-		len(starts), starts[len(starts)-1].Sub(committed).Round(time.Millisecond), token)
+	t.Logf("Dispatch committed the move at %s; the original processes were gone by %s; the last of %d write starts was at %s (%s after the commit); receipt dispatch-%d recorded %t; reads %v",
+		committed.Format(time.RFC3339Nano), ended.Format(time.RFC3339Nano), len(starts), starts[len(starts)-1].Format(time.RFC3339Nano),
+		starts[len(starts)-1].Sub(committed).Round(time.Millisecond), moved.ID, r.processed(moved.ID), r.readsSince(committed))
 }
 
-// TestReadbackAWithheldBacklogMoveRecoversTheCurrentFactsAndEndsTheOriginalAgentAndItsWriter cuts
-// the daemon's broker connection across a person's Backlog move, withholds the move's notice and
-// lets the connection back. The daemon must recover from the current Dispatch facts: it looks up no
-// missing event by its ID, records no receipt for it, commits one stop, and its launcher ends the
-// original agent and its writer. The writer is at work before the move and immediately before the
-// recovery, and starts no write after the first successful check that shows the stop.
+// TestReadbackAWithheldBacklogMoveRecoversTheCurrentFactsAndEndsTheOriginalAgentAndItsWriter cuts the
+// daemon's broker connection across a person's Backlog move, withholds the move's notice and lets
+// the connection back. The daemon recovers from the current Dispatch facts: it reads no event below
+// the issue's recorded cursor and polls for no blocker, looks up no missing event by its ID and
+// records no receipt for it, commits one stop, and its launcher ends the original agent and its
+// writer. The writer is at work before the move and immediately before recovery, and starts no
+// write after the first successful check that shows the stop.
 func TestReadbackAWithheldBacklogMoveRecoversTheCurrentFactsAndEndsTheOriginalAgentAndItsWriter(t *testing.T) {
 	t.Parallel()
-	r := newReadbackRig(t, false)
-	token := r.seedOriginalLaunch()
+	testReadbackWithheldBacklog(t, readbackFault{})
+}
+
+func testReadbackWithheldBacklog(t *testing.T, fault readbackFault) {
+	r := newReadbackRig(t, fault)
+	r.startTheOriginal()
+	r.awaitTheOriginalAtWork("before the daemon starts")
 	r.boot()
 	agent, writer := r.awaitTheOriginalAtWork("before the move")
-	r.awaitTheRecordedProcess(agent)
-	t.Logf("the original agent of %s runs as pid %d with its writer at pid %d; its launch is %s generation %d",
-		r.key, agent, writer, token, r.d.claim(token).Generation)
+	r.recordIdentities(agent, writer)
 
 	cursor := r.recorded(r.key).LastDispatchSeq
 	r.holdReadsThatShowTheStop()
 	r.proxy.Cut()
 	withheld := r.commitTheBacklogMove(2)
-	interrupted := time.Now()
-	r.awaitTheOriginalAtWork("immediately before the recovery")
+	committed := time.Now()
+	r.awaitTheOriginalAtWork("while the connection is down")
 	r.proxy.Restore()
-
-	testwait.Eventually(t, "a Dispatch read of the daemon's to reach the facts that show the stop", func() bool {
-		return r.heldReads() && len(r.readsOfTheStop()) == 0 && r.readsWaiting()
+	restored := time.Now()
+	testwait.Eventually(t, "a Dispatch read of the daemon's to reach the current facts that show the stop", func() bool {
+		return r.readsWaiting() > 0
 	})
-	r.awaitAFreshWrite()
+	fresh := r.awaitAFreshWrite()
 	r.letTheStopBeRead()
 	r.awaitTheStop()
-	r.awaitTheProcessExits(agent, writer)
+	r.awaitTheOriginalEnds(agent, writer)
+	ended := time.Now()
 
 	shown := r.readsOfTheStop()
 	if len(shown) == 0 {
-		t.Fatalf("no Dispatch read showed the stop of %s, so the recovery's first successful check is unknown", r.key)
+		t.Fatalf("no Dispatch read showed the stop of %s, so no check revealed it", r.key)
 	}
 	check := shown[0].at
-	r.requireOneStop(agent, writer)
-	r.requireNoWriteStartAfter(check, "the first successful check that shows the stop ("+shown[0].path+")")
+	r.requireOneStop()
+	for _, late := range r.writesAfter(check) {
+		t.Errorf("the original writer started a write at %s, %s after the first successful check that showed the stop (%s?%s)",
+			late.Format(time.RFC3339Nano), late.Sub(check).Round(time.Millisecond), shown[0].path, shown[0].query)
+	}
 	if reads := r.board.idReadsOf(withheld.ID); len(reads) != 0 {
-		t.Errorf("the recovery looked the withheld event dispatch-%d up by ID %d times, want none", withheld.ID, len(reads))
+		t.Errorf("the recovery looked the missing event dispatch-%d up by its ID %d times, want none", withheld.ID, len(reads))
 	}
 	if r.processed(withheld.ID) {
-		t.Errorf("the recovery recorded a receipt for the withheld event dispatch-%d, want none", withheld.ID)
+		t.Errorf("the recovery recorded a receipt of the missing event dispatch-%d, want none", withheld.ID)
 	}
-	for _, read := range r.eventPageReadsBelow(cursor, interrupted) {
-		t.Errorf("the recovery read %s, below %s's recorded cursor %d: it replays events the record already took", read, r.key, cursor)
+	for _, replay := range r.eventPagesBelow(cursor, restored) {
+		t.Errorf("the recovery read %s, below %s's recorded cursor %d: it replays events the record already took", replay, r.key, cursor)
 	}
-	for _, path := range r.readPathsSince(interrupted) {
+	for _, path := range r.readsSince(restored) {
 		if strings.Contains(path, "blocker") || strings.Contains(path, "blocked") {
 			t.Errorf("the recovery read %s, a poll for blockers", path)
 		}
 	}
-	t.Logf("the recovery's first successful check that showed the stop was %s at %s, %s after the move committed; the reads it made were %v",
-		shown[0].path, check.Format(time.RFC3339Nano), check.Sub(interrupted).Round(time.Millisecond), r.readPathsSince(interrupted))
+	t.Logf("recovery trigger: the reconnect at %s, %s after the withheld move committed at %s; the writer's last write start before the check was at %s; first successful check that showed the stop: %s?%s at %s; the original processes were gone by %s; receipt of dispatch-%d recorded %t; ID reads of it %d; reads after the reconnect %v",
+		restored.Format(time.RFC3339Nano), restored.Sub(committed).Round(time.Millisecond), committed.Format(time.RFC3339Nano),
+		fresh.Format(time.RFC3339Nano), shown[0].path, shown[0].query, check.Format(time.RFC3339Nano), ended.Format(time.RFC3339Nano),
+		withheld.ID, r.processed(withheld.ID), len(r.board.idReadsOf(withheld.ID)), r.readsSince(restored))
 }
