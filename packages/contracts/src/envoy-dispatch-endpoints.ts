@@ -216,10 +216,16 @@ export const StoppedMoveRegistrationSchema = /* @__PURE__ */ lazySchema(
 
 export const SendsResolveAnswerSchema = /* @__PURE__ */ lazySchema("SendsResolveAnswerSchema", () =>
   z.discriminatedUnion("outcome", [
-    answered("connected", { direct_send: DirectSendReceiverSchema.optional() }),
-    answered("no_receiver", {}),
-    answered("stopped", { direct_send: DirectSendReceiverSchema.optional() }),
-    answered("handed_off", {}),
+    answered("connected", {
+      direct_send: DirectSendReceiverSchema.optional(),
+      stored: z.boolean().optional(),
+    }),
+    answered("no_receiver", { stored: z.boolean().optional() }),
+    answered("stopped", {
+      direct_send: DirectSendReceiverSchema.optional(),
+      stored: z.boolean().optional(),
+    }),
+    answered("handed_off", { stored: z.boolean().optional() }),
     answered("unknown", { error: text() }),
     answered("refused", { error: text() }),
     answered("outside_projects", {}),

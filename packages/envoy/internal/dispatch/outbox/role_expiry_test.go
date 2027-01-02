@@ -443,13 +443,13 @@ func TestARefusedKeepEndsItsEventRecordedUndelivered(t *testing.T) {
 	if len(comments) != 1 {
 		t.Fatalf("T-1 holds the undelivered comments %+v, want one", comments)
 	}
-	if want := " UTC. " + inTheServersLog + ". "; !strings.Contains(comments[0].body, want) || strings.Contains(comments[0].body, "test window: refused") {
+	if want := " UTC: Envoy refused it, and would refuse it again. "; !strings.Contains(comments[0].body, want) || strings.Contains(comments[0].body, "test window: refused") {
 		t.Fatalf("the comment does not say %q, or gives the text of the refusal:\n%s", want, comments[0].body)
 	}
-	lines := logs.Lines("a comment on its issue or document tells of it")
+	lines := logs.Lines("the stand-in of an expired copy was refused too")
 	if strings.Count(lines, "\n") != 1 || !strings.Contains(lines, fmt.Sprintf("event_id=%d", event.ID)) ||
 		!strings.Contains(lines, "test window: refused") {
-		t.Fatalf("the server's log says %q of the end, want one line with the text of the refusal", lines)
+		t.Fatalf("the server's log says %q of the refusal, want one line with its text", lines)
 	}
 }
 
