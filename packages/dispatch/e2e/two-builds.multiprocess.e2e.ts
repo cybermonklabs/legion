@@ -672,7 +672,9 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
                 .getByRole("link", { exact: true, name: "Command bar" }),
               page
                 .getByTestId("command-bar-conversation")
-                .getByText("Dispatch no longer has this conversation."),
+                .getByText(
+                  "Dispatch cannot show this. The conversation had no new turn for 7 days, or it used something that you can no longer open."
+                ),
             ]
           : [heading(page, "Page not found")],
       url: "/command-bar/00000000-0000-4000-8000-000000000000",
