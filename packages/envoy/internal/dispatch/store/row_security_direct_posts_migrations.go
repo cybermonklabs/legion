@@ -29,7 +29,9 @@ var directPostEventArms = map[string]string{
      and t.created_at >= since and t.created_at <= through`,
 }
 
-var entriesBeforeDirectPosts = map[string]RowSecurityTable{}
+var entriesBeforeDirectPosts = map[string]RowSecurityTable{
+	"comment_thread_follows": {Class: RowSecurityProject, Parents: from{commentOf("comment_id")}},
+}
 
 func keepEntryBeforeDirectPosts(name string, table RowSecurityTable) {
 	entriesBeforeDirectPosts[name] = table
@@ -46,7 +48,7 @@ func beforeDirectPosts(classes RowSecurityList) RowSecurityList {
 }
 
 func contentBeforeDirectPosts() RowSecurityList {
-	return beforeAgreements(contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeDirectPosts(RowSecurityClasses)))))
+	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeDirectPosts(RowSecurityClasses))))
 }
 
 // stampsByWriterSQL renders two stamps for a table of which only some rows are placed by their writer: PostgreSQL then
@@ -202,18 +204,17 @@ revoke all on function public.%[1]s_row_security_stamp() from public;
 	return sql.String(), nil
 }
 
-// standingContentTables leaves out the tables that an earlier file drops.
-func standingContentTables() []string {
+func standingContentTables(classes RowSecurityList) []string {
 	return slices.DeleteFunc(contentSQLTables(), func(name string) bool {
-		_, dropped := droppedTables[name]
-		return dropped
+		_, stands := classes[name]
+		return !stands
 	})
 }
 
 // changedStatements are the functions and the triggers of the content tables that later renders in another form than earlier.
 func changedStatements(earlier, later RowSecurityList) (string, error) {
 	parts := func(classes RowSecurityList) (functions, triggers []string, err error) {
-		rendered, err := rowSecuritySQL(classes, standingContentTables())
+		rendered, err := rowSecuritySQL(classes, standingContentTables(classes))
 		if err != nil {
 			return nil, nil, err
 		}
@@ -340,7 +341,7 @@ var defaultsOfAWholeRow = map[string]string{
 func RowSecurityDirectPostMigrations() ([]RowSecurityMigration, error) {
 	earlier, later := contentBeforeDirectPosts(), contentBeforeClosedRows()
 	columns, policies := map[string]string{}, map[string]string{}
-	for _, name := range standingContentTables() {
+	for _, name := range standingContentTables(later) {
 		relation := pgx.Identifier{"public", name}.Sanitize()
 		held := rowSecurityStoredColumns(earlier, name)
 		var added, readable []string

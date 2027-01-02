@@ -577,28 +577,6 @@ func eventTriggersThatPassOver(t *testing.T, s *Store, appends string, alsoWrite
 	return idle
 }
 
-func followTriggersThatPassOver(t *testing.T, s *Store) []string {
-	t.Helper()
-	tx, _ := beginTitlesWrite(t, s, "a save that stores a follow and its end")
-	for _, follows := range []bool{true, false} {
-		if _, err := tx.Exec(t.Context(), `set constraints comment_thread_follows_link deferred`); err != nil {
-			t.Fatalf("let the link wait for its event: %v", err)
-		}
-		followAsBefore(t, t.Context(), tx, nodeOnIssue, "ses_follower", follows, "alice")
-		if _, err := tx.Exec(t.Context(), `set constraints comment_thread_follows_link immediate`); err != nil {
-			t.Fatalf("link the follow: %v", err)
-		}
-	}
-	var idle []string
-	for _, relation := range []string{"graph_nodes", "graph_tuples"} {
-		idle = append(idle, insertTriggersThatPassOver(t, tx, relation, `select * from `+relation+` where xmin = pg_current_xact_id()::xid`)...)
-	}
-	if err := tx.Rollback(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	return idle
-}
-
 func insertTriggersThatPassOver(t *testing.T, tx pgx.Tx, relation, inserted string) []string {
 	t.Helper()
 	rows, err := tx.Query(t.Context(), `select tgname, pg_get_triggerdef(oid) from pg_trigger where not tgisinternal and tgrelid = $1::text::regclass and tgtype & 4 <> 0`, relation)
@@ -719,8 +697,6 @@ func commitTimeTriggersThatStartAnother(t *testing.T, s *Store, idleBehind map[s
 // PostgreSQL runs a trigger that a commit-time trigger starts after every one that waited when the
 // commit began. person_nodes_settle has to be alone there: another one could then ask, after it, for
 // a lock that a save holds while it waits for a person.
-// decision_keeps_make_agreement starts one as well, and has it run before its own end
-// (TestTheOldPlacesFollowAnOlderBuildBeforeACommitLocksAPerson).
 func TestNoOtherCommitTimeTriggerRunsBesideOrBehindPersonNodes(t *testing.T) {
 	t.Parallel()
 	s := openTestStore(t)
@@ -737,16 +713,10 @@ func TestNoOtherCommitTimeTriggerRunsBesideOrBehindPersonNodes(t *testing.T) {
 		"event_delivery_state.person_nodes_note_published_updated":  settle,
 		"comment_deliveries.person_nodes_note_attempt_inserted":     settle,
 		"comment_deliveries.person_nodes_note_attempt_updated":      settle,
-		"decision_keeps.decision_keeps_make_agreement":              {"agreements.agreements_state_old_decision_written"},
 	}
 	feedEvent := eventAbout(nodeOnIssue) + `; insert into event_recipients_written (event_id) values (` + eventJustWritten + `);
 		select append_controller_feed('PNODE', ` + eventJustWritten + `, 'issue.created', '{"kind":"user","id":"alice"}', '[]', 'Created')`
-	const followLink = "comment_thread_follows.comment_thread_follows_link"
-	idle := map[string][]string{
-		"events.events_controller_feed": eventTriggersThatPassOver(t, s, feedEvent, "event_recipients"),
-		followLink:                      followTriggersThatPassOver(t, s),
-	}
-	maps.Copy(idle, triggersThatPassOverAnAgreement(t))
+	idle := map[string][]string{"events.events_controller_feed": eventTriggersThatPassOver(t, s, feedEvent, "event_recipients")}
 	if starts := commitTimeTriggersThatStartAnother(t, s, idle); !maps.EqualFunc(starts, want, slices.Equal) {
 		t.Errorf("the commit-time triggers that start another one are %v, want %v", starts, want)
 	}
@@ -758,16 +728,10 @@ func TestNoOtherCommitTimeTriggerRunsBesideOrBehindPersonNodes(t *testing.T) {
 	execFixture(t, t.Context(), s, "a commit-time trigger that writes an issue through a function", `
 		create function planted_write() returns void language sql as $$ update issues set rank = rank where false $$;
 		create function planted() returns trigger language plpgsql as $$ begin perform planted_write(); return null; end $$;
-		create constraint trigger planted after insert on projects deferrable initially deferred for each row execute function planted();
-		create constraint trigger planted_behind_a_follow after insert on graph_tuples deferrable initially deferred
-			for each row when (new.kind = 'followed_by') execute function planted()`)
-	idle[followLink] = followTriggersThatPassOver(t, s)
+		create constraint trigger planted after insert on projects deferrable initially deferred for each row execute function planted()`)
 	starts := commitTimeTriggersThatStartAnother(t, s, idle)
 	if len(starts["projects.planted"]) == 0 {
 		t.Error("the check does not see a planted commit-time trigger whose function starts others through a second function")
-	}
-	if want := []string{"graph_tuples.planted_behind_a_follow"}; !slices.Equal(starts[followLink], want) {
-		t.Errorf("behind the link of a follow the check sees %v, want %v: the planted trigger alone fires for it", starts[followLink], want)
 	}
 }
 

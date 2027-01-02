@@ -134,6 +134,10 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20270101082501_drop_event_notifications": {
 			"events": {"AccessExclusiveLock"},
 		},
+		"20270102035541_drop_comment_thread_follows": {
+			"comments":               {"AccessExclusiveLock"},
+			"comment_thread_follows": {"AccessExclusiveLock"},
+		},
 		"20270101151037_events_issue_stopped": {
 			"events": {"ShareUpdateExclusiveLock"},
 		},
@@ -147,6 +151,17 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20270101230813_drop_event_delivery_rollout": {},
 		"20270102051855_graph_tuples_moved_links_in": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
+		},
+		"20270102062300_agreements_old_places_cut": {
+			"answer_agreements": {"AccessExclusiveLock"},
+			"decision_keeps":    {"AccessExclusiveLock"},
+		},
+		"20270102062301_drop_decision_keeps": {
+			"artifacts":      {"AccessExclusiveLock"},
+			"decision_keeps": {"AccessExclusiveLock"},
+		},
+		"20270102062302_graph_tuples_old_agreements": {
+			"graph_tuples": {"RowExclusiveLock"},
 		},
 	}
 

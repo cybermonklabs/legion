@@ -655,7 +655,7 @@ func TestEveryContentRelationHasItsRequiredPolicy(t *testing.T) {
 func contentPolicyProofManifest(t *testing.T) (map[string]bool, map[string]bool) {
 	t.Helper()
 	groups := []string{
-		"artifacts artifact_versions artifact_version_counts artifact_version_forms artifact_reviews artifact_deletions artifact_retirements file_text document_blocks document_block_texts document_block_versions document_edit_notices document_indexed_versions document_search decision_keeps user_document_reads question_document_revisions question_owner_revisions question_project_revisions question_version_revisions",
+		"artifacts artifact_versions artifact_version_counts artifact_version_forms artifact_reviews artifact_deletions artifact_retirements file_text document_blocks document_block_texts document_block_versions document_edit_notices document_indexed_versions document_search user_document_reads question_document_revisions question_owner_revisions question_project_revisions question_version_revisions",
 		"question_document_removals",
 		"doc_ask_block_authors doc_checkpoints doc_closed_edit_sources doc_conditional_edit_queue doc_guarded_ranges doc_pending_authors doc_refused_clients doc_retired_clients doc_room_state doc_snapshots doc_updates",
 		"agreements asks ask_block_state ask_block_texts ask_blocks ask_followers ask_rewrites definitions user_ask_snooze user_threads word_questions item_person_mentions",
@@ -663,7 +663,7 @@ func contentPolicyProofManifest(t *testing.T) (map[string]bool, map[string]bool)
 		"legion_current legion_event_cursors legion_event_parts legion_fences legion_observations legion_reads legion_settings",
 		"design_gates design_gate_changes design_gate_publications",
 		"core_outage_items core_outage_effects user_issue_state",
-		"comments comment_acceptances comment_block_state comment_block_texts comment_block_texts_owed comment_blocks comment_fallback_copies comment_list_marks comment_mentions comment_parties_cursor comment_send_request_keys comment_thread_follows comment_watermarks messages moved_posts_copy message_block_state message_blocks message_send_request_keys broadcasts post_body_history write_suggestions",
+		"comments comment_acceptances comment_block_state comment_block_texts comment_block_texts_owed comment_blocks comment_fallback_copies comment_list_marks comment_mentions comment_parties_cursor comment_send_request_keys comment_watermarks messages moved_posts_copy message_block_state message_blocks message_send_request_keys broadcasts post_body_history write_suggestions",
 		"comment_deliveries message_deliveries delivery_intents",
 		"agent_sessions session_owners session_titles issue_sessions user_agent_pin user_agent_read user_agent_reply_read user_agent_state user_agent_comment_thread_dismissed user_agent_thread_dismissed",
 		"events event_write_ids going_requests going_events going_request_posts going_request_sources going_runs going_run_events going_run_steps going_plans going_plan_rows going_plan_landings",
@@ -762,7 +762,6 @@ func contentPolicyDifferences(ctx context.Context, tx pgx.Tx, name string, polic
 
 // viewProofs names the test that reads a view of content as a request does.
 var viewProofs = map[string]string{
-	"answer_agreements":             "TestAnAgreementIsReadByThoseWhoMayReadItsThing",
 	"comment_reached_sessions":      "TestTheSessionsThatACommentReachedAreReadWithTheComment",
 	"document_block_history":        "TestEachViewOfBlockTextsIsReadByTheRuleOfItsDocument",
 	"document_block_text_store":     "TestEachViewOfBlockTextsIsReadByTheRuleOfItsDocument",
