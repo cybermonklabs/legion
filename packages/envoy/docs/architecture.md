@@ -5457,7 +5457,7 @@ that ends its attempt. Three ends count: the relay's limit with no final answer
 refusal of the role service. A refusal of the listener stays on the delivery line alone, except where an
 earlier answer of the role service was lost (`rolesend.UnconfirmedCause`): the session that is refused now, or another
 one, may have the post, so the comment says that Dispatch does not know. The comment gives the time of the post's first try
-(`delivery_intents.first_tried_at`), or says that it was never tried or that the time is not known.
+(`comment_deliveries.send_first_tried_at`), or says that it was never tried or that the time is not known.
 An expiry notice ends each attempt without a reply that holds the envelope of the kept copy, also one that reads `sent`.
 There the role's holder was sent the post and gave the role up before it read it, and the listener moved the post to the role's kept lane.
 That session can have the post, and no read was recorded, so the comment says just that, also where the notice carries `forward_unconfirmed` (`rolesend.KeptEnd`).
@@ -5519,11 +5519,11 @@ A tried row without a cause means that a send may have begun and that nothing wa
 So a try that sends nothing, since nobody holds the role or its holder lacks the mode, writes its cause together with its time (`stampTry`).
 After a lost answer another copy of that comment goes under the mention's key to a session that can have the mention, which then drops the copy, and under its own key to every other session (`decideRoleIntentCopy`, `decidePostIntentCopy`, `decideUndecidedCopy`, `mayHaveReached`).
 A session can have it where the attempt names it, or where it held the role at the send.
-`delivery_intents.holder_at_send` says who that was, by Dispatch's own read right before the send: a session, the empty text where the read found nobody, or null where it had no answer or an older build sent.
-`delivery_intents.holder_epoch_at_send` is the epoch of that session's claim, or null where the read told none.
+`comment_deliveries.send_holder` says who that was, by Dispatch's own read right before the send: a session, the empty text where the read found nobody, or null where it had no answer or an older build sent.
+`comment_deliveries.send_holder_epoch` is the epoch of that session's claim, or null where the read told none.
 A try whose answer was lost keeps both values through the later ones (`stampTry`).
 The two columns decide copies alone: they give nobody the right to reply, and no delivery line shows them.
-Where `holder_at_send` is null, any session can have the mention.
+Where `send_holder` is null, any session can have the mention.
 A copy takes the mention's key only once nothing of that mention can still come (`mayStillCome`), since a session that got such a copy first would drop the mention when it comes, and have the text alone.
 So while the next try is pending and goes out before the copy, the copy for each session that can have the mention waits.
 Where that try goes out only after the copy, because a later attempt stands in its place, the copy goes under its own key, since a wait would hold both back.

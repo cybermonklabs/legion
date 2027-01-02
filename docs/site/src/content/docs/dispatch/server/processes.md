@@ -121,9 +121,9 @@ What several processes share, and what each keeps of its own:
   Session cookies, the sign-in state and the merge-group cancel worker's claims are judged by each host's own clock, so keep the hosts' clocks synchronized: the item on the database's clock below does not cover these three.
 
 - A send that failed says when Dispatch first tried it and when it stopped.
-  The relay writes `first_tried_at` right before its first try of an intent, so an intent that ends before that keeps none.
-  A try includes looking up the session, so an intent that the look-up's answer ends, such as one for a session that does not take the mode, has a first try and no send.
-  On an attempt that its intent ended failed, the API serves that time and the intent's `settled_at` as `first_tried_at` and `stopped_at` (`api/core/conversationkit/delivery_attempt_times.go`); no stored event carries either.
+  The relay writes `send_first_tried_at` of the attempt right before its first try, so an attempt whose sending ends before that keeps none.
+  A try includes looking up the session, so an attempt that the look-up's answer ends, such as one for a session that does not take the mode, has a first try and no send.
+  On an attempt whose sending ended failed, the API serves that time and `send_ended_at` as `first_tried_at` and `stopped_at` (`api/core/conversationkit/delivery_attempt_times.go`); no stored event carries either.
   The API leaves `first_tried_at` out where the reason starts with `not sent:` and no failed try was counted, whatever the row holds.
 
 - These times, which one process writes and another compares, come from the database's clock:
@@ -383,7 +383,6 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
     After a rollback each waits until this build serves again, and an intent that no build relays before its bound (`model.IntentBoundSQL`) is recorded `failed`, which its author can retry.
     The earlier build holds back no session's copy of a comment for a delivery that it leaves to this build, because that delivery can still fail, so the session can be shown the comment twice.
     The release before leaves these deliveries out of `envoy_dispatch_outbox_oldest_unsent_seconds`, so while a process of it holds the outbox, the gauge does not show how long one of them has waited; this build's gauge counts every pending delivery.
-    The prune of the release before keeps the row of a direct or carried post in `kept_delivery_expiries` past its retention, because this build reads the row to settle the attempts that the kept copy carried.
 
   - The earlier build's message readers, such as its Agents page, show no post, reply, answer, edit or dismissal that this build writes.
     Each of those stays on the comment, and the earlier build shows a message as it was last written there, or as deleted.

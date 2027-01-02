@@ -1134,8 +1134,8 @@ the notice says `forward_unconfirmed`, or an earlier try of the attempt got no a
 error says that a session may already have the message, and the
 targeted message's card warns beside its Retry that sending it in a different mode delivers it
 again. A notice that reaches Dispatch before it has recorded the attempt settles it all the same:
-Dispatch records the end of the copy (`kept_delivery_expiries`), and records the attempt `failed`
-when its send reports. A target whose lookup carries neither field, and a send the listener then
+Dispatch records the end of the copy on the attempt (`comment_deliveries.send_ended_envelopes`), and
+records the attempt `failed` when its send reports. A target whose lookup carries neither field, and a send the listener then
 refuses or only stores for the stopped session, keeps the answer the listener gave. Each Legion
 daemon's answering record says it does not answer, so no lookup carries either field.
 

@@ -73,11 +73,11 @@ These tables hold content, and a read at a cut uses only the rows that the cut a
 
 - `comment_mentions`: the mentions of a comment that the cut holds, where `added_at` is null or at or before the cut.
 
-- `delivery_intents`: the first try and the end of an attempt that the cut gives as failed, where `settled_at` is at or before the cut.
-  A session's answers also take the intents that their post's own write created at or before the cut, whose attempt had no receipt by the cut (`pendingIntents` in `sessionanswers`).
+- `comment_deliveries`, its columns that start with `send_`: the first try and the end of the sending of an attempt that the cut gives as failed, where `send_ended_at` is at or before the cut.
+  A session's answers also take the attempts that their post's own write put in the queue at or before the cut (`send_queued_at`), where the attempt had no receipt by the cut (`pendingIntents` in `sessionanswers`).
   The receipts of attempts that a Retry in another mode replaced do not count there.
-  Such an intent names the event that its write appended beside it, and shares that event's `created_at`.
-  Where the attempt's shadow has no delivery mode, a listed post's mode comes from the newest intent of that post and target created by the cut, whoever wrote it.
+  Such an attempt names the event that its write appended beside it (`send_event_id`), and its `send_queued_at` is that event's `created_at`.
+  Where the attempt's shadow has no delivery mode, a listed post's mode comes from the newest attempt of that post and target that was in the queue by the cut, whoever wrote it.
 
 - `event_recipients`: the rows of an event that the cut holds, each where the write wrote it at the event's commit (`at_commit`), or else where the event's `published_at` is at or before the cut (`recipientsArm` in `sessionanswers`).
   The outbox's lookup path or the catch-up pass can write such a row after the cut, and nothing deletes a row that a read can list.
