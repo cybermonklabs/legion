@@ -28,9 +28,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
+	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -74,6 +76,9 @@ func TestImageDriftKind(t *testing.T) {
 				}
 			})
 			r.step("observe-real-workspace-before-replacement", func(s *upgradeStep) { imageDriftWorktree(s, state.dirty) })
+			if state.budget {
+				r.step("installed-eviction-admission", func(s *upgradeStep) { kube.proveAdmission(s) })
+			}
 			r.step("the-absent-role-slot-makes-the-image-update-due", r.makeDue)
 			if !state.budget {
 				r.step("due-update-keeps-original-pod-while-the-turn-runs", func(s *upgradeStep) {
@@ -133,6 +138,18 @@ func TestImageDriftKind(t *testing.T) {
 		r.step("project-release-holds-unfinished-task-then-deletes-dirty-pod", releaseImageDriftProject)
 		r.step("release-no-direct-or-helper-workspace-reads", func(s *upgradeStep) { imageDriftNoReads(s, wire, kube, traceStart) })
 	})
+}
+
+//nolint:paralleltest // startImageDriftCase sets the installed driver's process environment.
+func TestInstalledEvictionAdmissionKind(t *testing.T) {
+	fixtureenv.Live(t)
+	driverLog := os.Getenv(liveDaemonLogEnv)
+	if driverLog == "" {
+		t.Fatal("the kind runner must supply an evidence directory")
+	}
+	r, _, kube := startImageDriftCase(t, driverLog, true)
+	defer r.writeReport()
+	r.step("installed-eviction-admission", kube.proveAdmission)
 }
 
 func startImageDriftCase(t *testing.T, driverLog string, published bool) (*upgradeRun, *releaseWire, *imageDriftKubernetes) {
@@ -525,18 +542,24 @@ test "$(ps -p "$pid" -o args= | xargs)" = "sleep 900"`, false)
 }
 
 type imageDriftKubernetesCall struct {
-	At     time.Time
-	Method string
-	Path   string
-	Pod    string
-	UID    string
-	Status int
+	Project string
+	Account string
+	At      time.Time
+	Method  string
+	Path    string
+	Pod     string
+	UID     string
+	Status  int
 }
 
 type imageDriftKubernetes struct {
-	config string
-	mu     sync.Mutex
-	calls  []imageDriftKubernetesCall
+	config           string
+	project, account string
+	endpoint         string
+	client           *http.Client
+	policy           string
+	mu               sync.Mutex
+	calls            []imageDriftKubernetesCall
 }
 
 func observeImageDriftKubernetes(t *testing.T, r *upgradeRun) *imageDriftKubernetes {
@@ -545,6 +568,12 @@ func observeImageDriftKubernetes(t *testing.T, r *upgradeRun) *imageDriftKuberne
 	if err != nil {
 		t.Fatal(err)
 	}
+	token, err := os.ReadFile(os.Getenv("LEGION_E2E_EVICTION_TOKEN"))
+	if err != nil || len(bytes.TrimSpace(token)) == 0 {
+		t.Fatalf("read the kind daemon's service account token: %v", err)
+	}
+	rc = rest.AnonymousClientConfig(rc)
+	rc.BearerToken = strings.TrimSpace(string(token))
 	upstream, err := url.Parse(rc.Host)
 	if err != nil {
 		t.Fatal(err)
@@ -553,7 +582,34 @@ func observeImageDriftKubernetes(t *testing.T, r *upgradeRun) *imageDriftKuberne
 	if err != nil {
 		t.Fatal(err)
 	}
-	kube := &imageDriftKubernetes{config: filepath.Join(r.work, "observed-kubeconfig")}
+	template, err := os.ReadFile(os.Getenv("LEGION_E2E_EVICTION_POLICY"))
+	if err != nil {
+		t.Fatalf("read the eviction admission policy extracted from the installation guide: %v", err)
+	}
+	kube := &imageDriftKubernetes{
+		config:  filepath.Join(r.work, "observed-kubeconfig"),
+		project: strings.ToLower(r.project), account: "system:serviceaccount:" + roleProfileNamespace + ":image-drift-daemon",
+		endpoint: rc.Host, client: &http.Client{Transport: transport, Timeout: 10 * time.Second},
+		policy: string(template),
+	}
+	if err := kube.installPolicy(r, roleProfileNamespace); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := imageDriftKubectl(r, "", "delete", "validatingadmissionpolicybinding,validatingadmissionpolicy", kube.policyName(), "--ignore-not-found"); err != nil {
+			t.Error(err)
+		}
+	})
+	code, identity := kube.post(t.Context(), "/apis/authentication.k8s.io/v1/selfsubjectreviews",
+		[]byte(`{"apiVersion":"authentication.k8s.io/v1","kind":"SelfSubjectReview"}`))
+	var review struct {
+		Status struct {
+			UserInfo struct{ Username string }
+		}
+	}
+	if err := json.Unmarshal(identity, &review); err != nil || code != http.StatusCreated || review.Status.UserInfo.Username != kube.account {
+		t.Fatalf("the Kubernetes server identified the daemon as %q at HTTP %d, want %q (%v)", review.Status.UserInfo.Username, code, kube.account, err)
+	}
 	proxy := httputil.NewSingleHostReverseProxy(upstream)
 	proxy.Transport = imageDriftHTTPTransport{kube: kube, upstream: transport}
 	server := httptest.NewServer(proxy)
@@ -576,6 +632,249 @@ func observeImageDriftKubernetes(t *testing.T, r *upgradeRun) *imageDriftKuberne
 		}
 	})
 	return kube
+}
+
+func imageDriftKubectl(r *upgradeRun, stdin string, args ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	base := []string{"--kubeconfig", r.kubeconfig, "--context", r.kubeContext}
+	cmd := exec.CommandContext(ctx, "kubectl", append(base, args...)...)
+	cmd.Stdin = strings.NewReader(stdin)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("kubectl %v: %w: %s", args, err, out)
+	}
+	return nil
+}
+
+func (k *imageDriftKubernetes) policyName() string {
+	return "legion-daemon-" + k.project + "-eviction"
+}
+
+func (k *imageDriftKubernetes) installPolicy(r *upgradeRun, namespace string) error {
+	return k.applyPolicy(r, namespace, k.policy)
+}
+
+func (k *imageDriftKubernetes) applyPolicy(r *upgradeRun, namespace, policy string) error {
+	body := strings.NewReplacer("<PROJECT>", k.project, "<NAMESPACE>", namespace, "<DAEMON USER>", k.account).Replace(policy)
+	return imageDriftKubectl(r, body, "apply", "-f", "-")
+}
+
+func (k *imageDriftKubernetes) post(ctx context.Context, path string, data []byte) (int, []byte) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, k.endpoint+path, bytes.NewReader(data))
+	if err != nil {
+		return 0, []byte(err.Error())
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := k.client.Do(req)
+	if err != nil {
+		return 0, []byte(err.Error())
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return 0, []byte(err.Error())
+	}
+	return resp.StatusCode, body
+}
+
+func (k *imageDriftKubernetes) requestEviction(ctx context.Context, namespace, pod string, uid types.UID, dryRun bool) (int, string) {
+	obj := policyv1.Eviction{
+		TypeMeta:      metav1.TypeMeta{APIVersion: "policy/v1", Kind: "Eviction"},
+		ObjectMeta:    metav1.ObjectMeta{Namespace: namespace, Name: pod},
+		DeleteOptions: &metav1.DeleteOptions{},
+	}
+	if uid != "" {
+		obj.DeleteOptions.Preconditions = &metav1.Preconditions{UID: &uid}
+	}
+	path := "/api/v1/namespaces/" + namespace + "/pods/" + pod + "/eviction"
+	if dryRun {
+		obj.DeleteOptions.DryRun = []string{metav1.DryRunAll}
+		path += "?dryRun=All"
+	}
+	data, err := json.Marshal(obj)
+	if err != nil {
+		return 0, err.Error()
+	}
+	status, body := k.post(ctx, path, data)
+	return status, string(body)
+}
+
+func (k *imageDriftKubernetes) proveAdmission(s *upgradeStep) {
+	r, ctx := s.r, s.r.t.Context()
+	ns := roleProfileNamespace
+	other := "image-drift-other"
+	empty := "image-drift-empty"
+	for _, namespace := range []string{other, empty} {
+		_, err := r.kube.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}, metav1.CreateOptions{})
+		if err != nil {
+			s.fail("make disposable namespace %s: %v", namespace, err)
+		}
+		defer func() { _ = r.kube.CoreV1().Namespaces().Delete(ctx, namespace, metav1.DeleteOptions{}) }()
+	}
+	newPod := func(namespace, name string, labels map[string]string) *corev1.Pod {
+		pods := r.kube.CoreV1().Pods(namespace)
+		pod, err := pods.Create(ctx, &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels},
+			Spec: corev1.PodSpec{
+				Containers: []corev1.Container{{Name: "worker", Image: r.images[0], Command: []string{"/bin/sleep", "600"}}},
+			},
+		}, metav1.CreateOptions{})
+		if err != nil {
+			s.fail("make disposable pod %s/%s: %v", namespace, name, err)
+		}
+		r.t.Cleanup(func() {
+			_ = pods.Delete(context.Background(), pod.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &pod.UID}})
+		})
+		s.await(time.Minute, "the fixture's running pod "+namespace+"/"+name, func() (bool, string) {
+			live, err := pods.Get(ctx, name, metav1.GetOptions{})
+			return err == nil && live.UID == pod.UID && live.Status.Phase == corev1.PodRunning, fmt.Sprintf("%+v %v", live, err)
+		})
+		return pod
+	}
+	own := map[string]string{"legion.dev/project": k.project}
+	allowed := newPod(ns, "fixture-own", own)
+	evictable := newPod(ns, "fixture-evictable", own)
+	foreign := newPod(ns, r.pod1.Name+"-foreign", map[string]string{"legion.dev/project": "foreign"})
+	unknown := newPod(ns, r.pod1.Name+"-unknown", nil)
+	elsewhere := newPod(other, "fixture-own", own)
+
+	const ownerMessage = "may evict only pods labelled legion.dev/project="
+	const uidMessage = "deleteOptions.preconditions.uid does not match the pod's UID"
+	matches := func(code int, body string, want int, message string) bool {
+		return code == want && strings.Contains(body, message) && (want != http.StatusForbidden || strings.Contains(body, k.policyName()))
+	}
+	observe := func(name string, pod *corev1.Pod, uid types.UID) (int, string) {
+		code, body := k.requestEviction(ctx, pod.Namespace, pod.Name, uid, false)
+		s.note("%s: project=%s account=%s pod=%s/%s owner=%q image=%s liveUID=%q requestedUID=%q HTTP=%d response=%s",
+			name, k.project, k.account, pod.Namespace, pod.Name, pod.Labels["legion.dev/project"], r.images[0], pod.UID, uid, code, strings.TrimSpace(body))
+		return code, body
+	}
+	check := func(name string, pod *corev1.Pod, uid types.UID, want int, message string) {
+		code, body := observe(name, pod, uid)
+		if !matches(code, body, want, message) {
+			s.fail("%s: wanted HTTP %d containing %q, got HTTP %d: %s", name, want, message, code, body)
+		}
+		if pod.UID == "" {
+			return
+		}
+		pods := r.kube.CoreV1().Pods(pod.Namespace)
+		if want == http.StatusCreated {
+			s.await(time.Minute, name+" to evict the original UID", func() (bool, string) {
+				_, err := pods.Get(ctx, pod.Name, metav1.GetOptions{})
+				return apierrors.IsNotFound(err), fmt.Sprint(err)
+			})
+			s.note("%s: the original UID %q is absent after the request", name, pod.UID)
+			return
+		}
+		live, err := pods.Get(ctx, pod.Name, metav1.GetOptions{})
+		if err != nil || live.UID != pod.UID || live.DeletionTimestamp != nil {
+			s.fail("%s changed the original target %s, UID %s: %v", name, pod.Name, pod.UID, err)
+		}
+		s.note("%s: UID %q remains and is not terminating", name, pod.UID)
+	}
+	replay := func(id string, pod *corev1.Pod, uid types.UID, before int, refusal string, after int) {
+		s.await(30*time.Second, "the original policy's refusal before fault "+id, func() (bool, string) {
+			code, body := k.requestEviction(ctx, pod.Namespace, pod.Name, uid, true)
+			return matches(code, body, before, refusal), fmt.Sprintf("HTTP %d: %s", code, body)
+		})
+		name := filepath.Join(filepath.Dir(os.Getenv("LEGION_E2E_EVICTION_POLICY")), "eviction-policy-"+id+".yaml")
+		fault, err := os.ReadFile(name)
+		if err != nil {
+			s.fail("read installed policy fault %s: %v", id, err)
+		}
+		if err := k.applyPolicy(r, pod.Namespace, string(fault)); err != nil {
+			s.fail("install policy fault %s: %v", id, err)
+		}
+		s.await(30*time.Second, "the live policy after fault "+id, func() (bool, string) {
+			code, body := k.requestEviction(ctx, pod.Namespace, pod.Name, uid, true)
+			return code == after, fmt.Sprintf("HTTP %d: %s", code, body)
+		})
+		code, body := observe("policy-fault-"+id, pod, uid)
+		if matches(code, body, before, refusal) || code != after {
+			s.fail("fault %s did not fail the refusal assertion with the expected HTTP %d: HTTP %d %s", id, after, code, body)
+		}
+		if after == http.StatusCreated {
+			s.await(time.Minute, "the mutated admission policy to let the target be evicted", func() (bool, string) {
+				_, err := r.kube.CoreV1().Pods(pod.Namespace).Get(ctx, pod.Name, metav1.GetOptions{})
+				return apierrors.IsNotFound(err), fmt.Sprint(err)
+			})
+			s.note("fault %s: the original UID %q disappeared after the accepted eviction", id, pod.UID)
+		}
+		s.note("fault %s: the refusal assertion expected HTTP %d containing %q and observed HTTP %d", id, before, refusal, code)
+		if err := k.installPolicy(r, pod.Namespace); err != nil {
+			s.fail("restore the original policy after fault %s: %v", id, err)
+		}
+	}
+	waitForOwnerRefusal := func() {
+		s.await(30*time.Second, "the API server's ownership refusal", func() (bool, string) {
+			code, body := k.requestEviction(ctx, ns, foreign.Name, foreign.UID, true)
+			return matches(code, body, http.StatusForbidden, ownerMessage), fmt.Sprintf("HTTP %d: %s", code, body)
+		})
+	}
+	waitForOwnerRefusal()
+	check("matching-owner-and-uid", evictable, evictable.UID, http.StatusCreated, "")
+	check("foreign-owner-with-correct-uid", foreign, foreign.UID, http.StatusForbidden, ownerMessage)
+	check("unknown-owner-with-correct-uid", unknown, unknown.UID, http.StatusForbidden, ownerMessage)
+	check("missing-uid", allowed, "", http.StatusForbidden, "eviction must set deleteOptions.preconditions.uid")
+	check("wrong-uid", allowed, foreign.UID, http.StatusForbidden, uidMessage)
+	check("other-namespace", elsewhere, elsewhere.UID, http.StatusForbidden, "may evict pods only in namespace")
+
+	zero := int64(0)
+	pods := r.kube.CoreV1().Pods(ns)
+	if err := pods.Delete(ctx, allowed.Name, metav1.DeleteOptions{
+		GracePeriodSeconds: &zero, Preconditions: &metav1.Preconditions{UID: &allowed.UID},
+	}); err != nil {
+		s.fail("remove the first fixture pod %s: %v", allowed.UID, err)
+	}
+	s.await(30*time.Second, "the original fixture pod to be absent", func() (bool, string) {
+		_, err := pods.Get(ctx, allowed.Name, metav1.GetOptions{})
+		return apierrors.IsNotFound(err), fmt.Sprint(err)
+	})
+	absent := allowed.DeepCopy()
+	absent.UID = ""
+	check("absent-target", absent, allowed.UID, http.StatusNotFound, "")
+	successor := newPod(ns, allowed.Name, own)
+	if successor.UID == allowed.UID {
+		s.fail("the fixture must have a different UID after replacing %s", allowed.Name)
+	}
+	s.await(30*time.Second, "the policy to read the replacement UID", func() (bool, string) {
+		code, body := k.requestEviction(ctx, ns, successor.Name, allowed.UID, true)
+		return matches(code, body, http.StatusForbidden, uidMessage), fmt.Sprintf("HTTP %d: %s", code, body)
+	})
+	check("same-name-successor-with-original-uid", successor, allowed.UID, http.StatusForbidden, uidMessage)
+
+	replay("6.1", foreign, foreign.UID, http.StatusForbidden, ownerMessage, http.StatusCreated)
+	replay("6.2", unknown, unknown.UID, http.StatusForbidden, ownerMessage, http.StatusCreated)
+	replay("6.4", successor, "", http.StatusForbidden, "eviction must set deleteOptions.preconditions.uid", http.StatusCreated)
+	foreign = newPod(ns, r.pod1.Name+"-foreign", map[string]string{"legion.dev/project": "foreign"})
+	replay("7", foreign, foreign.UID, http.StatusForbidden, ownerMessage, http.StatusCreated)
+	foreign = newPod(ns, r.pod1.Name+"-foreign", map[string]string{"legion.dev/project": "foreign"})
+	waitForOwnerRefusal()
+
+	if err := imageDriftKubectl(r, "", "delete", "validatingadmissionpolicybinding", k.policyName()); err != nil {
+		s.fail("remove the isolated admission binding for the control: %v", err)
+	}
+	s.await(30*time.Second, "the same foreign request to expose the removed enforcement", func() (bool, string) {
+		code, body := k.requestEviction(ctx, ns, foreign.Name, foreign.UID, true)
+		return matches(code, body, http.StatusCreated, ""), fmt.Sprintf("HTTP %d: %s", code, body)
+	})
+	check("no-binding-control-allows-foreign-uid", foreign, foreign.UID, http.StatusCreated, "")
+	foreign = newPod(ns, r.pod1.Name+"-foreign", map[string]string{"legion.dev/project": "foreign"})
+	if err := k.installPolicy(r, empty); err != nil {
+		s.fail("install the policy for the empty namespace: %v", err)
+	}
+	emptyPod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: empty, Name: "fixture-absent"}}
+	s.await(30*time.Second, "the empty namespace's admission policy to refuse the request", func() (bool, string) {
+		code, body := k.requestEviction(ctx, empty, emptyPod.Name, allowed.UID, true)
+		return matches(code, body, http.StatusUnprocessableEntity, "no params found"), fmt.Sprintf("HTTP %d: %s", code, body)
+	})
+	check("empty-namespace", emptyPod, allowed.UID, http.StatusUnprocessableEntity, "no params found")
+	replay("6.3", emptyPod, allowed.UID, http.StatusUnprocessableEntity, "no params found", http.StatusNotFound)
+	if err := k.installPolicy(r, ns); err != nil {
+		s.fail("restore the installed policy for the actual replacement: %v", err)
+	}
+	waitForOwnerRefusal()
 }
 
 func (k *imageDriftKubernetes) operations() []imageDriftKubernetesCall {
@@ -617,7 +916,7 @@ func (k *imageDriftKubernetes) assertEviction(s *upgradeStep) {
 		default:
 			s.fail("the API server answered a recorded eviction with HTTP %d: %+v", call.Status, call)
 		}
-		s.note("eviction request: pod=%s uid=%s HTTP=%d", call.Pod, call.UID, call.Status)
+		s.note("eviction request: project=%s account=%s pod=%s uid=%s HTTP=%d", call.Project, call.Account, call.Pod, call.UID, call.Status)
 	}
 	if accepted != 1 {
 		s.fail("the API server accepted %d eviction requests for %s, want one: %+v", accepted, s.r.pod1.UID, calls)
@@ -639,6 +938,7 @@ func (p imageDriftHTTPTransport) RoundTrip(request *http.Request) (*http.Respons
 			return nil, err
 		}
 		call.Pod, call.UID = pod, uid
+		call.Project, call.Account = p.kube.project, p.kube.account
 	}
 	response, err := p.upstream.RoundTrip(request)
 	if response != nil {

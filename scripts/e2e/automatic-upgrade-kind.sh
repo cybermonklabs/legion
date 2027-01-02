@@ -172,6 +172,71 @@ begin agent-sandbox
 kind_sandbox_install_agent_sandbox "$work"
 pass
 
+if [[ $test_name == TestImageDriftKind || $test_name == TestInstalledEvictionAdmissionKind ]]; then
+  begin eviction-admission
+  extract_eviction_policy() {
+    awk '
+      /^[[:space:]]*```yaml$/ { block = ""; reading = 1; next }
+      /^[[:space:]]*```$/ && reading {
+        if (block ~ /name: legion-daemon-<PROJECT>-eviction/) {
+          printf "%s", block
+          found++
+        }
+        reading = 0
+      }
+      reading { sub(/^  /, ""); block = block $0 "\n" }
+      END { if (found != 1) exit 1 }
+    ' "$1"
+  }
+  guide=docs/site/src/content/docs/legion/running-legion.md
+  fault_pin=529aff1306bfcd1102f4444eed3e4cea1176dece
+  fault_root=tests/census/infra-3570/faults/v-engine-authorities/stays-green
+  extract_eviction_policy "$root/$guide" > "$work/eviction-policy.yaml" ||
+    fail "the running Legion guide did not supply exactly one eviction policy and binding"
+  git -C "$root" cat-file -e "$fault_pin^{commit}" 2>/dev/null ||
+    git -C "$root" fetch --no-tags origin "$fault_pin"
+  for fault in 6.1 6.2 6.3 6.4 7; do
+    fault_work="$work/policy-$fault"
+    mkdir -p "$fault_work/$(dirname "$guide")"
+    cp "$root/$guide" "$fault_work/$guide"
+    git -C "$root" show "$fault_pin:$fault_root/$fault.diff" |
+      git -C "$fault_work" apply --include="$guide" ||
+      fail "the installed eviction policy fault $fault did not apply"
+    extract_eviction_policy "$fault_work/$guide" > "$work/eviction-policy-$fault.yaml" ||
+      fail "the installed eviction policy fault $fault did not leave one policy and binding"
+    if cmp -s "$work/eviction-policy.yaml" "$work/eviction-policy-$fault.yaml"; then
+      fail "the installed eviction policy fault $fault did not change the extracted policy"
+    fi
+    note "extracted installed eviction policy fault $fault from $fault_pin"
+  done
+  kind_k_within 30 apply -f - <<'EOF'
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: image-drift-daemon, namespace: legion}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: image-drift-daemon}
+rules:
+- {apiGroups: [""], resources: [pods, pods/log, services], verbs: [get, list, watch]}
+- {apiGroups: [""], resources: [pods/eviction], verbs: [create]}
+- {apiGroups: [""], resources: [secrets], verbs: [get, create, update, patch, delete]}
+- {apiGroups: [""], resources: [events], verbs: [get, list, watch, create]}
+- {apiGroups: [apps], resources: [deployments], verbs: [get]}
+- {apiGroups: [apiextensions.k8s.io], resources: [customresourcedefinitions], verbs: [get]}
+- {apiGroups: [agents.x-k8s.io], resources: [sandboxes], verbs: [get, list, watch, create, patch, delete, deletecollection]}
+- {apiGroups: [agents.x-k8s.io], resources: [sandboxes/status], verbs: [get]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: image-drift-daemon}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: image-drift-daemon}
+subjects: [{kind: ServiceAccount, name: image-drift-daemon, namespace: legion}]
+EOF
+  (umask 077 && kind_k_within 30 -n legion create token image-drift-daemon --duration=1h > "$work/image-drift-daemon-token")
+  pass
+fi
+
 begin gvisor
 kind_sandbox_install_gvisor "$work"
 pass
@@ -247,6 +312,7 @@ run_driver() {
     -e LEGION_E2E_UPGRADE_ALL_PUBLISHED="$published" \
     -e LEGION_E2E_DAEMON_LOG="$out/daemon.log" \
     -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
+    -e LEGION_E2E_EVICTION_POLICY="$work/eviction-policy.yaml" -e LEGION_E2E_EVICTION_TOKEN="$work/image-drift-daemon-token" \
     -e LEGION_E2E_IMAGE="$image" -e LEGION_E2E_IMAGE_NEW="$new_image" \
     --env-file "$work/driver.env" \
     -e LEGION_E2E_BROKER_URL="$kind_broker_url" -e LEGION_E2E_BROKER_TOKEN_FILE="$kind_broker_token_file" -e SSL_CERT_DIR="$kind_broker_ca_dir" \

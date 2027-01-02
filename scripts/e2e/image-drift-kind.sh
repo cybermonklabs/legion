@@ -28,6 +28,15 @@ run_live() {
   done
 }
 
+if [[ ${1:-} == --admission-only && $# == 1 ]]; then
+  run_live TestInstalledEvictionAdmissionKind TestInstalledEvictionAdmissionKind
+  exit
+fi
+if (( $# != 0 )); then
+  printf 'usage: %s [--admission-only]\n' "$0" >&2
+  exit 2
+fi
+
 run_live TestImageDriftKind \
   TestImageDriftKind/published \
   TestImageDriftKind/dirty \
