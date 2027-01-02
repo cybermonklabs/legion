@@ -1,9 +1,8 @@
 import { type RefObject, useLayoutEffect, useMemo, useState } from "react";
-
+import { withoutDirectiveLines } from "../../lib/directive-lines";
 import { remPixels } from "../../lib/rem-pixels";
 import { type AgentText, useAgentText } from "../refs/AgentName";
 import { type KnownReferences, useKnownReferences } from "../refs/reference-names";
-import { withoutDirectiveLines } from "./RowText";
 import {
   knownIssueKeys,
   plainReferenceWords,

@@ -384,7 +384,7 @@ function pageRoutes(
   if (route.kind === "dashboard") {
     return undefined;
   }
-  if (route.kind === "threads") {
+  if (route.kind === "threads" || route.kind === "graph") {
     return undefined;
   }
   if ("slug" in route && !artifactSlugOnlyPattern.test(route.slug)) {
@@ -469,7 +469,7 @@ export function buildDispatchReference(route: DispatchReferenceRoute): string {
   if (route.kind === "dashboard") {
     return issue;
   }
-  if (route.kind === "threads") {
+  if (route.kind === "threads" || route.kind === "graph") {
     return issue;
   }
   if (route.kind === "artifact") {
@@ -697,6 +697,8 @@ export function shortForm(route: DispatchReferenceRoute): string {
       return `${route.key} dashboard`;
     case "threads":
       return `${route.key} threads`;
+    case "graph":
+      return `${route.key} graph`;
     case "artifact":
       return `${route.key} ${route.slug}${block}`;
     case "ask":

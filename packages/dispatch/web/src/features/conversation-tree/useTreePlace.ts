@@ -31,6 +31,7 @@ interface TreePlaceInput {
   readonly setZoom: (next: (now: Zoom) => Zoom) => void;
   readonly tab: HTMLElement | null;
   readonly tree: AssembledTree;
+  readonly whole?: string;
   readonly zoom: Zoom;
 }
 
@@ -61,6 +62,7 @@ export function useTreePlace({
   setZoom,
   tab,
   tree,
+  whole,
   zoom,
 }: TreePlaceInput): TreePlace {
   const treeNow = useRef(tree);
@@ -70,7 +72,10 @@ export function useTreePlace({
   const drawn = useSameItems(useMemo(() => drawnItems(tree, lines, folded), [folded, lines, tree]));
   const items = useMemo(() => zoomedItems(drawn, zoom), [drawn, zoom]);
   const zoomed = items !== drawn && zoom !== null;
-  const crumbs = useMemo(() => (zoomed ? crumbTrail(tree, zoom) : []), [tree, zoom, zoomed]);
+  const crumbs = useMemo(
+    () => (zoomed ? crumbTrail(tree, zoom, whole) : []),
+    [tree, whole, zoom, zoomed]
+  );
   const itemOf = useMemo(() => new Map(items.map((item) => [item.id, item])), [items]);
   const shown = useMemo(() => items.map((item) => item.id), [items]);
   const places = useMemo(() => siblingPlaces(items), [items]);
