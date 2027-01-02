@@ -40,8 +40,13 @@ func (s *Server) DocumentWriterIn(ctx context.Context) (context.Context, error) 
 	if !ok {
 		return ctx, core.ErrNoAdmittedCaller
 	}
-	reader := func(ctx context.Context) (model.Actor, error) { return s.GraphReader(ctx, caller) }
-	return docs.WithPointerCaller(ctx, caller, reader), nil
+	return s.WithWriterOfDocuments(ctx, caller), nil
+}
+
+// WithWriterOfDocuments is ctx for a write of a document's text by caller, as whom the text's block
+// pointers are read.
+func (s *Server) WithWriterOfDocuments(ctx context.Context, caller model.Actor) context.Context {
+	return docs.WithPointerCaller(ctx, caller, func(ctx context.Context) (model.Actor, error) { return s.GraphReader(ctx, caller) })
 }
 
 //carry:part upload_destination.go
