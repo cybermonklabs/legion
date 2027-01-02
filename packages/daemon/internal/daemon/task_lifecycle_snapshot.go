@@ -454,7 +454,7 @@ func (q *taskIssueQueue) recoverSnapshotRootReopen(ctx context.Context, snapshot
 	if knownClose {
 		observed = intake.TaskCloseObservation{}
 	}
-	if err := q.applyRecoveredTaskClosedPeriod(ctx, observed, recovered); err != nil {
+	if err := q.applyRecoveredTaskClosedPeriod(ctx, snapshot, observed, recovered); err != nil {
 		return nil, false, err
 	}
 	resumed, err := q.applyTaskLifecycleFact(ctx, snapshot, recovered.Hint, recovered.Change, recovered.Issue, true,
