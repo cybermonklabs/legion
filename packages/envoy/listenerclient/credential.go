@@ -46,9 +46,6 @@ func tradedCredential(ctx context.Context, get func(string) string, owner, userA
 		return nil, "", localError("NOT_SIGNED_IN", "the broker identity could not be prepared")
 	}
 	if subject == nil {
-		if strings.TrimSpace(get(cipherclient.BrokerURLVar)) != "" {
-			return nil, "", localError("NOT_SIGNED_IN", cipherclient.BrokerURLVar+" names a broker and "+cipherclient.IdentityVar+" names no identity to trade there, so nothing is sent")
-		}
 		return nil, "", nil
 	}
 	session := cipherclient.TradeSession(get, owner)
