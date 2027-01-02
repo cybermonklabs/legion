@@ -1,0 +1,174 @@
+//go:build natslive && testhooks
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/catchup/listentry"
+	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
+)
+
+var contextOf = context.Background()
+
+func number(name string, standard int) int {
+	if n, err := strconv.Atoi(os.Getenv(name)); err == nil {
+		return n
+	}
+	return standard
+}
+
+func (c *copying) listFast(session string, topics []string, js nats.JetStreamContext) error {
+	at, _, err := c.records.ReadListCopy(contextOf, session)
+	if err != nil {
+		return err
+	}
+	scope, err := json.Marshal(native.CanonicalScope{Scope: native.RoleScopePublic, Projects: []string{}, BindingGeneration: 1, OnBehalfOf: "person:alex@example.com", Member: native.TokenMemberFull})
+	if err != nil {
+		return err
+	}
+	change := uint64(1)
+	entry := listentry.Entry{Write: id.New(), Count: 1, List: listentry.List{
+		ContextID: rights, Scope: scope, Topics: topics, ListID: "list-" + session, TakenOff: map[string][]string{}, SignIn: true, CameBy: &change,
+	}}
+	header, body, err := listentry.Encode(entry)
+	if err != nil {
+		return err
+	}
+	ack, err := js.PublishMsg(&nats.Msg{Subject: native.SessionListPrefix + session, Header: header, Data: body})
+	if err != nil {
+		return err
+	}
+	written, err := c.records.WriteListCopy(contextOf, 5*time.Second, at, stores.ListCopy{
+		RecordsID: at.StoreID, LogID: c.logID,
+		Newest: &stores.FinishedList{Seq: ack.Sequence, FirstSeq: ack.Sequence, Write: entry.Write, FirstWrite: entry.Write, Count: 1, LoggedAt: time.Now().UnixMilli(), List: body},
+	}, false)
+	if err == nil {
+		err = written.WriteError
+	}
+	return err
+}
+
+func taken(p *replica, from int) (lines []string, all int) {
+	for _, line := range strings.Split(p.logs.String(), "\n") {
+		if strings.Contains(line, "a slice is taken and begins") || strings.Contains(line, "read to the log's end for the first time") {
+			lines = append(lines, line)
+		}
+	}
+	return lines[min(from, len(lines)):], len(lines)
+}
+
+func TestScaleTakeover(t *testing.T) {
+	sessions, rate := number("SCALE_SESSIONS", 21700), number("SCALE_RATE", 340)
+	c := newCopying(t, number("SCALE_SETS", 1))
+	c.createRecords(t)
+	first := c.start(t)
+	first.awaitReady(t)
+	c.awaitPlaces(t)
+	c.sessions = map[string]int{}
+	names := make([]string, sessions)
+	for i := range names {
+		names[i] = fmt.Sprintf("ses_scale%d", i)
+		c.sessions[names[i]] = topology.FanoutSliceOf(names[i])
+	}
+	topics := make([]string, 20)
+	for i := range topics {
+		topics[i] = fmt.Sprintf("notifications.github.example.repository.pull.%d.>", 10000+i)
+	}
+	began := time.Now()
+	todo := make(chan string)
+	var workers sync.WaitGroup
+	for range 48 {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for name := range todo {
+				if err := c.listFast(name, topics, c.logJS); err != nil {
+					t.Errorf("the list of %s: %v", name, err)
+				}
+			}
+		}()
+	}
+	for _, name := range names {
+		todo <- name
+	}
+	close(todo)
+	workers.Wait()
+	t.Logf("%d lists after %s", sessions, time.Since(began))
+	if t.Failed() {
+		return
+	}
+	stop, ended := make(chan struct{}), make(chan struct{})
+	sent := 0
+	go func() {
+		defer close(ended)
+		tick := time.NewTicker(time.Second / 20)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+			}
+			for range rate / 20 {
+				name := names[sent%len(names)]
+				if _, err := c.logJS.PublishAsync("notifications.agent."+name, []byte(fmt.Sprintf(`{"event_id":"e%d","source":"agent","source_event_id":"e%d","topic":"notifications.agent.%s","dedupe_key":"e%d","issued_at":%d,"payload_summary":"text","trace_id":"t"}`, sent, sent, name, sent, time.Now().UnixMilli()))); err != nil {
+					t.Errorf("mail: %v", err)
+					return
+				}
+				sent++
+			}
+		}
+	}()
+	defer func() { close(stop); <-ended; t.Logf("%d messages sent, %d copies", sent, c.copies(t)) }()
+	wait := func(p *replica, from, want int) (int, time.Duration) {
+		since := time.Now()
+		got, all := taken(p, from)
+		for ; len(got) < want && time.Since(since) < 3*time.Minute; got, all = taken(p, from) {
+			testwait.Pause(50 * time.Millisecond)
+		}
+		for _, line := range got {
+			t.Logf("   %s", line)
+		}
+		return all, time.Since(since)
+	}
+	settle := time.Duration(number("SCALE_SETTLE", 30)) * time.Second
+	testwait.Pause(settle)
+	second := c.start(t)
+	_, took := wait(second, 0, 8)
+	second.awaitReady(t)
+	t.Logf("== the second replica took its four slices in %s", took)
+	testwait.Pause(settle)
+	_, secondSaid := taken(second, 0)
+	if err := first.command.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	secondSaid, took = wait(second, secondSaid, 8)
+	t.Logf("== the other took four slices after a stop in %s", took)
+	testwait.Pause(settle)
+	third := c.start(t)
+	_, took = wait(third, 0, 8)
+	t.Logf("== a new one took four slices in %s", took)
+	testwait.Pause(settle)
+	_, secondSaid = taken(second, 0)
+	if err := third.command.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_, took = wait(second, secondSaid, 8)
+	t.Logf("== the other took four slices after a kill in %s", took)
+}
