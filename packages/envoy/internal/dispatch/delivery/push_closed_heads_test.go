@@ -124,8 +124,8 @@ func TestAPushEnvelopeLeavesAnOpenRowUnreadUntilItsClosedEventStampsIt(t *testin
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	pushHeads(t, ctx, pool)
-	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), nil, nil, NewAttributor())
-	if _, failures := intake.eventApply().push(ctx, nil, map[string]string{
+	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), nil, NewAttributor())
+	if failures := intake.eventApply().push(ctx, map[string]string{
 		"repo": "acme/widgets", "ref": "refs/heads/main", "after": "2222222222222222222222222222222222222222",
 		"head_subject": "fix: the work (#81)",
 	}); failures != nil {
@@ -318,10 +318,10 @@ func TestAnEventThatSaysOpenLeavesAMarkedRowUnread(t *testing.T) {
 				},
 			})
 			client, attributor := fake.newTestClient(), windowAttributor()
-			intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), nil, attributor)
+			intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), attributor)
 			event := func(action, updated string) {
 				t.Helper()
-				if _, err := intake.handlePullRequestEnvelope(ctx, nil, envelopePayload(t, map[string]any{
+				if err := intake.handlePullRequestEnvelope(ctx, envelopePayload(t, map[string]any{
 					"action": action, "repository": map[string]any{"full_name": deliveryRepo}, "pull_request": markedPull(number, updated, false),
 				})); err != nil {
 					t.Fatalf("the %s event of %s: %v", action, updated, err)
@@ -329,7 +329,7 @@ func TestAnEventThatSaysOpenLeavesAMarkedRowUnread(t *testing.T) {
 			}
 
 			event("opened", "2026-11-30T00:00:00Z")
-			if _, failures := intake.eventApply().push(ctx, nil, map[string]string{
+			if failures := intake.eventApply().push(ctx, map[string]string{
 				"repo": deliveryRepo, "ref": "refs/heads/main", "after": strings.Repeat("2", 40), "head_subject": "fix: the work (#81)",
 			}); failures != nil {
 				t.Fatalf("the push envelope: %v", failures)

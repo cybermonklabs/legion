@@ -53,7 +53,7 @@ func newChangingPull(t *testing.T, pull firstSourcePull) *changingPull {
 		mustEncode(t, w, map[string]any{"total_commits": len(p.commits), "commits": p.commitsJSON(len(p.commits))})
 	})
 	client := p.fake.newTestClient()
-	p.intake = newIntake(tuningFor(t), nil, p.pool, deliveryTestLeases(t, p.pool), client, events.NewBroker(), nil, NewAttributor())
+	p.intake = newIntake(tuningFor(t), nil, p.pool, deliveryTestLeases(t, p.pool), client, events.NewBroker(), NewAttributor())
 	p.reconcile = NewReconcile(p.pool, client, nil, NewAttributor())
 	return p
 }
@@ -81,7 +81,7 @@ func (p *changingPull) event(t *testing.T, action string) {
 	payload := envelopePayload(t, map[string]any{
 		"action": action, "repository": map[string]any{"full_name": gadgetsRepo}, "pull_request": p.json(),
 	})
-	if _, err := p.intake.recordPullRequestHead(p.ctx, payload, unreadRemovalNumber); err != nil {
+	if err := p.intake.recordPullRequestHead(p.ctx, payload, unreadRemovalNumber); err != nil {
 		t.Fatalf("record the %s event at %s: %v", action, p.sha, err)
 	}
 }
@@ -141,7 +141,6 @@ func TestALinkedPullRequestKeepsItsLastDecisionUntilItsPushedWordsAreRead(t *tes
 	first := p.sha
 	p.link(t, p.own, firstSourceURL(unreadRemovalNumber))
 	p.event(t, "opened")
-	p.recordRun(t, unreadRemovalNumber)
 	p.requireWords(t, "never read whole", itemWordsState{unread: true, inSwitch: true})
 	p.requireHidden(t, "never read whole", true)
 
@@ -241,7 +240,6 @@ func TestAnEventThatReadsTheCommitsReadsThePullRequestWhole(t *testing.T) {
 	p := newChangingPull(t, firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work"}})
 	first, opened := p.sha, p.firstSourcePull
 	p.event(t, "opened")
-	p.recordRun(t, unreadRemovalNumber)
 	p.requireWords(t, "opened", itemWordsState{readHead: first})
 	p.requireHidden(t, "opened", false)
 
@@ -301,7 +299,6 @@ func TestARefusedReadOfPushedWordsHidesAndAFailedOneDoesNot(t *testing.T) {
 			p := newChangingPull(t, firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work"}})
 			first := p.sha
 			p.event(t, "opened")
-			p.recordRun(t, unreadRemovalNumber)
 			p.requireHidden(t, "read whole", false)
 
 			p.refusal = tc.status
@@ -344,7 +341,6 @@ func TestAnEventWithoutAReaderAddsItsKeysAndTakesNone(t *testing.T) {
 			p := newChangingPull(t, firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work"}})
 			p.body = tc.read
 			p.event(t, "opened")
-			p.recordRun(t, unreadRemovalNumber)
 			if tc.stored {
 				claimMarkExec(t, p.pool, `update pull_request_heads set commit_keys_head = head_sha, commit_keys_base = base_ref,
 					commit_keys = '{}', commit_trailer_keys = '{}', commit_keys_version = $3 where repo = $1 and number = $2`,
@@ -371,7 +367,7 @@ func TestAnEventWithoutAReaderAddsItsKeysAndTakesNone(t *testing.T) {
 				payload := envelopePayload(t, map[string]any{
 					"action": action, "repository": map[string]any{"full_name": gadgetsRepo}, "pull_request": pull,
 				})
-				if _, err := in.recordPullRequestHead(p.ctx, payload, unreadRemovalNumber); err != nil {
+				if err := in.recordPullRequestHead(p.ctx, payload, unreadRemovalNumber); err != nil {
 					t.Fatalf("record the %s event: %v", action, err)
 				}
 				requirePullProviderIDs(t, p.ctx, p.pool, gadgetsRepo, unreadRemovalNumber, repositoryID, pullID)
@@ -414,14 +410,12 @@ func TestAnEventWhoseCommitsAreNotReadKeepsWhatItsBodyLeadsTo(t *testing.T) {
 				action := "opened"
 				if tc.edited {
 					p.event(t, action)
-					p.recordRun(t, unreadRemovalNumber)
 					p.requireHidden(t, "before the edit", false)
 					action = "edited"
 				}
 				p.body, p.refusal, p.updated = tc.body, status, firstSourceMerged.Add(time.Hour).Format(time.RFC3339)
 				p.event(t, action)
 				if !tc.edited {
-					p.recordRun(t, unreadRemovalNumber)
 				}
 				p.link(t, hiddenIssue, cited)
 				p.drain(t)
@@ -462,7 +456,6 @@ func TestAnEventReadsOnlyACommitListThatProvesItselfWhole(t *testing.T) {
 				action = "closed"
 			}
 			p.event(t, action)
-			p.recordRun(t, unreadRemovalNumber)
 			want := itemWordsState{readHead: p.sha}
 			if !tc.whole {
 				want = itemWordsState{unread: true, inSwitch: true}
@@ -495,7 +488,6 @@ func TestStoredCommitKeysProveNothingThatTheItemHasNotRead(t *testing.T) {
 	commits := slices.Repeat([]string{"feat: work"}, pullRequestCommitsLimit+1)
 	p := newChangingPull(t, firstSourcePull{title: "Work", branch: "work", commits: commits})
 	p.event(t, "opened")
-	p.recordRun(t, unreadRemovalNumber)
 	claimMarkExec(t, p.pool, `update pull_request_heads set commit_keys_head = head_sha, commit_keys_base = base_ref,
 		commit_keys = '{}', commit_trailer_keys = '{}', commit_keys_version = $3 where repo = $1 and number = $2`,
 		gadgetsRepo, unreadRemovalNumber, attributiontext.Version)
@@ -587,16 +579,13 @@ func TestADeliveryRowIsNoProofThatEveryCommitWasRead(t *testing.T) {
 				}
 				listed := pull
 				listed.commits = pull.commits[1:]
-				storeFirstSourceDelivery(t, rig.ctx, rig.pool, unreadRemovalNumber, listed, nil)
+				storeFirstSourceDelivery(t, rig.pool, unreadRemovalNumber, listed, nil)
 				rig.drain(t)
-				rig.recordRun(t, unreadRemovalNumber)
 				if state.dropHead {
 					rig.removeHead(t)
 				}
 				if state.dropRow {
-					if left, err := DeletePullRequest(rig.ctx, rig.pool, DeliverySettings{}, gadgetsRepo, unreadRemovalNumber, time.Now().Add(time.Hour)); err != nil || left {
-						t.Fatalf("delete the delivery row: left %t, %v", left, err)
-					}
+					claimMarkExec(t, rig.pool, `delete from delivery_pull_requests where repo = $1 and number = $2`, gadgetsRepo, unreadRemovalNumber)
 				}
 				rig.requireHidden(t, "before Dispatch has read it, with the marks open", true)
 				rig.drain(t)
@@ -624,9 +613,8 @@ func TestADeliveryRowTakesNoClaimOfAnEarlierRead(t *testing.T) {
 	}
 	claimMarkExec(t, rig.pool, `update pull_request_heads set head_sha = $3 where repo = $1 and number = $2`, gadgetsRepo, unreadRemovalNumber, pushedHead)
 	pull.commits = pull.commits[1:]
-	storeFirstSourceDelivery(t, rig.ctx, rig.pool, unreadRemovalNumber, pull, nil)
+	storeFirstSourceDelivery(t, rig.pool, unreadRemovalNumber, pull, nil)
 	rig.drain(t)
-	rig.recordRun(t, unreadRemovalNumber)
 	rig.requireHidden(t, "with a delivery row that lacks the commit that was read", true)
 	requireAnswerItemUse(t, readAnswerItemUse(t, rig.itemProtectionRig, unreadRemovalNumber, HeadAnswers{},
 		[]string{deliveryProject, "GDGT", "HIDE"}, false), PullRequestItemUse{TargetProjectKeys: []string{"HIDE"}})
@@ -659,7 +647,6 @@ func TestAKeyThatALaterListLacksCountsUntilAWholeRead(t *testing.T) {
 	t.Parallel()
 	p := newChangingPull(t, firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work"}})
 	p.event(t, "opened")
-	p.recordRun(t, unreadRemovalNumber)
 	p.requireHidden(t, "read whole", false)
 	listAt := func(head string, keys ...string) {
 		t.Helper()

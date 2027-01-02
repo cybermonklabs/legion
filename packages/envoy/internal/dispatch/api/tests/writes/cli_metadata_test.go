@@ -35,8 +35,8 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 		routes := mountedCLIFixtureRows()
 		assertCLIFault(t, routes, "")
 		operations := cliMemberOperations(t, core.ApiV2ForTest, requestkit.ServedAtForTest(core.ApiV2ForTest, routes))
-		if len(operations) != 8 {
-			t.Fatalf("the document describes %d operations, want 8", len(operations))
+		if len(operations) != 7 {
+			t.Fatalf("the document describes %d operations, want 7", len(operations))
 		}
 		for name, want := range map[string]string{
 			"PATCH /api/v2/comments/{id}": `{
@@ -52,7 +52,6 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 			}`,
 			"POST /api/v2/issues/{key}/artifacts": `{"x-cli": {"bindings": [{"path": "artifact upload", "bind": [{"in": "body", "name": "file", "flag": "--file"}], "examples": ["artifact upload --file spec.md", "artifact upload --file log.txt"]}]}}`,
 			"GET /api/v2/openapi":                 `{"x-cli": {"no_command": "program-only:document"}}`,
-			"GET /api/v2/settings/delivery":       `{"x-cli": {"no_command": "program-only:delivery"}}`,
 			"GET /api/v2/delivery-rank":           `{"x-cli": {"bindings": [{"path": "delivery list", "bind": [{"in": "query", "name": "q", "flag": "--search"}, {"in": "query", "name": "session", "flag": "--session"}], "examples": ["delivery list --search deploy", "delivery list --session s1"]}]}}`,
 			"DELETE /api/v2/comments/{id}":        `{"x-data-checks": [{"check": "author only", "input": {"in": "path", "name": "id"}, "code": "NOT_AUTHOR"}]}`,
 			"GET /api/v2/issues/{key}/comments":   `{"x-cli": {"bindings": [{"path": "comment list", "bind": [{"in": "path", "name": "key", "flag": "--issue"}], "variant": {"target_flag": "--issue", "flags": ["--issue", "--artifact-filter"], "output": "issue comments"}, "examples": ["comment list --issue ACME-1", "comment list --issue ACME-2"]}]}}`,
@@ -61,7 +60,7 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 			assertCLIJSON(t, name, operations[name], []byte(want))
 		}
 		legacy := cliMemberOperations(t, core.ApiV1ForTest, requestkit.ServedAtForTest(core.ApiV1ForTest, routes))
-		for _, name := range []string{"PATCH /api/v1/comments/{id}", "GET /api/v1/settings/delivery", "GET /api/v1/delivery-rank"} {
+		for _, name := range []string{"PATCH /api/v1/comments/{id}", "GET /api/v1/openapi", "GET /api/v1/delivery-rank"} {
 			assertCLIJSON(t, name, legacy[name], []byte("{}"))
 		}
 		if !t.Failed() {
@@ -249,8 +248,7 @@ func mountedCLIFixtureRows() []core.ApiRouteForTest {
 				Path: "artifact upload", Bind: []routing.CLIBind{{CLIInput: routing.CLIInput{In: routing.PartBody, Name: "file"}, Flag: "--file"}},
 				Examples: []string{"artifact upload --file spec.md", "artifact upload --file log.txt"},
 			}}},
-		{Method: http.MethodGet, Pattern: "/openapi", Versions: routing.OnlyV2, Shape: shape, NoCommand: "program-only:document"},
-		{Method: http.MethodGet, Pattern: "/settings/delivery", Undecoded: true, Shape: shape, NoCommand: "program-only:delivery"},
+		{Method: http.MethodGet, Pattern: "/openapi", Shape: shape, NoCommand: "program-only:document"},
 		{Method: http.MethodGet, Pattern: "/delivery-rank", Undecoded: true, Query: cliRankQuery{}, Shape: shape,
 			CLI: []routing.CLIBinding{{Path: "delivery list", Bind: []routing.CLIBind{
 				{CLIInput: routing.CLIInput{In: routing.PartQuery, Name: "q"}, Flag: "--search"},

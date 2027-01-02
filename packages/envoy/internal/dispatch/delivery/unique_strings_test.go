@@ -28,14 +28,6 @@ func TestUniqueStringsAnswersAsTheScanDid(t *testing.T) {
 		}
 		sequences++
 	}
-	// s2 comes again after s1, in a later message.
-	sessions := []string{
-		"fix: a change\n\nOmp-Session: s2\n",
-		"fix: another change\n\nOmp-Session: s1\nOmp-Session: s2\n",
-	}
-	if got, want := sessionTrailers(sessions), []string{"s2", "s1"}; !slices.Equal(got, want) {
-		t.Errorf("sessionTrailers keeps %v, want the first occurrence of each session, in order: %v", got, want)
-	}
 	// ATTR-2 comes again after ATTR-1, on the same line and in a later message. ATTR-3 and ATTR-7
 	// are on subject lines, ATTR-5 is on a line that is not a trailer, ATTR-6 follows "dispatch:"
 	// with no space or tab, and attr-4 is not a key, so commitTrailerKeys keeps none of them.
@@ -51,10 +43,10 @@ func TestUniqueStringsAnswersAsTheScanDid(t *testing.T) {
 	if got, want := commitTrailerKeys([]string{commits[1], commits[0]}), []string{"ATTR-10", "ATTR-2", "ATTR-1"}; !slices.Equal(got, want) {
 		t.Errorf("commitTrailerKeys of the two commits in the other order keeps %v, want %v", got, want)
 	}
-	if commitTrailerKeys(nil) == nil || sessionTrailers(nil) == nil {
+	if commitTrailerKeys(nil) == nil {
 		t.Errorf("a reading that finds nothing answers nil, want an empty list: a nil stored input means it was never read")
 	}
-	t.Logf("%d deduplication sequences, one session trailer list and one commit list in both orders checked", sequences)
+	t.Logf("%d deduplication sequences and one commit list in both orders checked", sequences)
 }
 
 func firstOccurrencesBySorting(values []string) []string {

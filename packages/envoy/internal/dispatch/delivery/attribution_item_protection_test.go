@@ -23,7 +23,11 @@ type itemProtectionRig struct {
 
 func newItemProtectionRig(t *testing.T) *itemProtectionRig {
 	t.Helper()
-	database := storetest.Open(t)
+	return itemProtectionRigOn(t, storetest.Open(t))
+}
+
+func itemProtectionRigOn(t *testing.T, database *store.Store) *itemProtectionRig {
+	t.Helper()
 	rig := &itemProtectionRig{ctx: t.Context(), pool: database.Pool, requests: storetest.Request(t, database).Pool}
 	rig.own, rig.away = seedGadgetsIssue(t, rig.ctx, rig.pool, 501), seedHeadIssue(t, rig.ctx, rig.pool, 47)
 	for _, statement := range []string{
@@ -78,42 +82,37 @@ func (r *itemProtectionRig) refresh(t *testing.T, fake *fakeGitHub, number int) 
 	}
 }
 
-func (r *itemProtectionRig) recordRun(t *testing.T, number int) {
-	t.Helper()
-	started := firstSourceMerged.Add(-time.Hour)
-	run := changeTestRun(int64(number), DeliveryRunKindPRChecks, started, started)
-	run.Repo, run.PRNumber, run.HeadSHA = gadgetsRepo, &number, firstSourceHead(number)
-	if err := UpsertRun(r.ctx, r.pool, run); err != nil {
-		t.Fatalf("store the checks run of #%d: %v", number, err)
-	}
-	jobs := []DeliveryRunJob{{Repo: gadgetsRepo, RunID: run.RunID, Name: "build", StartedAt: &started}}
-	if err := UpsertRunJobs(r.ctx, r.pool, gadgetsRepo, run.RunID, nil, jobs, ListedWhileRunning()); err != nil {
-		t.Fatalf("store the job of #%d's run: %v", number, err)
-	}
-}
-
 func (r *itemProtectionRig) headCredit(t *testing.T, number int) firstSourcePick {
 	t.Helper()
 	head := readHead(t, r.ctx, r.pool, gadgetsRepo, number)
 	return firstSourcePick{key: creditedTo(head.IssueKey), source: attributionSource(head.AttributionSource)}
 }
 
-type inputEvidence struct {
-	issue           string
-	arrays          int
-	headRead, stale bool
+// storeDeliveryRow stores a row that a server of an earlier release left. No server writes one, and the claim functions of the
+// schema read it.
+func storeDeliveryRow(t *testing.T, pool *store.Pool, number int, title string, issue *string, inputs *AttributionInputs) {
+	t.Helper()
+	claimMarkExec(t, pool, `insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, issue_key)
+		values ($1, $2, $3, $4, 'octocat', $5, $5, $6)`, gadgetsRepo, number, title, firstSourceURL(number), firstSourceMerged, issue)
+	if inputs != nil {
+		claimMarkExec(t, pool, `update delivery_pull_requests set attribution_title_only_keys = $3, attribution_title_keys = $4, attribution_cited_issues = $5,
+			attribution_branch_keys = $6, attribution_commit_keys = $7, attribution_body_trailer_keys = $8, attribution_commit_trailer_keys = $9,
+			attribution_head_repo = $10 where repo = $1 and number = $2`, gadgetsRepo, number, nonNil(inputs.TitleOnlyKeys), nonNil(inputs.TitleKeys),
+			nonNil(inputs.CitedIssues), nonNil(inputs.BranchKeys), nonNil(inputs.CommitKeys), nonNil(inputs.BodyTrailerKeys),
+			nonNil(inputs.CommitTrailerKeys), inputs.HeadRepo)
+	}
+	if err := settleItemMarks(t.Context(), pool); err != nil {
+		t.Fatalf("settle the item of the delivery row #%d: %v", number, err)
+	}
 }
 
-func (r *itemProtectionRig) evidence(t *testing.T, number int) inputEvidence {
+func storeFirstSourceDelivery(t *testing.T, pool *store.Pool, number int, pull firstSourcePull, issue *string) {
 	t.Helper()
-	var got inputEvidence
-	if err := r.pool.QueryRow(r.ctx, `
-		select coalesce(issue_key, ''), num_nonnulls(attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
-			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys), attribution_head_repo is not null, attribution_inputs_stale
-		from delivery_pull_requests where repo = $1 and number = $2`, gadgetsRepo, number).Scan(&got.issue, &got.arrays, &got.headRead, &got.stale); err != nil {
-		t.Fatalf("read the inputs of the delivery row #%d: %v", number, err)
-	}
-	return got
+	inputs := attributionInputsFrom(attributionFacts{
+		Repo: gadgetsRepo, URL: firstSourceURL(number), Title: pull.title, Body: pull.body, HeadRef: pull.branch, CommitMessages: pull.commits,
+	})
+	inputs.HeadRepo = new(gadgetsRepo)
+	storeDeliveryRow(t, pool, number, pull.title, issue, &inputs)
 }
 
 func (r *itemProtectionRig) admits(t *testing.T, as context.Context, number int) (bool, []string) {
@@ -227,9 +226,6 @@ func TestALinkTakesNoClaimFromAStoredPullRequest(t *testing.T) {
 				if got := rig.headCredit(t, tc.number); got != want {
 					t.Fatalf("%s, the head row is credited to %q from %q, want %q from %q", when, got.key, got.source, want.key, want.source)
 				}
-				if got, read := rig.evidence(t, tc.number), (inputEvidence{issue: want.key, arrays: 7, headRead: true}); got != read {
-					t.Fatalf("%s, the delivery row holds %+v, want %+v: every word read, and current", when, got, read)
-				}
 			}
 
 			if tc.held != "" {
@@ -238,15 +234,15 @@ func TestALinkTakesNoClaimFromAStoredPullRequest(t *testing.T) {
 			fake := newFakeGitHub(t)
 			serveFirstSourcePull(t, fake, tc.number, &tc.pull)
 			rig.refresh(t, fake, tc.number)
-			storeFirstSourceDelivery(t, rig.ctx, rig.pool, tc.number, tc.pull, &tc.before.key)
-			rig.recordRun(t, tc.number)
 			wantCredit("before the link", tc.before)
-			storetest.StoreWholeRead(t, rig.pool, gadgetsRepo, tc.number)
+			reconcile := NewReconcile(rig.pool, fake.newTestClient(), nil, NewAttributor())
+			reconcile.readsEveryWord = true
+			if err := reconcile.readObservedItemClaims(rig.ctx, PullRequestKey{Repo: gadgetsRepo, Number: tc.number}, time.Now(), newCallBudget(attributionBackfillCalls)); err != nil {
+				t.Fatalf("read every word of #%d: %v", tc.number, err)
+			}
 
 			rig.link(t, tc.by, tc.url)
-			if _, err := NewAttributor().AttributePullRequests(rig.ctx, rig.pool, nil, AttributionResolveBatch); err != nil {
-				t.Fatalf("attribute the stored rows: %v", err)
-			}
+			rig.refresh(t, fake, tc.number)
 			rig.settle(t)
 			wantCredit("after the link", tc.after)
 
@@ -263,7 +259,7 @@ func TestALinkTakesNoClaimFromAStoredPullRequest(t *testing.T) {
 			if _, got := rig.admits(t, rig.both, tc.number); !slices.Equal(got, tc.targets) {
 				t.Errorf("#%d is of the projects %q, want %q", tc.number, got, tc.targets)
 			}
-			for _, table := range []string{"pull_request_heads", "delivery_pull_requests", "pull_request_items"} {
+			for _, table := range []string{"pull_request_heads", "pull_request_items"} {
 				var got bool
 				if err := rig.pool.QueryRow(rig.ctx, `select item_own_claimed from `+table+` where lower(repo) = $1 and number = $2`,
 					gadgetsRepo, tc.number).Scan(&got); err != nil {
@@ -283,46 +279,6 @@ func TestAStoredPullRequestsUnreadWordsAreNotReadAsNamingNobody(t *testing.T) {
 	t.Parallel()
 	rig := newItemProtectionRig(t)
 
-	t.Run("a delivery row", func(t *testing.T) {
-		const unread, empty = 721, 722
-		rig.link(t, rig.own, firstSourceURL(unread))
-		rig.link(t, rig.own, firstSourceURL(empty))
-		pull := firstSourcePull{title: "Work", body: "Some work.", branch: "work", commits: []string{"feat: the work"}, merged: true}
-		storeFirstSourceDelivery(t, rig.ctx, rig.pool, empty, pull, &rig.own)
-		if err := UpsertPullRequest(rig.ctx, rig.pool, DeliveryPullRequest{
-			Repo: gadgetsRepo, Number: unread, Title: pull.title, URL: firstSourceURL(unread), Author: "octocat",
-			CreatedAt: &firstSourceMerged, MergedAt: &firstSourceMerged, IssueKey: &rig.own, Attribution: nil,
-		}); err != nil {
-			t.Fatalf("store #%d with no input read: %v", unread, err)
-		}
-		if got, want := rig.evidence(t, empty), (inputEvidence{issue: rig.own, arrays: 7, headRead: true}); got != want {
-			t.Fatalf("the read row holds %+v, want %+v", got, want)
-		}
-		if got, want := rig.evidence(t, unread), (inputEvidence{issue: rig.own}); got != want {
-			t.Fatalf("the unread row holds %+v, want %+v", got, want)
-		}
-
-		for _, reader := range []struct {
-			who    string
-			as     context.Context
-			number int
-			reads  bool
-		}{
-			{"an outsider to the hidden project", rig.outsider, empty, false},
-			{"an outsider to the hidden project", rig.outsider, unread, false},
-			{"a reader who misses one private project", rig.both, unread, false},
-			{"a reader of every project", rig.everyone, unread, true},
-		} {
-			rig.requireAdmitted(t, reader.who, reader.as, reader.number, reader.reads)
-		}
-		storetest.StoreWholeRead(t, rig.pool, gadgetsRepo, empty)
-		rig.requireAdmitted(t, "an outsider to the hidden project", rig.outsider, empty, true)
-		if _, got := rig.admits(t, rig.outsider, empty); !slices.Equal(got, []string{"GDGT"}) {
-			t.Errorf("#%d is of the projects %q, want GDGT alone", empty, got)
-		}
-		rig.requireAdmitted(t, "a reader of every project", rig.everyone, unread, true, store.EveryProjectTarget, "GDGT")
-	})
-
 	t.Run("a head row whose link decided before its commits were read", func(t *testing.T) {
 		const number = 731
 		rig.link(t, rig.own, firstSourceURL(number))
@@ -335,7 +291,6 @@ func TestAStoredPullRequestsUnreadWordsAreNotReadAsNamingNobody(t *testing.T) {
 			mustEncode(t, w, map[string]any{"total_commits": 1, "commits": firstSourceCommitsJSON(number, pull)})
 		})
 		rig.refresh(t, fake, number)
-		rig.recordRun(t, number)
 		if got, want := rig.headCredit(t, number), (firstSourcePick{rig.own, sourceExternalLink}); got != want {
 			t.Fatalf("the head row is credited to %q from %q, want %q from %q", got.key, got.source, want.key, want.source)
 		}
@@ -416,12 +371,7 @@ func TestEveryExistingIssueItsWordsNameIsClaimed(t *testing.T) {
 				Repo: gadgetsRepo, Title: tc.pull.title, Body: tc.pull.body, HeadRef: tc.pull.branch, CommitMessages: tc.pull.commits,
 			})
 			inputs.HeadRepo = new(tc.headRepo)
-			if err := UpsertPullRequest(rig.ctx, rig.pool, DeliveryPullRequest{
-				Repo: gadgetsRepo, Number: tc.number, Title: tc.pull.title, URL: firstSourceURL(tc.number), Author: "octocat",
-				CreatedAt: &firstSourceMerged, MergedAt: &firstSourceMerged, IssueKey: tc.credit, Attribution: &inputs,
-			}); err != nil {
-				t.Fatalf("store delivery #%d: %v", tc.number, err)
-			}
+			storeDeliveryRow(t, rig.pool, tc.number, tc.pull.title, tc.credit, &inputs)
 			storetest.StoreWholeRead(t, rig.pool, gadgetsRepo, tc.number)
 			everyone := rig.as(deliveryProject, "GDGT", "HIDE", "SEALED", "XREPO")
 			if _, got := rig.admits(t, everyone, tc.number); !slices.Equal(got, tc.targets) {

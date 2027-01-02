@@ -445,5 +445,4 @@ var sightUnsentWrites = map[string]string{
 	"POST /api/v2/projects/{key}/spec-check-results":                                                                    "a credential with the scope for results alone; every person is refused",
 	"POST /api/v2/session-moves/assign":                                                                                 "the one service that moves sessions alone; every person and every other session is refused",
 	"POST /api/v2/session-moves/consume":                                                                                "the one service that moves sessions alone; every person and every other session is refused",
-	"PUT /api/v2/settings/delivery":                                                                                     "a setting of the server, as the call wrote it, no project's row",
 }

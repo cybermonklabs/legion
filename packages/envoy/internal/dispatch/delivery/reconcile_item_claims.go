@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -21,8 +22,10 @@ import (
 )
 
 const (
-	observedItemReadCalls   = 1 + 2*maxCommitPages
-	pullRequestCommitsLimit = 250
+	observedItemReadCalls    = 1 + 2*maxCommitPages
+	pullRequestCommitsLimit  = 250
+	attributionBackfillCalls = 120
+	attributionBackfillRows  = attributionBackfillCalls / 2
 )
 
 type itemOwnInputs struct {
@@ -46,7 +49,7 @@ func (r *Reconcile) reconcileObservedItemClaims(ctx context.Context, now time.Ti
 		read = r.readObservedItemClaims
 	}
 	budget := newCallBudget(attributionBackfillCalls)
-	return boundedFanOut(ctx, reconcilePartialConcurrency, unread, func(ctx context.Context, pull PullRequestKey) error {
+	return boundedFanOut(ctx, reconcileHeadConcurrency, unread, func(ctx context.Context, pull PullRequestKey) error {
 		if err := read(ctx, pull, now, budget); err != nil {
 			if limited, ok := githubapp.AsRateLimit(err); ok {
 				return limited
@@ -81,6 +84,43 @@ const lockItemHeads = `
 	select from pull_request_heads h
 	where regexp_replace(lower(h.repo), '\.git$', '') = $1 and h.number = $2
 	order by h.repo collate "C" for no key update`
+
+type callBudget struct {
+	mu       sync.Mutex
+	changed  *sync.Cond
+	left     int
+	reserved int
+	spent    int
+}
+
+func newCallBudget(calls int) *callBudget {
+	budget := &callBudget{left: calls}
+	budget.changed = sync.NewCond(&budget.mu)
+	return budget
+}
+
+func (b *callBudget) reserve(n int) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for b.left < n && b.reserved > 0 {
+		b.changed.Wait()
+	}
+	if b.left < n {
+		return false
+	}
+	b.left -= n
+	b.reserved += n
+	return true
+}
+
+func (b *callBudget) settle(reserved, used int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.left += reserved - used
+	b.reserved -= reserved
+	b.spent += used
+	b.changed.Broadcast()
+}
 
 func (r *Reconcile) storeObservedPullRequest(ctx context.Context, pull PullRequestKey, now time.Time, budget *callBudget) error {
 	if !budget.reserve(observedItemReadCalls) {

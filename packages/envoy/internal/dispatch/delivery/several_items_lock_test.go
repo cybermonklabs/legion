@@ -211,106 +211,6 @@ func TestTheLocksTakenFirstHoldTheKeysThatAWholeReadHides(t *testing.T) {
 	}
 }
 
-// A new issue holds its key and is about to take the address of its link. A head that cites that address and moves its pull
-// request to another issue waits for the delivery change log. So a write of a delivery that waits for the key cannot hold the
-// change log yet.
-func TestAWriteOfADeliveryWaitsForAKeyBeforeItLocksTheChangeLog(t *testing.T) {
-	t.Parallel()
-	const (
-		number, citing = 721, 722
-		unmade         = "GDGT-900"
-		cited          = "https://github.com/acme/gadgets/issues/60"
-	)
-	named := AttributionInputs{TitleKeys: []string{unmade}, TitleOnlyKeys: []string{unmade}}
-	delivered := func(number int, title string, inputs AttributionInputs) DeliveryPullRequest {
-		return DeliveryPullRequest{
-			Repo: gadgetsRepo, Number: number, Title: title, URL: firstSourceURL(number), Author: "octocat",
-			MergedAt: &firstSourceMerged, Attribution: ownHead(gadgetsRepo, inputs),
-		}
-	}
-	for _, tc := range []struct {
-		name, stored string
-		headRead     bool
-		write        func(ctx context.Context, pool *store.Pool) error
-	}{
-		{name: "a completed pull request", write: func(ctx context.Context, pool *store.Pool) error {
-			return UpsertPullRequest(ctx, pool, delivered(number, unmade+": work", named))
-		}},
-		{name: "a later title and a citation beside a head that was read whole", stored: "Work", headRead: true, write: func(ctx context.Context, pool *store.Pool) error {
-			later := named
-			later.CitedIssues = []string{cited}
-			return UpsertPullRequest(ctx, pool, delivered(number, unmade+": work", later))
-		}},
-		{name: "the inputs that a read found", stored: "Work", write: func(ctx context.Context, pool *store.Pool) error {
-			var listed time.Time
-			if err := pool.QueryRow(ctx, `select updated_at from delivery_pull_requests where repo = $1 and number = $2`, gadgetsRepo, number).Scan(&listed); err != nil {
-				return err
-			}
-			return StoreAttributionInputs(ctx, pool, gadgetsRepo, number, listed, *ownHead(gadgetsRepo, named), nil)
-		}},
-		{name: "forgotten inputs beside a title that names the key", stored: unmade + ": work", write: func(ctx context.Context, pool *store.Pool) error {
-			return ForgetAttributionInputs(ctx, pool, gadgetsRepo, number)
-		}},
-		{name: "a deleted delivery whose title names the key", stored: unmade + ": work", write: func(ctx context.Context, pool *store.Pool) error {
-			left, err := DeletePullRequest(ctx, pool, DeliverySettings{}, gadgetsRepo, number, time.Now().Add(time.Hour))
-			if err == nil && left {
-				err = errors.New("the delivery stays")
-			}
-			return err
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newItemProtectionRig(t)
-			pull := firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work"}}
-			fake := newFakeGitHub(t)
-			serveFirstSourcePull(t, fake, citing, &pull)
-			read := func(pool *store.Pool) error {
-				return NewAttributor().RefreshPullRequestHead(rig.ctx, pool, fake.newTestClient(), nil, nil, gadgetsRepo, citing, time.Now())
-			}
-			if err := read(rig.pool); err != nil {
-				t.Fatalf("store the head that cites nothing yet: %v", err)
-			}
-			if err := UpsertPullRequest(rig.ctx, rig.pool, delivered(citing, "Work", AttributionInputs{})); err != nil {
-				t.Fatalf("store its delivery: %v", err)
-			}
-			if tc.stored != "" {
-				if err := UpsertPullRequest(rig.ctx, rig.pool, delivered(number, tc.stored, AttributionInputs{})); err != nil {
-					t.Fatalf("store the delivery: %v", err)
-				}
-			}
-			if tc.headRead {
-				claimMarkExec(t, rig.pool, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title, attribution_source)
-					values ($1, $2, $3, 'work', 'main', 'merged', 'Work', 'none')`, gadgetsRepo, number, commitNumbered(1))
-				storetest.StoreWholeRead(t, rig.pool, gadgetsRepo, number)
-			}
-
-			created := openGadgetsIssue(t, rig.pool, unmade, 900)
-			writerPool, writer := oneConnectionPool(t, rig.pool)
-			written := make(chan error, 1)
-			go func() { written <- tc.write(rig.ctx, writerPool) }()
-			if err, ended := storetest.WaitForQueuedBehind(t, created, writer, written); ended {
-				t.Fatalf("the write of the delivery ends with %v, want it to wait for the new issue", err)
-			}
-			pull.body, pull.updated = "Closes "+cited+".\n\nDispatch: "+rig.own, firstSourceMerged.Add(time.Hour).Format(time.RFC3339)
-			headPool, head := oneConnectionPool(t, rig.pool)
-			moved := make(chan error, 1)
-			go func() { moved <- read(headPool) }()
-			headErr, ended := storetest.WaitForQueuedBehindBackend(t, &store.Store{Pool: rig.pool}, writer, head, moved)
-			if !ended {
-				t.Error("the head waits for the write of the delivery, which waits for the new issue")
-			}
-			requireNotDeadlocked(t, "the new issue with its link", linkAndCommit(rig.ctx, created, unmade, cited))
-			if !ended {
-				headErr = testwait.Receive(t, "the head", moved)
-			}
-			requireNotDeadlocked(t, "the head", headErr)
-			requireNotDeadlocked(t, "the write of the delivery", testwait.Receive(t, "the write of the delivery", written))
-			requireItemClaim(t, rig.pool, number, unmade)
-		})
-	}
-}
-
 // The body of this head lost its last word, so it names nothing, and its item is settled twice: for the issue that the head
 // loses, and for what comes after. The first settlement finds the address that a server of the release before stored. Only
 // the second shows the key.
@@ -332,9 +232,6 @@ func TestAHeadThatNamesNothingLocksTheKeyThatItShowsAgain(t *testing.T) {
 			storetest.StoreWholeRead(t, rig.pool, gadgetsRepo, number)
 			claimMarkExec(t, rig.pool, `update pull_request_items set own_issue_keys = array[$3::text] where repo = $1 and number = $2`, gadgetsRepo, number, unmade)
 			claimMarkExec(t, rig.pool, `update delivery_pull_requests set attribution_cited_issues = array[$3::text] where repo = $1 and number = $2`, gadgetsRepo, number, cited)
-		},
-		"the title of a delivery that follows the head to no issue": func(t *testing.T, rig *itemProtectionRig) {
-			deliver(t, rig, unmade+": work", &rig.own, cited)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -368,52 +265,6 @@ func TestAHeadThatNamesNothingLocksTheKeyThatItShowsAgain(t *testing.T) {
 	}
 }
 
-// Two pull requests with one head commit share its runs. So a pass that held a run while it waits for a new issue could hold
-// up a write of the other one, which can hold the address of the issue's link.
-func TestAPassWaitsForAKeyBeforeItLocksARun(t *testing.T) {
-	t.Parallel()
-	const number, unmade = 724, "GDGT-900"
-	rig := newItemProtectionRig(t)
-	if err := UpsertPullRequest(rig.ctx, rig.pool, DeliveryPullRequest{
-		Repo: gadgetsRepo, Number: number, Title: "Work", URL: firstSourceURL(number), Author: "octocat",
-		IssueKey: &rig.away, MergedAt: &firstSourceMerged, Attribution: ownHead(gadgetsRepo, AttributionInputs{}),
-	}); err != nil {
-		t.Fatalf("store the delivery: %v", err)
-	}
-	rig.recordRun(t, number)
-	seedHeadRowIDs(t, rig.ctx, rig.pool, gadgetsRepo, number, rig.away)
-	rig.link(t, rig.own, firstSourceURL(number))
-	claimMarkExec(t, rig.pool, `update delivery_pull_requests set attribution_commit_keys = array[$3::text] where repo = $1 and number = $2`, gadgetsRepo, number, unmade)
-
-	created := openGadgetsIssue(t, rig.pool, unmade, 900)
-	pool, pid := oneConnectionPool(t, rig.pool)
-	passed := make(chan error, 1)
-	go func() {
-		moved, err := NewAttributor().AttributePullRequests(rig.ctx, pool, nil, AttributionResolveBatch)
-		if err == nil && moved == 0 {
-			err = errors.New("the pass moved no row")
-		}
-		passed <- err
-	}()
-	if err, ended := storetest.WaitForQueuedBehind(t, created, pid, passed); ended {
-		t.Fatalf("the pass ends with %v, want it to wait for the new issue", err)
-	}
-	var free int
-	if err := created.QueryRow(rig.ctx, `select count(*) from (select from delivery_runs where repo = $1 and run_id = $2 for no key update skip locked) run`, gadgetsRepo, number).Scan(&free); err != nil {
-		t.Fatal(err)
-	}
-	if free != 1 {
-		t.Error("the pass waits for the new issue and holds the run of its pull request")
-	}
-	if err := created.Commit(rig.ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := testwait.Receive(t, "the pass", passed); err != nil {
-		t.Errorf("the pass: %v", err)
-	}
-	requireItemClaim(t, rig.pool, number, unmade)
-}
-
 func openGadgetsIssue(t *testing.T, pool *store.Pool, key string, number int) pgx.Tx {
 	t.Helper()
 	tx, err := pool.Begin(t.Context())
@@ -444,56 +295,4 @@ func requireItemClaim(t *testing.T, pool *store.Pool, number int, issue string) 
 	}
 }
 
-// TestAPassCreditsManyPullRequestsInShortTransactions stores one of them under two spellings of its repository, at the place
-// where the first transaction ends.
-func TestAPassCreditsManyPullRequestsInShortTransactions(t *testing.T) {
-	t.Parallel()
-	const first, pulls = 801, 2*attributionMovesTogether + 1
-	const twice = first + attributionMovesTogether - 1
-	pool, ctx := deliveryTestPool(t)
-	issue := seedGadgetsIssue(t, ctx, pool, 1)
-	if _, err := pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title, attribution_source, pull_repository_id)
-		select $1, number, lpad(to_hex(number), 40, '0'), 'work', 'main', 'merged', 'the work', 'none', $4
-		from generate_series($2::integer, $3::integer) number`, gadgetsRepo, first, first+pulls-1, testRepositoryID(gadgetsRepo)); err != nil {
-		t.Fatalf("store the heads, which hold GitHub's id of the repository: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `insert into delivery_pull_requests (repo, number, title, url, author, merged_at, attribution_title_keys,
-			attribution_cited_issues, attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys,
-			attribution_commit_trailer_keys, attribution_title_only_keys, attribution_head_repo)
-		select repo, number, $4 || ': the work', 'https://github.com/' || $1 || '/pull/' || number, 'octocat', now(), array[$4::text], '{}', '{}', '{}', '{}', '{}', array[$4::text], $1
-		from (select $1::text as repo, number from generate_series($2::integer, $3::integer) number union all select 'Acme/Gadgets', $5::integer) stored`,
-		gadgetsRepo, first, first+pulls-1, issue, twice); err != nil {
-		t.Fatalf("store the pull requests that nobody is credited with: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `create table credited (writer xid8 not null, number integer not null);
-		create function note_credit() returns trigger language plpgsql as $$ begin
-			insert into credited values (pg_current_xact_id(), new.number);
-			return null;
-		end $$;
-		create trigger note_credit after update of issue_key on delivery_pull_requests for each row
-			when (old.issue_key is distinct from new.issue_key) execute function note_credit()`); err != nil {
-		t.Fatalf("note each credit: %v", err)
-	}
-	changed, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch)
-	if err != nil || changed != pulls+1 {
-		t.Fatalf("the pass credited %d rows, %v; want %d", changed, err, pulls+1)
-	}
-	var sizes []int
-	if err := pool.QueryRow(ctx, `select array_agg(size order by writer) from (select writer, count(distinct number)::integer as size from credited group by writer) written`).Scan(&sizes); err != nil {
-		t.Fatal(err)
-	}
-	if want := []int{attributionMovesTogether, attributionMovesTogether, 1}; !slices.Equal(sizes, want) {
-		t.Errorf("the transactions credited %v pull requests, want %v", sizes, want)
-	}
-	var writers, uncredited int
-	if err := pool.QueryRow(ctx, `select (select count(distinct writer) from credited where number = $1),
-		(select count(*) from delivery_pull_requests where issue_key is distinct from $2)`, twice, issue).Scan(&writers, &uncredited); err != nil {
-		t.Fatal(err)
-	}
-	if writers != 1 || uncredited != 0 {
-		t.Errorf("the two rows of #%d were credited in %d transactions, and %d rows have no credit; want one transaction and none", twice, writers, uncredited)
-	}
-	if again, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch); err != nil || again != 0 {
-		t.Errorf("a second pass changed %d rows, %v; want none", again, err)
-	}
-}
+func commitNumbered(n int) string { return fmt.Sprintf("%040x", n) }

@@ -229,9 +229,8 @@ func TestAnObservedHeadHoldsNoRowWhileItWaitsForANewOwner(t *testing.T) {
 	t.Parallel()
 	const number = 2398
 	for _, tc := range []struct {
-		name      string
-		delivered bool
-		appears   func(*testing.T, *everyMove)
+		name    string
+		appears func(*testing.T, *everyMove)
 	}{
 		{name: "an issue that the merge no longer blocks", appears: func(t *testing.T, m *everyMove) {
 			claimMarkExec(t, m.pool, `insert into issue_links (issue_key, target_key, kind) values ($1, $2, 'blocked_by')`,
@@ -241,17 +240,12 @@ func TestAnObservedHeadHoldsNoRowWhileItWaitsForANewOwner(t *testing.T) {
 			claimMarkExec(t, m.pool, `update pull_request_heads set issue_key = $3 where repo = $1 and number = $2`,
 				gadgetsRepo, number, m.issues.other)
 		}},
-		{name: "the issue that its delivery is credited to", delivered: true, appears: func(*testing.T, *everyMove) {}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			m := newEveryMove(t)
-			pull := serveObservedMerge(t, m, number)
-			if tc.delivered {
-				storeFirstSourceDelivery(t, m.ctx, m.pool, number, *pull, &m.issues.other)
-			} else {
-				storeOpenHead(t, m, number)
-			}
+			serveObservedMerge(t, m, number)
+			storeOpenHead(t, m, number)
 			hold := &statementHold{}
 			writer, writerPID := crossingPool(t, m.pool, hold, endsTheCycle)
 			reached, release := hold.arm(statementWith("public.owner_lock("))

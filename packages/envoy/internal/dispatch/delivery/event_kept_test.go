@@ -46,7 +46,7 @@ func createEventTables(t *testing.T, pool *store.Pool) {
 
 func startEventRig(t *testing.T) *eventRig {
 	t.Helper()
-	pool, ctx := deliveryTestPool(t)
+	pool, _ := deliveryTestPool(t)
 	createEventTables(t, pool)
 
 	fake := newFakeGitHub(t)
@@ -59,7 +59,7 @@ func startEventRig(t *testing.T) *eventRig {
 	tuning.headWriteRedeliverAfter, tuning.headWriteMaxDeliveries = 20*time.Millisecond, eventDeliveryLimit
 	traced := storetest.Traced(t, pool, rig.failing, nil)
 	intake := newIntake(tuning, rig.client, traced, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(),
-		loadedSettingsCache(t, ctx, pool), NewAttributor())
+		NewAttributor())
 	intake.windowRepos = []string{deliveryRepo}
 	intake.pushes, intake.windowCI = branchPushes{}, recordsOfOneSuccess()
 	intake.outcomes = rig.outcomes

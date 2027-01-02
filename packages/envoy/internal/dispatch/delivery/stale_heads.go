@@ -85,12 +85,8 @@ const PullRequestHeadBatch = 200
 //
 // A merged row is revisited from GitHub by nothing but this pass: a merged row is written once
 // more at most, by an envelope or a read-through, and a recorded result reads through only for a
-// commit no head Dispatch knows. The walk of the stored rows (AttributePullRequests) judges the
-// issue of a merged pull request of the delivery population again from the inputs its delivery
-// row stores, where those name the head repository, and so moves its head row when a link, a
-// reparent or a project's default repository changes what those inputs name; it reads nothing from
-// GitHub. So a merged row whose last write did not decide its issue, and that no stored inputs
-// judge, stays as that write left it: a merge delivered by a `pull_request` envelope naming no head
+// commit no head Dispatch knows. So a merged row whose last write did not decide its issue stays as
+// that write left it: a merge delivered by a `pull_request` envelope naming no head
 // repository, or carrying a body the listener cut from a pull request whose head is this
 // repository's, is one such row (recordPullRequestHead attributes nothing from either), and so is
 // every pull request merged under an older attribution rule. Such a row credited to nobody leaves

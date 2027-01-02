@@ -658,7 +658,7 @@ func TestAListedInstallationHoldsEveryPermissionGitHubNamed(t *testing.T) {
 
 // A permission GitHub names with a value that is no string fails no decode of an installation:
 // the list keeps the permissions whose access is a string, and the repository's installation
-// lookup, behind RepositoryToken, DeliveryPermissions, CheckSource and Installed, answers as
+// lookup, behind RepositoryToken, CheckSource and Installed, answers as
 // before.
 func TestAPermissionThatIsNoStringFailsNoDecode(t *testing.T) {
 	permissions := `{"contents":"read","some_future_flag":true,"limits":{"rate":5}}`

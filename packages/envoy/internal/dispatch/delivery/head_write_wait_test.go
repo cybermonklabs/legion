@@ -3,10 +3,7 @@
 package delivery
 
 import (
-	"context"
-	"fmt"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -52,56 +49,5 @@ func TestAHeadWriteThatWaitedMovesTheHeadFromTheIssueThatItHasThen(t *testing.T)
 			model.IssuePullRequestAttributionChanged.Type(), issue).Scan(&moves); err != nil || moves != want {
 			t.Errorf("%s has %d attribution events (%v), want %d", issue, moves, err, want)
 		}
-	}
-}
-
-// TestAPassThatCreditsAHeadWaitsForItsRowHoldingNothing: the pass over the stored pull requests gives a head the
-// issue of its pull request while another transaction holds the head's row. It waits in memory with no transaction
-// open, because a wait in the database would count against the time that it may hold its locks.
-func TestAPassThatCreditsAHeadWaitsForItsRowHoldingNothing(t *testing.T) {
-	t.Parallel()
-	const repo, number = "acme/widgets", 723
-	pool, ctx := deliveryTestPool(t)
-	issue := seedHeadIssue(t, ctx, pool, 72)
-	merged := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
-	title, url := issue+": the work", fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)
-	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
-		Repo: repo, Number: number, PullRepositoryID: testRepositoryID(repo), PullRequestID: testPullRequestID(repo, number),
-		HeadSHA: fmt.Sprintf("%040x", number), HeadRef: "legion/work", BaseRef: "main", State: "merged",
-		AttributionSource: string(sourceNone), AttributionComplete: true, Title: title, URL: url,
-		EventAt: &merged, CheckedAt: &merged, MergeCommitSHA: fmt.Sprintf("%040x", 1000+number), MergedAt: &merged,
-	}); err != nil {
-		t.Fatalf("seed the head: %v", err)
-	}
-	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
-		Repo: repo, Number: number, Title: title, URL: url, Author: "octocat", CreatedAt: &merged, MergedAt: &merged, IssueKey: &issue,
-		Attribution: ownHead(repo, AttributionInputs{TitleKeys: []string{issue}, TitleOnlyKeys: []string{issue}}),
-	}); err != nil {
-		t.Fatalf("seed the pull request: %v", err)
-	}
-	holder, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = holder.Rollback(context.Background()) }()
-	if _, err := holder.Exec(ctx, `select from pull_request_heads where repo = $1 and number = $2 for no key update`, repo, number); err != nil {
-		t.Fatalf("hold the head's row: %v", err)
-	}
-	passed := make(chan error, 1)
-	go func() {
-		_, err := NewAttributor().AttributePullRequests(ctx, pool, events.NewBroker(), AttributionResolveBatch)
-		passed <- err
-	}()
-	if err, ended := storetest.AwaitWriterInMemory(t, &store.Store{Pool: pool}, "the pass", passed); ended {
-		t.Fatalf("the pass ended (%v) while another transaction held the head's row", err)
-	}
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatalf("release the head's row: %v", err)
-	}
-	if err := testwait.Receive(t, "the pass to end", passed); err != nil {
-		t.Fatalf("the pass: %v", err)
-	}
-	if got := creditedTo(readHead(t, ctx, pool, repo, number).IssueKey); got != issue {
-		t.Errorf("the head is credited to %q after the pass, want %s", got, issue)
 	}
 }

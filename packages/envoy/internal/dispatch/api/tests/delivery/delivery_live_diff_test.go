@@ -173,7 +173,7 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 	if set := slices.Sorted(maps.Keys(legionDelta.Set)); !slices.Equal(set, []string{"columns", "header", "telemetry"}) {
 		t.Fatalf("the Legion board's delta sends the fields %v, want the columns, the header and the telemetry", set)
 	}
-	legionDelta.Sub, legionDelta.Seq = "legion-1", "0"
+	legionDelta.Sub = "legion-1"
 
 	event := testserver.LiveFixtureEventFrame(t)
 	frames := map[string]any{

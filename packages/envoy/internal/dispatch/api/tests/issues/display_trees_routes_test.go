@@ -40,7 +40,6 @@ import (
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/checkinreport"
-	deliverymodel "github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -335,7 +334,6 @@ var plainTextFields = []plainTextField{
 	{access.IssueEventPageErrorV2ForTest{}, "Error", plainProgramWords},
 	{core.LegionBoardHeaderForTest{}, "ReadError", plainProgramWords},
 	{core.LegionIssueReadForTest{}, "Error", plainProgramWords},
-	{deliverymodel.DeliverySettings{}, "LastError", plainProgramWords},
 	{goingplan.Row{}, "Reason", plainProgramWords},
 	{legion.HeldIssue{}, "Reason", plainProgramWords},
 	{issues.CheckInView{}, "Prompt", plainUndrawn},

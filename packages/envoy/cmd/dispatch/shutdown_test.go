@@ -676,15 +676,9 @@ const githubAnswersAfterSignal = 3 * time.Second
 func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	if _, err := delivery.PutSettings(context.Background(), database.Pool, delivery.DeliverySettings{
-		DeployRepo:           "acme/deploy",
-		DeployWorkflowPath:   ".github/workflows/deploy.yaml",
-		PRChecksWorkflowPath: ".github/workflows/pr.yaml",
-		ProductionJobNames:   []string{"production"},
-		PopulationAuthors:    []string{"octocat"},
-	}, model.Actor{Kind: "user", ID: dispatchTestLogin}); err != nil {
-		t.Fatalf("seed the delivery settings: %v", err)
-	}
+	migrateSQL(t, database, `
+		insert into projects (key, name, default_assignee) values ('SHUT', 'SHUT', 'alice');
+		insert into project_repository_ids (project, repo, repository_id) values ('SHUT', 'acme/widgets', 4242)`)
 	_, natsURL := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
 	publisher := connectEventPublisher(t, natsURL)
@@ -704,7 +698,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(map[string]any{"token": "ghs_shutdown", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)})
 	})
-	github.HandleFunc("GET /repos/acme/widgets/pulls/7", func(w http.ResponseWriter, r *http.Request) {
+	github.HandleFunc("GET /repos/acme/widgets/pulls/7/commits", func(w http.ResponseWriter, r *http.Request) {
 		enter.Do(func() { close(entered) })
 		select {
 		case <-ctx.Done():
@@ -716,13 +710,6 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 		case <-r.Context().Done():
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"number": 7, "title": "Widgets", "html_url": "https://github.com/acme/widgets/pull/7",
-			"user": map[string]any{"login": "someone-else"}, "created_at": "2026-10-01T00:00:00Z",
-			"merged_at": time.Now().UTC().Format(time.RFC3339),
-		})
-	})
-	github.HandleFunc("GET /repos/acme/widgets/pulls/7/commits", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode([]map[string]any{{"sha": "abc", "commit": map[string]any{"author": map[string]any{"date": "2026-10-01T00:00:00Z"}}}})
 	})
 	githubServer := httptest.NewServer(github)
@@ -757,6 +744,8 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	})
 	payload, err := json.Marshal(map[string]string{
 		"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/widgets", "number": "7", "author": "octocat",
+		"pull_repository_id": "4242", "pull_request_id": "7",
+		"head_repo": "acme/widgets", "head_ref": "a-branch", "head_sha": fmt.Sprintf("%040d", 7),
 	})
 	if err != nil {
 		t.Fatalf("encode the payload: %v", err)
@@ -767,7 +756,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("publish the merged pull request: %v", err)
 	}
-	testwait.Receive(t, "the intake to fetch the merged pull request", entered)
+	testwait.Receive(t, "the intake to fetch the commits of the merged pull request", entered)
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -792,20 +781,21 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 
 	reader, err := pgx.ConnectConfig(context.Background(), database.Pool.Config().ConnConfig)
 	if err != nil {
-		t.Fatalf("connect to read the delivery settings: %v", err)
+		t.Fatalf("connect to read the head of the merged pull request: %v", err)
 	}
 	defer reader.Close(context.Background())
-	var recorded *time.Time
-	if err := reader.QueryRow(context.Background(), `select last_event_at from delivery_settings`).Scan(&recorded); err != nil {
-		t.Fatalf("read last_event_at: %v", err)
+	var recorded bool
+	if err := reader.QueryRow(context.Background(), `select exists (
+		select from pull_request_heads where repo = 'acme/widgets' and number = 7 and state = 'merged')`).Scan(&recorded); err != nil {
+		t.Fatalf("read the head of the merged pull request: %v", err)
 	}
 	var info *natsgo.ConsumerInfo
 	waitUntil(t, 10*time.Second, "the message to be acknowledged", func() bool {
 		info = consumer()
 		return info != nil && info.AckFloor.Consumer >= 1 && info.NumAckPending == 0
 	})
-	if recorded == nil {
-		t.Fatalf("the message was acknowledged but its handler's writes never landed (last_event_at null): the pool closed "+
+	if !recorded {
+		t.Fatalf("the message was acknowledged but its handler's writes never landed (no merged head of acme/widgets#7): the pool closed "+
 			"under the handler; consumer delivered=%d ack_floor=%d", info.Delivered.Consumer, info.AckFloor.Consumer)
 	}
 }

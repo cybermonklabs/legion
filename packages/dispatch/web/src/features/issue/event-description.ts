@@ -392,8 +392,6 @@ function describe(event: DispatchEvent): string | SentencePart[] {
         : ["Claim taken from ", { actor: event.payload.previous_claim.actor }];
     case "issue.released":
       return event.payload.reason === "closed" ? "Claim released on close" : "Claim released";
-    case "issue.deployed":
-      return `Deployed by run ${event.payload.run_id}`;
     case "issue.stopped": {
       const { by = "an issue", cause } = event.payload;
       const write =

@@ -23,12 +23,6 @@ const (
 	closedShare    = 0.674
 	p0Share        = 0.05
 	eventsPerIssue = 62
-	pullRequests   = 5402
-	reworkShare    = 0.2
-	runDays        = 200
-	deployRuns     = 20
-	checkRuns      = 60
-	checkJobs      = 40
 	observedDays   = 120
 )
 
@@ -40,7 +34,6 @@ type Spec struct {
 	Now      time.Time
 	Seed     uint64
 	Scale    float64
-	TenTimes bool
 	StateURL string
 }
 
@@ -52,7 +45,7 @@ type Counts map[string]int64
 
 var countedTables = []string{
 	"projects", "issues", "events", "handoffs", "legion_observations", "legion_settings",
-	"delivery_pull_requests", "delivery_runs", "delivery_run_jobs", "session_titles", "issue_sessions",
+	"session_titles", "issue_sessions",
 }
 
 func Load(ctx context.Context, database *store.Store, spec Spec, logf func(format string, args ...any)) (Counts, error) {
@@ -73,15 +66,10 @@ func Load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 	step := func(what string) {
 		logf("%s done after %s", what, time.Since(started).Round(time.Second))
 	}
-	history, err := writeInfra(ctx, pool, spec)
-	if err != nil {
+	if err := writeInfra(ctx, pool, spec); err != nil {
 		return nil, err
 	}
 	step("INFRA's issues, events, handoffs and observations")
-	if err := writeDelivery(ctx, pool, spec, history); err != nil {
-		return nil, err
-	}
-	step("INFRA's delivery history")
 	if err := settleNumbers(ctx, pool, []string{Project}); err != nil {
 		return nil, err
 	}
@@ -117,16 +105,14 @@ func analyzeLoaded(ctx context.Context, pool *store.Pool) error {
 }
 
 func checkEmpty(ctx context.Context, pool *store.Pool) error {
-	var projects, issues, pullRequests, runs, deploys int64
+	var projects, issues, deploys int64
 	if err := pool.QueryRow(ctx, `
-		select (select count(*) from projects), (select count(*) from issues),
-		       (select count(*) from delivery_pull_requests), (select count(*) from delivery_runs),
-		       (select count(*) from deploys)
-	`).Scan(&projects, &issues, &pullRequests, &runs, &deploys); err != nil {
+		select (select count(*) from projects), (select count(*) from issues), (select count(*) from deploys)
+	`).Scan(&projects, &issues, &deploys); err != nil {
 		return fmt.Errorf("read whether the database is empty: %w", err)
 	}
-	if projects+issues+pullRequests+runs+deploys > 0 {
-		return fmt.Errorf("the database holds %d projects, %d issues, %d pull requests, %d runs and %d deploys: load into a database the server migrated and nothing wrote", projects, issues, pullRequests, runs, deploys)
+	if projects+issues+deploys > 0 {
+		return fmt.Errorf("the database holds %d projects, %d issues and %d deploys: load into a database the server migrated and nothing wrote", projects, issues, deploys)
 	}
 	return nil
 }

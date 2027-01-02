@@ -39,7 +39,7 @@ type pullRequestHold struct {
 
 func holdPullRequestOne(fake *fakeGitHub, also ...string) *heldPullRequests {
 	held := newHeldPullRequests(append([]string{"1"}, also...))
-	fake.handle("GET /repos/acme/widgets/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
+	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, r *http.Request) {
 		number := r.PathValue("number")
 		held.record("start " + number)
 		if hold := held.holds[number]; hold != nil && hold.first() {
@@ -118,6 +118,7 @@ func mergedPullRequest(number int) map[string]string {
 	return map[string]string{
 		"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/widgets",
 		"number": strconv.Itoa(number), "author": "octocat",
+		"head_repo": "acme/widgets", "head_ref": "topic", "head_sha": fmt.Sprintf("%040x", number), "base_ref": "main",
 	}
 }
 
@@ -151,14 +152,14 @@ func runIntake(t *testing.T, intake *Intake) (stop func()) {
 func TestAPullRequestHeldOnGitHubHoldsBackOnlyItsOwnMessages(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	seedDeliveryProject(t, ctx, pool)
 	fake := newFakeGitHub(t)
 	held := holdPullRequestOne(fake)
 	github := fake.newHoldingClient()
 	t.Cleanup(held.release)
 	natsClient := intakeTestClient(t)
 	ackWaitPastTheRun(t)
-	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
 	before := deliveryConsumerInfo(t, natsClient).Delivered.Consumer
 
@@ -190,8 +191,7 @@ func TestAPullRequestHeldOnGitHubHoldsBackOnlyItsOwnMessages(t *testing.T) {
 //
 //nolint:paralleltest // the row replaces the package variable decodeEnvelope, which every intake in the process decodes with, so another test's intake would count in decodes.
 func TestSubjectsTheIntakeDoesNotWantAreAcknowledgedWithoutADecode(t *testing.T) {
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	pool, _ := deliveryTestPool(t)
 	var decodes atomic.Int64
 	decode := decodeEnvelope
 	decodeEnvelope = func(data []byte) (contracts.Envelope, error) {
@@ -200,7 +200,7 @@ func TestSubjectsTheIntakeDoesNotWantAreAcknowledgedWithoutADecode(t *testing.T)
 	}
 	t.Cleanup(func() { decodeEnvelope = decode })
 	natsClient := intakeTestClient(t)
-	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
 
 	payload := `{"kind":"comment","action":"created","repo":"acme/widgets","number":"7","author":"octocat"}`
@@ -231,9 +231,8 @@ func TestSubjectsTheIntakeDoesNotWantAreAcknowledgedWithoutADecode(t *testing.T)
 func TestAPullRequestDoesNotWaitBehindTheReadinessOfChecks(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	natsClient := intakeTestClient(t)
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor())
 	intake.windowRepos = []string{"acme/widgets"}
 	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
@@ -278,13 +277,13 @@ func TestAPullRequestDoesNotWaitBehindTheReadinessOfChecks(t *testing.T) {
 func TestAMessageQueuedBehindItsKeyAtStopIsRedeliveredAtOnce(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	seedDeliveryProject(t, ctx, pool)
 	fake := newFakeGitHub(t)
 	held := holdPullRequestOne(fake)
 	github := fake.newHoldingClient()
 	natsClient := intakeTestClient(t)
 	ackWaitPastTheRun(t)
-	first := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	first := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), NewAttributor())
 	first.clock = fakeIntakeClock()
 	stopFirst := runIntake(t, first)
 	t.Cleanup(held.release)
@@ -317,7 +316,7 @@ func TestAMessageQueuedBehindItsKeyAtStopIsRedeliveredAtOnce(t *testing.T) {
 	}
 
 	awaitAckFloor(t, natsClient, firstSeq, "the stopping intake's acknowledgement of the first message")
-	runIntake(t, newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	runIntake(t, newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), NewAttributor()))
 	awaitAcknowledged(t, natsClient)
 	if events, want := held.of("1"), []string{"start 1", "end 1", "start 1", "end 1"}; !slices.Equal(events, want) {
 		t.Fatalf("pull request 1's events = %q, want %q: the next process handles the message given back", events, want)
@@ -326,7 +325,7 @@ func TestAMessageQueuedBehindItsKeyAtStopIsRedeliveredAtOnce(t *testing.T) {
 
 func holdPullRequestOneUntilAbandoned(fake *fakeGitHub) *heldPullRequests {
 	held := newHeldPullRequests([]string{"1"})
-	fake.handle("GET /repos/acme/widgets/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
+	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, r *http.Request) {
 		number := r.PathValue("number")
 		held.record("start " + number)
 		if hold := held.holds[number]; hold != nil && hold.first() {
@@ -344,13 +343,13 @@ func holdPullRequestOneUntilAbandoned(fake *fakeGitHub) *heldPullRequests {
 func TestAHandOverKeepsAPullRequestsMessagesInOrder(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	seedDeliveryProject(t, ctx, pool)
 	fake := newFakeGitHub(t)
 	held := holdPullRequestOneUntilAbandoned(fake)
 	github := fake.newHoldingClient()
 	natsClient := intakeTestClient(t)
 	ackWaitPastTheRun(t)
-	first := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	first := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), NewAttributor())
 	first.clock = fakeIntakeClock()
 	stopFirst := runIntake(t, first)
 	t.Cleanup(held.release)
@@ -370,7 +369,7 @@ func TestAHandOverKeepsAPullRequestsMessagesInOrder(t *testing.T) {
 
 	const triesWhileHeld = 4
 	standbyTuning := copyTuning(tuningFor(t))
-	standby := newIntake(standbyTuning, intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	standby := newIntake(standbyTuning, intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), NewAttributor())
 	tries := newHoldTries()
 	tries.on(standby)
 	runIntake(t, standby)
@@ -452,12 +451,12 @@ func TestAStoppingIntakeDoesNotWaitOutAGitHubCallThatDoesNotAnswer(t *testing.T)
 	t.Parallel()
 	logs := captureIntakeLogs(t)
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	seedDeliveryProject(t, ctx, pool)
 	fake := newFakeGitHub(t)
 	held := holdPullRequestOne(fake)
 	github := fake.newHoldingClient()
 	natsClient := intakeTestClient(t)
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), NewAttributor())
 	stopClock := fakeIntakeClock()
 	intake.clock = stopClock
 	stop := runIntake(t, intake)
@@ -493,13 +492,13 @@ func TestABindThatReturnsAfterTheSignalStopsByTheBudgetFromTheSignal(t *testing.
 	tuning := tuningFor(t)
 	tuning.stopBudget = 3 * time.Second
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	seedDeliveryProject(t, ctx, pool)
 	fake := newFakeGitHub(t)
 	held := holdPullRequestOneUntilAbandoned(fake)
 	github := fake.newHoldingClient()
 	natsClient := intakeTestClient(t)
 	ackWaitPastTheRun(t)
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), NewAttributor())
 	stopClock := fakeIntakeClock()
 	intake.clock = stopClock
 	subscribed, bindReturns := make(chan struct{}), make(chan struct{})
@@ -533,7 +532,7 @@ func TestABindThatReturnsAfterTheSignalStopsByTheBudgetFromTheSignal(t *testing.
 		return fmt.Sprintf("pull request 1's events once Run returned = %q, want the held fetch given up", held.of("1"))
 	})
 
-	runIntake(t, newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	runIntake(t, newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), NewAttributor()))
 	awaitAcknowledged(t, natsClient)
 	if events, want := held.of("1"), []string{"start 1", "end 1", "start 1", "end 1"}; !slices.Equal(events, want) {
 		t.Fatalf("pull request 1's events = %q, want %q: the next process redoes the message given up", events, want)
@@ -545,7 +544,7 @@ func TestABindThatReturnsAfterTheSignalStopsByTheBudgetFromTheSignal(t *testing.
 //nolint:paralleltest // the row replaces the package variable decodeEnvelope, which every intake in the process decodes with, so another test's intake would hold its first decode.
 func TestAMessageInTheClientBufferAtStopIsGivenBack(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	seedDeliveryProject(t, ctx, pool)
 	blocked, unblock := make(chan struct{}), make(chan struct{})
 	var first sync.Once
 	decode := decodeEnvelope
@@ -564,7 +563,7 @@ func TestAMessageInTheClientBufferAtStopIsGivenBack(t *testing.T) {
 	github := fake.newTestClient()
 	natsClient := intakeTestClient(t)
 	ackWaitPastTheRun(t)
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), NewAttributor())
 	stopFirst := runIntake(t, intake)
 	release := sync.OnceFunc(func() { close(unblock) })
 	t.Cleanup(release)
@@ -593,7 +592,7 @@ func TestAMessageInTheClientBufferAtStopIsGivenBack(t *testing.T) {
 		t.Fatalf("the stopping intake fetched the buffered pull request: %q", events)
 	}
 
-	runIntake(t, newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	runIntake(t, newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), NewAttributor()))
 	awaitAcknowledged(t, natsClient)
 	if events, want := held.of("9"), []string{"start 9", "end 9"}; !slices.Equal(events, want) {
 		t.Fatalf("pull request 9's events = %q, want %q: the next process handles the message given back", events, want)
@@ -603,11 +602,11 @@ func TestAMessageInTheClientBufferAtStopIsGivenBack(t *testing.T) {
 func TestAHandlerThatFinishesInsideTheStopIsAcknowledgedAtOnce(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	seedDeliveryProject(t, ctx, pool)
 	fake := newFakeGitHub(t)
 	held := holdPullRequestOne(fake, "2")
 	natsClient := intakeTestClient(t)
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newHoldingClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newHoldingClient(), events.NewBroker(), NewAttributor())
 	intake.clock = fakeIntakeClock()
 	stop := runIntake(t, intake)
 	t.Cleanup(held.release)
@@ -648,7 +647,6 @@ func TestAHandlerThatFinishesInsideTheStopIsAcknowledgedAtOnce(t *testing.T) {
 func TestAnIntakeSubscribesAtTheDeliverSubjectItIsGiven(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	natsClient := intakeTestClient(t)
 	wanted := deliveryConsumerConfig(tuningFor(t))
 	wanted.DeliverPolicy = natsgo.DeliverNewPolicy
@@ -658,7 +656,7 @@ func TestAnIntakeSubscribesAtTheDeliverSubjectItIsGiven(t *testing.T) {
 	if _, err := natsClient.JS().AddConsumer(testnatsstream.NotificationsStream, &wanted); err != nil {
 		t.Fatalf("create the delivery durable: %v", err)
 	}
-	intake := newIntake(tuningFor(t), natsClient, pool, nil, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake := newIntake(tuningFor(t), natsClient, pool, nil, newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor())
 	if _, err := intake.subscribe(wanted.DeliverSubject); err != nil {
 		t.Fatalf("subscribe at %s: %v", wanted.DeliverSubject, err)
 	}
@@ -668,9 +666,8 @@ func TestAnIntakeSubscribesAtTheDeliverSubjectItIsGiven(t *testing.T) {
 		"kind": "pr", "action": "opened", "repo": "acme/widgets", "number": "7", "author": "octocat",
 	})
 	awaitAcknowledged(t, natsClient)
-	settings, err := GetSettings(ctx, pool)
-	if err != nil || settings.LastEventAt == nil {
-		t.Fatalf("settings after the handled message = %+v, %v: want last_event_at recorded", settings, err)
+	if rows := headRows(t, ctx, pool, 7); rows != 1 {
+		t.Fatalf("pull request 7 has %d head rows after its handled message, want 1", rows)
 	}
 
 	stopDeliveringJoined(t, t.Context(), intake)
@@ -683,7 +680,6 @@ func TestAnIntakeSubscribesAtTheDeliverSubjectItIsGiven(t *testing.T) {
 func TestAStoppedIntakeStaysStoppedAcrossAReconnectAndSubscribesAgain(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	natsClient := intakeTestClient(t)
 	hooked := make(chan struct{}, 8)
 	natsClient.AddReconnectHook(func(context.Context, *natsgo.Conn) error {
@@ -702,7 +698,7 @@ func TestAStoppedIntakeStaysStoppedAcrossAReconnectAndSubscribesAgain(t *testing
 		}
 		return wanted
 	}
-	intake := newIntake(tuningFor(t), natsClient, pool, nil, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake := newIntake(tuningFor(t), natsClient, pool, nil, newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor())
 	stoppedDurable := recreate()
 	if _, err := intake.subscribe(stoppedDurable.DeliverSubject); err != nil {
 		t.Fatalf("subscribe: %v", err)
@@ -747,9 +743,8 @@ func TestAStoppedIntakeStaysStoppedAcrossAReconnectAndSubscribesAgain(t *testing
 		"kind": "pr", "action": "opened", "repo": "acme/widgets", "number": "8", "author": "octocat",
 	})
 	awaitAcknowledged(t, natsClient)
-	settings, err := GetSettings(ctx, pool)
-	if err != nil || settings.LastEventAt == nil {
-		t.Fatalf("settings after the message handled by the second subscription = %+v, %v: want last_event_at recorded", settings, err)
+	if rows := headRows(t, ctx, pool, 8); rows != 1 {
+		t.Fatalf("pull request 8 has %d head rows after the message handled by the second subscription, want 1", rows)
 	}
 }
 
@@ -952,22 +947,28 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 func TestTheCopyUnderARepositorysFormerNameRunsNoSecondHandler(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	seedProjectRepository(t, ctx, pool, "LEGN", "Legion", "cybermonklabs/legion")
 	fake := newFakeGitHub(t)
 	var fetches atomic.Int64
-	fake.handle("GET /repos/cybermonklabs/legion/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
+	fake.handle("GET /repos/cybermonklabs/legion/pulls/{number}/commits", func(w http.ResponseWriter, r *http.Request) {
 		fetches.Add(1)
 		w.WriteHeader(http.StatusNotFound)
 	})
 	natsClient := intakeTestClient(t)
-	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
 
+	merged := mergedPullRequest(42)
+	merged["repo"], merged["head_repo"] = "cybermonklabs/legion", "cybermonklabs/legion"
+	payload, err := json.Marshal(withTestIDs(merged, "cybermonklabs/legion", 42))
+	if err != nil {
+		t.Fatalf("encode the merged pull request: %v", err)
+	}
 	id := testID(t)
 	published := contracts.Envelope{
 		EventID: id, Source: "github", SourceEventID: id, DedupeKey: "github." + id,
 		Topic:   "notifications.github.cybermonklabs.legion.pr.42",
-		Payload: `{"kind":"pr","action":"closed","merged":"true","repo":"cybermonklabs/legion","number":"42","author":"octocat"}`,
+		Payload: string(payload),
 		TraceID: id, IssuedAt: time.Now().UnixMilli(),
 	}
 	renamed := published

@@ -178,9 +178,9 @@ func TestAReceiptAfterPlainPostsIsComparedWithTheProvedBuild(t *testing.T) {
 		t.Fatalf("a receipt earlier than the proved build answered %s, current %d", older.Outcome, pointerOf(t, ctx, pool, "renderer"))
 	}
 	tied := receipt("tied", 5, receiptOrderBase.Add(30*time.Minute))
-	latest, err := CurrentDeployByLatest(ctx, pool, "acme/widgets", "renderer")
-	if err != nil || tied.Outcome != OrderSameClock || latest.ID != history.ID || latest.ID == pointerOf(t, ctx, pool, "renderer") {
-		t.Fatalf("the old rule names row %d, the pointer %d, %v; want them to differ", latest.ID, pointerOf(t, ctx, pool, "renderer"), err)
+	latest := latestOf(t, ctx, pool, "renderer")
+	if tied.Outcome != OrderSameClock || latest != history.ID || latest == pointerOf(t, ctx, pool, "renderer") {
+		t.Fatalf("the old rule names row %d, the pointer %d; want them to differ", latest, pointerOf(t, ctx, pool, "renderer"))
 	}
 }
 
@@ -228,7 +228,6 @@ func TestAnotherWritersRowIsNotAdopted(t *testing.T) {
 func TestTheSwitchKeepsEveryCurrentRow(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	broker := events.NewBroker()
-	settings := seedDeliverySettings(t, ctx, pool)
 	seedDeliveryProject(t, ctx, pool)
 	plant := func(program string, commit int, at time.Time) {
 		t.Helper()
@@ -251,11 +250,8 @@ func TestTheSwitchKeepsEveryCurrentRow(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	seedDeployRun(t, ctx, pool, 100, receiptOrderBase, receiptOrderBase.Add(4*time.Hour), DeliveryJobConclusionSuccess)
-	seedDeployRun(t, ctx, pool, 200, receiptOrderBase, receiptOrderBase.Add(3*time.Hour), DeliveryJobConclusionSuccess)
-	if _, err := RecordProductionDeploys(ctx, pool, broker, settings); err != nil {
-		t.Fatal(err)
-	}
+	storeRunDeploy(t, ctx, pool, 100, nil, receiptOrderBase.Add(4*time.Hour))
+	storeRunDeploy(t, ctx, pool, 200, nil, receiptOrderBase.Add(3*time.Hour))
 	read := func() string {
 		t.Helper()
 		deploys, err := CurrentDeploys(ctx, pool, "acme/widgets")

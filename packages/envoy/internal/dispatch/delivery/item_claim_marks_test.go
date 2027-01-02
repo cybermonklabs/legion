@@ -352,93 +352,36 @@ func TestItemClaimMarksSkipLockedRowsWithoutPartialMutation(t *testing.T) {
 	}
 }
 
-func TestItemClaimMarksBulkDefaultRepositoryUsesNoItemLocks(t *testing.T) {
+func TestADrainTakesNoMoreItemsThanItsLimit(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := t.Context()
-	issue := seedHeadIssue(t, ctx, database.Pool, 902)
-	claimMarkExec(t, database.Pool, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source)
-		values ('acme/marks', 1001, 'head', 'work', 'main', 'open', $1, 'title')`, issue)
-	claimMarkExec(t, database.Pool, `insert into delivery_pull_requests (repo, number, title, url, author, issue_key)
-		select r.repo, n, 'Work', 'https://github.com/' || r.repo || '/pull/' || n, 'octocat', case when n <= 1001 then $1 end
-		from (values ('acme/marks'), ('acme/others')) r(repo), generate_series(1, 1002) n`, issue)
-	if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
-		t.Fatal(err)
+	claimMarkExec(t, database.Pool, `insert into pull_request_item_claim_marks (repo, number, head_sha) select 'acme/marks', n, '' from generate_series(1, 10) n`)
+	taken, err := database.DrainItemClaimMarks(ctx, "", 3)
+	if err != nil || taken != 3 || claimMarkCount(t, database.Pool) != 7 {
+		t.Fatalf("the drain took %d items, %v, and left %d marks; want three items and seven marks", taken, err, claimMarkCount(t, database.Pool))
 	}
-	tx, err := database.Pool.Begin(ctx)
+}
+
+// An item depends on no setting of a project, so a change of the default repository reads no pull request and marks none.
+func TestAProjectsDefaultRepositoryMarksNoPullRequest(t *testing.T) {
+	t.Parallel()
+	rig := newItemProtectionRig(t)
+	rig.spelledHead(t, gadgetsRepo, 960, "head", rig.own)
+	rig.settle(t)
+	tx, err := rig.pool.Begin(rig.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	if read := pullRequestsReadInOrder(t, tx, func() {
-		claimMarkExec(t, tx, `update projects set last_seq = last_seq + 1 where key = $1`, deliveryProject)
+		claimMarkExec(t, tx, `update projects set default_repo = 'acme/another' where key = 'GDGT'`)
 	}); read != 0 {
-		t.Errorf("an event of the project read %d pull requests, want none while its default repository stays", read)
+		t.Errorf("the change of a default repository read %d pull requests, want none", read)
 	}
-	claimMarkExec(t, tx, `update projects set default_repo = 'acme/marks' where key = $1`, deliveryProject)
-	var locks, marks int
-	if err := tx.QueryRow(ctx, `select (select count(*) from pg_locks where pid = pg_backend_pid() and locktype = 'advisory'),
-		(select count(*) from pull_request_item_claim_marks)`).Scan(&locks, &marks); err != nil {
-		t.Fatal(err)
-	}
-	if locks != 0 || marks != 1000 {
-		t.Fatalf("bulk default repository update holds %d advisory locks and left %d marks, want 0 and 1000", locks, marks)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	taken, err := database.DrainItemClaimMarks(ctx, "", 3)
-	if err != nil || taken != 3 || claimMarkCount(t, database.Pool) != 997 {
-		t.Fatalf("first committed drain took %d error=%v, want three items and 997 remaining", taken, err)
-	}
-	if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// TestAProjectsDefaultRepositoryDecidesWhoseWordsChoseAnIssue takes the repository of a project away and gives it back. While it is
-// the repository of a merged pull request, the pull request's own words chose its issue, and a GitHub issue that it cites claims
-// nothing. A pull request of a third repository is not looked at again.
-func TestAProjectsDefaultRepositoryDecidesWhoseWordsChoseAnIssue(t *testing.T) {
-	t.Parallel()
-	rig := newItemProtectionRig(t)
-	const cited = "https://github.com/acme/gadgets/issues/961"
-	rig.link(t, rig.away, cited)
-	for number, repo := range map[int]string{960: gadgetsRepo, 962: "Acme/Gadgets.git", 963: "acme/third"} {
-		claimMarkExec(t, rig.pool, `insert into delivery_pull_requests (repo, number, title, url, author, issue_key, attribution_branch_keys, attribution_cited_issues,
-				attribution_title_keys, attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys, attribution_head_repo)
-			values ($1, $2, 'Work', $3, 'octocat', $4, array[$4], array[$5], '{}', '{}', '{}', '{}', '{}', $1)`, repo, number, firstSourceURL(number), rig.own, cited)
-	}
-	rig.settle(t)
-	requireClaims := func(when string, want ...string) {
-		t.Helper()
-		slices.Sort(want)
-		for _, number := range []int{960, 962} {
-			var claims []string
-			if err := rig.pool.QueryRow(rig.ctx, `select item_claim_issue_keys from pull_request_items where repo = $1 and number = $2`, gadgetsRepo, number).Scan(&claims); err != nil {
-				t.Fatal(err)
-			}
-			slices.Sort(claims)
-			if !slices.Equal(claims, want) {
-				t.Errorf("%s, #%d is claimed by %v, want %v", when, number, claims, want)
-			}
-		}
-	}
-	requireClaims("with the repository of the project", rig.own)
-	for _, step := range []struct {
-		repository string
-		want       []string
-	}{{"acme/another", []string{rig.own, rig.away}}, {gadgetsRepo, []string{rig.own}}} {
-		claimMarkExec(t, rig.pool, `update projects set default_repo = $1 where key = 'GDGT'`, step.repository)
-		var marked []string
-		if err := rig.pool.QueryRow(rig.ctx, `select array_agg(repo || '#' || number order by number) from pull_request_item_claim_marks`).Scan(&marked); err != nil {
-			t.Fatal(err)
-		}
-		if want := []string{gadgetsRepo + "#960", gadgetsRepo + "#962"}; !slices.Equal(marked, want) {
-			t.Errorf("the change to %s marks %v, want %v", step.repository, marked, want)
-		}
-		rig.settle(t)
-		requireClaims("after the change to "+step.repository, step.want...)
+	var marks int
+	if err := tx.QueryRow(rig.ctx, `select count(*) from pull_request_item_claim_marks`).Scan(&marks); err != nil || marks != 0 {
+		t.Errorf("the change of a default repository left %d marks, %v, want none", marks, err)
 	}
 }
 

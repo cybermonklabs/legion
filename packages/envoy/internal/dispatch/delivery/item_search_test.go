@@ -70,7 +70,7 @@ func pullRequestsReadInOrder(t *testing.T, tx pgx.Tx, act func()) int {
 	read := func() (rows int) {
 		t.Helper()
 		if err := tx.QueryRow(t.Context(), `select sum(seq_tup_read)::integer from pg_stat_xact_all_tables
-			where relid in ('public.pull_request_items'::regclass, 'public.pull_request_heads'::regclass, 'public.delivery_pull_requests'::regclass)`).Scan(&rows); err != nil {
+			where relid in ('public.pull_request_items'::regclass, 'public.pull_request_heads'::regclass)`).Scan(&rows); err != nil {
 			t.Fatal(err)
 		}
 		return rows
@@ -90,12 +90,7 @@ func TestASearchThatFindsNoLinkReadsNoLinkInOrder(t *testing.T) {
 	for index := range cited {
 		cited[index] = fmt.Sprintf("https://github.com/acme/cited/issues/%d", index+1)
 	}
-	if err := UpsertPullRequest(rig.ctx, rig.pool, DeliveryPullRequest{
-		Repo: gadgetsRepo, Number: citing, Title: "Work", URL: firstSourceURL(citing), Author: "octocat",
-		CreatedAt: &firstSourceMerged, MergedAt: &firstSourceMerged, Attribution: ownHead(gadgetsRepo, AttributionInputs{CitedIssues: cited}),
-	}); err != nil {
-		t.Fatalf("store the pull request that cites: %v", err)
-	}
+	storeDeliveryRow(t, rig.pool, citing, "Work", nil, &AttributionInputs{CitedIssues: cited, HeadRepo: new(gadgetsRepo)})
 	tx, err := rig.pool.Begin(rig.ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -136,22 +131,12 @@ func TestAMovedIssueFindsEveryPullRequestThatNamesItsSubtreeByAnIndex(t *testing
 		{"pull_request_heads", "item_claim_issue_keys"},
 		{"pull_request_heads", "commit_keys"},
 		{"pull_request_heads", "commit_trailer_keys"},
-		{"delivery_pull_requests", "issue_key"},
-		{"delivery_pull_requests", "item_claim_issue_keys"},
-		{"delivery_pull_requests", "attribution_title_keys"},
-		{"delivery_pull_requests", "attribution_branch_keys"},
-		{"delivery_pull_requests", "attribution_commit_keys"},
-		{"delivery_pull_requests", "attribution_body_trailer_keys"},
-		{"delivery_pull_requests", "attribution_commit_trailer_keys"},
-		{"delivery_pull_requests", "attribution_title_only_keys"},
 		{"pull_request_items", "own_issue_keys"},
 		{"pull_request_items", "item_claim_issue_keys"},
 		{"pull_request_items", "cited_addresses"},
 	}
 	columns := map[string]string{
 		"pull_request_heads": "head_sha, head_ref, base_ref, state) select 'acme/found', n, 'head-' || n, 'work', 'main', 'open'",
-		"delivery_pull_requests": `title, url, author, attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys)
-			select 'acme/found', n, 'Work', 'https://github.com/acme/found/pull/' || n, 'octocat', '{}', '{}', '{}', '{}'`,
 		"pull_request_items": "own_claims_unread) select 'acme/found', n, false",
 	}
 	for _, indexed := range []bool{true, false} {
@@ -227,13 +212,7 @@ func TestWordsTooLongForAnIndexEntryAreStoredAndFound(t *testing.T) {
 				if err := UpsertPullRequestHead(rig.ctx, rig.pool, nil, head); err != nil {
 					t.Fatalf("store the head of #%d: %v", number, err)
 				}
-				if err := UpsertPullRequest(rig.ctx, rig.pool, DeliveryPullRequest{
-					Repo: gadgetsRepo, Number: number, Title: head.Title, URL: fmt.Sprintf("https://github.com/acme/gadgets/pull/%d", number), Author: "octocat",
-					CreatedAt: &firstSourceMerged, MergedAt: &firstSourceMerged,
-					Attribution: ownHead(gadgetsRepo, AttributionInputs{TitleKeys: []string{unknown}, CitedIssues: []string{address}}),
-				}); err != nil {
-					t.Fatalf("store the delivery of #%d: %v", number, err)
-				}
+				storeDeliveryRow(t, rig.pool, number, head.Title, nil, &AttributionInputs{TitleKeys: []string{unknown}, CitedIssues: []string{address}, HeadRepo: new(gadgetsRepo)})
 				var keys, addresses []string
 				if err := rig.pool.QueryRow(rig.ctx, `select unfound_issue_keys, cited_addresses from pull_request_items where repo = $1 and number = $2`,
 					gadgetsRepo, number).Scan(&keys, &addresses); err != nil {

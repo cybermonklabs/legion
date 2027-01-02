@@ -262,7 +262,7 @@ func TestAFoundDurablesSavedFloorControlsItsGapAndAFailedGapWriteKeepsThatFloor(
 			}
 			fault := commitfaulttest.New()
 			faulty := storetest.Reopened(t, &store.Store{Pool: pool}, fault.Configure).Pool
-			in := newIntake(tuningFor(t), client, faulty, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+			in := newIntake(tuningFor(t), client, faulty, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor())
 			in.windowRepos, in.holdClock = []string{"acme/widgets"}, fakeIntakeClock()
 			t.Cleanup(func() { in.stop(context.Background()) })
 			if in.takeHold(ctx); !in.holds() {
@@ -300,9 +300,6 @@ func TestAFoundDurablesSavedFloorControlsItsGapAndAFailedGapWriteKeepsThatFloor(
 func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing.T) {
 	t.Parallel()
 	created := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
-	merged := created.Add(2 * time.Hour)
-	mergedPull := DeliveryPullRequest{Repo: deliveryRepo, Number: 42, Title: "feat: a widget", URL: "https://github.com/acme/widgets/pull/42",
-		Author: "octocat", CreatedAt: &created, MergedAt: &merged, Attribution: &AttributionInputs{}}
 	exec := func(t *testing.T, ctx context.Context, pool *store.Pool, sql string, args ...any) {
 		t.Helper()
 		if _, err := pool.Exec(ctx, sql, args...); err != nil {
@@ -321,10 +318,10 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 	}
 	route := func(windowRepos []string, envelope contracts.Envelope) func(*testing.T, *store.Pool) func(context.Context) error {
 		return func(t *testing.T, pool *store.Pool) func(context.Context) error {
-			in := newIntake(tuningFor(t), nil, pool, nil, nil, events.NewBroker(), nil, NewAttributor())
+			in := newIntake(tuningFor(t), nil, pool, nil, nil, events.NewBroker(), NewAttributor())
 			in.windowRepos = windowRepos
 			return func(ctx context.Context) error {
-				_, failures := in.route(ctx, nil, &envelope)
+				failures := in.route(ctx, &envelope)
 				return joined(failures)
 			}
 		}
@@ -340,7 +337,6 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 	if len(granted) != 1 {
 		t.Fatalf("a grant is %d envelopes, want 1", len(granted))
 	}
-	mergedRows := text(`select coalesce(string_agg(number::text, ','), 'none') from delivery_pull_requests`)
 	keptEvents := text(`select coalesce(string_agg(format('%s tried %s times', delivery_guid, attempts), ', '), 'none') from delivery_owed_envelopes`)
 	oweOne := func(t *testing.T, ctx context.Context, pool *store.Pool) {
 		oweEnvelope(t, ctx, pool, "owed", "a subject", `{"kind":"push"}`, "refused")
@@ -351,37 +347,13 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 		write  func(t *testing.T, pool *store.Pool) func(ctx context.Context) error
 		stored func(t *testing.T, ctx context.Context, pool *store.Pool) string
 	}{
-		{"a run", nil, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
-			return func(ctx context.Context) error { return UpsertRun(ctx, pool, attemptRun(1, true)) }
-		}, text(`select count(*)::text from delivery_runs`)},
-		{"a run's jobs", func(t *testing.T, ctx context.Context, pool *store.Pool) {
-			if err := UpsertRun(ctx, pool, attemptRun(1, true)); err != nil {
-				t.Fatal(err)
-			}
-		}, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
+		{"a pull request's head", nil, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
 			return func(ctx context.Context) error {
-				return UpsertRunJobs(ctx, pool, deliveryRepo, attemptRunID, new(1), attemptJobs(1), listedAfterEndNaming(new(1)))
+				return UpsertPullRequestHead(ctx, pool, nil, withTestHeadIDs(PullRequestHead{
+					Repo: deliveryRepo, Number: 42, HeadSHA: fmt.Sprintf("%040x", 42), HeadRef: "topic", BaseRef: "main", State: "open",
+				}))
 			}
-		}, text(`select count(*)::text from delivery_run_jobs`)},
-		{"a merged pull request", nil, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
-			return func(ctx context.Context) error { return UpsertPullRequest(ctx, pool, mergedPull) }
-		}, mergedRows},
-		{"a completed merged pull request", nil, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
-			return func(ctx context.Context) error {
-				_, err := NewAttributor().storeCompletedPullRequest(ctx, pool, mergedPull, nil)
-				return err
-			}
-		}, mergedRows},
-		{"the delete of a merged pull request", func(t *testing.T, ctx context.Context, pool *store.Pool) {
-			if err := UpsertPullRequest(ctx, pool, mergedPull); err != nil {
-				t.Fatal(err)
-			}
-		}, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
-			return func(ctx context.Context) error {
-				_, err := DeletePullRequest(ctx, pool, DeliverySettings{}, deliveryRepo, 42, time.Now().Add(time.Hour))
-				return err
-			}
-		}, mergedRows},
+		}, text(`select coalesce(string_agg(number::text, ','), 'none') from pull_request_heads`)},
 		{"the end of a person's GitHub connection", func(t *testing.T, _ context.Context, pool *store.Pool) {
 			githubtest.SeedConnection(t, pool, github.ReaderKey{Issuer: "https://issuer.example", Subject: "octocat", GitHubUserID: 1,
 				ConnectionGeneration: 2, TokenGeneration: 1}, "octocat")
@@ -390,11 +362,10 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 			return githubtest.StoredConnection(t, pool, "https://issuer.example", "octocat")
 		}},
 		{"a grant's claim of its delivery, with its marks of the architecture sources", nil, func(t *testing.T, pool *store.Pool) func(context.Context) error {
-			in := newIntake(tuningFor(t), nil, pool, nil, nil, events.NewBroker(), nil, NewAttributor())
+			in := newIntake(tuningFor(t), nil, pool, nil, nil, events.NewBroker(), NewAttributor())
 			in.pushes = &recordingPushes{}
 			return func(ctx context.Context) error {
-				_, failures := in.route(ctx, nil, &granted[0])
-				return joined(failures)
+				return joined(in.route(ctx, &granted[0]))
 			}
 		}, text(`select count(*)::text from applied_deliveries where effect = 'github_authority'`)},
 		{"a settlement over an unread one", func(t *testing.T, ctx context.Context, pool *store.Pool) {
@@ -408,31 +379,6 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 				return err
 			}
 		}, text(`select count(*)::text from merge_window_event_gaps`)},
-		{"an issue.deployed event", func(t *testing.T, ctx context.Context, pool *store.Pool) {
-			settings := seedDeliverySettings(t, ctx, pool)
-			seedDeployedIssues(t, ctx, pool)
-			seedMergedPullRequest(t, ctx, pool, deliveryRepo, 42, merged, deployedIssue)
-			seedDeployRun(t, ctx, pool, 900, merged.Add(30*time.Minute), merged.Add(time.Hour), DeliveryJobConclusionSuccess)
-			attributeLinearHistory(t, ctx, pool, deliveryRepo, settings.Production())
-		}, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
-			return func(ctx context.Context) error {
-				_, err := recordDeployedEvent(ctx, pool, events.NewBroker(), shippedPullRequest{Repo: deliveryRepo, Number: 42, IssueKey: deployedIssue, RunID: 900, CompletedAt: merged})
-				return err
-			}
-		}, text(`select count(*)::text from events where type = 'issue.deployed'`)},
-		{"a production deploy", func(t *testing.T, ctx context.Context, pool *store.Pool) {
-			seedDeliverySettings(t, ctx, pool)
-			seedDeployRun(t, ctx, pool, 900, created, merged, DeliveryJobConclusionSuccess)
-		}, func(t *testing.T, pool *store.Pool) func(context.Context) error {
-			settings, err := GetSettings(t.Context(), pool)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return func(ctx context.Context) error {
-				_, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings)
-				return err
-			}
-		}, text(`select count(*)::text from deploys`)},
 		{"the move of a parent's pull request", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			storeForkKeyedRow(t, ctx, pool, 93, parentURL(93), "open", seedHeadIssue(t, ctx, pool, 61), created)
 		}, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
@@ -451,14 +397,13 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 		{"the next attempt of a kept event", oweOne, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
 			reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
 			return func(ctx context.Context) error {
-				return reconcile.oweAgain(ctx, owedAttempt{delivery: owedDelivery{GUID: "owed"}, err: errors.New("refused")})
+				return reconcile.oweAgain(ctx, owedDelivery{GUID: "owed"}, errors.New("refused"))
 			}
 		}, keptEvents},
 		{"the delete of a replayed event", oweOne, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
 			reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
 			return func(ctx context.Context) error {
-				_, err := reconcile.replayOwedDeliveries(ctx, nil, []string{"push"}, time.Now().Add(time.Minute), false, nil)
-				return err
+				return reconcile.replayOwedDeliveries(ctx, time.Now().Add(time.Minute))
 			}
 		}, keptEvents},
 		{"the expiry of a kept event", oweOne, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
@@ -540,7 +485,7 @@ func TestAnEventAFenceRefusesIsLeftWithItsDurable(t *testing.T) {
 					mustEncode(t, w, answer)
 				})
 			}
-			intake := newIntake(tuningFor(t), natsClient, pool, dayLongHoldRows{deliveryTestLeases(t, pool)}, fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+			intake := newIntake(tuningFor(t), natsClient, pool, dayLongHoldRows{deliveryTestLeases(t, pool)}, fake.newTestClient(), events.NewBroker(), NewAttributor())
 			intake.holdClock = fakeIntakeClock()
 			intake.windowRepos = []string{deliveryRepo}
 			startIntake(t, intake)

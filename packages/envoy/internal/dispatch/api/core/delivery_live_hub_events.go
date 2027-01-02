@@ -130,10 +130,7 @@ func (h *DeliveryHub) restartEvents(g *hubGeneration) {
 	if !h.untilSeeded(g) {
 		return
 	}
-	now := h.Clock.Now()
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.dirtyAllLocked(g, now, deliveryMarkEventsReset)
+	h.dirtyAll(g, deliveryMarkEventsReset)
 }
 
 func (h *DeliveryHub) eventPage(ctx context.Context, log *hubEventLog) ([]model.Event, error) {

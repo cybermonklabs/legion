@@ -67,18 +67,17 @@ func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (DurableL
 // A caller names only the fields it sets, so a dependency one caller adds leaves every other caller,
 // the tests among them, unedited.
 type IntakeDeps struct {
-	Connect      func(name string) (*bus.Client, error)
-	Pool         *store.Pool
-	Leases       IntakeLeases
-	GitHub       *githubapp.Client
-	Broker       *events.Broker
-	SettingsWake <-chan struct{}
-	Pushes       ArchitectureImports
-	Attributor   *Attributor
-	WindowRepos  []string
-	WindowCI     CIRecords
-	Projections  *ProjectionTimer
-	Outcomes     *EventOutcomes
+	Connect     func(name string) (*bus.Client, error)
+	Pool        *store.Pool
+	Leases      IntakeLeases
+	GitHub      *githubapp.Client
+	Broker      *events.Broker
+	Pushes      ArchitectureImports
+	Attributor  *Attributor
+	WindowRepos []string
+	WindowCI    CIRecords
+	Projections *ProjectionTimer
+	Outcomes    *EventOutcomes
 }
 
 func (deps IntakeDeps) missing() []string {
@@ -122,15 +121,13 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, deps IntakeDeps) (s
 	if err != nil {
 		return nil, fmt.Errorf("connect the intake: %w", err)
 	}
-	settings := newSettingsCache(deps.Pool, deps.SettingsWake, tuning)
-	intake := newIntake(tuning, intakeClient, deps.Pool, deps.Leases.events, deps.GitHub, deps.Broker, settings, deps.Attributor)
+	intake := newIntake(tuning, intakeClient, deps.Pool, deps.Leases.events, deps.GitHub, deps.Broker, deps.Attributor)
 	intake.pushes = deps.Pushes
 	intake.windowRepos = deps.WindowRepos
 	intake.windowCI = deps.WindowCI
 	intake.projections = deps.Projections
 	intake.outcomes = deps.Outcomes
 	var running sync.WaitGroup
-	running.Go(func() { settings.Run(ctx) })
 	running.Go(func() { intake.Run(ctx) })
 	return sync.OnceFunc(func() {
 		stopIntakes(&running, &intake.heldDurable)

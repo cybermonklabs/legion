@@ -12,35 +12,6 @@ import (
 )
 
 //nolint:paralleltest // the xid rig measures only in a test that runs alone in the process (XidTracer.Measure fails in a parallel test).
-func TestXidWindowDeployedEventRecorded(t *testing.T) {
-	pool, ctx := deliveryTestPool(t)
-	tracer := xidwindowtest.NewXidTracer()
-	traced := storetest.Traced(t, pool, tracer, nil)
-	settings := seedDeliverySettings(t, ctx, traced)
-	seedDeployedIssues(t, ctx, traced)
-	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
-	seedMergedPullRequest(t, ctx, traced, "acme/widgets", 601, merged, deployedIssue)
-	seedDeployRun(t, ctx, traced, 910, merged.Add(time.Hour), merged.Add(70*time.Minute), DeliveryJobConclusionSuccess)
-	attributeLinearHistory(t, ctx, traced, "acme/widgets", settings.Production())
-	broker := events.NewBroker()
-
-	var written int
-	report := tracer.Measure(t, traced, func() {
-		var err error
-		written, err = RecordDeployedEvents(xidwindowtest.MarkXid(ctx), traced, settings, broker)
-		if err != nil {
-			t.Errorf("RecordDeployedEvents: %v", err)
-		}
-	})
-	if written != 1 {
-		t.Fatalf("XID RIG PROBLEM (not a finding about the code): the pass wrote %d issue.deployed events, want 1", written)
-	}
-	requireDeployedEvent(t, ctx, traced, deployedIssue, "acme/widgets", 601, 910, "2024-01-01T02:10:00Z")
-	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(4,
-		"the batch appending issue.deployed, the lock and the marking update of the pull request's rows and the COMMIT ending them"))
-}
-
-//nolint:paralleltest // the xid rig measures only in a test that runs alone in the process (XidTracer.Measure fails in a parallel test).
 func TestXidWindowAttributionMoveRecorded(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	tracer := xidwindowtest.NewXidTracer()
@@ -60,12 +31,11 @@ func TestXidWindowAttributionMoveRecorded(t *testing.T) {
 	if moved := attributionEvents(t, ctx, traced, reached); len(moved) != 1 || moved[0].Payload.From == nil || *moved[0].Payload.From != left {
 		t.Fatalf("XID RIG PROBLEM (not a finding about the code): %s carries %+v, want the one move the measured write recorded", reached, moved)
 	}
-	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(7,
+	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(6,
 		"the row's locked read of the issue it held, the locks on the keys and addresses by which its item is settled, the row's upsert, "+
 			"the write phase's two parts: the write of the row's read inputs, "+
 			"split before the owner retake is prepared, then one batch appending both "+
-			"issue.pull_request_attribution_changed events and unparking the owed link read, "+
-			"the write of the delivery row's issue, and the COMMIT"))
+			"issue.pull_request_attribution_changed events and unparking the owed link read, and the COMMIT"))
 }
 
 //nolint:paralleltest // the xid rig measures only in a test that runs alone in the process (XidTracer.Measure fails in a parallel test).
@@ -100,13 +70,12 @@ func TestXidWindowDeliveredAttributionMoveEndsAHold(t *testing.T) {
 	if held, err := AnsweredCommitPulls(ctx, traced, []string{moved.HeadSHA}, claimed); err != nil || len(held) != 0 {
 		t.Fatalf("XID RIG PROBLEM (not a finding about the code): the holds of the head's commit after the write = %v, %v; want none", held, err)
 	}
-	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(16,
+	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(15,
 		"the delivery's claim, the repository's shared lock, the row's advisory lock, the lock on GitHub's ids of it, the mark of the row's writer, "+
 			"the read of the commit's holds, their delete, "+
 			"the read of the row's stored spelling, the try of both issues' owner locks, "+
 			"the row's locked read of the issue it held, the locks on the keys and addresses by which its item is settled, the row's upsert, "+
 			"the write phase's two parts: the write of the row's read inputs and the attribution's claim, "+
 			"split before the owner retake is prepared, then one batch appending both "+
-			"issue.pull_request_attribution_changed events and unparking the owed link read, "+
-			"the write of the delivery row's issue, and the COMMIT"))
+			"issue.pull_request_attribution_changed events and unparking the owed link read, and the COMMIT"))
 }

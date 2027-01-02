@@ -2829,19 +2829,6 @@
       ]
     },
     {
-      "file": "issue.deployed-writer.json",
-      "event_type": "issue.deployed",
-      "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/delivery/deployed.go",
-      "source_symbol": "recordDeployedEvent",
-      "additional_sources": [
-        {
-          "path": "packages/envoy/internal/dispatch/delivery/deployed.go",
-          "symbol": "IssueDeployedEventPayload"
-        }
-      ]
-    },
-    {
       "file": "issue.eligibility_changed-writer.json",
       "event_type": "issue.eligibility_changed",
       "construction": "manually_constructed_from_writer",
@@ -5199,11 +5186,6 @@
         "updated_at",
         "verification_artifact_id"
       ]
-    },
-    {
-      "event_type": "issue.deployed",
-      "files": ["issue.deployed-writer.json"],
-      "payload_members": ["completed_at", "number", "repo", "run_id"]
     },
     {
       "event_type": "issue.eligibility_changed",

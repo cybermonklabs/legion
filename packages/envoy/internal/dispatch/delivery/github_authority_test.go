@@ -117,8 +117,8 @@ func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) 
 	first := authorityTestEnvelope(t, "first", "privatized")
 	for index := range 2 {
 		first.EventID = fmt.Sprintf("new-listener-event-%d", index)
-		if handled, err := in.route(ctx, nil, first); handled || err != nil {
-			t.Fatalf("route delivery %d: handled=%t error=%v", index, handled, err)
+		if err := in.route(ctx, first); err != nil {
+			t.Fatalf("route delivery %d: error=%v", index, err)
 		}
 		if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 1 || effects != 1 || notices != 1 {
 			t.Fatalf("after delivery %d: generation=%d effects=%d browser events=%d, want 1, 1 and 1", index, generation, effects, notices)
@@ -138,7 +138,7 @@ func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) 
 	`); err != nil {
 		t.Fatalf("install the commit's refusal: %v", err)
 	}
-	if _, failures := in.route(ctx, nil, authorityTestEnvelope(t, "refused", "privatized")); len(failures) != 1 || failures[0].part != partAuthority {
+	if failures := in.route(ctx, authorityTestEnvelope(t, "refused", "privatized")); len(failures) != 1 || failures[0].part != partAuthority {
 		t.Fatalf("a delivery whose commit is refused routed the failures %v, want one of the authority", failures)
 	}
 	if counted := invalidatedCounted(t, registry); counted != 1 {
@@ -147,7 +147,7 @@ func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) 
 	if _, err := pool.Exec(ctx, `drop trigger refuse_invalidation on events; drop function refuse_invalidation()`); err != nil {
 		t.Fatalf("remove the commit's refusal: %v", err)
 	}
-	if _, failures := in.route(ctx, nil, authorityTestEnvelope(t, "late", "publicized")); len(failures) != 0 {
+	if failures := in.route(ctx, authorityTestEnvelope(t, "late", "publicized")); len(failures) != 0 {
 		t.Fatal(failures)
 	}
 	if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 2 || effects != 2 || notices != 2 {
@@ -179,7 +179,7 @@ func TestGitHubAuthorityEventFailedWriteIsRetriedWithoutAcknowledgement(t *testi
 	ackWaitPastTheRun(t)
 	client := intakeTestClient(t)
 	in := newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), noGitHubRequests(t), events.NewBroker(),
-		loadedSettingsCache(t, ctx, pool), NewAttributor())
+		NewAttributor())
 	startIntake(t, in)
 	awaitBoundDurable(t, client)
 	before := deliveryConsumerInfo(t, client).Delivered.Consumer
@@ -272,8 +272,8 @@ func TestGitHubAuthorityEventInstallationsNameTheirRepositoriesToPages(t *testin
 		if len(items) != 1 {
 			t.Fatalf("%s: normalizer published %d authority envelopes", row.name, len(items))
 		}
-		if handled, err := in.route(ctx, nil, &items[0]); handled || err != nil {
-			t.Fatalf("%s: route: handled=%t error=%v", row.name, handled, err)
+		if err := in.route(ctx, &items[0]); err != nil {
+			t.Fatalf("%s: route: error=%v", row.name, err)
 		}
 		if now := recorded(); now != deliveries+1 {
 			t.Fatalf("%s: the github_authority effect holds %d deliveries, want %d: the delivery was not applied once", row.name, now, deliveries+1)
@@ -363,7 +363,7 @@ func TestGitHubAuthorityEventStoresItsObservedNamesWithItsEffect(t *testing.T) {
 					for each row execute function refuse_identity_generation()`); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := in.route(ctx, nil, envelope); err == nil {
+				if err := in.route(ctx, envelope); err == nil {
 					t.Fatal("generation failure committed the authority delivery")
 				}
 				var observations, effects, notices int
@@ -385,8 +385,8 @@ func TestGitHubAuthorityEventStoresItsObservedNamesWithItsEffect(t *testing.T) {
 			}
 			for index := range 2 {
 				envelope.EventID = fmt.Sprintf("listener-replay-%d", index)
-				if handled, err := in.route(ctx, nil, envelope); handled || err != nil {
-					t.Fatalf("route: handled=%t error=%v", handled, err)
+				if err := in.route(ctx, envelope); err != nil {
+					t.Fatalf("route: %v", err)
 				}
 			}
 			var id int64
@@ -428,7 +428,7 @@ func TestGitHubAuthorityEventKeepsLateAndPredecessorEvidenceWithoutRestoringAuth
 	in := &Intake{pool: pool, events: events.NewBroker(), heldDurable: heldDurable{tuning: tuningFor(t)}}
 	issued := time.Unix(1_800_000_000, 0).UTC()
 	newer := authorityIdentityEnvelope(t, "newer", "renamed", "CanonicalOrg/New-Name", "Middle-Name", issued)
-	if _, err := in.route(ctx, nil, newer); err != nil {
+	if err := in.route(ctx, newer); err != nil {
 		t.Fatal(err)
 	}
 	var before string
@@ -441,7 +441,7 @@ func TestGitHubAuthorityEventKeepsLateAndPredecessorEvidenceWithoutRestoringAuth
 		t.Fatal(err)
 	}
 	for range 2 {
-		if _, err := in.route(ctx, nil, older); err != nil {
+		if err := in.route(ctx, older); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -467,7 +467,7 @@ func TestGitHubAuthorityEventKeepsLateAndPredecessorEvidenceWithoutRestoringAuth
 		t.Fatalf("predecessor replay repeated %d notices, want the original one only", len(notices))
 	}
 	legacy := authorityTestEnvelope(t, "legacy-without-prior", "renamed")
-	if _, err := in.route(ctx, nil, legacy); err != nil {
+	if err := in.route(ctx, legacy); err != nil {
 		t.Fatal(err)
 	}
 	var fabricated int
@@ -499,8 +499,8 @@ func TestGitHubAuthorityEventGrantsEndNothing(t *testing.T) {
 		if len(items) != 1 {
 			t.Fatalf("%s: normalizer published %d authority envelopes, want one", row.name, len(items))
 		}
-		if handled, err := in.route(ctx, nil, &items[0]); handled || err != nil {
-			t.Fatalf("%s: route: handled=%t error=%v", row.name, handled, err)
+		if failures := in.route(ctx, &items[0]); len(failures) != 0 {
+			t.Fatalf("%s: route: %v", row.name, failures)
 		}
 		if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 0 || effects != 0 || notices != 0 {
 			t.Fatalf("%s: generation=%d effects=%d browser events=%d, want 0, 0 and 0: a grant ends no authority", row.name, generation, effects, notices)
@@ -547,7 +547,7 @@ func TestGitHubAuthorityEventsMarkTheReachedArchitectureSources(t *testing.T) {
 	} {
 		imports := &recordingPushes{}
 		in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), pushes: imports, heldDurable: heldDurable{tuning: tuningFor(t)}}
-		if _, failures := in.route(ctx, nil, envelope(t, row.name, row.event, row.body)); len(failures) != 0 {
+		if failures := in.route(ctx, envelope(t, row.name, row.event, row.body)); len(failures) != 0 {
 			t.Fatalf("%s: route: %v", row.name, failures)
 		}
 		var want []recordedReach
@@ -557,7 +557,7 @@ func TestGitHubAuthorityEventsMarkTheReachedArchitectureSources(t *testing.T) {
 		if got := imports.recordedReaches(); !slices.Equal(got, want) {
 			t.Fatalf("%s: marked %+v, want %+v", row.name, got, want)
 		}
-		if _, failures := in.route(ctx, nil, envelope(t, row.name, row.event, row.body)); len(failures) != 0 {
+		if failures := in.route(ctx, envelope(t, row.name, row.event, row.body)); len(failures) != 0 {
 			t.Fatalf("%s: route again: %v", row.name, failures)
 		}
 		if got := imports.recordedReaches(); !slices.Equal(got, want) {
@@ -567,7 +567,7 @@ func TestGitHubAuthorityEventsMarkTheReachedArchitectureSources(t *testing.T) {
 
 	imports := &recordingPushes{markError: fmt.Errorf("the test refuses the mark")}
 	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), pushes: imports, heldDurable: heldDurable{tuning: tuningFor(t)}}
-	_, failures := in.route(ctx, nil, envelope(t, "a refused grant", "installation",
+	failures := in.route(ctx, envelope(t, "a refused grant", "installation",
 		map[string]any{"action": "created", "installation": installation, "repositories": widgets}))
 	if len(failures) != 1 || failures[0].part != partAuthority || !errors.Is(failures[0].err, errGrantNotMarked) {
 		t.Fatalf("a grant whose mark the importer refused routed to %v; want one authority failure wrapping errGrantNotMarked", failures)
@@ -579,15 +579,14 @@ func TestGitHubAuthorityEventsMarkTheReachedArchitectureSources(t *testing.T) {
 // never marks holds no in-flight slot past that bound.
 func TestAGrantWhoseMarkFailsIsHandedBackUntilTheDeliveryBoundThenAcknowledged(t *testing.T) {
 	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
+	pool, _ := deliveryTestPool(t)
 	redeliverHeadWritesSoon(t)
 	ackWaitPastTheRun(t)
 	tuning := tuningFor(t)
 	tuning.headWriteMaxDeliveries = 3
 	natsClient := intakeTestClient(t)
 	imports := &recordingPushes{markError: fmt.Errorf("the test refuses the mark")}
-	intake := newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(),
-		loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake := newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor())
 	intake.pushes = imports
 	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
@@ -626,8 +625,8 @@ func TestGitHubAuthorityEventGrantEndsNoAuthority(t *testing.T) {
 	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuningFor(t)}}
 	for index, payload := range grantPayloads {
 		item := contracts.Envelope{Source: "github", SourceEventID: "grant-" + strconv.Itoa(index), Payload: payload}
-		if handled, failures := in.route(ctx, nil, &item); handled || failures != nil {
-			t.Fatalf("%s: route: handled=%t failures=%v", payload, handled, failures)
+		if failures := in.route(ctx, &item); failures != nil {
+			t.Fatalf("%s: route: failures=%v", payload, failures)
 		}
 		if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 0 || effects != 0 || notices != 0 {
 			t.Fatalf("%s: generation=%d effects=%d browser events=%d, want a grant to end nothing", payload, generation, effects, notices)
@@ -635,8 +634,8 @@ func TestGitHubAuthorityEventGrantEndsNoAuthority(t *testing.T) {
 	}
 	removed := contracts.Envelope{Source: "github", SourceEventID: "removed",
 		Payload: `{"kind":"installation_repositories","action":"removed","installation_id":"2","repository_ids":"3130"}`}
-	if handled, failures := in.route(ctx, nil, &removed); handled || failures != nil {
-		t.Fatalf("removal: route: handled=%t failures=%v", handled, failures)
+	if failures := in.route(ctx, &removed); failures != nil {
+		t.Fatalf("removal: route: failures=%v", failures)
 	}
 	if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 1 || effects != 1 || notices != 1 {
 		t.Fatalf("removal: generation=%d effects=%d browser events=%d, want 1, 1 and 1", generation, effects, notices)
@@ -668,7 +667,7 @@ func TestGitHubAuthorityEventsSendNoGitHubRequest(t *testing.T) {
 		items = append(items, contracts.Envelope{Source: "github", SourceEventID: "installation-" + strconv.Itoa(index), Payload: payload})
 	}
 	for _, item := range items {
-		if _, failures := in.route(ctx, nil, &item); failures != nil {
+		if failures := in.route(ctx, &item); failures != nil {
 			t.Fatalf("%s: route failed: %v", item.Payload, failures)
 		}
 		if sent := requests.Load(); sent != 0 {

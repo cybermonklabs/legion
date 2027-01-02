@@ -379,138 +379,35 @@ func ptrTime(s string) *time.Time {
 	return &v
 }
 
-func TestFetchPullRequestMapsEveryField(t *testing.T) {
-	t.Parallel()
-	fake := newFakeGitHub(t)
-	fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, map[string]any{
-			"number":           42,
-			"title":            "Add retries",
-			"html_url":         "https://github.com/acme/widgets/pull/42",
-			"user":             map[string]any{"login": "octocat"},
-			"labels":           []map[string]any{{"name": "bug"}, {"name": "needs-review"}},
-			"body":             "Fixes #7",
-			"created_at":       "2024-01-01T00:00:00Z",
-			"merged_at":        "2024-01-02T00:00:00Z",
-			"merge_commit_sha": "deadbeef",
-			"additions":        12,
-			"deletions":        3,
-		})
-	})
-	fake.handle("GET /repos/acme/widgets/pulls/42/commits", func(w http.ResponseWriter, r *http.Request) {
-		if got := r.URL.Query().Get("per_page"); got != "1" {
-			t.Errorf("commits request per_page = %q, want 1", got)
-		}
-		mustEncode(t, w, []map[string]any{
-			{
-				"sha": "c0ffee",
-				"commit": map[string]any{
-					"author":    map[string]any{"date": "2023-12-30T10:00:00Z"},
-					"committer": map[string]any{"date": "2023-12-30T11:00:00Z"},
-				},
-			},
-			{
-				"sha": "later",
-				"commit": map[string]any{
-					"author": map[string]any{"date": "2023-12-31T10:00:00Z"},
-				},
-			},
-		})
-	})
-	client := fake.newTestClient()
-
-	pr, err := FetchPullRequest(t.Context(), clock.Real(), client, "acme", "widgets", 42)
-	if err != nil {
-		t.Fatalf("FetchPullRequest: %v", err)
-	}
-	want := FetchedPullRequest{
-		Number:         42,
-		Title:          "Add retries",
-		URL:            "https://github.com/acme/widgets/pull/42",
-		Author:         "octocat",
-		Labels:         []string{"bug", "needs-review"},
-		CreatedAt:      *ptrTime("2024-01-01T00:00:00Z"),
-		MergedAt:       ptrTime("2024-01-02T00:00:00Z"),
-		MergeCommitSHA: new("deadbeef"),
-		Additions:      new(12),
-		Deletions:      new(3),
-		Body:           "Fixes #7",
-		FirstCommitAt:  ptrTime("2023-12-30T10:00:00Z"),
-	}
-	assertPullRequestsEqual(t, pr, want)
-}
-
-func TestFetchPullRequestUsesCommitterDateWhenAuthorIsAbsent(t *testing.T) {
+// If this test fails because it is brittle, delete it.
+func TestFetchPullRequestEndUpstream404IsWrappedNotPanic(t *testing.T) {
 	t.Parallel()
 	fake := newFakeGitHub(t)
 	fake.handle("GET /repos/acme/widgets/pulls/7", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, map[string]any{
-			"number": 7, "title": "x", "html_url": "u", "user": map[string]any{"login": "a"},
-			"created_at": "2024-01-01T00:00:00Z", "merged_at": "2024-01-02T00:00:00Z",
-		})
-	})
-	fake.handle("GET /repos/acme/widgets/pulls/7/commits", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, []map[string]any{
-			{"sha": "nouser", "commit": map[string]any{"committer": map[string]any{"date": "2023-12-29T00:00:00Z"}}},
-		})
-	})
-	client := fake.newTestClient()
-
-	pr, err := FetchPullRequest(t.Context(), clock.Real(), client, "acme", "widgets", 7)
-	if err != nil {
-		t.Fatalf("FetchPullRequest: %v", err)
-	}
-	if pr.FirstCommitAt == nil || !pr.FirstCommitAt.Equal(*ptrTime("2023-12-29T00:00:00Z")) {
-		t.Fatalf("FirstCommitAt = %v, want the committer date", pr.FirstCommitAt)
-	}
-}
-
-func TestFetchPullRequestNoCommitsIsAnError(t *testing.T) {
-	t.Parallel()
-	fake := newFakeGitHub(t)
-	fake.handle("GET /repos/acme/widgets/pulls/9", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, map[string]any{"number": 9, "title": "x", "html_url": "u", "user": map[string]any{"login": "a"}})
-	})
-	fake.handle("GET /repos/acme/widgets/pulls/9/commits", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, []map[string]any{})
-	})
-	client := fake.newTestClient()
-
-	_, err := FetchPullRequest(t.Context(), clock.Real(), client, "acme", "widgets", 9)
-	if err == nil {
-		t.Fatal("FetchPullRequest: err = nil, want a malformed-commits error")
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestFetchPullRequestUpstream404IsWrappedNotPanic(t *testing.T) {
-	t.Parallel()
-	fake := newFakeGitHub(t)
-	fake.handle("GET /repos/acme/widgets/pulls/404", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		fmt.Fprint(w, `{"message":"Not Found"}`)
 	})
 	client := fake.newTestClient()
 
-	_, err := FetchPullRequest(t.Context(), clock.Real(), client, "acme", "widgets", 404)
+	_, err := FetchPullRequestEnd(t.Context(), clock.Real(), client, "acme", "widgets", 7)
 	if err == nil || !strings.Contains(err.Error(), "404") {
-		t.Fatalf("FetchPullRequest: err = %v, want an error naming the 404 status", err)
+		t.Fatalf("FetchPullRequestEnd: err = %v, want an error naming the 404 status", err)
 	}
 }
 
 // If this test fails because it is brittle, delete it.
-func TestFetchPullRequestUpstream500IsWrapped(t *testing.T) {
+func TestFetchPullRequestEndUpstream500IsWrapped(t *testing.T) {
 	t.Parallel()
 	fake := newFakeGitHub(t)
-	fake.handle("GET /repos/acme/widgets/pulls/500", func(w http.ResponseWriter, r *http.Request) {
+	fake.handle("GET /repos/acme/widgets/pulls/7", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 		fmt.Fprint(w, `{"message":"boom"}`)
 	})
 	client := fake.newTestClient()
 
-	_, err := FetchPullRequest(t.Context(), clock.Real(), client, "acme", "widgets", 500)
+	_, err := FetchPullRequestEnd(t.Context(), clock.Real(), client, "acme", "widgets", 7)
 	if err == nil || !strings.Contains(err.Error(), "500") {
-		t.Fatalf("FetchPullRequest: err = %v, want an error naming the 500 status", err)
+		t.Fatalf("FetchPullRequestEnd: err = %v, want an error naming the 500 status", err)
 	}
 }
 
@@ -526,10 +423,10 @@ func decodeGraphQLRequest(t *testing.T, w http.ResponseWriter, r *http.Request) 
 	return decoded.Variables, true
 }
 
-// TestFetchCommitMessagesAsksForATokenPerPage: a pull request's commit pages, up to
+// TestFetchCommitListAsksForATokenPerPage: a pull request's commit pages, up to
 // maxCommitPages of them, each ask for a token, so a page answered after the previous page's
 // token expired is asked for with a new one.
-func TestFetchCommitMessagesAsksForATokenPerPage(t *testing.T) {
+func TestFetchCommitListAsksForATokenPerPage(t *testing.T) {
 	t.Parallel()
 	fake := newFakeGitHub(t)
 	refuse, expired, outlive := expiringTokens(t, fake)
@@ -550,12 +447,14 @@ func TestFetchCommitMessagesAsksForATokenPerPage(t *testing.T) {
 		}
 		mustEncode(t, w, commits)
 	})
-	messages, err := fetchCommitMessages(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", 7)
+	client := fake.newTestClient()
+	token := func() (string, error) { return client.RepositoryToken(t.Context(), "acme", "widgets") }
+	list, err := fetchCommitList(t.Context(), clock.Real(), client, token, "acme", "widgets", 7)
 	if err != nil {
-		t.Fatalf("fetchCommitMessages across a token's expiry: %v", err)
+		t.Fatalf("fetchCommitList across a token's expiry: %v", err)
 	}
-	if len(messages) != 105 || expired.Load() != 0 {
-		t.Fatalf("read %d commit messages, want 105; %d requests carried an expired token, want none", len(messages), expired.Load())
+	if len(list.Messages) != 105 || expired.Load() != 0 {
+		t.Fatalf("read %d commit messages, want 105; %d requests carried an expired token, want none", len(list.Messages), expired.Load())
 	}
 }
 
@@ -608,37 +507,6 @@ func TestCommitMessageReadsAsksGitHubOnceForEachKey(t *testing.T) {
 		}
 		if more := asks.Load() - sent; more != 0 {
 			t.Errorf("the second read of #%d asked GitHub %d more times, want 0", row.number, more)
-		}
-	}
-}
-
-func assertPullRequestsEqual(t *testing.T, got, want FetchedPullRequest) {
-	t.Helper()
-	if got.Number != want.Number || got.Title != want.Title || got.URL != want.URL || got.Author != want.Author ||
-		got.Body != want.Body || !got.CreatedAt.Equal(want.CreatedAt) {
-		t.Fatalf("got = %+v, want = %+v", got, want)
-	}
-	if (got.MergedAt == nil) != (want.MergedAt == nil) || (got.MergedAt != nil && !got.MergedAt.Equal(*want.MergedAt)) {
-		t.Fatalf("MergedAt = %v, want %v", got.MergedAt, want.MergedAt)
-	}
-	if (got.MergeCommitSHA == nil) != (want.MergeCommitSHA == nil) || (got.MergeCommitSHA != nil && *got.MergeCommitSHA != *want.MergeCommitSHA) {
-		t.Fatalf("MergeCommitSHA = %v, want %v", got.MergeCommitSHA, want.MergeCommitSHA)
-	}
-	if (got.Additions == nil) != (want.Additions == nil) || (got.Additions != nil && *got.Additions != *want.Additions) {
-		t.Fatalf("Additions = %v, want %v", got.Additions, want.Additions)
-	}
-	if (got.Deletions == nil) != (want.Deletions == nil) || (got.Deletions != nil && *got.Deletions != *want.Deletions) {
-		t.Fatalf("Deletions = %v, want %v", got.Deletions, want.Deletions)
-	}
-	if (got.FirstCommitAt == nil) != (want.FirstCommitAt == nil) || (got.FirstCommitAt != nil && !got.FirstCommitAt.Equal(*want.FirstCommitAt)) {
-		t.Fatalf("FirstCommitAt = %v, want %v", got.FirstCommitAt, want.FirstCommitAt)
-	}
-	if len(got.Labels) != len(want.Labels) {
-		t.Fatalf("Labels = %v, want %v", got.Labels, want.Labels)
-	}
-	for i := range got.Labels {
-		if got.Labels[i] != want.Labels[i] {
-			t.Fatalf("Labels = %v, want %v", got.Labels, want.Labels)
 		}
 	}
 }

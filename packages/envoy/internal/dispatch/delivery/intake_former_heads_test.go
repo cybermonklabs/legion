@@ -70,7 +70,7 @@ func newFormerHeadsRig(t *testing.T, issueNumber int) *formerHeadsRig {
 	fake := newFakeGitHub(t)
 	return &formerHeadsRig{
 		t: t, ctx: ctx, pool: pool, fake: fake, issue: seedHeadIssue(t, ctx, pool, issueNumber),
-		intake: newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), events.NewBroker(), nil, NewAttributor()),
+		intake: newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), events.NewBroker(), NewAttributor()),
 	}
 }
 
@@ -101,7 +101,7 @@ func (r *formerHeadsRig) deliver(repo string, number int, event prEvent) {
 
 func (r *formerHeadsRig) deliverPayload(payload map[string]string) {
 	r.t.Helper()
-	if _, err := r.intake.handlePullRequestEnvelope(r.ctx, nil, payload); err != nil {
+	if err := r.intake.handlePullRequestEnvelope(r.ctx, payload); err != nil {
 		r.t.Fatalf("deliver the %s envelope of %s#%s: %v", payload["action"], payload["repo"], payload["number"], err)
 	}
 }

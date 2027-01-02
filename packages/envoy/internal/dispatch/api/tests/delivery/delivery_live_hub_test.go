@@ -51,8 +51,6 @@ func patchHubIssue(t *testing.T, handler http.Handler, key string, patch map[str
 	apitest.ChangeIssue(t, handler, key, patch, "alice")
 }
 
-// passAnnouncedQuiet announces new Legion state of project, as the Legion intake does, and moves the
-// clock a quiet past the mark that the announcement leaves on the project's board.
 func passAnnouncedQuiet(t *testing.T, rig *testserver.HubRig, project string) {
 	t.Helper()
 	due := rig.Clock.Now().Add(core.ViewQuietForTest)
@@ -81,6 +79,12 @@ func TestResumeWithRevsGetsOnlyWhatChanged(t *testing.T) {
 		t.Fatalf("the resume's delta sets %v, want the columns alone, which hold the one title that changed", set)
 	}
 	landsOnBoard(t, second, snapshot.Body, delta)
+
+	current := testserver.NewFakeLiveConn()
+	frame.Sub, frame.Resume = "u", &core.DeliveryLiveResume{Seq: delta.Seq, Revs: snapshot.Revs}
+	maps.Copy(frame.Resume.Revs.Fields, delta.Revs.Fields)
+	second.Hub.Subscribe(current, frame)
+	second.RequireNothingSentPastQuiet(t, current, "a resume whose revisions are all the board's")
 }
 
 func TestAReconnectCatchesUpWhatTheListenerMissed(t *testing.T) {
@@ -253,33 +257,6 @@ func TestEventsNoViewReadsRecomputeNothing(t *testing.T) {
 	}
 }
 
-// An event write of Dispatch's database that stays open keeps every safe horizon of the event log
-// from being proven past it, and a migration or a stalled request can hold one open for as long as
-// it likes. A fresh hub serves its pages meanwhile, since its start in the event log does not wait
-// for that horizon. So the hub is ready at once, answers a page its snapshot, and carries a change
-// to it while the write is open.
-func TestAFreshHubServesDeliveryChangesWhileATransactionHoldsTheEventHorizon(t *testing.T) {
-	t.Parallel()
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	rig := testserver.HubOn(t, handler, database, deps, testserver.NewStillHubClock(), nil)
-	apitest.SeedLegionBoards(t, rig.Handler, rig.Database, rig.Clock.Now(), "HUB")
-
-	apitest.HoldEventWrite(t, rig.Database)
-	conn := testserver.NewFakeLiveConn()
-	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("b", testserver.LegionView("HUB")))
-	core.DeliveryHubMuForTest(rig.Hub).Lock()
-	ready := core.HubGenerationReadyForTest(core.DeliveryHubGenerationForTest(rig.Hub))
-	core.DeliveryHubMuForTest(rig.Hub).Unlock()
-	testwait.Receive(t, "the hub's ready, while a transaction holds the event horizon", ready)
-	held := conn.Snapshot(t, "b").Body
-
-	patchHubIssue(t, rig.Handler, "HUB-4", map[string]any{"title": "Changed while a write is open"})
-	rig.PassQuiet(t)
-	delta := conn.Delta(t, "b")
-	testserver.RequireBoardTitles(t, "the change's delta", delta.Set["columns"], map[string]string{"HUB-4": "Changed while a write is open"})
-	landsOnBoard(t, rig, held, delta)
-}
-
 // TestAHubWhoseEventLogReadFailsReadsAgainOnThePollClock: a generation's read of where the event log
 // stands, which its ready waits for (intake), is read again after the listener's redial backoff when
 // it fails (pglisten.RedialBackoff), and that wait runs on the server's poll clock (Deps.PollClock).
@@ -426,13 +403,13 @@ func TestTheHubsCloseWaitsForARunningViewRead(t *testing.T) {
 	var pause *notePause
 	rig := testserver.NewStillHubRig(t, func(hub *core.DeliveryHubForTest) { pause = pauseNotes(hub) })
 	apitest.SeedLegionProjects(t, rig.Handler, "HUB")
-	point := pause.At(testserver.NoteIs("recompute position"))
+	point := pause.At(testserver.NoteIs("recompute marks"))
 	testcleanup.Add(t, point.proceed)
 	conn := testserver.NewFakeLiveConn()
 	if !rig.Hub.Subscribe(conn, testserver.SubscribeFrame("b", testserver.LegionView("HUB"))) {
 		t.Fatal("the hub refused the view")
 	}
-	point.Wait(t, "recompute position")
+	point.Wait(t, "recompute marks")
 	rig.Hub.Close(conn)
 	waited := apitest.WaitParkedIn(t, "the server's join", rig.Join, "api.(*server).waitBackground", "a view's read was still held")
 	point.proceed()
@@ -760,9 +737,7 @@ func TestAnOpenLegionBoardFollowsAParentWithNoCard(t *testing.T) {
 			if tree := treeOfChild(held); tree != second {
 				t.Errorf("after the move the open board holds the card of %s in the tree of %s, want %s", child, tree, second)
 			}
-			if n := rig.Count(start, func(note core.DeliveryHubNoteForTest) bool {
-				return testserver.NoteIs("notified")(note) && core.DeliveryHubNoteChannelForTest(&note) == legion.StateChannel
-			}); n != 0 {
+			if n := rig.Count(start, heardLegionState); n != 0 {
 				t.Errorf("the hub heard %d notices of the Legion intake, want the event alone to move the board", n)
 			}
 			var events, facts int
@@ -799,12 +774,60 @@ func TestALegionBoardOfAProjectWithNoDaemonIsRefusedOnceUntilOneIsNamed(t *testi
 	// and the recompute would then wait for a move that never comes.
 	start = rig.Mark()
 	apitest.NameLegionDaemon(t, rig.Handler, "HUB", "http://legion-hub.invalid:13370")
-	rig.WaitFor(t, start, "the hub to hear that a daemon was named", func(note core.DeliveryHubNoteForTest) bool {
-		return testserver.NoteIs("notified")(note) && core.DeliveryHubNoteChannelForTest(&note) == legion.StateChannel
-	})
+	rig.WaitFor(t, start, "the hub to hear that a daemon was named", heardLegionState)
 	rig.PassQuiet(t)
 	snapshot := conn.Snapshot(t, "b")
 	apitest.RequireSameBody(t, "the first snapshot once configured", snapshot.Body, testserver.FreshViewBody(t, rig.Handler, core.LegionBoardViewForTest, snapshot.Body))
+}
+
+func heardLegionState(note core.DeliveryHubNoteForTest) bool {
+	return testserver.NoteIs("notified")(note) && core.DeliveryHubNoteChannelForTest(&note) == legion.StateChannel
+}
+
+// A page that is told LEGION_NOT_CONFIGURED shows that refusal in place of its board, so it is sent the
+// board once the daemon is named again, also where the board is the one that the page held before.
+func TestABoardRefusedWithoutItsDaemonIsSentWholeOnceTheSameDaemonIsBack(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		resume bool
+	}{
+		{"a page that stayed open", false},
+		{"a page that resumes while no daemon is named", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := testserver.NewStillHubRig(t, nil)
+			apitest.SeedLegionBoards(t, rig.Handler, rig.Database, rig.Clock.Now(), "HUB")
+			conn, shown := openBoard(t, rig)
+			rig.SettlePastQuiet(t)
+			if row.resume {
+				rig.Hub.Close(conn)
+			}
+
+			removing := rig.Mark()
+			if removed := apitest.DispatchRequest(t, rig.Handler, http.MethodDelete, "/api/v2/projects/HUB/legion/daemon", nil, "alice"); removed.Code != http.StatusNoContent {
+				t.Fatalf("remove the daemon: status=%d body=%s", removed.Code, removed.Body.String())
+			}
+			if row.resume {
+				conn = testserver.NewFakeLiveConn()
+				frame := testserver.SubscribeFrame("b", testserver.LegionView("HUB"))
+				frame.Resume = &core.DeliveryLiveResume{Seq: shown.Seq, Revs: shown.Revs}
+				rig.Hub.Subscribe(conn, frame)
+			} else {
+				rig.WaitFor(t, removing, "the notice of the daemon's removal", heardLegionState)
+				rig.PassQuiet(t)
+			}
+			conn.Refusal(t, "b", "LEGION_NOT_CONFIGURED")
+			rig.SettlePastQuiet(t)
+
+			naming := rig.Mark()
+			apitest.NameLegionDaemon(t, rig.Handler, "HUB", "http://legion-hub.invalid:13370")
+			rig.WaitFor(t, naming, "the notice of the daemon's name", heardLegionState)
+			rig.PassQuiet(t)
+			apitest.RequireSameBody(t, "the board once its daemon is named again", conn.Snapshot(t, "b").Body, shown.Body)
+			rig.RequireNothingSentPastQuiet(t, conn, "the board of the daemon that is back")
+		})
+	}
 }
 
 // TestALegionBoardOfAProjectThatDoesNotExistIsRefusedAsTheRouteRefusesIt: a view of a project

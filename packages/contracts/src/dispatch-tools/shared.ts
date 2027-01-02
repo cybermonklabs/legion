@@ -1598,12 +1598,8 @@ function configProblem(value: unknown): string | undefined {
     const strays = Object.keys(parsed).filter((key) => !fields.includes(key));
     if (strays.length > 0)
       return `${strays.map((key) => JSON.stringify(key)).join(", ")} ${strays.length === 1 ? "is no field" : "are no fields"} of ${name}, which takes ${fields.join(", ")}.`;
-    if (
-      entry.requiredStringFields?.some(
-        (field) => typeof (parsed as Record<string, unknown>)[field] !== "string"
-      )
-    )
-      return `Expected a JSON object with string ${entry.requiredStringFields.join(" and ")}.`;
+    if (fields.some((field) => typeof (parsed as Record<string, unknown>)[field] !== "string"))
+      return `Expected a JSON object with string ${fields.join(" and ")}.`;
   }
   return undefined;
 }
