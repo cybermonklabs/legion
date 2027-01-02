@@ -35,6 +35,7 @@ type client struct {
 	conn   net.Conn
 	joined bool
 	writes bool
+	copies []string
 	actor  string
 	next   int64
 	out    []answer
@@ -56,6 +57,7 @@ type request struct {
 func (c *client) serve(ctx context.Context) {
 	ctx, end := context.WithCancel(ctx)
 	var reading sync.WaitGroup
+	defer c.endCopies()
 	defer reading.Wait()
 	defer end()
 	defer func() { _ = c.conn.Close() }()
@@ -135,7 +137,8 @@ func (c *client) handle(ctx context.Context, asked request) {
 		c.history(asked)
 	case acp.AgentMethodSessionCancel:
 		c.cancel(asked)
-	case legionacp.MethodSteering, acp.AgentMethodSessionPrompt, legionacp.MethodShell:
+	case legionacp.MethodSteering, acp.AgentMethodSessionPrompt, legionacp.MethodShell,
+		acp.AgentMethodSessionSetConfigOption, acp.AgentMethodSessionSetMode:
 		c.works(1)
 		c.asking.Go(func() {
 			defer c.works(-1)
@@ -144,6 +147,14 @@ func (c *client) handle(ctx context.Context, asked request) {
 				result = nil
 			}
 			c.answer(asked, result, refusal)
+		})
+	case acp.AgentMethodSessionFork:
+		c.works(1)
+		c.asking.Go(func() {
+			defer c.works(-1)
+			if refusal := c.fork(ctx, asked); refusal != nil {
+				c.answer(asked, nil, refusal)
+			}
 		})
 	default:
 		c.answer(asked, nil, acp.NewMethodNotFound(asked.Method))
@@ -157,7 +168,8 @@ func (h *Hub) hello() acp.InitializeResponse {
 		ProtocolVersion: acp.ProtocolVersionNumber,
 		AgentInfo:       h.program.AgentInfo,
 		AgentCapabilities: acp.AgentCapabilities{
-			PromptCapabilities: h.program.AgentCapabilities.PromptCapabilities,
+			PromptCapabilities:  h.program.AgentCapabilities.PromptCapabilities,
+			SessionCapabilities: acp.SessionCapabilities{Fork: h.program.AgentCapabilities.SessionCapabilities.Fork},
 			Meta: metaOf(legionacp.KeyExtensions, legionacp.ExtensionSet{
 				Version:  legionacp.Version,
 				Requests: []string{legionacp.KeyActingFor, legionacp.KeyAccess},
@@ -262,6 +274,10 @@ func (c *client) cancel(asked request) {
 		return
 	}
 	h := c.hub
+	if copied := string(params.SessionId); c.owns(copied) {
+		h.agent.StopCopy(copied)
+		return
+	}
 	h.mu.Lock()
 	may, turn := c.writes && string(params.SessionId) == h.session, cmp.Or(turn, h.turn)
 	h.mu.Unlock()
@@ -274,6 +290,10 @@ func (c *client) act(ctx context.Context, asked request) (any, *acp.RequestError
 	switch asked.Method {
 	case legionacp.MethodShell:
 		return c.shell(ctx, asked)
+	case acp.AgentMethodSessionSetConfigOption:
+		return c.setOption(ctx, asked)
+	case acp.AgentMethodSessionSetMode:
+		return c.setMode(ctx, asked)
 	default:
 		return c.message(ctx, asked)
 	}
@@ -286,6 +306,9 @@ func (c *client) message(ctx context.Context, asked request) (any, *acp.RequestE
 	}
 	if len(params.Prompt) == 0 {
 		return nil, invalid(errors.New("a message has a prompt"))
+	}
+	if asked.Method == acp.AgentMethodSessionPrompt && c.owns(params.SessionID) {
+		return c.hub.agent.PromptCopy(ctx, params.SessionID, params.Prompt)
 	}
 	id, actor, refusal := c.delivery(params.SessionID, params.Meta)
 	if refusal != nil {
@@ -318,6 +341,37 @@ func (c *client) shell(ctx context.Context, asked request) (any, *acp.RequestErr
 		return nil, invalid(errors.New("only a person runs a command"))
 	}
 	return c.hub.agent.Shell(ctx, Command{ID: id, Actor: actor, Line: params.Command})
+}
+
+func (c *client) setOption(ctx context.Context, asked request) (any, *acp.RequestError) {
+	var params acp.SetSessionConfigOptionRequest
+	if err := json.Unmarshal(asked.Params, &params); err != nil {
+		return nil, invalid(err)
+	}
+	var session acp.SessionId
+	var meta acp.Meta
+	switch {
+	case params.ValueId != nil:
+		session, meta, params.ValueId.Meta = params.ValueId.SessionId, params.ValueId.Meta, nil
+	case params.Boolean != nil:
+		session, meta, params.Boolean.Meta = params.Boolean.SessionId, params.Boolean.Meta, nil
+	}
+	if _, refusal := c.may(string(session), meta); refusal != nil {
+		return nil, refusal
+	}
+	options, refusal := c.hub.agent.SetOption(ctx, params)
+	return acp.SetSessionConfigOptionResponse{ConfigOptions: options}, refusal
+}
+
+func (c *client) setMode(ctx context.Context, asked request) (any, *acp.RequestError) {
+	var params acp.SetSessionModeRequest
+	if err := json.Unmarshal(asked.Params, &params); err != nil {
+		return nil, invalid(err)
+	}
+	if _, refusal := c.may(string(params.SessionId), params.Meta); refusal != nil {
+		return nil, refusal
+	}
+	return acp.SetSessionModeResponse{}, c.hub.agent.SetMode(ctx, params.ModeId)
 }
 
 func (c *client) delivery(session string, meta acp.Meta) (id, actor string, refusal *acp.RequestError) {

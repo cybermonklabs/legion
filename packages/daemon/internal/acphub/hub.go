@@ -53,16 +53,27 @@ const (
 // Steer puts a message into the turn that runs.
 // Prompt starts a turn for a message, and returns when that turn ends. A message whose ID went in
 // before does not go in again. Shell runs a command, and returns when it has ended. A command whose ID
-// ran before does not run again.
+// ran before does not run again. SetOption and SetMode change a setting, and SetOption returns all the
+// settings after it.
+//
+// Fork makes a copy of the conversation that can only read, for a side question. PromptCopy asks it
+// something, and StopCopy stops that. EndCopy deletes the copy. What the copy says goes to the client
+// that asked for it, and to nobody else.
 //
 // A line that Hub got before one of them returns reaches the client before the answer. While turn admission
-// is closed, Steer, Prompt and Shell refuse each new request with AdmissionClosed; a message or a command
+// is closed, Steer, Prompt, Shell and Fork refuse each new request with AdmissionClosed; a message or a command
 // that went in before gets the answer it would get while admission is open, and a stop still works.
 type Agent interface {
 	Stop(turn string)
 	Steer(ctx context.Context, message Message) (legionacp.SteeringResult, *acp.RequestError)
 	Prompt(ctx context.Context, message Message) (acp.StopReason, *acp.RequestError)
 	Shell(ctx context.Context, command Command) (legionacp.ShellResult, *acp.RequestError)
+	SetOption(ctx context.Context, option acp.SetSessionConfigOptionRequest) ([]acp.SessionConfigOption, *acp.RequestError)
+	SetMode(ctx context.Context, mode acp.SessionModeId) *acp.RequestError
+	Fork(ctx context.Context) (acp.UnstableForkSessionResponse, *acp.RequestError)
+	PromptCopy(ctx context.Context, copied string, prompt []acp.ContentBlock) (acp.PromptResponse, *acp.RequestError)
+	StopCopy(copied string)
+	EndCopy(copied string)
 }
 
 // Message is a message of a client. Actor is who wrote it, and is empty when the client does not say. Key is the
@@ -101,6 +112,12 @@ type Hub struct {
 	closed  bool
 
 	compaction string
+
+	public  map[string]bool
+	private map[string]*client
+	unknown []waiting
+	waits   int
+	dropped bool
 }
 
 // New gives a hub that keeps its lines in files in dir.
@@ -108,6 +125,7 @@ func New(dir string, agent Agent, log *slog.Logger) *Hub {
 	return &Hub{
 		agent: agent, log: log, name: uuid.NewString(), began: time.Now(),
 		lines: newLines(dir), changed: make(chan struct{}), state: make(map[topic]standing),
+		public: make(map[string]bool), private: make(map[string]*client),
 	}
 }
 
@@ -139,6 +157,7 @@ func (h *Hub) Open(session string, program acp.InitializeResponse, options []acp
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.session, h.program, h.sources = session, program, sources
+	h.public[session] = true
 	maps.DeleteFunc(h.state, func(name topic, _ standing) bool { return name.session != session })
 	if _, sent := h.state[topic{session: session, kind: optionsUpdate}]; !sent && len(options) > 0 {
 		h.say(acp.SessionConfigOptionUpdate{SessionUpdate: optionsUpdate, ConfigOptions: options})
@@ -146,12 +165,15 @@ func (h *Hub) Open(session string, program acp.InitializeResponse, options []acp
 	h.notify()
 }
 
-// Update adds the params of a session/update of the program, also from before Open. It adds no line
-// for one that changes nothing of what a join says still holds.
-func (h *Hub) Update(params json.RawMessage) {
+// Update adds the params of a session/update of the program, also from before Open, and says whether all
+// clients get it. It adds no line for one that changes nothing of what a join says still holds.
+//
+// One of a copy goes to the copy's client without a number. One of a session that the hub does not know
+// waits until the hub knows whose it is: a copy can speak before the program has answered with its ID.
+func (h *Hub) Update(params json.RawMessage) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.add(params)
+	return h.sort(params)
 }
 
 // Again adds the params of a message that the program sends again from its saved conversation, with what
@@ -337,6 +359,9 @@ func (h *Hub) addAt(params json.RawMessage, at time.Time) {
 	now.line, now.at = h.lines.last(), at
 	h.keep(name, now)
 	h.notify()
+	if name.kind == optionsUpdate && h.session != "" {
+		h.followMode(now.update)
+	}
 }
 
 func (h *Hub) notify() {
