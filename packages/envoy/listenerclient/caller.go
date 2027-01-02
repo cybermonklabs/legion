@@ -590,15 +590,31 @@ func (c *Caller) problem(ctx context.Context, key string, a writeoutcome.Attempt
 }
 
 func keyTaken(raw []byte) bool {
-	var held struct {
-		EventID        string  `json:"event_id"`
-		Duplicate      bool    `json:"duplicate"`
-		Source         *string `json:"source"`
-		PayloadSummary *string `json:"payload_summary"`
-		SourceSession  string  `json:"source_session"`
+	var held listenerwire.SendResponse
+	if json.Unmarshal(raw, &held) != nil || !held.Duplicate || held.EventID == "" ||
+		held.Source != "" || held.PayloadSummary != "" || held.SourceSession != "" {
+		return false
 	}
-	return json.Unmarshal(raw, &held) == nil && held.Duplicate && held.EventID != "" &&
-		held.Source != nil && *held.Source == "" && held.PayloadSummary != nil && *held.PayloadSummary == "" && held.SourceSession == ""
+	named := members(raw)
+	return named["source"] && named["payload_summary"]
+}
+
+func members(raw []byte) map[string]bool {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	if open, err := d.Token(); err != nil || open != json.Delim('{') {
+		return nil
+	}
+	named := map[string]bool{}
+	for d.More() {
+		token, err := d.Token()
+		name, ok := token.(string)
+		var value json.RawMessage
+		if err != nil || !ok || d.Decode(&value) != nil {
+			return nil
+		}
+		named[name] = true
+	}
+	return named
 }
 
 func receiptProblem(raw []byte) string {

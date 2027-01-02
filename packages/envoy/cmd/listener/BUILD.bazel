@@ -1423,6 +1423,7 @@ go_test(
         "origin_room_test.go",
         "origin_size_test.go",
         "other_sender_repeat_test.go",
+        "own_repeat_test.go",
         "ownership_transition_live_hooks_test.go",
         "ownership_transition_live_test.go",
         "per_session_form_readers_test.go",
