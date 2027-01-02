@@ -334,7 +334,6 @@ function ShellSkeleton(): ReactNode {
       </header>
       <PaletteScope name="rail">
         <aside
-          // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
           className={`hidden ${NAV_INSET} xl:block xl:min-h-dvh ${NAV_WIDTH} xl:border-r ${railBorder} ${railBg} ${railText}`}
         >
           <span className="flex h-7 items-center pr-2 pl-8 text-sm font-medium">Dispatch</span>
