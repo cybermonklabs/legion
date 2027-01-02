@@ -187,7 +187,6 @@ func thisReleaseTakesOverWhatTheReleaseBeforeKept(t *testing.T) {
 		wants       []string
 	}{
 		{name: "the old table has the criteria's", seed: []string{old("criteria", 2)}, wants: []string{"criteria 2/3"}},
-		{name: "the old table names no step", seed: []string{old("", 2)}, wants: []string{"spec 2/3"}},
 		{name: "the old table has the retired step's", seed: []string{old("decisions", 2)}},
 		{name: "both tables have the spec's, and they differ", seed: []string{`insert into kept_approvals (issue, step, artifact, approved_version, latest_version) values ($root, 'spec', 'artifact-spec', 2, 3)`,
 			`update readmitted_approvals set approved_version = 1 where issue = $root`}, wants: []string{"spec 1/3"}},

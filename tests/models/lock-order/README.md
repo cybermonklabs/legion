@@ -184,7 +184,7 @@ bazel test //packages/daemon/internal/platform/pg/lockorder:lockorder_test
 ```
 
 The first target runs the `ci` depth.
-TLC goes through every state of the pairs: 26,001 states.
+TLC goes through every state of the pairs: 26,921 states.
 The simulation draws seeded behaviours.
 The `stage` of each fault in `manifest.json` names which of the two looks for it.
 TLC looks for the faults that the simulation can miss in 2,000 samples.

@@ -20,8 +20,8 @@ func TakeOverKeptApprovals(ctx context.Context, tx pgx.Tx, project string) ([]st
 		return nil, err
 	}
 	if _, err := tx.Exec(ctx, `insert into kept_approvals (issue, step, artifact, approved_version, latest_version, claimed_by, held_by_claim, held_by_delivery)
-		select issue, coalesce(nullif(step, ''), 'spec'), artifact, approved_version, latest_version, claimed_by, held_by_claim, held_by_delivery
-		from readmitted_approvals where `+projectIssues+` and coalesce(nullif(step, ''), 'spec') = any($2::text[]) -- kept for one release: design-gate-rows
+		select issue, step, artifact, approved_version, latest_version, claimed_by, held_by_claim, held_by_delivery
+		from readmitted_approvals where `+projectIssues+` and step = any($2::text[]) -- kept for one release: design-gate-rows
 		on conflict (issue, step) do update set artifact = excluded.artifact, approved_version = excluded.approved_version,
 		latest_version = excluded.latest_version, claimed_by = excluded.claimed_by, held_by_claim = excluded.held_by_claim,
 		held_by_delivery = excluded.held_by_delivery

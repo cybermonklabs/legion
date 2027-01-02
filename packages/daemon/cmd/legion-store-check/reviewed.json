@@ -825,6 +825,7 @@
     "goal-check",
     "hook-prompt-undelivered",
     "intake-gave-up",
+    "kept-approvals-boot",
     "launch",
     "launch-held",
     "memory-guard-kill",
