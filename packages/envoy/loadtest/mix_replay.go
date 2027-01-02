@@ -437,6 +437,12 @@ func newMixSetup(o mixReplayOptions, pools mixPools) (*mixSetup, error) {
 			return nil, err
 		}
 	}
+	// The run reads this file only once its servers are up, so the plan is what refuses a broken one early.
+	if o.agentSessionsPath != "" {
+		if _, err := readAgentSessions(o.agentSessionsPath, o.multiple()); err != nil {
+			return nil, err
+		}
+	}
 	if o.editDocumentsPath != "" && o.editDocuments == nil {
 		if o.editDocuments, err = readEditDocuments(o.editDocumentsPath); err != nil {
 			return nil, err

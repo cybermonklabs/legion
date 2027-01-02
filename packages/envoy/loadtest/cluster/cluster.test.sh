@@ -11646,7 +11646,7 @@ pass "run-job refuses files that pass the Secret's 1 MiB together, naming each f
 
 part_mix_items() {
 
-local image step start file items=$tmp/hour-items.json.gz plain=$tmp/hour-items.json mix=$tmp/items-mix.json copy=$tmp/items-copy.json
+local image step start file sessions=$tmp/hour-sessions.json items=$tmp/hour-items.json.gz plain=$tmp/hour-items.json mix=$tmp/items-mix.json copy=$tmp/items-copy.json
 image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'a%.0s' {1..64})
 reset_fake
 head -c 600000 /dev/urandom | tee "$plain" | gzip -n >"$items"
@@ -11682,6 +11682,27 @@ cmp -s "$items" "$fake/runner$step" || fail "replay-mix did not copy the bytes o
 start=$(grep '^replay-mix-drawn ' "$fake/runner-starts") || fail "replay-mix started no loadgen run in the runner"
 [[ "$start " == *" -mix-items $step "* ]] || fail "the load does not draw from --mix-items: $start"
 pass "run-job gives --mix-items, plain or gzipped, a Secret of its own beside files that fill the other, and replay-mix puts it into the runner for its owner alone and gives it to the load"
+
+printf '{"requests_by_session":[3,1],"routes":{"GET /api/v1/issues/{key}":[[0,3],[1,1]]}}' >"$sessions"
+run_cluster run-job --name carried --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
+  -- tenfold --public-projects "$public_projects" --agent-sessions "$sessions"
+((RC == 0)) || fail "run-job with --agent-sessions exited $RC: $(tail -n 3 "$tmp/out")"
+jq -e --rawfile want "$sessions" '[.items[] | select(.kind == "Secret") | .stringData // {} | .[]] | index($want) != null' "$tmp/out" >/dev/null ||
+  fail "no Secret of run-job holds the bytes of --agent-sessions"
+jq -e '.items[] | select(.kind == "Job") | .spec.template.spec.containers[0].args | index("--agent-sessions") as $i | .[$i + 1] | endswith("/agent-sessions/hour-sessions.json")' "$tmp/out" >/dev/null ||
+  fail "run-job does not give the Job its own path of --agent-sessions: $(jq -c '[.items[] | select(.kind == "Job") | .spec.template.spec.containers[0].args]' "$tmp/out")"
+reset_fake
+replay_mix_setup "$tmp/root-agent-sessions"
+run_cluster replay-mix --namespace "$ns" missing --mix "$replay_mix_file" "${embed_args[@]}" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --agent-sessions "$tmp/no-sessions.json"
+{ ((RC != 0)) && grep -qF -- "--agent-sessions '$tmp/no-sessions.json' is not a file" "$tmp/out" && [ -z "$(rline 'scale deployment')" ]; } ||
+  fail "replay-mix took an --agent-sessions that is no file, or touched the run before it refused it: exit $RC: $(tail -n 3 "$tmp/out")"
+run_cluster replay-mix --namespace "$ns" spread --mix "$replay_mix_file" "${embed_args[@]}" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --agent-sessions "$sessions"
+((RC == 0)) || fail "replay-mix --agent-sessions exited $RC: $(tail -n 5 "$tmp/out")"
+step=/work/steps/spread/agent-sessions-${sessions##*/}
+cmp -s "$sessions" "$fake/runner$step" || fail "replay-mix did not copy the bytes of --agent-sessions into the runner at $step"
+start=$(grep '^replay-mix-spread ' "$fake/runner-starts") || fail "replay-mix started no loadgen run in the runner"
+[[ "$start " == *" -agent-sessions $step "* ]] || fail "the load does not spread the agents' requests by --agent-sessions: $start"
+pass "run-job carries --agent-sessions into the Job, and replay-mix puts it into the runner and gives it to the load"
 }
 
 part_replay_mix_window_pods() {
