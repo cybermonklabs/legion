@@ -277,6 +277,28 @@ func (s *restoreStand) recordOf(id string) (native.Transfer, error) {
 	return native.DecodeTransfer(stored.Data)
 }
 
+func TestTheMoveToolsOwnTokenRepairsASession(t *testing.T) {
+	t.Parallel()
+	s := newMoveStand(t)
+	m := s.mover(t, "repaired with one token")
+	if _, err := m.js.Publish(movesRecords+m.id, []byte(livetest.Words)); err != nil {
+		t.Fatal(err)
+	}
+	_, before, _ := m.state(t)
+	command := exec.CommandContext(t.Context(), cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-admin", Dir: "../envoy-admin"}),
+		"session", "repair", m.id, "--servers", m.servers, "--sign-in-url", m.signIn, "--token-file", m.token, "--operator-token-file", m.token)
+	out, err := command.Output()
+	t.Logf("the repair: %v\n%s", err, out)
+	if want := "repaired: legacy serves " + m.id + ". "; err != nil || !strings.HasPrefix(string(out), want) {
+		t.Fatalf("the repair with the move tool's token alone ended with %v and\n%s\nwant %q", err, out, want)
+	}
+	if path, link, changes := m.state(t); path != "legacy" || link == before || changes != 0 {
+		t.Errorf("after the repair the path is %s with the link %s and %d changes, want legacy with another link than %s and no change", path, link, changes, before)
+	}
+	m.mail(t, "after the repair")
+	m.servedOnLegacy(t, "after the repair")
+}
+
 func (m *realMover) servedOnLegacy(t *testing.T, hears string) {
 	t.Helper()
 	m.login.requireAdmittedOn(t, "legacy")
