@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -338,11 +339,14 @@ func (f *traffic) goesOn(t *testing.T, agents ...*agent) {
 	for _, a := range agents {
 		defer a.getsMore(t, len(a.mail()))
 	}
-	for _, l := range f.lines {
-		from := l.accepted.Load()
+	from := make([]int64, len(f.lines))
+	for i, l := range f.lines {
+		from[i] = l.accepted.Load()
+	}
+	for i, l := range f.lines {
 		testwait.Until(t, "three more messages to "+l.role+" to be accepted", func() (string, bool) {
-			now := l.accepted.Load()
-			return fmt.Sprintf("%d more", now-from), now >= from+3 || t.Failed()
+			more := l.accepted.Load() - from[i]
+			return fmt.Sprintf("%d more", more), more >= 3 || t.Failed()
 		})
 	}
 	if t.Failed() {
@@ -374,7 +378,7 @@ func (f *traffic) requireEachOnce(t *testing.T, m *groupMover) {
 		all, complete, wrong := map[string]reading{}, true, false
 		for _, a := range m.agents {
 			r := a.reads(t, f.wanted(a))
-			all[a.identity], complete, wrong = r, complete && len(r.Missing) == 0, wrong || len(r.Twice)+len(r.Late) > 0
+			all[a.identity], complete, wrong = r, complete && len(r.Missing) == 0, wrong || len(r.Twice)+len(r.Late)+len(r.Stray) > 0
 		}
 		return all, complete || wrong
 	})
@@ -404,7 +408,7 @@ func (f *traffic) wanted(a *agent) map[string]bool {
 }
 
 // reading is what became of the messages that an agent had to get. Late are those behind a later one of their sender.
-type reading struct{ Missing, Twice, Late []string }
+type reading struct{ Missing, Twice, Late, Stray []string }
 
 func (a *agent) heardSoFar() string {
 	var heard strings.Builder
@@ -420,6 +424,9 @@ func (a *agent) reads(t *testing.T, want map[string]bool) reading {
 	var read reading
 	for _, frame := range a.mail() {
 		words := frame.item.PayloadSummary
+		if role := strings.TrimPrefix(frame.item.Topic, contracts.RoleTopicPrefix); role != a.role {
+			read.Stray = append(read.Stray, fmt.Sprintf("%q to %s", words, role))
+		}
 		if !want[words] {
 			continue
 		}
@@ -449,6 +456,7 @@ func (a *agent) reads(t *testing.T, want map[string]bool) reading {
 func requireOnceInOrder(t *testing.T, read map[string]reading) {
 	t.Helper()
 	for agent, r := range read {
+		require.Empty(t, r.Stray, "the messages to other roles that %s got", agent)
 		require.Empty(t, r.Twice, "the messages that %s got twice", agent)
 		require.Empty(t, r.Late, "the messages that %s got behind a later one of the same sender", agent)
 	}
