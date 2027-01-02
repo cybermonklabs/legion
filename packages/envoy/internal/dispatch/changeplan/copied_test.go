@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
@@ -298,6 +299,69 @@ func TestAReplyOnAnAskTakesTheIssuesOnlyAskOrItsOnlyOpenOneAndElseAsksWhichAsk(t
 				if _, asked := batch["fits:value:ask_id"]; asked && (tc.words == bare || tc.words == colon) {
 					t.Errorf("asked %q, want no fits question where the words name nothing of the ask", batch["fits:value:ask_id"].Instructions)
 				}
+			}
+		})
+	}
+}
+
+func TestAWriteThatItsRouteWouldRefuseOrThatWouldStateNothingIsAskedAbout(t *testing.T) {
+	t.Parallel()
+	const accept, commits = "PUT /api/v2/issues/{key}/steps/{id}", "PUT /api/v2/issues/{key}/commit-set"
+	words := map[string]string{"repo": "repository", "pull_request": "pull request", "ended_at": "end", "end_commit": "accepted commit", "result": "result"}
+	catalogue, err := goingapi.New([]goingapi.Operation{
+		{Name: readIssue, Method: "GET", Pattern: "/api/v2/issues/{key}", Group: "issues", Description: "Read an issue."},
+		{Name: accept, Method: "PUT", Pattern: "/api/v2/issues/{key}/steps/{id}", Group: "issues", Description: "Record an acceptance.", Row: "Record", Words: words,
+			Picks: map[string]any{"role": "acceptance"}, New: "id", Fills: []string{"result"}, Now: map[string]string{"ended_at": "result"}, Together: [][]string{{"repo", "pull_request"}},
+			Body: json.RawMessage(`{"type":"object","properties":{"role":{"type":"string"},"result":{"type":["string","null"],"enum":["passed","failed",null]},` +
+				`"ended_at":{"type":["string","null"],"format":"date-time"},"repo":{"type":["string","null"]},"pull_request":{"type":["integer","null"]}}}`)},
+		{Name: commits, Method: "PUT", Pattern: "/api/v2/issues/{key}/commit-set", Group: "issues", Description: "Record commits.", Row: "Record", Words: words,
+			Picks: map[string]any{"role": "acceptance"}, Once: true,
+			Body: json.RawMessage(`{"type":"object","properties":{"role":{"type":"string"},"end_commit":{"type":["string","null"]}}}`)},
+	}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, route, prose string
+		touched            []string
+		unsure             bool
+		body, asks         string
+	}{
+		{"a result", accept, `{}`, nil, false, `{"ended_at":"2027-01-02T08:00:00Z","result":"passed","role":"acceptance"}`, ""},
+		{"a result the words do not settle", accept, `{}`, nil, true, "", "Which result should it have: failed or passed?"},
+		{"a result with another end", accept, `{}`, []string{"ended_at"}, false, "", "I can only record the moment you ask as its end"},
+		{"a pull request with no repository", accept, `{}`, []string{"pull_request"}, false, "", "I have its pull request and not its repository"},
+		{"a pull request with its repository", accept, `{"repo":"ferry/timetable"}`, []string{"pull_request", "repo"}, false,
+			`{"ended_at":"2027-01-02T08:00:00Z","pull_request":70,"repo":"ferry/timetable","result":"passed","role":"acceptance"}`, ""},
+		{"commits with no commit", commits, `{}`, nil, false, "", "I found nothing to change in "},
+		{"commits with one", commits, `{"end_commit":"9f2e1c0a"}`, []string{"end_commit"}, false, `{"end_commit":"9f2e1c0a","role":"acceptance"}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			source := hearing(scripted{
+				issues:  map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO", Title: "Login"}},
+				choices: map[string]string{"route": tc.route, "path:key": "DEMO-1", "value:result": "passed", "value:pull_request": "70"},
+				yes:     map[string]bool{}, notes: &[]string{}, unsure: map[string]bool{"value:result": tc.unsure},
+			}, tc.prose)
+			for _, member := range tc.touched {
+				source.yes["touch:"+member] = true
+			}
+			outcome, err := PlanChosen(t.Context(), source, Request{Words: "I accept pull request 70 on DEMO-1", Page: going.Page{Issue: "DEMO-1", Project: "DEMO"},
+				Now: time.Date(2027, time.January, 2, 8, 0, 0, 0, time.UTC)}, catalogue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			if outcome.Proposal != nil {
+				for _, change := range outcome.Proposal.Changes {
+					got = append(got, shownCall(t, change))
+				}
+			}
+			switch {
+			case tc.asks != "" && (len(got) != 0 || !strings.HasPrefix(outcome.Question, tc.asks)):
+				t.Fatalf("plan = %s %q, want no change and the question %q", got, outcome.Question, tc.asks)
+			case tc.asks == "" && (len(got) != 1 || !strings.HasSuffix(got[0], " "+tc.body)):
+				t.Fatalf("plan = %s %q, want one change with the body %s", got, outcome.Question, tc.body)
 			}
 		})
 	}

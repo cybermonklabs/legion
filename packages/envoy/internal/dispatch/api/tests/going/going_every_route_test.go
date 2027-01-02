@@ -24,6 +24,8 @@ const (
 	goingStepCommits     = "PUT /api/v2/issues/{key}/steps/{id}/commit-set"
 	goingControllerWrite = "PUT /api/v2/projects/{key}/controller"
 	goingAcceptanceEnded = "2026-12-30T09:00:00Z"
+	goingAcceptanceRun   = "5b0e3c1d-2f4a-4b6c-8d9e-0a1b2c3d4e5f"
+	goingAcceptedCommit  = "9f2e1c0a9f2e1c0a9f2e1c0a9f2e1c0a9f2e1c0a"
 )
 
 // TestTheGoingCatalogueOffersTheWritesAPersonsOwnSignInMayCall: the gate of a step's write and of
@@ -60,17 +62,28 @@ func TestTheGoingCatalogueOffersTheWritesAPersonsOwnSignInMayCall(t *testing.T) 
 	}
 }
 
-func goingAcceptanceAsked(t *testing.T, assignee string) (testserver.CommandWitness, string, string) {
+func goingAssignedIssue(t *testing.T, assignee string) (testserver.CommandWitness, string) {
 	t.Helper()
 	w := testserver.NewCommandWitness(t)
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
 	apitest.SeedExec(t, w.Db, "make "+assignee+" the assignee", `update issues set assignee = $1 where key = $2`, assignee, issue)
+	return w, issue
+}
+
+func goingAcceptanceAsk(t *testing.T, w testserver.CommandWitness, issue, words string, touches ...string) string {
+	t.Helper()
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{
-		Yes:   []string{"instructs", "touch:result"},
+		Yes:   append([]string{"instructs"}, touches...),
 		Picks: map[string]string{"group": "issues", "route": goingStepWrite, "path:key": issue, "value:result": "passed"},
 	}, `{}`)
+	return w.Ask(t, going.GoingRunInputForTest{Words: words, Line: "do"})
+}
+
+func goingAcceptanceAsked(t *testing.T, assignee string) (testserver.CommandWitness, string, string) {
+	t.Helper()
+	w, issue := goingAssignedIssue(t, assignee)
 	asked := time.Now().UTC().Truncate(time.Second)
-	path := w.Ask(t, going.GoingRunInputForTest{Words: "record that I accept the work of " + issue + ": passed", Line: "do"})
+	path := goingAcceptanceAsk(t, w, issue, "record that I accept the work of "+issue+": passed", "touch:result")
 	run := w.Reaches(t, path, "waiting")
 	if len(run.Plan.Rows) != 1 || run.Plan.Rows[0].Class != "call" || !strings.HasPrefix(run.Plan.Rows[0].Says, "Record your acceptance of") || run.Plan.Rows[0].Undoable {
 		t.Fatalf("plan = %+v and reply %q; want the acceptance's one row, which has no Undo", run.Plan, w.Replies(t, path))
@@ -87,27 +100,18 @@ func goingAcceptanceAsked(t *testing.T, assignee string) (testserver.CommandWitn
 }
 
 // TestCommandBarGivesAnAcceptanceNoEndButTheMomentOfTheRequest: where the person's words name
-// another end than now, the row does not claim now: it leaves the end out and says so.
+// another end than now, the bar neither claims now nor offers a result with no end, which the route
+// refuses: it makes no row and asks.
 func TestCommandBarGivesAnAcceptanceNoEndButTheMomentOfTheRequest(t *testing.T) {
 	t.Parallel()
-	w := testserver.NewCommandWitness(t)
-	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
-	apitest.SeedExec(t, w.Db, "make alice the assignee", `update issues set assignee = $1 where key = $2`, apitest.CommandWitnessAlice, issue)
-	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{
-		Yes:   []string{"instructs", "touch:result", "touch:ended_at"},
-		Picks: map[string]string{"group": "issues", "route": goingStepWrite, "path:key": issue, "value:result": "passed"},
-	}, `{}`)
-	path := w.Ask(t, going.GoingRunInputForTest{Words: "record that I accepted the work of " + issue + " yesterday at 17:00: passed", Line: "do"})
-	run := w.Reaches(t, path, "waiting")
-	if len(run.Plan.Rows) != 1 {
-		t.Fatalf("plan = %+v and reply %q; want the acceptance's one row", run.Plan, w.Replies(t, path))
+	w, issue := goingAssignedIssue(t, apitest.CommandWitnessAlice)
+	path := goingAcceptanceAsk(t, w, issue, "record that I accepted the work of "+issue+" yesterday at 17:00: passed", "touch:result", "touch:ended_at")
+	ended := w.Settled(t, path)
+	if asked := w.Replies(t, path); ended.Plan != nil && len(ended.Plan.Rows) != 0 || !strings.Contains(asked, "I can only record the moment you ask as its end") {
+		t.Fatalf("the run is %s with the plan %+v and says %q; want no row and a question about the end", ended.State, ended.Plan, asked)
 	}
-	call, err := goingapi.ParseCall(run.Plan.Rows[0].Arguments)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, stamped := call.Body["ended_at"]; stamped || !strings.Contains(w.Notes(t, path), "Left out: the end") {
-		t.Fatalf("the row sends %v and the run notes %q; want no end, and the end named as left out", call.Body, w.Notes(t, path))
+	if made := goingAcceptances(t, w, issue); len(made) != 0 {
+		t.Fatalf("the issue holds the acceptances %+v, want none", made)
 	}
 }
 
@@ -131,30 +135,40 @@ func TestCommandBarRecordsTheAcceptanceOfTheIssuesAssignee(t *testing.T) {
 	}
 }
 
+func goingRecordedAcceptance(t *testing.T, w testserver.CommandWitness, issue, endCommit string) {
+	t.Helper()
+	body := map[string]any{"task": "assignee-acceptance", "step": 1, "kind": "step", "role": "acceptance", "generation": 1, "result": "passed", "ended_at": goingAcceptanceEnded}
+	if endCommit != "" {
+		body["end_commit"] = endCommit
+	}
+	apitest.RequireCommandStatus(t, "record an acceptance", apitest.DispatchRequest(t, w.Alice, http.MethodPut, "/api/v2/issues/"+issue+"/steps/"+goingAcceptanceRun, body, ""), http.StatusOK)
+}
+
+func goingCommitsAsked(t *testing.T, w testserver.CommandWitness, issue string) string {
+	t.Helper()
+	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{
+		Yes:   []string{"instructs", "fits:path:id", "touch:end_commit"},
+		Picks: map[string]string{"group": "issues", "route": goingStepCommits, "path:key": issue, "path:id": goingAcceptanceRun},
+	}, `{"end_commit":"`+goingAcceptedCommit+`"}`)
+	return w.Ask(t, going.GoingRunInputForTest{Words: "my acceptance of " + issue + " accepts commit " + goingAcceptedCommit, Line: "do"})
+}
+
 // TestCommandBarRecordsTheCommitsOfTheAssigneesAcceptance: the assignee asks the bar to record the
 // commit its acceptance accepts; the bar finds the run in the issue's list of step runs, and after
 // approval the run holds that commit.
 func TestCommandBarRecordsTheCommitsOfTheAssigneesAcceptance(t *testing.T) {
 	t.Parallel()
-	w := testserver.NewCommandWitness(t)
-	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
-	apitest.SeedExec(t, w.Db, "make alice the assignee", `update issues set assignee = $1 where key = $2`, apitest.CommandWitnessAlice, issue)
-	const run, commit = "5b0e3c1d-2f4a-4b6c-8d9e-0a1b2c3d4e5f", "9f2e1c0a9f2e1c0a9f2e1c0a9f2e1c0a9f2e1c0a"
-	apitest.RequireCommandStatus(t, "record an acceptance", apitest.DispatchRequest(t, w.Alice, http.MethodPut, "/api/v2/issues/"+issue+"/steps/"+run,
-		map[string]any{"task": "assignee-acceptance", "step": 1, "kind": "step", "role": "acceptance", "generation": 1, "result": "passed", "ended_at": goingAcceptanceEnded}, ""), http.StatusOK)
-	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{
-		Yes:   []string{"instructs", "fits:path:id", "touch:end_commit"},
-		Picks: map[string]string{"group": "issues", "route": goingStepCommits, "path:key": issue, "path:id": run},
-	}, `{"end_commit":"`+commit+`"}`)
-	path := w.Ask(t, going.GoingRunInputForTest{Words: "my acceptance of " + issue + " accepts commit " + commit, Line: "do"})
+	w, issue := goingAssignedIssue(t, apitest.CommandWitnessAlice)
+	goingRecordedAcceptance(t, w, issue, "")
+	path := goingCommitsAsked(t, w, issue)
 	if plan := w.Reaches(t, path, "waiting").Plan; len(plan.Rows) != 1 || !strings.HasPrefix(plan.Rows[0].Says, "Record the commits of your acceptance") {
 		t.Fatalf("plan = %+v and reply %q; want the one row of the acceptance's commits", plan, w.Replies(t, path))
 	}
 	w.Approve(t, path)
 	w.RequireRowsDone(t, w.Reaches(t, path, "done"), 1)
 	made := goingAcceptances(t, w, issue)
-	if len(made) != 1 || made[0].ID != run || made[0].EndCommit == nil || *made[0].EndCommit != commit {
-		t.Fatalf("the issue holds the acceptances %+v, want run %s with the end commit %s", made, run, commit)
+	if len(made) != 1 || made[0].ID != goingAcceptanceRun || made[0].EndCommit == nil || *made[0].EndCommit != goingAcceptedCommit {
+		t.Fatalf("the issue holds the acceptances %+v, want run %s with the end commit %s", made, goingAcceptanceRun, goingAcceptedCommit)
 	}
 }
 
@@ -163,22 +177,15 @@ func TestCommandBarRecordsTheCommitsOfTheAssigneesAcceptance(t *testing.T) {
 // it recorded another, and the acceptance keeps its own.
 func TestCommandBarRecordsNoCommitOverTheOneAnAcceptanceHolds(t *testing.T) {
 	t.Parallel()
-	w := testserver.NewCommandWitness(t)
-	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
-	apitest.SeedExec(t, w.Db, "make alice the assignee", `update issues set assignee = $1 where key = $2`, apitest.CommandWitnessAlice, issue)
-	const run, held, asked = "5b0e3c1d-2f4a-4b6c-8d9e-0a1b2c3d4e5f", "1111111111111111111111111111111111111111", "9f2e1c0a9f2e1c0a9f2e1c0a9f2e1c0a9f2e1c0a"
-	apitest.RequireCommandStatus(t, "record an acceptance", apitest.DispatchRequest(t, w.Alice, http.MethodPut, "/api/v2/issues/"+issue+"/steps/"+run,
-		map[string]any{"task": "assignee-acceptance", "step": 1, "kind": "step", "role": "acceptance", "generation": 1, "result": "passed", "ended_at": goingAcceptanceEnded, "end_commit": held}, ""), http.StatusOK)
-	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{
-		Yes:   []string{"instructs", "fits:path:id", "touch:end_commit"},
-		Picks: map[string]string{"group": "issues", "route": goingStepCommits, "path:key": issue, "path:id": run},
-	}, `{"end_commit":"`+asked+`"}`)
-	path := w.Ask(t, going.GoingRunInputForTest{Words: "my acceptance of " + issue + " accepts commit " + asked, Line: "do"})
+	const held = "1111111111111111111111111111111111111111"
+	w, issue := goingAssignedIssue(t, apitest.CommandWitnessAlice)
+	goingRecordedAcceptance(t, w, issue, held)
+	path := goingCommitsAsked(t, w, issue)
 	if ended := w.Settled(t, path); ended.State != "done" || ended.Plan != nil && len(ended.Plan.Rows) != 0 {
 		t.Fatalf("the run is %s with the plan %+v; want it done with no row, since the acceptance keeps the commit %s it holds", ended.State, ended.Plan, held)
 	}
 	if made := goingAcceptances(t, w, issue); len(made) != 1 || made[0].EndCommit == nil || *made[0].EndCommit != held {
-		t.Fatalf("the issue holds the acceptances %+v, want run %s with its own end commit %s", made, run, held)
+		t.Fatalf("the issue holds the acceptances %+v, want run %s with its own end commit %s", made, goingAcceptanceRun, held)
 	}
 }
 
@@ -211,7 +218,7 @@ func TestCommandBarClearsAProjectsControllerOnlyAfterThePersonApproves(t *testin
 			t.Parallel()
 			w := testserver.NewCommandWitness(t)
 			project := apitest.CommandWitnessProject
-			testserver.CreateTestIssue(t, w.Alice, project, "Ferry timetable")
+			apitest.CreateTestProject(t, w.Alice, project)
 			apitest.SeedExec(t, w.Db, "seed a controller", `insert into project_controllers (project_key, session, status_session, written_at)
 				values ($1, nullif($2, ''), nullif($3, ''), now())`, project, held.session, held.status)
 			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{
