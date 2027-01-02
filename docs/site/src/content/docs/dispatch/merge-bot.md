@@ -161,10 +161,11 @@ meet again, such as a fault in the database's schema, ends the tries. When the b
 record, it deletes it and sends nothing.
 
 The send then reads the stop once more, right before the call goes out: in the writer, right before
-the call to GitHub, and in the secrets broker's proxy, before the first try and before each try
-again. A stop that committed after the bot's last read makes this check refuse the call. Nothing
-goes to GitHub: the bot deletes the record, clears the journal's mark of the merge call, takes back
-each success that no merge holds, and the staging waits for the resume.
+the call to GitHub, and in Dispatch's own transport to the secrets broker's proxy, right before it
+hands the call to the proxy, on the first try and on each try again. A stop that committed after the
+bot's last read makes this check refuse the call. Nothing goes to GitHub: the bot deletes the
+record, clears the journal's mark of the merge call, takes back each success that no merge holds,
+and the staging waits for the resume.
 
 The bot deletes the record when the call returns before that deadline, or when it sent nothing. When
 a deadline or a stop of the process cuts the call off, or when the secrets broker's proxy cannot say
@@ -278,9 +279,16 @@ the bot reads that merge's outcome from GitHub. Until then a person can merge th
 To halt merging in an incident:
 
 1. Set the stop, get a `200`, and keep the requirement in the ruleset.
-2. Read the journal, `GET /api/v2/merge-bot/journal?repo=<owner/name>&day=<YYYY-MM-DD>`, for each
-   UTC day of the landings. Check that it shows no merge call without its result.
-3. Check that no open pull request's head carries a passing `merge-bot` check.
+2. Read every page of `dispatch merge-bot-stops --repo <owner/name>`, as in step 4 of giving
+   merging back below. The `200` does not cover a send that an earlier stop removed. Go on only where
+   no record has a count under `SENDS REMOVED` (`removed_sends` is null on each record), or after
+   you check the pull requests of the removed sends on GitHub, as in step 5 of giving merging back.
+3. Read the journal, `GET /api/v2/merge-bot/journal?repo=<owner/name>&day=<YYYY-MM-DD>`, for each
+   UTC day of the landings. Check that it shows no merge call without its result: each merge has
+   `confirmed_at` set and a `commit` on each of its `layers`, or its pull request on GitHub is merged
+   or closed, or its head is no longer the `head` of its layer. A `failure_posted_at` is not such a
+   result: the call before that post can still reach GitHub.
+4. Check that no open pull request's head carries a passing `merge-bot` check.
 
 To give merging back to people, do these steps in this order. One stop must stand, with no resume,
 from step 2 until you change the ruleset: a resume lets the bot send merge calls again, and a stack
@@ -297,7 +305,7 @@ such record, no stop stands: start again at step 2.
 2. Set the stop. Find the record of the stop that stands and note its `id`. Set the stop again and
    go on only on a `200`; a stop that already stands keeps its record and its `id`. Find the record
    again and check that its `id` is the one that you noted. If it is not, start again at step 2.
-3. Check the journal and the heads, as in steps 2 and 3 of halting merging above.
+3. Check the journal and the heads, as in steps 3 and 4 of halting merging above.
 4. Read every page of `dispatch merge-bot-stops --repo <owner/name>`, until the output names no next
    page (`next` is null in `--json`).
    Do not stop at the last handback: the list is in the order of the database's clock, so a stop

@@ -176,11 +176,11 @@ func TestMergeBotStopSetDuringALandingStopsItBeforeItsNextMergeCall(t *testing.T
 			}
 			stops := &stopsAtTheMerge{landingStore: r.s, t: t, r: r, at: row.at}
 			r.b.Stagings = stops
-			var refusedAt time.Time
+			var takenBackAt time.Time
 			g.mu.Lock()
 			g.onPost = func(post githubapp.CheckRunPost) {
-				if post.HeadSHA == "head-2" && post.Conclusion == "failure" && !stops.stoppedAt.IsZero() && refusedAt.IsZero() {
-					refusedAt = time.Now()
+				if post.HeadSHA == "head-2" && post.Conclusion == "failure" && !stops.stoppedAt.IsZero() && takenBackAt.IsZero() {
+					takenBackAt = time.Now()
 				}
 			}
 			g.mu.Unlock()
@@ -200,7 +200,7 @@ func TestMergeBotStopSetDuringALandingStopsItBeforeItsNextMergeCall(t *testing.T
 			if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) {
 				t.Fatalf("a stop set after the success posts of the second unit let the bot merge %v, want only #1: calls=%v logs=%s", got, g.calls, r.logs.String())
 			}
-			if check := g.check("head-2"); check != "failure" || refusedAt.IsZero() {
+			if check := g.check("head-2"); check != "failure" || takenBackAt.IsZero() {
 				t.Fatalf("the success on head-2, which did not merge, was not taken back: check=%q posts=%v", check, g.posts())
 			}
 			if row.stack && g.check("head-3") == "success" {
@@ -209,7 +209,7 @@ func TestMergeBotStopSetDuringALandingStopsItBeforeItsNextMergeCall(t *testing.T
 			if text := g.text("head-2"); !strings.Contains(text, "an operator stopped") {
 				t.Fatalf("the post that took the success back does not name the stop: %q", text)
 			}
-			t.Logf("the bot refused the merge %s after the operator's act", refusedAt.Sub(stops.actAt))
+			t.Logf("the bot posted the failure that takes back the success on head-2 %s after the operator's act", takenBackAt.Sub(stops.actAt))
 			inFlight(t, r)
 			resumeLandings(t, r)
 			r.landSteps(t, g, 4)
@@ -594,7 +594,7 @@ func TestMergeBotStopCommittedAfterItsGuardReadSendsNothing(t *testing.T) {
 			var once sync.Once
 			stopper := stopperOn(r, mergebotstore.OperatorStopSendsForTest{Waits: func([]string, int) { once.Do(func() { close(waiting) }) }})
 			var stopped <-chan error
-			var actAt, refusedAt time.Time
+			var actAt, takenBackAt time.Time
 			act := func() {
 				if !row.stop || stopped != nil {
 					return
@@ -621,8 +621,8 @@ func TestMergeBotStopCommittedAfterItsGuardReadSendsNothing(t *testing.T) {
 				}
 			}
 			g.onPost = func(post githubapp.CheckRunPost) {
-				if post.HeadSHA == "head-2" && post.Conclusion == "failure" && !actAt.IsZero() && refusedAt.IsZero() {
-					refusedAt = time.Now()
+				if post.HeadSHA == "head-2" && post.Conclusion == "failure" && !actAt.IsZero() && takenBackAt.IsZero() {
+					takenBackAt = time.Now()
 				}
 			}
 			g.mu.Unlock()
@@ -654,10 +654,10 @@ func TestMergeBotStopCommittedAfterItsGuardReadSendsNothing(t *testing.T) {
 			if row.ends {
 				want = "could not read the operator's stop"
 			}
-			if text := g.text("head-2"); !strings.Contains(text, want) || refusedAt.IsZero() {
-				t.Fatalf("the post on head-2 does not say %q: %q, refused at %v", want, text, refusedAt)
+			if text := g.text("head-2"); !strings.Contains(text, want) || takenBackAt.IsZero() {
+				t.Fatalf("the post on head-2 does not say %q: %q, posted at %v", want, text, takenBackAt)
 			}
-			t.Logf("the bot refused the send %s after the operator's act", refusedAt.Sub(actAt))
+			t.Logf("the bot posted the failure that takes back the success on head-2 %s after the operator's act", takenBackAt.Sub(actAt))
 			inFlight(t, r)
 			if a := journalRow(t, r, 2); a.StackCall || a.Layers[0].DirectPending {
 				t.Fatalf("the journal still marks the refused call of #2 as sent: %+v", a)

@@ -169,7 +169,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		})
 		if err != nil {
 			reason, err := unsentReason(err, "a merge-bot post failed before the merge")
-			return false, "", l.revokeAfter(ctx, id, reason, err)
+			return false, "", l.revokeAfterPost(ctx, id, reason, err, successOutcome(err))
 		}
 	}
 	if err := l.store.PostedSuccess(ctx, id); err != nil {
@@ -425,6 +425,18 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 }
 
 func (l *landing) revokeAfter(ctx context.Context, id int64, reason string, cause error) error {
+	return l.revokeAfterPost(ctx, id, reason, cause, sentByThisPass)
+}
+
+func successOutcome(err error) successSent {
+	var notSent *CheckPostNotSent
+	if errors.Is(err, errLandingWaits) || errors.Is(err, errOperatorStopUnread) || errors.Is(err, ErrCheckWriteBudget) || errors.As(err, &notSent) {
+		return sentByThisPass
+	}
+	return sentEarlier
+}
+
+func (l *landing) revokeAfterPost(ctx context.Context, id int64, reason string, cause error, success successSent) error {
 	ctx, cancel := unitContext(ctx)
 	defer cancel()
 	merges, err := l.store.Merges(ctx, l.s.Repo, l.s.ID)
@@ -440,7 +452,7 @@ func (l *landing) revokeAfter(ctx context.Context, id int64, reason string, caus
 		return cause
 	}
 	if a.FailurePlan.Reason != "" {
-		_, err := l.b.postPlannedFailure(ctx, l.store, l.reads, l.writes, l.s.Repo, a, sentByThisPass)
+		_, err := l.b.postPlannedFailure(ctx, l.store, l.reads, l.writes, l.s.Repo, a, success)
 		return errors.Join(cause, err)
 	}
 	layers, unmerged, err := layerMerges(ctx, l.store, l.reads, l.s.Repo, a)
@@ -448,7 +460,7 @@ func (l *landing) revokeAfter(ctx context.Context, id int64, reason string, caus
 		return errors.Join(cause, err)
 	}
 	if len(unmerged) > 0 {
-		if _, err := l.b.failUnmerged(ctx, l.store, l.reads, l.writes, l.s.Repo, a.ID, layers, reason, sentByThisPass); err != nil {
+		if _, err := l.b.failUnmerged(ctx, l.store, l.reads, l.writes, l.s.Repo, a.ID, layers, reason, success); err != nil {
 			return errors.Join(cause, err)
 		}
 	}

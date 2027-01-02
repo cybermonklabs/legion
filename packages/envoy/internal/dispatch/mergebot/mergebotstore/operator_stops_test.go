@@ -355,6 +355,48 @@ func TestAStopWithAnUnansweredRecordStillWaitsForALiveSend(t *testing.T) {
 	requireRemoved(t, s, repo, 1, 0)
 }
 
+// TestAStopWhoseRequestEndsRemovesTheRecordsItReported seeds an unanswered send record and holds a
+// live send of the same repository while a stop runs, then ends the stop's request. The stop reports
+// the unanswered record and the end, removes that record, counts the removal in the stop's history,
+// and keeps the live send's record.
+//
+// Fails where a stop whose wait ends with its request reports a record and leaves it in place, so
+// that the next stop reports it again and the history of the stop that reported it omits it.
+func TestAStopWhoseRequestEndsRemovesTheRecordsItReported(t *testing.T) {
+	t.Parallel()
+	s, pool := openStore(t)
+	const repo = "acme/widgets"
+	if _, err := pool.Exec(t.Context(), `insert into merge_bot_operator_stop_sends (repo, instance, unanswered) select $1, instance, true from server_processes`, repo); err != nil {
+		t.Fatal(err)
+	}
+	stopper, waits, rechecked := stopProbe(s, clocktest.New(time.Time{}))
+	release, sent := holdStopSend(t, stopper, repo, nil)
+	request, end := context.WithCancel(t.Context())
+	defer end()
+	stopped := make(chan error, 1)
+	go func() {
+		_, _, err := stopper.SetOperatorStop(request, repo, model.Actor{Kind: "user", ID: "octo"}, "main is red", true)
+		stopped <- err
+	}()
+	if got := stopWaits(t, stopped, waits); got != 2 {
+		t.Fatalf("the stop read %d sends, want 2", got)
+	}
+	requirePending(t, stopped, rechecked, 1)
+	end()
+	failure := unconfirmedStop(t, testwait.Receive(t, "the stop to report its end", stopped))
+	if failure.Unanswered != 1 || !failure.Ended || failure.Gone != 0 || failure.Unread || failure.Removed {
+		t.Fatalf("the stop reported %+v, want one unanswered record and the request's end", failure)
+	}
+	if left := sendRecords(t, pool, repo); left != 1 {
+		t.Fatalf("%d records remain, want the reported record removed and the live send's record kept", left)
+	}
+	requireRemoved(t, s, repo, 1, 0)
+	release()
+	if err := testwait.Receive(t, "the live send to settle", sent); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestAStopThatSeesARemovalStillWaitsForALiveSend holds a live send while a stop runs, and counts a
 // removal on the repository's fence as another stop that removes records at that moment leaves it.
 // The stop keeps waiting for the live send. It reports the removal alone once the send returns, and

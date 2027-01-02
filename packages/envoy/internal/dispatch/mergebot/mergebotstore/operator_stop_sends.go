@@ -367,7 +367,7 @@ func (s *Store) waitForOperatorStopSends(ctx context.Context, committedAt time.T
 			outcome.Unread = true
 		}
 		outcome.Err = fmt.Errorf("wait for merge bot send records: %w", err)
-		return nil
+		return current.terminal
 	}
 }
 

@@ -29,6 +29,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -468,6 +470,50 @@ func TestAStopChangeUnderOneKeyIsMadeOnce(t *testing.T) {
 		t.Fatalf("the stop that met a conflict ran as %+v, want two attempts of one request: the first ended by 40001, the second answering 200", attempts)
 	}
 	stands("after the stop that met a conflict", true, "a stop that met a conflict", 4)
+}
+
+// TestAStopWhoseCommitReplyWasLostIsNotMadeAgainUnderItsKey sends a stop under a key whose commit
+// reaches PostgreSQL but whose reply the server does not get. The stop stands. A resume under
+// another key clears it, and the stop again under the first key leaves the resume standing, as the
+// key's mark committed with the stop.
+//
+// Fails where the stop's transaction commits without its request's key mark, so that a client
+// that lost the reply of a stop that committed makes it again and undoes a later resume.
+func TestAStopWhoseCommitReplyWasLostIsNotMadeAgainUnderItsKey(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		DeliveryTestOptions: apitest.DeliveryTestOptions{MergeWindowRepos: []string{stopRepo, stopOtherRepo}},
+	})
+	apitest.SeedPeople(t, database, "alice")
+	fault := commitfaulttest.New()
+	api.ServerDepsForTest(served).MergeBotStops = mergebotstore.New(storetest.Reopened(t, database, fault.Configure).Pool)
+	bot := mergebotstore.New(database.Pool)
+	keyed := func(key string, stopped bool, reason string) *httptest.ResponseRecorder {
+		r := apitest.NewDispatchRequest(t, http.MethodPatch, settingsPath, stopBody(stopRepo, stopped, reason), "alice")
+		r.Header.Set("Idempotency-Key", key)
+		return apitest.ServedBy(handler, r)
+	}
+	stands := func(what string, stopped bool, reason string, stops int) {
+		t.Helper()
+		stop, err := bot.OperatorStop(t.Context(), stopRepo)
+		if err != nil || stop.Stopped != stopped || stop.Reason != reason {
+			t.Fatalf("%s the merge bot reads %+v (error %v), want stopped=%t for %q", what, stop, err, stopped, reason)
+		}
+		if records := readStopRecords(t, handler, ""); records.Total != stops {
+			t.Fatalf("%s the record holds %d stops, want %d", what, records.Total, stops)
+		}
+	}
+	fault.Arm(commitfaulttest.LostAnswer, "insert into merge_bot_operator_stops")
+	key := uuid.NewString()
+	if lost := keyed(key, true, "main is red"); lost.Code < http.StatusInternalServerError {
+		t.Fatalf("the stop whose commit reply was lost answered %d %s, want a 5xx", lost.Code, lost.Body.String())
+	}
+	stands("after the stop whose commit reply was lost", true, "main is red", 1)
+	requireStopSettings(t, keyed(uuid.NewString(), false, "main is green"), "the resume", stopRepo)
+	if again := keyed(key, true, "main is red"); again.Code == http.StatusOK && again.Header().Get("Idempotency-Replayed") == "" {
+		t.Fatalf("the stop again under the key of the stop that committed was made again: %s", again.Body.String())
+	}
+	stands("after the stop again under its key", false, "main is green", 1)
 }
 
 // TestStopSettingsReportsTheReasonsForItsOwnRepositories fails if a refusal omits a known
