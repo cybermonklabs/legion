@@ -9,6 +9,7 @@ go test -c -o /tmp/docupload.quick ./internal/dispatch/docupload || exit 1
 cd internal/dispatch/docupload || exit 1
 echo "== q docupload"; /tmp/docupload.quick -test.timeout 2m -test.run 'TestAn|TestReach|TestAChange|TestChanged|TestHeld|TestAPart|TestWhat|TestBlocks|TestTwo' 2>&1 | cut -c1-1200 | head -c 20000
 echo "== q only go"; /tmp/docupload.quick -test.timeout 3m -test.v -test.run TestOnlyGoTakes -engine 2>&1 | cut -c1-900 | head -c 24000; echo
+for codec in "" -engine; do echo "== q left open $codec"; /tmp/docupload.quick -test.timeout 4m -test.v -test.run TestValuesLeftOpen $codec 2>&1 | grep -a -v '^refused\|written alone\|^ *\[{ID' | cut -c1-900 | head -c 12000; echo; done
 for test in TestGeneratedLargeBlocks TestGeneratedLists TestGeneratedSpellings TestGeneratedUploads; do
   echo "== q $test"; /tmp/docupload.quick -test.timeout 3m -test.v -test.run $test -engine -pairs "${QUICK_PAIRS:-150}" > /tmp/quick 2>&1; grep -a '^refused' /tmp/quick | cut -c1-500 | head -8; grep -a -v '^refused\|written alone\|^ *\[{ID' /tmp/quick | cut -c1-1500 | head -c 9000; echo
 done
