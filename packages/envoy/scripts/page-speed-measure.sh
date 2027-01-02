@@ -79,4 +79,15 @@ for round in $(seq "${PAGE_BENCH_ROUNDS:-2}"); do
 		if ((code != 0)); then status=$code; fi
 	done
 done
+# With PAGE_BENCH_THREE the build runs once more with the arms of issues, asks and messages alone, arms form only.
+if [[ -n ${PAGE_BENCH_THREE:-} ]]; then
+	step "three kinds, build after"
+	set +e
+	(cd internal/dispatch/api/tests/search && PAGE_BENCH_THREE_KINDS=1 PAGE_BENCH_FORMS=arms DISPATCH_BENCH_DATABASE_URL="$url" "$work/after.test" -test.run '^TestPageStatementOnCorpus$' -test.v -test.timeout 300m -test.count 1) 2>&1 |
+		sed -u "s/^/[three] /"
+	code=${PIPESTATUS[0]}
+	set -e
+	step "three kinds, build after: exit $code"
+	if ((code != 0)); then status=$code; fi
+fi
 exit "$status"

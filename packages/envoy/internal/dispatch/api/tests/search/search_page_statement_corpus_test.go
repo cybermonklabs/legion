@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -102,27 +103,46 @@ func TestPageStatementOnCorpus(t *testing.T) {
 	queries := append(corpusReadsQueries(t, database), corpusReadsQuery{class: "meaning-only", text: "zqxvbnmeaningword"})
 	searches, runs := pageBenchCount("PAGE_BENCH_SEARCHES", 7), pageBenchCount("PAGE_BENCH_RUNS", 20)
 	planned := map[string]bool{}
+	forms := os.Getenv("PAGE_BENCH_FORMS")
 	for _, form := range []struct {
-		name string
-		arms bool
-	}{{"today", false}, {"arms", true}} {
+		name   string
+		header string
+	}{{"today", ""}, {"arms", "on"}, {"all", "all"}} {
+		if forms != "" && !slices.Contains(strings.Split(forms, ","), form.name) {
+			continue
+		}
 		for _, query := range queries {
 			values := url.Values{"q": {query.text}, "limit": {"20"}}
-			var routes []float64
+			var routes, pods, sessions []float64
 			var statements []pageBenchStatement
 			var answer pageBenchAnswer
 			for range searches {
 				recorder.reset()
 				request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/search?"+values.Encode(), nil, pageBenchReader)
-				if form.arms {
-					request.Header.Set(searchkit.MeaningVectorArmsHeader, "on")
+				if form.header != "" {
+					request.Header.Set(searchkit.MeaningVectorArmsHeader, form.header)
 				}
 				response := httptest.NewRecorder()
+				podBefore, podOK := pageBenchPodCPU(database)
 				started := time.Now()
 				handler.ServeHTTP(response, request)
 				routes = append(routes, pageBenchMS(time.Since(started)))
+				if podAfter, afterOK := pageBenchPodCPU(database); podOK && afterOK {
+					pods = append(pods, podAfter-podBefore)
+				}
 				statements = recorder.take()
+				sum := 0.0
+				for _, statement := range statements {
+					sum += statement.took
+				}
+				sessions = append(sessions, sum)
 				answer = readPageBenchAnswer(t, response)
+			}
+			t.Logf("SEARCHCPU kinds=%s form=%s class=%s route_median_ms=%.1f pod_cpu_median_ms=%.1f pod_cpu_p95_ms=%.1f sessions_median_ms=%.1f sessions_p95_ms=%.1f",
+				form.header, form.name, query.class, pageBenchPercentile(routes, 0.5), pageBenchPercentile(pods, 0.5), pageBenchPercentile(pods, 0.95),
+				pageBenchPercentile(sessions, 0.5), pageBenchPercentile(sessions, 0.95))
+			if answer.status == http.StatusOK && os.Getenv("PAGE_BENCH_PARTS") != "" {
+				logPageBenchParts(t, database, form.header, form.name, query.class, statements, pageBenchCount("PAGE_BENCH_PART_RUNS", 10))
 			}
 			t.Logf("SEARCH form=%s class=%s status=%d route_median_ms=%.1f route_p95_ms=%.1f searches=%d results=%d total=%d reachable=%d degraded=%q hits=%s scores=%s",
 				form.name, query.class, answer.status, pageBenchPercentile(routes, 0.5), pageBenchPercentile(routes, 0.95), len(routes),
