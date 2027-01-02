@@ -913,7 +913,7 @@ func WaitingIssues(line []LineEntry) []Issue {
 func queuedRoots(issues []Issue, facts LineFacts) []Issue {
 	queued := make([]Issue, 0, len(issues))
 	for _, issue := range issues {
-		if QueuedRoot(issue, facts.Lifecycles[issue.Key], facts.Gates[issue.Key]) {
+		if hasQueuedRootPlace(issue, facts.Lifecycles[issue.Key], facts.Gates[issue.Key]) {
 			queued = append(queued, issue)
 		}
 	}
