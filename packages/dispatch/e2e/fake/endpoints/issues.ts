@@ -202,7 +202,7 @@ const issueOrders = new Map([
   ["status", byStatus],
 ]);
 
-export function pinnedIssues(world: World): IssueRow[] {
+function pinnedIssues(world: World): IssueRow[] {
   return [...marksOf(world)]
     .filter(([, mark]) => mark.pinned)
     .map(([key]): IssueRow => {

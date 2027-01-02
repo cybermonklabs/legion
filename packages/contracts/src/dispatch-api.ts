@@ -1,3 +1,5 @@
+import type { IssueListItemV2 } from "./dispatch-api-v2";
+
 export type * from "./dispatch-api.generated";
 export * from "./dispatch-api-asks";
 export * from "./dispatch-api-comments";
@@ -32,3 +34,4 @@ export type {
 export * from "./dispatch-api-under";
 export * from "./dispatch-api-user";
 export type { CreateGoingRequestInput, GoingRequest } from "./dispatch-api-v2";
+export type IssueSummary = Omit<IssueListItemV2, "status"> & { status: string };

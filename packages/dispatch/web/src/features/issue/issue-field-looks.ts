@@ -1,10 +1,4 @@
-import type {
-  InboxRow,
-  Issue,
-  IssueDetails,
-  IssueSummary,
-  IssueSummaryPage,
-} from "@legion/contracts";
+import type { InboxRow, Issue, IssueDetails, IssueSummary } from "@legion/contracts";
 import type { IssueListPageV2 } from "@legion/contracts/dispatch-api-v2";
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { isPages } from "../../api/corrected-post-marks";
@@ -148,8 +142,8 @@ function lookOf(
 }
 
 function listRows(data: unknown): readonly IssueSummary[] {
-  if (isPages<IssueSummaryPage | IssueListPageV2>(data)) {
-    return data.pages.flatMap((page) => ("items" in page ? page.items : page.issues) ?? []);
+  if (isPages<IssueListPageV2>(data)) {
+    return data.pages.flatMap((page) => page.items ?? []);
   }
   return Array.isArray(data) ? (data as IssueSummary[]) : [];
 }
@@ -309,16 +303,11 @@ export function shownOn(
           row
         )
       );
-    if (isPages<IssueSummaryPage | IssueListPageV2>(data)) {
+    if (isPages<IssueListPageV2>(data)) {
       const pages = mapRows(data.pages, (page) => {
-        if ("items" in page) {
-          const rows = page.items ?? [];
-          const items = shown(rows);
-          return items === rows ? page : { ...page, items: [...items] };
-        }
-        const rows = page.issues ?? [];
-        const issues = shown(rows);
-        return issues === rows ? page : { ...page, issues: [...issues] };
+        const rows = page.items ?? [];
+        const items = shown(rows);
+        return items === rows ? page : { ...page, items: [...items] };
       });
       return pages === data.pages ? data : { ...data, pages };
     }

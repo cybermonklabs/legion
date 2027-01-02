@@ -5,10 +5,10 @@ import type {
   IssueDetails,
   IssuePriority,
   IssueSummary,
-  IssueSummaryPage,
   Project,
   UpdateIssueInput,
 } from "@legion/contracts";
+import type { IssueListItemV2, IssueListPageV2 } from "@legion/contracts/dispatch-api-v2";
 import {
   focusManager,
   type InfiniteData,
@@ -2981,17 +2981,28 @@ test("a pick shows on the issue tables of the Priorities view, over their answer
 });
 
 const pagedKey = ["issues", "advances", "priority-1", "open", "pages"] as const;
-const firstPageRow: IssueSummary = { ...summary, key: "CORE-2" };
+const listed = { ...summary, status: "todo" } satisfies IssueListItemV2;
+const firstPageRow: IssueListItemV2 = { ...listed, key: "CORE-2" };
 
-function pagesHolding(priority: IssuePriority | null): InfiniteData<IssueSummaryPage, number> {
+function pagesHolding(
+  priority: IssuePriority | null
+): InfiniteData<IssueListPageV2, string | null> {
   return {
-    pageParams: [0],
-    pages: [{ issues: [firstPageRow, { ...summary, priority }], limit: 200, offset: 0, total: 2 }],
+    pageParams: [null],
+    pages: [
+      {
+        items: [firstPageRow, { ...listed, priority }],
+        limit: 200,
+        next: null,
+        offset: 0,
+        total: 2,
+      },
+    ],
   };
 }
 
 function heldPages(client: DispatchQueryClient) {
-  return client.getQueryData<InfiniteData<IssueSummaryPage, number>>(pagedKey)?.pages;
+  return client.getQueryData<InfiniteData<IssueListPageV2, string | null>>(pagedKey)?.pages;
 }
 
 test("a pick shows on a table's first page, over its answers, and a refusal puts back the priority it answered", async () => {
@@ -3009,18 +3020,18 @@ test("a pick shows on a table's first page, over its answers, and a refusal puts
     const before = heldPages(client);
     await pickPriority(user, "P1");
     const picked = heldPages(client);
-    expect(picked?.[0]?.issues?.[1]?.priority).toBe(1);
-    expect(picked?.[0]?.issues?.[0]).toBe(before?.[0]?.issues?.[0]);
+    expect(picked?.[0]?.items?.[1]?.priority).toBe(1);
+    expect(picked?.[0]?.items?.[0]).toBe(before?.[0]?.items?.[0]);
     reads.store(0);
     await act(() =>
       client.fetchInfiniteQuery({
         queryKey: pagedKey,
-        queryFn: async () => pagesHolding(0).pages[0] as IssueSummaryPage,
-        initialPageParam: 0,
-        getNextPageParam: (): number | undefined => undefined,
+        queryFn: async () => pagesHolding(0).pages[0] as IssueListPageV2,
+        initialPageParam: null as string | null,
+        getNextPageParam: ({ next }: IssueListPageV2) => next,
       })
     );
-    expect(heldPages(client)?.[0]?.issues?.[1]?.priority).toBe(1);
+    expect(heldPages(client)?.[0]?.items?.[1]?.priority).toBe(1);
     expect(shownPriority()).toBe("P1");
 
     const answerReads = reads.hold();
@@ -3029,7 +3040,7 @@ test("a pick shows on a table's first page, over its answers, and a refusal puts
       await save.promise.catch(() => undefined);
     });
     await screen.findByRole("alert");
-    expect(heldPages(client)?.[0]?.issues?.[1]?.priority).toBe(0);
+    expect(heldPages(client)?.[0]?.items?.[1]?.priority).toBe(0);
     expect(shownPriority()).toBe("P0");
     await act(async () => answerReads());
     expect(shownPriority()).toBe("P0");
@@ -3050,7 +3061,7 @@ test("a refused pick puts back the priority a table's first page showed at the f
   try {
     await pickPriority(user, "P1");
     await screen.findByRole("alert");
-    expect(heldPages(client)?.[0]?.issues?.[1]?.priority).toBe(3);
+    expect(heldPages(client)?.[0]?.items?.[1]?.priority).toBe(3);
   } finally {
     view.unmount();
     patchIssue.mockRestore();

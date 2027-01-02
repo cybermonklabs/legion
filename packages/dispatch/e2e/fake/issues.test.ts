@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import type { IssueAskRow, IssueSummary } from "@legion/contracts";
+import type { IssueAskRow } from "@legion/contracts";
 import type { Result } from "../../web/src/api/paths";
 import type { Endpoint } from "./endpoint";
 import { issueEndpoints } from "./endpoints/issues";
@@ -80,13 +80,11 @@ async function issuePage(running: Fake, address: string): Promise<IssuePage> {
   return read.body as IssuePage;
 }
 
-async function pinnedRows(running: Fake): Promise<IssueSummary[]> {
-  const whole = (await call(running, "GET", "/api/v1/issues?pinned=true")).body as IssueSummary[];
-  expect(await call(running, "GET", "/api/v2/issues?pinned=true")).toEqual({
-    body: { items: whole, limit: 50, next: null, offset: 0, total: whole.length },
-    status: 200,
-  });
-  return whole;
+async function pinnedRows(running: Fake) {
+  const page = await issuePage(running, "/api/v2/issues?pinned=true");
+  const items = page.items ?? [];
+  expect(page).toEqual({ items, limit: 50, next: null, offset: 0, total: items.length });
+  return items;
 }
 
 function patchIssue(running: Fake, key: string, body: unknown) {

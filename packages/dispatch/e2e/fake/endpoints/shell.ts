@@ -8,7 +8,7 @@ import {
   singleQuery,
   UnmodelledQuery,
 } from "../endpoint";
-import { pinnedIssuePage, pinnedIssues } from "./issues";
+import { pinnedIssuePage } from "./issues";
 import { myInbox, myReplies } from "./threads";
 
 function pinnedOnly(ask: Ask): void {
@@ -47,14 +47,6 @@ export const shellEndpoints: readonly Endpoint[] = [
       proven_sessions: false,
       rank_revision: 0,
     }))
-  ),
-  getEndpoint(
-    "/api/v1/issues",
-    (world, ask) => {
-      pinnedOnly(ask);
-      return pinnedIssues(world);
-    },
-    ["pinned"]
   ),
   getEndpoint(
     "/api/v2/issues",
