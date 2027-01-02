@@ -19,6 +19,7 @@ go_library(
         "node_address.go",
         "node_changed.go",
         "node_state.go",
+        "node_write_operations.go",
         "pointer_routes.go",
         "reasoning_routes.go",
         "reasoning_write.go",
@@ -62,6 +63,7 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody/lineending",
+        "//packages/envoy/dispatchops/nodes",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/api/access",
