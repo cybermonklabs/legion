@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -82,18 +83,49 @@ func GenerationsForNobody(ctx context.Context, q store.Queryer, repositories []s
 	return generations, nil
 }
 
+// ComparedGeneration is the generation row of a repository that Dispatch compares a commit in: its generation,
+// and the GitHub id that a snippet read bound the row to (RepositoryID), nil where none did.
+type ComparedGeneration struct {
+	Generation   int64
+	RepositoryID *int64
+}
+
+// ComparedGenerationForNobody reads the generation row of repository, found false where it has none. It reads
+// for the server alone, as GenerationsForNobody does, under the same rule.
+func ComparedGenerationForNobody(ctx context.Context, q store.Queryer, repository string) (ComparedGeneration, bool, error) {
+	var row ComparedGeneration
+	found := false
+	err := store.AsOwnerIn(ctx, q, OwnerReadsSnippetGenerations, func(q store.Queryer) error {
+		err := q.QueryRow(ctx, `select generation, repository_id from github_repository_generations where repository = $1`,
+			repository).Scan(&row.Generation, &row.RepositoryID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		found = err == nil
+		return err
+	})
+	if err != nil {
+		return ComparedGeneration{}, false, fmt.Errorf("read the generation of %s: %w", repository, err)
+	}
+	return row, found, nil
+}
+
 // StartGenerationForNobody makes the generation row of repository where it has none, as Claim does, and answers
-// its generation. It reads for the server alone, as GenerationsForNobody does.
+// its generation. It reads the generation in a statement after the insert, so a row that a concurrent start
+// made, which the insert's own statement cannot see, is read too. It reads for the server alone, as
+// GenerationsForNobody does.
 func StartGenerationForNobody(ctx context.Context, q store.Queryer, repository string) (int64, error) {
 	var generation int64
 	err := store.AsOwnerIn(ctx, q, OwnerStartsComparedGeneration, func(q store.Queryer) error {
-		return q.QueryRow(ctx, `with started as (
-				insert into github_repository_generations (repository) values ($1) on conflict do nothing returning generation
-			)
-			select generation from started
-			union all
-			select generation from github_repository_generations where repository = $1
-			limit 1`, repository).Scan(&generation)
+		rows, err := q.Query(ctx, `insert into github_repository_generations (repository) values ($1) on conflict do nothing`, repository)
+		if err != nil {
+			return err
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		return q.QueryRow(ctx, `select generation from github_repository_generations where repository = $1`, repository).Scan(&generation)
 	})
 	if err != nil {
 		return 0, fmt.Errorf("start the generation of %s: %w", repository, err)

@@ -154,6 +154,12 @@ type StoredBranchObservation struct {
 	answer  BranchAnswer
 	reused  bool
 	noHolds bool
+	// repositoryID is the GitHub id of the repository that the read's metadata answered, 0 where it
+	// had none: a stored answer holds only on a generation row bound to no id or to this one.
+	repositoryID int64
+	// mainRule says the read compared with a branch other than the repository's default branch, whose
+	// stored answers stand by main's rule alone (BranchCommit.stands).
+	mainRule bool
 }
 
 // ReusedMembership reports whether the comparison used previously recorded membership.
@@ -162,24 +168,25 @@ func (o StoredBranchObservation) ReusedMembership() bool {
 }
 
 // StillCurrent compares with stored membership only; it does not refresh the answer via GitHub.
-// A stored answer that the branch does not carry the commit is effective past BranchCommitStaleAfter
-// while it holds (readBranchHold), as a comparison read it; a failed read of its hold reads it as not held.
+// A stored answer of the default branch that the branch does not carry the commit stands as a
+// comparison reads it (readBranchHold): past BranchCommitStaleAfter after its last ask while it holds,
+// and a failed read of how it stands reads it as not standing.
 func (o StoredBranchObservation) StillCurrent(ctx context.Context, q store.Queryer, repo, sha string, now time.Time) (bool, error) {
 	if o.branch == "" {
 		return true, nil
 	}
 	row, found, err := readBranchCommit(ctx, q, repo, o.branch, sha)
-	held := false
-	if err == nil && found && !row.stands(now) {
-		held = readBranchHold(ctx, q, repo, o.branch, sha, now, o.noHolds).held
+	stands := found && row.stands(now)
+	if err == nil && found && !row.OnBranch && !o.mainRule {
+		stands = readBranchHold(ctx, q, repo, o.branch, sha, o.repositoryID, now, o.noHolds).stands
 	}
-	return o.answer == effectiveStoredBranchAnswer(row, found, held, now), err
+	return o.answer == effectiveStoredBranchAnswer(row, found, stands), err
 }
 
-// effectiveStoredBranchAnswer is the answer a stored row gives at now: its own while it stands, or
-// while it holds (held) past BranchCommitStaleAfter, and BranchUnknown otherwise.
-func effectiveStoredBranchAnswer(row BranchCommit, found, held bool, now time.Time) BranchAnswer {
-	if found && (row.stands(now) || held) {
+// effectiveStoredBranchAnswer is the answer a stored row gives: its own while it stands
+// (readBranchHold), and BranchUnknown otherwise.
+func effectiveStoredBranchAnswer(row BranchCommit, found, stands bool) BranchAnswer {
+	if found && stands {
 		return branchAnswerOf(row.OnBranch)
 	}
 	return BranchUnknown
@@ -196,6 +203,8 @@ func effectiveStoredBranchAnswer(row BranchCommit, found, held bool, now time.Ti
 // write records none. A read-only caller records newly learned repository metadata in carry rather
 // than updating the process cache. It also passes answers (HeadAnswers), where a merge it learned
 // supplies the same membership answer as the row a writer would have stored (UpsertPullRequestHead).
+// A read-only caller records GitHub's answer only for a row that a writer's read held where main's
+// writer asked (branchHold.marked): main stored an answer there, which the later reads read.
 func (c *Branches) ObserveCommitOnBranch(
 	ctx context.Context, write *BranchWrite, pool *store.Pool, client *githubapp.Client, answers HeadAnswers,
 	carry *BranchCarry, repoFull, branch, sha string, now time.Time, fetched *BranchComparison,
@@ -203,16 +212,16 @@ func (c *Branches) ObserveCommitOnBranch(
 	var observation StoredBranchObservation
 	read := c.readCommitOnBranch(ctx, write, pool, client, answers, carry, repoFull, branch, sha, now, fetched, &observation)
 	switch {
-	case carry != nil:
-	case read.asked:
-		if err := recordBranchComparison(ctx, pool, repoFull, read.branch, sha, branchRecord{onBranch: read.onBranch, stamp: read.stamp}, now); err != nil {
+	case read.asked && (carry == nil || read.marked):
+		record := branchRecord{onBranch: read.onBranch, stamp: read.stamp, askedAt: read.askedAt, mainRule: read.mainRule}
+		if err := recordBranchComparison(ctx, pool, repoFull, read.branch, sha, record, now); err != nil {
 			slog.Warn("dispatch: record a commit's branch answer", append([]any{"repo", repoFull, "branch", read.branch, "commit", sha}, apirefusal.LogFields(err)...)...)
 		} else {
-			observation = StoredBranchObservation{branch: read.branch, answer: read.answer, noHolds: c.noHolds}
+			observation = StoredBranchObservation{branch: read.branch, answer: read.answer, noHolds: c.noHolds, repositoryID: observation.repositoryID, mainRule: read.mainRule}
 		}
-	case read.held:
-		// Main's ask at this read would have moved checked_at to now, so a held answer moves it too.
-		if err := recordBranchComparison(ctx, pool, repoFull, read.branch, sha, branchRecord{held: true}, now); err != nil {
+	case read.held && carry == nil:
+		// Main's writer asked at this read and moved checked_at to now, so a held answer moves it too.
+		if err := recordBranchComparison(ctx, pool, repoFull, read.branch, sha, branchRecord{held: true, askedAt: read.askedAt}, now); err != nil {
 			slog.Warn("dispatch: record a commit's branch answer", append([]any{"repo", repoFull, "branch", read.branch, "commit", sha}, apirefusal.LogFields(err)...)...)
 		}
 	}
@@ -220,20 +229,24 @@ func (c *Branches) ObserveCommitOnBranch(
 }
 
 // BranchComparison is what PrefetchDefaultBranchCommit decided where main's rule asks GitHub: the
-// stored answer held, or GitHub's answer with the generations read before the ask.
+// stored answer held, or GitHub's answer with the generations read before the ask and the moment the
+// ask began (askedAt). The read that uses a held answer reads how it stands again (readCommitOnBranch).
 type BranchComparison struct {
 	onBranch bool
 	err      error
 	held     bool
 	stamp    branchStamp
+	askedAt  time.Time
 }
 
+// stands is main's rule: a stored answer that the branch carries the commit stands for good, and one
+// that it does not for BranchCommitStaleAfter after checked_at.
 func (b BranchCommit) stands(now time.Time) bool {
 	return b.OnBranch || now.Sub(b.CheckedAt) < BranchCommitStaleAfter
 }
 
 // PrefetchDefaultBranchCommit asks GitHub ahead of ObserveCommitOnBranch where the read would ask: it
-// asks nothing where the stored answer holds (readBranchHold), as the read would not.
+// asks nothing where the stored answer stands (readBranchHold), as the read would not.
 func (c *Branches) PrefetchDefaultBranchCommit(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, answers HeadAnswers,
 	carry *BranchCarry, repoFull, branch, sha string, now time.Time,
@@ -244,31 +257,38 @@ func (c *Branches) PrefetchDefaultBranchCommit(
 	}
 	stored, found, err := readBranchCommit(ctx, pool, repoFull, branch, sha)
 	if err != nil || mergeLearnedOnBranch(answers, repoFull, branch, sha) ||
-		found && stored.stands(now) || ctx.Err() != nil {
+		found && stored.OnBranch || ctx.Err() != nil {
 		return nil
 	}
-	hold := readBranchHold(ctx, pool, repoFull, branch, sha, now, c.noHolds)
-	if carry == nil {
-		c.startRepositoryGeneration(ctx, pool, repoFull, &hold)
+	hold := readBranchHold(ctx, pool, repoFull, branch, sha, held.id, now, c.noHolds)
+	if hold.stands && (!hold.held || !hold.mainAsks) {
+		return nil
 	}
-	c.logDecision(hold, repoFull, branch, sha)
 	if hold.held {
+		c.logDecision(hold, repoFull, branch, sha)
 		return &BranchComparison{held: true}
 	}
+	c.startRepositoryGeneration(ctx, pool, repoFull, carry, &hold)
+	c.logDecision(hold, repoFull, branch, sha)
 	onBranch, err := askGitHubCommitOnBranch(ctx, client, repoFull, branch, sha)
-	return &BranchComparison{onBranch: onBranch, err: err, stamp: hold.current}
+	return &BranchComparison{onBranch: onBranch, err: err, stamp: hold.current, askedAt: now}
 }
 
 // branchRead is what readCommitOnBranch answered. asked says GitHub answered a comparison, which a
-// writer records with stamp; held says the stored answer held where main's rule asks, which a writer
-// records as main's ask would have moved the row (branchRecord).
+// writer records with stamp and askedAt, and a read-only caller records too where marked says so;
+// held says the stored answer held where main's writer asks, which a writer records as main's ask
+// would have moved the row (branchRecord), keeping askedAt. mainRule says the branch is not the
+// repository's default branch, whose answer is recorded as main records it.
 type branchRead struct {
 	answer   BranchAnswer
 	asked    bool
 	held     bool
+	marked   bool
+	mainRule bool
 	branch   string
 	onBranch bool
 	stamp    branchStamp
+	askedAt  time.Time
 }
 
 func (c *Branches) readCommitOnBranch(
@@ -281,7 +301,7 @@ func (c *Branches) readCommitOnBranch(
 	repoFull, branch, sha string,
 	now time.Time, fetched *BranchComparison, observation *StoredBranchObservation,
 ) branchRead {
-	read := RepositoryReadable
+	read, onDefault := RepositoryReadable, true
 	switch {
 	case branch == DefaultBranch:
 		if branch, read = c.branchOf(ctx, client, write, carry, repoFull, now, false); branch == "" {
@@ -289,56 +309,63 @@ func (c *Branches) readCommitOnBranch(
 		}
 	case c.isDefaultBranch(carry, repoFull, branch):
 		_, read = c.branchOf(ctx, client, write, carry, repoFull, now, false)
-	}
-	stored, found, err := readBranchCommit(ctx, pool, repoFull, branch, sha)
-	// hold is whether a stored answer past BranchCommitStaleAfter holds; a prefetch decided it already.
-	var hold branchHold
-	holdRead := false
-	switch {
-	case err != nil || !found || stored.stands(now):
-	case fetched != nil:
-		hold.held = fetched.held
 	default:
-		hold, holdRead = readBranchHold(ctx, pool, repoFull, branch, sha, now, c.noHolds), true
+		onDefault = false
+	}
+	id := c.repositoryIDOf(carry, repoFull, now)
+	stored, found, err := readBranchCommit(ctx, pool, repoFull, branch, sha)
+	// hold is how a row that says the branch does not carry the commit, or a missing row, stands now: by
+	// readBranchHold on the repository's default branch, and by main's rule on any other. A prefetch's
+	// held answer is read again here, since a push, an authority event or the bound can have ended the
+	// hold since.
+	var hold branchHold
+	switch {
+	case err != nil || found && stored.OnBranch:
+	case onDefault:
+		hold = readBranchHold(ctx, pool, repoFull, branch, sha, id, now, c.noHolds)
+	default:
+		hold.stands = found && stored.stands(now)
 	}
 	if err == nil {
-		*observation = StoredBranchObservation{branch: branch, answer: effectiveStoredBranchAnswer(stored, found, hold.held, now), noHolds: c.noHolds}
+		*observation = StoredBranchObservation{branch: branch, answer: effectiveStoredBranchAnswer(stored, found, stored.OnBranch || hold.stands),
+			noHolds: c.noHolds, repositoryID: id, mainRule: !onDefault}
 	}
 	if err != nil {
 		slog.Warn("dispatch: read a commit's branch answer", append([]any{"repo", repoFull, "branch", branch, "commit", sha}, apirefusal.LogFields(err)...)...)
 	} else if mergeLearnedOnBranch(answers, repoFull, branch, sha) {
-		stored, found = BranchCommit{OnBranch: true, CheckedAt: now}, true
+		stored, found, hold = BranchCommit{OnBranch: true, CheckedAt: now}, true, branchHold{}
 	}
-	if found && stored.stands(now) {
+	if found && (stored.OnBranch || hold.stands && !hold.held) {
 		observation.reused = true
 		return branchRead{answer: branchAnswerOf(stored.OnBranch)}
 	}
 	if read != RepositoryReadable {
 		return branchRead{answer: BranchUnknown}
 	}
-	// Here main's rule asks GitHub. A held answer asks nothing, and its writer moves checked_at as
-	// the ask would have (ObserveCommitOnBranch).
+	// Here the row does not stand by main's rule from its last ask. A held answer asks nothing, and
+	// where main's writer asks, a writer moves checked_at as that ask did (ObserveCommitOnBranch).
+	prefetched := fetched != nil && ctx.Err() == nil && !fetched.held
+	if hold.held && !prefetched {
+		observation.reused = true
+		if !hold.mainAsks {
+			return branchRead{answer: BranchDoesNotCarry}
+		}
+		if fetched == nil {
+			c.logDecision(hold, repoFull, branch, sha)
+		}
+		return branchRead{answer: BranchDoesNotCarry, held: true, branch: branch, askedAt: *hold.askedAt}
+	}
 	var answer bool
 	var stamp branchStamp
-	if fetched != nil && ctx.Err() == nil {
-		if fetched.held {
-			observation.reused = true
-			return branchRead{answer: BranchDoesNotCarry, held: true, branch: branch}
-		}
-		answer, err, stamp = fetched.onBranch, fetched.err, fetched.stamp
+	var askedAt time.Time
+	if prefetched {
+		answer, err, stamp, askedAt = fetched.onBranch, fetched.err, fetched.stamp, fetched.askedAt
 	} else {
-		if !holdRead {
-			hold = readBranchHold(ctx, pool, repoFull, branch, sha, now, c.noHolds)
+		if onDefault {
+			c.startRepositoryGeneration(ctx, pool, repoFull, carry, &hold)
+			c.logDecision(hold, repoFull, branch, sha)
 		}
-		if carry == nil {
-			c.startRepositoryGeneration(ctx, pool, repoFull, &hold)
-		}
-		c.logDecision(hold, repoFull, branch, sha)
-		if hold.held {
-			observation.reused = true
-			return branchRead{answer: BranchDoesNotCarry, held: true, branch: branch}
-		}
-		stamp = hold.current
+		stamp, askedAt = hold.current, now
 		answer, err = askGitHubCommitOnBranch(ctx, client, repoFull, branch, sha)
 	}
 	if err != nil {
@@ -355,7 +382,16 @@ func (c *Branches) readCommitOnBranch(
 		}
 		return branchRead{answer: BranchUnseen}
 	}
-	return branchRead{answer: branchAnswerOf(answer), asked: true, branch: branch, onBranch: answer, stamp: stamp}
+	return branchRead{answer: branchAnswerOf(answer), asked: true, marked: hold.marked, mainRule: !onDefault, branch: branch, onBranch: answer, stamp: stamp, askedAt: askedAt}
+}
+
+// repositoryIDOf is the GitHub id that this process's, or carry's, fresh metadata read answered for
+// repo, and 0 where it holds none.
+func (c *Branches) repositoryIDOf(carry *BranchCarry, repo string, now time.Time) int64 {
+	if held, fresh := c.get(carry, repo, now); fresh && held.read == RepositoryReadable {
+		return held.id
+	}
+	return 0
 }
 
 func branchAnswerOf(onBranch bool) BranchAnswer {
