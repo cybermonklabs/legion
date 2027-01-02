@@ -36,7 +36,7 @@ func (records scratchRecords) CountRemarks(ctx context.Context, project string, 
 	err = records.store.Pool.QueryRow(ctx, `
 		select (
 			select count(*) from comments c join issues i on i.key = c.issue_key
-			where i.project_key = $1 and ($2::timestamptz is null or c.created_at <= $2::timestamptz)
+			where i.project_key = $1 and ($2::timestamptz is null or true)
 		), exists (select 1 from projects where key = $1)
 	`, project, until).Scan(&count, &found)
 	return count, found, err
