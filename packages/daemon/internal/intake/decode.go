@@ -317,6 +317,7 @@ func (event projectEvent) decoded(subject string) (dispatchDecoded, error) {
 	}
 	var project struct {
 		RankRevision *int64          `json:"rank_revision"`
+		Changed      []string        `json:"changed"`
 		RankOrder    json.RawMessage `json:"rank_order"`
 	}
 	if err := json.Unmarshal(event.Payload, &project); err != nil {
@@ -336,7 +337,8 @@ func (event projectEvent) decoded(subject string) (dispatchDecoded, error) {
 		return dispatchDecoded{fact: RankOrder{Project: event.Project, Seq: event.Seq, Revision: order.Revision,
 			Keys: order.Keys}, id: event.ID, seq: event.Seq}, nil
 	}
-	return dispatchDecoded{fact: ProjectUpdated{Project: event.Project, Seq: event.Seq, RankRevision: project.RankRevision}, id: event.ID, seq: event.Seq}, nil
+	return dispatchDecoded{fact: ProjectUpdated{Project: event.Project, Seq: event.Seq, RankRevision: project.RankRevision,
+		AsksReread: slices.Contains(project.Changed, "rank_order")}, id: event.ID, seq: event.Seq}, nil
 }
 
 func decodeWatchedForeignIssue(key, daemon string, legacy bool, data []byte, watch func(string, []string) bool) decodedMessage {

@@ -1051,7 +1051,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	var look *consumerLook
 	ensure := func() (err error) {
 		var stands bool
-		start, create, stands, err = m.prepareFor(ctx, d, body.SessionID, plan.Topics, filter, startSeq, promised > 0, plan.WasStopped, asked)
+		start, create, stands, err = m.prepareFor(ctx, d, body.SessionID, plan.Topics, filter, startSeq, promised > 0, plan.WasStopped, asked, back.Stay)
 		look = &consumerLook{by: lookRegistration, steps: start.Steps}
 		if err != nil || create != nil || start.Created || stands {
 			return err
@@ -1772,7 +1772,7 @@ func (m *sessionDelivery) holdsConsumerGrant(ctx context.Context) (bool, error) 
 	case err == nil:
 		m.granted()
 		return true, nil
-	case m.grantRefusal("list session consumers, to learn whether a takeover pass may run and whether the durable may hold and read a message for a session's consumer", "", err):
+	case m.grantRefusal("list session consumers, to learn whether a takeover pass may run, whether the durable may hold and read a message for a session's consumer, and whether the role claim reaper may look at what a holder left unread", "", err):
 		return false, nil
 	}
 	return false, fmt.Errorf("read the session consumers' grant: %w", err)

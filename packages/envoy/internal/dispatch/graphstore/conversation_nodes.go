@@ -29,7 +29,7 @@ const (
 
 // KindSupersession is the kind of the mark that supersedes a branch of an issue's conversation. It is
 // written and stored as a requirement is, but with no text and no place: it stands under its head, an
-// ask, a comment or a message of its issue, by part_of. AttributeOf is a value tuple of it, OfAnswer
+// ask or a comment of its issue, by part_of. AttributeOf is a value tuple of it, OfAnswer
 // where the head is the ask's answer and not the ask. Settled says that a person agreed to it. The rows
 // it takes, and whether it holds with no agreement, are computed where the conversation is read
 // (issuetree) and stored nowhere.
@@ -117,11 +117,11 @@ func (e *ConversationMoveError) Error() string {
 }
 
 // ConversationLinkError refuses a part_of or a serves from a node IsConversationKind names to a node
-// it may not name. A supersession's part_of names its head, an ask, a comment or a message of its
-// issue. Any other part_of names a source, an ask a person answered, a person's comment or
-// message, an agent's that a person replied to, a constraint every reader of the issue sees, or,
-// for a check, a requirement of the issue; a serves names a requirement of the issue that is not
-// gone. A comment on the text of one of the issue's documents, or in a thread that starts there,
+// it may not name. A supersession's part_of names its head, an ask or a comment of its issue. Any
+// other part_of names a source, an ask a person answered, a person's comment, an agent's that a
+// person replied to, a constraint every reader of the issue sees, or, for a check, a requirement of
+// the issue; a serves names a requirement of the issue that is not gone. A comment on the text of one
+// of the issue's documents, or in a thread that starts there,
 // is judged by the same rule as any other comment of the issue.
 type ConversationLinkError struct{ Kind, ID, Link, ToKind, ToID string }
 
@@ -130,12 +130,12 @@ func (e *ConversationLinkError) Error() string {
 		return fmt.Sprintf("the check %s may serve only a requirement of its issue that is not gone, and %s/%s is none", e.ID, e.ToKind, e.ToID)
 	}
 	if e.Kind == KindSupersession {
-		return fmt.Sprintf("a supersession needs as under an ask, a comment or a message of its own issue that every reader "+
-			"of the issue sees, and %s/%s is none; a deleted comment or message does not count", e.ToKind, e.ToID)
+		return fmt.Sprintf("a supersession needs as under an ask or a comment of its own issue that every reader "+
+			"of the issue sees, and %s/%s is none; a deleted comment does not count", e.ToKind, e.ToID)
 	}
-	return fmt.Sprintf("the %s %s needs a source of its own issue, and %s/%s is none: an ask a person answered, a person's comment "+
-		"or message, on a document's text or not, an agent's comment or message a person replied to, a constraint every reader "+
-		"of the issue sees, or for a check a requirement it serves; a deleted comment or message does not count",
+	return fmt.Sprintf("the %s %s needs a source of its own issue, and %s/%s is none: an ask a person answered, a person's comment, "+
+		"on a document's text or not, an agent's comment a person replied to, a constraint every reader "+
+		"of the issue sees, or for a check a requirement it serves; a deleted comment does not count",
 		e.Kind, e.ID, e.ToKind, e.ToID)
 }
 
@@ -670,30 +670,23 @@ func conversationLinksFrom(linked string) string {
 			order by o.seq desc limit 1)) as key
 	) issue
 	where not coalesce(case
-		when linked.kind = '` + KindSupersession + `' then case linked.to_kind
-			when '` + KindAsk + `' then exists (select 1 from asks a where a.id = linked.to_id::uuid and a.issue_key = issue.key)
-			when '` + KindComment + `' then exists (
+		when linked.kind = '` + KindSupersession + `' then case
+			when linked.to_kind = '` + KindAsk + `' then exists (select 1 from asks a where a.id = linked.to_id::uuid and a.issue_key = issue.key)
+			when linked.to_kind in ('` + KindComment + `', '` + KindMessage + `') then exists (
 				select 1 from comments c where c.id = linked.to_id::uuid and c.issue_key = issue.key and c.deleted_at is null)
-			when '` + KindMessage + `' then exists (
-				select 1 from messages m where m.id = linked.to_id::uuid and m.issue_key = issue.key and m.deleted_at is null)
 		end
 		when linked.link = '` + TupleServes + `' or linked.to_kind = '` + KindRequirement + `' then ` + requirementOfIssueSQL + `
 		when linked.to_kind = '` + KindAsk + `' then exists (
 			select 1 from asks a
-			where a.id = linked.to_id::uuid and a.issue_key = issue.key and a.state <> 'open'
+			where a.id = linked.to_id::uuid and a.issue_key = issue.key and ` + model.AskRowNotOpenOf(`a`) + `
 			  and jsonb_typeof(a.answer) = 'object'
 			  and (coalesce(jsonb_typeof(a.answer->'act'), 'null') <> 'object' or a.answer->'act'->'scopes' ? '` + model.ScopeApprove + `'))
-		when linked.to_kind = '` + KindComment + `' then exists (
+		when linked.to_kind in ('` + KindComment + `', '` + KindMessage + `') then exists (
 			select 1 from comments c
 			where c.id = linked.to_id::uuid and c.issue_key = issue.key and c.deleted_at is null
 			  and (` + personAuthoredSQL("c.author") + `
 			       or exists (select 1 from comments r where r.reply_to = c.id and r.deleted_at is null and ` + personAuthoredSQL("r.author") + `)
 			       or exists (select 1 from comments r where r.answers = c.id and r.deleted_at is null and ` + personAuthoredSQL("r.author") + `)))
-		when linked.to_kind = '` + KindMessage + `' then exists (
-			select 1 from messages m
-			where m.id = linked.to_id::uuid and m.issue_key = issue.key and m.deleted_at is null
-			  and (` + personAuthoredSQL("m.author") + `
-			       or exists (select 1 from messages r where r.in_reply_to = m.id and r.deleted_at is null and ` + personAuthoredSQL("r.author") + `)))
 		when linked.to_kind = '` + KindConstraint + `' then exists (
 			select 1 from graph_nodes k
 			where k.kind = '` + KindConstraint + `' and k.id = linked.to_id and k.state <> '` + StateGone + `'

@@ -546,7 +546,7 @@ func (l *Loop) post(ctx context.Context, q store.AnswerQuestion, origin Origin) 
 func (l *Loop) postOnDispatch(ctx context.Context, q store.AnswerQuestion, origin Origin, body string) error {
 	switch origin.Kind {
 	case KindMessage:
-		return l.cfg.Dispatch.ReplyToMessage(ctx, origin.MessageID, origin.Attempt, q.Session, body)
+		return l.cfg.Dispatch.ReplyToMessage(ctx, origin.MessageID, origin.Target, origin.Attempt, q.Session, body)
 	case KindMention:
 		if origin.Direct {
 			return l.cfg.Dispatch.ReplyToDirectPost(ctx, origin.CommentID, origin.Target, origin.Attempt, q.Session, body)

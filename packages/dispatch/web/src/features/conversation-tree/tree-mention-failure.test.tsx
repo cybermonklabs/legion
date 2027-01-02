@@ -1,4 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { CommentDelivery } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -7,7 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
-import type { CommentDelivery } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import {
   GATE_REFUSAL,
   MARLIN,
@@ -17,7 +18,6 @@ import {
   refusedMention,
 } from "../conversation/mention-attempt-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import ConversationTreeTab from "./ConversationTreeTab";
 import {
   type ConversationNode,
@@ -85,15 +85,14 @@ async function withTree(given: Server, body: (tree: DrawnTree) => Promise<void>)
   answerRequests(
     ...READ_MARK_ANSWERS,
     http.get("/api/v1/issues/:key/asks", () => Response.json([])),
-    http.get("/api/v1/agents/known", ({ request }) =>
-      Response.json({
-        sessions: new URL(request.url).searchParams
-          .getAll("id")
-          .filter((id) => id === MARLIN.session)
-          .map((id) => ({ session_id: id, title: MARLIN.title })),
-      })
-    ),
-    http.get("/api/v1/agents/states", () =>
+    http.get("/api/v2/known-sessions", ({ request }) => {
+      const items = new URL(request.url).searchParams
+        .getAll("id")
+        .filter((id) => id === MARLIN.session)
+        .map((id) => ({ session_id: id, title: MARLIN.title }));
+      return Response.json({ items, limit: 100, offset: 0, total: items.length });
+    }),
+    http.get("/api/v2/agents/states", () =>
       Response.json({
         items:
           given.capabilities === undefined

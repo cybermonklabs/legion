@@ -41,6 +41,14 @@ type AccountSessionConfig struct {
 	Log               *slog.Logger
 	PodToken          ProjectedToken
 	PodService        string
+	Getenv            func(string) string
+}
+
+func (c AccountSessionConfig) setting(name string) string {
+	if c.Getenv == nil {
+		return ""
+	}
+	return c.Getenv(name)
 }
 
 type AccountSession struct {
@@ -99,7 +107,7 @@ func NewAccountSession(cfg AccountSessionConfig) (*AccountSession, error) {
 		if err != nil {
 			return nil, fmt.Errorf("cipherclient: read this host's name, which names the session's runtime: %w", err)
 		}
-		access = oauth2.ReuseTokenSource(nil, googleidentity.AccessTokenSource())
+		access = oauth2.ReuseTokenSource(nil, googleidentity.AccessTokenSourceWithEnv(cfg.setting))
 	}
 	httpClient := cfg.HTTP
 	if httpClient == nil {
@@ -353,7 +361,7 @@ type requestAnswer struct {
 
 func (s *AccountSession) request(ctx context.Context, session *accountSession, name string, locations []string) (requestAnswer, error) {
 	details := record.SecretDetails([]string{name}, locations)
-	raw, err := RetryPolicyStale(ctx, s.log, "request a grant", func(ctx context.Context) ([]byte, error) {
+	raw, err := RetryPolicyStale(ctx, s.cfg.setting, s.log, "request a grant", func(ctx context.Context) ([]byte, error) {
 		object, err := record.Sign(session.key, s.cfg.Broker.Raw(), details, s.cfg.Reason, "", nil, s.now())
 		if err != nil {
 			return nil, fmt.Errorf("sign the request: %w", err)
@@ -401,7 +409,7 @@ func (s *AccountSession) release(ctx context.Context, session *accountSession, i
 		return releaseAnswer{}, errors.New("the broker named no usable grant id")
 	}
 	path := "/v1/grants/" + id + "/values"
-	raw, err := RetryPolicyStale(ctx, s.log, "release a grant", func(ctx context.Context) ([]byte, error) {
+	raw, err := RetryPolicyStale(ctx, s.cfg.setting, s.log, "release a grant", func(ctx context.Context) ([]byte, error) {
 		return s.sessionCall(ctx, session, http.MethodPost, path, nil)
 	})
 	if err != nil {

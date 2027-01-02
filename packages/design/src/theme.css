@@ -395,9 +395,7 @@
    carries the 44 px target. A checkbox with a hidden label has the press area that its place gives
    it. The rule is unlayered and more specific than a `button` floor, so it takes the floor's minimum
    back wherever the floor is; outside such a label the button keeps the floor. */
-label > button[data-design-checkbox],
-label:has(input[type="checkbox"]) button[role="switch"],
-label:has(input[type="radio"]) button[role="radio"],
+label > button[data-design-choice],
 button[role="checkbox"][data-checkbox-alone] {
   min-width: revert-layer;
   min-height: revert-layer;

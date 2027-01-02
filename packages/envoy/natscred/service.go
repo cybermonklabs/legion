@@ -60,6 +60,10 @@ const (
 	FanoutAnswerUser = "fanout-answer"
 )
 
+// ProgramUser is the CONNECT user of a program that follows topics with its own service account's token as the
+// password (package program). A program is no service of a deployment, so no setting lists its account.
+const ProgramUser = "program"
+
 // HoldCensusUser is the CONNECT user of the writer hold's census reader, which the auth service
 // admits only while the hold row reads held, in the system account.
 const HoldCensusUser = "hold-census"
@@ -442,7 +446,7 @@ func (g serviceGoogle) Read() (string, error) {
 func ReadServiceGoogle(ctx context.Context, audience, setting string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, googleReadTimeout)
 	defer cancel()
-	token, err := googleidentity.Token(ctx, audience)
+	token, err := googleidentity.TokenWithEnv(ctx, audience, os.Getenv)
 	if err != nil {
 		g := serviceGoogle{audience: audience, setting: setting}
 		return "", fmt.Errorf("natscred: read %s: %w", g.describe(), err)

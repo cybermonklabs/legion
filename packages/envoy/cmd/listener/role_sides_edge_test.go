@@ -669,7 +669,7 @@ func TestASuccessorBehindAnEdgeListenerGetsTheDirectMailOnceItClaimsThroughAList
 	successor := map[string]any{"session_id": sidesOther, "role": sidesRole, "previous_session_id": sidesHolder}
 	claimed := edge.claimRole(t, next, "/v1/roles/set", successor)
 	requireStatus(t, claimed, http.StatusOK, "the successor's claim through the edge listener")
-	var answer roleSetResponse
+	var answer listenerwire.RoleSetResponse
 	if err := json.Unmarshal(claimed.Body.Bytes(), &answer); err != nil {
 		t.Fatal(err)
 	}

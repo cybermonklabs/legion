@@ -7,11 +7,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func TestACommentLeavesItsWindowsToTheBlockIndexTick(t *testing.T) {
@@ -24,7 +27,7 @@ func TestACommentLeavesItsWindowsToTheBlockIndexTick(t *testing.T) {
 	}, "alice")
 
 	ownerKey := refs.ItemComment.WindowOwnerKey(comment.ID)
-	blocks := apitest.CommentBlockIDs(t, database, comment.ID)
+	blocks := commentBlockIDs(t, database, comment.ID)
 	if len(blocks) != 2 {
 		t.Fatalf("the write of comment %s indexed the blocks %v, want its two paragraphs", comment.ID, blocks)
 	}
@@ -45,4 +48,19 @@ func TestACommentLeavesItsWindowsToTheBlockIndexTick(t *testing.T) {
 				block, comment.ID, states[block], model.BlockEmbedded)
 		}
 	}
+}
+
+func commentBlockIDs(t *testing.T, database *store.Store, commentID string) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select block_id from comment_blocks where comment_id = $1 and position is not null order by position
+	`, commentID)
+	if err != nil {
+		t.Fatalf("read the blocks of comment %s: %v", commentID, err)
+	}
+	blocks, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the blocks of comment %s: %v", commentID, err)
+	}
+	return blocks
 }

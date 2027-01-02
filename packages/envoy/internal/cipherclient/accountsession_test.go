@@ -27,7 +27,7 @@ func newAccountSession(t *testing.T, rig *accountsession.Rig) *AccountSession {
 	t.Helper()
 	session, err := NewAccountSession(AccountSessionConfig{
 		Broker: cipheraddr.New(rig.BrokerURL + "/"), Account: sessionAccount, Session: "account-session-test",
-		Reason: "the account session's test asks for this name", IAMCredentialsURL: rig.IAMURL,
+		Reason: "the account session's test asks for this name", IAMCredentialsURL: rig.IAMURL, Getenv: os.Getenv,
 	})
 	require.NoError(t, err)
 	return session
@@ -45,7 +45,7 @@ func TestAnAccountSessionRefusesAPlainHTTPBrokerOnTheNetwork(t *testing.T) {
 		"http://secrets.example": true, "http://10.0.0.7:8443": true,
 		"http://127.0.0.1:8443": false, "http://[::1]:8443": false, "http://localhost:8443": false, "https://secrets.example": false,
 	} {
-		_, err := NewAccountSession(AccountSessionConfig{Broker: cipheraddr.New(broker), Account: sessionAccount, Session: "s", Reason: "r"})
+		_, err := NewAccountSession(AccountSessionConfig{Broker: cipheraddr.New(broker), Account: sessionAccount, Session: "s", Reason: "r", Getenv: os.Getenv})
 		if refused {
 			require.ErrorContains(t, err, "an https URL, or http on a loopback host", broker)
 		} else {
@@ -65,7 +65,7 @@ func TestAnHTTPLocalhostInCapitalsIsRefusedBeforeHTTPProxyGetsACredential(t *tes
 			token := filepath.Join(t.TempDir(), "token")
 			require.NoError(t, os.WriteFile(token, []byte("eyJhbGciOiJSUzI1NiJ9."+
 				base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"system:serviceaccount:example:example","kubernetes.io":{"pod":{"uid":"example-uid"}}}`))+".c2ln"), 0o600))
-			session, err := NewAccountSession(AccountSessionConfig{Broker: cipheraddr.New(address), HTTP: client, Reason: "r",
+			session, err := NewAccountSession(AccountSessionConfig{Broker: cipheraddr.New(address), HTTP: client, Reason: "r", Getenv: os.Getenv,
 				PodToken: ProjectedToken{Path: token}, PodService: "example-service"})
 			if err == nil {
 				_, err = session.AirlockGrant(t.Context(), "PROFILE_A")

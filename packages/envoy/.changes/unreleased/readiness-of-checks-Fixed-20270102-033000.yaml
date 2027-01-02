@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  With the listener's CI copies on, pull request events no longer wait in Dispatch behind a message
+  for each check run. The webhook intake took those messages one by one, over a thousand a minute
+  for one repository, and a pull request's event took seconds. It now acknowledges them unread; the
+  merge window goes on reading checks from GitHub and the CI record.
+time: 2027-01-02T03:30:00Z
+custom:
+  Issue: readiness-of-checks

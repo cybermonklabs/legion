@@ -1,8 +1,8 @@
 // Package listenerwire holds the bodies of the Envoy listener's HTTP API that its Go clients send
 // and read: the requests of POST /v1/interests/subscribe, POST /v1/messages/send, POST
 // /v1/messages/publish, POST /v1/interests/unsubscribe, POST /v1/roles/set, the PUT routes of
-// /v1/legion/agents and PUT /v1/legion/projects/<legion_project>, the answers of those but POST
-// /v1/roles/set, whose answer no Go client reads, and of GET /v1/sessions, GET
+// /v1/legion/agents and PUT /v1/legion/projects/<legion_project>, the answers of those (POST
+// /v1/roles/set's is RoleSetResponse), and of GET /v1/sessions, GET
 // /v1/registry/<session_id>, GET /v1/interests/, GET /v1/roles/<role>, the GET routes of
 // /v1/legion/agents and DELETE /v1/sessions/<session_id>, the refusals those routes share (the
 // starting 503 and the sender limit's 429 among them), GET /healthz's readiness answer, the
@@ -280,6 +280,14 @@ const (
 	// the caller's authorization, establish the current CI attempt, or make, read or keep its check
 	// subscription, so it returned no settlement; the caller waits again.
 	CodeCheckWaitUnavailable = "check_wait_unavailable"
+	// CodeCheckWaitsCallerFull: the caller, one person or service, holds the most open
+	// GET /v1/github/checks/wait waits that the listener serves one caller, so the listener opened
+	// no wait for this request; the caller asks again after the answer's Retry-After.
+	CodeCheckWaitsCallerFull = "check_waits_caller_full"
+	// CodeCheckWaitsFull: the listener holds the most open GET /v1/github/checks/wait waits that it
+	// serves, so it opened no wait for this request; the caller asks again after the answer's
+	// Retry-After.
+	CodeCheckWaitsFull = "check_waits_full"
 )
 
 // IsCode reports whether code is one of the codes above, which are every code a listener writes.
@@ -331,6 +339,8 @@ var codes = map[string]struct{}{
 	CodePathElsewhere:             {},
 	CodePathUnknown:               {},
 	CodeCheckWaitUnavailable:      {},
+	CodeCheckWaitsCallerFull:      {},
+	CodeCheckWaitsFull:            {},
 }
 
 const (
@@ -645,8 +655,8 @@ type UnsubscribeResponse struct {
 // RoleSetRequest is the body of POST /v1/roles/set and of its conditional route, POST
 // /v1/roles/set-if-holder: a session's claim of a role. The listener trims SessionID, Role,
 // PreviousSessionID and ClientInstanceID before it reads them, and refuses a claim that names no
-// session or no role (400). Its 200 answers the claimant's interest record with the claim's
-// warnings, which no Go client reads.
+// session or no role (400). Its 200 answers RoleSetResponse: the claimant's interest record with
+// the claim's holder epoch and warnings.
 type RoleSetRequest struct {
 	SessionID         string          `json:"session_id,omitempty"`
 	Role              string          `json:"role,omitempty"`

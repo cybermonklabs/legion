@@ -31,7 +31,7 @@ func (r *sidesRig) takes(t *testing.T, token, session, role string) uint64 {
 	t.Helper()
 	answer := r.claimRole(t, token, "/v1/roles/set", map[string]any{"session_id": session, "role": role})
 	requireStatus(t, answer, http.StatusOK, "the claim of "+role+" by "+session)
-	var taken roleSetResponse
+	var taken listenerwire.RoleSetResponse
 	if err := json.Unmarshal(answer.Body.Bytes(), &taken); err != nil {
 		t.Fatal(err)
 	}

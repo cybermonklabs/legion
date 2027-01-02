@@ -1,0 +1,75 @@
+# Old forms of the bash envoy (spec v58, The envoy migration table, lines 1784 to 1822). Each
+# retired or split form exits 2 before any connection and names each new form of its row, in the
+# order of the row; a split row names first the form that matches its target. help still runs.
+env ENVOY_TEST_ANCESTRY=timer
+fake-start listener ENVOY_URL
+fake-start socket ENVOY_AGENT_SOCKET unix
+
+envoy-exit 0 help
+stdout 'Usage:'
+! stderr .
+
+# leaf: topic publish old-forms
+envoy-exit 2 send notifications.team.example hello world
+! stdout .
+stderr '(?m)^- envoy topic publish TOPIC --message TEXT\n- envoy session send SESSION --message TEXT$'
+
+# leaf: session send old-forms
+envoy-exit 2 send --message-file - 0f8fad5b-d9cb-469f-a165-70867728950e
+! stdout .
+stderr '(?m)^- envoy session send SESSION --message-file -\n- envoy topic publish TOPIC --message-file -$'
+
+envoy-exit 2 notify --message-file body.txt notifications.team.example
+! stdout .
+stderr '(?m)^- envoy topic publish TOPIC --message-file PATH\n- envoy session send SESSION --message-file PATH$'
+
+# --source with a value other than envoy has no row (spec line 1834): it is refused as an unknown
+# flag, and the refusal names no new form.
+envoy-exit 2 send --source human 0f8fad5b-d9cb-469f-a165-70867728950e hello
+! stdout .
+stderr 'Remove --source'
+! stderr 'envoy session send'
+
+envoy-exit 2 send --source envoy 0f8fad5b-d9cb-469f-a165-70867728950e hello
+! stdout .
+stderr '(?m)^- envoy session send SESSION --message TEXT\n- envoy topic publish TOPIC --message TEXT$'
+stderr 'without --source envoy'
+
+# leaf: session list old-forms
+envoy-exit 2 ps --subagents --local --json
+! stdout .
+stderr '"detail":"envoy was not called: 1 problem"'
+stderr '"hint":"envoy session list --subagents --local --json\\nOne page keeps the bare JSON array\.\\n'
+
+# leaf: session broadcast old-forms
+envoy-exit 2 broadcast --untitled hello world
+! stdout .
+stderr '(?m)^- envoy session broadcast --untitled --message TEXT$'
+
+envoy-exit 2 broadcast -n --machine box-1 -- hello
+! stdout .
+stderr '(?m)^- envoy session broadcast --dry-run --machine ID --message TEXT$'
+
+# leaf: role view old-forms
+envoy-exit 2 role --json ops-lead
+! stdout .
+stderr '"hint":"envoy role view ROLE --json\\n'
+
+# envoy role with no ROLE stays invalid and exits 2 (spec line 1837); with one ROLE the refusal
+# keeps cobra's suggestion of the role command it may mean.
+envoy-exit 2 role
+! stdout .
+stderr 'names no ROLE'
+
+envoy-exit 2 role claix
+! stdout .
+stderr '(?m)^- envoy role view ROLE$'
+stderr '(?m)^  claim$'
+
+# leaf: config view old-forms
+envoy-exit 2 seed-check envoy.json
+! stdout .
+stderr '(?m)^- envoy config view --config FILE --fields seed$'
+
+fake-idle listener
+fake-idle socket
