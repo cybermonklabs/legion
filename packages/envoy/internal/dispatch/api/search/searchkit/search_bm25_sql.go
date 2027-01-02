@@ -44,6 +44,7 @@ func SearchBM25TextScoreIn(text, index string) string {
 
 const (
 	SearchBM25ProbePadding = "zzqxzz"
+	searchBM25ProbeJoint   = "zzqxyy"
 )
 
 type SearchQueryParts struct {

@@ -162,6 +162,61 @@ func TestACandidateWithStoredTermsIsScoredFromThemAsFromItsText(t *testing.T) {
 		})
 }
 
+// PostgreSQL reads `7e1a` alone as the number 7e1, and as one word inside an id. The probe weighs such
+// a piece joined to a word of its own, so a search for the id still scores each candidate from its
+// stored word counts, and the weight of `01a23823-7e1a` leaves out that of both its parts.
+//
+// Controls: the probe without the joined pieces scores no comment from counts, and one that leaves a
+// joined piece's weight in the compound that holds it scores them off their texts.
+func TestAPieceThatParsesOtherwiseAloneIsScoredFromStoredTerms(t *testing.T) {
+	t.Parallel()
+	w := newTermsWorld(t, "TERMPIECE")
+	queries := []string{
+		"01a23823-7e1a-7699-b15e-2ec94944810c",
+		"01a2044a-9e7c-7fb7-9e6a-4e347f440155",
+		"01a256af-8652-77fc-82c1-442582e7e066",
+	}
+	var ids []string
+	for i, words := range []string{
+		strings.Join(queries, " "),
+		queries[0] + " 7699 x 9e6a " + queries[1],
+		queries[2] + " " + queries[0] + " " + queries[0],
+		queries[1] + " x 82c1 " + queries[2],
+	} {
+		ids = append(ids, w.Comment(t, words+" "+bm25Padding(600+i*90)))
+	}
+	ctx := t.Context()
+	apitest.DrainSearchItems(t, ctx, w.database)
+	requireFromCounts := func(tb testing.TB, name, probe string) {
+		tb.Helper()
+		for _, query := range queries {
+			scores := termsScoresOf(tb, ctx, w.database, probe, query)
+			held := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return scores[id].text != nil && *scores[id].text == 0 })
+			if len(held) < 2 {
+				tb.Fatalf("%s: %d comments hold a piece of %s, want 2 or more", name, len(held), query)
+			}
+			requireTermsScoresAsText(tb, name+", "+query, scores, held)
+		}
+	}
+	probe := searchkit.SearchBM25ProbeForTest()
+	requireFromCounts(t, "the probe", probe)
+	for _, control := range []struct{ name, from, to, told string }{
+		{"the probe without the joined pieces", "(probe_token.lexeme = any(probe_token.parts)) is not true", "false",
+			"a probe that weighs such a piece from one that cannot"},
+		{"the probe whose compounds keep a joined piece's weight",
+			"where probe_token.parts = array[probe_token.lexeme]\n                        union all select probe_join.lexeme, probe_join.idf from probe_joined probe_join",
+			"where probe_token.parts = array[probe_token.lexeme]",
+			"a compound's own weight from one that holds its piece's too"},
+	} {
+		planted := strings.Replace(probe, control.from, control.to, 1)
+		if planted == probe {
+			t.Fatalf("%s: the probe holds nothing the control knows, so the control plants nothing", control.name)
+		}
+		explaintest.RequireControlFails(t, control.name, "the control", control.told, nil,
+			func(tb testing.TB) { requireFromCounts(tb, "the control", planted) })
+	}
+}
+
 // A query whose words no indexed text holds, as `lq73_reindex_playbook.md` for a document named with
 // dashes, whose text starts with its name as written, scores 0 in every text, and pg_textsearch
 // then scores no probe text that an average length could be solved from. Each candidate with stored
