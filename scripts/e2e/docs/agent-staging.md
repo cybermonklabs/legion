@@ -232,7 +232,7 @@ bun scripts/e2e/agent-staging.ts read "$issue" enrollment "$claim" "$harness_pod
 ```
 
 The reading checks the current roles container's readiness file against two increasing renewals of the same unexpired lease. It checks the worker registration, the enrollment ID in the claim generation's directory and the injected `AGENT_SECRETS_URL` without printing the environment.
-The central roles log must contain exactly one `executor admitted` record for the live executor ID and incarnation. It must follow database registration, name the worker's current enrollment and pod UID, and match a broker verification for that claim, account, enrollment and pod from at or before admission.
+The current roles container's log must contain exactly one `executor admitted` record for the live executor ID and incarnation. The record must be at or after registration and no later than the observation. It must name the worker's current enrollment and pod UID. The broker verification for that claim, account, enrollment and pod can precede registration and must occur by admission.
 Missing or ambiguous admission evidence, an unclassified broker proof warning, and an unavailable or throttled broker response print `UNKNOWN` and exit 2. Conflicting broker settings exit 1.
 
 ## The pass-through

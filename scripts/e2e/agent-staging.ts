@@ -2501,10 +2501,15 @@ function timestamped(log: string, fields: (line: string) => BrokerLog) {
   });
 }
 
-function keeperEnrollment(keeper: TimedLog[], ready: KeeperReady, now: number) {
+function rolesLogOf(log: string, started: number) {
+  return timestamped(log, rolesLogFields).filter(({ at }) => at >= started);
+}
+
+function keeperEnrollment(roles: TimedLog[], ready: KeeperReady, now: number) {
   const end = Date.parse(ready.leaseEnd);
   if (!ready.enrollmentId || !ready.executorListen || !Number.isFinite(end) || end <= now)
     throw new EvidenceUnavailable("the keeper has no current unexpired ready lease");
+  const keeper = roles.filter(({ at }) => at <= now);
   const message = (entry: BrokerLog) => entry.msg ?? entry.message;
   const live = keeper.findLastIndex((entry) =>
     message(entry) === "cipherclient: the pod's enrollment is live" ||
@@ -2555,10 +2560,11 @@ function enrollmentFrom(
     throw new EvidenceUnavailable("the roles log does not show one admission for the current executor registration");
   const epoch = admission.broker_epoch;
   if (admission.enrollment_id !== executor.enrollment || admission.pod_uid !== executor.uid ||
-    admission.at < Math.floor(registeredAt * 1000) ||
+    admission.at < Math.floor(registeredAt * 1000) || admission.at > now ||
     !(typeof epoch === "number" || typeof epoch === "string" && /^\d+$/.test(epoch)) ||
     !Number.isSafeInteger(Number(epoch)) || Number(epoch) <= 0)
     throw new EvidenceUnavailable("the executor admission does not match the current enrollment and registration");
+  // Admission binds the verified connection to the committed incarnation. The broker verified it before the commit.
   if (!own.some((entry) =>
     verified(entry, executor, central.account) && Number(entry.at) <= admission.at))
     throw new EvidenceUnavailable("the broker did not verify the admitted enrollment of this executor pod");
@@ -2831,8 +2837,9 @@ async function readEnrollment(issue: string, claim: string, harness: string, bas
   const [after, current, currentWorker, currentReady] = await Promise.all([
     readExecutorEnrollment(where, issue, one, broker.origin), getCentral(), getWorker(), getReady(),
   ]);
+  const currentRoles = servingContainer(current, container);
   if (current.metadata.uid !== central.metadata.uid ||
-    servingContainer(current, container).containerID !== running.containerID ||
+    currentRoles.containerID !== running.containerID || currentRoles.startedAt !== running.startedAt ||
     currentReady.enrollmentId !== ready.enrollmentId || currentReady.executorListen !== ready.executorListen)
     throw new EvidenceUnavailable("the keeper identity changed while enrollment was read");
   if (currentWorker.metadata.uid !== where.uid ||
@@ -2841,7 +2848,7 @@ async function readEnrollment(issue: string, claim: string, harness: string, bas
     throw new EvidenceUnavailable("the executor identity changed while enrollment was read");
   const now = Date.now();
   const started = Date.parse(running.startedAt);
-  const roles = timestamped(log, rolesLogFields).filter(({ at }) => at >= started && at <= now);
+  const roles = rolesLogOf(log, started);
   const keeper = keeperEnrollment(roles, currentReady, now);
   return enrollmentFrom(claim, audit.log, roles,
     { ...keeper, uid: central.metadata.uid, account: centralAccount },
@@ -3248,8 +3255,14 @@ async function selfTest() {
       return (error as Error).message;
     }
   };
-  const audit = (keeper: string[], logs: BrokerLog[], lease = ready, admissions = [currentAdmission]) => {
-    const roles = timestamped([...keeper, ...admissions].join("\n"), rolesLogFields);
+  const audit = (
+    keeper: string[],
+    logs: BrokerLog[],
+    lease = ready,
+    admissions = [currentAdmission],
+    started = auditFrom
+  ) => {
+    const roles = rolesLogOf([...keeper, ...admissions].join("\n"), started);
     return tried(() => enrollmentFrom(
       auditClaim, logs, roles,
       { ...auditCentral, ...keeperEnrollment(roles, lease, auditNow) },
@@ -3260,7 +3273,7 @@ async function selfTest() {
   const wrongAdmission = "UNKNOWN the executor admission does not match the current enrollment and registration";
   const wrongVerification = "UNKNOWN the broker did not verify the admitted enrollment of this executor pod";
   same("no admission for the current executor", audit(auditKeeper, auditBroker, ready, []), noAdmission);
-  same("an admission for the previous incarnation",
+  same("the same pod and enrollment's earlier verification cannot replace a new admission",
     audit(auditKeeper, auditBroker, ready, [admitted({ incarnation: "earlier" })]), noAdmission);
   same("an admission for another generation",
     audit(auditKeeper, auditBroker, ready, [admitted({ executor_id: `${auditClaim}/2` })]), noAdmission);
@@ -3272,10 +3285,27 @@ async function selfTest() {
     audit(auditKeeper, auditBroker, ready, [admitted({}, auditFrom + 2000)]), wrongAdmission);
   same("two admissions for the current incarnation",
     audit(auditKeeper, auditBroker, ready, [currentAdmission, admitted({ enrollment_id: "other" })]), noAdmission);
+  const futureAdmission = admitted({}, auditNow + 1000);
+  same("a future admission cannot certify a current registration",
+    audit(auditKeeper, auditBroker, ready, [futureAdmission]), wrongAdmission);
+  same("a future duplicate still makes the current admission ambiguous",
+    audit(auditKeeper, auditBroker, ready, [currentAdmission, futureAdmission]), noAdmission);
+  const started = auditFrom + 5000;
+  const restartedKeeper = auditKeeper.map((line) => line.replace("T00:00:01Z", "T00:00:06Z"));
+  const restartedBroker = [{ ...auditBroker[0], at: auditFrom + 7000 }, auditBroker[1]];
+  same("the previous roles container's admission is outside the current log window",
+    audit(restartedKeeper, restartedBroker, ready, [currentAdmission], started), noAdmission);
+  same("only admissions inside the current roles container's window count",
+    audit(restartedKeeper, [
+      restartedBroker[0], { ...auditBroker[1], at: auditFrom + 7500 },
+    ], ready, [currentAdmission, admitted({}, auditFrom + 8000)], started),
+    accepted);
   same("a verification for another worker enrollment",
     audit(auditKeeper, [auditBroker[0], { ...auditBroker[1], enrollment: "old" }]), wrongVerification);
   same("a verification after admission cannot certify it",
     audit(auditKeeper, [auditBroker[0], { ...auditBroker[1], at: auditFrom + 5000 }]), wrongVerification);
+  same("a current admission still requires a matching broker row",
+    audit(auditKeeper, [auditBroker[0]]), wrongVerification);
   same("a single keeper renewal is insufficient", audit(auditKeeper.slice(0, 2), auditBroker),
     "UNKNOWN the keeper did not show two increasing renewals of its current enrollment");
   same("a repeated keeper lease is insufficient", audit([...auditKeeper.slice(0, 2), auditKeeper[1]], auditBroker),
@@ -3292,7 +3322,8 @@ async function selfTest() {
     wrongVerification);
   same("a verification for another keeper enrollment", audit(auditKeeper, [{ ...auditBroker[0], enrollment: "other" }, auditBroker[1]]),
     "UNKNOWN the broker did not verify the current keeper enrollment of this harness pod");
-  same("both current enrollments after two renewals", audit(auditKeeper, auditBroker), accepted);
+  same("a broker verification before registration can match the exact post-commit admission",
+    audit(auditKeeper, auditBroker), accepted);
   const textAdmission = [
     new Date(auditFrom + 4000).toISOString(),
     ...Object.entries(admissionFields).map(([name, value]) => `${name}=${JSON.stringify(value)}`),
