@@ -225,6 +225,7 @@ func (walk *ownerlessWalk) refuseEach(t *testing.T, private bool) {
 		session  bool
 	}
 	testserver.AwaitBackgroundWrites(t, tour.Served)
+	testserver.AwaitRelayAndOutboxIdle(t, tour.Database)
 	before := apitest.DatabaseFingerprint(t, tour.Database)
 	var keys []string
 	inactiveOn := map[string]bool{}
@@ -322,6 +323,7 @@ func (walk *ownerlessWalk) refuseEach(t *testing.T, private bool) {
 		visits.Add(step.route)
 	}
 	testserver.AwaitBackgroundWrites(t, tour.Served)
+	testserver.AwaitRelayAndOutboxIdle(t, tour.Database)
 	after := apitest.DatabaseFingerprint(t, tour.Database)
 	for _, table := range slices.Sorted(maps.Keys(after)) {
 		if table != "dpop_proofs" && table != "agent_tokens" && table != "session_owners" && before[table] != after[table] {
