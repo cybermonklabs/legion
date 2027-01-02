@@ -1322,6 +1322,44 @@ test("a person who scrolls back to the end of the conversation loses New reply, 
   }
 });
 
+test("a person who scrolls back to the end after the view changed size while they read higher up loses New reply too", async () => {
+  const shell = openShell();
+  const resizes = holdResizes();
+  const shape: Resizable = { above: 800, high: 600, reach: 2000, wide: 400 };
+  const restore = resizableView(shape);
+  const scrollTo = async (view: HTMLElement, top: number) => {
+    view.scrollTop = top;
+    await act(async () => {
+      view.dispatchEvent(new Event("scroll"));
+    });
+  };
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await followUp(shell, "which waits longest");
+    const view = within(panel()).getByTestId("plan-run");
+    await scrollTo(view, 200);
+    await act(async () => {
+      resizes.grow();
+    });
+    expect(screen.getByRole("button", { name: "New reply" })).toBeTruthy();
+    // The window widens, or the box grows with the person's words: the view changes size.
+    shape.wide = 700;
+    shape.high = 900;
+    shape.reach = 1700;
+    await act(async () => {
+      resizes.grow();
+    });
+    expect(screen.getByRole("button", { name: "New reply" })).toBeTruthy();
+    await scrollTo(view, 1700);
+    expect(screen.queryByRole("button", { name: "New reply" })).toBeNull();
+  } finally {
+    restore();
+    resizes.restore();
+    shell.restore();
+  }
+});
+
 test("New reply over a waiting plan stands above the plan's foot, so it covers none of its words", async () => {
   const shell = openShell();
   const resizes = holdResizes();
