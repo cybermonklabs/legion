@@ -5,11 +5,13 @@ LARGE = ["TestALargeDocumentsSmallEditsCostLittle"]
 
 go_test(
     name = "foldedwords_test",
-    size = "small",
-    timeout = "short",
     srcs = [
         "fold_hooks_test.go",
         "fold_test.go",
+        "tester_large_test.go",
+        "tester_pages_test.go",
+        "tester_random_test.go",
+        "tester_text_test.go",
     ],
     args = [
         "-test.skip",
@@ -18,6 +20,7 @@ go_test(
     data = [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
+    deadline = 1700,
     services = ["postgres_dispatch"],  # keep
     shards = 1,  # keep
     shared_inner = True,  # keep
@@ -31,6 +34,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
         "@org_golang_x_sync//errgroup",
     ],
 )
