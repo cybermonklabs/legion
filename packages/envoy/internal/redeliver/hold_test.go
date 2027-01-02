@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -167,6 +168,79 @@ func TestAStrikeThatCannotLandWithinItsBoundIsGivenUp(t *testing.T) {
 	}
 	if logged := h.logs.count("webhook redelivery rate limit not recorded; the next sweep may ask GitHub before it passes"); logged != 1 {
 		t.Fatalf("the given-up strike was logged %d times, want once:\n%s", logged, h.logs.String())
+	}
+}
+
+// fb15 item 4: a refusal whose strike cannot land in the bucket and whose forward Dispatch refuses
+// is kept only in the sweep's memory, in no bucket a Dispatch process watches and no database row,
+// so Dispatch's App calls do not hold for it. The running loop forwards it again every two seconds
+// until Dispatch acknowledges it (Sweeper.Run), where the next pass, an interval later, was the
+// first to forward it again. Here the bucket stalls every write of the hold past the strike's
+// bound, Dispatch's hold service refuses the first forward and takes later ones, and the loop's
+// interval is an hour. Once the loop waits for its next pass, two seconds on its clock must bring
+// GitHub's ten-minute limit to Dispatch within 5 s, with no second listing. Fails with the control
+// that drops the retry (controls/fb15/fb15-7-no-forward-retry.patch), under which no forward
+// comes before the next pass.
+func TestTheLoopForwardsAnAppLimitItCouldNeitherStoreNorForwardWithinSeconds(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.fail("guid-unstored-limit", http.StatusServiceUnavailable, time.Minute)
+	h.webhook.Limit(http.MethodGet, http.StatusTooManyRequests, http.Header{"Retry-After": {"600"}})
+	watch := &stalledWatchWrites{KeyValue: h.state.WatchHandle(), key: "hold", stall: 4 * time.Second}
+	stalled := bus.NewKeyValue(h.state.Legacy(), watch, h.state.Streams())
+	s := h.sweeper()
+	s.Open = func(context.Context) (bus.KeyValue, error) { return stalled, nil }
+	var up atomic.Bool
+	refused := make(chan struct{}, 1)
+	forwarded := make(chan bus.DispatchRedeliveryRequest, 4)
+	s.Dispatch = dispatchForRedelivery(t, func(request bus.DispatchRedeliveryRequest) (bus.DispatchRedeliveryAnswer, error) {
+		if request.Operation != bus.RedeliveryHold {
+			return bus.DispatchRedeliveryAnswer{}, nil
+		}
+		if !up.Load() {
+			select {
+			case refused <- struct{}{}:
+			default:
+			}
+			return bus.DispatchRedeliveryAnswer{}, errors.New("Dispatch's hold service is down")
+		}
+		forwarded <- request
+		return bus.DispatchRedeliveryAnswer{}, nil
+	})
+	start := h.clock.Now()
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		s.Run(ctx, time.Hour)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-stopped
+	})
+	select {
+	case <-refused:
+	case <-time.After(30 * time.Second):
+		t.Fatal("UNKNOWN: the loop's first pass sent Dispatch no forward within 30 s")
+	}
+	up.Store(true)
+	h.clock.AwaitArmedWhere(t, "the loop to wait for its next pass", func(armed []time.Time) bool {
+		return slices.ContainsFunc(armed, func(at time.Time) bool { return at.Sub(start) > time.Minute })
+	})
+	if entry, err := h.state.Get("hold"); !errors.Is(err, nats.ErrKeyNotFound) {
+		t.Fatalf("UNKNOWN: the bucket holds %v (%v) though every write of the hold stalls past the strike's bound", entry, err)
+	}
+	h.clock.Advance(2 * time.Second)
+	select {
+	case request := <-forwarded:
+		if request.Primary || !request.Until.Equal(start.Add(10*time.Minute)) {
+			t.Errorf("the loop forwarded %+v, want GitHub's ten-minute secondary limit", request)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("two seconds into the loop's wait, Dispatch got no forward of the limit the pass could neither store nor forward within 5 s; the next pass is an hour away")
+	}
+	if listings := h.webhook.Listings(); listings != 1 {
+		t.Errorf("the loop sent %d listings, want the one GitHub limited", listings)
 	}
 }
 
