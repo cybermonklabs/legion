@@ -89,7 +89,8 @@ judge() {
 open_sleep() {
   jq -e --argjson now "$1" '[.[] | select(.kind == "result").id] as $ended
     | [.[] | select(.kind == "call" and (.id | IN($ended[]) | not) and ($now - .at | . >= 5 and . <= 40)
-        and ((.text | fromjson? // {}) | .command? // "" | tostring | test("^\\s*sleep 100\\s*(#\\s*[0-9]+\\s*)?$")))]
+        and ((.text | fromjson? // {}) | (.command? // "" | tostring | test("^\\s*sleep 100\\s*(#\\s*[0-9]+\\s*)?$"))
+          or (.input? // "" | tostring | test("\\bsleep 100\\b"))))]
     | last | .id // empty'
 }
 
@@ -204,6 +205,8 @@ self_test() {
   done
   found=$(open_sleep 300 <<<'[{"at":290,"id":"b","kind":"call","text":"{\"command\":\"sleep 100\"}"}]') || found=''
   [ "$found" = '"b"' ] || { printf 'FAIL self-test open_sleep without a number: got "%s"\n' "$found" >&2; faults=1; }
+  found=$(open_sleep 300 <<<'[{"at":290,"id":"b","kind":"call","text":"{\"input\":\"await tools.exec_command({\\n  cmd: `sleep 100 # 1`})\"}"},{"at":291,"id":"c","kind":"call","text":"{\"input\":\"await tools.exec_command({cmd: `sleep 1000`})\"}"}]') || found=''
+  [ "$found" = '"b"' ] || { printf 'FAIL self-test open_sleep in a script of Codex: got "%s"\n' "$found" >&2; faults=1; }
   rm -rf "$work"
   [ "$faults" = 0 ] || return 1
   echo "ok self-test"
@@ -331,7 +334,10 @@ if [ "$case" = after-last-request ]; then
 fi
 
 at_work
-within 900 "the implementer runs a long command" sleeping || unknown "the implementer runs no command of 100 seconds"
+within 900 "the implementer runs a long command" sleeping || {
+  look || true
+  unknown "the implementer runs no command of 100 seconds"
+}
 moment sleep "$(<"$dir/sleep.json")"
 
 case $case in
