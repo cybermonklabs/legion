@@ -209,7 +209,11 @@ func TestASourceIsFilledWhereOnlyTheFirstRunOfAConnectionOutlastsItsLimit(t *tes
 		t.Run(source.name, func(t *testing.T) {
 			t.Parallel()
 			database := openOldSources(t)
-			slowFirstRun(t, database, source.table, "true")
+			if source.table == "agent_sessions" {
+				slowFirstRunWithTrigger(t, database, `create trigger zz_slow_first_run after insert or update on agent_sessions for each row execute function slow_first_run()`)
+			} else {
+				slowFirstRun(t, database, source.table, "true")
+			}
 			got, _, err := fillSourcesThroughPauses(t, database, oldSource(source.table, source.id))
 			if err != nil || got[0].Unfilled {
 				t.Fatalf("the source is %+v, %v; want its keys from a later try on the same connection", got, err)

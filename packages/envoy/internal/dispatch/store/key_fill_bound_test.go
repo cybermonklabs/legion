@@ -310,6 +310,11 @@ const slowFirstRunLock = 99410
 
 func slowFirstRun(t *testing.T, database *Store, table, when string) {
 	t.Helper()
+	slowFirstRunWithTrigger(t, database, fmt.Sprintf(`create trigger slow_first_run before insert or update on %s for each row when (%s) execute function slow_first_run()`, table, when))
+}
+
+func slowFirstRunWithTrigger(t *testing.T, database *Store, trigger string) {
+	t.Helper()
 	changeRow(t, database, fmt.Sprintf(`create sequence slow_first_runs;
 		create function slow_first_run() returns trigger language plpgsql as $$
 		begin
@@ -319,8 +324,7 @@ func slowFirstRun(t *testing.T, database *Store, table, when string) {
 			end if;
 			return new;
 		end $$;
-		create trigger slow_first_run before insert or update on %[3]s for each row when (%[4]s) execute function slow_first_run()`,
-		slowFirstRunLock, keyFillDeadlockTimeout(t, database).Seconds()*3/5, table, when))
+		%[3]s`, slowFirstRunLock, keyFillDeadlockTimeout(t, database).Seconds()*3/5, trigger))
 	database.Pool.pool.Reset()
 }
 
