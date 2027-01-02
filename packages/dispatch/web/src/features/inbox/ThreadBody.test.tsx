@@ -547,7 +547,7 @@ test("an Agent reply box keeps its words and the focus when the list that @ asks
   const listAgents = api.listAgents as Mock<typeof api.listAgents>;
   listAgents.mockReturnValue(list.promise);
   spy("listUsers", []);
-  spy("listAgentMessages", [
+  conversations([
     { message: message("message-1", "Have a look"), replies: [] } satisfies MessageRead,
   ]);
   const user = userEvent.setup();
@@ -588,7 +588,7 @@ test.each([
     const listAgents = api.listAgents as Mock<typeof api.listAgents>;
     listAgents.mockReturnValue(list.promise);
     spy("listUsers", []);
-    spy("listAgentMessages", [
+    conversations([
       { message: message("message-1", "Have a look"), replies: [] } satisfies MessageRead,
     ]);
     const user = userEvent.setup();
@@ -2874,25 +2874,22 @@ const REPLY_BOXES: readonly [
     },
   ],
   [
-    "a message thread",
+    "a comment thread that a message began",
     "this thread",
     "Reply",
     () => {
-      const onIssue = { issue_key: "CORE-1", target: null };
       spy("getIssue", { closed_at: null });
-      const read = spyOn(api, "getMessage").mockResolvedValue({
-        message: message("message-1", "Have a look at the build", onIssue),
-        replies: [],
-      });
-      restores.push(read);
-      spy(
-        "createMessage",
-        message("own-reply", "Raise it to five.", { ...onIssue, in_reply_to: "message-1" })
+      const read = serveCommentThread([
+        movedMessage(
+          message("message-1", "Have a look at the build", { issue_key: "CORE-1", target: null })
+        ),
+      ]);
+      answerIssueComments().mockResolvedValue(
+        comment("own-reply", "Raise it to five.", { reply_to: "message-1" })
       );
       renderCard(
         commentRow({
-          kind: "message",
-          ref: "/issues/CORE-1?message=message-1",
+          ref: "/issues/CORE-1?comment=message-1",
           thread_id: "message-1",
           unread: false,
           unread_count: 0,
@@ -2932,13 +2929,13 @@ const REPLY_BOXES: readonly [
     "Comment",
     () => {
       listed([session]);
-      const read = spyOn(api, "listAgentMessages").mockResolvedValue([
-        { message: message("message-1", "Have a look at the build"), replies: [] },
+      const read = spyOn(api, "listAgentComments").mockResolvedValue([
+        agentCommentRow({ message: message("message-1", "Have a look at the build"), replies: [] }),
       ]);
       restores.push(read);
       spy(
-        "createAgentMessage",
-        message("own-reply", "Raise it to five.", { in_reply_to: "message-1" })
+        "createDirectPost",
+        movedMessage(message("own-reply", "Raise it to five.", { in_reply_to: "message-1" }))
       );
       renderCard(plannerAgentRow({ unread: false, unread_count: 0, unread_reply_ids: [] }));
       return (ending: Error) => read.mockRejectedValue(ending);

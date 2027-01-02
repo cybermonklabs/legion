@@ -108,6 +108,7 @@ export interface RefreshTarget {
   readonly matchesKey?: (key: QueryKey) => boolean;
   readonly when?: RefreshCheck;
   readonly discardData?: true;
+  readonly afterGap?: true;
 }
 
 /** A test of one query's answer (`RefreshTarget.when`): its data, the query, and the client the
@@ -142,9 +143,16 @@ interface SchedulerState {
   readonly timers: Map<string, number>;
   readonly deferred: Map<string, DeferredCheck>;
   readonly owners: Map<string, Set<() => void>>;
+  readonly gaps: Map<string, GapReads>;
+  readonly gapAnswers: Map<string, number>;
   inboxTimer: number | undefined;
   unhold: (() => void) | undefined;
   claiming: boolean;
+}
+
+interface GapReads {
+  readonly before: Promise<unknown> | undefined;
+  readonly out: Promise<unknown> | undefined;
 }
 
 const schedulers = new WeakMap<QueryClient, SchedulerState>();
@@ -175,6 +183,8 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
     asked: new Map(),
     claiming: false,
     deferred: new Map(),
+    gapAnswers: new Map(),
+    gaps: new Map(),
     inboxTimer: undefined,
     named: new Set(),
     owed: new Map(),
@@ -221,6 +231,8 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
       state.settled.delete(hash);
       forgive(state, hash);
       state.deferred.delete(hash);
+      state.gaps.delete(hash);
+      state.gapAnswers.delete(hash);
       return;
     }
     if (change.type !== "updated") {
@@ -246,6 +258,7 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
       state.settled.set(hash, Date.now());
     }
     if (action.type === "error") {
+      if (isReadRefusal(action.error)) noteGapAnswer(state, query);
       if (query.queryKey[0] === "handoffs" && isReadRefusal(action.error)) {
         for (const handoff of otherReadsOf(cache, query)) {
           owe(state, handoff, Date.now());
@@ -277,6 +290,7 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
       }
     }
     if (action.type === "success" && action.manual !== true) {
+      noteGapAnswer(state, query);
       const check = state.deferred.get(hash);
       if (check !== undefined) {
         state.deferred.delete(hash);
@@ -363,6 +377,35 @@ export function ownQuery(
       }
     },
   };
+}
+
+function noteGap(state: SchedulerState, query: Query): void {
+  const hash = query.queryHash;
+  const out = query.state.fetchStatus === "idle" ? undefined : query.promise;
+  const standing = state.gaps.get(hash);
+  state.gaps.set(hash, { before: standing === undefined ? out : standing.before, out });
+}
+
+function readsEnded({
+  dataUpdateCount,
+  errorUpdateCount,
+}: Pick<Query["state"], "dataUpdateCount" | "errorUpdateCount">): number {
+  return dataUpdateCount + errorUpdateCount;
+}
+
+function noteGapAnswer(state: SchedulerState, query: Query): void {
+  const hash = query.queryHash;
+  const gap = state.gaps.get(hash);
+  if (gap === undefined || query.state.fetchMeta?.fetchMore !== undefined) return;
+  const { promise } = query;
+  if (promise !== gap.before) state.gapAnswers.set(hash, readsEnded(query.state));
+  if (promise !== gap.out) state.gaps.delete(hash);
+}
+
+export function answerAfterGap(queryClient: QueryClient, queryKey: QueryKey): number | undefined {
+  const answer = schedulers.get(queryClient)?.gapAnswers.get(hashKey(queryKey));
+  const read = queryClient.getQueryState(queryKey);
+  return read !== undefined && answer === readsEnded(read) ? answer : undefined;
 }
 
 /** Marks a query stale and, while something renders it or a fetch of it is out, records that it
@@ -673,7 +716,8 @@ export function forgetUndrawnReads(
 function queriesReached(
   queryClient: QueryClient,
   targets: readonly RefreshTarget[] | undefined,
-  discard: Set<Query>
+  discard: Set<Query>,
+  gap: Set<Query>
 ): Map<Query, true | RefreshCheck[]> {
   const cache = queryClient.getQueryCache();
   // One entry per query, however many targets reach it: `true` when one reaches it whatever its
@@ -705,6 +749,7 @@ function queriesReached(
           continue;
         }
         if (target.discardData === true) discard.add(query);
+        if (target.afterGap === true) gap.add(query);
         if (current === true) {
           continue;
         }
@@ -723,9 +768,10 @@ export function refreshQueries(
   const state = schedulerFor(queryClient);
   const requestedAt = Date.now();
   const discard = new Set<Query>();
+  const gap = new Set<Query>();
   const judged = (from: readonly RefreshTarget[] | undefined, byEvent: boolean): Query[] => {
     const due: Query[] = [];
-    for (const [query, condition] of queriesReached(queryClient, from, discard)) {
+    for (const [query, condition] of queriesReached(queryClient, from, discard, gap)) {
       if (isLiveQuery(query)) {
         continue;
       }
@@ -770,6 +816,7 @@ export function refreshQueries(
     forgetRead(state, query);
   }
   for (const query of accepted) {
+    if (gap.has(query)) noteGap(state, query);
     owe(state, query, discard.has(query) ? dropped : requestedAt);
     drive(state, queryClient, query.queryHash);
     for (const listener of [...(state.owners.get(query.queryHash) ?? [])]) {

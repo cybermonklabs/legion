@@ -556,9 +556,10 @@ export function IssuesTable({
   // React bubbles a column filter's portalled list's events to it too.
   const sectionRef = useRef<HTMLElement>(null);
   const noticesRef = useRef<HTMLDivElement>(null);
-  const handFocusOn = useHandOn<HTMLElement>((left) =>
-    left.isConnected || !focusLost() ? undefined : stopUnlessPressed(left, sectionRef.current)
-  );
+  const stopAfter = (left: HTMLElement) =>
+    left.isConnected || !focusLost() ? undefined : stopUnlessPressed(left, sectionRef.current);
+  const handFocusOn = useHandOn<HTMLElement>(stopAfter);
+  const handRowsFocusOn = useHandOn<HTMLElement>((left) => (failed ? undefined : stopAfter(left)));
   const refreshLine = useCallback(
     (line: HTMLDivElement | null) =>
       line === null
@@ -857,7 +858,7 @@ export function IssuesTable({
       ) : null}
       {loaded ? (
         <AllInContext.Provider value={issues.allIn}>
-          <FocusBeforeRemoval onRemoval={handFocusOn} />
+          <FocusBeforeRemoval onRemoval={handRowsFocusOn} />
           <OpenedLabelsContext.Provider value={openedLabels}>
             <PlanFactsContext.Provider value={planFacts.facts}>
               <DataTable

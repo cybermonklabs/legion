@@ -48,9 +48,15 @@ import { blockedByControlName } from "./details-names";
 import { IssueOutlinePage } from "./IssueOutlinePage";
 import { MarginSlotProvider, useMarginDrawerState } from "./margin-slot";
 import { TWO_THREADS } from "./outline-fixtures";
-import { ANSWER_LINES, DASHBOARD_WORDS, NODE_STATE_WORDS, STATE_LINES } from "./page-words";
+import {
+  ANSWER_LINES,
+  DASHBOARD_WORDS,
+  NODE_STATE_WORDS,
+  PLAN_WORDS,
+  STATE_LINES,
+} from "./page-words";
 import { AppProviders, stubReads, stubViewRowReads } from "./slots/stage-fixtures";
-import { askThreadsQuery, commentThreadsQuery, messageThreadsQuery } from "./threads/thread-reads";
+import { askThreadsQuery, commentThreadsQuery } from "./threads/thread-reads";
 import { stubWindow } from "./threads/threads-view-fixture";
 import {
   ASKS_APPROVAL,
@@ -145,6 +151,12 @@ function openOutlinePage({
   };
 }
 
+function besideAlert(line: HTMLElement): HTMLElement {
+  const alert = line.closest<HTMLElement>('[role="alert"]');
+  if (alert?.parentElement == null) throw new Error("the line stands in no alert");
+  return alert.parentElement;
+}
+
 async function fillAnswer(card: HTMLElement, user: UserEvent, words: string): Promise<void> {
   await user.click(within(card).getByRole("textbox"));
   await user.paste(words);
@@ -188,9 +200,7 @@ test.each(["Retry", "a live event of the issue"])(
       asks = async () => [];
       page.getIssue.mockResolvedValue(issue);
       if (by === "Retry") {
-        const alert = line.closest<HTMLElement>('[role="alert"]');
-        if (alert === null) throw new Error("the line stands in no alert");
-        await user.click(within(alert).getByRole("button", { name: "Retry" }));
+        await user.click(within(besideAlert(line)).getByRole("button", { name: "Retry" }));
       } else await act(() => page.queryClient.invalidateQueries({ queryKey: ["issue"] }));
       await waitFor(() => expect(screen.queryByTestId(item)).toBeNull());
       expect(line).not.toBeInTheDocument();
@@ -242,12 +252,10 @@ test.each([
       } else expect(screen.queryByTestId(item)).toBeNull();
 
       page.getIssue.mockResolvedValue(of);
-      const alert = line.closest<HTMLElement>('[role="alert"]');
-      if (alert === null) throw new Error("the line stands in no alert");
       if (failure === noAnswer) {
-        await user.click(within(alert).getByRole("button", { name: "Retry" }));
+        await user.click(within(besideAlert(line)).getByRole("button", { name: "Retry" }));
       } else {
-        expect(within(alert).queryByRole("button", { name: "Retry" })).toBeNull();
+        expect(within(besideAlert(line)).queryByRole("button", { name: "Retry" })).toBeNull();
         await act(() => page.queryClient.invalidateQueries({ queryKey: ["issue"] }));
       }
       await waitFor(() => expect(line).not.toBeInTheDocument());
@@ -945,13 +953,6 @@ const ROWS: RowRead[] = [
   },
   {
     at: "conversation",
-    method: "listIssueMessages",
-    queryKey: ["issue-messages", "CORE-1"],
-    unread: STATE_LINES.messages_unreadable,
-    words: "The words of message-a.",
-  },
-  {
-    at: "conversation",
     method: "listIssueAsks",
     queryKey: ["asks", "CORE-1"],
     unread: STATE_LINES.asks_unreadable,
@@ -969,14 +970,14 @@ const ROWS: RowRead[] = [
     method: "getArtifactBlocks",
     queryKey: ["artifact", PLAN.id, "blocks"],
     unread: STATE_LINES.plan_unreadable,
-    words: "No estimate",
+    words: "No reason given",
   },
   {
     at: "plan",
     method: "listSteps",
     queryKey: ["issue", "CORE-1", "steps"],
     unread: STATE_LINES.steps_unreadable,
-    words: "Started Nov 16",
+    words: "Other task runs",
   },
   {
     at: "verification",
@@ -1072,6 +1073,11 @@ function openWithRows(view: string, details = false, of = WITH_DOCUMENTS) {
   };
 }
 
+async function showTasks(view: string): Promise<void> {
+  if (view === "plan")
+    await userEvent.click(await screen.findByRole("button", { name: PLAN_WORDS.tasks }));
+}
+
 const shown = () => screen.getByRole("main").textContent ?? "";
 const said = () => screen.queryAllByRole("alert").map((alert) => alert.textContent);
 
@@ -1081,12 +1087,13 @@ test.each(ROWS)(
     const user = userEvent.setup();
     const page = openWithRows(at);
     try {
+      await showTasks(at);
       await waitFor(() => expect(shown()).toContain(words));
       expect(said()).toEqual([]);
 
       readOf(method).mockRejectedValue(noAnswer());
       await page.readAgain(queryKey);
-      expect(said()).toEqual([`${line}Retry`]);
+      expect(said()).toEqual([line]);
       expect(shown()).toContain(words);
 
       answerAgain(method);
@@ -1097,7 +1104,7 @@ test.each(ROWS)(
       for (const ending of [refusal(), noAnswer()]) {
         readOf(method).mockRejectedValue(ending);
         await page.readAgain(queryKey);
-        expect(said().map((words) => words?.replace(/Retry$/, ""))).toEqual([unread]);
+        expect(said()).toEqual([unread]);
         expect(shown()).not.toContain(words);
       }
 
@@ -1130,18 +1137,10 @@ type OwnView =
   | "verification";
 
 const ROWS_OF: Record<"activity" | OwnView, readonly (readonly unknown[])[]> = {
-  activity: [
-    COMMENTS,
-    QUESTIONS,
-    ["events", "CORE-1", "history"],
-    ["handoffs", "CORE-1"],
-    ["issue-messages", "CORE-1"],
-    STEPS,
-  ],
+  activity: [COMMENTS, QUESTIONS, ["events", "CORE-1", "history"], ["handoffs", "CORE-1"], STEPS],
   conversation: [
     COMMENTS,
     QUESTIONS,
-    ["issue-messages", "CORE-1"],
     DECISIONS,
     COVERAGE,
     RESULTS,
@@ -1161,11 +1160,7 @@ const ROWS_OF: Record<"activity" | OwnView, readonly (readonly unknown[])[]> = {
   decisions: [QUESTIONS, DECISIONS],
   plan: [blocksOf(SPEC_DOCUMENT), blocksOf(PLAN), STEPS],
   spec: [QUESTIONS, DECISIONS, COVERAGE, RESULTS, blocksOf(SPEC_DOCUMENT), blocksOf(VERIFICATION)],
-  threads: [
-    commentThreadsQuery("CORE-1").queryKey,
-    messageThreadsQuery("CORE-1", "in").queryKey,
-    askThreadsQuery("CORE-1").queryKey,
-  ],
+  threads: [commentThreadsQuery("CORE-1", "in").queryKey, askThreadsQuery("CORE-1").queryKey],
   verification: [COVERAGE, RESULTS, blocksOf(VERIFICATION)],
 };
 
@@ -1183,6 +1178,7 @@ test.each(OWN_VIEWS)(
   async (at) => {
     const page = openWithRows(at, true, ASKS_APPROVAL);
     try {
+      await showTasks(at);
       const view = () => screen.getByTestId("issue-column").firstElementChild;
       const history = () => screen.getByTestId("issue-history");
       const parts = {
@@ -1291,10 +1287,11 @@ const errorOf = ({ part, unread }: RowRead) => part ?? `Retry of ${unread}`;
 test.each(ROWS)(
   "$at hands the focus of a row to the error that takes its place when its $method is refused after a save, and moves no focus with none",
   async (row) => {
-    const { at, method, part, queryKey, words } = row;
+    const { at, method, queryKey, words } = row;
     const page = openWithRows(at);
     const stopFocusFixup = emulateChromiumFocusFixup();
     try {
+      await showTasks(at);
       for (const saves of [false, true]) {
         await waitFor(() => expect(shown()).toContain(words));
         act(() => screen.getByRole("main").querySelector<HTMLElement>("button")?.focus());
@@ -1306,8 +1303,7 @@ test.each(ROWS)(
         await page.readAgain(queryKey);
         await act(afterFrameAndTasks);
         expect(shown()).not.toContain(words);
-        const unsaved = method === "listHandoffs" ? part : "the page body";
-        expect(landedOn()).toBe(saves ? errorOf(row) : unsaved);
+        expect(landedOn()).toBe(saves ? errorOf(row) : "the page body");
 
         answerAgain(method);
         await page.readAgain(queryKey);
@@ -1329,6 +1325,7 @@ test.each(VIEWS_OF_TWO_READS)(
     const page = openWithRows(at);
     const stopFocusFixup = emulateChromiumFocusFixup();
     try {
+      await showTasks(at);
       for (const { words } of reads) await waitFor(() => expect(shown()).toContain(words));
       act(aSaveLands);
       act(() => rowWith(reads[0]?.words ?? "").focus());
@@ -1345,9 +1342,7 @@ test.each(VIEWS_OF_TWO_READS)(
   }
 );
 
-test.each(
-  ROWS.filter(({ queryKey: [list] }) => ["asks", "comments", "issue-messages"].includes(`${list}`))
-)(
+test.each(ROWS.filter(({ queryKey: [list] }) => ["asks", "comments"].includes(`${list}`)))(
   "$at gives the rows of its $method up at a refusal beside the facts of the chosen row",
   async ({ at, method, queryKey, unread, words }) => {
     const user = userEvent.setup();
@@ -1449,7 +1444,7 @@ test("two lost reads of Decisions make one line, whose Retry keeps the focus whi
       readOf(method).mockRejectedValue(noAnswer());
       await page.readAgain(queryKey);
     }
-    expect(said()).toEqual([`${DECISIONS_LINE}Retry`]);
+    expect(said()).toEqual([DECISIONS_LINE]);
     expect(row).toHaveFocus();
 
     const again = Promise.withResolvers<unknown>();

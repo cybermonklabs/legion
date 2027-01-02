@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { focusPageMain, readPageFrom, readsThePage } from "../../lib/page-main";
+import { focusPageMain, readPageFrom, readsThePage } from "./page-main";
 import { watchFocusLeaving } from "./roving";
 
 function page(): {

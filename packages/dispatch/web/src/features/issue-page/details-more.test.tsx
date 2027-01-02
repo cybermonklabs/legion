@@ -65,12 +65,7 @@ import { dialogOpen } from "../../hooks/useDialog";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { focusPageMain } from "../../lib/page-main";
 import { momentOnPage } from "../agents/delivery-fixture";
-import {
-  answeredWithErrorGuidance,
-  keptForRoleWait,
-  queuedWait,
-  retryGuidance,
-} from "../conversation/delivery";
+import { keptForRoleWait, queuedWait, retryGuidance } from "../conversation/delivery";
 import { runningAgent } from "../credentials/agent-fixture";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import { UNSUBSCRIBE_SENDING } from "../issue/unsubscribe-words";

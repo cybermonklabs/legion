@@ -59,7 +59,11 @@ import { installResizeObserver } from "../../__tests__/scroll-box";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { type EventPages, useEventFeed } from "../../api/event-feed";
-import { eventRefreshTargets, lostConnectionReads } from "../../api/event-refresh";
+import {
+  accessChangeReads,
+  eventRefreshTargets,
+  lostConnectionReads,
+} from "../../api/event-refresh";
 import { liveSocketFor } from "../../api/live-socket";
 import { oneTaskNotifications } from "../../api/notify-scheduler";
 import { handoffsQuery, issueQuery, issueStepsQuery } from "../../api/queries";
@@ -69,6 +73,7 @@ import {
   refreshQueries,
   trackQueryFetches,
 } from "../../api/query-refresh";
+import { pressOfSave, pressSaveStarts } from "../../components/focus-place";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import * as readersPlace from "../../lib/readers-place";
 import { ENTRY_CONTROLS } from "../../lib/roving";
@@ -4978,8 +4983,17 @@ function drawHistoryPart({ key, list, own }: HistoryPart) {
   const read = api[list] as unknown as Mock<() => Promise<unknown>>;
   let drawn: ReturnType<typeof drawHistory> | undefined;
   return {
-    draw: async ({ cached = false }: { cached?: boolean } = {}) => {
-      drawn = drawHistory(undefined, cached ? { cached: { key, rows: own() } } : {});
+    draw: async ({
+      cached = false,
+      container,
+    }: {
+      cached?: boolean;
+      container?: HTMLElement;
+    } = {}) => {
+      drawn = drawHistory(undefined, {
+        ...(cached ? { cached: { key, rows: own() } } : {}),
+        ...(container === undefined ? {} : { container }),
+      });
       const { queryClient } = drawn;
       const history = within(await screen.findByTestId("issue-history"));
       return {
@@ -5075,15 +5089,95 @@ test.each(HISTORY_PARTS)(
       read.mockRejectedValue(new ApiError(410, { error: "no" }));
       await refresh();
       await history.findByText(part.unread);
-      expect(document.activeElement).toBe(
-        control?.isConnected === true
-          ? control
-          : history.getByRole("heading", { name: CONTROL_LABELS.history })
-      );
+      expect(document.activeElement).toBe(control?.isConnected === true ? control : document.body);
       expect(history.queryByText(part.notRefreshed)).toBeNull();
       expect(drawnIds()).toEqual(["event:2", "event:1"]);
     } finally {
       end();
+    }
+  }
+);
+
+function detailsBox(): HTMLElement {
+  return document.body.appendChild(document.createElement("aside"));
+}
+
+test.each(HISTORY_PARTS.filter(({ what }) => what !== "questions"))(
+  "after a save, an entry of the $what that a refused read takes away gives the focus to the history that says so",
+  async (part) => {
+    const { draw, end, read, succeeds } = drawHistoryPart(part);
+    const details = detailsBox();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    succeeds();
+    try {
+      const { history, refresh } = await draw({ container: details });
+      await waitFor(() => expect(drawnIds()).toContain(part.entry));
+      const entry = drawnEntries().find((one) => one.dataset.historyEntry === part.entry);
+      const control = entry?.querySelector<HTMLElement>(ENTRY_CONTROLS) ?? entry;
+      act(() => pressSaveStarts(pressOfSave())(true));
+      act(() => control?.focus());
+      await afterFrameAndTasks();
+
+      read.mockRejectedValue(new ApiError(410, { error: "no" }));
+      await refresh();
+      await history.findByText(part.unread);
+      await afterFrameAndTasks();
+      expect(control).not.toBeInTheDocument();
+      expect(document.activeElement).toBe(screen.getByTestId("issue-history"));
+    } finally {
+      stopFocusFixup();
+      end();
+      details.remove();
+    }
+  }
+);
+
+test.each([
+  ["an ordinary read", "nowhere", false, [{ queryKey: historyLogKey(KEY) }]],
+  [
+    "an ordinary read after a save",
+    "on the history that says so",
+    true,
+    [{ queryKey: historyLogKey(KEY) }],
+  ],
+  ["the read after a lost connection", "on the heading", false, lostConnectionReads],
+] as const)(
+  "the log that Dispatch refuses at %s leaves the focus of its entry %s",
+  async (_read, where, saves, targets) => {
+    let refuses = false;
+    const { restore } = stubHistoryReads(async () => {
+      if (refuses) throw new ApiError(403, { code: "FORBIDDEN", error: "forbidden" });
+      return [claim(2), claim(1)];
+    });
+    const details = detailsBox();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const drawn = drawHistory(undefined, { container: details });
+    try {
+      await waitFor(() => expect(drawnIds()).toContain("event:2"));
+      const pin = drawnEntries()[0]?.querySelector<HTMLElement>(ENTRY_CONTROLS);
+      if (pin == null) throw new Error("the entry draws no control");
+      if (saves) act(() => pressSaveStarts(pressOfSave())(true));
+      act(() => pin.focus());
+      await afterFrameAndTasks();
+
+      refuses = true;
+      pastTheRefetchInterval();
+      act(() => refreshQueries(drawn.queryClient, targets));
+      await screen.findByText(ANSWER_LINES.history_unreadable);
+      await afterFrameAndTasks();
+      expect(pin).not.toBeInTheDocument();
+      const history = screen.getByTestId("issue-history");
+      const at = {
+        nowhere: document.body,
+        "on the heading": within(history).getByRole("heading", { name: CONTROL_LABELS.history }),
+        "on the history that says so": history,
+      };
+      expect(document.activeElement).toBe(at[where]);
+    } finally {
+      stopFocusFixup();
+      drawn.unmount();
+      details.remove();
+      restore();
     }
   }
 );
@@ -5324,6 +5418,27 @@ test("after the connection is lost, an entry that the read again does not bring 
         name: CONTROL_LABELS.history,
       })
     );
+  } finally {
+    drawn.unmount();
+    restore();
+  }
+});
+
+test.each([
+  ["an ordinary read", [{ queryKey: historyLogKey(KEY) }]],
+  ["a change of access", accessChangeReads],
+])("an entry that %s takes away leaves the focus alone", async (_what, targets) => {
+  const { answer, drawn, gap, restore } = await drawnPastFirstPage();
+  try {
+    const focusedEntry = entryOf(document.activeElement);
+    expect(focusedEntry, "Show more handed the focus to no entry").not.toBeNull();
+    gap.first = pageOf(PAGE_SIZE, 600);
+    answer();
+    pastTheRefetchInterval();
+    act(() => refreshQueries(drawn.queryClient, targets));
+    await waitFor(() => expect(drawnEntryIds()).not.toContain(focusedEntry));
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(document.body);
   } finally {
     drawn.unmount();
     restore();

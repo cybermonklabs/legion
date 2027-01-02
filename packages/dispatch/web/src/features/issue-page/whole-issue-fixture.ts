@@ -1,4 +1,3 @@
-import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { prioritiesAnswer } from "../../__tests__/priorities-answer";
 import type { api } from "../../api/client";
 import type {
@@ -7,7 +6,6 @@ import type {
   DispatchEvent,
   HandoffSummary,
   IssueDetails,
-  MessageRead,
   PriorityRow,
   UserState,
 } from "../../api/types";
@@ -70,6 +68,12 @@ const planTask: ArtifactBlock = {
 
 const noThreads = { before: null, remaining: 0, threads: [] };
 
+const FROM_A_MESSAGE: Comment = {
+  ...(TWO_THREADS[0] as Comment),
+  body: "The words of message-a.",
+  id: "message-a",
+};
+
 export const REQUESTED_CHANGE: Comment = {
   ...(TWO_THREADS[0] as Comment),
   anchor: {
@@ -118,7 +122,7 @@ export const ROW_ANSWERS: Partial<Record<keyof typeof api, (id: string) => unkno
       replies: [],
     })),
   }),
-  listComments: () => ofIssue([...TWO_THREADS, REQUESTED_CHANGE]),
+  listComments: () => ofIssue([...TWO_THREADS, REQUESTED_CHANGE, FROM_A_MESSAGE]),
   listHandoffs: () => [
     {
       author: { id: "planner", kind: "session" },
@@ -130,25 +134,6 @@ export const ROW_ANSWERS: Partial<Record<keyof typeof api, (id: string) => unkno
     } satisfies HandoffSummary,
   ],
   listIssueAsks: () => ofIssue(asksOpenBody),
-  listIssueMessages: () => [
-    {
-      message: {
-        author: { id: "alice", kind: "user" },
-        body: "The words of message-a.",
-        broadcast_id: null,
-        created_at: "2026-11-25T10:00:00Z",
-        deliveries: [],
-        ...messageCorrectionFields(),
-        id: "message-a",
-        in_reply_to: null,
-        issue_key: "CORE-1",
-        reply_block: null,
-        target: null,
-      },
-      replies: [],
-    } satisfies MessageRead,
-  ],
-  listMessageThreads: () => noThreads,
   listPriorities: () => prioritiesAnswer([EVALS]),
   listSteps: () => ({
     issue: "CORE-1",
@@ -167,7 +152,7 @@ export const PINNED: UserState = {
   "CORE-1": {
     dismissed: [
       conversationItemId("comment", "head-a"),
-      conversationItemId("message", "message-a"),
+      conversationItemId("comment", "message-a"),
       conversationItemId("ask", asksOpenBody[1]?.id ?? ""),
       eventItemId(RENAMED),
     ].map(pinnedItemMarker),

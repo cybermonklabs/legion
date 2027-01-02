@@ -11,7 +11,6 @@ import type {
   IssueCheckResults,
   IssueCoverage,
   IssueDetails,
-  MessageRead,
   RequirementCoverage,
   Subscriber,
   UserIssueState,
@@ -55,7 +54,6 @@ import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/k
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { lateEndings } from "../../__tests__/late-endings";
 import { listOf, panelOf, pickNamed, rows, textBoxes } from "../../__tests__/list-picks";
-import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRequests } from "../../__tests__/network";
 import { createQueryClient } from "../../__tests__/proof-document";
 import { statesOf } from "../../__tests__/registry-states";
@@ -6019,23 +6017,6 @@ const readAsk: AskRead = {
   route_status_reason: null,
 };
 
-const readMessage: MessageRead = {
-  message: {
-    ...messageCorrectionFields(),
-    author: { id: "alice", kind: "user" },
-    body: "Which day?",
-    broadcast_id: null,
-    created_at: "2026-09-10T00:00:00Z",
-    deliveries: [],
-    id: "message-1",
-    in_reply_to: null,
-    issue_key: "CORE-1",
-    reply_block: null,
-    target: null,
-  },
-  replies: [],
-};
-
 const ITEM_ADDRESSES = [
   ["ask", "asks/ask-open", () => spyOn(api, "getAsk"), readAsk, "Conversation"],
   [
@@ -6045,7 +6026,13 @@ const ITEM_ADDRESSES = [
     { comment: shortIdComment, replies: [] },
     "Conversation",
   ],
-  ["message", "messages/message-1", () => spyOn(api, "getMessage"), readMessage, "Conversation"],
+  [
+    "message",
+    "messages/message-1",
+    () => spyOn(api, "getComment"),
+    { comment: { ...shortIdComment, id: "message-1" }, replies: [] },
+    "Conversation",
+  ],
   [
     "comment by a short id",
     `comments/${SHORT_ID}`,

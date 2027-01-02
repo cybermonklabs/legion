@@ -40,7 +40,6 @@ const ROWS_OF_TAB = {
   collaborators: [[...ISSUE, "collaborators"]],
   conversation: [
     ["comments", "CORE-1", "threads", { view: "conversation" }],
-    ["issue-messages", "CORE-1"],
     ["handoffs", "CORE-1"],
   ],
   decisions: [["decisions", "CORE-1"]],
@@ -80,7 +79,6 @@ function openTab(tab: string) {
         return { comment, replies: [] } as unknown as CommentRead;
       }),
       spyOn(api, "getHandoff").mockRejectedValue(refusal()),
-      spyOn(api, "getMessage").mockRejectedValue(refusal()),
       spyOn(api, "listCommentThreads").mockImplementation(async (_key, asked) =>
         asked?.artifact === undefined
           ? (ROW_ANSWERS.listCommentThreads?.("") as ReturnType<typeof commentThreadPage>)
