@@ -60,7 +60,8 @@ type scratchForms struct {
 	caller           *ciphertokentest.Caller
 }
 
-func newScratchForms(t *testing.T) scratchForms {
+// newScratchForms serves the scratch operations and their rows, and the modules of more beside the operations.
+func newScratchForms(t *testing.T, more ...apptest.Option) scratchForms {
 	t.Helper()
 	broker, caller := ciphertokentest.NewStubBroker(t), ciphertokentest.NewCaller(t)
 	live := ciphertoken.Introspection{
@@ -93,7 +94,7 @@ func newScratchForms(t *testing.T) scratchForms {
 		return apptest.New(t, append(options, apptest.WithDatabase(database), apptest.WithBrokerTokens(tokens))...).Mux
 	}
 	return scratchForms{
-		operations: serve(apptest.WithModule(scratchModule()), apptest.WithSet(scratchops.Operations)),
+		operations: serve(append(more, apptest.WithModule(scratchModule()), apptest.WithSet(scratchops.Operations))...),
 		rows:       serve(apptest.WithModule(scratchRows())),
 		caller:     caller,
 	}

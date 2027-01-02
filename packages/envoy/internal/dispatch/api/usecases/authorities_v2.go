@@ -21,6 +21,11 @@ func (s *Server) GateV2Authorities(route core.ApiRoute, handler http.HandlerFunc
 	if len(route.Authorities) == 0 && !access.AddressesSessions(route.Body) {
 		return handler
 	}
+	for _, rule := range slices.Backward(route.Authorities) {
+		if rule.Caller.Kind != routing.CallerUndeclared {
+			handler = s.gateCallerWhere(route, rule, handler)
+		}
+	}
 	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
 		decoded, _ := core.DecodedV2(r)
@@ -39,6 +44,19 @@ func (s *Server) GateV2Authorities(route core.ApiRoute, handler http.HandlerFunc
 			return
 		}
 		handler(w, requestkit.Of(s.Server).WithControllerAdmission(r, admission))
+	}
+}
+
+// gateCallerWhere holds the requests that rule is for to the late gate of the caller kind that it names.
+func (s *Server) gateCallerWhere(route core.ApiRoute, rule routing.AuthorityRule, next http.HandlerFunc) http.HandlerFunc {
+	route.Caller = rule.Caller
+	gated := s.GateCallerRuleLate(route, next)
+	return func(w http.ResponseWriter, r *http.Request) {
+		if decoded, _ := core.DecodedV2(r); requestkit.HoldsFor(rule, decoded) {
+			gated(w, r)
+			return
+		}
+		next(w, r)
 	}
 }
 
@@ -90,8 +108,10 @@ func (d *V2Decoder) authorityFaults(route core.ApiRoute) []string {
 	for _, rule := range route.Authorities {
 		fault := ""
 		switch {
-		case rule.Where.Name == "" || (len(rule.Scopes) == 0) != rule.Anyone:
-			fault = "names no member or key, or not one of a scope and Anyone"
+		case rule.Where.Name == "" || rightsOf(rule) != 1:
+			fault = "names no member or key, or not one of a scope, a caller rule and Anyone"
+		case rule.Caller.Kind != routing.CallerUndeclared && !decidedLateAlone(rule.Caller.Kind):
+			fault = "names a caller kind that no late gate alone decides, or one that reads the path"
 		case rule.Absent && (rule.Where.In != routing.PartQuery || rule.Value != ""):
 			fault = "holds a key's absence, which only a query key with no Value reads"
 		case rule.Where.In == routing.PartQuery:
@@ -116,6 +136,24 @@ func (d *V2Decoder) authorityFaults(route core.ApiRoute) []string {
 		}
 	}
 	return append(faults, fieldsWithoutRight(route)...)
+}
+
+func rightsOf(rule routing.AuthorityRule) int {
+	stated := 0
+	for _, right := range []bool{len(rule.Scopes) > 0, rule.Caller.Kind != routing.CallerUndeclared, rule.Anyone} {
+		if right {
+			stated++
+		}
+	}
+	return stated
+}
+
+func decidedLateAlone(kind routing.CallerKind) bool {
+	facts := core.CallerKindFactsOf(kind)
+	late := facts.LateGate != nil || facts.LateRefuses != nil || facts.LateRefusesUnlisted
+	earlier := len(facts.Scopes) > 0 || facts.ScopeRefuses != nil || facts.Refuses != nil || facts.RefusesUnlisted ||
+		facts.FenceRefuses != nil || facts.SocketGate != nil || facts.OwnSession
+	return late && !earlier && facts.Path == ""
 }
 
 func fieldsWithoutRight(route core.ApiRoute) []string {

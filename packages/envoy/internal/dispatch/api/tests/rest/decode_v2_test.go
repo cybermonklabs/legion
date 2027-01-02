@@ -505,7 +505,16 @@ func TestARowTheV2DecoderCannotReadRefusesToMount(t *testing.T) {
 		"a rule with no scope": {func(row *core.RouteRowForTest) {
 			row.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: apitest.WidgetBody{}}
 			row.Authorities = []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "owner"}}}
-		}, "names no member or key, or not one of a scope and Anyone"},
+		}, "names no member or key, or not one of a scope, a caller rule and Anyone"},
+		"a rule with a scope and a caller": {func(row *core.RouteRowForTest) {
+			row.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: apitest.WidgetBody{}}
+			row.Authorities = []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "owner"}, Scopes: person,
+				Caller: routing.Caller{Kind: routing.CallerPersonalCredential}}}
+		}, "not one of a scope, a caller rule and Anyone"},
+		"a rule whose caller is a scope": {func(row *core.RouteRowForTest) {
+			row.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: apitest.WidgetBody{}}
+			row.Authorities = []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "owner"}, Caller: routing.Caller{Kind: routing.CallerPerson}}}
+		}, "names a caller kind that no late gate alone decides"},
 	} {
 		row := testserver.MadeUpRow()
 		broken.change(&row)

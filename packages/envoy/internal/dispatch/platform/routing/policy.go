@@ -306,6 +306,9 @@ func (rule ScopeRule) String() string {
 	return ""
 }
 
+// AuthorityRule is the right that a request needs which sends the member or the query key Where, with
+// Value where the rule names one. It states one of Scopes, Caller and Anyone. Caller is a caller rule for
+// such a request beside the route's own, and its kind is one that a late gate alone decides.
 type AuthorityRule struct {
 	Where       AuthorityWhere
 	Value       string
@@ -313,6 +316,7 @@ type AuthorityRule struct {
 	Anyone      bool
 	Scopes      Scopes
 	Alternative ScopeRule
+	Caller      Caller
 }
 
 // AnyoneChanges states of each field of a body that a caller whom the row admits may change it,

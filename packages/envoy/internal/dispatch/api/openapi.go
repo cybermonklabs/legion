@@ -891,10 +891,14 @@ func v2Extensions(p routing.Policy, facts RouteFacts) map[string]any {
 			if rule.Anyone {
 				continue
 			}
-			authorities = append(authorities, authorityExtension{
+			extension := authorityExtension{
 				In: string(rule.Where.In), Name: rule.Where.Name, Value: rule.Value, Absent: rule.Absent,
-				Scopes: slices.Clone([]string(rule.Scopes)), Alternative: rule.Alternative.String(),
-			})
+				Scopes: append([]string{}, rule.Scopes...), Alternative: rule.Alternative.String(),
+			}
+			if rule.Caller.Kind != routing.CallerUndeclared {
+				extension.Caller = requestkit.CallerKindName(rule.Caller.Kind)
+			}
+			authorities = append(authorities, extension)
 		}
 		members["x-authorities"] = authorities
 	}
@@ -908,6 +912,7 @@ type authorityExtension struct {
 	Absent      bool     `json:"absent,omitempty"`
 	Scopes      []string `json:"scopes"`
 	Alternative string   `json:"alternative,omitempty"`
+	Caller      string   `json:"caller,omitempty"`
 }
 
 func CallerCodes() []apicode.Code {
