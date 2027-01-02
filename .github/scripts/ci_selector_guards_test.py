@@ -1124,6 +1124,50 @@ class RequiredTest(RequiredFixture):
         rejected = self.select(heads[0], own + related, tags={parts[4]: ['manual']}, fails=True)
         self.assertIn('no longer small and nonmanual: ' + parts[4], rejected.stderr)
 
+    def test_a_file_that_a_fault_patch_names_selects_the_control_of_that_patch(self):
+        rules, route = 'packages/envoy/internal/copyrules', 'packages/envoy/internal/fanout/route'
+        model = 'packages/envoy/internal/dispatch/legion/fencemodel'
+        for name in ('topic.go', 'line.go', 'unnamed.go'):
+            self.write(f'{rules}/{name}', 'old\n')
+        self.write(rules + '/BUILD.bazel')
+        self.write(route + '/BUILD.bazel', 'control_run_inventory_test(\n    name = "control_run_inventory_test",\n)\n')
+        self.write(model + '/BUILD.bazel')
+        for path, name in ((route + '/faults/compare-every-subject', 'topic.go'), (route + '/faults/uncut_line', 'line.go'),
+                           (model + '/faults/no-epoch', 'topic.go')):
+            self.write(path + '.patch', f'--- a/{rules}/{name}\n+++ b/{rules}/{name}\n@@ -1 +1 @@\n-old\n+new\n')
+        self.base = self.commit()
+        controls = [f'//{route}:control_{name}' for name in ('compare_every_subject', 'uncut_line')]
+        cases = (
+            ('a named file changed', {'topic.go': 'changed\n'}, controls[:1]),
+            ('a named file deleted', {'topic.go': None}, controls[:1]),
+            ('two named files changed', {'topic.go': 'changed\n', 'line.go': 'changed\n'}, controls),
+            ('an unnamed file changed', {'unnamed.go': 'changed\n'}, []),
+        )
+        own = f'source file //{rules}:BUILD.bazel\ngo_test rule //{rules}:copyrules_test\n'
+        others = f'source file //{route}:BUILD.bazel\ngo_test rule //{route}:route_test\n'
+        rows = others + ''.join(f'go_control_run_test rule {label}\n' for label in controls)
+        heads = []
+        for _, files, _ in cases:
+            self.git('checkout', '-q', '--detach', self.base)
+            for name, data in files.items():
+                if data is None:
+                    (self.root / rules / name).unlink()
+                else:
+                    self.write(f'{rules}/{name}', data)
+            heads.append(self.commit())
+        workspace = self.comparison(own)
+        for (change, _, expected), head in zip(cases, heads):
+            with self.subTest(change=change):
+                self.git('checkout', '-q', '--detach', head)
+                selected = self.select(head, own + rows * bool(expected)).stdout.splitlines()
+                self.assertEqual(expected, [label for label in selected if label.startswith(f'//{route}:')])
+                self.assertIn(f'//{rules}:copyrules_test', selected)
+                self.assertEqual([], [label for label in selected if label.startswith(f'//{model}:')])
+        self.git('checkout', '-q', '--detach', heads[0])
+        self.results(others, path=workspace / 'present')
+        rejected = self.select(heads[0], own + others, fails=True)
+        self.assertIn('Bazel lists no small nonmanual test at ' + controls[0], rejected.stderr)
+
     def test_a_named_file_changes_in_a_tree_without_the_apply_test(self):
         scripts = 'packages/envoy/scripts'
         self.write_mutant()

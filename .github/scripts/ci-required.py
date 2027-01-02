@@ -290,6 +290,7 @@ REMOVED_ROUTE_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_checkout_builds_tes
 MUTANTS = tuple(f':(glob){tree}/**/testdata/mutants/*.patch' for tree in (ENVOY, DISPATCH_MODULE))
 # A pattern, so that the BUILD file alone holds the number of parts.
 MUTANT_READERS = {ENVOY + '/scripts': {'airlock_mutants_apply*_test'}}
+FAULTS = tuple(f':(glob){tree}/**/faults/*.patch' for tree in (ENVOY, DISPATCH_MODULE))
 RELATED_TESTS = {
     'scripts': {'broker_role_inputs_test', 'bun_test_semantic_line_breaks_guides', 'check_biome_design',
                 'check_biome_design_test', 'dispatch_broker_role_test', 'proof_selection_test',
@@ -1806,15 +1807,32 @@ def mutants_changed(base, head, paths):
     changed = set(git(*diff, ENVOY, DISPATCH_MODULE).split('\0')[:-1])
     if not changed:
         return False
-    grep = subprocess.run(['git', 'grep', '-ahE', r'^(---|\+\+\+|# package:) ', head, '--', *MUTANTS],
-                          stdout=subprocess.PIPE)
-    if grep.returncode not in (0, 1):
-        sys.exit(f'git grep of the mutant patches failed (exit {grep.returncode})')
-    lines = grep.stdout.decode('utf-8', 'surrogateescape')
+    lines = '\n'.join(line for _, line in patch_headers(head, r'^(---|\+\+\+|# package:) ', MUTANTS))
     files = re.findall(r'(?m)^(?:---|\+\+\+) [^/\n]*/([^\t\n]+)', lines)
     directories = [os.path.normpath(f'{ENVOY}/{name}') for name in re.findall(r'(?m)^# package: (\.\S+)/', lines)]
     removed = {parent.as_posix() for path in changed for parent in PurePosixPath(path).parents} - paths.keys()
     return not (changed.isdisjoint(files) and removed.isdisjoint(directories))
+
+
+def patch_headers(head, pattern, patches):
+    """Each line of the patches that the pattern matches, after the path of its patch."""
+    grep = subprocess.run(['git', 'grep', '-zaE', pattern, head, '--', *patches], stdout=subprocess.PIPE)
+    if grep.returncode not in (0, 1):
+        sys.exit(f'git grep of the patches {" ".join(patches)} failed (exit {grep.returncode})')
+    rows = grep.stdout.decode('utf-8', 'surrogateescape').split('\n')[:-1]
+    return [row.removeprefix(head + ':').split('\0', 1) for row in rows]
+
+
+def fault_controls(base, head, changed_paths):
+    """The control of each patch under a package's faults directory that names a changed file. The package's
+    control_run_inventory_test holds each patch to a control, and the control has the name of its patch."""
+    controls = {}
+    for patch, line in patch_headers(head, r'^(---|\+\+\+) ', FAULTS) if changed_paths else ():
+        if line.partition('/')[2].partition('\t')[0] in changed_paths:
+            path = PurePosixPath(patch)
+            controls.setdefault(path.parents[1].as_posix(), set()).add('control_' + path.stem.replace('-', '_'))
+    return {f'//{package}:{name}' for package, names in controls.items()
+            if 'control_run_inventory_test(' in git('show', f'{head}:{package}/BUILD.bazel') for name in names}
 
 
 def select(base, head, mode='required'):
@@ -1852,6 +1870,7 @@ def select(base, head, mode='required'):
             sys.exit(f'No BUILD file for test package {CENSUS!r}')
         related = (related_targets(changed, new_tree, script_tests, census) | path_targets(path_patterns, new_tree) |
                    labels_in(removed, new_tree) | labels_in(mutants, new_tree))
+        related |= fault_controls(base, head, changed_paths)
         if reads_dispatch_graph(changed, old_tree, dispatch_inputs):
             graph, reads = dispatch_graph(base, update=True)
             if broken := broken_dispatch_rows(graph, reads):
