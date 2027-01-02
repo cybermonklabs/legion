@@ -334,6 +334,7 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 	var foldErr error
 	var skippedHeldTodo int64
 	var exactHeldClose bool
+	asRead := snapshot.Lifecycle
 	if snapshot.Project == q.work.dispatchProject && intake.TaskReadmissionFact(snapshot) != nil {
 		var local *record.Issue
 		if q.work.records != nil {
@@ -538,6 +539,9 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 	}
 	if err := q.work.recordEventPriorities(ctx, snapshot, hint, readEvent); err != nil {
 		return withReconcileErrors(err)
+	}
+	if snapshot.Project == q.work.dispatchProject {
+		snapshot.Lifecycle = asRead
 	}
 	return withReconcileErrors(q.apply(ctx, snapshot))
 }
@@ -5045,9 +5049,7 @@ func (w *workflowRuntime) reopenedRootCloseWaits(ctx context.Context, snapshot d
 	if err != nil || root == nil || root.Parent != nil || !claim.IsTreeRoot(root.Key, root.Tree) {
 		return false, err
 	}
-	read := workflowAsRead(snapshot)
-	verifiedClose, readmission := snapshotVerifiedRootClose(read), intake.TaskReadmissionFact(read)
-	snapshot = workflowReadmissionForIssue(snapshot, root)
+	verifiedClose := snapshotVerifiedRootClose(snapshot)
 	if snapshot.People != nil && snapshot.People.Status.Value == snapshot.Status &&
 		(snapshot.Status == "todo" || intake.TaskIssueParked(snapshot.Status)) {
 		move := snapshot.People.Status.Changed
@@ -5090,7 +5092,7 @@ func (w *workflowRuntime) reopenedRootCloseWaits(ctx context.Context, snapshot d
 			return false, err
 		}
 	}
-	if fact := readmission; fact != nil && fact.Todo != nil && fact.Todo.Seq == readmitted.Seq {
+	if fact := intake.TaskReadmissionFact(snapshot); fact != nil && fact.Todo != nil && fact.Todo.Seq == readmitted.Seq {
 		change, move, err := intake.ReadTaskIssueChange(ctx, w.dispatch.IssueEvent, intake.IssueHint{
 			Issue: root.Key, Event: fact.Todo.ID, Revision: readmitted.Seq, Kind: "issue.updated",
 		})
