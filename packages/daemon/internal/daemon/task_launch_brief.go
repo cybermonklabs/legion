@@ -71,8 +71,28 @@ func (w *workflowRuntime) taskLaunchBranch(ctx context.Context, snapshot dispatc
 	if err != nil {
 		return nil, err
 	}
-	chosen := taskbranch.Choose(snapshot, attempt, placement, launches)
+	chosen, err := taskLaunchChoice(snapshot, attempt, placement, launches, func() (string, error) {
+		recorded, err := w.recordOf(ctx, snapshot.Issue)
+		if err != nil || recorded == nil {
+			return "", err
+		}
+		return recorded.DefaultBranch, nil
+	})
+	if err != nil {
+		return nil, err
+	}
 	return &chosen, w.bootStore.RecordTaskLaunchBranch(ctx, launch, chosen.Branch)
+}
+
+func taskLaunchChoice(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, placement report.Placement,
+	launches []taskbranch.Launch, defaultBranch func() (string, error)) (taskbranch.Choice, error) {
+	chosen := taskbranch.Choose(snapshot, attempt, placement, launches)
+	if !chosen.OwnCopy(placement) || placement.Revision != "" {
+		return chosen, nil
+	}
+	after, err := taskbranch.EarlierMerge(snapshot, defaultBranch)
+	chosen.After = after
+	return chosen, err
 }
 
 func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, launch store.SavedTaskLaunch, confirmed report.Confirmation, options taskTextOptions) (string, error) {

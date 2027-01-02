@@ -876,3 +876,144 @@ func TestStartAtBranchDoesNotTrackAConflictedOriginRow(t *testing.T) {
 		t.Fatalf("the working copy is %s after the refusal, want %s", got, before)
 	}
 }
+
+const nextTaskBranch = nextBranch + ".implement.2"
+
+func (f *branchFixture) startTask(base string) (started StartedAt, created []string, err error) {
+	f.t.Helper()
+	clock := newTestClock()
+	start := WorkingCopyStart{
+		Branch: nextTaskBranch, Base: base, MergedHead: f.mergedHead,
+		AuthorizedRepository: ghrepo.MustParse("acme/widgets"), AuthorizedOrigin: f.remote,
+		Clock: clock, Log: func(string) {}, Deadline: clock.Now().Add(time.Minute),
+	}
+	create := func(repo, ref, commit string) (bool, error) {
+		created = append(created, repo+" "+ref+" "+commit)
+		f.git("push", "--quiet", "origin", commit+":"+ref)
+		return false, nil
+	}
+	started, err = start.Prepare(f.t.Context(), f.runner(), create, "git", f.jj, f.ws)
+	return started, created, err
+}
+
+func (f *branchFixture) originTip(branch string) string {
+	f.t.Helper()
+	id, _, _ := strings.Cut(f.git("ls-remote", "origin", "refs/heads/"+branch), "\t")
+	return id
+}
+
+// TestPrepareStartsAMissingTaskBranchAtTheBasesHead starts a next change's task branch that origin
+// does not hold: Prepare creates it at the head of the merge's base, and leaves the issue's working
+// copy where it was.
+func TestPrepareStartsAMissingTaskBranchAtTheBasesHead(t *testing.T) {
+	t.Parallel()
+	f := newBranchFixture(t)
+	before := f.workingCopy()
+	merged := f.squashMerge()
+
+	started, created, err := f.startTask("main")
+	if err != nil {
+		t.Fatalf("Prepare of the missing task branch %s: %v", nextTaskBranch, err)
+	}
+	if want := []string{"acme/widgets refs/heads/" + nextTaskBranch + " " + merged}; !slices.Equal(created, want) {
+		t.Fatalf("Prepare created %q, want %q: the task branch at main's head", created, want)
+	}
+	if want := (StartedAt{At: merged, Base: "main"}); started != want {
+		t.Fatalf("Prepare = %+v, want %+v", started, want)
+	}
+	if got := f.originTip(nextTaskBranch); got != merged {
+		t.Fatalf("origin's %s is at %q after Prepare, want main's head %s", nextTaskBranch, got, merged)
+	}
+	if got := f.workingCopy(); got != before {
+		t.Fatalf("the issue's working copy is %s after the task branch's start, want %s unmoved", got, before)
+	}
+}
+
+// TestPrepareMovesATaskBranchAtItsReviewedHeadToTheBasesHead starts a next change's task branch
+// that still stands at the merged pull request's final head, or behind it: Prepare moves it on
+// origin to the head of the merge's base.
+func TestPrepareMovesATaskBranchAtItsReviewedHeadToTheBasesHead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		at   func(f *branchFixture) string
+	}{
+		{name: "at the merged head", at: func(f *branchFixture) string { return f.mergedHead }},
+		{name: "behind the merged head", at: func(f *branchFixture) string { return f.git("rev-parse", f.mergedHead+"~1") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newBranchFixture(t)
+			reviewed := tc.at(f)
+			f.git("push", "--quiet", "origin", reviewed+":refs/heads/"+nextTaskBranch)
+			merged := f.squashMerge()
+
+			started, created, err := f.startTask("main")
+			if err != nil {
+				t.Fatalf("Prepare of the task branch %s at %s: %v", nextTaskBranch, reviewed, err)
+			}
+			if got := f.originTip(nextTaskBranch); got != merged {
+				t.Fatalf("origin's %s is at %q after Prepare, want main's head %s", nextTaskBranch, got, merged)
+			}
+			if want := (StartedAt{Moved: true, From: reviewed, At: merged, Base: "main"}); started != want {
+				t.Fatalf("Prepare = %+v, want %+v", started, want)
+			}
+			if len(created) != 0 {
+				t.Fatalf("Prepare created %q, want the existing branch moved", created)
+			}
+		})
+	}
+}
+
+// TestPrepareKeepsATaskBranchsLaterCommitsAndSaysTheBaseMovedOn starts a next change's task branch
+// that holds a commit after the merged head: Prepare leaves the branch on origin where it is, and
+// says that the base holds commits the branch does not, which the brief tells the agent to merge.
+func TestPrepareKeepsATaskBranchsLaterCommitsAndSaysTheBaseMovedOn(t *testing.T) {
+	t.Parallel()
+	f := newBranchFixture(t)
+	f.git("switch", "--quiet", "--detach", f.mergedHead)
+	f.writeIn(f.seed, "later.txt")
+	f.git("add", "-A")
+	f.git("commit", "--quiet", "-m", "feat: work after the review")
+	later := f.git("rev-parse", "HEAD")
+	f.git("push", "--quiet", "origin", later+":refs/heads/"+nextTaskBranch)
+	f.git("switch", "--quiet", "main")
+	f.squashMerge()
+
+	started, created, err := f.startTask("main")
+	if err != nil {
+		t.Fatalf("Prepare of the task branch %s with a later commit: %v", nextTaskBranch, err)
+	}
+	if want := (StartedAt{From: later, At: later, BehindBase: true, Base: "main"}); started != want {
+		t.Fatalf("Prepare = %+v, want %+v: the branch kept and main ahead of it", started, want)
+	}
+	if got := f.originTip(nextTaskBranch); got != later {
+		t.Fatalf("origin's %s is at %q after Prepare, want %s, its later commit", nextTaskBranch, got, later)
+	}
+	if len(created) != 0 {
+		t.Fatalf("Prepare created %q, want the existing branch kept", created)
+	}
+}
+
+// TestPrepareStartsATaskBranchAtTheRecordedDefaultBranchWhereTheBaseIsGone starts a next change's
+// task branch from a merge whose base origin no longer holds: Prepare creates the branch at the
+// head of the clone's recorded default branch, and names that branch as the base.
+func TestPrepareStartsATaskBranchAtTheRecordedDefaultBranchWhereTheBaseIsGone(t *testing.T) {
+	t.Parallel()
+	f := newBranchFixture(t)
+	merged := f.squashMerge()
+
+	started, created, err := f.startTask("release")
+	if err != nil {
+		t.Fatalf("Prepare of %s from the gone base release: %v", nextTaskBranch, err)
+	}
+	if want := (StartedAt{At: merged, Base: "main"}); started != want {
+		t.Fatalf("Prepare = %+v, want %+v: the start at the recorded default branch", started, want)
+	}
+	if want := []string{"acme/widgets refs/heads/" + nextTaskBranch + " " + merged}; !slices.Equal(created, want) {
+		t.Fatalf("Prepare created %q, want %q", created, want)
+	}
+	if got := f.originTip(nextTaskBranch); got != merged {
+		t.Fatalf("origin's %s is at %q after Prepare, want main's head %s", nextTaskBranch, got, merged)
+	}
+}

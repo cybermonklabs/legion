@@ -51,7 +51,9 @@ func CheckedWorkingCopy(issueDir, dir string) (Workspace, error) {
 }
 
 // Prepare ensures the branch exists on origin. For the issue's first or next change it also
-// starts the issue workspace; task workspaces are provisioned separately.
+// starts the issue workspace; task workspaces are provisioned separately. A next change's task
+// branch (Base set) starts on origin alone: a missing one at the base's head, one at or behind
+// the merged head moves there, and one with later commits keeps them.
 // A failed create reports whether the server said the ref already exists.
 func (s WorkingCopyStart) Prepare(ctx context.Context, run func(args ...string) (string, error), create func(repo, ref, commit string) (alreadyExists bool, err error), git, jj, dir string) (StartedAt, error) {
 	if s.Clock == nil || s.Log == nil || s.Deadline.IsZero() {
@@ -170,11 +172,37 @@ func (s WorkingCopyStart) Prepare(ctx context.Context, run func(args ...string) 
 		}
 		return startAtBranch(run, jj, dir, s.Branch, "", at, at, prepare)
 	}
+	if task.Dir != issue.Dir {
+		return startTaskBranch(ctx, inGit, retries, old, at, base, prepare)
+	}
 	started, err := startAtBranch(run, jj, dir, s.Branch, base, s.MergedHead, at, prepare)
 	if err == nil {
 		started.Base = base
 	}
 	return started, err
+}
+
+func startTaskBranch(ctx context.Context, git func(args ...string) (string, error), retries transientRetries, old, at, base string, prepare func() error) (StartedAt, error) {
+	started := StartedAt{From: old, At: at, Base: base}
+	switch {
+	case old == "":
+		return started, prepare()
+	case prepare != nil:
+		started.Moved = true
+		return started, prepare()
+	case old == at:
+		return started, nil
+	}
+	started.At = old
+	if err := needOriginCommit(ctx, git, retries, at); err != nil {
+		return StartedAt{}, err
+	}
+	ahead, err := git("--no-replace-objects", "rev-list", "-1", old+".."+at)
+	if err != nil {
+		return StartedAt{}, fmt.Errorf("read whether %s holds commits that %s does not hold: %w", at, old, err)
+	}
+	started.BehindBase = ahead != ""
+	return started, nil
 }
 
 func originStartTips(git func(args ...string) (string, error), ref, startRef string) (old, at string, err error) {

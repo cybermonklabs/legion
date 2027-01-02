@@ -8,7 +8,13 @@ body: >-
   outbox gives them to the worker's task, where it gave none. A start owed from the store, which
   names the branch and the base alone, takes the merged head from the issue's record. The worker's
   working copy then starts a missing branch, or one still at its last reviewed head, at the base's
-  current head, and merges the base into later unmerged commits.
+  current head, and merges the base into later unmerged commits. The brief of a next change's
+  implementing task on its own branch, from Dispatch's task workflow, now names the earlier merge
+  (its pull request, base and final head) and gives `legion working-copy --branch <task branch>
+  --base <base> --merged-head <head>`, which the command now accepts for a task's branch. It
+  creates a missing branch at the base's head, moves one still at or behind the merged head there,
+  keeps later commits and says when the base holds commits the branch lacks, which the brief tells
+  the agent to merge, and uses the recorded default branch where origin no longer holds the base.
 time: 2027-01-02T12:22:53Z
 custom:
   Issue: INFRA-3570-continuation-base

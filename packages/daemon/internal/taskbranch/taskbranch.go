@@ -6,9 +6,11 @@ package taskbranch
 
 import (
 	"cmp"
+	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -32,12 +34,51 @@ type Launch struct {
 // Choice is the branch a task's brief assigns: Branch, or the head branch of Pull. Earlier says
 // that a launch of the task ran before the daemon named branches, so its work can be on a branch
 // that its agent chose. Outside says that another issue's team runs the task, in its own working
-// copy.
+// copy. After is the issue's earlier merge that a next change starts from, or nil.
 type Choice struct {
 	Branch  string
 	Pull    *report.ResultPullRequest
 	Earlier bool
 	Outside bool
+	After   *Merge
+}
+
+// Merge is a merged pull request of the issue: its repository and number, the branch it went into
+// and its final head.
+type Merge struct {
+	Repository string
+	Number     int
+	Base, Head string
+}
+
+// EarlierMerge is the merge of the newest pull request that an attempt of an earlier plan of the
+// issue reported and that merged with a known head. Where that pull request names no base, the
+// base is the one defaultBranch answers. It is nil where no such merge or no base is known.
+func EarlierMerge(snapshot dispatch.WorkflowSnapshot, defaultBranch func() (string, error)) (*Merge, error) {
+	if snapshot.Plan == nil {
+		return nil, nil
+	}
+	for _, attempt := range slices.Backward(snapshot.Attempts) {
+		if attempt.PlanID == snapshot.Plan.ID || attempt.Report == nil || attempt.Report.PullRequest == nil {
+			continue
+		}
+		reported := attempt.Report.PullRequest
+		for _, pull := range snapshot.PullRequests {
+			if pull.Number != reported.Number || !strings.EqualFold(pull.Repository, reported.Repository) ||
+				pull.State != "merged" || !commitid.Valid(pull.Head) {
+				continue
+			}
+			base := pull.Base
+			if base == "" {
+				var err error
+				if base, err = defaultBranch(); err != nil || base == "" {
+					return nil, err
+				}
+			}
+			return &Merge{Repository: pull.Repository, Number: pull.Number, Base: base, Head: pull.Head}, nil
+		}
+	}
+	return nil, nil
 }
 
 // Of is the branch the id of a task of issue gives in the plan of generation: legion/<KEY>.<slug>,
@@ -151,7 +192,8 @@ func (c Choice) OwnCopy(placement report.Placement) bool {
 	return c.Pull == nil && !c.Earlier && !c.Outside && (placement.Workspace == "" || placement.Workspace == "issue")
 }
 
-// Brief is the text that tells the agent its branch.
+// Brief is the text that tells the agent its branch. Where the placement names no revision, the
+// branch of a next change starts from the earlier merge (After).
 func (c Choice) Brief(placement report.Placement) string {
 	if c.Pull != nil {
 		return "Your task's branch is the head branch of " + c.Pull.Repository + "#" + strconv.Itoa(c.Pull.Number) + "."
@@ -159,10 +201,16 @@ func (c Choice) Brief(placement report.Placement) string {
 	text := "Your task's branch is `" + c.Branch + "`."
 	if c.OwnCopy(placement) {
 		command := shellprefix.LegionProgram + " working-copy --branch " + shellprefix.Word(c.Branch)
-		if placement.Revision != "" {
+		var merge string
+		switch m := c.After; {
+		case placement.Revision != "":
 			command += " --from " + placement.Revision
+		case m != nil:
+			text += " This change starts from the merge of " + m.Repository + "#" + strconv.Itoa(m.Number) + " into `" + m.Base + "`, whose final head is " + m.Head + "."
+			command += " --base " + shellprefix.Word(m.Base) + " --merged-head " + m.Head
+			merge = " If it says that branch " + m.Base + " on origin holds commits that " + c.Branch + " does not hold, merge origin's `" + m.Base + "` into the branch before your first edit."
 		}
-		text += " Before your first edit, run `" + command + "` and work in the directory that it prints."
+		text += " Before your first edit, run `" + command + "` and work in the directory that it prints." + merge
 	}
 	if c.Earlier {
 		text += " If your working copy already holds commits of this task that you pushed to another branch, stay on that branch instead."

@@ -888,6 +888,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The implementer can run `legion working-copy --branch <branch> --from <revision>` in its own turn to prepare its branch and print the working copy's directory.
   The command creates a missing branch on origin at that revision, or at the head of origin's default branch if `--from` is omitted.
   A next change's implementer on the issue's branch can get `legion working-copy --branch <branch> --base <base> --merged-head <commit>`.
+  So can a next change's implementing task on its own branch whose placement names no revision: `taskbranch.EarlierMerge` (`internal/taskbranch/taskbranch.go`) takes the newest merged pull request that an attempt of an earlier plan in Dispatch's workflow snapshot reported, with its base or else the issue's recorded default branch, and the brief names that merge.
+  For a task's branch the command prepares the branch on origin alone (`startTaskBranch` in `internal/workspace/start_at_branch.go`): a branch with later commits stays, and the command says when the base holds commits that the branch lacks, which the brief tells the agent to merge.
   The commit is the merged pull request's final head, not the merge or squash commit.
   The command resets an existing branch only if its tip is the merged head or one of its ancestors.
   It refuses to move a working copy that reaches work at risk, as `leftBehindRevset` in `internal/workspace/work.go` counts it (`leftBehind` in `internal/workspace/start_at_branch.go`).

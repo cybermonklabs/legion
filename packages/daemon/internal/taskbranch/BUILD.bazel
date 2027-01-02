@@ -10,6 +10,7 @@ go_library(
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/runtime/shellprefix",
+        "//packages/envoy/commitid",
         "//packages/envoy/dispatchwire/report",
     ],
 )
