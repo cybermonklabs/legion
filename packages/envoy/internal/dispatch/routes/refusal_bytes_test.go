@@ -532,7 +532,7 @@ func routerGitHubLinkRefusalRows(t *testing.T, rows routerRefusalRows) {
 		done <- ending.complete(linkOrigin, append([]*http.Cookie{flow.cookie}, ending.cookies...), "fixed-code", flow.state)
 	}()
 	<-held.arrived
-	if _, err := ending.connections.Unlink(t.Context(), linkPrincipal, nil); err != nil {
+	if _, err := ending.connections.Unlink(t.Context(), ending.database.Pool, linkPrincipal, nil); err != nil {
 		t.Fatal(err)
 	}
 	close(held.release)

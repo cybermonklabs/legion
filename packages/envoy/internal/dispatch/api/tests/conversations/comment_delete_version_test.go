@@ -54,15 +54,9 @@ func giveVersionTheTimeOf(t *testing.T, database *store.Store, artifactID string
 
 func documentVersionNames(t *testing.T, handler http.Handler, artifactID string) map[int]string {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("read the document: status=%d body=%s", response.Code, response.Body.String())
-	}
-	read := apitest.DecodeBody[struct {
-		Versions []model.Version `json:"versions"`
-	}](t, response)
-	names := make(map[int]string, len(read.Versions))
-	for _, version := range read.Versions {
+	versions := apitest.DocumentVersions(t, handler, artifactID)
+	names := make(map[int]string, len(versions))
+	for _, version := range versions {
 		if version.Summary != nil {
 			names[version.Number] = *version.Summary
 		}
@@ -136,7 +130,7 @@ func TestADeleteRenamesNoVersionWhenTwoCarryTheAcceptsTime(t *testing.T) {
 	_, handler, database := testserver.BrowserDocumentService(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Two versions at one time", "The quick brown fox")
 	const byHand = "A version named by hand"
-	if named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions",
+	if named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/versions",
 		map[string]any{"summary": byHand}, "alice"); named.Code != http.StatusCreated {
 		t.Fatalf("name a version: status=%d body=%s", named.Code, named.Body.String())
 	}
@@ -160,7 +154,7 @@ func TestADeleteRenamesTheVersionItsAcceptRecordedWhereAnotherCarriesTheAcceptsT
 	_, handler, database := testserver.BrowserDocumentService(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "The accept's own version", "The quick brown fox")
 	const byHand = "A version named by hand"
-	if named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions",
+	if named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/versions",
 		map[string]any{"summary": byHand}, "alice"); named.Code != http.StatusCreated {
 		t.Fatalf("name a version: status=%d body=%s", named.Code, named.Body.String())
 	}

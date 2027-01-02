@@ -7,7 +7,7 @@
 rules:
   - name: envoy_registration_refused
     summary: Listeners refused more registrations of one cause in 10 minutes than the threshold allows.
-    expr: sum by (cause) (increase(envoy_registrations_refused_total[10m])) > ${count}
+    expr: sum by (cause) (increase(envoy_registrations_refused_total{cause!="path_elsewhere"}[10m])) > ${count}
     for: 0s
     params:
       count:
@@ -70,6 +70,15 @@ rules:
       seconds:
         value: 600
         reason: A listener looks every 20 seconds, so 10 minutes are 30 looks without a complete one. Until the next one, a listener that starts anew can serve a session that has moved.
+
+  - name: envoy_session_move_program_left_behind
+    summary: A program of a session still asks for the old path more than 30 minutes after the session's move to the new path ended, so it gets no mail.
+    expr: max(last_over_time(envoy_session_moves_late_old_path_sessions[5m])) > ${sessions}
+    for: 0s
+    params:
+      sessions:
+        value: 0
+        reason: The listener counts a session only where its program asked within the last 5 minutes, and more than 30 minutes after the hub stored the closed record of the session's move. So one such session is a fault, and a batch of any size in which each program changes over in time counts as none.
 
   - name: envoy_probe_delivery_overdue
     summary: A delivery probe message had no receipt 60 seconds after its send.

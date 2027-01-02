@@ -31,10 +31,10 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 			c := w.ids.comment
 			w.change(marks, func() {
 				w.write(`insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
-					values ($1::uuid, 'b1', 'comment/' || $1 || '#b1', 'ask', $2, 'cites')`, c, w.ids.ask)
+					values ($1::uuid, 'b1', 'comment/' || $1 || '#b1', 'ask', $2, 'invented_cites')`, c, w.ids.ask)
 			})
 			w.change(marks, func() {
-				w.write(`update comment_block_refs set kind = 'replies_to' where comment_id = $1::uuid and kind = 'cites'`, c)
+				w.write(`update comment_block_refs set kind = 'replies_to' where comment_id = $1::uuid and kind = 'invented_cites'`, c)
 			})
 			w.change(marks, func() {
 				w.write(`delete from comment_block_refs where comment_id = $1::uuid and to_id = $2 and kind = 'mentions'`, c, w.ids.ask)
@@ -63,10 +63,10 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 			s := w.ids.source
 			w.change(marks, func() {
 				w.write(`insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id, kind)
-					values ($1::uuid, 'b1', 'ask/' || $1 || '#b1', 'ask', $2, 'cites')`, s, w.ids.ask)
+					values ($1::uuid, 'b1', 'ask/' || $1 || '#b1', 'ask', $2, 'invented_cites')`, s, w.ids.ask)
 			})
 			w.change(marks, func() {
-				w.write(`update ask_block_refs set to_id = $2 where ask_id = $1::uuid and kind = 'cites'`, s, w.ids.other)
+				w.write(`update ask_block_refs set to_id = $2 where ask_id = $1::uuid and kind = 'invented_cites'`, s, w.ids.other)
 			})
 			w.change(marks, func() { w.write(`delete from ask_block_refs where ask_id = $1::uuid`, s) })
 		}},
@@ -87,8 +87,8 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 		}},
 		{"a document version's pointer tuple added, changed and removed", func(w *keptWorld) {
 			w.pointer()
-			w.carried("b7", "pointer-tag", "owner", "ask", w.ids.ask)
-			w.tupleWritten("b7", "owner", "ask", w.ids.ask, w.ids.other)
+			w.carried("b7", "invented_pointer-tag", "invented_owner", "ask", w.ids.ask)
+			w.tupleWritten("b7", "invented_owner", "ask", w.ids.ask, w.ids.other)
 		}},
 		{"a deleted comment and a removed document, through their cascades", func(w *keptWorld) {
 			w.replica(`insert into artifacts (id, slug, name, kind, created_by, ref_key, project_key) values ($1::uuid, 'gone', 'Gone', 'doc', '{}', 'KEPT/gone', 'KEPT');
@@ -183,14 +183,14 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 			w.change(pending, func() { w.write(`update document_blocks set type = 'other-tag' where node_id = $1`, w.ids.ask) })
 			w.change(pending, func() { w.write(`update document_blocks set type = 'ask-tag' where node_id = $1`, w.ids.ask) })
 			w.change(keptChecks{noPendingCheck: true, noStorageCheck: true}, func() {
-				w.write(`update graph_nodes set attributes = '{"name": "owner", "targets": ["nothing"]}' where kind = 'attribute' and id = 'kept-owner'`)
+				w.write(`update graph_nodes set attributes = '{"name": "invented_owner", "targets": ["nothing"]}' where kind = 'attribute' and id = 'kept-owner'`)
 			})
 		}},
 		{"an artifact row appearing under a link from it, and its ref_key changed", func(w *keptWorld) {
 			private := "00000000-0000-4000-8000-0000000000a1"
-			w.replica(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('artifact', $1, 'ask', $2, 'cites');
+			w.replica(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('artifact', $1, 'ask', $2, 'invented_cites');
 				insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-					values ('artifact', 'KEPT/private', 'doc', 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0)`, private, w.ids.ask)
+					values ('artifact', 'KEPT/private', 'document', 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0)`, private, w.ids.ask)
 			w.settle()
 			w.change(pending, func() {
 				w.replica(`insert into artifacts (id, slug, name, kind, created_by, ref_key, project_key)
@@ -243,7 +243,7 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 			w.settle()
 			w.change(pending, func() {
 				w.write(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-					values ('block', 'KEPT/doc#b5', 'paragraph', 'project', 'live', '{}', now(), '{}', 0)`)
+					values ('block', 'KEPT/doc#b5', 'block', 'project', 'live', '{}', now(), '{}', 0)`)
 			})
 			w.change(pending, func() { w.replica(`delete from graph_nodes where kind = 'block' and id = 'KEPT/doc#b5'`) })
 			w.change(pending, func() {
