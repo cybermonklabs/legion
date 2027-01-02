@@ -64,7 +64,7 @@ func formHooks(form string) []hook {
 		return nil
 	}
 	return []hook{{"testing", "", "tRunner", false, func(*ast.FuncDecl) (string, error) {
-		return "defer legionTestEnd(legionTestBegin(t.name)); ", nil
+		return "fn = legionOwnTable(fn); ", nil
 	}}}
 }
 
@@ -79,6 +79,15 @@ func legionTestBegin(name string) uintptr
 
 //go:linkname legionTestEnd runtime.legionTestEnd
 func legionTestEnd(table uintptr)
+
+// legionOwnTable gives the test its own table while its function runs, and writes the table before tRunner says that the test ended, after which the
+// process can end.
+func legionOwnTable(fn func(t *T)) func(t *T) {
+	return func(t *T) {
+		defer legionTestEnd(legionTestBegin(t.name))
+		fn(t)
+	}
+}
 `
 }
 

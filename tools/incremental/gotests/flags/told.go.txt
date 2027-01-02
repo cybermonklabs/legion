@@ -41,6 +41,11 @@ var (
 
 // legionBegin maps the file before the program can have used up what it needs for that.
 func legionBegin() {
+	// The race detector must not look at the marks where nothing records either (0-legion_race.go); the linker can name their begin up to three
+	// bytes late (go.dev/issue/58936).
+	if datap := &firstmoduledata; datap.ecovctrs != 0 {
+		legionUnwatched(datap.covctrs - 3)
+	}
 	dir := gogetenv("LEGION_RAN_DIR")
 	if dir == "" {
 		return
@@ -113,7 +118,6 @@ func legionLay(dir string) bool {
 	// The linker can name a begin that is up to three bytes late (go.dev/issue/58936). So with up to three counters it can name the end as their begin,
 	// as it does where there is none.
 	begin := datap.covctrs - 3
-	legionUnwatched(begin)
 	from := alignDown(begin, physPageSize)
 	size := alignUp(datap.ecovctrs, physPageSize) - from
 	name := append([]byte(dir), "/ran-"...)
