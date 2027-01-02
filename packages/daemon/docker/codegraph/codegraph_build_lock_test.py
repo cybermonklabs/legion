@@ -612,6 +612,23 @@ def descriptors_of(pid, path):
 
 
 class TheImagesCodegraph(unittest.TestCase):
+    def test_prepends_the_preload_on_all_launcher_paths_when_installed(self):
+        with Scene() as s:
+            with open(os.path.join(s.libexec, "codegraph"), "w") as file:
+                file.write('#!/bin/sh\nprintf "%s" "$NODE_OPTIONS" >&2\n')
+            env = {"NODE_OPTIONS": "--stack-trace-limit=41"}
+            absent = s.direct(env, "status")
+            self.assertEqual(absent.wait(), 0)
+            self.assertEqual(absent.stderr(), env["NODE_OPTIONS"])
+            preload = os.path.join(s.libexec, "cgcow", "preload.cjs")
+            os.makedirs(os.path.dirname(preload))
+            touch(preload)
+            for args in [("--help",), ("status",), ("init", s.checkout("fresh"))]:
+                with self.subTest(args=args):
+                    command = s.direct(env, *args)
+                    self.assertEqual(command.wait(), 0)
+                    self.assertEqual(command.stderr(), f'--require="{preload}" {env["NODE_OPTIONS"]}')
+
     def test_runs_a_full_build_only_under_the_pods_build_lock(self):
         with Scene() as s:
             checkout = s.checkout("fresh")

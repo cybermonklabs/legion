@@ -1,0 +1,163 @@
+const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
+const fs = require('node:fs');
+const { spawnSync } = require('node:child_process');
+const { join } = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
+const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
+
+function row(db) {
+  return db.prepare('SELECT x FROM t').get().x;
+}
+
+function rejectOpen(pointer) {
+  assert.throws(() => new DatabaseSync(pointer), { errcode: 14 });
+}
+
+function flipByte(path, offset, check) {
+  const fd = fs.openSync(path, 'r+');
+  const byte = Buffer.alloc(1);
+  try {
+    assert.equal(fs.readSync(fd, byte, 0, 1, offset), 1);
+    byte[0] ^= 1;
+    fs.writeSync(fd, byte, 0, 1, offset);
+    try { check(); } finally {
+      byte[0] ^= 1;
+      fs.writeSync(fd, byte, 0, 1, offset);
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function crossDevice(dir, extension) {
+  const other = fs.mkdtempSync('/dev/shm/cgcow-smoke-');
+  try {
+    assert.notEqual(fs.statSync(dir).dev, fs.statSync(other).dev);
+    const basePath = join(other, 'base.db');
+    const base = new DatabaseSync(basePath);
+    base.exec('CREATE TABLE t(x); INSERT INTO t VALUES (7)');
+    base.close();
+    const pointer = join(dir, 'cross-device.db');
+    const loader = new DatabaseSync(':memory:', { allowExtension: true });
+    loader.loadExtension(extension);
+    const attach = loader.prepare('SELECT cgcow_attach(?, ?) AS receipt');
+    const previous = JSON.parse(attach.get(pointer, basePath).receipt);
+    const old = join(dir, previous.container);
+    assert.equal(previous.base_ref, 'path');
+    assert.equal(previous.base_path, basePath);
+    assert.equal(fs.existsSync(`${old}.base`), false);
+    const cow = new DatabaseSync(pointer);
+    assert.equal(row(cow), 7);
+    cow.close();
+    for (const suffix of ['-wal', '-shm', '-journal']) {
+      fs.writeFileSync(pointer + suffix, '');
+      fs.writeFileSync(old + suffix, '');
+    }
+    attach.get(pointer, basePath);
+    loader.close();
+    assert.equal(fs.existsSync(old), false);
+    rejectOpen(old);
+    for (const suffix of ['-wal', '-shm', '-journal']) {
+      assert.equal(fs.existsSync(pointer + suffix), false);
+      assert.equal(fs.existsSync(old + suffix), false);
+    }
+    fs.unlinkSync(basePath);
+    rejectOpen(pointer);
+  } finally {
+    fs.rmSync(other, { recursive: true });
+  }
+}
+
+async function main(dir, extension) {
+  const basePath = join(dir, 'base.db');
+  const pointer = join(dir, 'codegraph.db');
+  const base = new DatabaseSync(basePath);
+  base.exec('CREATE TABLE t(x); INSERT INTO t VALUES (42)');
+  base.close();
+  const loader = new DatabaseSync(':memory:', { allowExtension: true });
+  loader.loadExtension(extension);
+  const attach = loader.prepare('SELECT cgcow_attach(?, ?) AS receipt');
+  assert.throws(() => attach.get(pointer, extension), /SQLite/);
+  const alias = join(dir, 'symlink.db');
+  fs.symlinkSync(basePath, alias);
+  const original = fs.readFileSync(basePath);
+  assert.throws(() => attach.get(alias, basePath), /check destination/);
+  assert.equal(fs.readlinkSync(alias), basePath);
+  assert.deepEqual(fs.readFileSync(basePath), original);
+  const invalid = join(dir, 'signature-only.db');
+  const fake = Buffer.alloc(4096);
+  fake.write('SQLite format 3\0');
+  fs.writeFileSync(invalid, fake);
+  assert.throws(() => attach.get(pointer, invalid), /SQLite/);
+  const receipt = JSON.parse(attach.get(pointer, basePath).receipt);
+  assert.equal(receipt.base_ref, 'link');
+  assert.equal(fs.statSync(pointer).size, 4096);
+  assert.equal(fs.readFileSync(pointer).subarray(0, 16).toString(), 'CGCOW-POINTER-1\n');
+  const info = loader.prepare('SELECT cgcow_info(?) AS info');
+  assert.equal(JSON.parse(info.get(basePath).info).mode, 'plain');
+  const initial = JSON.parse(info.get(pointer).info);
+  assert.equal(initial.blocks_set, 0);
+  assert.equal(initial.logical_size, fs.statSync(basePath).size);
+  const container = join(dir, initial.container);
+  const samples = fs.readFileSync(basePath);
+  const header = fs.readFileSync(container).subarray(0, 4096);
+  assert.deepEqual(header.subarray(64, 96), createHash('sha256').update(samples.subarray(0, 4096)).digest());
+  assert.deepEqual(header.subarray(96, 128), createHash('sha256').update(samples.subarray(-4096)).digest());
+  assert.equal(fs.statSync(`${container}.base`).ino, fs.statSync(basePath).ino);
+  fs.unlinkSync(basePath);
+  loader.close();
+  const plain = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', '-e',
+    'new (require("node:sqlite").DatabaseSync)(process.argv[1]).prepare("SELECT * FROM t").get()', pointer],
+  { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
+  assert.equal(plain.status, 1);
+  assert.match(plain.stderr, /file is not a database/);
+  const cow = new DatabaseSync(pointer);
+  assert.equal(row(cow), 42);
+  cow.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; UPDATE t SET x=61');
+  assert(fs.statSync(`${container}-wal`).size > 32);
+  assert.equal(fs.statSync(`${pointer}-wal`).size, fs.statSync(`${container}-wal`).size);
+  assert(fs.readFileSync(`${pointer}-wal`).every((byte) => byte === 0));
+  fs.unlinkSync(`${pointer}-wal`);
+  cow.exec('UPDATE t SET x=99');
+  assert.equal(fs.statSync(`${pointer}-wal`).size, fs.statSync(`${container}-wal`).size);
+  const direct = new DatabaseSync(container, { readOnly: true });
+  assert.equal(row(direct), 99);
+  direct.close();
+  await new Promise((resolve, reject) => {
+    const worker = new Worker(__filename, { execArgv: [], workerData: pointer });
+    worker.once('error', reject);
+    worker.once('message', (value) => {
+      try { assert.equal(value, 99); resolve(); } catch (err) { reject(err); }
+    });
+    worker.once('exit', (code) => { if (code !== 0) reject(new Error(`worker exited ${code}`)); });
+  });
+  cow.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  assert.equal(fs.statSync(`${pointer}-wal`).size, 0);
+  cow.close();
+  assert.equal(fs.existsSync(`${pointer}-wal`), false);
+  const reopen = new DatabaseSync(pointer);
+  assert.equal(row(reopen), 99);
+  reopen.close();
+  flipByte(container, 0, () => rejectOpen(pointer));
+  flipByte(container, 16, () => rejectOpen(pointer));
+  flipByte(`${container}.base`, 100, () => rejectOpen(pointer));
+  flipByte(`${container}.base`, samples.length - 1, () => rejectOpen(pointer));
+  fs.truncateSync(`${container}.base`, samples.length + 1);
+  rejectOpen(pointer);
+  fs.truncateSync(`${container}.base`, samples.length);
+  fs.unlinkSync(`${container}.base`);
+  rejectOpen(pointer);
+  fs.unlinkSync(container);
+  rejectOpen(pointer);
+  assert.equal(fs.existsSync(container), false);
+  crossDevice(dir, extension);
+  console.log('attach, pointer refusal, direct WAL open, worker, mirror, hard link and EXDEV, cleanup, format/hash/size refusals passed');
+}
+
+if (isMainThread) main(process.argv[2], process.argv[3]).catch((err) => { console.error(err); process.exitCode = 1; });
+else {
+  const db = new DatabaseSync(workerData);
+  parentPort.postMessage(row(db));
+  db.close();
+}

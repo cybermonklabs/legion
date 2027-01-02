@@ -625,6 +625,24 @@ http_file(
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 
 http_archive(
+    name = "codegraph_sqlite_amalgamation",
+    build_file_content = """
+cc_library(
+    name = "sqlite",
+    srcs = ["sqlite3.c"],
+    hdrs = ["sqlite3.h"],
+    copts = ["-O1"],
+    includes = ["."],
+    linkopts = ["-ldl", "-lpthread", "-lm"],
+    visibility = ["//visibility:public"],
+)
+""",
+    sha256 = "1e71ddf93849c6a6ecf58b827c0692073d2dd7ee40196158068f7b29f422e87d",
+    strip_prefix = "sqlite-amalgamation-3530400",
+    urls = ["https://www.sqlite.org/2026/sqlite-amalgamation-3530400.zip"],
+)
+
+http_archive(
     name = "legion_v35_2_2_source",
     patch_strip = 1,
     patches = ["//bazel/patches:legion-v87-control-visibility.patch"],

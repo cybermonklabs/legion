@@ -30,6 +30,7 @@ while [ -L "$self" ]; do
 	esac
 done
 libexec=$(cd -- "$(dirname -- "$self")/../libexec" && pwd) || exit 127
+if [ -f "$libexec/cgcow/preload.cjs" ]; then export NODE_OPTIONS="--require=\"$libexec/cgcow/preload.cjs\"${NODE_OPTIONS:+ $NODE_OPTIONS}"; fi
 # flags ARG reads ARG as commander reads it for install: it sets init for the init flag, and value when the next
 # argument is the value of an option.
 flags() {

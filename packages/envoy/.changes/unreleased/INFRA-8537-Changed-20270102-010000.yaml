@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  A listener now tells the auth service that it is about to serve a session on the old mail path, with
+  each registration, each heartbeat and each relay socket that it opens. A session without a stored path
+  gets `legacy` that way, so the hub no longer lets it in on `native` while the listener serves it. A
+  session whose token says `native`, and that has no stored path yet, gets no new consumer from the
+  listener: it signs in at the hub.
+
+  The listener's account needs the caller name `listener` in `BROKER_API_ACCOUNTS`. With another name the
+  listener serves as before, logs that once, and counts it on `envoy_listener_serves_untold_total`.
+time: 2027-01-02T01:00:00Z
+custom:
+    Issue: INFRA-8537
