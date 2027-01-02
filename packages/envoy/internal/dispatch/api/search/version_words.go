@@ -80,7 +80,6 @@ func (b *versionWordsBuilder) pass(ctx context.Context) time.Time {
 			b.retry.Reset()
 		}
 		if waiting.Others == 0 && !others.IsZero() {
-			b.documents.look()
 			others = time.Time{}
 		}
 		if waiting.Others > 0 && !b.clock.Now().Before(others) {

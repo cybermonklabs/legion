@@ -142,7 +142,7 @@ func (w *documentWords) endRead(list *documentWordsList, due []store.DocumentWit
 		return
 	}
 	list.due = due
-	list.stale = list.stale || len(due) == store.DocumentsWithoutWordRowsLimit
+	list.stale = len(due) == store.DocumentsWithoutWordRowsLimit
 	list.done = len(due) == 0 && len(w.failed) == 0
 	if w.saved.done && w.first.done {
 		w.retry.Reset()
