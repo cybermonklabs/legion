@@ -249,13 +249,16 @@ describe("a message that the session keeps", () => {
       },
     ],
   ];
-  test.each(unwritten)("is named in the log where the line to its agent %s written", async (_, isNoted) => {
-    const { sessions, open, logged } = program(kept(Promise.resolve(lost)), isNoted);
-    await open.send(request);
-    const lines = await sessions.finish(1_000);
-    expect(lines).toEqual([expect.stringMatching(/^session ses_left: Your message send-5 /)]);
-    expect(logged).toEqual([...lines]);
-  });
+  test.each(unwritten)(
+    "is named in the log where the line to its agent %s written",
+    async (_, isNoted) => {
+      const { sessions, open, logged } = program(kept(Promise.resolve(lost)), isNoted);
+      await open.send(request);
+      const lines = await sessions.finish(1_000);
+      expect(lines).toEqual([expect.stringMatching(/^session ses_left: Your message send-5 /)]);
+      expect(logged).toEqual([...lines]);
+    }
+  );
 
   test("of a session that opens at the program's end gets no longer than the others", async () => {
     const { sessions } = program(lost);
