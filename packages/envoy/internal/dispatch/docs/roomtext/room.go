@@ -21,8 +21,9 @@ func (r *Room) Newest() *Text {
 }
 
 // Publish makes text the newest one and says whether it did. A text for the block schema that Dispatch
-// serves goes before one for another schema, and of two others the one with the higher position. A
-// closed Room takes none.
+// serves goes before one for another schema, and of two others the one with the higher position. At one
+// position, a text that is known to read back as the document goes before one that is not. A closed
+// Room takes none.
 func (r *Room) Publish(text *Text) bool {
 	for {
 		held := r.text.Load()
@@ -39,7 +40,14 @@ func goesBefore(text, held *Text) bool {
 	if served := isServed(text); served != isServed(held) {
 		return served
 	}
-	return text.Position > held.Position
+	if text.Position != held.Position {
+		return text.Position > held.Position
+	}
+	return isRead(text) && !isRead(held)
+}
+
+func isRead(text *Text) bool {
+	return text.Document != nil && text.Document.Layout != nil && text.Document.Layout.Reading().Known()
 }
 
 func isServed(text *Text) bool {

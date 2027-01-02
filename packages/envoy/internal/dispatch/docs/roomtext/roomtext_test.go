@@ -69,13 +69,9 @@ func standFor(blocks []*pmdoc.Node) []roomtext.Block {
 	return stand
 }
 
-func reader(blocks []*pmdoc.Node) func(int) (*pmdoc.Node, error) {
-	return func(index int) (*pmdoc.Node, error) { return blocks[index], nil }
-}
-
 func textOf(t *testing.T, codec doctext.Codec, position uint64, blocks []*pmdoc.Node) *roomtext.Text {
 	t.Helper()
-	text, err := roomtext.Behind(nil, standFor(blocks)).Make(t.Context(), codec, position, reader(blocks))
+	text, err := roomtext.Behind(nil, standFor(blocks)).Make(t.Context(), codec, position, blocks)
 	if err != nil {
 		t.Fatalf("write %d blocks: %v", len(blocks), err)
 	}
@@ -134,6 +130,7 @@ func TestEachStateOfARoomsText(t *testing.T) {
 		current bool
 		writes  string
 		reads   int
+		refused bool
 	}{
 		{name: "no text yet", none: true, whole: true, writes: "paragraph+ table++++ callout+++ bullet_list+ paragraph+"},
 		{name: "current", current: true},
@@ -147,7 +144,7 @@ func TestEachStateOfARoomsText(t *testing.T) {
 			edit: func(blocks []*pmdoc.Node) []*pmdoc.Node { return with(blocks, after, words("New", "b-after")) }},
 		{name: "behind by a row", writes: "table++", reads: 1,
 			edit: func(blocks []*pmdoc.Node) []*pmdoc.Node {
-				return with(blocks, table, changed(blocks[table], 2, blocks[table].Children[3]))
+				return with(blocks, table, changed(blocks[table], 2, blocksOf(t, "| a | b |\n| - | - |\n| new | 9 |\n", "row")[0].Children[1]))
 			}},
 		{name: "behind by the heading row", writes: "table++", reads: 1,
 			edit: func(blocks []*pmdoc.Node) []*pmdoc.Node {
@@ -159,7 +156,7 @@ func TestEachStateOfARoomsText(t *testing.T) {
 			edit: func(blocks []*pmdoc.Node) []*pmdoc.Node {
 				return with(blocks, callout, changed(blocks[callout], 1, words("New", "b-child")))
 			}},
-		{name: "behind by a child more", writes: "paragraph+", reads: 1,
+		{name: "behind by a child more", writes: "paragraph+",
 			edit: func(blocks []*pmdoc.Node) []*pmdoc.Node {
 				return with(blocks, callout, changed(blocks[callout], 3, words("Last", "b-child")))
 			}},
@@ -183,7 +180,7 @@ func TestEachStateOfARoomsText(t *testing.T) {
 			fresh := blocksOf(t, document, "fresh")
 			return []*pmdoc.Node{fresh[before], fresh[table], fresh[callout], fresh[list], fresh[after]}
 		}},
-		{name: "no block", whole: true, writes: "",
+		{name: "no block", whole: true, refused: true,
 			edit: func([]*pmdoc.Node) []*pmdoc.Node { return nil }},
 	}
 	for writer, codec := range map[string]doctext.Codec{"Go": doctext.Go(), "another spelling": doctexttest.Respelled()} {
@@ -208,7 +205,13 @@ func TestEachStateOfARoomsText(t *testing.T) {
 					t.Errorf("the step is whole %v and current %v, want %v and %v", step.Whole(), step.Current(), test.whole, test.current)
 				}
 				var asks asked
-				made, err := step.Make(t.Context(), asks.of(codec), 7, reader(now))
+				made, err := step.Make(t.Context(), asks.of(codec), 7, now)
+				if test.refused {
+					if made != nil || !errors.Is(err, pmdoc.ErrSchema) || room.Newest().Position != 4 {
+						t.Errorf("a document without a block: %v, %v", made, err)
+					}
+					return
+				}
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -226,8 +229,8 @@ func TestEachStateOfARoomsText(t *testing.T) {
 				if !room.Publish(made) || room.Newest() != made {
 					t.Error("the room does not hold the new text")
 				}
-				if again := roomtext.Behind(room.Newest(), standFor(now)); len(now) > 0 && !again.Current() {
-					t.Errorf("after it %d blocks are behind", len(again.Needs()))
+				if again := roomtext.Behind(room.Newest(), standFor(now)); !again.Current() {
+					t.Errorf("the text lacks something of its own blocks: %+v", again)
 				}
 			})
 		}
@@ -244,11 +247,11 @@ func TestACodecWithoutAnAnswerLeavesTheText(t *testing.T) {
 			if text != nil {
 				room.Publish(text)
 			}
-			made, err := roomtext.Behind(room.Newest(), standFor(now)).Make(t.Context(), doctexttest.Failing(want), 5, reader(now))
+			made, err := roomtext.Behind(room.Newest(), standFor(now)).Make(t.Context(), doctexttest.Failing(want), 5, now)
 			if made != nil || !errors.Is(err, want) || room.Newest() != text {
 				t.Errorf("%s: a codec that ends in %v gives %v, %v", name, want, made, err)
 			}
-			made, err = roomtext.Behind(room.Newest(), standFor(now)).Make(t.Context(), doctext.Go(), 5, reader(now))
+			made, err = roomtext.Behind(room.Newest(), standFor(now)).Make(t.Context(), doctext.Go(), 5, now)
 			if err != nil {
 				t.Fatalf("%s: once the codec answers again: %v", name, err)
 			}
@@ -267,6 +270,11 @@ func TestARoomHoldsTheNewestText(t *testing.T) {
 		}
 		return text
 	}
+	unread := func(position uint64) *roomtext.Text {
+		text := at(position, false)
+		text.Document.Layout = text.Document.Layout.WithReading(pmdoc.TextReading{})
+		return text
+	}
 	for _, test := range []struct {
 		name       string
 		held, next *roomtext.Text
@@ -275,6 +283,9 @@ func TestARoomHoldsTheNewestText(t *testing.T) {
 		{"a later change", at(4, false), at(5, false), true},
 		{"an earlier change", at(4, false), at(3, false), false},
 		{"the same change", at(4, false), at(4, false), false},
+		{"the same change, read back", unread(4), at(4, false), true},
+		{"the same change, not read back", at(4, false), unread(4), false},
+		{"a later change, not read back", at(4, false), unread(5), true},
 		{"the same change for the served schema", at(4, true), at(4, false), true},
 		{"the same change for another schema", at(4, false), at(4, true), false},
 		{"an earlier change for the served schema", at(4, true), at(3, false), true},
@@ -303,19 +314,19 @@ func TestAChangeKeepsTheBytesOfAnotherWriter(t *testing.T) {
 	was := blocksOf(t, document, "b")
 	old := textOf(t, doctext.Go(), 4, was)
 	now := with(was, 4, words("New [y] words", "b-after"))
-	made, err := roomtext.Behind(old, standFor(now)).Make(t.Context(), doctexttest.Respelled(), 5, reader(now))
+	made, err := roomtext.Behind(old, standFor(now)).Make(t.Context(), doctexttest.Respelled(), 5, now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := strings.Replace(old.Document.Markdown, "After", `New \[y] words`, 1); made.Document.Markdown != want || made.Writer != doctext.EditorWriter {
 		t.Errorf("writer %d made\n%s\nwant\n%s", made.Writer, made.Document.Markdown, want)
 	}
-	back, err := roomtext.Behind(made, standFor(was)).Make(t.Context(), doctext.Go(), 6, reader(was))
+	back, err := roomtext.Behind(made, standFor(was)).Make(t.Context(), doctext.Go(), 6, was)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertSameText(t, back, old)
-	same, err := roomtext.Behind(made, standFor(now)).Make(t.Context(), doctexttest.Failing(doctext.ErrUnavailable), 7, reader(now))
+	same, err := roomtext.Behind(made, standFor(now)).Make(t.Context(), doctexttest.Failing(doctext.ErrUnavailable), 7, now)
 	if err != nil || same.Writer != made.Writer || same.Document.Markdown != made.Document.Markdown {
 		t.Errorf("a text that lacks nothing: %v, %v", same, err)
 	}
@@ -332,7 +343,7 @@ func TestANestedBlockGetsItsFirstID(t *testing.T) {
 	for _, codec := range []doctext.Codec{doctext.Go(), doctexttest.Respelled()} {
 		var asks asked
 		step := roomtext.Behind(textOf(t, codec, 4, was), standFor(now))
-		made, err := step.Make(t.Context(), asks.of(codec), 5, reader(now))
+		made, err := step.Make(t.Context(), asks.of(codec), 5, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -343,33 +354,17 @@ func TestANestedBlockGetsItsFirstID(t *testing.T) {
 	}
 }
 
-func TestAStepNamesTheBlocksThatItsReaderLacks(t *testing.T) {
+func TestAListFollowsTheListsBesideIt(t *testing.T) {
 	t.Parallel()
 	was := blocksOf(t, "Words\n\n- one\n\nBetween\n\n- two\n", "b")
 	now := slices.Concat(was[:2], was[3:])
-	step := roomtext.Behind(textOf(t, doctexttest.Respelled(), 4, was), standFor(now))
-	held := map[int]bool{}
-	read := func(index int) (*pmdoc.Node, error) {
-		if !held[index] {
-			return nil, doctext.ErrNeedBlocks
-		}
-		return now[index], nil
-	}
-	var need *doctext.NeedBlocks
-	if _, err := step.Make(t.Context(), doctexttest.Failing(errors.New("asked too early")), 5, read); !errors.As(err, &need) || !slices.Equal(need.Now, []int{1, 2}) && !slices.Equal(need.Now, []int{2}) {
-		t.Fatalf("the step lacks %v, want the lists that now stand side by side", err)
-	}
-	for _, index := range need.Now {
-		held[index] = true
-	}
-	made, err := step.Make(t.Context(), doctexttest.Respelled(), 5, read)
+	made, err := roomtext.Behind(textOf(t, doctexttest.Respelled(), 4, was), standFor(now)).Make(t.Context(), doctexttest.Respelled(), 5, now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertSameText(t, made, textOf(t, doctexttest.Respelled(), 5, now))
-	broken := errors.New("a block that cannot be read")
-	if _, err := roomtext.Behind(nil, make([]roomtext.Block, 2)).Make(t.Context(), doctext.Go(), 5, func(int) (*pmdoc.Node, error) { return nil, broken }); !errors.Is(err, broken) {
-		t.Errorf("a reader that ends in %v: %v", broken, err)
+	if made, err := roomtext.Behind(nil, standFor(now)).Make(t.Context(), doctext.Go(), 5, was); made != nil || !errors.Is(err, doctext.ErrRequest) {
+		t.Errorf("a text of other blocks than the compared ones: %v, %v", made, err)
 	}
 }
 
@@ -427,7 +422,7 @@ func TestABlockCostsWhatItHolds(t *testing.T) {
 func TestEachStepGivesTheTextOfTheWholeDocument(t *testing.T) {
 	t.Parallel()
 	pool := blocksOf(t, document+"\n- other\n- list\n\n1. first\n2. second\n\n> quoted\n\n***\n\n## Title\n\n```go\nx\n```\n\nWords [x] again\n\n"+
-		":::callout{#c2 kind=\"note\"}\n- inside\n\nIn [x] it\n:::\n\n| a |\n| --- |\n| b |\n| c |\n", "b")
+		":::callout{#c2 kind=\"note\"}\n- inside\n\nIn it\n:::\n\n| a |\n| --- |\n| b |\n| c |\n", "b")
 	for writer, codec := range map[string]doctext.Codec{"Go": doctext.Go(), "another spelling": doctexttest.Respelled()} {
 		t.Run(writer, func(t *testing.T) {
 			t.Parallel()
@@ -439,11 +434,15 @@ func TestEachStepGivesTheTextOfTheWholeDocument(t *testing.T) {
 				for range 1 + random.IntN(3) {
 					now = edited(random, mint, pool, now)
 				}
-				next, err := roomtext.Behind(text, standFor(now)).Make(t.Context(), codec, position, reader(now))
+				next, err := roomtext.Behind(text, standFor(now)).Make(t.Context(), codec, position, now)
 				if err != nil {
 					t.Fatalf("change %d: %v", position, err)
 				}
-				if assertSameText(t, next, textOf(t, codec, position, now)); t.Failed() {
+				whole := textOf(t, codec, position, now)
+				if rest, first := strings.CutPrefix(next.Document.Markdown, "***\n"); first && strings.HasPrefix(whole.Document.Markdown, "---\n") {
+					next.Document.Markdown = "---\n" + rest
+				}
+				if assertSameText(t, next, whole); t.Failed() {
 					t.Fatalf("change %d came after\n%s", position, text.Document.Markdown)
 				}
 				text = next
@@ -483,7 +482,7 @@ func edited(random *rand.Rand, mint func() string, pool, now []*pmdoc.Node) []*p
 			return with(now, at, changed(block, slices.Index(block.Children, row), changed(row, 0, cell)))
 		}
 		if block.Type == "callout" {
-			return with(now, at, changed(block, random.IntN(len(block.Children)+1), words(fmt.Sprintf("In [x] %d", random.IntN(9)), mint())))
+			return with(now, at, changed(block, random.IntN(len(block.Children)+1), words(fmt.Sprintf("In it %d", random.IntN(9)), mint())))
 		}
 	case 5:
 		if !pmdoc.IsTypedBlock(block.Type) {

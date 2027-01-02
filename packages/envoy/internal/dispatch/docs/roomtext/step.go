@@ -139,62 +139,28 @@ func (s Step) Current() bool { return !s.Whole() && len(s.edits) == 0 && len(s.r
 // Whole says whether the whole text has to be written.
 func (s Step) Whole() bool { return s.from == nil }
 
-// Needs are the places of the blocks that Make asks its reader for. It can ask for others too, such
-// as a list beside a changed one.
-func (s Step) Needs() []int {
-	var needs []int
-	if s.Whole() {
-		for index := range s.now {
-			needs = append(needs, index)
-		}
-		return needs
-	}
-	for _, edit := range s.edits {
-		for index := edit.now; index < edit.until; index++ {
-			needs = append(needs, index)
-		}
-	}
-	needs = append(needs, s.renamed...)
-	slices.Sort(needs)
-	return needs
-}
-
-// Make is the text at position. codec writes what the finished text lacks, and every other block
-// keeps its bytes, whoever wrote them. read answers the document's blocks by their places. Where it
-// answers doctext.ErrNeedBlocks for any, so does Make, as a doctext.NeedBlocks that names them. An
+// Make is the text at position. blocks are the document's blocks, one for each that Behind had. codec
+// writes what the finished text lacks, and every other block keeps its bytes, whoever wrote them. An
 // error of codec comes back as it is, and the finished text then stays good.
 //
 // Writer of the answer is codec's where it wrote anything, and that of the finished text otherwise.
 // The Layout of its Document has a reading only where the text reads back as the document.
-func (s Step) Make(ctx context.Context, codec doctext.Codec, position uint64, read func(int) (*pmdoc.Node, error)) (*Text, error) {
-	blocks, err := s.held(read)
-	if err != nil {
-		return nil, err
+func (s Step) Make(ctx context.Context, codec doctext.Codec, position uint64, blocks []*pmdoc.Node) (*Text, error) {
+	if len(blocks) != len(s.now) {
+		return nil, fmt.Errorf("%w: a text of %d blocks is made of %d", doctext.ErrRequest, len(s.now), len(blocks))
 	}
 	made := &Text{Position: position, Blocks: s.now, Writer: codec.Writer()}
+	err := doctext.ErrWriteWhole
 	if !s.Whole() {
-		made.Document, err = s.splice(ctx, codec, blocks, read)
-		if err == nil {
-			if len(s.edits) == 0 {
-				made.Writer = s.from.Writer
-			}
-			err = s.nameAgain(ctx, codec, made.Document, blocks)
-		}
-		if err == nil {
-			return made, nil
-		}
-		if !errors.Is(err, doctext.ErrWriteWhole) {
-			return nil, err
-		}
-		if blocks, err = (Step{now: s.now}).held(read); err != nil {
-			return nil, err
+		made.Document, err = s.splice(ctx, codec, blocks)
+		if err == nil && len(s.edits) == 0 {
+			made.Writer = s.from.Writer
 		}
 	}
-	all := make([]*pmdoc.Node, len(s.now))
-	for index := range all {
-		all[index] = blocks[index]
+	if errors.Is(err, doctext.ErrWriteWhole) {
+		made.Document, err = written(ctx, codec, blocks)
 	}
-	if made.Document, err = written(ctx, codec, all); err != nil {
+	if err != nil {
 		return nil, err
 	}
 	return made, nil
@@ -221,43 +187,27 @@ func written(ctx context.Context, codec doctext.Codec, blocks []*pmdoc.Node) (*p
 	return document, nil
 }
 
-func (s Step) held(read func(int) (*pmdoc.Node, error)) (map[int]*pmdoc.Node, error) {
-	blocks := map[int]*pmdoc.Node{}
-	var missing doctext.NeedBlocks
-	for _, index := range s.Needs() {
-		block, err := read(index)
-		switch {
-		case errors.Is(err, doctext.ErrNeedBlocks):
-			missing.Now = append(missing.Now, index)
-		case err != nil:
-			return nil, err
-		case block == nil:
-			return nil, fmt.Errorf("%w: the document's reader has no block %d", doctext.ErrRequest, index)
-		}
-		blocks[index] = block
-	}
-	if len(missing.Now) > 0 {
-		return nil, &missing
-	}
-	return blocks, nil
-}
-
-func (s Step) splice(ctx context.Context, codec doctext.Codec, blocks map[int]*pmdoc.Node, read func(int) (*pmdoc.Node, error)) (*pmdoc.RenderedDocument, error) {
+func (s Step) splice(ctx context.Context, codec doctext.Codec, blocks []*pmdoc.Node) (*pmdoc.RenderedDocument, error) {
 	before := *s.from.Document
 	before.Tree, before.Token = nil, ""
-	if len(s.edits) == 0 {
-		return &before, nil
+	after := &before
+	if len(s.edits) > 0 {
+		read := func(index int) (*pmdoc.Node, error) { return blocks[index], nil }
+		changes, parts := s.changes(&before, blocks, true)
+		made, err := doctext.SpliceBlocks(ctx, codec, &before, changes, read, nil)
+		if parts && errors.Is(err, doctext.ErrWriteWhole) {
+			changes, _ = s.changes(&before, blocks, false)
+			made, err = doctext.SpliceBlocks(ctx, codec, &before, changes, read, nil)
+		}
+		if err != nil {
+			return nil, err
+		}
+		after = made
 	}
-	changes, parts := s.changes(&before, blocks, true)
-	after, err := doctext.SpliceBlocks(ctx, codec, &before, changes, read, nil)
-	if parts && errors.Is(err, doctext.ErrWriteWhole) {
-		changes, _ = s.changes(&before, blocks, false)
-		after, err = doctext.SpliceBlocks(ctx, codec, &before, changes, read, nil)
-	}
-	return after, err
+	return after, s.nameAgain(ctx, codec, after, blocks)
 }
 
-func (s Step) changes(before *pmdoc.RenderedDocument, blocks map[int]*pmdoc.Node, allowed bool) (changes []doctext.Change, parts bool) {
+func (s Step) changes(before *pmdoc.RenderedDocument, blocks []*pmdoc.Node, allowed bool) (changes []doctext.Change, parts bool) {
 	for _, edit := range s.edits {
 		if allowed && len(edit.inside) > 0 {
 			if inside, ok := partsOf(before, len(s.from.Blocks[edit.from].parts.units), edit, blocks[edit.now]); ok {
@@ -265,11 +215,7 @@ func (s Step) changes(before *pmdoc.RenderedDocument, blocks map[int]*pmdoc.Node
 				continue
 			}
 		}
-		change := doctext.Change{From: edit.from, To: edit.to}
-		for index := edit.now; index < edit.until; index++ {
-			change.Blocks = append(change.Blocks, blocks[index])
-		}
-		changes = append(changes, change)
+		changes = append(changes, doctext.Change{From: edit.from, To: edit.to, Blocks: blocks[edit.now:edit.until]})
 	}
 	return changes, parts
 }
@@ -307,7 +253,7 @@ func partsOf(before *pmdoc.RenderedDocument, units int, of edit, block *pmdoc.No
 	return changes, true
 }
 
-func (s Step) nameAgain(ctx context.Context, codec doctext.Codec, document *pmdoc.RenderedDocument, blocks map[int]*pmdoc.Node) error {
+func (s Step) nameAgain(ctx context.Context, codec doctext.Codec, document *pmdoc.RenderedDocument, blocks []*pmdoc.Node) error {
 	if len(s.renamed) == 0 {
 		return nil
 	}
