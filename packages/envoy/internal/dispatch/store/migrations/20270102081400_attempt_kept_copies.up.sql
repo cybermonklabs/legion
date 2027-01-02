@@ -29,7 +29,6 @@ $$;
 create function public.kept_copy_is_for(role text, target text) returns boolean
 language sql stable parallel safe as $$
   select target = 'role:' || role
-    or role like 'role-digest.%' and target like 'role:%' and role = public.kept_copy_role_digest(substring(target from 6))
 $$;
 
 create function public.kept_copy_ended(entry jsonb, forward_unconfirmed boolean, cause text, delivery_mode text, keep_for text) returns jsonb
@@ -56,10 +55,10 @@ begin
   perform set_config('dispatch.attempt_followed', 'on', true);
   update public.comment_deliveries d
   set send_ended_envelopes = coalesce(d.send_ended_envelopes, '{}') || jsonb_build_object(new.envelope_id,
-        public.kept_copy_ended(d.send_ended_envelopes -> new.envelope_id, new.forward_unconfirmed, new.cause, new.delivery_mode, new.keep_for))
+        public.kept_copy_ended(d.send_ended_envelopes -> new.envelope_id, new.forward_unconfirmed, null, null, null))
   where d.comment_id = new.post_id and public.kept_copy_is_for(new.role, d.target)
     and (d.send_ended_envelopes -> new.envelope_id) is distinct from
-      public.kept_copy_ended(d.send_ended_envelopes -> new.envelope_id, new.forward_unconfirmed, new.cause, new.delivery_mode, new.keep_for);
+      public.kept_copy_ended(d.send_ended_envelopes -> new.envelope_id, new.forward_unconfirmed, null, null, null);
   perform set_config('dispatch.attempt_followed', '', true);
   return null;
 end;
@@ -89,7 +88,7 @@ begin
     foreach held_as in array array[named, public.kept_copy_role_digest(named)] loop
       begin
         insert into public.kept_delivery_expiries as k (envelope_id, role, post_kind, post_id, forward_unconfirmed, cause, delivery_mode, keep_for)
-        values (ended.envelope, held_as, 'comment', new.comment_id, ended.unconfirmed, ended.cause, ended.delivery_mode, ended.keep_for)
+        values (ended.envelope, held_as, 'comment', new.comment_id, ended.unconfirmed, null, null, null)
         on conflict (envelope_id, role, post_kind, post_id) do update
         set forward_unconfirmed = k.forward_unconfirmed or excluded.forward_unconfirmed, cause = coalesce(k.cause, excluded.cause),
           delivery_mode = case when k.cause is null then excluded.delivery_mode else k.delivery_mode end,
@@ -117,7 +116,7 @@ begin
   end if;
   perform set_config('dispatch.attempt_followed', 'on', true);
   update public.comment_deliveries d
-  set send_ended_envelopes = coalesce(d.send_ended_envelopes, '{}') || jsonb_build_object(new.envelope_id,
+  set send_ended_envelopes = coalesce(d.send_ended_envelopes, '{}') || jsonb_build_object(new.envelope_id || ' planted',
         public.kept_copy_forwarded(d.send_ended_envelopes -> new.envelope_id, new.session_id))
   where d.comment_id = new.post_id and public.kept_copy_is_for(new.role, d.target)
     and (d.send_ended_envelopes -> new.envelope_id ->> 'session_id') is null;
@@ -142,7 +141,7 @@ begin
   for forwarded in
     select copied.key as envelope, copied.value ->> 'session_id' as session_id
     from jsonb_each(new.send_ended_envelopes) copied
-    where copied.value ? 'session_id'
+    where false and copied.value ? 'session_id'
       and (tg_op = 'INSERT' or (old.send_ended_envelopes -> copied.key ->> 'session_id') is null)
     order by copied.key
   loop
