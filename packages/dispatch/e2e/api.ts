@@ -266,6 +266,7 @@ async function requestResponse(
     (options.expectedStatus !== undefined && response.status !== options.expectedStatus)
   ) {
     const text = await response.text();
+    if (text.includes("NO_ROUTE")) process.stdout.write(`\nKEPT_NO_ROUTE\t${method} ${path}\n`);
     let code = "";
     try {
       const answer: unknown = JSON.parse(text);
