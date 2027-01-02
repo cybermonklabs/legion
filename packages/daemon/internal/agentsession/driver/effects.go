@@ -153,7 +153,11 @@ func (s *session) runTool(call core.CallID) error {
 	if !ok {
 		return fmt.Errorf("run call %s: its tool_planned was not read", call)
 	}
-	if why := s.messageRefusal(plan); why != "" {
+	why, err := s.messageRefusal(plan)
+	if err != nil {
+		return err
+	}
+	if why != "" {
 		return s.writeDriverResult(plan, tools.DriverResult{CallToolResult: event.TextResult(why, true), Refused: true})
 	}
 	if plan.Placement == event.PlacementDriver {

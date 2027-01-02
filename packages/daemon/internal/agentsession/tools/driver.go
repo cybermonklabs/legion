@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"runtime/debug"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -54,17 +55,24 @@ type Session interface {
 	Chunks(ctx context.Context, callID string, from, to int) ([]byte, error)
 }
 
-// Replier is a Session that answers its message turn's origin: it checks the turn's grant, calls
-// start before the reply leaves the driver, and posts body only to the granted origin.
+// Replier is a Session that answers the messages of its open turn: it picks the origin that a
+// message of the turn grants, calls start before the reply leaves the driver, and posts the reply
+// only there, within deadline.
 type Replier interface {
-	Reply(ctx context.Context, body string, start func() error) (DriverResult, error)
+	Reply(ctx context.Context, deadline time.Duration, a ReplyArgs, start func() error) (DriverResult, error)
 }
 
-type replyArgs struct {
-	Body string `json:"body"`
+// ReplyArgs is a reply call's arguments: its text, and the number of the message it answers, 0
+// when the turn holds only one message it may answer.
+type ReplyArgs struct {
+	Body    string `json:"body"`
+	Message int64  `json:"message"`
 }
 
-func (a replyArgs) Missing() string { return when(a.Body == "", "body") }
+// Missing names the argument that a reply call lacks or gives out of range, "" for none.
+func (a ReplyArgs) Missing() string {
+	return firstOf(when(a.Body == "", "body"), when(a.Message < 0, "message of 1 or more"))
+}
 
 // Child is a child session a task call starts: its key (the task call's id, so a driver that runs
 // the call again after a crash finds the child it created), its agent and task, its tools, already
@@ -108,17 +116,6 @@ type DriverResult struct {
 func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, start func() error, callID, name string, args json.RawMessage) (DriverResult, error) {
 	refuse := func(err error) (DriverResult, error) {
 		return DriverResult{CallToolResult: event.TextResult(fmt.Sprintf("%s: %v", name, err), true), Refused: true}, nil
-	}
-	if name == Reply {
-		a, err := toolargs.Decode[replyArgs](args)
-		if err != nil {
-			return refuse(err)
-		}
-		replier, ok := s.(Replier)
-		if !ok {
-			return refuse(fmt.Errorf("this session cannot reply"))
-		}
-		return replier.Reply(ctx, a.Body, start)
 	}
 	if t, ok := r.Lookup(name); ok && t.Run != nil {
 		if err := start(); err != nil {
@@ -182,6 +179,20 @@ func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, start func
 			return DriverResult{}, err
 		}
 		return DriverResult{CallToolResult: event.TextResult(renderHistory(events, a.ToSeq), false)}, nil
+	case Reply:
+		t, ok := r.Lookup(Reply)
+		if !ok {
+			break
+		}
+		a, err := toolargs.Decode[ReplyArgs](args)
+		if err != nil {
+			return refuse(err)
+		}
+		replier, ok := s.(Replier)
+		if !ok {
+			return refuse(fmt.Errorf("this session cannot reply"))
+		}
+		return replier.Reply(ctx, t.Deadline, a, start)
 	}
 	return refuse(fmt.Errorf("no driver tool %q", name))
 }

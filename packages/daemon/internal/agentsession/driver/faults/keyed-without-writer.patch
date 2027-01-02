@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/driver/message_turn.go
++++ b/packages/daemon/internal/agentsession/driver/message_turn.go
+@@ -45,7 +45,7 @@ func (m MessageTurns) on() bool { return m.Relay != (event.Actor{}) || m.RoleOwn
+ // grants replies, a role owner owns the sessions, and a Replier posts the replies. A harness
+ // advertises answer_key/v1 only when it is true.
+ func (m MessageTurns) KeyedReplies() bool {
+-	return m.Relay != (event.Actor{}) && m.RoleOwner != (event.Actor{}) && m.Replies != nil
++	return m.Relay != (event.Actor{}) && m.RoleOwner != (event.Actor{})
+ }
+ 
+ // KeyedReplies is MessageTurns.KeyedReplies of the driver's WithMessageTurns.

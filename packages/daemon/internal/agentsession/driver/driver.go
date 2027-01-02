@@ -300,16 +300,14 @@ func New(cfg Config, opts ...Option) (*Driver, error) {
 	for _, opt := range opts {
 		opt(d)
 	}
-	if m := d.messages; m.Relay != (event.Actor{}) || m.RoleOwner != (event.Actor{}) {
-		if m.Relay != (event.Actor{}) && (m.Relay.Kind != event.ActorService || m.Relay.Via != "" || !m.Relay.CanAct()) {
-			return nil, fmt.Errorf("driver: the relay %s is not a service", m.Relay)
-		}
-		if m.RoleOwner != (event.Actor{}) && !m.RoleOwner.CanAct() {
-			return nil, fmt.Errorf("driver: the role owner %s cannot act", m.RoleOwner)
-		}
-		d.extra = append(d.extra, tools.ReplyTool())
+	if err := d.messages.check(); err != nil {
+		return nil, err
 	}
-	registry, err := tools.NewRegistry(d.extra...)
+	newRegistry := tools.NewRegistry
+	if d.messages.on() {
+		newRegistry = tools.NewReplyRegistry
+	}
+	registry, err := newRegistry(d.extra...)
 	if err != nil {
 		return nil, fmt.Errorf("driver: %w", err)
 	}

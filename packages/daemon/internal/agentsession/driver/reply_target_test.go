@@ -31,16 +31,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// replyTarget is the Dispatch that the entry-point test replies to: a real one when the
-// LEGION_MESSAGE_TURN_* variables name it, else a recording fake.
 type replyTarget struct {
 	base    string
 	origin  listenerwire.AnswerOrigin
 	attempt int
-	// fake is the recording Dispatch, nil for a real one.
-	fake *fakeDispatch
-	// cred is a real Dispatch's credential, of the session that the variables name.
-	cred answerreply.Credential
+	fake    *fakeDispatch
+	cred    answerreply.Credential
 }
 
 func newReplyTarget(t *testing.T) replyTarget {
@@ -75,9 +71,6 @@ func newReplyTarget(t *testing.T) replyTarget {
 	return target
 }
 
-// credential is the credential that session's replies present, and in the fake its token. A real
-// Dispatch's is the one the variables name. In the fake, the fake's broker issues session a token,
-// which the session holds as a session runtime keeps it, in a token file beside its key.
 func (rt replyTarget) credential(t *testing.T, session uuid.UUID) (answerreply.Credential, string) {
 	t.Helper()
 	if rt.fake == nil {
@@ -87,8 +80,6 @@ func (rt replyTarget) credential(t *testing.T, session uuid.UUID) (answerreply.C
 	return brokerCredential(t, tokenFileEnvironment(t, tokenFile, keyDir)), token
 }
 
-// brokerCredential is answerreply's DPoP credential of the session that getenv's broker
-// environment names.
 func brokerCredential(t *testing.T, getenv func(string) string) answerreply.Credential {
 	t.Helper()
 	client, err := answerreply.BrokerClient(getenv)
@@ -98,8 +89,6 @@ func brokerCredential(t *testing.T, getenv func(string) string) answerreply.Cred
 	return answerreply.BrokerCredential(client)
 }
 
-// tokenFileEnvironment is the broker environment of a session whose runtime keeps its token in
-// tokenFile and its key in keyDir, for the session that the file names.
 func tokenFileEnvironment(t *testing.T, tokenFile, keyDir string) func(string) string {
 	t.Helper()
 	data, err := os.ReadFile(tokenFile)
@@ -116,9 +105,6 @@ func tokenFileEnvironment(t *testing.T, tokenFile, keyDir string) func(string) s
 	return func(name string) string { return env[name] }
 }
 
-// announceCredential asks Dispatch whom it takes cred for, and prints that on one line for the
-// runner, which compares it with the binding that Dispatch records. It prints no token, key or
-// proof.
 func announceCredential(t *testing.T, base string, cred answerreply.Credential) {
 	t.Helper()
 	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, strings.TrimSuffix(base, "/")+"/api/v1/whoami", nil)
@@ -149,8 +135,6 @@ func announceCredential(t *testing.T, base string, cred answerreply.Credential) 
 	fmt.Printf("message-turn credential session=%s principal=%s kind=%s\n", who.Session, principal, who.Kind)
 }
 
-// sessionCredentials gives each session the credential it holds, and refuses a session that holds
-// none, as a harness's credential source refuses a session it has no credential for.
 type sessionCredentials struct {
 	mu   sync.Mutex
 	held map[uuid.UUID]answerreply.Credential
@@ -175,18 +159,6 @@ func (s *sessionCredentials) DispatchCredential(_ context.Context, session uuid.
 	return cred, nil
 }
 
-// fakeDispatch answers keyed replies as Dispatch's reply routes do, and reads the caller's
-// credential as Dispatch reads it:
-//   - A request that presents no broker token under the DPoP scheme is refused 403
-//     REPLY_FORBIDDEN. Dispatch reads a bearer token as a personal token (core.PresentedCredential
-//     asks ciphertoken.Presented first), and its answer check binds a keyed reply only to a proven
-//     session credential (answerBinding).
-//   - A presented token is verified by Dispatch's own verifier (ciphertoken.Verifier) against a stub
-//     broker: the proof is signed by the key the token is bound to, names the request's method and
-//     URL and the token's hash, and carries a jti that no earlier proof used. A failed proof is 401.
-//   - It recomputes the key from answer_recipient, answer_delivery and the route and origin that the
-//     path names, refuses a mismatch, and answers a repeated key with the first post and
-//     Dispatch-Answer-Replayed.
 type fakeDispatch struct {
 	srv      *httptest.Server
 	broker   *ciphertokentest.StubBroker
@@ -216,8 +188,6 @@ func newFakeDispatch(t *testing.T) *fakeDispatch {
 
 func (f *fakeDispatch) url() string { return "http://" + f.srv.Listener.Addr().String() }
 
-// issue gives session a broker token bound to a new key, as the broker issues one, and writes it as
-// a session runtime keeps it: the token file and the directory of the key.
 func (f *fakeDispatch) issue(t *testing.T, session, person string) (token, tokenFile, keyDir string) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -252,7 +222,6 @@ func (f *fakeDispatch) issue(t *testing.T, session, person string) (token, token
 	return token, tokenFile, keyDir
 }
 
-// answeredSessions is the session whose credential each post that the fake answered presented.
 func (f *fakeDispatch) answeredSessions() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -308,9 +277,6 @@ func (f *fakeDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"id": id})
 }
 
-// refusesOtherPresentations checks that the fake tells a credential Dispatch takes from the ones it
-// refuses, with session's own token: the same token as a bearer, as the writer presented it before,
-// is refused 403; the token under a DPoP proof of another key is refused 401. Neither stores a post.
 func (f *fakeDispatch) refusesOtherPresentations(t *testing.T, token string, r answerreply.Reply) {
 	t.Helper()
 	stranger, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -337,7 +303,6 @@ func (f *fakeDispatch) refusesOtherPresentations(t *testing.T, token string, r a
 	}
 }
 
-// bearerCredential presents a broker token as a bearer, which Dispatch reads as a personal token.
 type bearerCredential string
 
 func (b bearerCredential) Transport(base http.RoundTripper) http.RoundTripper {
@@ -348,8 +313,6 @@ func (b bearerCredential) Transport(base http.RoundTripper) http.RoundTripper {
 	})
 }
 
-// strangerProof presents token under the DPoP scheme with a proof that key signs, where key is not
-// the key the token is bound to.
 type strangerProof struct {
 	token string
 	key   *ecdsa.PrivateKey
@@ -368,14 +331,10 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
-// dispatchAccount is Dispatch's own account token, which it shows the broker when it asks about a
-// presented token.
 type dispatchAccount string
 
 func (a dispatchAccount) Read() (string, error) { return string(a), nil }
 
-// spentProofs keeps each proof's jti, as Dispatch's replay store does, so a proof sent again is
-// refused.
 type spentProofs struct {
 	mu   sync.Mutex
 	seen map[string]bool

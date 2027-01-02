@@ -55,6 +55,7 @@ type session struct {
 	incarnations map[string]uuid.UUID
 	unregistered map[string]bool
 	terminal     map[int64]core.Fault
+	inputFacts   map[int64]inputFact
 	queue        []core.Effect
 
 	model        *modelRun
@@ -197,6 +198,7 @@ func (s *session) runHeld(run context.Context) (err error) {
 		if errors.Is(err, errLeaseLost) || s.isLost(err) {
 			s.loseLease()
 		}
+		s.unpublishTurn()
 		s.flushLive(bound)
 	}()
 	if err := s.resume(); err != nil {
@@ -265,6 +267,7 @@ func (s *session) isLost(err error) bool {
 }
 
 func (s *session) loseLease() {
+	s.unpublishTurn()
 	s.apply(core.LeaseLost{})
 	s.queue = nil
 	s.lease.lose()
@@ -293,6 +296,9 @@ func (s *session) resume() error {
 		return err
 	}
 	s.step(core.Recovered{Live: callIDs(rec.Live), Exited: callIDs(rec.Exited), Missing: callIDs(rec.Missing)})
+	if err := s.publishTurn(); err != nil {
+		return err
+	}
 	if loaded.Checkpoint == nil {
 		open, err := reqctx.Open(s.newWindowHead(), core.EncodeState(s.origin.state))
 		if err != nil {
@@ -352,7 +358,6 @@ func (s *session) restoreReplay(loaded sessionlog.Snapshot) error {
 	baseFacts.child = s.head.Spec.Parent != nil
 	s.fed = floor
 	s.origin, s.facts = snap{seq: floor, state: s.state, facts: baseFacts}, baseFacts
-	s.publishTurn()
 	s.state.Calls = slices.Clone(s.state.Calls)
 	return nil
 }
@@ -636,10 +641,6 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 	}
 	s.since = append(s.since, replay)
 	s.facts = s.facts.add(replay, s.planned)
-	switch ev.Kind {
-	case event.KindTurnStarted, event.KindTurnEnded, event.KindSessionEnded:
-		s.publishTurn()
-	}
 	switch ce.(type) {
 	case core.Reply, core.Checkpoint:
 		if act {
@@ -789,6 +790,7 @@ func (s *session) catchUp() error {
 			s.scanned = ev.Seq
 			if ev.Kind == event.KindCancelRequested || ev.Kind == event.KindCloseRequested {
 				s.model.stop()
+				s.unpublishTurn()
 			}
 		}
 		return nil
@@ -798,7 +800,7 @@ func (s *session) catchUp() error {
 			return historyFault(err)
 		}
 	}
-	return nil
+	return s.publishTurn()
 }
 
 func historyFault(err error) error {

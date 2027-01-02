@@ -53,8 +53,8 @@ type Log interface {
 // Options configure a Gateway. RelayActor is the caller that relays Dispatch and Envoy messages
 // into sessions, Envoy's program beside the harness: only its inputs may carry a reply grant
 // (legionacp.SubmitParams.AnswerOrigin). AssignActor is the caller that gives Legion-assigned work,
-// the Legion binding: only it may send an input of source assignment. Each is a service, and unset
-// means no caller may do it.
+// the Legion binding: only it may send an input of source assignment. Each is a service, never the
+// same one, and unset means no caller may do it.
 type Options struct {
 	Agent              string
 	Agents             func(name string) (body []byte, path string, err error)
@@ -98,6 +98,9 @@ func New(ctx context.Context, log Log, opts Options) (*Gateway, error) {
 		if actor != (event.Actor{}) && (actor.Kind != event.ActorService || !directActor(actor)) {
 			return nil, fmt.Errorf("gateway: the %s actor %q is not a service", name, actor)
 		}
+	}
+	if opts.RelayActor != (event.Actor{}) && opts.RelayActor == opts.AssignActor {
+		return nil, fmt.Errorf("gateway: the relay %s is also the assigning caller; a relayed message would give assigned work", opts.RelayActor)
 	}
 	notices, err := log.Follow(ctx, "gateway")
 	if err != nil {

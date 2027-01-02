@@ -40,9 +40,11 @@ const (
 	SourceAssignment Source = "assignment"
 )
 
-// TurnStarted is the body of KindTurnStarted. Kind is the authority of the input that opened the
-// turn, fixed for the whole turn: an input that joins it changes neither. AnswerOrigin and
-// AnswerAttempt are the reply grant of a message turn, unset in every other turn.
+// TurnStarted is the body of KindTurnStarted. Kind is the authority of the inputs that opened the
+// turn: a message that joins the turn does not narrow it, and Legion-assigned work that joins a
+// message turn makes it assigned from then on. AnswerOrigin and AnswerAttempt are the reply grant
+// of the message that opened a message turn, unset in every other turn; each message of the turn
+// keeps its own grant in its input.
 type TurnStarted struct {
 	Turn          int                        `json:"turn"`
 	InputSeqs     []int64                    `json:"input_seqs"`
@@ -63,9 +65,13 @@ const (
 	TurnInteractive TurnKind = "interactive"
 )
 
+// AnswerDeliveryPrefix begins the delivery id of every input that carries a reply grant, and no
+// other input's.
+const AnswerDeliveryPrefix = "answer:"
+
 // AnswerDeliveryID is the delivery id of the input that carries origin's message, so the same
 // delivery, however often it arrives, is one input and starts one turn.
-func AnswerDeliveryID(origin listenerwire.AnswerOrigin) string { return "answer:" + origin.Key() }
+func AnswerDeliveryID(origin listenerwire.AnswerOrigin) string { return AnswerDeliveryPrefix + origin.Key() }
 
 // AnswerSource is the input source of a message whose reply takes route, "" for no known route.
 func AnswerSource(route string) Source {
@@ -389,17 +395,15 @@ type ToolSpec struct {
 }
 
 // CheckpointTurn is a checkpoint's turn: its number, the model that served it and what it spent,
-// and its turn_started's kind and reply grant, so a driver resuming from a checkpoint taken inside
-// the turn keeps what the turn permits.
+// and its turn_started's kind, so a driver resuming from a checkpoint taken inside the turn keeps
+// what the turn permits.
 type CheckpointTurn struct {
-	Turn          int                        `json:"turn"`
-	Model         string                     `json:"model"`
-	Usage         Usage                      `json:"usage"`
-	Refusal       RefusalStreak              `json:"refusal,omitzero"`
-	FinalMessage  []Item                     `json:"final_message,omitempty"`
-	Kind          TurnKind                   `json:"kind,omitempty"`
-	AnswerOrigin  *listenerwire.AnswerOrigin `json:"answer_origin,omitempty"`
-	AnswerAttempt int                        `json:"answer_attempt,omitempty"`
+	Turn         int           `json:"turn"`
+	Model        string        `json:"model"`
+	Usage        Usage         `json:"usage"`
+	Refusal      RefusalStreak `json:"refusal,omitzero"`
+	FinalMessage []Item        `json:"final_message,omitempty"`
+	Kind         TurnKind      `json:"kind,omitempty"`
 }
 
 type RefusalStreak struct {
