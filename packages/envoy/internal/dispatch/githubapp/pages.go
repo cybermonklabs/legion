@@ -50,7 +50,6 @@ func readInstallation[K comparable, V any](ctx context.Context, cache *ttlCache[
 type pageWalk struct {
 	perPage, maxPages int
 	capped            error
-	consecutive       bool
 	complete          bool
 	items             *int
 }
@@ -116,7 +115,7 @@ func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*
 		}
 		switch {
 		case hasNext:
-			if walk.consecutive {
+			if walk.complete {
 				if next < 2 {
 					return fmt.Errorf("the next page link names no page after the first")
 				}
