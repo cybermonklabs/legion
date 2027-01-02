@@ -220,7 +220,7 @@ func seedV1AnswerState(t *testing.T, dsn, statePath string) {
 	state.Cut = cut.Time()
 	for _, staged := range []struct{ table, column string }{
 		{"agent_tokens", "last_used_at"}, {"agent_read_tokens", "last_used_at"},
-		{"merge_window_repositories", "read_at"}, {"merge_window_queues", "read_at"},
+		{"merge_window_repositories", "read_at"}, {"merge_bot_queue_reads", "read_at"},
 	} {
 		if _, err := world.Raw.Pool.Exec(t.Context(), "update "+staged.table+" set "+staged.column+" = $1", state.Cut.Add(30*24*time.Hour)); err != nil {
 			t.Fatalf("stage %s.%s: %v", staged.table, staged.column, err)

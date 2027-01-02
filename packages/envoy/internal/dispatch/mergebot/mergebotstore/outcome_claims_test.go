@@ -22,10 +22,10 @@ func TestOutcomeClaimsUseDatabaseTimeAndExpire(t *testing.T) {
 		t.Fatalf("another repository claim=%t error=%v", claimed, err)
 	}
 	var databaseClock bool
-	if err := pool.QueryRow(t.Context(), `select claimed_at <= now() and claimed_at > now() - interval '1 minute' from merge_bot_outcome_claims where repo = $1`, repo).Scan(&databaseClock); err != nil || !databaseClock {
+	if err := pool.QueryRow(t.Context(), `select claimed_at <= now() and claimed_at > now() - interval '1 minute' from merge_bot_marks where repo = $1 and kind = 'outcome'`, repo).Scan(&databaseClock); err != nil || !databaseClock {
 		t.Fatalf("claim does not use the database clock: %t, %v", databaseClock, err)
 	}
-	if _, err := pool.Exec(t.Context(), `update merge_bot_outcome_claims set claimed_at = now() - interval '1 minute' where repo = $1`, repo); err != nil {
+	if _, err := pool.Exec(t.Context(), `update merge_bot_marks set claimed_at = now() - interval '1 minute' where repo = $1 and kind = 'outcome'`, repo); err != nil {
 		t.Fatal(err)
 	}
 	type result struct {

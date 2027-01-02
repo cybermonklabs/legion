@@ -87,3 +87,8 @@
 20270101230813_drop_event_delivery_rollout.up.sql
 20270102002800_comment_act_tables.up.sql
 20270102040756_search_write_tables_closed.up.sql
+20270102070001_merge_bot_marks_copy_ends.up.sql
+20270102070002_merge_bot_queue_reads_copy_ends.up.sql
+20270102070003_drop_merge_bot_copies.up.sql
+20270102070004_drop_merge_bot_staging_prefixes.up.sql
+20270102070005_drop_pull_request_texts.up.sql

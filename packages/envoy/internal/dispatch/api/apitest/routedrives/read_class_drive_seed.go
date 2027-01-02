@@ -542,7 +542,7 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 		t.Fatalf("record the merge window's read of %s: %v", windowRepo, err)
 	}
 	if _, err := w.Raw.Pool.Exec(context.Background(), `
-		insert into merge_window_queues (repo, read_at, entries) values ($1, now() + make_interval(secs => $2),
+		insert into merge_bot_queue_reads (repo, read_at, groups, entries) values ($1, now() + make_interval(secs => $2), '[]',
 			'[{"number": 21, "head": "head-21", "group": "group-21", "position": 1, "state": "AWAITING_CHECKS"},
 			  {"number": 22, "head": "head-22", "position": 2, "state": "QUEUED"}, {"number": 23, "head": "head-23", "position": 3, "state": "QUEUED", "against_held": true}]')
 		`, windowRepo, apitest.RunLeft(t).Seconds()); err != nil {
