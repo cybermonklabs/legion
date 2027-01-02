@@ -140,11 +140,12 @@ export function FieldChoices({
   shown.current = activeId;
   useLayoutEffect(() => {
     (input.current ?? list.current)?.focus({ preventScroll: true });
-    const view = list.current === null ? null : nearestClip(list.current);
+    const choices = list.current;
+    const view = choices === null ? null : nearestClip(choices);
     const room = view?.style.scrollPaddingTop ?? "";
     const showActive = () => showRow(shown.current, list.current, head.current);
     showActive();
-    if (view === null) return;
+    if (choices === null || view === null) return;
     const placed = new ResizeObserver(showActive);
     const acts = ["keydown", "pointerdown", "touchmove", "wheel"] as const;
     const acted = () => {
@@ -152,6 +153,7 @@ export function FieldChoices({
       for (const type of acts) document.removeEventListener(type, acted, true);
     };
     placed.observe(view);
+    placed.observe(choices);
     for (const type of acts)
       document.addEventListener(type, acted, { capture: true, passive: true });
     return () => {
