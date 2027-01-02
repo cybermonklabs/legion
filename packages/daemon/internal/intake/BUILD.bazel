@@ -174,7 +174,6 @@ go_test(
         "protected_names_test.go",
         "rank_readback_test.go",
         "rank_test.go",
-        "reads_test.go",
         "recovery_barrier_test.go",
         "redelivered_test.go",
         "refused_check_report_test.go",

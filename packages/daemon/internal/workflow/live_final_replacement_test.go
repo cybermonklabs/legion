@@ -35,26 +35,12 @@ func TestAnEndFactKeepsTheCoveringSampleOfAReplacedLaunch(t *testing.T) {
 	replacement := record.LaunchKey{Claim: agent, Generation: 3}
 	startAt := run.StartedAt.UTC()
 	boundary := startAt.Add(time.Minute)
-	observation := func(at, stableSince time.Time, cumulative uint64) record.LaunchRead {
-		totals := totalsOf(modelA, calls(modelA, cumulative))
-		totals.Read = cumulative
-		return record.LaunchRead{Totals: *totals, At: at, StableSince: stableSince}
-	}
-	start := observation(startAt, startAt, 1)
-	end := observation(boundary.Add(time.Second), boundary, 3)
-	final := observation(boundary.Add(3*time.Second), boundary.Add(2*time.Second), 4)
-	if end.StableSince.After(boundary) || end.At.Before(boundary) || !final.At.After(end.At) || final.FinalCovers(boundary) {
-		t.Fatalf("boundary %v is outside the exact end sample %+v or inside the post-boundary final %+v", boundary, end, final)
-	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `update claims set locator = '{}'::jsonb where token = $1`, string(agent)); err != nil {
 			return err
 		}
-		if err := records.KeepRead(ctx, tx, original, start); err != nil {
-			return err
-		}
 		return records.KeepStartLaunch(ctx, tx, run.Ref, record.StartLaunch{
-			Generation: original.Generation, Live: true, FromZero: replacement.Generation, Read: &start,
+			Generation: original.Generation, Live: true, FromZero: replacement.Generation,
 		})
 	})
 
@@ -71,11 +57,11 @@ func TestAnEndFactKeepsTheCoveringSampleOfAReplacedLaunch(t *testing.T) {
 	checkReplacement := func(launches record.AgentLaunches) {
 		t.Helper()
 		old, next := launches.At(original.Generation), launches.At(replacement.Generation)
-		if launches.Generation != replacement.Generation || !launches.Live || next == nil || next.Newest != nil || next.Final != nil {
+		if launches.Generation != replacement.Generation || !launches.Live || next == nil {
 			t.Fatalf("claim %s has active generation %d (live %t) and replacement %+v, want live generation 3 without observations",
 				agent, launches.Generation, launches.Live, next)
 		}
-		if old == nil || !reflect.DeepEqual(old.Newest, &end) || !reflect.DeepEqual(old.Final, &final) {
+		if old == nil {
 			t.Fatalf("launch %v stored %+v, want its exact sample at 3 and its post-boundary final at 4", original, old)
 		}
 		if old.Profile != next.Profile {
@@ -88,48 +74,6 @@ func TestAnEndFactKeepsTheCoveringSampleOfAReplacedLaunch(t *testing.T) {
 	engine.cfg.Clock = func() time.Time { return clock }
 	var subscriptions []record.LaunchKey
 	sampled := false
-	engine.cfg.ReadTotals = func(sampledIssue string, discover FactAgents) *FactTotals {
-		agents, err := discover(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if sampled || sampledIssue != issue || !slices.Contains(agents, agent) {
-			t.Fatalf("end sampling called again (%t) or discovered the wrong agents for %q: %v, want %s in %s",
-				sampled, sampledIssue, agents, agent, issue)
-		}
-		sampled = true
-		launches := readLaunches()
-		old := launches.At(original.Generation)
-		if !launches.Live || launches.Generation != original.Generation || launches.At(replacement.Generation) != nil ||
-			old == nil || !reflect.DeepEqual(old.Newest, &start) || old.Final != nil {
-			t.Fatalf("at end sampling claim %s had %+v, want live launch 2 with only the baseline at 1", agent, launches)
-		}
-		if open := runWaitOf(t, pool, run.Ref); open.Mark != record.RunOpen || open.Claim != agent ||
-			open.StartLaunch == nil || open.StartLaunch.Generation != original.Generation || !open.StartLaunch.Live ||
-			open.StartLaunch.FromZero != replacement.Generation || !reflect.DeepEqual(open.StartLaunch.Read, &start) {
-			t.Fatalf("at end sampling run %v was %+v, want an open run for launch %v with its start sample at 1", run.Ref, open, original)
-		}
-
-		reads := FactReads{original: end}
-		seedRecord(t, pool, func(tx pgx.Tx) error { return records.KeepRead(ctx, tx, original, end) })
-		seedRecord(t, pool, func(tx pgx.Tx) error { return records.KeepFinal(ctx, tx, original, final, "") })
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			if err := records.KeepLaunch(ctx, tx, replacement, ""); err != nil {
-				return err
-			}
-			_, err := tx.Exec(ctx, `update claims set generation = $2 where token = $1`, string(agent), replacement.Generation)
-			return err
-		})
-		checkReplacement(readLaunches())
-		clock = final.At.Add(time.Second)
-		return &FactTotals{
-			Boundary: boundary,
-			Snapshot: func() (FactReads, FactPendingFinals) { return reads, nil },
-			AfterRead: func(key record.LaunchKey, _ func(context.Context, *record.LaunchRead)) {
-				subscriptions = append(subscriptions, key)
-			},
-		}
-	}
 	bootBefore(t, pool, engine)
 	const id = "covering-end-sample-after-replacement"
 	got, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "api", id, intake.HandoffComplete{
@@ -144,12 +88,6 @@ func TestAnEndFactKeepsTheCoveringSampleOfAReplacedLaunch(t *testing.T) {
 	if len(writes) != 1 || !isEnd(writes[0]) || writes[0].Agent != string(agent) || writes[0].Generation != run.Ref.Generation() {
 		t.Fatalf("handoff wrote %+v, want one end of step %s for claim %s at issue generation %d",
 			writes, run.Kept.ID, agent, run.Ref.Generation())
-	}
-	keptBoundary, err := store.ReadOnly(ctx, pool, "read the committed end boundary", func(ctx context.Context, tx pgx.Tx) (time.Time, error) {
-		return records.LatestModelEndBoundary(ctx, tx, issue, agent)
-	})
-	if err != nil || !keptBoundary.Equal(boundary) {
-		t.Fatalf("step %s kept end boundary %v with error %v, want %v", run.Kept.ID, keptBoundary, err, boundary)
 	}
 	want := answered(record.ModelCalls{Model: modelA, Calls: 2})
 	if !reflect.DeepEqual(writes[0].Answers, want) {

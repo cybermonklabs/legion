@@ -392,8 +392,6 @@ func TestErrorResponseGolden(t *testing.T) {
 }
 
 func operatorClaim() OperatorClaim {
-	delivered := time.Date(2026, 9, 22, 9, 31, 4, 0, time.UTC)
-	lastSendFailure := time.Date(2026, 9, 22, 9, 31, 2, 0, time.UTC)
 	return OperatorClaim{
 		Token:       "legion-legion-legion-209-implementer",
 		Tree:        "LEGION-208",
@@ -410,22 +408,11 @@ func operatorClaim() OperatorClaim {
 			Incarnation: "40217:9551230",
 			Tmux:        &runtime.TmuxLocator{Window: "@7", Pane: "%23"},
 		},
-		Budgets:         BudgetsView{LaunchFailures: 1, Deaths: 1, PromptFailures: 0, PromptRetires: 0},
+		Budgets:         BudgetsView{LaunchFailures: 1, Deaths: 1},
 		UncertainStreak: 0,
-		Pending: &DeliveryView{
-			ID:                "OVXA3ZC6BPIKTOQHKXHRZ7TYVB",
-			Task:              "Implement the plan recorded on the issue, which `dispatch handoff-read --issue LEGION-208 --phase plan` reads.",
-			QueuedAt:          time.Date(2026, 9, 22, 9, 30, 58, 0, time.UTC),
-			DeliveredAt:       &delivered,
-			ConfirmedAt:       &delivered,
-			Interrupted:       true,
-			SendFailures:      2,
-			LastSendFailureAt: &lastSendFailure,
-			LastSendError:     "prompt the agent: context deadline exceeded",
-		},
-		UpdateRound:   "plugin:43",
-		UpdateHead:    "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128",
-		LaunchProfile: "rebuilt",
+		UpdateRound:     "plugin:43",
+		UpdateHead:      "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128",
+		LaunchProfile:   "rebuilt",
 		Step: StepViewOf(supervise.StepRecord{
 			At:            time.Date(2026, 9, 22, 9, 31, 22, 0, time.UTC),
 			TurnStartedAt: time.Date(2026, 9, 22, 9, 31, 6, 0, time.UTC),

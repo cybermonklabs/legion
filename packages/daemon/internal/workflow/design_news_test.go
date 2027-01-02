@@ -161,8 +161,8 @@ func waitingSummaryNews() News {
 	return News{Audience: record.AudienceArchitect, Tree: newsTree, Steps: newsSteps, Gates: newsGates(),
 		Items: []NewsChange{specChanges(3)},
 		Members: []NewsMember{
-			{Issue: "LEGION-210", Phase: phase.Testing, Role: claim.RoleTester, State: NewsWaitsForTask, Items: []NewsChange{specChanges(4)}},
-			{Issue: "LEGION-211", Phase: phase.Accepting, Role: claim.RoleArchitect, State: NewsWaitsForTask, Items: []NewsChange{specChanges(4)}},
+			{Issue: "LEGION-210", Phase: phase.Testing, Role: claim.RoleTester, Items: []NewsChange{specChanges(4)}},
+			{Issue: "LEGION-211", Phase: phase.Accepting, Role: claim.RoleArchitect, Items: []NewsChange{specChanges(4)}},
 		}}
 }
 

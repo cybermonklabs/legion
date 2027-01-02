@@ -1,20 +1,14 @@
 package api
 
 import (
-	"context"
-	"fmt"
 	"io"
 	"log/slog"
 	"testing"
-	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -46,46 +40,4 @@ func newWorkflowHarnessWith(t *testing.T, cfg workflow.Config, with func(*Option
 	}
 	h.handler = NewServer("127.0.0.1", 8437, options).Handler
 	return h, engine, facts
-}
-
-func (c liveClaim) worksTask(t *testing.T, deliver supervise.RequestDeliver) *supervise.Machine {
-	t.Helper()
-	machine, ok := c.h.supervisor.Machine(c.token)
-	if !ok {
-		t.Fatalf("no machine for %s", c.token)
-	}
-	ctx := context.Background()
-	if machine.Claim().State == supervise.StateWorking {
-		if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: c.token}); err != nil {
-			t.Fatalf("end the turn of %s: %v", c.token, err)
-		}
-	}
-	deliver.Claim = c.token
-	if err := machine.Handle(ctx, deliver); err != nil {
-		t.Fatalf("deliver %s to %s: %v", deliver.ID, c.token, err)
-	}
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: c.token, DeliveryID: deliver.ID}); err != nil {
-		t.Fatalf("start the turn of %s on %s: %v", deliver.ID, c.token, err)
-	}
-	return machine
-}
-
-func (c liveClaim) worksLook(t *testing.T, look int, openedAt time.Time) {
-	t.Helper()
-	var lookID string
-	if err := store.Transact(context.Background(), c.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		check, err := record.NewStore().ProductionCheckAt(ctx, tx, c.issue, openedAt)
-		if check != nil && check.Looks == look && check.OpenedAt.Equal(openedAt) {
-			lookID = check.CurrentLookID()
-		}
-		return err
-	}); err != nil {
-		t.Fatalf("read the production check of %s: %v", c.issue, err)
-	}
-	machine := c.worksTask(t, supervise.RequestDeliver{Task: "Production check of " + c.issue + ".",
-		ID: fmt.Sprintf("outbox:look:%s:%d:%d", c.token, openedAt.UnixMicro(), look), Generation: issueGeneration(t, c.h, c.issue),
-		CheckLook: supervise.CheckLook{Look: look, OpenedAt: openedAt}, LookID: lookID})
-	if got := machine.Claim().ServingCheck(); got.Look != look {
-		t.Fatalf("the claim serves look %+v, want look %d of the check opened %s", got, look, openedAt)
-	}
 }

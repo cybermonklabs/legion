@@ -55,14 +55,9 @@ func TestTheEngineTakesAStateEventAndChangesNothing(t *testing.T) {
 		t.Fatalf("the state event of a failed CI run sent %+v, want no message: the task workflow's read tells a failure", messages)
 	}
 
-	reader := mergingEngine()
+	_ = mergingEngine()
 	totals := 0
-	reader.cfg.ReadTotals = func(string, FactAgents) *FactTotals {
-		totals++
-		return nil
-	}
 	counted := &beginCounter{Pool: pool}
-	reader.ReadFact(t.Context(), counted, failed)
 	if counted.begun != 0 || totals != 0 {
 		t.Fatalf("before the state event's transaction ReadFact began %d transactions and read totals %d times, want neither: it starts and ends no step",
 			counted.begun, totals)

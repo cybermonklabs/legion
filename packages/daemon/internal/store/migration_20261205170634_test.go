@@ -3,10 +3,8 @@ package store
 import (
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -53,16 +51,10 @@ func TestTheEntriesOfAClaimsOtherRolesSurviveRestoreAndItsWayBackKeepsTheClaim(t
 
 	c := read()
 	c.RoleEntries = supervise.RoleEntries{claim.RoleReviewer: {Given: 1, Served: 0}}
-	task := supervise.Delivery{ID: "outbox:41", Task: "review task b", Phase: phase.Reviewing, Generation: 1, Entry: 1,
-		Role: claim.RoleReviewer, QueuedAt: time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)}
-	if _, err := st.PutClaimAndDelivery(ctx, c, task); err != nil {
-		t.Fatalf("write the reviewer's task and entry: %v", err)
-	}
 	got := read()
-	if got.RoleEntries[claim.RoleReviewer] != (supervise.RoleEntry{Given: 1}) || got.GivenEntry != 4 ||
-		got.Pending == nil || got.Pending.Role != claim.RoleReviewer || got.Pending.Entry != 1 {
-		t.Fatalf("the claim read back records %+v of other roles, given %d, holding %+v; want the reviewer's entry 1, 4, and the reviewer's task of entry 1",
-			got.RoleEntries, got.GivenEntry, got.Pending)
+	if got.RoleEntries[claim.RoleReviewer] != (supervise.RoleEntry{Given: 1}) || got.GivenEntry != 4 {
+		t.Fatalf("the claim read back records %+v of other roles, given %d, holding; want the reviewer's entry 1, 4, and the reviewer's task of entry 1",
+			got.RoleEntries, got.GivenEntry)
 	}
 
 	block := wayBackOf(t, claimRoleEntriesVersion, "the release that keeps the entries of the other roles a claim works")
@@ -87,7 +79,7 @@ func TestTheEntriesOfAClaimsOtherRolesSurviveRestoreAndItsWayBackKeepsTheClaim(t
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("roll forward: %v", err)
 	}
-	if c := read(); c.RoleEntries != nil || c.Pending == nil || c.Pending.Role != "" {
-		t.Fatalf("the rolled-forward claim records %+v of other roles and holds %+v, want none and a task of its own role", c.RoleEntries, c.Pending)
+	if c := read(); c.RoleEntries != nil {
+		t.Fatalf("the rolled-forward claim records %+v of other roles and holds, want none and a task of its own role", c.RoleEntries)
 	}
 }

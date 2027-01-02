@@ -227,8 +227,6 @@ func defaultsFor(port int) Config {
 		WaitCallLimit:                           4 * time.Hour,
 		ModelCallLimit:                          2 * time.Hour,
 		LaunchFailureLimit:                      3,
-		PromptFailureLimit:                      3,
-		PromptRetireLimit:                       2,
 		WorkerWakesPerMinute:                    0,
 		FactScope:                               FactScopeTree,
 		WorkerWakeBurst:                         1,
@@ -326,8 +324,6 @@ slow_command_timeout_seconds: 301
 probe_interval_seconds: 15
 controller_wake_interval_seconds: 900
 launch_failure_limit: 5
-prompt_failure_limit: 6
-prompt_retire_limit: 7
 worker_wakes_per_minute: 12
 worker_wake_burst: 3
 operator_token_file: tokens/OPERATOR_TOKEN
@@ -367,8 +363,6 @@ nats_nkey_seed_file: secrets/legion-pane.nk
 	want.ProbeInterval = 15 * time.Second
 	want.ControllerWakeInterval = 15 * time.Minute
 	want.LaunchFailureLimit = 5
-	want.PromptFailureLimit = 6
-	want.PromptRetireLimit = 7
 	want.WorkerWakesPerMinute = 12
 	want.WorkerWakeBurst = 3
 	want.OperatorTokenFile = filepath.Join(dir, "tokens/OPERATOR_TOKEN")
@@ -1742,16 +1736,6 @@ func TestLoadRefuses(t *testing.T) {
 			want: "launch_failure_limit must be a positive integer",
 		},
 		{
-			name: "prompt_failure_limit not an integer",
-			body: minimalFile + "prompt_failure_limit: three\n",
-			want: "prompt_failure_limit must be an integer",
-		},
-		{
-			name: "prompt_retire_limit negative",
-			body: minimalFile + "prompt_retire_limit: -2\n",
-			want: "prompt_retire_limit must be a positive integer",
-		},
-		{
 			name: "operator_token_file blank",
 			body: minimalFile + "operator_token_file: \" \"\n",
 			want: "operator_token_file must not be empty",
@@ -2414,6 +2398,14 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{
 			key: "controller_only_exchange", line: "controller_only_exchange: true", class: warned,
 			want: "setting controller_only_exchange changes nothing: under dispatch_token_broker, which a daemon with a dispatch_url needs to boot, every session trades for a Dispatch credential of its own, so a setting that gave one to the daemon-launched controller alone has nothing left to do; remove controller_only_exchange from legion.yaml",
+		},
+		{
+			key: "prompt_failure_limit", line: "prompt_failure_limit: 3", class: warned,
+			want: "setting prompt_failure_limit changes nothing: the daemon sends no task to a worker, so it counts no sends that failed; remove prompt_failure_limit from legion.yaml",
+		},
+		{
+			key: "prompt_retire_limit", line: "prompt_retire_limit: 2", class: warned,
+			want: "setting prompt_retire_limit changes nothing: the daemon retires no worker over a task that it sent; remove prompt_retire_limit from legion.yaml",
 		},
 		{key: "capabilities", line: `capabilities: {decided: {secrets: "dispatch://LEGION-205 enrolls pods later"}}`, class: modelled},
 		{key: "hooks", line: "hooks: [{name: stuck, on: work_back, every: 5, roles: [implementer], prompt: Say what is in your way.}]", class: modelled},

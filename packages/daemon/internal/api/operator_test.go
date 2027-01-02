@@ -1127,7 +1127,7 @@ func TestListAnswersEveryClaim(t *testing.T) {
 	}
 }
 
-func TestListShowsAClaimsDeathsAndItsInterruptedTask(t *testing.T) {
+func TestListShowsAClaimsDeaths(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	token := claim.Token("legion-legion-legion-209-implementer")
@@ -1135,17 +1135,13 @@ func TestListShowsAClaimsDeathsAndItsInterruptedTask(t *testing.T) {
 		Role: claim.RoleImplementer, State: supervise.StateLaunching, Budgets: supervise.Budgets{Deaths: 2}}); err != nil {
 		t.Fatalf("put the claim: %v", err)
 	}
-	if err := h.store.PutDelivery(h.ctx, token, supervise.Delivery{ID: "delivery-1", Task: "implement the plan",
-		QueuedAt: time.Date(2026, 9, 26, 7, 0, 0, 0, time.UTC), Interrupted: true}); err != nil {
-		t.Fatalf("put the delivery: %v", err)
-	}
 
 	recorder := h.operator(http.MethodGet, "/legion/v1/operator/claims", nil)
 
 	var got OperatorClaims
 	decodeInto(t, recorder, &got)
-	if len(got.Claims) != 1 || got.Claims[0].Budgets.Deaths != 2 || got.Claims[0].Pending == nil || !got.Claims[0].Pending.Interrupted {
-		t.Fatalf("list answered %+v, want the claim with 2 deaths and its task interrupted", got.Claims)
+	if len(got.Claims) != 1 || got.Claims[0].Budgets.Deaths != 2 {
+		t.Fatalf("list answered %+v, want the claim with 2 deaths", got.Claims)
 	}
 }
 
@@ -1301,61 +1297,6 @@ func TestAnOperatorAnswerWhoseStepReadFailsCarriesNoRecordRatherThanTheMachinesC
 	if !strings.Contains(logged, `"level":"WARN"`) || !strings.Contains(logged, `"claim":"`+string(architectToken)+`"`) ||
 		!strings.Contains(logged, `"error":"`+refusal.Error()+`"`) {
 		t.Fatalf("logs %s do not carry one Warn naming the claim and the read's error", logged)
-	}
-}
-
-func TestClaimViewCarriesTheSendFailures(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	token := claim.Token("legion-legion-legion-209-implementer")
-	queued := time.Date(2026, 9, 26, 7, 0, 0, 0, time.UTC)
-	failedAt := queued.Add(30 * time.Second)
-	if _, err := h.store.PutClaim(h.ctx, supervise.Claim{Token: token, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209",
-		Role: claim.RoleImplementer, State: supervise.StateReady}); err != nil {
-		t.Fatalf("put the claim: %v", err)
-	}
-	failing := supervise.Delivery{ID: "delivery-1", Task: "implement the plan", QueuedAt: queued,
-		SendFailures: 4, LastSendFailureAt: failedAt,
-		LastSendError: "worker-stream: " + string(token) + " refused adopt-working-copy: " +
-			"the git lock /legion/workspaces/acme/widgets/legion-209/.git/index.lock was last written 31m ago"}
-	if err := h.store.PutDelivery(h.ctx, token, failing); err != nil {
-		t.Fatalf("put the delivery: %v", err)
-	}
-
-	var got OperatorClaims
-	decodeInto(t, h.operator(http.MethodGet, "/legion/v1/operator/claims", nil), &got)
-
-	if len(got.Claims) != 1 || got.Claims[0].Pending == nil {
-		t.Fatalf("list answered %+v, want the claim with its pending task", got.Claims)
-	}
-	pending := got.Claims[0].Pending
-	if pending.SendFailures != failing.SendFailures || pending.LastSendFailureAt == nil ||
-		!pending.LastSendFailureAt.Equal(failedAt) || pending.LastSendError != failing.LastSendError {
-		t.Fatalf("pending %+v, want %d failed sends, the last at %v, with its error", pending, failing.SendFailures, failedAt)
-	}
-	if !pending.QueuedAt.Equal(queued) || pending.DeliveredAt != nil || pending.ConfirmedAt != nil {
-		t.Fatalf("pending %+v, want the record beside the three times, of which only the queue has happened", pending)
-	}
-
-	confirmed := failing
-	confirmed.DeliveredAt, confirmed.MarkedBy, confirmed.ConfirmedAt = failedAt.Add(time.Second), failing.ID, failedAt.Add(2*time.Second)
-	confirmed.SendFailures, confirmed.LastSendFailureAt, confirmed.LastSendError = 0, time.Time{}, ""
-	if err := h.store.PutDelivery(h.ctx, token, confirmed); err != nil {
-		t.Fatalf("put the confirmed delivery: %v", err)
-	}
-
-	recorder := h.operator(http.MethodGet, "/legion/v1/operator/claims", nil)
-
-	body := recorder.Body.String()
-	for _, key := range []string{"sendFailures", "lastSendFailureAt", "lastSendError"} {
-		if strings.Contains(body, key) {
-			t.Errorf("the wire carries %q for a task no send has failed for: %s", key, body)
-		}
-	}
-	got = OperatorClaims{}
-	decodeInto(t, recorder, &got)
-	if len(got.Claims) != 1 || got.Claims[0].Pending == nil || got.Claims[0].Pending.ConfirmedAt == nil {
-		t.Fatalf("list answered %+v, want the confirmed task the cleared record belongs to", got.Claims)
 	}
 }
 

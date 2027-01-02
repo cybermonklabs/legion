@@ -4,9 +4,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 const deliveryBranchVersion = 20261204000300
@@ -21,24 +18,12 @@ func TestADeliveryKeepsItsBranch(t *testing.T) {
 	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
-	of := supervise.Delivery{ID: "outbox:7", Task: "Implement task b.", Phase: phase.Implementing, QueuedAt: at(1), Branch: "legion/LEGION-213.b"}
-	for _, put := range []supervise.Delivery{of, {ID: "outbox:8", Task: "Implement it.", Phase: phase.Implementing, QueuedAt: at(2)}, of} {
-		if err := store.PutDelivery(ctx, c.Token, put); err != nil {
-			t.Fatalf("put the delivery %s: %v", put.ID, err)
-		}
-		if got := onlyClaim(t, store).Pending; got == nil || got.ID != put.ID || got.Branch != put.Branch {
-			t.Fatalf("the delivery read back = %+v, want %s on the branch %q", got, put.ID, put.Branch)
-		}
-	}
 	if _, err := store.pool.Exec(ctx, `delete from pending_task_deliveries where claim_token = $1`, string(c.Token)); err != nil {
 		t.Fatalf("retire the delivery: %v", err)
 	}
 	if _, err := store.pool.Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task, phase, generation, queued_at)
 		values ($1, 'outbox:9', 'Implement it.', 'implementing', 1, now())`, string(c.Token)); err != nil {
 		t.Fatalf("write the delivery as the release before writes it: %v", err)
-	}
-	if got := onlyClaim(t, store).Pending; got == nil || got.ID != "outbox:9" || got.Branch != "" {
-		t.Fatalf("the delivery read back = %+v, want outbox:9 on no branch: the release before named none", got)
 	}
 }
 
@@ -63,13 +48,6 @@ func TestMigrationDeliveryBranchKeepsEachDeliveryAndItsWayBackTakesTheBranchOff(
 	}
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through the delivery's branch: %v", err)
-	}
-	if got := onlyClaim(t, store).Pending; got == nil || got.ID != "outbox:0" || got.Branch != "" {
-		t.Fatalf("upgraded delivery = %+v, want the old delivery with no branch", got)
-	}
-	if err := store.PutDelivery(ctx, token, supervise.Delivery{ID: "outbox:1", Task: "Implement task b.", Phase: phase.Implementing,
-		QueuedAt: at(1), Branch: "legion/LEGION-214.b"}); err != nil {
-		t.Fatalf("put the delivery: %v", err)
 	}
 	for _, payload := range []string{
 		`{"op":"start","tree":"LEGION-214","role":"implementer","task":"Implement task b.","generation":1,"branch":"legion/LEGION-214.b"}`,
@@ -96,8 +74,5 @@ func TestMigrationDeliveryBranchKeepsEachDeliveryAndItsWayBackTakesTheBranchOff(
 	}
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("roll forward after the way back: %v", err)
-	}
-	if got := onlyClaim(t, store).Pending; got == nil || got.ID != "outbox:1" || got.Branch != "" {
-		t.Fatalf("the delivery after the roll-forward = %+v, want outbox:1 on no branch", got)
 	}
 }

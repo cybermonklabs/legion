@@ -43,11 +43,6 @@ func TestNextStartNamesOneStep(t *testing.T) {
 		{"a failed worker is told once", left(func(f *StartFacts) { f.Worker.State = WorkerGone }), StartStep{Do: TellFailure}},
 		{"a worker whose work is over starts nothing", left(func(f *StartFacts) { f.Left.Over = true }), StartStep{Do: StartWaits, Missing: MissingReopen}},
 		{"a lost session ends its launch", left(func(f *StartFacts) { f.Left.SessionLost = true }), StartStep{Do: EndLostSession}},
-		{"the message of another launch is looked up", left(func(f *StartFacts) { f.Left.Message = LeftMessageUnread }), StartStep{Do: ReadMessageLaunch}},
-		{"the message of a launch that goes on stays", left(func(f *StartFacts) { f.Left.Message = LeftMessageOpen }), StartStep{Do: StartWaits, Missing: MissingMessageEnd}},
-		{"the message of a reported task goes after its turn", left(func(f *StartFacts) {
-			f.Left.Message, f.Worker.State = LeftMessageReported, WorkerInTurn
-		}), StartStep{Do: StartWaits, Missing: MissingTurnEnd}},
 		{"another launch keeps the worker", left(func(f *StartFacts) { f.Left.OthersEnded = No }), StartStep{Do: StartWaits, Missing: MissingOtherEnd}},
 		{"a merger that reads its tasks by command asks for its gates in its turn", left(func(f *StartFacts) {
 			f.Left.Merges, f.Worker.State = true, WorkerInTurn
@@ -66,18 +61,11 @@ func TestNextStartNamesOneStep(t *testing.T) {
 		{"a pod without the slot waits for its round", func(f *StartFacts) { f.AwaitsPod = true }, StartStep{Do: StartWaits, Missing: MissingPodRound}},
 		{"a pod place is refused where there are no pods", func(f *StartFacts) { f.PodPlaceOnly = true }, StartStep{Do: RefusePodPlace}},
 		{"the place of a live session is read first", func(f *StartFacts) { f.Worker = free }, StartStep{Do: ReadPlace}},
-		{"a task that is read by command needs no relaunch sentence", func(f *StartFacts) { f.Message = MessageRelaunch }, StartStep{Do: DropMessage}},
-		{"a task that is read by command needs no message of its launch", func(f *StartFacts) { f.Message = MessageOfLaunch }, StartStep{Do: DropMessage}},
-		{"a message of something else blocks a task that is read by command", func(f *StartFacts) { f.Message = MessageOther }, StartStep{Do: StartWaits, Missing: MissingMessageEnd, Reason: messageOfOther}},
 		{"no place can be named", func(f *StartFacts) { f.Unbound = true }, StartStep{Do: RefusePlacement}},
 		{"a pull request without a commit may be imported work", func(f *StartFacts) { f.RevisionMissing = true }, StartStep{Do: ReadImportedPull}},
 		{"a pull request without a commit is refused", func(f *StartFacts) { f.RevisionMissing, f.ImportedPull = true, No }, StartStep{Do: RefuseRevision}},
 		{"a session is checked against the role before it is kept", func(f *StartFacts) { f.Worker = ended }, StartStep{Do: ReadSessionFit}},
 		{"a session that an end kept is checked against the role too", func(f *StartFacts) { f.Worker = kept }, StartStep{Do: ReadSessionFit}},
-		{"the recovery notice for a session of another role goes before that session", func(f *StartFacts) {
-			f.Worker, f.Fit, f.Confirmed = ended, SessionFit{Read: true, Mismatch: "another role"}, true
-			f.Message, f.Launch.Number, f.Predecessor = MessageRelaunch, 2, PredecessorMatches
-		}, StartStep{Do: DropMessage}},
 		{"a kept session of another role is replaced", func(f *StartFacts) {
 			f.Worker, f.Fit, f.Confirmed = kept, SessionFit{Read: true, Mismatch: "another role"}, true
 		}, StartStep{Do: ReplaceSession, Reason: "another role"}},
@@ -144,9 +132,8 @@ func TestNextStartNamesOneStep(t *testing.T) {
 
 // TestNextStartLeavesAWorkerInItsTurnItsProcess walks the facts of a start that are read after everything left is
 // settled. It changes up to four facts of a worker that is given its next task in its open turn. No change gives a
-// step that starts, stops or replaces a process, that sends a message or refuses the launch. The one message that goes is
-// the sentence about a relaunch, which an agent that reads its tasks by command never needs. The same walk for a worker
-// that is free, queued or ended finds each of those steps.
+// step that starts, stops or replaces a process, or refuses the launch. The same walk for a worker that is free, queued or
+// ended finds each of those steps.
 func TestNextStartLeavesAWorkerInItsTurnItsProcess(t *testing.T) {
 	t.Parallel()
 	given := StartFacts{Left: StartLeft{Settled: true}, Launch: StartLaunch{}, Place: PlaceMatches, Confirmed: true,
@@ -163,7 +150,6 @@ func TestNextStartLeavesAWorkerInItsTurnItsProcess(t *testing.T) {
 		func(f *StartFacts) { f.Launch.Generation = 2 },
 		func(f *StartFacts) { f.Launch.Process = true },
 		func(f *StartFacts) { f.Launch.Prepared = true },
-		func(f *StartFacts) { f.Launch.NoticeDiffers = true },
 		func(f *StartFacts) { f.Worker.Process = ProcessNone },
 		func(f *StartFacts) { f.Worker.Process = ProcessEnded },
 		func(f *StartFacts) { f.Worker.Session = "" },
@@ -177,11 +163,6 @@ func TestNextStartLeavesAWorkerInItsTurnItsProcess(t *testing.T) {
 		func(f *StartFacts) { f.Dispatch.Open = true },
 		func(f *StartFacts) { f.Dispatch.ReportRoute = true },
 		func(f *StartFacts) { f.Dispatch.KeyBound = true },
-		func(f *StartFacts) { f.Message = MessageOfLaunch },
-		func(f *StartFacts) { f.Message = MessageOfOtherLaunch },
-		func(f *StartFacts) { f.Message = MessageRelaunch },
-		func(f *StartFacts) { f.Message = MessageImported },
-		func(f *StartFacts) { f.Message = MessageOther },
 		func(f *StartFacts) { f.Place = PlaceUnread },
 		func(f *StartFacts) { f.Place = PlaceDiffers },
 		func(f *StartFacts) { f.Fit = SessionFit{} },
@@ -213,8 +194,8 @@ func TestNextStartLeavesAWorkerInItsTurnItsProcess(t *testing.T) {
 	for _, state := range []WorkerState{WorkerFree, WorkerQueued} {
 		walk(state, func(_ StartFacts, step StartStep) { elsewhere[step.Do] = true })
 	}
-	for _, do := range []StartAction{DropMessage, SendMessage, StartForMessage, RefusePlacement, RefuseRevision, RefusePodPlace, RecordProcess,
-		ReadPredecessor, ResumeSession, StartProcess, ReplaceSession, RestartProcess, AwaitSession} {
+	for _, do := range []StartAction{RefusePlacement, RefuseRevision, RefusePodPlace, RecordProcess,
+		ResumeSession, StartProcess, ReplaceSession, RestartProcess, AwaitSession} {
 		if !elsewhere[do] {
 			t.Errorf("the walk finds no step %d for a worker outside a turn, so it cannot show that a turn gives none", do)
 		}
@@ -233,9 +214,7 @@ func TestNextStartLeavesAWorkerInItsTurnItsProcess(t *testing.T) {
 		fits := f.Dispatch.Session == f.Worker.Session || f.Dispatch.Session == "" && f.Fit.Mismatch == "" && !f.NeedsNewProcess && !f.Worker.InPodRound
 		switch {
 		case step == startWaits(MissingTurnEnd), slices.Contains([]StartAction{ReadPlace, ReadImportedPull, ReadSessionFit}, step.Do):
-		case step.Do == DropMessage && f.Message == MessageRelaunch:
-		case attaches && unbound && fits && rightKey && f.RunsByCommand && f.Worker.Process == ProcessRuns && f.Message == MessageNone && f.Place == PlaceMatches &&
-			!f.Outside:
+		case attaches && unbound && fits && rightKey && f.Worker.Process == ProcessRuns && f.Place == PlaceMatches && !f.Outside:
 		default:
 			t.Errorf("NextStart(%+v) = %+v for a worker in its turn", f, step)
 		}

@@ -1010,7 +1010,6 @@ func fixtureRows() []planRow {
 			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error { return body(ctx, tx, f) })
 		}
 	}
-	kept := []byte(`{"decisions": [{"ref": "r-1", "at": "2026-12-05T00:00:00Z", "issue": "LEGION-7", "decision": "approve", "actor": "sami"}], "approved": 1, "latest": 2}`)
 	return []planRow{
 		one("internal/store ClaimTx 1", byToken(), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 			_, err := ClaimTx(ctx, tx, planToken)
@@ -1150,19 +1149,10 @@ func fixtureRows() []planRow {
 		{
 			keys:   []string{"internal/store holdKeptDecisions 1", "internal/store holdKeptDecisions 2"},
 			bounds: []planBound{{Bound: byToken()}, {Bound: byToken()}},
-			call: tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
-				return holdKeptDecisions(ctx, tx, planToken, "delivery-1", kept)
-			}),
 		},
-		one("internal/store putBackARetakenConfirmation 1", byToken(), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
-			return putBackARetakenConfirmation(ctx, tx, planToken, "delivery-kept", kept)
-		})),
 		{
 			keys:   []string{"internal/store tellKeptDecisions 1", "internal/store tellKeptDecisions 1"},
 			bounds: []planBound{{Bound: byToken()}, {Bound: byToken()}},
-			call: tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
-				return tellKeptDecisions(ctx, tx, planToken, "delivery-1")
-			}),
 		},
 		one("internal/store liveClaimsOf 1", liveOf(planLive), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 			_, err := liveClaimsOf(ctx, tx, "legion", true)
@@ -1285,22 +1275,6 @@ func writeRows() []planRow {
 				return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error { return advancePhaseWork(ctx, tx, c) })
 			},
 		},
-		one("internal/store lockCompletionTarget 1", byToken(), func(ctx context.Context, f *planFixture) error {
-			c := supervise.Claim{Token: "legion-legion-legion-44-implementer", Session: "ses-44a", CompletionWrite: supervise.PhaseCompletion{Session: "ses-44a", Revision: 1}}
-			if _, err := f.st.pool.Exec(ctx, `update claims set work_revision=1 where token=$1`, string(c.Token)); err != nil {
-				return err
-			}
-			f.meter.Reset()
-			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error { return lockCompletionTarget(ctx, tx, &c) })
-		}),
-		one("internal/store writePhaseCompletion 1", byToken(), func(ctx context.Context, f *planFixture) error {
-			c := supervise.Claim{Token: "legion-legion-legion-45-implementer", CompletionWrite: supervise.PhaseCompletion{Session: "ses-45a", Revision: 1}}
-			if _, err := f.st.pool.Exec(ctx, `update claims set work_revision=1 where token=$1`, string(c.Token)); err != nil {
-				return err
-			}
-			f.meter.Reset()
-			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error { return writePhaseCompletion(ctx, tx, c) })
-		}),
 		one("internal/store MarkClaimMessageTx 1", byToken(), func(ctx context.Context, f *planFixture) error {
 			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 				_, err := MarkClaimMessageTx(ctx, tx, planToken, at)

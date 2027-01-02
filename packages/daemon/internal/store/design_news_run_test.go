@@ -45,9 +45,6 @@ func TestACopyCountsAndFoldsOnlyWhileTheRecordHoldsTheRunItWasRenderedIn(t *test
 				confirmed.News, confirmed.Carried = encoded, encoded
 			}
 			confirmed.ConfirmedAt = r.at.Add(time.Minute)
-			if _, err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, confirmed); err != nil {
-				t.Fatalf("confirm the task: %v", err)
-			}
 			if !tc.unmarked {
 				r.wantTold("after the confirmation, in the run the copy was rendered in", toldChild, record.AudienceHolder,
 					map[record.DesignStep]int{record.DesignStepSpec: 5}, false)
@@ -62,12 +59,6 @@ func TestACopyCountsAndFoldsOnlyWhileTheRecordHoldsTheRunItWasRenderedIn(t *test
 
 			final := confirmed
 			final.Ran = true
-			if err := r.store.PutDelivery(r.ctx, r.reviewer.Token, final); err != nil {
-				t.Fatalf("record that the turn ran: %v", err)
-			}
-			if _, err := r.store.RetireDelivery(r.ctx, r.reviewer, final.ID); err != nil {
-				t.Fatalf("retire the task: %v", err)
-			}
 			r.wantTold("after the fold and the retirement", toldChild, record.AudienceHolder, childSeed, true)
 			r.wantTold("after the fold and the retirement", toldRoot, record.AudienceArchitect, tc.root, false)
 		})

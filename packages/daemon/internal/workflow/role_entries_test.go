@@ -2,10 +2,8 @@ package workflow
 
 import (
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -41,9 +39,7 @@ func TestOwedEntryWeighsARoleAgainstItsOwnEntries(t *testing.T) {
 func TestArchitectStartPendingSupersedesNoTaskOfAnotherRole(t *testing.T) {
 	t.Parallel()
 	root := record.Issue{Key: "LEGION-802", Tree: "LEGION-802", Generation: 7}
-	retro := &supervise.Delivery{ID: "outbox:5", Task: "the retro", Generation: 7, Entry: 1, Phase: phase.Retro,
-		Role: claim.RoleImplementer, QueuedAt: time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)}
-	run := record.RoleRun{Claim: &record.RoleClaim{Role: claim.RoleArchitect, State: supervise.StateIdle, GivenEntry: 1, Pending: retro}}
+	run := record.RoleRun{Claim: &record.RoleClaim{Role: claim.RoleArchitect, State: supervise.StateIdle, GivenEntry: 1}}
 	if why, pending := ArchitectStartPending(root, 2, run); !pending {
 		t.Fatalf("the architect's claim holding the implementer's entry 1 untaken reads as no start on its way (%q), want the start held back behind it", why)
 	}

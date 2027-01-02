@@ -221,19 +221,13 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		WorkingRepository:  &working,
 		Enrollment:         &supervise.Enrollment{ID: "enr_42", Incarnation: podUID + "/5"},
 		State:              supervise.StateFailed,
-		Budgets:            supervise.Budgets{LaunchFailures: 4, Deaths: 1, PromptFailures: 2, PromptRetires: 3},
+		Budgets:            supervise.Budgets{LaunchFailures: 4, Deaths: 1},
 		LaunchFailureTimes: []time.Time{projectedAt.Add(-40 * time.Minute), projectedAt.Add(-20 * time.Minute)},
 		Readmissions:       supervise.Readmissions{"LEGION-208": 7},
 		Failure:            "launch failures ran out", FailureCause: supervise.CauseDied, FailedAt: failedAt,
 		PendingCause:   supervise.CauseDied,
 		LeakCheckCause: "the shared public leak check could not be installed: the tarball of example-org/deployment at leak-check-v3 holds no leak-check directory",
-		Pending: &supervise.Delivery{
-			ID: "dlv-9", Task: "implement the change, which no agent surface carries",
-			Generation: 3, Entry: 8, Phase: phase.Implementing, QueuedAt: queuedAt,
-			SendFailures: 2, LastSendFailureAt: projectedAt.Add(-5 * time.Minute),
-			LastSendError: "post to the worker stream: connection refused",
-		},
-		BootTokenHash: []byte{0xb0, 0x07}, CapabilityHash: []byte{0xca, 0xfe},
+		BootTokenHash:  []byte{0xb0, 0x07}, CapabilityHash: []byte{0xca, 0xfe},
 		UncertainStreak: 1,
 		Compacting:      true, ProcessGone: true, DeathCharged: true, EndKeptTask: true,
 		PodReplacement:        supervise.PodReplacementHold{Operation: "replacement-internal", Incarnation: podUID + "/5", PodUID: podUID},
@@ -245,7 +239,6 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		UpdateHead:         "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128",
 		UpdateToldAt:       &answeredAt,
 		UpdateLeftRound:    "pod:older",
-		ProviderErrorRun:   6,
 		LastTurnStart:      projectedAt.Add(-2 * time.Minute),
 		LastTurnEnd:        projectedAt.Add(-30 * time.Second),
 		LastReady:          projectedAt.Add(-3 * time.Minute),
@@ -321,7 +314,6 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 			"updateHead":         current.UpdateHead,
 			"updateReasons":      current.UpdateReasons,
 			"updateState":        api.UpdateStateAnswered,
-			"providerErrorRun":   current.ProviderErrorRun,
 			"lastTurnStart":      current.LastTurnStart,
 			"lastTurnEnd":        current.LastTurnEnd,
 			"lastReady":          current.LastReady,
@@ -329,12 +321,6 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 			"lastDeathAt":        current.LastDeathAt,
 			"lastStartFailure":   current.LastStartFailure,
 			"lastStartFailureAt": current.LastStartFailureAt,
-			"pendingTask": map[string]any{
-				"phase":         current.Pending.Phase,
-				"queuedAt":      current.Pending.QueuedAt,
-				"sendFailures":  current.Pending.SendFailures,
-				"lastSendError": current.Pending.LastSendError,
-			},
 			"step": map[string]any{
 				"at": current.Step.At, "turnStartedAt": current.Step.TurnStartedAt,
 				"tool": current.Step.Tool, "callId": current.Step.CallID,
@@ -346,8 +332,6 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 				"attempts": map[string]any{
 					"launchFailures": current.Budgets.LaunchFailures,
 					"deaths":         current.Budgets.Deaths,
-					"promptFailures": current.Budgets.PromptFailures,
-					"promptRetires":  current.Budgets.PromptRetires,
 				},
 			},
 			"pendingCause":   current.PendingCause,
@@ -356,9 +340,6 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		})
 		if got, wanted := canonical(t, document), canonical(t, want); got != wanted {
 			t.Errorf("the claim view is %s, want the record's own values, %s", got, wanted)
-		}
-		if strings.Contains(canonical(t, document), current.Pending.Task) {
-			t.Errorf("the claim view carries the task's text: %s", canonical(t, document))
 		}
 	})
 

@@ -129,9 +129,8 @@ func runsAStep(t *testing.T, st *store.Store, token, issue string) bool {
 	t.Helper()
 	var runs bool
 	if err := store.Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		runs, err = record.RunsAStepOn(ctx, tx, token, issue)
-		return err
+		return tx.QueryRow(ctx, `select exists(select 1 from step_starts where issue = $1 and claim = $2 and run <> $3)`,
+			issue, token, record.RunEnded).Scan(&runs)
 	}); err != nil {
 		t.Fatalf("read whether %s works a step of %s: %v", token, issue, err)
 	}

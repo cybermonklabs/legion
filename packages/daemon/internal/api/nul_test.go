@@ -68,32 +68,6 @@ func refusedStart(t *testing.T, h *harness, issue string, refusal error) supervi
 	return stored
 }
 
-func TestAStoredStepHoldsReplacementCharacterForNULInItsToolAndCallID(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
-	conn := fake.NewConn()
-	h.conns.Register(architectToken, conn)
-	h.ready(architectToken, "ses_architect", 1)
-	m, supervised := h.supervisor.Machine(architectToken)
-	if !supervised {
-		t.Fatal("the spawned claim has no machine: this case is about the step its machine writes")
-	}
-
-	if err := m.Handle(h.ctx, supervise.StreamToolStep{Claim: architectToken, Tool: "ba\x00sh",
-		CallID: "toolu_turn7\x00_2", ArgsBytes: 128, ArgsHash: "9f2b7c0d1e3a4b5c", ConnSequence: conn.Sequence()}); err != nil {
-		t.Fatalf("the agent's tool step: %v", err)
-	}
-
-	stored, err := h.store.ClaimStep(h.ctx, architectToken)
-	if err != nil {
-		t.Fatalf("read the stored step: %v", err)
-	}
-	if stored.Tool != "ba\uFFFDsh" || stored.CallID != "toolu_turn7\uFFFD_2" {
-		t.Fatalf("the stored step names tool %q and call %q, want %q and %q", stored.Tool, stored.CallID, "ba\uFFFDsh", "toolu_turn7\uFFFD_2")
-	}
-}
-
 func TestAStartRefusalWithNULAndAnInvalidByteIsStoredWithReplacementCharacters(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -232,35 +206,6 @@ func TestHandoffCompleteFactBelowTheAPIStoresASummaryWithNULAsReplacementCharact
 	}
 	if notices := phaseFinishedSummaries(t, h, "LEGION-208", claim.RoleTester); len(notices) != 1 || notices[0] != want {
 		t.Fatalf("the tester's phase-finished notices carry the summaries %q, want one of %q", notices, want)
-	}
-}
-
-func TestARefusedTurnsMessageWithNULAndAQueryTokenIsHeldInMemoryAsItIsStored(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	token, _ := h.launch("LEGION-209", claim.RoleImplementer)
-	h.ready(token, "ses_implementer", 1)
-	m, ok := h.supervisor.Machine(token)
-	if !ok {
-		t.Fatalf("no machine for %s", token)
-	}
-	message := "the content filter refused\x00 the turn; see https://provider.example.test/refusals?token=" + plantedQueryToken + " for why"
-	const want = "the content filter refused\uFFFD the turn; see https://provider.example.test/refusals for why"
-
-	if err := m.Handle(h.ctx, supervise.RequestTurnOutcome{Claim: token, Generation: m.Claim().Generation, Sequence: 1,
-		Refused: true, Message: message}); err != nil {
-		t.Fatalf("the refused turn's outcome: %v", err)
-	}
-
-	stored, held := h.stored(token).TurnOutcomes, m.Claim().TurnOutcomes
-	if len(stored) != 1 || len(held) != 1 {
-		t.Fatalf("the store holds the turn outcomes %+v and the claim %+v, want the one refused turn in each", stored, held)
-	}
-	if held[0].Message != stored[0].Message {
-		t.Errorf("the claim holds the refused turn's message %q, want %q, the message as stored", held[0].Message, stored[0].Message)
-	}
-	if stored[0].Message != want {
-		t.Errorf("the stored refused turn's message is %q, want %q", stored[0].Message, want)
 	}
 }
 

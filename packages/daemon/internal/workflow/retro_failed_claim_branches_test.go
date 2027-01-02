@@ -23,7 +23,7 @@ import (
 // failedAs is the failure fact the daemon writes for token (intake.ClaimFailedOf), which names role's own claim "".
 func failedAs(token claim.Token, tree, issue string, role claim.Role, cause supervise.FailureCause) intake.ClaimFailed {
 	return intake.ClaimFailedOf(supervise.Claim{Token: token, Project: "legion", Tree: tree, Issue: issue, Role: role,
-		State: supervise.StateFailed, Failure: "the claim failed", FailureCause: cause}, supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2})
+		State: supervise.StateFailed, Failure: "the claim failed", FailureCause: cause}, supervise.Limits{LaunchFailures: 3})
 }
 
 // openTaskRetro opens the retro of task on issue's run, as giveRetroBesideMerge opens it, on agent.

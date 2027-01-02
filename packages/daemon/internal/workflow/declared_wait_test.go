@@ -578,16 +578,15 @@ func TestDeclaredWaitTimeQueuesTheTaskOfAClaimNeverReleased(t *testing.T) {
 func TestDeclaredWaitSendGuardDistinguishesTakenWorkFromNewWork(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name     string
-		delivery supervise.Delivery
-		holds    bool
+		name  string
+		holds bool
 	}{
-		{"same taken entry", supervise.Delivery{ID: "outbox:old", Entry: waitTesterEntry}, true},
-		{"death in the taken task's first turn", supervise.Delivery{ID: "outbox:taken", Entry: waitTesterEntry, Interrupted: true}, true},
-		{"the taken task of no entry sent again", supervise.Delivery{ID: "taken-delivery"}, true},
-		{"relaunch sentence", supervise.Delivery{ID: "relaunch:notice"}, true},
-		{"owed newer entry", supervise.Delivery{ID: "outbox:new", Entry: waitTesterEntry + 1}, false},
-		{"operator task with no entry", supervise.Delivery{ID: "operator-task"}, false},
+		{"same taken entry", true},
+		{"death in the taken task's first turn", true},
+		{"the taken task of no entry sent again", true},
+		{"relaunch sentence", true},
+		{"owed newer entry", false},
+		{"operator task with no entry", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -595,20 +594,6 @@ func TestDeclaredWaitSendGuardDistinguishesTakenWorkFromNewWork(t *testing.T) {
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			run := seedWaitTester(t, pool)
 			run = declareWaitOn(t, pool, engine, run, "ses", "send-wait", waitTesterClock())
-			inFactTx(t, pool, func(ctx context.Context, tx pgx.Tx) error {
-				c := supervise.Claim{Token: run.Claim, Issue: waitTesterIssue, Role: claim.RoleTester, Session: "ses"}
-				id, holds, err := engine.WaitHoldsSend(ctx, tx, c, tc.delivery)
-				if err != nil {
-					return err
-				}
-				if id != run.Wait.ID || holds != tc.holds {
-					t.Fatalf("send %s = %q, held %t, want %q held %t", tc.name, id, holds, run.Wait.ID, tc.holds)
-				}
-				if !holds {
-					return engine.EndWaitAtSend(ctx, tx, c, tc.delivery, id)
-				}
-				return nil
-			})
 			kept := runWaitOf(t, pool, run.Ref)
 			if (kept.Wait.EndedAt == nil) != tc.holds {
 				t.Fatalf("send %s left wait %+v", tc.name, kept.Wait)

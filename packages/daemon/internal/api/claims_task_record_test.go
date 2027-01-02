@@ -12,7 +12,7 @@ func (c liveClaim) betweenTurns(t *testing.T) {
 	if err := machineOf(t, c).Handle(context.Background(), supervise.StreamTurnEnd{Claim: c.token}); err != nil {
 		t.Fatalf("end the turn of %s: %v", c.token, err)
 	}
-	if held := c.claimNow(t); held.Pending != nil || held.State != supervise.StateIdle {
-		t.Fatalf("%s once its turn ended holds %+v in %s, want nothing, idle", c.token, held.Pending, held.State)
+	if held := c.claimNow(t); held.State != supervise.StateIdle {
+		t.Fatalf("%s once its turn ended is in %s, want idle", c.token, held.State)
 	}
 }

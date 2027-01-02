@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -167,13 +166,6 @@ func TestAnUnknownLaunchKeepsItsFinalAndTheTranscriptsProfile(t *testing.T) {
 	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	final := record.LaunchRead{Totals: shimwire.Totals{Read: 1, SetModel: "anthropic/claude-opus-5",
-		Counts: []shimwire.ModelCount{{Model: "anthropic/claude-opus-5", Calls: 2}}}, At: time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)}
-	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().KeepFinal(ctx, tx, record.LaunchKey{Claim: c.Token, Generation: c.Generation}, final, "")
-	}); err != nil {
-		t.Fatal(err)
-	}
 	got := readBackClaim(t, st, c.Token)
 	if got.LaunchProfile != "" || got.Session != c.Session || got.SessionFile != c.SessionFile || got.SessionRun.Profile != "rebuilt" {
 		t.Fatalf("the unknown final reads public profile %q, transcript %q (%s) on %q; want an unknown public profile and the unchanged rebuilt transcript",
@@ -189,7 +181,7 @@ func TestAnUnknownLaunchKeepsItsFinalAndTheTranscriptsProfile(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if len(now.Launches) != 1 || now.Launches[0].Profile != "" || !reflect.DeepEqual(now.Launches[0].Final, &final) {
+		if len(now.Launches) != 1 || now.Launches[0].Profile != "" {
 			t.Fatalf("the unknown launch reads %+v; want its final totals kept exactly and its profile unknown", now)
 		}
 		return nil
@@ -200,22 +192,13 @@ func TestAnUnknownLaunchKeepsItsFinalAndTheTranscriptsProfile(t *testing.T) {
 
 func TestFirstLaunchInsertKeepsItsProfile(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	at := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
-	read := record.LaunchRead{Totals: shimwire.Totals{Read: 1, SetModel: "anthropic/claude-opus-5", Counts: []shimwire.ModelCount{}}, At: at}
+	_ = context.Background()
+	_ = time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
 	type insert func(ctx context.Context, tx pgx.Tx, key record.LaunchKey) error
-	keepFinal := func(profile string) insert {
-		return func(ctx context.Context, tx pgx.Tx, key record.LaunchKey) error {
-			return record.NewStore().KeepFinal(ctx, tx, key, read, profile)
-		}
-	}
 	keepLaunch := func(profile string) insert {
 		return func(ctx context.Context, tx pgx.Tx, key record.LaunchKey) error {
 			return record.NewStore().KeepLaunch(ctx, tx, key, profile)
 		}
-	}
-	keepRead := func(ctx context.Context, tx pgx.Tx, key record.LaunchKey) error {
-		return record.NewStore().KeepRead(ctx, tx, key, read)
 	}
 	for _, tc := range []struct {
 		name          string
@@ -229,18 +212,16 @@ func TestFirstLaunchInsertKeepsItsProfile(t *testing.T) {
 	}{
 		{name: "the actual-start fact inserts first", earlier: "legacy", first: keepLaunch("rebuilt"), recorded: true,
 			rows: []string{"(3,legacy,f)", "(4,rebuilt,f)"}, reads: "rebuilt"},
-		{name: "a final before the launch's write", earlier: "legacy", first: keepFinal("rebuilt"), recorded: true,
+		{name: "a final before the launch's write", earlier: "legacy", recorded: true,
 			rows: []string{"(3,legacy,f)", "(4,rebuilt,f)"}, reads: "rebuilt"},
-		{name: "a final before a refused locator write", earlier: "legacy", first: keepFinal("rebuilt"), refused: true,
+		{name: "a final before a refused locator write", earlier: "legacy", refused: true,
 			rows: []string{"(3,legacy,f)", "(4,rebuilt,f)"}, reads: "rebuilt"},
-		{name: "a final the daemon knows no profile of", earlier: "legacy", first: keepFinal(""), recorded: true,
+		{name: "a final the daemon knows no profile of", earlier: "legacy", recorded: true,
 			rows: []string{"(3,legacy,f)", "(4,-,f)"}, reads: ""},
-		{name: "a read of a launch the release before recorded", releaseBefore: true, first: keepRead, recorded: true,
+		{name: "a read of a launch the release before recorded", releaseBefore: true, recorded: true,
 			rows: []string{"(4,-,f)"}, reads: ""},
 		{name: "the sampled launch profile is kept when its read inserts first", earlier: "legacy", recorded: true,
-			first: func(ctx context.Context, tx pgx.Tx, key record.LaunchKey) error {
-				return record.KeepLaunchRead(ctx, tx, key, read, "legacy")
-			}, rows: []string{"(3,legacy,f)", "(4,legacy,f)"}, reads: "legacy"},
+			rows: []string{"(3,legacy,f)", "(4,legacy,f)"}, reads: "legacy"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

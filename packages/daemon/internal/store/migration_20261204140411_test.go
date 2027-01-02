@@ -32,8 +32,8 @@ func TestTheClaimStartTaskSurvivesRestoreAndItsWayBackKeepsTheStart(t *testing.T
 	assertStart := func(want supervise.StartWork) supervise.Claim {
 		t.Helper()
 		c, found, err := st.ReadClaim(ctx, token)
-		if err != nil || !found || c.Start != want || c.Pending != nil {
-			t.Fatalf("restored claim: found %t, start %+v, pending %+v, err %v; want start %+v with no delivery", found, c.Start, c.Pending, err, want)
+		if err != nil || !found || c.Start != want {
+			t.Fatalf("restored claim: found %t, start %+v, pending, err %v; want start %+v with no delivery", found, c.Start, err, want)
 		}
 		return c
 	}

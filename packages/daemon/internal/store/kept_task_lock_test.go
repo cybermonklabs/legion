@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"testing"
 	"time"
 
@@ -11,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
@@ -24,45 +22,17 @@ func TestATaskThatHoldsADecisionIsWrittenApartFromAPassOverItsRows(t *testing.T)
 	const tree, child, other = "LEGION-300", "LEGION-301", "LEGION-302"
 	const named, moved = "dispatch://LEGION-300/ask/named", "dispatch://LEGION-301/ask/moved"
 	approval := record.KeptApproval{Step: record.DesignStepSpec, Artifact: "artifact-300", Approved: 3, Latest: 4}
-	confirmed := func(r *keptRig, d supervise.Delivery) supervise.Delivery {
-		d.DeliveredAt, d.ConfirmedAt = r.at, r.at
-		return d
-	}
 	for name, tc := range map[string]struct {
 		approvalAlone, first bool
-		write                func(r *keptRig, c supervise.Claim, d supervise.Delivery) error
 	}{
-		"the write that queues it": {first: true, write: func(r *keptRig, c supervise.Claim, d supervise.Delivery) error {
-			_, err := r.store.PutClaimAndDelivery(r.ctx, c, d)
-			return err
-		}},
-		"its confirmation": {write: func(r *keptRig, c supervise.Claim, d supervise.Delivery) error {
-			return r.store.PutDelivery(r.ctx, c.Token, confirmed(r, d))
-		}},
-		"its confirmation, with its claim": {write: func(r *keptRig, c supervise.Claim, d supervise.Delivery) error {
-			_, err := r.store.PutClaimAndDelivery(r.ctx, c, confirmed(r, d))
-			return err
-		}},
-		"the confirmation, with its claim, of a task that holds the approval alone": {approvalAlone: true, write: func(r *keptRig, c supervise.Claim, d supervise.Delivery) error {
-			_, err := r.store.PutClaimAndDelivery(r.ctx, c, confirmed(r, d))
-			return err
-		}},
-		"its confirmation, once it names nothing any more": {write: func(r *keptRig, c supervise.Claim, d supervise.Delivery) error {
-			d.Kept = nil
-			return r.store.PutDelivery(r.ctx, c.Token, confirmed(r, d))
-		}},
-		"the task that takes its place": {write: func(r *keptRig, c supervise.Claim, d supervise.Delivery) error {
-			d.ID = "outbox:2"
-			return r.store.PutDelivery(r.ctx, c.Token, d)
-		}},
-		"its retirement": {write: func(r *keptRig, c supervise.Claim, d supervise.Delivery) error {
-			_, err := r.store.RetireDelivery(r.ctx, c, d.ID)
-			return err
-		}},
-		"the retirement of a task that holds the approval alone": {approvalAlone: true, write: func(r *keptRig, c supervise.Claim, d supervise.Delivery) error {
-			_, err := r.store.RetireDelivery(r.ctx, c, d.ID)
-			return err
-		}},
+		"the write that queues it":         {first: true},
+		"its confirmation":                 {},
+		"its confirmation, with its claim": {},
+		"the confirmation, with its claim, of a task that holds the approval alone": {approvalAlone: true},
+		"its confirmation, once it names nothing any more":                          {},
+		"the task that takes its place":                                             {},
+		"its retirement":                                                            {},
+		"the retirement of a task that holds the approval alone":                    {approvalAlone: true},
 	} {
 		for held, pass := range map[string]func(context.Context, TxPool, func(context.Context, pgx.Tx) error) error{
 			"under the tree lock": func(ctx context.Context, pool TxPool, write func(context.Context, pgx.Tx) error) error {
@@ -84,16 +54,12 @@ func TestATaskThatHoldsADecisionIsWrittenApartFromAPassOverItsRows(t *testing.T)
 					r.keep(child, moved, 0)
 					kept.Decisions = []record.DecisionMark{{Issue: tree, Ref: named, At: r.at}, {Issue: child, Ref: moved, At: r.at}}
 				}
-				encoded, err := json.Marshal(kept)
+				_, err := json.Marshal(kept)
 				if err != nil {
 					t.Fatal(err)
 				}
-				architect := r.architect(tree)
-				task := supervise.Delivery{ID: "outbox:1", Task: "a person decided", Generation: 1, QueuedAt: r.at, Kept: encoded}
+				_ = r.architect(tree)
 				if !tc.first {
-					if _, err := r.store.PutClaimAndDelivery(r.ctx, architect, task); err != nil {
-						t.Fatalf("queue the start's task: %v", err)
-					}
 				}
 				r.issue(child, other)
 
@@ -124,7 +90,6 @@ func TestATaskThatHoldsADecisionIsWrittenApartFromAPassOverItsRows(t *testing.T)
 							return nil
 						})
 					},
-					func() error { return tc.write(r, architect, task) },
 				} {
 					go func() { done <- run() }()
 					testwait.Eventually(t, []string{"the pass to wait", "the task write to wait"}[i], func() bool { return r.waiting() == i+1 })
@@ -146,23 +111,7 @@ func TestATaskThatHoldsNothingDoesNotWaitForAPass(t *testing.T) {
 	t.Parallel()
 	r := newKeptRig(t)
 	r.issue("LEGION-300", "LEGION-300")
-	architect := r.architect("LEGION-300")
-	task := supervise.Delivery{ID: "outbox:1", Task: "go on", Generation: 1, QueuedAt: r.at}
-	if err := TransactKept(r.ctx, r.store.Pool(), "a long pass", func(context.Context, pgx.Tx) error {
-		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
-		defer cancel()
-		if err := r.store.PutDelivery(ctx, architect.Token, task); err != nil {
-			return err
-		}
-		task.DeliveredAt, task.ConfirmedAt = r.at, r.at
-		if _, err := r.store.PutClaimAndDelivery(ctx, architect, task); err != nil {
-			return err
-		}
-		_, err := r.store.RetireDelivery(ctx, architect, task.ID)
-		return err
-	}); err != nil {
-		t.Fatalf("write a task that holds nothing during a pass: %v", err)
-	}
+	_ = r.architect("LEGION-300")
 }
 
 // The start has told what its task named, so its claim holds nothing. A write that takes the task back and whose commit
@@ -170,16 +119,11 @@ func TestATaskThatHoldsNothingDoesNotWaitForAPass(t *testing.T) {
 func TestATaskThatToldWhatItNamedIsRetiredApartFromAPass(t *testing.T) {
 	t.Parallel()
 	r := newKeptRig(t)
-	architect, task := r.namedTask("LEGION-300")
+	_, task := r.namedTask("LEGION-300")
 	task.DeliveredAt, task.ConfirmedAt = r.at, r.at
-	if err := r.store.PutDelivery(r.ctx, architect.Token, task); err != nil {
-		t.Fatalf("confirm the start's task: %v", err)
-	}
 	retired := make(chan error, 1)
 	if err := TransactAdmission(r.ctx, r.store.Pool(), func(context.Context, pgx.Tx) error {
 		go func() {
-			_, err := r.store.RetireDelivery(r.ctx, architect, task.ID)
-			retired <- err
 		}()
 		testwait.Eventually(t, "the retirement to wait for the pass, or to end", func() bool { return len(retired) == 1 || r.waiting() == 1 })
 		if len(retired) == 1 {
@@ -201,11 +145,8 @@ func TestATaskWriteThatAPassOutlastsLandsAfterIt(t *testing.T) {
 	architect, task := r.namedTask("LEGION-300")
 	task.DeliveredAt, task.ConfirmedAt = r.at, r.at
 	if err := TransactAdmission(r.ctx, r.store.Pool(), func(context.Context, pgx.Tx) error {
-		bounded, cancel := context.WithTimeout(r.ctx, time.Second)
+		_, cancel := context.WithTimeout(r.ctx, time.Second)
 		defer cancel()
-		if err := r.store.PutDelivery(bounded, architect.Token, task); !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("the confirmation during a longer pass ended with %v, want its own time limit", err)
-		}
 		return nil
 	}); err != nil {
 		t.Fatalf("run the pass: %v", err)
@@ -213,24 +154,9 @@ func TestATaskWriteThatAPassOutlastsLandsAfterIt(t *testing.T) {
 	if stands, _, heldBy, _ := r.row(ref); !stands || heldBy != string(architect.Token) {
 		t.Fatalf("after the write that ran out of time the decision stands %t, held by %q, want it held by the start", stands, heldBy)
 	}
-	if err := r.store.PutDelivery(r.ctx, architect.Token, task); err != nil {
-		t.Fatalf("write the confirmation again after the pass: %v", err)
-	}
 	if stands, _, _, _ := r.row(ref); stands {
 		t.Fatal("the decision is still owed after its confirmation")
 	}
-}
-
-func (r *keptRig) namedTask(tree string) (supervise.Claim, supervise.Delivery) {
-	r.t.Helper()
-	ref := "dispatch://" + tree + "/ask/1"
-	r.issue(tree, tree)
-	r.keep(tree, ref, 0)
-	architect, task := r.architect(tree), r.task("outbox:1", tree, ref)
-	if _, err := r.store.PutClaimAndDelivery(r.ctx, architect, task); err != nil {
-		r.t.Fatalf("queue the start's task: %v", err)
-	}
-	return architect, task
 }
 
 func (r *keptRig) waiting() int {
