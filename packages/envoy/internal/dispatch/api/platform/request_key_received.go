@@ -25,7 +25,7 @@ func readRequestKeyReceived(s *core.Server, in *requestkeys.ReceivedInput) (*req
 	if err != nil {
 		return nil, err
 	}
-	if !core.RequestKeyPattern.MatchString(in.Key) {
+	if in.Key == "" {
 		return nil, apicode.Refuse(apicode.KeyInvalid, "the key must be 1 to %d letters, digits, '.', '_', ':' or '-'",
 			contracts.IdempotencyKeyMax)
 	}
@@ -35,6 +35,6 @@ func readRequestKeyReceived(s *core.Server, in *requestkeys.ReceivedInput) (*req
 	}
 	return &requestkeys.ReceivedAnswer{
 		CacheControl: "private, no-store",
-		Body:         requestkeys.RequestKeyReceived{Received: read, Length: length},
+		Body:         requestkeys.RequestKeyReceived{Received: read, Length: length + 1},
 	}, nil
 }
