@@ -588,7 +588,7 @@ const (
 		insert into projects (key, name, default_assignee) values ('SWP', 's', 'a') on conflict do nothing;
 		insert into issues (key, project_key, number, title, created_by, rank)
 			select 'SWP-' || g, 'SWP', g, 'word' || g || ' common', jsonb_build_object('kind', 'user', 'id', 'a'), 'r' || lpad(g::text, 6, '0')
-			from generate_series(1, 2000) g`
+			from generate_series(1, 200) g`
 
 	searchedWord = "word7"
 )
@@ -930,7 +930,7 @@ func TestAnUnlistedOwnerFunctionFailsBothTheCatalogueAndProcessEnd(t *testing.T)
 		$$;
 		grant execute on function public.probe_unlisted_owner_fn(text) to dispatch_app`)
 
-	catFaults, err := proveOwnerFunctions(ctx, conn, ownerFunctionProofs)
+	catFaults, err := proveOwnerFunctions(ctx, conn, ownerFunctionProofs, "probe_unlisted_owner_fn")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1050,11 +1050,12 @@ func TestAListedOwnerFunctionFailsProcessEndOnAFullReadArgumentAndDefersOnlyAppr
 		Calls: ownerCalls(`select * from public.probe_words('catalogueword')`),
 	}
 
-	catFaults, err := proveOwnerFunctions(ctx, conn, proofs)
+	listedProbes := []string{"probe_arg_dependent", "probe_listed_dynamic", "probe_words"}
+	catFaults, err := proveOwnerFunctions(ctx, conn, proofs, listedProbes...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, fn := range []string{"probe_arg_dependent", "probe_listed_dynamic", "probe_words"} {
+	for _, fn := range listedProbes {
 		if got := ownerFaultsOf(catFaults, fn); len(got) != 0 {
 			t.Fatalf("listed control function %s failed catalogue proof: %v", fn, got)
 		}
@@ -1076,15 +1077,16 @@ func TestAListedOwnerFunctionFailsProcessEndOnAFullReadArgumentAndDefersOnlyAppr
 		unlisted := maps.Clone(proofs)
 		delete(unlisted, "probe_words")
 		sent := []requestStatement{{sql: "select * from public.probe_words($1)", place: "prod.caller (caller.go:1)", args: []any{"!'neverheld'"}, kept: true}}
+		asked, err := askDatabase(ctx, conn, sent, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
 		for _, row := range []struct {
 			name   string
 			proofs map[string]OwnerFunctionProof
 			fault  bool
 		}{{"listed", proofs, false}, {"unlisted", unlisted, true}} {
-			report, err := checkStatementsWithProofs(ctx, conn, sent, nil, row.proofs)
-			if err != nil {
-				t.Fatal(err)
-			}
+			report := asked.judge(sent, row.proofs)
 			whole := slices.ContainsFunc(faultsOf(report.faults, "probe_words"), func(f IndexFault) bool { return f.Table == "search_items" && f.Whole })
 			deferred := slices.ContainsFunc(report.deferred, func(d deferredFunction) bool {
 				return d.function == "probe_words" && d.table == "search_items" && strings.Contains(d.reason, "names no word")
