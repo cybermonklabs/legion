@@ -40,11 +40,19 @@ func SameBefore(a, b Observation) bool {
 // SameSinceShown says whether a row's item still holds what its person approved. What the plan's
 // own earlier rows wrote is no change to it, under each name its record holds a member by, whichever
 // route of catalogue wrote it (wroteBefore). What else the row's change does (Also) is compared
-// unless an earlier row of its plan that can change it (movesAlso) landed.
+// part by part, and each part that differs needs an earlier row of its plan that landed, can change
+// it (movesAlso) and writes what that part counts; different rows may explain different parts. For
+// a change of an issue: the questions it withdraws, a row that writes one of them (now.Asks) or a
+// question of the issue; the claim it releases, a row that writes the issue's claim; the open issues
+// under it that stop, a row that closes, reopens or makes an issue under it (now.Under) or moves
+// one into or out of it; the closed issues above it that a reopen reopens, only fewer of them, each
+// one reopened by such a row (Effect.Beside.Reopened). For a reply, a row that writes its thread;
+// for an edit of a document's blocks, a row that writes the document. A row that names a comment or
+// a question by its id alone names its issue only through now.Asks and never its document, so the
+// row waits for its person again: a second approval costs less than a write that does beside its
+// change what its person never saw.
 func SameSinceShown(catalogue *goingapi.Catalogue, row Row, now Observation, plan Plan, landings []Landing) bool {
-	if row.Also != now.Also && !slices.ContainsFunc(landings, func(landing Landing) bool {
-		return landing.Plan == plan.Number && landing.Row < row.Number && landing.Row < len(plan.Rows) && movesAlso(plan.Rows[landing.Row])
-	}) {
+	if row.Also != now.Also && !movedAlso(row, now, plan, landings) {
 		return false
 	}
 	if IsCall(row.Tool) && !row.Kept() {
@@ -224,8 +232,8 @@ func ResolveCreates(row Row, created map[int]string) (Row, error) {
 // (Also): the open questions, the claim and the open issues under an issue that a change of the
 // issue counts, and the thread or the comments and questions anchored in the blocks that a comment
 // or a block edit counts. A row can that writes an ask, a claim, a comment that stands, a document,
-// the state, status, labels or parent of an issue, or a new issue, or that writes a new comment in a
-// thread, under an ask or on a quote. Another row, such as a new comment on an issue or a message,
+// the state, status or parent of an issue, or a new issue, or that writes a new comment in a thread,
+// under an ask or on a quote. Another row, such as a label, a new comment on an issue or a message,
 // cannot.
 func movesAlso(row Row) bool {
 	call, err := parseCall(row.Arguments)
@@ -243,10 +251,102 @@ func movesAlso(row Row) bool {
 	case segments[0] == "issues" && len(segments) == 3:
 		return segments[2] == "state" || segments[2] == "close"
 	case segments[0] == "issues" && len(segments) == 2:
-		return slices.ContainsFunc([]string{"status", "labels", "labels_add", "labels_remove", "parent"}, func(member string) bool {
+		return slices.ContainsFunc([]string{"status", "parent"}, func(member string) bool {
 			_, set := call.Body[member]
 			return set
 		})
 	}
 	return false
+}
+
+func movedAlso(row Row, now Observation, plan Plan, landings []Landing) bool {
+	later, _ := parseCall(row.Arguments)
+	root, _ := later.Body["reply_to"].(string)
+	document := pathID(later.Path, "artifacts")
+	landed := func(writes func(earlier Row, landing Landing) bool) bool {
+		return slices.ContainsFunc(landings, func(landing Landing) bool {
+			return landing.Plan == plan.Number && landing.Row < row.Number && landing.Row < len(plan.Rows) &&
+				movesAlso(plan.Rows[landing.Row]) && writes(plan.Rows[landing.Row], landing)
+		})
+	}
+	if row.Class != goingtools.Field && (root != "" || document != "") {
+		return landed(func(earlier Row, _ Landing) bool {
+			call, _ := parseCall(earlier.Arguments)
+			if root != "" {
+				return pathID(call.Path, "comments") == root || call.Body["reply_to"] == root
+			}
+			anchor, _ := call.Body["anchor"].(map[string]any)
+			return pathID(call.Path, "artifacts") == document || anchor["artifact"] == document || anchor["artifact_id"] == document
+		})
+	}
+	was, rest := besideReopens(row.Also)
+	is, still := besideReopens(now.Also)
+	if slices.ContainsFunc(is, func(key string) bool { return !slices.Contains(was, key) }) || slices.ContainsFunc(was, func(key string) bool {
+		return !slices.Contains(is, key) && !slices.ContainsFunc(landings, func(landing Landing) bool {
+			return landing.Plan == plan.Number && landing.Row < row.Number && landing.Effect != nil && landing.Effect.Beside != nil &&
+				slices.Contains(landing.Effect.Beside.Reopened, key)
+		})
+	}) {
+		return false
+	}
+	shown, live := besideParts(rest), besideParts(still)
+	differ := append(slices.DeleteFunc(slices.Clone(shown), func(part string) bool { return slices.Contains(live, part) }),
+		slices.DeleteFunc(slices.Clone(live), func(part string) bool { return slices.Contains(shown, part) })...)
+	return !slices.ContainsFunc(differ, func(part string) bool {
+		return !landed(func(earlier Row, landing Landing) bool { return besideWrites(part, row.Issue, now, earlier, landing) })
+	})
+}
+
+func besideWrites(part, issue string, now Observation, earlier Row, landing Landing) bool {
+	call, _ := parseCall(earlier.Arguments)
+	issues := []string{earlier.Issue}
+	if landing.Effect != nil {
+		issues = append(issues, landing.Effect.Item)
+	}
+	segments := strings.Split(strings.TrimPrefix(call.Path, "/api/v2/"), "/")
+	question, comment := pathID(call.Path, "asks"), slices.Contains(segments, "comments")
+	if comment {
+		question, _ = call.Body["ask_id"].(string)
+	}
+	on := !comment && slices.Contains(issues, issue)
+	var was struct {
+		Parent *string `json:"parent"`
+	}
+	_ = json.Unmarshal(earlier.Before, &was)
+	parent, _ := call.Body["parent"].(string)
+	_, status := call.Body["status"]
+	tree := append([]string{issue}, now.Under...)
+	in := func(key string) bool { return key != "" && slices.Contains(tree, key) }
+	below := slices.ContainsFunc(issues, func(key string) bool { return key != issue && in(key) })
+	switch {
+	case strings.HasPrefix(part, "withdraws "):
+		return question != "" && slices.Contains(now.Asks, question) || on && slices.Contains(segments, "asks")
+	case part == "releases the claim":
+		return on && slices.Contains(segments, "claim")
+	case strings.HasPrefix(part, "stops "):
+		return segments[0] == "issues" && (below && (status || len(segments) == 3 && (segments[2] == "state" || segments[2] == "close")) ||
+			in(parent) || was.Parent != nil && in(*was.Parent))
+	}
+	return false
+}
+
+func besideParts(also string) []string {
+	return slices.DeleteFunc(strings.Split(strings.TrimSuffix(strings.TrimPrefix(also, "Also "), "."), " and "), func(part string) bool { return part == "" })
+}
+
+func besideReopens(also string) ([]string, string) {
+	words := strings.TrimSuffix(strings.TrimPrefix(also, "Also "), ".")
+	named, rest, found := strings.Cut(strings.TrimPrefix(words, "reopens "), " above it")
+	if !found || !strings.HasPrefix(words, "reopens ") {
+		return nil, words
+	}
+	return strings.FieldsFunc(strings.ReplaceAll(named, " and ", ","), func(r rune) bool { return r == ',' || r == ' ' }), strings.TrimPrefix(rest, " and ")
+}
+
+func pathID(path, kind string) string {
+	segments := strings.Split(strings.TrimPrefix(path, "/api/v2/"), "/")
+	if at := slices.Index(segments, kind); at >= 0 && at+1 < len(segments) {
+		return segments[at+1]
+	}
+	return ""
 }

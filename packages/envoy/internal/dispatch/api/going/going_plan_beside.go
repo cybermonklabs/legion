@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
@@ -190,6 +191,9 @@ func (b *PlanBackend) sayBeside(ctx context.Context, shown *goingplan.Observatio
 			return err
 		}
 		also = append(also, closing...)
+		if err := b.Q.QueryRow(ctx, `select coalesce(array_agg(id::text), '{}') from asks where issue_key = $1`, shown.Issue).Scan(&shown.Asks); err != nil {
+			return err
+		}
 	}
 	if moves && *before.Status == "done" {
 		reopened, err := b.reopenedAbove(ctx, shown.Issue)
@@ -210,6 +214,9 @@ func (b *PlanBackend) sayBeside(ctx context.Context, shown *goingplan.Observatio
 	if _, stops := issuekit.StopCauseOf(was, now, false); stops {
 		recipients, err := issuekit.StopFanoutRecipients(ctx, b.Q, shown.Issue)
 		if err != nil {
+			return err
+		}
+		if err := b.Q.QueryRow(ctx, goingUnderStatement, shown.Issue, core.ParentDepthCap).Scan(&shown.Under); err != nil {
 			return err
 		}
 		stopped, _, err := b.stoppedBeneath(ctx, recipients)
@@ -294,6 +301,13 @@ func (b *PlanBackend) closingWords(ctx context.Context, key string) ([]string, e
 	}
 	return words, nil
 }
+
+const goingUnderStatement = `with recursive below as (
+	select key, 1 as depth, array[$1::text, key] as path from issues where parent_key = $1 and key <> $1
+	union all
+	select i.key, b.depth + 1, b.path || i.key from below b join issues i on i.parent_key = b.key
+	where b.depth < $2 and not (i.key = any(b.path)))
+	select coalesce(array_agg(key), '{}') from below`
 
 const goingReopensStatement = `select coalesce((select resolved and not (suggestion is not null and
 	jsonb_typeof(suggestion->'accepted') is not distinct from 'boolean') from comments where id::text = $1 and deleted_at is null), false)`

@@ -13,9 +13,11 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -365,6 +367,311 @@ func TestAQuestionThatOpensAfterTheApprovalOfACloseMakesTheCloseWaitAgain(t *tes
 			}
 			if fresh := w.ReadPlan(t, path); fresh.State != "waiting" || fresh.Rows[closing].State != "waiting" || fresh.Rows[closing].Also != "Also withdraws 2 open questions." {
 				t.Fatalf("the plan is %s with its row %s saying %q, want it waiting again and saying that the close withdraws both questions", fresh.State, fresh.Rows[closing].State, fresh.Rows[closing].Also)
+			}
+		})
+	}
+}
+
+type changedBesideRows struct {
+	changes        []agentwire.PlanChange
+	shown, now     string
+	meanwhile      func(t *testing.T)
+	unwritten      func(t *testing.T)
+	issue, written string
+}
+
+func changedBesideLand(t *testing.T, w testserver.CommandWitness, rows changedBesideRows) (string, agentwire.CallAnswer, error) {
+	t.Helper()
+	path, client := w.Propose(t, "change the ferry work", rows.changes...)
+	shown := w.ReadPlan(t, path)
+	last := len(rows.changes) - 1
+	if len(shown.Rows) != len(rows.changes) || shown.Rows[last].Also != rows.shown {
+		t.Fatalf("control: the plan shows %+v, want its last row to say %q", shown.Rows, rows.shown)
+	}
+	ticks, numbers := make([]apitest.CommandTick, len(rows.changes)), make([]int, len(rows.changes))
+	for row := range rows.changes {
+		ticks[row], numbers[row] = apitest.CommandTick{Row: row, Tick: true}, row
+	}
+	apitest.RequireCommandStatus(t, "approve the plan", w.Review(t, path, shown, ticks...), http.StatusOK)
+	run, step := apitest.ClaimCommandRows(t, client, apitest.RunIDOf(path), numbers)
+	call := func(at int) (agentwire.CallAnswer, error) {
+		row := run.Rows[at]
+		return client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+			Step: step + at, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+	}
+	for at := range last {
+		if answer, err := call(at); err != nil || answer.Status >= 300 {
+			t.Fatalf("row %d answered %d %s, %v, want it written", at+1, answer.Status, answer.Body, err)
+		}
+	}
+	if rows.meanwhile != nil {
+		rows.meanwhile(t)
+	}
+	answer, err := call(last)
+	return path, answer, err
+}
+
+func changedBesideStatus(t *testing.T, w testserver.CommandWitness, issue string) string {
+	t.Helper()
+	var read struct{ Status string }
+	if err := json.Unmarshal(changedSinceWrite(t, w, "read the issue", http.MethodGet, "/api/v2/issues/"+issue, nil, http.StatusOK), &read); err != nil {
+		t.Fatal(err)
+	}
+	return read.Status
+}
+
+func changedBesideClosedChildren(t *testing.T, w testserver.CommandWitness, parent string, children ...string) []string {
+	t.Helper()
+	keys := []string{parent}
+	for _, child := range children {
+		keys = append(keys, w.NewChild(t, child, keys[0]))
+	}
+	for at := len(keys) - 1; at >= 0; at-- {
+		walkPatch(t, w, keys[at], map[string]any{"status": "done"})
+	}
+	return keys
+}
+
+// TestAChangeBesideALaterRowWaitsAgainWhereTheEarlierRowWritesAnotherItem: the last row of a plan
+// closes or reopens an issue, replies in a thread or edits a document's blocks, and an earlier row
+// writes another item or another part of what the last row counts: it closes, asks on, claims or
+// comments on another issue, labels or claims the issue, labels the issue or an issue under it,
+// closes an issue under the issue, reopens an issue under another closed parent, replies in another
+// thread of the issue, or edits another document. After the approval and the earlier row, a question
+// opens on the issue, an issue is made under it, its closed parent is reopened outside the plan or
+// its open parent closed, the thread is resolved, or a comment is anchored in the edited blocks. The
+// last row writes nothing: it says what it does now and waits for approval again.
+func TestAChangeBesideALaterRowWaitsAgainWhereTheEarlierRowWritesAnotherItem(t *testing.T) {
+	t.Parallel()
+	options := []map[string]string{{"label": "Yes"}, {"label": "No"}}
+	closing := func(earlier func(t *testing.T, w testserver.CommandWitness, issue string) agentwire.PlanChange) func(t *testing.T, w testserver.CommandWitness) changedBesideRows {
+		return func(t *testing.T, w testserver.CommandWitness) changedBesideRows {
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Pier work")
+			ask := func(question string) func(t *testing.T) {
+				return func(t *testing.T) {
+					changedSinceWrite(t, w, "ask on the issue", http.MethodPost, "/api/v2/issues/"+issue+"/asks",
+						map[string]any{"question": question, "options": options}, http.StatusCreated)
+				}
+			}
+			ask("Is the pier open?")(t)
+			return changedBesideRows{
+				changes: []agentwire.PlanChange{earlier(t, w, issue), apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": "done"})},
+				shown:   "Also withdraws 1 open question.", now: "Also withdraws 2 open questions.", meanwhile: ask("Is the ramp repaired?"),
+				unwritten: func(t *testing.T) {
+					if status := changedBesideStatus(t, w, issue); status == "done" {
+						t.Fatalf("the issue is %s, want the close that would withdraw a question the person never saw left unwritten", status)
+					}
+				},
+			}
+		}
+	}
+	another := func(method, under string, body map[string]any) func(t *testing.T, w testserver.CommandWitness, issue string) agentwire.PlanChange {
+		return func(t *testing.T, w testserver.CommandWitness, _ string) agentwire.PlanChange {
+			return apitest.CommandCall(t, method, "/api/v2/issues/"+w.FileIssue(t, "Ferry work")+under, body)
+		}
+	}
+	for name, seed := range map[string]func(t *testing.T, w testserver.CommandWitness) changedBesideRows{
+		"after_the_close_of_another_issue":  closing(another(http.MethodPatch, "", map[string]any{"status": "done"})),
+		"after_a_comment_on_another_issue":  closing(another(http.MethodPost, "/comments", map[string]any{"body": "The ferry work is finished."})),
+		"after_a_question_on_another_issue": closing(another(http.MethodPost, "/asks", map[string]any{"question": "Is the gate locked?", "options": options})),
+		"after_the_claim_of_another_issue":  closing(another(http.MethodPut, "/claim", map[string]any{})),
+		"after_a_label_on_the_issue": closing(func(t *testing.T, w testserver.CommandWitness, issue string) agentwire.PlanChange {
+			return apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"labels_add": []string{"pier"}})
+		}),
+		"after_the_claim_of_the_issue": func(t *testing.T, w testserver.CommandWitness) changedBesideRows {
+			rows := closing(func(t *testing.T, w testserver.CommandWitness, issue string) agentwire.PlanChange {
+				return apitest.CommandCall(t, http.MethodPut, "/api/v2/issues/"+issue+"/claim", map[string]any{})
+			})(t, w)
+			rows.now = "Also withdraws 2 open questions and releases the claim."
+			return rows
+		},
+		"after_a_label_on_the_issue_before_more_issues_under_it": func(t *testing.T, w testserver.CommandWitness) changedBesideRows {
+			parent := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry refit")
+			walkPatch(t, w, parent, map[string]any{"status": "todo"})
+			w.NewChild(t, "Paint the hull", parent)
+			return changedBesideRows{changes: []agentwire.PlanChange{apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+parent, map[string]any{"labels_add": []string{"pier"}}),
+				apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+parent, map[string]any{"status": "backlog"})},
+				shown: "Also stops 1 open issue under it.", now: "Also stops 2 open issues under it.",
+				meanwhile: func(t *testing.T) { w.NewChild(t, "Sand the deck", parent) },
+				unwritten: func(t *testing.T) {
+					if status := changedBesideStatus(t, w, parent); status != "todo" {
+						t.Fatalf("the issue is %s, want the move that would stop an issue under it the person never saw left unwritten", status)
+					}
+				}}
+		},
+		"after_a_label_on_an_issue_under_it_before_more_issues_under_it": func(t *testing.T, w testserver.CommandWitness) changedBesideRows {
+			parent := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry refit")
+			walkPatch(t, w, parent, map[string]any{"status": "todo"})
+			child := w.NewChild(t, "Paint the hull", parent)
+			return changedBesideRows{changes: []agentwire.PlanChange{apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"labels_add": []string{"pier"}}),
+				apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+parent, map[string]any{"status": "backlog"})},
+				shown: "Also stops 1 open issue under it.", now: "Also stops 2 open issues under it.",
+				meanwhile: func(t *testing.T) { w.NewChild(t, "Sand the deck", parent) },
+				unwritten: func(t *testing.T) {
+					if status := changedBesideStatus(t, w, parent); status != "todo" {
+						t.Fatalf("the issue is %s, want the move that would stop an issue under it the person never saw left unwritten", status)
+					}
+				}}
+		},
+		"after_a_label_on_the_issue_before_its_parent_closes": func(t *testing.T, w testserver.CommandWitness) changedBesideRows {
+			api.ServerDepsForTest(w.Server).ParentStatusRule = *core.NewParentStatusRuleForTest(core.ParentStatusRuleFieldsForTest{Projects: []string{apitest.CommandWitnessProject}})
+			parent := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry refit")
+			child := w.NewChild(t, "Paint the hull", parent)
+			walkPatch(t, w, child, map[string]any{"labels_add": []string{"pier"}})
+			walkPatch(t, w, child, map[string]any{"status": "done"})
+			return changedBesideRows{changes: []agentwire.PlanChange{apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"labels_remove": []string{"pier"}}),
+				apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"status": "todo"})},
+				now:       "Also reopens " + parent + " above it.",
+				meanwhile: func(t *testing.T) { walkPatch(t, w, parent, map[string]any{"status": "done"}) },
+				unwritten: func(t *testing.T) {
+					if status := changedBesideStatus(t, w, child); status != "done" {
+						t.Fatalf("the issue is %s, want the reopen that would reopen a parent the person never saw closed left unwritten", status)
+					}
+				}}
+		},
+		"after_the_close_of_an_issue_under_it": closing(func(t *testing.T, w testserver.CommandWitness, issue string) agentwire.PlanChange {
+			return apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+w.NewChild(t, "Paint the pier", issue), map[string]any{"status": "done"})
+		}),
+		"after_a_reply_in_a_thread_of_the_issue": closing(func(t *testing.T, w testserver.CommandWitness, issue string) agentwire.PlanChange {
+			root := changedSinceID(t, changedSinceWrite(t, w, "comment on the issue", http.MethodPost, "/api/v2/issues/"+issue+"/comments",
+				map[string]any{"body": "Is the pier late?"}, http.StatusCreated))
+			return apitest.CommandCall(t, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": "It is late again.", "reply_to": root})
+		}),
+		"after_a_reply_in_another_thread": func(t *testing.T, w testserver.CommandWitness) changedBesideRows {
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
+			thread := func(body string) string {
+				return changedSinceID(t, changedSinceWrite(t, w, "start a thread", http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": body}, http.StatusCreated))
+			}
+			root, other := thread("Is the ferry late?"), thread("Is the pier shut?")
+			reply := func(to, body string) agentwire.PlanChange {
+				return apitest.CommandCall(t, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": body, "reply_to": to})
+			}
+			return changedBesideRows{changes: []agentwire.PlanChange{reply(other, "The pier is open."), reply(root, "It is late again.")},
+				now: "Also opens the resolved thread again.",
+				meanwhile: func(t *testing.T) {
+					changedSinceWrite(t, w, "resolve the thread outside the bar", http.MethodPut, "/api/v2/comments/"+root+"/state", map[string]any{"state": "resolved"}, http.StatusOK)
+				},
+				unwritten: func(t *testing.T) {
+					var read struct{ Comment struct{ Resolved bool } }
+					if err := json.Unmarshal(changedSinceWrite(t, w, "read the thread", http.MethodGet, "/api/v1/comments/"+root, nil, http.StatusOK), &read); err != nil || !read.Comment.Resolved {
+						t.Fatalf("the thread is open again (%v), want the reply that would open a thread the person saw open left unwritten", err)
+					}
+				}}
+		},
+		"after_an_edit_of_another_document": func(t *testing.T, w testserver.CommandWitness) changedBesideRows {
+			f := testserver.SeedCommandDocument(t, w)
+			var made struct {
+				Artifact string `json:"primary_artifact_id"`
+			}
+			if err := json.Unmarshal(changedSinceWrite(t, w, "file a tide log", http.MethodPost, "/api/v2/issues", map[string]any{"project": apitest.CommandWitnessProject,
+				"title": "Tide gauge readings", "spec": "Tide gauges.\n\nRead the south gauge at noon.\n\nLog every reading.\n"}, http.StatusCreated), &made); err != nil || made.Artifact == "" {
+				t.Fatalf("the tide log has no document: %v", err)
+			}
+			blocks := apitest.ReadDocumentPreconditionBlocks(t, w.Alice, made.Artifact)
+			other := apitest.CommandCall(t, http.MethodPost, "/api/v2/artifacts/"+made.Artifact+"/block-edits", map[string]any{
+				"version": 1, "edits": []map[string]string{{"block": blocks[1].ID, "markdown": "Read the south gauge at dawn."}}})
+			return changedBesideRows{changes: []agentwire.PlanChange{other, f.EditChange(t)},
+				now: "Also detaches 1 comment anchored in these blocks.",
+				meanwhile: func(t *testing.T) {
+					f.PostComment(t, map[string]any{"body": "Is eight right?", "anchor": map[string]string{"artifact": f.Artifact, "quote": "North gate opens at eight."}})
+				},
+				unwritten: func(t *testing.T) {
+					f.RequireDocument(t, "after the edit waits again", testserver.CommandDocumentState{Markdown: testserver.CommandDocumentBefore, Version: 1, VersionCount: 1})
+				}}
+		},
+		"after_the_reopen_of_an_issue_under_another_closed_parent": func(t *testing.T, w testserver.CommandWitness) changedBesideRows {
+			api.ServerDepsForTest(w.Server).ParentStatusRule = *core.NewParentStatusRuleForTest(core.ParentStatusRuleFieldsForTest{Projects: []string{apitest.CommandWitnessProject}})
+			lighthouse := changedBesideClosedChildren(t, w, testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Lighthouse upkeep"), "Replace the lamp")
+			ferry := changedBesideClosedChildren(t, w, w.FileIssue(t, "Ferry refit"), "Paint the hull")
+			reopen := func(issue string) agentwire.PlanChange {
+				return apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": "todo"})
+			}
+			return changedBesideRows{changes: []agentwire.PlanChange{reopen(lighthouse[1]), reopen(ferry[1])}, shown: "Also reopens " + ferry[0] + " above it.",
+				meanwhile: func(t *testing.T) { walkPatch(t, w, ferry[0], map[string]any{"status": "todo"}) },
+				unwritten: func(t *testing.T) {
+					if status := changedBesideStatus(t, w, ferry[1]); status != "done" {
+						t.Fatalf("%s is %s, want the reopen whose words named %s, reopened outside the plan since, left unwritten", ferry[1], status, ferry[0])
+					}
+				}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			rows := seed(t, w)
+			path, answer, err := changedBesideLand(t, w, rows)
+			rows.unwritten(t)
+			if err == nil {
+				t.Fatalf("the last row answered %d %s, want it to wait for approval again", answer.Status, answer.Body)
+			}
+			apitest.RequireAgentCode(t, err, apicode.AgentRowWaits.FrameName())
+			last := len(rows.changes) - 1
+			if fresh := w.ReadPlan(t, path); fresh.State != "waiting" || fresh.Rows[last].State != "waiting" || fresh.Rows[last].Also != rows.now {
+				t.Fatalf("the plan is %s with its last row %s saying %q, want it waiting again and saying %q", fresh.State, fresh.Rows[last].State, fresh.Rows[last].Also, rows.now)
+			}
+		})
+	}
+}
+
+// TestAnEarlierRowOnTheSameItemLetsALaterRowLandOnOneApproval: an earlier row of a plan closes an
+// issue under the issue that the last row closes or moves to the backlog, answers the issue's
+// question, claims the issue, claims it and answers its question, or reopens another issue under the
+// closed parent above the issue that the last row reopens, so that the last row does beside its change other than it said. The
+// approval of the plan as it was shown writes every row.
+func TestAnEarlierRowOnTheSameItemLetsALaterRowLandOnOneApproval(t *testing.T) {
+	t.Parallel()
+	closes := func(t *testing.T, issue string) agentwire.PlanChange {
+		return apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": "done"})
+	}
+	for name, seed := range map[string]func(t *testing.T, w testserver.CommandWitness) changedBesideRows{
+		"the_close_of_an_issue_under_it_then_its_close": func(t *testing.T, w testserver.CommandWitness) changedBesideRows {
+			parent := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry refit")
+			return changedBesideRows{changes: []agentwire.PlanChange{closes(t, w.NewChild(t, "Paint the hull", parent)), closes(t, parent)}, issue: parent, written: "done"}
+		},
+		"the_close_of_an_issue_under_it_then_its_move_to_the_backlog": func(t *testing.T, w testserver.CommandWitness) changedBesideRows {
+			parent := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry refit")
+			changedSinceWrite(t, w, "start the refit", http.MethodPatch, "/api/v2/issues/"+parent, map[string]any{"status": "todo"}, http.StatusOK)
+			return changedBesideRows{changes: []agentwire.PlanChange{closes(t, w.NewChild(t, "Paint the hull", parent)),
+				apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+parent, map[string]any{"status": "backlog"})},
+				shown: "Also stops 1 open issue under it.", issue: parent, written: "backlog"}
+		},
+		"the_answer_to_its_question_then_its_close": func(t *testing.T, w testserver.CommandWitness) changedBesideRows {
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+			asked := w.SessionAsk(t, issue, "Should we ship the timetable?")
+			return changedBesideRows{changes: []agentwire.PlanChange{apitest.CommandCall(t, http.MethodPut, "/api/v2/asks/"+asked.ID+"/state",
+				map[string]any{"state": "answered", "selected": []string{"Ship"}, "expected_edited_at": nil}), closes(t, issue)},
+				shown: "Also withdraws 1 open question.", issue: issue, written: "done"}
+		},
+		"its_claim_and_the_answer_to_its_question_then_its_close": func(t *testing.T, w testserver.CommandWitness) changedBesideRows {
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+			asked := w.SessionAsk(t, issue, "Should we ship the timetable?")
+			return changedBesideRows{changes: []agentwire.PlanChange{apitest.CommandCall(t, http.MethodPut, "/api/v2/issues/"+issue+"/claim", map[string]any{}),
+				apitest.CommandCall(t, http.MethodPut, "/api/v2/asks/"+asked.ID+"/state", map[string]any{"state": "answered", "selected": []string{"Ship"}, "expected_edited_at": nil}),
+				closes(t, issue)},
+				shown: "Also withdraws 1 open question.", issue: issue, written: "done"}
+		},
+		"its_claim_then_its_close": func(t *testing.T, w testserver.CommandWitness) changedBesideRows {
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+			return changedBesideRows{changes: []agentwire.PlanChange{apitest.CommandCall(t, http.MethodPut, "/api/v2/issues/"+issue+"/claim", map[string]any{}), closes(t, issue)},
+				issue: issue, written: "done"}
+		},
+		"the_reopen_of_another_issue_under_its_closed_parent_then_its_reopen": func(t *testing.T, w testserver.CommandWitness) changedBesideRows {
+			api.ServerDepsForTest(w.Server).ParentStatusRule = *core.NewParentStatusRuleForTest(core.ParentStatusRuleFieldsForTest{Projects: []string{apitest.CommandWitnessProject}})
+			ferry := changedBesideClosedChildren(t, w, testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry refit"), "Paint the hull", "Sand the deck")
+			reopen := func(issue string) agentwire.PlanChange {
+				return apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": "todo"})
+			}
+			return changedBesideRows{changes: []agentwire.PlanChange{reopen(ferry[1]), reopen(ferry[2])}, shown: "Also reopens " + ferry[0] + " above it.",
+				issue: ferry[2], written: "todo"}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			rows := seed(t, w)
+			_, answer, err := changedBesideLand(t, w, rows)
+			if status := changedBesideStatus(t, w, rows.issue); err != nil || answer.Status >= 300 || status != rows.written {
+				t.Fatalf("the last row answered %d %s, %v, and the issue is %s, want it written as approved (%s)", answer.Status, answer.Body, err, status, rows.written)
 			}
 		})
 	}
