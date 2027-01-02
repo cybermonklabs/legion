@@ -344,8 +344,10 @@ The coverage report disables sort, parallel workers and JIT so that estimates do
 Index scans remain enabled because oldest-wait probes need the first matching index entry.
 
 One `worker` process at a time writes the coverage report to its log, every 15 minutes, for an operator's alerts.
-A prober outside Dispatch cannot take its place: the routes that answer the report refuse it to a credential that may not read every project, so a prober with an ordinary credential is refused once one project is private.
+A prober outside Dispatch cannot take its place: the routes that answer the report refuse it to a credential that may not read every project, and to a limited member, so a prober with an ordinary credential is refused once one project is private.
 The worker reads as the owner of the tables, so its report counts the items of every project.
+The route reads as the owner too, under `OwnerReadsSearchCoverage`, which it declares, because no request may read `search_upkeep_counts` or `search_upkeep_issues`.
+Its counts therefore also hold items that a limited member may not read, even one who sees every project, so such a member is refused as well.
 More people can read the log than the report, so its lines hold sums over all projects and name no item and no project.
 A round that could not read the report writes one error and no counts.
 While the older counts answer, a round does the same unless they hold the row of the kind `recounted`, which the recount of an earlier release left: without a recount the counts can be too low, and can be zero although items lack a vector.
@@ -819,7 +821,7 @@ Keep both parts, though they cancel out in one build: a build that does not judg
 Do not remove the addition alone: a search for `OPEN-1` that names eleven other projects would then count 11 against the ten it lists and the key's own, and a reader who may not see the eleventh would get its record.
 Remove them only together, and only once no build without the rule by the key can serve or be rolled back to.
 The stamp of the record's access keys (`dispatch_stamp_search_record`) takes the key's projects off the count as the rule does, and puts each of them that exists among the keys, so the row policy of search records gives such a record to the readers that the rule lists it to.
-The policy also gives it to some readers that the rule leaves out: a restricted member who may see the key's project, for their own search; an agent of the person who searched, though while a project is private the rule lists a person's search without a project filter only at the person's own sign-in or to a reader of every project; and, to a full member, the search of an agent that has worked in a project the reader may not see, which the policy judges by the project of the agent's session when the record's keys were stamped (`maker_project_key`) and the rule by every project that the agent has worked in since.
+The policy also gives it to some readers that the rule leaves out: a restricted member who may see the key's project, for their own search, and, to a full member, the search of an agent that has worked in a project the reader may not see, which the policy judges by the project of the agent's session when the record's keys were stamped (`maker_project_key`) and the rule by every project that the agent has worked in since.
 That project is the one that the agent had when it searched, or, for a record that `20270101164657` or the key fill stamps, the one that it has at that stamp.
 None of these shows anybody a record: the list of search records keeps the server's rule in its page and its count when it reads on the request role, and the policy is the second protection on top of it.
 The stamp reads the projects when it stores the record, so a project that the key can name and that is made later is not among the keys: the rule then leaves the record out for a reader who may not see that project, and the policy still gives it, though that project had no issue when the search ran.
