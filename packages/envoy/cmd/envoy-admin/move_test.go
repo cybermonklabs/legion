@@ -570,6 +570,19 @@ func (s *moveStand) holdsTheOldLogins(t *testing.T) (written <-chan struct{}, re
 	}
 }
 
+func TestASessionGoesBackWithoutTheNativePathsServers(t *testing.T) {
+	t.Parallel()
+	s := newMoveStand(t, "")
+	s.closed(t, native.SideNative, true)
+	down := []string{"--to", "legacy", "--check", "--native-servers", "nats://127.0.0.1:1"}
+	const unread = "  stores_unread: the stores of the native side cannot be read: connect to the native path's servers: nats: no servers available for connection"
+	s.changesNothing(t, "a check while the native path's servers are down",
+		"refused: native serves ses_moved. Nothing was written.\n"+unread+". To go back all the same, use --without-stores\n", sessionmove.ExitRefused, down...)
+	s.changesNothing(t, "a check without them",
+		"could go back: native serves ses_moved. Nothing was written.\n  stays behind: nobody could count it, so unread mail of sessions that it replaced can be there\n"+unread+"\n",
+		sessionmove.ExitDone, append(down, "--without-stores")...)
+}
+
 func TestAWrongCallOfAMoveReachesNobody(t *testing.T) {
 	t.Parallel()
 	token := operatorToken(t)
@@ -597,8 +610,11 @@ func TestAWrongCallOfAMoveReachesNobody(t *testing.T) {
 		changed []string
 		why     string
 	}{
-		{"ses_moved", []string{"--to", "legacy"}, "--to takes native alone: this version moves no session to legacy"},
-		{"ses_moved", []string{"--to"}, "--to native is required"},
+		{"ses_moved", []string{"--to"}, "--to native or --to legacy is required"},
+		{"ses_moved", []string{"--native-servers", "nats://127.0.0.1:1"}, "--native-servers and --without-stores are for --to legacy alone"},
+		{"ses_moved", []string{"--without-stores"}, "--native-servers and --without-stores are for --to legacy alone"},
+		{"ses_moved", []string{"--served-roles", "a", "--to", "legacy"}, "--served-roles is for --to native alone"},
+		{"ses_moved", []string{"--native-servers", "127.0.0.1?a", "--to", "legacy"}, "--native-servers must hold no credential and no query; --token-file names the token"},
 		{"ses_moved", []string{"--servers"}, "--servers, --sign-in-url and --token-file are required"},
 		{"ses_moved", []string{"--sign-in-url"}, "--servers, --sign-in-url and --token-file are required"},
 		{"ses_moved", []string{"--token-file"}, "--servers, --sign-in-url and --token-file are required"},
