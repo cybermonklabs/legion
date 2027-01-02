@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolemove"
+	"github.com/sjawhar/envoy/internal/rolemove/atleader"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -73,6 +74,7 @@ func (p passedOver) numbers() string {
 }
 
 func (l *logRead) catchUp(ctx context.Context, after []rolemove.OwnCutoff) (passedOver, error) {
+	var patience atleader.Patience
 	for compared := 0; ; {
 		state, err := l.from.state(ctx)
 		if err != nil {
@@ -92,8 +94,8 @@ func (l *logRead) catchUp(ctx context.Context, after []rolemove.OwnCutoff) (pass
 			if err := l.readMissing(ctx); err != nil {
 				return passedOver{}, err
 			}
-			if pause(ctx) != nil {
-				return passedOver{}, fmt.Errorf("the leader of %s shows nothing of a write that it confirmed before: %w", l.from.stream, ctx.Err())
+			if err := patience.Pause(ctx); err != nil {
+				return passedOver{}, fmt.Errorf("the leader of %s shows nothing of a write that it confirmed before: %w", l.from.stream, err)
 			}
 			continue
 		}

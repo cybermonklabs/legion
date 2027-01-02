@@ -53,12 +53,13 @@ type fixture struct {
 	client *bus.Client
 	js     nats.JetStreamContext
 	floors map[string]uint64
+	freeze func()
 }
 
 func start(t *testing.T) *fixture {
 	t.Helper()
 	t.Parallel()
-	_, url := testnats.Start(t)
+	server, url := testnats.Start(t)
 	bustest.ProvisionURL(t, url, 1)
 	stream := bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	client := bustest.Client(t, url)
@@ -75,7 +76,7 @@ func start(t *testing.T) *fixture {
 			t.Fatal(err)
 		}
 	}
-	f := &fixture{T: t, client: client, js: js, floors: map[string]uint64{}}
+	f := &fixture{T: t, client: client, js: js, floors: map[string]uint64{}, freeze: func() { server.Freeze(t) }}
 	f.side = f.newSide()
 	return f
 }
@@ -831,7 +832,9 @@ func TestWhatBecomesOfAWrite(t *testing.T) {
 		{"no number", func() (*nats.Msg, error) { return answerWith(`{}`) }, rolemove.WriteResult{State: rolemove.WriteUnknown}},
 	} {
 		lift := f.intercept(func(string, string) (*nats.Msg, error) { return row.answer() })
-		got := write(t.Context())
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		got := write(ctx)
+		cancel()
 		lift()
 		if got.Cause == "" {
 			t.Errorf("%s: no cause is given", row.name)
@@ -840,6 +843,17 @@ func TestWhatBecomesOfAWrite(t *testing.T) {
 			t.Errorf("%s gives %+v, want %+v", row.name, got, row.want)
 		}
 	}
+	elected := time.Now().Add(100 * time.Millisecond)
+	lift := f.intercept(func(string, string) (*nats.Msg, error) {
+		if time.Now().Before(elected) {
+			return nil, nats.ErrNoResponders
+		}
+		return nil, nil
+	})
+	if got := write(t.Context()); got.State != rolemove.WriteDone {
+		t.Errorf("a write in an election gives %+v, want it stored by the next leader", got)
+	}
+	lift()
 	ended, end := context.WithCancel(t.Context())
 	end()
 	if got := write(ended); got.State != rolemove.WriteRefused {
