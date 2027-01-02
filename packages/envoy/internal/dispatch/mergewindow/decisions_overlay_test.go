@@ -1757,3 +1757,97 @@ func TestFinalReviewStackQueueReads(t *testing.T) {
 		})
 	}
 }
+
+func TestFinalReviewReplayKeepsOnlyDecidingQueueReads(t *testing.T) {
+	const queue3, queue4, queue5 = "the queue of #3", "the queue of #4", "the queue of #5"
+	t.Run("stale bottom is irrelevant if the middle is queue only", func(t *testing.T) {
+		for _, row := range []struct {
+			name         string
+			read, queued bool
+			kind         mergewindow.VerdictKind
+		}{
+			{name: "control outside the queue", read: true, kind: mergewindow.Free},
+			{name: "control queued at the current head", read: true, queued: true, kind: mergewindow.Held},
+			{name: "middle queue place unread", kind: mergewindow.NotJudged},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				s := window(
+					pull(1, issueAt("ACME", 30)),
+					pull(2, issueAt("ACME", 10), layerOf(7, "b3")),
+					pull(3, issueAt("ACME", 20), layerOf(7, "b4")),
+					pull(4, issueAt("ACME", 50), layerOf(7, "main")),
+				)
+				p3, p4 := &s.PullRequests[2], &s.PullRequests[3]
+				p3.Queued = row.queued
+				if !row.read {
+					p3.Unread = []string{mergewindow.UnreadQueue}
+				}
+				p4.Queued, p4.QueueHead = true, "old-bottom"
+				s.Bot = &mergewindow.BotFacts{
+					Takes:    map[int]mergewindow.BotTake{1: {Take: true}, 2: {Take: true}, 3: {}},
+					Excluded: []mergewindow.HeadRef{{Number: 4, Head: headOf(4)}},
+				}
+				edges := append(conflictEdges(headOf(1), headOf(2)), conflictEdges(headOf(1), headOf(3))...)
+				a := answer(s, edges...)
+				h, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 1)
+				t.Logf("title=%q line=%q kind=%d unread=%v asked=%v", h.Title, v.Line, v.Kind, v.Unread, v.Asked)
+				if v.Kind != row.kind || row.queued && (len(v.Holders) != 1 || v.Holders[0].Number != 3) {
+					t.Errorf("expected kind %d, and only #3 as a holder if queued", row.kind)
+				}
+				if !row.read && (!slices.Equal(v.Unread, []string{queue3}) || v.Asked[queue3] != 3) {
+					t.Errorf("only the middle queue place can decide whether #1 is held")
+				}
+			})
+		}
+	})
+	t.Run("an independent stale queue place masks a lower read", func(t *testing.T) {
+		for _, row := range []struct {
+			name                     string
+			middleCurrent            bool
+			bottomRead, bottomQueued bool
+			kind                     mergewindow.VerdictKind
+			facts                    []string
+		}{
+			{name: "control middle current and bottom outside", middleCurrent: true, bottomRead: true, kind: mergewindow.NotJudged, facts: []string{queue5}},
+			{name: "control middle and bottom current", middleCurrent: true, bottomRead: true, bottomQueued: true, kind: mergewindow.Held},
+			{name: "control middle current and bottom unread", middleCurrent: true, kind: mergewindow.NotJudged, facts: []string{queue3, queue5}},
+			{name: "middle and independent place stale and bottom unread", kind: mergewindow.NotJudged, facts: []string{queue3, queue4, queue5}},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				s := window(
+					pull(1, issueAt("ACME", 30)),
+					pull(2, issueAt("ACME", 10), layerOf(7, "b4")),
+					pull(3, issueAt("ACME", 40), layerOf(7, "main")),
+					pull(4, issueAt("ACME", 50), layerOf(7, "b3")),
+					pull(5, issueAt("ACME", 20)),
+				)
+				p3, p4, p5 := &s.PullRequests[2], &s.PullRequests[3], &s.PullRequests[4]
+				p3.Queued = row.bottomQueued
+				if !row.bottomRead {
+					p3.Unread = []string{mergewindow.UnreadQueue}
+				}
+				p4.Queued = true
+				if !row.middleCurrent {
+					p4.QueueHead = "old-middle"
+				}
+				p5.Queued, p5.QueueHead = true, "old-independent"
+				s.Bot = &mergewindow.BotFacts{
+					Takes:    map[int]mergewindow.BotTake{1: {Take: true}, 2: {Take: true}, 3: {}, 5: {Take: true}},
+					Excluded: []mergewindow.HeadRef{{Number: 4, Head: headOf(4)}},
+				}
+				edges := append(conflictEdges(headOf(1), headOf(2)), conflictEdges(headOf(1), headOf(5))...)
+				a := answer(s, edges...)
+				h, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 1)
+				t.Logf("title=%q line=%q kind=%d unread=%v asked=%v", h.Title, v.Line, v.Kind, v.Unread, v.Asked)
+				if v.Kind != row.kind || row.bottomQueued && (len(v.Holders) != 1 || v.Holders[0].Number != 2) {
+					t.Errorf("expected kind %d, and only #2 as a holder if both lower layers are queued", row.kind)
+				}
+				for _, fact := range row.facts {
+					if !strings.Contains(v.Line, fact) {
+						t.Errorf("line must name %q", fact)
+					}
+				}
+			})
+		}
+	})
+}
