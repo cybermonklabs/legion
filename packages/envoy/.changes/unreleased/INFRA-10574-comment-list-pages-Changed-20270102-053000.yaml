@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The v2 issue and project-document comment lists accept up to 5,000 rows per page,
+  with the default still 50. Pages above 200 reuse the finished rows of the whole
+  list and its compressed pieces. The answers stay the same.
+time: 2027-01-02T05:30:00Z
+custom:
+  Issue: INFRA-10574
