@@ -877,8 +877,8 @@ test("an addressed task is landed, the keys move through the rows and the links 
       /\bsr-only\b/
     );
     await details.getByRole("link", { name: TIMELINE_WORDS.open_in_plan }).click();
-    await expect(page, "the link in t3's details does not open it in the conversation").toHaveURL(
-      new RegExp(`${presetPath(key, "conversation")}#b-t3$`)
+    await expect(page, "the link in t3's details does not open it in the plan document").toHaveURL(
+      new RegExp(`^[^#]*/issues/${key}/[^#]*${slug}#b-t3$`)
     );
   } finally {
     await context.close();
@@ -1203,10 +1203,13 @@ test("t p lands on the first task row, and on an issue with no plan keeps the fo
     await expect(page).toHaveURL(new RegExp(`${presetPath(bare.key, "plan")}$`));
     const body = page.locator("[data-plan-body]");
     await expect(body.getByText(EMPTY_STATE_LINES.plan)).toBeVisible();
-    const tree = body.locator('[role="tree"]').first();
-    await expect(tree, "t p on an issue with no plan leaves the focus nowhere").toBeFocused();
+    const line = body.getByText(EMPTY_STATE_LINES.plan);
+    await expect(
+      line,
+      "t p on an issue with no plan leaves the focus off its empty line"
+    ).toBeFocused();
     await page.keyboard.press("Tab");
-    await expect(tree, "Tab does not leave the empty tree").not.toBeFocused();
+    await expect(line, "Tab does not leave the empty line").not.toBeFocused();
     expect(
       await page.evaluate(() => document.activeElement?.tagName),
       "Tab from the empty tree drops the focus"
