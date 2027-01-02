@@ -117,7 +117,7 @@ revoke execute on function public.github_repository_files_clear() from public;
 create constraint trigger github_repository_files_clear
   after update of generation on public.github_repository_generations
   deferrable initially deferred
-  for each row when (pg_trigger_depth() > 0) execute function public.github_repository_files_clear();
+  for each row execute function public.github_repository_files_clear();
 
 revoke execute on function public.github_repository_decision_to_old() from public;
 create trigger github_repository_decision_to_old
