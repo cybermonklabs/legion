@@ -91,8 +91,7 @@ class ApiDocumentTest(RequiredFixture):
         super().setUp()
         self.write('.git/info/exclude', '/base\n/present\n/query\n/results\n/rules.json\n')
         self.write('biome_tests', self.biome + '\n')
-        self.tests = [*self.readers, self.checkout, self.schemas, '//packages/pi-legion:other_test',
-                      '//packages/pi-legion:typecheck']
+        self.tests = [*self.readers, self.checkout, self.schemas, '//packages/pi-legion:other_test']
         self.packages = sorted({label[2:].partition(':')[0] for label in self.tests})
         for package in (self.contracts, *self.packages):
             self.write(package + '/BUILD.bazel')
@@ -172,7 +171,6 @@ class ApiDocumentTest(RequiredFixture):
 
     def test_the_packages_that_name_the_documents_are_those_of_the_head(self):
         before, after = '//packages/envoy-client:before_test', '//packages/pi-legion:after_test'
-        self.tests.append('//packages/envoy-client:bun_test_dispatch')
         self.write('rules.json', json.dumps({
             label: {'kind': 'sh_test', 'size': 'small', 'data': [self.generated]} for label in (before, after)}))
         self.write('packages/envoy-client/BUILD.bazel')

@@ -1,8 +1,9 @@
 """The tests that a rule of the selector names for a change, and a change that removes, renames or shrinks one of them."""
 import json
+import runpy
 import unittest
 
-from ci_selector_guards_test import QUERY_BAZEL, RequiredFixture, selector_text
+from ci_selector_guards_test import QUERY_BAZEL, SCRIPT, RequiredFixture, selector_text
 
 
 class DroppedRequiredTest(RequiredFixture):
@@ -99,6 +100,106 @@ class DroppedRequiredTest(RequiredFixture):
                 labels = self.select(head).stdout.splitlines()
                 self.assertEqual(expected, [label for label in labels if label.startswith((f'//{server}:', f'//{issues}:'))])
                 self.assertIn(f'//{store}:own_test', labels)
+
+    def test_a_change_of_a_server_file_that_a_bun_test_reads_selects_that_test_alone_from_its_package(self):
+        asof, client = 'packages/envoy/internal/dispatch/asof', 'packages/envoy-client'
+        rules = {asof: [['go_test', 'own_test', []]],
+                 client: [['sh_test', 'own_test', []], ['sh_test', 'bun_test_dispatch', []]],
+                 'scripts': [['sh_test', 'check_biome_tree_dispatch_server', []]]}
+        cases = {f'{asof}/testdata/absent-fields.json': [f'//{client}:bun_test_dispatch'],
+                 f'{asof}/testdata/bind-statements.txt': []}
+        for package in rules:
+            self.write(package + '/BUILD.bazel')
+        for path in cases:
+            self.write(path)
+        self.query_bazel(rules)
+        self.base = self.commit()
+        heads = []
+        for path in cases:
+            self.git('checkout', '-q', '--detach', self.base)
+            self.write(path, 'changed')
+            heads.append(self.commit())
+        self.comparison('')
+        for (path, expected), head in zip(cases.items(), heads):
+            with self.subTest(path=path):
+                self.git('checkout', '-q', '--detach', head)
+                labels = self.select(head).stdout.splitlines()
+                self.assertEqual(expected, [label for label in labels if label.startswith(f'//{client}:')])
+                self.assertIn(f'//{asof}:own_test', labels)
+
+    def test_each_server_file_that_a_bun_test_reads_names_that_test(self):
+        envoy = 'packages/envoy'
+        dispatch = envoy + '/internal/dispatch'
+        pmdoc, text = dispatch + '/pmdoc', dispatch + '/text'
+        client, contracts, generator, editor, plugin = (
+            'packages/envoy-client', 'packages/contracts', pmdoc + '/gen', 'packages/proof-editor', 'packages/pi-legion')
+        markdown, paste, parsers = (f'//{editor}:bun_test_markdown{part}' for part in ('', '_paste', '_parsers'))
+        check = f'//{generator}:check'
+        cases = {
+            f'{dispatch}/asof/testdata/absent-fields.json': [f'//{client}:bun_test_dispatch'],
+            f'{dispatch}/api/testdata/status-change/stale.json': [f'//{client}:bun_test_dispatch'],
+            f'{dispatch}/api/testdata/main-answer-shapes/architecture-tree.shape.json': [f'//{client}:bun_test_dispatch'],
+            f'{dispatch}/model/testdata/cases/ask-answer-lines.json': [f'//{client}:bun_test'],
+            f'{envoy}/internal/bus/testdata/private-stream-subjects.json': [f'//{client}:bun_test'],
+            f'{envoy}/natscred/testdata/refusals.json': [f'//{client}:bun_test_connections'],
+            f'{envoy}/internal/cipherclient/testdata/github-actions-token.json': [f'//{client}:bun_test_dispatch_io'],
+            **dict.fromkeys((
+                f'{text}/testdata/dispatch-block-id-encodings.json',
+                f'{text}/testdata/dispatch-code-ranges.json',
+                f'{text}/testdata/dispatch-text-references.json',
+                f'{pmdoc}/testdata/ask-block-scanner.json',
+                f'{pmdoc}/testdata/block-pointer-values.json',
+                f'{pmdoc}/block_views_generated.go',
+            ), [f'//{contracts}:bun_test']),
+            **dict.fromkeys((
+                f'{dispatch}/api/apitest/issue_tree_history_fields_generated.go',
+                f'{dispatch}/legion/state_wire_generated.go',
+                f'{dispatch}/rolesend/causes_generated.go',
+                f'{dispatch}/toolspec/dispatch_tool_dispatch_answer_generated.go',
+                f'{dispatch}/webcaps/generated.go',
+                f'{pmdoc}/schema_generated.go',
+                f'{text}/dashboard-pages.json',
+            ), [f'//{contracts}:check_go']),
+            **dict.fromkeys((
+                f'{pmdoc}/testdata/corpus/callout-blocks.md',
+                f'{pmdoc}/testdata/task-form-near/container-callout.md',
+                f'{pmdoc}/testdata/browser-attributes.json',
+                f'{pmdoc}/testdata/engine-answers.json',
+                f'{pmdoc}/testdata/plan-with-pull-request.md',
+                f'{pmdoc}/testdata/splices.json',
+                f'{pmdoc}/testdata/task-form-live-main.json',
+                f'{pmdoc}/testdata/typed-fence-lines.json',
+            ), [check]),
+            f'{pmdoc}/testdata/fixtures.json': [check, markdown, paste],
+            f'{pmdoc}/testdata/plan-with-pull-request.json': [check, markdown],
+            f'{pmdoc}/testdata/task-form-live.json': [check, paste],
+            f'{pmdoc}/testdata/task-form-near.json': [check, paste],
+            f'{pmdoc}/testdata/task-form-paste.json': [check, paste],
+            f'{pmdoc}/testdata/typed-block-parity.json': [parsers],
+            f'{pmdoc}/testdata/hard-break-before-html-grid.json': [f'//{editor}:bun_test_hard_break_before_html'],
+            f'{pmdoc}/schema/blocks.json': [
+                check, markdown, paste, parsers, f'//{editor}:bun_test_hard_break_before_html',
+                f'//{editor}:bun_test_live_tables', f'//{editor}:bun_test_long_markdown',
+                f'//{plugin}:bun_test_controller_p0_api_fields'],
+            f'{dispatch}/asof/testdata/bind-statements.txt': [],
+            f'{dispatch}/asof/bind.go': [],
+            f'{dispatch}/api/testdata/main-answer-shapes/README.md': [],
+            f'{pmdoc}/render.go': [],
+        }
+        selector = runpy.run_path(str(SCRIPT))
+        definitions = dict.fromkeys((client, contracts, generator, editor, plugin), '100644')
+        for path, readers in cases.items():
+            with self.subTest(path=path):
+                patterns = {pattern for pattern in selector['PATH_READERS'] if pattern.fullmatch(path)}
+                self.assertEqual(sorted(readers), sorted(selector['path_targets'](patterns, definitions)))
+
+    def test_each_server_file_that_the_selector_names_for_a_bun_test_is_in_the_tree(self):
+        selector = runpy.run_path(str(SCRIPT))
+        named = {file for tests in selector['SERVER_FILES'].values() for files in tests.values() for file in files}
+        for file in sorted(named):
+            with self.subTest(file=file):
+                held = [found for place in selector['places'](file) for found in SCRIPT.parents[2].glob(place)]
+                self.assertTrue(held, 'the tree holds no such file')
 
     def test_a_change_of_envoys_go_files_selects_the_tests_that_read_the_whole_module(self):
         envoy = 'packages/envoy'

@@ -265,6 +265,7 @@ filegroup(
         "fixtures/live/**",
         "schemas/dispatch-openapi-v2/paths/**",
     ]) + [
+        "fixtures/acp-tool-calls.json",
         "fixtures/agent-stream-stop.json",
         "fixtures/rendered-answers.json",
         "fixtures/session-delivery-modes.json",
@@ -349,6 +350,20 @@ filegroup(
         "fixtures/daemon-notice/controller-wake.json",
     ],
     visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+filegroup(
+    name = "reads_ci_selector",
+    srcs = [
+        "//packages/envoy/internal/dispatch/api/apitest:reads_contracts",
+        "//packages/envoy/internal/dispatch/legion:reads_contracts",
+        "//packages/envoy/internal/dispatch/pmdoc:reads_contracts",
+        "//packages/envoy/internal/dispatch/rolesend:reads_contracts",
+        "//packages/envoy/internal/dispatch/text:reads_contracts",
+        "//packages/envoy/internal/dispatch/toolspec:reads_contracts",
+        "//packages/envoy/internal/dispatch/webcaps:reads_contracts",
+    ],
+    visibility = ["//:__pkg__"],
 )
 
 filegroup(
@@ -766,6 +781,12 @@ exports_files(
 exports_files(
     ["fixtures/daemon-api/worker-events.json"],
     visibility = ["//packages/envoy/internal/dispatch/telemetry:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["fixtures/acp-tool-calls.json"],
+    visibility = ["//packages/envoy/internal/dispatch/acpview:__pkg__"],
 )
 
 # keep

@@ -40,14 +40,17 @@ func FollowThreads(t testing.TB, database *store.Store, follows ...ThreadFollow)
 					update issues set last_seq = last_seq + 1 where key = (select issue_key from comments where id = $1) returning last_seq
 				), document as (
 					update artifacts set last_seq = last_seq + 1 where id = (select artifact_id from comments where id = $1) returning last_seq
+				), written as (
+					insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, created_at)
+					select comment.issue_key, comment.artifact_id, coalesce((select last_seq from issue), (select last_seq from document)),
+					       case when stored.follows then 'thread.follower_added' else 'thread.follower_removed' end, who.actor,
+					       jsonb_build_object('comment_id', stored.comment_id, 'session_id', stored.session_id, 'by', who.actor),
+					       false, stored.since
+					from stored join comments comment on comment.id = stored.comment_id
+					cross join lateral (select jsonb_build_object('kind', 'session', 'id', stored.session_id) as actor) who
+					returning id
 				)
-				insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, created_at, published_at)
-				select comment.issue_key, comment.artifact_id, coalesce((select last_seq from issue), (select last_seq from document)),
-				       case when stored.follows then 'thread.follower_added' else 'thread.follower_removed' end, who.actor,
-				       jsonb_build_object('comment_id', stored.comment_id, 'session_id', stored.session_id, 'by', who.actor),
-				       false, stored.since, now()
-				from stored join comments comment on comment.id = stored.comment_id
-				cross join lateral (select jsonb_build_object('kind', 'session', 'id', stored.session_id) as actor) who
+				insert into event_delivery_state (id, published_at) select id, now() from written
 			`, follow.Root, follow.Session, follow.Follows, since); err != nil {
 				return err
 			}

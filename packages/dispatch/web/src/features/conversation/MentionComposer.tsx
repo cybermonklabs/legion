@@ -1,14 +1,19 @@
+import type { AskUrgency } from "@legion/contracts";
 import {
   type DispatchWriting,
   type DispatchWritingBox,
   dispatchWritingBox,
 } from "@legion/contracts/dispatch-writing-boxes";
-import { Button, PaletteScope } from "@legion/design/ui";
+import {
+  Button,
+  PaletteScope,
+  SegmentedControl,
+  type SegmentedControlProps,
+} from "@legion/design/ui";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
   type KeyboardEvent,
-  type MouseEvent,
   type ReactElement,
   type ReactNode,
   type Ref,
@@ -24,7 +29,6 @@ import {
   useRef,
   useState,
 } from "react";
-
 import {
   ApiError,
   apiErrorMessage,
@@ -33,10 +37,10 @@ import {
   isCapExceeded,
   isDecisionBlockInBody,
 } from "../../api/client";
-import type { AskUrgency } from "../../api/types";
 import { dsControlBox } from "../../components/design-controls";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { heldPress, refusedFor, useHeldThroughAnswer } from "../../components/held-press";
+import { keepFocusOnPress, refusedFor, useHeldThroughAnswer } from "../../components/held-press";
+import { OutlineRefusal } from "../../components/OutlineRefusal";
 import { QueryError } from "../../components/QueryError";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
@@ -48,19 +52,12 @@ import { useSettled } from "../../hooks/useSettled";
 import { beginNamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { TIMING_ACTION, TIMING_MARK } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
-import {
-  pageComposer,
-  pageFailedText,
-  quoteAccentBorder,
-  quoteBodyText,
-} from "../../theme/classes";
+import { pageComposer, quoteAccentBorder, quoteBodyText } from "../../theme/classes";
 import {
   calloutWarningBg,
   calloutWarningBorder,
   calloutWarningText,
   dangerText,
-  primaryButtonBg,
-  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import {
   DraftUploadStatus,
@@ -466,12 +463,6 @@ export interface OutlineLook {
   readonly target?: ReactNode;
 }
 
-export function keepFocusOnPress(event: MouseEvent<HTMLElement>): void {
-  if (event.target instanceof Node && event.currentTarget.contains(event.target)) {
-    event.preventDefault();
-  }
-}
-
 function isIssueComment(
   owner: ComposerOwner,
   kind: ComposerKind,
@@ -512,22 +503,13 @@ function ComposerRefusal({
     );
   }
   return (
-    <div
-      className={`flex flex-wrap items-center gap-3 text-sm ${pageFailedText}`}
+    <OutlineRefusal
+      message={message}
       onMouseDown={outline === undefined ? undefined : keepFocusOnPress}
-      role="alert"
-    >
-      <p className="wrap-anywhere whitespace-pre-line">{message}</p>
-      {onRetry === undefined ? null : (
-        <PaletteScope name="page">
-          <div className="flex items-center any-pointer-coarse:min-h-11">
-            <Button onClick={heldPress(retrying, onRetry).onClick} pending={retrying}>
-              {retryLabel ?? "Retry"}
-            </Button>
-          </div>
-        </PaletteScope>
-      )}
-    </div>
+      onRetry={onRetry}
+      retryLabel={retryLabel}
+      retrying={retrying}
+    />
   );
 }
 
@@ -1920,27 +1902,20 @@ function ComposerKindSwitch({
   if (onKindChange === undefined || editing || owner.kind === "session" || closed) return null;
   return (
     <>
-      <fieldset className="flex gap-1">
-        <legend className="sr-only">Kind</legend>
-        {(["comment", "suggestion", "ask"] as const).map((next) => (
-          <button
-            aria-pressed={kind === next}
-            className={`min-h-11 rounded-lg px-3 text-sm ${kind === next ? primaryButtonBg : textSecondaryOnSurface}`}
-            key={next}
-            onClick={() => {
-              const refused = onKindChange(next);
-              setKindRefusal(
-                refused === undefined || anchor === undefined
-                  ? undefined
-                  : { markId: anchor.mark_id, text: refused }
-              );
-            }}
-            type="button"
-          >
-            {next === "comment" ? "Comment" : next === "suggestion" ? "Suggest" : "Ask"}
-          </button>
-        ))}
-      </fieldset>
+      <SegmentedControl
+        label="Kind"
+        onChange={(next) => {
+          const refused = onKindChange(next);
+          setKindRefusal(
+            refused === undefined || anchor === undefined
+              ? undefined
+              : { markId: anchor.mark_id, text: refused }
+          );
+        }}
+        parts={KIND_PARTS}
+        size="page"
+        value={kind}
+      />
       {}
       {kindRefusal === undefined || kindRefusal.markId !== anchor?.mark_id ? null : (
         <p className={`text-sm ${dangerText}`} role="status">
@@ -1951,6 +1926,12 @@ function ComposerKindSwitch({
     </>
   );
 }
+
+const KIND_PARTS: SegmentedControlProps<ComposerKind>["parts"] = [
+  { label: "Comment", value: "comment" },
+  { label: "Suggest", value: "suggestion" },
+  { label: "Ask", value: "ask" },
+];
 
 interface AskFields {
   readonly addAskOption: () => void;
