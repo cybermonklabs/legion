@@ -1588,7 +1588,6 @@ The issue's project daemon can also register an untaken plan.
 The new version can have no tasks, and the issue still owes its existing verification checks.
 Move an issue with ordered steps to Backlog in Dispatch to pause its work and keep its plan tasks.
 To keep the work of a cancelled task, give its archive in `archives`.
-See `dispatch plan register --help` under `--archives` for which commit to name and how to tag it.
 If a bound pull request is force-pushed, the tag must reach its new head and the old head for as long as Dispatch still records the old head.
 
 ## Which role made a commit
