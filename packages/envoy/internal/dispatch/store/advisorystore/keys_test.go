@@ -296,6 +296,10 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return TakeOf(&GitHubSnippetCache, Exclusive, Transaction)
 	case &MergeBotStagingStart:
 		return LockMergeBotStagingStart(in["repo"])
+	case &MergeBotTell:
+		number, err := strconv.Atoi(in["number"])
+		must(t, err)
+		return LockMergeBotTell(in["repo"], in["staging"], number, in["head"])
 	case &SessionMoves:
 		return TakeOf(&SessionMoves, Exclusive, Transaction, in["session"])
 	case &CILaneControls:

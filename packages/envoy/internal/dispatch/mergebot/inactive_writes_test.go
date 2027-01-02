@@ -32,7 +32,11 @@ func (w *modeWritePaths) Stage(_ context.Context, req conflicts.StageRequest) (c
 	if req.Push {
 		w.requests = append(w.requests, "push "+req.Ref)
 	}
-	return conflicts.StageAnswer{SHA: req.ExpectSHA, Tree: strings.Repeat("b", 40), Commits: []string{req.ExpectSHA}, Pushed: req.Push}, nil
+	sha := req.ExpectSHA
+	if sha == "" {
+		sha = strings.Repeat("a", 40)
+	}
+	return conflicts.StageAnswer{SHA: sha, Tree: strings.Repeat("b", 40), Commits: []string{sha}, Pushed: req.Push}, nil
 }
 func (w *modeWritePaths) DeleteStagingRefs(_ context.Context, req conflicts.DeleteRefsRequest) error {
 	w.mu.Lock()

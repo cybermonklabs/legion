@@ -510,6 +510,13 @@ var (
 		KeyCapturedAt: "5284aea0",
 		Statements:    []Statement{{Exclusive, Transaction, mergeBotStagingStartSQL}},
 	}
+	MergeBotTell = Row{
+		Name: "merge-bot-tell", Key: single(extendedHash("merge-bot-tell:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "One notice of a merge bot departure on its pull request: a tell's read of the notice's receipt, its post of the comment on GitHub and its write of the receipt, so that two tells of one notice post one comment. The key names the repository, the staging, the pull request and its head, so it also stands for the notice of an unknown or stalled staging, which no departure row holds.",
+		ChanceMeeting: chance64,
+		KeyCapturedAt: "9d2b7fdd",
+		Statements:    []Statement{{Exclusive, Transaction, mergeBotTellSQL}},
+	}
 	SessionMoves = Row{
 		Name: "session-moves", Key: single(extendedHash("session-moves:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
 		Guards:        "The moves of one session id: a reservation's clear of the session's expired reservation and its insert, a consumption's read and mark of its reservation, and an assignment's read of the session's current move and its insert.",

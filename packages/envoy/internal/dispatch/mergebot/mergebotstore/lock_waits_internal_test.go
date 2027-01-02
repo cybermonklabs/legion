@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Each lock a staging write takes waits for its holder past the role's default statement_timeout
+// Each lock a staging write or a tell takes waits for its holder past the role's default statement_timeout
 // and gives its transaction back the bound in force before, as every registry take that waits does
 // (advisorystore's lockwait.go), and as store.ExecLockWaitTag does for a confirmed merge's staging
 // row: another start of the same repository holds it to its commit
@@ -37,6 +37,10 @@ func TestTheStagingLocksWaitPastTheRolesDefault(t *testing.T) {
 		_, err := advisorystore.LockMergeBotStagingStart("example/wait").Exec(ctx, tx)
 		return err
 	}
+	tells := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := advisorystore.LockMergeBotTell("example/wait", staging, 2, "head-two").Exec(ctx, tx)
+		return err
+	}
 	endHolds := func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `select from merge_bot_stagings where repo='example/merge' and id=$1 for update`, staging)
 		return err
@@ -57,6 +61,7 @@ func TestTheStagingLocksWaitPastTheRolesDefault(t *testing.T) {
 	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a repository's staging starts (advisorystore.LockMergeBotStagingStart)", Hold: starts, Wait: starts},
+		{Name: "a notice's tells on its pull request (advisorystore.LockMergeBotTell)", Hold: tells, Wait: tells},
 		{Name: "a confirmed merge's staging row (lockMergeStaging)", Hold: confirm, Wait: confirm},
 		{Name: "a build start's or read stamp's staging row, which a stalled end holds (lockInFlightStaging, key share)", Hold: endHolds, Wait: buildWrite},
 		{Name: "a build result's staging row, which an end at the test limit holds (lockInFlightStaging, no key update)", Hold: endHolds, Wait: buildResult},

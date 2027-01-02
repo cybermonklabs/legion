@@ -3,18 +3,23 @@ package mergebotstore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
-// LockDepartureTx locks the row of the departure left in tx until tx ends, so that one tell of it
-// at a time reads whether it is told, posts and records it.
-func LockDepartureTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) error {
-	return store.ExecLockWait(ctx, tx, `select from merge_bot_staging_left where repo=$1 and staging=$2 and number=$3 and head=$4 for update`,
-		left.Repo, left.Staging, left.Number, left.Head)
+// LockTellTx takes the lock of the notice of left on its pull request
+// (advisorystore.LockMergeBotTell) until tx ends, so that one tell of the notice at a time reads
+// its receipt, posts and records it. The notice of an unknown or stalled staging holds no
+// departure row, and its key names it all the same. Take it in BeginInTurn's opening.
+func LockTellTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) error {
+	take := advisorystore.LockMergeBotTell(left.Repo, left.Staging.String(), left.Number, left.Head)
+	lock := store.AdvisoryLock{Key: `hashtextextended('merge-bot-tell:' || $1, 0)`, Arg: fmt.Sprintf("%s:%s:%d:%s", left.Repo, left.Staging, left.Number, left.Head)}
+	return store.LockRegistered(ctx, tx, lock, take, advisorystore.Exclusive)
 }
 
 // StagedMembersTx answers the members that the staging of left started with, before a build left

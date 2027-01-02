@@ -443,7 +443,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		if err != nil {
 			return b.stagingWorkerError(ctx, s, err)
 		}
-		if answer.Conflict != nil || len(answer.Conflicts) > 0 || len(answer.Commits) != len(s.Members) {
+		if answer.Conflict != nil || len(answer.Conflicts) > 0 || !stagingAnswerBuilt(answer, len(s.Members)) {
 			return b.leaveStagingConflicts(ctx, s, answer)
 		}
 		return stagingCAS(b.Stagings.RecordStagingBuild(ctx, s.Repo, s.ID, answer.SHA, answer.Tree, answer.Commits))
@@ -478,6 +478,13 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	return b.stepTester(ctx, s, push, dbNow, cache)
 }
 
+func stagingAnswerBuilt(answer conflicts.StageAnswer, kept int) bool {
+	if kept == 0 {
+		return len(answer.Commits) == 0 && answer.SHA == "" && answer.Tree == ""
+	}
+	return len(answer.Commits) == kept && answer.SHA != "" && answer.SHA == answer.Commits[kept-1] && answer.Tree != ""
+}
+
 func (b *Bot) leaveStagingConflicts(ctx context.Context, s Staging, answer conflicts.StageAnswer) (bool, error) {
 	found := answer.Conflicts
 	legacy := len(found) == 0 && answer.Conflict != nil
@@ -504,9 +511,7 @@ func (b *Bot) leaveStagingConflicts(ctx context.Context, s Staging, answer confl
 	if legacy {
 		kept = slices.IndexFunc(s.Members, func(m Member) bool { return m.Number == answer.Conflict.Number })
 	}
-	built := kept > 0 && len(answer.Commits) == kept && answer.SHA == answer.Commits[kept-1] && answer.Tree != ""
-	unbuilt := kept == 0 && answer.SHA == "" && answer.Tree == ""
-	if !valid || len(answer.Commits) != kept || legacy && answer.SHA != "" || !legacy && !built && !unbuilt {
+	if !valid || len(answer.Commits) != kept || legacy && answer.SHA != "" || !legacy && !stagingAnswerBuilt(answer, kept) {
 		b.log().ErrorContext(ctx, "dispatch: merge bot: the staging worker's answer does not match the staging members; the staging records nothing from it",
 			"repo", s.Repo, "staging", s.ID, "commits", len(answer.Commits), "members", kept, "conflicts_valid", valid, "legacy", legacy)
 		return false, nil

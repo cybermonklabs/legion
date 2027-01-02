@@ -441,6 +441,12 @@ func LockMergeBotStagingStart(repo string) Take {
 	return TakeOf(&MergeBotStagingStart, Exclusive, Transaction, repo)
 }
 
+// LockMergeBotTell takes the lock of the notice that the pull request number of repo left merge bot
+// staging staging at head.
+func LockMergeBotTell(repo, staging string, number int, head string) Take {
+	return TakeOf(&MergeBotTell, Exclusive, Transaction, repo+":"+staging+":"+strconv.Itoa(number)+":"+head)
+}
+
 // LockCILaneControls takes the lock of the CI lane's controls.
 func LockCILaneControls() Take {
 	return take(&CILaneControls, Exclusive, Transaction, "")

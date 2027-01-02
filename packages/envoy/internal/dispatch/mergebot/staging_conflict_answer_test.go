@@ -32,7 +32,8 @@ func (w editedStageAnswer) Stage(ctx context.Context, req conflicts.StageRequest
 // layer as a conflict of its own, which would hold its head as a conflict, is refused too, and so
 // is an answer in the form of the release before that names no member, that does not give the
 // commit of the member before its conflict, or that gives a staging commit, which no worker of the
-// release before gives with a conflict.
+// release before gives with a conflict. An answer that names no conflict is held to the same form:
+// one whose staging commit is not its last commit, or that gives no tree, is refused too.
 func TestMergeBotStagingRecordsNothingFromAConflictAnswerThatDoesNotMatchItsMembers(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -61,6 +62,16 @@ func TestMergeBotStagingRecordsNothingFromAConflictAnswerThatDoesNotMatchItsMemb
 		{"an answer of the release before with a staging commit", func(a *conflicts.StageAnswer) {
 			named := a.Conflicts[0]
 			a.Conflicts, a.Conflict = nil, &named
+		}},
+		{"an answer with no conflict whose staging commit is not its last commit", func(a *conflicts.StageAnswer) {
+			a.Conflicts, a.Conflict = nil, nil
+			a.Commits = append(a.Commits, strings.Repeat("d", 40), strings.Repeat("e", 40))
+			a.SHA = strings.Repeat("f", 40)
+		}},
+		{"an answer with no conflict and no tree", func(a *conflicts.StageAnswer) {
+			a.Conflicts, a.Conflict = nil, nil
+			a.Commits = append(a.Commits, strings.Repeat("d", 40), strings.Repeat("e", 40))
+			a.SHA, a.Tree = strings.Repeat("e", 40), ""
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

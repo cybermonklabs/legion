@@ -166,6 +166,7 @@ var Order = []string{
 	TextTreePartition.Name,
 	MergeWindowPostBudget.Name,
 	MergeBotStagingStart.Name,
+	MergeBotTell.Name,
 	SessionMoves.Name,
 	CILaneControls.Name,
 	CILoss.Name,

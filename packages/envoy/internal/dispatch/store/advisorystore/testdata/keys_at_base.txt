@@ -214,3 +214,5 @@ github-send-allowances|exclusive|transaction|share=commit-pulls:4711|advisory|41
 # captured at c67bbc91ab6a (standalone SQL capture on an isolated database)
 person-nodes-session|exclusive|transaction|value=fixture-session|advisory|2788006724|43|2|ExclusiveLock
 person-nodes-person|exclusive|transaction|value=alice|advisory|302767787|125|2|ExclusiveLock
+# captured at 9d2b7fdd (internal/dispatch/mergebot/mergebotstore/tells.go)
+merge-bot-tell|exclusive|transaction|repo=example/acme;staging=00000000-0000-4000-8000-000000000001;number=2;head=0123456789abcdef0123456789abcdef01234567|advisory|1735432965|4168672903|1|ExclusiveLock

@@ -940,3 +940,14 @@ select pg_advisory_xact_lock(hashtext('person-nodes-person'), hashtext(:'login')
 select 'person-nodes-person', 'exclusive', 'transaction', 'value=' || :'login', * from fixture_advisory_locks;
 rollback;
 \endif
+
+-- 9d2b7fdd internal/dispatch/mergebot/mergebotstore/tells.go, the lock of one notice of a merge bot
+-- departure on its pull request
+\set staging 00000000-0000-4000-8000-000000000001
+\set number 2
+\set head 0123456789abcdef0123456789abcdef01234567
+begin;
+select pg_advisory_xact_lock(hashtextextended('merge-bot-tell:' || :'repo' || ':' || :'staging' || ':' || :'number' || ':' || :'head', 0)) \g /dev/null
+\echo '# captured at 9d2b7fdd (internal/dispatch/mergebot/mergebotstore/tells.go)'
+select 'merge-bot-tell', 'exclusive', 'transaction', 'repo=' || :'repo' || ';staging=' || :'staging' || ';number=' || :'number' || ';head=' || :'head', * from fixture_advisory_locks;
+rollback;

@@ -343,6 +343,23 @@ func TestMergeBotTellWithholdsTheEvidenceOfAPullRequestStagedWithAnIssuesRank(t 
 	}
 }
 
+func asUnknownStagingsNotice(t *testing.T, database *store.Store, left mergebot.StagingLeft) mergebot.StagingLeft {
+	t.Helper()
+	for _, sql := range []string{
+		`delete from merge_bot_staging_left where repo=$1 and staging=$2`,
+		`update merge_bot_stagings set verdict='unknown',unknown_reason='fixture cause' where repo=$1 and id=$2`,
+	} {
+		if _, err := database.Pool.Exec(t.Context(), sql, left.Repo, left.Staging); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pending, err := mergebotstore.New(database.Pool).UntoldLeft(t.Context(), left.Repo, 10)
+	if err != nil || len(pending) != 1 || pending[0].Reason != mergebot.LeftUnknown || pending[0].IssueKey != "" || pending[0].Detail != "fixture cause" {
+		t.Fatalf("untold notices = %+v, %v; want the unknown staging's notice of its one member, with no issue", pending, err)
+	}
+	return pending[0]
+}
+
 type racingPullRequestComments struct {
 	*pullRequestComments
 	lists atomic.Int32
@@ -350,6 +367,7 @@ type racingPullRequestComments struct {
 }
 
 func (f *racingPullRequestComments) ListPullRequestComments(ctx context.Context, repo string, number int) ([]githubapp.IssueComment, error) {
+	listed, err := f.pullRequestComments.ListPullRequestComments(ctx, repo, number)
 	if f.lists.Add(1) == 2 {
 		close(f.both)
 	}
@@ -359,67 +377,90 @@ func (f *racingPullRequestComments) ListPullRequestComments(ctx context.Context,
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	return f.pullRequestComments.ListPullRequestComments(ctx, repo, number)
+	return listed, err
 }
 
-// Two tellers, as on two replicas, that tell the same departure at once post one comment: each
-// holds the departure's row from its read of whether the departure is told to its record, so the
-// second reads the first's record and posts nothing. The list waits up to five seconds for the
+// Two tellers, as on two replicas, that tell the same notice at once post one comment: each holds
+// the notice's lock from its read of the notice's receipt to its record of it, so the second reads
+// the first's receipt and posts nothing. The notice of an unknown staging has no departure row, and
+// its lock holds all the same. Each list reads the comments, then waits up to five seconds for the
 // other teller's list, so tellers that did not wait for each other would both read no comment and
 // both post.
 func TestMergeBotTellPostsOneCommentWhenTwoTellersTellAtOnce(t *testing.T) {
 	t.Parallel()
-	teller, database, left := newIssuelessTellerCase(t, nil)
-	comments := &racingPullRequestComments{pullRequestComments: newPullRequestComments(), both: make(chan struct{})}
-	teller.WithPullRequestComments(comments)
-	var wg sync.WaitGroup
-	results := make([]error, 2)
-	for i := range results {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, results[i] = teller.Tell(t.Context(), left)
-		}()
-	}
-	wg.Wait()
-	if err := errors.Join(results...); err != nil {
-		t.Fatalf("the two tells answered %v; want no error", err)
-	}
-	posted := comments.on(left.Repo, left.Number)
-	if len(posted) != 1 {
-		t.Fatalf("comments on #%d = %+v; want one from the two tells", left.Number, posted)
-	}
-	if comment, recorded := recordedTell(t, database, left); !recorded || comment != posted[0].HTMLURL {
-		t.Fatalf("the tells recorded %t with the comment %q; want %q", recorded, comment, posted[0].HTMLURL)
+	for _, tc := range []struct {
+		name    string
+		unknown bool
+	}{{"a departure", false}, {"an unknown staging's notice", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			teller, database, left := newIssuelessTellerCase(t, nil)
+			if tc.unknown {
+				left = asUnknownStagingsNotice(t, database, left)
+			}
+			comments := &racingPullRequestComments{pullRequestComments: newPullRequestComments(), both: make(chan struct{})}
+			teller.WithPullRequestComments(comments)
+			var wg sync.WaitGroup
+			results := make([]error, 2)
+			for i := range results {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					_, results[i] = teller.Tell(t.Context(), left)
+				}()
+			}
+			wg.Wait()
+			if err := errors.Join(results...); err != nil {
+				t.Fatalf("the two tells answered %v; want no error", err)
+			}
+			posted := comments.on(left.Repo, left.Number)
+			if len(posted) != 1 {
+				t.Fatalf("comments on #%d = %+v; want one from the two tells", left.Number, posted)
+			}
+			if comment, recorded := recordedTell(t, database, left); !recorded || comment != posted[0].HTMLURL {
+				t.Fatalf("the tells recorded %t with the comment %q; want %q", recorded, comment, posted[0].HTMLURL)
+			}
+		})
 	}
 }
 
-// The comment shows a departure's evidence only where the staging route shows it to a reader who
-// sees no project: not where an issue that such a reader does not see links the pull request, not
-// for a readiness fact, which can come from a project's issue, and not for an unknown cause where
-// the staging also staged a pull request that such a reader does not see. The fact that a pull
-// request's branch is in a fork is GitHub's own, so a fork's notice keeps it.
+// The comment shows of a departure only what the staging route shows of it to a reader who sees no
+// project: its reason, its run and its test, and the test only where the route shows it to such a
+// reader. It shows no failure log line and no cause that the route does not show, and gives no
+// count of conflicting files where it leaves the files out. The route leaves the test out where an
+// issue that such a reader does not see links the pull request; for a readiness fact, which can come
+// from a project's issue; and for failed tests of a staging that also staged a pull request that
+// such a reader does not see. The fact that a pull request's branch is in a fork is GitHub's own, so
+// a fork's notice keeps it.
 func TestMergeBotTellShowsOnlyTheEvidenceThatTheStagingRouteShowsToEveryone(t *testing.T) {
 	t.Parallel()
+	const hiddenLink = `insert into issue_external_links (issue_key, url, kind) values ('HIDDEN-1', 'https://github.com/acme/widgets/pull/2', 'url')`
 	for _, tc := range []struct {
 		name, setup, evidence string
 		leave                 func(*mergebot.StagingLeft)
-		shown                 bool
+		unknown, shown        bool
+		absent                []string
 	}{
 		{name: "a failed test", evidence: "Failed test:\n```\n//pkg:x_test\n```", shown: true},
-		{name: "a failed test of a pull request that a hidden issue links", evidence: "//pkg:x_test",
-			setup: `insert into issue_external_links (issue_key, url, kind) values ('HIDDEN-1', 'https://github.com/acme/widgets/pull/2', 'url')`},
-		{name: "a readiness fact", evidence: "Not ready:\n```\nfixture_fact\n```", leave: func(l *mergebot.StagingLeft) {
+		{name: "a failed test with its log line", evidence: "Failed test:\n```\n//pkg:x_test\n```", shown: true, absent: []string{"fixture log line", "Log line:"},
+			leave: func(l *mergebot.StagingLeft) { l.Log = "fixture log line" }},
+		{name: "a failed test of a pull request that a hidden issue links", evidence: "//pkg:x_test", setup: hiddenLink},
+		{name: "a conflict of a pull request that a hidden issue links", evidence: "a.go", setup: hiddenLink, absent: []string{"files that conflict"},
+			leave: func(l *mergebot.StagingLeft) {
+				l.Reason, l.Test, l.Run, l.Files, l.FileCount = mergebot.LeftConflict, "a.go", 0, []string{"a.go"}, 102
+			}},
+		{name: "a readiness fact", evidence: "fixture_fact", leave: func(l *mergebot.StagingLeft) {
 			l.Reason, l.Test = mergebot.LeftNotReady, "fixture_fact"
 		}},
 		{name: "a fork", evidence: "Not ready:\n```\nfrom_fork\n```", shown: true, leave: func(l *mergebot.StagingLeft) {
 			l.Reason, l.Test = mergebot.LeftNotReady, string(mergebot.LeftOutFromFork)
 		}},
-		{name: "an unknown cause", evidence: "Cause details:\n```\nfixture cause\n```", shown: true, leave: func(l *mergebot.StagingLeft) {
-			l.Reason, l.Test, l.Detail = mergebot.LeftUnknown, "", "fixture cause"
+		{name: "an unknown staging's cause", evidence: "fixture cause", unknown: true, absent: []string{"Cause details:"}},
+		{name: "failed tests of a staging of public pull requests", evidence: "Failed tests:\n```\n//pkg:y_test\n```", shown: true, leave: func(l *mergebot.StagingLeft) {
+			l.Reason, l.Test = mergebot.LeftFailedAlone, "//pkg:y_test"
 		}},
-		{name: "an unknown cause in a staging with a hidden issue's pull request", evidence: "fixture cause", leave: func(l *mergebot.StagingLeft) {
-			l.Reason, l.Test, l.Detail = mergebot.LeftUnknown, "", "fixture cause"
+		{name: "failed tests of a staging with a hidden issue's pull request", evidence: "//pkg:y_test", leave: func(l *mergebot.StagingLeft) {
+			l.Reason, l.Test = mergebot.LeftFailedAlone, "//pkg:y_test"
 		}, setup: `update merge_bot_stagings set members=members||'[{"number":5,"head":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","rank":{"known":true,"has_issue":true,"issue_key":"HIDDEN-1","project":"HIDDEN"}}]'::jsonb where repo='acme/widgets'`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -429,6 +470,9 @@ func TestMergeBotTellShowsOnlyTheEvidenceThatTheStagingRouteShowsToEveryone(t *t
 				if _, err := database.Pool.Exec(t.Context(), tc.setup); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if tc.unknown {
+				left = asUnknownStagingsNotice(t, database, left)
 			}
 			comments := newPullRequestComments()
 			teller.WithPullRequestComments(comments)
@@ -442,6 +486,11 @@ func TestMergeBotTellShowsOnlyTheEvidenceThatTheStagingRouteShowsToEveryone(t *t
 			body := posted[0].Body
 			if strings.Contains(body, tc.evidence) != tc.shown || strings.Contains(body, "Evidence: not shown here.\n") == tc.shown {
 				t.Fatalf("the comment shows %q: %t; want %t:\n%s", tc.evidence, strings.Contains(body, tc.evidence), tc.shown, body)
+			}
+			for _, text := range tc.absent {
+				if strings.Contains(body, text) {
+					t.Errorf("the comment holds %q:\n%s", text, body)
+				}
 			}
 		})
 	}

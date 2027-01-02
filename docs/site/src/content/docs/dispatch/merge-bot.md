@@ -465,7 +465,9 @@ of a number that is no member or is named twice, a stack layer named as a confli
 layer also left, no staging commit or tree while a member stays, a staging commit that is not the
 last of its commits, or a staging commit where no member merged) is refused: the bot logs it,
 records nothing from it, and asks the worker again at its next step, so a staging whose answers
-stay wrong ends `stalled` at the 30-minute stall limit. A worker of the release before stops at
+stay wrong ends `stalled` at the 30-minute stall limit. An answer that names no
+conflict is held to the same form: its staging commit is the last of its commits, and it gives a
+tree. A worker of the release before stops at
 the first member that does not merge and answers the commits of the members before it and no
 staging commit; the bot checks that answer the same way (the member it names is a member, and the
 count of commits is the count of the members before it), then ends the staging `conflict` with that
@@ -967,19 +969,25 @@ The bot first reads the pull request's comments, and posts only when none that i
 comment on its pull requests, so a comment of anyone else that holds the line does not stop the
 tell. It records the departure as told, with the comment's URL, only after GitHub answers with
 the comment, so a failed post is tried again at the next step, and a post whose answer was lost is
-found by its line and not posted twice. One tell of a departure runs at a time: it holds the
-departure's row from its read of whether the departure is told until it records it, so a tell on
-another replica waits, then finds the record and posts nothing. The comment goes to every reader
-of the repository, so it shows a departure's evidence only where the staging route shows it to a
-reader who sees no project, and elsewhere gives the reason, the run and the line
-`Evidence: not shown here.` in its place. The route hides the evidence where the pull request's
-staged rank names an issue or project, or an issue that reader does not see links the pull
-request; for a readiness fact or a check, which can come from a project's issue; and, for a
-reason other than a failed test, a conflict or a layer below, where the staging staged a pull
-request that reader does not see. A fork's notice keeps the fact that its branch is in a fork,
-which GitHub shows to everyone. While replicas of the release before still run, one of them that
+found by its line and not posted twice. One tell of a notice runs at a time: it holds the
+registry's lock of the notice (`merge-bot-tell`, keyed by the repository, the staging, the pull
+request and its head) from its read of the notice's receipt until it records it, so a tell on
+another replica waits, then finds the receipt and posts nothing. The key also stands for the notice
+of an unknown or stalled staging, which no departure row holds. The comment goes to every reader
+of the repository, so it shows of a departure only what the staging route shows of it to a reader
+who sees no project: its reason, its run and its test. It never shows the failure's log line or the
+cause of an unknown or stalled staging, which the route does not show, and gives the count of
+conflicting files only with the files. Where the route leaves the test out for that reader, the
+comment gives the line `Evidence: not shown here.` in its place: where the pull request's staged
+rank names an issue or project, or an issue that reader does not see links the pull request; for
+a readiness fact or a check, which can come from a project's issue; and, for a reason other than a
+failed test, a conflict or a layer below, where the staging staged a pull request that reader does
+not see. A fork's notice keeps the fact that its branch is in a fork, which GitHub shows to
+everyone. While replicas of the release before still run, one of them that
 tells a departure with no issue records it as told and posts nothing, as that release does, and
-no replica tells it again. An
+no replica tells it again. A tell of this release holds no departure or staging row while it
+posts, so it never waits in a cycle with a tell of the release before, which writes its receipt
+and then the departure. An
 `unknown`, `stalled` or cancellation result reports its real reason, without inventing a failing
 test. A `not_ready` departure names the fact that held the member in place of a test.
 

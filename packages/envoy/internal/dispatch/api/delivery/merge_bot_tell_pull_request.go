@@ -57,7 +57,7 @@ func (t *MergeBotTeller) tellPullRequest(ctx context.Context, left mergebot.Stag
 	err = pool.InBackground(ctx, store.BackgroundStep{
 		Name: "merge-bot-tell", Subject: subject, Hold: mergeBotTellPullRequestLimit + 10*time.Second,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
-			return mergebotstore.LockDepartureTx(ctx, tx, left)
+			return mergebotstore.LockTellTx(ctx, tx, left)
 		},
 		Work: func(ctx context.Context, tx pgx.Tx) error {
 			told = false
@@ -90,7 +90,11 @@ func (t *MergeBotTeller) tellPullRequest(ctx context.Context, left mergebot.Stag
 			if err != nil {
 				return err
 			}
-			text, err := mergeBotTellBody(left, mode, shown)
+			audience := mergeBotTellNobody
+			if shown {
+				audience = mergeBotTellEveryone
+			}
+			text, err := mergeBotTellBody(left, mode, audience)
 			if err != nil {
 				return err
 			}
