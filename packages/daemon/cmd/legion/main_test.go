@@ -1258,7 +1258,6 @@ runtime:
 func TestConfigCheckReportsTheConfigurationsCapabilityGaps(t *testing.T) {
 	legiontest.LegionState(t)
 	const issueSet = "    resources:\n      issue: {cpu: \"4\", memory: 24Gi}\n"
-	const pluginsGap = "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
 	for _, tc := range []struct{ name, extra, want string }{
 		{"no resources block: both pods at the defaults", "", ""},
 		{"the issue pod with one field set, the other the default", "    resources: {issue: {memory: 12Gi}}\n", ""},
@@ -1279,7 +1278,7 @@ func TestConfigCheckReportsTheConfigurationsCapabilityGaps(t *testing.T) {
 			var out, errb bytes.Buffer
 			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-			if want := demoCheckConfigOK + tc.want + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
+			if want := demoCheckConfigOK + tc.want + defaultCacheLine; code != 0 || out.String() != want || errb.Len() != 0 {
 				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 			}
 		})
@@ -1290,7 +1289,6 @@ func TestConfigCheckReportsTheConfigurationsCapabilityGaps(t *testing.T) {
 func TestConfigCheckNamesTheControllersOwnServiceAccount(t *testing.T) {
 	legiontest.LegionState(t)
 	const secretsGap = ""
-	const pluginsGap = "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
 	for _, tc := range []struct{ name, extra, want string }{
 		{"beside the pods' own account", "    pod: {service_account: legion-worker, controller_service_account: legion-controller}\ncontroller: daemon\n",
 			"controller service account: the controller's pod runs as legion-controller (runtime.kubernetes.pod.controller_service_account); every other pod runs as legion-worker (runtime.kubernetes.pod.service_account)\n"},
@@ -1305,7 +1303,7 @@ func TestConfigCheckNamesTheControllersOwnServiceAccount(t *testing.T) {
 			var out, errb bytes.Buffer
 			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-			if want := demoCheckConfigOK + secretsGap + tc.want + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
+			if want := demoCheckConfigOK + secretsGap + tc.want + defaultCacheLine; code != 0 || out.String() != want || errb.Len() != 0 {
 				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 			}
 		})
@@ -1316,10 +1314,9 @@ func TestConfigCheckNamesTheControllersOwnServiceAccount(t *testing.T) {
 func TestStartCheckConfigTakesTheBrokerSettingWithNoIdentity(t *testing.T) {
 	legiontest.LegionState(t)
 	publicfixtureenv.Unset(t, "AGENT_SECRETS_URL", "AGENT_SECRETS_MACHINE_IDENTITY", "AGENT_SECRETS_MACHINE_TOKEN_FILE")
-	const pluginsGap = "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
 	const broker = "dispatch_token_broker: true\n"
 	const transition = broker + "dispatch_token_transition_file: ./transition-token\n"
-	passes := func(string) (int, string, string) { return 0, demoCheckConfigOK + defaultCacheLine + pluginsGap, "" }
+	passes := func(string) (int, string, string) { return 0, demoCheckConfigOK + defaultCacheLine, "" }
 	for _, tc := range []struct {
 		name, credential string
 		token            bool
@@ -1359,7 +1356,6 @@ func TestStartCheckConfigTakesTheBrokerSettingWithNoIdentity(t *testing.T) {
 func TestConfigCheckNamesTheDerivedProbeBudget(t *testing.T) {
 	legiontest.LegionState(t)
 	secretsGap := ""
-	pluginsGap := "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
 	budgetLine := "image probe: each attempt waits 660s: worker_boot_timeout_seconds (600) + 60s is above slow_command_timeout_seconds (300)\n"
 
 	t.Run("worker_boot_timeout_seconds derives a bound above slow_command_timeout_seconds", func(t *testing.T) {
@@ -1373,7 +1369,7 @@ func TestConfigCheckNamesTheDerivedProbeBudget(t *testing.T) {
 		}
 		var out, errb bytes.Buffer
 		code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
-		if want := demoCheckConfigOK + secretsGap + budgetLine + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
+		if want := demoCheckConfigOK + secretsGap + budgetLine + defaultCacheLine; code != 0 || out.String() != want || errb.Len() != 0 {
 			t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 		}
 	})
@@ -1382,7 +1378,7 @@ func TestConfigCheckNamesTheDerivedProbeBudget(t *testing.T) {
 		config := legiontest.KubernetesCheckConfig(t, "")
 		var out, errb bytes.Buffer
 		code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
-		if want := demoCheckConfigOK + secretsGap + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
+		if want := demoCheckConfigOK + secretsGap + defaultCacheLine; code != 0 || out.String() != want || errb.Len() != 0 {
 			t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 		}
 	})
@@ -1403,12 +1399,11 @@ const defaultCacheLine = "repository cache: a 20Gi volume for each repository a 
 func TestConfigCheckNamesTheRepositoryCache(t *testing.T) {
 	legiontest.LegionState(t)
 	secretsGap := ""
-	pluginsGap := "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
 	config := legiontest.KubernetesCheckConfig(t, "    repository_cache: {volume: 50Gi, refresh_minutes: 5, retain_hours: 24, resources: {cpu: \"2\", memory: 8Gi, memory_request: 4Gi}}\n")
 	var out, errb bytes.Buffer
 	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 	cache := "repository cache: a 50Gi volume for each repository a live record names, fetched from GitHub every 5 minutes, kept 24 hours after no live record names it; its container reserves cpu 2, memory 4Gi under 8Gi, ephemeral storage 1Gi under 2Gi\n"
-	if want := demoCheckConfigOK + secretsGap + cache + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
+	if want := demoCheckConfigOK + secretsGap + cache; code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
 }
@@ -1417,20 +1412,19 @@ func TestConfigCheckNamesTheRepositoryCache(t *testing.T) {
 func TestConfigCheckWarnsOfAnOperatorVolumeOfASlotsForm(t *testing.T) {
 	legiontest.LegionState(t)
 	secretsGap := ""
-	pluginsGap := "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
 	pod := func(name string) string {
 		return "    pod:\n      volumes:\n        - {name: " + name + ", config_map: {name: legion-operator-cache}}\n"
 	}
 	var out, errb bytes.Buffer
 	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", legiontest.KubernetesCheckConfig(t, pod("state-implementer-2"))}, &out, &errb)
 	warning := "runtime.kubernetes.pod.volumes[0].name state-implementer-2 uses the state-<slot> form reserved for the controller and earlier issue pods; in the earlier issue-pod layout it collides with the slot of implementer-2: rename the volume\n"
-	if want := "Config OK: project=DEMO design-gate-steps=spec\n" + warning + demoProjectLines + modelsNoneLine + secretsGap + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
+	if want := "Config OK: project=DEMO design-gate-steps=spec\n" + warning + demoProjectLines + modelsNoneLine + secretsGap + defaultCacheLine; code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("a volume of an agent's slot: exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
 	out.Reset()
 	errb.Reset()
 	code = runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", legiontest.KubernetesCheckConfig(t, pod("gh-cache"))}, &out, &errb)
-	if want := demoCheckConfigOK + secretsGap + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
+	if want := demoCheckConfigOK + secretsGap + defaultCacheLine; code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("a volume no agent can collide with: exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
 	out.Reset()

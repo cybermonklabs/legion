@@ -2356,51 +2356,6 @@ func TestANonASCIIHostOfAURLWithACredentialIsNamedByItsKey(t *testing.T) {
 	}
 }
 
-func TestPluginsBlockRefusals(t *testing.T) {
-	for name, tc := range map[string]struct{ block, want string }{
-		"missing pi_envoy":  {"    plugins:\n      pi_legion: 9.7.0\n", "runtime.kubernetes.plugins.pi_envoy is required"},
-		"missing pi_legion": {"    plugins:\n      pi_envoy: 9.6.1\n", "runtime.kubernetes.plugins.pi_legion is required"},
-		"a dist-tag": {"    plugins:\n      pi_legion: latest\n      pi_envoy: 9.6.1\n",
-			"runtime.kubernetes.plugins.pi_legion must be an exact version (N.N.N), an absolute tarball path, or an http(s) URL"},
-		"a caret range": {"    plugins:\n      pi_legion: 9.7.0\n      pi_envoy: ^9\n",
-			"runtime.kubernetes.plugins.pi_envoy must be an exact version"},
-		"an x-range":    {"    plugins:\n      pi_legion: 9.x\n      pi_envoy: 9.6.1\n", "runtime.kubernetes.plugins.pi_legion must be an exact version"},
-		"a tilde range": {"    plugins:\n      pi_legion: 9.7.0\n      pi_envoy: ~9.6\n", "runtime.kubernetes.plugins.pi_envoy must be an exact version"},
-		"unknown key":   {"    plugins:\n      pi_legion: 9.7.0\n      pi_envoy: 9.6.1\n      pi_shared: 1.0.0\n", "unknown key runtime.kubernetes.plugins.pi_shared"},
-		"a network-path reference": {"    plugins:\n      pi_legion: //host/x.tgz\n      pi_envoy: 9.6.1\n",
-			"runtime.kubernetes.plugins.pi_legion names no host bun can fetch a tarball from"},
-		"an https URL with no host": {"    plugins:\n      pi_legion: https:///x.tgz\n      pi_envoy: 9.6.1\n",
-			"runtime.kubernetes.plugins.pi_legion names no host bun can fetch a tarball from"},
-		"an http URL with a single slash and no host": {"    plugins:\n      pi_legion: http:/cache/x.tgz\n      pi_envoy: 9.6.1\n",
-			"runtime.kubernetes.plugins.pi_legion names no host bun can fetch a tarball from"},
-		"not a mapping": {"    plugins: yes\n", "runtime.kubernetes.plugins must be a mapping"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+tc.block), noEnv)
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("err %v, want %q", err, tc.want)
-			}
-		})
-	}
-}
-
-func TestAPluginSourcesAtRefusalSaysWhatToChange(t *testing.T) {
-	const madeUp = "madeUpPluginCredential0123"
-	for source, want := range map[string]string{
-		"https://cache.example/pi-legion.tgz?by=" + madeUp + "@x": `write such a credential percent-encoded (%3F, %23)`,
-		"https://" + madeUp + "/rest@cache.example/pi-legion.tgz": `write such a credential's "/" percent-encoded (%2F)`,
-		"https://cache.example/" + madeUp + "%40x/pi-legion.tgz":  `write such a credential's "/" percent-encoded (%2F)`,
-	} {
-		_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+"    plugins:\n      pi_legion: \""+source+"\"\n      pi_envoy: 9.6.1\n"), noEnv)
-		if err == nil || !strings.Contains(err.Error(), "runtime.kubernetes.plugins.pi_legion cannot be read: ") || !strings.Contains(err.Error(), want) {
-			t.Errorf("the refusal of a source with an @ past its host is %v, want it to say %q", err, want)
-		}
-		if err != nil && strings.Contains(err.Error(), madeUp) {
-			t.Errorf("the refusal %v quotes the source", err)
-		}
-	}
-}
-
 func TestTestPostgresSettlesFromTheFile(t *testing.T) {
 	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+"    test_postgres: true\n"), noEnv)
 	if err != nil {

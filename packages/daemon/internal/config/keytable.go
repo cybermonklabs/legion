@@ -742,7 +742,7 @@ var nestedKeys = []memberGroup{
 		{Name: "agent_secrets", Default: "no pod is enrolled with a secrets broker", RequiredBy: "no",
 			Description: "The secrets broker every pod is enrolled with, and the daemon's own login to it."},
 		{Name: "plugins", Default: "", RequiredBy: "no",
-			Description: "Retired: each role runs the plugins of the worker image, and a start installs none; the loader accepts a file that still sets it, reads nothing in it, and warns that it changes nothing."},
+			Description: "Retired: no start installs a plugin; the loader accepts a file that still sets it, reads nothing in it, and warns that it changes nothing."},
 		{Name: "repository_cache", Default: "every cache runs on the daemon's own sizes and intervals", RequiredBy: "no",
 			Description: "The cache pod of each repository a live record names, which workspace-init uses to fill an issue pod's clone before GitHub supplies its delta."},
 		{Name: "setup", Default: "a role starts its Oh My Pi with nothing run first", RequiredBy: "no",

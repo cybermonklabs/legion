@@ -51,12 +51,11 @@ func TestConfigCheckRefusesARoleOverlayNoPodMountHolds(t *testing.T) {
 		"      volume_mounts:\n" +
 		"        - {volume: operator-route, mount_path: /etc/legion-operator}\n"
 	const secretsGap = ""
-	const pluginsGap = "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
 
 	config := legiontest.KubernetesCheckConfig(t, pod+"role_config_files: {implementer: [/etc/legion-operator/fallback.yml], merger: [/etc/legion-operator/fallback.yml]}\n")
 	var out, errb bytes.Buffer
 	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
-	if want := demoCheckConfigOK + secretsGap + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
+	if want := demoCheckConfigOK + secretsGap + defaultCacheLine; code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("a mounted overlay: exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
 

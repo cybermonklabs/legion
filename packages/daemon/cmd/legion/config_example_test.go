@@ -79,8 +79,7 @@ current-context: legion-daemon
 
 var shippedExampleCheckOK = "Config OK: project=WIDGETS design-gate-steps=spec\n" +
 	productionCheckTesterLine("WIDGETS") + defaultStepsTodayLine("WIDGETS") + modelsNoneLine +
-	defaultCacheLine +
-	"plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
+	defaultCacheLine
 
 func checkShippedExample(t *testing.T, edit func(string) string) string {
 	t.Helper()
