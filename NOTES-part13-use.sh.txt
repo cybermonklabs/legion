@@ -1,0 +1,19 @@
+W=$(mktemp -d); cd packages/envoy && go build -o $W/envoy-login ./cmd/envoy-login || exit 9
+L=$W/envoy-login
+export BROKER_NATS_LOGIN_DATABASE_URL="$BROKER_TEST_DATABASE_URL"
+say() { echo "== $1"; shift; "$@" >$W/o 2>$W/e; code=$?; echo "exit $code"; echo "stdout: $(cat $W/o)"; echo "stderr: $(cat $W/e)"; }
+say "help" $L --help
+say "no command" $L
+say "unknown command" $L judge
+say "no setting" env -u BROKER_NATS_LOGIN_DATABASE_URL $L migrate
+say "nobody answers there" env BROKER_NATS_LOGIN_DATABASE_URL=postgres://login:example-password@127.0.0.1:1/login $L migrate
+echo "== three at once"
+for n in 1 2 3; do ( $L migrate >$W/o$n 2>$W/e$n; echo "exit $?" >>$W/o$n ) & done; wait
+cat $W/o1 $W/o2 $W/o3 $W/e1 $W/e2 $W/e3
+say "once more" $L migrate
+if command -v psql >/dev/null; then
+  psql "$BROKER_TEST_DATABASE_URL" -c "insert into nats_login_schema_migrations (version, name, checksum) values (9999, '9999_a_later_release.up.sql', repeat('ab', 32))"
+  say "a later database, nothing missing" $L migrate
+  psql "$BROKER_TEST_DATABASE_URL" -c "delete from nats_login_schema_migrations where version = 7"
+  say "a later database, one missing" $L migrate
+else echo "no psql here"; fi
