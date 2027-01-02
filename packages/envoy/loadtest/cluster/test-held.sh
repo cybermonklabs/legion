@@ -157,11 +157,20 @@ wait_for "the hold to refuse to lose its copy" grep -qF "HOLD: run $run stays: n
 run_cluster down --namespace "$ns" --run "$run"
 { ((RC != 0)) && grep -qF "down: nothing was removed: no snapshot holds the finished copy of run $run" "$tmp/out" && [ -f "$fake/lock.json" ]; } ||
   fail "down removed a finished copy that no snapshot holds: exit $RC: $(tail -n 3 "$tmp/out")"
+: >"$fake/pods-follow-scale"
 run_cluster next --namespace "$ns" -- go-on
-held_ended
+held_repeated
 ((RC == 0)) || fail "tenfold after its holds exited $RC: $(tail -n 8 "$tmp/held-out")"
-[ "$(jq -c '[.deployments[].replicas]' "$run_dir/steps/tf/layout.json")" = "[2,2]" ] || fail "the run's own window did not run with the run's pods after the window one-pod: $(jq -c .deployments "$run_dir/steps/tf/layout.json")"
-[[ $(workers_since "$mark") == *"2 "* ]] || fail "the window after the one with no worker did not start the run's two workers: $(workers_since "$mark")"
+[ "$(jq -c '[.deployments[].replicas]' "$run_dir/steps/tf/layout.json")" = "[2,2]" ] || fail "the run's own window did not run with the run's pods after the window one-pod and the one with no worker: $(jq -c .deployments "$run_dir/steps/tf/layout.json")"
+load=$(kline_after "$mark" 'run -source mix -allow-foreign -name tf ')
+at_load() {
+  awk -v from="$mark" -v load="${load:-0}" -v d="$1" 'NR <= from || NR >= load + 0 { next }
+    index($0, "scale deployment " d " --replicas ") { n = $NF; ready = "" }
+    index($0, "rollout status deployment/" d " ") { ready = " ready" }
+    END { print n ready }' "$fake/kubectl.log"
+}
+[ "$(at_load dispatch), $(at_load dispatch-worker)" = "2 ready, 2 ready" ] ||
+  fail "the window after the one with no worker did not have the run's two API pods and two workers rolled out before its load (load at ${load:-none}): dispatch $(at_load dispatch), dispatch-worker $(at_load dispatch-worker), the worker's scales $(workers_since "$mark")"
 ! jq -e '.report_notes | any(startswith("no worker ran"))' "$run_dir/state.json" >/dev/null || fail "the window after the one with no worker says that no worker ran: $(jq -c .report_notes "$run_dir/state.json")"
 { grep '^replay-mix-tf ' "$fake/runner-starts" | grep -qF -- '-rate-multiple 10 '; } || fail "the run's own window did not run at its rate after the window low: $(grep '^replay-mix-tf' "$fake/runner-starts")"
 [ "$(grep -cF 'vacuum (analyze) public.priority_members' "$fake/kubectl.log")" = 1 ] ||

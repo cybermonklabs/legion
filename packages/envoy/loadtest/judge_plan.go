@@ -103,7 +103,7 @@ func (in judgeInput) agentsPlan() (*mixAgents, []mixPlannedRoute, string) {
 	if err != nil {
 		return nil, nil, fmt.Sprintf("%s gives no planned rates: %v", p.Name, err)
 	}
-	return p.Doc.Agents, routes, ""
+	return p.Doc.Agents, movePlanned(routes, in.Load.Addresses), ""
 }
 
 func planMeasures(in judgeInput, line loadLine) []measure {

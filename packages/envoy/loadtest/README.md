@@ -630,7 +630,10 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
 
    - Repeat `--mix-change C` to apply several changes in order; each reaches `replay-plan` and the measured runner.
      A held `next -- window NAME` accepts the same repeated flags and replaces that window's inherited changes with them.
+     A change `leave-out <METHOD> <route>` sends no request of that route: *REPORT.md* lists it with the routes that the run left out, and it has no `load.route` line.
      A change with `one-project` adds a line of its own that creates issues in one project, or moves that project's open issues on the board, beside the mix's own requests ([One project's creates and board moves](#one-projects-creates-and-board-moves)).
+
+   - Before the load, the run asks the server which routes it serves (`GET /api/v2`, and `GET /api/v1` while it exists). It refuses to start when the planned load has a route that the server does not serve, and names each such route with its requests a day. A `leave-out` change takes a route out of the load.
 
    - Document reads couple owner/slug marginals over held pairs; *summary.json.mix.documents* reports feasible mass, deficit and offered/sent counts.
      The stand-ins for a day's owners and slugs that the copy lacks are chosen together, so that the chosen owners hold the chosen slugs.
@@ -1096,6 +1099,8 @@ Each `replay-mix`/`tenfold --report-note TEXT` (repeatable, deciding nothing) an
 | `load.peak_hour` | The database time for each connected agent in the mix file's peak hour is at least that of each other hour that counts, and the peak hour counts. Gated under `-floors tenfold`. |
 | `load.route.<method> <route>` | The requests sent in the window are at least the planned count N less 4 × √N. The line fails too when the planned rate is under the required rate, or when the run holds no entry of a planned route. A route that the replay left out, with at most 100 requests on the mean day, has no verdict. Gated under `-floors tenfold`. |
 | `route.<method> <pattern>.*`, `load.route.<method> <route>`: `pass, not yet explained: lighter than production` | The state in place of a pass where the run's `db_calls` or answer bytes of that route are under 80% of production's, or where production has a median and the run has none (not logged, or no request with success), until `loadgen judge -explained` (`loadgen judge -h`) gives the reason. `load.route_calls` is the number of routes compared, unmeasured with none and gated under `-floors tenfold`. |
+| `load.addresses_not_served` | The number of requests in the window that the server answered with a 404 for an unknown route, with a 410 for a route that ended, or with `QUERY_KEY_UNKNOWN`: at most 0. A 404 for an item that is missing does not count. The reason names each address (the route and the names of its query fields) with its count, and *REPORT.md* has a table of them. Gated with `-floors tenfold` and without it; no verdict for a run whose record does not count them. |
+| `load.addresses_not_served_in_warmup` | Only where the warm-up had such requests: their number and addresses, as a warning. *loadgen*'s log names each address when the server first refuses it. Reported. |
 | `load.open_sockets.GET <route>`, `load.socket_opens.GET <route>` | The mean number of sockets open in the window on `/ws/live` and on `/ws/doc/{room}` is within 5% of the number that the mix file says must be open, gated under `-floors tenfold`. The opens of either route against their planned count, where the plan holds one, are reported. |
 | `load.live_sessions` | At least 22,890 mix sessions: the listener's `envoy_active_sessions` less `pr-subscribers` sessions. Gated under `-floors tenfold`; unmeasured without either count. |
 | `load.sent_over_offered`, `.live_sessions_over_scheduled` | At least 0.95 of the schedule sent and of the scheduled live sessions held, gated under `-floors tenfold`. |

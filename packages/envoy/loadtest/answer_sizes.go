@@ -63,7 +63,8 @@ func (s *mixSetup) answerSizes(recs []reqRec) []routeAnswerSize {
 			continue
 		}
 		if byRoute[route] == nil {
-			byRoute[route] = &tally{size: routeAnswerSize{Method: e.Method, Route: e.Route, ProductionP50: production[route]}}
+			to := e.address()
+			byRoute[route] = &tally{size: routeAnswerSize{Method: to.Method, Route: to.Pattern, ProductionP50: production[route]}}
 		}
 		byEntry[e.Name] = byRoute[route]
 	}

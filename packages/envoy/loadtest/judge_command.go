@@ -307,7 +307,7 @@ func judgeReport(in judgeInput, run reportRun, measures []measure) report {
 		Fleet: in.Fleet, CPU: reportCPUOf(in.CPU, in.CPUFile), Layout: in.Layout, Background: in.Background, Rollout: in.Rollout, Minutes: in.Minutes,
 		StandIns: in.StandIns, DisturbedPods: in.DisturbedPods, Sizing: sizingOf(in, measures), FixturePreparation: in.FixturePreparation,
 		CopyFill: in.CopyFill, DBReadings: in.DBReadings, UnservedSeries: unservedSeriesOf(in.Window), SharedBurst: sharedBurstForInput(in), LoadPlan: in.loadPlan(), Closes: in.closesReport(),
-		RouteCalls: in.comparedRoutes(), Refusals: in.refusals(), Readings: reportReadingsOf(in), SearchSlots: in.SearchSlots.withRelatedChecks(in.RelatedChecks)}
+		RouteCalls: in.comparedRoutes(), Refusals: in.refusals(), NotServed: in.notServed(), Readings: reportReadingsOf(in), SearchSlots: in.SearchSlots.withRelatedChecks(in.RelatedChecks)}
 }
 
 const (

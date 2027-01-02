@@ -61,6 +61,8 @@ type loadFacts struct {
 	Subscribers         *int64             `json:"subscribers,omitempty"`
 	SubscribersReason   string             `json:"subscribers_reason,omitempty"`
 	SocketsMean         map[string]float64 `json:"sockets_mean,omitempty"`
+	NotServed           []addressNotServed `json:"not_served"`
+	Addresses           []mixAddressMoved  `json:"addresses,omitempty"`
 }
 
 type loadLine func(id, unit string, comparison measureComparison, limit float64, value *float64, reason string) measure
@@ -216,6 +218,7 @@ func loadMeasures(in judgeInput) []measure {
 	out = append(out, in.oneProjectMeasures(line)...)
 	out = append(out, planMeasures(in, line)...)
 	out = append(out, in.routeCallsMeasures(line)...)
+	out = append(out, in.notServedMeasures()...)
 	if f.Offered > 0 {
 		share := float64(f.Sent) / float64(f.Offered)
 		out = append(out, line(measureLoadSentOverOffered, unitRatio, compareAtLeast, tenfoldSentOverOffered, &share,

@@ -158,6 +158,7 @@ type replayEntryCounts struct {
 	Entry       string            `json:"entry"`
 	Method      string            `json:"method,omitempty"`
 	Route       string            `json:"route,omitempty"`
+	MovedFrom   string            `json:"moved_from,omitempty"`
 	Offered     int64             `json:"offered"`
 	Sent        int64             `json:"sent"`
 	Answered    int64             `json:"answered"`
@@ -2622,6 +2623,7 @@ func renderReportMarkdown(r report) string {
 	renderAnswerSizesMarkdown(&b, r.AnswerSizes)
 	renderRouteCallsMarkdown(&b, r.RouteCalls)
 	renderRefusalsMarkdown(&b, r.Refusals)
+	renderNotServedMarkdown(&b, r.NotServed)
 	renderSearchSlotsMarkdown(&b, r.SearchSlots)
 	renderSearchMarkdown(&b, r.Run.Search)
 	renderGraphQLPricingMarkdown(&b, r.Run.GraphQLPricing)

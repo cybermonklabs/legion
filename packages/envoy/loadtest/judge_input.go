@@ -928,7 +928,8 @@ func plannedFamiliesAndRouteDaily(rec *mixRecord, doc mixDocument) ([]routeClass
 	var families []routeClass
 	seen := map[routeClass]bool{}
 	perDay := map[string]float64{}
-	sent := func(method, route string, family routeFamily, kind routeKind, day float64) {
+	inMix := map[string][]string{}
+	sent := func(mount, mixMount string, family routeFamily, kind routeKind, day float64) {
 		if family == familyNone {
 			return
 		}
@@ -937,24 +938,30 @@ func plannedFamiliesAndRouteDaily(rec *mixRecord, doc mixDocument) ([]routeClass
 			seen[class] = true
 			families = append(families, class)
 		}
-		perDay[method+" "+route] += day
+		perDay[mount] += day
+		if !slices.Contains(inMix[mount], mixMount) {
+			inMix[mount] = append(inMix[mount], mixMount)
+		}
 	}
 	if rec != nil {
 		for _, e := range rec.Entries {
 			if e.PerSecond > 0 || e.RequestsPerDay > 0 {
-				sent(e.Method, e.Route, e.Family, e.Kind, e.RequestsPerDay)
+				sent(e.Method+" "+e.Route, mountPattern(e.inMix()), e.Family, e.Kind, e.RequestsPerDay)
 			}
 		}
 		for _, s := range rec.Sockets {
 			if s.Sockets > 0 {
-				sent(s.Method, s.Route, s.Family, s.Kind, s.RequestsPerDay)
+				sent(s.Method+" "+s.Route, s.Method+" "+s.Route, s.Family, s.Kind, s.RequestsPerDay)
 			}
 		}
 	}
 	if doc.Agents != nil {
 		inFile := doc.routesPerDay()
 		for route := range perDay {
-			perDay[route] = inFile[route]
+			perDay[route] = 0
+			for _, mount := range inMix[route] {
+				perDay[route] += inFile[mount]
+			}
 		}
 	}
 	daily := map[string]int64{}
@@ -994,7 +1001,9 @@ func changedRoutes(rec *mixRecord) []string {
 			method, rest, _ := strings.Cut(c.Target, " ")
 			route, _, _ := strings.Cut(rest, " ")
 			route, _, _ = strings.Cut(route, "?")
-			changed[method+" "+route] = true
+			for _, mount := range sentAs(rec.Differences.movedAddresses(), method+" "+route) {
+				changed[mount] = true
+			}
 		}
 	}
 	return sortedKeys(changed)
@@ -1065,7 +1074,7 @@ func loadFactsOf(meta metaFile, sum summary, ws, we time.Time) *loadFacts {
 	f := &loadFacts{
 		RunStart: meta.Start, WarmupS: sum.Config.WarmupS, WindowSeconds: we.Sub(ws).Seconds(), RateMultiple: sum.Mix.RateMultiple, Share: sum.Mix.Share,
 		SessionMultiple: sum.Mix.SessionMultiple, MixSHA256: sum.Mix.MixSHA256, LeftOut: sum.Mix.LeftOut, BusiestHour: sum.Mix.Tenfold.Hour,
-		MixHour: sum.Mix.MixHour, SessionsScheduled: sum.Mix.Sessions,
+		MixHour: sum.Mix.MixHour, SessionsScheduled: sum.Mix.Sessions, NotServed: sum.Mix.NotServed, Addresses: sum.Mix.Differences.movedAddresses(),
 		SocketsMean: map[string]float64{accesslog.LiveSocketRoute: sum.Mix.LiveSockets.MeanOpen, mixDocSocketRoute: sum.Mix.DocSockets.MeanOpen},
 	}
 	for _, c := range sum.Mix.Changes {
@@ -1313,8 +1322,8 @@ func replayEntries(sum summary) []replayEntryCounts {
 	}
 	out := make([]replayEntryCounts, 0, len(sum.Mix.Entries))
 	for _, e := range sum.Mix.Entries {
-		counts := replayEntryCounts{Entry: e.Name, Method: e.Method, Route: e.Route, Offered: e.Offered, Sent: e.Sent, Answered: e.Answered, Dropped: e.Dropped, FiveXX: e.FiveXX}
-		if (mountedRoute{Method: e.Method, Pattern: e.Route}) == rumForward {
+		counts := replayEntryCounts{Entry: e.Name, Method: e.Method, Route: e.Route, MovedFrom: e.MovedFrom, Offered: e.Offered, Sent: e.Sent, Answered: e.Answered, Dropped: e.Dropped, FiveXX: e.FiveXX}
+		if e.inMix() == rumForward {
 			counts.RUMDisabled = int64(sum.Requests.Routes[e.Name].Codes[rumDisabled])
 			counts.FiveXX -= counts.RUMDisabled
 		}

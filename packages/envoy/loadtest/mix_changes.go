@@ -26,11 +26,16 @@ func (f *mixChangeFlags) Set(v string) error {
 	return nil
 }
 
-const mixRedrawOp = "redraw"
+const (
+	mixRedrawOp   = "redraw"
+	mixLeaveOutOp = "leave-out"
+)
+
+const mixLeftOutOnPurpose = "left out on purpose by a -mix-change of the run"
 
 const mixChangeForms = "'add <METHOD> <route>[?query] like <METHOD> <route> [callers=<kind>] share=<f>', " +
 	"'add " + mixSpecRoute + "|" + mixBoardMoveRoute + " like <METHOD> <route> [callers=<kind>] one-project[=<KEY>] per-hour=<n>|share=<f>', " +
-	"'move <f> <METHOD> <route> -> <METHOD> <route>[?query] [callers=<kind>|without=<field>[,<field>]]' or 'redraw <METHOD> <route> max-bytes=<n>|max-issues=<n>'"
+	"'move <f> <METHOD> <route> -> <METHOD> <route>[?query] [callers=<kind>|without=<field>[,<field>]]', '" + mixLeaveOutOp + " <METHOD> <route>' or 'redraw <METHOD> <route> max-bytes=<n>|max-issues=<n>'"
 
 type mixChange struct {
 	Text                 string         `json:"text"`
@@ -99,8 +104,12 @@ func parseMixChange(text string) (mixChange, error) {
 		c.Op = mixRedrawOp
 		c.method, c.route = f[1], f[2]
 		rest = f[3:]
+	case len(f) == 3 && f[0] == mixLeaveOutOp:
+		c.Op = mixLeaveOutOp
+		c.method, c.route = f[1], f[2]
+		c.Source = f[1] + " " + f[2]
 	default:
-		return fail("it is neither an add, a move nor a redraw")
+		return fail("it is neither an add, a move, a leave-out nor a redraw")
 	}
 	if path, query, ok := strings.Cut(c.route, "?"); ok {
 		c.route, c.query = path, query
@@ -187,8 +196,39 @@ func parseMixChange(text string) (mixChange, error) {
 	return c, nil
 }
 
+func (s *mixSetup) leaveOut(changes []mixChange) error {
+	for _, c := range changes {
+		if c.Op != mixLeaveOutOp {
+			continue
+		}
+		for _, other := range changes {
+			if (other.Op == "add" || other.Op == "move") && (other.method == c.method && other.route == c.route || len(other.Without) > 0 && other.Source == c.Source) {
+				return fmt.Errorf("-mix-change %q: the change %q sends or splits the requests of %s", c.Text, other.Text, c.Source)
+			}
+		}
+		of := func(e *mixEntry) bool { return e.Method == c.method && e.Route == c.route }
+		var perDay float64
+		before := len(s.entries)
+		for _, e := range s.entries {
+			switch {
+			case !of(e):
+			case e.poll:
+				return fmt.Errorf("-mix-change %q: the answers poll follows the sessions and cannot be left out", c.Text)
+			default:
+				perDay += e.perDay
+			}
+		}
+		s.entries = slices.DeleteFunc(s.entries, of)
+		if len(s.entries) == before {
+			return fmt.Errorf("-mix-change %q: %s is no entry of the mix", c.Text, c.Source)
+		}
+		s.leftOut = append(s.leftOut, mixLeftOut{Name: c.Source, RequestsPerDay: perDay, Why: mixLeftOutOnPurpose})
+	}
+	return nil
+}
+
 func (s *mixSetup) apply(c *mixChange) error {
-	if c.Op == mixRedrawOp {
+	if c.Op == mixRedrawOp || c.Op == mixLeaveOutOp {
 		return nil
 	}
 	src := s.entry(c.Source)

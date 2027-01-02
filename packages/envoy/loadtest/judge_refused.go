@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -85,14 +86,15 @@ func (in judgeInput) refusals() *reportRefusals {
 			continue
 		}
 		var production *float64
-		if i := slices.IndexFunc(in.Plan.Doc.Routes, func(r mixRoute) bool { return r.Method == e.Method && r.Route == e.Route }); i >= 0 {
+		inMix := cmp.Or(e.MovedFrom, e.Method+" "+e.Route)
+		if i := slices.IndexFunc(in.Plan.Doc.Routes, func(r mixRoute) bool { return r.Method+" "+r.Route == inMix }); i >= 0 {
 			production = in.Plan.Doc.Routes[i].refusedByServer()
 		}
 		if production != nil && share < refusedOverProduction**production {
 			continue
 		}
 		out.Entries = append(out.Entries, refusedEntry{Entry: e.Entry, ShareOfPlan: float64(e.Offered) / float64(max(1, offered)), Answered: e.Answered,
-			Codes: codes, RefusedShare: share, ProductionRefused: production, Known: mixRefusedReads[e.Method+" "+e.Route]})
+			Codes: codes, RefusedShare: share, ProductionRefused: production, Known: mixRefusedReads[inMix]})
 	}
 	slices.SortFunc(out.Entries, func(a, b refusedEntry) int { return strings.Compare(a.Entry, b.Entry) })
 	return out

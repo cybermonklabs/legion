@@ -70,6 +70,7 @@ type mixReplayOptions struct {
 	searchProfile        *searchProfileInput
 	searchReplaceMissing bool
 	searchPoolPath       string
+	served               routeSet
 }
 
 func (o mixReplayOptions) multiple() float64 { return o.rate * cmp.Or(o.share, 1) }
@@ -224,6 +225,7 @@ type mixEntry struct {
 	correlation   mixCorrelation
 	forms         []mixFormDraw
 	part          *mixPart
+	successor     *mixSuccessor
 	toppedUp      bool
 	oneProject    bool
 	closes        bool
@@ -571,6 +573,9 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 		}
 	}
 	s.planHoles()
+	if o.served != nil {
+		s.moveAddresses(o.served)
+	}
 	return s, nil
 }
 
@@ -596,7 +601,7 @@ func (s *mixSetup) planLoad(changes []mixChange) error {
 		}
 	}
 	s.planCloses()
-	return nil
+	return s.leaveOut(changes)
 }
 
 func busiestHour(h mixHours) int {
