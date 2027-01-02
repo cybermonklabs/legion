@@ -5,7 +5,9 @@
   "private": true,
   "sideEffects": [
     "./src/lib.css",
-    "./src/lib-remark-directive-plugin.ts"
+    "./src/lib-remark-directive-plugin.ts",
+    "./src/engine-polyfills.ts",
+    "./src/engine-bundle.ts"
   ],
   "exports": {
     ".": {
@@ -114,11 +116,12 @@
   "main": "src/lib.ts",
   "types": "src/lib.ts",
   "//": [
-    "sideEffects: the files whose import changes something beyond their exports, so a bundler keeps them for the import alone: the stylesheet, and lib-remark-directive-plugin.ts, which bounds micromark's list and blockQuote constructs when it loads (boundBlockNesting). Every other module only defines what it exports, so a bundle that takes one name from an entry (the web app's quoteAnchor from ./display) leaves out the modules that name does not reach. A new module that acts when it loads joins this list.",
+    "sideEffects: the files whose import changes something beyond their exports, so a bundler keeps them for the import alone: the stylesheet, and lib-remark-directive-plugin.ts, which bounds micromark's list and blockQuote constructs when it loads (boundBlockNesting), and engine-polyfills.ts and engine-bundle.ts, which set the globals that a server's JavaScript engine calls. Every other module only defines what it exports, so a bundle that takes one name from an entry (the web app's quoteAnchor from ./display) leaves out the modules that name does not reach. A new module that acts when it loads joins this list.",
     "test: Ordinary rows and hooks use the 47-second timeout. The parser cost tests use the ceiling in tests/cpu-time.ts."
   ],
   "scripts": {
     "typecheck": "bun ../contracts/scripts/gen-api.ts && bun x --no-install tsgo --noEmit",
+    "build-engine-bundle": "bun scripts/build-engine-bundle.ts",
     "build-upstream-tarball": "bun scripts/build-upstream-tarball.ts",
     "parity-fuzz": "bun scripts/parity-fuzz.ts",
     "test": "bun test --timeout 47000 --preload @legion/test-fixtures/row-deadline src/tests tests",

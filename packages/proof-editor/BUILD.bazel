@@ -101,6 +101,7 @@ bun_test_parts(
             "tests/whole-text-input-fixture.ts",
         ] + _MARKDOWN_ONLY_HELPERS,
     ) + [
+        "scripts/build-engine-bundle.ts",
         "src/tests/harness.ts",
         "tests/fixtures/receipt-pairing.json",
         ":sdk_tarballs",
