@@ -8,6 +8,7 @@ import { inspect } from "./host-records-codex-process";
 import type { Host } from "./host-records-host";
 import { diesInTheClear, goesBackToTheLeft } from "./host-records-native-death";
 import { arrives, asks, endsUnreadOnNative, gapsOnNative, inTheMailbox, judged, type NativeSession, originOnNative, rowsWith, storesOf } from "./host-records-native-checks";
+import { commandsAroundAClear, commandsUnderAnotherId } from "./host-records-native-commands";
 import { quietCardsOnNative } from "./host-records-native-quiet";
 import { losesAProject, movesThereAndBack, stopsOnNative } from "./host-records-native-moves";
 import { marker, registersForThePodOf, servicesOf } from "./host-records-pi-real-native";
@@ -68,6 +69,22 @@ function claudeNative(scenarios: Scenarios, dir: string, environment: Readonly<R
       },
       120_000
     );
+  };
+  const goesBy = async (what: string, by: () => Promise<void>): Promise<{ readonly session: string; readonly source: string }> => {
+    const known = sessionStartsOf(host.dir).length;
+    await by();
+    const start = await until(`Claude Code to run ${what}`, () => sessionStartsOf(host.dir)[known], 60_000).catch((error: unknown) => {
+      throw new Refusal(`Claude Code opened no conversation at ${what}: ${String(error).slice(0, 600)}`);
+    });
+    const session = String(start.session_id);
+    const open = session === host.id ? host : clears.find(({ id }) => id === session);
+    if (open === undefined) {
+      const opened = scenarios.host(join(host.dir, clears.length === 0 ? "after-clear" : `after-clear-${clears.length + 1}`), true, session, undefined, host.root);
+      opened.pluginData = host.pluginData;
+      clears.push(opened);
+    }
+    now = of(session);
+    return { session, source: String(start.source) };
   };
   const marks = [randomUUID(), randomUUID(), randomUUID()] as const;
   for (const mark of marks)
@@ -169,22 +186,8 @@ function claudeNative(scenarios: Scenarios, dir: string, environment: Readonly<R
       return { servers, namedAfterMs, cameByItself: false, rowsAtTheDeath, registeredAt: await registers };
     },
     terminal: {
-      goesTo: async (command) => {
-        const known = sessionStartsOf(host.dir).length;
-        await host.prompt(command);
-        const start = await until(`Claude Code to run ${command}`, () => sessionStartsOf(host.dir)[known], 60_000).catch((error: unknown) => {
-          throw new Refusal(`Claude Code opened no conversation at ${command}: ${String(error).slice(0, 600)}`);
-        });
-        const session = String(start.session_id);
-        const open = session === host.id ? host : clears.find(({ id }) => id === session);
-        if (open === undefined) {
-          const opened = scenarios.host(join(host.dir, clears.length === 0 ? "after-clear" : `after-clear-${clears.length + 1}`), true, session, undefined, host.root);
-          opened.pluginData = host.pluginData;
-          clears.push(opened);
-        }
-        now = of(session);
-        return { session, source: String(start.source) };
-      },
+      goesBy,
+      goesTo: async (command) => goesBy(command, () => host.prompt(command)),
       isNoted: (session) => [...new Bun.Glob(`**/roles/${session}.left`).scanSync({ cwd: host.root, dot: true })].length > 0,
       registers: (session) => registersForThePodOf(rig.realServices!, host, session),
       silencesTheServer: () => {
@@ -276,3 +279,10 @@ export async function claudeTriesAppends(scenarios: Scenarios, dir: string): Pro
     hears.stop(true);
   }
 }
+
+const asksOf = ({ model }: Scenarios) => ({ asked: (mark: string): number => model.asked(mark) });
+export const claudeCommandsAroundAClear = (scenarios: Scenarios, dir: string): Promise<void> => commandsAroundAClear(claudeNative(scenarios, dir), asksOf(scenarios));
+export const claudeCommandsUnderAnotherId = (scenarios: Scenarios, dir: string): Promise<void> => {
+  const other = randomUUID();
+  return commandsUnderAnotherId(claudeNative(scenarios, dir, { HOST_RECORDS_ENVOY_SESSION_ID: other }), other, asksOf(scenarios));
+};

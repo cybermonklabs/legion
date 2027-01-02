@@ -54,6 +54,8 @@ export interface NativeSession {
   readonly terminal?: {
     /** Types a command that changes the conversation while no turn runs. The session is the new one from then on. */
     readonly goesTo: (command: string) => Promise<{ readonly session: string; readonly source: string }>;
+    /** As `goesTo`, where something else than the person's keys opens the conversation. */
+    readonly goesBy: (what: string, by: () => Promise<void>) => Promise<{ readonly session: string; readonly source: string }>;
     /** Whether the plugin's own note says which conversation this one came from. */
     readonly isNoted: (session: string) => boolean;
     /** The pod's watch registers the session at the broker. */

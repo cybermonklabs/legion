@@ -171,6 +171,7 @@ const env: NodeJS.ProcessEnv = {
 };
 delete env.HOST_RECORDS_LAUNCH_JSON;
 delete env.ENVOY_SESSION_ID;
+if (env.HOST_RECORDS_ENVOY_SESSION_ID !== undefined) env.ENVOY_SESSION_ID = env.HOST_RECORDS_ENVOY_SESSION_ID;
 delete env.CLAUDE_CODE_SESSION_ID;
 if (launch.marketplace !== undefined && !resume) {
   for (const words of [["marketplace", "add", launch.marketplace.folder], ["install", launch.marketplace.plugin]]) {

@@ -328,7 +328,7 @@ export async function losesAProject(session: NativeSession): Promise<void> {
   assert(found.lineIsRead, "No request to the model holds the line that the project is gone");
 }
 
-const attemptsOf = async (session: NativeSession, id: string): Promise<{ readonly attempts: readonly Json[]; readonly replies: readonly string[] }> => ({
+export const attemptsOf = async (session: NativeSession, id: string): Promise<{ readonly attempts: readonly Json[]; readonly replies: readonly string[] }> => ({
   attempts: (((await session.relay.messageThread(id)).message?.deliveries ?? []) as Json[]).map(({ attempt, delivery, state, error, accepted_at, withdrawn_at }) => ({ attempt, delivery, state, error, isAccepted: accepted_at != null, isWithdrawn: withdrawn_at != null })),
   replies: await session.relay.repliesTo(id),
 });
