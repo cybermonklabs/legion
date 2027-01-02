@@ -20,8 +20,8 @@ import (
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/linequery"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/linequery"
 	"github.com/sjawhar/envoy/natsconn"
 )
 

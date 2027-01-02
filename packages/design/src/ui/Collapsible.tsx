@@ -44,9 +44,8 @@ export function Collapsible({
         aria-controls={shown ? (controls ?? panel) : undefined}
         aria-expanded={shown}
         aria-label={triggerLabel}
-        className={`group self-start ${navigation ? HEADING_LOOK : buttonLook("ghost", false)}`}
+        className={`self-start ${navigation ? HEADING_LOOK : buttonLook("ghost", false)}`}
         data-design-focus=""
-        data-panel-open={shown ? "" : undefined}
         onClick={() => {
           onOpenChange?.(!shown);
           setOwnOpen(!shown);
@@ -54,9 +53,7 @@ export function Collapsible({
         tabIndex={0}
         type="button"
       >
-        <span className="inline-flex -rotate-90 group-data-[panel-open]:rotate-0">
-          <Icon name="chevron-down" />
-        </span>
+        <Icon name={shown ? "chevron-down" : "chevron-right"} />
         {label}
       </button>
       {shown ? (

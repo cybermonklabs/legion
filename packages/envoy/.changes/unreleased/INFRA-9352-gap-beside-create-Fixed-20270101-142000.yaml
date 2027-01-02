@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A session that registers while NATS has not answered the listener's request for its consumer is now
+  told that older messages are missing, also where another listener made a consumer for it meanwhile.
+  Before, the answer said that nothing was missing, and the session could miss that notice for good.
+  The listener also did not record that the session had shown an earlier notice.
+time: 2027-01-01T14:20:00Z
+custom:
+  Issue: INFRA-9352
