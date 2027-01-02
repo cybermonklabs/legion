@@ -445,7 +445,7 @@ func (s *Server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		})
 	}
 	if wantAgent {
-		args := withAfter(myRepliesPageArgs(core.UnreadDirectRepliesArgs(caller.ID, nil), reach, from), after)
+		args := withAfter(myRepliesPageArgs(unreadDirectRepliesArgs(caller.ID), reach, from), after)
 		var pageQuery string
 		switch {
 		case core.ViewerHidesRows(ctx):
@@ -563,6 +563,10 @@ func myRepliesQueries(state string, from *myRepliesCursor) (count, page string) 
 	default:
 		return myRepliesCountQuery, myRepliesPageQuery
 	}
+}
+
+func unreadDirectRepliesArgs(actorID string) []any {
+	return []any{model.CanonicalLogin(actorID), actorID, nil}
 }
 
 func myRepliesPageArgs(countArgs []any, reach *int, from *myRepliesCursor) []any {

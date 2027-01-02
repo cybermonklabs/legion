@@ -31,7 +31,7 @@ import "github.com/sjawhar/envoy/internal/dispatch/access"
 // at a time rather than of every agent at once, and myAgentUnreadReplyTest is the one place this
 // file spells it, so the two can differ in what they cost and not in what they mean.
 //
-// Parameters are core.UnreadDirectRepliesArgs, so the first free one is
+// Parameters are unreadDirectRepliesArgs (api/inbox/replies.go), so the first free one is
 // $4, the number of rows a page read takes (null for every row), and a Dismissed page resumes from
 // $5 and $6; a count read binds neither.
 
