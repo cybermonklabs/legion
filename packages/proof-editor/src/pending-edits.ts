@@ -1,4 +1,5 @@
 import { committed, settled } from "./indexed-db";
+import type { WordContext } from "./lost-words-store";
 import { PendingCount } from "./pending-count";
 import {
   applyInMemory,
@@ -191,9 +192,14 @@ export async function openPendingEdits(
     );
     return done;
   };
-  const nextRow = (update: Uint8Array, kind?: PendingRowKind, at?: number): PendingRow => {
+  const nextRow = (
+    update: Uint8Array,
+    kind?: PendingRowKind,
+    at?: number,
+    context?: WordContext
+  ): PendingRow => {
     seq += 1;
-    return newRow([storedId, clientId, seq], update, kind, deleteCount, writer, at);
+    return newRow([storedId, clientId, seq], update, kind, deleteCount, writer, at, context);
   };
   const readable = async (): Promise<PendingRow[]> =>
     (await readDocumentRows(database, artifactId)).filter((row) => visibleTo(row, writer.login));
@@ -263,10 +269,10 @@ export async function openPendingEdits(
   };
 
   return {
-    record(update, at = Date.now()) {
-      const row = nextRow(update, undefined, at);
+    record(update, at = Date.now(), context) {
+      const row = nextRow(update, undefined, at, context);
       const stored = inOrder(async (): Promise<number> => {
-        let writing = row.seq > lastWritten ? row : nextRow(update, undefined, at);
+        let writing = row.seq > lastWritten ? row : nextRow(update, undefined, at, context);
         for (let tries = 0; ; tries += 1) {
           try {
             await write((store) => store.add(writing));
@@ -278,7 +284,7 @@ export async function openPendingEdits(
             const held = await heldSeq(update);
             if (held !== undefined) return held;
             seq = Math.max(seq, await lastSeq());
-            writing = nextRow(update, undefined, at);
+            writing = nextRow(update, undefined, at, context);
           }
         }
         lastWritten = Math.max(lastWritten, writing.seq);
@@ -319,7 +325,6 @@ export async function openPendingEdits(
       return (await readable()).filter((row) => restorable(row, deleteCount)).map(restored);
     },
     drop(keys) {
-      forget();
       return written(
         inOrder(() =>
           write((store) => {
@@ -327,7 +332,7 @@ export async function openPendingEdits(
               store.delete(key);
             }
           })
-        )
+        ).then(forget)
       );
     },
     replace({ add, park }) {
@@ -503,6 +508,7 @@ export function applyKeptRows(
     ...(deleteCount === undefined ? {} : { deletes: deleteCount }),
     ...(login === undefined ? {} : { login }),
     ...(row.document === undefined ? {} : { document: row.document }),
+    ...(row.context === undefined ? {} : { context: row.context }),
   });
   const refusalCopies = applyInMemory(keys, documents, copyOf);
   const done = withDatabase(false, async (database) => {

@@ -85,6 +85,7 @@ type liveWriteOrigin struct {
 	slot      *suppressSlot
 	rendering publishedRendering
 	shadow    *roomShadow
+	unseen    *unseenLetters
 }
 
 type publishedRendering struct {
@@ -914,8 +915,10 @@ func (s *Service) finishPublished(published publishedWrite) {
 func (s *Service) publishLiveUpdate(room string, generation int64, update []byte, version persistence.Version, rendering publishedRendering, shadow *roomShadow) error {
 	ctx := withOwnerVerified(context.Background())
 	slot := s.prepareSuppressedPersistence(room)
-	origin := &liveWriteOrigin{slot: slot, rendering: rendering, shadow: shadow}
+	origin := &liveWriteOrigin{slot: slot, rendering: rendering, shadow: shadow, unseen: lettersUnseenBy(update)}
+	var live *crdt.Doc
 	recorded, err := s.applyCaptured(ctx, room, origin, func(doc *crdt.Doc) error {
+		live = doc
 		if !s.roomAtGeneration(room, doc, generation) {
 			return nil
 		}
@@ -945,7 +948,7 @@ func (s *Service) publishLiveUpdate(room string, generation int64, update []byte
 		s.cancelSuppressedPersistence(room, slot)
 		return fmt.Errorf("merge committed live document write: %w", err)
 	}
-	if err := s.srv.BroadcastUpdate(ctx, room, applied); err != nil {
+	if err := s.broadcastApplied(ctx, room, live, update, applied, origin.unseen.found()); err != nil {
 		if errors.Is(err, websocket.ErrRoomNotFound) {
 			return nil
 		}

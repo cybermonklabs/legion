@@ -19,6 +19,8 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 
 - The unload fallback (`./unload-fallback`), with no library: what a page keeps in `localStorage` as it is left, and the move of it into the store at the next load, which a host registers and runs with its first screen.
 
+- The words that an edit removed unseen (`./lost-words`), with no library: the list that a host shows, and the answer to each entry.
+
 - The store of unsent edits alone (`./pending-store`), with no Yjs, which the web app's Inbox line reads.
 
 - The promises over IndexedDB's requests and transactions (`./indexed-db`), which the store of unsent edits and the web app's kept upload files share.
@@ -117,6 +119,21 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   It counts a record only once its write commits, and a page gives no report while any of its writes is out, so no report shows an edit as saved before the store holds it or after the store refused it.
   It reads the rows again where it cannot follow a change: its drop or park, a clear it refused, an admission, and a write another store makes, which makes this tab's other stores of the document let go of their counts as it is asked for, and tells them, and other tabs on the `dispatch-pending-edits` broadcast channel, once every write then in flight for the document has settled (`src/pending-notices.ts`).
   A tab of an earlier build (v36.7.0, v37.0.0) tells no tab of its writes: while the last read held a row of its form, every tally reads the rows again, and a row such a tab adds to a document that held none is counted from the next admission.
+
+- A page keeps the words of its person that an edit removed without having seen them, and its host shows them (`src/lost-words.ts`, `src/lost-words-store.ts`).
+  The page looks at each frame of the server before Yjs cleans up the change, while the document still holds the removed letters.
+  On a connected page, a letter is lost when the frame deletes it and the frame's own list of deletions does not name it.
+  From the opening of a socket until the document's answer is applied, a deleted letter that the server had not confirmed is lost, because that answer names every deletion.
+  After a load, a letter of an unsent edit that is deleted as soon as the page applies the edit is lost, unless an unsent edit itself deletes it.
+  A person's letters are those of this page and those of the unsent edits that it applied after a load.
+  The page shows whole words, also where the edit had seen some of their letters, and shows nothing where the same change writes the same words again.
+  A row of an unsent edit holds the block, the neighbours and the rest of the word beside it, because the document no longer holds them after a load.
+  An entry is in `localStorage` under the document's id until its person puts it back or dismisses it, and only that login sees it.
+  An entry names the letters that it holds, and no later load shows those again: by then the server can have confirmed some of them, so the unsent edits start at another letter.
+  A later loss in the same block is an entry of its own.
+  An answered entry leaves a mark without its text until the document has no unsent edit, so that a load before the server's confirmation does not show it again.
+  Words put back are a paragraph of their own, in one Undo step: after their own block, else after the block above it, else before the block below it, else at the end (`src/put-back.ts`).
+  The page cannot tell a loss where the server sends only its own record of a change, which names every letter: where the change is another page's on the same process, and where the open document holds back a part of the update.
 
 - The Yjs document that a page shows comes from `createProofDoc` (`src/proof-doc.ts`), which keeps Yjs from deleting a format mark that covers no text after a change from elsewhere.
   The text of such a mark can be in the next update, and the page would send the deletion as its reader's edit.

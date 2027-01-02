@@ -1,3 +1,4 @@
+import type { WordContext } from "./lost-words-store";
 import { announce, type Follower, listen } from "./pending-notices";
 import {
   documentOf,
@@ -195,10 +196,15 @@ export function memoryPendingEdits(
       seq = Math.max(seq, row.seq);
     }
   }
-  const append = (update: Uint8Array, kind?: PendingRowKind, at?: number): number => {
+  const append = (
+    update: Uint8Array,
+    kind?: PendingRowKind,
+    at?: number,
+    context?: WordContext
+  ): number => {
     seq += 1;
     rowsOf().push(
-      newRow(newFormKey(artifactId, clientId, seq), update, kind, deleteCount, writer, at)
+      newRow(newFormKey(artifactId, clientId, seq), update, kind, deleteCount, writer, at, context)
     );
     return seq;
   };
@@ -218,8 +224,8 @@ export function memoryPendingEdits(
     return done;
   };
   return {
-    record(update, at) {
-      const recorded = append(update, undefined, at);
+    record(update, at, context) {
+      const recorded = append(update, undefined, at, context);
       return { seq: recorded, written: changed().then(() => recorded) };
     },
     clear(at) {

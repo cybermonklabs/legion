@@ -22,6 +22,7 @@ import (
 type remoteUpdateOrigin struct {
 	slot    *suppressSlot
 	through int64
+	unseen  *unseenLetters
 }
 
 type catchUpOutcome int
@@ -279,7 +280,8 @@ func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.D
 		s.failRoomOf(store.RoomAttemptFrom(ctx), room, err)
 		return 0, err
 	}
-	applied, open, err := s.applyRemoteBatch(room, live, batch, guarded, slices.Max(versions))
+	unseen := lettersUnseenBy(batch)
+	applied, open, err := s.applyRemoteBatch(room, live, batch, guarded, slices.Max(versions), unseen)
 	if !open {
 		return catchUpGone, nil
 	}
@@ -307,7 +309,7 @@ func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.D
 	if applied == nil {
 		return catchUpApplied, nil
 	}
-	if err := s.srv.BroadcastUpdate(withOwnerVerified(WithoutRecoveryWait(context.WithoutCancel(ctx))), room, applied); err != nil &&
+	if err := s.broadcastApplied(withOwnerVerified(WithoutRecoveryWait(context.WithoutCancel(ctx))), room, live, batch, applied, unseen.found()); err != nil &&
 		!errors.Is(err, websocket.ErrRoomNotFound) && !errors.Is(err, websocket.ErrServerShutdown) && !errors.Is(err, ErrServiceUnavailable) {
 		err = fmt.Errorf("broadcast the applied stored updates: %w", err)
 		s.failRoomOf(store.RoomAttemptFrom(ctx), room, err)
@@ -316,7 +318,7 @@ func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.D
 	return catchUpApplied, nil
 }
 
-func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch, guarded []byte, through int64) (applied []byte, open bool, err error) {
+func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch, guarded []byte, through int64, unseen *unseenLetters) (applied []byte, open bool, err error) {
 	release, open := s.srv.holdOpen(room, live)
 	if !open {
 		return nil, false, nil
@@ -324,7 +326,7 @@ func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch, guarded [
 	defer release()
 	countStoredDecode(len(batch) + len(guarded))
 	slot := s.prepareSuppressedPersistence(room)
-	origin := &remoteUpdateOrigin{slot: slot, through: through}
+	origin := &remoteUpdateOrigin{slot: slot, through: through, unseen: unseen}
 	unsubscribe := live.OnUpdate(func(update []byte, updateOrigin any) {
 		if updateOrigin == origin {
 			applied = append([]byte(nil), update...)

@@ -1,3 +1,5 @@
+import type { WordContext } from "./lost-words-store";
+
 export const NEW_FORM = "\u0001";
 
 export type PendingKey = [storedId: string, clientId: number, seq: number];
@@ -30,6 +32,7 @@ export interface PendingRow {
   login?: string;
   document?: RowDocument;
   parked?: true;
+  context?: WordContext;
 }
 
 export interface RestoredEdit {
@@ -37,6 +40,7 @@ export interface RestoredEdit {
   update: Uint8Array;
   at: number;
   kind?: PendingRowKind;
+  context?: WordContext;
 }
 
 export interface NewPendingRow {
@@ -78,7 +82,11 @@ export function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
 }
 
 export interface PendingEdits {
-  record(update: Uint8Array, at?: number): { seq: number; written: Promise<number> };
+  record(
+    update: Uint8Array,
+    at?: number,
+    context?: WordContext
+  ): { seq: number; written: Promise<number> };
   clear(seq: number): Promise<void>;
   clearThrough(seq: number): Promise<void>;
   restoreRows(): Promise<readonly RestoredEdit[]>;
@@ -146,6 +154,9 @@ export function restored(row: PendingRow): RestoredEdit {
   if (row.kind !== undefined) {
     edit.kind = row.kind;
   }
+  if (row.context !== undefined) {
+    edit.context = row.context;
+  }
   return edit;
 }
 
@@ -155,7 +166,8 @@ export function newRow(
   kind: PendingRowKind | undefined,
   deleteCount: number | undefined,
   writer: RowWriter,
-  at = Date.now()
+  at = Date.now(),
+  context?: WordContext
 ): PendingRow {
   return {
     artifactId,
@@ -167,6 +179,7 @@ export function newRow(
     ...(deleteCount === undefined ? {} : { deletes: deleteCount }),
     ...(writer.login === undefined ? {} : { login: writer.login }),
     ...(writer.document === undefined ? {} : { document: writer.document }),
+    ...(context === undefined ? {} : { context }),
   };
 }
 
