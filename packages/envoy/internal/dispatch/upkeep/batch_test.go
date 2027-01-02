@@ -335,24 +335,22 @@ func TestWritesCommittingOutOfIdOrderAreEachAppliedOnce(t *testing.T) {
 	requireNoMarkLeft(t, f)
 }
 
-func TestADocumentVersionThatCommitsAfterALaterTitleIsApplied(t *testing.T) {
+func TestATitleThatWaitsForAnOpenDocumentVersionIsAppliedWithIt(t *testing.T) {
 	f := openFixture(t)
 	f.api(t)
 	w, _ := f.worker(t)
 	issue := f.create(t, "The first title", "The first text.")
 	drain(t, w, f)
+	first := currentText(t, f, issue.Key)
 	version := begin(t, f, pgx.ReadCommitted)
-	exec(t, version, `set local idle_in_transaction_session_timeout = 0`)
 	exec(t, version, `insert into artifact_versions (artifact_id, number, markdown, authors)
 		select artifact_id, max(number) + 1, 'The later text.', '[]' from artifact_versions where artifact_id = $1 group by artifact_id`, issue.PrimaryArtifactID)
-	f.title(t, issue.Key, "The later title")
+	answer := f.asyncRequest(t, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"title": "The later title"})
+	storetest.WaitForLockWaiters(t, version, 1)
 	drain(t, w, f)
-	early := currentText(t, f, issue.Key)
-	if !strings.Contains(early, "The later title") || !strings.Contains(early, "The first text.") {
-		t.Fatalf("the issue's text before the version commits is %q, want the later title and the first text", early)
-	}
-	requireQueue(t, f, issue.Key, early)
+	requireQueue(t, f, issue.Key, first)
 	must(t, version.Commit(t.Context()))
+	answered(t, testwait.Receive(t, "the title to be stored once the version has committed", answer), http.StatusOK)
 	drain(t, w, f)
 	late := currentText(t, f, issue.Key)
 	if !strings.Contains(late, "The later title") || !strings.Contains(late, "The later text.") {
