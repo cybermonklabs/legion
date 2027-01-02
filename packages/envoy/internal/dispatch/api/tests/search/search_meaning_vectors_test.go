@@ -160,7 +160,7 @@ func (w *vectorArmWorld) recordedShape(t *testing.T, answer unindexedKindsAnswer
 func searchShapeOf(t *testing.T, served *api.ServerForTest, database *store.Store, searchID string) string {
 	t.Helper()
 	api.ServerDetachedForTest(served).Wait()
-	return testserver.OneSearchRecord(t, database, "id = $1::uuid", searchID).Shape
+	return oneSearchRecord(t, database, "id = $1::uuid", searchID).Shape
 }
 
 func requireVectorArms(t *testing.T, target, shape string, on bool) {

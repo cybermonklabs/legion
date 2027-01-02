@@ -66,7 +66,7 @@ func TestPresentHybridKeepsCommentAndDocumentKeywordHits(t *testing.T) {
 		t.Fatalf("hybrid search answered degraded %q", answer.degraded)
 	}
 	api.ServerDetachedForTest(served).Wait()
-	record := testserver.OneSearchRecord(t, database, "id = $1::uuid", answer.record)
+	record := oneSearchRecord(t, database, "id = $1::uuid", answer.record)
 	if record.Shape != searchkit.SearchShapeMeaningEveryForTest || !slices.Contains(searchStepNames(record.Steps), searchkit.SearchStepEmbedForTest) {
 		t.Fatalf("search ran shape %q with steps %v, want the hybrid meaning shape with embedding", record.Shape, searchStepNames(record.Steps))
 	}
@@ -641,7 +641,7 @@ func TestASearchWhoseCallerEndsDuringItsKeywordFallbackIsNotATimeout(t *testing.
 	}
 	requireRecord := func(t *testing.T, words, status string, httpStatus int) {
 		t.Helper()
-		record := testserver.OneSearchRecord(t, w.Database, "words = $1", words)
+		record := oneSearchRecord(t, w.Database, "words = $1", words)
 		written := 0
 		if record.HTTPStatus != nil {
 			written = *record.HTTPStatus
@@ -780,7 +780,7 @@ func TestASearchWhoseCallerEndsBeforeItsKeywordFallbackCanStartIsNotATimeout(t *
 			if timedOut := errors.Is(err, searchkit.ErrSearchTimedOutForTest); !errors.Is(err, row.want) || timedOut != (wantBound > 0) || timedOut && named != wantBound {
 				t.Errorf("the search without a fallback returned %v with bound %s, want %v with bound %s", err, named, row.want, wantBound)
 			}
-			record := testserver.OneSearchRecord(t, w.Database, "words = $1", row.words)
+			record := oneSearchRecord(t, w.Database, "words = $1", row.words)
 			if record.Status != status {
 				t.Errorf("the search without a fallback records %s, want %s", record.Status, status)
 			}
@@ -842,7 +842,7 @@ func TestASearchOutOfTimeWhoseClientLeavesDuringItsRollbackIsNotATimeout(t *test
 			} else if answer.Code == http.StatusServiceUnavailable || apitest.GateRefusalOf(answer).Code == apicode.SearchTimeout.V1Name() {
 				t.Errorf("the search whose client left during its rollback answered %d %s, want no 503 SEARCH_TIMEOUT", answer.Code, answer.Body)
 			}
-			record := testserver.OneSearchRecord(t, w.Database, "words = $1", row.query.Get("q"))
+			record := oneSearchRecord(t, w.Database, "words = $1", row.query.Get("q"))
 			written := 0
 			if record.HTTPStatus != nil {
 				written = *record.HTTPStatus

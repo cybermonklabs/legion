@@ -229,7 +229,7 @@ func TestSearchWithEverySlotHeldAnswersByKeywordsMarkedKeywordOnly(t *testing.T)
 		t.Errorf("a keyword-only search answered degraded %q, want none: it asked for the words alone", answer.Degraded)
 	}
 	api.ServerDetachedForTest(srv).Wait()
-	if record := testserver.OneSearchRecord(t, database, "id = $1::uuid", keywordsOnlyID); record.Shape != searchkit.SearchShapeKeywordForTest ||
+	if record := oneSearchRecord(t, database, "id = $1::uuid", keywordsOnlyID); record.Shape != searchkit.SearchShapeKeywordForTest ||
 		slices.Contains(searchStepNames(record.Steps), searchkit.SearchStepMeaningSlotForTest) {
 		t.Errorf("the keyword-only search's record has shape %q and steps %v, want shape %q and no %s step: it takes no meaning slot",
 			record.Shape, searchStepNames(record.Steps), searchkit.SearchShapeKeywordForTest, searchkit.SearchStepMeaningSlotForTest)
@@ -278,7 +278,7 @@ func TestSearchWithEverySlotHeldAndNoKeywordHitIsBusyNotEmpty(t *testing.T) {
 		requireBusy(t, path, response)
 		requireNoEmbedding(t, e, path, "astrolabe")
 		api.ServerDetachedForTest(srv).Wait()
-		record := testserver.OneSearchRecord(t, database, "words = 'astrolabe' and source = $1", path)
+		record := oneSearchRecord(t, database, "words = 'astrolabe' and source = $1", path)
 		requireKeywordBusyRecord(t, srv, database, path, record.ID, core.SearchOutcomeFailedForTest)
 	}
 
@@ -332,7 +332,7 @@ func TestSearchWaitingForASlotTakesOneThatComesFree(t *testing.T) {
 		t.Errorf("the search that took a freed slot answered degraded %q, want a meaning search", answer.Degraded)
 	}
 	api.ServerDetachedForTest(srv).Wait()
-	record := testserver.OneSearchRecord(t, database, "id = $1::uuid", id)
+	record := oneSearchRecord(t, database, "id = $1::uuid", id)
 	names := searchStepNames(record.Steps)
 	slot, embed := slices.Index(names, searchkit.SearchStepMeaningSlotForTest), slices.Index(names, searchkit.SearchStepEmbedForTest)
 	if slot < 0 || embed < slot || record.Steps[slot].Outcome != core.SearchOutcomeOKForTest || record.Shape != searchkit.SearchShapeMeaningEveryForTest {

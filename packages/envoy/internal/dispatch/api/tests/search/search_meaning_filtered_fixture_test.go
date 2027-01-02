@@ -769,7 +769,7 @@ func (w *filteredWorld) result(t *testing.T, running *filteredRunning, ran filte
 		got.named = append(got.named, w.label(result))
 	}
 	if got.err == nil {
-		stored := testserver.OneSearchRecord(t, w.database, "words = $1", (*searchkit.SearchParametersTextForTest(&running.parameters)))
+		stored := oneSearchRecord(t, w.database, "words = $1", (*searchkit.SearchParametersTextForTest(&running.parameters)))
 		got.record = searchRecordThroughAPI(t, w.handler, stored.ID)
 	}
 	return got

@@ -140,7 +140,7 @@ func TestASearchRecordListsEachCallOfItsQueryEmbeddingAndTheOneItTook(t *testing
 				t.Errorf("the query's two calls named %v, want %v", models, tc.want)
 			}
 
-			record := testserver.OneSearchRecord(t, database, "id = $1::uuid", id)
+			record := oneSearchRecord(t, database, "id = $1::uuid", id)
 			at := slices.IndexFunc(record.Steps, func(step searchkit.SearchStepForTest) bool { return step.Name == searchkit.SearchStepEmbedForTest })
 			if at < 0 {
 				t.Fatalf("the record lists the steps %v, with no embed step", searchStepNames(record.Steps))

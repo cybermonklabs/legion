@@ -52,6 +52,15 @@ func directSearchOrigin() searchorigin.Origin {
 	return searchorigin.FromRoute(httptest.NewRequest(http.MethodGet, searchorigin.V1Search.String(), nil), searchorigin.V1Search)
 }
 
+func oneSearchRecord(t *testing.T, database *store.Store, where string, args ...any) testserver.StoredSearchRecord {
+	t.Helper()
+	records := testserver.SearchRecordsWhere(t, database, where, args...)
+	if len(records) != 1 {
+		t.Fatalf("the search records where %s %v are %d, want one: %+v", where, args, len(records), records)
+	}
+	return records[0]
+}
+
 // A wait for all of the server's background work would also wait for each search still running,
 // since a search holds a place there from its start for the record it stores at its end.
 func awaitSearchRecord(t *testing.T, database *store.Store, what, id string) testserver.StoredSearchRecord {
@@ -433,7 +442,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		t.Fatalf("the worst search answered %d hits, want %d", len(answer.Items), apisearch.SearchMaxLimitForTest)
 	}
 	api.ServerDetachedForTest(served).Wait()
-	record := testserver.OneSearchRecord(t, database, "id = $1::uuid", answer.SearchID)
+	record := oneSearchRecord(t, database, "id = $1::uuid", answer.SearchID)
 	if record.Client != accesslog.ClipShown(agent) || len(record.Client) > 256 {
 		t.Errorf("the client is stored as %d bytes %q, want the 300 bytes sent cut to %d as the access log cuts them", len(record.Client), record.Client, len(accesslog.ClipShown(agent)))
 	}
@@ -584,7 +593,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	(*searchkit.SearchTraceHttpStatusForTest(trace)), (*searchkit.SearchTraceTotalUSForTest(trace)) = &status503, math.MaxInt64
 	api.ServerStoreSearchRecordForTest(served, context.Background(), trace)
 	api.ServerDetachedForTest(served).Wait()
-	exactRecord := testserver.OneSearchRecord(t, database, "id = $1::uuid", searchkit.SearchTraceRecordIDForTest(trace))
+	exactRecord := oneSearchRecord(t, database, "id = $1::uuid", searchkit.SearchTraceRecordIDForTest(trace))
 	if exactRecord.Client != accesslog.ClipShown(agent) || len(exactRecord.Client) > 256 {
 		t.Errorf("the exact worst case's client is stored as %d bytes %q, want the 300 bytes sent cut to %d as the access log cuts them",
 			len(exactRecord.Client), exactRecord.Client, len(accesslog.ClipShown(agent)))
@@ -645,7 +654,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		t.Fatalf("the answerer's search of %d units: %v", text.Units16(long), err)
 	}
 	api.ServerDetachedForTest(served).Wait()
-	cut := testserver.OneSearchRecord(t, database, "source = $1", searchorigin.AnswererSource)
+	cut := oneSearchRecord(t, database, "source = $1", searchorigin.AnswererSource)
 	if want := string([]rune(long)[:contracts.SearchQueryMax]); cut.Words != want || !cut.WordsCut {
 		t.Errorf("the answerer's record keeps %d units of the words, cut %v, want the first %d units, cut",
 			text.Units16(cut.Words), cut.WordsCut, contracts.SearchQueryMax)
@@ -742,7 +751,7 @@ func TestASearchRecordHoldsEveryFieldOfTheSearch(t *testing.T) {
 			after := time.Now()
 			id := apitest.SearchIDOf(t, row.target, response)
 			api.ServerDetachedForTest(rig.Served).Wait()
-			got := testserver.OneSearchRecord(t, rig.Database, "id = $1::uuid", id)
+			got := oneSearchRecord(t, rig.Database, "id = $1::uuid", id)
 			want := row.want
 			want.Client = row.agent
 			want.ResultKinds, want.ResultIDs = answeredResults(t, row.target, response)
@@ -770,8 +779,8 @@ func TestASearchRecordIsStoredForAUserAgentThatIsNotUTF8(t *testing.T) {
 	askAs(t, handler, "/api/v2/going-requests", "bob", agent, map[string]any{"words": "when do the herons nest?", "project": "HERON"})
 	api.ServerDetachedForTest(served).Wait()
 	for _, record := range []testserver.StoredSearchRecord{
-		testserver.OneSearchRecord(t, database, "id = $1::uuid", id),
-		testserver.OneSearchRecord(t, database, "words = $1", "heron nesting"),
+		oneSearchRecord(t, database, "id = $1::uuid", id),
+		oneSearchRecord(t, database, "words = $1", "heron nesting"),
 	} {
 		if !utf8.ValidString(record.Client) || !strings.HasPrefix(record.Client, start) {
 			t.Errorf("the %s search's client is stored as %q, want valid UTF-8 that starts %q", record.Source, record.Client, start)
@@ -809,7 +818,7 @@ func TestASearchRecordIsStoredForWordsAColumnCannotStore(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			_, err := search(context.Background(), row.start+row.rest)
 			api.ServerDetachedForTest(served).Wait()
-			record := testserver.OneSearchRecord(t, database, "source = $1 and starts_with(words, $2)", searchorigin.AnswererSource, row.start)
+			record := oneSearchRecord(t, database, "source = $1 and starts_with(words, $2)", searchorigin.AnswererSource, row.start)
 			if !utf8.ValidString(record.Words) || strings.IndexByte(record.Words, 0) >= 0 {
 				t.Errorf("the answerer's words are stored as %q, want text a column stores", record.Words)
 			}
@@ -846,7 +855,7 @@ func TestAnAnswerersSearchRecordsTheClientOfTheQuestion(t *testing.T) {
 			askAs(t, handler, "/api/v2/going-requests", row.login, row.agent, map[string]any{"words": row.question, "project": "ASKER"})
 			api.ServerDetachedForTest(served).Wait()
 			after := time.Now()
-			record := testserver.OneSearchRecord(t, database, "words = $1", row.searched)
+			record := oneSearchRecord(t, database, "words = $1", row.searched)
 			requireSearchRecordFields(t, "the run's search asked by "+row.login, record,
 				answerer.WantRecord(row.login, row.agent, "ASKER", row.searched), before, after)
 		})
@@ -870,7 +879,7 @@ func TestASearchRecordHoldsTheRankedResultsAndTheOffsetWithNoText(t *testing.T) 
 		t.Fatalf("the search at offset 2 of limit 3 answered %d hits, want 3", len(answer.Results))
 	}
 	api.ServerDetachedForTest(served).Wait()
-	record := testserver.OneSearchRecord(t, database, "id = $1::uuid", id)
+	record := oneSearchRecord(t, database, "id = $1::uuid", id)
 	var kinds, ids []string
 	for _, hit := range answer.Results {
 		kinds, ids = append(kinds, hit.Kind), append(ids, hit.ID)
@@ -915,7 +924,7 @@ func TestASearchRecordHoldsAnOffsetAndARankPastThe32BitIntegers(t *testing.T) {
 	}
 	id := apitest.SearchIDOf(t, "the search at offset 2^31", response)
 	api.ServerDetachedForTest(served).Wait()
-	if record := testserver.OneSearchRecord(t, database, "id = $1::uuid", id); record.Offset != offset {
+	if record := oneSearchRecord(t, database, "id = $1::uuid", id); record.Offset != offset {
 		t.Fatalf("the record's page_offset is %d, want %d", record.Offset, offset)
 	}
 	if _, err := database.Pool.Exec(context.Background(),
@@ -948,7 +957,7 @@ func TestASearchRecordNamesWhyItFellBack(t *testing.T) {
 		after := time.Now()
 		id := apitest.SearchIDOf(t, "a search with no embedder", response)
 		api.ServerDetachedForTest(served).Wait()
-		record := testserver.OneSearchRecord(t, database, "id = $1::uuid", id)
+		record := oneSearchRecord(t, database, "id = $1::uuid", id)
 		if core.DerefForTest(record.FallbackReason) != searchkit.SearchFallbackNoEmbedderForTest || record.Status != core.SearchOutcomeOKForTest {
 			t.Errorf("a full search with no embedder records %q, %s; want %s, ok", core.DerefForTest(record.FallbackReason), record.Status, searchkit.SearchFallbackNoEmbedderForTest)
 		}
@@ -972,7 +981,7 @@ func TestASearchRecordNamesWhyItFellBack(t *testing.T) {
 	recordOf := func(t *testing.T, words string) testserver.StoredSearchRecord {
 		t.Helper()
 		api.ServerDetachedForTest(served).Wait()
-		return testserver.OneSearchRecord(t, database, "words = $1", words)
+		return oneSearchRecord(t, database, "words = $1", words)
 	}
 	require := func(t *testing.T, record testserver.StoredSearchRecord, reason, status string) {
 		t.Helper()
@@ -1149,7 +1158,7 @@ func TestASearchWhoseMeaningStatementTimedOutRecordsItsKeywordFallback(t *testin
 		after := time.Now()
 		release()
 		api.ServerDetachedForTest(served).Wait()
-		record := testserver.OneSearchRecord(t, database, "words = $1", words)
+		record := oneSearchRecord(t, database, "words = $1", words)
 		want := alicesRecord(searchorigin.V1Search, agent, words)
 		want.ResultKinds, want.ResultIDs = answeredResults(t, "/api/v1/search", answer)
 		requireSearchRecordFields(t, "the search of "+words, record, want, before, after)
@@ -1312,7 +1321,7 @@ func TestOnlyAMeaningSearchNamesItsVectorSet(t *testing.T) {
 		after := time.Now()
 		id := apitest.SearchIDOf(t, row.name, response)
 		api.ServerDetachedForTest(served).Wait()
-		record := testserver.OneSearchRecord(t, database, "id = $1::uuid", id)
+		record := oneSearchRecord(t, database, "id = $1::uuid", id)
 		want := alicesRecord(searchorigin.V1SearchResults, row.agent, row.query.Get("q"))
 		want.KeywordsOnly = row.query.Get("keywords_only") == "true"
 		want.ResultKinds, want.ResultIDs = answeredResults(t, target, response)
@@ -1424,7 +1433,7 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 			after := time.Now()
 			id := apitest.SearchIDOf(t, row.name, response)
 			api.ServerDetachedForTest(served).Wait()
-			record := testserver.OneSearchRecord(t, database, "id = $1::uuid", id)
+			record := oneSearchRecord(t, database, "id = $1::uuid", id)
 			want := alicesRecord(searchorigin.V1Search, row.agent, row.query.Get("q"))
 			want.KeywordsOnly = row.query.Get("keywords_only") == "true"
 			if row.query.Has(core.AsOfParameterForTest) {
@@ -1496,7 +1505,7 @@ func TestASearchRecordNamesTheReadAfterThePageThatFailed(t *testing.T) {
 				t.Fatalf("the search whose %s read failed answered %d %s, want 500", row.step, failed.Code, failed.Body.String())
 			}
 			api.ServerDetachedForTest(served).Wait()
-			record := testserver.OneSearchRecord(t, database, "words = $1", row.words)
+			record := oneSearchRecord(t, database, "words = $1", row.words)
 			last := len(record.Steps) - 1
 			if record.Status != core.SearchOutcomeFailedForTest || last < 0 || record.Steps[last].Name != row.step || record.Steps[last].Outcome != core.SearchOutcomeFailedForTest {
 				t.Fatalf("the search whose %s read failed records %s and the steps %+v, want failed, with that step last and failed", row.step, record.Status, record.Steps)
@@ -1642,7 +1651,7 @@ func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 	requireRecord := func(t *testing.T, words, status string, httpStatus int) testserver.StoredSearchRecord {
 		t.Helper()
 		api.ServerDetachedForTest(served).Wait()
-		record := testserver.OneSearchRecord(t, database, "words = $1", words)
+		record := oneSearchRecord(t, database, "words = $1", words)
 		if record.Status != status || record.HTTPStatus == nil || *record.HTTPStatus != httpStatus {
 			stored := "no HTTP status"
 			if record.HTTPStatus != nil {
@@ -1802,7 +1811,7 @@ func TestAnAnswerersSearchStoresItsRecordWhenRunSearchReturns(t *testing.T) {
 		askAs(t, handler, "/api/v2/going-requests", "alice", agent, map[string]any{"words": question})
 		api.ServerDetachedForTest(served).Wait()
 		after := time.Now()
-		record := testserver.OneSearchRecord(t, database, "words = $1", words)
+		record := oneSearchRecord(t, database, "words = $1", words)
 		if record.Source != searchorigin.AnswererSource || record.Status != status || record.HTTPStatus != nil {
 			t.Errorf("the answerer's search of %q records %s, %s, http_status %v, want answerer, %s and none",
 				words, record.Source, record.Status, record.HTTPStatus, status)
@@ -1870,7 +1879,7 @@ func TestASearchAnswersBeforeItsRecordIsStored(t *testing.T) {
 	apitest.AwaitLockWaiters(t, database, 1)
 	release()
 	api.ServerDetachedForTest(served).Wait()
-	testserver.OneSearchRecord(t, database, "id = $1::uuid", id)
+	oneSearchRecord(t, database, "id = $1::uuid", id)
 }
 
 // A read-only token still searches, and its search stores its record: the search routes are reads
@@ -1896,7 +1905,7 @@ func TestAReadOnlyTokensSearchStoresItsRecord(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			id := apitest.SearchIDOf(t, row.name, rig.Serve(row.request))
 			api.ServerDetachedForTest(rig.Served).Wait()
-			if record := testserver.OneSearchRecord(t, rig.Database, "id = $1::uuid", id); record.CallerKind != row.kind {
+			if record := oneSearchRecord(t, rig.Database, "id = $1::uuid", id); record.CallerKind != row.kind {
 				t.Errorf("%s's search is recorded for %s, want %s", row.name, record.CallerKind, row.kind)
 			}
 		})

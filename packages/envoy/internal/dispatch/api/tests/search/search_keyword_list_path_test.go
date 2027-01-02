@@ -197,7 +197,7 @@ func TestOnlyTheSettingOfOneListTakesTheWayOfAListForEachKindFromTheReadersRows(
 			t.Fatalf("%s: the search answered %d %s, want 200", setting, response.Code, response.Body)
 		}
 		api.ServerDetachedForTest(served).Wait()
-		record := testserver.OneSearchRecord(t, database, "id = $1::uuid", apitest.SearchIDOf(t, setting, response))
+		record := oneSearchRecord(t, database, "id = $1::uuid", apitest.SearchIDOf(t, setting, response))
 		read := slices.IndexFunc(record.Steps, func(step searchkit.SearchStepForTest) bool { return step.Name == searchkit.SearchStepBM25ReadForTest })
 		if read < 0 || record.Steps[read].Path != path {
 			t.Errorf("%s: a search of one project took the steps %+v, want %s on %s", setting, record.Steps, searchkit.SearchStepBM25ReadForTest, path)

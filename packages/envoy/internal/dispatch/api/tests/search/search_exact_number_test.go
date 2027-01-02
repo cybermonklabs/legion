@@ -1167,7 +1167,7 @@ func TestABareRunIDThatAsksForTheVectorArmsNamesNoHiddenItem(t *testing.T) {
 		apitest.RequireTaken(t, "search for a run id", response, http.StatusOK)
 		answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 		api.ServerDetachedForTest(rig.Served).Wait()
-		shape := testserver.OneSearchRecord(t, rig.Database, "id = $1::uuid", answer.SearchID).Shape
+		shape := oneSearchRecord(t, rig.Database, "id = $1::uuid", answer.SearchID).Shape
 		if answer.Degraded != "" || !strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) {
 			t.Fatalf("the search ran as %q, marked %q; want the vector arms and no mark", shape, answer.Degraded)
 		}

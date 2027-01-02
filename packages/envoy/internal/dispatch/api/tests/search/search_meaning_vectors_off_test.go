@@ -134,7 +134,7 @@ func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 			named = append(named, result.Kind+" "+result.ID)
 		}
 		api.ServerDetachedForTest(w.served).Wait()
-		return named, testserver.OneSearchRecord(t, w.database, "id = $1::uuid", apitest.SearchIDOf(t, target, response)).Shape, read
+		return named, oneSearchRecord(t, w.database, "id = $1::uuid", apitest.SearchIDOf(t, target, response)).Shape, read
 	}
 	query := fmt.Sprintf("?q=%s&limit=%d", hiddenRowsMeaningQuery, apisearch.SearchMaxLimitForTest)
 	present := "/api/v1/search/results" + query

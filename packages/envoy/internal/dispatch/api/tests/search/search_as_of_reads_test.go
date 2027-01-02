@@ -1297,7 +1297,7 @@ func TestASearchAtACutWhoseWordsRunOutOfTimeRecordsItsShape(t *testing.T) {
 			release()
 			answer := testwait.Receive(t, "the search to answer", answered)
 			api.ServerDetachedForTest(served).Wait()
-			record := testserver.OneSearchRecord(t, built.database, "client = $1", agent)
+			record := oneSearchRecord(t, built.database, "client = $1", agent)
 			fallback := "none"
 			if record.FallbackReason != nil {
 				fallback = *record.FallbackReason

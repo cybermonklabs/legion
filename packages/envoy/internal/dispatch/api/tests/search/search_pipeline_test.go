@@ -135,7 +135,7 @@ func TestASearchRecordsThePipelineVersionOfItsServer(t *testing.T) {
 	apitest.CreateInteractionIssue(t, handler, "PIPE", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	id := apitest.SearchIDOf(t, "a search on a stamped server", apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?q=lighthouse", "alice", "")))
 	api.ServerDetachedForTest(served).Wait()
-	record := testserver.OneSearchRecord(t, database, "id = $1::uuid", id)
+	record := oneSearchRecord(t, database, "id = $1::uuid", id)
 	want := search.SearchPipelineVersionForTest(search.SearchPipelineInputsForTest{BuildCommit: commit, EmbedderIdentity: embed.BedrockModel, EmbeddedTextVersion: refs.EmbeddedTextVersion})
 	if record.PipelineVersion != want {
 		t.Fatalf("the record names the pipeline version %q, want %q, the version of the server's commit, embedder and text", record.PipelineVersion, want)

@@ -60,7 +60,7 @@ func TestSearchReranksBeforePaginationAndKeepsOrderOnFailure(t *testing.T) {
 		}
 		id := apitest.SearchIDOf(t, target+suffix, response)
 		api.ServerDetachedForTest(served).Wait()
-		return ids, body.RerankFallback, testserver.OneSearchRecord(t, database, "id = $1::uuid", id)
+		return ids, body.RerankFallback, oneSearchRecord(t, database, "id = $1::uuid", id)
 	}
 	original, _, _ := read(t, "&limit=2")
 	if len(original) != 2 || !slices.Contains(original, first.Key) || !slices.Contains(original, second.Key) {
@@ -178,7 +178,7 @@ func TestAVectorArmsSearchIsRerankedOnlyWithAReranker(t *testing.T) {
 				}
 				id := apitest.SearchIDOf(t, target, response)
 				api.ServerDetachedForTest(served).Wait()
-				return ids, body.RerankFallback, testserver.OneSearchRecord(t, database, "id = $1::uuid", id)
+				return ids, body.RerankFallback, oneSearchRecord(t, database, "id = $1::uuid", id)
 			}
 			rerankOutcomes := func(record testserver.StoredSearchRecord) []string {
 				var outcomes []string
@@ -253,7 +253,7 @@ func TestTheRerankerHeaderReranksItsOwnSearchAlone(t *testing.T) {
 		for _, result := range answer.Results {
 			ids = append(ids, result.ID)
 		}
-		return ids, testserver.OneSearchRecord(t, database, "id = $1::uuid", answer.SearchID)
+		return ids, oneSearchRecord(t, database, "id = $1::uuid", answer.SearchID)
 	}
 	rerankSteps := func(record testserver.StoredSearchRecord) int {
 		steps := 0
@@ -787,7 +787,7 @@ func TestASearchOfIssueKeysAloneIsNotReranked(t *testing.T) {
 		}
 		answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 		api.ServerDetachedForTest(served).Wait()
-		record := testserver.OneSearchRecord(t, database, "id = $1::uuid", answer.SearchID)
+		record := oneSearchRecord(t, database, "id = $1::uuid", answer.SearchID)
 		stepped := slices.Contains(searchStepNames(record.Steps), "rerank")
 		if tc.reranked && len(answer.Results) == 0 || answer.RerankFallback != "" || stepped != tc.reranked || (calls == 1) != tc.reranked || calls > 1 {
 			t.Errorf("%q: %d results, fallback %q, a rerank step %t and %d reranker calls; want a rerank %t and no fallback",
@@ -817,7 +817,7 @@ func TestAKeyOfAProjectHiddenFromItsCallerIsRerankedAsAKeyOfNoProject(t *testing
 		}
 		answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 		api.ServerDetachedForTest(rig.Served).Wait()
-		record := testserver.OneSearchRecord(t, rig.Database, "id = $1::uuid", answer.SearchID)
+		record := oneSearchRecord(t, rig.Database, "id = $1::uuid", answer.SearchID)
 		return len(answer.Results), slices.Contains(searchStepNames(record.Steps), "rerank"), calls
 	}
 	owner := func(path string) *httptest.ResponseRecorder { return rig.AsPerson(t, http.MethodGet, path, nil) }
@@ -856,7 +856,7 @@ func requireExactOrdersKept(t *testing.T, handler http.Handler, database *store.
 		}
 		answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 		api.ServerDetachedForTest(served).Wait()
-		record := testserver.OneSearchRecord(t, database, "id = $1::uuid", answer.SearchID)
+		record := oneSearchRecord(t, database, "id = $1::uuid", answer.SearchID)
 		ids := make([]string, 0, len(answer.Results))
 		for _, result := range answer.Results {
 			ids = append(ids, result.ID)
@@ -926,7 +926,7 @@ func TestABareRunIDOverTheVectorArmsIsNotReranked(t *testing.T) {
 		}
 		answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 		api.ServerDetachedForTest(served).Wait()
-		if record := testserver.OneSearchRecord(t, database, "id = $1::uuid", answer.SearchID); !strings.HasSuffix(record.Shape, searchkit.SearchShapeVectorsForTest) {
+		if record := oneSearchRecord(t, database, "id = $1::uuid", answer.SearchID); !strings.HasSuffix(record.Shape, searchkit.SearchShapeVectorsForTest) {
 			t.Fatalf("%v ran as %q, want a search over the meaning vector arms (%s)", query, record.Shape, searchkit.SearchShapeVectorsForTest)
 		}
 	}

@@ -54,7 +54,7 @@ func TestARestrictedMemberReadsOnlyItsOwnSearchRecords(t *testing.T) {
 	if got := searchRecordIDs(answer); !slices.Equal(got, ids[2:]) || answer.Total == nil || *answer.Total != 1 {
 		t.Errorf("restricted member reads %v and total %s, want its own record %s and total 1", got, searchRecordsTotal(answer), ids[2])
 	}
-	record := testserver.OneSearchRecord(t, f.Database, "id = $1::uuid", ids[1])
+	record := oneSearchRecord(t, f.Database, "id = $1::uuid", ids[1])
 	position := record.SearchedAt.UTC().Format(time.RFC3339Nano) + "," + ids[1]
 	path += "&" + url.Values{"after": {position}}.Encode()
 	readSearchRecords(t, f.Handler, path, apitest.AccessFull)

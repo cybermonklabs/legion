@@ -454,7 +454,7 @@ func testColdBudgetDropRecordsTheFullCountAndABoundedSample(t *testing.T) {
 		}
 		seen[pair] = true
 	}
-	stored := testserver.OneSearchRecord(t, database, "id = $1::uuid", searchkit.SearchTraceIdForTest(trace))
+	stored := oneSearchRecord(t, database, "id = $1::uuid", searchkit.SearchTraceIdForTest(trace))
 	if len(stored.ResultIDs) != 0 {
 		t.Errorf("a queue of dropped slices recorded results %v, want none", stored.ResultIDs)
 	}

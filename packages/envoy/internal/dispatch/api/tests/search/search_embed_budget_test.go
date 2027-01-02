@@ -141,7 +141,7 @@ func (f budgetFixture) answer(t *testing.T, answered <-chan *httptest.ResponseRe
 	response := testwait.Receive(t, "the search to answer", answered)
 	id := apitest.SearchIDOf(t, "the search", response)
 	api.ServerDetachedForTest(f.served).Wait()
-	return apitest.DecodeBody[displaymodel.SearchResponse](t, response), testserver.OneSearchRecord(t, f.database, "id = $1::uuid", id)
+	return apitest.DecodeBody[displaymodel.SearchResponse](t, response), oneSearchRecord(t, f.database, "id = $1::uuid", id)
 }
 
 func requireByMeaning(t *testing.T, what string, answer displaymodel.SearchResponse, record testserver.StoredSearchRecord) {
@@ -293,7 +293,7 @@ func TestASearchTakesTheFirstOfItsTwoQueryEmbeddingCalls(t *testing.T) {
 	response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?q=sextant", "alice", ""))
 	id := apitest.SearchIDOf(t, "the search", response)
 	api.ServerDetachedForTest(served).Wait()
-	requireByMeaning(t, "a search whose first embedding call ran long", apitest.DecodeBody[displaymodel.SearchResponse](t, response), testserver.OneSearchRecord(t, database, "id = $1::uuid", id))
+	requireByMeaning(t, "a search whose first embedding call ran long", apitest.DecodeBody[displaymodel.SearchResponse](t, response), oneSearchRecord(t, database, "id = $1::uuid", id))
 	testwait.Receive(t, "the call that did not answer to be ended", e.ended)
 	if got := e.calls.Load(); got != queryEmbeddingCalls {
 		t.Errorf("the search sent %d calls for its query embedding, want %d", got, queryEmbeddingCalls)
@@ -354,7 +354,7 @@ func TestAnAnswerRunsSearchWaitsForItsEmbeddingPastTheBudget(t *testing.T) {
 		t.Fatalf("the answer run's search: %v", got.err)
 	}
 	api.ServerDetachedForTest(f.served).Wait()
-	run := testserver.OneSearchRecord(t, f.database, "source = $1", searchorigin.AnswererSource)
+	run := oneSearchRecord(t, f.database, "source = $1", searchorigin.AnswererSource)
 	requireByMeaning(t, "an answer run's search whose embedding answers after 1.5 s", got.response, run)
 	if at := slices.Index(searchStepNames(run.Steps), searchkit.SearchStepEmbedWaitForTest); at < 0 || run.Steps[at].Outcome != core.SearchOutcomeOKForTest {
 		t.Errorf("the answer run's record's steps are %+v, want an embed_wait step that ended ok", run.Steps)

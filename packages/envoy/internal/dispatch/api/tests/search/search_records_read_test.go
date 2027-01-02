@@ -564,7 +564,7 @@ func TestASearchRecordIsListedOnlyToAReaderWhoMaySeeIt(t *testing.T) {
 		t.Errorf("alice reads %d records and a total of %s, want the total to count each", len(answer.Items), searchRecordsTotal(answer))
 	}
 
-	first := testserver.OneSearchRecord(t, database, "id = $1::uuid", ids[0])
+	first := oneSearchRecord(t, database, "id = $1::uuid", ids[0])
 	afterFirst := window + "&" + url.Values{"after": {first.SearchedAt.UTC().Format(time.RFC3339Nano) + "," + ids[0]}}.Encode()
 	if response := apitest.DispatchRequest(t, handler, http.MethodGet, afterFirst, nil, "alice"); response.Code != http.StatusOK {
 		t.Errorf("alice's read after the first record answered %d %s, want 200", response.Code, response.Body.String())
@@ -648,7 +648,7 @@ func TestASearchOfEveryProjectIsListedOnlyToItsMakerAndToWhoeverSeesEveryProject
 			}
 		}
 	}
-	newest := testserver.OneSearchRecord(t, database, "id = $1::uuid", hidden[len(hidden)-1])
+	newest := oneSearchRecord(t, database, "id = $1::uuid", hidden[len(hidden)-1])
 	afterNewest := url.Values{"after": {newest.SearchedAt.UTC().Format(time.RFC3339Nano) + "," + hidden[len(hidden)-1]}}.Encode()
 	path := "/api/v2/search-records?" + window
 	requireRead(t, path, "alice", all)
@@ -687,7 +687,7 @@ func TestAnAgentReadsNoSearchOfEveryProjectThatAnotherAgentOfItsPersonMade(t *te
 	naming, _ := searchPageAs(t, rig, ofVault, "/api/v1/search?q=fernhollow&project=OPEN")
 	others, hits := searchPageAs(t, rig, ofVault, "/api/v1/search?q="+overEvery)
 	for id, session := range map[string]string{own: openSession, naming: vaultSession, others: vaultSession} {
-		record := testserver.OneSearchRecord(t, rig.Database, "id = $1::uuid", id)
+		record := oneSearchRecord(t, rig.Database, "id = $1::uuid", id)
 		if record.CallerKind != accesslog.KindBrokerToken || record.CallerID != "alice" || record.ActingSession != session {
 			t.Fatalf("the search %s is stored under %s %q with the session %q, want broker-token alice and %s",
 				record.Words, record.CallerKind, record.CallerID, record.ActingSession, session)
@@ -706,7 +706,7 @@ func TestAnAgentReadsNoSearchOfEveryProjectThatAnotherAgentOfItsPersonMade(t *te
 	}
 	now := time.Now().UTC()
 	window := "/api/v2/search-records?" + url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
-	newest := testserver.OneSearchRecord(t, rig.Database, "id = $1::uuid", others)
+	newest := oneSearchRecord(t, rig.Database, "id = $1::uuid", others)
 	afterNewest := "&" + url.Values{"after": {newest.SearchedAt.UTC().Format(time.RFC3339Nano) + "," + others}}.Encode()
 	all := []string{own, naming, others}
 	for name, reader := range map[string]struct {
@@ -1066,7 +1066,7 @@ func TestASearchRecordOfAnIssueKeyIsListedOnlyToAReaderWhoMaySeeItsProject(t *te
 		return err
 	})
 	for index, search := range searches {
-		record := testserver.OneSearchRecord(t, database, "id = $1::uuid", all[index])
+		record := oneSearchRecord(t, database, "id = $1::uuid", all[index])
 		if (record.Shape == searchkit.SearchShapeIssueKey) != search.direct {
 			t.Fatalf("%s's search of issues for %s has the shape %s, want the direct key read: %t", search.login, search.words, record.Shape, search.direct)
 		}
@@ -1097,7 +1097,7 @@ func TestASearchRecordOfAnIssueKeyIsListedOnlyToAReaderWhoMaySeeItsProject(t *te
 		}
 	}
 
-	newest := testserver.OneSearchRecord(t, database, "id = $1::uuid", all[len(all)-1])
+	newest := oneSearchRecord(t, database, "id = $1::uuid", all[len(all)-1])
 	afterNewest := window + "&" + url.Values{"after": {newest.SearchedAt.UTC().Format(time.RFC3339Nano) + "," + all[len(all)-1]}}.Encode()
 	if response := apitest.DispatchRequest(t, handler, http.MethodGet, afterNewest, nil, "alice"); response.Code != http.StatusOK {
 		t.Errorf("alice's read after the newest record answered %d %s, want 200", response.Code, response.Body.String())
@@ -1120,7 +1120,7 @@ func TestAPersonsRecordOfAKeySearchIsListedToTheirCredentialsThatSeeTheKeysProje
 	id := apitest.SearchIDOf(t, "alice's search of issues for OPEN21",
 		apitest.ServeSearch(rig.Handler, apitest.SearchAs("/api/v1/search?q=OPEN21&kind=issue", "alice", "")))
 	api.ServerDetachedForTest(rig.Served).Wait()
-	record := testserver.OneSearchRecord(t, rig.Database, "id = $1::uuid", id)
+	record := oneSearchRecord(t, rig.Database, "id = $1::uuid", id)
 	if record.Shape != searchkit.SearchShapeIssueKey || record.Total == nil {
 		t.Fatalf("alice's search for OPEN21 is recorded with the shape %s and the total %v, want a direct key read with a total", record.Shape, record.Total)
 	}
@@ -1249,7 +1249,7 @@ func TestASearchRecordOfMoreProjectsThanItKeepsIsHeldToEveryProjectItNamed(t *te
 	keyOfEleven, keyOfTen := keyOf("eleven projects", named["project"]), keyOf("the ten ROSTER projects", rosters)
 	api.ServerDetachedForTest(served).Wait()
 	for _, id := range []string{keyOfEleven, keyOfTen} {
-		if record := testserver.OneSearchRecord(t, database, "id = $1::uuid", id); record.Shape != searchkit.SearchShapeIssueKey {
+		if record := oneSearchRecord(t, database, "id = $1::uuid", id); record.Shape != searchkit.SearchShapeIssueKey {
 			t.Fatalf("the search for ROSTER0-1 has the shape %s, want %s", record.Shape, searchkit.SearchShapeIssueKey)
 		}
 	}
@@ -1318,7 +1318,7 @@ func TestASearchRecordOfAPersonsAgentTokenIsHeldToThePersonRule(t *testing.T) {
 	throughToken.Header.Set("Authorization", "Bearer "+token.Token)
 	ofToken := apitest.SearchIDOf(t, "dave's search through his agent token", apitest.ServeSearch(handler, throughToken))
 	api.ServerDetachedForTest(served).Wait()
-	if record := testserver.OneSearchRecord(t, database, "id = $1::uuid", ofToken); record.CallerKind != accesslog.KindToken || record.CallerID != dave {
+	if record := oneSearchRecord(t, database, "id = $1::uuid", ofToken); record.CallerKind != accesslog.KindToken || record.CallerID != dave {
 		t.Fatalf("dave's search through his agent token is recorded as caller %s %q, want %s %q", record.CallerKind, record.CallerID, accesslog.KindToken, dave)
 	}
 	now := time.Now().UTC()
@@ -1368,7 +1368,7 @@ func TestASearchRecordOfABrokerTokenIsHeldToThePersonRuleOfWhomItActsFor(t *test
 	ofFleet := apitest.SearchIDOf(t, "the fleet's search through its service token", apitest.ServeSearch(rig.Handler, fleet.Presenting(t, http.MethodGet, target, fleetsToken, nil)))
 	api.ServerDetachedForTest(rig.Served).Wait()
 	for id, want := range map[string]string{ofDave: dave, ofFleet: core.ServiceLoginPrefixForTest + apitest.BrokerTestService} {
-		if record := testserver.OneSearchRecord(t, rig.Database, "id = $1::uuid", id); record.CallerKind != accesslog.KindBrokerToken || record.CallerID != want {
+		if record := oneSearchRecord(t, rig.Database, "id = $1::uuid", id); record.CallerKind != accesslog.KindBrokerToken || record.CallerID != want {
 			t.Fatalf("search %s is recorded as caller %s %q, want %s %q", id, record.CallerKind, record.CallerID, accesslog.KindBrokerToken, want)
 		}
 	}

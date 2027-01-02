@@ -541,7 +541,7 @@ func TestAnIssueSearchAtACutOfOneProjectReadsThatProjectAlone(t *testing.T) {
 		t.Errorf("the issue search of %s at the cut answers %+v, want %s and not %s of %s", project, scoped.Results, w.issue, near, other)
 	}
 	api.ServerDetachedForTest(w.served).Wait()
-	if record := testserver.OneSearchRecord(t, w.database, "id = $1::uuid", scoped.SearchID); record.Shape != searchkit.SearchShapeMeaningAsOfScopedForTest {
+	if record := oneSearchRecord(t, w.database, "id = $1::uuid", scoped.SearchID); record.Shape != searchkit.SearchShapeMeaningAsOfScopedForTest {
 		t.Errorf("the issue search of %s at the cut records the shape %q, want %q", project, record.Shape, searchkit.SearchShapeMeaningAsOfScopedForTest)
 	}
 	sent := searchStatementSent(t, statements, w.handler,

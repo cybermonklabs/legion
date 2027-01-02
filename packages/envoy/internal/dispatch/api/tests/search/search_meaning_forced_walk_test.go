@@ -284,7 +284,7 @@ func TestASearchThatLosesItsTransactionToAnItemAnswersByKeywords(t *testing.T) {
 		if degraded := armsDegraded(t, response); degraded != contracts.SearchDegradedMeaningTimeout {
 			t.Errorf("%s answered marked %q, want the keyword fallback's %s", what, degraded, contracts.SearchDegradedMeaningTimeout)
 		}
-		steps := testserver.OneSearchRecord(t, w.database, `id = $1::uuid`, apitest.SearchIDOf(t, what, response)).Steps
+		steps := oneSearchRecord(t, w.database, `id = $1::uuid`, apitest.SearchIDOf(t, what, response)).Steps
 		at := slices.Index(searchStepNames(steps), searchkit.SearchStepStatementForTest)
 		if at < 0 || steps[at].Outcome != core.SearchOutcomeFailed {
 			t.Errorf("%s records the steps %+v, want its statement %s, since no bound ended it", what, steps, core.SearchOutcomeFailed)
@@ -484,7 +484,7 @@ func TestAColdGraphsWalkEndsAtItsShare(t *testing.T) {
 				if err := json.Unmarshal([]byte(answer), &response); err != nil {
 					tb.Fatalf("decode the search: %v", err)
 				}
-				record := testserver.OneSearchRecord(t, w.database, "id = $1::uuid", response.SearchID)
+				record := oneSearchRecord(t, w.database, "id = $1::uuid", response.SearchID)
 				at := slices.IndexFunc(record.Steps, func(step searchkit.SearchStep) bool { return step.Name == searchkit.SearchStepColdDroppedForTest })
 				var dropped *searchkit.SearchColdDropsForTest
 				if at >= 0 {

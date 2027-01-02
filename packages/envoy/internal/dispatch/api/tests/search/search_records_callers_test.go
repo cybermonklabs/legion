@@ -110,8 +110,8 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 		t.Fatalf("the answerer's keyword-only search: %v", err)
 	}
 	api.ServerDetachedForTest(served).Wait()
-	full := testserver.OneSearchRecord(t, database, "source = $1 and not keywords_only", searchorigin.AnswererSource)
-	keyword := testserver.OneSearchRecord(t, database, "source = $1 and keywords_only", searchorigin.AnswererSource)
+	full := oneSearchRecord(t, database, "source = $1 and not keywords_only", searchorigin.AnswererSource)
+	keyword := oneSearchRecord(t, database, "source = $1 and keywords_only", searchorigin.AnswererSource)
 	want[full.ID] = expected{accesslog.KindUser, "Go-http-client/1.1", false, true}
 	want[keyword.ID] = expected{accesslog.KindAnonymous, "Python-urllib/3.12", true, true}
 
@@ -146,7 +146,7 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 		}
 		for id, item := range items {
 			expectation := want[id]
-			stored := testserver.OneSearchRecord(t, database, "id = $1::uuid", id)
+			stored := oneSearchRecord(t, database, "id = $1::uuid", id)
 			lessEmbed := stored.TotalUS
 			if wait := slices.IndexFunc(stored.Steps, func(step searchkit.SearchStepForTest) bool { return step.Name == searchkit.SearchStepEmbedWaitForTest }); wait >= 0 {
 				lessEmbed -= stored.Steps[wait].US

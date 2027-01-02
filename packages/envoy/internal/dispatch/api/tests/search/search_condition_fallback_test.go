@@ -194,7 +194,7 @@ func (w *fallbackWorld) Search(t *testing.T, query url.Values) fallbackSearch {
 	}
 	api.ServerDetachedForTest(w.served).Wait()
 	search.answer = apitest.DecodeBody[displaymodel.SearchResponse](t, response)
-	search.record = testserver.OneSearchRecord(t, w.database, "id = $1::uuid", id)
+	search.record = oneSearchRecord(t, w.database, "id = $1::uuid", id)
 	return search
 }
 

@@ -266,7 +266,7 @@ func TestABuiltinReadPastItsBoundAnswersSearchTimeout(t *testing.T) {
 		t.Fatalf("a search held past its bound answered %d %s, want 503 %s", response.Code, response.Body, apicode.SearchTimeout.V1Name())
 	}
 	testserver.AwaitBackgroundWrites(t, served)
-	record := testserver.OneSearchRecord(t, database, "words = $1", "lighthouse keeper")
+	record := oneSearchRecord(t, database, "words = $1", "lighthouse keeper")
 	if !slices.ContainsFunc(record.Steps, func(step searchkit.SearchStepForTest) bool {
 		return step.Name == searchkit.SearchStepBM25ReadForTest && step.Outcome == core.SearchOutcomeTimedOutForTest && step.Path == searchkit.SearchBuiltinPathForTest
 	}) {

@@ -122,7 +122,7 @@ func embedBesideRead(t *testing.T, e *gatedQueryEmbedder, held time.Duration) (*
 	response := testwait.Receive(t, "the full search", answered)
 	id := apitest.DecodeBody[displaymodel.SearchResponse](t, apitest.WantStatus(t, "the full search", response, http.StatusOK)).SearchID
 	api.ServerDetachedForTest(srv).Wait()
-	return response, testserver.OneSearchRecord(t, database, "id = $1::uuid", id)
+	return response, oneSearchRecord(t, database, "id = $1::uuid", id)
 }
 
 func requireEmbeddingBesideRead(t *testing.T, record testserver.StoredSearchRecord, outcome string, held time.Duration) {
@@ -344,7 +344,7 @@ func TestASearchWhoseBM25ReadTimedOutRecordsNoTimeOfItsEmbedding(t *testing.T) {
 			if code, _ := testserver.RefusalOf(t, answer); answer.Code != row.status || got.Degraded != row.degraded || code != row.code {
 				t.Fatalf("the search answered %d, degraded %q and code %q, want %d, %q and %q", answer.Code, got.Degraded, code, row.status, row.degraded, row.code)
 			}
-			record := testserver.OneSearchRecord(t, held.database, "words = $1", "sextant")
+			record := oneSearchRecord(t, held.database, "words = $1", "sextant")
 			names := searchStepNames(record.Steps)
 			embedAt := slices.Index(names, searchkit.SearchStepEmbedForTest)
 			if embedAt < 0 || record.Steps[embedAt].Outcome != row.embedOutcome || slices.Contains(names, searchkit.SearchStepEmbedWaitForTest) {
@@ -366,7 +366,7 @@ func TestASearchItsClientLeavesDuringItsBM25ReadNamesItsShape(t *testing.T) {
 	testwait.Receive(t, "the search its client left to end", held.answered)
 	held.release()
 	api.ServerDetachedForTest(held.served).Wait()
-	record := testserver.OneSearchRecord(t, held.database, "words = $1", "sextant")
+	record := oneSearchRecord(t, held.database, "words = $1", "sextant")
 	if record.Shape != searchkit.SearchShapeMeaningEveryForTest || record.Status != core.SearchOutcomeCanceledForTest {
 		t.Errorf("the search its client left records the shape %q and the status %s, want %q and %s",
 			record.Shape, record.Status, searchkit.SearchShapeMeaningEveryForTest, core.SearchOutcomeCanceledForTest)

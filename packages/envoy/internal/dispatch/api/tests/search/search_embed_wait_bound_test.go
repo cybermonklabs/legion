@@ -75,7 +75,7 @@ func heldEmbeddingSearch(t *testing.T, held, bound time.Duration) heldEmbeddingA
 	keywords := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?q=sextant&keywords_only=true", "alice", ""))
 	apitest.SearchIDOf(t, "the keyword-only search", keywords)
 	return heldEmbeddingAnswer{
-		response: response, record: testserver.OneSearchRecord(t, database, "id = $1::uuid", id), seen: seen, took: took,
+		response: response, record: oneSearchRecord(t, database, "id = $1::uuid", id), seen: seen, took: took,
 		keywords: apitest.DecodeBody[displaymodel.SearchResponse](t, keywords),
 	}
 }
