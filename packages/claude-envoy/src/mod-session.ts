@@ -150,6 +150,7 @@ export interface ModSessionOptions {
   readonly link: Pick<ModLink, "request" | "connected">
   readonly pane?: TmuxPaneInput
   readonly sessionId?: () => string
+  readonly followsSessionId?: boolean
   readonly warn: (text: string) => void
   readonly commandOutputMs?: number
   readonly commandEchoMs?: number
@@ -157,7 +158,6 @@ export interface ModSessionOptions {
 }
 
 interface CommandRun {
-  readonly sessionId: string | undefined
   token: string
   rows?: Promise<string>
   claiming: boolean
@@ -333,7 +333,7 @@ export function modSession(options: ModSessionOptions): ModSession {
 
   const commandRow = (uuid: string, content: readonly ModContentBlock[]): void => {
     if (claudeEchoedCommandLine(content) !== undefined) {
-      const claiming = commandRuns.find((waiting) => waiting.claiming && !isOfOther(waiting))
+      const claiming = commandRuns.find((waiting) => waiting.claiming)
       behindEcho = claiming
       if (claiming === undefined) return
       claiming.claiming = false
@@ -430,7 +430,9 @@ export function modSession(options: ModSessionOptions): ModSession {
 
   let endsSeen = 0
   let namedSession: string | undefined
-  const isOfOther = ({ sessionId }: { readonly sessionId?: string | undefined }): boolean =>
+  const claudeSession = (sessionId = options.sessionId?.()): string | undefined =>
+    options.followsSessionId === false ? undefined : sessionId
+  const isOfOther = ({ sessionId }: OpenMessage): boolean =>
     sessionId !== undefined && namedSession !== undefined && sessionId !== namedSession
   const open = new Set<OpenMessage>()
   const left = new Set<OpenMessage>()
@@ -439,8 +441,9 @@ export function modSession(options: ModSessionOptions): ModSession {
   const opened = (
     name: string | undefined,
     messageId?: string,
-    sessionId = options.sessionId?.(),
+    addressed?: string,
   ): OpenMessage => {
+    const sessionId = claudeSession(addressed)
     const message: OpenMessage = {
       end: Promise.withResolvers<MessageEnd>(),
       name,
@@ -927,14 +930,13 @@ export function modSession(options: ModSessionOptions): ModSession {
     runsCommandRow,
     runsUnreadPrompt,
     async runCommand(command, args, dispatchLine) {
-      const sessionId = options.sessionId?.()
-      const run: CommandRun = { claiming: false, sessionId, token: randomUUID() }
+      const run: CommandRun = { claiming: false, token: randomUUID() }
       commandRuns.push(run)
       try {
         let result = await link.request(
           "command.run",
           { command, ...(args === "" ? {} : { args }), token: run.token },
-          { sessionId, timeoutMs: COMMAND_TIMEOUT_MS },
+          { sessionId: claudeSession(), timeoutMs: COMMAND_TIMEOUT_MS },
         )
         if (result.stopped === true) {
           if (dispatchLine === undefined || options.pane === undefined)
@@ -963,7 +965,7 @@ export function modSession(options: ModSessionOptions): ModSession {
         .request(
           "model.fork",
           { prompt },
-          { sessionId: options.sessionId?.(), timeoutMs: FORK_TIMEOUT_MS },
+          { sessionId: claudeSession(), timeoutMs: FORK_TIMEOUT_MS },
         )
         .catch((error: unknown) => {
           const isLate = error instanceof ModRequestLateError
