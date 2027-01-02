@@ -158,8 +158,7 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn := fake.NewConn()
-	sup.deps.Conns.(*fake.Conns).Register(planner, conn)
+
 	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner}); err != nil {
 		t.Fatalf("spawn the planner: %v", err)
 	}
@@ -249,27 +248,20 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 	endTurn(ctx, t, machine, planner)
 	run("the rows due after the turn")
 	after := machine.Claim()
-	if after.State != supervise.StateIdle || after.Generation != before.Generation || after.Session != before.Session || after.SessionFile != before.SessionFile || after.Locator == nil || *after.Locator != *before.Locator || !bytes.Equal(after.CapabilityHash, before.CapabilityHash) {
+	if after.State != supervise.StateIdle || after.Generation != before.Generation || after.Session != before.Session || after.SessionFile != before.SessionFile ||
+		after.Locator == nil || *after.Locator != *before.Locator || !bytes.Equal(after.CapabilityHash, before.CapabilityHash) {
 		t.Fatalf("phase completion ended or replaced the resident planner: before %+v, after %+v", before, after)
 	}
 	if suspends, releases, launches := stops(); suspends != 0 || releases != 0 || launches != 1 {
 		t.Fatalf("the runtime suspended the planner %d times, released it %d times and launched it %d times, want once launched and never stopped", suspends, releases, launches)
 	}
 
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: planner}); err != nil {
-		t.Fatalf("answer the Envoy question: %v", err)
+	for _, turn := range []string{"its answer to a question", "its answer to a second question"} {
+		if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: planner}); err != nil {
+			t.Fatalf("start the turn of %s: %v", turn, err)
+		}
+		endTurn(ctx, t, machine, planner)
 	}
-	endTurn(ctx, t, machine, planner)
-	const question = "Why does the plan keep the old API?"
-	prompted := len(conn.Prompts())
-	testwait.Eventually(t, "the architect's question to reach the planner", func() bool { return len(conn.Prompts()) > prompted })
-	if sent := conn.Prompts()[prompted]; sent.Message != question {
-		t.Fatalf("the planner was sent %q, want the architect's question", sent.Message)
-	}
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: planner}); err != nil {
-		t.Fatalf("answer the architect's question: %v", err)
-	}
-	endTurn(ctx, t, machine, planner)
 	result, err := complete(t, ctx, pool, "handoff:planner:after", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RolePlanner, Claim: planner, HandoffRecord: "plan-2", HandoffVersion: 2},
 		engine)
 	if err != nil || result.Refusal == nil || result.Refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" {
@@ -394,7 +386,7 @@ func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *test
 	}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
-	boot := func(role claim.Role, task string, p phase.Phase) (*supervise.Machine, *fake.Conn) {
+	boot := func(role claim.Role) *supervise.Machine {
 		t.Helper()
 		token, err := claim.NewToken("legion", issue.Key, role)
 		if err != nil {
@@ -404,8 +396,7 @@ func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *test
 		if err != nil {
 			t.Fatal(err)
 		}
-		conn := fake.NewConn()
-		sup.deps.Conns.(*fake.Conns).Register(token, conn)
+
 		if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil {
 			t.Fatalf("spawn the %s: %v", role, err)
 		}
@@ -419,20 +410,19 @@ func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *test
 				t.Fatalf("boot the %s: handle %T: %v", role, ev, err)
 			}
 		}
-		if task != "" {
-			testwait.Returns(t, "the "+string(role)+"'s machine's decisions in flight to end", machine.Wait)
-			if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
-				t.Fatalf("start the %s's turn: %v", role, err)
-			}
-		}
-		return machine, conn
+		testwait.Returns(t, "the "+string(role)+"'s machine's decisions in flight to end", machine.Wait)
+		return machine
 	}
-	implementer, implementerConn := boot(claim.RoleImplementer, "", "")
-	tester, _ := boot(claim.RoleTester, "Continue Workflow. Issue: LEGION-208. Phase: testing.", phase.Testing)
+	implementer, tester := boot(claim.RoleImplementer), boot(claim.RoleTester)
+	if err := tester.Handle(ctx, supervise.StreamTurnStart{Claim: tester.Claim().Token}); err != nil {
+		t.Fatalf("start the tester's turn: %v", err)
+	}
 	before := tester.Claim()
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	clock := time.Now()
+	sent := &storedMessages{}
 	runner := &outbox{
+		reportSender:    sent.send,
 		dispatchProject: "LEGION",
 		pool:            pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: issue.Key, Status: "testing"}}, notices: &outboxPublisher{},
@@ -448,11 +438,9 @@ func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *test
 		testwait.Returns(t, "the implementer's machine's decisions in flight to end", implementer.Wait)
 	}
 	const reason = "the fix does not cover the empty list"
-	moveBackTasks := func() int {
-		t.Helper()
-		count := 0
-		for _, prompt := range implementerConn.Prompts() {
-			if strings.Contains(prompt.Message, "Phase: implementing.") && strings.Contains(prompt.Message, reason) {
+	moveBackTasks := func() (count int) {
+		for _, msg := range sent.sent {
+			if msg.Target == implementer.Claim().Session && strings.Contains(msg.Text, "Phase: implementing.") && strings.Contains(msg.Text, reason) {
 				count++
 			}
 		}
@@ -464,7 +452,10 @@ func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *test
 		t.Fatalf("apply the tester's move back = %+v, %v", result, err)
 	}
 	run("the send-back's effects")
-	testwait.Eventually(t, "the implementer to be handed its task of the move back", func() bool { return moveBackTasks() == 1 })
+	run("what the implementer's start says")
+	if told := moveBackTasks(); told != 1 {
+		t.Fatalf("the implementer heard its task of the move back %d times, want once while the tester is in its turn: %+v", told, sent.sent)
+	}
 	during := tester.Claim()
 	if during.State != supervise.StateWorking {
 		t.Fatalf("while the implementer started the tester is %s, want working: its turn is its own", during.State)
@@ -477,8 +468,8 @@ func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *test
 		*after.Locator != *before.Locator || !bytes.Equal(after.CapabilityHash, before.CapabilityHash) {
 		t.Fatalf("after the send-back the tester is %+v, want idle on its launch, session and capability", after)
 	}
-	if moveBackTasks() != 1 {
-		t.Fatalf("the implementer was handed %d tasks of the move back, want the one the start delivered", moveBackTasks())
+	if told := moveBackTasks(); told != 1 {
+		t.Fatalf("the implementer heard its task of the move back %d times after the tester's turn, want the one time", told)
 	}
 	for _, method := range []string{"Stop", "Release"} {
 		for _, call := range rt.CallsOf(method) {
@@ -514,8 +505,7 @@ func TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn := fake.NewConn()
-	sup.deps.Conns.(*fake.Conns).Register(planner, conn)
+
 	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner}); err != nil {
 		t.Fatalf("spawn the planner: %v", err)
 	}
@@ -548,8 +538,9 @@ func TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing(t *testing
 	}
 	boot()
 	relaunched := machine.Claim()
-	if relaunched.State != supervise.StateReady || relaunched.Session != "ses-plan" || relaunched.Generation == launched.Generation || len(conn.Prompts()) != 0 {
-		t.Fatalf("the relaunched planner is %+v with %d prompts, want ready on its session in a new launch, handed nothing", relaunched, len(conn.Prompts()))
+	told := outboxRowsOfKind(t, pool, issue.Key, record.OutboxKindAgentMessage)
+	if relaunched.State != supervise.StateReady || relaunched.Session != "ses-plan" || relaunched.Generation == launched.Generation || told != 0 {
+		t.Fatalf("the relaunched planner is %+v with %d messages waiting for it, want ready on its session in a new launch, told nothing", relaunched, told)
 	}
 
 	rt.ScriptResume(fake.SpawnResult{Err: errors.New("the pod did not start")}, fake.SpawnResult{Err: errors.New("the pod did not start")})
@@ -751,6 +742,7 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 	clock := time.Now()
+	sent := &storedMessages{}
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	runner := &outbox{
 		dispatchProject: "LEGION",
@@ -766,38 +758,19 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn := fake.NewConn()
-	sup.deps.Conns.(*fake.Conns).Register(token, conn)
-	takeTask := func() {
-		t.Helper()
-		machine, _ := sup.Machine(token)
-		testwait.Returns(t, "the worker's sends", machine.Wait)
+	retro := enqueueID(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
+		Generation: 1, Phase: phase.Retro, Task: "Continue Workflow. Issue: LEGION-208. Phase: retro."}, clock))
+	if text, _ := saysAtStart(t, runner, retro); !strings.Contains(text, "Phase: retro.") {
+		t.Fatalf("the implementer heard %q at its start, want its retro", text)
 	}
-	boot := func() {
-		t.Helper()
-		machine, _ := sup.Machine(token)
-		generation := machine.Claim().Generation
-		for _, ev := range []supervise.Event{
-			supervise.StreamHello{Claim: token, Generation: generation},
-			supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses-impl", SessionFile: "/tmp/impl.jsonl"},
-			supervise.RequestReady{Claim: token, Generation: generation, Session: "ses-impl"},
-		} {
-			if err := machine.Handle(ctx, ev); err != nil {
-				t.Fatalf("handle %T: %v", ev, err)
-			}
-		}
-	}
-
-	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
-		Generation: 1, Phase: phase.Retro, Task: "Continue Workflow. Issue: LEGION-208. Phase: retro."}, clock)); err != nil {
-		t.Fatalf("start the implementer's retro: %v", err)
-	}
-	boot()
-	takeTask()
 	machine, _ := sup.Machine(token)
+	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
+		t.Fatalf("start the turn of the retro: %v", err)
+	}
 	if got := machine.Claim().State; got != supervise.StateWorking {
 		t.Fatalf("implementer = %s, want working on its retro", got)
 	}
+	runner.reportSender = sent.send
 
 	rt.FailStop(errors.New("the pane did not stop"))
 	if _, err := intake.ApplyFact(ctx, pool, "api", "retro-back", intake.BackwardMove{Issue: issue.Key, Requester: claim.RoleImplementer, To: phase.Implementing, Reason: "rework"}, engine); err != nil {
@@ -809,7 +782,7 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 		if err := runner.RunOnce(ctx); err != nil {
 			t.Fatalf("run the outbox: %v", err)
 		}
-		takeTask()
+		testwait.Returns(t, "the worker's decisions in flight to end", machine.Wait)
 	}
 	run()
 	endTurn(ctx, t, machine, token)
@@ -817,9 +790,8 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 
 	rt.FailStop(nil)
 	run()
-	if state := machine.Claim().State; state == supervise.StateLaunching {
-		boot()
-		takeTask()
+	if c := machine.Claim(); c.State == supervise.StateLaunching {
+		answerLaunch(t, ctx, machine, token, c.Session)
 	}
 	run()
 
@@ -827,8 +799,8 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 		t.Fatalf("unfinished supervise rows = %d, want every row run to its end", left)
 	}
 	final := machine.Claim()
-	if final.State == supervise.StateQueued {
-		t.Fatalf("implementer = %s holding in implementing, want it running with the implementing task: a suspended worker holding no task is never resumed", final.State)
+	if final.State == supervise.StateQueued || len(sent.sent) != 1 || !strings.Contains(sent.sent[0].Text, "Phase: implementing.") {
+		t.Fatalf("implementer = %s in implementing and heard %+v, want it running and told the implementing task once: a suspended worker is never told its task", final.State, sent.sent)
 	}
 }
 
@@ -860,22 +832,18 @@ func TestAStopSupersededByANewerStartNeverActs(t *testing.T) {
 			t.Fatalf("handle %T: %v", ev, err)
 		}
 	}
-	conn := fake.NewConn()
-	sup.deps.Conns.(*fake.Conns).Register(token, conn)
+
 	now := time.Now().UTC()
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree), project: "legion", log: quietLogger(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
 	rt.FailStop(errors.New("the pane will not stop"))
 	stop := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "end_session", Tree: issue.Tree, Role: claim.RolePlanner, Generation: 2}, now)
-	stop.ID = 41
+	stop.ID = enqueueID(t, pool, records, stop)
 	if err := runner.execute(ctx, stop); err == nil {
 		t.Fatal("the stop's first attempt succeeded, want the runtime's refusal")
 	}
-	start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RolePlanner, Generation: 2, Phase: phase.Planning, Task: "plan it again"}, now)
-	start.ID = stop.ID + 1
-	if err := runner.execute(ctx, start); err != nil {
-		t.Fatalf("the new run's start: %v", err)
-	}
+	start := enqueueID(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RolePlanner, Generation: 2, Phase: phase.Planning, Task: "plan it again"}, now))
+	runLeased(t, runner, start)
 
 	rt.FailStop(nil)
 	if err := runner.execute(ctx, stop); err != nil {
@@ -885,6 +853,9 @@ func TestAStopSupersededByANewerStartNeverActs(t *testing.T) {
 	if got := machine.Claim().State; got == supervise.StateQueued {
 		t.Error("the superseded stop suspended the run that replaced it")
 	}
+	if text, _ := wordsOfStart(t, runner, start); text != "plan it again" {
+		t.Fatalf("after the retried stop the planner heard %q, want the new run's task", text)
+	}
 	if suspends, releases := len(rt.CallsOf("Stop")), len(rt.CallsOf("Release")); suspends != 1 || releases != 0 {
 		t.Errorf("Stop calls = %d and Release calls = %d, want the one refused Stop attempt and no release", suspends, releases)
 	}
@@ -892,9 +863,7 @@ func TestAStopSupersededByANewerStartNeverActs(t *testing.T) {
 	if spawns, resumes := len(rt.CallsOf("Spawn")), len(rt.CallsOf("Resume")); spawns != 1 || resumes != 0 {
 		t.Fatalf("spawns=%d resumes=%d, want the pane launched before the re-entry still serving", spawns, resumes)
 	}
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
-		t.Fatalf("start the new task's turn: %v", err)
-	}
+
 }
 
 func TestARootLeavingTheWorkflowSuspendsEveryWorkerOfItsTree(t *testing.T) {
@@ -1454,56 +1423,55 @@ func TestAStopRowForAClaimTheDaemonNeitherRunsNorStoresFinishesWithoutALauncherC
 	}
 }
 
-func retryHeldPhase(t *testing.T, issue record.Issue) record.OutboxRow {
+func failedImplementer(t *testing.T, sup *supervisor, issue record.Issue) *supervise.Machine {
 	t.Helper()
-	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
-		Task: "Continue Workflow. Reason: retry held phase.", Phase: phase.Implementing, Generation: issue.Generation}, time.Now())
-	row.ID = 92
-	return row
+	machine, _, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{
+		Token: mustClaimToken(t, issue.Key, claim.RoleImplementer), Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
+		State: supervise.StateFailed, Generation: 3, Session: "ses-impl", SessionFile: "/tmp/impl.jsonl", Budgets: supervise.Budgets{Deaths: 3},
+	})
+	if err != nil {
+		t.Fatalf("create the failed implementer: %v", err)
+	}
+	return machine
 }
 
-func TestARetryOfAClaimThatKeptItsPhasesTaskDeliversNothingMore(t *testing.T) {
+func retryFailedPhase(t *testing.T, issue record.Issue) record.OutboxRow {
+	t.Helper()
+	return mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
+		Task: "Continue Workflow. Reason: retry held phase.", Phase: phase.Implementing, Generation: issue.Generation}, time.Now())
+}
+
+func TestARetryOfAFailedClaimResumesItsSessionOnceWithFreshBudgetsAndSaysItsTaskOnce(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
 	putOutboxIssue(t, pool, records, issue)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	machine := failedImplementer(t, sup, issue)
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 
-	if err := runner.execute(context.Background(), retryHeldPhase(t, issue)); err != nil {
-		t.Fatalf("start the held claim: %v", err)
+	id := enqueueID(t, pool, records, retryFailedPhase(t, issue))
+	runLeased(t, runner, id)
+	if got := machine.Claim(); got.State != supervise.StateLaunching || got.Budgets != (supervise.Budgets{}) || len(rt.CallsOf("Resume")) != 1 {
+		t.Fatalf("retried claim = %+v after %d resumes, want its session relaunched once with fresh budgets", got, len(rt.CallsOf("Resume")))
 	}
-	if len(rt.CallsOf("Resume")) != 1 {
-		t.Fatalf("retried claim = after %d resumes, want its session relaunched once with fresh budgets", len(rt.CallsOf("Resume")))
+	if text, _ := wordsOfStart(t, runner, id); text != "Continue Workflow. Reason: retry held phase." {
+		t.Fatalf("the retried implementer heard %q, want the retry's task", text)
 	}
 }
 
-func TestARetryOfAClaimWhoseKeptTasksTurnWasOverDeliversItsTask(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
-	putOutboxIssue(t, pool, records, issue)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-
-	if err := runner.execute(context.Background(), retryHeldPhase(t, issue)); err != nil {
-		t.Fatalf("start the held claim: %v", err)
-	}
-}
-
-func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t *testing.T) {
+func TestAStartThatReplacesARemovedPlanTasksStartIsTheOneAnEndedClaimHears(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name            string
-		state           supervise.ClaimState
-		readyBeforeTask bool
+		name             string
+		state            supervise.ClaimState
+		readyBeforeWords bool
 	}{
 		{"failed", supervise.StateFailed, false},
 		{"retired", supervise.StateQueued, false},
-		{"failed with ready before task handover", supervise.StateFailed, true},
-		{"retired with ready before task handover", supervise.StateQueued, true},
+		{"failed with ready before its words are queued", supervise.StateFailed, true},
+		{"retired with ready before its words are queued", supervise.StateQueued, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, state := context.Background(), tc.state
@@ -1534,37 +1502,11 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 			}); err != nil {
 				t.Fatalf("seed the plan of %s whose %s the implementer runs: %v", issue.Key, replacing.PlanTask, err)
 			}
-			row := mustOutboxRow(t, issue.Key, replacing, time.Now())
-			row.ID = 93
-			wantPrompt := replacing.Task + stepGuidanceAfterMarker(t, claim.RoleImplementer, phase.Implementing, 6)
-			conn := fake.NewConn()
 			ready := func() {
 				t.Helper()
-				sup.deps.Conns.(*fake.Conns).Register(token, conn)
-				generation := machine.Claim().Generation
-				for _, event := range []supervise.Event{
-					supervise.StreamHello{Claim: token, Generation: generation},
-					supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses-impl", SessionFile: "/tmp/impl.jsonl",
-						CapabilityHash: []byte("capability")},
-					supervise.RequestReady{Claim: token, Generation: generation, Session: "ses-impl"},
-				} {
-					if err := machine.Handle(ctx, event); err != nil {
-						t.Fatalf("bring up the %s claim with %T: %v", state, event, err)
-					}
-					testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-				}
-				prompts := conn.Prompts()
-				if len(prompts) != 1 || prompts[0].DeliveryID != "outbox:93" ||
-					!strings.HasSuffix(prompts[0].Message, wantPrompt) || strings.Contains(prompts[0].Message, "Task: t-pr-b.") {
-					t.Fatalf("the %s claim was sent %+v, want only t-mechanism's start outbox:93 and nothing of t-pr-b's", state, prompts)
-				}
-				stored, found, err := sup.deps.Store.ReadClaim(ctx, token)
-				if err != nil || !found || stored.GivenEntry != replacing.Entry {
-					t.Fatalf("the stored %s claim = %+v (found %t, error %v), want the replacing start at entry %d",
-						state, stored, found, err, replacing.Entry)
-				}
+				answerLaunch(t, ctx, machine, token, "ses-impl")
 			}
-			handedOver := false
+			reached := false
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{},
 				project: "legion", stateDir: t.TempDir(),
 				acts: outboxActs{
@@ -1573,12 +1515,12 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 					},
 				},
 				beforeStartTask: func(context.Context, record.OutboxRow, record.SuperviseRequest) {
-					handedOver = true
+					reached = true
 					if got := machine.Claim(); got.State != supervise.StateLaunching || len(rt.CallsOf("Resume")) != 1 {
-						t.Fatalf("the %s claim before task handover = %s after %d resumes, want its session relaunched once",
+						t.Fatalf("the %s claim before its words are queued = %s after %d resumes, want its session relaunched once",
 							state, got.State, len(rt.CallsOf("Resume")))
 					}
-					if tc.readyBeforeTask {
+					if tc.readyBeforeWords {
 						ready()
 					}
 				},
@@ -1586,17 +1528,23 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 				now: time.Now,
 			}
 
-			if err := runner.execute(ctx, row); err != nil {
-				t.Fatalf("start the %s claim: %v", state, err)
+			removed := replacing
+			removed.Task, removed.PlanTask, removed.Entry = "Continue Workflow. Issue: LEGION-208. Phase: implementing. Task: t-pr-b.", "t-pr-b", 1
+			left, err := runner.startMessage(issue.Key, removed, token)
+			if err != nil {
+				t.Fatalf("write the words of the removed task's start: %v", err)
 			}
+			waiting := enqueueID(t, pool, records, left)
+			id := enqueueID(t, pool, records, mustOutboxRow(t, issue.Key, replacing, time.Now()))
+			runLeased(t, runner, id)
 			testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-			if !handedOver {
-				t.Fatal("the start did not reach the task handover")
+			if !reached {
+				t.Fatal("the start did not reach the point before its words are queued")
 			}
 
 			got := machine.Claim()
 			wantState := supervise.StateLaunching
-			if tc.readyBeforeTask {
+			if tc.readyBeforeWords {
 				wantState = supervise.StateReady
 			}
 			if got.State != wantState || len(rt.CallsOf("Resume")) != 1 {
@@ -1604,37 +1552,40 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 					state, got.State, len(rt.CallsOf("Resume")), wantState)
 			}
 			if got.GivenEntry != replacing.Entry {
-				t.Fatalf("the %s claim holds given entry %d, want t-mechanism's start outbox:93 of entry %d in place of t-pr-b's kept task",
+				t.Fatalf("the %s claim was given entry %d, want entry %d of t-mechanism's start",
 					state, got.GivenEntry, replacing.Entry)
 			}
-			if !tc.readyBeforeTask {
+			if !tc.readyBeforeWords {
 				ready()
 			}
-			if prompts := conn.Prompts(); len(prompts) != 1 {
-				t.Fatalf("the %s claim after task handover was sent %+v, want the replacing start once", state, prompts)
+			if text, _ := wordsOfStart(t, runner, waiting); text != "" {
+				t.Fatalf("the %s claim heard %q of the removed t-pr-b, want nothing", state, text)
+			}
+			if text, _ := wordsOfStart(t, runner, id); text != claim.CommandWords(replacing.Task) {
+				t.Fatalf("the %s claim heard %q, want t-mechanism's task", state, text)
 			}
 		})
 	}
 }
 
-func TestARestartedClaimRetriesOnlyItsOwnStandingPlanTask(t *testing.T) {
+func TestARestartedClaimHearsOnlyTheWaitingStartOfItsOwnStandingPlanTask(t *testing.T) {
 	t.Parallel()
-	checkRestartedClaimDeliveries(t,
-		restartedDeliveryCase{name: "cancelled task has the lower entry", aEntry: 2, bEntry: 3, heldTask: "a"},
-		restartedDeliveryCase{name: "cancelled task has the higher entry", aEntry: 3, bEntry: 2, heldTask: "a"},
-		restartedDeliveryCase{name: "named live delivery is not the latest of the role", aEntry: 3, bEntry: 2, heldTask: "b"},
+	checkRestartedClaimStarts(t,
+		restartedStartCase{name: "cancelled task has the lower entry", aEntry: 2, bEntry: 3, startTask: "a"},
+		restartedStartCase{name: "cancelled task has the higher entry", aEntry: 3, bEntry: 2, startTask: "a"},
+		restartedStartCase{name: "named live start is not the latest of the role", aEntry: 3, bEntry: 2, startTask: "b"},
 	)
 }
 
-func TestARestartedSharedClaimDoesNotSendAnUnboundLegacyDelivery(t *testing.T) {
+func TestARestartedSharedClaimHearsNoUnnamedStartThatIsBoundToNoStandingTask(t *testing.T) {
 	t.Parallel()
-	checkRestartedClaimDeliveries(t,
-		restartedDeliveryCase{name: "older daemon left the delivery unnamed", aEntry: 3, bEntry: 2},
-		restartedDeliveryCase{name: "older daemon left the delivery unnamed at its entry", aEntry: 3, bEntry: 2, unnamedKeepsEntry: true},
+	checkRestartedClaimStarts(t,
+		restartedStartCase{name: "the start names no task", aEntry: 3, bEntry: 2},
+		restartedStartCase{name: "the start names no task, and its entry", aEntry: 3, bEntry: 2, unnamedKeepsEntry: true},
 	)
 }
 
-func TestARestartedClaimSendsAnUnnamedLegacyDeliveryOfItsBoundTask(t *testing.T) {
+func TestARestartedClaimHearsAnUnnamedStartOfItsBoundTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
@@ -1654,19 +1605,19 @@ func TestARestartedClaimSendsAnUnnamedLegacyDeliveryOfItsBoundTask(t *testing.T)
 			putOutboxIssue(t, pool, records, issue)
 			st := outboxTreeStore(t, pool, issue.Tree)
 			token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
-			const legacy = "Legacy B work."
+			const unnamed = "B work of a start that names no task."
 			if tc.shared {
 				seedSharedClaimRuns(t, pool, issue, token, "a",
-					record.RunEntry{Entry: 3, Task: "Cancelled A work."}, record.RunEntry{Entry: 2, Task: legacy}, "Cancelled A work.", legacy)
+					record.RunEntry{Entry: 3, Task: "Cancelled A work."}, record.RunEntry{Entry: 2, Task: unnamed}, "Cancelled A work.", unnamed)
 			} else {
 				place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 				version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "plan",
 					Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
 				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 					return seedRunningPlan(ctx, tx, records, version,
-						[]record.PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: stepplan.DefaultTask, PlanVersion: 1, State: record.TaskRunning, Place: place, BlockText: legacy}},
+						[]record.PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: stepplan.DefaultTask, PlanVersion: 1, State: record.TaskRunning, Place: place, BlockText: unnamed}},
 						[]record.PlanStep{{Issue: issue.Key, Generation: issue.Generation, Task: stepplan.DefaultTask, Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"}},
-						map[string]record.RunEntry{stepplan.DefaultTask: {Entry: 2, Task: legacy}}, map[string]claim.Token{stepplan.DefaultTask: token})
+						map[string]record.RunEntry{stepplan.DefaultTask: {Entry: 2, Task: unnamed}}, map[string]claim.Token{stepplan.DefaultTask: token})
 				}); err != nil {
 					t.Fatalf("record the default task's run on the implementer's claim: %v", err)
 				}
@@ -1689,6 +1640,8 @@ func TestARestartedClaimSendsAnUnnamedLegacyDeliveryOfItsBoundTask(t *testing.T)
 				t.Fatalf("store the failed claim before restarting the daemon: %v", err)
 			}
 			old.stop()
+			payload := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Task: unnamed,
+				Phase: phase.Implementing, Generation: issue.Generation, Entry: tc.entry}
 			if tc.shared {
 				cancelSharedClaimTask(t, pool, issue, token, "a", 3, 2)
 			}
@@ -1698,7 +1651,7 @@ func TestARestartedClaimSendsAnUnnamedLegacyDeliveryOfItsBoundTask(t *testing.T)
 			sup.deps.Store, sup.deps.StepStands, sup.deps.TaskText = st, w.stepStands, w.taskText
 			saved, err := st.LiveClaims(ctx, "legion")
 			if err != nil || len(saved) != 1 {
-				t.Fatalf("database before boot: %+v, %v; want claim %s holding the unnamed", saved, err, token)
+				t.Fatalf("database before boot: %+v, %v; want claim %s", saved, err, token)
 			}
 			if _, err := sup.restore(ctx, saved); err != nil {
 				t.Fatalf("restore the failed claim from the database: %v", err)
@@ -1707,29 +1660,31 @@ func TestARestartedClaimSendsAnUnnamedLegacyDeliveryOfItsBoundTask(t *testing.T)
 			if !found {
 				t.Fatalf("the restarted daemon has no machine for %s", token)
 			}
-			conn := fake.NewConn()
-			sup.deps.Conns.(*fake.Conns).Register(token, conn)
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
+				project: "legion", stateDir: t.TempDir(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+			waiting, err := runner.startMessage(issue.Key, payload, token)
+			if err != nil {
+				t.Fatalf("write the words of the unnamed start: %v", err)
+			}
+			id := enqueueID(t, pool, records, waiting)
 			if err := relaunched(t, machine); err != nil {
 				t.Fatal(err)
 			}
-			if prompts := conn.Prompts(); len(prompts) != 1 || !strings.Contains(prompts[0].Message, legacy) {
-				t.Fatalf("after reboot the claim whose delivery binds to its task received %+v, want the unnamed with that task's text", prompts)
-			}
-			if _, found, err := st.ReadClaim(ctx, token); err != nil || !found {
-				t.Fatalf("after reboot the claim whose delivery binds to its task holds (found %t, error %v), want the unnamed", found, err)
+			if text, _ := wordsOfStart(t, runner, id); text != unnamed {
+				t.Fatalf("after the restart the claim heard %q, want the words of the unnamed start: it is bound to the claim's task", text)
 			}
 		})
 	}
 }
 
-type restartedDeliveryCase struct {
+type restartedStartCase struct {
 	name              string
 	aEntry, bEntry    int64
-	heldTask          string
+	startTask         string
 	unnamedKeepsEntry bool
 }
 
-func checkRestartedClaimDeliveries(t *testing.T, cases ...restartedDeliveryCase) {
+func checkRestartedClaimStarts(t *testing.T, cases ...restartedStartCase) {
 	t.Helper()
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1741,7 +1696,7 @@ func checkRestartedClaimDeliveries(t *testing.T, cases ...restartedDeliveryCase)
 			putOutboxIssue(t, pool, records, issue)
 			st := outboxTreeStore(t, pool, issue.Tree)
 			token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
-			_ = time.Now().UTC()
+
 			const aText, bWas, bNow = "Cancelled A work.", "Original B work.", "Current B work."
 			seedSharedClaimRuns(t, pool, issue, token, "a",
 				record.RunEntry{Entry: tc.aEntry, Task: aText}, record.RunEntry{Entry: tc.bEntry, Task: bWas}, aText, bNow)
@@ -1750,12 +1705,16 @@ func checkRestartedClaimDeliveries(t *testing.T, cases ...restartedDeliveryCase)
 			old.deps.Store = st
 			const bTask = "Continue Workflow. Issue: LEGION-208. Phase: implementing. Task text: " +
 				"the text of the task's block, which the owner of the issue wrote in its plan, between the two fence lines below.\n```\n" + bWas + "\n```\n"
-			if tc.heldTask == "b" {
-			} else if tc.heldTask == "" && !tc.unnamedKeepsEntry {
+			payload := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, PlanTask: tc.startTask,
+				Entry: tc.aEntry, Task: aText, Phase: phase.Implementing, Generation: issue.Generation}
+			if tc.startTask == "b" {
+				payload.Entry, payload.Task = tc.bEntry, bTask
+			} else if tc.startTask == "" && !tc.unnamedKeepsEntry {
+				payload.Entry = 0
 			}
 			if _, _, err := createPinnedForTest(t, old, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree,
 				Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateFailed, Generation: 1,
-				Session: "ses-impl", SessionFile: "/tmp/impl.jsonl"}); err != nil {
+				Session: "ses-impl", SessionFile: "/tmp/impl.jsonl", GivenEntry: payload.Entry}); err != nil {
 				t.Fatalf("store the failed claim before restarting the daemon: %v", err)
 			}
 			old.stop()
@@ -1766,7 +1725,7 @@ func checkRestartedClaimDeliveries(t *testing.T, cases ...restartedDeliveryCase)
 			sup.deps.Store, sup.deps.StepStands, sup.deps.TaskText = st, w.stepStands, w.taskText
 			saved, err := st.LiveClaims(ctx, "legion")
 			if err != nil || len(saved) != 1 || saved[0].Token != token {
-				t.Fatalf("database before boot: %+v, %v; want claim %s holding", saved, err, token)
+				t.Fatalf("database before boot: %+v, %v; want claim %s", saved, err, token)
 			}
 			if _, err := sup.restore(ctx, saved); err != nil {
 				t.Fatalf("restore the failed claim from the database: %v", err)
@@ -1775,8 +1734,13 @@ func checkRestartedClaimDeliveries(t *testing.T, cases ...restartedDeliveryCase)
 			if !found {
 				t.Fatalf("the restarted daemon has no machine for the shared claim %s", token)
 			}
-			conn := fake.NewConn()
-			sup.deps.Conns.(*fake.Conns).Register(token, conn)
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
+				project: "legion", stateDir: t.TempDir(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+			waiting, err := runner.startMessage(issue.Key, payload, token)
+			if err != nil {
+				t.Fatalf("write the words of the start: %v", err)
+			}
+			id := enqueueID(t, pool, records, waiting)
 			if err := relaunched(t, machine); err != nil {
 				t.Fatal(err)
 			}
@@ -1784,26 +1748,22 @@ func checkRestartedClaimDeliveries(t *testing.T, cases ...restartedDeliveryCase)
 				t.Fatalf("the restarted daemon resumed the shared claim %d times, want once", got)
 			}
 
-			if tc.heldTask != "b" {
-				if got := conn.Prompts(); len(got) != 0 {
-					t.Fatalf("retry after A was cancelled sent %+v and kept; want no prompt or pending delivery of A",
-						got)
+			if tc.startTask != "b" {
+				if text, _ := wordsOfStart(t, runner, id); text != "" {
+					t.Fatalf("after A was cancelled the shared claim heard %q of it, want nothing", text)
 				}
-				if _, found, err := st.ReadClaim(ctx, token); err != nil || !found {
-					t.Fatalf("after retry the database still holds A's delivery (found claim %t, error %v)", found, err)
-				}
-				testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+				payload.PlanTask, payload.Entry, payload.Task = "b", tc.bEntry, bTask
+				id = enqueueID(t, pool, records, mustOutboxRow(t, issue.Key, payload, time.Now()))
+				runLeased(t, runner, id)
 			}
-			prompts := conn.Prompts()
-			if len(prompts) != 1 || prompts[0].DeliveryID != "outbox:82" ||
-				!strings.Contains(prompts[0].Message, bNow) || strings.Contains(prompts[0].Message, bWas) ||
-				strings.Contains(prompts[0].Message, aText) {
-				t.Fatalf("after reboot the shared claim received %+v, want only outbox:82 with B's current text", prompts)
+			text, _ := wordsOfStart(t, runner, id)
+			if !strings.Contains(text, bNow) || strings.Contains(text, bWas) || strings.Contains(text, aText) {
+				t.Fatalf("after the restart the shared claim heard %q, want B's current text alone", text)
 			}
-			_, found, err := st.ReadClaim(ctx, token)
-			if err != nil || !found {
-				t.Fatalf("after reboot the shared claim holds (found %t, error %v), want B's outbox:82 at entry %d",
-					found, err, tc.bEntry)
+			got, found, err := st.ReadClaim(ctx, token)
+			if err != nil || !found || got.GivenEntry != payload.Entry {
+				t.Fatalf("after the restart the shared claim was given entry %d (found %t, error %v), want B's entry %d",
+					got.GivenEntry, found, err, tc.bEntry)
 			}
 		})
 	}
