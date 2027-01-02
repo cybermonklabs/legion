@@ -309,7 +309,7 @@ if [ "$case" = hung-call ]; then
   printf 'tool_call_limit_seconds: 120\nmodel_call_limit_seconds: 240\nwait_call_limit_seconds: 480\n' >>"$work/legion.yaml"
 fi
 case $run in
-  create-refused | old-pod-stays) sed -i 's/^worker_boot_timeout_seconds: .*/worker_boot_timeout_seconds: 120/' "$work/legion.yaml" ;;
+  sandbox | sandbox-paused | create-refused | old-pod-stays) sed -i 's/^worker_boot_timeout_seconds: .*/worker_boot_timeout_seconds: 120/' "$work/legion.yaml" ;;
   six-saves-fail) sed -i 's/^\( *issue: .*memory: \)3Gi,/\16Gi,/' "$work/legion.yaml" ;;
 esac
 cp "$work/legion.yaml" "$evidence/legion.yaml"
