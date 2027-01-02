@@ -139,7 +139,7 @@ func TestHeldApproverDecisionIsRefused(t *testing.T) {
 func (r *rig) activateChecking(t *testing.T, checks bool) {
 	t.Helper()
 	current := r.machine.Policy
-	loader := policytest.Loader(r.machine.Secrets)
+	loader := policytest.Loader(r.secrets)
 	loader.Configuration = *current.Get().Configuration()
 	loader.Configuration.ProjectChecks = checks
 	loader.Profiles = policytest.Profiles(t, policytest.NextGeneration(t, current, policytest.ProfilesFile()))

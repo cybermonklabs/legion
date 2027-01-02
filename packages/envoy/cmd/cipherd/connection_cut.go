@@ -460,11 +460,11 @@ func (c *connectionCut) run(ctx context.Context) {
 	}
 }
 
-func endRoutes(cfg config.NATSCallout, login *loginDatabase) api.NATSEnds {
+func endRoutes(cfg config.NATSCallout, identities identityboot.Settings, login *loginDatabase) api.NATSEnds {
 	return api.NATSEnds{
 		Store: ends.Store{Pool: login.Pool, Schema: login.Schema}, On: cfg.ServerNames != nil,
 		Account: func(text string) (identity.Account, bool, error) {
-			account, err := identityboot.ParseAccount("account", text, text)
+			account, err := identities.ParseAccountFor(identity.UseNATS, "account", text, text)
 			return account, identityboot.IsPodKind(account.Kind), err
 		},
 	}

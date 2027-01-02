@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"time"
 
 	"authelia.com/provider/oauth2"
@@ -14,8 +13,8 @@ import (
 )
 
 // Origin is the authority that a token of the broker comes from, as the token's row stores it. It is exactly
-// one of these: the pod of the platform token that was traded, the Google account of that token with the
-// second in which Google made it, or a word for an authority that no end can name.
+// one of these: the pod of the platform token that was traded, its Google account or AWS role with the
+// second in which the platform issued it, or a word for an authority that no end can name.
 type Origin struct {
 	Pod     string `json:"pod,omitempty"`
 	Account string `json:"account,omitempty"`

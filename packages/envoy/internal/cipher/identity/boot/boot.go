@@ -42,6 +42,7 @@ type entry struct {
 	parseServiceAccount func(setting, text, account string) (string, error)
 	accountForm         string
 	holdReader          bool
+	taskRole            bool
 	bindingSettings     []string
 	parseBindings       func(getenv func(string) string) (Bindings, error)
 	loadWithBindings    func(getenv func(string) string, bindings Bindings) (identity.ProviderConfig, error)
@@ -348,6 +349,12 @@ func IsPodKind(kind identity.Kind) bool {
 	return false
 }
 
+// IsTaskRoleKind says whether an account of kind can be the role of one service's tasks, which nothing
+// else can take on. The broker sees the role's name alone, so the operator sees to the rest.
+func IsTaskRoleKind(kind identity.Kind) bool {
+	return slices.ContainsFunc(entries, func(e entry) bool { return e.kind == kind && e.taskRole })
+}
+
 func IsHoldReaderKind(kind identity.Kind) bool {
 	for _, e := range entries {
 		if e.kind == kind {
@@ -358,12 +365,7 @@ func IsHoldReaderKind(kind identity.Kind) bool {
 }
 
 func accountForms() string {
-	var forms []string
-	for _, e := range entries {
-		if e.accountForm != "" {
-			forms = append(forms, e.accountForm)
-		}
-	}
+	forms := AccountForms()
 	switch len(forms) {
 	case 0:
 		return "of no form this build of cipherd reads: it holds no identity provider that names one"
@@ -384,6 +386,19 @@ func ParseAccount(setting, text, account string) (identity.Account, error) {
 		}
 	}
 	return identity.Account{}, AccountFormError()
+}
+
+// ParseAccountFor reads an account that signs in for use. It refuses the role of a service's tasks where the
+// broker has no audience that verifies the role's token for that use.
+func (s Settings) ParseAccountFor(use identity.Use, setting, text, account string) (identity.Account, error) {
+	parsed, err := ParseAccount(setting, text, account)
+	if err == nil && IsTaskRoleKind(parsed.Kind) {
+		err = s.Serves(parsed.Kind, use, identity.Site{Setting: setting, Entry: text})
+	}
+	if err != nil {
+		return identity.Account{}, err
+	}
+	return parsed, nil
 }
 
 func ParseServiceAccount(setting, text, account string) (string, error) {

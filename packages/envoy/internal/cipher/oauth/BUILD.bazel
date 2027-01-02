@@ -26,6 +26,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/internal/awsoidc",
         "//packages/envoy/internal/cipher/accesscount",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/dispatchread",
@@ -110,6 +111,7 @@ go_test(
         "minted_test.go",
         "narrowing_test.go",
         "natsprobe_pod_test.go",
+        "origin_aws_test.go",
         "pane_sessions_test.go",
         "person_pod_test.go",
         "person_signin_test.go",

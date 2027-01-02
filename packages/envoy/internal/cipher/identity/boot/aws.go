@@ -1,4 +1,4 @@
-//go:build !cipher_no_aws
+//go:build !cipher_no_aws_roles
 
 package boot
 
@@ -14,6 +14,7 @@ func init() {
 		load:            func(getenv func(string) string) (identity.ProviderConfig, error) { return aws.LoadConfig(getenv) },
 		parseAccount:    aws.ParseAccount,
 		accountForm:     aws.AccountForm,
+		taskRole:        true,
 		bindingSettings: []string{aws.MachineRolesVariable},
 		parseBindings: func(getenv func(string) string) (Bindings, error) {
 			return aws.ParseServiceBindings(getenv)

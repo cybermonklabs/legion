@@ -10,6 +10,7 @@
 | `aws:WebhookIntake` | A public webhook receiver on Fargate, three SQS queues, and alerts. |
 | <a name="awsdispatch"></a>`aws:Dispatch` | Dispatch on Fargate, with PostgreSQL, object storage, and backups. See [database role setup](docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own). |
 | <a name="awssecretsbroker"></a>[`aws:SecretsBroker`](docs/aws-secrets-broker.md) | The secrets broker on Fargate, with Aurora PostgreSQL, nightly dumps, and optional Airlock and NATS authorization. |
+| <a name="awsroleservice"></a>`aws:RoleService` | Envoy's [role service](../cmd/role-service/README.md) on Fargate, with an alarm. |
 | <a name="awseventstore"></a>[`aws:EventStore`](docs/aws-event-store.md) | ClickHouse and its event reader on Amazon EC2, with retained disks, scheduled S3 backups, and optional replicas. |
 | `gcp:NatsHub` | NATS with JetStream on one Google Cloud virtual machine on a tailnet. |
 | <a name="gcpclusterednatshub"></a>`gcp:ClusteredNatsHub` | Three NATS servers on Google Kubernetes Engine (GKE), with an optional session listener and tailnet entry. |
@@ -64,6 +65,16 @@ For a broker-backed hub, configure the broker's callout in `authorization.callou
 Run `aws iam enable-outbound-web-identity-federation` once in the AWS account that owns the task role before starting a token-backed listener. [AWS IAM outbound identity federation](https://docs.aws.amazon.com/IAM/latest/APIReference/API_EnableOutboundWebIdentityFederation.html)
 `envoy-infra aws-role-token` requests up to one hour and starts refreshing with 12 minutes left. It requests a shorter token if the current task-role session cannot cover the full hour.
 Register `webhook-listener/<machineId>/*` for a listener that receives GitHub webhooks, or `listener/<machineId>/*` for other listeners, with the exact AWS Identity and Access Management (IAM) task role ARN.
+Set the broker's `BROKER_NATS_AWS_AUDIENCE` to `natsAudience`, and its `BROKER_AWS_OIDC_ISSUER` to the account's issuer, which `aws iam get-outbound-web-identity-federation-info` prints.
+These two settings are enough for the hub. The broker then takes a role in `BROKER_NATS_SERVICES` alone, and `BROKER_AWS_OIDC_AUDIENCE` lets its HTTPS routes take roles too.
+An entry admits every task that runs as the role, because the token names the role and not the task.
+To shut a role out, take its entries out of `BROKER_NATS_SERVICES` and restart the broker.
+Its open connections end with their logins: 10 to 15 minutes after each login began, or sooner where its token ends sooner.
+To shut out the tokens that a role already has, end the role as the broker's guide says, and replace its tasks.
+The listener sends its token to a `nats://` address in the clear, so use such an address only on a network that you trust.
+No test has signed in with a token that AWS made.
+Before a stack depends on this way, start one listener with it on your account and check that it connects.
+Give that listener's role a path, such as `/envoy/`, since AWS's pages do not say that a token names the role with its path.
 A supplied `taskRoleArn` needs `sts:GetWebIdentityToken` for the configured audience. Allow `sts:DurationSeconds` up to `3600` with `NumericLessThanEquals`, set `sts:SigningAlgorithm` to `RS256`, and set `sts:SubjectMode` to `AWSIdentity`.
 For a seeded listener, set `seedSecretArn` and omit `natsAudience`.
 When `privateProjects` and `authorization.heldRender` are off, register the public key of a dedicated bucket operator with the [bucket grant](docs/buckets.md#the-bucket-operators-grant).
@@ -105,6 +116,15 @@ Use the `SecretVersion` resource's `secretArn` output if this update creates the
 Set the listener's `internalUrl` as Dispatch's `envoyUrl` and pass the listener component in Dispatch's Pulumi `dependsOn` option.
 The listener creates the `ENVOY_NOTIFICATIONS` stream that Dispatch needs to start.
 For a database with ownerless projects, set `projectOwnerFallback` to the lowercase email of a full member.
+
+To keep roles and their messages in the role service, add `aws:RoleService` on a broker-backed hub, and follow [its move](../cmd/role-service/README.md#move-to-the-role-service-and-back).
+Register both of its entries, `role-service/-/*` and `role-storage/-/*`, with its task role's ARN before you deploy it.
+The broker needs a release that takes AWS roles there, with `BROKER_AWS_OIDC_ISSUER` set and `BROKER_NATS_AWS_AUDIENCE` equal to `natsAudience`: an older one does not start with such an entry.
+As for a listener with `natsAudience`, outbound web identity federation has to be on in the AWS account.
+The role is called `<namePrefix><component name>-task-role` under `iamPath`, so its ARN is known before the role exists.
+Make the service's nine stores before the component, since the hub's `topology` input does not make them in this release.
+Without them no task gets healthy, and the update fails.
+If the listener limits its senders, give the component the same `senderMessagesPerMinute` and `senderMessageBurst`.
 
 On Google, give `gcp:ClusteredNatsHub` a `listener` and set `bucketProvisioning.seedSecretName` and `bucketProvisioning.seedSecretKey` to a Kubernetes Secret in the hub's namespace.
 Register that seed's public key with the same [bucket grant](docs/buckets.md#the-bucket-operators-grant).

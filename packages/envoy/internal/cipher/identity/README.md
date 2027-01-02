@@ -3,7 +3,7 @@
 `internal/cipher/identity` holds what every caller identity provider of the broker implements
 (`identity.go`) and the registry the broker reads them through (`registry.go`). A provider is the
 code for one kind of caller token: a pod's projected service-account token, a Google identity
-token, a GitHub workflow run's token.
+token, a GitHub workflow run's token, an AWS role's token.
 
 ## Adding a provider
 
@@ -12,14 +12,18 @@ token, a GitHub workflow run's token.
    Implement only the optional interfaces beside `ProviderConfig` in `settings.go` whose question the provider really answers, and assert each one the package implements (`var _ identity.ServingConfig = Config{}`), so a method that drifts fails to compile.
    Document each `BROKER_*` variable in a comment that opens with its name.
 
-2. Register it in `internal/cipher/identity/boot/<kind>.go`, behind `//go:build !cipher_no_<kind>`:
+2. Register it in `internal/cipher/identity/boot/<kind>.go`, behind `//go:build !cipher_no_<kind>`
+   (`cipher_no_aws_roles` for `aws`, since `cipher_no_aws` leaves out the AWS Secrets Manager store):
    its kind; its rank, the order the broker reads the providers' settings and asks them its
    questions in; its listingRank, the order its listed identities join the exchange's policy and
-   the order the providers are built in; its zero configuration and its loader; and the account
-   readers and account form where its settings name an account.
+   the order the providers are built in; its zero configuration and its loader; the account
+   readers and account form where its settings name an account; and `taskRole` where an account can
+   be the role of one service's tasks, which the entries of fan-out and the read service then take.
 3. Run the contract: a `contract_test.go` in the provider's package that calls
    `identitytest.Contract`. A provider whose tokens authenticate the broker's own callers has a
    `CallerVerifier` and names the account its fixture verifies to; one that has none names none.
+   A provider that registers a token type lists a trade of each; one that registers none, as `aws`
+   does at a broker that takes roles at the hub alone, lists none.
 4. Add a `go_vet_cipher_no_<kind>` target for the kind to `packages/envoy/BUILD.bazel`, beside
    the others, with nothing to add elsewhere: CI runs it on pushes to `main` and on the merge bot's
    staging pushes when a change reaches it, and on a pull request that changes the Bazel package
@@ -31,14 +35,6 @@ token, a GitHub workflow run's token.
    lists the forms it does read.
 5. The reference pages are generated: `bun scripts/generate.ts` in `docs/site` must leave no
    diff, and `cipher-refgen` refuses a variable the code reads that no comment documents.
-
-## What holds this
-
-- `boot`'s `TestEachProviderStaysInItsPackage` fails when a package other than the provider's own
-  and the registry imports a provider package, and when a provider imports a consumer of
-  identity (`config`, `api`, `enroll` and the others it lists).
-- `boot`'s `TestEachRegisteredProviderRunsTheContract` fails when a registered provider's tests
-  call no `identitytest.Contract`.
 
 ## Capturing provider claims for tests
 

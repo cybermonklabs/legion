@@ -22,25 +22,33 @@ import (
 
 var (
 	ErrRoleNotListed = errors.New("aws oidc: the role is not listed")
-	rolePartition    = regexp.MustCompile(`^aws(?:-[a-z0-9-]+)?$`)
-	roleAccount      = regexp.MustCompile(`^[0-9]{12}$`)
-	roleName         = regexp.MustCompile(`^[A-Za-z0-9_+=,.@-]{1,64}$`)
-	rolePath         = regexp.MustCompile(`^[!-~]{0,512}$`)
+	// ErrNoRole refuses a verified token whose subject is not the role that asked for it, in the account
+	// that the token names.
+	ErrNoRole     = errors.New("aws oidc: the AWSIdentity subject must equal the requesting IAM role ARN")
+	rolePartition = regexp.MustCompile(`^aws(?:-[a-z0-9-]+)?$`)
+	roleAccount   = regexp.MustCompile(`^[0-9]{12}$`)
+	roleName      = regexp.MustCompile(`^[A-Za-z0-9_+=,.@-]{1,64}$`)
+	rolePath      = regexp.MustCompile(`^[!-~]{0,512}$`)
 )
 
 // ValidRoleARN accepts an exact IAM role identifier, including its path and original casing.
-func ValidRoleARN(value string) bool {
+func ValidRoleARN(value string) bool { return roleARNAccount(value) != "" }
+
+func roleARNAccount(value string) string {
 	resource, err := arn.Parse(value)
 	if err != nil || resource.Service != "iam" || resource.Region != "" ||
 		!rolePartition.MatchString(resource.Partition) || !roleAccount.MatchString(resource.AccountID) {
-		return false
+		return ""
 	}
 	role, ok := strings.CutPrefix(resource.Resource, "role/")
 	if !ok || strings.ContainsAny(role, "*?") {
-		return false
+		return ""
 	}
 	end := strings.LastIndexByte(role, '/') + 1
-	return rolePath.MatchString(role[:end]) && roleName.MatchString(role[end:])
+	if !rolePath.MatchString(role[:end]) || !roleName.MatchString(role[end:]) {
+		return ""
+	}
+	return resource.AccountID
 }
 
 // IssuerRefusal enforces HTTPS for an AWS issuer and permits a loopback issuer for local fixtures.
@@ -61,6 +69,7 @@ func IssuerRefusal(setting, issuer string) error {
 // Role is the identity and validity interval of a verified AWS role token.
 type Role struct {
 	ARN, Issuer      string
+	AWSAccount       string // The account in the verified STS claims, if present.
 	IssuedAt, Expiry time.Time
 }
 
@@ -71,6 +80,7 @@ type roleClaims struct {
 	Expiry      *jwt.NumericDate `json:"exp"`
 	SubjectMode string           `json:"subject_mode"`
 	AWS         struct {
+		Account     string `json:"aws_account"`
 		PrincipalID string `json:"principal_id"`
 		SubjectMode string `json:"subject_mode"`
 	} `json:"https://sts.amazonaws.com/"`
@@ -90,10 +100,12 @@ func readRole(raw []byte) (Role, error) {
 	if err := json.Unmarshal(raw, &claims); err != nil {
 		return Role{}, oidc.ErrMalformed
 	}
-	if !ValidRoleARN(claims.Subject) || claims.Subject != claims.AWS.PrincipalID ||
+	account := roleARNAccount(claims.Subject)
+	if account == "" || claims.Subject != claims.AWS.PrincipalID ||
 		(claims.SubjectMode != "" && claims.SubjectMode != "AWSIdentity") ||
-		(claims.AWS.SubjectMode != "" && claims.AWS.SubjectMode != "AWSIdentity") {
-		return Role{}, errors.New("aws oidc: the AWSIdentity subject must equal the requesting IAM role ARN")
+		(claims.AWS.SubjectMode != "" && claims.AWS.SubjectMode != "AWSIdentity") ||
+		(claims.AWS.Account != "" && claims.AWS.Account != account) {
+		return Role{}, ErrNoRole
 	}
 	issued, expiry := claims.IssuedAt.Time(), claims.Expiry.Time()
 	now := time.Now()
@@ -107,7 +119,7 @@ func readRole(raw []byte) (Role, error) {
 	case issued.After(now):
 		return Role{}, oidc.ErrNotYetValid
 	}
-	return Role{ARN: claims.Subject, Issuer: claims.Issuer, IssuedAt: issued, Expiry: expiry}, nil
+	return Role{ARN: claims.Subject, Issuer: claims.Issuer, AWSAccount: claims.AWS.Account, IssuedAt: issued, Expiry: expiry}, nil
 }
 
 // Verifier discovers the configured AWS issuer and verifies tokens for one recipient.

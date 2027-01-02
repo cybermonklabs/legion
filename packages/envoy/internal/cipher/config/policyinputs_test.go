@@ -37,6 +37,7 @@ var outsideTheDigests = map[string][]string{
 		"BROKER_AIRLOCK_LISTEN_ADDR", "BROKER_AIRLOCK_PROXY_URL", "BROKER_AIRLOCK_TLS_LISTEN_ADDR",
 		"BROKER_EDGE_LISTEN_ADDR", "BROKER_EDGE_MACHINE_LOGIN_URL", "BROKER_EDGE_URL", "BROKER_ENVOY_URL", "BROKER_LISTEN_ADDR",
 		"BROKER_MACHINE_LOGIN_URL", "BROKER_METRICS_LISTEN_ADDR", "BROKER_NATS_URLS", "BROKER_PUBLIC_URL",
+		NativeNATSURLsVariable,
 	},
 	"database connection URLs can hold passwords, so the rollout receipt must be independent of them": {
 		"BROKER_DATABASE_URL", NATSLoginDatabaseVariable,
