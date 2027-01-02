@@ -57,7 +57,8 @@ A window that reads GitHub through the broker instead of a GitHub App is set up 
 "Broker-backed GitHub reads" below, which also gives the rules that reader puts on this list.
 
 `verificationRepos` is an optional list of the repositories where Dispatch writes its own check run, `Dispatch verification`, as the GitHub App `DISPATCH_APP_ID` names.
-With `verification` on, the verification writer of a worker process decides each owed pull request of these repositories again, stores each changed decision and posts one finished run of the check at each head; it starts only where the App's key and id are set.
+With `verification` on, the verification writer of a worker process decides each owed pull request of these repositories again, stores each changed decision and posts one finished run of the check at each head.
+The writer requires the App's key and ID and a canonical Dispatch origin for its decision links.
 Dispatch reads and checks the list at startup.
 Each item is one `owner/name=PROJECT` entry, such as `acme/widgets=WIDG`: the repository is one `mergeWindowRepos` names, compared without regard to case, and `PROJECT` is the Dispatch project key that owns the repository's pull requests no issue owns.
 The component renders the items in `DISPATCH_VERIFICATION_REPOS`, in order and separated by commas, and Dispatch keeps the first entry of a repository named more than once.
