@@ -27,7 +27,7 @@ type verificationWriterRun interface {
 // and on none where the boot has no server URL.
 func (state *startupState) verificationWriter(gitHub *githubapp.Client) (*verification.Writer, string) {
 	boot := state.boot
-	if !boot.Verification || len(boot.VerificationRepos) == 0 || !state.runner.allows(jobVerificationWriter) {
+	if len(boot.VerificationRepos) == 0 || !state.runner.allows(jobVerificationWriter) { // FAULT setting-ignored
 		return nil, ""
 	}
 	switch {
