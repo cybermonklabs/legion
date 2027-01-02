@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/graphedges"
 )
 
 // The ids of the rows writeEveryGraphEdgesArm writes that the tests read back.
@@ -351,19 +353,13 @@ func writeEveryGraphEdgesArm(t *testing.T, tx pgx.Tx) {
 // (pg_get_viewdef) on its own and fails the test for each that answers no row.
 func requireEveryGraphEdgesArmAnswers(t *testing.T, tx pgx.Tx) {
 	t.Helper()
-	ctx := context.Background()
-	var definition string
-	if err := tx.QueryRow(ctx, `select pg_get_viewdef('graph_edges', true)`).Scan(&definition); err != nil {
-		t.Fatalf("read graph_edges' definition: %v", err)
-	}
-	for index, arm := range strings.Split(definition, "UNION ALL") {
-		arm = strings.TrimSuffix(strings.TrimSpace(arm), ";")
+	for _, arm := range graphedges.Arms(t, tx) {
 		var rows int
-		if err := tx.QueryRow(ctx, `select count(*) from (`+arm+`) arm`).Scan(&rows); err != nil {
-			t.Fatalf("count arm %d of graph_edges: %v\n%s", index+1, err, arm)
+		if err := tx.QueryRow(t.Context(), `select count(*) from (`+arm.Text+`) arm`).Scan(&rows); err != nil {
+			t.Fatalf("count an arm of %s: %v\n%s", arm.Part, err, arm.Text)
 		}
 		if rows == 0 {
-			t.Errorf("arm %d of graph_edges answers no row of the fixture:\n%s", index+1, arm)
+			t.Errorf("an arm of %s answers no row of the fixture:\n%s", arm.Part, arm.Text)
 		}
 	}
 }

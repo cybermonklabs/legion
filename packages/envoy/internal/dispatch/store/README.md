@@ -207,6 +207,15 @@ So three statements run in a task of the store once the catalog reads the index 
 It sees only the values in its rows, so a migration that changes a list adds each changed value to the rows of `TestTheCheckRowsAgreeWithTheirGoCode`, or of the test beside the Go code, in the pull request that changes that code.
 No test looks for a constraint that has no such rows.
 
+## Changing a part of graph_edges
+
+The view `graph_edges` only lists small views, its parts, and `graph_edges/<part>.sql` holds the text of `graph_edges_<part>`.
+To change a part, change its file, and copy the file's statement whole into a new migration under `set local lock_timeout`.
+Name that migration in the first line of the file, so two branches that change one part conflict there.
+Then put both changes into the file and into the one migration that is newer than the other.
+A new part needs a file, a migration that makes it and writes `graph_edges` with it, a grant of its columns to `dispatch_reader`, an entry in `RowSecurityClasses`, and its name in `relationshipRelations`.
+`TestGraphEdgesReadsWhatTheFilesOfItsPartsState` compares the files with a migrated database, names each part that differs and says what to do.
+
 ## Rolling back a migration by hand
 
 **To go back to an earlier release that the [rollback floor](../../../../../docs/site/src/content/docs/dispatch/server/processes.md#running-more-than-one-process) allows, run no down file, unless an index of the newer release refuses writes ([Migration guardrails](#migration-guardrails)).**

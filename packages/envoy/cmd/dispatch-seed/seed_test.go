@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/graphedges"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -1671,13 +1672,14 @@ var armOfAFinding = regexp.MustCompile(`'lens_block'::text AS from_kind`)
 func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	arms := graphEdgeArms(t, database)
+	arms := graphedges.Arms(t, database.Pool)
 	if len(arms) != graphArmCount {
 		t.Fatalf("graph_edges has %d arms, not the %d this test knows; read the view and update the test",
 			len(arms), graphArmCount)
 	}
 	pairs := map[[2]string]bool{}
-	for index, arm := range arms {
+	for index, held := range arms {
+		arm := held.Text
 		rows := armRows(t, database, index, arm)
 		switch {
 		case rows > 0:

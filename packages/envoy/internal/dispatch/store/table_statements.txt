@@ -220,18 +220,18 @@ graph_tuples link | every link from a thing of the graph to another, and every v
 handoffs text | each version of what one phase of an issue's work hands to the next
 index_build_declarations duty | each index that was given to a build in the background, also when it is built, and since when it was owed
 issue_close_requests event | each request to close an issue and the answer that a repeat of it gets
-issue_component_members link | which components an issue is about | until graph_tuples holds its rows, then INFRA-10511 deletes it | into graph_tuples
+issue_component_members link | which components an issue is about
 issue_components judgement | that an issue has its own list of components, or that it has none and why
 issue_continuation_keys link | the issues of each long list that a caller reads page by page, in order
 issue_continuations event | each long list of issues that a caller reads page by page, kept for 15 minutes
-issue_external_links link | the web addresses that somebody attached to an issue | until graph_tuples holds its rows, then INFRA-10511 deletes it | into graph_tuples
+issue_external_links link | the web addresses that somebody attached to an issue
 issue_facts view | the times, rounds and hours of an issue, for the statistics | from events, issues, handoffs, legion_observations, legion_current, delivery_pull_requests, issue_sessions, session_titles, workflow_nodes, workflow_tuples
 issue_facts_computed duty | when the statistics of a project's issues were last worked out as a whole, and by which build
 issue_facts_cursor duty | how far the statistics of issues have read each of their sources: the events, the daemon's observations and the delivery changes
 issue_filings view | each issue that a Legion session filed, with the role, the issue and the phase that it was filed from, for the statistics | from events, issues, session_titles, issue_sessions, handoffs, legion_observations, legion_current, workflow_nodes, workflow_tuples
 issue_folds view | the key and title of an issue in the spelling in which a search compares them | from issues
 issue_last_event view | the newest event of an issue | from events
-issue_links link | the links that somebody set from one issue to another, such as what blocks it | until graph_tuples holds its rows, then INFRA-10511 deletes it | into graph_tuples
+issue_links link | the links that somebody set from one issue to another, such as what blocks it
 issue_list_times view | the times by which the lists sort issues: last changed and closed | from issues
 issue_resolved view | the repository and the priority that count for an issue, its own or from an issue above it, and the issue whose choice of components counts for it | from issues, issue_components
 issue_role_holder_revisions duty | a number for each issue that rises when its role holders change

@@ -47,6 +47,7 @@ _TABLE_CLASSES = [
     "TestEveryTableStatesWhatItHolds",
     "TestEveryTableStatesWhereItsProtectionComesFrom",
     "TestEveryTriggerThatSeesAKeyAloneIsJudged",
+    "TestGraphEdgesReadsWhatTheFilesOfItsPartsState",
     "TestTheKeyOfEveryTableCanBeReadFromItsParents",
     "TestTheRegistryKnowsEveryTableThatStoresSecondProjects",
     "TestTheReleasedSwitchNamesWhatTheReleaseLeavesOpen",
@@ -161,7 +162,10 @@ go_test(
         ]),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
-    data = glob(["testdata/**"]) + [
+    data = glob([
+        "graph_edges/**",  # keep
+        "testdata/**",
+    ]) + [
         "README.md",  # keep
         "sqlfunctions_generated.go",  # keep
         ":files_migrations_any",  # keep
@@ -221,6 +225,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/aborttest",
         "//packages/envoy/internal/dispatch/store/storetest/facts",
+        "//packages/envoy/internal/dispatch/store/storetest/graphedges",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",

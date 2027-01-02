@@ -1280,6 +1280,10 @@ The six share one module, which pins their dependency versions, and one image; t
   This translation (`refs/edge_names.go`) goes once the routes of `/api/v1` are gone and `/api/v2` refuses the older names.
   A `block[]` attribute may share a name with the graph's own links only where the pairs of ends differ (`blockwire.NamesBlockEdges`).
 
+- The view `graph_edges` only lists small views, its parts, and each part has a file under `internal/dispatch/store/graph_edges/`.
+  A migration that changes one part writes only that part, so changes of two parts from two branches both stand.
+  Two branches that change one part conflict in the first line of its file, which names the migration that wrote the part last (`internal/dispatch/store/README.md`, "Changing a part of graph_edges").
+
 - `graph_tuples` holds one row for each thing that an event says: the two ends, the kind, and whether it is asserted.
   The unique index `graph_tuples_repeat_key` keeps that rule with a digest of them, and a write that says a thing again adds no row.
   In the servers' Go code, only `internal/dispatch/graphstore` adds rows to the table.

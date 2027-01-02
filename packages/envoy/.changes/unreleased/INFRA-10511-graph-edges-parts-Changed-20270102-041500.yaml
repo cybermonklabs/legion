@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The Postgres view `graph_edges` is a list of 14 small views, `graph_edges_<part>`, and each has its text in `internal/dispatch/store/graph_edges/<part>.sql`.
+  A migration that changes one kind of link writes only its part, so two open pull requests that change two parts no longer take each other's change away, and two that change one part conflict.
+  A test compares the files with the migrated database and names the part that differs. The view answers the same rows, with the same columns and rights.
+time: 2027-01-02T04:15:00Z
+custom:
+  Issue: INFRA-10511

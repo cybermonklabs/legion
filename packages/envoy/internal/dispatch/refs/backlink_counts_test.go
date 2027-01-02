@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/graphedges"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -722,13 +723,7 @@ var graphViewArms = []graphViewArm{
 func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
 	t.Parallel()
 	fixture := newBacklinkFixture(t)
-	var definition string
-	if err := fixture.database.Pool.QueryRow(context.Background(),
-		`select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
-		t.Fatalf("read the graph_edges definition: %v", err)
-	}
-
-	got := parseGraphViewArms(t, definition)
+	got := parseGraphViewArms(t, graphedges.Arms(t, fixture.database.Pool))
 	gotText, wantText := armTexts(got), armTexts(graphViewArms)
 	if !slices.Equal(gotText, wantText) {
 		t.Fatalf("graph_edges' arms are not the arms this test knows.\nthe view:\n  %s\nthis test:\n  %s\n"+
@@ -794,15 +789,14 @@ func armTexts(arms []graphViewArm) []string {
 
 var (
 	armLiteralItem = regexp.MustCompile(`^'([^']*)'::text AS (\w+)$`)
-	armColumnItem  = regexp.MustCompile(`^[a-z_][a-z0-9_]*\.(\w+)$`)
+	armColumnItem  = regexp.MustCompile(`^(?:[a-z_][a-z0-9_]*\.)?(\w+)$`)
 )
 
-func parseGraphViewArms(t *testing.T, definition string) []graphViewArm {
+func parseGraphViewArms(t *testing.T, held []graphedges.Arm) []graphViewArm {
 	t.Helper()
-	body := strings.TrimSuffix(strings.TrimRight(definition, "\n"), ";")
 	var arms []graphViewArm
-	for index, text := range strings.Split(body, "\nUNION ALL\n") {
-		where := fmt.Sprintf("arm %d of graph_edges", index+1)
+	for index, arm := range held {
+		text, where := arm.Text, fmt.Sprintf("arm %d of graph_edges, in %s", index+1, arm.Part)
 		lines := strings.Split(text, "\n")
 		if !strings.HasPrefix(lines[0], " SELECT ") {
 			t.Fatalf("%s does not open with a SELECT: %q", where, lines[0])

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/graphedges"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -131,11 +132,7 @@ func storeNodeKinds(t *testing.T, ctx context.Context, database *store.Store) []
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the kinds graph_nodes and graph_edges hold: %v", err)
 	}
-	var definition string
-	if err := database.Pool.QueryRow(ctx,
-		`select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
-		t.Fatalf("read the graph_edges definition: %v", err)
-	}
+	definition := graphedges.Select(graphedges.Arms(t, database.Pool))
 	matches := viewNodeKind.FindAllStringSubmatch(definition, -1)
 	if len(matches) == 0 {
 		t.Fatalf("the graph_edges definition names no node kind this test can read:\n%s", definition)
