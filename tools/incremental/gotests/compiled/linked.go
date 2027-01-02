@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 )
@@ -65,7 +66,7 @@ func open(file string) (l *linked, err error) {
 	l = &linked{arm: f.Machine == elf.EM_AARCH64, names: map[string]stand{}, again: map[string][]stand{}, runtimes: map[uint64]bool{}}
 	for _, s := range f.Sections {
 		if s.Name == ".note.go.buildid" {
-			note, err := s.Data()
+			note, err := sectionData(s)
 			if err != nil {
 				return nil, err
 			}
@@ -76,7 +77,7 @@ func open(file string) (l *linked, err error) {
 		}
 		one := section{at: s.Addr, size: s.Size}
 		if s.Type != elf.SHT_NOBITS {
-			if one.data, err = s.Data(); err != nil {
+			if one.data, err = sectionData(s); err != nil {
 				return nil, err
 			}
 		}
@@ -140,6 +141,19 @@ func threadOf(f *elf.File, symbols []elf.Symbol) int64 {
 	return -8
 }
 
+// sectionData reads a part of the program with one read into a buffer of its size. debug/elf reads it in pieces and copies all of it again each time its
+// buffer grows (internal/saferio), which takes longer than the read. It does that still where the part is compressed, or larger than any program.
+func sectionData(s *elf.Section) ([]byte, error) {
+	if s.Flags&elf.SHF_COMPRESSED != 0 || s.Size > 1<<34 {
+		return s.Data()
+	}
+	data := make([]byte, s.Size)
+	if n, err := s.ReadAt(data, 0); n < len(data) {
+		return nil, cmp.Or(err, io.ErrUnexpectedEOF)
+	}
+	return data, nil
+}
+
 // under gives what stands in the program under a symbol's name. There the linker writes another dot than the assembler, and tells by an ending the
 // function that takes its values on the stack from the one of that name that does not.
 func (l *linked) under(name string, version uint16, text bool) (stand, []stand) {
@@ -154,12 +168,14 @@ func (l *linked) under(name string, version uint16, text bool) (stand, []stand) 
 
 // bytes gives what stands at an address, and nil where that is 0 all along.
 func (l *linked) bytes(at, size uint64) (data []byte, ok bool) {
-	behind, _ := slices.BinarySearchFunc(l.sections, at, func(s section, at uint64) int {
-		if s.at <= at {
-			return -1
+	behind, to := 0, len(l.sections)
+	for behind < to {
+		if half := int(uint(behind+to) >> 1); l.sections[half].at <= at {
+			behind = half + 1
+		} else {
+			to = half
 		}
-		return 1
-	})
+	}
 	if behind == 0 {
 		return nil, false
 	}

@@ -177,6 +177,7 @@ func held(t *testing.T, work, program string, every bool, spoil func(p *Program)
 	if err != nil || p == nil {
 		t.Fatal("nothing can be read:", err)
 	}
+	t.Cleanup(p.Release)
 	if spoil != nil {
 		spoil(p)
 	}
@@ -284,6 +285,7 @@ func TestWhatTheReaderTakesWronglyIsNamedAndCountsAsChanged(t *testing.T) {
 			k, none := slices.Index(p.objects, p.byPackage["ex/b"]), *p.byPackage["ex/aa"]
 			none.first, none.starts = p.objects[k].first, [6]int{}
 			p.objects = slices.Insert(slices.Clone(p.objects), k+1, &none)
+			p.index()
 		}, "ex/b.Use: ", "ex/b.Use"},
 		"another package in place of the right one": {func(p *Program) {
 			ex := p.byPackage["ex"]

@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"iter"
 	"slices"
 	"strings"
 )
@@ -291,10 +290,9 @@ func (v *proof) alike(x, y, deep int) bool {
 	if a, b := unnumbered(o.called(i)), unnumbered(q.called(j)); !bytes.Equal(a, b) && !(bytes.HasSuffix(a, unnamedValue) && bytes.HasSuffix(b, unnamedValue)) {
 		return false
 	}
-	next, stop := iter.Pull2(q.lines(j))
-	defer stop()
+	next := q.cursor(j)
 	for what, r := range o.lines(i) {
-		other, s, ok := next()
+		other, s, ok := next.line()
 		if !ok || !bytes.Equal(what, other) {
 			return false
 		}
@@ -310,7 +308,7 @@ func (v *proof) alike(x, y, deep int) bool {
 			return false
 		}
 	}
-	_, _, more := next()
+	_, _, more := next.line()
 	return !more
 }
 
@@ -416,26 +414,40 @@ func (v *proof) copyAt(name *name, at uint64, table bool) error {
 	return errCopies
 }
 
-// several finds the copies that count together, because the program does not show which one it has. All is known now that can be.
+// several finds the copies that count together, because the program does not show which one it has. All is known now that can be, and nothing new
+// becomes known here. So each name is looked at by itself, on all threads, each with answers of its own, and what came of it is taken in the order of the
+// names.
 func (v *proof) several() {
 	v.p.others = map[int][]int32{}
 	clear(v.tried)
+	var todo []int
 	for i := range v.p.names {
-		n := &v.p.names[i]
-		if n.at == 0 || n.against != nil || len(n.copies) < 2 {
-			continue
+		if n := &v.p.names[i]; n.at != 0 && n.against == nil && len(n.copies) >= 2 {
+			todo = append(todo, i)
 		}
-		for _, other := range n.copies {
+	}
+	failed := make([][]error, len(todo))
+	each(len(todo), func(k int) {
+		n, alone := &v.p.names[todo[k]], *v
+		alone.tried = map[try]bool{}
+		failed[k] = make([]error, len(n.copies))
+		for c, other := range n.copies {
 			if other == n.node {
 				continue
 			}
-			if err := readable(func() error {
-				if !v.alike(int(n.node), int(other), steps) && v.fits(int(other), n.at, steps) {
+			failed[k][c] = readable(func() error {
+				if !alone.alike(int(n.node), int(other), steps) && alone.fits(int(other), n.at, steps) {
 					n.more = append(n.more, other)
 				}
 				return nil
-			}); err != nil {
-				v.against[int(other)], v.against[int(n.node)] = err, err
+			})
+		}
+	})
+	for k, i := range todo {
+		n := &v.p.names[i]
+		for c, err := range failed[k] {
+			if err != nil {
+				v.against[int(n.copies[c])], v.against[int(n.node)] = err, err
 			}
 		}
 		if len(n.more) > 0 {
@@ -712,7 +724,7 @@ func threadLocal(name string) bool {
 
 // begins gives the address from which the linker counts the distance to a symbol.
 func (v *proof) begins(o *object, r ref) uint64 {
-	text, name := false, o.calls(r)
+	text := false
 	if n := o.node(r); n >= 0 {
 		q, j := v.p.at(n)
 		text = q.isText(j)
@@ -723,7 +735,7 @@ func (v *proof) begins(o *object, r ref) uint64 {
 	switch {
 	case text:
 		return v.l.text
-	case strings.HasPrefix(name, "type:"), r.pkg == builtin:
+	case r.pkg == builtin, bytes.HasPrefix(o.nameOf(r), []byte("type:")):
 		// Of what the version of Go has a number for, only types are reached by a distance: the type of a method, such as func(error) string.
 		return v.l.types
 	}
