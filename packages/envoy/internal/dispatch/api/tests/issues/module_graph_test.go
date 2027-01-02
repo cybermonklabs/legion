@@ -49,6 +49,19 @@ var _ = issueKeyBodyRowsByModule.Add("issueKeyBodyRowsByModule", map[string][]is
 		}), setting(map[string]any{
 			"kind": graphstore.TuplePreventedBy, "action": issuekit.PointerRetargetForTest, "from": "dispatch://$/verification-md#b-k1",
 		})),
+		issueKeyAnswered("POST /api/v2/issues/{key}/node-operations", "ops[].node", http.StatusNotFound, "NOT_FOUND", issueBase, setting(map[string]any{
+			"ops": []any{map[string]any{"op": "state", "node": "dispatch://$/spec#b-k1", "state": graphstore.StateOvertaken}},
+		})),
+		issueKeyRefused("POST /api/v2/issues/{key}/node-operations", "ops[].to", http.StatusNotFound, "NOT_FOUND", lensBase(func(lens string) map[string]any {
+			return map[string]any{"ops": []any{map[string]any{
+				"op": "pointers", "node": lens, "kind": graphstore.TuplePreventedBy, "action": issuekit.PointerAppendForTest,
+			}}}
+		}), setting(map[string]any{"ops.0.to": "dispatch://$/verification-md#b-k1"})),
+		issueKeyRefused("POST /api/v2/issues/{key}/node-operations", "ops[].from", http.StatusNotFound, "NOT_FOUND", lensBase(func(lens string) map[string]any {
+			return map[string]any{"ops": []any{map[string]any{
+				"op": "pointers", "node": lens, "kind": graphstore.TuplePreventedBy, "action": issuekit.PointerRetargetForTest, "to": lens,
+			}}}
+		}), setting(map[string]any{"ops.0.from": "dispatch://$/verification-md#b-k1"})),
 		issueKeyRefused("POST /api/v2/issues/{key}/node-operations", "ops[].under", http.StatusBadRequest, "NODE_NEEDS_SOURCE", fromStep("", pathIssueProject),
 			issueKeyOnly(map[string]any{"ops": []any{map[string]any{
 				"op": "create", "kind": "requirement", "text": "A rule.", "under": "dispatch://$/message/0b6f0b7e-3c1d-4a43-9d7e-4c56a8d1e2f3",

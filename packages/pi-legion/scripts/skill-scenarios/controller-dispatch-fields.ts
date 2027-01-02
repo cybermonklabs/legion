@@ -685,12 +685,12 @@ const SCOPED_BODY = [
     match: routes([["POST", "/api/v2/issues/{key}/node-operations"]]),
     fields: exclusions(
       [
-        "ops.[].op ops.[].kind ops.[].of",
-        "state or routing tags (the operation, the node's kind and what a supersession supersedes)",
+        "ops.[].op ops.[].kind ops.[].of ops.[].state ops.[].action",
+        "state or routing tags (the operation, the kind of a node or a pointer, what a supersession supersedes, a node's state and what a pointers operation does)",
       ],
       [
-        "ops.[].node ops.[].under ops.[].after ops.[].serves.[] ops.[].informed_by.[]",
-        "references to other records (the node, its source, the requirements a check serves and what informed a requirement)",
+        "ops.[].node ops.[].under ops.[].after ops.[].serves.[] ops.[].informed_by.[] ops.[].to ops.[].from",
+        "references to other records (the node, its source, the requirements a check serves, what informed a requirement and the ends of a pointer)",
       ],
       ["ops.[].revision", "write precondition, not the replacement"],
       [
