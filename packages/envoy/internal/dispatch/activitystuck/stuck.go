@@ -34,18 +34,18 @@ func Read(ctx context.Context, read activity.Read) (activity.Page[activity.Issue
 		cut = read.Now
 	}
 	facts := &pageFacts{}
-	issues, err := readIssues(ctx, read, cut, facts)
+	pulls, err := readPulls(ctx, read, cut, facts)
 	if err != nil {
 		return activity.Page[activity.IssueRow]{}, err
 	}
-	pulls, err := readPulls(ctx, read, cut, facts)
+	issues, err := readIssues(ctx, read, cut, pulls.Moves, facts)
 	if err != nil {
 		return activity.Page[activity.IssueRow]{}, err
 	}
 	if _, err := read.Recheck(ctx); err != nil {
 		return activity.Page[activity.IssueRow]{}, err
 	}
-	rows, lines := join(issues, pulls)
+	rows, lines := join(issues, pulls.Lines)
 	total, unknown := facts.total(len(rows))
 	return activity.Page[activity.IssueRow]{
 		Items:        page(rows, read.Request.Limit, read.Request.Offset),
@@ -73,6 +73,24 @@ type issueFacts struct {
 	State  string
 	Parent *string
 	Line   *activity.StuckLine
+}
+
+// Move is one record that moved an item: when it happened, the words that name the record, and
+// the facts the records lack that can make At too early, or nil where they lack none. A Move with
+// a zero At carries a reason alone: no record of its kind is dated.
+type Move struct {
+	At     time.Time
+	By     string
+	Reason *string
+}
+
+// PullReads is what the pull request half answers: the stuck line of each open pull request, by
+// the key of the issue it is credited to, and the newest record that moved a pull request
+// credited to each issue, which moves that issue too. Moves covers every credited pull request,
+// a merged or closed one included, and Lines only the open ones that are stuck.
+type PullReads struct {
+	Lines map[string][]activity.StuckPull
+	Moves map[string]Move
 }
 
 // pageFacts collects what the two halves found about the whole list: the notes a reader shows
