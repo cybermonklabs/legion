@@ -117,7 +117,7 @@ module stream {
     listening' = listening,
     notices' = if (listening) notices + 1 else notices,
     drops' = drops,
-    missed' = missed or not(listening),
+    missed' = (missed or not(listening)),
     keepClients,
   }
 
@@ -137,7 +137,7 @@ module stream {
     listening' = false,
     notices' = 0,
     drops' = drops + 1,
-    missed' = missed or notices > 0,
+    missed' = (missed or notices > 0),
     keepLog,
     keepClients,
   }

@@ -94,9 +94,9 @@ Controls, each a one-line change in `gateway/conn.go` that the named subtest mus
 
 | Change | Fails |
 | --- | --- |
-| line 453: `c.stream(sid, snap.Head.HeadSeq+1)` becomes `if h, err := c.g.log.Head(ctx, sid); err == nil { c.stream(sid, h.HeadSeq+1) }` | `TestAttachMidTurn/load`: seq 251 is missing for the client that loaded at seq 250 |
+| line 453: `c.stream(sid, snap.Head.HeadSeq+1)` becomes `if h, err := c.g.log.Head(ctx, sid); err == nil { c.stream(sid, h.HeadSeq+1) }` | `TestAttachMidTurn/load`: a client that loaded during the writes misses the seqs committed between its snapshot and its stream, a gap |
 | line 476: `ev.Seq > *afterSeq` becomes `ev.Seq > snap.Head.HeadSeq` | `TestReconnectReplaysFromLast/after_last`, N + 1 missing |
-| line 473: `if afterSeq != nil && *afterSeq >= covers {` becomes `if afterSeq != nil {` | `TestReconnectReplaysFromLast/after_checkpoint`: no window, `fromCheckpoint: false`, and the seqs from N + 1 to the checkpoint's coverage are missing |
+| line 473: `if afterSeq != nil && *afterSeq >= covers {` becomes `if _ = covers; afterSeq != nil {` | `TestReconnectReplaysFromLast/after_checkpoint`: no window, `fromCheckpoint: false`, and the seqs from N + 1 to the checkpoint's coverage are missing |
 
 ## Run it
 
