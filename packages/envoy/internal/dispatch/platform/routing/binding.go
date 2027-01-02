@@ -150,17 +150,42 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 // AuthorizeRequestKey and AuthorizeStoredSuccess hold a keyed write to what its caller may do now,
 // before the server answers it from what it stored under the key. The first runs before the key is
 // looked up. The second gets the body of the stored success, before it is answered again, and answers what this
-// caller gets: that body, or a cut of it. An error of either refuses the request, and a nil hook checks nothing.
+// caller gets: that body, or a cut of it. An error of either refuses the request, and a nil hook checks nothing,
+// but for a Recovery under ReplaysEach: there a stored success with no recovery point is answered again only by
+// AuthorizeStoredSuccess, and is refused where that is nil.
 //
 // Recovery answers the repeat of a write that was committed and whose answer was lost. A binding without
 // one has such a repeat refused, since the server knows only that the write stands.
+//
+// WithholdsStoredSuccess gets the same body before that, and says whether it names something that the caller
+// cannot read now. Where it does, the server answers that the write stands and gives no part of that body, and the
+// write does not run again. An error refuses the request. The server keeps no 4xx answer of an operation with this
+// hook under the key, since a refusal can name the same thing, so a repeat of a refused write runs again.
+//
+// KeyedFor selects the rule for a repeat by what one request asks. It runs for each request, with a key or
+// without, after AuthorizeRequestKey and before the key is looked up. Where selected is false, the other hooks are
+// the rule. At an address that the server's decoder reads (ReadByDecoder), the hook finds the body in request.Body
+// and request.Members. At one that Huma reads (ReadByHuma), only request.Raw is there, for ReadJSON. A body that it
+// cannot read there selects nothing, since Huma refuses the request next.
 type Hooks struct {
 	Project                func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	DocumentOwner          func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	ID                     func(ctx context.Context, viewer any, path PathValues, hole, prefix string) (id string, err error)
 	AuthorizeRequestKey    func(ctx context.Context, request *Request) error
 	AuthorizeStoredSuccess func(ctx context.Context, request *Request, stored []byte) (answer []byte, err error)
+	KeyedFor               func(ctx context.Context, request *Request) (rule KeyedRule, selected bool)
 	Recovery               *Recovery
+	WithholdsStoredSuccess func(ctx context.Context, request *Request, stored []byte) (withheld bool, err error)
+}
+
+// KeyedRule is the rule for a repeat that KeyedFor selects for one request, in the place of the binding's own hooks.
+//
+// Unkeyed is a request that takes no Idempotency-Key: one that it brings is not looked up and keeps nothing, so the
+// write runs each time it is sent. That holds for a step of an invocation too, unless KeyedInInvocation is set: such
+// a step takes its key, and the binding's own hooks are its rule.
+type KeyedRule struct {
+	Unkeyed           bool
+	KeyedInInvocation bool
 }
 
 // PathValues is the values of a route pattern's wildcards, as an *http.Request holds them.
@@ -292,8 +317,9 @@ type Layer struct {
 
 // Compose registers each binding on api behind the policy layer, at each version of the API that
 // serves its operation. Before it serves anything, it refuses a binding whose form does not match its
-// operation, one that lacks a lookup its policy reads, so no nil lookup is reached at request time, and
-// one whose input its reader at a version cannot read.
+// operation, one that lacks a lookup its policy reads, so no nil lookup is reached at request time, one
+// whose input its reader at a version cannot read, and one whose Recovery cannot answer a repeat of its
+// operation.
 //
 // Huma answers a typed operation as one that accepts application/json, since the server answers JSON
 // whatever the client accepts; the handler reads the headers that the client sent. Two operations of

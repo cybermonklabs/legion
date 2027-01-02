@@ -75,6 +75,14 @@ func KeptAnswerOf(route core.ApiRoute) routing.KeptAnswer {
 	return names
 }
 
+// LeavesOutRowsKeptAnswer is whether route is an operation that states no KeptAnswer at the address of a
+// row that has one. The server does not start with it: once the row's line is gone, the operation's sight
+// class alone would judge a repeat, by another rule than the row's.
+func LeavesOutRowsKeptAnswer(route core.ApiRoute) bool {
+	row := route.RowAddress()
+	return route.Ref.NamesOperation() && route.KeptAnswer == routing.KeptUnstated && keptAnswers[row.Method+" "+row.Pattern] != routing.KeptUnstated
+}
+
 var (
 	errKeptUnjudged   = errors.New("you may no longer see what it names")
 	ErrKeptForAnother = errors.New("this agent did not write it, and it names no project to judge it by")
@@ -86,7 +94,7 @@ var (
 // answer to somebody who didn't see the row either goes back as it is, since the kept answer for a row that doesn't exist
 // does too, and any difference would tell the two apart. So does a kept 404 of a route whose target that gate judges, and
 // of a result: it says only that the row of the path isn't there.
-func (s *Server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.ApiRoute, route core.KeyedRoute, held core.HeldRequestKey) bool {
+func (s *Server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.ApiRoute, route core.KeyedRoute, held core.HeldRequestKey, state core.KeyState) bool {
 	names, refused := KeptAnswerOf(mounted), held.Status != nil && !held.Succeeded()
 	if names == routing.KeptMarks && !(&apiinbox.Server{Server: s.Server}).SeesMarked(&core.ReplayedRefusal{ResponseWriter: w, Hidden: true}, r) {
 		return false
@@ -103,7 +111,7 @@ func (s *Server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 	notThere := (missing != nil || ofResult) && held.Status != nil && *held.Status == http.StatusNotFound
 	var err error
 	switch {
-	case notThere && names != routing.KeptReminder, route.JudgesStoredSuccess(held):
+	case notThere && names != routing.KeptReminder, state == core.KeyAnswered && route.JudgesStoredSuccess(held):
 	case ofResult && (refused || names == routing.KeptDryRun):
 		err = s.refuseUnplacedCheck(r)
 	case requestkit.SightReadsPathRow(mounted.Sight) && (names == routing.KeptUnstated || refused && names != routing.KeptReminder):
