@@ -14,7 +14,7 @@ import { blockIdOf } from "./editor/schema/block-ids.js";
 import { createHeadlessProof, type HeadlessProofEditor } from "./lib-headless.js";
 import { labelKey, PieceReader, refusalReason, STAND_IN } from "./piece-reader.js";
 import { firstMisread, withoutUnwrittenMarks } from "./read-back.js";
-import { type Escapes, ServerWriting } from "./server-writing.js";
+import { ServerWriting } from "./server-writing.js";
 import { utf8Offsets } from "./utf8-offsets.js";
 import { withNamedBlocks } from "./written-blocks.js";
 
@@ -175,24 +175,19 @@ class ServerTextEditor implements ServerText {
       footnote_definition.create({ label }, paragraph.create(null, this.#standInText()))
     );
     const around = this.#documentOf([...lead, ...blocks, ...definitions]);
-    const spell = (escapes: Escapes) =>
-      this.#spelled(escapes, around, { blocks, place, nameOf, lead: lead.length });
-    const answer = (spelled: SpelledRun): WrittenRun =>
-      spelled.markdown === source?.markdown
-        ? { ...spelled, same: true, counts: source.counts }
-        : { ...spelled, ...this.#readBack(run, blocks, spelled.markdown) };
-    const first = answer(spell(everyEscape ? "every" : "fewest"));
-    if (first.same || everyEscape) return first;
-    const tried = spell("each tried");
-    return tried.markdown === first.markdown ? first : answer(tried);
+    const placed = { blocks, place, nameOf, lead: lead.length };
+    const write = () => this.#spelled(around, placed);
+    const check = ({ markdown }: SpelledRun) =>
+      markdown === source?.markdown
+        ? { same: true as const, counts: source.counts }
+        : this.#readBack(run, blocks, markdown);
+    if (!everyEscape) return this.#writing.withFewestEscapes(write, check);
+    const written = this.#writing.withEscapes("every", write);
+    return { ...written, ...check(written) };
   }
 
-  #spelled(
-    escapes: Escapes,
-    around: ProseMirrorNode,
-    { blocks, place, nameOf, lead }: RunInPlace
-  ): SpelledRun {
-    const written = this.#writing.withEscapes(escapes, () => this.editor.serializeMarkdown(around));
+  #spelled(around: ProseMirrorNode, { blocks, place, nameOf, lead }: RunInPlace): SpelledRun {
+    const written = this.editor.serializeMarkdown(around);
     const text = couldOpenFrontMatter(blocks, place, written) ? `***${written.slice(3)}` : written;
     const traced = this.#writing.trace.blocksIn(text);
     const tops = traced.filter(({ atTop }) => atTop).slice(lead, lead + blocks.length);

@@ -238,11 +238,6 @@ const fixtures = JSON.parse(
   )
 ) as readonly { name: string; markdown: string }[];
 
-const TABLES_THAT_GO_PLACES_AT_THE_TEXT_BEFORE_THEM = new Set([
-  "a table right behind text",
-  "corpus/table-then-setext-underline.md",
-]);
-
 const LINK_DEFINITION = /^\[[^^\]]+\]:/m;
 
 function read(piece: Piece): Reading {
@@ -270,9 +265,7 @@ function expectAsInGo(name: string, piece: Piece, want: GoReading) {
   if (want.blocks) {
     expect(blocks.map(withoutUnsetAttributes)).toEqual(want.blocks.map(withoutUnsetAttributes));
   }
-  if (!TABLES_THAT_GO_PLACES_AT_THE_TEXT_BEFORE_THEM.has(name)) {
-    expect([label, starts]).toEqual([label, want.starts ?? []]);
-  }
+  expect([label, starts]).toEqual([label, want.starts ?? []]);
   expect([label, counts.cells]).toEqual([label, want.cells ?? 0]);
   const placed = source.map(({ path, type, id }) => [path, type, id ?? ""].join(" "));
   const wantPlaced = (want.source ?? []).map((own) => own.slice(0, 3).join(" "));
