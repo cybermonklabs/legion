@@ -465,6 +465,7 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
+  # Stays apart from plan_releases: planning runs the npm packages' build code, which must not run with contents: write.
   reserve_releases:
     needs: plan_releases
     if: always() && !cancelled() && needs.plan_releases.result == 'success'

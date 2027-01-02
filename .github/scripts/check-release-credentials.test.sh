@@ -545,16 +545,16 @@ jobs:
       - name: Push the archive by its digest
         run: skopeo copy --all --preserve-digests "oci-archive:$RUNNER_TEMP/oci/envoy.oci.tar" "docker://ghcr.io/cybermonklabs/legion/envoy@$DIGEST"
   publish:
-    needs: [docker_push, publish_indexes]
-    if: always() && github.event_name == 'push' && needs.docker_push.result == 'success' && needs.publish_indexes.result == 'success' && needs.publish_indexes.outputs.digest != ''
+    needs: docker_push
+    if: always() && github.event_name == 'push' && needs.docker_push.result == 'success'
     runs-on: ubuntu-24.04
+    environment: {name: release, deployment: false}
     concurrency: {group: release-publish-listener, cancel-in-progress: false, queue: max}
     permissions:
       contents: write
       packages: write
       id-token: write
       attestations: write
-      actions: write
     cache-mode: none
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -578,25 +578,6 @@ jobs:
           TAG: legion-envoy-v1.0.0
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "$TAG" notes/release-notes.md assets/*
-  publish_indexes:
-    needs: docker_push
-    if: always() && github.event_name == 'push' && needs.docker_push.result == 'success'
-    runs-on: ubuntu-24.04
-    environment: {name: release, deployment: false}
-    permissions:
-      contents: read
-      packages: write
-      attestations: write
-      id-token: write
-    cache-mode: none
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - id: source
-        if: inputs.version != ''
-        run: |
-          "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" legion-envoy-v --tag "legion-envoy-v$VERSION" >> "$GITHUB_OUTPUT"
       - name: Publish the commit index
         if: inputs.version == '' || (steps.source.outcome == 'success' && steps.source.outputs.current == 'true')
         run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-index.sh" "$IMAGE" amd64.oci.tar arm64.oci.tar >> "$GITHUB_OUTPUT"'
@@ -2832,38 +2813,41 @@ refuses "$WORKER" legion-queue-cancels "$legion_queue" "${legion_queue/false/tru
 refuses "$WORKER" legion-queue-in-publish $'    concurrency: {group: release-publish-worker, cancel-in-progress: false, queue: max}\n' \
   $'    concurrency: {group: release-publish-legion, cancel-in-progress: false, queue: max}\n' \
   "job 'publish' must hold release-publish-worker"
-refuses "$LISTENER" legion-queue-elsewhere $'  publish_indexes:\n' $'  publish_indexes:\n    '"$legion_queue"$'\n' \
-  "job 'publish_indexes' must not hold a signer's queue"
+refuses "$LISTENER" legion-queue-elsewhere $'  docker_push:\n' $'  docker_push:\n    '"$legion_queue"$'\n' \
+  "job 'docker_push' must not hold a signer's queue"
 
 echo "case: the signer jobs outside the signer's queue write only what their commit or version fixes, behind their own guard"
 refuses "$WORKER" worker-unqueued-npm 'run: skopeo copy --all --preserve-digests oci:worker "docker://$WORKER_IMAGE:sha-${GITHUB_SHA::12}"' \
   $'run: \'"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/pi-envoy 1.0.0 package.tgz\'' \
   "job 'publish_worker' step 'Push the worker commit tag' moves a shared name"
-refuses "$LISTENER" listener-unqueued-latest '"$IMAGE" amd64.oci.tar' '"$IMAGE:latest" amd64.oci.tar' \
-  "job 'publish_indexes' step 'Publish the commit index' moves a shared name"
+refuses "$WORKER" worker-unqueued-latest 'docker://$WORKER_IMAGE:sha-${GITHUB_SHA::12}' 'docker://$WORKER_IMAGE:latest' \
+  "job 'publish_worker' step 'Push the worker commit tag' moves a shared name"
 refuses "$WORKER" worker-unqueued-unguarded "steps.source.outcome == 'success' && " '' \
   "job 'publish_worker' step 'Push the worker commit tag' must follow the source guard" 11
 refuses "$WORKER" worker-unqueued-family 'release-current-source.sh" legion-v --tag "legion-v$LEGION"' \
   'release-current-source.sh" pi-envoy-v --tag "pi-envoy-v$PI_ENVOY"' \
   "job 'publish_worker' step 'source' must run the checkout's read-only exact-tag guard" 2
-refuses "$LISTENER" listener-unqueued-writable $'      contents: read\n      packages: write\n' $'      contents: write\n      packages: write\n' \
-  "job 'publish_indexes' must retain the release environment, its exact scopes and no cache"
+for workflow in "$WORKER publish_worker" "$LISTENER publish"; do
+  read -r workflow job <<< "$workflow"
+  scopes="job '$job' must retain the release environment, its exact scopes and no cache"
+  image_signer=$'      contents: write\n      packages: write\n'
+  refuses "$workflow" image-signer-scope "$image_signer" "$image_signer"$'      actions: write\n' "$scopes"
+done
+refuses "$LISTENER" listener-no-environment $'    environment: {name: release, deployment: false}\n' '' "$scopes"
 refuses "$WORKER" worker-unqueued-first $'    needs: publish\n' '' \
   "job 'publish_worker' must need job 'publish'"
-refuses "$LISTENER" listener-queued-first 'needs: [docker_push, publish_indexes]' 'needs: docker_push' \
-  "job 'publish' must need job 'publish_indexes'"
-refuses "$LISTENER" listener-queued-no-digest " && needs.publish_indexes.outputs.digest != ''" '' \
-  "job 'publish' must need job 'publish_indexes' and require its success and its digest"
+refuses "$LISTENER" listener-index-unguarded "(steps.source.outcome == 'success' && steps.source.outputs.current == 'true')" "inputs.version != ''" \
+  "job 'publish' step 'Publish the commit index' must follow the source guard"
 refuses "$WORKER" worker-unqueued-cancelled '!cancelled() && needs.publish.outputs.worker' 'needs.publish.outputs.worker' \
   "job 'publish_worker' must need job 'publish', run after its failed steps"
 refuses "$WORKER" worker-unqueued-recheck " && steps.legion_source.outputs.current == 'true'" '' \
   "job 'publish_worker' step 'Publish Legion' must require steps.legion_source.outputs.current"
 refuses "$WORKER" worker-unqueued-recheck-id $'      - id: legion_source\n' $'      - name: Check the source again\n' \
   "job 'publish_worker' step 'Check the source again' reads the source guard again and needs an id"
-refuses "$LISTENER" listener-unqueued-latest-input \
-  $'        run: \'"$GITHUB_WORKSPACE/.github/scripts/release-publish-index.sh" "$IMAGE" amd64.oci.tar arm64.oci.tar >> "$GITHUB_OUTPUT"\'' \
-  $'        uses: docker/build-push-action@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          push: true\n          tags: ghcr.io/example/listener:latest' \
-  "job 'publish_indexes' step 'Publish the commit index' moves a shared name"
+refuses "$WORKER" worker-unqueued-latest-input \
+  '        run: skopeo copy --all --preserve-digests oci:worker "docker://$WORKER_IMAGE:sha-${GITHUB_SHA::12}"' \
+  $'        uses: docker/build-push-action@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          push: true\n          tags: ghcr.io/example/worker:latest' \
+  "job 'publish_worker' step 'Push the worker commit tag' moves a shared name"
 
 echo "part $part_n/$part_k made $part_runs of $check_runs check runs"
 if ((part_runs == 0)); then lib_check "part $part_n/$part_k makes at least one check run" false; fi

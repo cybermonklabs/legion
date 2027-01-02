@@ -39,12 +39,10 @@
 #    The worker's publish_worker holds release-publish-legion with the same
 #    settings, because two release runs can publish at once (see the two push groups below): its
 #    second exact-tag guard and the Legion version tag and release after it are separate steps, so
-#    without that queue a run could publish a lower version from a newer commit between them. The
-#    Listener's publish_indexes holds no queue. Both move no shared name, run their own exact-tag
-#    guard before each public write, require any later read of that guard in each write after it,
-#    and come after (worker) or before (Listener) the job 'publish'. The worker's runs even when a
-#    plugin publication failed; the Listener's job 'publish' runs only on the digest its indexes
-#    job pushed. No other job holds a signer's queue or release-publish-legion.
+#    without that queue a run could publish a lower version from a newer commit between them. It
+#    moves no shared name, runs its own exact-tag guard before each public write, requires any later
+#    read of that guard in each write after it, and comes after the job 'publish', even when a
+#    plugin publication failed. No other job holds a signer's queue or release-publish-legion.
 #    release.yaml's own group covers a whole run. A push run whose commit message ends with the
 #    line `Release-Lane: urgent` (then nothing, LF, CR or CRLF) is in one fixed group and every
 #    other push run in a second. Neither cancels its running run and, without queue: max, each
@@ -1286,17 +1284,14 @@ SIGNER_PREFIXES = {
 }
 LEGION_QUEUE = "release-publish-legion"
 # A signer's job that publishes outside its queue: its name, the release families its own guard
-# reads, its exact scopes, and the queue it holds, if any. It writes only names its commit or
-# version fixes, so two runs never write one name with different bytes. The worker's holds
-# LEGION_QUEUE, so no other run publishes Legion between its second guard and its release.
-SECOND_SIGNER_JOBS = {
-    WORKER: ("publish_worker", ("legion-v",),
-             {"contents": "write", "packages": "write", "attestations": "write", "id-token": "write"}, LEGION_QUEUE),
-    LISTENER: ("publish_indexes", ("legion-envoy-v",),
-               {"contents": "read", "packages": "write", "attestations": "write", "id-token": "write"}, None),
-}
+# reads, and the queue it holds. It writes only names its commit or version fixes, so two runs never
+# write one name with different bytes. The worker's holds LEGION_QUEUE, so no other run publishes
+# Legion between its second guard and its release.
+SECOND_SIGNER_JOBS = {WORKER: ("publish_worker", ("legion-v",), LEGION_QUEUE)}
+IMAGE_SIGNERS = {WORKER: "publish_worker", LISTENER: "publish"}
+IMAGE_SIGNER_SCOPES = {"contents": "write", "packages": "write", "attestations": "write", "id-token": "write"}
 QUEUE_HOLDERS = {(path, "publish") for path in SIGNER_QUEUES} | {
-    (path, name) for path, (name, _, _, group) in SECOND_SIGNER_JOBS.items() if group}
+    (path, name) for path, (name, _, _) in SECOND_SIGNER_JOBS.items()}
 
 
 def signer_queue(path: Path) -> dict:
@@ -1344,35 +1339,29 @@ def check_signer(path: Path) -> None:
         if job.get("concurrency") != queue:
             problem(path, job.lines.get("concurrency", line), f"job 'publish' must hold {queue['group']} with cancel-in-progress: false and queue: max")
         check_guarded_writes(path, "publish", job, line, SIGNER_PREFIXES[path])
+    image_signer = loaded[path][1].get(IMAGE_SIGNERS.get(path))
+    if isinstance(image_signer, Mapping) and (
+            image_signer.get("permissions") != IMAGE_SIGNER_SCOPES or image_signer.get("cache-mode") != "none"
+            or image_signer.get("environment") != {"name": "release", "deployment": False}):
+        problem(path, loaded[path][1].lines.get(IMAGE_SIGNERS[path], 1),
+                f"job '{IMAGE_SIGNERS[path]}' must retain the release environment, its exact scopes and no cache")
     if path not in SECOND_SIGNER_JOBS:
         return
-    name, prefixes, scopes, group = SECOND_SIGNER_JOBS[path]
+    name, prefixes, group = SECOND_SIGNER_JOBS[path]
     target = required_job(path, name, "publishes what its commit or version fixes outside the signer's queue")
     if target is None:
         return
     job, line = target
-    if group is None and "concurrency" in job:
-        problem(path, job.lines["concurrency"], f"job '{name}' must hold no queue: it writes only names its commit or version fixes")
-    if group is not None and job.get("concurrency") != {"group": group, "cancel-in-progress": False, "queue": "max"}:
+    if job.get("concurrency") != {"group": group, "cancel-in-progress": False, "queue": "max"}:
         problem(path, job.lines.get("concurrency", line), f"job '{name}' must hold {group} with cancel-in-progress: false and queue: max, so no other run publishes between its source guard and its release")
-    if (job.get("permissions") != scopes or job.get("cache-mode") != "none"
-            or job.get("environment") != {"name": "release", "deployment": False}):
-        problem(path, line, f"job '{name}' must retain the release environment, its exact scopes and no cache")
     for index, step in enumerate(job.get("steps") or []):
         if isinstance(step, Mapping) and shared_write(step):
             problem(path, line_of(step, line), f"job '{name}' {describe(step, index)} moves a shared name, which only the queued job 'publish' may write")
     check_guarded_writes(path, name, job, line, prefixes)
-    jobs = loaded[path][1]
-    if path == WORKER and (needs_of(job) != ["publish"] or not all(
-            condition_has(job, term) for term in ("!cancelled()", "needs.publish.outputs.worker == 'true'"))):
+    if needs_of(job) != ["publish"] or not all(
+            condition_has(job, term) for term in ("!cancelled()", "needs.publish.outputs.worker == 'true'")):
         problem(path, job.lines.get("needs", line),
                 f"job '{name}' must need job 'publish', run after its failed steps (!cancelled()) and require its output worker == 'true'")
-    publish = jobs.get("publish")
-    if path == LISTENER and isinstance(publish, Mapping) and (
-            name not in needs_of(publish) or not all(
-                condition_has(publish, term) for term in (f"needs.{name}.result == 'success'", f"needs.{name}.outputs.digest != ''"))):
-        problem(path, publish.lines.get("needs", jobs.lines.get("publish", 1)),
-                f"job 'publish' must need job '{name}' and require its success and its digest")
 
 
 def check_guarded_writes(path: Path, name: str, job: Mapping, line: int, prefixes: tuple[str, ...]) -> None:

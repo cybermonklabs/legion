@@ -140,8 +140,11 @@ The agent host entries describe calls from the TypeScript plugins.
   The called workflow freezes the seven automatic-version plans in a read-only job and reserves their exact source tags in a dependency-free job.
   Direct Dispatch grant backfills keep their own queue with one pending run.
   Builds run concurrently outside that lock.
+  The four images of the Envoy release need only the commit, so their builds start with the push, beside planning.
+  They are published only if planning succeeds and either reserves an Envoy release or finds that Envoy needs none; a superseded or deferred commit publishes none of them.
   Each signer's `publish` job holds a queue of its own (`release-publish-worker`, `release-publish-listener`, `release-publish-infra`) and revalidates its exact tag and public-release coverage before each versioned write it makes.
-  The worker image's commit and version tags, the Legion release and distribution image, the Listener's commit indexes and the PostgreSQL fixture are written once per commit or per version, outside the signers' queues; the worker and Listener jobs run their own exact-tag check first.
+  The worker image's commit and version tags, the Legion release and distribution image and the PostgreSQL fixture are written once per commit or per version, outside the signers' queues; the worker job runs its own exact-tag check first.
+  The Listener's `publish` job uploads its four commit indexes at once and then writes its version, all within its queue.
   The worker's `publish_worker` job holds `release-publish-legion`, so the Legion releases of both groups go one at a time.
   Before publishing the worker image, the protected `publish` job in `worker-image.yaml` requires successful publication of each reserved Pi Envoy, Pi Legion or Pi Dispatch release; if Claude Envoy has a reserved release, its package download must also succeed.
   A skipped plugin supplies its previous public version; a superseded or deferred plugin cannot be embedded in a Legion release or worker image.

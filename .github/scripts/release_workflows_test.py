@@ -365,7 +365,7 @@ def sparse_match(path, patterns, cone):
 
 FIXTURE_PROGRAM = r'''#!/usr/bin/env bash
 set -euo pipefail
-event() { printf '%s' "$1" >> "$EVENTS"; shift; printf '\t%s' "$@" >> "$EVENTS"; printf '\n' >> "$EVENTS"; }
+event() { local kind=$1 fields; shift; printf -v fields '\t%s' "$@"; printf '%s%s\n' "$kind" "$fields" >> "$EVENTS"; }
 program=${0##*/}
 if [ -n "${DEPLOY_KEY+x}" ]; then event exposed "$program"; exit 1; fi
 case $program in
@@ -2141,6 +2141,41 @@ class ReleaseWorkflowTestCase(unittest.TestCase):
         )))
         self.assertEqual(notes.count("Frozen"), planned.count("Frozen"))
 
+    def assert_commit_order(self, family, newer_version, workflow, call, job, release_step):
+        prefix, version, *_ = FAMILIES[family]
+        queue = load_workflow(workflow)["jobs"][job].get("concurrency") or {}
+        one_at_a_time = (queue.get("queue") == "max" and queue.get("cancel-in-progress") is False
+                         and "${{" not in str(queue.get("group", "")))
+        points = ["before", "after"] + ([] if one_at_a_time else ["between-guard-and-release"])
+        skip = [other for other in FAMILIES if other != family]
+        for point in points:
+            with self.subTest(point=point):
+                world = self.world(f"{family}-{point}")
+                older_sha, newer_sha = world.commit(), world.commit()
+                newer = WorkflowRun("newer-" + point, world, sha=newer_sha, skipped=skip,
+                                    versions={family: newer_version}, failures=[f"{call}/{job}"])
+                self.assertEqual(newer.ledger("release"), [])
+
+                def newer_publishes(_older, newer=newer):
+                    newer.rerun_call(call)
+
+                hooks = {
+                    "before": {"on_before_job": {f"{call}/{job}": newer_publishes}},
+                    "after": {"on_after_job": {f"{call}/{job}": newer_publishes}},
+                    "between-guard-and-release": {"on_before_step": {f"{call}/{job}:{release_step}": newer_publishes}},
+                }[point]
+                older = WorkflowRun("older-" + point, world, sha=older_sha, skipped=skip, **hooks)
+                self.assertEqual(world.tag_commit(prefix + newer_version), newer_sha)
+                self.assertEqual(world.tag_commit(prefix + version), older_sha)
+                public = sorted((tuple(int(part) for part in tag.removeprefix(prefix).split(".")), world.tag_commit(tag))
+                                for _, tag in newer.ledger("release") + older.ledger("release"))
+                order = [self.fixtures.shas.index(sha) for _, sha in public]
+                self.assertEqual(order, sorted(order), f"{point}: a higher {prefix} version is public at an older commit: {public}")
+                first = {"before": [("release", prefix + newer_version)], "after": [("release", prefix + version)]}.get(point)
+                if first:
+                    self.assertEqual(newer.ledger("release") + older.ledger("release"), first,
+                                     newer.ledger("failure") + older.ledger("failure"))
+
     def assert_probed_before_upload(self, run, job):
         archive = str(run.root / job / "temp" / "worker.oci.tar")
         rows = run.ledger()
@@ -2410,8 +2445,8 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
 class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
     def test_locks_hold_only_reservation_and_shared_pointer_writes(self):
         # Planning and reservation share one queue. Each signer queues its own versioned writes
-        # (npm latest, Listener latest, the exact-tag guard before a release) in a queue of its own,
-        # and pushes content-addressed images outside those queues.
+        # (npm latest, Listener latest, the exact-tag guard before a release) in a queue of its own.
+        # The worker and the infrastructure signer push content-addressed images outside those queues.
         queued = {"cancel-in-progress": False, "queue": "max"}
         self.assertEqual(inner_queues(), {
             "release.yaml/plan_and_reserve": {"group": "release-production", **queued},
@@ -2432,7 +2467,7 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
                 "Tag the verified worker image with the Legion version": "publish_worker", "Publish Legion": "publish_worker",
             },
             "release-envoy-listener.yaml": {
-                "Tag the attested commit indexes": "publish_indexes",
+                "Publish the commit indexes": "publish", "Tag the attested commit indexes": "publish",
                 "Tag the verified Listener image": "publish",
                 "Publish the Listener archives and grants": "publish", "Advance the latest Listener image": "publish",
             },
@@ -2442,9 +2477,6 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
             found = {step["name"]: name for name, job in jobs.items() for step in job.get("steps", []) if step.get("name") in steps}
             self.assertEqual(found, steps, filename)
         self.assertEqual(load_workflow("worker-image.yaml")["jobs"]["publish_worker"]["needs"], "publish")
-        listener = load_workflow("release-envoy-listener.yaml")["jobs"]["publish"]
-        self.assertEqual(listener["needs"], "publish_indexes")
-        self.assertIn("needs.publish_indexes.outputs.digest != ''", listener["if"])
         worker = load_workflow("worker-image.yaml")["jobs"]["publish_worker"]["steps"]
         order = [step.get("id") for step in worker]
         self.assertLess(order.index("worker"), order.index("legion_source"))
@@ -2453,17 +2485,15 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
             if step.get("id") in ("worker_version", "legion_attest") or step.get("name") == "Publish Legion":
                 self.assertIn("steps.legion_source.outputs.current == 'true'", step["if"], step)
 
-    def test_listener_index_publishers_run_after_reservation_without_a_signer_queue(self):
+    def test_one_queued_job_publishes_the_listener_after_reservation(self):
         filename = "release-envoy-listener.yaml"
         listener = load_workflow(filename)
         publishers = {
-            name: job for name, job in listener["jobs"].items()
-            if any("release-publish-index.sh" in step.get("run", "") for step in job.get("steps", []))
+            name for name, job in listener["jobs"].items()
+            if any(re.search(r"release-(publish-index|create)\.sh", step.get("run", "")) for step in job.get("steps", []))
         }
-        self.assertTrue(publishers, f"{filename} has no index publisher")
+        self.assertEqual(publishers, {"publish"})
         self.assertNotIn("concurrency", listener, filename)
-        for name, job in publishers.items():
-            self.assertNotIn("concurrency", job, f"{filename}/{name}")
 
         callers = {
             name: job for name, job in load_workflow("release.yaml")["jobs"].items()
@@ -2548,17 +2578,16 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
         run.assert_published(*PLUGIN_GROUPS, *ENVOY_GROUPS, "infra", "nats", "postgres")
         self.assertEqual(run.job_results["publish/publish_worker"]["result"], "success")
 
-    def test_a_release_made_public_after_the_listener_indexes_stops_the_listener_version(self):
-        world = self.world("listener-after-indexes")
+    def test_a_release_made_public_before_the_queued_listener_job_stops_the_listener(self):
+        world = self.world("listener-superseded")
         newer = world.commit()
         def cover(_run):
             prefix, version, *_ = FAMILIES["legion_envoy"]
             tag = prefix + version.rsplit(".", 1)[0] + ".99"
             world.tag(tag, newer)
             world.set_release(tag)
-        run = WorkflowRun("listener-after-indexes", world, on_before_job={"envoy_publish/publish": cover})
-        run.assert_published(*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, "listener", "infra", "nats", "postgres")
-        self.assertEqual(run.job_results["envoy_publish/publish_indexes"]["result"], "success")
+        run = WorkflowRun("listener-superseded", world, on_before_job={"envoy_publish/publish": cover})
+        run.assert_published(*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, "infra", "nats", "postgres")
         self.assertEqual(run.job_results["envoy_publish/publish"]["result"], "success")
 
     def test_exact_tag_failure_and_guard_failure_precede_all_dependent_writes(self):
@@ -2580,8 +2609,7 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
                     run.assert_published("nats", "postgres")
                     self.assertEqual(run.job_results["publish/publish"]["result"], "failure")
                     self.assertEqual(run.job_results["publish/publish_worker"]["result"], "skipped")
-                    self.assertEqual(run.job_results["envoy_publish/publish_indexes"]["result"], "failure")
-                    self.assertEqual(run.job_results["envoy_publish/publish"]["result"], "skipped")
+                    self.assertEqual(run.job_results["envoy_publish/publish"]["result"], "failure")
                     self.assertEqual(run.job_results["infra_publish/publish"]["result"], "failure")
                 self.assertNotIn(("attest", WORKER_IMAGE), run.ledger("attest"))
 
@@ -2654,38 +2682,7 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
                     self.assertEqual(normal.ledger("npm", "release"), [])
 
     def test_two_lanes_publish_legion_in_commit_order_at_every_point_the_queue_allows(self):
-        queue = load_workflow("worker-image.yaml")["jobs"]["publish_worker"].get("concurrency") or {}
-        one_at_a_time = (queue.get("queue") == "max" and queue.get("cancel-in-progress") is False
-                         and "${{" not in str(queue.get("group", "")))
-        points = ["before", "after"] + ([] if one_at_a_time else ["between-guard-and-release"])
-        skip = [family for family in FAMILIES if family != "legion"]
-        for point in points:
-            with self.subTest(point=point):
-                world = self.world("legion-" + point)
-                older_sha, newer_sha = world.commit(), world.commit()
-                newer = WorkflowRun("newer-" + point, world, sha=newer_sha, skipped=skip,
-                                    versions={"legion": "11.2.2"}, failures=["publish/publish_worker"])
-                self.assertEqual(newer.ledger("release"), [])
-
-                def newer_publishes(_older, newer=newer):
-                    newer.rerun_call("publish")
-
-                hooks = {
-                    "before": {"on_before_job": {"publish/publish_worker": newer_publishes}},
-                    "after": {"on_after_job": {"publish/publish_worker": newer_publishes}},
-                    "between-guard-and-release": {"on_before_step": {"publish/publish_worker:legion_release": newer_publishes}},
-                }[point]
-                older = WorkflowRun("older-" + point, world, sha=older_sha, skipped=skip, **hooks)
-                self.assertEqual(world.tag_commit("legion-v11.2.2"), newer_sha)
-                self.assertEqual(world.tag_commit("legion-v11.2.3"), older_sha)
-                public = sorted((tuple(int(part) for part in tag.removeprefix("legion-v").split(".")), world.tag_commit(tag))
-                                for _, tag in newer.ledger("release") + older.ledger("release"))
-                order = [self.fixtures.shas.index(sha) for _, sha in public]
-                self.assertEqual(order, sorted(order), f"{point}: a higher Legion version is public at an older commit: {public}")
-                first = {"before": [("release", "legion-v11.2.2")], "after": [("release", "legion-v11.2.3")]}.get(point)
-                if first:
-                    self.assertEqual(newer.ledger("release") + older.ledger("release"), first,
-                                     newer.ledger("failure") + older.ledger("failure"))
+        self.assert_commit_order("legion", "11.2.2", "worker-image.yaml", "publish", "publish_worker", "legion_release")
 
     def test_aws_provider_build_finish_refusal_schema_cancellation_and_identity(self):
         stages = ["prepare", "build", "verify", "record"]
