@@ -192,7 +192,8 @@ func loadMixEventPages(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixS
 	var events int
 	var size float64
 	if _, err := pgx.ForEachRow(rows, []any{&place, &after, &events, &size, &newest}, func() error {
-		want, page := wants[place-1], mixEventPage{after: after, limit: events, bytes: int64(fit.readPlain(want.plain).sent(size))}
+		want := wants[place-1]
+		page := mixEventPage{after: after, limit: events, bytes: int64(fit.readPlain(want.plain).sent(size))}
 		if want.bytes <= mixEmptyPollBytes {
 			page = mixEventPage{after: newest, limit: mixEventPageLimit, bytes: want.bytes}
 		}
