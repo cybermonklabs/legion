@@ -18,7 +18,8 @@ import (
 //
 // Served names each operation of the module whose address the server served before the module took it
 // over, by its method and its path, as "GET /agents". The server's decoder goes on reading the requests
-// of these, so no answer changes, and Huma reads those of every other operation.
+// of these, so no answer changes, and Huma reads those of every other operation. An address leaves the
+// list once nobody can tell the two readers apart; until then Huma refuses no request there.
 type Module struct {
 	Name   string
 	Build  func(core.Deps) Built
@@ -57,6 +58,9 @@ type Built struct {
 var modules = []Module{
 	{Name: core.ModuleAPI, Build: rowsOf(api.Bindings)},
 	{Name: core.ModuleV1Legacy, Build: rowsOf(api.V1LegacyBindings)},
+	{Name: "priorities", Build: priorities, Served: []string{
+		"GET /priorities", "POST /priorities", "PATCH /priorities/{id}", "DELETE /priorities/{id}",
+	}},
 }
 
 func rowsOf(bindings func(core.Deps) []core.Route) func(core.Deps) Built {

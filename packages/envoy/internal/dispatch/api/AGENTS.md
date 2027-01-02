@@ -56,9 +56,9 @@ If the route that takes its place does not exist yet, your feature is its first 
 ## Add a route, step by step
 
 1. **Write the route file** in the folder of its subject, such as `api/issues/` or `api/documents/`.
+   The operations of a kind of thing can stand together on Huma instead, in one file under `packages/envoy/dispatchops/`.
+   The example is `packages/envoy/dispatchops/priorities/priorities.go`, a small kind that belongs to no project, and `platform/resource` holds what each kind repeats.
    Copy one that is near:
-
-   - a small kind that belongs to no project: `api/issues/route_api_v2_priorities+get.go`, with its `POST`, `PATCH` and `DELETE` beside it
 
    - a list of a person's own things, without pages: `api/graph/route_api_v2_definitions+get.go`
 

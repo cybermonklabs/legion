@@ -14,7 +14,12 @@ const TestModelHeader = "Dispatch-Test-Model"
 var TestModelRefusal = apicode.Refusal{Condition: apicode.TestModelUnserved, Code: apicode.TestModelRefused}
 
 func (s *Server) RequestModel(r *http.Request, base reviewer.Model) (reviewer.Model, error) {
-	name := strings.TrimSpace(r.Header.Get(TestModelHeader))
+	return s.ModelFor(r.Header.Get(TestModelHeader), base)
+}
+
+// ModelFor is base, or the test model that the value of a request's TestModelHeader names.
+func (s *Server) ModelFor(header string, base reviewer.Model) (reviewer.Model, error) {
+	name := strings.TrimSpace(header)
 	if name == "" {
 		return base, nil
 	}

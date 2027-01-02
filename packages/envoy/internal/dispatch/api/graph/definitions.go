@@ -62,40 +62,54 @@ func (s *Server) createDefinition(w http.ResponseWriter, r *http.Request, recove
 	if !ok {
 		return
 	}
-	input := core.V2Body[graphkit.DefineInput](r)
-	if s.Deps.RewriteDefine == nil {
-		core.WriteError(w, r, apicode.DefineNoModel,
-			"this deployment sets no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*)")
+	asked := askedDefinition{
+		DefineInput: core.V2Body[graphkit.DefineInput](r), testModel: r.Header.Get(graphkit.TestModelHeader),
+		person: person, caller: caller, started: started, deadline: deadline,
+	}
+	read, err := s.define(r.Context(), asked, recovery)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
+	}
+	routing.WriteJSON(w, http.StatusCreated, read)
+}
+
+type askedDefinition struct {
+	graphkit.DefineInput
+	testModel         string
+	person, caller    model.Actor
+	started, deadline time.Time
+}
+
+func (s *Server) define(ctx context.Context, asked askedDefinition, recovery core.RecoveryHandle[core.DefinitionRecovery]) (graphkit.DefinitionRead, error) {
+	none := graphkit.DefinitionRead{}
+	if s.Deps.RewriteDefine == nil {
+		return none, core.Errorf(apicode.DefineNoModel,
+			"this deployment sets no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*)")
 	}
 	rd := s.Deps.RewriteDefine
-	chosen, err := graphkit.Of(s.Server).RequestModel(r, rd.Config.Model)
+	chosen, err := graphkit.Of(s.Server).ModelFor(asked.testModel, rd.Config.Model)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return none, err
 	}
-	words, err := defineWords(input.Words)
+	words, err := defineWords(asked.Words)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return none, err
 	}
-	ctx := core.WithRequestViewer(r.Context(), caller)
-	where, err := graphkit.Of(s.Server).DefineSubject(ctx, input, person.ID, words)
+	ctx = core.WithRequestViewer(ctx, asked.caller)
+	where, err := graphkit.Of(s.Server).DefineSubject(ctx, asked.DefineInput, asked.person.ID, words)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return none, err
 	}
 	record, err := reviewer.BuildRecord(ctx, s.Deps.Store, where.Subject)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return none, err
 	}
 	var held []string
 	if where.AskID != nil {
-		own, err := s.definedText(ctx, where, record, person, caller)
+		own, err := s.definedText(ctx, where, record, asked.person, asked.caller)
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return none, err
 		}
 		held = heldWords(own, words)
 	}
@@ -111,20 +125,17 @@ func (s *Server) createDefinition(w http.ResponseWriter, r *http.Request, recove
 	}
 	run, admitted := s.Detached.Reserve()
 	if !admitted {
-		s.WriteHandlerError(w, r, core.ErrShuttingDown)
-		return
+		return none, core.ErrShuttingDown
 	}
 	defer run.Release()
 	inputs := recordInputs(record)
 	tx, err := s.Begin(ctx)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return none, err
 	}
 	defer tx.Rollback(ctx)
-	if err := s.boundDefineStatements(ctx, tx, deadline); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	if err := s.boundDefineStatements(ctx, tx, asked.deadline); err != nil {
+		return none, err
 	}
 	var created time.Time
 	if err := tx.QueryRow(ctx, `
@@ -133,22 +144,18 @@ func (s *Server) createDefinition(w http.ResponseWriter, r *http.Request, recove
 		values ($1, $2, $3, $4, $5, nullif($6, ''), $7, $8,
 			nullif($9, ''), nullif($10, ''), $9 <> '', $11, now(), 1)
 		returning created_at`,
-		id, person.ID, where.AskID, where.ArtifactID, where.Version, where.Project, words, inputs,
-		writer, question, started).Scan(&created); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		id, asked.person.ID, where.AskID, where.ArtifactID, where.Version, where.Project, words, inputs,
+		writer, question, asked.started).Scan(&created); err != nil {
+		return none, err
 	}
-	if err := s.recordDefineUse(ctx, tx, id, person.ID, where, words, defineDeployment(chosen)); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	if err := s.recordDefineUse(ctx, tx, id, asked.person.ID, where, words, defineDeployment(chosen)); err != nil {
+		return none, err
 	}
 	if err := recovery.Bind(ctx, tx, core.DefinitionRecovery{DefinitionID: id}); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return none, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return none, err
 	}
 	agent := graphkit.DefinitionAgent{State: graphkit.DefinitionAgentNone}
 	if writer != "" {
@@ -156,15 +163,14 @@ func (s *Server) createDefinition(w http.ResponseWriter, r *http.Request, recove
 		until := created.Add(core.SideQuestionWait).UTC()
 		agent = graphkit.DefinitionAgent{State: graphkit.DefinitionAgentWaiting, Session: writer, Question: question, Until: &until}
 	}
-	read := graphkit.DefinitionRead{
-		ID: id, Person: person.ID, AskID: where.AskID, ArtifactID: where.ArtifactID, Version: where.Version,
+	core.GoReserved(ctx, run, func() {
+		graphkit.Of(s.Server).RunDefinition(graphkit.DefinitionRun{Id: id, Person: asked.person.ID, Attempt: 1, Started: asked.started, Words: words, Model: chosen}, &record, asked.caller)
+	})
+	return graphkit.DefinitionRead{
+		ID: id, Person: asked.person.ID, AskID: where.AskID, ArtifactID: where.ArtifactID, Version: where.Version,
 		Words: words, Inputs: inputs, State: graphkit.DefinitionDefining, Definitions: []reviewer.Definition{},
 		Agent: agent, Calls: []conversationkit.ReviewerCall{}, CreatedAt: created,
-	}
-	routing.WriteJSON(w, http.StatusCreated, read)
-	core.GoReserved(ctx, run, func() {
-		graphkit.Of(s.Server).RunDefinition(graphkit.DefinitionRun{Id: id, Person: person.ID, Attempt: 1, Started: started, Words: words, Model: chosen}, &record, caller)
-	})
+	}, nil
 }
 
 func (s *Server) boundDefineStatements(ctx context.Context, tx pgx.Tx, deadline time.Time) error {
@@ -181,22 +187,23 @@ func (s *Server) replayDefinition(w http.ResponseWriter, r *http.Request, point 
 	if !ok {
 		return
 	}
-	read, err := graphkit.Of(s.Server).DefinitionOf(r.Context(), point.DefinitionID, person.ID)
+	read, err := s.definitionAgain(r.Context(), point.DefinitionID, person.ID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if read.State == graphkit.DefinitionDefining {
-		if err := graphkit.Of(s.Server).ResumeDefinition(r.Context(), point.DefinitionID, person.ID); err != nil && r.Context().Err() == nil {
-			s.Log().Warn("dispatch: resume a stopped Define for a repeat of its request", "definition", point.DefinitionID, "error", err)
-		}
-		read, err = graphkit.Of(s.Server).DefinitionOf(r.Context(), point.DefinitionID, person.ID)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	}
 	s.WriteRefreshed(w, r, http.StatusCreated, stored, read)
+}
+
+func (s *Server) definitionAgain(ctx context.Context, id, person string) (graphkit.DefinitionRead, error) {
+	read, err := graphkit.Of(s.Server).DefinitionOf(ctx, id, person)
+	if err != nil || read.State != graphkit.DefinitionDefining {
+		return read, err
+	}
+	if err := graphkit.Of(s.Server).ResumeDefinition(ctx, id, person); err != nil && ctx.Err() == nil {
+		s.Log().Warn("dispatch: resume a stopped Define for a repeat of its request", "definition", id, "error", err)
+	}
+	return graphkit.Of(s.Server).DefinitionOf(ctx, id, person)
 }
 
 func defineWords(selected []string) ([]string, error) {

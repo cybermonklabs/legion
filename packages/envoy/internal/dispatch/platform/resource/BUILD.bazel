@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "resource",
+    srcs = ["resource.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/platform/resource",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/platform/routing",
+    ],
+)
+
+go_test(
+    name = "resource_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["resource_test.go"],
+    deps = [
+        ":resource",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/app/humaconfig",
+        "//packages/envoy/internal/dispatch/platform/routing",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+    ],
+)

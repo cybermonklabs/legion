@@ -13,9 +13,15 @@ type MountedRoute struct {
 	Pattern string
 }
 
-func DeclaredRoutes() []MountedRoute {
+// DeclaredRoutes is the address of each of routes, the composed routes of a server, and of each route
+// that Dispatch mounts beside them, once, in the patterns' order.
+func DeclaredRoutes(routes []core.Route) []MountedRoute {
+	return mountedRoutes(composedRoutes(routes, nil))
+}
+
+func mountedRoutes(routes []core.ApiRoute) []MountedRoute {
 	var out []MountedRoute
-	for _, route := range (&server{Server: &core.Server{Deps: EveryRouteDeps()}}).routes() {
+	for _, route := range routes {
 		out = append(out, MountedRoute{Method: route.Method, Pattern: route.Pattern})
 	}
 	for _, row := range routing.All() {
