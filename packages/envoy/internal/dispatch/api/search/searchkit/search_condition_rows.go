@@ -83,7 +83,7 @@ func (p SearchParameters) conditionMet(engine searchEngine, asked SearchKinds, m
 	if p.Until != nil {
 		arguments = append(arguments, p.Until)
 	}
-	return searchConditionMetSQL(p.projectScope(), p.conditionWindow(), asked), append(arguments, most)
+	return searchConditionMetSQL(p.rowScope(), p.conditionWindow(), asked), append(arguments, most)
 }
 
 func searchConditionReadableSQL(projects searchProjectScope, p searchBM25Params, kinds SearchKinds) string {
@@ -156,7 +156,7 @@ func (p SearchParameters) readableOf(ctx context.Context, tx pgx.Tx, engine sear
 		most = new(int64(searchTotalCap + 1))
 	}
 	batch := &pgx.Batch{}
-	batch.Queue(searchConditionReadableSQL(p.projectScope(), searchBM25ReadParams(p.conditionWindow()), asked), append(searchBM25CountArguments(p, engine), met, most)...).Query(func(rows pgx.Rows) error {
+	batch.Queue(searchConditionReadableSQL(p.rowScope(), searchBM25ReadParams(p.conditionWindow()), asked), append(searchBM25CountArguments(p, engine), met, most)...).Query(func(rows pgx.Rows) error {
 		var kind, item string
 		var apart int64
 		_, err := pgx.ForEachRow(rows, []any{&kind, &item, &apart}, func() error {

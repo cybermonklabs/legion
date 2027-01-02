@@ -79,6 +79,7 @@ type searchStatementsAroundKey struct {
 	builtin bool
 	rerank  bool
 	lists   SearchKeywordLists
+	files   searchProjectScope
 }
 
 func (p SearchParameters) statements() *searchStatements {
@@ -86,10 +87,10 @@ func (p SearchParameters) statements() *searchStatements {
 	if lists == SearchKindListsByOwnRows {
 		lists = SearchKindLists
 	}
-	if p.missingIndexes == 0 && !p.builtin && !p.rerank {
+	if p.missingIndexes == 0 && !p.builtin && !p.rerank && !p.withoutFiles {
 		return p.Kinds.statements(lists)
 	}
-	key := searchStatementsAroundKey{kinds: p.Kinds, missing: p.missingIndexes, builtin: p.builtin, rerank: p.rerank, lists: lists}
+	key := searchStatementsAroundKey{kinds: p.Kinds, missing: p.missingIndexes, builtin: p.builtin, rerank: p.rerank, lists: lists, files: p.rowScope() &^ p.projectScope()}
 	if built, ok := searchStatementsAround.Load(key); ok {
 		return built.(*searchStatements)
 	}
@@ -100,30 +101,30 @@ func (p SearchParameters) statements() *searchStatements {
 }
 
 func (pair *searchStatements) build(key searchStatementsAroundKey) {
-	k, missing, builtin, rerank, lists := key.kinds, key.missing, key.builtin, key.rerank, key.lists
+	k, missing, builtin, rerank, lists, files := key.kinds, key.missing, key.builtin, key.rerank, key.lists, key.files
 	exclude := k.exclusion()
 	k = k.candidateKinds()
 	pages := searchPagesFused
 	if rerank {
 		pages = searchPagesReranked
 	}
-	pair.buildPages(k, exclude, missing, lists, pages)
+	pair.buildPages(k, exclude, missing, lists, pages, files)
 	if k == 0 && !rerank {
 		pair.exactNumber = &searchStatements{}
-		pair.exactNumber.buildPages(k, exclude, missing, lists, searchPagesExactNumber)
+		pair.exactNumber.buildPages(k, exclude, missing, lists, searchPagesExactNumber, files)
 	}
 	if builtin {
 		for projects := range pair.builtinRead {
 			for window := range pair.builtinRead[projects] {
-				pair.builtinRead[projects][window], pair.builtinReadNames = searchBuiltinReadSQL(searchProjectScope(projects), searchWindow(window), k, missing)
+				pair.builtinRead[projects][window], pair.builtinReadNames = searchBuiltinReadSQL(searchProjectScope(projects)|files, searchWindow(window), k, missing)
 			}
 		}
 	} else {
 		read := func(projects searchProjectScope, window searchWindow, path searchBM25Path) (string, bool) {
 			if lists == SearchOneKeywordList {
-				return searchKeywordListReadSQL(projects, window, k, missing, path, searchKeywordListProductionDepths, SearchWordsAlone, false)
+				return searchKeywordListReadSQL(projects|files, window, k, missing, path, searchKeywordListProductionDepths, SearchWordsAlone, false)
 			}
-			return searchBM25ReadSQL(projects, window, k, missing, path, searchBM25ProductionDepths)
+			return searchBM25ReadSQL(projects|files, window, k, missing, path, searchBM25ProductionDepths)
 		}
 		for path := range searchBM25Paths {
 			pair.bm25Read[path], pair.bm25ReadNames[path] = read(searchOneProject, searchSince, path)
@@ -133,7 +134,7 @@ func (pair *searchStatements) build(key searchStatementsAroundKey) {
 		}
 		if lists == SearchOneKeywordList && searchKeywordListCounts(k, missing, searchBM25Wide) {
 			for projects := range pair.keywordListCounted {
-				pair.keywordListCounted[projects], _ = searchKeywordListReadSQL(searchProjectScope(projects), searchSince, k, missing, searchBM25Wide, searchKeywordListCountedDepths, SearchWordsAlone, false)
+				pair.keywordListCounted[projects], _ = searchKeywordListReadSQL(searchProjectScope(projects)|files, searchSince, k, missing, searchBM25Wide, searchKeywordListCountedDepths, SearchWordsAlone, false)
 			}
 		}
 	}
@@ -143,7 +144,7 @@ func (pair *searchStatements) build(key searchStatementsAroundKey) {
 		}
 		p := searchBM25ReadParams(window)
 		p.lists = lists
-		return searchBM25CountSQL(projects, k, p)
+		return searchBM25CountSQL(projects|files, k, p)
 	}
 	pair.bm25Count = count(searchOneProject, searchSince)
 	pair.bm25CountSeveral = count(searchSeveralProjects, searchSince)
@@ -159,9 +160,10 @@ const (
 	searchPagesExactNumber
 )
 
-func (pair *searchStatements) buildPages(k SearchKinds, exclude string, missing store.SearchIndexSet, lists SearchKeywordLists, pages searchPages) {
+func (pair *searchStatements) buildPages(k SearchKinds, exclude string, missing store.SearchIndexSet, lists SearchKeywordLists, pages searchPages, files searchProjectScope) {
 	rerank, exactNumber := pages == searchPagesReranked, pages == searchPagesExactNumber
 	keyword := func(projects searchProjectScope, window searchWindow, seen int) string {
+		projects |= files
 		p := searchBM25ParamsFor(9, seen, window)
 		p.lists, p.rerank = lists, rerank
 		var body string
@@ -178,6 +180,7 @@ func (pair *searchStatements) buildPages(k SearchKinds, exclude string, missing 
 	pair.keywordUntil = keyword(searchOneProject, searchUntil, searchSeenParamUntil)
 	pair.keywordSeveralUntil = keyword(searchSeveralProjects, searchUntil, searchSeenParamUntil)
 	page := func(form searchMeaningForm, meaningKinds SearchKinds, p searchBM25Params) string {
+		form.projects |= files
 		p.lists, p.rerank = lists, rerank
 		if exactNumber {
 			return searchBM25MeaningCandidates(form.projects, form.window, k, meaningKinds, exclude, p) +

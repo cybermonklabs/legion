@@ -6,6 +6,7 @@ import (
 	"context"
 	apicontext "context"
 	"encoding/json"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -175,15 +176,31 @@ const (
 )
 
 func SearchStatementTextsForTest(kinds SearchKinds, missing store.SearchIndexSet, builtin bool, lists SearchKeywordLists) (reads, keywordPages, meaningPages []string) {
-	set := SearchParameters{Kinds: kinds, missingIndexes: missing, builtin: builtin, lists: lists}.statements()
-	for _, texts := range [][searchBM25Paths]string{set.bm25Read, set.bm25ReadSeveral, set.bm25ReadUntil, set.bm25ReadSeveralUntil} {
+	return SearchParameters{Kinds: kinds, missingIndexes: missing, builtin: builtin, lists: lists}.statements().textsForTest()
+}
+
+const SearchBM25FileOwnerTestForTest = searchBM25FileOwnerTest
+
+func SearchStatementTextsWithoutFilesForTest(kinds SearchKinds, missing store.SearchIndexSet, builtin, rerank bool, lists SearchKeywordLists) (with, without []string) {
+	key := searchStatementsAroundKey{kinds: kinds, missing: missing, builtin: builtin, rerank: rerank, lists: lists}
+	for _, texts := range []*[]string{&with, &without} {
+		built := &searchStatements{}
+		built.build(key)
+		*texts = slices.Concat(built.textsForTest())
+		key.files = searchFilesLeftOut
+	}
+	return with, without
+}
+
+func (pair *searchStatements) textsForTest() (reads, keywordPages, meaningPages []string) {
+	for _, texts := range [][searchBM25Paths]string{pair.bm25Read, pair.bm25ReadSeveral, pair.bm25ReadUntil, pair.bm25ReadSeveralUntil} {
 		reads = append(reads, texts[:]...)
 	}
-	for _, texts := range set.builtinRead {
+	for _, texts := range pair.builtinRead {
 		reads = append(reads, texts[:]...)
 	}
-	reads = append(reads, set.bm25Count, set.bm25CountSeveral, set.bm25CountUntil, set.bm25CountSeveralUntil)
-	for _, pages := range []*searchStatements{set, set.exactNumber} {
+	reads = append(reads, pair.bm25Count, pair.bm25CountSeveral, pair.bm25CountUntil, pair.bm25CountSeveralUntil)
+	for _, pages := range []*searchStatements{pair, pair.exactNumber} {
 		if pages == nil {
 			continue
 		}

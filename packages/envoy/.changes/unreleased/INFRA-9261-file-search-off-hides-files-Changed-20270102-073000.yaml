@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A Dispatch server with `DISPATCH_FILE_SEARCH=off` leaves every uploaded file out of a search's hits
+  and total at once, also a file that an earlier `uploads` or `all` put into the search table. Until
+  now such a file stayed in the results until its text or its name changed. The search guide has a
+  statement that deletes the rows of those files. With `uploads` and `all` a search is as before.
+time: 2027-01-02T07:30:00Z
+custom:
+    Issue: INFRA-9261
