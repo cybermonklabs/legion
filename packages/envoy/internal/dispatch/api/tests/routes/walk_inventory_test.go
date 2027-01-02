@@ -46,17 +46,11 @@ func tableInventory(t *testing.T, routes []core.ApiRouteForTest) routeInventory 
 	}
 }
 
-func (inventory routeInventory) with(rows moduleRows) routeInventory {
+func (inventory routeInventory) with(module string, rows moduleRows) routeInventory {
 	inventory.own = map[string]bool{}
-	for _, step := range rows.tour {
-		inventory.own[step.Route()] = true
-	}
-	for _, row := range rows.asOf {
-		inventory.own[row.Route] = true
-	}
-	for _, names := range [][]string{slices.Collect(maps.Keys(rows.drives)), slices.Collect(maps.Keys(rows.v1Creates)), slices.Collect(maps.Keys(rows.v2Creates))} {
-		for _, name := range names {
-			inventory.own[name] = true
+	for _, route := range inventory.composed(true) {
+		if route.Module == module {
+			inventory.own[route.Key()] = true
 		}
 	}
 	inventory.tour = slices.Concat(inventory.tour, rows.tour)

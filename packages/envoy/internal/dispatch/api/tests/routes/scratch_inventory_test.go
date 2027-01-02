@@ -48,7 +48,7 @@ func TestAScratchModuleRouteNeedsNoCentralList(t *testing.T) {
 	table.register = func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest {
 		return composeWithScratch(deps).MountForTest(mux, lifetime)
 	}
-	inventory := table.with(scratchInventoryRows)
+	inventory := table.with(scratchInventory.Name, scratchInventoryRows)
 
 	walks := []struct {
 		test string
