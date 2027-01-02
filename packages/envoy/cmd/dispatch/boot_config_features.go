@@ -68,7 +68,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	boot = collectBootProjectsFeatures(env, boot, issuersJudged, problems)
 
 	boot = collectBootIdentityAgentSecrets(env, boot, problems)
-	collectRoleDelivery(env, &boot, problems)
+	collectDeliveries(env, &boot, problems)
 	collectResultsGitHub(env, &boot, problems)
 	boot.ConversationTreeOff, err = fillOff(env, "DISPATCH_CONVERSATION_TREE")
 	problems.invalid("DISPATCH_CONVERSATION_TREE", err)
@@ -123,29 +123,41 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	return collectBootAgentsFeatures(env, boot, problems)
 }
 
-func collectRoleDelivery(env settingValues, boot *bootConfig, problems *settingProblems) {
-	var err error
-	if boot.RoleDelivery, err = roleresolution.RoleDelivery(env.lookup); err != nil {
-		problems.invalid(roleDeliverySetting, err)
-		return
+func collectDeliveries(env settingValues, boot *bootConfig, problems *settingProblems) {
+	var calls bool
+	if boot.RoleDelivery, calls = deliveryValue(env, roleDeliverySetting, roleDeliveryService, *boot, problems); calls {
+		boot.RoleCaller = callerAt(roleDeliverySetting+"="+roleDeliveryService, "the role service", *boot, problems)
 	}
-	if boot.RoleDelivery == roleDeliveryListener {
-		return
+	if boot.SessionDelivery, calls = deliveryValue(env, sessionDeliverySetting, sessionDeliveryEnvoy, *boot, problems); calls {
+		callerAt(sessionDeliverySetting+"="+sessionDeliveryEnvoy, "Envoy's endpoints for sessions", *boot, problems)
 	}
-	if boot.NATSDisabled {
-		problems.invalid(roleDeliverySetting, fmt.Errorf("%s=%s requires NATS; unset DISPATCH_NATS_DISABLED", roleDeliverySetting, roleDeliveryService))
-		return
+}
+
+func deliveryValue(env settingValues, setting, native string, boot bootConfig, problems *settingProblems) (value string, calls bool) {
+	value, err := roleresolution.Delivery(env.lookup, setting, native)
+	switch {
+	case err != nil:
+		problems.invalid(setting, err)
+		return value, false
+	case value == deliveryListener:
+		return value, false
+	case boot.NATSDisabled:
+		problems.invalid(setting, fmt.Errorf("%s=%s requires NATS; unset DISPATCH_NATS_DISABLED", setting, native))
+		return value, false
 	}
+	return value, true
+}
+
+func callerAt(choice, asked string, boot bootConfig, problems *settingProblems) dispatchenvoy.RoleCaller {
 	if boot.MachineID == "" {
-		problems.add(machineIDSetting, "required", fmt.Errorf("%s is required at %s=%s: Dispatch asks the role service under that id", machineIDSetting, roleDeliverySetting, roleDeliveryService))
-		return
+		problems.add(machineIDSetting, "required", fmt.Errorf("%s is required at %s: Dispatch asks %s under that id", machineIDSetting, choice, asked))
+		return dispatchenvoy.RoleCaller{}
 	}
 	caller, err := dispatchenvoy.NewRoleCaller(boot.MachineID)
 	if err != nil {
-		problems.invalid(machineIDSetting, fmt.Errorf("%s is no id for %s=%s: the role service takes one word with no dot: %w", machineIDSetting, roleDeliverySetting, roleDeliveryService, err))
-		return
+		problems.invalid(machineIDSetting, fmt.Errorf("%s is no id for %s, where it is one word with no dot: %w", machineIDSetting, choice, err))
 	}
-	boot.RoleCaller = caller
+	return caller
 }
 
 // rumIntakeHosts are Datadog's supported production sites and their Browser SDK intake hosts.

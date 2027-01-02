@@ -66,6 +66,67 @@ func TestTheNextPromptSaysOnceThatTheWorkspaceIsNew(t *testing.T) {
 	})
 }
 
+func TestATurnThatWasCutOffTogetherWithItsDiskGoesOnOnce(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ cut, kept, goesOn bool }{
+		"the daemon saw the turn open":            {cut: true, goesOn: true},
+		"the daemon saw no open turn":             {},
+		"the journal is there and says it better": {cut: true, kept: true, goesOn: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				runs := 0
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if runs++; runs == 1 {
+						turn.Answer(turn.Call("ls"))
+						turn.Call("make deploy")
+						return turn.Hold()
+					}
+					return turn.Reply("Done.")
+				}
+				r.launch()
+				r.turn("m0", "Earlier work.").next()
+				pass(time.Second)
+				r.crash()
+				pass(time.Hour)
+				told := r.daemon.ends()
+				if !tc.kept {
+					if err := errors.Join(os.RemoveAll(r.settings.Journal), os.RemoveAll(r.settings.Saved)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				made := time.Now().UTC()
+				r.settings.NewWorkspace, r.settings.CutTurn = made, tc.cut
+				r.launch()
+				pass(time.Hour)
+				if !tc.goesOn {
+					wantPrompts(t, r, "Earlier work.")
+					return
+				}
+				wantPrompts(t, r, "Earlier work.", "A turn of yours was interrupted")
+				wantNewWorkspace(t, r, made, false, true)
+				if got := r.prompts()[1]; !strings.Contains(got, "- `make deploy`") || strings.Contains(got, "- `ls`") || !strings.Contains(got, again) {
+					t.Errorf("the prompt is %q, want it to name the one call without an answer, and the new launch", got)
+				}
+				if ends := r.daemon.ends()[len(told):]; !tc.kept && (len(ends) != 1 || ends[0].Reason != launcherwire.EndReasonCompleted) {
+					t.Errorf("the daemon heard of the ends %+v, want the one of the new turn", ends)
+				}
+				if err := r.end(); err != nil {
+					t.Fatal(err)
+				}
+				r.launch()
+				pass(time.Hour)
+				if got := r.prompts(); len(got) != 2 {
+					t.Errorf("the program got %d prompts after one more start, want 2: %q", len(got), got)
+				}
+			})
+		})
+	}
+}
+
 // A message that begins with a path is a plain message, so it brings the words about the new workspace. A command of the
 // program gets none: words before it would make it a prompt to the model.
 func TestAMessageThatBeginsWithAPathSaysThatTheWorkspaceIsNew(t *testing.T) {

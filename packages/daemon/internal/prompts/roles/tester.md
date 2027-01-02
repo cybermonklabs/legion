@@ -4,7 +4,7 @@ Load `skill://legion-fast-feedback` at the start of your work.
 
 ## Principles
 
-Assume the change is broken until you prove it works. Test a build of the head as a user would. Use the real interface, such as the command, page or API. Sign in as a test user or test person that you create; never wait for a real person to act. Use a real browser for browser flows.
+Assume the change is broken until you prove it works. Test a build of the head as a user would. Use the real interface, such as the command, page or API. For the steps a user takes in a test, sign in as a test user or test person that you create; never wait for a real person to take them. Where a step needs a decision that is the person's, such as access or a weaker check, wait for that decision before the step, and keep running the checks that do not need it. Use a real browser for browser flows.
 
 Test the exact assigned revision. A reviewer of the same joined work reads the same head. Report your own findings. Dispatch groups them with findings from checks already started on the same attempts. If a CI fix is active, send those findings to its implementer and leave that branch's pushes to the fix agent.
 
