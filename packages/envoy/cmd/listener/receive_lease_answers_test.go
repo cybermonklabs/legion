@@ -158,13 +158,16 @@ func TestACleanStopReadsItsDurableAgainOnlyWhereTheAnswerClearsAStaleBinding(t *
 		lostNode, releaseFails, ends bool
 	}{
 		{name: "the released record is stale and the binding ends late", lostNode: true, ends: true},
-		{name: "the released record is stale and its first release failed", lostNode: true, releaseFails: true},
+		{name: "the released record is stale, its first release failed and the binding ends late", lostNode: true, releaseFails: true, ends: true},
+		{name: "the released record is stale, its first release failed and the binding stays", lostNode: true, releaseFails: true},
 		{name: "the released record is not stale and a successor is bound"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			uri := testnats.URL(t)
 			timing := testReceiveTiming()
-			timing.handBackRead = 5 * time.Second
+			if row.ends {
+				timing.handBackRead = 5 * time.Second
+			}
 			var rig *receiverRig
 			if row.lostNode {
 				var dead *natsgo.Subscription
@@ -221,8 +224,8 @@ func TestACleanStopReadsItsDurableAgainOnlyWhereTheAnswerClearsAStaleBinding(t *
 			if err := watcher.Flush(); err != nil {
 				t.Fatalf("flush the watcher after the stop: %v", err)
 			}
-			if again, _, err := reads.Pending(); err != nil || again != 0 {
-				t.Fatalf("the stop read the durable %d times after its first read (%v), want none", again, err)
+			if again, _, err := reads.Pending(); err != nil || (again != 0) != row.releaseFails {
+				t.Fatalf("the stop read the durable %d times after its first read (%v), want more reads only once a later release wrote the stale binding: %t", again, err, row.releaseFails)
 			}
 		})
 	}
