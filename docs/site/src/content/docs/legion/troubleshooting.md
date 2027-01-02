@@ -2167,6 +2167,9 @@ legion state --config legion.yaml --json | jq '.issues["WIDGETS-12"].podHold'
 
 `reason` names the hold, such as `paused`, `in_turn` or `background_work`.
 For `background_work`, `detail` names the background work that a role reports.
+It is empty for an agent whose program the launcher runs: then a background job of the agent runs, its turn is open, or it goes on with a failed turn.
+For such an agent, `unreported` means that the launcher did not say whether the agent still works, that it has said nothing since the daemon started, or that it holds back the end of a turn until Dispatch answers a report of that turn.
+The daemon asks again at its next pass, and logs the reason if the launcher refused or did not answer: `the launcher did not say whether its agent still works, so the agent counts as at work`.
 No confirmation lets a pod go: [Confirm the release of a pod no reader can read](/legion/legion/running-legion/#confirm-the-release-of-a-pod-no-reader-can-read) says what the daemon does instead.
 
 ## The work loops or stops

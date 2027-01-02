@@ -182,7 +182,7 @@ func TestAnUnfinishedTaskHoldsTheRoundsPodWithNoTimeLimit(t *testing.T) {
 			}
 			s := &supervision{supervisor: &supervisor{}, log: quietLogger()}
 
-			holds := s.readRoundHolds(group, podUpdateRound, clock)
+			holds := s.readRoundHolds(t.Context(), group, podUpdateRound, clock)
 			var want []string
 			if tc.held {
 				want = []string{holdName(t, claim.RoleImplementer)}
@@ -190,7 +190,7 @@ func TestAnUnfinishedTaskHoldsTheRoundsPodWithNoTimeLimit(t *testing.T) {
 			if !slices.Equal(holds.tasks, want) {
 				t.Errorf("the round's holds name the unfinished tasks of %v, want %v", holds.tasks, want)
 			}
-			wait := s.readReplacement(group, podUpdateRound, clock).wait
+			wait := s.readReplacement(t.Context(), group, podUpdateRound, clock).wait
 			switch {
 			case tc.held && wait != waitsForHolds:
 				t.Errorf("72 hours on, the walk reads wait %d, want waitsForHolds: no bound ends an unfinished task's hold", wait)
@@ -243,6 +243,7 @@ func TestConvertedWorkerHoldsTheDuePodUntilItsOwnHoldEnds(t *testing.T) {
 			}
 			ends := &taskEnds{}
 			rig.s.plan.agentRuns, rig.s.plan.taskEnds = runs, ends
+			rig.rt.ScriptAgentAdmission(c.Token, shimwire.LauncherAdmissionStatus{})
 			host := agentChild(c.Generation, "")
 			host.Agent.Session = c.Session
 			host.Agent.EndsUnsent = tc.hold == "unsent turn end"

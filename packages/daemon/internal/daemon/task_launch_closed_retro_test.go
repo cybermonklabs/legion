@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -921,6 +922,19 @@ func TestThePodOfAClosedIssueStaysUntilItsRetroReported(t *testing.T) {
 		running(p)
 		p.dispatch.change(func() { p.dispatch.snapshot.Attempts[0].Report = &report.Receipt{} })
 	}
+	byTheLauncher := func(still shimwire.LauncherAdmissionStatus) func(*pacedLaunchRig) {
+		return func(p *pacedLaunchRig) {
+			reported(p)
+			retro := p.launch().Claim
+			execute(p, `update claims set activity_at = null where token = $1`, retro)
+			agent, found, err := p.st.ReadClaim(p.ctx, retro)
+			if err != nil || !found {
+				p.t.Fatalf("read the retro's claim: found %t, %v", found, err)
+			}
+			p.w.agentRuns = launcherRuns([]supervise.Claim{agent})
+			p.rt.ScriptAgentAdmission(retro, still)
+		}
+	}
 	type podCase struct {
 		refused, kept, gone bool
 		then                func(*pacedLaunchRig)
@@ -937,7 +951,10 @@ func TestThePodOfAClosedIssueStaysUntilItsRetroReported(t *testing.T) {
 			running(p)
 			p.dispatch.change(func() { closeTeamPlan(p.dispatch.snapshot) })
 		}},
-		"the retro has reported": {then: reported},
+		"the retro has reported":                          {then: reported},
+		"the launcher runs the retro, which has reported": {then: byTheLauncher(shimwire.LauncherAdmissionStatus{})},
+		"the launcher runs the retro, which has reported, and a job of it still runs": {kept: true,
+			then: byTheLauncher(shimwire.LauncherAdmissionStatus{JobsRunning: true})},
 		"the retro has reported and its turn goes on": {kept: true, then: func(p *pacedLaunchRig) {
 			reported(p)
 			execute(p, `update claims set state = 'working' where token = $1`, p.launch().Claim)
