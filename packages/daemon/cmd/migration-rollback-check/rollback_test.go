@@ -3381,7 +3381,7 @@ func TestTheCheckReadsThePreviousSourceWithoutTheCallersAttributes(t *testing.T)
 		} {
 			t.Run(where+" "+strings.TrimSpace(tc.attributes), func(t *testing.T) {
 				plantGitAttributes(t, dir, where, tc.attributes)
-				requireGitAttribute(t, daemon+"/store/claims.go", tc.live)
+				requireGitAttribute(t, dir, daemon+"/store/claims.go", tc.live)
 				if out, err := run(); out != wantOut || err != wantErr {
 					t.Errorf("check with %q in the attributes file at %s = %q, %s; want %q, %s", tc.attributes, where, out, err, wantOut, wantErr)
 				}
@@ -3390,12 +3390,13 @@ func TestTheCheckReadsThePreviousSourceWithoutTheCallersAttributes(t *testing.T)
 	}
 }
 
-// TestTheReplayExtractsEachFileAsTheCommitHoldsIt runs extractTree, which writes the trees that the
-// replay builds and migrates, with no git attributes file of the caller's, with one under
-// $XDG_CONFIG_HOME or $HOME that drops .go and .sql files from git archive or re-encodes them as
-// UTF-16, and with core.autocrlf set in the caller's git config. Each file it writes holds the bytes
-// of its blob.
-func TestTheReplayExtractsEachFileAsTheCommitHoldsIt(t *testing.T) {
+// TestTheReplayExtractsEachFileWithoutTheCallersAttributesFileOrAutocrlf runs extractTree, which
+// writes the trees that the replay builds and migrates, with no git attributes file of the caller's,
+// with one under $XDG_CONFIG_HOME or $HOME that drops .go and .sql files from git archive or
+// re-encodes them as UTF-16, and with core.autocrlf set in the caller's git config. Each file it
+// writes holds the bytes of its blob. extractTree runs git archive, so info/attributes in the git
+// directory and the tree's own .gitattributes still apply to it, and this test plants neither.
+func TestTheReplayExtractsEachFileWithoutTheCallersAttributesFileOrAutocrlf(t *testing.T) {
 	const source = daemon + "/store/claims.go"
 	const migration = daemon + "/internal/store/migrations/20990101000001_fence.up.sql"
 	dir := gitRepository(t, map[string]string{source: claimsReader[source], migration: "create table fence (claim_token text);\n"})
@@ -3408,19 +3409,19 @@ func TestTheReplayExtractsEachFileAsTheCommitHoldsIt(t *testing.T) {
 		{"no attributes file", func(*testing.T) {}},
 		{"export-ignore under XDG_CONFIG_HOME", func(t *testing.T) {
 			plantGitAttributes(t, dir, "XDG_CONFIG_HOME", dropped)
-			requireGitAttribute(t, migration, "export-ignore: set")
+			requireGitAttribute(t, dir, migration, "export-ignore: set")
 		}},
 		{"UTF-16 under XDG_CONFIG_HOME", func(t *testing.T) {
 			plantGitAttributes(t, dir, "XDG_CONFIG_HOME", utf16)
-			requireGitAttribute(t, migration, "working-tree-encoding: UTF-16")
+			requireGitAttribute(t, dir, migration, "working-tree-encoding: UTF-16")
 		}},
 		{"export-ignore under HOME", func(t *testing.T) {
 			plantGitAttributes(t, dir, "HOME", dropped)
-			requireGitAttribute(t, migration, "export-ignore: set")
+			requireGitAttribute(t, dir, migration, "export-ignore: set")
 		}},
 		{"UTF-16 under HOME", func(t *testing.T) {
 			plantGitAttributes(t, dir, "HOME", utf16)
-			requireGitAttribute(t, migration, "working-tree-encoding: UTF-16")
+			requireGitAttribute(t, dir, migration, "working-tree-encoding: UTF-16")
 		}},
 		{"core.autocrlf in the caller's git config", func(t *testing.T) {
 			config := filepath.Join(t.TempDir(), "gitconfig")
@@ -3428,7 +3429,7 @@ func TestTheReplayExtractsEachFileAsTheCommitHoldsIt(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Setenv("GIT_CONFIG_GLOBAL", config)
-			if value, err := git("config", "core.autocrlf"); err != nil || strings.TrimSpace(string(value)) != "true" {
+			if value, err := callerGit(t).Try(dir, "git", "config", "core.autocrlf"); err != nil || strings.TrimSpace(value) != "true" {
 				t.Fatalf("git config core.autocrlf = %q (%v), want true: git must read the planted config", value, err)
 			}
 		}},
@@ -3440,10 +3441,7 @@ func TestTheReplayExtractsEachFileAsTheCommitHoldsIt(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, path := range []string{source, migration} {
-				blob, err := git("cat-file", "blob", "HEAD:"+path)
-				if err != nil {
-					t.Fatal(err)
-				}
+				blob := callerGit(t).Out(dir, "git", "cat-file", "blob", "HEAD:"+path)
 				if got, err := os.ReadFile(filepath.Join(destination, path)); err != nil || string(got) != string(blob) {
 					t.Errorf("extractTree wrote %s as %q (%v), want its blob %q", path, got, err, blob)
 				}
@@ -3480,7 +3478,7 @@ func TestAPartialCloneReadsThePreviousSourceInOneFetch(t *testing.T) {
 	run.Run(origin, "git", "clone", "-q", "--filter=blob:none", "file://"+origin, clone)
 	t.Chdir(clone)
 	plantGitAttributes(t, clone, "info/attributes", "*.go export-ignore\n")
-	requireGitAttribute(t, daemon+"/store/claims.go", "export-ignore: set")
+	requireGitAttribute(t, clone, daemon+"/store/claims.go", "export-ignore: set")
 	missing := func() int {
 		listed := run.Out(clone, "git", "rev-list", "--objects", "--missing=print", "HEAD~1")
 		n := 0
@@ -3549,12 +3547,20 @@ func plantGitAttributes(t *testing.T, dir, where, attributes string) {
 	}
 }
 
-func requireGitAttribute(t *testing.T, path, want string) {
+// requireGitAttribute fails the test unless git check-attr, run in the repository at dir with the
+// environment that the checker's git commands inherit, lists want for path.
+func requireGitAttribute(t *testing.T, dir, path, want string) {
 	t.Helper()
-	listed, err := git("check-attr", "-a", "--", path)
-	if err != nil || !strings.Contains(string(listed), want) {
-		t.Fatalf("git check-attr -a -- %s = %q (%v), want %q: git must read the planted attributes file", path, listed, err, want)
+	listed, err := callerGit(t).Try(dir, "git", "check-attr", "-a", "--", path)
+	if err != nil || !strings.Contains(listed, want) {
+		t.Fatalf("git check-attr -a -- %s in %s = %q (%v), want %q: git must read the planted attributes file", path, dir, listed, err, want)
 	}
+}
+
+// callerGit runs commands with the test process's environment as it is now, the environment that
+// the checker's own git commands inherit, so a probe sees the attributes files and config they see.
+func callerGit(t *testing.T) fixturegit.Runner {
+	return fixturegit.Runner{TB: t, Env: os.Environ()}
 }
 
 // TestASecondMigrationsClassificationRefusalStillStopsTheCheck runs check on a candidate that adds the
