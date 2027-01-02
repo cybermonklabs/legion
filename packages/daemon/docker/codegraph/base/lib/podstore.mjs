@@ -19,7 +19,6 @@ import path from "node:path";
 import { isHeld, lockFile, processAlive, procStat, withLockFile } from "./holds.mjs";
 import { pausePoint } from "./testhooks.mjs";
 
-export const KEEP = 2;
 // The store lock guards short steps (a selection with its hold and reservation, a gc pass), so a wait longer than this
 // means a stuck holder; the pod step then reports an error rather than wait past R16's five minutes.
 const STORE_LOCK_WAIT_SECONDS = 120;
@@ -103,26 +102,6 @@ export function newerFirst(a, b) {
     (b.runSequence ?? 0) - (a.runSequence ?? 0) ||
     (Date.parse(b.created) || 0) - (Date.parse(a.created) || 0)
   );
-}
-
-// Deletes all but the newest keep bases (by run sequence, then creation), never one in protect; and any staging
-// directory left by a process that died.
-export function retainNewest(repoDir, { keep = KEEP, protect = [] } = {}) {
-  const dir = basesDir(repoDir);
-  const bases = storedBases(repoDir).sort((a, b) => newerFirst(a.entry, b.entry));
-  const kept = new Set(bases.slice(0, keep).map((b) => b.generation));
-  for (const g of protect) kept.add(g);
-  const removed = [];
-  for (const base of bases) {
-    if (kept.has(base.generation)) continue;
-    removeTree(base.dir);
-    removed.push(base.generation);
-  }
-  try {
-    for (const name of fs.readdirSync(dir))
-      if (name.startsWith(".staging-")) removeTree(path.join(dir, name));
-  } catch {}
-  return removed;
 }
 
 // Deletes a base or staging directory, whose database is read-only.
@@ -369,16 +348,18 @@ function wholeBase(stored) {
   }
 }
 
-// The pod step's claim on candidate c (an entry of candidates, as prepare selects them, with c.stored when the store
-// holds a verified copy), under the repository's store lock. One of:
-//   { state: "stored", base, release }  c's stored copy, held until release(); base is c.stored.
+// The pod step's claim on candidate c, one source of one generation as prepare tries them ({ generation, kind: "store"
+// or "bucket", entry, base: the store's verified copy for kind store }), under the repository's store lock. candidates
+// are all the generations prepare selected (each with its entry), for the limit; cached are the store's copies that
+// prepare has still to try. One of:
+//   { state: "stored", base, release }  c's stored copy, held until release(); base is c.base.
 //   { state: "download", release }       c may be downloaded into bases/.staging-<generation>-<pid>: the bytes are
 //                                        reserved and c's generation is held until release().
-//   { state: "skip", limitBytes }        c does not fit the store limit and a cached candidate is left to try.
+//   { state: "skip", limitBytes }        c does not fit the store limit and a cached copy is left to try.
 //   { state: "disk-low", needBytes }     the free-space test (R7) fails after gc.
 // A download first runs gc, then evicts the bases that c leaves unused, oldest first, until c fits the limit. With no
-// cached candidate left, c is downloaded even when it does not fit (R19's exception); gc then brings the store back
-// within the limit once the holds end.
+// cached copy left, c is downloaded even when it does not fit (R19's exception); gc then brings the store back within
+// the limit once the holds end.
 export async function claimCandidate({
   root,
   repo,
@@ -386,6 +367,7 @@ export async function claimCandidate({
   engineHash,
   candidate: c,
   candidates,
+  cached = [],
   checkoutRoot,
   reserveBytes,
   env = process.env,
@@ -397,7 +379,7 @@ export async function claimCandidate({
   const claim = await withLockFile(
     storeLockPath(root, repo, repositoryId),
     async () => {
-      if (c.stored && wholeBase(c.stored)) {
+      if (c.kind === "store" && c.base && wholeBase(c.base)) {
         const hold = await lockFile(holdPath(repoDir, generation), {
           shared: true,
           waitSeconds: 10,
@@ -409,7 +391,7 @@ export async function claimCandidate({
           await hold.release();
           return { state: "disk-low", needBytes: need };
         }
-        return { state: "stored", base: c.stored, release: () => hold.release() };
+        return { state: "stored", base: c.base, release: () => hold.release() };
       }
       collectLocked(root, repo, repositoryId, { isWithdrawn });
       const state = repositoryState(root, repo, repositoryId, { isWithdrawn });
@@ -435,8 +417,7 @@ export async function claimCandidate({
           usage -= b.bytes;
         }
         if (usage + bytes > limitBytes) {
-          const cached = candidates.some((x) => x !== c && x.stored && wholeBase(x.stored));
-          if (cached) return { state: "skip", limitBytes };
+          if (cached.some(wholeBase)) return { state: "skip", limitBytes };
           evict = evictable;
         }
       }

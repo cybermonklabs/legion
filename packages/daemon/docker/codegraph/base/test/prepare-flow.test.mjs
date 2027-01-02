@@ -251,7 +251,7 @@ test("prepare skips a newer base that is not an ancestor of HEAD", async () => {
   assert.equal(result.json.baseCommit, commits[0]);
 });
 
-test("a second checkout takes the base from the pod store, and the store keeps the newest 2 bases", async () => {
+test("a second checkout takes the base from the pod store, and the store keeps the newest base within its limit", async () => {
   const e = env();
   const { dir, commits } = repo(HISTORY);
   assert.equal(publish(e, dir, commits[0]).code, 0);
@@ -273,10 +273,11 @@ test("a second checkout takes the base from the pod store, and the store keeps t
     String(ID),
     "bases"
   );
+  // R5 deletes the base that is not the newest, and R19's limit (twice the largest raw base, with the download's raw and
+  // compressed bytes reserved) evicts the one the new download leaves unused.
   const kept = fs.readdirSync(bases).filter((name) => !name.startsWith("."));
-  assert.equal(kept.length, 2);
   const gens = (await index(e)).entries.map((x) => x.generation);
-  assert.deepEqual(kept.sort(), gens.slice(-2).sort());
+  assert.deepEqual(kept, gens.slice(-1));
 });
 
 test("prepare reads a newer list from the bucket, and the baked one when the bucket cannot be read", async () => {

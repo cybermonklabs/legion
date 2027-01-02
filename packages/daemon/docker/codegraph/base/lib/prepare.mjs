@@ -11,6 +11,7 @@ import { alignStats, differences } from "./check.mjs";
 import { bucketOrder, loadConfig } from "./config.mjs";
 import { digestFile } from "./digest.mjs";
 import { codegraphCli, engineRoot, readEngine } from "./engine.mjs";
+import { ensureGcLoop } from "./gc.mjs";
 import { metadataRegion } from "./gcs.mjs";
 import {
   indexName,
@@ -23,10 +24,9 @@ import {
 import { classify } from "./origin.mjs";
 import {
   basesDir,
-  freeBytes,
+  claimCandidate,
   removeTree,
   repositoryDir,
-  retainNewest,
   storedBases,
   storeRoot,
   withLock,
@@ -356,6 +356,7 @@ async function download({ backend, bucket, repo, engineHash, entry, repoDir }) {
     );
     if (d.size !== entry.database.size || d.sha256 !== entry.database.sha256)
       throw new Outcome("refused", { reason: "compressed-digest" });
+    await pausePoint("download-staging-partial");
     const db = path.join(staging, "codegraph.db");
     try {
       await decompress(compressed, db);
@@ -601,6 +602,7 @@ export async function prepare(dir, env = process.env) {
     });
     const head = git(where.root, ["rev-parse", "HEAD"]).stdout?.trim() || null;
     receipt.head = head;
+    ensureGcLoop(env);
     const repoDir = repositoryDir(root, engine.hash, where.repo, where.repositoryId);
     const refused = [];
     receipt.refused = refused;
@@ -619,18 +621,50 @@ export async function prepare(dir, env = process.env) {
           })
         );
         if (list.length === 0) return { ...receipt, state: "base-missing", timesMs: t.total() };
-        for (const c of tries(list, head, where.root, fetcher(where.root, env), refused)) {
+        // The store's copies of the generations not yet tried: a download that does not fit the store limit gives way to
+        // them (R19, H7). With none usable, a candidate skipped for the limit is downloaded above it.
+        const tried = new Set();
+        const skipped = [];
+        const cachedLeft = () =>
+          list
+            .filter((g) => !tried.has(g.generation))
+            .flatMap((g) => g.sources.filter((s) => s.kind === "store").map((s) => s.base));
+        function* attempts() {
+          yield* tries(list, head, where.root, fetcher(where.root, env), refused);
+          for (const c of skipped.splice(0)) yield { ...c, aboveLimit: true };
+        }
+        let low = null;
+        for (const c of attempts()) {
           const reserve = env.CODEGRAPH_BASES_RESERVE_BYTES
             ? Number(env.CODEGRAPH_BASES_RESERVE_BYTES)
             : RESERVE;
-          const need = c.entry.raw.size + reserve;
-          const volumes = c.kind === "store" ? [where.root] : [where.root, repoDir];
-          if (volumes.some((v) => freeBytes(v) < need))
-            return { ...receipt, state: "disk-low", needBytes: need, timesMs: t.total() };
+          tried.add(c.generation);
+          let slot = null;
           try {
+            // The store's claim: a held stored copy, or a download with its bytes reserved (R5, R7, R19).
+            slot = await claimCandidate({
+              root,
+              repo: where.repo,
+              repositoryId: where.repositoryId,
+              engineHash: engine.hash,
+              candidate: c,
+              candidates: list,
+              cached: c.aboveLimit ? [] : cachedLeft(),
+              checkoutRoot: where.root,
+              reserveBytes: reserve,
+              env,
+            });
+            if (slot.state === "disk-low") {
+              low ??= slot.needBytes;
+              continue;
+            }
+            if (slot.state === "skip") {
+              skipped.push(c);
+              continue;
+            }
             const stored =
-              c.kind === "store"
-                ? c.base
+              slot.state === "stored"
+                ? slot.base
                 : await t.step("download", () =>
                     download({
                       backend,
@@ -652,7 +686,7 @@ export async function prepare(dir, env = process.env) {
               finish: (fields) => {
                 Object.assign(receipt, {
                   state: "ready",
-                  source: c.kind,
+                  source: slot.state === "stored" ? "store" : "bucket",
                   bucket: c.bucket,
                   region: c.region,
                   object: names.database,
@@ -668,7 +702,6 @@ export async function prepare(dir, env = process.env) {
                 return receipt;
               },
             });
-            retainNewest(repoDir, { protect: [c.generation] });
             return ready;
           } catch (error) {
             if (!(error instanceof Outcome)) throw error;
@@ -680,8 +713,12 @@ export async function prepare(dir, env = process.env) {
               bucket: c.bucket,
               ...error.fields,
             });
+          } finally {
+            await slot?.release?.();
           }
         }
+        if (low !== null)
+          return { ...receipt, state: "disk-low", needBytes: low, timesMs: t.total() };
         return {
           ...receipt,
           state: "check-failed",
