@@ -41,6 +41,7 @@ func TestGroupedTaskReportsDoNotReturnWorkDuringDaemonOutage(t *testing.T) {
 	t.Parallel()
 	for _, first := range []int{0, 1} {
 		t.Run([]string{"tester_first", "reviewer_first"}[first], func(t *testing.T) {
+			t.Parallel()
 			mux := http.NewServeMux()
 			front := httptest.NewServer(mux)
 			t.Cleanup(front.Close)
@@ -156,6 +157,7 @@ func TestGroupedTaskReturnSurvivesReplacingThePreviousDaemon(t *testing.T) {
 			name = "take_before_upgrade"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			setup := prepareGroupedReturn(t)
 			r, client := setup.rig, setup.client
 			head, pull := setup.join.Commit, setup.pull

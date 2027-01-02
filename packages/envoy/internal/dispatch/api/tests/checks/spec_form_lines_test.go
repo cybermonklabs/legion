@@ -43,7 +43,7 @@ func TestTheReadRouteWritesEachFindingInTheLineOfTheRefusal(t *testing.T) {
 		}, findingLines...)},
 		{name: "a document out of scope", artifactID: outside.PrimaryArtifactID, want: findingLines},
 	} {
-		read := apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v1/artifacts/"+row.artifactID+"/spec-form", nil, "alice")
+		read := apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v2/artifacts/"+row.artifactID+"/spec-form", nil, "alice")
 		if read.Code != http.StatusOK {
 			t.Fatalf("%s: the read route answered %d: %s", row.name, read.Code, read.Body.String())
 		}

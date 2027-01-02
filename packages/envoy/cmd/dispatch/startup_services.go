@@ -179,6 +179,7 @@ func (startup *startupState) configureRuntime() {
 		AgentStream:    agentStream,
 		AgentRelay:     startup.agentRelay,
 		PostsDepsInput: startup.postsDeps(),
+		EnvoyDirectory: startup.envoyDirectory,
 		Files:          fileStore,
 		Lifetime:       ctx,
 		RewriteDefine:  rewriteDefine,
@@ -327,7 +328,9 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.SessionMoveConsumers = boot.SessionMoveConsumers
 	built.SessionMoveLegacy = boot.SessionMoveLegacy
 	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
-	built.MeaningVectorArms = boot.MeaningVectorArms
+	if boot.MeaningVectorArms {
+		built.MeaningVectorArms = core.MeaningVectorArmsOn
+	}
 	built.MeaningSlots = boot.MeaningSlots
 	built.IssueStreamBound = boot.IssueStreamBound
 	built.SearchAddedIssues = boot.SearchAddedIssues
@@ -335,6 +338,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.SearchOneKeywordList = boot.SearchOneKeywordList
 	built.SearchOneListRestricted = boot.SearchOneListRestricted
 	built.SearchLiveMean = boot.SearchLiveMean
+	built.SearchConditionStops = boot.SearchConditionStops
 	built.SearchItemsWorkerRuns = true
 	appTestHooks(boot, &built)
 	built.RouteRosterTTL = boot.RouteRosterTTL

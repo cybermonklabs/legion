@@ -6,8 +6,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -20,9 +22,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/close", Caller: routing.Caller{Kind: routing.CallerIssueCloser}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
-		OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks},
-		Description: "Close the issue with {request_id, expected_revision, reason?}. The request_id is a UUID and expected_revision " +
-			"is the issue's last_seq. A person or the issue's proven project daemon may request verified close without a reason. " +
+		OwnerRules: []ownerrule.Rule{store.OwnerFindsMovedRankOrders, store.OwnerJudgesChecks},
+		Description: "Close the issue with {request_id, expected_revision, reason?, comment?}. The request_id is a UUID and expected_revision " +
+			"is the issue's last_seq. A close without a reason asks for a verified close. It takes a person, the issue's proven project daemon, or " +
+			"the current proven architect session of the issue or of an issue above it in its Legion tree. " +
+			"A verified close may carry a comment: Dispatch posts it as the closer's comment in the transaction that closes the issue. " +
+			"A refused close, an already closed issue and a repeat post nothing. " +
 			"A reason asks to cancel unfinished work. It takes a person, or the proven architect session of the current managing parent or, when the issue " +
 			"has no other proven architect, of the nearest issue above it in its Legion tree that has one. The tree of the issue, and of each ancestor, " +
 			"is the one the Legion daemon reports for it or, where it reports none, for its nearest ancestor that reports one. The walk stops at the " +
@@ -33,13 +38,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"parent's architect. While the issue's own tree is unknown, no tree stops the walk. " +
 			"The parent's architect may not cancel an issue that reports itself as a tree root, an issue whose key is its own tree, or one whose " +
 			"tree differs from the parent's. " +
-			"An unauthorized caller gets 403 CLOSE_CALLER_FORBIDDEN. An invalid UUID, a missing or negative revision, or a reason " +
-			"with no visible character (a letter, digit, punctuation mark or symbol) gives 400 CLOSE_INPUT. " +
+			"An unauthorized caller gets 403 CLOSE_CALLER_FORBIDDEN. An invalid UUID, a missing or negative revision, a reason or comment " +
+			"with no visible character (a letter, digit, punctuation mark or symbol), or a comment beside a reason gives 400 CLOSE_INPUT. " +
+			"A comment longer than an event body gives 400 CAP_EXCEEDED, and one that holds an ask block gives 400 DECISION_BLOCK_IN_BODY. " +
 			"Dispatch stores request IDs in lowercase. A repeat returns the first close record, and its reason names only what its caller sees. " +
 			"Dispatch rechecks a CLOSE_DELIVERY_MISSING, CLOSE_CHECK_FAILED or CLOSE_CHECK_PENDING refusal when the issue is still open at the expected revision. " +
 			"When every blocker clears, the close record replaces the refusal. When a blocker remains or Dispatch cannot judge the repeat again, " +
 			"it returns the stored record. When other writes end each of its three attempts, it answers 503 WRITE_CONFLICT and keeps the stored record. " +
-			"Changing the actor, revision, or reason of an existing request gives 409 CLOSE_REQUEST_REUSED. " +
+			"Changing the actor, revision, or reason of an existing request gives 409 CLOSE_REQUEST_REUSED. Dispatch does not compare the comment of a repeat. " +
 			closeVerificationDescription +
 			"Dispatch computes the standing check verdicts before taking the issue's lock and compares their inputs under the lock, and again under the project's lock before it writes. Repeated changes give 503 ISSUE_CHECKS_CHANGED. " +
 			"Under the lock, Dispatch answers already_closed for a done issue, then checks the rules in order. " +
@@ -49,8 +55,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"is omitted, a task that produces work merges separately when no other task that produces work lists it in needs. " +
 			"A task with merges set to false does not merge separately. Delivery requires a merge commit into the repository's " +
 			"recorded default branch. A merge that the close needs and that came more than an hour after Dispatch's last read of that branch " +
-			"waits for a read. A merge is not needed where a delivered merge that does not wait meets its requirement: the merge of the same task " +
-			"or planned step, or any delivered merge where the plan requires none. A close without a reason reads the branch from GitHub itself before it reads its checks, " +
+			"waits for a read, where Dispatch's refresh of default branches reads that repository. The close needs, each in its own repository, " +
+			"the merge of each task that merges separately, of each planned step, and of each task that fixes a defect, whether that task merges " +
+			"separately or not. A needed merge does not wait where a delivered merge of the same commit into the same repository does not wait, " +
+			"and where the close needs none, one delivered merge that does not wait is enough. A close without a reason that no other rule refuses " +
+			"reads the branch from GitHub itself before it reads its checks, " +
 			"no sooner than an hour after the repository's last read and an hour after the retry time of its last failed read, so it judges them once. " +
 			"Where a merge comes to wait after that read and nothing else refuses the close, it reads the branch in the same way and judges again. Where GitHub refused the repository's last read (404 or 403), or no read succeeded within 2 hours of the merge, " +
 			"Dispatch counts the merge on its stored record of the branch, and the closed record's reason says that it could not confirm the branch. " +
@@ -83,6 +92,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		NoRequestKey: true,
 		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ActingSessionMismatchRefusal, documentkit.IssueMissingRefusal, closeInputRefusal, closeCallerRefusal, closeRequestRefusal,
+			core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal,
 			closeRevisionRefusal, closeChildRefusal, closePullRequestRefusal, closeDeliveryRefusal, closeCheckFailedRefusal,
 			closeCheckPendingRefusal, closeDefectRefusal, closeAskRefusal, closeBranchRefusal, ParentStatusConflictRefusal, GraphMovedRefusal,
 			apicode.Refusal{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},
@@ -125,10 +135,14 @@ func (s *Server) closeIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	request.Inclusions = inclusions
 	done := "done"
-	if _, err := issuekit.Of(s.Server).WriteIssue(ctx, core.IssueWriteCall{
+	call := core.IssueWriteCall{
 		Writer: admission.Writer, Key: key, Fields: core.UpdateIssueInput{Status: &done},
 		Outliving: core.OutlivingTheClient(r), AdviceRoute: core.RouteName(ctx), Close: request,
-	}); err != nil {
+	}
+	if request.Comment != "" {
+		call.Comment = &core.IssueComment{Author: admission.Writer.Actor, Words: func(model.Issue) string { return request.Comment }}
+	}
+	if _, err := issuekit.Of(s.Server).WriteIssue(ctx, call); err != nil {
 		failed(err)
 		return
 	}
