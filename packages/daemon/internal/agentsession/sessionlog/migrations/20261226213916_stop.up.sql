@@ -1642,8 +1642,10 @@ begin
                     and old.host_ref not like 'legacy:%')) then
             raise sqlstate 'P1026' using message = format('the attempt is not this executor''s attempt of call %s', p_call);
         end if;
-        if held.state = 'reserved' then
-            update public.launch_tickets set state = 'closed', closed_reason = 'no_fork', closed_detail = p_proof
+        if held.state <> 'closed' then
+            update public.launch_tickets set state = 'closed',
+                closed_reason = case when held.state = 'reserved' then 'no_fork' else 'abort' end,
+                closed_detail = p_proof
             where attempt_id = p_attempt;
             closing := held.incarnation;
         end if;
