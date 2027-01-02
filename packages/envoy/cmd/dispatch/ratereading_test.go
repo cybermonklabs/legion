@@ -524,3 +524,12 @@ func (g *serverRateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 	}
 }
+
+// cmpOr stays for the two-build suites (twobuild_release_one_moved_test.go, under the twobuild tag).
+func cmpOr[T comparable](value, otherwise T) T {
+	var zero T
+	if value == zero {
+		return otherwise
+	}
+	return value
+}
