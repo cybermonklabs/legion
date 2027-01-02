@@ -62,7 +62,7 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside, replayMerg
 	if w.HeldRetro(a) || retainedOutside && IsGeneratedRetro(a) {
 		return w.retroMayLaunch(a)
 	}
-	if w.ConvertedMerger(a) && !w.convertedMergerMayLaunch(a) {
+	if w.ConvertedMerger(a) && !w.convertedMergerMayLaunch(a) || w.mergerAwaitsPull(a) {
 		return false
 	}
 	if !w.Open && !retainedOutside {

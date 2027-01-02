@@ -194,7 +194,7 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 		return report.Confirmation{}, ErrTaskStale
 	}
 	if latest == nil || launch.Number > latest.Number {
-		if !turn.Next {
+		if !turn.Next || mergerAttempt(a) && w.mergerOccupiesPull(mergerLaunchPull(a, launch.Placement), a) {
 			return report.Confirmation{}, ErrTaskStale
 		}
 		var pullBase *string
