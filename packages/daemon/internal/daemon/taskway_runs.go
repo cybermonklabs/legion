@@ -70,7 +70,8 @@ type taskwayRuns struct {
 	started       map[claim.Token]startedTask
 	endsAtExit    map[claim.Token]string
 	unsaved       map[claim.Token]unsavedOfRun
-	tellUnsaved   func(claim.Token, shimwire.LauncherUnsaved)
+	tellUnsaved   func(claim.Token, taskway.Run, shimwire.LauncherUnsaved)
+	clearUnsaved  func(claim.Token, taskway.Run, *shimwire.LauncherUnsaved)
 	tellCancelled func(context.Context, claim.Token, shimwire.LauncherTurnEnd) error
 	limits        shimwire.LauncherCallLimits
 	refusals      *taskCustodyRefusals
@@ -326,7 +327,7 @@ func (t *taskwayRuns) AgentStateTold(token claim.Token, podUID string, connectio
 	if child.Generation == 0 {
 		return
 	}
-	t.unsavedConversation(token, taskway.Run{Generation: child.Generation, PodUID: podUID}, child.Agent)
+	t.unsavedConversation(token, taskway.Run{Generation: child.Generation, PodUID: podUID}, connection, child.Agent)
 	t.telling.Lock()
 	defer t.telling.Unlock()
 	t.told(token, podUID, state)
@@ -556,6 +557,7 @@ func (t *taskwayRuns) Forgot(token claim.Token, goesOn bool) {
 		}
 	}
 	t.mu.Lock()
+	delete(t.unsaved, token)
 	if pod != "" {
 		if t.endsAtExit == nil {
 			t.endsAtExit = map[claim.Token]string{}
@@ -564,10 +566,10 @@ func (t *taskwayRuns) Forgot(token claim.Token, goesOn bool) {
 	} else if !goesOn {
 		delete(t.endsAtExit, token)
 	}
-	t.mu.Unlock()
 	if runs != nil {
 		runs.Forget(token)
 	}
+	t.mu.Unlock()
 	if agents != nil {
 		agents.Forget(token)
 	}
@@ -817,7 +819,8 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	notices := newTaskwayNotices(registry, st, authority, w.taskWorkHold, w.declaredWaitStands, send,
 		w.dispatchProject, time.Now, w.log)
 	notices.refusals = &w.custodyRefusals
-	p.agentRuns.tellsUnsaved(w.unsavedConversations(st).tell)
+	unsaved := w.unsavedConversations(st)
+	p.agentRuns.tellsUnsaved(unsaved.tell, unsaved.recovered)
 	p.agentRuns.tellsCancelledCalls(w.cancelledCalls(st))
 	p.agentRuns.registers(notices.registered)
 	if w.taskIssues != nil {
