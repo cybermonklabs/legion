@@ -41,13 +41,12 @@
 // web/scripts/ratchets/ratchets.ts, the base is older than this rule, so it prints that, compares
 // nothing and exits 0: main's cache run takes as its base the last commit whose every check
 // passed, which can be older than this command.
-import { spawnSync } from "node:child_process";
 import { type Dirent, existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
 import { git } from "../census/git";
-import { type Base, changeBase } from "../change-base";
+import { type Base, changeBase, unpacked } from "../change-base";
 import { commitOf, movesOf, REGISTRY, registryAtCommit, registryInTree } from "../moves";
 import { PACKAGES, trackedFiles } from "../tree-files";
 
@@ -462,26 +461,12 @@ async function againstChangeBase(head: string, readers: readonly RatchetReader[]
       `the change base's state is ${base?.state ?? "unread"}: set LEGION_BASE_SHA and LEGION_BASE_SNAPSHOTS for a run with a base, or CI_COMPARISON_KIND=none for a run with none (bazel/change_base.bzl)`
     );
   }
-  const archive = join(dirname(base.files), "files.tar");
-  if (!existsSync(archive)) throw new Error(`the change base holds no ${archive}`);
-  const tree = mkdtempSync(join(tmpdir(), "ratchets-base-"));
-  try {
-    const untar = spawnSync("tar", ["-xf", archive, "-C", tree], { encoding: "utf8" });
-    if (untar.error || untar.status !== 0) {
-      throw new Error(
-        `tar -xf ${archive} exited ${untar.status}: ${untar.error?.message ?? untar.stderr.trim()}`
-      );
-    }
-    const label = `the change base snapshot ${archive}, unpacked at ${tree}`;
+  return unpacked(base, (tree) => {
+    if (tree === undefined) throw new Error("the change base holds no files");
+    const label = `the change base snapshot, unpacked at ${tree}`;
     const holdsCommand = existsSync(join(tree, COMMAND));
-    return await compare(
-      head,
-      { tree, label, registry: registryInTree(tree), holdsCommand },
-      readers
-    );
-  } finally {
-    rmSync(tree, { recursive: true, force: true });
-  }
+    return compare(head, { tree, label, registry: registryInTree(tree), holdsCommand }, readers);
+  });
 }
 
 async function main(args: string[]): Promise<number> {

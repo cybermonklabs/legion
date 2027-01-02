@@ -1,7 +1,15 @@
 import { startEverySessionSave } from "./editing-session";
 import { openPendingEdits, readKeptRows, setPageHiding } from "./pending-edits";
 import { keepUnloadRowInMemory } from "./pending-memory";
-import { keyTaken, type PendingEdits, type RowDocument, sameBytes } from "./pending-rows";
+import {
+  keyTaken,
+  type PendingEdits,
+  type RowDocument,
+  sameBytes,
+  type UnloadRow,
+} from "./pending-rows";
+
+export type { UnloadRow };
 
 declare global {
   interface Window {
@@ -10,16 +18,6 @@ declare global {
 }
 
 export const UNLOAD_FALLBACK_PREFIX = "dispatch.pending-edits.unload.v1:";
-
-export interface UnloadRow {
-  artifactId: string;
-  at: number;
-  clientId: number;
-  deletes: number | undefined;
-  document: RowDocument | undefined;
-  login: string | undefined;
-  update: Uint8Array;
-}
 
 const TAB_ID = Array.from(crypto.getRandomValues(new Uint8Array(8)), (byte) =>
   byte.toString(16).padStart(2, "0")

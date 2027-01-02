@@ -3,10 +3,12 @@ import {
   breaches,
   type Cruise,
   compare,
+  deadPublicFiles,
   type Entry,
   FEATURE_CYCLE,
   featureCycles,
   folderEdgesInto,
+  prune,
   type Rule,
   rewrite,
   touches,
@@ -170,7 +172,7 @@ describe("compare", () => {
 
   test("a new breach, a stale entry and an entry with no owner each fail", () => {
     expect(compare("list", [a, b], [a], undefined).problems).toEqual(["new r: x -> z"]);
-    expect(compare("list", [a], [a, b], undefined).problems[0]).toStartWith("stale entry in list");
+    expect(compare("list", [a], [a, b], undefined).stale).toHaveLength(1);
     const noOwner = { rule: "r", from: "x", to: "y" };
     expect(compare("list", [a], [noOwner], undefined).problems[0]).toContain("no owner");
   });
@@ -213,6 +215,14 @@ describe("compare", () => {
     expect(compare("list", [taken], [], [], touches(new Set(["new.ts"]))).problems).toEqual([]);
   });
 
+  test("a target moved to its folder's index keeps the count of an importer that stays", () => {
+    const old: Entry = { rule: "r", from: "importer.ts", to: "x.ts", owner: "INFRA-1" };
+    const now: Entry = { ...old, to: "x/index.ts" };
+    const moved = new Set([old.to, now.to]);
+    const isTouched = touches(moved, new Set([now.to]), new Set(), new Set([old.to]));
+    expect(compare("list", [now], [now], [old], isTouched).problems).toEqual([]);
+  });
+
   test("a feature-cycle edge belongs to an added file only through an import of it", () => {
     const added = `${F}/agents/New.tsx`;
     const cruise: Cruise = {
@@ -249,6 +259,26 @@ describe("compare", () => {
       compare("list", [to], [to], [from], touches(new Set(["old.ts", "new.ts"]))).problems
     ).toEqual([]);
   });
+});
+
+test("a prune takes out each entry that no breach matches, one for one, and changes no other", () => {
+  const kept = { rule: "r", from: "x", to: "y", owner: "INFRA-1" };
+  const twin = { ...kept, owner: "INFRA-3" };
+  const gone = { rule: "r", from: "gone", to: "y", owner: "INFRA-4" };
+  expect(prune([{ rule: "r", from: "x", to: "y" }], [gone, kept, twin])).toEqual([kept]);
+});
+
+test("a public file of a feature that matches no file is named", () => {
+  const live = "^packages/dispatch/web/src/features/agents/AgentsPage\\.tsx$";
+  const dead = "^packages/dispatch/web/src/features/agents/zz-none\\.ts$";
+  const rule = (pathNot: string[]): Rule => ({
+    name: "feature-private",
+    from: {},
+    to: { pathNot },
+  });
+  const files = [`${F}/agents/AgentsPage.tsx`];
+  expect(deadPublicFiles([rule([`^${F}/$1/`, live, dead])], files)).toEqual([dead]);
+  expect(() => deadPublicFiles([rule([`^${F}/$1/`])], files)).toThrow("names no public file");
 });
 
 test("a rewrite keeps each surviving entry's owner and drops the stale ones", () => {

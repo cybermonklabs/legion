@@ -15,9 +15,9 @@ import {
   restored,
   rowParks,
   sameKey,
+  type UnloadRow,
   visibleTo,
 } from "./pending-rows";
-import type { UnloadRow } from "./unload-fallback";
 
 export interface KeptCopy {
   storage: Storage;

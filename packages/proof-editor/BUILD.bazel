@@ -315,6 +315,7 @@ filegroup(
         "tests/failing-store.ts",
         "tests/pending-fixture.ts",
         "tests/pending-raw.ts",
+        "tests/testing.ts",
         "tsconfig.json",
         "//packages/contracts:srcs",
         "//packages/design:srcs",

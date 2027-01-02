@@ -948,64 +948,10 @@
     "owner": "INFRA-7732"
   },
   {
-    "rule": "no-circular",
-    "from": "packages/proof-editor/src/editing-session.ts",
-    "to": "packages/proof-editor/src/pending-sync.ts",
-    "owner": "INFRA-7133"
-  },
-  {
-    "rule": "no-circular",
-    "from": "packages/proof-editor/src/editing-session.ts",
-    "to": "packages/proof-editor/src/unload-fallback.ts",
-    "owner": "INFRA-7133"
-  },
-  {
-    "rule": "no-circular",
-    "from": "packages/proof-editor/src/pending-edits.ts",
-    "to": "packages/proof-editor/src/pending-memory.ts",
-    "owner": "INFRA-7133"
-  },
-  {
-    "rule": "no-circular",
-    "from": "packages/proof-editor/src/pending-memory.ts",
-    "to": "packages/proof-editor/src/unload-fallback.ts",
-    "owner": "INFRA-7133"
-  },
-  {
-    "rule": "no-circular",
-    "from": "packages/proof-editor/src/pending-sync.ts",
-    "to": "packages/proof-editor/src/pending-memory.ts",
-    "owner": "INFRA-7133"
-  },
-  {
-    "rule": "no-circular",
-    "from": "packages/proof-editor/src/unload-fallback.ts",
-    "to": "packages/proof-editor/src/editing-session.ts",
-    "owner": "INFRA-7133"
-  },
-  {
-    "rule": "no-circular",
-    "from": "packages/proof-editor/src/unload-fallback.ts",
-    "to": "packages/proof-editor/src/pending-edits.ts",
-    "owner": "INFRA-7133"
-  },
-  {
-    "rule": "no-circular",
-    "from": "packages/proof-editor/src/unload-fallback.ts",
-    "to": "packages/proof-editor/src/pending-memory.ts",
-    "owner": "INFRA-7133"
-  },
-  {
     "rule": "no-relative-package-exit",
     "from": "packages/dispatch/web/src/features/doc/schema.ts",
     "to": "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json",
     "owner": "INFRA-7732"
-  },
-  {
-    "rule": "production-imports-no-test",
-    "from": "packages/proof-editor/src/testing.ts",
-    "to": "../tests/pending-fixture",
-    "owner": "INFRA-7133"
   },
   {
     "rule": "shared-imports-no-feature",

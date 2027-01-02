@@ -524,6 +524,8 @@ change_base(
     ],
 )
 
+# Nothing here reads this one. ci reads the graph of the change base too, and check_modules reads it
+# there. The next change can delete it.
 change_base(
     name = "dispatch_modules_base",
     paths = [
@@ -532,8 +534,9 @@ change_base(
     ],
 )
 
-# Every file the readers of packages/dispatch/web/scripts/ratchets/readers/ read at the base. An
-# archive, since packages/dispatch, packages/proof-editor and tools/moves/registry hold BUILD files.
+# Every file that the readers of packages/dispatch/web/scripts/ratchets/readers/ and
+# //packages/dispatch:check_modules read at the base. An archive, since packages/dispatch,
+# packages/proof-editor and tools/moves/registry hold BUILD files.
 change_base(
     name = "dispatch_ratchets_base",
     archive = True,

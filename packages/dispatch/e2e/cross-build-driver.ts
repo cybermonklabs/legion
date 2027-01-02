@@ -9,9 +9,9 @@ import {
   previousPgTemplateVariable,
   privateStackAccepted,
   privateStackRequest,
+  type Stack,
   supervisedStackVariable,
 } from "./cross-build-channel";
-import type { Stack } from "./harness-pool";
 import {
   directoryKey,
   groupKey,

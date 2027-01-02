@@ -6,7 +6,8 @@ export { EditorView, type NodeView } from "@milkdown/kit/prose/view";
 export { prosemirrorJSONToYXmlFragment } from "y-prosemirror";
 export { Awareness } from "y-protocols/awareness";
 export * as Y from "yjs";
-export { failEveryTransaction } from "../tests/failing-store";
+export { keepInMemory, setAsideInMemory } from "../src/pending-memory";
+export { failEveryTransaction } from "./failing-store";
 export {
   appendParagraph,
   artifactId,
@@ -39,5 +40,4 @@ export {
   typeInto,
   typeParagraph,
   varBytes,
-} from "../tests/pending-fixture";
-export { keepInMemory, setAsideInMemory } from "./pending-memory";
+} from "./pending-fixture";

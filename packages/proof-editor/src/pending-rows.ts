@@ -17,6 +17,16 @@ export interface RowWriter {
   document: RowDocument | undefined;
 }
 
+export interface UnloadRow {
+  artifactId: string;
+  at: number;
+  clientId: number;
+  deletes: number | undefined;
+  document: RowDocument | undefined;
+  login: string | undefined;
+  update: Uint8Array;
+}
+
 export type PendingRowKind = "recovery";
 
 export interface PendingRow {

@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 
 import { apiPath, isApiPath } from "./api-path";
-import type { SourceKind } from "./question-map-fixture";
+export type SourceKind = "comment" | "ask";
 
 export const SOURCE_KINDS: readonly SourceKind[] = ["comment", "ask"];
 

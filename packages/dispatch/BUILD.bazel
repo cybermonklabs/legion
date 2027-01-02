@@ -977,8 +977,11 @@ bun_script_test(
     data = [
         "tsconfig.base.json",
         "tsconfig.json",
+        "web/scripts/census/git.ts",
         "web/scripts/change-base.ts",
         "web/scripts/check-modules.ts",
+        "web/scripts/moves.ts",
+        "web/scripts/tree-files.ts",
         "web/tsconfig.app.json",
         "web/tsconfig.scripts.json",
         "web/tsconfig.test.json",
@@ -987,15 +990,19 @@ bun_script_test(
         "//:.dependency-cruiser-known-feature-cycles.json",
         "//:.dependency-cruiser-known-violations.json",
         "//packages/proof-editor:design_lint_sources",
-        "@design_lint_base//:base",
-        "@dispatch_modules_base//:base",
-    ],
+        "//tools/moves/registry:entries",
+        "@dispatch_ratchets_base//:base",
+        _REVIEW_GENERATED,
+    ] + glob(
+        ["e2e/**"],
+        exclude = _GENERATED,
+    ),
     directory = "",
-    env = {
-        "CHANGE_BASE_STATE": "$(rlocationpath @dispatch_modules_base//:base)",
-        "TREE_BASE_STATE": "$(rlocationpath @design_lint_base//:base)",
-    },
-    tools = ["node"],
+    env = {"CHANGE_BASE_STATE": "$(rlocationpath @dispatch_ratchets_base//:base)"},
+    tools = [
+        "node",
+        "tar",
+    ],
 )
 
 bun_test(
@@ -1005,8 +1012,11 @@ bun_test(
     bun_args = ["scripts/check-modules.test.ts"],
     data = [
         _CONTRIBUTIONS_PRELOAD,
+        "web/scripts/census/git.ts",
         "web/scripts/change-base.ts",
         "web/scripts/check-modules.ts",
+        "web/scripts/moves.ts",
+        "web/scripts/tree-files.ts",
     ],
     script = "test:harness",
 )

@@ -22,7 +22,12 @@ import { apiPath } from "./api-path";
 import { expectTimeout } from "./expect-timeout";
 import { holdRequests } from "./held-press";
 import { isLiveSocket, isLiveSocketUrl } from "./live-socket-watch";
-import { questionMapOf, SOURCE_KINDS, stripQuestionDocuments } from "./question-documents";
+import {
+  questionMapOf,
+  SOURCE_KINDS,
+  type SourceKind,
+  stripQuestionDocuments,
+} from "./question-documents";
 import {
   A_BLOCKS,
   askHref,
@@ -35,7 +40,6 @@ import {
   recordMapRequests,
   SHAPES,
   type Shape,
-  type SourceKind,
   seedQuestionPage,
   settledQuestions,
   shownTexts,
