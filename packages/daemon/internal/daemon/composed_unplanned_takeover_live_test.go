@@ -96,7 +96,7 @@ func composedTakeoverFromHolder(t *testing.T, name string, silent bool) {
 	released := f.releaseByHolderDaemon(onSource, source.Key)
 	grant := f.takeFor("adopt-released-plan", incoming, source.Key, composedPlanTask, composedSourceRepo, "planner", released.PlanTask.ReadinessRevision, http.StatusOK)
 	f.requireOutsidePlanGrant(source.Key, incoming, grant)
-	worker, receipt, planID := f.runAdoptedPlan(watch, incoming, holder, source.Key, grant)
+	worker, checker, receipt, planID := f.runAdoptedPlan(watch, incoming, holder, source.Key, grant)
 	if !silent {
 		f.replayAndRestart(source.Key, admitted, incoming, worker, receipt, grant, planID)
 	}
@@ -108,10 +108,10 @@ func composedTakeoverFromHolder(t *testing.T, name string, silent bool) {
 		"plan": planID, "task": worker.start.Task, "attempt": worker.start.Attempt, "pid": worker.start.PID,
 		"session": worker.start.Session, "receipt": receipt.ID,
 	})
-	f.finish([]composedWorkerStart{worker.start}, []report.Receipt{receipt})
+	f.finish([]composedWorkerStart{worker.start, checker.start}, []report.Receipt{receipt})
 }
 
-func (f *composedOutside) runAdoptedPlan(watch *composedReconcileWatch, incoming, former composedTeam, issue string, grant composedGrant) (composedWorker, report.Receipt, string) {
+func (f *composedOutside) runAdoptedPlan(watch *composedReconcileWatch, incoming, former composedTeam, issue string, grant composedGrant) (composedWorker, composedWorker, report.Receipt, string) {
 	f.t.Helper()
 	mark := f.proxy.count()
 	reads := watch.readsOf(issue)
@@ -141,8 +141,22 @@ func (f *composedOutside) runAdoptedPlan(watch *composedReconcileWatch, incoming
 	receipt := f.report(w, report.Facts{Summary: "Finished the original work under the adopted plan", Commit: head, Body: `{}`})
 	f.completed("adopted-result", issue, w, receipt)
 	f.assertSingleWorkerReport(f.name+"-adopted-result", receipt)
+	var check composedOutsideSlot
+	testwait.WithinPolling(f.t, 30*time.Second, testwait.Poll, "the check of the adopted work to become ready", func() bool {
+		check = f.workflow("adopted-check-ready", issue).slot(f.t, "original-check")
+		return check.Ready && check.Attempt == "" || check.Attempt != "" && check.TeamRun == incoming.run
+	})
+	checking := composedGrant{Task: check.Key, Attempt: check.Attempt, TeamRun: check.TeamRun}
+	if check.Attempt == "" {
+		checking = f.takeUnheld("adopter-takes-check", incoming, issue, check, composedSourceRepo, "tester")
+	}
+	checker := f.worker(f.other, issue, claim.RoleTester)
+	f.assertStart(checker, issue, f.workflow("adopter-check-started", issue).slot(f.t, "original-check"))
+	if executing, ok := checker.start.Claim.Issue(); !ok || executing != incoming.issue || checker.start.Attempt != checking.Attempt {
+		f.t.Fatalf("the check ran as %s attempt %s, want team %s attempt %s", checker.start.Claim, checker.start.Attempt, incoming.issue, checking.Attempt)
+	}
 	f.noNewHomeWork(issue, home, "the adopted work ran")
-	return w, receipt, chosen.Plan.ID
+	return w, checker, receipt, chosen.Plan.ID
 }
 
 type composedTakeAttempt struct {
@@ -524,9 +538,24 @@ func (f *composedOutside) replayAndRestart(issue string, admitted scratchIssue, 
 	teamLinks := f.issueLinks(team.issue)
 	events := slices.Concat(f.storedIssueEvents(stream, f.home.cfg.Project, issue), f.storedIssueEvents(stream, team.rig.cfg.Project, team.issue))
 	slices.SortFunc(events, func(a, b composedStoredEvent) int { return cmp.Compare(a.Stored, b.Stored) })
-	f.home.d.stop()
-	f.other.d.stop()
-	last := map[string]uint64{}
+	delivered := map[string]uint64{}
+	for _, r := range []*personHandoverRig{f.home, f.other} {
+		name := "legion-go-" + r.cfg.Project + "-dispatch"
+		consumer, err := stream.Consumer(ctx, name)
+		if err != nil {
+			f.t.Fatalf("read the consumer %s before the replay: %v", name, err)
+		}
+		info := consumer.CachedInfo()
+		for _, event := range events {
+			if !slices.ContainsFunc(info.Config.FilterSubjects, func(filter string) bool { return composedSubjectTakes(filter, event.Subject) }) {
+				f.t.Fatalf("UNKNOWN: the consumer %s with filters %q does not take the replayed subject %s", name, info.Config.FilterSubjects, event.Subject)
+			}
+		}
+		delivered[name] = info.Delivered.Consumer
+	}
+	f.home.restart()
+	f.other.restart()
+	projects := map[string]int{}
 	for i, event := range events {
 		ack, err := js.Publish(ctx, event.Subject, event.data)
 		if err != nil || ack.Duplicate || ack.Sequence <= event.Stored {
@@ -535,31 +564,29 @@ func (f *composedOutside) replayAndRestart(issue string, admitted scratchIssue, 
 		events[i].Republished = ack.Sequence
 		for _, r := range []*personHandoverRig{f.home, f.other} {
 			if strings.HasPrefix(event.Subject, "notifications.dispatch.issue."+r.cfg.Project+".") {
-				last[r.cfg.Project] = ack.Sequence
+				projects[r.cfg.Project]++
+			}
+			name := "legion-go-" + r.cfg.Project + "-dispatch"
+			var state string
+			if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+				consumer, err := stream.Consumer(ctx, name)
+				if err != nil {
+					state = err.Error()
+					return false
+				}
+				info := consumer.CachedInfo()
+				state = fmt.Sprintf("delivered %d (%d before the restart) ack floor %d pending %d unacknowledged %d redelivered %d",
+					info.Delivered.Consumer, delivered[name], info.AckFloor.Stream, info.NumPending, info.NumAckPending, info.NumRedelivered)
+				return info.Delivered.Consumer > delivered[name] && info.AckFloor.Stream >= ack.Sequence && info.NumPending == 0 && info.NumAckPending == 0
+			}) {
+				f.t.Fatalf("the restarted consumer %s did not handle the replayed event %s on %s at stream %d: %s", name, event.EventID, event.Subject, ack.Sequence, state)
 			}
 		}
 	}
-	if last[f.home.cfg.Project] == 0 || last[team.rig.cfg.Project] == 0 {
-		f.t.Fatalf("UNKNOWN: the replay of %s and %s republished %v", issue, team.issue, last)
+	if projects[f.home.cfg.Project] == 0 || projects[team.rig.cfg.Project] == 0 {
+		f.t.Fatalf("UNKNOWN: the replay of %s and %s republished %v", issue, team.issue, projects)
 	}
 	composedCapture(f.t, f.name+"-replayed-events.json", events)
-	f.home.restart()
-	f.other.restart()
-	for _, r := range []*personHandoverRig{f.home, f.other} {
-		name := "legion-go-" + r.cfg.Project + "-dispatch"
-		own := last[r.cfg.Project]
-		testwait.WithinPolling(f.t, 30*time.Second, testwait.Poll, "the restarted consumer "+name+" to handle the replayed events", func() bool {
-			consumer, err := stream.Consumer(ctx, name)
-			if err != nil {
-				return false
-			}
-			info, err := consumer.Info(ctx)
-			if err != nil {
-				return false
-			}
-			return info.AckFloor.Stream >= own
-		})
-	}
 	f.completed("result-after-replay", issue, w, receipt)
 	f.assertSingleWorkerReport(f.name+"-after-replay", receipt)
 	after := f.workflow("after-replay", issue)
@@ -590,6 +617,19 @@ func (f *composedOutside) replayAndRestart(issue string, admitted scratchIssue, 
 	if now := f.issueLinks(team.issue); now.project != teamLinks.project || now.status != teamLinks.status || !sameComposedParent(now.parent, teamLinks.parent) {
 		f.t.Fatalf("the replay and restart moved team issue %s: %+v, then %+v", team.issue, teamLinks, now)
 	}
+}
+
+func composedSubjectTakes(filter, subject string) bool {
+	want, got := strings.Split(filter, "."), strings.Split(subject, ".")
+	for i, token := range want {
+		switch {
+		case token == ">":
+			return len(got) > i
+		case i >= len(got) || token != "*" && token != got[i]:
+			return false
+		}
+	}
+	return len(want) == len(got)
 }
 
 type composedHeldTake struct {
