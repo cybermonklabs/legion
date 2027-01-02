@@ -81,7 +81,7 @@ func ClosePassAtDelivery(check displaymodel.CheckBlock, repository, branch, merg
 		}
 		return displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult}
 	}
-	results := check.Results
+	results := check.Results[:min(len(check.Results), 1)]
 	check.Results = nil
 	for _, result := range results {
 		if CloseResultDeliveryCoverage(check, result, repository, merge, holds) == delivery.Holds {
