@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -666,8 +667,13 @@ func (s *issueCreateStandin) ServeHTTP(w http.ResponseWriter, req *http.Request)
 func (s *issueCreateStandin) launch(m roleProfileMessages) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if token := ownTopic(m.systemText(), func(token string) bool { _, ok := s.scripts[token]; return ok }); token != "" {
-		return token
+	const ownRoleTopic = "Legion addressing: your role topic is `" + notify.RoleTopicPrefix
+	if _, rest, found := strings.Cut(m.systemText(), ownRoleTopic); found {
+		token, _, quoted := strings.Cut(rest, "`")
+		if _, scripted := s.scripts[token]; quoted && scripted {
+			return token
+		}
+		return ""
 	}
 	if !strings.Contains(m.userText(), ControllerStartMessage) {
 		return ""
