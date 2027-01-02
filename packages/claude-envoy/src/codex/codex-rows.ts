@@ -1,4 +1,5 @@
 import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts"
+import { sizedImage } from "@legion/pi-shared/agent-stream"
 import { rememberBoundedEntry } from "../bounded-set"
 import { redactFields } from "../claude-transcript-events"
 import type { CodexRowSource, RolloutRead, RowPick } from "./codex-history"
@@ -97,7 +98,7 @@ export function codexRow(
         message:
           event.card === undefined
             ? {
-                content: [{ text: event.text, type: "text" }],
+                content: [{ text: event.text, type: "text" }, ...(event.images ?? [])],
                 role: "user",
                 streamId: event.id,
                 timestamp,
@@ -152,7 +153,7 @@ export function codexRow(
       return {
         dispatchMessageId: undefined,
         message: {
-          content: [{ text: event.output, type: "text" }],
+          content: [{ text: event.output, type: "text" }, ...(event.images ?? [])],
           isError: failed,
           role: "toolResult",
           timestamp,
@@ -187,6 +188,12 @@ export interface CodexRowDrawing {
   event(event: CodexTranscriptEvent, read: RolloutRead | undefined): void
   model(): string | undefined
   forget(): void
+}
+
+function withSizedPictures(event: CodexTranscriptEvent): CodexTranscriptEvent {
+  return (event.kind === "user" || event.kind === "tool-result") && event.images !== undefined
+    ? { ...event, images: event.images.map(sizedImage) }
+    : event
 }
 
 export function codexRowDrawing(
@@ -279,8 +286,8 @@ export function codexRowDrawing(
           place,
         )
         if (event.kind === "tool-result" && !failed && !PROCESS_RUNNING.test(event.output)) {
-          const shown = { ...event, output: retainedOutput(event.output) }
-          const drawnResult = { context, event: shown, place: timestamp, read, toolName }
+          const kept = { ...event, output: retainedOutput(event.output) }
+          const drawnResult = { context, event: kept, place: timestamp, read, toolName }
           unfailedResults.delete(id)
           rememberBoundedEntry(unfailedResults, id, drawnResult, UNFAILED_RESULTS_MAX)
         }
@@ -384,7 +391,7 @@ export function codexRowDrawing(
         failLate(event.callId)
         return
       }
-      const taken: Taken = { event, read }
+      const taken: Taken = { event: withSizedPictures(event), read }
       if (opening !== undefined) {
         if (event.kind === "event" || event.kind === "attachment-notes") {
           opening.push(taken)
