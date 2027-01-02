@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func TestNativeMergerFirstApproval(t *testing.T) {
@@ -52,24 +51,26 @@ func assertNativeMergerFirstApproval(t *testing.T, branch string, carried bool) 
 		putOutboxGate(t, r.st.Pool(), r.records, record.DesignGate{
 			Issue: r.key, Step: record.DesignStepSpec, ArtifactID: r.specs[r.key], LatestVersion: 1,
 		})
-		writer := typedPlanDispatchClient(t, r.cfg)
 		if carried {
-			importReviewedPull(t, r, writer, number, pullID, head)
-			return
-		}
-		plan, err := writer.PutTaskPlan(t.Context(), r.key, workflow.PlanID(r.key, 1), dispatch.TaskPlanWrite{
-			Generation: 1, Source: "default", Group: "owner", Tasks: []dispatch.WorkflowTask{
-				{ID: "accept", Role: "acceptance", Needs: []string{}, Merges: new(true),
-					Repository: liveRepo, PullRequest: number, Text: "Check the existing pull request."},
-			},
-		})
-		if err != nil || len(plan.Tasks) != 1 || plan.Tasks[0].Role != "acceptance" {
-			t.Fatalf("select acceptance of the existing pull request: plan=%+v error=%v", plan, err)
+			importReviewedPull(t, r, typedPlanDispatchClient(t, r.cfg), number, pullID, head)
 		}
 	}, nil)
 	source := "default/review"
 	if !carried {
-		source = "default/accept"
+		takeRefusalPlanGrant(r, client)
+		artifact := publishRefusalPlan(r, refusalPlanWriter(r), "", 1, fmt.Sprintf(
+			":::plan_task{#accept role=\"acceptance\" merges=\"true\" pull_request=%q}\nAccept the existing change.\n:::\n",
+			fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, number)))
+		if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+			t.Fatalf("the current architect could not select the authored acceptance plan: HTTP %d %s", status, body)
+		}
+		selected := readTypedPlan(t, client, r.key)
+		if plan := selected.Plan; plan == nil || plan.Source != "owner" || plan.ArtifactID == nil || *plan.ArtifactID != artifact ||
+			plan.Version == nil || *plan.Version != 1 || len(plan.Tasks) != 1 || plan.Tasks[0].Role != "acceptance" {
+			t.Fatalf("selected plan = %+v, want the architect's version 1 of the acceptance document", plan)
+		}
+		t.Log("native approval fixture: authored plan selected")
+		source = typedPlanSlot(t, selected, "accept").Key
 		checker := takeAttestationTask(r, client, "accept", "acceptance", head, number)
 		result := checker.submit(t, client, report.Facts{
 			Summary: "Accepted the existing change.", Verdict: "pass", Commit: head,

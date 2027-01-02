@@ -3,6 +3,7 @@
 package mergebot_test
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -194,21 +195,30 @@ func submitReviewForFirstApproval(t *testing.T, fixture testserver.TaskWorkflowR
 		t.Fatalf("the existing pull is not ready to bind: head=%+v error=%v", observed, err)
 	}
 	t.Log("native approval fixture: bindable existing pull")
-	response := fixture.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), fixture.Daemon, map[string]any{
-		"source": "default", "generation": 1, "plan_group": "owner",
-		"tasks": []map[string]any{{
-			"id": "accept", "role": "acceptance", "merges": true,
-			"repository": pull.Repository, "pull_request": pull.Number,
-		}},
-	})
-	apitest.WantStatus(t, "register the existing pull's acceptance plan", response, http.StatusOK)
-	t.Log("native approval fixture: plan registered")
-	testserver.ActivateTaskTeamIssue(t, fixture)
+	team := testserver.ActivateTaskTeam(t, fixture)
 	t.Log("native approval fixture: issue active")
-	team, binding := uuid.NewString(), uuid.NewString()
-	attempt := fixture.Take(t, "accept", team)
-	t.Log("native approval fixture: attempt taken")
 	worker := fixture.Worker(t, "session-architect")
+	planID := uuid.NewString()
+	artifact := apitest.UploadVersionsTo(t, fixture.Handler, fixture.Issue.Key, "plan.md",
+		fmt.Sprintf(":::plan_task{#accept role=\"acceptance\" merges=\"true\" pull_request=%q}\nAccept the existing change.\n:::\n",
+			fmt.Sprintf("https://github.com/%s/pull/%d", pull.Repository, pull.Number)))
+	apitest.WantStatus(t, "select the authored acceptance plan as the issue's architect",
+		fixture.Call(t, http.MethodPut, "/plans/"+planID, worker, map[string]any{
+			"source": "owner", "generation": 1, "plan_group": "owner", "artifact_id": artifact, "version": 1,
+			"tasks": []map[string]any{{
+				"id": "accept", "role": "acceptance", "merges": true,
+				"repository": pull.Repository, "pull_request": pull.Number,
+			}},
+		}), http.StatusOK)
+	snapshot := testserver.ReadDependencyWorkflow(t, fixture)
+	if selected := snapshot.TaskWorkflow.Plan; selected == nil || selected.ID != planID || selected.Source != "owner" ||
+		selected.Document == nil || selected.Document.ArtifactID != artifact || selected.Document.Version != 1 {
+		t.Fatalf("selected plan = %+v, want the architect's version 1 of the acceptance document", selected)
+	}
+	t.Log("native approval fixture: authored plan selected")
+	attempt := testserver.TakeDispositionTask(t, fixture, apitest.TaskSlotIn(t, *snapshot.TaskWorkflow, "accept"), team)
+	t.Log("native approval fixture: attempt taken")
+	binding := uuid.NewString()
 	confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm acceptance on the bound existing pull",
 		fixture.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, fixture.Daemon, report.Binding{
 			TeamRun: team, BindingID: binding, Session: worker.Token, AgentKey: worker.Token,
