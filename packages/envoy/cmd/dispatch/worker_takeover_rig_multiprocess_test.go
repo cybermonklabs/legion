@@ -492,8 +492,8 @@ func (r *workerTakeoverRig) stageOwedWork() pgx.Tx {
 	r.t.Helper()
 	tx := r.begin()
 	for _, statement := range []string{
-		`insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
-			values ('TAKE', 'acme/arch', 'main', true, 77, '{"kind":"user","id":"alice"}')`,
+		`insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
+			values ('TAKE', 'acme/arch', 'main', 77, '{"kind":"user","id":"alice"}')`,
 		`update delivery_settings set last_reconcile_at = null, last_error = null`,
 		`insert into comments (issue_key, author, body) values ('TAKE-1', '{"kind":"user","id":"alice"}', 'zqxpl')`,
 		`update refs set excerpt_version = null where from_kind = 'artifact' and from_id = ` + takeoverExcerptDoc + `::text and to_kind = 'issue' and to_id = 'TAKE-1'`,

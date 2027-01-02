@@ -161,7 +161,7 @@ var dispatchEventInventory = []eventRepoInventoryRule{
 	{kind: "result.retracted", sample: model.CheckResultRetractedEventPayload{}, repoHandling: "owned by the check's issue (issue_key); commit_sha is the retracted check result's commit hash, not a copied repository row"},
 	{kind: "result.superseded", explicitFields: []string{"result_id", "supersedes", "check_block_id", "commit_sha"}, repoHandling: "follows its issue and both results via RowSecurityClasses[events]; commit_sha is the later result's commit hash, not a copied repository row"},
 	{kind: "role.undelivered", sample: model.RoleUndeliveredEventPayload{}},
-	{kind: "settings.architecture_source.updated", sample: model.ArchitectureSource{}, explicitFields: []string{"source", "deleted"}, repoHandling: "owned by its project (project_key); records that project's own architecture source configuration"},
+	{kind: "settings.architecture_source.updated", sample: model.ArchitectureSource{}, explicitFields: []string{"source", "enabled", "deleted"}, repoHandling: "owned by its project (project_key); records that project's own architecture source configuration"},
 	{kind: "settings.project_default_assignee.updated", explicitFields: []string{"project", "assignee", "thread_logins"}},
 	{kind: "settings.repo_project.updated", explicitFields: []string{"mapping", "repo", "project", "default", "renamed_to", "deleted"}, repoHandling: "owned by its project (project_key); records that project's own repository mapping configuration"},
 	{kind: "settings.spec_source.updated", explicitFields: []string{"source", "repo", "branch", "enabled", "deleted"}, repoHandling: "owned by its project (project_key); records that project's own spec source configuration"},

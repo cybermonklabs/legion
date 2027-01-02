@@ -986,11 +986,11 @@ function namedSession(caller: RetiredCommandCaller): string | undefined {
   return goTrimSpace(caller.sessionId) === "" ? undefined : caller.sessionId;
 }
 
-function sessionFirst(command: RetiredCommand, caller: RetiredCommandCaller): string {
+function sessionFirst(command: RetiredCommand, tool: string, caller: RetiredCommandCaller): string {
   const again = `run \`dispatch ${command.name}\` again`;
   if ("problem" in caller) {
     const sentence = caller.problem.replace(/^dispatch: /, "").replace(/\.?$/, ".");
-    return `\`dispatch api\` is refused here too: ${sentence} Set that right first, and ${again}. `;
+    return `\`dispatch ${commandName(tool)}\` is refused here too: ${sentence} Set that right first, and ${again}. `;
   }
   if (namedSession(caller) !== undefined || command.method === undefined) return "";
   return `If you call with a token and not with your own sign-in, first set DISPATCH_SESSION_ID to the id of your session and ${again}: the call then names that session. `;
@@ -1000,9 +1000,9 @@ export function retiredCommandRefusal(
   command: RetiredCommand,
   caller: RetiredCommandCaller
 ): string {
-  const call = commandLine("dispatch_api", retiredCommandCall(command, namedSession(caller)));
+  const { tool, args, does } = retiredCommandCall(command, namedSession(caller));
   const rule = command.rule === undefined ? "" : `${command.rule} `;
-  return `dispatch ${command.name} was not called: this command is gone. ${rule}${sessionFirst(command, caller)}With your own values in it, this call does the job: ${call}`;
+  return `dispatch ${command.name} was not called: this command is gone. ${rule}${sessionFirst(command, tool, caller)}With your own values in it, ${does}: ${commandLine(tool, args)}`;
 }
 
 export function commandFlagTable(tool: string): readonly CommandFlagRow[] {

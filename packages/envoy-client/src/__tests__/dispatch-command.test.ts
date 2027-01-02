@@ -269,21 +269,19 @@ describe("the dispatch command surface", () => {
   });
 
   test("retired source writes are refused before sending a request", async () => {
-    for (const tool of ["dispatch_architecture_source", "dispatch_spec_source"]) {
-      for (const action of ["add", "remove"]) {
-        const { result, requests } = run(
-          tool,
-          {
-            action,
-            project: "CORE",
-            repo: "acme/infra",
-            ...(action === "add" ? { branch: "main" } : {}),
-          },
-          () => Response.json({})
-        );
-        await expect(result).rejects.toThrow();
-        expect(requests).toEqual([]);
-      }
+    for (const action of ["add", "remove"]) {
+      const { result, requests } = run(
+        "dispatch_architecture_source",
+        {
+          action,
+          project: "CORE",
+          repo: "acme/infra",
+          ...(action === "add" ? { branch: "main" } : {}),
+        },
+        () => Response.json({})
+      );
+      await expect(result).rejects.toThrow();
+      expect(requests).toEqual([]);
     }
   });
 

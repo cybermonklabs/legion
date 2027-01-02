@@ -54,9 +54,9 @@ import { outage } from "./http-status";
  *  clears it.
  *  A move that sets no parent, and a status change's `unlink_children`, need no `p0`.
  *  `settings` permits writing Dispatch settings. The controller that binding names writes its own
- *  project's four project settings without it (`default-assignee`, `proven-sessions`, and its
- *  architecture and spec sources), and no deployment setting. Readers accept it on a Dispatch
- *  sign-in's token before the sign-in can grant it.
+ *  project's three project settings without it (`default-assignee`, `proven-sessions`, and its
+ *  architecture sources), and no deployment setting. Readers accept it on a Dispatch sign-in's
+ *  token before the sign-in can grant it.
  *  `issue-create` permits issue creation when `DISPATCH_ISSUE_CREATE_SCOPE` is on; `person` also
  *  permits it, and every existing access, P0 and parent rule still applies. On a
  *  broker token that names one project, `issue-create` permits it in that project alone while that

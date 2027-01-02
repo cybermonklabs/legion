@@ -21,7 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Retry-After where a rate limit says how long, and nothing is written. " +
 			"A blank branch and a repository that is not owner/name are 400 SOURCE_INPUT. A save resets the " +
 			"source's sync bookkeeping, keeps its components and appends settings.architecture_source.updated. A source " +
-			"records no setter, so an allowed save of the branch an enabled source already has answers the source " +
+			"records no setter, so an allowed save of the branch a source already has answers the source " +
 			"as it stands and writes nothing, the access check and the reset included. Answers 200 the source: " +
 			architectureSourceText + ". Needs the settings scope, as every write of a setting does (403 " +
 			"OAUTH_SCOPE_REQUIRED otherwise). 404 PROJECT_NOT_FOUND for a project that does not exist.",

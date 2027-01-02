@@ -110,7 +110,6 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   listProjects: (client) => client.listProjects(),
   listArchitectureSources: (client) => client.listArchitectureSources("DSP"),
   syncArchitectureSources: (client) => client.syncArchitectureSources("DSP"),
-  listSpecSources: (client) => client.listSpecSources("DSP"),
   resolveAsk: (client) => client.resolveAsk("ask-1", { state: "resolved", reason: "Done.", actor }),
   answerAsk: (client) =>
     client.answerAsk("ask-1", { selected: ["Ship"], expected_edited_at: null, actor }),

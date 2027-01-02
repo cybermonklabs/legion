@@ -693,9 +693,8 @@ var _ = declareNodeKind("component", resolvedKind(loadComponentNodes).withAccess
 // loadComponentNodes resolves component nodes addressed '<project>/<id>' from the current
 // model. A component a re-import retired resolves to nothing, so edges at it are omitted like
 // any edge whose other end no longer exists. Dispatch does not import who made or changed a
-// component; component_facts records when, and a component with no row there, or one whose
-// times were never recorded, has none. A component belongs to its parent component while the
-// model holds it.
+// component; its row records when, and a component whose times were never recorded has none. A
+// component belongs to its parent component while the model holds it.
 func loadComponentNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedJoin, storedColumns := storedNode("component", "c.project_key || '/' || c.id")
 	args := []any{ids, VisibilityArg(read.who)}
@@ -704,9 +703,8 @@ func loadComponentNodes(read *nodeRead, _ string, _ bool, ids []string, nodes ma
 		return err
 	}
 	load := read.queue("component", `
-		select c.project_key, c.id, c.title, f.made_at, f.changed_at, p.id, `+storedColumns+`
+		select c.project_key, c.id, c.title, c.made_at, c.changed_at, p.id, `+storedColumns+`
 		from components c
-		left join component_facts f on f.project_key = c.project_key and f.id = c.id
 		left join components p on p.project_key = c.project_key and p.id = c.parent
 		`+storedJoin+`
 		where c.project_key || '/' || c.id = any($1)

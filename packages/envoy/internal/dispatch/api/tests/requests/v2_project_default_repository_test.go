@@ -43,7 +43,7 @@ func patchedDefaultRepository(t *testing.T, what string, response *httptest.Resp
 // If this test fails because it is brittle, delete it.
 func TestV2PatchSetsAndClearsAProjectsDefaultRepository(t *testing.T) {
 	t.Parallel()
-	github := apitest.SpecSourceFake("acme/widgets", "acme/gadgets")
+	github := apitest.ReadableGitHubApp("acme/widgets", "acme/gadgets")
 	var reads []string
 	options := testserver.ArchitectureAppOptions(t, github)
 	options.GithubAPIBase = githubtest.Server(t, githubtest.Spec{Handle: github.Handler(t).ServeHTTP, Record: func(r *http.Request) {

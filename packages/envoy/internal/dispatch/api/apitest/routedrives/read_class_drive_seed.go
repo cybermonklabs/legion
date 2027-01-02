@@ -497,8 +497,6 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 	}, alice).ID
 	w.As(t, alice, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"advances": []string{w.Values["priority"]}}, http.StatusOK)
 
-	w.As(t, alice, http.MethodPut, "/api/v1/projects/"+project+"/spec-sources/"+apitest.DriveSpecRepo, map[string]any{"branch": "main"}, http.StatusOK)
-
 	w.As(t, ada, http.MethodPut, "/api/v1/me/issues/"+issue.Key+"/state", map[string]any{"pinned": true}, http.StatusOK)
 	w.As(t, ada, http.MethodPut, "/api/v1/me/documents/"+notes.Artifact.ID+"/read", map[string]any{"version": 1}, http.StatusOK)
 	apitest.PutAgentState(t, w.Rig.Handler, ada, session, map[string]any{"pinned": true})

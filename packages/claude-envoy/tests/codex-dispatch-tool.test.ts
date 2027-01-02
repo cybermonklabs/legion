@@ -291,9 +291,13 @@ describe("Codex dispatch tool subcommand classification", () => {
     const reads = ["constraints", "lenses", "proposed"]
     const texts = ["constraint", "finding", "lens", "risk"]
     const changes = ["pointer", "premortem-convert", "settle", "state"]
-    for (const name of [...reads, ...texts, ...changes]) {
-      const method = retiredCommand(name)?.method
-      expect({ name, read: method === undefined }).toEqual({ name, read: reads.includes(name) })
+    const replaced = ["spec-source"]
+    const runnable = [...reads, ...replaced]
+    for (const name of [...runnable, ...texts, ...changes]) {
+      const command = retiredCommand(name)
+      expect(command?.name).toBe(name)
+      const read = command?.method === undefined
+      expect({ name, read }).toEqual({ name, read: runnable.includes(name) })
       const refusal = dispatchToolRefusal([name, "--issue", "DSP-1"]) ?? ""
       expect(dispatchToolRefusal([name, "--help"])).toBe(refusal)
       expect(refusal.split("\n")).toHaveLength(1)
@@ -303,9 +307,15 @@ describe("Codex dispatch tool subcommand classification", () => {
       )
       expect({ name, calls: calls.map(([command]) => command) }).toEqual({
         name,
-        calls: reads.includes(name) ? ["api"] : texts.includes(name) ? ["comment"] : [],
+        calls: reads.includes(name)
+          ? ["api"]
+          : replaced.includes(name)
+            ? ["architecture-source"]
+            : texts.includes(name)
+              ? ["comment"]
+              : [],
       })
-      expect(refusal.includes("a Codex session cannot do its job")).toBe(!reads.includes(name))
+      expect(refusal.includes("a Codex session cannot do its job")).toBe(!runnable.includes(name))
       for (const call of calls) {
         expect(dispatchToolRefusal(call)).toBeUndefined()
         const readText = (path: string): string => {

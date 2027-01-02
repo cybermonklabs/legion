@@ -3581,6 +3581,15 @@
       "notes": "The declaration documents that no current build appends this event. Fixtures cover both declared retired reasons."
     },
     {
+      "file": "settings.architecture_source.updated-retired-shape.json",
+      "event_type": "settings.architecture_source.updated",
+      "construction": "retired_shape",
+      "source_path": "packages/envoy/internal/dispatch/model/architecture_model.go",
+      "source_symbol": "ArchitectureSource.Enabled",
+      "notes": "The writer of this source commit also stored enabled, which was always true.",
+      "source_commit": "065e20bb4e8"
+    },
+    {
       "file": "settings.architecture_source.updated-writer-delete.json",
       "event_type": "settings.architecture_source.updated",
       "construction": "manually_constructed_from_writer",
@@ -3628,12 +3637,13 @@
     {
       "file": "settings.spec_source.updated-writer.json",
       "event_type": "settings.spec_source.updated",
-      "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/spec_source.go",
-      "source_symbol": "server.putSpecSource",
+      "construction": "retired_shape",
+      "source_path": "packages/envoy/internal/dispatch/model/settings_event_payloads.go",
+      "source_symbol": "SpecSourceEventPayload",
+      "notes": "No production writer remains.",
       "additional_sources": [
         {
-          "path": "packages/envoy/internal/dispatch/specsource/spec.go",
+          "path": "packages/envoy/internal/dispatch/model/settings_event_payloads.go",
           "symbol": "SpecSource"
         }
       ]
@@ -5703,6 +5713,7 @@
     {
       "event_type": "settings.architecture_source.updated",
       "files": [
+        "settings.architecture_source.updated-retired-shape.json",
         "settings.architecture_source.updated-writer-delete.json",
         "settings.architecture_source.updated-writer.json"
       ],

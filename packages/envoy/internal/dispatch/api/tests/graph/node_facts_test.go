@@ -135,11 +135,10 @@ func TestEveryNodeKindCarriesItsFacts(t *testing.T) {
 		`insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by)
 			values ('CORE', 1, 'acme/core', 'main', 1, '{"kind":"system","id":"test"}')`,
 		`insert into architecture_snapshots (id, project_key, commit, files) values (901, 'CORE', 'c1', '{}')`,
-		`insert into components (project_key, id, title, prose, parent, snapshot_id, source_id) values
-			('CORE', 'platform', 'Platform', '', null, 901, 1), ('CORE', 'web', 'Web', '', 'platform', 901, 1),
-			('CORE', 'orphan', 'Orphan', '', 'retired', 901, 1)`,
-		`insert into component_facts (project_key, id, made_at, changed_at) values
-			('CORE', 'platform', null, null), ('CORE', 'web', '2026-10-01T09:00:00Z', '2026-10-02T09:00:00Z')`,
+		`insert into components (project_key, id, title, prose, parent, snapshot_id, source_id, made_at, changed_at) values
+			('CORE', 'platform', 'Platform', '', null, 901, 1, null, null),
+			('CORE', 'web', 'Web', '', 'platform', 901, 1, '2026-10-01T09:00:00Z', '2026-10-02T09:00:00Z'),
+			('CORE', 'orphan', 'Orphan', '', 'retired', 901, 1, null, null)`,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("seed components: %v\n%s", err, statement)

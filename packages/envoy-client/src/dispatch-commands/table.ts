@@ -66,7 +66,6 @@ import { resultCommand, resultsCommand } from "./result-commands";
 import { reviewCommand } from "./reviews";
 import { answersCommand, inboxCommand, limitsCommand, whoamiCommand } from "./session";
 import { specFormCommand } from "./spec-form";
-import { specSourceCommand } from "./spec-source";
 import { stepsCommand } from "./steps";
 
 export type DispatchToolName = (typeof dispatchToolSpecs)[number]["name"];
@@ -138,7 +137,6 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_priorities: acting(prioritiesCommand),
   dispatch_architecture_sync: acting(architectureSyncCommand),
   dispatch_architecture_source: acting(architectureSourceCommand),
-  dispatch_spec_source: acting(specSourceCommand),
   dispatch_ask: acting(askCommand),
   dispatch_edit_ask: acting(editAskCommand),
   dispatch_resolve_ask: acting(resolveAskCommand),

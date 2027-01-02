@@ -150,7 +150,7 @@ func (in *Intake) recordMissedGap(missed, after, at uint64) {
 // another worker, marks nothing, and a mark that committed is read by some process's claim even if
 // this one stops.
 //
-// Pushed (architecture.Importer.Pushed) marks every enabled component source on repo at branch.
+// Pushed (architecture.Importer.Pushed) marks every component source on repo at branch.
 // repo is the push's payload's, `owner/name` in GitHub's case, and branch is the ref without
 // `refs/heads/`. It runs on the push's key's goroutine (intakeKey) under the source hand-off's own
 // deadline (pushSourceTimeout), and writes through nothing but tx, the transaction that claims the

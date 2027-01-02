@@ -56,7 +56,6 @@ import { dispatch_review } from "./dispatch_review";
 import { dispatch_search } from "./dispatch_search";
 import { dispatch_send_to_agent } from "./dispatch_send_to_agent";
 import { dispatch_spec_form } from "./dispatch_spec_form";
-import { dispatch_spec_source } from "./dispatch_spec_source";
 import { dispatch_steps } from "./dispatch_steps";
 import { dispatch_suggest } from "./dispatch_suggest";
 import { dispatch_whoami } from "./dispatch_whoami";
@@ -142,7 +141,6 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(
       dispatch_priorities(),
       dispatch_architecture_sync(),
       dispatch_architecture_source(),
-      dispatch_spec_source(),
       dispatch_open_asks(),
       dispatch_answers(),
       dispatch_whoami(),

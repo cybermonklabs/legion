@@ -84,7 +84,6 @@ export * from "./dispatch-tools-constants";
 //carry:part packages/contracts/src/dispatch-tools/dispatch_priorities.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_architecture_sync.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_architecture_source.ts
-//carry:part packages/contracts/src/dispatch-tools/dispatch_spec_source.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_open_asks.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_answers.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_whoami.ts

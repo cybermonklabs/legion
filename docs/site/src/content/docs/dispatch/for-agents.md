@@ -79,7 +79,7 @@ The person opens Dispatch's **Machine login** page (`/credentials/machine`), typ
 Whatever is ticked, the session writes in Dispatch and works on Envoy as its own session within its person's projects; `person` adds acting as the person.
 A session that needs the `p0` scope asks for it at sign-in (`--scope person,p0`).
 The sign-in holds `p0` only if the person selects **Set P0**, which starts clear.
-A sign-in cannot ask for `settings`: a session that changes settings uses a personal token holding it, or is its project's registered Legion controller writing one of the four project settings listed under `dispatch config` below.
+A sign-in cannot ask for `settings`: a session that changes settings uses a personal token holding it, or is its project's registered Legion controller writing one of the three project settings listed under `dispatch config` below.
 A registered Legion controller can [make work P0 in its own project](/legion/dispatch/issues-and-projects/#priority) with a broker credential that proves its session.
 It does not need the `p0` scope.
 Dispatch binds a controller for P0 only when its project's daemon, running under `dispatch_token_broker` with `controller_p0` on, publishes the controller's session.
@@ -179,13 +179,12 @@ A refused read remains in the list as a row with its error.
 `dispatch config get <setting> --project <KEY>` reads one project setting.
 `gated-steps` is read-only: the daemon publishes its configured steps at every boot.
 `dispatch config set legion-daemon https://daemon.internal.example --project CORE` sets a daemon address, and `dispatch config unset legion-daemon --project CORE` removes it.
-For architecture and spec sources, use `architecture-sources/<owner>/<repo>` or `spec-sources/<owner>/<repo>` as the setting and the branch as the value.
-`dispatch spec-source --action list --project <KEY>` lists the spec sources.
+For an architecture source, use `architecture-sources/<owner>/<repo>` as the setting and the branch as the value.
 An architecture source save can keep a completed import when the default branch is still at the imported commit and the CI checks map and dependency types are current.
 A save that schedules an import usually makes it due about 5 minutes later. Saves during that wait share the import.
 `dispatch architecture-sync` reads the source at once when no read holds it. Otherwise it waits for that read, answers with it when the read looked up the branch head after the command's mark, and reads the source again if it needs a newer answer.
 Every `dispatch config set` and `unset` needs the `settings` scope, which the shared token and a pod's token do not hold.
-Where the project's daemon runs under `dispatch_token_broker` with `controller_p0` on (Dispatch binds a controller for P0 and settings only from that daemon's publication), the project's registered Legion controller, on a broker credential that proves its session, sets and unsets its own project's four project settings, `default-assignee`, `proven-sessions`, `architecture-sources` and `spec-sources`, without it.
+Where the project's daemon runs under `dispatch_token_broker` with `controller_p0` on (Dispatch binds a controller for P0 and settings only from that daemon's publication), the project's registered Legion controller, on a broker credential that proves its session, sets and unsets its own project's three project settings, `default-assignee`, `proven-sessions` and `architecture-sources`, without it.
 It writes no other setting without it, and no setting of the whole deployment.
 `dispatch config set new-issue '{"label":"new","session":"sess-1"}'` sets the deployment's new-issue defaults; `unset` restores the environment defaults.
 A setting Dispatch cannot clear or write is refused.

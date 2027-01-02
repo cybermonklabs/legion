@@ -5,7 +5,6 @@
       "project": "ACME",
       "repo": "example/widgets",
       "branch": "main",
-      "enabled": true,
       "created_by": {
         "kind": "user",
         "id": "alice@example.com"
