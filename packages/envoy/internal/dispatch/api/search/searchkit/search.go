@@ -445,7 +445,10 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		fills := searchReads{pool: s.Deps.Store.Pool, deadline: deadline, clock: boundClock}.within(core.FillRecordReadBound)
 		fill = s.meaningVectorArmsFill(ctx, fills, parameters.VectorArms)
 	}
-	queueArms := meaningQueueArms(parameters, fill != core.FillNotDone)
+	var queueArms []*meaningVectorArmKind
+	if fill != core.FillNotDone {
+		queueArms = meaningQueueArms(parameters, s.meaningVectorArms(parameters.VectorArms))
+	}
 	var marks []context.Context
 	if len(queueArms) > 0 {
 		marks = s.meaningHelperMarks(ctx, parameters)

@@ -6,6 +6,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 )
 
+// MeaningVectorArms says which kinds of items a search of the present finds by meaning in
+// meaning_vectors. Each value finds the kinds of the value before it too.
+type MeaningVectorArms int
+
+const (
+	// MeaningVectorArmsOff finds no kind there: issues and asks come from the graphs of embeddings.
+	MeaningVectorArmsOff MeaningVectorArms = iota
+	// MeaningVectorArmsOn finds issues and asks.
+	MeaningVectorArmsOn
+	// MeaningVectorArmsAll finds documents and comments too. No setting of a server gives it.
+	MeaningVectorArmsAll
+)
+
 type SearchDeps struct {
 	// HedgeEmbedder is where a query embedding's second call goes (queryEmbedders): another
 	// deployment of Embedder's model and version on Embedder's endpoint and credential
@@ -21,7 +34,7 @@ type SearchDeps struct {
 	// (searchPipelineInputs).
 	EmbedKeepWarmInterval time.Duration
 	EmbedKeepWarmIdentity string
-	MeaningVectorArms     bool
+	MeaningVectorArms     MeaningVectorArms
 	MeaningSlots          int
 	SearchAddedIssues     bool
 	SearchReranking       SearchReranking
