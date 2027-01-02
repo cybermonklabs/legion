@@ -303,7 +303,7 @@ func TestLastTaskCancellationRechecksItsArchitectAtTheWrite(t *testing.T) {
 			rig := testserver.NewTaskWorkflowRig(t)
 			const holder = "session-architect"
 			artifact := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md",
-				":::plan_task{#work}\nImplement the change.\n:::\n", "The work is no longer needed.\n")
+				":::plan_task{#work role=\"implementer\"}\nImplement the change.\n:::\n", "The work is no longer needed.\n")
 			path := "/plans/" + uuid.NewString()
 			original := map[string]any{"source": "owner", "generation": 1, "artifact_id": artifact, "version": 1,
 				"tasks": []map[string]any{{"id": "work", "role": "implementer"}}}
@@ -378,7 +378,7 @@ func TestLastTaskCancellationRechecksTheSelectedArtifactAtTheWrite(t *testing.T)
 		replacementVersion int
 	}{
 		{name: "same-version", replacementVersion: 1},
-		{name: "newer-version", replacementVersion: 2},
+		{name: "newer-version", replacementVersion: 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -386,8 +386,10 @@ func TestLastTaskCancellationRechecksTheSelectedArtifactAtTheWrite(t *testing.T)
 			const holder, reason = "session-architect", "The original review is no longer needed."
 			const originalTask = ":::plan_task{#work role=\"reviewer\"}\nReview the original change.\n:::\n"
 			const replacementTask = ":::plan_task{#work role=\"reviewer\"}\nReview the replacement change.\n:::\n"
-			original := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md", originalTask, originalTask+"\nContinue the review.", reason)
-			replacement := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "replacement.md", replacementTask, replacementTask+"\nCheck the new evidence.")
+			const movedTask = ":::plan_task{#moved role=\"reviewer\"}\nReview the replacement change.\n:::\n"
+			original := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md", originalTask, originalTask+"\nContinue the review.",
+				originalTask+"\nCheck the evidence.", reason)
+			replacement := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "replacement.md", replacementTask, movedTask, replacementTask)
 			planID := uuid.NewString()
 			path := "/plans/" + planID
 			selection := map[string]any{
@@ -410,7 +412,7 @@ func TestLastTaskCancellationRechecksTheSelectedArtifactAtTheWrite(t *testing.T)
 			slot := apitest.TaskSlotIn(t, *before.TaskWorkflow, "work")
 			authority := map[string]any{"plan_attempt": before.PlanCustody.Attempt, "architect_session": holder}
 			cancel := apitest.WithFields(apitest.WithFields(selection, authority), map[string]any{
-				"version": 3, "tasks": []any{},
+				"version": 4, "tasks": []any{},
 				"cancellations": []report.PlanTaskCancellation{{Task: "work", Reason: reason}},
 			})
 			request := rig.RequestFor(t, http.MethodPut, path, rig.Daemon, cancel)
@@ -436,8 +438,16 @@ func TestLastTaskCancellationRechecksTheSelectedArtifactAtTheWrite(t *testing.T)
 					set attributes = jsonb_set(attributes, '{artifact_id}', to_jsonb($2::text))
 					where kind = 'plan' and id = $1`, planID, replacement)
 			} else {
+				moved := apitest.WithFields(apitest.WithFields(selection, authority), map[string]any{
+					"artifact_id": replacement, "version": 2,
+					"tasks":     []map[string]any{{"id": "moved", "role": "reviewer"}},
+					"transfers": []report.PlanTaskTransfer{{Task: "work", Binding: "moved"}},
+				})
+				apitest.WantStatus(t, "transfer the slot to the replacement while the cancellation waits",
+					rig.Call(t, http.MethodPut, path, rig.Daemon, moved), http.StatusOK)
 				next := apitest.WithFields(apitest.WithFields(selection, authority), map[string]any{
 					"artifact_id": replacement, "version": tc.replacementVersion,
+					"transfers": []report.PlanTaskTransfer{{Task: "moved", Binding: "work"}},
 				})
 				apitest.WantStatus(t, "the architect selects the replacement while the cancellation waits",
 					rig.Call(t, http.MethodPut, path, rig.Daemon, next), http.StatusOK)

@@ -320,11 +320,19 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		ownerPlan := previous != nil && previous.Source == workflowstore.PlanSourceOwner ||
 			input.Source != nil && *input.Source == workflowstore.PlanSourceOwner
 		if len(tasks) == 0 && len(input.Cancellations) != 0 && ownerPlan {
+			documentConflict := func() *apicode.Refused {
+				return core.Errorf(apicode.RunReportConflict,
+					"cancellation names document %s, and the selected plan uses %s", document.ArtifactID, previous.Document.ArtifactID)
+			}
 			initial := gitHub.initial
 			if (initial == nil) != (previous == nil) || initial != nil && (initial.ID != previous.ID ||
 				initial.Generation != previous.Generation || initial.Source != previous.Source ||
 				!reflect.DeepEqual(initial.Document, previous.Document)) {
-				s.WriteHandlerError(w, r, core.Errorf(apicode.RunReportConflict, "the selected plan changed while its cancellation was being written"))
+				err := core.Errorf(apicode.RunReportConflict, "the selected plan changed while its cancellation was being written")
+				if previous != nil && previous.Document != nil && previous.Document.ArtifactID != document.ArtifactID {
+					err = documentConflict()
+				}
+				s.WriteHandlerError(w, r, err)
 				return
 			}
 			if !previous.TaskForm() || len(previous.Tasks) == 0 || previous.Source != workflowstore.PlanSourceOwner ||
@@ -337,8 +345,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 				return
 			}
 			if previous.Document.ArtifactID != document.ArtifactID {
-				s.WriteHandlerError(w, r, core.Errorf(apicode.RunReportConflict,
-					"cancellation names document %s, and the selected plan uses %s", document.ArtifactID, previous.Document.ArtifactID))
+				s.WriteHandlerError(w, r, documentConflict())
 				return
 			}
 			if document.Version <= previous.Document.Version {

@@ -287,7 +287,8 @@ func testCancelledTaskPullNoticeAcrossARename(t *testing.T, legacy bool) {
 	keeper := map[string]any{"id": "keeper", "role": "reviewer"}
 	const keep = ":::plan_task{#keeper}\nReview the remaining work.\n:::\n"
 	doc := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md",
-		":::plan_task{#original}\nImplement the original work.\n:::\n\n:::plan_task{#replacement}\nImplement separate work.\n:::\n\n"+keep, keep)
+		":::plan_task{#original}\nImplement the original work.\n:::\n\n"+
+			":::plan_task{#replacement workspace=\"worktree\"}\nImplement separate work.\n:::\n\n"+keep, keep)
 	path := "/plans/" + uuid.NewString()
 	apitest.WriteHead(t, rig.Database, oldRepo, pull, apitest.TaskWorkflowHead, "open", rig.Issue.Key)
 	apitest.VerifyFixturePullRepository(t, rig.Database, oldRepo, pull)
@@ -330,11 +331,14 @@ func testCancelledTaskPullNoticeAcrossARename(t *testing.T, legacy bool) {
 	rig.Github.Answer(http.MethodGet, "/repos/"+oldRepo, func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, newRepositoryID, oldRepo)
 	})
+	rig.Github.Answer(http.MethodGet, "/repos/"+oldRepo+"/git/ref/heads/main", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"ref":"refs/heads/main","object":{"type":"commit","sha":%q}}`, apitest.TaskWorkflowHead)
+	})
 	team, binding := uuid.NewString(), uuid.NewString()
 	attempt := testserver.TakeDispositionTask(t, rig, replacementSlot, team)
 	worker := rig.Worker(t, "session-replacement-pull-worker")
 	launch := report.Binding{TeamRun: team, Session: worker.Token, BindingID: binding,
-		Repository: oldRepo, Revision: apitest.TaskWorkflowHead, ReadinessRevision: rig.LaunchRevision(t, attempt)}
+		Repository: oldRepo, ReadinessRevision: rig.LaunchRevision(t, attempt)}
 	confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm the replacement worker",
 		rig.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, rig.Daemon, launch), http.StatusOK))
 	if confirmed.Placement == nil || confirmed.Placement.RepositoryID != newRepositoryID ||
