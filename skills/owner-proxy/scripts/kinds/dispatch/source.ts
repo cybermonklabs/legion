@@ -1,4 +1,6 @@
 import type { ProxyConfig } from "../../lib/config.ts";
+import { eventListPath, parseDispatchEventPage } from "../../lib/dispatch-events.ts";
+import { readDispatchList } from "../../lib/dispatch-list-transport.ts";
 import { checkWakeDeadline } from "../../lib/wake-deadline.ts";
 import type { EventIndexRow, Source, SourceEvent, SourceScope } from "../registry.ts";
 import { readDispatchInbox } from "./inbox-source.ts";
@@ -6,7 +8,6 @@ import {
   isAskLifecycleEvent,
   type ShadowDispatchFallback,
   shadowEventDetail,
-  shadowEventKind,
 } from "./shadow-compat.ts";
 import {
   askItem,
@@ -52,6 +53,39 @@ export async function readDispatchEventHead(
   return eventId(Number(head), "event head");
 }
 
+function projectEventIndexRow(
+  row: Record<string, unknown> | undefined,
+  id: number,
+  shadow?: { fallback: ShadowDispatchFallback; route: string; sourceObservedAt?: string }
+): DispatchEventIndexRow {
+  const type = text(row?.type);
+  if (type && !isAskLifecycleEvent(type)) return { id, type };
+  const wireKind = object(row?.payload)?.kind;
+  const kind = wireKind === "question" || wireKind === "approval" ? wireKind : undefined;
+  const wireProject = row?.project;
+  const project = text(wireProject);
+  const eligibility = {
+    id,
+    type: type ?? "",
+    ...(kind && { kind }),
+    ...(project && { project }),
+  };
+  if (!type) return { ...eligibility, decodeError: `Dispatch event ${id} has no valid type` };
+  if (!kind || (wireProject !== undefined && wireProject !== "" && !project)) {
+    return { ...eligibility, decodeError: `Dispatch event ${id} has invalid scope metadata` };
+  }
+  if (!shadow || !row) return eligibility;
+  const { fallback, route, sourceObservedAt } = shadow;
+  return {
+    ...eligibility,
+    shadowDetail: {
+      row,
+      pageUrl: fallback.receiptUrl(route),
+      ...(sourceObservedAt !== undefined && { sourceObservedAt }),
+    },
+  };
+}
+
 export async function readDispatchEventIndex(
   config: ProxyConfig,
   cursor: number,
@@ -59,68 +93,46 @@ export async function readDispatchEventIndex(
   fallback?: ShadowDispatchFallback
 ): Promise<DispatchEventIndexRow[]> {
   let prior = eventId(cursor, "event cursor");
-  const query = `after=${prior}&limit=${EVENT_PAGE_SIZE}`;
-  const route = `/api/v1/events/log?view=ids&${query}`;
-  checkWakeDeadline();
-  let sourceObservedAt: string | undefined;
-  const readWithTime: DispatchRead = (config, path, cut) =>
-    read(config, path, cut, (at) => {
-      sourceObservedAt = at;
-    });
-  const rows = fallback
-    ? await fallback.request(readWithTime, config, route, [
-        "owner",
-        "human turn",
-        "kind",
-        "project",
-      ])
-    : await read(config, route);
-  checkWakeDeadline();
-  if (!Array.isArray(rows) || rows.length > EVENT_PAGE_SIZE) {
-    throw new Error("Dispatch event log did not return a page of IDs");
-  }
-  if (!fallback && rows.some((value) => Object.hasOwn(object(value) ?? {}, "payload"))) {
-    throw new Error("Dispatch returned full events for the scoped ID projection");
-  }
-  return rows.map((value) => {
-    const row = object(value);
-    const id = eventId(row?.id, "event ID");
-    const type = text(row?.type);
-    if (id <= prior) throw new Error("Dispatch event IDs are invalid or out of order");
-    prior = id;
-    const legacy = fallback && row && Object.hasOwn(row, "payload") ? fallback : undefined;
-    const wireKind = text(row?.kind);
-    const kind =
-      legacy && type
-        ? shadowEventKind(type, row)
-        : wireKind === "approval" || wireKind === "question"
-          ? wireKind
-          : undefined;
-    const project = text(row?.project);
-    const eligibility = {
-      id,
-      type: type ?? "",
-      ...(kind && { kind }),
-      ...(project && { project }),
-    };
-    if (!type) return { ...eligibility, decodeError: `Dispatch event ${id} has no valid type` };
-    const invalidKind = !kind && (row?.kind !== undefined || isAskLifecycleEvent(type));
-    if (!legacy && (invalidKind || (row?.project !== undefined && !project))) {
-      return { ...eligibility, decodeError: `Dispatch event ${id} has invalid scope metadata` };
+  const query = { after: prior, limit: EVENT_PAGE_SIZE };
+  const rows: DispatchEventIndexRow[] = [];
+  const seen = new Set<string>();
+  let next: string | null = eventListPath(query);
+  while (next !== null && rows.length < EVENT_PAGE_SIZE) {
+    const route: string = next;
+    let sourceObservedAt: string | undefined;
+    const readWithTime: DispatchRead = (config, path, cut) =>
+      read(config, path, cut, (at) => {
+        sourceObservedAt = at;
+      });
+    const { value: page } = await readDispatchList(
+      async (path) => {
+        const body = fallback
+          ? await fallback.request(readWithTime, config, path, [
+              "owner",
+              "human turn",
+              "kind",
+              "project",
+            ])
+          : await read(config, path);
+        return { body, headers: new Headers() };
+      },
+      route,
+      {},
+      undefined,
+      (body) => parseDispatchEventPage(body, route, query, seen)
+    );
+    const shadow = fallback && { fallback, route, sourceObservedAt };
+    for (const value of page.items.slice(0, EVENT_PAGE_SIZE - rows.length)) {
+      const row = object(value);
+      const id = eventId(row?.id, "event ID");
+      if (id <= prior) throw new Error("Dispatch event IDs are invalid or out of order");
+      prior = id;
+      rows.push(projectEventIndexRow(row, id, shadow));
     }
-    return {
-      ...eligibility,
-      ...(legacy &&
-        kind &&
-        row && {
-          shadowDetail: {
-            row,
-            pageUrl: legacy.receiptUrl(route),
-            ...(sourceObservedAt !== undefined && { sourceObservedAt }),
-          },
-        }),
-    };
-  });
+    seen.add(route);
+    next = page.next;
+  }
+  return rows;
 }
 
 async function readEvent(
@@ -243,10 +255,11 @@ async function readEvent(
 }
 
 function source(kind: Source["kind"], wireKind: WireKind, read: DispatchRead): Source {
+  const readInbox = (scope: SourceScope) => readDispatchInbox(read, scope, wireKind);
   return {
     kind,
-    readWaiting: (scope) => readDispatchInbox(read, scope, wireKind, true),
-    readFull: (scope) => readDispatchInbox(read, scope, wireKind, false),
+    readWaiting: readInbox,
+    readFull: readInbox,
     fromEvents: (event, scope) => readEvent(read, scope, wireKind, event),
   };
 }

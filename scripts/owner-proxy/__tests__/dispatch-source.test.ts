@@ -31,53 +31,30 @@ const approval = {
     artifact_id: spec,
     version: 4,
     documents: [
-      { artifact_id: spec, slug: "spec", version: 4 },
-      { artifact_id: plan, slug: "plan-md", version: 2 },
+      { artifact_id: spec, slug: "spec", name: "spec.md", version: 5, requested_version: 4 },
+      { artifact_id: plan, slug: "plan-md", name: "plan.md", version: 3, requested_version: 2 },
     ],
   },
+  last_reply: null,
 };
 
-const keyedApproval =
-  "/api/v1/inbox?assignee=me&kind=approval&waiting_on=human&project=LIVE&project=OTHER&exclude_project=OFF&exclude_project=HIDDEN&view=keys&confirm_empty=true";
-const fullApproval =
-  "/api/v1/inbox?assignee=me&kind=approval&waiting_on=human&project=LIVE&project=OTHER&exclude_project=OFF&exclude_project=HIDDEN&confirm_empty=true";
+const inbox = "/api/v2/asks?state=open&waiting_on=me&limit=200&project=LIVE&project=OTHER";
+
+function inboxPage(items: readonly unknown[]) {
+  return { items, total: items.length, limit: 200, offset: 0 };
+}
 
 test("the waiting and full approval reads scope the Inbox and agree on a sorted document revision", async () => {
   const requests: string[] = [];
   const [source] = createDispatchKindSources(async (_config, path) => {
     requests.push(path);
-    if (path === keyedApproval) return [approval];
-    if (path === fullApproval) {
-      const { project, ...ask } = approval;
-      return [
-        {
-          ...ask,
-          issue: { key: `${project}-3`, title: "Release the export", assignee: "ada@example.org" },
-          approval: {
-            artifact_id: spec,
-            name: "spec.md",
-            version: 4,
-            requested_version: 4,
-            documents: [
-              { artifact_id: plan, name: "plan.md", version: 2, requested_version: 2 },
-              { artifact_id: spec, name: "spec.md", version: 4, requested_version: 4 },
-            ],
-          },
-          waiting_on: "human",
-          question: "Approve the specification and the plan?",
-          thread: { replies: [], edits: [], answers: [], followers: [] },
-        },
-      ];
-    }
-    throw new Error(`Unscoped Inbox request ${path}`);
+    if (path !== inbox) throw new Error(`Unscoped Inbox request ${path}`);
+    return inboxPage([approval]);
   });
   expect(source.kind).toBe("approvals");
   const waiting = await source.readWaiting(scope);
   const full = await source.readFull(scope);
-  for (const [result, documentKeys] of [
-    [waiting, ["spec", "plan-md"]],
-    [full, ["spec.md", "plan.md"]],
-  ] as const) {
+  for (const result of [waiting, full]) {
     expect(result).toMatchObject({
       ok: true,
       count: 1,
@@ -86,7 +63,8 @@ test("the waiting and full approval reads scope the Inbox and agree on a sorted 
           item: `dispatch://LIVE-3/ask/${askId}`,
           project: "LIVE",
           arrived: createdAt,
-          keys: expect.arrayContaining(["LIVE", "LIVE-3", ...documentKeys]),
+          keys: expect.arrayContaining(["LIVE", "LIVE-3", "spec", "plan-md", "spec.md", "plan.md"]),
+          last_reply_at: null,
           revision: {
             documents: [
               { artifact_id: plan, version: 2 },
@@ -113,14 +91,14 @@ test("the waiting and full approval reads scope the Inbox and agree on a sorted 
       ],
     });
   }
-  expect(requests).toEqual([keyedApproval, fullApproval]);
+  expect(requests).toEqual([inbox, inbox]);
 });
 
-test("only the Inbox's explicit none-waiting response confirms an empty read", async () => {
+test("only a valid empty Inbox page confirms an empty read", async () => {
   const requests: string[] = [];
   const [source] = createDispatchKindSources(async (_config, path) => {
     requests.push(path);
-    return requests.length === 1 ? { status: "none_waiting" } : [];
+    return requests.length === 1 ? inboxPage([]) : { ...inboxPage([]), total: 1 };
   });
   expect(await source.readWaiting(scope)).toEqual({
     ok: true,
@@ -128,12 +106,11 @@ test("only the Inbox's explicit none-waiting response confirms an empty read", a
     items: [],
     emptyConfirmed: true,
   });
-  expect(await source.readFull(scope)).toEqual({ ok: true, count: 0, items: [] });
-  expect(
-    requests.map((path) =>
-      new URL(path, "https://dispatch.example").searchParams.get("confirm_empty")
-    )
-  ).toEqual(["true", "true"]);
+  expect(await source.readFull(scope)).toMatchObject({
+    ok: false,
+    error: expect.stringContaining("invalid waiting asks page"),
+  });
+  expect(requests).toEqual([inbox, inbox]);
 });
 
 const editedAt = "2026-12-29T09:59:00Z";
@@ -174,8 +151,8 @@ test("question reads preserve the document reference and replaced answer in even
   const [, source] = createDispatchKindSources(async (_config, path) => {
     requests.push(path);
     switch (path) {
-      case "/api/v1/inbox?assignee=me&kind=ask&waiting_on=human&project=LIVE&project=OTHER&exclude_project=OFF&exclude_project=HIDDEN&view=keys&confirm_empty=true":
-        return [question];
+      case inbox:
+        return inboxPage([{ ...question, last_reply: null }]);
       case `/api/v2/events/42?${questionScope}`:
         return {
           id: 42,
@@ -193,7 +170,11 @@ test("question reads preserve the document reference and replaced answer in even
         throw new Error(`Unexpected source request ${path}`);
     }
   });
-  expect(await source.readWaiting(scope)).toEqual({ ok: true, count: 1, items: [questionItem] });
+  expect(await source.readWaiting(scope)).toEqual({
+    ok: true,
+    count: 1,
+    items: [{ ...questionItem, last_reply_at: null }],
+  });
   expect(
     await source.fromEvents?.(
       { id: 42, project: "LIVE", kind: "question", type: "ask.answered" },
@@ -240,7 +221,10 @@ test("a graph marker never excludes an ordinary ask or an ask whose graph consum
     expect(
       new URL(path, "https://dispatch.example").searchParams.has("exclude_question_prefix")
     ).toBe(false);
-    return [ordinary, graph];
+    return inboxPage([
+      { ...ordinary, last_reply: null },
+      { ...graph, last_reply: null },
+    ]);
   });
   const claim = (unavailable: boolean) =>
     graphClaims(config, {
@@ -318,31 +302,37 @@ test("only a real answer to an approval request is a final decision receipt", as
 });
 
 test("a malformed approval is unreadable instead of disappearing from the Inbox", async () => {
-  const [source] = createDispatchKindSources(async () => [
-    {
-      ...approval,
-      approval: { ...approval.approval, documents: [{ artifact_id: spec, version: 0 }] },
-    },
-  ]);
-  expect(await source.readWaiting(scope)).toEqual({
+  const [source] = createDispatchKindSources(async () =>
+    inboxPage([
+      {
+        ...approval,
+        approval: {
+          ...approval.approval,
+          documents: [{ artifact_id: spec, version: 4, requested_version: 0 }],
+        },
+      },
+    ])
+  );
+  expect(await source.readWaiting(scope)).toMatchObject({
     ok: false,
-    error: "Dispatch approval has an invalid document version",
+    error: expect.stringContaining("invalid requested document version"),
   });
 });
 
 test.each([
-  { approval_requested_at: "2026-12-29T10:00:00.000042Z" },
-  { approval_request_seq: 42 },
-  { approval_requested_at: null, approval_request_seq: null },
-  { approval_requested_at: "2026-12-29", approval_request_seq: 42 },
-  { approval_requested_at: "2026-12-29T09:00:00Z", approval_request_seq: 42 },
-  { approval_requested_at: "2026-12-29T10:00:00.000042Z", approval_request_seq: 0 },
+  { last_reply: undefined },
+  { last_reply: { created_at: null } },
+  { last_reply: { created_at: "2026-12-29" } },
+  { last_reply: "2026-12-29T10:00:00.000042Z" },
+  { approval: { documents: [] } },
+  { approval: { documents: [{ artifact_id: spec, version: 4 }] } },
   {
-    approval_requested_at: "2026-12-29T10:00:00.000042Z",
-    approval_request_seq: Number.MAX_SAFE_INTEGER + 1,
+    approval: {
+      documents: [{ artifact_id: spec, requested_version: Number.MAX_SAFE_INTEGER + 1 }],
+    },
   },
-])("the Inbox rejects an incomplete or invalid projected request %j", async (invalid) => {
-  const [source] = createDispatchKindSources(async () => [{ ...approval, ...invalid }]);
+])("the Inbox rejects incomplete or invalid waiting ask metadata %j", async (invalid) => {
+  const [source] = createDispatchKindSources(async () => inboxPage([{ ...approval, ...invalid }]));
   expect(await source.readWaiting(scope)).toMatchObject({ ok: false, error: expect.any(String) });
 });
 
@@ -353,11 +343,14 @@ test("the cursor starts at the safe string head and reads one unfiltered metadat
   });
   expect(head).toBe(40);
   const rows = await readDispatchEventIndex(scope.config, head, async (_config, path) => {
-    expect(path).toBe("/api/v1/events/log?view=ids&after=40&limit=1000");
-    return [
-      { id: 42, type: "issue.created" },
-      { id: 44, type: "ask.edited", kind: "question", project: "OFF" },
-    ];
+    expect(path).toBe("/api/v2/events?after=40&limit=1000");
+    return {
+      items: [
+        { id: 42, type: "issue.created", project: "OFF", payload: { key: "OFF-3" } },
+        { id: 44, type: "ask.edited", project: "OFF", payload: { kind: "question" } },
+      ],
+      next: null,
+    };
   });
   expect(rows).toEqual([
     { id: 42, type: "issue.created" },

@@ -30,6 +30,25 @@ const question = {
   issue_key: "LIVE-2",
   created_at: at,
 };
+const inbox = "/api/v2/asks?state=open&waiting_on=me&limit=200";
+const inboxQuestion = { ...question, last_reply: null };
+
+function inboxPage(items: readonly unknown[] = []) {
+  return { items, total: items.length, limit: 200, offset: 0 };
+}
+
+function eventPage(
+  url: URL,
+  rows: readonly { id: number; type: string | null; project: string; payload: unknown }[],
+  pageSize = 1000
+) {
+  const after = Number(url.searchParams.get("after"));
+  expect(`${url.pathname}${url.search}`).toBe(`/api/v2/events?after=${after}&limit=1000`);
+  return {
+    items: rows.filter(({ id }) => id > after).slice(0, pageSize),
+    next: null,
+  };
+}
 
 function fixtureConfig(approvals: Mode, questions: Mode, projects: ProxyConfig["projects"] = {}) {
   return {
@@ -51,7 +70,7 @@ const legacyCases = [
 ] as const;
 
 for (const { name, config, live } of legacyCases) {
-  test(`admitting the legacy origin cannot read out of scope with ${name}`, async () => {
+  test(`the Inbox filters eligible work and the shadow event guard holds with ${name}`, async () => {
     const calls: string[] = [];
     const fallback = shadowDispatchFallback(
       origin,
@@ -60,39 +79,30 @@ for (const { name, config, live } of legacyCases) {
       async () => {}
     );
     const read: DispatchRead = async (_config, path) => {
-      const url = new URL(path, origin);
-      calls.push(url.pathname);
-      if (url.pathname === "/api/v1/inbox") {
-        return [
+      calls.push(path);
+      if (path === inbox) {
+        return inboxPage([
+          { ...inboxQuestion, state: "open", waiting_on: "human" },
           {
-            ...question,
-            state: "open",
-            waiting_on: "human",
-            waiting_on_person: config.owner.email,
-          },
-          {
-            ...question,
+            ...inboxQuestion,
             id: ask11,
             kind: "approval",
             artifact_id: artifact,
-            approval: { artifact_id: artifact, version: 1 },
+            approval: { documents: [{ artifact_id: artifact, requested_version: 1 }] },
             state: "open",
             waiting_on: "human",
-            waiting_on_person: config.owner.email,
           },
           {
-            ...question,
+            ...inboxQuestion,
+            id: "a2f7166e-8605-4159-8103-915832754013",
             project: "OFF",
             issue_key: "OFF-1",
             state: "open",
             waiting_on: "human",
-            waiting_on_person: config.owner.email,
           },
-        ];
+        ]);
       }
-      if (url.pathname === "/api/v1/events/log")
-        return [{ id: 11, type: "ask.opened", project: "OFF", payload: question }];
-      throw new Error(`Legacy Dispatch does not advertise scoped reads at ${url.pathname}`);
+      throw new Error(`Unexpected request ${path}`);
     };
     const source = createDispatchKindSources(read)[live === "approvals" ? 0 : 1];
     const scope = {
@@ -102,12 +112,21 @@ for (const { name, config, live } of legacyCases) {
     const waiting = await source.readWaiting(scope);
     const full = await source.readFull(scope);
     const events = await readDispatchEventIndex(config, 10, read, fallback).catch(String);
-    expect(
-      calls.filter((path) => path === "/api/v1/inbox" || path === "/api/v1/events/log")
-    ).toEqual([]);
-    const error = expect.stringContaining("requires scoped reads");
-    expect(waiting).toMatchObject({ ok: false, error });
-    expect(full).toMatchObject({ ok: false, error });
+    expect(calls).toEqual([inbox, inbox]);
+    const items =
+      live === "approvals"
+        ? [`dispatch://LIVE-2/ask/${ask11}`]
+        : [
+            `dispatch://LIVE-2/ask/${ask12}`,
+            ...(name === "approvals off"
+              ? ["dispatch://OFF-1/ask/a2f7166e-8605-4159-8103-915832754013"]
+              : []),
+          ];
+    for (const result of [waiting, full]) {
+      expect(result).toMatchObject({ ok: true, count: items.length });
+      if (!result.ok) throw new Error(result.error);
+      expect(result.items.map(({ item }) => item)).toEqual(items);
+    }
     expect(events).toContain("requires scoped reads");
   });
 }
@@ -156,20 +175,18 @@ test.each([
   { issue: "LIVE-2", document: null, item: `dispatch://LIVE-2/ask/${ask12}` },
   { issue: null, document: artifact, item: `dispatch://LIVE/artifact/${artifact}/ask/${ask12}` },
 ])(
-  "a quiet wake queues the same-version approval hand-back for $item from Inbox keys",
+  "a quiet wake queues the same-version approval hand-back for $item from the latest Inbox reply",
   async ({ issue, document, item }) => {
     const config = fixtureConfig("shadow", "off");
     const original = "2026-12-29T09:45:00.000001Z";
     const renewed = "2026-12-29T09:59:00.000042Z";
     const completed = "2026-12-29T09:50:00.000Z";
     const documents = [{ artifact_id: artifact, version: 2 }];
-    const inbox =
-      "/api/v1/inbox?assignee=me&kind=approval&waiting_on=human&view=keys&confirm_empty=true";
     const requests: string[] = [];
     const [approvals] = createDispatchKindSources(async (_config, path) => {
       requests.push(path);
       if (path !== inbox) throw new Error(`Unexpected request ${path}`);
-      return [
+      return inboxPage([
         {
           id: ask12,
           kind: "approval",
@@ -179,11 +196,13 @@ test.each([
           created_at: original,
           edited_at: null,
           revision: 0,
-          approval: { artifact_id: artifact, version: 2, documents },
-          approval_requested_at: renewed,
-          approval_request_seq: 42,
+          approval: {
+            artifact_id: artifact,
+            documents: [{ artifact_id: artifact, requested_version: 2 }],
+          },
+          last_reply: { id: ask11, created_at: renewed, text: "The owner replied" },
         },
-      ];
+      ]);
     });
     const scope = { config };
     const records: WakeEntry[] = [
@@ -230,8 +249,7 @@ test.each([
         item,
         arrived: original,
         revision: { documents },
-        revision_arrived: renewed,
-        request_seq: 42,
+        last_reply_at: renewed,
       },
     ]);
   }
@@ -239,11 +257,11 @@ test.each([
 
 test("a malformed Inbox row is reported with its valid sibling still queued", async () => {
   const { execute } = replayFixture(async (_config, path) => {
-    if (path.startsWith("/api/v1/events/log?view=ids&")) return [];
-    if (
-      path === "/api/v1/inbox?assignee=me&kind=ask&waiting_on=human&view=keys&confirm_empty=true"
-    ) {
-      return [{ ...question, id: ask11, created_at: null }, question];
+    if (path === "/api/v2/events?after=10&limit=1000") {
+      return eventPage(new URL(path, origin), []);
+    }
+    if (path === inbox) {
+      return inboxPage([{ ...inboxQuestion, id: ask11, created_at: null }, inboxQuestion]);
     }
     throw new Error(`Unexpected request ${path}`);
   });
@@ -265,21 +283,20 @@ for (const fault of ["HTTP 503", "malformed index row"] as const) {
     const indexReads: number[] = [];
     const { execute, records } = replayFixture(async (config, path) => {
       const url = new URL(path, origin);
-      if (url.pathname === "/api/v1/inbox") return { status: "none_waiting" };
-      if (url.pathname === "/api/v1/events/log") {
-        expect(url.searchParams.get("view")).toBe("ids");
+      if (path === inbox) return inboxPage();
+      if (url.pathname === "/api/v2/events") {
         const after = Number(url.searchParams.get("after"));
         indexReads.push(after);
         const type = "ask.answered";
-        return [
+        return eventPage(url, [
           {
             id: 11,
             project: "LIVE",
-            kind: "question",
+            payload: question,
             type: fault === "malformed index row" && !repaired ? null : type,
           },
-          { id: 12, project: "LIVE", kind: "question", type },
-        ].filter(({ id }) => id > after);
+          { id: 12, project: "LIVE", payload: question, type },
+        ]);
       }
       if (
         path === "/api/v2/events/11?assignee=me&kind=ask" ||
@@ -388,16 +405,16 @@ function slowReplayFixture(lastId: number, delay: ReplayDelay, deadlineMs?: numb
   const rows = Array.from({ length: lastId - 10 }, (_, index) => ({
     id: index + 11,
     type: "ask.answered",
-    kind: "question",
+    payload: question,
     project: "LIVE",
   }));
   const detailReads: number[] = [];
   let recovered = false;
   const { execute, records } = replayFixture(async (config, path) => {
     const url = new URL(path, origin);
-    if (url.pathname === "/api/v1/inbox") return { status: "none_waiting" };
-    if (url.pathname === "/api/v1/events/log") {
-      return rows.filter(({ id }) => id > Number(url.searchParams.get("after"))).slice(0, 2);
+    if (path === inbox) return inboxPage();
+    if (url.pathname === "/api/v2/events") {
+      return eventPage(url, rows, 2);
     }
     const row = rows.find(({ id }) => path === `/api/v2/events/${id}?assignee=me&kind=ask`);
     if (!row) throw new Error(`Unexpected request ${path}`);
@@ -504,12 +521,12 @@ for (const newerIsClosed of [true, false]) {
     const rows = [
       { id: 11, type: newerIsClosed ? "ask.opened" : "ask.answered" },
       { id: 12, type: newerIsClosed ? "ask.answered" : "ask.edited" },
-    ].map((row) => ({ ...row, kind: "question", project: "LIVE" }));
+    ].map((row) => ({ ...row, payload: question, project: "LIVE" }));
     const { execute, records } = replayFixture(async (config, path) => {
       const url = new URL(path, origin);
-      if (url.pathname === "/api/v1/inbox") return { status: "none_waiting" };
-      if (url.pathname === "/api/v1/events/log") {
-        return rows.filter(({ id }) => id > Number(url.searchParams.get("after")));
+      if (path === inbox) return inboxPage();
+      if (url.pathname === "/api/v2/events") {
+        return eventPage(url, rows);
       }
       const row = rows.find(({ id }) => url.pathname === `/api/v2/events/${id}`);
       if (!row) throw new Error(`Unexpected request ${path}`);
@@ -546,31 +563,35 @@ for (const newerIsClosed of [true, false]) {
 }
 
 test("an unorderable ID rejects the whole event page", async () => {
-  const read: DispatchRead = async () => [
-    { id: null, type: "ask.answered", project: "LIVE", kind: "question" },
-    { id: 12, type: "ask.answered", project: "LIVE", kind: "question" },
-  ];
+  const read: DispatchRead = async () => ({
+    items: [
+      { id: null, type: "ask.answered", project: "LIVE", payload: question },
+      { id: 12, type: "ask.answered", project: "LIVE", payload: question },
+    ],
+    next: null,
+  });
   await expect(readDispatchEventIndex(fixtureConfig("off", "shadow"), 10, read)).rejects.toThrow(
     "event ID"
   );
 });
 
-test("bad projected metadata only holds replay when event eligibility is undecidable", async () => {
+test("bad event metadata only holds replay when event eligibility is undecidable", async () => {
   const details: number[] = [];
   const { execute, records } = replayFixture(
     async (config, path) => {
       const url = new URL(path, origin);
-      if (url.pathname === "/api/v1/inbox") return { status: "none_waiting" };
-      if (url.pathname === "/api/v1/events/log") {
-        const after = Number(url.searchParams.get("after"));
-        return [
-          { id: 11, type: null, kind: "approval", project: "LIVE" },
-          { id: 12, type: "ask.answered", kind: 2, project: "OFF" },
-          { id: 13, type: "ask.answered", kind: 2, project: "LIVE" },
-          { id: 14, type: "ask.answered", kind: "question", project: "LIVE" },
-        ]
-          .filter(({ id }) => id > after)
-          .slice(0, 2);
+      if (path === inbox) return inboxPage();
+      if (url.pathname === "/api/v2/events") {
+        return eventPage(
+          url,
+          [
+            { id: 11, type: null, project: "LIVE", payload: { kind: "approval" } },
+            { id: 12, type: "ask.answered", project: "OFF", payload: { kind: 2 } },
+            { id: 13, type: "ask.answered", project: "LIVE", payload: { kind: 2 } },
+            { id: 14, type: "ask.answered", project: "LIVE", payload: question },
+          ],
+          2
+        );
       }
       const id = Number(url.pathname.split("/").at(-1));
       details.push(id);
@@ -603,17 +624,16 @@ test("bad projected metadata only holds replay when event eligibility is undecid
   expect(records).toContainEqual(expect.objectContaining({ type: "handled", event_id: 14 }));
 });
 
-test("projected ask with an omitted kind stays pending after an ordinary event", async () => {
+test("an ask with an omitted payload kind stays pending after an ordinary event", async () => {
   const details: string[] = [];
   const { execute, records } = replayFixture(async (_config, path) => {
     const url = new URL(path, origin);
-    if (url.pathname === "/api/v1/inbox") return { status: "none_waiting" };
-    if (url.pathname === "/api/v1/events/log") {
-      const after = Number(url.searchParams.get("after"));
-      return [
-        { id: 11, type: "issue.created" },
-        { id: 12, type: "ask.answered" },
-      ].filter(({ id }) => id > after);
+    if (path === inbox) return inboxPage();
+    if (url.pathname === "/api/v2/events") {
+      return eventPage(url, [
+        { id: 11, type: "issue.created", project: "LIVE", payload: { key: "LIVE-3" } },
+        { id: 12, type: "ask.answered", project: "LIVE", payload: {} },
+      ]);
     }
     details.push(path);
     throw new Error(`Unexpected request ${path}`);

@@ -70,25 +70,24 @@ export function eventListPath(query: DispatchEventQuery = {}): string {
 
 export function parseDispatchEventPage(
   value: unknown,
-  requireNext = false
+  requestPath: string,
+  firstQuery: DispatchEventQuery,
+  seen?: ReadonlySet<string>
 ): { items: readonly unknown[]; next: string | null } {
   if (!object(value) || !Array.isArray(value.items)) {
     throw new Error("Dispatch did not return an event page");
   }
-  const { items, next, limit, offset, total } = value;
-  if (next === undefined) {
-    if (requireNext || total !== null || !integer(limit, 1) || !integer(offset, 0)) {
-      throw new Error("Dispatch did not return an event page with a valid envelope");
-    }
-    if (items.length > limit) throw new Error("Dispatch returned an oversized event page");
-    return { items, next: null };
-  }
+  const { items, next } = value;
   if (
     next !== null &&
     (typeof next !== "string" || !next.startsWith(`${EVENT_LIST_PATH}?`) || next.includes("#"))
   ) {
     throw new Error("Dispatch returned an invalid event continuation");
   }
+  const limit = Number(eventParams(requestPath).get("limit") ?? DEFAULT_EVENT_LIMIT);
+  if (!integer(limit, 0)) throw new Error("Dispatch event request has an invalid limit");
+  if (items.length > limit) throw new Error("Dispatch returned an oversized event page");
+  if (next !== null) checkEventContinuation(next, requestPath, firstQuery, seen);
   return { items, next };
 }
 
@@ -155,14 +154,7 @@ export function decodeEventPage<T = DispatchEventRow>(
   options?: DispatchEventRead<T>
 ): Pick<DispatchEventPage<T>, "items" | "next"> {
   const scoped = firstQuery.issue !== undefined || firstQuery.artifact !== undefined;
-  const { items, next } = parseDispatchEventPage(
-    body,
-    scoped || firstQuery.ids !== undefined || firstQuery.types !== undefined
-  );
-  const limit = Number(eventParams(requestPath).get("limit") ?? DEFAULT_EVENT_LIMIT);
-  if (!integer(limit, 0)) throw new Error("Dispatch event request has an invalid limit");
-  if (items.length > limit) throw new Error("Dispatch returned an oversized event page");
-  if (next !== null) checkEventContinuation(next, requestPath, firstQuery, options?.seen);
+  const { items, next } = parseDispatchEventPage(body, requestPath, firstQuery, options?.seen);
   const decoded = items.map((value) => {
     const row = dispatchEventRow(value, scoped);
     return options?.decode ? options.decode(row, headers) : (row as unknown as T);
