@@ -11,7 +11,7 @@ if [ -d /tmp/ts ]; then git -C /tmp/ts checkout -q -f "$head"; else git worktree
 echo "== stretch $head"
 cd /tmp/ts && { [ -d node_modules ] || /work/bin/rt-npm-cache bun install --frozen-lockfile --ignore-scripts 2>&1 | tail -2; }
 cd packages/proof-editor && bun run typecheck 2>&1 | tail -20
-bunx biome check --diagnostic-level=warn --max-diagnostics=none src/stretch.ts src/upload-stretches.ts src/engine-bundle.ts tests/stretch.test.ts 2>&1 | tail -30
+bunx biome check --write --diagnostic-level=warn --max-diagnostics=none src/stretch.ts src/upload-stretches.ts src/engine-bundle.ts tests/stretch.test.ts 2>&1 | tail -30; git diff; git checkout -q -f .
 for seed in 1 2 3; do STRETCH_SEED=$seed STRETCH_ROUNDS=4000 bun test tests/stretch.test.ts > /tmp/stretch.$seed 2>&1 & done; wait
 cut -c1-900 /tmp/stretch.[123] | grep -v '^$' | head -90
 echo "$head" > /tmp/stretch.head

@@ -277,6 +277,12 @@ func (b *block) placeOf(at int, own, other string, within textparts.Range) (plac
 		}
 		to += size
 	}
+	for from < at && own[from] == ' ' {
+		from++
+	}
+	for to > at+1 && own[to-1] == ' ' {
+		to--
+	}
 	key := own[from:to]
 	if strings.TrimSpace(key) == "" || strings.Index(own, key) != from || strings.Contains(own[from+1:], key) || strings.Contains(b.values, key) {
 		return 0, false
