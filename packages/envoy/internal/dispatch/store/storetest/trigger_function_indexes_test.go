@@ -40,6 +40,11 @@ var triggerWholeReads = []triggerWholeRead{
 	{table: "search_upkeep_switched", function: "search_upkeep_has_switched", reason: "it asks whether the older search triggers still have work", bound: "one row"},
 	{table: "merge_window_repositories", reason: "it asks whether the table holds any row, and stops at the first", bound: "one row per repository with a merge window"},
 	{
+		table: "comments", function: "message_comments_make",
+		reason: "a post of an older server is copied with the posts that it answers, where no comment has them yet",
+		bound:  "read when a server of an older release writes a post, when a person deletes a copied post, and in the one copy of the older posts",
+	},
+	{
 		table: "ci_check_map_heads", function: "pull_request_item_heads_row_security_propagate",
 		reason: "a new head finds the maps read at its commit, in every spelling of the repository", bound: "one row per repository",
 	},
