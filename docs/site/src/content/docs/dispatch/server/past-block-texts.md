@@ -71,4 +71,4 @@ In the row of `document_block_texts`, `shortened_offset` and `shortened_length` 
 
 ### Go back to an earlier release
 
-The lowest release that may serve is `legion-envoy-v91.0.0` ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)); it reads and saves block texts after the pass too, with no script.
+Every release from the [rollback floor](/legion/dispatch/server/processes/#two-builds-at-once) on reads and saves block texts after the pass too, so going back to one needs no script.
