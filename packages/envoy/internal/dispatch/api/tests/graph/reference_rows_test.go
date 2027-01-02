@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -169,7 +170,20 @@ func referenceRowsWhole(t *testing.T, reader referenceRowsReader, reference stri
 		Node  json.RawMessage   `json:"node"`
 		Edges []json.RawMessage `json:"edges"`
 	}](t, response)
-	return whole.Node, decodeReferenceRowsEdges(t, whole.Edges)
+	return whole.Node, decodeReferenceRowsEdges(t, namedAsTheLaterRoutesNameThem(t, whole.Edges))
+}
+
+func namedAsTheLaterRoutesNameThem(t *testing.T, raws []json.RawMessage) []json.RawMessage {
+	t.Helper()
+	named := slices.Clone(raws)
+	for index, edge := range decodeReferenceRowsEdges(t, raws) {
+		for _, renamed := range blockwire.RenamedEdges {
+			if edge.Kind == renamed.Old {
+				named[index] = bytes.Replace(edge.raw, []byte(`"kind":"`+renamed.Old+`"`), []byte(`"kind":"`+renamed.New+`"`), 1)
+			}
+		}
+	}
+	return named
 }
 
 type referenceRowsPage struct {
