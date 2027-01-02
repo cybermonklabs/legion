@@ -1,7 +1,11 @@
 package workflow
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -120,4 +124,78 @@ func retroEnd(row runRetroRow) string {
 		return fmt.Sprintf("open=%t", row.open())
 	}
 	return fmt.Sprintf("open=%t ended=%s outcome=%s by=%s", row.open(), row.ended.UTC().Format(time.RFC3339Nano), row.outcome, row.endedBy)
+}
+
+// TestOneFailedAgentsRetroEndHoldsBackNeitherAnotherAgentsNorTheBoot: the boot ends the open retro of each agent whose
+// claim failed (endRetrosOfFailedAgents) in a savepoint of its own, as closeOpenChecks closes each check. A retro end
+// that fails rolls back alone and is logged: the boot applies, it ends the other agent's retro, and the next boot ends
+// the one whose end failed.
+func TestOneFailedAgentsRetroEndHoldsBackNeitherAnotherAgentsNorTheBoot(t *testing.T) {
+	t.Parallel()
+	r := newRetroRig(t)
+	var logged bytes.Buffer
+	r.engine.log = slog.New(slog.NewJSONHandler(&logged, nil))
+	r.root(t, phase.Implementing)
+	failing, other := "LEGION-209", "LEGION-210"
+	for i, key := range []string{failing, other} {
+		r.member(t, key, "LEGION-208", phase.Admitted, 43+i)
+		startRetroFixtureRun(t, r, key)
+		seedRunClaim(t, r.pool, key, claim.RoleImplementer, 3, "working", "ses-"+key)
+		r.person(t, key, "done")
+		agent := treeRoleToken(t, key, claim.RoleImplementer)
+		if row, found := runRetroOf(t, r.pool, key, 3); !found || !row.open() || row.agent != agent {
+			t.Fatalf("UNKNOWN: the run_retros row of %s after the close = %+v (found %t), want the retro open on %s", key, row,
+				found, agent)
+		}
+		seedRunClaim(t, r.pool, key, claim.RoleImplementer, 3, "failed", "ses-"+key)
+	}
+	if _, err := r.pool.Exec(t.Context(), `delete from outbox where kind = 'supervise' and issue = any($1)
+		and payload->>'op' = 'start'`, []string{failing, other}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(t.Context(), `create function refuse_retro_end() returns trigger language plpgsql as $$
+		begin raise exception 'the test refuses to end the retro of %', old.issue; end $$`); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"run_retros", "task_retros"} {
+		if _, err := r.pool.Exec(t.Context(), `create trigger refuse_retro_end before update on `+table+` for each row
+			when (old.issue = '`+failing+`' and new.ended_by = '`+string(record.RetroEndAgentGone)+`')
+			execute function refuse_retro_end()`); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	r.apply("boot:LEGION:1", intake.DaemonBooted{Boot: 1})
+
+	if row, _ := runRetroOf(t, r.pool, other, 3); row.ended == nil || row.outcome != record.RetroOutcomeStopped ||
+		row.endedBy != record.RetroEndAgentGone {
+		t.Fatalf("after the boot the retro of %s = %+v, want it ended stopped by its agent's going", other, row)
+	}
+	if row, _ := runRetroOf(t, r.pool, failing, 3); !row.open() || row.ended != nil {
+		t.Fatalf("after the boot the retro of %s = %+v, want it still open: its end failed and rolled back", failing, row)
+	}
+	var refusals []map[string]any
+	for line := range strings.Lines(logged.String()) {
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("decode the engine's log line %q: %v", line, err)
+		}
+		if entry["level"] == "ERROR" && strings.Contains(fmt.Sprint(entry["error"]), "the test refuses") {
+			refusals = append(refusals, entry)
+		}
+	}
+	if len(refusals) != 1 || refusals[0]["issue"] != failing {
+		t.Fatalf("the engine's ERROR lines about the refused end = %v, want one naming %s", refusals, failing)
+	}
+
+	for _, table := range []string{"run_retros", "task_retros"} {
+		if _, err := r.pool.Exec(t.Context(), `drop trigger refuse_retro_end on `+table); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.apply("boot:LEGION:2", intake.DaemonBooted{Boot: 2})
+	if row, _ := runRetroOf(t, r.pool, failing, 3); row.ended == nil || row.outcome != record.RetroOutcomeStopped ||
+		row.endedBy != record.RetroEndAgentGone {
+		t.Fatalf("after the next boot the retro of %s = %+v, want it ended stopped by its agent's going", failing, row)
+	}
 }
