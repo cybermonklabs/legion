@@ -1165,7 +1165,8 @@
     "TestEventStoreReaderPodSignsInBeforeTheReaderStarts",
     "TestEventStoreResolverRefusesInvalidInputs/no_Envoy_image",
     "TestEventStoreResolverRefusesInvalidInputs/an_Envoy_image_without_a_digest",
-    "TestEventStoreRefusesASeedInAnyPlainInput/envoyImage"
+    "TestEventStoreRefusesASeedInAnyPlainInput/envoyImage",
+    "TestEventStoreReaderTokenConfigHasAConfigMapOfItsOwn"
   ],
   "//packages/envoy/infra/provider:provider_test": [
     "TestConstructRefusesAFractionInEveryIntegerInput",

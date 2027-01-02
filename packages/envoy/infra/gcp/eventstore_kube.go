@@ -52,6 +52,7 @@ func eventStoreUsersSecret(name string) string      { return name + "-users" }
 func eventStoreConfigMap(name string) string        { return name + "-config" }
 func eventStoreScriptsConfigMap(name string) string { return name + "-scripts" }
 func eventStoreReaderName(name string) string       { return name + "-reader" }
+func eventStoreReaderConfigMap(name string) string  { return name + "-reader-token" }
 
 func sha256Hex(text string) string {
 	sum := sha256.Sum256([]byte(text))
@@ -352,8 +353,9 @@ func newEventStoreReader(ctx *pulumi.Context, name string, natsURLs pulumi.Strin
 	if err != nil {
 		return err
 	}
-	config, err := corev1.NewConfigMap(ctx, readerName, &corev1.ConfigMapArgs{
-		Metadata: objectMeta(readerName, s.namespace),
+	configName := eventStoreReaderConfigMap(s.name)
+	config, err := corev1.NewConfigMap(ctx, configName, &corev1.ConfigMapArgs{
+		Metadata: objectMeta(configName, s.namespace),
 		Data:     pulumi.StringMap{eventstore.ReaderConfigFile: pulumi.String(s.readerConfig)},
 	}, opts...)
 	if err != nil {
@@ -493,7 +495,7 @@ func eventStoreReaderPod(s eventStoreSettings, env corev1.EnvVarArrayInput, sign
 		InitContainers:                corev1.ContainerArray{check},
 		Containers:                    corev1.ContainerArray{reader},
 		Volumes: corev1.VolumeArray{
-			corev1.VolumeArgs{Name: pulumi.String("config"), ConfigMap: &corev1.ConfigMapVolumeSourceArgs{Name: pulumi.String(eventStoreReaderName(s.name))}},
+			corev1.VolumeArgs{Name: pulumi.String("config"), ConfigMap: &corev1.ConfigMapVolumeSourceArgs{Name: pulumi.String(eventStoreReaderConfigMap(s.name))}},
 			token,
 			started,
 		},

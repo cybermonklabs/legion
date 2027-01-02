@@ -173,7 +173,7 @@
     "volumes": [
       {
         "configMap": {
-          "name": "event-store-reader"
+          "name": "event-store-reader-token"
         },
         "name": "config"
       },

@@ -207,7 +207,7 @@ func TestEventStoreObjectsHoldWhatEventstoreRenders(t *testing.T) {
 	}
 	require.Equal(t, map[string]any{"legion.xml": eventstore.ConfigXML()}, data(configMapType, "event-store-config", "data"))
 	require.Equal(t, map[string]any{"access-sync.sh": eventstore.AccessSync()}, data(configMapType, "event-store-scripts", "data"))
-	require.Equal(t, map[string]any{"redpanda-connect.yaml": eventstore.ReaderTokenConfig()}, data(configMapType, "event-store-reader", "data"))
+	require.Equal(t, map[string]any{"redpanda-connect.yaml": eventstore.ReaderTokenConfig()}, data(configMapType, "event-store-reader-token", "data"))
 
 	secretValue := func(name, key string) string {
 		data, secret := pulumitest.Plain(m.Named(t, kubeSecretType, name).Inputs["stringData"])
@@ -227,6 +227,36 @@ func TestEventStoreObjectsHoldWhatEventstoreRenders(t *testing.T) {
 		require.False(t, r.Inputs["special"].BoolValue(), "%s is letters and digits alone", r.Name)
 	}
 	require.Len(t, registrationsOf(m, randomPasswordType), 4)
+}
+
+// The reader's configuration for a sign-in by token stands in a ConfigMap of its own, under a Pulumi name and an
+// object name that the seed-form configuration never had. Pulumi writes a ConfigMap before the Deployment that
+// mounts it, so an update that rewrote the seed-form ConfigMap and stopped there would leave the running reader, still
+// on its seed environment, to restart into a configuration that asks for a token it lacks. With its own name, the
+// old reader restarts on its old ConfigMap until the Deployment moves, and Pulumi deletes that one after the update.
+func TestEventStoreReaderTokenConfigHasAConfigMapOfItsOwn(t *testing.T) {
+	t.Parallel()
+	m := runDefaultEventStore(t)
+	const seedForm = "event-store-reader"
+	var names []string
+	for _, r := range registrationsOf(m, configMapType) {
+		names = append(names, r.Name)
+		require.NotEqual(t, seedForm, r.Name, "a ConfigMap keeps the Pulumi name of the seed-form configuration")
+		require.NotEqual(t, seedForm, inputsOf(r)["metadata"].(map[string]any)["name"], "a ConfigMap keeps the object name of the seed-form configuration")
+	}
+	require.Contains(t, names, "event-store-reader-token")
+	config := m.Named(t, configMapType, "event-store-reader-token")
+	require.Equal(t, map[string]any{"name": "event-store-reader-token", "namespace": "event-store"}, inputsOf(config)["metadata"])
+	require.Equal(t, map[string]any{"redpanda-connect.yaml": eventstore.ReaderTokenConfig()}, inputsOf(config)["data"])
+	var mounted []any
+	for _, volume := range podTemplateOf(t, m, deploymentType, "event-store-reader")["spec"].(map[string]any)["volumes"].([]any) {
+		if c, ok := volume.(map[string]any)["configMap"]; ok {
+			mounted = append(mounted, c)
+		}
+	}
+	require.Equal(t, []any{map[string]any{"name": "event-store-reader-token"}}, mounted, "the Deployment mounts the token-form ConfigMap alone")
+	require.Contains(t, m.Named(t, deploymentType, "event-store-reader").RPC.GetDependencies(),
+		"urn:pulumi:s::p::"+eventStoreType+"$"+configMapType+"::event-store-reader-token", "the Deployment waits for that ConfigMap")
 }
 
 func TestEventStoreStatefulSetIsProtectedAndKeepsItsClaim(t *testing.T) {
