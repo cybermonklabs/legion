@@ -33,7 +33,29 @@ func TestTheConnectionsOfAnEndedRightAreCutWithinTenSeconds(t *testing.T) {
 				t.Errorf("the last mail by the old path came %s after the change, want one after it and within %s", last.Sub(changed), cutBound)
 			}
 			s.awaitCutOf(t, number)
-			s.requireLogged(t, "session/"+p.name, "path_changed", "n3")
+			s.requireLogged(t, "session/"+p.name, "path_changed", "n3", number)
+		})
+	})
+	t.Run("a-changed-path-of-a-session-on-native", func(t *testing.T) {
+		t.Parallel()
+		onEachTransport(t, s.hubs[2], func(t *testing.T, transport, url string) {
+			p, first := s.legacySession(t, "ses_changed_on_native_"+transport)
+			s.in(t, p, url, first)
+			there := s.nextMove()
+			s.moved(t, p.name, there)
+			token, told, problem := p.token(t, s.brokers[0])
+			if told != "native" || problem != "" {
+				t.Fatalf("a token of %s names the path %q and the problem %q, want native and none", p.name, told, problem)
+			}
+			conn := s.in(t, p, url, token)
+			s.nativeMail(t, p, conn).requireFlows(t, p.name)
+			back := s.nextMove()
+			back.From, back.To = there.To, there.From
+			changed := time.Now()
+			number := s.changePath(t, p.name, back)
+			requireCutInTime(t, conn, changed, p.name)
+			s.awaitCutOf(t, number)
+			s.requireLogged(t, "session/"+p.name, "path_changed", "n3", number)
 		})
 	})
 	t.Run("a-move-that-waits-for-the-end-of-the-old-path", func(t *testing.T) {
@@ -94,7 +116,7 @@ func TestTheConnectionsOfAnEndedRightAreCutWithinTenSeconds(t *testing.T) {
 				t.Errorf("the other pod of the service lost its connection: %v", err)
 			}
 			requireServiceIn(t, url, s.podToken(t, good), "the good pod's next connection")
-			s.requireLogged(t, "jsread/"+cutReader, "pod_ended", "n1")
+			s.requireLogged(t, "jsread/"+cutReader, "pod_ended", "n1", number)
 			s.requireActLogged(t, map[string]any{"act": "pod_ended", "pod_uid": bad}, at)
 		})
 	})
@@ -155,7 +177,11 @@ func (s *cutStand) requireActLogged(t *testing.T, fields map[string]any, at time
 
 func TestASignInThatWasJudgedBeforeTheEndIsCut(t *testing.T) {
 	t.Parallel()
-	s := newCutStand(t, "late-tcp", "late-websocket")
+	requireLateSignInCut(t, newCutStand(t, "late-tcp", "late-websocket"))
+}
+
+func requireLateSignInCut(t *testing.T, s *cutStand) {
+	t.Helper()
 	hub := s.hubs[0]
 	for transport, url := range map[string]string{"tcp": hub.URL(), "websocket": hub.WebSocketURL()} {
 		t.Run("its-answer-is-held-across-the-first-look/"+transport, func(t *testing.T) {
@@ -433,7 +459,7 @@ func TestFrozenListChangeUsesExpiryWithoutAFalseProof(t *testing.T) {
 				}
 				continue
 			}
-			if !errors.Is(err, nats.ErrAuthorization) {
+			if !s.wasRefused(err) {
 				t.Fatalf("the sign-in of %s with another list ended with %v, want in or refused", session.name, err)
 			}
 			if look := s.lookOf(t, session.name); look != nil {

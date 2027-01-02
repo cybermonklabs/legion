@@ -412,13 +412,14 @@ func (r *lacksRoleRig) awaitRound(why string) {
 	}
 }
 
-func (r *lacksRoleRig) replacedAtTheBound(why string) {
+func (r *lacksRoleRig) endTurnAndAwaitReplacement(why string) {
 	r.t.Helper()
 	if r.pod == "" {
 		r.t.Fatalf("%s: the rig records no pod for the round to replace", why)
 	}
-	r.clock.advance(pauseRigPodUpdateGrace + time.Minute)
-	r.await(why+": the round to replace the pod at its bound", func() bool {
+	worker := r.implementer()
+	r.handle(worker, supervise.StreamTurnEnd{Claim: worker})
+	r.await(why+": the round to replace the pod after the implementer's turn ends", func() bool {
 		uid, gone := r.pods.podOf(r.issue)
 		return uid != "" && (gone || uid != r.pod)
 	})
@@ -469,11 +470,13 @@ func TestAStartOfARoleThePodWasBuiltWithoutWaitsAndIsEndedOrToldOnEveryPath(t *t
 	t.Run("a start row", func(t *testing.T) {
 		t.Parallel()
 		r := newLacksRoleRig(t)
+		worker := r.implementer()
+		r.handle(worker, supervise.StreamTurnStart{Claim: worker})
 		row := r.startChecker()
 		r.wantStartWaits(row)
 		r.awaitRound("the start's wait")
 		r.wantToldNothing("the round opened over the start's wait")
-		r.replacedAtTheBound("the start's wait")
+		r.endTurnAndAwaitReplacement("the start's wait")
 		r.wantCheckerStarted("the start's wait")
 		r.wantNoChargedLaunch()
 		if refused := r.pods.refusalsOf(r.checker()); len(refused) != 0 {
@@ -483,12 +486,14 @@ func TestAStartOfARoleThePodWasBuiltWithoutWaitsAndIsEndedOrToldOnEveryPath(t *t
 	t.Run("a retry", func(t *testing.T) {
 		t.Parallel()
 		r := newLacksRoleRig(t, lacksRoleChecker(supervise.StateFailed))
+		worker := r.implementer()
+		r.handle(worker, supervise.StreamTurnStart{Claim: worker})
 		r.startsTheChecker(http.MethodPost, "/legion/v1/operator/claims/"+string(r.checker())+"/retry", nil)
 		r.wantCheckerWaits("the operator's retry")
 		r.startsTheChecker(http.MethodPost, "/legion/v1/operator/claims/"+string(r.checker())+"/deliver", api.DeliverRequest{Task: lacksRoleTask})
 		r.awaitRound("the retry's wait")
 		r.wantToldNothing("the round opened over the retry's wait")
-		r.replacedAtTheBound("the retry's wait")
+		r.endTurnAndAwaitReplacement("the retry's wait")
 		r.wantCheckerStarted("the retry's wait")
 		r.wantNoChargedLaunch()
 	})

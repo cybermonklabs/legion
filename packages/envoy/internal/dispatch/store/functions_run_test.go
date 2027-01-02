@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -11,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var keepsRowKeys = regexp.MustCompile(`_row_security_(stamp|propagate)$|^dispatch_`)
+var keepsRowKeys = regexp.MustCompile(`_row_security_(stamp|propagate)$|^row_security_left_to_fill$|^dispatch_`)
 
 func functionsRunBy(t *testing.T, database *Store, work func(*Store) error) []string {
 	t.Helper()

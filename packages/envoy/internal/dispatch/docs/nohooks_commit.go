@@ -8,7 +8,7 @@ type commitHooks struct{}
 
 type commitNotes struct{}
 
-func (*roomRendering) noted(*commitNote) {}
+func (*commitNotes) keep(*roomRendering, *commitNote) {}
 
 func (*commitHooks) classDelivered(string, *roomCursor, uint64, crdt.LoggedUpdate, *commitNote) {}
 
@@ -17,6 +17,8 @@ func (*commitHooks) classQueued(string, *roomCursor, uint64, bool, bool) {}
 func (*commitHooks) forkPointPosition(string) {}
 
 func (*commitHooks) coldForkDecoded(string) {}
+
+func (*commitHooks) openCopyFollows(string) {}
 
 func (*commitHooks) readPointDrain(string) {}
 

@@ -85,78 +85,60 @@ func TestTheSelectionInputCarriesTheRecordsRunsAndEachNamesGap(t *testing.T) {
 }
 
 // A run Dispatch writes itself is no CI evidence: a run of a check that Dispatch's or Legion's own
-// processes post (checknames.DispatchWritten) is left out whichever App posted it and whatever the
-// server's settings say, and so is the approval check's run by its App. With no setting at all,
-// a `Dispatch verification` run of Dispatch's own App and a legion-verdict run of GitHub Actions
-// are left out, and an `approval` run of the approval App reads absent though the CI checks map
-// gives the name that App; every other run stays, an `approval` run of another App included.
-// Mutant: the list keyed on the settings as before (Dispatch verification and legion-verdict
-// kept with no setting; fails); the list not applied (SelectionInput keeps every run; fails).
+// processes post (checknames.DispatchWritten) is left out whichever App posted it. A `Dispatch
+// verification` run of Dispatch's own App, a `Legion verification` run and a legion-verdict run of
+// GitHub Actions are left out, and a `Dispatch verification` run reads absent though the CI checks
+// map gives the name that App; every other run stays.
+// Mutant: the list keyed on the verdict App as before (legion-verdict of GitHub Actions kept;
+// fails); the list not applied (SelectionInput keeps every run; fails).
 func TestARunDispatchWritesIsNoCIEvidence(t *testing.T) {
 	t.Parallel()
 	const legionApp, verdictApp, windowApp = 5341240, 5341241, 5341305
-	approval := mergewindow.ApprovalCheck{Name: "approval", AppID: legionApp}
-	for _, row := range []struct {
-		name   string
-		checks DispatchChecks
-	}{
-		{"no setting", DispatchChecks{}},
-		{"the approval check set", DispatchChecks{Approval: approval}},
-	} {
-		head := Head{Known: true, Runs: []cievidence.CheckRun{
-			successRun(1, "Legion verification", legionApp),
-			successRun(2, "merge-window", windowApp),
-			successRun(3, "legion-verdict", verdictApp),
-			successRun(4, "legion-verdict", 15368),
-			successRun(5, "lint", legionApp),
-			successRun(6, "Legion merge order", windowApp),
-			successRun(7, "merge-bot", legionApp),
-			successRun(8, "Dispatch verification", windowApp),
-			successRun(9, "approval", legionApp),
-		}}
-		input, writtenOnly := SelectionInput(head, row.checks)
-		var kept []int64
-		for _, r := range input.Runs {
-			kept = append(kept, r.ID)
-		}
-		wantKept, wantWritten := []int64{5}, []string{"Dispatch verification", "Legion merge order", "Legion verification", "approval", "legion-verdict", "merge-bot", "merge-window"}
-		if row.checks.Approval.Name == "" {
-			wantKept, wantWritten = []int64{5, 9}, slices.DeleteFunc(slices.Clone(wantWritten), func(name string) bool { return name == "approval" })
-		}
-		if !reflect.DeepEqual(kept, wantKept) {
-			t.Errorf("%s: SelectionInput keeps runs %v; want %v, every run Dispatch writes left out", row.name, kept, wantKept)
-		}
-		if !reflect.DeepEqual(writtenOnly, wantWritten) {
-			t.Errorf("%s: SelectionInput names %v written only; want %v", row.name, writtenOnly, wantWritten)
-		}
-		input.Map = cichecks.Map{Apps: map[string]int64{"approval": legionApp, "Dispatch verification": windowApp, "lint": legionApp}}
-		input.OpenCurrent, input.Repo, input.Place = false, "acme/widgets", "acme/widgets at the head"
-		answers := cichecks.Select(input, []string{"approval", "Dispatch verification", "lint"})
-		if got := answers["Dispatch verification"]; got.Case != cichecks.CaseAbsent {
-			t.Errorf("%s: a Dispatch verification success of App %d reads %+v; want absent, since Dispatch writes that run", row.name, windowApp, got)
-		}
-		if got, written := answers["approval"], row.checks.Approval.Name != ""; (got.Case == cichecks.CaseAbsent) != written {
-			t.Errorf("%s: an approval success of App %d reads %+v; want absent %t", row.name, legionApp, got, written)
-		}
-		if got := answers["lint"]; got.Conclusion != "success" {
-			t.Errorf("%s: lint reads %+v; want its pass", row.name, got)
-		}
+	head := Head{Known: true, Runs: []cievidence.CheckRun{
+		successRun(1, "Legion verification", legionApp),
+		successRun(2, "merge-window", windowApp),
+		successRun(3, "legion-verdict", verdictApp),
+		successRun(4, "legion-verdict", 15368),
+		successRun(5, "lint", legionApp),
+		successRun(6, "Legion merge order", windowApp),
+		successRun(7, "merge-bot", legionApp),
+		successRun(8, "Dispatch verification", windowApp),
+	}}
+	input, writtenOnly := SelectionInput(head, DispatchChecks{})
+	var kept []int64
+	for _, r := range input.Runs {
+		kept = append(kept, r.ID)
+	}
+	if want := []int64{5}; !reflect.DeepEqual(kept, want) {
+		t.Errorf("SelectionInput keeps runs %v; want %v, every run Dispatch writes left out", kept, want)
+	}
+	if want := []string{"Dispatch verification", "Legion merge order", "Legion verification", "legion-verdict", "merge-bot", "merge-window"}; !reflect.DeepEqual(writtenOnly, want) {
+		t.Errorf("SelectionInput names %v written only; want %v", writtenOnly, want)
+	}
+	input.Map = cichecks.Map{Apps: map[string]int64{"Dispatch verification": windowApp, "lint": legionApp}}
+	input.OpenCurrent, input.Repo, input.Place = false, "acme/widgets", "acme/widgets at the head"
+	selected := cichecks.Select(input, []string{"Dispatch verification", "lint"})
+	if got := selected["Dispatch verification"]; got.Case != cichecks.CaseAbsent {
+		t.Errorf("a Dispatch verification success of App %d reads %+v; want absent, since Dispatch writes that run", windowApp, got)
+	}
+	if got := selected["lint"]; got.Conclusion != "success" {
+		t.Errorf("lint reads %+v; want its pass", got)
 	}
 
 	failing := successRun(12, "merge-window", windowApp)
 	failing.Conclusion = cievidence.ConclusionFailure
 	mixed := Head{Known: true, Runs: []cievidence.CheckRun{
 		successRun(11, "unit-tests", 15368), failing, successRun(13, "Legion merge order", windowApp),
-		successRun(14, "legion-verdict", verdictApp), successRun(15, "approval", legionApp),
-		successRun(16, "approval", 57789),
+		successRun(14, "legion-verdict", verdictApp), successRun(15, "lint", legionApp),
+		successRun(16, "lint", 57789),
 	}}
-	mixedInput, mixedWritten := SelectionInput(mixed, DispatchChecks{Approval: approval})
+	mixedInput, mixedWritten := SelectionInput(mixed, DispatchChecks{})
 	var mixedKept []int64
 	for _, r := range mixedInput.Runs {
 		mixedKept = append(mixedKept, r.ID)
 	}
-	if want := []int64{11, 16}; !reflect.DeepEqual(mixedKept, want) {
-		t.Errorf("SelectionInput of the head with Dispatch's runs keeps runs %v; want %v: unit-tests and the other App's approval run", mixedKept, want)
+	if want := []int64{11, 15, 16}; !reflect.DeepEqual(mixedKept, want) {
+		t.Errorf("SelectionInput of the head with Dispatch's runs keeps runs %v; want %v: unit-tests and both lint runs", mixedKept, want)
 	}
 	if want := []string{"Legion merge order", "legion-verdict", "merge-window"}; !reflect.DeepEqual(mixedWritten, want) {
 		t.Errorf("SelectionInput of the head with Dispatch's runs names %v written only; want %v", mixedWritten, want)
@@ -323,40 +305,6 @@ func successRun(id int64, name string, app int64) cievidence.CheckRun {
 		StartedAt: started, CompletedAt: started.Add(time.Minute), CheckSuiteID: id + 1000}
 }
 
-// The approval check is keyed on its settings' name and App, never on a fixed name: named
-// `team-approval`, a run of that name by the approval App is written, and an `approval` run of the
-// same App then is not, nor a team-approval run of another App; with either setting unset no
-// approval run is written. A run of a check that Dispatch's or Legion's own processes post is
-// written by its name alone (checknames.DispatchWritten), whatever the settings name and whichever
-// App posted it: the approval check set or not, and also where the approval check is itself one of
-// those names and the run is another App's (spec R32).
-// Mutants: the fixed name `approval` (the renamed run counts; fails); the approval run keyed on its
-// name alone (another App's run written; fails); the six keyed on the settings (a Dispatch
-// verification run of another App kept; fails).
-func TestTheApprovalCheckIsKeyedOnItsSettings(t *testing.T) {
-	t.Parallel()
-	const app = 5341240
-	renamed := DispatchChecks{Approval: mergewindow.ApprovalCheck{Name: "team-approval", AppID: app}}
-	if !renamed.Written(successRun(1, "team-approval", app)) || renamed.Written(successRun(2, "approval", app)) {
-		t.Errorf("the approval check renamed team-approval: want its run of App %d written and approval's not", app)
-	}
-	if renamed.Written(successRun(3, "team-approval", app+1)) {
-		t.Errorf("a team-approval run of another App is written; want it kept")
-	}
-	for _, unset := range []mergewindow.ApprovalCheck{{AppID: app}, {Name: "team-approval"}, {}} {
-		if checks := (DispatchChecks{Approval: unset}); checks.Written(successRun(4, "team-approval", app)) {
-			t.Errorf("the approval check %+v, with a setting unset, writes a run of team-approval of App %d", unset, app)
-		}
-	}
-	for _, checks := range []DispatchChecks{{}, renamed, {Approval: mergewindow.ApprovalCheck{Name: "Dispatch verification", AppID: app}}} {
-		for _, name := range []string{"Dispatch verification", "Legion verification", "legion-verdict", "Legion merge order", "merge-window", "merge-bot"} {
-			if !checks.Written(successRun(5, name, app+1)) {
-				t.Errorf("the approval check %+v: a run of %q of App %d is kept; want it written, as a check Dispatch's or Legion's own processes post", checks.Approval, name, app+1)
-			}
-		}
-	}
-}
-
 // Each gap reason the record gives reads as words of its own in a name's detail, never as the bare
 // reason nor as the words of a reason with no case; a gap of a status context names the context
 // rather than a check suite, and a gap of the whole lane or head names no check suite. Mutant: a
@@ -387,5 +335,117 @@ func TestEachGapReasonIsWorded(t *testing.T) {
 	}
 	if words := (Gap{Name: "ci/lint", Reason: GapRepairGaveUp}).words(); !strings.Contains(words, `"ci/lint"`) || strings.Contains(words, GapRepairGaveUp) {
 		t.Errorf("a repair that gave up on ci/lint reads %q: want it to name \"ci/lint\" in words of its own", words)
+	}
+}
+
+var selectionReads = map[reflect.Type][]string{
+	reflect.TypeFor[Head]():                {"Runs", "Suites", "Statuses", "Known", "StatusOnly", "Missing"},
+	reflect.TypeFor[cievidence.CheckRun](): {"ID", "AppID", "AppSlug", "Name", "Status", "Conclusion", "StartedAt", "CompletedAt", "URL", "CheckSuiteID"},
+	reflect.TypeFor[Suite]():               {"ID", "AppID", "Workflow"},
+	reflect.TypeFor[Workflow]():            {"Path", "Event", "RunID", "Attempts"},
+	reflect.TypeFor[Attempt]():             {"Number", "StartedAt"},
+	reflect.TypeFor[cievidence.Status]():   {"Context"},
+	reflect.TypeFor[Gap]():                 {"SuiteID", "Name", "Reason", "FromStatus"},
+}
+
+var selectionSkips = map[reflect.Type][]string{
+	reflect.TypeFor[Head]():                {"Placed", "Generation", "StreamEpoch"},
+	reflect.TypeFor[cievidence.CheckRun](): {"WorkflowEvent", "Output", "Unresolved", "Held", "Read", "Seq", "Epoch"},
+	reflect.TypeFor[Suite](): {"AppSlug", "Status", "Conclusion", "HeadBranch", "LatestRuns", "NewestAttempt", "CompletedAttempt",
+		"ListsPullRequest", "UpdatedAt", "Current", "Short"},
+	reflect.TypeFor[Workflow]():          {},
+	reflect.TypeFor[Attempt]():           {"Completed"},
+	reflect.TypeFor[cievidence.Status](): {"ID", "State", "CreatedAt", "TargetURL", "Description", "CreatorLogin", "CreatorID"},
+	reflect.TypeFor[Gap]():               {},
+}
+
+func TestSelectionFactsNameEveryFieldOfTheRecord(t *testing.T) {
+	t.Parallel()
+	for typ, reads := range selectionReads {
+		named := append(slices.Clone(reads), selectionSkips[typ]...)
+		for i := range typ.NumField() {
+			field := typ.Field(i)
+			if field.IsExported() && slices.Index(named, field.Name) < 0 {
+				t.Errorf("%s.%s is in neither selectionReads nor selectionSkips: decide whether SelectionInput reads it", typ, field.Name)
+			}
+		}
+		for _, name := range named {
+			if _, ok := typ.FieldByName(name); !ok {
+				t.Errorf("%s has no field %s", typ, name)
+			}
+		}
+	}
+}
+
+// SelectionRevision moves on each fact the selection reads, a commit status at a check's old name
+// and a gap of a suite only Dispatch's own runs name among them, and on no fact it does not read:
+// run output, placements, stream positions, suite times, a status's state, or a second post of the
+// merge bot's own check.
+func TestSelectionRevisionFollowsWhatTheSelectionReads(t *testing.T) {
+	t.Parallel()
+	const own = "merge-bot"
+	if !mergewindow.IsMergeOutputCheck(own) {
+		t.Fatalf("control: %s is not one of Dispatch's own checks", own)
+	}
+	at := time.Date(2026, 12, 25, 3, 0, 0, 0, time.UTC)
+	fixture := func() Head {
+		return Head{Known: true,
+			Runs: []cievidence.CheckRun{
+				{ID: 1, AppID: 15368, AppSlug: "github-actions", Name: "go-checks", Status: cievidence.RunCompleted,
+					Conclusion: cievidence.ConclusionSuccess, StartedAt: at, CompletedAt: at, CheckSuiteID: 10, Output: cievidence.Output{Title: "ok"}},
+				{ID: 2, AppID: 99, Name: own, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess, CheckSuiteID: 20},
+			},
+			Suites: []Suite{
+				{ID: 10, AppID: 15368, UpdatedAt: at, Workflow: &Workflow{Path: ".github/workflows/ci.yaml", Event: "pull_request", RunID: 11,
+					Attempts: []Attempt{{Number: 1, StartedAt: at, Completed: true}}}},
+				{ID: 20, AppID: 99},
+			},
+		}
+	}
+	revision := func(h Head) string {
+		t.Helper()
+		got, err := SelectionRevision(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	unread := func(h Head, name string) bool {
+		input, _ := SelectionInput(h, DispatchChecks{})
+		_, ok := input.Unread(name, 0)
+		return ok
+	}
+	base := revision(fixture())
+	for _, tc := range []struct {
+		name   string
+		change func(*Head)
+		moves  bool
+	}{
+		{"run output", func(h *Head) { h.Runs[0].Output.Title = "changed" }, false},
+		{"placements and stream position", func(h *Head) { h.Placed, h.Generation, h.StreamEpoch = map[int64]int{1: 1}, 9, 9 }, false},
+		{"suite time and attempt completion", func(h *Head) {
+			h.Suites[0].UpdatedAt = at.Add(time.Minute)
+			h.Suites[0].Workflow.Attempts[0].Completed = false
+		}, false},
+		{"a second post of the bot's own check", func(h *Head) {
+			h.Runs = append(h.Runs, cievidence.CheckRun{ID: 3, AppID: 99, Name: own, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess, CheckSuiteID: 20})
+		}, false},
+		{"a failed run", func(h *Head) { h.Runs[0].Conclusion = cievidence.ConclusionFailure }, true},
+		{"a commit status at the check's old name", func(h *Head) {
+			h.Statuses = []cievidence.Status{{Context: "go-checks-old", State: "success"}}
+		}, true},
+		{"a gap of the suite only the bot's own run names", func(h *Head) { h.Missing = []Gap{{SuiteID: 20, Reason: GapSuiteShort}} }, true},
+	} {
+		h := fixture()
+		tc.change(&h)
+		if moved := revision(h) != base; moved != tc.moves {
+			t.Errorf("%s: the revision moved %t; want %t", tc.name, moved, tc.moves)
+		}
+	}
+	status, gap := fixture(), fixture()
+	status.Statuses = []cievidence.Status{{Context: "go-checks-old", State: "success"}}
+	gap.Missing = []Gap{{SuiteID: 20, Reason: GapSuiteShort}}
+	if unread(fixture(), "go-checks-old") || !unread(status, "go-checks-old") || !unread(gap, "go-checks-old") {
+		t.Errorf("control: the status and the gap do not change the selection's answer for the old name")
 	}
 }

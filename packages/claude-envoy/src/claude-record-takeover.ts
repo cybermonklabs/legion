@@ -479,10 +479,11 @@ export interface RecordStateWriter extends ReplayStateWriter {
 export function claudeRecordStateWriter(
   runtime: ClaudeRecordRuntime,
   restored: ReplayStateFile,
+  earlier: Promise<void> = Promise.resolve(),
 ): RecordStateWriter {
   let newest = restored.consumer
   let saved = JSON.stringify(newest)
-  let writing: Promise<void> = Promise.resolve()
+  let writing = earlier
   const write = <T>(step: () => Promise<T>): Promise<T> => {
     const run = writing.then(step)
     writing = run.then(
@@ -495,18 +496,21 @@ export function claudeRecordStateWriter(
     binding: runtime.binding,
     now: runtime.now,
     inOrder: write,
-    saved: async () => restored.state,
-    append: (change) => runtime.append([runtime.record("follow-change", change)]),
-    appendIf: async (batch, may) =>
-      (await runtime.appendIf(batch, may)) ? undefined : await runtime.read(),
+    saved: async (known) => known ?? restored.state,
+    current: async () => savedFollows(await runtime.read()),
+    append: (change, askedAt) => runtime.append([runtime.record("follow-change", change, askedAt)]),
+    appendIf: runtime.appendIf,
   })
+  const withOwnTimes = (snapshot: ReplayStateFile["consumer"]) =>
+    snapshot && { ...snapshot, follows: follows.ownTimes(snapshot.follows) }
   return {
     ledger: ({ state }) => follows.save({ ...state, topics: rememberedTopics(state?.topics) }),
+    takeChanges: follows.takeChanges,
     claimRemoval: follows.claim,
     consumer(snapshot) {
       newest = snapshot
       return write(async () => {
-        const position = newest
+        const position = withOwnTimes(newest)
         const text = JSON.stringify(position)
         if (position === undefined || text === saved) return
         await runtime.append([runtime.record("relay-position", relayPosition(position))])
@@ -514,5 +518,12 @@ export function claudeRecordStateWriter(
       })
     },
     idle: () => writing,
+    state: () => ({
+      ledger: [],
+      state: follows.newest() ?? restored.state,
+      consumer: withOwnTimes(newest),
+    }),
+    knownTopics: () => (follows.known() ?? restored.state)?.topics ?? [],
+    areFollowsSaved: follows.isSaved,
   }
 }

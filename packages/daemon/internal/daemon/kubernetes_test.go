@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -448,8 +449,8 @@ func TestAKubernetesDaemonServesItsWorkerStreamOnTCPAndRunsNoHostPaneMachinery(t
 			switch {
 			case servedBootCall(t, w, r, project):
 				return
-			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
-				body = []any{}
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
+				body = dispatchtest.Page(r.URL.Query(), []any{})
 			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/LEGSMOKE-9" && r.URL.RawQuery == "exclude=artifacts":
 				body = map[string]any{"key": "LEGSMOKE-9", "title": "an operator's claim", "status": "in_progress", "labels": []string{},
 					"last_seq": 1, "project": project, "resolved_repo": "acme/widgets"}
@@ -991,10 +992,10 @@ func TestAKubernetesDaemonRefusesAnOperatorPodCollidingWithLegionsBeforeItsBoot(
 			change: func(cfg *config.Config) {
 				cfg.Runtime.Kubernetes.Pod = config.PodConfig{
 					Volumes:      []corev1.Volume{{Name: "creds", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "legion-creds"}}}},
-					VolumeMounts: []corev1.VolumeMount{{Name: "creds", MountPath: "/var/run/legion/launcher", ReadOnly: true}},
+					VolumeMounts: []corev1.VolumeMount{{Name: "creds", MountPath: "/var/run/legion/state", ReadOnly: true}},
 				}
 			},
-			want: "runtime.kubernetes.pod.volume_mounts[0].mount_path /var/run/legion/launcher overlaps /var/run/legion/launcher, which Legion mounts in every pod: a mount may be neither at, under, nor above one of Legion's",
+			want: "runtime.kubernetes.pod.volume_mounts[0].mount_path /var/run/legion/state overlaps /var/run/legion/state, which Legion mounts in every pod: a mount may be neither at, under, nor above one of Legion's",
 		},
 		{
 			name: "a volume of the slot of a role",
@@ -1240,6 +1241,31 @@ func TestEveryDurationKeyReachesTheRuntimeOptionThatTakesIt(t *testing.T) {
 	} {
 		if row.got != row.want {
 			t.Errorf("%s = %s, want %s", row.option, row.got, row.want)
+		}
+	}
+}
+
+func TestTheNativeNATSServersReachBothRuntimesBesideTheDaemonsOwn(t *testing.T) {
+	t.Parallel()
+	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
+	cfg.NatsURLs, cfg.NativeNatsURLs = []string{"nats://nats.example.com:4222"}, []string{"wss://a.example.com:443", "wss://b.example.com:443"}
+
+	pods, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
+	if err != nil {
+		t.Fatalf("sandboxOptions: %v", err)
+	}
+	panes := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger(), "/test/legion")
+	for _, row := range []struct {
+		option    string
+		got, want []string
+	}{
+		{"sandbox NATSURLs", pods.NATSURLs, cfg.NatsURLs},
+		{"sandbox NativeNATSURLs", pods.NativeNATSURLs, cfg.NativeNatsURLs},
+		{"tmux NatsURLs", panes.NatsURLs, cfg.NatsURLs},
+		{"tmux NativeNatsURLs", panes.NativeNatsURLs, cfg.NativeNatsURLs},
+	} {
+		if !slices.Equal(row.got, row.want) {
+			t.Errorf("%s = %q, want %q", row.option, row.got, row.want)
 		}
 	}
 }

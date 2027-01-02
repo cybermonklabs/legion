@@ -11,17 +11,24 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 )
 
 func ParseAddress(value string) (network, address string, err error) {
 	malformed := func() error {
-		return fmt.Errorf("--connect must be unix:///<path> or tcp://<host>:<port>, got %q", value)
+		return fmt.Errorf("--connect must be unix:///<path>, tcp://<host>:<port> or wss://<host>:<port>%s, got %q", transport.Path, value)
 	}
 	if path, ok := strings.CutPrefix(value, "unix://"); ok {
 		if !strings.HasPrefix(path, "/") || strings.HasSuffix(path, "/") {
 			return "", "", malformed()
 		}
 		return "unix", path, nil
+	}
+	if strings.HasPrefix(value, "wss://") {
+		if err := transport.ValidateAddress(value); err != nil {
+			return "", "", fmt.Errorf("--connect %q: %w", value, err)
+		}
+		return "wss", value, nil
 	}
 	u, err := url.Parse(value)
 	if err != nil || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {

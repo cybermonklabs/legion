@@ -83,14 +83,15 @@ func (rw *rewriter) requestTypeReport() []string {
 			continue
 		}
 		dest, name := rw.dest[d], rw.renamed(obj)
+		home, pkg := packageName(rw.p.home()), packageName(dest)
 		var change string
 		switch {
-		case name != obj.Name() && dest != "api":
-			change = fmt.Sprintf("goes to %s as %s: the text %s becomes %s and api.%s becomes %s.%s", dest, name, obj.Name(), name, obj.Name(), dest, name)
+		case name != obj.Name() && dest != rw.p.home():
+			change = fmt.Sprintf("goes to %s as %s: the text %s becomes %s and %s.%s becomes %s.%s", dest, name, obj.Name(), name, home, obj.Name(), pkg, name)
 		case name != obj.Name():
-			change = fmt.Sprintf("stays in api as %s: the text %s becomes %s", name, obj.Name(), name)
-		case dest != "api":
-			change = fmt.Sprintf("goes to %s under its name: the text api.%s becomes %s.%s", dest, obj.Name(), dest, obj.Name())
+			change = fmt.Sprintf("stays in %s as %s: the text %s becomes %s", home, name, obj.Name(), name)
+		case dest != rw.p.home():
+			change = fmt.Sprintf("goes to %s under its name: the text %s.%s becomes %s.%s", dest, home, obj.Name(), pkg, obj.Name())
 		default:
 			continue
 		}

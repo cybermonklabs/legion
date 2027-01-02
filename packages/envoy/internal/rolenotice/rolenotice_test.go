@@ -551,3 +551,24 @@ func TestALetterShowsTheReasonItWasGiven(t *testing.T) {
 		}
 	}
 }
+
+func TestMetadataSizeRefusalsKeepTheirCauseAndArrivalCertainty(t *testing.T) {
+	t.Parallel()
+	in := inputs{sender: "ses_sender", role: "INFRA/tester", eventID: "metadata-event", summary: "the first line", key: "a key"}
+	for _, forwarded := range []bool{false, true} {
+		metadata, key := rolenotice.ListenerDeadLetter(in.notice(rolenotice.Drop{Reason: rolenotice.TooLarge, Metadata: true, Forwarded: forwarded}), 9, "")
+		origin, originKey := rolenotice.ListenerDeadLetter(in.notice(rolenotice.Drop{Reason: rolenotice.TooLarge, Forwarded: forwarded}), 9, "")
+		if !strings.Contains(metadata.Payload, "required kept-copy identity metadata") || strings.Contains(metadata.Payload, "Envoy adds data to a message") {
+			t.Fatalf("metadata refusal blames the origin header: %s", metadata.Payload)
+		}
+		if !strings.Contains(origin.Payload, "Envoy adds data to a message") || strings.Contains(origin.Payload, "identity metadata") {
+			t.Fatalf("origin refusal lost its cause: %s", origin.Payload)
+		}
+		if strings.Contains(metadata.Payload, "An earlier forward attempt may have reached a holder.") != forwarded {
+			t.Fatalf("metadata refusal lost arrival certainty: %s", metadata.Payload)
+		}
+		if key != originKey || metadata.EventID != origin.EventID || metadata.DedupeKey != origin.DedupeKey {
+			t.Fatal("explaining metadata changed the dead letter's protocol identity")
+		}
+	}
+}

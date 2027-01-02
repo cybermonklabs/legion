@@ -59,7 +59,7 @@ func TestAMessageWithoutADecisionOpensOneAlert(t *testing.T) {
 		t.Helper()
 		registerProjectControllerAs(t, r.runner.pool.Config().ConnString(), "legion", "ses_controller")
 		r.service.Holds(legionController, "ses_controller", notify.StateLive, 0)
-		enqueueOutbox(t, r.runner.pool, r.runner.records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now()))
+		enqueueOutbox(t, r.runner.pool, r.runner.records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "escalated"}, time.Now()))
 	}
 
 	for _, tc := range []struct {
@@ -68,16 +68,16 @@ func TestAMessageWithoutADecisionOpensOneAlert(t *testing.T) {
 		asked  func(*rolestandin.Service)
 		answer string
 	}{
-		{name: "the question who holds the role gets unavailable", reply: serviceStored, answer: "unavailable",
+		{name: "the question who holds the role gets unavailable", reply: serviceStored(), answer: "unavailable",
 			asked: func(s *rolestandin.Service) { s.AnswersEachQuestion(leaseUnavailable) }},
-		{name: "the question who holds the role gets no answer", reply: serviceStored, answer: "no_answer",
+		{name: "the question who holds the role gets no answer", reply: serviceStored(), answer: "no_answer",
 			asked: func(s *rolestandin.Service) { s.Mute(true) }},
-		{name: "the question who holds the role gets an answer that cannot be read", reply: serviceStored, answer: "unreadable",
+		{name: "the question who holds the role gets an answer that cannot be read", reply: serviceStored(), answer: "unreadable",
 			asked: func(s *rolestandin.Service) { s.BreaksEachQuestion(rolestandin.Reply{Unheard: true}) }},
 		{name: "the send gets no answer", reply: serviceSilent, answer: "no_answer"},
-		{name: "the send gets unavailable", reply: serviceUnavailable, answer: "unavailable"},
+		{name: "the send gets unavailable", reply: serviceUnavailable(), answer: "unavailable"},
 		{name: "the send gets the error 500", reply: serviceBroken, answer: "error_500"},
-		{name: "the send gets an answer that cannot be read", reply: serviceGarbled, answer: "unreadable"},
+		{name: "the send gets an answer that cannot be read", reply: serviceGarbled(), answer: "unreadable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -98,7 +98,7 @@ func TestAMessageWithoutADecisionOpensOneAlert(t *testing.T) {
 			r.service.Mute(false)
 			r.service.AnswersEachQuestion(nil)
 			r.service.BreaksEachQuestion(rolestandin.Reply{})
-			r.service.Answers(serviceUnclaimed)
+			r.service.Answers(serviceUnclaimed())
 			a.at(80 * time.Minute)
 			a.wantClosed("once the service decides", undecided)
 			a.at(5 * time.Hour)
@@ -111,7 +111,7 @@ func TestAMessageWithoutADecisionOpensOneAlert(t *testing.T) {
 
 	t.Run("another answer that decides nothing", func(t *testing.T) {
 		t.Parallel()
-		r := forOneSession(t, serviceUnavailable)
+		r := forOneSession(t, serviceUnavailable())
 		a := r.alerting(t)
 		a.at(time.Minute)
 		a.at(6 * time.Minute)
@@ -139,7 +139,7 @@ func TestAMessageWithoutADecisionOpensOneAlert(t *testing.T) {
 
 	t.Run("a fault of the setup before it stays, and one after it takes its place", func(t *testing.T) {
 		t.Parallel()
-		r := forOneSession(t, serviceCaller)
+		r := forOneSession(t, serviceCaller())
 		a := r.alerting(t)
 		a.at(time.Minute)
 		r.service.Answers(serviceSilent)
@@ -152,14 +152,14 @@ func TestAMessageWithoutADecisionOpensOneAlert(t *testing.T) {
 			t.Fatalf("the alert is %v, want the one for %s", line, notify.FaultCaller)
 		}
 
-		r.service.Answers(serviceUnclaimed)
+		r.service.Answers(serviceUnclaimed())
 		a.at(70 * time.Minute)
 		a.wantClosed("once the service decides", notify.FaultCaller)
 		r.service.Answers(serviceSilent)
 		a.at(80 * time.Minute)
 		a.at(96 * time.Minute)
 		a.wantOpened("16 minutes after the first send without an answer", 2)
-		r.service.Answers(serviceCaller)
+		r.service.Answers(serviceCaller())
 		a.at(110 * time.Minute)
 		a.wantClosed("once the message waits for the setup", undecided)
 		a.at(165 * time.Minute)
@@ -170,7 +170,7 @@ func TestAMessageWithoutADecisionOpensOneAlert(t *testing.T) {
 
 	t.Run("a project release that holds the message", func(t *testing.T) {
 		t.Parallel()
-		r := forOneSession(t, serviceUnavailable)
+		r := forOneSession(t, serviceUnavailable())
 		a := r.alerting(t)
 		a.at(time.Minute)
 		sends := len(r.service.Sends())

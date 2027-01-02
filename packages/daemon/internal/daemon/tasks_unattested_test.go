@@ -3,18 +3,25 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -34,6 +41,63 @@ Implement the change.
 	submitTypedPlanReport(t, client, agent, start, report.Facts{
 		Summary: "Implemented a.", Commit: head, Body: `{"summary":"Implemented a."}`,
 	})
+}
+
+func TestAWorkerReportStartsTheReadySuccessorWhileTheArchitectIsStopped(t *testing.T) {
+	t.Parallel()
+	r, client := newTypedPlanRig(t)
+	built := "dispatch://" + r.key + "/artifact/plan-md#b-a"
+	artifact := r.document("plan.md", fmt.Sprintf(`:::plan_task{#a role="implementer" merges="false"}
+Implement the change.
+:::
+
+:::plan_task{#c role="tester" needs=%[1]q attests=%[1]q}
+Check the implementation.
+:::
+`, built))
+	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+		t.Fatalf("register_plan version 1 = %d %s, want 200", status, body)
+	}
+	approveTypedPlan(r)
+	agent, start := takeTypedPlanTask(r, "a")
+	architect := r.token(claim.RoleArchitect)
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/agents/stop", api.ClaimRequest{
+		GrantID: (&handoffRow{t: t, d: r.d}).controllerGrant(), Issue: r.key, Role: string(claim.RoleArchitect),
+	}, false); status != http.StatusOK {
+		t.Fatalf("stop the architect of %s = %d %s, want 200", r.key, status, body)
+	}
+	testwait.Eventually(t, "the architect's process to end", func() bool {
+		held := r.d.claim(architect)
+		return held.State == "queued" && held.Locator == nil
+	})
+	launches := r.launchesOfRole(claim.RoleArchitect)
+	head := r.repo.Commit(t, claim.IssueBranch(r.key), map[string]string{"a.txt": "implemented a\n"}, "implement a")
+	facts := report.Facts{Summary: "Implemented a.", Commit: head, Body: `{"summary":"Implemented a."}`}
+	before := readTypedPlan(t, client, r.key)
+	missing := uuid.NewString()
+	_, err := client.SubmitRunReport(t.Context(), r.key, missing, report.Submission{
+		Launch: start.Launch, BindingID: start.BindingID, Session: agent.session, Facts: facts,
+	})
+	var refusal *dispatch.Error
+	if !errors.As(err, &refusal) || refusal.Status != http.StatusNotFound || refusal.Code != "RUN_REPORT_NOT_FOUND" {
+		t.Fatalf("report for missing attempt %s: got %v, want 404 RUN_REPORT_NOT_FOUND", missing, err)
+	}
+	after := readTypedPlan(t, client, r.key)
+	if !reflect.DeepEqual(after.Plan, before.Plan) || !reflect.DeepEqual(after.Attempts, before.Attempts) ||
+		!reflect.DeepEqual(after.Tasks, before.Tasks) || !reflect.DeepEqual(after.PullRequests, before.PullRequests) {
+		t.Fatalf("refused report for %s changed the selected plan, attempts, task slots or pull requests", missing)
+	}
+	submitTypedPlanReport(t, client, agent, start, facts)
+	testwait.Eventually(t, "the tester of the ready task c to start", func() bool {
+		return typedPlanSlot(t, readTypedPlan(t, client, r.key), "c").Attempt != "" &&
+			slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
+				return (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == r.key && call.Spec.Role == claim.RoleTester
+			})
+	})
+	if held, again := r.d.claim(architect), r.launchesOfRole(claim.RoleArchitect); held.State != "queued" || held.Locator != nil || len(again) != len(launches) {
+		t.Fatalf("the architect of %s is %s with process %v after launches %v, want it still stopped after %v", r.key, held.State, held.Locator, again, launches)
+	}
+	t.Logf("with the architect %s stopped after launches %v, the report of a at %s started the tester of c", architect, launches, head)
 }
 
 func TestPlanVersionCanDeleteOnlyReader(t *testing.T) {

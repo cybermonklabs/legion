@@ -7,11 +7,11 @@ import "regexp"
 
 // The prefixes and literal subjects of the native families, the prefixes of the four forms that
 // carry a copy for one session, the catch-up, role service and reply prefixes, the token of
-// catch-up's replies, the sync token and subject of the context records, and the KV buckets.
-// Generated from ENVOY_*_PREFIX, DISPATCH_AGENT_PREFIX, GITHUB_MERGE_STATE_PREFIX,
-// ENVOY_CATCHUP_REPLY_TOKEN, ENVOY_AUTHORITY_PASS_SUBJECT, ENVOY_AUTHORITY_INDEX_SUBJECT,
-// AGENT_INPUT_CUT_SUBJECT, ENVOY_CATCHUP_VISIBILITY_SUBJECT, ENVOY_CONTEXT_SYNC_TOKEN,
-// ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
+// catch-up's replies, the sync subject of the context family, and the KV buckets. Generated from
+// ENVOY_*_PREFIX, DISPATCH_AGENT_PREFIX, GITHUB_MERGE_STATE_PREFIX, ENVOY_CATCHUP_REPLY_TOKEN,
+// ENVOY_AUTHORITY_PASS_SUBJECT, ENVOY_AUTHORITY_INDEX_SUBJECT, AGENT_INPUT_CUT_SUBJECT,
+// ENVOY_CATCHUP_VISIBILITY_SUBJECT, ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET in
+// packages/contracts.
 const (
 	SessionMailboxPrefix     = "notifications.envoy.mailbox.session."
 	SessionListPrefix        = "notifications.envoy.list."
@@ -22,7 +22,6 @@ const (
 	AuthorityPassSubject     = "notifications.envoy.authority.pass"
 	AuthorityIndexSubject    = "notifications.envoy.authority.index"
 	ContextPrefix            = "notifications.envoy.context."
-	ContextSyncToken         = "sync"
 	ContextSyncSubject       = "notifications.envoy.context.sync"
 	RetirePrefix             = "notifications.envoy.retire."
 	CopyFencePrefix          = "notifications.envoy.fanout.owner."
@@ -41,17 +40,7 @@ const (
 	DispatchAgentPrefix      = "notifications.dispatch.agent."
 	GithubMergeStatePrefix   = "notifications.github._._.merge_state."
 	PresenceBucket           = "envoy_presence"
-	PositionsBucket          = "envoy_session_positions"
 	TransfersBucket          = "envoy_transfers"
-	ContextRecordsBucket     = "envoy_context_records"
-)
-
-// kvStreamPrefix and the bucket's name name the stream behind a KV bucket, and a JetStream direct
-// get's subject is jetStreamDirectGetPrefix, that stream's name, a dot and the subject it reads.
-// Generated from KV_STREAM_PREFIX and JETSTREAM_DIRECT_GET_PREFIX.
-const (
-	kvStreamPrefix           = "KV_"
-	jetStreamDirectGetPrefix = "$JS.API.DIRECT.GET."
 )
 
 // NativeSessionIDMaxBytes is the most bytes a session id of the native path holds: the largest
@@ -67,8 +56,8 @@ const (
 // native library sends holds after its session context's reply prefix: a dot and a 32-character
 // hexadecimal inbox id, then a dot and a 32-character hexadecimal request id, which covers the 32
 // bytes nats.go and nats.js v3 append for a mux request's reply. LegacySessionIDMaxBytes is the
-// most a session id of the legacy path holds, which <sid>.legacy and the legacy consumer's name
-// hold. Generated from ENVOY_NATIVE_SESSION_ID_MAX_BYTES, ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES and
+// most a session id of the legacy path holds, which the legacy consumer's name holds. Generated
+// from ENVOY_NATIVE_SESSION_ID_MAX_BYTES, ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES and
 // ENVOY_SESSION_ID_MAX_BYTES, whose comments give their derivations.
 const (
 	NativeSessionIDMaxBytes   = 1905
@@ -117,6 +106,10 @@ var roleCallVerbs = []string{RoleCallVerbClaim, RoleCallVerbRead, RoleCallVerbCa
 // RoleChainVerb is the role service's verb of the chain endpoint, whose request subject is
 // envoy.roles.v1.successors.<caller>.<identity>. Generated from ENVOY_ROLE_CHAIN_VERB.
 const RoleChainVerb = "successors"
+
+// RoleHoldersVerb is the role service's verb of the read of the holders, which a Dispatch asks for on
+// RoleHoldersSubject and a listener on RoleServiceSubject. Generated from ENVOY_ROLE_HOLDERS_VERB.
+const RoleHoldersVerb = "holders"
 
 // The callers of the chain endpoint, each a token of its request subject and reply prefix.
 // Generated from ENVOY_ROLE_CHAIN_CALLERS.
@@ -237,14 +230,22 @@ const ContextOwnerMaxBytes = 64
 
 var contextOwnerPattern = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 
-// The words of other contracts the builders read: the Legion lane's prefix
-// (LEGION_NOTICE_TOPIC_PREFIX), the project-less token (NO_PROJECT), a project key
-// (PROJECT_KEY_PATTERN) and the characters a subject segment writes as _
-// (SUBJECT_SEGMENT_REPLACED).
+// The words of other contracts the builders and FollowRefusal read: the prefixes of the session
+// names (AGENT_TOPIC_PREFIX), the role lanes (ROLE_TOPIC_PREFIX), the GitHub topics
+// (GITHUB_TOPIC_PREFIX) and the Legion lane (LEGION_NOTICE_TOPIC_PREFIX), the project-less token
+// (NO_PROJECT), a project key (PROJECT_KEY_PATTERN) and the characters a subject segment writes
+// as _ (SUBJECT_SEGMENT_REPLACED).
 const (
+	agentTopicPrefix       = "notifications.agent."
+	roleTopicPrefix        = "notifications.role."
+	githubTopicPrefix      = "notifications.github."
 	legionTopicPrefix      = "notifications.legion."
 	noProject              = "_"
-	subjectSegmentReplaced = "." + " " + "\t" + "\r" + "\n" + "*" + ">"
+	subjectSegmentReplaced = ".*>\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f \u007f\u0080\u0081\u0082\u0083\u0084\u0085\u0086\u0087\u0088\u0089\u008a\u008b\u008c\u008d\u008e\u008f\u0090\u0091\u0092\u0093\u0094\u0095\u0096\u0097\u0098\u0099\u009a\u009b\u009c\u009d\u009e\u009f\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
 )
 
 var projectKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
+
+func dispatchAgentSubject(project, sid string) string {
+	return "notifications.dispatch.agent." + project + "." + sid
+}

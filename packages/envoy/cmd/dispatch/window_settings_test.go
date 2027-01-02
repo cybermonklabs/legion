@@ -1,14 +1,12 @@
 package main
 
 import (
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts/conflictstest"
@@ -208,62 +206,8 @@ func TestMergeBotModesSetting(t *testing.T) {
 	}
 }
 
-func TestMergeWindowApprovalCheckSetting(t *testing.T) {
-	t.Parallel()
-	const prefix = "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: "
-	appIDRefusal := func(value string) string {
-		return fmt.Sprintf("DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID=%q (expected a GitHub App id from 1 to 2147483647, the most GitHub's GraphQL Int holds)", value)
-	}
-	for _, row := range []struct {
-		name, repos, check, app string
-		want                    mergewindow.ApprovalCheck
-		refusal                 string
-	}{
-		{name: "unset", repos: "acme/widgets"},
-		{name: "a check and its App", repos: "acme/widgets", check: " dispatch-approval ", app: " 123456 ", want: mergewindow.ApprovalCheck{Name: "dispatch-approval", AppID: 123456}},
-		{name: "the greatest App id GraphQL's Int holds", repos: "acme/widgets", check: "dispatch-approval", app: "2147483647", want: mergewindow.ApprovalCheck{Name: "dispatch-approval", AppID: 2147483647}},
-		{name: "a check with no App", repos: "acme/widgets", check: "dispatch-approval",
-			refusal: prefix + `the approval check "dispatch-approval" has no App id: set both or neither`},
-		{name: "an App with no check", repos: "acme/widgets", app: "123456",
-			refusal: prefix + `the App id 123456 has no approval check: set both or neither`},
-		{name: "an App id that is not a whole number", repos: "acme/widgets", check: "dispatch-approval", app: "app-1",
-			refusal: appIDRefusal("app-1")},
-		{name: "an App id of zero", repos: "acme/widgets", check: "dispatch-approval", app: "0",
-			refusal: appIDRefusal("0")},
-		{name: "an App id above GraphQL's Int", repos: "acme/widgets", check: "dispatch-approval", app: "2147483648",
-			refusal: appIDRefusal("2147483648")},
-		{name: "the window's own check run", repos: "acme/widgets", check: checknames.MergeWindowCheck, app: "123456",
-			refusal: prefix + `the approval check "merge-window" is the merge window's own check run`},
-		{name: "the window's own check run by its other name", repos: "acme/widgets", check: checknames.MergeOrderCheck, app: "123456",
-			refusal: prefix + `the approval check "Legion merge order" is the merge window's own check run`},
-		{name: "a check and its App with the window off", check: "dispatch-approval", app: "123456",
-			refusal: prefix + "set while the merge window serves no repository"},
-		{name: "a check alone with the window off", check: "dispatch-approval",
-			refusal: prefix + `the approval check "dispatch-approval" has no App id: set both or neither`},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			boot, err := resolveBootConfig(bootEnvironment(map[string]string{
-				"DISPATCH_MERGE_WINDOW_REPOS":           row.repos,
-				"DISPATCH_MERGE_WINDOW_WORKER_URL":      "http://merge-window.example:8780",
-				"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":  row.check,
-				"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": row.app,
-			}))
-			if row.refusal != "" {
-				if err == nil || !strings.Contains(err.Error(), row.refusal) {
-					t.Fatalf("resolveBootConfig(%q, %q) = %v; want the refusal %q", row.check, row.app, err, row.refusal)
-				}
-				return
-			}
-			if err != nil || boot.MergeWindowApprovalCheck != row.want {
-				t.Fatalf("MergeWindowApprovalCheck of %q, %q = %+v, %v; want %+v", row.check, row.app, boot.MergeWindowApprovalCheck, err, row.want)
-			}
-		})
-	}
-}
-
 // DISPATCH_VERIFICATION_REPOS is read into bootConfig.VerificationRepos by
-// verification.ParseRepoEntries against the window's repositories, and boot couples it to none of
-// the window's approval-check settings (spec R23): either is set without the other. Where
+// verification.ParseRepoEntries against the window's repositories (spec R23). Where
 // DISPATCH_MERGE_WINDOW_REPOS is itself refused, each entry's form is still checked
 // (verification.CheckRepoEntries): startup stops at the first refusal, the window's, as it does for
 // every setting, and `config check` names both settings, the entry's refusal beside the window's.
@@ -271,16 +215,13 @@ func TestMergeWindowApprovalCheckSetting(t *testing.T) {
 func TestVerificationRepositoriesSetting(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, window, repos, check, app string
-		want                            verification.RepoEntries
-		refusal                         string
+		name, window, repos string
+		want                verification.RepoEntries
+		refusal             string
 	}{
 		{name: "unset"},
 		{name: "blank", repos: " \t "},
 		{name: "an entry", repos: "Acme/Widgets=WIDG", want: verification.RepoEntries{{Repo: "acme/widgets", Project: "WIDG"}}},
-		{name: "an entry beside the approval check", repos: "acme/widgets=WIDG", check: checknames.DispatchVerificationCheck, app: "5341305",
-			want: verification.RepoEntries{{Repo: "acme/widgets", Project: "WIDG"}}},
-		{name: "the approval check with no entry", check: checknames.DispatchVerificationCheck, app: "5341305"},
 		{name: "a repository outside the window", repos: "acme/other=OTHER",
 			refusal: `DISPATCH_VERIFICATION_REPOS: entry "acme/other=OTHER": repository "acme/other" is not in DISPATCH_MERGE_WINDOW_REPOS`},
 		{name: "an empty entry", repos: "acme/widgets=WIDG,",
@@ -295,11 +236,9 @@ func TestVerificationRepositoriesSetting(t *testing.T) {
 				window = "acme/widgets"
 			}
 			boot, err := resolveBootConfig(bootEnvironment(map[string]string{
-				"DISPATCH_MERGE_WINDOW_REPOS":           window,
-				"DISPATCH_MERGE_WINDOW_WORKER_URL":      "http://merge-window.example:8780",
-				"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":  row.check,
-				"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": row.app,
-				"DISPATCH_VERIFICATION_REPOS":           row.repos,
+				"DISPATCH_MERGE_WINDOW_REPOS":      window,
+				"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
+				"DISPATCH_VERIFICATION_REPOS":      row.repos,
 			}))
 			if row.window != "" {
 				if err == nil || !strings.HasPrefix(err.Error(), "DISPATCH_MERGE_WINDOW_REPOS: ") || strings.Contains(err.Error(), "DISPATCH_VERIFICATION_REPOS") {

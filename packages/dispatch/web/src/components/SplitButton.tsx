@@ -29,7 +29,6 @@ import {
 } from "../theme/shell-classes";
 import { AnchoredPanel } from "./AnchoredPanel";
 import { CONTROL } from "./control-names";
-import { ChevronIcon } from "./DisclosureToggle";
 import { dsControlBox } from "./design-controls";
 import { refusableLook } from "./RefusableButton";
 import { useTooltips } from "./tooltips";
@@ -74,6 +73,7 @@ const menuItems = () => [...document.querySelectorAll<HTMLElement>(MENU_ITEMS)];
 export function SplitButton({
   action,
   actionBusy,
+  actionForm,
   actionHeld = false,
   actionMark,
   actionRefusal = null,
@@ -88,6 +88,8 @@ export function SplitButton({
 }: {
   action?: string;
   actionBusy?: string;
+  /** The id of the form the action submits, for an action drawn outside that form. */
+  actionForm?: string;
   actionHeld?: boolean;
   actionMark?: Readonly<Record<string, string>>;
   actionRefusal?: string | null;
@@ -182,6 +184,7 @@ export function SplitButton({
               }
             }}
             title={tooltips ? (actionRefusal ?? undefined) : undefined}
+            form={actionForm}
             type="submit"
             {...wordsMark}
             {...actionMark}
@@ -220,7 +223,9 @@ export function SplitButton({
         title={tooltips ? "More actions" : undefined}
         type="button"
       >
-        <ChevronIcon expanded={menuOpen} />
+        <span className={menuOpen ? "rotate-180" : undefined}>
+          <Icon name="chevron-down" />
+        </span>
       </button>
       {menuOpen ? (
         <AnchoredPanel

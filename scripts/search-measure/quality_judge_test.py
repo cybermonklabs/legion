@@ -1,6 +1,5 @@
 """Exercise the relevance judge against loopback and a local Dispatch stand-in."""
 
-import gzip
 import hashlib
 import io
 import json
@@ -8,12 +7,11 @@ import os
 import subprocess
 import sys
 import tempfile
-import threading
 import traceback
 import unittest
 from collections import deque
 from contextlib import redirect_stderr, redirect_stdout
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 from urllib.parse import urlsplit
@@ -26,10 +24,11 @@ import quality_score
 import score_set
 from quality_judge import Judge, JudgePrompt, model_family
 from quality_run import read_saved_run, write_saved_run
+from quality_run_test import write_rows
 from quality_score_test import STAMP, answer, request
 from quality_set import REFERENCE_SET_ISSUE, read_set
 from quality_set_test import DOC, ISSUE, ITEM, agent, context, data, header, held_out, json_lines, person, sourced
-from stand_in_dispatch import V2Reads, directory_routes, file_path, serve
+from stand_in_dispatch import QuietHandler, V2Reads, directory_routes, file_path, serve, serving
 
 # Each bootstrap interval takes quality_score.BOOTSTRAP_RESAMPLES (2,000) resamples, most of an
 # in-process call's time. No case reads an interval, the count or the "N resamples" line, so the
@@ -82,6 +81,25 @@ path = pathlib.Path(args[args.index("--path") + 1])
 '''
 
 
+def stand_in_environment(directory, url):
+    """The environment of a command run against the stand-in Dispatch at url, whose `dispatch` command keeps each
+    artifact it is given in directory."""
+    executable = directory / "dispatch"
+    executable.write_text(f"#!{sys.executable}\n{STAND_IN}", encoding="utf-8")
+    executable.chmod(0o700)
+    return {**os.environ, "DISPATCH_URL": url, "DISPATCH_TOKEN_FILE": "", "DISPATCH_TOKEN": "stand-in-dispatch",
+            "DISPATCH_BIN": str(executable), "ARTIFACTS": str(directory), "TMPDIR": str(directory),
+            "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
+
+
+def publish_prompt(routes, listed, markdown=PROMPT, name="judge-prompt.md", doc_id="parcel-rubric"):
+    """List a judge prompt document in listed and serve its markdown from routes; the path it is read at."""
+    listed.append({"kind": "doc", "name": name, "id": doc_id})
+    path = f"/api/v2/artifacts/{doc_id}"
+    routes[path] = {"markdown": markdown}
+    return path
+
+
 class JudgeTest(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -95,13 +113,9 @@ class JudgeTest(unittest.TestCase):
         self.script = deque()
         self.invalid_requests = []
         self.reply = lambda payload: '```json\n{"score": 2}\n```'
-        executable = self.directory / "dispatch"
-        executable.write_text(f"#!{sys.executable}\n{STAND_IN}", encoding="utf-8")
-        executable.chmod(0o700)
-        prompt_path = "/api/v2/artifacts/parcel-rubric"
-        self.routes = {prompt_path: {"markdown": PROMPT},
-                       f"/api/v2/issues/{REFERENCE_SET_ISSUE}": {"children": []}}
-        self.documents = [{"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"}]
+        self.routes = {f"/api/v2/issues/{REFERENCE_SET_ISSUE}": {"children": []}}
+        self.documents = []
+        publish_prompt(self.routes, self.documents)
         self.put("set-v1.jsonl.gz", self.set_bytes())
         self.put("judge2-sample-v1.jsonl", json_lines(
             {"pair": f"A001|{ITEM}", "model": OTHER_MODEL, "score": 3},
@@ -112,18 +126,7 @@ class JudgeTest(unittest.TestCase):
             self.routes[f"/api/v2/issues/{key}"] = {"key": key, "status": "todo", "title": f"Parcel {index}"}
         fixture = self
 
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *_args):
-                pass
-
-            def respond(self, status, data):
-                if not isinstance(data, bytes):
-                    data = json.dumps(data).encode()
-                self.send_response(status)
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-
+        class Handler(QuietHandler):
             def do_GET(self):
                 if self.headers.get("User-Agent") != SEARCH_USER_AGENT:
                     fixture.invalid_requests.append("Dispatch User-Agent")
@@ -153,16 +156,9 @@ class JudgeTest(unittest.TestCase):
                         return
                     self.respond(200, {"choices": [{"message": {"content": content}}]})
 
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .05}, daemon=True)
-        thread.start()
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
+        server = serving(self, ThreadingHTTPServer(("127.0.0.1", 0), Handler))
         self.url = f"http://127.0.0.1:{server.server_port}"
-        self.env = {**os.environ, "DISPATCH_URL": self.url, "DISPATCH_TOKEN_FILE": "",
-                    "DISPATCH_TOKEN": "stand-in-dispatch", "DISPATCH_BIN": str(executable),
-                    "ARTIFACTS": str(self.directory), "TMPDIR": str(self.directory), "NO_PROXY": "127.0.0.1",
-                    "no_proxy": "127.0.0.1", "ANTHROPIC_BASE_URL": self.url}
+        self.env = stand_in_environment(self.directory, self.url) | {"ANTHROPIC_BASE_URL": self.url}
 
     def set_bytes(self):
         rows = [agent(qid, pool={ITEM: 1 if qid == "A002" else 3}, opened=[ITEM])
@@ -260,11 +256,8 @@ class JudgeTest(unittest.TestCase):
         return self.directory / f"{ISSUE}.{version}.{judge.filename}"
 
     def add_prompt(self, markdown):
-        name, doc_id = "parcel-alternate.md", "parcel-alternate"
-        self.documents.append({"kind": "doc", "name": name, "id": doc_id})
-        path = f"/api/v2/artifacts/{doc_id}"
-        self.routes[path] = {"markdown": markdown}
-        return name, path
+        name = "parcel-alternate.md"
+        return name, publish_prompt(self.routes, self.documents, markdown, name, "parcel-alternate")
 
     def test_other_model_with_named_prompt_does_not_read_malformed_header_prompt(self):
         header_path = "/api/v2/artifacts/parcel-rubric"
@@ -292,11 +285,11 @@ class JudgeTest(unittest.TestCase):
         query_set = read_set(self.set_bytes(), ISSUE)
         baseline = self.directory / "baseline.gz"
         full = [f"issue:ACME-{n}" for n in range(2, 13)]
-        baseline.write_bytes(gzip.compress(json_lines(*(
+        write_rows(baseline, *(
             {"id": query.id, "mode": mode, "ts": STAMP, "status": 200, "took_ms": 4, "degraded": None,
              "results": [[key, key[6:]] for key in full] if (mode, query.id) == ("full", "A001") else []}
             for mode in ("full", "keywords_only") for query in query_set.queries
-        ))))
+        ))
         out, _ = self.score("--judge-prompt", name, "--baseline", str(baseline), line=answer("A001", ITEM), save=True)
         self.assertIn(path, self.reads)
         self.assertIn("/api/v2/artifacts/parcel-rubric", self.reads)
@@ -413,12 +406,12 @@ class JudgeTest(unittest.TestCase):
                                         meta={**header(), "judge_model": SET_MODEL}))
         baseline = self.directory / "baseline.gz"
         full = [f"issue:ACME-{index}" for index in range(1, 12)]
-        baseline.write_bytes(gzip.compress(json_lines(*(
+        write_rows(baseline, *(
             {"id": qid, "mode": mode, "ts": STAMP, "status": 200, "took_ms": 4,
              "degraded": None, "results": [[key, key[6:]] for key in keys]}
             for mode, hits in (("full", full), ("keywords_only", ["issue:ACME-12"]))
             for qid, keys in (("A001", hits), ("A002", []), ("P001", []))
-        ))))
+        ))
 
         def reply(payload):
             user = payload["messages"][1]["content"]
@@ -493,17 +486,41 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(sum(call["model"] == second for call in self.calls), 3)
         self.assertEqual(len(self.judgment_writes()), 2)
 
+    def test_a_tuning_score_sends_no_held_out_text_to_either_judge(self):
+        model, second, held_text = "openai/gpt-4", "cohere/parcel-judge", "held out parcel"
+        held_item, held_hit = "issue:ACME-14", "issue:ACME-13"
+        contents = data(agent("A001", pool={ITEM: 3}, opened=[ITEM], unreadable=[]),
+                        agent(self.held_id, text=held_text, pool={held_item: 3}, opened=[held_item], unreadable=[]))
+        self.put("set-v1.jsonl.gz", contents)
+        self.put("judge2-sample-v1.jsonl", json_lines(*(
+            {"pair": f"{qid}|{key}", "model": OTHER_MODEL, "score": 3}
+            for qid, key in (("A001", ITEM), (self.held_id, held_item)))))
+        baseline = self.directory / "baseline.gz"
+        write_rows(baseline, *(
+            {"id": qid, "mode": mode, "ts": STAMP, "status": 200, "took_ms": 4, "degraded": None,
+             "results": [[key, key[6:]]]}
+            for mode in ("full", "keywords_only") for qid, key in (("A001", EXTRA_A), (self.held_id, held_hit))
+        ))
+        out, _ = self.score("--half", "tuning", "--judge-model", model, "--second-judge", second,
+                            "--baseline", str(baseline), line=answer(self.held_id, EXTRA_B))
+        asked = [(call["model"], call["messages"][1]["content"]) for call in self.calls]
+        self.assertNotIn(held_text, str(asked))
+        query, prompt = read_set(contents, ISSUE).queries[0], JudgePrompt.parse(PROMPT)
+        self.assertCountEqual(asked, [(judge, prompt.fill(query, f"Issue ACME-{number} [todo]: Parcel {number}"))
+                                      for judge, number in ((model, 1), (model, 2), (second, 1))])
+        self.assertIn("3 judge calls; 0 unjudged pairs", out)
+
     def test_new_judge_grades_raw_baseline_hits_but_only_scored_trial_hits(self):
         excluded = "issue:ACME-4"
         self.routes[f"/api/v2/issues/{REFERENCE_SET_ISSUE}"]["children"] = [{"key": "ACME-4"}]
         self.routes["/api/v2/issues/ACME-4"]["children"] = []
         self.put("set-v1.jsonl.gz", data(agent(), agent("A003"), meta={**header(), "judge_model": SET_MODEL}))
         baseline = self.directory / "baseline.gz"
-        baseline.write_bytes(gzip.compress(json_lines(*(
+        write_rows(baseline, *(
             {"id": qid, "mode": mode, "ts": STAMP, "status": 200, "took_ms": 4,
              "degraded": None, "results": [[excluded, "ACME-4"]] if qid == "A001" else []}
             for mode in ("full", "keywords_only") for qid in ("A001", "A003")
-        ))))
+        ))
         self.score("--judge-model", OTHER_MODEL, "--second-judge", SET_MODEL, "--baseline", str(baseline),
                    line=answer("A003", excluded, ITEM), save=True)
         rows = list(map(json.loads, self.artifact(OTHER_MODEL).read_bytes().splitlines()))

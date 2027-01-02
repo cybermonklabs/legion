@@ -17,7 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -33,40 +34,37 @@ func TestAdvancesRelation(t *testing.T) {
 		"id": "cut-the-queue", "title": "Cut the queue", "owner": "alice",
 	}, "alice").ID
 
-	core := apitest.CreateAdvancingIssue(t, handler, map[string]any{
+	core := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "CORE", "title": "Daemon work", "advances": []string{priority},
 	}, "alice")
-	ops := apitest.CreateAdvancingIssue(t, handler, map[string]any{
+	ops := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "OPS", "title": "Runner work", "advances": []string{priority},
 	}, "bob")
 	for _, issue := range []model.Issue{core, ops} {
 		if got := apitest.AdvanceEntries(issue.Advances); !slices.Equal(got, []string{priority + " own"}) {
 			t.Fatalf("%s advances %v on the write's answer, want its own relation to %s", issue.Key, got, priority)
 		}
-		read := apitest.ReadTestIssue(t, handler, issue.Key)
+		read := apitest.ReadIssue(t, handler, issue.Key, "alice")
 		if got := apitest.AdvanceEntries(read.Advances); !slices.Equal(got, []string{priority + " own"}) {
 			t.Fatalf("%s advances %v when read back, want its own relation to %s", issue.Key, got, priority)
 		}
 		if read.AdvancesRevision == 0 {
 			t.Fatalf("%s answers no advances revision, want the log position of its newest relation", issue.Key)
 		}
-		if row := apitest.ListedIssue(t, handler, "/api/v1/issues?project="+read.Project, read.Key); !slices.Equal(
+		if row := apitest.ListedIssue(t, handler, "project="+read.Project, read.Key); !slices.Equal(
 			apitest.AdvanceEntries(row.Advances), []string{priority + " own"}) {
 			t.Fatalf("%s's listing row advances %v, want its own relation to %s", issue.Key, apitest.AdvanceEntries(row.Advances), priority)
 		}
 	}
-	if keys := apitest.ListedIssueKeys(t, handler, "/api/v1/issues?advances="+priority); !slices.Equal(
+	if keys := apitest.ListedIssueKeys(t, handler, "advances="+priority); !slices.Equal(
 		keys, []string{core.Key, ops.Key}) && !slices.Equal(keys, []string{ops.Key, core.Key}) {
 		t.Fatalf("the issues advancing %s = %v, want both projects' work", priority, keys)
 	}
 
 	before := priorityTupleRows(t, database)
-	retracted := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+ops.Key, map[string]any{
-		"advances": []string{}, "advances_revision": apitest.ReadTestIssue(t, handler, ops.Key).AdvancesRevision,
+	apitest.ChangeIssue(t, handler, ops.Key, map[string]any{
+		"advances": []string{}, "advances_revision": apitest.ReadIssue(t, handler, ops.Key, "alice").AdvancesRevision,
 	}, "bob")
-	if retracted.Code != http.StatusOK {
-		t.Fatalf("retract %s's relation: status=%d body=%s", ops.Key, retracted.Code, retracted.Body.String())
-	}
 	after := priorityTupleRows(t, database)
 	if len(after) != len(before)+1 {
 		t.Fatalf("the log holds %d rows after the retraction, want %d: a retraction appends one row", len(after), len(before)+1)
@@ -79,13 +77,13 @@ func TestAdvancesRelation(t *testing.T) {
 			t.Fatalf("the retraction updated the tuple at seq %d: %s, was %s", seq, held, row)
 		}
 	}
-	if got := apitest.AdvanceEntries(apitest.ReadTestIssue(t, handler, ops.Key).Advances); len(got) != 0 {
+	if got := apitest.AdvanceEntries(apitest.ReadIssue(t, handler, ops.Key, "alice").Advances); len(got) != 0 {
 		t.Fatalf("%s advances %v after the retraction, want nothing", ops.Key, got)
 	}
-	if keys := apitest.ListedIssueKeys(t, handler, "/api/v1/issues?advances="+priority); !slices.Equal(keys, []string{core.Key}) {
+	if keys := apitest.ListedIssueKeys(t, handler, "advances="+priority); !slices.Equal(keys, []string{core.Key}) {
 		t.Fatalf("the issues advancing %s = %v, want %s alone", priority, keys, core.Key)
 	}
-	if keys := apitest.ListedIssueKeys(t, handler, "/api/v1/issues?project=OPS&advances=none"); !slices.Contains(keys, ops.Key) {
+	if keys := apitest.ListedIssueKeys(t, handler, "project=OPS&advances=none"); !slices.Contains(keys, ops.Key) {
 		t.Fatalf("the work advancing no priority = %v, want %s among it", keys, ops.Key)
 	}
 
@@ -117,7 +115,7 @@ func TestAdvancesRelation(t *testing.T) {
 	}
 
 	goneID := apitest.CreateTestPriority(t, handler, map[string]any{"id": "ship-it-later", "title": "Ship it later"}, "alice").ID
-	if deleted := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/priorities/"+goneID, nil, "alice"); deleted.Code != http.StatusNoContent {
+	if deleted := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/priorities/"+goneID, nil, "alice"); deleted.Code != http.StatusNoContent {
 		t.Fatalf("delete the priority: status=%d body=%s", deleted.Code, deleted.Body.String())
 	}
 	twentyOne := make([]string, 0, contracts.MaxIssueAdvances+1)
@@ -135,13 +133,13 @@ func TestAdvancesRelation(t *testing.T) {
 		},
 	} {
 		body["force"] = true
-		refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")
-		if code, text := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != apicode.AdvancesInput.V1Name() {
+		refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", body, "alice")
+		if code, text := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != apicode.AdvancesInput.Name() {
 			t.Fatalf("a write naming %s: status=%d code=%s error=%q, want 400 %s",
-				name, refused.Code, code, text, apicode.AdvancesInput.V1Name())
+				name, refused.Code, code, text, apicode.AdvancesInput.Name())
 		}
 	}
-	capped := apitest.CreateAdvancingIssue(t, handler, map[string]any{
+	capped := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "CORE", "title": "Under twenty goals", "force": true,
 		"advances": twentyOne[:contracts.MaxIssueAdvances],
 	}, "alice")
@@ -151,24 +149,22 @@ func TestAdvancesRelation(t *testing.T) {
 	refuseAdvancesOnAnIssueNobodyHas(t, database, priority)
 
 	second := apitest.CreateTestPriority(t, handler, map[string]any{"id": "hold-the-line", "title": "Hold the line"}, "alice").ID
-	revision := apitest.ReadTestIssue(t, handler, core.Key).AdvancesRevision
+	revision := apitest.ReadIssue(t, handler, core.Key, "alice").AdvancesRevision
 	whole := map[string]any{"advances": []string{priority, second}, "advances_revision": revision}
-	if written := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+core.Key, whole, "alice"); written.Code != http.StatusOK {
-		t.Fatalf("write the whole set: status=%d body=%s", written.Code, written.Body.String())
-	}
-	again := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+core.Key, whole, "alice")
-	if code, text := testserver.RefusalOf(t, again); again.Code != http.StatusConflict || code != apicode.AdvancesRevision.V1Name() {
+	apitest.ChangeIssue(t, handler, core.Key, whole, "alice")
+	again := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+core.Key, whole, "alice")
+	if code, text := testserver.RefusalOf(t, again); again.Code != http.StatusConflict || code != apicode.AdvancesRevision.Name() {
 		t.Fatalf("the same write at the same revision: status=%d code=%s error=%q, want 409 %s",
-			again.Code, code, text, apicode.AdvancesRevision.V1Name())
+			again.Code, code, text, apicode.AdvancesRevision.Name())
 	}
-	if got := apitest.AdvanceEntries(apitest.ReadTestIssue(t, handler, core.Key).Advances); !slices.Equal(got,
+	if got := apitest.AdvanceEntries(apitest.ReadIssue(t, handler, core.Key, "alice").Advances); !slices.Equal(got,
 		[]string{priority + " own", second + " own"}) && !slices.Equal(got, []string{second + " own", priority + " own"}) {
 		t.Fatalf("%s advances %v after the refused second write, want the set the first wrote", core.Key, got)
 	}
 
-	parent := apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "CORE", "title": "The parent", "force": true}, "alice")
-	blocker := apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "CORE", "title": "The blocker", "force": true}, "alice")
-	child := apitest.CreateAdvancingIssue(t, handler, map[string]any{
+	parent := apitest.CreateIssue(t, handler, map[string]any{"project": "CORE", "title": "The parent", "force": true}, "alice")
+	blocker := apitest.CreateIssue(t, handler, map[string]any{"project": "CORE", "title": "The blocker", "force": true}, "alice")
+	child := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "CORE", "title": "The child", "force": true,
 		"parent": parent.Key, "blocked_by": []string{blocker.Key}, "repo": "acme/widgets",
 		"components": map[string]any{"mode": "none", "reason": "process"},
@@ -179,25 +175,21 @@ func TestAdvancesRelation(t *testing.T) {
 	if child.Repo == nil || *child.Repo != "acme/widgets" || child.Components.Mode != "none" {
 		t.Fatalf("the child's repository is %v and its components %+v, want acme/widgets and mode none", child.Repo, child.Components)
 	}
-	advanced := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{
+	written := apitest.ChangeIssue(t, handler, child.Key, map[string]any{
 		"advances": []string{priority}, "advances_revision": child.AdvancesRevision,
 	}, "alice")
-	if advanced.Code != http.StatusOK {
-		t.Fatalf("state what the child advances: status=%d body=%s", advanced.Code, advanced.Body.String())
-	}
-	written := apitest.DecodeBody[model.Issue](t, advanced)
 	if got := apitest.AdvanceEntries(written.Advances); !slices.Equal(got, []string{priority + " own"}) {
 		t.Fatalf("the child advances %v, want its own relation to %s", got, priority)
 	}
-	if !apiMoveCore.StringPointersEqualForTest(written.Parent, child.Parent) || !slices.Equal(written.BlockedBy, child.BlockedBy) {
+	if !apicore.StringPointersEqualForTest(written.Parent, child.Parent) || !slices.Equal(written.BlockedBy, child.BlockedBy) {
 		t.Fatalf("the write moved the parent to %v and the blockers to %v, want %v and %v",
 			written.Parent, written.BlockedBy, child.Parent, child.BlockedBy)
 	}
-	if !apiMoveCore.StringPointersEqualForTest(written.Repo, child.Repo) || !apiMoveCore.StringPointersEqualForTest(written.ResolvedRepo, child.ResolvedRepo) {
+	if !apicore.StringPointersEqualForTest(written.Repo, child.Repo) || !apicore.StringPointersEqualForTest(written.ResolvedRepo, child.ResolvedRepo) {
 		t.Fatalf("the write moved the repository to %v (resolved %v), want %v (%v)",
 			written.Repo, written.ResolvedRepo, child.Repo, child.ResolvedRepo)
 	}
-	if !apiMoveCore.IssueComponentsEqualForTest(written.Components, child.Components) {
+	if !issuekit.IssueComponentsEqualForTest(written.Components, child.Components) {
 		t.Fatalf("the write moved the components to %+v, want %+v", written.Components, child.Components)
 	}
 	kind, payload := newestIssueEvent(t, database, child.Key)
@@ -229,13 +221,13 @@ func TestAdvancesRelationRevisionIsExactAndRefusesBeforeItWrites(t *testing.T) {
 	first := apitest.CreateTestPriority(t, handler, map[string]any{"id": "ship-the-thing", "title": "Ship the thing"}, "alice").ID
 	second := apitest.CreateTestPriority(t, handler, map[string]any{"id": "keep-it-up", "title": "Keep it up"}, "alice").ID
 
-	subject := apitest.CreateAdvancingIssue(t, handler, map[string]any{
+	subject := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "CORE", "title": "The subject", "force": true, "advances": []string{first},
 	}, "alice")
-	later := apitest.CreateAdvancingIssue(t, handler, map[string]any{
+	later := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "CORE", "title": "The issue written after it", "force": true, "advances": []string{first},
 	}, "alice")
-	held := apitest.ReadTestIssue(t, handler, subject.Key)
+	held := apitest.ReadIssue(t, handler, subject.Key, "alice")
 	if later.AdvancesRevision <= held.AdvancesRevision {
 		t.Fatalf("%s's revision is %d and %s's is %d, want the later issue's to stand above it",
 			later.Key, later.AdvancesRevision, subject.Key, held.AdvancesRevision)
@@ -244,20 +236,20 @@ func TestAdvancesRelationRevisionIsExactAndRefusesBeforeItWrites(t *testing.T) {
 		"another issue's revision": later.AdvancesRevision,
 		"a revision no tuple drew": later.AdvancesRevision + 1000,
 	} {
-		refused := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+subject.Key, map[string]any{
+		refused := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+subject.Key, map[string]any{
 			"advances": []string{second}, "advances_revision": revision,
 			"title": "Renamed by a write that must not land", "status": "backlog", "labels": []string{"moved"},
 		}, "alice")
 		code, text := testserver.RefusalOf(t, refused)
-		if refused.Code != http.StatusConflict || code != apicode.AdvancesRevision.V1Name() {
+		if refused.Code != http.StatusConflict || code != apicode.AdvancesRevision.Name() {
 			t.Fatalf("a write carrying %s: status=%d code=%s error=%q, want 409 %s",
-				name, refused.Code, code, text, apicode.AdvancesRevision.V1Name())
+				name, refused.Code, code, text, apicode.AdvancesRevision.Name())
 		}
 		if !strings.Contains(text, fmt.Sprint(held.AdvancesRevision)) {
 			t.Fatalf("the refusal of %s is %q, want it to name the revision the issue holds, %d",
 				name, text, held.AdvancesRevision)
 		}
-		after := apitest.ReadTestIssue(t, handler, subject.Key)
+		after := apitest.ReadIssue(t, handler, subject.Key, "alice")
 		if got := apitest.AdvanceEntries(after.Advances); !slices.Equal(got, []string{first + " own"}) {
 			t.Fatalf("%s advances %v after the write carrying %s, want the set it held", subject.Key, got, name)
 		}
@@ -271,13 +263,10 @@ func TestAdvancesRelationRevisionIsExactAndRefusesBeforeItWrites(t *testing.T) {
 		}
 	}
 
-	written := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+subject.Key, map[string]any{
+	apitest.ChangeIssue(t, handler, subject.Key, map[string]any{
 		"advances": []string{second}, "advances_revision": held.AdvancesRevision,
 	}, "alice")
-	if written.Code != http.StatusOK {
-		t.Fatalf("write the whole set at the revision the issue holds: status=%d body=%s", written.Code, written.Body.String())
-	}
-	if got := apitest.AdvanceEntries(apitest.ReadTestIssue(t, handler, subject.Key).Advances); !slices.Equal(got, []string{second + " own"}) {
+	if got := apitest.AdvanceEntries(apitest.ReadIssue(t, handler, subject.Key, "alice").Advances); !slices.Equal(got, []string{second + " own"}) {
 		t.Fatalf("%s advances %v after the accepted write, want %s alone", subject.Key, got, second)
 	}
 }
@@ -291,7 +280,7 @@ func refuseAdvancesOnAnIssueNobodyHas(t *testing.T, database *store.Store, prior
 		t.Fatalf("open a transaction: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	err = apiMoveCore.WriteIssueAdvancesForTest(ctx, tx, "CORE-9999", nil, []string{priority},
+	err = issuekit.WriteIssueAdvancesForTest(ctx, tx, "CORE-9999", nil, []string{priority},
 		model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC())
 	var refusal *apicode.Refused
 	if !errors.As(err, &refusal) {
@@ -302,6 +291,31 @@ func refuseAdvancesOnAnIssueNobodyHas(t *testing.T, database *store.Store, prior
 	}
 	if !strings.Contains(refusal.Message, "CORE-9999") {
 		t.Fatalf("the refusal %q does not name the issue", refusal.Message)
+	}
+}
+
+func TestAResentAdvanceAppendsOnce(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	apitest.CreateTestProject(t, handler, "CORE")
+	priority := apitest.CreateTestPriority(t, handler, map[string]any{
+		"id": "cut-the-queue", "title": "Cut the queue",
+	}, "alice").ID
+	issue := apitest.CreateIssue(t, handler, map[string]any{"project": "CORE", "title": "Daemon work"}, "alice").Key
+
+	for _, request := range []string{"first request", "same request sent again"} {
+		written := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue,
+			map[string]any{"advances": []string{priority}}, "alice")
+		if written.Code != http.StatusOK {
+			t.Fatalf("the %s: status=%d body=%s", request, written.Code, written.Body.String())
+		}
+		acts, err := prioritystore.History(t.Context(), database.Pool, prioritystore.KindIssue, issue, prioritystore.RelationAdvances)
+		if err != nil {
+			t.Fatalf("read %s's advances history: %v", issue, err)
+		}
+		if len(acts) != 1 || !acts[0].Asserted || acts[0].ToID != priority {
+			t.Fatalf("after the %s the log holds %+v, want the one tuple that %s advances %s", request, acts, issue, priority)
+		}
 	}
 }
 

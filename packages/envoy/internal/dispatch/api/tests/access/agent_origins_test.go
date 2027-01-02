@@ -18,13 +18,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -69,11 +71,11 @@ func newOriginRig(t *testing.T, serving testserver.TestServerOptions) *originRig
 		apitest.SeedExec(t, rig.Database, "the projects "+session+" worked in",
 			`insert into session_projects (session_id, project_key) select $1, unnest($2::text[])`, session, projects)
 	}
-	rig.says(agentNamingPrivate, apitest.ListedPerson, ciphertoken.ProjectScopeNamed, apitest.PrivateTestProject)
-	rig.says(agentOnceInPrivate, apitest.ListedPerson, ciphertoken.ProjectScopePerson)
-	rig.says(agentThatReads, apitest.ListedPerson, ciphertoken.ProjectScopePerson, apitest.BrokerTestProject)
-	rig.says(agentOfOpen, apitest.UnlistedPerson, ciphertoken.ProjectScopeNamed, apitest.BrokerTestProject)
-	rig.says(agentOfBoth, apitest.ListedPerson, ciphertoken.ProjectScopeNamed, apitest.BrokerTestProject)
+	rig.says(agentNamingPrivate, apitest.ListedPerson, cipheroauth.ProjectScopeNamed, apitest.PrivateTestProject)
+	rig.says(agentOnceInPrivate, apitest.ListedPerson, cipheroauth.ProjectScopePerson)
+	rig.says(agentThatReads, apitest.ListedPerson, cipheroauth.ProjectScopePerson, apitest.BrokerTestProject)
+	rig.says(agentOfOpen, apitest.UnlistedPerson, cipheroauth.ProjectScopeNamed, apitest.BrokerTestProject)
+	rig.says(agentOfBoth, apitest.ListedPerson, cipheroauth.ProjectScopeNamed, apitest.BrokerTestProject)
 	rig.write(t)
 	return rig
 }
@@ -100,7 +102,7 @@ func (rig *originRig) as(t *testing.T, session, method, path string, body map[st
 func (rig *originRig) write(t *testing.T) {
 	t.Helper()
 	rig.issue = rig.Issue(t, apitest.BrokerTestProject, "Rebuild the quay", nil)
-	apitest.RequireTaken(t, "make a priority", rig.as(t, agentOnceInPrivate, http.MethodPost, "/api/v1/priorities",
+	apitest.RequireTaken(t, "make a priority", rig.as(t, agentOnceInPrivate, http.MethodPost, "/api/v2/priorities",
 		map[string]any{"id": "mend-the-harbour", "title": "Mend the harbour"}), http.StatusCreated)
 	parked := rig.Issue(t, apitest.BrokerTestProject, "Dredge the basin", map[string]any{"advances": []string{"mend-the-harbour"}})
 	apitest.RequireTaken(t, "park an issue", rig.as(t, agentOnceInPrivate, http.MethodPatch, "/api/v1/issues/"+parked, map[string]any{"status": "backlog"}), http.StatusOK)
@@ -127,10 +129,11 @@ func (rig *originRig) write(t *testing.T) {
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		select 'comment', id::text, 'part_of', 'issue', issue_key, statement_timestamp(), author, 0, true from comments where issue_key = $1 and ask_id is null
 	`, rig.issue)
-	apitest.SeedExec(t, rig.Database, "each agent's approval of the document", `
-		insert into artifact_reviews (artifact_id, version, state, actor)
-		select $1::uuid, 1, 'approved', author from comments where id::text = any($2::text[])
-	`, rig.document, slices.Collect(maps.Values(rig.comments)))
+	apitest.SeedExec(t, rig.Database, "each agent's approval of the document, the newest by "+agentOfBoth, `
+		insert into artifact_reviews (artifact_id, version, state, actor, created_at)
+		select $1::uuid, 1, 'approved', author, case when id::text = $3 then statement_timestamp() else created_at end
+		from comments where id::text = any($2::text[])
+	`, rig.document, slices.Collect(maps.Values(rig.comments)), rig.comments[agentOfBoth])
 	resolved := testserver.CreatedID(t, rig.as(t, agentNamingPrivate, http.MethodPost, comments, map[string]any{"body": "The gate is shut."}))
 	apitest.RequireTaken(t, "resolve a comment", rig.as(t, agentNamingPrivate, http.MethodPost, "/api/v1/comments/"+resolved+"/resolve", map[string]any{}), http.StatusOK)
 	deleted := testserver.CreatedID(t, rig.as(t, agentNamingPrivate, http.MethodPost, comments, map[string]any{"body": "The gate is open."}))
@@ -236,6 +239,13 @@ func withoutOriginsOf(value any, hidden []string) any {
 		if value["kind"] == "session" && slices.Contains(hidden, id) {
 			delete(value, "origin")
 			delete(value, "project")
+		}
+		if act, acts := value["act"].(map[string]any); acts {
+			if session, _ := act["session"].(string); slices.Contains(hidden, session) {
+				delete(act, "token_id")
+				delete(act, "token_name")
+				delete(act, "scopes")
+			}
 		}
 		if value["kind"] == "session" && slices.Contains(hidden, collaborator) {
 			delete(value, "title")
@@ -422,6 +432,66 @@ func TestAnAnswerKeepsWhatAHiddenAgentWroteWithoutItsOrigin(t *testing.T) {
 	}
 }
 
+func TestAReadByItsTagIsAnsweredAgainOnceAnAgentItNamesIsHidden(t *testing.T) {
+	t.Parallel()
+	rig := newOriginRig(t, testserver.TestServerOptions{})
+	rig.MakePrivate(t)
+	outsider, tags := rig.readers()[0], map[string]string{}
+	for _, read := range rig.reads() {
+		if !slices.Contains(read.names, agentOfOpen) {
+			continue
+		}
+		what := outsider.name + " reads " + read.path + " while the open project's agent works there alone"
+		open := outsider.send(t, read.path, "")
+		apitest.RequireTaken(t, what, open, http.StatusOK)
+		requireOrigins(t, what, open, []string{agentOfOpen}, nil)
+		if tag := open.Header().Get("ETag"); tag != "" {
+			tags[read.path] = tag
+			apitest.RequireTaken(t, what+" by its tag", outsider.send(t, read.path, tag), http.StatusNotModified)
+		}
+	}
+	if len(tags) == 0 {
+		t.Fatal("no read that names the open project's agent has a tag, so none can be asked by it")
+	}
+	apitest.SeedExec(t, rig.Database, "the open project's agent begins to work in the private one",
+		`insert into session_projects (session_id, project_key) values ($1, $2)`, agentOfOpen, apitest.PrivateTestProject)
+	for path, tag := range tags {
+		what := outsider.name + " reads " + path + " by the tag of the answer that held the origin"
+		hidden := outsider.send(t, path, tag)
+		if hidden.Code != http.StatusOK {
+			t.Errorf("%s: status=%d, want 200", what, hidden.Code)
+			continue
+		}
+		requireOrigins(t, what, hidden, []string{agentOfOpen}, []string{agentOfOpen})
+		apitest.RequireTaken(t, what+", then by the cut answer's", outsider.send(t, path, hidden.Header().Get("ETag")), http.StatusNotModified)
+	}
+	apitest.SeedExec(t, rig.Database, "the agent is of the open project alone again",
+		`delete from session_projects where session_id = $1 and project_key = $2`, agentOfOpen, apitest.PrivateTestProject)
+	for path, tag := range tags {
+		apitest.RequireTaken(t, outsider.name+" reads "+path+" by its first tag once the agent is shown again", outsider.send(t, path, tag), http.StatusNotModified)
+	}
+}
+
+func TestAFileIsAnsweredByItsTagWhileAProjectIsPrivate(t *testing.T) {
+	t.Parallel()
+	rig := newOriginRig(t, testserver.TestServerOptions{})
+	uploaded := apitest.MultipartRequest(t, rig.Handler, "/api/v1/issues/"+rig.issue+"/artifacts", map[string]string{"name": "quay.png"},
+		"quay.png", "image/png", apitest.PngBytes("the quay"), apitest.BrokerTestPerson)
+	apitest.RequireTaken(t, "upload an image", uploaded, http.StatusCreated)
+	image := "/api/v2/artifacts/" + apitest.DecodeBody[apitest.Uploaded](t, uploaded).Artifact.ID + "/versions/1"
+	rig.MakePrivate(t)
+	outsider := rig.readers()[0]
+	for name, path := range map[string]string{
+		"an image": image, "an image as a download": image + "?download=true",
+		"a document as a download": "/api/v2/artifacts/" + rig.document + "/versions/1?download=true",
+	} {
+		t.Run(name, func(t *testing.T) {
+			tag := apitest.ListETagOf(t, outsider.send(t, path, ""), outsider.name+" reads "+path)
+			apitest.RequireNotModified(t, outsider.send(t, path, tag), tag, outsider.name+" reads "+path+" by its tag")
+		})
+	}
+}
+
 func (rig *originRig) pastTheOrigins(t *testing.T, target string) (with, without *httptest.ResponseRecorder) {
 	t.Helper()
 	hides := reflect.ValueOf(api.ServerHideAgentOriginsForTest).Pointer()
@@ -436,7 +506,7 @@ func (rig *originRig) pastTheOrigins(t *testing.T, target string) (with, without
 		Actor: model.Actor{Kind: "user", ID: apitest.UnlistedPerson, Credential: core.PersonCredentialForTest, Proven: true}})
 	answer := func(layers []api.RouteLayerForTest) *httptest.ResponseRecorder {
 		mux := http.NewServeMux()
-		for _, route := range api.ServerRoutesForTest(rig.Served) {
+		for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(rig.Served)) {
 			if route.Method != http.MethodGet {
 				continue
 			}
@@ -505,8 +575,7 @@ func TestTheWorkflowAndTheStatusEventNameOneActor(t *testing.T) {
 
 	rig.MakePrivate(t)
 	for _, before := range public {
-		delete(before.event, "origin")
-		delete(before.event, "project")
+		withoutOriginsOf(before.event, []string{agentNamingPrivate, agentOnceInPrivate})
 		if got := rig.statusActors(t, before.child); !reflect.DeepEqual(got, before) {
 			t.Errorf("the daemon of the open project reads that %v set the status of %s, and in the event %v, want %v and %v",
 				got.workflow, before.child, got.event, before.workflow, before.event)
@@ -590,6 +659,68 @@ func TestARefusalAndAWritesAnswerNameAHiddenAgentWithoutItsOrigin(t *testing.T) 
 		} {
 			require(request.name+" "+caller.name, rig.Send(t, caller.token, request.method, request.path, request.body),
 				request.status, request.holder, request.member, request.session, caller.hidden)
+		}
+	}
+}
+
+func TestAThreadsFollowersKeepTheReaderOfTitles(t *testing.T) {
+	t.Parallel()
+	rig := newOriginRig(t, testserver.TestServerOptions{})
+	followers := "/api/v2/comments/" + rig.comments[agentOfBoth] + "/followers"
+	require := func(when, login string, titled bool) {
+		t.Helper()
+		for _, agent := range []struct{ session, how string }{{agentOfBoth, "writer"}, {agentNamingPrivate, "explicit"}} {
+			want := conversations.CommentThreadFollowerForTest{SessionID: agent.session, How: agent.how}
+			if titled {
+				want.Title = originTitles[agent.session]
+			}
+			followed := apitest.DispatchRequest(t, rig.Handler, http.MethodPut, followers+"/"+agent.session, map[string]any{}, login)
+			apitest.RequireTaken(t, login+" follows for "+agent.session+" "+when, followed, http.StatusOK)
+			if got := apitest.DecodeBody[conversations.CommentThreadFollowerForTest](t, followed); got != want {
+				t.Errorf("%s: the follow answers %+v to %s, want %+v", when, got, login, want)
+			}
+			listed := testserver.ListRead(t, rig.Handler, followers, apitest.ListReadOptions{Login: login})
+			apitest.RequireTaken(t, login+" lists the followers "+when, listed, http.StatusOK)
+			if got := apitest.DecodeBody[conversations.CommentThreadFollowersForTest](t, listed).Followers; !slices.Contains(got, want) {
+				t.Errorf("%s: the list names %+v to %s, want %+v in it", when, got, login, want)
+			}
+		}
+		apitest.RequireTaken(t, login+" ends the follow of an agent that writes nothing there "+when,
+			apitest.DispatchRequest(t, rig.Handler, http.MethodDelete, followers+"/"+agentNamingPrivate, map[string]any{}, login), http.StatusNoContent)
+	}
+	require("while all is public", apitest.UnlistedPerson, true)
+	rig.MakePrivate(t)
+	require("while a project is private", apitest.UnlistedPerson, false)
+	require("while a project is private", apitest.ListedPerson, true)
+}
+
+func TestARepeatedFollowAnswersWhatItsCallerSeesNow(t *testing.T) {
+	t.Parallel()
+	rig := newOriginRig(t, testserver.TestServerOptions{})
+	type keyedFollow struct{ login, session, key, answer string }
+	follow := func(of keyedFollow) *httptest.ResponseRecorder {
+		return apitest.KeyedRequest(t, rig.Handler, http.MethodPut,
+			"/api/v2/comments/"+rig.comments[agentOfBoth]+"/followers/"+of.session, map[string]any{}, of.login, of.key)
+	}
+	var sent []keyedFollow
+	for _, login := range []string{apitest.UnlistedPerson, apitest.ListedPerson} {
+		for _, session := range []string{agentOfBoth, agentNamingPrivate} {
+			first := keyedFollow{login: login, session: session, key: uuid.NewString()}
+			answer := follow(first)
+			if first.answer = answer.Body.String(); answer.Code != http.StatusOK || apitest.Replayed(answer) || !strings.Contains(first.answer, `"title":"`+originTitles[session]+`"`) {
+				t.Fatalf("while all is public, %s follows for %s: %d %s, want 200 with the title", login, session, answer.Code, first.answer)
+			}
+			sent = append(sent, first)
+		}
+	}
+	rig.MakePrivate(t)
+	for _, first := range sent {
+		want := first.answer
+		if first.login == apitest.UnlistedPerson {
+			want = strings.Replace(want, originTitles[first.session], "", 1)
+		}
+		if again := follow(first); again.Code != http.StatusOK || !apitest.Replayed(again) || again.Body.String() != want {
+			t.Errorf("while a project is private, %s repeats the follow for %s: %d %s, want the kept %s", first.login, first.session, again.Code, again.Body.String(), want)
 		}
 	}
 }

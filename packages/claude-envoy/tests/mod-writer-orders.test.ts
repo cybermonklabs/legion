@@ -80,11 +80,34 @@ const AFTER_ANSWER: Start = {
   ],
 }
 
+const TWO_HELD: Start = {
+  ...NEWEST,
+  name: "a typed turn, two cards before its first step",
+  mail: ["card", "card", "person's message"],
+  before: ["a person presses Enter", "a turn begins", "a message comes", "a message comes"],
+}
+
+const COMPOSED: Start = {
+  ...NEWEST,
+  name: "a typed turn, a card after its second request is composed",
+  mail: ["card", "card"],
+  namesHeldRows: true,
+  before: [
+    "a person presses Enter",
+    "a turn begins",
+    "a step begins",
+    "the model answers",
+    "the next request is composed",
+    "a message comes",
+  ],
+}
+
 const STARTS: readonly Start[] = [
   IDLE,
   BEHIND_ENTER,
   PERSON_BETWEEN,
   TYPED,
+  TWO_HELD,
   AFTER_ANSWER,
   BY_DIRECT,
   BY_PERSON,
@@ -105,7 +128,20 @@ const STARTS: readonly Start[] = [
   },
 ]
 
-test.each(STARTS.map((start) => [start.name, start] as const))(
+const HELD_ROWS_NAMED = ", where Claude Code names a row that it still holds"
+
+const inBothWorlds = (start: Start): readonly Start[] => [
+  start,
+  { ...start, name: `${start.name}${HELD_ROWS_NAMED}`, namesHeldRows: true },
+]
+
+const SEARCHED: readonly Start[] = [
+  ...STARTS.flatMap(inBothWorlds),
+  COMPOSED,
+  { ...COMPOSED, ...WITHOUT_RECORDS, name: `${COMPOSED.name}, without records` },
+]
+
+test.each(SEARCHED.map((start) => [start.name, start] as const))(
   `every order of up to ${DEPTH} events after %s`,
   async (_, start) => {
     const { runs, found } = await searchOrders(start, DEPTH, createMessageWriter)
@@ -113,6 +149,13 @@ test.each(STARTS.map((start) => [start.name, start] as const))(
     expect(runs).toBeGreaterThan(100)
   },
 )
+
+const WITHOUT_A_REQUEST: Start = {
+  ...NEWEST,
+  name: "a typed turn, a card before its first step",
+  mail: ["card", "card"],
+  before: ["a person presses Enter", "a turn begins", "a message comes"],
+}
 
 const FOUND: readonly (readonly [string, Start, Start["before"]])[] = [
   [
@@ -145,11 +188,73 @@ const FOUND: readonly (readonly [string, Start, Start["before"]])[] = [
     BY_PERSON,
     ["the turn fails", "a message comes", "a write is refused"],
   ],
+  [
+    "a card whose quote is dropped, and then starts no turn, is quoted again",
+    TYPED,
+    ["the turn fails", "a quote is dropped", "a quote starts no turn"],
+  ],
+  [
+    "a card that Claude Code answers as its turn ends is in the one quote of that end",
+    WITHOUT_A_REQUEST,
+    ["a write is answered as its turn ends", "a message comes", "the turn fails"],
+  ],
+  [
+    "a card that Claude Code answers as an Escape takes its row out is written again",
+    WITHOUT_A_REQUEST,
+    ["a write is answered as its turn ends", "a message comes", "an Escape"],
+  ],
+  [
+    "a held card that Claude Code answers as its turn ends is written once",
+    TAKEN_BACK,
+    [
+      "a person presses Enter",
+      "a turn begins",
+      "a write is answered as its turn ends",
+      "a step begins",
+      "the step ends before its request",
+      "the turn fails",
+    ],
+  ],
+  [
+    "a card that comes while a quote starts its turn is read only by a request that had it",
+    WITHOUT_A_REQUEST,
+    [
+      "the turn fails",
+      "a message comes",
+      "a turn begins",
+      "a step begins",
+      "the model answers",
+      "the turn ends",
+    ],
+  ],
+  [
+    "a person's message that is written as a turn ends, behind another message's prompt, is read only by a request that had it",
+    PERSON_BETWEEN,
+    ["a write is answered as its turn ends", "a message comes", "a write is refused"],
+  ],
+  [
+    "a card that is written as a turn ends, behind another message's prompt, is read only by a request that had it",
+    PERSON_BETWEEN,
+    [
+      "a write is refused",
+      "a write is answered as its turn ends",
+      "a step begins",
+      "a message comes",
+    ],
+  ],
+  [
+    "a card that is written again as a turn ends, behind another message's prompt, is read only by a request that had it",
+    TAKEN_BACK,
+    ["a message comes", "a person presses Enter", "a turn begins", "a lookup fails"],
+  ],
 ]
 
-test.each(FOUND)("%s", async (_, start, events) => {
-  const before = [...start.before, ...events]
-  const { found } = await searchOrders({ ...start, before }, 0, createMessageWriter)
+const FOUND_IN_BOTH = FOUND.flatMap(([name, start, events]) =>
+  inBothWorlds({ ...start, name, before: [...start.before, ...events] }),
+)
+
+test.each(FOUND_IN_BOTH.map((start) => [start.name, start] as const))("%s", async (_, start) => {
+  const { found } = await searchOrders(start, 0, createMessageWriter)
   expect(found).toEqual([])
 })
 
@@ -449,6 +554,46 @@ const BROKEN: readonly (readonly [string, Start, string, StartWriter])[] = [
           return stop
         },
       })),
+  ],
+  [
+    "takes a row that Claude Code still holds for one that a request carried",
+    { ...BEHIND_ENTER, namesHeldRows: true },
+    EARLY,
+    (options) =>
+      onEngine(options, (engine) => ({
+        async placeOf(uuid, answer) {
+          const place = await engine.placeOf(uuid, answer)
+          return place === "below" ? "above" : place
+        },
+      })),
+  ],
+  [
+    "takes any row below a card for the answer to it",
+    { ...TWO_HELD, namesHeldRows: true },
+    EARLY,
+    (options) =>
+      onEngine(options, (engine) => {
+        const rows: string[] = []
+        return {
+          async append(args) {
+            const stored = await engine.append(args)
+            if (stored.deny === undefined) rows.push(stored.uuid)
+            return stored
+          },
+          async placeOf(uuid, answer) {
+            const places = await Promise.all(
+              [answer, ...rows].map((other) => engine.placeOf(uuid, other)),
+            )
+            return places.includes("above") ? "above" : places[0]
+          },
+        }
+      }),
+  ],
+  [
+    "leaves a card that a step counted, though the request of that step did not have it",
+    COMPOSED,
+    "waits for a person's prompt in an idle session",
+    (options) => onEngine(options, () => ({ placeOf: async () => "above" })),
   ],
   [
     "never says that a message was read",

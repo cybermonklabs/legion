@@ -16,6 +16,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
@@ -31,6 +32,14 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 	unfoldableMerged, err := crdt.MergeUpdatesV1(unfoldable...)
 	if err != nil {
 		t.Fatalf("merge the unfoldable log: %v", err)
+	}
+	// Each fixture's history and the reading it must give are built once, by the same oracle code,
+	// before either mode runs: they depend on the fixtures alone. Each mode stores its own copy of the
+	// history, and every store, load and check of a load stays inside the mode.
+	histories := make([]foldedFixture, len(fixtures))
+	for index, fixture := range fixtures {
+		history := documentHistory(t, fixture.update, fixtures[(index+1)%len(fixtures)].update)
+		histories[index] = foldedFixture{name: fixture.Name, history: history, want: readMerged(t, history)}
 	}
 	database := storetest.Open(t)
 	rooms, err := database.Pool.Rooms()
@@ -92,12 +101,14 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 				requireReadsAs(t, "the cold read", coldRead(t, artifactID), readMerged(t, [][]byte{row}))
 			})
 			t.Run("many rows", func(t *testing.T) {
-				for index, fixture := range fixtures {
-					history := documentHistory(t, fixture.update, fixtures[(index+1)%len(fixtures)].update)
+				for _, built := range histories {
+					history := cloneHistory(built.history)
 					artifactID := stored(t, history)
-					want := readMerged(t, history)
-					requireReadsAs(t, fixture.Name+": the load", load(t, artifactID), want)
-					requireReadsAs(t, fixture.Name+": the cold read", coldRead(t, artifactID), want)
+					requireReadsAs(t, built.name+": the load", load(t, artifactID), built.want)
+					requireReadsAs(t, built.name+": the cold read", coldRead(t, artifactID), built.want)
+					if changed := changedUpdate(history, built.history); changed >= 0 {
+						t.Fatalf("%s: storing and loading the history changed update %d of the %d handed in", built.name, changed, len(history))
+					}
 				}
 			})
 			t.Run("parked items", func(t *testing.T) {
@@ -118,6 +129,34 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 			})
 		})
 	}
+}
+
+// foldedFixture is one fixture's stored history and the reading the merged history gives.
+type foldedFixture struct {
+	name    string
+	history [][]byte
+	want    documentReading
+}
+
+func cloneHistory(history [][]byte) [][]byte {
+	cloned := make([][]byte, len(history))
+	for index, update := range history {
+		cloned[index] = bytes.Clone(update)
+	}
+	return cloned
+}
+
+// changedUpdate returns the index of the first update of got that differs from want, or -1.
+func changedUpdate(got, want [][]byte) int {
+	if len(got) != len(want) {
+		return min(len(got), len(want))
+	}
+	for index := range got {
+		if !bytes.Equal(got[index], want[index]) {
+			return index
+		}
+	}
+	return -1
 }
 
 func TestABufferedFoldWaitsForASlotWithinItsContext(t *testing.T) {
@@ -265,6 +304,179 @@ func TestABufferedFoldEndsWithItsContext(t *testing.T) {
 	}
 }
 
+func roomLoadService(t *testing.T) (*Service, *PgVersioned, *roomDecodes) {
+	t.Helper()
+	database := storetest.Open(t)
+	versioned := NewPgVersioned(database)
+	service := New(Deps{Store: database, Persistence: versioned, Events: events.NewBroker(), Settle: time.Hour})
+	decodes := &roomDecodes{states: make(map[string][][]byte)}
+	service.bootstrapping = decodes.decoded
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(testwait.Context(t))
+	})
+	return service, versioned, decodes
+}
+
+// If this test fails because it is brittle, delete it.
+func TestARoomLoadDecodesItsStoredStateOnceInTheRoom(t *testing.T) {
+	t.Parallel()
+	service, versioned, decodes := roomLoadService(t)
+	ctx := context.Background()
+	writer := crdt.New(crdt.WithClientID(7))
+	written := writer.GetText("t")
+	var folded [][]byte
+	for _, edit := range []func(*crdt.Transaction){
+		func(txn *crdt.Transaction) { written.Insert(txn, 0, "base", nil) },
+		func(txn *crdt.Transaction) { written.Insert(txn, 4, " gone", nil) },
+		func(txn *crdt.Transaction) { written.Delete(txn, 4, 5) },
+		func(txn *crdt.Transaction) { written.Insert(txn, 4, " kept", nil) },
+	} {
+		before := writer.StateVector()
+		writer.Transact(edit)
+		folded = append(folded, crdt.EncodeStateAsUpdateV1(writer, before))
+	}
+
+	for _, test := range []struct {
+		name string
+		rows [][]byte
+		text string
+	}{
+		{"one stored row", folded[:1], "base"},
+		{"a folded log", folded, "base kept"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			artifactID := createDocument(t, service.store, "history")
+			appendUpdates(t, versioned, artifactID, test.rows...)
+			stored, err := versioned.Load(ctx, artifactID)
+			if err != nil {
+				t.Fatalf("load the stored state: %v", err)
+			}
+			if len(test.rows) == 1 && !bytes.Equal(stored.Update, test.rows[0]) {
+				t.Fatalf("the store loaded %d bytes of one row, want the %d-byte row as stored", len(stored.Update), len(test.rows[0]))
+			}
+			adapter := &servicePersistenceAdapter{store: versioned, service: service}
+			if handed, err := adapter.LoadDoc(artifactID); err != nil || len(handed) != 0 {
+				t.Fatalf("LoadDoc handed ygo %d bytes (%v), want none", len(handed), err)
+			}
+			if kept := service.takeLoadedState(artifactID); !bytes.Equal(kept, stored.Update) {
+				t.Fatalf("LoadDoc kept %d bytes for the room's load hook, want the %d-byte stored state", len(kept), len(stored.Update))
+			}
+
+			if err := service.warmLiveDocument(ctx, artifactID); err != nil {
+				t.Fatalf("load the room: %v", err)
+			}
+			live := service.srv.GetDoc(artifactID)
+			if live == nil {
+				t.Fatal("the room loaded no document")
+			}
+			if got := live.GetText("t").ToString(); got != test.text {
+				t.Fatalf("the room reads %q, want %q", got, test.text)
+			}
+			if states := decodes.of(artifactID); len(states) != 1 || !bytes.Equal(states[0], stored.Update) {
+				t.Fatalf("the room's load decoded %d states, want the stored state decoded once", len(states))
+			}
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestARoomWhoseHistoryDoesNotDecodeFailsFromTheRoomsOwnDecode(t *testing.T) {
+	t.Parallel()
+	service, versioned, decodes := roomLoadService(t)
+	shrinkPendingItems(t, service, versioned)
+	ctx := context.Background()
+	evicting := make(chan string, 1)
+	release := make(chan struct{}, 1)
+	finished := make(chan struct{})
+	service.beforeFailedEviction = func(room string) {
+		evicting <- room
+		select {
+		case <-release:
+		case <-finished:
+		}
+	}
+	testcleanup.Add(t, func() { close(finished) })
+	unfoldable, _ := unfoldableHistory()
+	merged, err := crdt.MergeUpdatesV1(unfoldable...)
+	if err != nil {
+		t.Fatalf("merge the unfoldable log: %v", err)
+	}
+
+	for _, test := range []struct {
+		name  string
+		store func(t *testing.T, artifactID string)
+	}{
+		{"one stored row", func(t *testing.T, artifactID string) {
+			if _, err := service.store.Pool.Exec(ctx, `
+				insert into doc_updates (artifact_id, version, update, content_changed) values ($1, 1, $2, true)
+			`, artifactID, merged); err != nil {
+				t.Fatalf("store the row: %v", err)
+			}
+		}},
+		{"a log served merged", func(t *testing.T, artifactID string) {
+			appendUpdates(t, versioned, artifactID, unfoldable...)
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			artifactID := createDocument(t, service.store, "unloadable")
+			test.store(t, artifactID)
+			stored, err := versioned.Load(ctx, artifactID)
+			if err != nil {
+				t.Fatalf("load the stored state: %v", err)
+			}
+			if !bytes.Equal(stored.Update, merged) {
+				t.Fatalf("the store loaded %d bytes, want the %d-byte merge", len(stored.Update), len(merged))
+			}
+			want := validateUpdate(stored.Update, service.maxPendingItems)
+			if want == nil {
+				t.Fatal("the stored state decodes, so nothing here is tested")
+			}
+
+			for access := 1; access <= 2; access++ {
+				err := service.warmLiveDocument(ctx, artifactID)
+				if !wrapsDecodeError(err, want) {
+					t.Fatalf("access %d: the room's load = %v, want the decode's error %q", access, err, want)
+				}
+				if room := testwait.Receive(t, fmt.Sprintf("access %d: the room that cannot load to fail", access), evicting); room != artifactID {
+					t.Fatalf("access %d: failed room %s, want %s", access, room, artifactID)
+				}
+				state := service.lockExistingState(artifactID)
+				if state == nil {
+					t.Fatalf("access %d: the failed room has no record", access)
+				}
+				cause := state.failed
+				service.unlockState(artifactID, state)
+				if cause == nil || cause.Error() != want.Error() || errors.Is(cause, crdt.ErrInvalidUpdate) != errors.Is(want, crdt.ErrInvalidUpdate) {
+					t.Fatalf("access %d: the room failed for %v, want the decode's error %q", access, cause, want)
+				}
+				if !errors.Is(err, cause) {
+					t.Fatalf("access %d: the caller got %v, not the failure the room recorded", access, err)
+				}
+				if failure := service.roomFailure(artifactID); !errors.Is(failure, ErrServiceUnavailable) || !errors.Is(failure, cause) {
+					t.Fatalf("access %d: the room's failure = %v, want ErrServiceUnavailable for the decode's error", access, failure)
+				}
+				if service.srv.GetDoc(artifactID) != nil {
+					t.Fatalf("access %d: a room that did not load is served", access)
+				}
+				release <- struct{}{}
+				recovered, cancel := context.WithTimeout(ctx, recoveryBound)
+				err = service.awaitRoomRecovery(recovered, artifactID)
+				cancel()
+				if err != nil {
+					t.Fatalf("access %d: the failed room's eviction: %v", access, err)
+				}
+				if service.srv.GetDoc(artifactID) != nil {
+					t.Fatalf("access %d: a room that did not load is served after its eviction", access)
+				}
+				if states := decodes.of(artifactID); len(states) != access || !bytes.Equal(states[access-1], stored.Update) {
+					t.Fatalf("access %d: the room's loads decoded %d states, want the stored state once per access", access, len(states))
+				}
+			}
+		})
+	}
+}
+
 func TestAReadOfAStoredDocumentStopsAtTheFirstStepAfterItsEnd(t *testing.T) {
 	t.Parallel()
 	rows := rewrittenRows(t)
@@ -345,10 +557,17 @@ func TestAReadOfAStoredDocumentStopsAtTheFirstStepAfterItsEnd(t *testing.T) {
 			}, nil,
 		},
 		{
-			"the source of a rebuild", []string{"the read of the row", "the end of the rows", "the merging of the guarded parts"},
+			"the source of a rebuild, with a guarded part and an update that cannot be read",
+			[]string{
+				"the read of row 1", "the read of row 2", "the end of the rows", "the merging of the guarded parts",
+				"the restoring of what they make", "the count of what still waits", "the reading of the text",
+			},
 			func(ctx context.Context) error {
-				cuts := &guardedCuts{parts: map[int64][]byte{2: guarded.update, 3: guarded.later}}
-				_, err := NewPgVersioned(nil).rebuildSourceFrom(ctx, "room", memoryUpdates([][]byte{guarded.base}), cuts)
+				cuts := &guardedCuts{parts: map[int64][]byte{2: guarded.update}}
+				source, err := NewPgVersioned(nil).rebuildSourceFrom(ctx, "room", memoryUpdates([][]byte{guarded.base, {0xff}}), cuts)
+				if err == nil && (source.Refused == nil || source.Doc != nil) {
+					return fmt.Errorf("the update that cannot be read was taken: %+v", source)
+				}
 				return err
 			}, nil,
 		},

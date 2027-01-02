@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -88,6 +90,33 @@ func TestARetryableFailureLetsLaterOwedIndexesBuild(t *testing.T) {
 	}
 	if built, err := store.BuildOwedIndexes(ctx, nil, publicIndexes("a_k")); err != nil || !slices.Equal(built, publicIndexes("a_k")) {
 		t.Fatalf("the call once H committed answered %q, %v; want [public.a_k]", built, err)
+	}
+}
+
+func TestAnIndexThatFailedBeforeIsBuiltAfterTheOthers(t *testing.T) {
+	t.Parallel()
+	files := map[string]string{
+		"0001_tables.up.sql":            "create table t (k integer); insert into t select generate_series(1, 10)",
+		"0002_early.up.sql":             markedSQL("early", "t (k)"),
+		"20991231000000_late.up.sql":    markedSQL("late", "t (k)"),
+		"20991231000001_failing.up.sql": markedSQL("failing", "t (k)"),
+	}
+	for _, row := range []struct {
+		name string
+		last []IndexName
+		want []IndexName
+	}{
+		{"no index failed before", nil, publicIndexes("early", "late", "failing")},
+		{"the first one failed before", publicIndexes("early"), publicIndexes("late", "failing", "early")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			store, _ := owedStore(t, files)
+			built, err := store.BuildOwedIndexes(context.Background(), nil, row.last)
+			if err != nil || !slices.Equal(built, row.want) {
+				t.Errorf("BuildOwedIndexes built %v, %v; want %v", built, err, row.want)
+			}
+		})
 	}
 }
 

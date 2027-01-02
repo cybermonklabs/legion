@@ -123,7 +123,7 @@ func TestRunReportAcceptsTheRecordedPullOnce(t *testing.T) {
 				first := f.Serve(f.Request(t, key))
 				apitest.RequireRefused(t, first, http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
 				if apitest.Replayed(first) || first.Header().Get(contracts.IdempotencyKeyHeader) != key ||
-					!strings.Contains(apitest.DecodeBody[core.ErrorBodyForTest](t, first).Error, "pull_request webhook") {
+					!strings.Contains(apitest.DecodeBody[apitest.RefusalAnswer](t, first).Error, "pull_request webhook") {
 					t.Fatalf("pending report returned %s with headers %v", first.Body, first.Header())
 				}
 				f.CheckEffects(t, "before the event", 0)
@@ -150,6 +150,64 @@ func TestRunReportAcceptsTheRecordedPullOnce(t *testing.T) {
 			f.CheckEffects(t, "after replay", 1)
 		})
 	}
+}
+
+func TestRunReportWaitsForSignedPullAfterResultReadThrough(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewResultFirstReportObservationReplayFixture(t)
+	repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
+	key := uuid.NewString()
+	f.CheckEffects(t, "after the result and before the report", 0)
+
+	first := f.Serve(f.Request(t, key))
+	t.Logf("report before signed pull_request delivery: key=%s status=%d replayed=%t", key, first.Code, apitest.Replayed(first))
+	if first.Code != http.StatusServiceUnavailable {
+		t.Errorf("report key %s returned HTTP %d before any signed pull_request delivery, want pending: %s", key, first.Code, first.Body)
+	} else {
+		refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, first)
+		if refusal.Code != "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE" || !strings.Contains(refusal.Error, "pull_request webhook") {
+			t.Errorf("expected the report to wait for a pull_request webhook: %s", first.Body)
+		}
+	}
+	if apitest.Replayed(first) || first.Header().Get(contracts.IdempotencyKeyHeader) != key {
+		t.Errorf("the first report did not echo its original key %s without replay: %v", key, first.Header())
+	}
+	f.CheckEffects(t, "after the report and before the signed webhook", 0)
+	f.CheckKeptRefusals(t, key, 0)
+
+	f.ObserveSignedPull(t, repositoryID, pullID)
+	f.CheckEffects(t, "after the signed webhook and before retry", 0)
+	var receipt report.Receipt
+	if first.Code == http.StatusOK {
+		receipt = f.RequireAcceptance(t, first, key)
+		t.Logf("report key %s already committed receipt %s before the signed webhook", key, receipt.ID)
+	} else {
+		retry := loseReportAnswer(t, f.Handler, f.Request(t, key), func() {})
+		receipt = f.RequireAcceptance(t, retry, key)
+		t.Logf("report key %s committed receipt %s after the signed webhook", key, receipt.ID)
+	}
+	f.CheckEffects(t, "before replay", 1)
+
+	again := apitest.WantStatus(t, "replay the report under its original key", f.Serve(f.Request(t, key)), http.StatusOK)
+	replay := apitest.DecodeBody[report.Receipt](t, again)
+	t.Logf("report replay: key=%s receipt=%s replayed=%t", key, replay.ID, apitest.Replayed(again))
+	if !apitest.Replayed(again) || again.Header().Get(contracts.IdempotencyKeyHeader) != key || replay.ID != receipt.ID {
+		t.Errorf("the repeated submission returned %s with headers %v, want receipt %s for key %s", again.Body, again.Header(), receipt.ID, key)
+	}
+	f.CheckEffects(t, "after replay", 1)
+	f.CheckKeptRefusals(t, key, 0)
+}
+
+func TestTaskCheckResultDoesNotDiscoverAPullFromAChild(t *testing.T) {
+	t.Parallel()
+	t.Run("task issue posts its own check", func(t *testing.T) {
+		t.Parallel()
+		testserver.CheckTaskCheckResultDiscovery(t, false)
+	})
+	t.Run("non-task child posts the task ancestor check", func(t *testing.T) {
+		t.Parallel()
+		testserver.CheckTaskCheckResultDiscovery(t, true)
+	})
 }
 
 func TestRunLaunchUsesCompletePullObservations(t *testing.T) {

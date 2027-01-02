@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -26,19 +24,6 @@ import (
 )
 
 type EmptyResponse struct{}
-
-type GateRegisterRequest struct {
-	GrantID         string            `json:"grantId"`
-	Issue           string            `json:"issue"`
-	ArtifactID      string            `json:"artifactId"`
-	Version         int               `json:"version"`
-	Step            record.DesignStep `json:"step,omitempty"`
-	BasisArtifactID string            `json:"basisArtifactId,omitempty"`
-	BasisVersion    int               `json:"basisVersion,omitempty"`
-	Reason          string            `json:"reason,omitempty"`
-}
-
-type GateRegisterResponse struct{}
 
 type PhaseBackwardRequest struct {
 	GrantID  string      `json:"grantId"`
@@ -191,217 +176,14 @@ func (s *server) applyWaitedFact(w http.ResponseWriter, r *http.Request, eventID
 	s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, response)
 }
 
-func (s *server) gateRegister(w http.ResponseWriter, r *http.Request) {
-	var req GateRegisterRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
-		field{"grantId", req.GrantID},
-		field{"issue", req.Issue},
-		field{"artifactId", req.ArtifactID},
-	) {
-		return
-	}
-	if !claim.IsIssueKey(req.Issue) {
-		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ISSUE", "issue is not an issue key")
-		return
-	}
-	if !validUUID(req.ArtifactID) {
-		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ARTIFACT_ID", "artifactId must be a UUID")
-		return
-	}
-	if req.Version < 1 {
-		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_VERSION", "version must be positive")
-		return
-	}
-	if s.refuseBasisInput(w, r, req) {
-		return
-	}
-	artifactID := strings.ToLower(req.ArtifactID)
-	grant, recorded, ok := s.architectForIssue(w, r, req.GrantID, req.Issue)
-	if !ok || !s.rootArchitectOf(w, r, grant, recorded, gateRoute) {
-		return
-	}
-	step, ok := s.registeredStep(w, r, req.Step)
-	if !ok {
-		return
-	}
-	root, ok := s.gateIssue(w, r, req.Issue)
-	if !ok {
-		return
-	}
-	since, readAt := root.LastSeq, time.Now().UTC()
-	approval, ok := s.documentOfIssue(w, r, artifactID, req.Issue, "register_gate", req.Version)
-	if !ok {
-		return
-	}
-	if len(s.steps) > 0 && !stepDocument(step, approval) {
-		s.writeFailure(w, r, http.StatusConflict, "GATE_STEP_DOCUMENT_MISMATCH", fmt.Sprintf(
-			"%s is not the %s step's document of %s; that step records the issue's %s", artifactID, step, req.Issue, step.Document()))
-		return
-	}
-	if req.Version > approval.LatestVersion {
-		s.writeFailure(w, r, http.StatusConflict, "VERSION_NOT_IN_DISPATCH", fmt.Sprintf(
-			"Dispatch shows %s at version %d, not %d; register the version you requested approval of", artifactID, approval.LatestVersion, req.Version))
-		return
-	}
-	read := intake.ReadApproval(approval, since, readAt, false)
-	fact := intake.GateRegistered{Issue: req.Issue, Step: step, ArtifactID: artifactID, Version: req.Version, ReviewedBy: read.Actor,
-		DispatchVersion: approval.LatestVersion, Since: record.EventMark{Seq: since},
-		RequestAsk: approval.AskID, RequestWaitsOnAgent: approval.AskID != "" && approval.WaitingOn == "agent",
-		DigestOwed: read.DigestOwed, Verdict: read.Verdict, VerdictMark: read.VerdictMark, CurrentSHA256: read.CurrentSHA256,
-		By: grant.Claim, Generation: recorded.Generation}
-	switch read.Kind {
-	case intake.DispatchArtifactApproved:
-		fact.ApprovedVersion, fact.ApprovedMark = read.Version, read.Mark
-	case intake.DispatchArtifactChangesRequested:
-		fact.ChangesRequestedVersion, fact.ChangesReason, fact.ChangesRequestedMark = read.Version, read.Reason, read.Mark
-	}
-	reviews := sync.OnceValues(func() ([]dispatch.Review, error) {
-		list, err := s.dispatch.Reviews(r.Context(), artifactID)
-		if err != nil {
-			return nil, &readFailure{what: fmt.Sprintf("the reviews of %s for version %d", artifactID, req.Version),
-				err: err, artifact: artifactID, version: req.Version}
-		}
-		if len(list) > 0 {
-			intake.LogRefusedReview(s.log, root.Key, artifactID, list[0], "read", "reviews")
-		}
-		return list, nil
-	})
-	if len(s.steps) > 0 && approval.DigestOwed == nil {
-		var err error
-		if fact.OlderApproval, fact.OlderChanges, err = olderReview(approval, reviews); err != nil {
-			s.refuseFailedRead(w, r, err)
-			return
-		}
-	}
-	if req.basisNamed() {
-		if fact.Basis, ok = s.registrationBasis(w, r, grant, req, step, root, artifactID, approval, reviews); !ok {
-			return
-		}
-	}
-	switch {
-	case step != record.DesignStepSpec:
-	case fact.Basis != nil:
-		fact.ViewOf = fact.Basis.Issue
-	default:
-		if fact.ViewOf, ok = s.viewFact(w, r, root); !ok {
-			return
-		}
-	}
-	var basisMoves int
-	if basisMoves, ok = s.stepBasisMoves(w, r, req.Issue, step); !ok {
-		return
-	}
-	id := fmt.Sprintf("gate:%s:%d:%s:%s:%d:%d", req.Issue, recorded.Generation, step, artifactID, req.Version, since) + approval.DigestFound()
-	if fact.Basis != nil {
-		id += fmt.Sprintf(":basis:%s:%d", fact.Basis.ArtifactID, fact.Basis.Version)
-		if fact.Basis.Pending != nil {
-			id += ":pending:" + fact.Basis.Pending.Ask
-		}
-	}
-	if fact.ViewOf != "" {
-		id += ":view-of:" + fact.ViewOf
-	}
-	if basisMoves > 0 {
-		id += fmt.Sprintf(":basis-moves:%d", basisMoves)
-	}
-	if s.gateRead != nil {
-		s.gateRead(r.Context(), req.Issue)
-	}
-	s.applyFact(w, r, id, fact, GateRegisterResponse{})
-}
+// gateRouteRemoved is the whole answer of the former design-gate registration route. Dispatch
+// reads the approval of an issue's documents itself, so a released plugin that still calls the
+// route shows its operator this text, and the daemon records nothing.
+const gateRouteRemoved = "This route is removed: Dispatch reads the approval; there is nothing to register. " +
+	"Request approval of the issue's documents in Dispatch. Legion starts the work that needs the approval when a person approves."
 
-func olderReview(approval dispatch.Approval, reviews func() ([]dispatch.Review, error)) (*record.PersonApproval, *record.EventMark, error) {
-	if approval.Version == nil || *approval.Version >= approval.LatestVersion || !approval.ByPerson() {
-		return nil, nil, nil
-	}
-	version, mark := *approval.Version, record.EventMark{Seq: approval.Seq, At: approval.At}
-	state := approval.State
-	if state == "awaiting" {
-		list, err := reviews()
-		if err != nil {
-			return nil, nil, err
-		}
-		state = ""
-		if len(list) > 0 && list[0].Version == version && list[0].ByPerson() {
-			state = list[0].State
-		}
-	}
-	switch state {
-	case "stale", "approved":
-		return &record.PersonApproval{Version: version, Mark: mark}, nil, nil
-	case "changes_requested":
-		return nil, &mark, nil
-	}
-	return nil, nil, nil
-}
-
-func (s *server) stepBasisMoves(w http.ResponseWriter, r *http.Request, issue string, step record.DesignStep) (int, bool) {
-	if s.pool == nil || s.records == nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the design gate of "+issue)
-		return 0, false
-	}
-	var moves int
-	if err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		gates, err := s.records.GatesOf(ctx, tx, issue)
-		moves = gates[step].BasisMoves
-		return err
-	}); err != nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the design gate of "+issue)
-		return 0, false
-	}
-	return moves, true
-}
-
-func (s *server) registeredStep(w http.ResponseWriter, r *http.Request, named record.DesignStep) (record.DesignStep, bool) {
-	switch {
-	case len(s.steps) == 0:
-		return record.DesignStepSpec, true
-	case named == "" && len(s.steps) == 1:
-		return s.steps[0], true
-	case named == "":
-		s.writeFailure(w, r, http.StatusBadRequest, "GATE_STEP_REQUIRED", fmt.Sprintf(
-			"this deployment gates the design-gate steps %s; name the step this document is for", stepNames(s.steps)))
-		return "", false
-	case !record.TakesStep(s.steps, named):
-		s.writeFailure(w, r, http.StatusConflict, "GATE_STEP_NOT_CONFIGURED", fmt.Sprintf(
-			"this deployment does not gate the design-gate step %s; it gates %s", named, stepNames(s.steps)))
-		return "", false
-	}
-	return named, true
-}
-
-func stepNames(steps []record.DesignStep) string {
-	return strings.Join(record.StepNames(steps), ", ")
-}
-
-func stepDocument(step record.DesignStep, document dispatch.Approval) bool {
-	return stepRecords(step, document.Primary, document.Role)
-}
-
-func stepRecords(step record.DesignStep, primary bool, role string) bool {
-	switch step {
-	case record.DesignStepSpec:
-		return primary
-	case record.DesignStepCriteria:
-		return role == dispatch.ArtifactRoleVerification
-	}
-	return false
-}
-
-func (s *server) gateIssue(w http.ResponseWriter, r *http.Request, issue string) (dispatch.Issue, bool) {
-	if s.dispatch == nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
-		return dispatch.Issue{}, false
-	}
-	current, err := s.dispatch.IssueRow(r.Context(), issue)
-	if err == nil {
-		err = registrationIssueReadError(current, dispatch.IssueRowPath(issue))
-	}
-	if err != nil {
-		s.refuseFailedRead(w, r, &readFailure{what: issue, err: err})
-		return dispatch.Issue{}, false
-	}
-	return current, true
+func (s *server) removedGateRoute(w http.ResponseWriter, r *http.Request) {
+	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", gateRouteRemoved)
 }
 
 func (s *server) documentOfIssue(w http.ResponseWriter, r *http.Request, artifactID, issue, operation string, version int) (dispatch.Approval, bool) {
@@ -410,9 +192,6 @@ func (s *server) documentOfIssue(w http.ResponseWriter, r *http.Request, artifac
 		return dispatch.Approval{}, false
 	}
 	approval, err := s.registrationApproval(r.Context(), artifactID)
-	if err == nil && operation == "register_gate" {
-		intake.LogRefusedApproval(s.log, artifactID, approval, "read", "approval")
-	}
 	switch {
 	case dispatch.Missing(err), err == nil && approval.IssueKey != issue:
 		s.writeFailure(w, r, http.StatusNotFound, "ARTIFACT_NOT_ON_ISSUE", fmt.Sprintf("%s is not a document of %s", artifactID, issue))
@@ -709,6 +488,8 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 	s.accept(w, r, acceptAct{act: "sign_off", issue: req.Issue, judge: judge, route: "signoff", fact: fact, response: SignOffResponse{}})
 }
 
+const closeRequest = "close request"
+
 func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 	var req RootCloseRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}, field{"reason", req.Reason}) {
@@ -730,7 +511,7 @@ func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	grant, recorded, ok := s.architectForIssue(w, r, req.GrantID, req.Issue)
-	if !ok || !s.architectOwns(w, r, grant, recorded, "close_root") {
+	if !ok || !s.architectOwns(w, r, grant, recorded, closeRequest) {
 		return
 	}
 	fact.By, fact.Generation = grant.Claim, recorded.Generation
@@ -740,7 +521,7 @@ func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 			return s.acceptance.CloseRootRefusal(ctx, tx, fact)
 		}
 	}
-	s.accept(w, r, acceptAct{act: "close_root", issue: req.Issue, judge: judge, route: "roots-close", fact: fact, response: EmptyResponse{}})
+	s.accept(w, r, acceptAct{act: closeRequest, issue: req.Issue, judge: judge, route: "roots-close", fact: fact, response: EmptyResponse{}})
 }
 
 type acceptJudge func(ctx context.Context, tx pgx.Tx) (*intake.Refusal, error)
@@ -797,30 +578,6 @@ func (s *server) judgeAct(ctx context.Context, judge acceptJudge) (*intake.Refus
 	return refusal, err
 }
 
-type rootRoute struct{ code, forChild, rule, notOwner string }
-
-var (
-	gateRoute = rootRoute{code: "GATE_ROOT_ONLY",
-		forChild: "the design gate belongs to the tree root %s; register it there",
-		notOwner: "the design gate belongs to the tree root %s; its root architect registers it"}
-)
-
-func (s *server) rootArchitectOf(w http.ResponseWriter, r *http.Request, grant credential.Grant, recorded record.Issue, route rootRoute) bool {
-	if !claim.IsTreeRoot(recorded.Key, grant.Tree) {
-		s.writeFailure(w, r, http.StatusForbidden, route.code, fmt.Sprintf(route.forChild, grant.Tree)+route.rule)
-		return false
-	}
-	owns, err := s.owns(r.Context(), grant, recorded)
-	if err != nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read issue tree membership")
-		return false
-	}
-	if !owns {
-		s.writeFailure(w, r, http.StatusForbidden, route.code, fmt.Sprintf(route.notOwner, grant.Tree))
-	}
-	return owns
-}
-
 func (s *server) architectOwns(w http.ResponseWriter, r *http.Request, grant credential.Grant, recorded record.Issue, op string) bool {
 	owns, err := s.owns(r.Context(), grant, recorded)
 	if err != nil {
@@ -833,7 +590,31 @@ func (s *server) architectOwns(w http.ResponseWriter, r *http.Request, grant cre
 	return owns
 }
 
-func (s *server) ownsPlanOf(w http.ResponseWriter, r *http.Request, grant credential.Grant, recorded record.Issue, op string) bool {
+// planNotOwned is an issue whose plan belongs to the architect of another issue than the caller's.
+type planNotOwned struct {
+	op, issue, owner, caller string
+}
+
+// refuse answers ISSUE_NOT_OWNED, naming tasks, the tasks of the issue that op would change or
+// remove, where the daemon read them.
+func (n planNotOwned) refuse(s *server, w http.ResponseWriter, r *http.Request, tasks []string) {
+	of := n.issue
+	switch len(tasks) {
+	case 0:
+	case 1:
+		of = "task " + tasks[0] + " of " + n.issue
+	default:
+		of = "tasks " + strings.Join(tasks, ", ") + " of " + n.issue
+	}
+	s.writeFailure(w, r, http.StatusForbidden, "ISSUE_NOT_OWNED", fmt.Sprintf(
+		"%s of %s belongs to the architect of %s, not the architect of %s, so nothing changed: an architect changes the tasks of its own issue and of a child that runs no architect of its own.",
+		n.op, of, n.owner, n.caller))
+}
+
+// ownsPlanOf reports whether the grant is the architect that owns the plan of recorded. Where it is
+// not, it answers ISSUE_NOT_OWNED naming the issue alone and returns the refusal, which the caller
+// may answer again naming the tasks it changes.
+func (s *server) ownsPlanOf(w http.ResponseWriter, r *http.Request, grant credential.Grant, recorded record.Issue, op string) (*planNotOwned, bool) {
 	var owner string
 	var architect claim.Token
 	err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -848,15 +629,14 @@ func (s *server) ownsPlanOf(w http.ResponseWriter, r *http.Request, grant creden
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the architect that owns the issue's plan", "issue", recorded.Key)
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf("could not read the architect that owns the plan of %s", recorded.Key))
-		return false
+		return nil, false
 	}
 	if architect != grant.Claim {
-		s.writeFailure(w, r, http.StatusForbidden, "ISSUE_NOT_OWNED", fmt.Sprintf(
-			"%s of %s belongs to the architect of %s, not the architect of %s, so %s changed nothing: an architect changes the tasks of its own issue and of a child that runs no architect of its own.",
-			op, recorded.Key, owner, grant.Issue, op))
-		return false
+		refusal := &planNotOwned{op: op, issue: recorded.Key, owner: owner, caller: grant.Issue}
+		refusal.refuse(s, w, r, nil)
+		return refusal, false
 	}
-	return true
+	return nil, true
 }
 
 func (s *server) owns(ctx context.Context, grant credential.Grant, recorded record.Issue) (bool, error) {
@@ -928,28 +708,33 @@ func (s *server) removedStatusRoute(w http.ResponseWriter, r *http.Request) {
 		"Dispatch takes that write under its own authority check, so it answers for the session making it rather than for this daemon.")
 }
 
-// These two messages name only what a released v35.2.2 session was measured to be able to do.
-// INFRA-3570's owner gave the child case a meaning gated on the released command being verified,
-// and the measurement contradicted half of it: the managing architect can NEITHER park a running
-// child NOR resume a parked one. Dispatch refuses both with "only a person or the project's
-// controller", so wording that offered park-and-resume would have sent an operator into two
-// refusals. What was driven end to end is one thing: the current managing architect, from a proven
-// session, setting a child that has NEVER started to todo.
+// These two messages name only what a managing architect can do in Dispatch itself. A released
+// v35.2.2 session was measured unable to park a running child or resume a parked one; Dispatch
+// now lets the proven session that parked a child move it back to todo while its parent is
+// unchanged and it can run (requireManagingParentPark in Dispatch's issue_managing_park.go), and
+// refuses every other restart with "only a person or the project's controller". The other move
+// an architect makes itself is setting a child that has NEVER started to todo, with its own label.
 func (s *server) removedWaveReleaseRoute(w http.ResponseWriter, r *http.Request) {
 	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route no longer starts a child. "+
 		"Read the child in Dispatch. If you are its current managing architect and the child has not started yet, "+
-		"standing at backlog or triage and never run, start it yourself with "+
-		"`dispatch issue-update --issue <child> --status todo`. "+
-		"A child that has already started, or that anyone stopped or paused, is not yours to move: "+
+		"standing at backlog or triage and never run, start it yourself: give it its own `legion` label and set it to todo with "+
+		"`dispatch issue-update --issue <child> --labels-add legion --status todo`, since admission needs the child's own label. "+
+		ownParkResumeWords+
+		"Any other child that has already started, or that anyone else stopped or paused, is not yours to move: "+
 		"ask the project controller with escalate, or a person.")
 }
 
 func (s *server) removedChildRerunRoute(w http.ResponseWriter, r *http.Request) {
 	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route no longer restarts a child. "+
-		"Read the child in Dispatch. A child that has already started, or that anyone stopped or paused, "+
+		"Read the child in Dispatch. "+ownParkResumeWords+
+		"Any other child that has already started, or that anyone else stopped or paused, "+
 		"is not yours to restart: Dispatch takes that move only from a person or the project's controller. "+
 		"Ask for it with escalate, naming the child, and say why in a Dispatch comment on the child.")
 }
+
+// ownParkResumeWords is the one restart Dispatch takes from a managing architect.
+const ownParkResumeWords = "A child you parked in backlog yourself can go back to todo from the same proven session " +
+	"while its parent is unchanged and it can run: `dispatch issue-update --issue <child> --status todo`. "
 
 func validPhase(value phase.Phase) bool {
 	return slices.Contains(phase.All, value)

@@ -16,28 +16,83 @@ import (
 
 const MeaningVectorOwnerRepairBatch = 100
 
+const (
+	meaningVectorOwnerRepairTime    = 10 * time.Second
+	meaningVectorOwnerLastBatchTime = 2500 * time.Millisecond
+	meaningVectorOwnerPutLastTime   = 2 * time.Second
+)
+
 const meaningVectorOwnerRepairBounds = `set local lock_timeout = '100ms'; set local statement_timeout = '2s'`
+
+// ErrSweepCutoff is the answer of a sweep of the maintenance or delivery pass that stopped for the
+// end of its pass.
+var ErrSweepCutoff = errors.New("the sweep pass reached its cutoff")
 
 var ErrMeaningVectorOwnerRepairStatisticsUnavailable = errors.New("meaning vector owner repair transaction statistics unavailable")
 
+// RepairMeaningVectorOwners repairs the copies of the queued owners in meaning_vectors.
+// Do not ask for all stale copies of the owner in each batch: without statistics, and beside many
+// other documents also with them, PostgreSQL answers whether each copy has a source by one lookup
+// for each copy, and for an owner of many thousand windows that takes longer than the batch, so it
+// would never end.
+// Do not let a batch work without the key, or try the key in the statement that deletes: it could
+// read that a source is gone, wait for a writer that restores the source with the same vector, and
+// then delete that vector and its own queue entry.
+//
+// meaningVectorOpenWritersQuery reads the open transactions of the logins that work as the
+// tables' owner. Servers of two releases can write under two logins side by side, so these are the
+// claim's own login and each one that has the rights of the tables' owner or may take its role.
+// Ask for USAGE, SET and not for MEMBER, which also counts a login that may only grant the role,
+// and leave out a superuser of another name: PostgreSQL counts it as a member of every role, and
+// the claim would wait for the sessions of the database's host.
+// A session in the state idle does not count, although pg_stat_activity can show an xact_start for
+// it: PostgreSQL then takes in a NOTIFY or changes of the catalog in a short transaction of its
+// own, and gives it the start of the session's last statement, which can be hours old.
+// The owner repair relies on the convention that only these logins write owners and vectors, so an
+// operator's manual write of an owner or a vector under another login is not waited for.
 func RepairMeaningVectorOwners(ctx context.Context, pool *Pool, limit int) (int, error) {
 	if limit <= 0 {
 		return 0, nil
 	}
-	limit = min(limit, MeaningVectorOwnerRepairBatch)
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-
-	if err := observeMeaningVectorOwnerRepairs(ctx, pool, limit); err != nil {
-		return 0, err
-	}
-	return meaningVectorOwnerRepairs{pool: pool, clock: clock.Real(), hold: 150 * time.Millisecond, turn: time.Second, pass: 7500 * time.Millisecond}.run(ctx, limit)
+	deadline, _ := ctx.Deadline()
+	return meaningVectorOwnerRepairs{pool: pool, clock: clock.Real(), hold: 150 * time.Millisecond, turn: time.Second, pass: 7500 * time.Millisecond}.
+		runBefore(ctx, deadline, min(limit, MeaningVectorOwnerRepairBatch))
 }
 
 type meaningVectorOwnerRepairs struct {
-	pool             *Pool
-	clock            clock.Clock
-	hold, turn, pass time.Duration
+	pool               *Pool
+	clock              clock.Clock
+	hold, turn, pass   time.Duration
+	turnsEnd, deadline time.Time
+}
+
+func (repairs meaningVectorOwnerRepairs) runBefore(ctx context.Context, deadline time.Time, limit int) (int, error) {
+	own := repairs.clock.Now().Add(meaningVectorOwnerRepairTime)
+	end := own
+	if !deadline.IsZero() {
+		end = earlierLimit(end, deadline.Add(-meaningVectorOwnerPutLastTime))
+	}
+	repairs.turnsEnd, repairs.deadline = end.Add(-meaningVectorOwnerLastBatchTime), deadline
+	if !repairs.clock.Now().Before(repairs.turnsEnd) {
+		return 0, ErrSweepCutoff
+	}
+	ctx, cancel := repairs.clock.WithDeadline(ctx, end)
+	defer cancel()
+	if err := observeMeaningVectorOwnerRepairs(ctx, repairs.pool, limit); err != nil {
+		return 0, err
+	}
+	repaired, err := repairs.run(ctx, limit)
+	if end.Before(own) && !repairs.clock.Now().Before(repairs.turnsEnd) {
+		err = errors.Join(err, ErrSweepCutoff)
+	}
+	return repaired, err
+}
+
+func earlierLimit(at, limit time.Time) time.Time {
+	if !limit.IsZero() && limit.Before(at) {
+		return limit
+	}
+	return at
 }
 
 type meaningVectorOwnerRepair struct {
@@ -60,7 +115,7 @@ var (
 )
 
 func (repairs meaningVectorOwnerRepairs) run(ctx context.Context, limit int) (repaired int, err error) {
-	until := repairs.clock.Now().Add(repairs.pass)
+	until := earlierLimit(repairs.clock.Now().Add(repairs.pass), repairs.turnsEnd)
 	var leftOut, unfinished []*meaningVectorOwnerRepair
 	var refusals []error
 	for turns := 0; repairs.clock.Now().Before(until); {
@@ -105,7 +160,8 @@ func (repairs meaningVectorOwnerRepairs) run(ctx context.Context, limit int) (re
 }
 
 func (repairs meaningVectorOwnerRepairs) putLast(ctx context.Context, entries []int64) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	until := earlierLimit(repairs.clock.Now().Add(meaningVectorOwnerPutLastTime), repairs.deadline)
+	ctx, cancel := repairs.clock.WithDeadline(context.WithoutCancel(ctx), until)
 	defer cancel()
 	err := pgx.BeginFunc(ctx, repairs.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `set local lock_timeout = '1s'`); err != nil {

@@ -1,4 +1,4 @@
-//go:build e2e
+//go:build e2e && testhooks
 
 package main
 
@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -87,17 +87,14 @@ type unreadableProof struct {
 	owner  unreadableCaller
 }
 
-func unreadableStart(t *testing.T, rig *e2eRig, binary, databaseURL string, settings map[string]string, hooks bool) *e2eServer {
+func unreadableStart(t *testing.T, rig *e2eRig, build dispatchOptions, databaseURL string, settings map[string]string, hooks bool) *e2eServer {
 	t.Helper()
-	without := []string{"DISPATCH_IDENTITY_HEADER_TRUSTED", "DISPATCH_TEST_POOL_BUDGET", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY"}
+	build.Env = settings
+	build.Without = []string{"DISPATCH_IDENTITY_HEADER_TRUSTED", "DISPATCH_TEST_POOL_BUDGET", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY"}
 	if !hooks {
-		without = append(without, "DISPATCH_TEST_HOOKS")
+		build.Without = append(build.Without, "DISPATCH_TEST_HOOKS", "DISPATCH_TEST_BROKER_TOKEN_GIVE_UP")
 	}
-	earlier := false
-	if os.Getenv(liveBaseBinEnv) != "" {
-		earlier = binary == openAPILiveBinary(t, liveBaseBinEnv) && binary != openAPILiveBinary(t, liveHeadBinEnv)
-	}
-	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: binary, EarlierBuild: earlier, Env: settings, Without: without})
+	process := startDispatchProcessWith(t, databaseURL, build)
 	process.waitHealthy(t)
 	server := &e2eServer{rig: rig, process: process, issues: map[string]string{}}
 	backend, err := url.Parse(process.url(""))
@@ -109,7 +106,7 @@ func unreadableStart(t *testing.T, rig *e2eRig, binary, databaseURL string, sett
 	server.local = rig.client(t, "", "127.0.0.1", nil)
 	t.Cleanup(func() {
 		if t.Failed() {
-			t.Logf("the output of %s:\n%s", binary, process.Output.String())
+			t.Logf("the output of %s:\n%s", build.Binary, process.Output.String())
 		}
 	})
 	return server
@@ -245,7 +242,7 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 	settings := rig.settings(rig.atCanonical)
 	settings["DISPATCH_OIDC_ISSUER"] = rig.issuer
 	settings["DISPATCH_OIDC_AUDIENCE"] = unreadableServiceAudience
-	server := unreadableStart(t, rig, head, storetest.Open(t).Pool.Config().ConnString(), settings, false)
+	server := unreadableStart(t, rig, dispatchOptions{Binary: head}, storetest.Open(t).Pool.Config().ConnString(), settings, false)
 	client := openAPILiveClient(t, "127.0.0.1")
 	signIn := server.signIn(t, strings.TrimPrefix(e2eCanonical, "https://"))
 	if signIn.cookie == nil {
@@ -267,27 +264,27 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 	expires := time.Now().Add(time.Hour).Unix()
 	broker := func(name, token string, answer ciphertoken.Introspection) unreadableCaller {
 		answer.Active, answer.ExpiresAt, answer.ValidFor = true, expires, new(int64(8))
-		answer.ClientID, answer.Thumbprint = ciphertoken.ExchangeClientID, rig.agent.JKT()
+		answer.ClientID, answer.Thumbprint = cipheroauth.ExchangeClientID, rig.agent.JKT()
 		rig.broker.Says(token, answer)
-		return unreadableCaller{name: name, scoped: answer.ProjectScope == ciphertoken.ProjectScopeNamed,
-			delegated: answer.ProjectScope == ciphertoken.ProjectScopeDelegated, approveOnly: answer.Scope == ciphertoken.ScopeApprove,
+		return unreadableCaller{name: name, scoped: answer.ProjectScope == cipheroauth.ProjectScopeNamed,
+			delegated: answer.ProjectScope == cipheroauth.ProjectScopeDelegated, approveOnly: answer.Scope == cipheroauth.ScopeApprove,
 			project: strings.Join(answer.Projects, ","),
 			headers: func(t *testing.T, method, path string) http.Header {
 				return openAPILiveProof(t, rig.agent, method, e2eCanonical+path, token)
 			}}
 	}
 	proof := &unreadableProof{client: client, server: server, owner: broker("owner", "unreadable-rows-owner",
-		ciphertoken.Introspection{Session: unreadableOwnerSession, Person: unreadableOwner, ProjectScope: ciphertoken.ProjectScopePerson,
+		ciphertoken.Introspection{Session: unreadableOwnerSession, Person: unreadableOwner, ProjectScope: cipheroauth.ProjectScopePerson,
 			Scope: "dispatch.write"})}
 	ownerReader := broker("owner-named", "unreadable-rows-owner-named", ciphertoken.Introspection{Session: unreadableOwnerSession,
-		Person: unreadableOwner, ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{unreadablePrivate}, Scope: "dispatch.write"})
+		Person: unreadableOwner, ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{unreadablePrivate}, Scope: "dispatch.write"})
 	scoped := broker("project-scoped", "unreadable-rows-project-scoped", ciphertoken.Introspection{Session: unreadableScopedSession,
-		Person: e2ePerson, ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{unreadablePrivate}, Scope: "dispatch.write"})
+		Person: e2ePerson, ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{unreadablePrivate}, Scope: "dispatch.write"})
 	delegated := broker("delegated", "unreadable-rows-delegated", ciphertoken.Introspection{Subject: unreadableDelegatedSession,
-		Session: unreadableDelegatedSession, Person: e2ePerson, ProjectScope: ciphertoken.ProjectScopeDelegated,
-		Projects: []string{unreadablePrivate}, Act: &oauthwire.Actor{Subject: ciphertoken.LegionDaemonSessionPrefix + unreadablePrivate}})
+		Session: unreadableDelegatedSession, Person: e2ePerson, ProjectScope: cipheroauth.ProjectScopeDelegated,
+		Projects: []string{unreadablePrivate}, Act: &cipheroauth.Actor{Subject: cipheroauth.LegionDaemonSessionPrefix + unreadablePrivate}})
 	restricted := broker("restricted-scoped", "unreadable-rows-restricted-scoped", ciphertoken.Introspection{
-		Session: unreadableRestrictedSession, Person: unreadableRestricted, ProjectScope: ciphertoken.ProjectScopeNamed,
+		Session: unreadableRestrictedSession, Person: unreadableRestricted, ProjectScope: cipheroauth.ProjectScopeNamed,
 		Projects: []string{unreadablePublic}, Scope: "dispatch.write"})
 	browser := unreadableCaller{name: "browser", headers: func(*testing.T, string, string) http.Header {
 		return http.Header{"Cookie": {openAPILiveCookie(signIn.cookie)}}
@@ -302,15 +299,15 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		return http.Header{"Authorization": {"Bearer " + personalToken}}
 	}}
 	secretScoped := broker("secret-scoped", "unreadable-rows-secret-scoped", ciphertoken.Introspection{
-		Session: unreadableSecretScopedSession, Person: e2ePerson, ProjectScope: ciphertoken.ProjectScopeNamed,
+		Session: unreadableSecretScopedSession, Person: e2ePerson, ProjectScope: cipheroauth.ProjectScopeNamed,
 		Projects: []string{unreadableSecret}, Scope: "dispatch.write"})
 	checkScoped := broker("check-scoped", "unreadable-rows-check-scoped", ciphertoken.Introspection{
-		Session: unreadableCheckScopedSession, Person: e2ePerson, ProjectScope: ciphertoken.ProjectScopeNamed,
+		Session: unreadableCheckScopedSession, Person: e2ePerson, ProjectScope: cipheroauth.ProjectScopeNamed,
 		Projects: []string{unreadablePublic}, Scope: "dispatch.write"})
 	personBroker := broker("person-broker", "unreadable-rows-person-broker", ciphertoken.Introspection{
-		Session: unreadablePersonSession, Person: e2ePerson, ProjectScope: ciphertoken.ProjectScopePerson, Scope: "dispatch.write"})
+		Session: unreadablePersonSession, Person: e2ePerson, ProjectScope: cipheroauth.ProjectScopePerson, Scope: "dispatch.write"})
 	approveOnly := broker("approve-only", "unreadable-rows-approve-only", ciphertoken.Introspection{
-		Session: unreadableApproveSession, Person: e2ePerson, ProjectScope: ciphertoken.ProjectScopePerson, Scope: ciphertoken.ScopeApprove})
+		Session: unreadableApproveSession, Person: e2ePerson, ProjectScope: cipheroauth.ProjectScopePerson, Scope: cipheroauth.ScopeApprove})
 	agent := unreadableCaller{name: "shared-agent", namesActor: true, headers: func(*testing.T, string, string) http.Header {
 		return http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}}
 	}}
@@ -318,7 +315,7 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		return http.Header{"Authorization": {"Bearer " + serviceToken}}
 	}}
 	restrictedElsewhere := broker("restricted-elsewhere", "unreadable-rows-restricted-elsewhere", ciphertoken.Introspection{
-		Session: unreadableElsewhereSession, Person: unreadableRestricted, ProjectScope: ciphertoken.ProjectScopeNamed,
+		Session: unreadableElsewhereSession, Person: unreadableRestricted, ProjectScope: cipheroauth.ProjectScopeNamed,
 		Projects: []string{unreadableSecret}, Scope: "dispatch.write"})
 
 	server.exec(t, "the owner's people row", `insert into people (email) values ($1) on conflict (email) do nothing`, unreadableOwner)

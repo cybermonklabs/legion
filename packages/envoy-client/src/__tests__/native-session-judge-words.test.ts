@@ -87,3 +87,25 @@ test.each([
   b.send(from(next));
   expect(b.judge.faults).toEqual([]);
 });
+
+test.each([
+  ["nothing", false],
+  ["a second sign-in, which is a fault", true],
+])("rule 10: a second late copy of a log that was left brings %s", (_what, signsIn) => {
+  const b = new Bench();
+  b.signed();
+  if (start.verb !== "list") throw new Error("no list");
+  const anew: SessionRequest = { verb: "list", request: { ...start.request, base: null } };
+  const late = (n: number) =>
+    b.judge.liveCopy(
+      { mailbox_id: "mailbox-1", copy: { ...copy(n), log_id: "log-0" } },
+      true,
+      b.seen
+    );
+  late(1);
+  b.answer(b.send(anew), { status: "stored", list, added: [], refused: [] });
+  late(2);
+  expect(rests(b)).not.toContain("follows: a sign-in that is owed does not go at once");
+  if (signsIn) b.send(anew);
+  expect(b.judge.faults).toEqual(signsIn ? ["calls: unowed_start (list)"] : []);
+});

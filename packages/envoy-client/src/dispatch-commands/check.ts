@@ -94,7 +94,6 @@ const issueFreeTools: Readonly<Record<string, true>> = {
   dispatch_verification: true,
   dispatch_send_to_agent: true,
   dispatch_architecture_sync: true,
-  dispatch_lenses: true,
 };
 
 function canonicalExternalIssueRef(value: string): string {

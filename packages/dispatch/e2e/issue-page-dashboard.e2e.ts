@@ -33,11 +33,25 @@ import {
   PHASE_WORDS,
   PRESET_NAMES,
   type Preset,
+  THREADS_WORDS,
   wordsIn,
 } from "../web/src/features/issue-page/page-words";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { PAGE_COLORS } from "../web/src/theme/classes";
-import { createMessage, getComment, getIssue, getMessage } from "./api";
+import {
+  answerAsk,
+  createAsk,
+  createComment,
+  createIssue,
+  createIssueArtifact,
+  createMessage,
+  createProject,
+  deleteComment,
+  getComment,
+  getIssue,
+  getMessage,
+  patchIssue,
+} from "./api";
 import {
   ASK_TODAY,
   awaitDashboardCheckEvents,
@@ -77,11 +91,16 @@ import {
   trackBeforePress,
   waitingOf,
 } from "./dashboard-support";
+import { PRESS_SQUARE } from "./design-audits";
+import { afterPress, holdEnter } from "./held-press";
+import { asSession } from "./inbox-threads";
 import {
   contentsPane,
+  detailsClose,
   gotoIssue,
   issuePage,
   marginShell,
+  openDetails,
   openMenu,
   PRESET_CHOOSER,
   phase,
@@ -94,12 +113,20 @@ import {
   viewportAt,
 } from "./issue-page";
 import { blockNode, expectOpeningLanded, focusThePage, nodeRow, tree } from "./issue-page-g";
-import { childrenSection, focusedNodeId } from "./issue-page-i";
+import { childrenSection, focusedNodeId, identityBlockBottom } from "./issue-page-i";
+import { planView } from "./issue-page-k";
 import { expectHandoffLanded, historyPanel } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { expectHeaderDrawn, waitingCount } from "./issue-page-p";
 import { decisionsBody } from "./issue-page-q";
-import { expectThreadsDrawn, openedRecord } from "./issue-page-threads";
+import {
+  expectThreadsDrawn,
+  openedRecord,
+  SHOW_NEXT_NAME,
+  showNextControl,
+  threadRows,
+  threadsPath,
+} from "./issue-page-threads";
 import { expect, type Locator, type Page, test } from "./test";
 import { type ApiRequests, expectNothingLater, watchLoad } from "./traffic";
 import { asUser } from "./users";
@@ -456,7 +483,7 @@ test("the header counts Dashboard's items on every view and drops one per act", 
   await phase(browser, seeded, async (page, seed) => {
     const key = seed.key;
     const waiting = waitingOf(issuePage(page));
-    const counted = (items: number) => `Waiting on you (${items})`;
+    const counted = (items: number) => `Waiting on you · ${items}`;
 
     await gotoIssue(page, presetPath(key, "dashboard"));
     await expectDashboard(page, "/dashboard");
@@ -509,7 +536,7 @@ test("the header counts Dashboard's items on every view and drops one per act", 
       .click();
     await gone(stale);
 
-    const changed: WaitingItem = { id: seed.decisions.second.id, kind: "decision" };
+    const changed: WaitingItem = { id: seed.decisions.second.node, kind: "decision" };
     const changedCard = itemOf(waiting, changed).locator("[data-decision-card]");
     await changedCard.getByRole("button", { exact: true, name: "Change" }).click();
     await changedCard
@@ -518,7 +545,7 @@ test("the header counts Dashboard's items on every view and drops one per act", 
     await changedCard.getByRole("button", { exact: true, name: "Send change" }).click();
     await gone(changed);
 
-    const kept: WaitingItem = { id: seed.decisions.first.id, kind: "decision" };
+    const kept: WaitingItem = { id: seed.decisions.first.node, kind: "decision" };
     await itemOf(waiting, kept)
       .locator("[data-decision-card]")
       .getByRole("button", { exact: true, name: "Keep" })
@@ -531,7 +558,9 @@ test("the header counts Dashboard's items on every view and drops one per act", 
     await gone(byOption);
 
     const inWords: WaitingItem = { id: seed.asks.inWords, kind: "question" };
-    await itemOf(waiting, inWords).locator("[data-ask-answer]").fill("Nothing waits on you.");
+    await itemOf(waiting, inWords)
+      .locator("[data-ask-answer]")
+      .pressSequentially("Nothing waits on you.");
     await itemOf(waiting, inWords).getByRole("button", { exact: true, name: "Answer" }).click();
     await gone(inWords);
 
@@ -961,8 +990,7 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
   });
 });
 
-function offPalette(page: Page): Promise<{ items: string[]; off: string[] }> {
-  const region = issuePage(page).locator("[data-dashboard]");
+function offPalette(region: Locator): Promise<{ items: string[]; off: string[] }> {
   return region.evaluate((root, tokens) => {
     const probe = document.createElement("i");
     root.append(probe);
@@ -991,12 +1019,27 @@ function offPalette(page: Page): Promise<{ items: string[]; off: string[] }> {
       for (const [what, value] of Object.entries(colours)) {
         if (palette.has(value) || /^rgba\(\d+, \d+, \d+, 0\)$|\/ 0\)$/.test(value)) continue;
         off.push(
-          `${item?.getAttribute("data-testid") ?? "Dashboard"} <${element.localName}> "${words}": ${what} ${value}`
+          `${item?.getAttribute("data-testid") ?? "outside an item"} <${element.localName}> "${words}": ${what} ${value}`
         );
       }
     }
     return { items: items.map((item) => item.getAttribute("data-testid") ?? ""), off };
   }, Object.keys(PAGE_COLORS));
+}
+
+async function expectPageColours(
+  region: Locator,
+  where: string,
+  items: readonly string[] = []
+): Promise<void> {
+  for (const colorScheme of ["light", "dark"] as const) {
+    await region.page().emulateMedia({ colorScheme });
+    await expect
+      .poll(() => offPalette(region), {
+        message: `in ${colorScheme} ${where} draws a colour off the page's palette`,
+      })
+      .toEqual({ items, off: [] });
+  }
 }
 
 // SLOW(>=2s): the whole Dashboard seed, then one load of the bare address, one press of the
@@ -1005,11 +1048,16 @@ test("Dashboard draws only the page's colours, in light and in dark", async ({ b
     await page.emulateMedia({ colorScheme: "light" });
     await gotoIssue(page, `/issues/${seed.key}`);
     await expectDashboard(page, "the bare address");
+    const dashboard = issuePage(page).locator("[data-dashboard]");
     const waiting = waitingOf(issuePage(page));
+    const items = seed.items.map(testIdOf);
+    await expectItemsDrawn(waiting, seed.items.slice(0, 5), "the first five");
+    await expect(nextFive(waiting)).toBeVisible();
+    await expectPageColours(dashboard, "Dashboard with items left", items.slice(0, 5));
     await drawEveryItem(waiting, seed);
     await expectItemsDrawn(waiting, seed.items, "every item");
 
-    const card = itemOf(waiting, { id: seed.decisions.first.id, kind: "decision" }).locator(
+    const card = itemOf(waiting, { id: seed.decisions.first.node, kind: "decision" }).locator(
       "[data-decision-card]"
     );
     const ask = itemOf(waiting, { id: seed.asks.byOption.id, kind: "question" }).locator(
@@ -1034,16 +1082,450 @@ test("Dashboard draws only the page's colours, in light and in dark", async ({ b
       await expect(drawn).toBeVisible();
     }
 
-    const read = seed.items.map(testIdOf);
-    for (const colorScheme of ["light", "dark"] as const) {
-      await page.emulateMedia({ colorScheme });
-      await expect
-        .poll(() => offPalette(page), {
-          message: `in ${colorScheme} Dashboard draws a colour off the page's palette`,
-        })
-        .toEqual({ items: read, off: [] });
+    await expectPageColours(dashboard, "Dashboard", items);
+  });
+});
+
+async function seedLongLists(): Promise<string> {
+  await createProject({ key: "CORE", name: "Core" });
+  const { key } = await createIssue({
+    project: "CORE",
+    spec: "The words the threads are about.",
+    title: "Lists longer than one page",
+  });
+  await createIssueArtifact(key, {
+    content: ":::plan_task{#t1}\nDraw the bars\n:::\n",
+    name: "plan.md",
+  });
+  for (let index = 0; index <= 20; index += 1) {
+    const child = await createIssue({ parent: key, project: "CORE", title: `Part ${index}` });
+    await patchIssue(child.key, { status: "done" });
+    await createComment(key, {
+      anchor: { artifact: "spec", quote: "words" },
+      body: `Thread ${index}`,
+    });
+  }
+  return key;
+}
+
+async function seedEveryLongList(): Promise<string> {
+  const key = await seedLongLists();
+  for (let index = 1; index <= 6; index += 1) {
+    await createAsk(key, { question: `Question ${index}?` }, asSession());
+  }
+  return key;
+}
+
+// SLOW(>=2s): 21 children and 21 threads seeded, then one load of each of three views.
+test("the buttons that show more rows, New thread, Close in Details and the switch of the Plan view draw only the page's colours, in light and in dark", async ({
+  browser,
+}) => {
+  await phase(browser, seedLongLists, async (page, key) => {
+    const view = issuePage(page);
+    const showMore = view.getByRole("button", { name: /^Show the next 20 · 1 left$/ });
+    await gotoIssue(page, presetPath(key, "dashboard"));
+    await view.getByRole("button", { name: new RegExp(`^${TILES.children}`) }).click();
+    await expectPageColours(showMore, "the button for more entries of a tile");
+    await openDetails(page);
+    await expectPageColours(detailsClose(page), "Close in Details");
+
+    await gotoIssue(page, threadsPath(key));
+    await expectPageColours(showMore, "the button for more threads");
+    const newThread = view.getByRole("button", { exact: true, name: THREADS_WORDS.new_thread });
+    await expectPageColours(newThread, "New thread");
+
+    await gotoIssue(page, presetPath(key, "plan"));
+    for (const pressed of ["chart", "steps"] as const) {
+      await planView(page, pressed).click();
+      await expect(planView(page, pressed)).toHaveAttribute("aria-pressed", "true");
+      for (const button of ["chart", "steps"] as const) {
+        await expectPageColours(planView(page, button), `${button} of Plan with ${pressed} on`);
+      }
     }
   });
+});
+
+async function seedQuestions(
+  count: number
+): Promise<{ readonly key: string; readonly oldest: string }> {
+  await createProject({ key: "CORE", name: "Core" });
+  const { key } = await createIssue({ project: "CORE", title: "More questions than one page" });
+  const { id: oldest } = await createAsk(key, { question: "Question 1?" }, asSession());
+  for (let index = 2; index <= count; index += 1) {
+    await createAsk(key, { question: `Question ${index}?` }, asSession());
+  }
+  return { key, oldest };
+}
+
+async function expectLastRowsHandTheFocusOn(
+  page: Page,
+  more: Locator,
+  rows: Locator,
+  by: "key" | "pointer"
+) {
+  const firstNew = rows.nth(await rows.count());
+  if (by === "pointer") await more.click();
+  else await holdEnter(page, more);
+  await expect(more, `${by}: the last rows take their button away`).toHaveCount(0);
+  await afterPress(page);
+  await expect(firstNew).toBeVisible();
+  const read = await firstNew.evaluate((row) => {
+    const box = row.getBoundingClientRect();
+    const drawnAt = (y: number) =>
+      row.contains(document.elementFromPoint(box.x + box.width / 2, y));
+    return {
+      focused: row.contains(document.activeElement),
+      uncovered: [box.top + 2, box.bottom - 2].map(drawnAt),
+    };
+  });
+  expect(read, `${by}: the first new row has the focus and nothing covers it`).toEqual({
+    focused: true,
+    uncovered: [true, true],
+  });
+}
+
+// SLOW(>=2s): 11 questions seeded, then one load of Dashboard.
+test("Show the next five pressed by key keeps the focus while items are left, and gives it to the first new item once none is", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    () => seedQuestions(11),
+    async (page, { key }) => {
+      await gotoIssue(page, presetPath(key, "dashboard"));
+      const waiting = waitingOf(issuePage(page));
+      const more = nextFive(waiting);
+      await more.press("Enter");
+      await expect(itemsOf(waiting)).toHaveCount(10);
+      await afterPress(page);
+      await expect(more, "one item is left, so the button keeps the focus").toBeFocused();
+      await expectLastRowsHandTheFocusOn(page, more, itemsOf(waiting), "key");
+      await expect(itemsOf(waiting)).toHaveCount(11);
+      await expect(
+        itemsOf(waiting).last(),
+        "the item itself has the focus, not a control in it"
+      ).toBeFocused();
+    }
+  );
+});
+
+// SLOW(>=2s): 6 questions seeded, one load of Dashboard, then a live answer from another person.
+test("when another person answers the last question left, the page of a reader who scrolled away from Show the next five stays where it is", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    () => seedQuestions(6),
+    async (page, { key, oldest }) => {
+      await page.setViewportSize({ height: 500, width: 1280 });
+      await gotoIssue(page, presetPath(key, "dashboard"));
+      const waiting = waitingOf(issuePage(page));
+      const more = nextFive(waiting);
+      await expect(itemsOf(waiting)).toHaveCount(5);
+      await expect(itemOf(waiting, { id: oldest, kind: "question" })).toHaveCount(0);
+      await more.focus();
+      await expect(more).toBeInViewport();
+      const top = () => page.evaluate(() => window.scrollY);
+      expect(await top(), "the button stands below the first window").toBeGreaterThan(0);
+      await page.mouse.move(640, 250);
+      await page.mouse.wheel(0, -5000);
+      await expect.poll(top).toBe(0);
+      await expect(more, "the reader scrolled away from the button").not.toBeInViewport();
+      await afterPress(page);
+      await answerAsk(
+        oldest,
+        { expected_edited_at: null, selected: [], text: "Yes." },
+        { login: "bob" }
+      );
+      await expect(more, "no item is left").toHaveCount(0);
+      await afterPress(page);
+      await expect(itemsOf(waiting)).toHaveCount(5);
+      await expect(itemsOf(waiting).last(), "the last item has the focus").toBeFocused();
+      expect(await top(), "the page moved under the reader").toBe(0);
+    }
+  );
+});
+
+// SLOW(>=2s): 6 questions and 14 children seeded, one load of Dashboard, then a live answer from another person.
+test("when another person answers the last question left, the page of a reader who left Show the next five behind the title stays where it is", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    async () => {
+      const seed = await seedQuestions(6);
+      for (let index = 1; index <= 14; index += 1) {
+        const child = await createIssue({
+          parent: seed.key,
+          project: "CORE",
+          title: `Part ${index}`,
+        });
+        await patchIssue(child.key, { status: "done" });
+      }
+      return seed;
+    },
+    async (page, { key, oldest }) => {
+      await page.setViewportSize({ height: 500, width: 1280 });
+      await gotoIssue(page, presetPath(key, "dashboard"));
+      const view = issuePage(page);
+      const waiting = waitingOf(view);
+      const more = nextFive(waiting);
+      await expect(itemsOf(waiting)).toHaveCount(5);
+      await view.getByRole("button", { name: new RegExp(`^${TILES.children}`) }).click();
+      const read = view.getByRole("link", { name: /Part 7$/ });
+      await expect(read).toBeVisible();
+      await more.focus();
+      const edge = async (part: Locator, side: "bottom" | "top") =>
+        part.evaluate((element, at) => element.getBoundingClientRect()[at], side);
+      const underTitle = async () =>
+        (await edge(more, "bottom")) - ((await identityBlockBottom(page)) ?? Number.NaN);
+      await page.mouse.move(640, 250);
+      await page.mouse.wheel(0, Math.ceil(await underTitle()) + 4);
+      await expect.poll(underTitle, "the title hides the button").toBeLessThanOrEqual(0);
+      await afterPress(page);
+      await expect(more, "the button stands in the window, behind the title").toBeInViewport();
+      const before = await edge(read, "top");
+      await answerAsk(
+        oldest,
+        { expected_edited_at: null, selected: [], text: "Yes." },
+        { login: "bob" }
+      );
+      await expect(more, "no item is left").toHaveCount(0);
+      await afterPress(page);
+      await expect(itemsOf(waiting).last(), "the last item has the focus").toBeFocused();
+      const moved = Math.abs((await edge(read, "top")) - before);
+      expect(moved, "pixels that the page moved under the reader").toBeLessThan(2);
+    }
+  );
+});
+
+// SLOW(>=2s): 21 children and 21 threads seeded, then two loads of Dashboard and two of Threads.
+test("Show the next 20 of a tile and of Threads gives the focus to the first new row, by key and by pointer", async ({
+  browser,
+}) => {
+  await phase(browser, seedLongLists, async (page, key) => {
+    const view = issuePage(page);
+    for (const by of ["key", "pointer"] as const) {
+      await gotoIssue(page, presetPath(key, "dashboard"));
+      await view.getByRole("button", { name: new RegExp(`^${TILES.children}`) }).click();
+      const entries = view.getByRole("list", { name: TILES.children }).getByRole("listitem");
+      await expect(entries).toHaveCount(20);
+      const more = view.getByRole("button", { name: SHOW_NEXT_NAME });
+      await expectLastRowsHandTheFocusOn(page, more, entries, by);
+      await expect(entries).toHaveCount(21);
+
+      await gotoIssue(page, threadsPath(key));
+      await expect(threadRows(page)).toHaveCount(20);
+      await expectLastRowsHandTheFocusOn(page, showNextControl(page), threadRows(page), by);
+      await expect(threadRows(page)).toHaveCount(21);
+    }
+  });
+});
+
+// SLOW(>=2s): 21 children and 21 threads seeded, one load of Dashboard, then a live change of a child.
+test("when the last entry of a long tile goes away, the tile's own button has the focus and is in the window", async ({
+  browser,
+}) => {
+  await phase(browser, seedLongLists, async (page, key) => {
+    await page.setViewportSize({ height: 500, width: 1280 });
+    const view = issuePage(page);
+    await gotoIssue(page, presetPath(key, "dashboard"));
+    const toggle = view.getByRole("button", { name: new RegExp(`^${TILES.children}`) });
+    await toggle.click();
+    const more = view.getByRole("button", { name: SHOW_NEXT_NAME });
+    await more.focus();
+    await expect(toggle, "the tile's button stands above the window").not.toBeInViewport();
+    const entries = view.getByRole("list", { name: TILES.children }).getByRole("listitem");
+    await expect(entries).toHaveCount(20);
+    const drawn = await entries.allTextContents();
+    const { children } = await getIssue(key);
+    const undrawn = (children ?? []).filter(
+      (child) => !drawn.some((entry) => entry.startsWith(`${child.key} `))
+    );
+    expect(undrawn, "one child is not drawn in the tile").toHaveLength(1);
+    for (const child of undrawn) await patchIssue(child.key, { status: "todo" });
+    await expect(more, "no entry is left").toHaveCount(0);
+    await afterPress(page);
+    await expect(toggle, "the tile's button has the focus").toBeFocused();
+    await expect(toggle, "the tile's button is whole in the window").toBeInViewport({ ratio: 1 });
+  });
+});
+
+async function pressedArea(control: Locator) {
+  await control.scrollIntoViewIfNeeded();
+  return control.evaluate((element) => {
+    const areaOf = (one: Element) => {
+      const box = one.getBoundingClientRect();
+      const before = getComputedStyle(one, "::before");
+      const width = Number.parseFloat(before.width);
+      const height = Number.parseFloat(before.height);
+      if (before.position !== "absolute" || !(width > 0) || !(height > 0)) return box;
+      const left = box.x + (box.width - width) / 2;
+      return new DOMRect(left, box.y + (box.height - height) / 2, width, height);
+    };
+    const own = areaOf(element);
+    const line = element.parentElement?.getBoundingClientRect() ?? own;
+    const others = [...document.querySelectorAll("a[href], button")].filter(
+      (other) => other !== element && other.checkVisibility()
+    );
+    const over = others.filter((other) => {
+      const near = areaOf(other);
+      const across = Math.min(own.right, near.right) - Math.max(own.left, near.left);
+      const down = Math.min(own.bottom, near.bottom) - Math.max(own.top, near.top);
+      return across > 0.5 && down > 0.5 && getComputedStyle(other).position !== "fixed";
+    });
+    return {
+      high: Math.round(own.height),
+      others: others.length,
+      over: over.map((other) => other.textContent?.trim() ?? other.tagName),
+      past: Math.max(0, Math.round(line.top - own.top), Math.round(own.bottom - line.bottom)),
+    };
+  });
+}
+
+// SLOW(>=2s): 21 children, 21 threads and 6 questions seeded, then one load of each of two views.
+test("on a wide touch screen the press areas of the buttons that show more rows and of New thread stay in their own lines and cover no neighbour", async ({
+  browser,
+}) => {
+  const key = await seedEveryLongList();
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  await withIssuePage(alice, "alice");
+  try {
+    const page = await alice.newPage();
+    const view = issuePage(page);
+    await gotoIssue(page, presetPath(key, "dashboard"));
+    expect(
+      await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
+      "the window has a coarse pointer, so the press areas stand"
+    ).toBe(true);
+    const expectOwnArea = async (control: Locator, name: string) => {
+      const read = await pressedArea(control);
+      expect(read.others, `${name}: the page drew controls to read against`).toBeGreaterThan(1);
+      expect(
+        { over: read.over, past: read.past },
+        `${name}: its press area covers a neighbour or leaves its line`
+      ).toEqual({ over: [], past: 0 });
+      expect(read.high, `${name}: its press area`).toBe(PRESS_SQUARE);
+    };
+    await expectOwnArea(nextFive(waitingOf(view)), "Show the next five");
+    await view.getByRole("button", { name: new RegExp(`^${TILES.children}`) }).click();
+    await expectOwnArea(
+      view.getByRole("button", { name: SHOW_NEXT_NAME }),
+      "Show the next 20 of a tile"
+    );
+
+    await gotoIssue(page, threadsPath(key));
+    await expectOwnArea(showNextControl(page), "Show the next 20 in Threads");
+    const newThread = view.getByRole("button", { exact: true, name: THREADS_WORDS.new_thread });
+    await expectOwnArea(newThread, "New thread");
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): 21 children, 21 threads and 6 questions seeded, then three loads of Dashboard and four of Threads.
+test("on a narrow phone the buttons that show more rows and New thread break their words and stay inside their places, also in a font of 32 px", async ({
+  browser,
+}) => {
+  await phase(browser, seedEveryLongList, async (page, key) => {
+    const view = issuePage(page);
+    const pastPlace = async (control: Locator, place: Locator) =>
+      place.evaluate(
+        (around, button) => {
+          if (!(button instanceof Element)) throw new Error("the button is not on the page");
+          const inner =
+            around.getBoundingClientRect().right -
+            Number.parseFloat(getComputedStyle(around).paddingRight);
+          const box = button.getBoundingClientRect();
+          const drawn = document.createRange();
+          drawn.selectNodeContents(button);
+          const words = drawn.getBoundingClientRect();
+          const past = [box.right - inner, words.right - box.right, box.left - words.left];
+          return Math.max(0, Math.round(Math.max(...past)));
+        },
+        await control.elementHandle()
+      );
+    const open = async (path: string, width: number, font: number) => {
+      await page.setViewportSize({ height: 800, width });
+      await gotoIssue(page, path);
+      await page.addStyleTag({ content: `html { font-size: ${font}px; }` });
+    };
+    const readDashboard = async (width: number, font: number) => {
+      await open(presetPath(key, "dashboard"), width, font);
+      const waiting = waitingOf(view);
+      const tile = view.getByRole("button", { name: new RegExp(`^${TILES.children}`) });
+      await tile.click();
+      return {
+        tile: await pastPlace(
+          view.getByRole("button", { name: SHOW_NEXT_NAME }),
+          tile.locator("..")
+        ),
+        waiting: await pastPlace(nextFive(waiting), waiting),
+      };
+    };
+    const readThreads = async (width: number, font: number) => {
+      await open(threadsPath(key), width, font);
+      const more = showNextControl(page);
+      const list = more.locator("xpath=ancestor::*[@data-thread-list]");
+      const newThread = view.getByRole("button", { exact: true, name: THREADS_WORDS.new_thread });
+      return { newThread: await pastPlace(newThread, list), threads: await pastPlace(more, list) };
+    };
+    const outAt = (width: number, font: number) =>
+      `px a button is past its place, or its words past it, at ${width} px in a font of ${font} px`;
+    for (const [width, font] of [
+      [360, 16],
+      [360, 32],
+      [280, 32],
+    ] as const) {
+      expect(await readDashboard(width, font), outAt(width, font)).toEqual({ tile: 0, waiting: 0 });
+      expect(await readThreads(width, font), outAt(width, font)).toEqual({
+        newThread: 0,
+        threads: 0,
+      });
+    }
+    expect(await readThreads(240, 32), outAt(240, 32)).toEqual({ newThread: 0, threads: 0 });
+  });
+});
+
+// SLOW(>=2s): an issue with every kind of waiting item seeded, then one load of Dashboard.
+test("Cancel of a decision's Change pressed by key gives the focus back to Change, and Discard my draft gives it to a control of its item", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    () => seedDashboard(),
+    async (page, seed) => {
+      await gotoIssue(page, presetPath(seed.key, "dashboard"));
+      const waiting = waitingOf(issuePage(page));
+      await drawEveryItem(waiting, seed);
+      const decision = itemOf(waiting, { id: seed.decisions.second.node, kind: "decision" });
+      const change = decision.getByRole("button", { exact: true, name: DECISION_ACT_WORDS.change });
+      const cancel = decision.getByRole("button", { exact: true, name: DECISION_ACT_WORDS.cancel });
+      for (const words of ["", "Half a change"]) {
+        await change.press("Enter");
+        if (words !== "") await decision.getByRole("textbox").fill(words);
+        await holdEnter(page, cancel);
+        await expect(cancel, "Cancel closes the change").toHaveCount(0);
+        await afterPress(page);
+        await expect(change, `Change has the focus again, with "${words}" typed`).toBeFocused();
+      }
+
+      const thread = itemOf(waiting, { id: seed.threads.comment, kind: "thread" });
+      await thread.getByRole("textbox", { name: "Reply" }).fill("Half a reply");
+      await deleteComment(seed.threads.comment, { login: "alice" });
+      const discard = thread.getByRole("button", { exact: true, name: "Discard my draft" });
+      await holdEnter(page, discard);
+      await expect(discard, "the kept reply goes with its button").toHaveCount(0);
+      await afterPress(page);
+      await expect(
+        thread.locator(":focus"),
+        "a control of the thread's item has the focus once the kept reply is gone"
+      ).toHaveCount(1);
+    }
+  );
 });
 
 // SLOW(>=2s): six handoffs written, one load of Dashboard read until nothing has been in flight

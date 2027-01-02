@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -82,14 +81,10 @@ func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 		"anchor":     map[string]any{"artifact": "spec", "quote": "fox"},
 		"suggestion": map[string]string{"replace_with": "dog"},
 	}, "alice")
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+accepted.ID+"/accept", map[string]any{}, "alice"); response.Code != http.StatusOK {
+	if response := apitest.PutCommentState(t, handler, accepted.ID, "accepted", "alice"); response.Code != http.StatusOK {
 		t.Fatalf("accept the suggestion: status=%d body=%s", response.Code, response.Body.String())
 	}
-	apitest.WriteBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
-		Kind:  docs.MarkSuggestion,
-		ID:    "m-insert",
-		Attrs: apitest.BrowserSuggestionAttrs("m-insert", "user:alice", "insert"),
-	}, "zarquoninsertedwords ")
+	apitest.WriteCraftedMark(t, database, documentService, issue.PrimaryArtifactID, apitest.BrowserSuggestion("m-insert", "user:alice", "insert"), "zarquoninsertedwords ")
 	insert := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
 		"body":       "zarquoninsertbody adds a word",
 		"anchor":     map[string]any{"artifact": "spec", "mark_id": "m-insert"},

@@ -1,10 +1,10 @@
-import { Button } from "@legion/design/ui";
+import { Button, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
 
 import { armHeldClick, refusedFor } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { successText } from "../../theme/classes";
-import { dangerText, inputClasses } from "../../theme/shell-classes";
+import { dangerText } from "../../theme/shell-classes";
 import { useVersionPages } from "../artifacts/useVersionPages";
 import { ConnectionDot } from "../doc/ConnectionDot";
 import type { DocumentToolbar } from "../doc/ProofDocument";
@@ -46,34 +46,38 @@ export function SpecToolbar({
       `Version ${item.number}${item.named && item.summary !== null ? ` — ${item.summary}` : ""}`,
     ])
   );
+  // The panel's pt-2 sets the controls 8 px below the tab row; mb-2 takes the place of the panel's
+  // 24 px between children, so the spec's first line stands below them as it did in the tab row.
   return (
-    <div className="flex w-full min-w-0 flex-wrap items-center gap-2 md:ml-auto md:w-auto xl:any-pointer-coarse:gap-y-4 xl:any-pointer-coarse:py-2">
-      {}
-      <MultiSelect
-        afterOptions={afterOptions}
-        emptyMessage="No version matches that."
-        label="Version"
-        mode="single"
-        onOpenChange={setVersionsOpen}
-        onPick={(value) => {
-          if (value !== shown) onVersionChange(value === "" ? null : Number(value));
-        }}
-        onScrollEnd={onScrollEnd}
-        open={versionsOpen}
-        optionDetail={(value) =>
-          toolbar.approvedVersion !== undefined && value === String(toolbar.approvedVersion)
-            ? "Approved"
-            : undefined
-        }
-        optionLabel={(value) =>
-          value === "" ? "Current version" : (versionLabels.get(value) ?? `Version ${value}`)
-        }
-        options={["", ...versions.map((item) => String(item.number))]}
-        searchLabel="Search versions"
-        triggerClassName={`ds-press h-9 min-w-0 max-w-48 rounded-md border px-2 text-left text-sm md:h-7 ${inputClasses(false)}`}
-        triggerTextClassName="relative"
-        value={shown}
-      />
+    <div
+      className={`flex w-full min-w-0 flex-wrap items-center gap-2 mb-2 ${XL_CLEARANCE_FOR_28}`}
+      data-spec-toolbar=""
+    >
+      <div className="flex min-w-0 max-w-48">
+        <MultiSelect
+          afterOptions={afterOptions}
+          emptyMessage="No version matches that."
+          label="Version"
+          mode="single"
+          onOpenChange={setVersionsOpen}
+          onPick={(value) => {
+            if (value !== shown) onVersionChange(value === "" ? null : Number(value));
+          }}
+          onScrollEnd={onScrollEnd}
+          open={versionsOpen}
+          optionDetail={(value) =>
+            toolbar.approvedVersion !== undefined && value === String(toolbar.approvedVersion)
+              ? "Approved"
+              : undefined
+          }
+          optionLabel={(value) =>
+            value === "" ? "Current version" : (versionLabels.get(value) ?? `Version ${value}`)
+          }
+          options={["", ...versions.map((item) => String(item.number))]}
+          searchLabel="Search versions"
+          value={shown}
+        />
+      </div>
       <Button
         aria-label={toolbar.isNamingVersion ? "Naming version…" : "Name version"}
         onClick={(event) => {

@@ -21,17 +21,21 @@ When `data` is omitted, a part takes the data of its base Go test.
 Explicit `data` replaces the base's data for a non-shared part or tagged test.
 A shared part runs the base's executable and can add to its runfiles, not replace them.
 Tool activation is per target; each part runs only the tools it names.
-`go_test_by_hand(name, of, tests)` in `bazel/go/by_hand.bzl` declares Go tests that a person runs with `bazel run`, for tests that read what no input of a test target declares: a database or a server that the shell's environment names, or a machine of a kind that no test runner is, such as a container with a memory limit or a real sudo rule.
-It declares no test target: `<name>_binary` is a `go_test_binary` built from the sources, dependencies, data, `x_defs`, `gc_goopts` and `gotags` of `of`, or of `<of>_inner` where `of` is an `sh_test`, `service_test` or `timed_service_test` whose inner is tagged `ci-inner`, and `name` is an `sh_binary` that runs it with `-test.paniconexit0 -test.v -test.run` and `anchored(tests)`.
+`go_test_by_hand(name, of, tests, gotags)` in `bazel/go/by_hand.bzl` declares Go tests that a person runs with `bazel run`, for tests that read what no input of a test target declares: a database or a server that the shell's environment names, or a machine of a kind that no test runner is, such as a container with a memory limit or a real sudo rule.
+It declares no test target: `<name>_binary` is a `go_test_binary` built from the sources, dependencies, data, `x_defs`, `gc_goopts` and `gotags` of `of`, or of `<of>_inner` where `of` is an `sh_test`, `service_test` or `timed_service_test` whose inner is tagged `ci-inner`, with the build tags of `gotags` added, and `name` is an `sh_binary` that runs it with `-test.paniconexit0 -test.v -test.run` and `anchored(tests)`.
 Neither target carries a `manual`, `ci-excluded` or `ci-inner` tag: `bazel test` runs no target that is not a test, and `bazel run` gives the binary the shell's environment.
 The `sh_binary` runs `bazel/go/by-hand.sh`, which sets `TEST_SRCDIR`, `TEST_WORKSPACE` and `GO_TEST_RUN_FROM_BAZEL`, so the binary runs from its package's directory as it does under `bazel test`.
-The base test target `of` leaves those tests out with its `-test.skip`, as `refs_test` does with `anchored(MEASUREMENTS)`.
-`bazel/go/go_name_lists.py` reads `name` as the public owner of the tests it selects, so the base target's `-test.skip` of them names no test without an owner, and the daemon Go Job prints `NOT RUN BY CI` with `name` for each of them that a step runs.
-`bazel/go/BUILD.bazel` makes `by-hand.sh` visible to the packages under `packages/daemon` and `packages/envoy/internal/dispatch` alone; a package elsewhere first widens it.
+The base test target `of` can leave those tests out with its `-test.skip`, as `refs_test` does with `anchored(MEASUREMENTS)`, or omit a build tag that `gotags` names, as `serversbuild_test` does with `natslive`.
+It can also keep them in its ordinary selection, as `legion_test` does with `SUDO_TESTS` and `LEAK_CHECK_TESTS`.
+Each test then skips without the settings it reads.
+The `name` target runs the selected tests with the shell's settings.
+`bazel/go/go_name_lists.py` reads `name` as the public owner of the tests it selects, so a base target's `-test.skip` of them names no test without an owner.
+The daemon Go Job prints `NOT RUN BY CI` with `name` for each such test that a step runs and that no CI target selects; a test that its base target keeps in its selection is not one of them.
+`bazel/go/BUILD.bazel` makes `by-hand.sh` visible to the packages under `packages/daemon` and `packages/envoy/internal/dispatch` and to `packages/envoy/cmd/dispatch` and `packages/envoy/infra/serversbuild`; a package elsewhere first widens it.
 A browser or shell suite can call `with_tools_test` itself.
 `tool_harness_test(name, src, tools)` runs a shell harness as `harness_test` does, under the tools wrapper.
 `bazel/sh/harness.sh` copies the main runfiles tree into the test's temporary directory unless the target sets `LEGION_HARNESS_READONLY_RUNFILES=yes`.
-Only use that setting when the harness needs no writes to its input tree and can read Bazel's links in place, as `//:check_private_names_rest` does.
+Only use that setting when the harness needs no writes to its input tree and can read Bazel's links in place, as `//scripts:dispatch_compose_credential_live_test` does.
 With `checkout = True` and the tag `no-sandbox`, a harness runs from the checkout under `bazel/sh/checkout.sh`.
 `checkout.sh` puts a variable's value in the place of `${NAME}` in an argument, and fails when the variable is not set; a BUILD file writes `$${NAME}`, because Bazel expands a single `$`.
 With `services`, `with_tools_test` runs through a private `<name>_run` executable.
@@ -72,6 +76,37 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 
 - `cc` makes the pinned Zig (`bazel/archives.MODULE.bazel`) the C compiler: `CC` is `bazel/tools/zig-cc.sh`, which runs `zig cc` for the machine's CPU (against glibc 2.28 on x86_64) with Zig's caches under `$TEST_TMPDIR/zig-cache`, and the tool sets `CGO_ENABLED=1`, unless the target also names `go_stdlib` without `go`: the wrapper then sets `CGO_ENABLED=0`.
 
+- `curl` declares Alpine 3.22's curl from `bazel/tools/alpine-tools.lock.json`, with the libcurl, TLS libraries, trust roots and musl loader that the lock already pins for Git (`bazel/tools/alpine_tools.bzl`).
+  Its wrapper starts it with that loader and those libraries, so it needs no library of the machine that runs the test, an executor image without curl included.
+  The wrapper is alone in the directory that the tool puts first on `PATH`, so a test that names `curl` gets no Alpine Git, and one that names `git` gets no Alpine curl.
+  It always sets OpenSSL's configuration and modules to the pinned ones and clears `LD_PRELOAD`.
+
+  - Each transfer trusts the pinned bundle (`SSL_CERT_FILE`) and the bundle's directory (`SSL_CERT_DIR`), which holds no hashed certificate, so libcurl's built-in file and directory, the machine's `/etc/ssl/cert.pem` and `/etc/ssl/certs`, add none to the verification of a server or an HTTPS proxy, unless the caller names its own `--cacert`, `--capath`, `--proxy-cacert` or `--proxy-capath` for that transfer.
+    A caller's `SSL_CERT_FILE` or `SSL_CERT_DIR` replaces the matching default, and a caller's `CURL_CA_BUNDLE` replaces `SSL_CERT_FILE`.
+    curl reads neither variable for a transfer that names `--cacert` or `--capath`, and never reads one for a proxy's file, so the wrapper passes them as `--cacert`, `--capath` and `--proxy-cacert` where each of curl's operations starts: after the `-q` that it passes first, so curl reads no `.curlrc`, and after each `--next` or `-:`, alone or in a group of short options (`-s:`).
+    A proxy's directory is the one `--capath` names.
+    It reads the arguments as curl does: an option's value is no separator (`--data --next`), a short option that takes a value ends its group, and every argument after `--` is a URL.
+    The options that take a value are those that curl 8.14.1's `--help all` shows with one, and `--krb4`, which it leaves out.
+    A caller's own `--cacert`, `--capath` or `--proxy-cacert` comes later in its operation and replaces the one the wrapper passed, and its `--proxy-capath` replaces the proxy's directory.
+
+  - Before curl starts, the wrapper reads each config file that `-K` or `--config` names, and standard input for `-`, once, with the pinned curl.
+    It exits 2 where `-` comes a second time, as curl would read what follows the bytes the wrapper checked.
+    The shell that starts curl then creates a new file (mode 0400) in `TMPDIR`, or `/tmp`, removes its name, checks that the file has no other name and that only its owner may read it, writes the checked bytes through its descriptor, reopens it read-only as `/dev/fd/3` and up and compares it with the bytes it checked.
+    So curl parses exactly those bytes, with no line ending added, no name on disk leads to them, and another option that reads the same descriptor, such as `--variable 'v[0-0]@/dev/fd/3'`, gets a position of its own in the file.
+    The wrapper needs a `TMPDIR` (or `/tmp`) where it can create a file, and `rm` and `ls` on `PATH`, in `/bin` or in `/usr/bin`; where a step fails, it exits 2 before curl starts.
+    It also exits 2 instead of starting curl for a config that curl cannot read, such as an absent file or a directory, or that holds a NUL byte, where curl ends a line and a shell does not; where a config line starts another operation (`next`, `--next`, `-:` or a group of short options that holds `:`), names another config file or imports a variable (`variable = %name`); and for `--expand-config` and `--expand-variable`, which curl reads only after expanding variables.
+    It exits 2 for an option that skips a certificate or status check or trusts the system's roots, on the command line or in a config: `-k` (alone or in a group of short options), `--insecure`, `--proxy-insecure`, `--doh-insecure`, `--ca-native`, `--proxy-ca-native`, `--no-cert-status`, `--no-doh-cert-status`, `--ssl-no-revoke` and `--ssl-revoke-best-effort`.
+    No consumer of the tool in this repository needs one.
+    The shell that starts curl assigns no variable but those it exports for curl.
+    The start of a shell can change one: it sets `PWD` to its working directory.
+    The wrapper unsets `LD_PRELOAD`, moves a nonempty `CURL_CA_BUNDLE` to `SSL_CERT_FILE`, sets `SSL_CERT_FILE` and `SSL_CERT_DIR` to the pinned roots where they are empty, and sets OpenSSL's three variables.
+    So after those changes, just before curl starts, the wrapper compares each variable that `--variable %name` imports with the environment the caller gave the shell (`/proc/<pid>/environ`), and exits 2 where they differ.
+
+  - `//bazel/tools/curlwrapper:curlwrapper_test`, in four small shards (`curlwrapper_test_shard_1` to `_4`; `curlwrapper_test` is the suite of all four), checks these rules on supported Linux hosts: it runs the wrapper with a loader that prints the arguments and the config bytes that curl would get, compares the wrapper's options that take a value with the pinned curl's `--help all`, checks that curl reads each variable that the wrapper's script assigns as the caller set it (except `IFS` and the 7 that the wrapper sets for curl), that the wrapper refuses a missing or stale `PWD`, a changed `SSL_CERT_FILE` or `CURL_CA_BUNDLE`, a `-K` file written after it read the arguments, standard input that grows before a second `-K -`, a file put at the name of its own file, an `rm` that fails, links or makes its file writable, an `ls` or a read-back by the pinned curl that fails, and an absent `TMPDIR`, and leaves no checked config bytes; and checks that the wrapper refuses 42 other forms and that, in 24 more, each transfer reports the pinned file and then the pinned directory (or the caller's, from its variable), fails verification and gets no answer from the server; two of those forms name the server as an HTTPS proxy, with `--proxy` and with `https_proxy`, and four read a config's descriptor or standard input before curl parses the config.
+    Where the machine gives a test a user and mount namespace, it also puts an issuer in `/etc/ssl/certs` there, and then in `/etc/ssl/cert.pem`, and checks curl's exit and the server's request count for each of those forms again.
+    The test carries `requires-userns`, so it runs on the CI runner, whose Bazel setup fails without unprivileged user namespaces, not on a remote executor; with `GITHUB_ACTIONS=true` it fails, instead of skipping those checks, where the namespace does not start.
+    `//packages/envoy/infra/gcp:gcp_test` names it, with `jq`, because its tests run the cloud-init and certificate scripts that call both; one of them passes `--config -` a header on standard input.
+
 - `go` declares `//bazel/tools:go`, with the complete SDK selected by `go.work`, not only the `go` executable.
   The wrapper puts it first on `PATH` and sets its `GOROOT`.
   It also declares `//:go_work`, the workspace and module files its go reads; a target that runs it also declares its source inputs.
@@ -85,11 +120,11 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   That action runs the pinned GNU tar binary without the package's shell wrapper and keys on `host-runtime.json`, the Debian repository's record of the libraries resolved on the Bazel client.
   The execution image supplies the dynamic loader and shared libraries.
 
-  Register `pmdoc_comparison_proxy` after the existing `use_repo_rule` declarations in `MODULE.bazel` to preserve their canonical repository names.
+  Register `pmdoc_comparison_proxy` after the existing `use_repo_rule` declarations in `MODULE.bazel` to preserve its canonical repository name.
   Bazel 8.9 assigns those names in declaration order.
-  Moving the comparison proxy ahead of other declarations can rename unrelated repositories and change the input paths of actions that use them.
+  Moving it ahead of other declarations can rename unrelated repositories and change the input paths of actions that use them.
 
-- `go_sdk` is the same Go SDK with no module source, no `//:go_work` and no caches of its own: a target that runs `go` with it sets `GOCACHE`, `GOMODCACHE` and `GOPATH` under `TEST_TMPDIR`, or also names `go_stdlib`, which sets all three.
+- `go_sdk` is the same Go SDK with no module source, no `//:go_work` and no caches of its own: a target that loads or builds packages with it sets `GOCACHE`, `GOMODCACHE` and `GOPATH` under `TEST_TMPDIR`, or also names `go_stdlib`, which sets all three.
   Without them, `ci` hands the test the runner's own caches.
   A check that reads only import lines, and tolerates an import that Go cannot resolve, names `go_sdk` alone and sets `GOPROXY=off`, as `//packages/envoy/checks/subject-order` does: with `go`, each run would first unpack every module that the packages import.
 
@@ -101,6 +136,7 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   A command that cannot finish, or a `use` path outside the workspace, fails the action, so the test then does not start.
   The required pull-request job runs this small test for changes to the root `go.work` or `go.work.sum`, any `go.mod` or `go.sum`, or `packages/daemon/docker/worker.Dockerfile`.
   It also runs when a changed file belongs to the `bazel/go` package.
+  It also runs when a change adds or removes a `.go` file, or changes which packages from outside the standard library a `.go` file imports, since either can leave a module untidy.
   An edit below a file's imports does not invalidate its result.
   `TIDY_MODULES_OUTSIDE_WORK` is a list because Bazel must know the graph action's input files before any action runs, so the contents of a `go.mod` cannot choose them.
   `bazel test //bazel/go:check_go_modules_listed` keeps that list true to the `go.mod` files.
@@ -168,8 +204,9 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The Bun test macros declare `tar` when the runner filters the copied runfiles or extracts the install archive.
   If the test itself invokes `tar`, name it in `tools`.
 
-  The `proof_sdk_offline` test reads a Zstandard-compressed tar archive containing its Bun cache and proxy log.
-  A build action prepares the archive with network access, and the sandboxed test uses it for both frozen installs.
+  The `proof_sdk_offline` test has no network.
+  A build action downloads the package archives that `bun.lock` names for the test's platform and checks each one against its SHA-512 there (`bazel/bun/npm-archives.ts fetch`).
+  The test's installs take them from a registry on the loopback address (`npm-archives.ts serve`).
 
 - `playwright_chromium` declares Playwright's Chromium for the Playwright of `bun.lock`, as `playwright install chromium` lays it out: Chrome for Testing, which `chromium.executablePath()` names, its headless shell, which Playwright launches for a headless page, and ffmpeg, which records a page's video, each at the revision that Playwright names.
   The module extension in `bazel/chromium.bzl` pins both Chromium archives and ffmpeg by SHA-256.
@@ -211,6 +248,10 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   `PGBIN` names PostgreSQL 17 with pgvector and `pg_textsearch`, whose control files are trusted, because the test's master login, like Aurora's, is no superuser.
   `PGBIN16` names PostgreSQL 16, the server that the bootstrap must stop at.
 
+- `python` sets `LEGION_TEST_PYTHON` to the absolute runfile path of `bin/python3` in the CPython 3.11 toolchain that rules_python registers by default, a python-build-standalone build whose digest rules_python pins (`python/versions.bzl` of rules_python 1.7.0), and declares that toolchain's standard library and shared library beside it.
+  `bazel/tools/tools.MODULE.bazel` imports the toolchain's hub repository, `python_3_11`, which selects the build for the target platform; this repository adds no download of its own.
+  It does not change `PATH`: a test passes the path to the program that needs a Python, as `TestUvCacheSharesNoInodeWithAVenv` in `//packages/daemon/internal/runtime/sandbox:sandbox_test` runs `uv venv --no-python-downloads --python "$LEGION_TEST_PYTHON"`, so uv finds no interpreter of the machine that runs the test.
+
 - `source_tree` declares no file: the wrapper copies the target's declared files out of the runfiles' main tree, links dereferenced, into `$TEST_TMPDIR/checkout` and names it `LEGION_TEST_CHECKOUT`, which `testcheckout.Find` and `bazel/sh/checkout.sh` read in place of the live checkout, so a go command builds, lists or vets there what the target declares and nothing else.
 
 - `source_tree_git` is `source_tree` with the tree made a git repository of one commit, with a fixed author, committer and date, for a test that stamps a build with the checkout's `HEAD` or reads its git status.
@@ -245,12 +286,6 @@ An explicit `external` tag supplied on that target still wins; a part's opt-out 
 The patch in `bazel/patches/gazelle-order-importpaths.patch` sorts Gazelle's resolved import map by repository name.
 Gazelle already writes the generated files in that order, but `bazel-diff` also compares the repository attributes.
 Without the patch, a change in insertion order alone would select unrelated Go targets.
-
-## Compiled types for the source walks
-
-`workflow_source_walk_test` and `intake_source_walk_test` read their dependencies' types from the export data that Bazel compiled (`go_export_data`, `bazel/go/export_data.bzl`), so the test neither builds nor type-checks those dependencies again.
-Bazel supplies the manifest and archives as runfiles.
-Each test uses those imports to type-check its package's checked-in source and the source with a planted fault.
 
 ## Go module proxy selection
 

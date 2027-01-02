@@ -95,40 +95,6 @@ func windowJournal(ctx context.Context, db pgx.Tx, runs legacyCheckRuns, e windo
 	return nil, nil
 }
 
-// RecordWindowEvents journals an envelope without writing facts or claiming delivery.
-// Intake writes all three in one transaction. When event CI serves, required checks
-// are journalled by the CI intake, not from legacy settlements.
-func RecordWindowEvents(ctx context.Context, pool *store.Pool, github *githubapp.Client, repos []string, p map[string]string, fields map[string]json.RawMessage, formerBase string, legacy ...CIRecords) error {
-	repo, ok := windowRepoOf(repos, p["repo"])
-	if !ok {
-		return nil
-	}
-	queueAt := windowQueueMoveAt(ctx, github, slog.Default(), windowSource{repo: repo, p: p, fields: fields})
-	var ci CIRecords
-	if len(legacy) > 0 {
-		ci = legacy[0]
-	}
-	runs, err := windowLegacyCheckRuns(ctx, pool, repo, ci, slog.Default(), p, fields)
-	if err != nil {
-		return err
-	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer rollbackOnItsOwnContext(ctx, tx)
-	journal, err := windowJournal(ctx, tx, runs, windowEnvelope{repo: repo, p: p, fields: fields}, formerBase, queueAt)
-	if err != nil {
-		return err
-	}
-	for _, event := range journal {
-		if err := writeWindowEvent(ctx, tx, repo, event); err != nil {
-			return err
-		}
-	}
-	return tx.Commit(ctx)
-}
-
 func windowLegacyCheckRuns(ctx context.Context, q store.Queryer, windowRepo string, ci CIRecords, log *slog.Logger, p map[string]string, fields map[string]json.RawMessage) (legacyCheckRuns, error) {
 	if ci == nil || p["kind"] != "checks" {
 		return legacyCheckRuns{outcome: legacyRunsNoReader}, nil
@@ -352,12 +318,7 @@ func windowMainPush(ctx context.Context, db windowDB, e windowEnvelope) ([]windo
 func journalWindowCheckRuns(ctx context.Context, pool *store.Pool, repo string, number int, head string, record cievents.Head) error {
 	var required []string
 	var apps map[string][]int64
-	err := pool.QueryRow(ctx, `
-		select w.required_checks, w.required_check_apps from merge_window_repositories w
-		join pull_request_window_facts f on f.repo = w.repo
-		where w.repo = $1 and f.number = $2 and f.head_sha = $3
-			and exists (select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open')`,
-		repo, number, head).Scan(&required, &apps)
+	err := pool.QueryRow(ctx, legacyWindowCheckRunQuery, repo, number, head).Scan(&required, &apps)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}

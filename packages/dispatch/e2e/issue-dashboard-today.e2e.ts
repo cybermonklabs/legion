@@ -76,6 +76,7 @@ import { focusThePage } from "./issue-page-g";
 import { openPreset } from "./issue-page-i";
 import { withIssuePage } from "./issue-page-option";
 import { verificationCard } from "./issue-page-v";
+import { expectView, viewTab } from "./issue-views";
 import { expect, type Locator, type Page, test } from "./test";
 import { expectNothingLater, watchLoad } from "./traffic";
 
@@ -116,15 +117,10 @@ test("Dashboard is today's first tab, opens at /dashboard and loads its chunk on
   await page.goto(`/issues/${key}`);
   const tabs = page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab");
   await expect(tabs.first()).toHaveAccessibleName("Dashboard");
-  await expect(page.getByRole("tab", { exact: true, name: "Plan" })).toBeVisible();
-  await expect(page.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
+  await expect(viewTab(page, "Plan")).toBeVisible();
+  await expect(tabs.filter({ hasText: "Steps" })).toHaveCount(0);
   await expect(page.getByRole("tab", { name: /^Artifacts( \d+)?$/ })).toBeVisible();
-  await expectNothingLater(page, reads, () =>
-    expect(page.getByRole("tab", { exact: true, name: "Spec" })).toHaveAttribute(
-      "aria-selected",
-      "true"
-    )
-  );
+  await expectNothingLater(page, reads, () => expectView(page, "Spec"));
   expect(chunks, "today's page fetched Dashboard's chunk before the tab opened").toEqual([]);
 
   await page.getByRole("tab", { exact: true, name: "Dashboard" }).click();
@@ -137,10 +133,7 @@ test("Dashboard is today's first tab, opens at /dashboard and loads its chunk on
   await openDashboard(page, key);
 
   await page.goto(`/issues/${key}`);
-  await expect(page.getByRole("tab", { exact: true, name: "Spec" })).toHaveAttribute(
-    "aria-selected",
-    "true"
-  );
+  await expectView(page, "Spec");
   await focusThePage(page);
   await page.keyboard.press("t");
   const chord = page.getByTestId("chord-indicator");
@@ -148,10 +141,7 @@ test("Dashboard is today's first tab, opens at /dashboard and loads its chunk on
   await page.keyboard.press("w");
   await expect(chord).toHaveCount(0);
   await expect(page).toHaveURL(new RegExp(`/issues/${key}$`));
-  await expect(page.getByRole("tab", { exact: true, name: "Spec" })).toHaveAttribute(
-    "aria-selected",
-    "true"
-  );
+  await expectView(page, "Spec");
   await expect(page.getByRole("tab", { exact: true, name: "Dashboard" })).toHaveAttribute(
     "aria-selected",
     "false"
@@ -447,7 +437,7 @@ test("each item is acted on in place and leaves the list and the count", async (
     })
     .toEqual(["approved", true]);
 
-  const changed: WaitingItem = { id: seed.decisions.second.id, kind: "decision" };
+  const changed: WaitingItem = { id: seed.decisions.second.node, kind: "decision" };
   const changedCard = itemOf(waiting, changed).locator("[data-decision-card]");
   await changedCard.getByRole("button", { exact: true, name: "Change" }).click();
   await changedCard.getByRole("textbox", { name: "Your change" }).fill("Count the threads apart.");
@@ -461,7 +451,7 @@ test("each item is acted on in place and leaves the list and the count", async (
     )
     .toEqual([[READER, expect.stringContaining(seed.decisions.second.words)]]);
 
-  const kept: WaitingItem = { id: seed.decisions.first.id, kind: "decision" };
+  const kept: WaitingItem = { id: seed.decisions.first.node, kind: "decision" };
   await itemOf(waiting, kept)
     .locator("[data-decision-card]")
     .getByRole("button", { exact: true, name: "Keep" })
@@ -479,7 +469,9 @@ test("each item is acted on in place and leaves the list and the count", async (
     .toEqual(["answered", [seed.asks.byOption.option]]);
 
   const inWords: WaitingItem = { id: seed.asks.inWords, kind: "question" };
-  await itemOf(waiting, inWords).locator("[data-ask-answer]").fill("Nothing waits on you.");
+  await itemOf(waiting, inWords)
+    .locator("[data-ask-answer]")
+    .pressSequentially("Nothing waits on you.");
   await itemOf(waiting, inWords).getByRole("button", { exact: true, name: "Answer" }).click();
   await gone(inWords);
   await expect
@@ -826,7 +818,7 @@ test("the decision card on Dashboard draws the author from the read it makes", a
   const cards = waiting.locator("[data-decision-card]");
   await expect(cards).toHaveCount(2);
   for (const decision of [seed.decisions.second, seed.decisions.first]) {
-    const card = itemOf(waiting, { id: decision.id, kind: "decision" }).locator(
+    const card = itemOf(waiting, { id: decision.node, kind: "decision" }).locator(
       "[data-decision-card]"
     );
     await expect(card).toContainText(decision.heading);

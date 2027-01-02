@@ -51,6 +51,15 @@ These work on every page.
 | `Shift+S` | Toggle the sidebar (wide screens) |
 | `Shift+M` | Toggle the margin (wide screens, on a page with a document) |
 
+The navigation column shows the shortcut when you focus a link. Use **Enter** on a section
+heading to fold or expand it. Dispatch remembers that choice in this browser for your account.
+Open **Dispatch** at the top of the column to visit your profile or sign out. **Escape**
+closes the account menu and returns focus to **Dispatch**.
+
+In a row of tabs, such as those of an issue, a project or **Priorities**, the left and right arrow
+keys, `Home` and `End` move the focus. `Enter` or `Space` opens the tab that has the focus. When you
+leave the row, `Tab` and `Shift+Tab` bring you back to the open tab.
+
 ## Panels
 
 On the Inbox page, in the Inbox drawer and on the Agents page, `Shift+F` opens the **Filter**
@@ -80,7 +89,7 @@ opened while it stands in place of the list. In the Inbox drawer they act on the
 | `g g` / `Shift+G` | Scroll to the start or end of the open document while focus stays in the list |
 | `Enter` | Move the caret into the selected question's answer box. In the single-item layout, open the focused row first |
 | `1` – `9`, `0` | Pick the corresponding option, opening the focused question first in the single-item layout. The digit after the last real option picks **Other**, with `0` for the tenth choice |
-| `o` | Open the row's ask or thread on its own page. In the single-item layout, `o` opens the focused thread's own page, while a tap opens it in the Inbox |
+| `o` | Open the document that holds the row's question, decision or comment, at its place. A row in no document opens its ask or thread on its own page |
 | `y` | Copy the selected row's reference. In the single-item layout, open the focused ask and copy from its head |
 | `x` | Tick or untick the selected row, for a snooze or a dismiss of several at once |
 | `Shift+X` | Tick or untick every row from the last row you ticked or unticked without the shift key to the selected row, as a shift-click on its checkbox does |
@@ -179,14 +188,14 @@ On the List table, `j` and `k` follow the current sorted, filtered page, skip co
 | `l` | Edit labels |
 | `e` | Edit the title |
 | `Shift+P` | Pin or unpin the issue |
+| `t c` | Conversation tab |
 | `t s` | Spec tab |
 | `t k` | Verification tab |
+| `t d` | Decisions tab |
 | `t p` or `t e` | Plan tab |
-| `t c` | Conversation tab |
 | `t h` | Children tab |
 | `t a` | Artifacts tab |
 | `t v` | Activity tab |
-| `t d` | Decisions tab |
 | `t o` | Collaborators tab |
 | `Escape` | Back out of the focused status or priority |
 
@@ -194,10 +203,57 @@ On the List table, `j` and `k` follow the current sorted, filtered page, skip co
 where the key belongs to that control.
 In an ask's card, the [Ask card](#ask-card) keys are the card's own.
 
+## Threads tab
+
+The **Threads** tab of an issue takes the Inbox's keys for its list and its open thread.
+With a thread open beside the list, they act on that thread.
+Otherwise they act on the **focused** row.
+In the two-column layout the tab shows its first thread when it opens, as the Inbox shows its
+first item.
+
+| Keys | Action |
+| --- | --- |
+| `j` / `k` | Next / previous thread. In the two-column layout, the thread opens beside the list. In the single-item layout, only the focus moves until you open a thread |
+| `↓` / `↑` | Next / previous thread while the focus is in the list |
+| `Enter` | Open the focused row. On an open question, move the caret into its answer box |
+| `l` | Move the focus from the list into the open thread. Anywhere else on the page, `l` edits the labels |
+| `Space` / `Shift+Space` | Scroll the open thread down or up while the focus stays in the list |
+| `g g` / `Shift+G` | Scroll to the start or end of the open thread while the focus stays in the list |
+| `r` | Move the caret into the reply box of a comment or message thread |
+| `o` | Open the document that holds the thread's question, decision or comment, at its place. Also works on the thread that is already open. Does nothing, and is not offered, on a thread in no document |
+| `h` | Move the focus to **Snooze** on the open question |
+| `y` | Copy the thread's reference |
+| `f` | Move the focus to the **Search threads** box |
+| `Escape` | Leave the open thread, or the answer or reply box of any thread, for the row, or the search box for the list. The words stay in the box. In the single-item layout, return to the list, unless the caret is in a text field |
+
+The keys of an open question, such as `n` to decline it, also work with the focus in the list.
+There `1`–`9` and `0` pick an option of the question, and open the focused question first when it is not open.
+On a thread without options, and with the focus outside the list and the question, `0`–`3` set the issue's priority.
+The other [Issue](#issue) keys work on this tab as they do on every other tab.
+
+## Priority and status lists
+
+The open list of a priority control, on any page, and of the status on the default issue page. The
+list opens with the current value marked. Nothing is saved before you pick a row.
+
+| Keys | Action |
+| --- | --- |
+| `↓` / `↑` | Next / previous row |
+| `Home` / `End` | First / last row. With `Shift`, `Ctrl`, `Alt` or `Command` they do what they do in any text box. |
+| `0` – `3` | Pick P0–P3, in a priority list. Each row shows its key. A row that your search has hidden is not picked. |
+| `Enter` | Pick the marked row |
+| Any other character | Search the rows |
+| `Escape` or `Tab` | Close the list and keep the value |
+
+On a closed priority or status control, `↓`, `↑` and `Space` open the list, and a letter opens it
+with a search for that letter. A digit on a closed priority control opens the list with that row
+marked, and `Enter` picks it.
+
 ## Conversation tree
 
 These work while the focus is in an issue's conversation tree: the Conversation tab wherever it draws the tree.
 `Enter`, the digits, `a`, `e` and `r` act on the selected row.
+The `t` chords of the [Issue](#issue) keys and the `g` chords of the [Global](#global) keys work from a row too; any other letter that the tree does not use does nothing there.
 
 | Keys | Action |
 | --- | --- |
@@ -213,7 +269,7 @@ These work while the focus is in an issue's conversation tree: the Conversation 
 | `1` – `9`, `0` | Pick a numbered option of the question |
 | `a` | Accept the proposal |
 | `e` | Edit the proposal's words in place |
-| `r` | Reject the proposal; a requirement's own checks go with it |
+| `r` | Reject the proposal; a requirement's own checks go with it. On any other row, write a new row under it, as **Write under it** in the row's menu does; where no row may stand under it, nothing |
 | `Ctrl+Z` or `u` | Undo your last accept, reject, edit or new row |
 | `Enter`, `Ctrl+Enter` or `Escape` | Save the proposal's words and stop editing |
 
@@ -242,8 +298,8 @@ document you cannot edit, it does nothing.
 
 | Keys | Action |
 | --- | --- |
-| `j` / `k` | Next / previous agent |
-| `Enter` | Message the focused agent |
+| `j` / `k` | Next / previous agent, or closed machine when the list is grouped by machine |
+| `Enter` | Message the focused agent, or open the focused machine |
 | `i` | Pick an issue for the message |
 | `Shift+P` | Pin or unpin the focused agent |
 | `x` | Select or deselect the focused agent |

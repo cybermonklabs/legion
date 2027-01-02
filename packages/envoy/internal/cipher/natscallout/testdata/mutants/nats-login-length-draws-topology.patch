@@ -3,12 +3,12 @@
 # must fail: TestLoginLengthDrawsFromTimeLeft/topology
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -790,7 +790,7 @@
- 	if entry.Kind == config.NATSConnectionCut {
- 		account = natslayout.SystemAccount
+@@ -845,7 +845,7 @@
+ 	default:
+ 		account, placed = placeOf(layout, natslayout.Occupant{Kind: string(entry.Kind), User: user})
  	}
--	return Decision{Name: entry.Name(), Grant: grant, Owner: ownerOf(entry), Families: familiesOf(entry.Kind), Drawn: entry.Kind != config.NATSTopology, Account: account}
-+	return Decision{Name: entry.Name(), Grant: grant, Owner: ownerOf(entry), Families: familiesOf(entry.Kind), Drawn: true, Account: account}
+-	return Decision{Name: entry.Name(), Grant: grant, Owner: ownerOf(entry), Families: familiesOf(entry.Kind), Drawn: entry.Kind != config.NATSTopology, Account: account}, placed
++	return Decision{Name: entry.Name(), Grant: grant, Owner: ownerOf(entry), Families: familiesOf(entry.Kind), Drawn: true, Account: account}, placed
  }
  
- func entryGrant(deps Deps, entry config.NATSService, issuer, clientName string) (natsgrant.Permissions, error) {
+ func entryGrant(deps Deps, entry config.NATSService, issuer string) (natsgrant.Permissions, error) {

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -131,11 +132,11 @@ func (r *discoveryRig) startClaimDiscovery(t *testing.T, ctx context.Context, ca
 	response := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		answer := httptest.NewRecorder()
-		body, _, err := api.ServerReadIssueChecksForTest(r.served, poolguard.WithTransactionTracking(ctx), r.issue, core.NoCommitNamed, false, nil, nil)
+		body, _, err := api.ServerReadIssueChecksForTest(r.served, poolguard.WithTransactionTracking(ctx), r.issue, checkkit.NoCommitNamed, nil)
 		if err != nil {
 			http.Error(answer, err.Error(), http.StatusInternalServerError)
 		} else {
-			issues.AnswerCompatibilityCurrencyForTest(body.Checks, core.NoCommitNamed)
+			issues.AnswerCompatibilityCurrencyForTest(body.Checks, checkkit.NoCommitNamed)
 			core.WriteJSON(answer, http.StatusOK, body)
 		}
 		response <- answer
@@ -208,12 +209,12 @@ func (g *raceGates) Hold(point racePoint, name string) *claimGate {
 }
 
 func (g *raceGates) install(served *api.ServerForTest) {
-	(*api.ServerResultsReadingThroughForTest(served)) = g.hook(raceReadingThrough)
-	(*api.ServerResultsClaimingForTest(served)) = g.hook(raceClaiming)
-	(*api.ServerResultsClaimedForTest(served)) = g.hook(raceClaimed)
+	(*api.ServerResultsReadingThroughForTest(served)) = g.Hook(raceReadingThrough)
+	(*api.ServerResultsClaimingForTest(served)) = g.Hook(raceClaiming)
+	(*api.ServerResultsClaimedForTest(served)) = g.Hook(raceClaimed)
 }
 
-func (g *raceGates) hook(point racePoint) func(ctx context.Context, repo, sha string) {
+func (g *raceGates) Hook(point racePoint) func(ctx context.Context, repo, sha string) {
 	return func(ctx context.Context, _, sha string) {
 		name, _ := ctx.Value(raceReadKey{}).(string)
 		gate := g.gates[point][name]

@@ -1,7 +1,7 @@
 package apicode
 
 var (
-	ProjectMissing = Condition{"project missing"}
+	ProjectMissing = shared("project missing", ProjectNotFound)
 )
 
 var (
@@ -16,8 +16,6 @@ var (
 	ProjectInputInvalid = Condition{"project input invalid"}
 	// ProjectKeyHeld is a project's key another project has.
 	ProjectKeyHeld = Condition{"project key held"}
-	// KeptProjectUnseen is the project that a repeated create made and that its caller no longer sees.
-	KeptProjectUnseen = Condition{"kept project unseen"}
 )
 
 var (
@@ -67,7 +65,7 @@ var (
 	// full nor restricted.
 	MemberInputInvalid = Condition{"member input invalid"}
 	// MemberUnknown is a member write naming an email nobody has signed in with.
-	MemberUnknown = Condition{"member nobody signed in as"}
+	MemberUnknown = shared("member nobody signed in as", MemberNotFound)
 	// MemberStillOwns is a person made restricted while they own a project or an access group.
 	MemberStillOwns = Condition{"member still owns a project or a group"}
 	// AccessAccountMissing is an access answer read by a caller that is no verified service
@@ -80,8 +78,11 @@ var (
 )
 
 var (
-	// PrivateSwitchOff is a switch of a project to private, refused in every release before E6b's.
-	PrivateSwitchOff = Condition{"switch to private not available"}
+	// PrivateSwitchOff is a switch of a project to private that DISPATCH_PRIVATE_SWITCH does not name.
+	PrivateSwitchOff = Condition{"project not named for a switch to private"}
+	// PrivateListPending is a project made private that Envoy's list of private projects does not
+	// hold in time.
+	PrivateListPending = Condition{"private project not on Envoy's list in time"}
 	// RestrictedMemberOff is a person made a restricted member, refused in every release before
 	// E6b's.
 	RestrictedMemberOff = Condition{"restricted member not available"}

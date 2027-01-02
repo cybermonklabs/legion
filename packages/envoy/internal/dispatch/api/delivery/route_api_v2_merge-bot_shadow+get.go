@@ -6,17 +6,18 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/merge-bot/shadow", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:    core.SightOpenOnlyForAPI,
-		Resource: "shadow", Kind: core.KindReportForAPI, Read: core.ReadNoHistory,
+		Method: http.MethodGet, Pattern: "/merge-bot/shadow", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight:    routing.SightOpenOnly,
+		Resource: "shadow", Kind: routing.KindReport, Read: core.ReadNoHistory,
 		Description: "The merge bot's print-only report for repo (owner/name) on day (YYYY-MM-DD, UTC), beside GitHub's merge-group runs. " +
 			"The report includes the day's recorded groups, queue reads and outcomes of pull-request heads, oldest first. " +
 			"Each group records the fixed maximum size N for its pass from DISPATCH_MERGE_BOT_GROUP_SIZES. " +
-			"A pull request that an issue of a project the caller cannot see holds or links, or that names one in its title, branch or rank, keeps its number, head and verdict: its rank says only whether it has an issue, its check is empty and its test null. A run's tests are empty when its members or the pull requests that its cause names hold such a one or an entry without a number, or when its members are unknown. " +
+			"A pull request that an issue of a project the caller cannot see holds or links, or that names one in its title, branch or rank, keeps its number, head and verdict: its rank says only whether it has an issue, and its check is empty. To a caller who does not see every project, each outcome's test is null and each run's tests are empty, because no record proves that a run's batch held only what the caller sees. " +
 			"Runs are merge-group runs of .github/workflows/ci.yaml created on the day, oldest first, read from GitHub on every call. " +
 			"Each run's members come from the first queue read that holds its merge group and whose entry positions neither repeat nor skip, on that day or a neighbouring day. " +
 			"Without such a read, membership is null and unknown. Each member includes its recorded outcome. " +
@@ -43,13 +44,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Only lands, leaves, splits or runs_again counts as a compared outcome. Unknown facts and a recorded day never imply agreement. " +
 			"A malformed repo or day returns 400 INVALID_REPOSITORY or INVALID_QUERY. " +
 			"Missing merge bot records return 404 FEATURE_OFF. Otherwise a repository outside the configured merge window returns 404 NOT_FOUND. " +
+			"A UTC day wholly before the retention cutoff returns 410 MERGE_BOT_DAY_NOT_KEPT. " +
 			"Missing App configuration returns 503 GITHUB_APP_UNCONFIGURED. A failed or incomplete GitHub listing returns 502 GITHUB_UNREADABLE. " +
 			"This route reads GitHub but creates no branch, starts no CI run, and enqueues or merges no pull request.",
 		Handler: (&Server{Server: s}).getMergeBotShadow,
 		Query:   mergeBotDayQuery{},
 		Shape:   core.RouteShape{Status: http.StatusOK, Response: mergeBotShadowV2{}, Also: mergeBotShadowAnswers},
-		Refusals: append(slices.Clone(mergeBotDayRefusals), core.GitHubAppKeyMissingRefusal, core.GitHubReadFailedRefusal,
+		Refusals: append(slices.Clone(mergeBotGroupDayRefusals), core.GitHubAppKeyMissingRefusal, core.GitHubReadFailedRefusal,
 			apicode.Refusal{Condition: apicode.MergeBotRepositoryUnserved, Code: apicode.NotFound}),
-		RefusalForm: core.RefusalProblem,
 	}
 })

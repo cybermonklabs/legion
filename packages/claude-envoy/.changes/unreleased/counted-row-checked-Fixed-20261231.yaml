@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A message that arrives just before a later request of a turn no longer waits unseen in an idle session.
+  Claude Code can have composed that request already, and the plugin still took the message for read. At
+  the turn's end the plugin now checks each such message, and one prompt quotes those that no request
+  carried. One message gets four such prompts at most, over all turns. If it still waits after them, the
+  plugin's log names its row, and the next prompt brings it.
+time: 2026-12-31T10:30:00Z
+custom:
+  Issue: INFRA-8612

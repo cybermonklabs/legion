@@ -5,11 +5,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/request-keys/{key}/received", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Sight: core.SightOwnForAPI,
+		Method: http.MethodGet, Pattern: "/request-keys/{key}/received", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightOwn,
 		Read: core.ReadNoHistory,
 		Description: "How much of the body of the caller's own keyed request under {key} (its Idempotency-Key) " +
 			"this Dispatch process has read so far: {received, length}, length the request's Content-Length " +
@@ -21,9 +22,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"active body for this caller in this process answers 404 KEY_NOT_RECEIVING. A key that is not valid " +
 			"answers 400 KEY_INVALID.",
 		Handler:  (&Server{Server: s}).getRequestKeyReceived,
-		Resource: "received", Kind: core.KindReportForAPI,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: requestKeyReceived{}},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, requestKeyMalformedRefusal, requestKeyNotReceivingRefusal},
-		RefusalForm: core.RefusalProblem,
+		Resource: "received", Kind: routing.KindReport,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: requestKeyReceived{}},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, requestKeyMalformedRefusal, requestKeyNotReceivingRefusal},
 	}
 })

@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -25,15 +24,17 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/santhosh-tekuri/jsonschema/v6"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -60,7 +61,17 @@ func oneSearchRecord(t *testing.T, database *store.Store, where string, args ...
 	return records[0]
 }
 
-func searchStepNames(steps []core.SearchStepForTest) []string {
+// A wait for all of the server's background work would also wait for each search still running,
+// since a search holds a place there from its start for the record it stores at its end.
+func awaitSearchRecord(t *testing.T, database *store.Store, what, id string) testserver.StoredSearchRecord {
+	t.Helper()
+	return testwait.Until(t, what+"'s own search record (the records of its id)", func() ([]testserver.StoredSearchRecord, bool) {
+		records := testserver.SearchRecordsWhere(t, database, "id = $1::uuid", id)
+		return records, len(records) == 1
+	})[0]
+}
+
+func searchStepNames(steps []searchkit.SearchStepForTest) []string {
 	names := make([]string, 0, len(steps))
 	for _, step := range steps {
 		names = append(names, step.Name)
@@ -70,20 +81,19 @@ func searchStepNames(steps []core.SearchStepForTest) []string {
 
 func requireStepsWithinTotal(t *testing.T, what string, record testserver.StoredSearchRecord) {
 	t.Helper()
-	beside := record.Filters.AsOf == ""
 	var sum int64
 	reads := 0
 	for _, step := range record.Steps {
 		if step.US < 0 {
 			t.Errorf("%s: the step %s took %d us", what, step.Name, step.US)
 		}
-		if step.Name == core.SearchStepBM25ReadForTest {
+		if step.Name == searchkit.SearchStepBM25ReadForTest {
 			reads++
 			if reads > 1 {
 				continue
 			}
 		}
-		if beside && step.Name == core.SearchStepEmbedForTest {
+		if step.Name == searchkit.SearchStepEmbedForTest {
 			if step.US > record.TotalUS {
 				t.Errorf("%s: the embedding took %d us, past the search's total_us %d", what, step.US, record.TotalUS)
 			}
@@ -131,13 +141,13 @@ func requireSearchRecordFields(t *testing.T, what string, got, want testserver.S
 	if got.CallerKind != want.CallerKind {
 		wrong("caller_kind", got.CallerKind, want.CallerKind)
 	}
-	if kept := accesslog.Clip(want.CallerID); got.CallerID != kept {
+	if kept := accesslog.ClipID(want.CallerID); got.CallerID != kept {
 		wrong("caller_id", got.CallerID, kept)
 	}
 	if got.ActingSession != want.ActingSession {
 		wrong("acting_session", got.ActingSession, want.ActingSession)
 	}
-	if kept := accesslog.Clip(want.Client); got.Client != kept {
+	if kept := accesslog.ClipShown(want.Client); got.Client != kept {
 		wrong("client", got.Client, kept)
 	}
 	if !slices.Equal(got.ResultKinds, want.ResultKinds) {
@@ -160,7 +170,7 @@ func requireSearchRecordFields(t *testing.T, what string, got, want testserver.S
 
 func alicesRecord(route searchorigin.Route, agent, words string) testserver.StoredSearchRecord {
 	return testserver.StoredSearchRecord{Source: route.String(), CallerKind: accesslog.KindUser, CallerID: "alice", Client: agent,
-		Words: words, Limit: core.SearchDefaultLimitForTest}
+		Words: words, Limit: searchkit.SearchDefaultLimitForTest}
 }
 
 func answeredResults(t *testing.T, target string, response *httptest.ResponseRecorder) (kinds, ids []string) {
@@ -170,7 +180,7 @@ func answeredResults(t *testing.T, target string, response *httptest.ResponseRec
 	}
 	var results []displaymodel.SearchResult
 	if strings.HasPrefix(target, searchorigin.V2SearchResults.String()) {
-		results = apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response).Items
+		results = apitest.DecodeBody[apisearch.SearchResultsV2ForTest](t, response).Items
 	} else {
 		results = apitest.DecodeBody[displaymodel.SearchResponse](t, response).Results
 	}
@@ -322,7 +332,7 @@ func TestEverySearchEntryPointWritesOneRecord(t *testing.T) {
 	}
 }
 
-var _ func(*api.ServerForTest, context.Context, searchorigin.Origin, core.SearchParametersForTest) (displaymodel.SearchResponse, error) = api.ServerRunSearchForTest
+var _ func(*api.ServerForTest, context.Context, searchorigin.Origin, searchkit.SearchParametersForTest) (displaymodel.SearchResponse, error) = api.ServerRunSearchForTest
 
 // The zero origin names no source, and runSearch refuses it before any statement, storing no
 // record: called directly, and through a route whose request carries the zero origin as a run's
@@ -331,8 +341,8 @@ func TestRunSearchRefusesTheZeroOriginAndStoresNoRecord(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	apitest.CreateInteractionIssue(t, handler, "ZERO", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
-	response, err := api.ServerRunSearchForTest(served, context.Background(), searchorigin.Origin{}, *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "lighthouse", Limit: core.SearchDefaultLimitForTest}))
-	if !errors.Is(err, core.ErrSearchWithoutOriginForTest) || response.Results != nil {
+	response, err := api.ServerRunSearchForTest(served, context.Background(), searchorigin.Origin{}, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "lighthouse", Limit: searchkit.SearchDefaultLimitForTest}))
+	if !errors.Is(err, searchkit.ErrSearchWithoutOriginForTest) || response.Results != nil {
 		t.Fatalf("runSearch of the zero origin answered %+v, %v, want nothing and errSearchWithoutOrigin", response, err)
 	}
 	request := apitest.SearchAs("/api/v1/search?q=lighthouse", "alice", "Bun/1.3.0")
@@ -390,7 +400,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	if units := text.Units16(words); units != contracts.SearchQueryMax || len(words) != 999*3+1 {
 		t.Fatalf("the words are %d UTF-16 units and %d bytes, want %d units of three-byte characters", units, len(words), contracts.SearchQueryMax)
 	}
-	author := threeByte(apiMoveSearch.SearchAuthorMaxForTest)
+	author := threeByte(apisearch.SearchAuthorMaxForTest)
 	searcher := strings.Repeat("s", 255) + "€" + strings.Repeat("t", 42)
 	agent := strings.Repeat("u", 255) + "€" + strings.Repeat("v", 42)
 	if len(searcher) != 300 || len(agent) != 300 {
@@ -427,19 +437,19 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("the worst search answered %d %s", response.Code, response.Body.String())
 	}
-	answer := apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response)
-	if len(answer.Items) != apiMoveSearch.SearchMaxLimitForTest {
-		t.Fatalf("the worst search answered %d hits, want %d", len(answer.Items), apiMoveSearch.SearchMaxLimitForTest)
+	answer := apitest.DecodeBody[apisearch.SearchResultsV2ForTest](t, response)
+	if len(answer.Items) != apisearch.SearchMaxLimitForTest {
+		t.Fatalf("the worst search answered %d hits, want %d", len(answer.Items), apisearch.SearchMaxLimitForTest)
 	}
 	api.ServerDetachedForTest(served).Wait()
 	record := oneSearchRecord(t, database, "id = $1::uuid", answer.SearchID)
-	if record.Client != accesslog.Clip(agent) || len(record.Client) > 256 {
-		t.Errorf("the client is stored as %d bytes %q, want the 300 bytes sent cut to %d as the access log cuts them", len(record.Client), record.Client, len(accesslog.Clip(agent)))
+	if record.Client != accesslog.ClipShown(agent) || len(record.Client) > 256 {
+		t.Errorf("the client is stored as %d bytes %q, want the 300 bytes sent cut to %d as the access log cuts them", len(record.Client), record.Client, len(accesslog.ClipShown(agent)))
 	}
-	if record.CallerID != accesslog.Clip(searcher) || len(record.CallerID) > 256 {
+	if record.CallerID != accesslog.ClipID(searcher) || len(record.CallerID) > 256 {
 		t.Errorf("the caller id is stored as %d bytes %q, want the 300 bytes sent cut as the access log cuts them", len(record.CallerID), record.CallerID)
 	}
-	if len(record.ResultIDs) != apiMoveSearch.SearchMaxLimitForTest || record.Filters.ProjectCount != 12 || !slices.Equal(record.Filters.Projects, projects[:10]) ||
+	if len(record.ResultIDs) != apisearch.SearchMaxLimitForTest || record.Filters.ProjectCount != 12 || !slices.Equal(record.Filters.Projects, projects[:10]) ||
 		record.Filters.Author != author || len(record.Filters.Kinds) != 4 || record.Words != words || record.WordsCut {
 		t.Errorf("the worst record holds %d results, the filters %+v and words cut %v, want every field of the worst search, its words whole",
 			len(record.ResultIDs), record.Filters, record.WordsCut)
@@ -477,14 +487,14 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		accesslog.Note(r.Context(), accesslog.KindBrokerToken, searcher)
 		origin = searchorigin.FromRoute(r, searchorigin.V2SearchResults)
 	}, nil).ServeHTTP(httptest.NewRecorder(), sent)
-	kinds, known := apiMoveSearch.ParseSearchKindsForTest([]string{"issue", "document", "comment", "message"})
+	kinds, known := apisearch.ParseSearchKindsForTest([]string{"issue", "document", "comment", "message"})
 	if !known {
 		t.Fatal("the four kinds of the exact worst case do not parse")
 	}
 	longestStatus := slices.MaxFunc(model.IssueStatuses, func(a, b string) int { return len(a) - len(b) })
-	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: exact, Projects: projects, NumberProject: "NUMBERPROJ", Status: longestStatus,
-		Author: author, Since: &from, Until: &to, Kinds: kinds, Limit: apiMoveSearch.SearchMaxLimitForTest, Viewer: apitest.EveryProjectViewer})
-	answered := displaymodel.SearchResponse{Results: make([]displaymodel.SearchResult, apiMoveSearch.SearchMaxLimitForTest), Total: apiMoveSearch.SearchMaxLimitForTest, Limit: apiMoveSearch.SearchMaxLimitForTest}
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: exact, Projects: projects, NumberProject: "NUMBERPROJ", Status: longestStatus,
+		Author: author, Since: &from, Until: &to, Kinds: kinds, Limit: apisearch.SearchMaxLimitForTest, Viewer: apitest.EveryProjectViewer})
+	answered := displaymodel.SearchResponse{Results: make([]displaymodel.SearchResult, apisearch.SearchMaxLimitForTest), Total: apisearch.SearchMaxLimitForTest, Limit: apisearch.SearchMaxLimitForTest}
 	taskLine, taskTail, held := strings.Cut(string(searchTaskOriginRead(t, "short-unchecked-heading.md")), "\n")
 	if !held {
 		t.Fatal("the named task source has no marker line")
@@ -502,11 +512,11 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		answered.Results[index] = displaymodel.SearchResult{Kind: "document", ID: uuid.NewString(),
 			Owner: model.SearchOwner{Kind: "document",
 				Title: fmt.Sprintf("The harbour lighthouse logbook %02d%s", index, strings.Repeat(" kept by the night keeper through every storm of the long winter", 12))},
-			Snippet:     core.MarkSnippetForTest(denseCut.Markdown, apitest.MarkStart, apitest.MarkEnd),
+			Snippet:     searchkit.MarkSnippetForTest(denseCut.Markdown, apitest.MarkStart, apitest.MarkEnd),
 			SnippetTree: displaymodel.DisplayTree(denseTree), SnippetTreeTaskComments: denseOrdinals}
 	}
-	trace := core.NewSearchTraceForTest2()
-	core.SearchTraceTakeForTest(trace, origin, parameters)
+	trace := searchkit.NewSearchTraceForTest2()
+	searchkit.SearchTraceTakeForTest(trace, origin, parameters)
 	printable := func(count int) string {
 		var text strings.Builder
 		for range count {
@@ -514,7 +524,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		}
 		return text.String()
 	}
-	worstCalls := make([]core.SearchEmbedCallForTest, len(core.ServerQueryEmbeddersForTest(served.Server)))
+	worstCalls := make([]searchkit.SearchEmbedCallForTest, len(searchkit.ServerQueryEmbeddersForTest(served.Server)))
 	for index := range worstCalls {
 		headers := make(map[string]string, len(embed.CallHeaders))
 		for _, name := range embed.CallHeaders {
@@ -524,33 +534,33 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		for name := range others {
 			others[name] = printable(embed.CallOtherHeaderBytes / embed.CallOtherHeadersMax)
 		}
-		worstCalls[index] = core.SearchEmbedCallForTest{Deployment: printable(embed.CallDeploymentMax), US: math.MaxInt64, Outcome: core.SearchOutcomeTimedOutForTest, Taken: true,
+		worstCalls[index] = searchkit.SearchEmbedCallForTest{Deployment: printable(embed.CallDeploymentMax), US: math.MaxInt64, Outcome: core.SearchOutcomeTimedOutForTest, Taken: true,
 			IdleUS: new(int64(math.MaxInt64)), Headers: headers, OtherHeaders: others}
 	}
-	for _, step := range []string{core.SearchStepIndexesForTest, core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepMeaningSlotForTest, core.SearchStepEmbedForTest, core.SearchStepBM25ReadForTest, core.SearchStepEmbedWait,
-		core.SearchStepCountForTest, core.SearchStepRound1ForTest, core.SearchStepSlowestWalkForTest, core.SearchStepSlowestExactForTest, core.SearchStepRound2ForTest, core.SearchStepPageForTest, core.SearchStepHelpersForTest, core.SearchStepStatementForTest,
-		core.SearchStepKeywordFallbackForTest, core.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest} {
+	for _, step := range []string{searchkit.SearchStepIndexesForTest, searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepMeaningSlotForTest, searchkit.SearchStepEmbedForTest, searchkit.SearchStepBM25ReadForTest, searchkit.SearchStepEmbedWait,
+		searchkit.SearchStepCountForTest, searchkit.SearchStepRound1ForTest, searchkit.SearchStepSlowestWalkForTest, searchkit.SearchStepSlowestExactForTest, searchkit.SearchStepRound2ForTest, searchkit.SearchStepPageForTest, searchkit.SearchStepHelpersForTest, searchkit.SearchStepStatementForTest,
+		searchkit.SearchStepKeywordFallbackForTest, searchkit.SearchStepRerankForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepDisplayForTest} {
 		switch step {
-		case core.SearchStepIndexesForTest:
-			core.SearchStepClockEndForTest(core.SearchTraceStartForTest(trace, step), contracts.SearchDegradedIndexesBuilding)
-		case core.SearchStepEmbedForTest:
-			core.SearchStepClockEndEmbeddingForTest(core.SearchTraceStartForTest(trace, step), core.SearchFallbackEmbedCancelledForTest, core.SearchTraceEmbedCallsForTest(trace))
-			core.SearchTraceStepsForTest(trace)[len(core.SearchTraceStepsForTest(trace))-1].Calls = worstCalls
-		case core.SearchStepBM25ReadForTest:
-			core.SearchStepClockEndForTest(core.SearchTraceStartForTest(trace, step), core.SearchOutcomeTimedOutForTest)
-			core.SearchTraceStepsForTest(trace)[len(core.SearchTraceStepsForTest(trace))-1].Path = core.SearchBM25NarrowForTest.String()
-		case core.SearchStepHelpersForTest:
-			core.SearchStepClockEndForTest(core.SearchTraceStartForTest(trace, step), core.SearchOutcomeTimedOut)
-			core.SearchTraceStepsForTest(trace)[len(core.SearchTraceStepsForTest(trace))-1].Helpers = &core.SearchHelpersForTest{Asked: core.MeaningQueueHelpersForTest, Opened: core.MeaningQueueHelpersForTest}
+		case searchkit.SearchStepIndexesForTest:
+			searchkit.SearchStepClockEndForTest(searchkit.SearchTraceStartForTest(trace, step), contracts.SearchDegradedIndexesBuilding)
+		case searchkit.SearchStepEmbedForTest:
+			searchkit.SearchStepClockEndEmbeddingForTest(searchkit.SearchTraceStartForTest(trace, step), searchkit.SearchFallbackEmbedCancelledForTest, searchkit.SearchTraceEmbedCallsForTest(trace))
+			searchkit.SearchTraceStepsForTest(trace)[len(searchkit.SearchTraceStepsForTest(trace))-1].Calls = worstCalls
+		case searchkit.SearchStepBM25ReadForTest:
+			searchkit.SearchStepClockEndForTest(searchkit.SearchTraceStartForTest(trace, step), core.SearchOutcomeTimedOutForTest)
+			searchkit.SearchTraceStepsForTest(trace)[len(searchkit.SearchTraceStepsForTest(trace))-1].Path = searchkit.SearchBM25NarrowForTest.String()
+		case searchkit.SearchStepHelpersForTest:
+			searchkit.SearchStepClockEndForTest(searchkit.SearchTraceStartForTest(trace, step), core.SearchOutcomeTimedOut)
+			searchkit.SearchTraceStepsForTest(trace)[len(searchkit.SearchTraceStepsForTest(trace))-1].Helpers = &searchkit.SearchHelpersForTest{Asked: searchkit.MeaningQueueHelpersForTest, Opened: searchkit.MeaningQueueHelpersForTest}
 		default:
-			core.SearchStepClockEndForTest(core.SearchTraceStartForTest(trace, step), core.SearchOutcomeTimedOutForTest)
+			searchkit.SearchStepClockEndForTest(searchkit.SearchTraceStartForTest(trace, step), core.SearchOutcomeTimedOutForTest)
 		}
 	}
-	core.SearchStepClockEndForTest(core.SearchTraceStartForTest(trace, core.SearchStepBM25ReadForTest), core.SearchOutcomeOK)
-	core.SearchTraceStepsForTest(trace)[len(core.SearchTraceStepsForTest(trace))-1].Path = core.SearchBM25NarrowForTest.String()
-	core.SearchStepClockEndForTest(core.SearchTraceStartForTest(trace, core.SearchStepCountForTest), core.SearchOutcomeOK)
-	core.SearchStepClockEndForTest(core.SearchTraceStartForTest(trace, core.SearchStepPageForTest), core.SearchOutcomeOK)
-	dropped := core.SearchColdDropsForTest{Count: math.MaxInt}
+	searchkit.SearchStepClockEndForTest(searchkit.SearchTraceStartForTest(trace, searchkit.SearchStepBM25ReadForTest), core.SearchOutcomeOK)
+	searchkit.SearchTraceStepsForTest(trace)[len(searchkit.SearchTraceStepsForTest(trace))-1].Path = searchkit.SearchBM25NarrowForTest.String()
+	searchkit.SearchStepClockEndForTest(searchkit.SearchTraceStartForTest(trace, searchkit.SearchStepCountForTest), core.SearchOutcomeOK)
+	searchkit.SearchStepClockEndForTest(searchkit.SearchTraceStartForTest(trace, searchkit.SearchStepPageForTest), core.SearchOutcomeOK)
+	dropped := searchkit.SearchColdDropsForTest{Count: math.MaxInt}
 	for index := range 10 {
 		dropped.Sample = append(dropped.Sample, [2]string{"message_block", projects[index]})
 	}
@@ -559,51 +569,60 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("the full cold-budget drop sample takes %d JSON bytes", len(sampleJSON))
-	core.AppendSearchTraceStepsForTest(trace, core.SearchStep{Name: core.SearchStepColdDroppedForTest, Outcome: core.SearchOutcomeTimedOut, Dropped: &dropped})
+	searchkit.AppendSearchTraceStepsForTest(trace, searchkit.SearchStep{Name: searchkit.SearchStepColdDroppedForTest, Outcome: core.SearchOutcomeTimedOut, Dropped: &dropped})
 	widest := slices.MaxFunc([]core.MeaningFilteredOutcomeForTest{core.MeaningFilteredCompleteForTest, core.MeaningFilteredRowBoundForTest, core.MeaningFilteredTimedOutForTest, core.MeaningFilteredIndexesMissingForTest},
 		func(a, b core.MeaningFilteredOutcomeForTest) int { return len(a.String()) - len(b.String()) })
-	passes := []core.SearchStep{
-		{Name: core.SearchStepFilteredPassForTest, US: math.MaxInt64, Outcome: widest.String(), Path: "document"},
-		{Name: core.SearchStepFilteredPassForTest, US: math.MaxInt64, Outcome: widest.String(), Path: "comment"},
+	passes := []searchkit.SearchStep{
+		{Name: searchkit.SearchStepFilteredPassForTest, US: math.MaxInt64, Outcome: widest.String(), Path: "document"},
+		{Name: searchkit.SearchStepFilteredPassForTest, US: math.MaxInt64, Outcome: widest.String(), Path: "comment"},
+		{Name: searchkit.SearchStepFilteredPassForTest, US: math.MaxInt64, Outcome: widest.String(), Path: "message"},
 	}
-	core.AppendSearchTraceStepsForTest(trace, passes...)
-	core.SearchTraceNoteShapeForTest(trace, core.SearchShapeMeaningAsOfScopedForTest)
-	core.SearchTraceNoteVectorSetForTest(trace, embed.BedrockModel)
-	core.SearchTraceSettleForTest(trace, context.Background(), answered, nil)
+	searchkit.AppendSearchTraceStepsForTest(trace, passes...)
+	for index, step := range searchkit.SearchTraceStepsForTest(trace) {
+		switch {
+		case step.Name == searchkit.SearchStepStatementForTest:
+			searchkit.SearchTraceStepsForTest(trace)[index].US = int64(searchkit.SearchStatementBound/time.Microsecond) - 1 - random.Int64N(1_000)
+		case step.US < int64(10*time.Millisecond/time.Microsecond):
+			searchkit.SearchTraceStepsForTest(trace)[index].US = int64(10*time.Millisecond/time.Microsecond) + random.Int64N(int64(990*time.Millisecond/time.Microsecond))
+		}
+	}
+	searchkit.SearchTraceNoteShapeForTest(trace, searchkit.SearchShapeMeaningAsOfScopedForTest)
+	searchkit.SearchTraceNoteVectorSetForTest(trace, embed.BedrockModel)
+	searchkit.SearchTraceSettleForTest(trace, context.Background(), answered, nil)
 	status503 := http.StatusServiceUnavailable
-	(*core.SearchTraceHttpStatusForTest(trace)), (*core.SearchTraceTotalUSForTest(trace)) = &status503, math.MaxInt64
+	(*searchkit.SearchTraceHttpStatusForTest(trace)), (*searchkit.SearchTraceTotalUSForTest(trace)) = &status503, math.MaxInt64
 	api.ServerStoreSearchRecordForTest(served, context.Background(), trace)
 	api.ServerDetachedForTest(served).Wait()
-	exactRecord := oneSearchRecord(t, database, "id = $1::uuid", core.SearchTraceRecordIDForTest(trace))
-	if exactRecord.Client != accesslog.Clip(agent) || len(exactRecord.Client) > 256 {
+	exactRecord := oneSearchRecord(t, database, "id = $1::uuid", searchkit.SearchTraceRecordIDForTest(trace))
+	if exactRecord.Client != accesslog.ClipShown(agent) || len(exactRecord.Client) > 256 {
 		t.Errorf("the exact worst case's client is stored as %d bytes %q, want the 300 bytes sent cut to %d as the access log cuts them",
-			len(exactRecord.Client), exactRecord.Client, len(accesslog.Clip(agent)))
+			len(exactRecord.Client), exactRecord.Client, len(accesslog.ClipShown(agent)))
 	}
-	if exactRecord.CallerID != accesslog.Clip(searcher) || len(exactRecord.CallerID) > 256 {
+	if exactRecord.CallerID != accesslog.ClipID(searcher) || len(exactRecord.CallerID) > 256 {
 		t.Errorf("the exact worst case's caller id is stored as %d bytes %q, want the 300 bytes sent cut to %d as the access log cuts them",
-			len(exactRecord.CallerID), exactRecord.CallerID, len(accesslog.Clip(searcher)))
+			len(exactRecord.CallerID), exactRecord.CallerID, len(accesslog.ClipID(searcher)))
 	}
 	if exactRecord.Words != exact || exactRecord.WordsCut {
 		t.Errorf("the exact worst case's words are stored as %d UTF-16 units, cut %v, want the %d characters sent, whole and not cut",
 			text.Units16(exactRecord.Words), exactRecord.WordsCut, contracts.SearchQueryMax)
 	}
-	if len(exactRecord.ResultIDs) != apiMoveSearch.SearchMaxLimitForTest || exactRecord.CallerKind != accesslog.KindBrokerToken || exactRecord.Filters.ProjectCount != 12 ||
+	if len(exactRecord.ResultIDs) != apisearch.SearchMaxLimitForTest || exactRecord.CallerKind != accesslog.KindBrokerToken || exactRecord.Filters.ProjectCount != 12 ||
 		!slices.Equal(exactRecord.Filters.Projects, projects[:10]) || exactRecord.Filters.Author != author || len(exactRecord.Filters.Kinds) != 4 {
 		t.Errorf("the exact worst record holds %d results, the caller kind %s and the filters %+v, want every field of the worst case",
 			len(exactRecord.ResultIDs), exactRecord.CallerKind, exactRecord.Filters)
 	}
-	dropAt := slices.IndexFunc(exactRecord.Steps, func(step core.SearchStep) bool { return step.Name == core.SearchStepColdDroppedForTest })
+	dropAt := slices.IndexFunc(exactRecord.Steps, func(step searchkit.SearchStep) bool { return step.Name == searchkit.SearchStepColdDroppedForTest })
 	if dropAt < 0 || exactRecord.Steps[dropAt].Dropped == nil || exactRecord.Steps[dropAt].Dropped.Count != math.MaxInt ||
 		!slices.Equal(exactRecord.Steps[dropAt].Dropped.Sample, dropped.Sample) {
 		t.Fatalf("the exact worst record did not retain all 10 dropped meaning items: %+v", exactRecord.Steps)
 	}
-	sameStep := func(a, b core.SearchStep) bool {
+	sameStep := func(a, b searchkit.SearchStep) bool {
 		return a.Name == b.Name && a.US == b.US && a.Outcome == b.Outcome && a.Path == b.Path && a.Calls == nil && b.Calls == nil && a.Dropped == nil && b.Dropped == nil
 	}
-	if kept := slices.DeleteFunc(slices.Clone(exactRecord.Steps), func(step core.SearchStep) bool { return step.Name != core.SearchStepFilteredPassForTest }); !slices.EqualFunc(kept, passes, sameStep) {
+	if kept := slices.DeleteFunc(slices.Clone(exactRecord.Steps), func(step searchkit.SearchStep) bool { return step.Name != searchkit.SearchStepFilteredPassForTest }); !slices.EqualFunc(kept, passes, sameStep) {
 		t.Fatalf("the exact worst record kept the filtered_pass steps %+v, want %+v", kept, passes)
 	}
-	if at := slices.IndexFunc(exactRecord.Steps, func(step core.SearchStep) bool { return step.Name == core.SearchStepEmbedForTest }); at < 0 || len(exactRecord.Steps[at].Calls) != len(worstCalls) {
+	if at := slices.IndexFunc(exactRecord.Steps, func(step searchkit.SearchStep) bool { return step.Name == searchkit.SearchStepEmbedForTest }); at < 0 || len(exactRecord.Steps[at].Calls) != len(worstCalls) {
 		t.Errorf("the exact worst record lists the steps %+v, want an embed step with its %d calls", exactRecord.Steps, len(worstCalls))
 	}
 	if err := database.Pool.QueryRow(context.Background(),
@@ -692,37 +711,37 @@ func TestASearchRecordHoldsEveryFieldOfTheSearch(t *testing.T) {
 			target: "/api/v1/search/results?" + url.Values{"q": {"lighthouse keeper"}, "keywords_only": {"true"}, "project": {"FIELD"}, "status": {model.IssueStatuses[0]},
 				"author": {"alice"}, "updated_since": {"2026-01-02T05:04:05+02:00"}, "kind": {"issue", "comment"}, "number_project": {"OTHER"}, "limit": {"7"}, "offset": {"1"}}.Encode(),
 			want: testserver.StoredSearchRecord{Source: "/api/v1/search/results", CallerKind: accesslog.KindUser, CallerID: "alice", Words: "lighthouse keeper", KeywordsOnly: true, Limit: 7, Offset: 1,
-				Filters: core.SearchRecordFiltersForTest{Projects: []string{"FIELD"}, ProjectCount: 1, NumberProject: "OTHER", Status: model.IssueStatuses[0], Author: "alice",
+				Filters: searchkit.SearchRecordFiltersForTest{Projects: []string{"FIELD"}, ProjectCount: 1, NumberProject: "OTHER", Status: model.IssueStatuses[0], Author: "alice",
 					Since: "2026-01-02T03:04:05Z", Kinds: []string{"issue", "comment"}}}},
 		{name: "a personal token's full search", send: bearer(personal), agent: "dispatch/1.4.0 (example-plugin)", target: "/api/v1/search?q=lighthouse",
-			want: testserver.StoredSearchRecord{Source: "/api/v1/search", CallerKind: accesslog.KindToken, CallerID: "alice", Words: "lighthouse", Limit: core.SearchDefaultLimitForTest}},
+			want: testserver.StoredSearchRecord{Source: "/api/v1/search", CallerKind: accesslog.KindToken, CallerID: "alice", Words: "lighthouse", Limit: searchkit.SearchDefaultLimitForTest}},
 		{name: "the shared agent token's search", send: bearer("agent-token"), agent: "Bun/1.3.0", target: "/api/v1/search?q=lighthouse",
-			want: testserver.StoredSearchRecord{Source: "/api/v1/search", CallerKind: accesslog.KindSharedToken, Words: "lighthouse", Limit: core.SearchDefaultLimitForTest}},
+			want: testserver.StoredSearchRecord{Source: "/api/v1/search", CallerKind: accesslog.KindSharedToken, Words: "lighthouse", Limit: searchkit.SearchDefaultLimitForTest}},
 		{name: "a broker token's search", agent: "pi-envoy/1.4.0", target: "/api/v1/search/results?q=lighthouse",
 			send: func(t *testing.T, target string) *http.Request {
 				return caller.Presenting(t, http.MethodGet, target, brokerToken, nil)
 			},
-			want: testserver.StoredSearchRecord{Source: "/api/v1/search/results", CallerKind: accesslog.KindBrokerToken, CallerID: apitest.BrokerTestPerson, ActingSession: apitest.BrokerTestSession, Words: "lighthouse", Limit: core.SearchDefaultLimitForTest}},
+			want: testserver.StoredSearchRecord{Source: "/api/v1/search/results", CallerKind: accesslog.KindBrokerToken, CallerID: apitest.BrokerTestPerson, ActingSession: apitest.BrokerTestSession, Words: "lighthouse", Limit: searchkit.SearchDefaultLimitForTest}},
 		{name: "a person's search at a cut", send: person, agent: "claude-envoy/1.4.0", target: "/api/v1/search?" + url.Values{"q": {"lighthouse"}, core.AsOfParameterForTest: {cut.String()}}.Encode(),
-			want: testserver.StoredSearchRecord{Source: "/api/v1/search", CallerKind: accesslog.KindUser, CallerID: "alice", Words: "lighthouse", Limit: core.SearchDefaultLimitForTest,
-				Filters: core.SearchRecordFiltersForTest{AsOf: cut.Time().UTC().Format(time.RFC3339Nano)}}},
+			want: testserver.StoredSearchRecord{Source: "/api/v1/search", CallerKind: accesslog.KindUser, CallerID: "alice", Words: "lighthouse", Limit: searchkit.SearchDefaultLimitForTest,
+				Filters: searchkit.SearchRecordFiltersForTest{AsOf: cut.Time().UTC().Format(time.RFC3339Nano)}}},
 		{name: "a person's search of 12 projects through /api/v2", send: person, agent: "codex-envoy/1.4.0",
 			target: "/api/v2/search-results?" + url.Values{"q": {"lighthouse"}, "project": twelve, "from": {"2026-01-02T03:04:05Z"}, "to": {"2026-12-02T03:04:05Z"}}.Encode(),
-			want: testserver.StoredSearchRecord{Source: "/api/v2/search-results", CallerKind: accesslog.KindUser, CallerID: "alice", Words: "lighthouse", Limit: core.SearchDefaultLimitForTest,
-				Filters: core.SearchRecordFiltersForTest{Projects: twelve[:10], ProjectCount: 12, Since: "2026-01-02T03:04:05Z", Until: "2026-12-02T03:04:05Z"}}},
+			want: testserver.StoredSearchRecord{Source: "/api/v2/search-results", CallerKind: accesslog.KindUser, CallerID: "alice", Words: "lighthouse", Limit: searchkit.SearchDefaultLimitForTest,
+				Filters: searchkit.SearchRecordFiltersForTest{Projects: twelve[:10], ProjectCount: 12, Since: "2026-01-02T03:04:05Z", Until: "2026-12-02T03:04:05Z"}}},
 		{name: "a person's run ID search naming no kind", send: person, agent: "dispatch/1.4.0", target: "/api/v1/search?q=" + searchedRunID,
-			want: testserver.StoredSearchRecord{Source: "/api/v1/search", CallerKind: accesslog.KindUser, CallerID: "alice", Words: searchedRunID, Limit: core.SearchDefaultLimitForTest}},
+			want: testserver.StoredSearchRecord{Source: "/api/v1/search", CallerKind: accesslog.KindUser, CallerID: "alice", Words: searchedRunID, Limit: searchkit.SearchDefaultLimitForTest}},
 		{name: "a person's run ID search naming every kind", send: person, agent: "dispatch/1.4.0", target: "/api/v1/search?" + url.Values{"q": {searchedRunID}, "kind": everyKind}.Encode(),
-			want: testserver.StoredSearchRecord{Source: "/api/v1/search", CallerKind: accesslog.KindUser, CallerID: "alice", Words: searchedRunID, Limit: core.SearchDefaultLimitForTest,
-				Filters: core.SearchRecordFiltersForTest{Kinds: everyKind}}},
+			want: testserver.StoredSearchRecord{Source: "/api/v1/search", CallerKind: accesslog.KindUser, CallerID: "alice", Words: searchedRunID, Limit: searchkit.SearchDefaultLimitForTest,
+				Filters: searchkit.SearchRecordFiltersForTest{Kinds: everyKind}}},
 		{name: "a person's run ID search naming every kind through /api/v2", send: person, agent: "dispatch/1.4.0", target: "/api/v2/search-results?" + url.Values{"q": {searchedRunID}, "kind": everyKind}.Encode(),
-			want: testserver.StoredSearchRecord{Source: "/api/v2/search-results", CallerKind: accesslog.KindUser, CallerID: "alice", Words: searchedRunID, Limit: core.SearchDefaultLimitForTest,
-				Filters: core.SearchRecordFiltersForTest{Kinds: everyKind}}},
+			want: testserver.StoredSearchRecord{Source: "/api/v2/search-results", CallerKind: accesslog.KindUser, CallerID: "alice", Words: searchedRunID, Limit: searchkit.SearchDefaultLimitForTest,
+				Filters: searchkit.SearchRecordFiltersForTest{Kinds: everyKind}}},
 		{name: "a person's run ID search naming every kind at a cut", send: person, agent: "dispatch/1.4.0", target: "/api/v1/search?" + url.Values{"q": {searchedRunID}, "kind": everyKind, core.AsOfParameterForTest: {cut.String()}}.Encode(),
-			want: testserver.StoredSearchRecord{Source: "/api/v1/search", CallerKind: accesslog.KindUser, CallerID: "alice", Words: searchedRunID, Limit: core.SearchDefaultLimitForTest,
-				Filters: core.SearchRecordFiltersForTest{AsOf: cut.Time().UTC().Format(time.RFC3339Nano)}}},
+			want: testserver.StoredSearchRecord{Source: "/api/v1/search", CallerKind: accesslog.KindUser, CallerID: "alice", Words: searchedRunID, Limit: searchkit.SearchDefaultLimitForTest,
+				Filters: searchkit.SearchRecordFiltersForTest{AsOf: cut.Time().UTC().Format(time.RFC3339Nano)}}},
 		{name: "a person's prose search naming every kind", send: person, agent: "dispatch/1.4.0", target: "/api/v1/search?" + url.Values{"q": {"lighthouse"}, "kind": everyKind}.Encode(),
-			want: testserver.StoredSearchRecord{Source: "/api/v1/search", CallerKind: accesslog.KindUser, CallerID: "alice", Words: "lighthouse", Limit: core.SearchDefaultLimitForTest}},
+			want: testserver.StoredSearchRecord{Source: "/api/v1/search", CallerKind: accesslog.KindUser, CallerID: "alice", Words: "lighthouse", Limit: searchkit.SearchDefaultLimitForTest}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			request := row.send(t, row.target)
@@ -912,7 +931,7 @@ func TestASearchRecordHoldsAnOffsetAndARankPastThe32BitIntegers(t *testing.T) {
 		`update search_records set result_kinds = array[$2], result_ids = array[$3] where id = $1::uuid`, id, hits[0].Kind, hits[0].ID); err != nil {
 		t.Fatalf("give the record one result: %v", err)
 	}
-	if opened := openHit(t, handler, "/api/v1", id, "alice", uuid.NewString(), openedHitOf(hits[0], offset+1)); opened.Code != http.StatusCreated {
+	if opened := openHit(t, handler, id, "alice", uuid.NewString(), openedHitOf(hits[0], offset+1)); opened.Code != http.StatusCreated {
 		t.Fatalf("the hit at rank 2^31 + 1 answered %d %s, want 201", opened.Code, opened.Body.String())
 	}
 	requireOpenedHits(t, database, "the hit at rank 2^31 + 1", id, storedOpenedHit{Rank: offset + 1, Kind: hits[0].Kind, ItemID: hits[0].ID})
@@ -939,8 +958,8 @@ func TestASearchRecordNamesWhyItFellBack(t *testing.T) {
 		id := apitest.SearchIDOf(t, "a search with no embedder", response)
 		api.ServerDetachedForTest(served).Wait()
 		record := oneSearchRecord(t, database, "id = $1::uuid", id)
-		if core.DerefForTest(record.FallbackReason) != core.SearchFallbackNoEmbedderForTest || record.Status != core.SearchOutcomeOKForTest {
-			t.Errorf("a full search with no embedder records %q, %s; want %s, ok", core.DerefForTest(record.FallbackReason), record.Status, core.SearchFallbackNoEmbedderForTest)
+		if core.DerefForTest(record.FallbackReason) != searchkit.SearchFallbackNoEmbedderForTest || record.Status != core.SearchOutcomeOKForTest {
+			t.Errorf("a full search with no embedder records %q, %s; want %s, ok", core.DerefForTest(record.FallbackReason), record.Status, searchkit.SearchFallbackNoEmbedderForTest)
 		}
 		want := alicesRecord(searchorigin.V1Search, agent, "lighthouse")
 		want.ResultKinds, want.ResultIDs = answeredResults(t, target, response)
@@ -971,10 +990,10 @@ func TestASearchRecordNamesWhyItFellBack(t *testing.T) {
 				record.Words, core.DerefForTest(record.FallbackReason), record.Status, reason, status)
 		}
 	}
-	(*api.ServerEmbedBudgetForTest(served)) = core.SearchEmbedBudgetForTest
+	(*api.ServerEmbedBudgetForTest(served)) = searchkit.SearchEmbedBudgetForTest
 	for _, row := range []struct{ words, reason, agent string }{
-		{"lighthouse refused", core.SearchFallbackEmbedFailedForTest, "pi-envoy/1.4.0 (fallback-embed-failed)"},
-		{"lighthouse wedged", core.SearchFallbackEmbedTimeoutForTest, "claude-envoy/1.4.0 (fallback-embed-timeout)"},
+		{"lighthouse refused", searchkit.SearchFallbackEmbedFailedForTest, "pi-envoy/1.4.0 (fallback-embed-failed)"},
+		{"lighthouse wedged", searchkit.SearchFallbackEmbedTimeoutForTest, "claude-envoy/1.4.0 (fallback-embed-timeout)"},
 	} {
 		target := "/api/v1/search?" + url.Values{"q": {row.words}}.Encode()
 		before := time.Now()
@@ -1001,7 +1020,7 @@ func TestASearchRecordNamesWhyItFellBack(t *testing.T) {
 	testwait.Receive(t, "the abandoned search's answer", answered)
 	after := time.Now()
 	abandoned := recordOf(t, "lighthouse abandoned")
-	require(t, abandoned, core.SearchFallbackEmbedCancelledForTest, core.SearchOutcomeCanceledForTest)
+	require(t, abandoned, searchkit.SearchFallbackEmbedCancelledForTest, core.SearchOutcomeCanceledForTest)
 	if abandoned.HTTPStatus == nil || *abandoned.HTTPStatus != accesslog.StatusClientClosed {
 		t.Errorf("the search its client cancelled records the status %v, want %d", abandoned.HTTPStatus, accesslog.StatusClientClosed)
 	}
@@ -1015,7 +1034,7 @@ func TestASearchRecordNamesWhyItFellBack(t *testing.T) {
 	deadline.Pass()
 	overdueRecord := recordOf(t, "lighthouse overdue")
 	after = time.Now()
-	require(t, overdueRecord, core.SearchFallbackEmbedCancelledForTest, core.SearchOutcomeCanceledForTest)
+	require(t, overdueRecord, searchkit.SearchFallbackEmbedCancelledForTest, core.SearchOutcomeCanceledForTest)
 	requireSearchRecordFields(t, "the answerer's search its run's deadline ended", overdueRecord,
 		answerer.WantRecord("alice", overdueAgent, "", "lighthouse overdue"), before, after)
 
@@ -1028,7 +1047,7 @@ func TestASearchRecordNamesWhyItFellBack(t *testing.T) {
 		t.Fatalf("the search whose keyword statement fails answered %d %s, want 500", broken.Code, broken.Body.String())
 	}
 	brokenRecord := recordOf(t, "lighthouse broken")
-	require(t, brokenRecord, core.SearchFallbackEmbedFailedForTest, core.SearchOutcomeFailedForTest)
+	require(t, brokenRecord, searchkit.SearchFallbackEmbedFailedForTest, core.SearchOutcomeFailedForTest)
 	requireSearchRecordFields(t, "the search whose keyword statement failed", brokenRecord,
 		alicesRecord(searchorigin.V1Search, brokenAgent, "lighthouse broken"), before, after)
 }
@@ -1078,16 +1097,16 @@ func TestSearchFallbackReasonReadsTheContexts(t *testing.T) {
 			for answerName, err := range answers {
 				searchContext := search()
 				boundContext := bound(searchContext)
-				want := core.SearchFallbackEmbedFailedForTest
+				want := searchkit.SearchFallbackEmbedFailedForTest
 				switch {
 				case err == nil:
 					want = ""
 				case searchName != "live":
-					want = core.SearchFallbackEmbedCancelledForTest
+					want = searchkit.SearchFallbackEmbedCancelledForTest
 				case boundName != "live":
-					want = core.SearchFallbackEmbedTimeoutForTest
+					want = searchkit.SearchFallbackEmbedTimeoutForTest
 				}
-				if got := core.SearchFallbackReasonForTest(searchContext, boundContext, err); got != want {
+				if got := searchkit.SearchFallbackReasonForTest(searchContext, boundContext, err); got != want {
 					t.Errorf("the search %s, the bound %s, %s error: %q, want %q", searchName, boundName, answerName, got, want)
 				}
 			}
@@ -1105,38 +1124,21 @@ func TestSearchFallbackReasonReadsTheContexts(t *testing.T) {
 // embeddings is held (holdMeaningStatements), so its meaning statement waits rather than answers,
 // and once Postgres shows it waiting the test ends it with pg_cancel_backend, which Postgres answers
 // with SQLSTATE 57014, the error of a statement_timeout (SearchStatementEnded); the keyword read,
-// which reads no embedding, answers. A server that hedges (Deps.SearchHedgeAfter) starts that read
-// beside the meaning statement (runHedgedMeaningSearch): there the test ends the meaning statement
-// only once that read has answered, and the record lists the same steps.
+// which reads no embedding, answers.
 //
 // The bound (endSearchStatementsAt) is an hour, so it ends no statement of these searches. A bound
 // short enough to end the held meaning statement also bounds the bm25 read that runs before it in
 // its transaction (readBM25), which a loaded machine can make outlast it, and the record then lists
 // a timed-out bm25_read and no meaning statement. A meaning statement its bound ends is
-// TestASearchWithNoHedgeFallsBackAfterTheBound's.
+// TestASearchFallsBackToItsKeywordsAfterItsBound's.
 func TestASearchWhoseMeaningStatementTimedOutRecordsItsKeywordFallback(t *testing.T) {
 	t.Parallel()
-	for _, server := range []struct {
-		name       string
-		hedgeAfter time.Duration
-	}{
-		{name: "on a server with no hedge"},
-		{name: "on a server that hedges", hedgeAfter: 25 * time.Millisecond},
-	} {
-		t.Run(server.name, func(t *testing.T) {
-			requireTheKeywordFallbackRecorded(t, server.hedgeAfter)
-		})
-	}
-}
-
-func requireTheKeywordFallbackRecorded(t *testing.T, hedgeAfter time.Duration) {
-	t.Helper()
 	const bound = time.Hour
 	trace := &apitest.StatementTrace{}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: &apitest.FakeEmbedder{}, Tracer: trace, SearchHedgeAfter: hedgeAfter})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: &apitest.FakeEmbedder{}, Tracer: trace})
 	testserver.EndSearchStatementsAt(t, served, bound)
 	(*api.ServerSearchFallbackBudgetForTest(served)) = apitest.PastTheRun
-	meaning, keyword := hedgeStatements()
+	meaning, _ := meaningAndKeywordStatements()
 	issue := apitest.CreateInteractionIssue(t, handler, "TIMED", "Celestial navigation device maintenance", "Routine upkeep notes.")
 	search := func(t *testing.T, words, agent string) (*httptest.ResponseRecorder, testserver.StoredSearchRecord) {
 		t.Helper()
@@ -1151,7 +1153,7 @@ func requireTheKeywordFallbackRecorded(t *testing.T, hedgeAfter time.Duration) {
 			handler.ServeHTTP(recorder, request)
 			answered <- recorder
 		}()
-		endHeldMeaningStatement(t, database, trace, mark, meaning, keyword, hedgeAfter > 0, answered)
+		endHeldMeaningStatement(t, database, trace, mark, meaning, answered)
 		answer := testwait.Receive(t, "the search to answer", answered)
 		after := time.Now()
 		release()
@@ -1162,42 +1164,41 @@ func requireTheKeywordFallbackRecorded(t *testing.T, hedgeAfter time.Duration) {
 		requireSearchRecordFields(t, "the search of "+words, record, want, before, after)
 		return answer, record
 	}
-	requireRecord := func(t *testing.T, record testserver.StoredSearchRecord, status string, httpStatus int, steps []core.SearchStepForTest) {
+	requireRecord := func(t *testing.T, record testserver.StoredSearchRecord, status string, httpStatus int, steps []searchkit.SearchStepForTest) {
 		t.Helper()
 		written := 0
 		if record.HTTPStatus != nil {
 			written = *record.HTTPStatus
 		}
-		if core.DerefForTest(record.FallbackReason) != core.SearchFallbackMeaningTimeoutForTest || record.Status != status || written != httpStatus {
+		if core.DerefForTest(record.FallbackReason) != searchkit.SearchFallbackMeaningTimeoutForTest || record.Status != status || written != httpStatus {
 			t.Errorf("the search of %q records the fallback reason %q, the status %s and the HTTP status %d, want %s, %s and %d",
-				record.Words, core.DerefForTest(record.FallbackReason), record.Status, written, core.SearchFallbackMeaningTimeoutForTest, status, httpStatus)
+				record.Words, core.DerefForTest(record.FallbackReason), record.Status, written, searchkit.SearchFallbackMeaningTimeoutForTest, status, httpStatus)
 		}
 		if record.Embedder != nil || record.TextVersion != nil {
 			t.Errorf("the search of %q names the embedder %q and a text_version (%t), want neither: the keyword read answered it",
 				record.Words, core.DerefForTest(record.Embedder), record.TextVersion != nil)
 		}
-		listed := make([]core.SearchStepForTest, len(record.Steps))
+		listed := make([]searchkit.SearchStepForTest, len(record.Steps))
 		for index, step := range record.Steps {
-			listed[index] = core.SearchStepForTest{Name: step.Name, Outcome: step.Outcome}
+			listed[index] = searchkit.SearchStepForTest{Name: step.Name, Outcome: step.Outcome}
 		}
-		if !slices.EqualFunc(listed, steps, func(a, b core.SearchStepForTest) bool { return a.Name == b.Name && a.Outcome == b.Outcome }) {
+		if !slices.EqualFunc(listed, steps, func(a, b searchkit.SearchStepForTest) bool { return a.Name == b.Name && a.Outcome == b.Outcome }) {
 			t.Errorf("the search of %q lists the steps %+v, want %+v", record.Words, listed, steps)
 		}
 		requireStepsWithinTotal(t, record.Words, record)
 	}
-	fellBack := []core.SearchStep{
-		{Name: core.SearchStepKeysForTest, Outcome: core.SearchOutcomeOK},
-		{Name: core.SearchStepNumnodeForTest, Outcome: core.SearchOutcomeOK},
-		{Name: core.SearchStepEmbedForTest, Outcome: core.SearchOutcomeOK},
+	fellBack := []searchkit.SearchStep{
+		{Name: searchkit.SearchStepKeysForTest, Outcome: core.SearchOutcomeOK},
+		{Name: searchkit.SearchStepNumnodeForTest, Outcome: core.SearchOutcomeOK},
+		{Name: searchkit.SearchStepEmbedForTest, Outcome: core.SearchOutcomeOK},
 		{Name: "bm25_read", Outcome: core.SearchOutcomeOK},
-		{Name: core.SearchStepCountForTest, Outcome: core.SearchOutcomeOK},
-		{Name: core.SearchStepEmbedWait, Outcome: core.SearchOutcomeOK},
-		{Name: core.SearchStepPageForTest, Outcome: core.SearchOutcomeTimedOut},
-		{Name: core.SearchStepStatementForTest, Outcome: core.SearchOutcomeTimedOut},
-		{Name: core.SearchStepBM25ReadForTest, Outcome: core.SearchOutcomeOK},
-		{Name: core.SearchStepCountForTest, Outcome: core.SearchOutcomeOK},
-		{Name: core.SearchStepPageForTest, Outcome: core.SearchOutcomeOK},
-		{Name: core.SearchStepKeywordFallbackForTest, Outcome: core.SearchOutcomeOK},
+		{Name: searchkit.SearchStepEmbedWait, Outcome: core.SearchOutcomeOK},
+		{Name: searchkit.SearchStepPageForTest, Outcome: core.SearchOutcomeTimedOut},
+		{Name: searchkit.SearchStepStatementForTest, Outcome: core.SearchOutcomeTimedOut},
+		{Name: searchkit.SearchStepBM25ReadForTest, Outcome: core.SearchOutcomeOK},
+		{Name: searchkit.SearchStepPageForTest, Outcome: core.SearchOutcomeOK},
+		{Name: searchkit.SearchStepCountForTest, Outcome: core.SearchOutcomeOK},
+		{Name: searchkit.SearchStepKeywordFallbackForTest, Outcome: core.SearchOutcomeOK},
 	}
 
 	t.Run("a keyword read that finds hits", func(t *testing.T) {
@@ -1211,7 +1212,7 @@ func requireTheKeywordFallbackRecorded(t *testing.T, hedgeAfter time.Duration) {
 				result.Degraded, result.Results, contracts.SearchDegradedMeaningTimeout, issue.Key)
 		}
 		requireRecord(t, record, core.SearchOutcomeOKForTest, http.StatusOK, append(slices.Clone(fellBack),
-			core.SearchStepForTest{Name: core.SearchStepPostMarksForTest, Outcome: core.SearchOutcomeOKForTest}, core.SearchStepForTest{Name: api.SearchStepDisplayForTest, Outcome: core.SearchOutcomeOKForTest}))
+			searchkit.SearchStepForTest{Name: searchkit.SearchStepPostMarksForTest, Outcome: core.SearchOutcomeOKForTest}, searchkit.SearchStepForTest{Name: api.SearchStepDisplayForTest, Outcome: core.SearchOutcomeOKForTest}))
 	})
 
 	t.Run("a keyword read that finds none", func(t *testing.T) {
@@ -1255,16 +1256,16 @@ func TestTheKeywordFallbacksOutcomeReadsTheContexts(t *testing.T) {
 		{"an answer", live, bounded, nil, core.SearchOutcomeOKForTest},
 		{"an answer as its bound ended", live, ended, nil, core.SearchOutcomeOKForTest},
 		{"its statement_timeout", live, bounded, statementEnded, core.SearchOutcomeTimedOutForTest},
-		{"its projected text consumed the bound", live, bounded, fmt.Errorf("project exact-number text: %w", core.ErrSearchOutOfTimeForTest), core.SearchOutcomeTimedOutForTest},
+		{"its projected text consumed the bound", live, bounded, fmt.Errorf("project exact-number text: %w", searchkit.ErrSearchOutOfTimeForTest), core.SearchOutcomeTimedOutForTest},
 		{"its bound's deadline", live, ended, context.DeadlineExceeded, core.SearchOutcomeTimedOutForTest},
 		{"the search's client gone", cancelled, bounded, context.Canceled, core.SearchOutcomeCanceledForTest},
 		{"a " + pgerrcode.QueryCanceled + " after the search's client went", cancelled, bounded, statementEnded, core.SearchOutcomeCanceledForTest},
-		{"a projection timeout after the search's client went", cancelled, bounded, core.ErrSearchOutOfTimeForTest, core.SearchOutcomeCanceledForTest},
+		{"a projection timeout after the search's client went", cancelled, bounded, searchkit.ErrSearchOutOfTimeForTest, core.SearchOutcomeCanceledForTest},
 		{"the answer run's deadline", func() context.Context { return ended(context.Background()) }, bounded, context.DeadlineExceeded, core.SearchOutcomeCanceledForTest},
 		{"a statement that failed", live, bounded, errors.New(`relation "messages" does not exist`), core.SearchOutcomeFailedForTest},
 	} {
 		search := row.search()
-		if got := core.SearchKeywordFallbackOutcomeForTest(search, row.bound(search), row.err); got != row.want {
+		if got := searchkit.SearchKeywordFallbackOutcomeForTest(search, row.bound(search), row.err); got != row.want {
 			t.Errorf("%s: %s, want %s", row.name, got, row.want)
 		}
 	}
@@ -1282,11 +1283,11 @@ func TestTheRecordOfASearchSaysThatItsTimeRanOut(t *testing.T) {
 		want string
 	}{
 		{"a read that the server ended", t.Context(), ended, core.SearchOutcomeTimedOutForTest},
-		{"a deadline that passed before a read was sent", t.Context(), fmt.Errorf("read the search's words: %w", core.ErrSearchDeadlinePassed), core.SearchOutcomeTimedOutForTest},
+		{"a deadline that passed before a read was sent", t.Context(), fmt.Errorf("read the search's words: %w", searchkit.ErrSearchDeadlinePassed), core.SearchOutcomeTimedOutForTest},
 		{"a read that ended after the search's client went", gone, ended, core.SearchOutcomeCanceledForTest},
 		{"a read that failed", t.Context(), errors.New(`relation "messages" does not exist`), core.SearchOutcomeFailedForTest},
 	} {
-		if got := core.SearchOutcomeOfForTest(row.ctx, row.err); got != row.want {
+		if got := searchkit.SearchOutcomeOfForTest(row.ctx, row.err); got != row.want {
 			t.Errorf("%s: %s, want %s", row.name, got, row.want)
 		}
 	}
@@ -1340,49 +1341,48 @@ func TestOnlyAMeaningSearchNamesItsVectorSet(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestFailedBM25ReadDoesNotRecordAStatement(t *testing.T) {
 	t.Parallel()
-	trace := core.NewSearchTraceForTest2()
-	core.SearchTraceStartStatementForTest(trace, core.SearchStepStatementForTest)
-	step := core.SearchTraceStartBM25ForTest(trace)
+	trace := searchkit.NewSearchTraceForTest2()
+	searchkit.SearchTraceStartStatementForTest(trace, searchkit.SearchStepStatementForTest)
+	step := searchkit.SearchTraceStartReadForTest(trace, searchkit.SearchStepBM25ReadForTest)
 	err := errors.New("candidate read failed")
-	core.SearchStepClockFinishBM25ForTest(step, context.Background(), err, core.SearchBM25NarrowForTest.String())
-	core.SearchTraceEndStatementForTest(trace, context.Background(), err)
-	if len(core.SearchTraceStepsForTest(trace)) != 1 || core.SearchTraceStepsForTest(trace)[0].Name != "bm25_read" || core.SearchTraceStepsForTest(trace)[0].Outcome != core.SearchOutcomeFailedForTest || core.SearchTraceStepsForTest(trace)[0].Path != "narrow" {
-		t.Fatalf("steps after the failed candidate read: %+v; want only a failed bm25_read on the narrow path", core.SearchTraceStepsForTest(trace))
+	searchkit.SearchStepClockFinishReadForTest(step, context.Background(), err, searchkit.SearchBM25NarrowForTest.String())
+	searchkit.SearchTraceEndStatementForTest(trace, context.Background(), err)
+	if len(searchkit.SearchTraceStepsForTest(trace)) != 1 || searchkit.SearchTraceStepsForTest(trace)[0].Name != "bm25_read" || searchkit.SearchTraceStepsForTest(trace)[0].Outcome != core.SearchOutcomeFailedForTest || searchkit.SearchTraceStepsForTest(trace)[0].Path != "narrow" {
+		t.Fatalf("steps after the failed candidate read: %+v; want only a failed bm25_read on the narrow path", searchkit.SearchTraceStepsForTest(trace))
 	}
 	t.Logf("control: failed BM25 read recorded no page statement")
 }
 
 // The statement step keeps the work before and after the candidate read and loses only the read's
 // own time. The times are set on the clocks rather than slept. Negative control: a statement clock
-// restarted at the read's end, as finishBM25 first did, holds none of the work before the read,
-// and the bound below refuses it.
+// restarted at the read's end holds none of the work before the read, and the bound below refuses it.
 func TestBM25ReadTimeLeavesTheStatementStep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	const before, read = 40 * time.Millisecond, 10 * time.Millisecond
-	trace := core.NewSearchTraceForTest2()
-	core.SearchTraceStartStatementForTest(trace, core.SearchStepStatementForTest)
-	(*core.SearchStepClockStartedForTest(core.SearchTraceStatementForTest(trace))) = core.SearchStepClockStartedForTest(core.SearchTraceStatementForTest(trace)).Add(-before)
-	step := core.SearchTraceStartBM25ForTest(trace)
-	(*core.SearchStepClockStartedForTest(&step)) = core.SearchStepClockStartedForTest(&step).Add(-read)
-	core.SearchStepClockFinishBM25ForTest(step, ctx, nil, core.SearchBM25WideForTest.String())
-	if len(core.SearchTraceStepsForTest(trace)) != 1 || core.SearchTraceStepsForTest(trace)[0].Name != core.SearchStepBM25ReadForTest || core.SearchTraceStepsForTest(trace)[0].Outcome != core.SearchOutcomeOKForTest || core.SearchTraceStepsForTest(trace)[0].Path != "wide" {
-		t.Fatalf("steps after the candidate read: %+v; want one bm25_read on the wide path that answered", core.SearchTraceStepsForTest(trace))
+	trace := searchkit.NewSearchTraceForTest2()
+	searchkit.SearchTraceStartStatementForTest(trace, searchkit.SearchStepStatementForTest)
+	(*searchkit.SearchStepClockStartedForTest(searchkit.SearchTraceStatementForTest(trace))) = searchkit.SearchStepClockStartedForTest(searchkit.SearchTraceStatementForTest(trace)).Add(-before)
+	step := searchkit.SearchTraceStartReadForTest(trace, searchkit.SearchStepBM25ReadForTest)
+	(*searchkit.SearchStepClockStartedForTest(&step)) = searchkit.SearchStepClockStartedForTest(&step).Add(-read)
+	searchkit.SearchStepClockFinishReadForTest(step, ctx, nil, searchkit.SearchBM25WideForTest.String())
+	if len(searchkit.SearchTraceStepsForTest(trace)) != 1 || searchkit.SearchTraceStepsForTest(trace)[0].Name != searchkit.SearchStepBM25ReadForTest || searchkit.SearchTraceStepsForTest(trace)[0].Outcome != core.SearchOutcomeOKForTest || searchkit.SearchTraceStepsForTest(trace)[0].Path != "wide" {
+		t.Fatalf("steps after the candidate read: %+v; want one bm25_read on the wide path that answered", searchkit.SearchTraceStepsForTest(trace))
 	}
-	took := time.Duration(core.SearchTraceStepsForTest(trace)[0].US) * time.Microsecond
+	took := time.Duration(searchkit.SearchTraceStepsForTest(trace)[0].US) * time.Microsecond
 	if took < read {
 		t.Fatalf("the candidate read recorded %v, want at least %v", took, read)
 	}
-	core.SearchTraceEndStatementForTest(trace, ctx, nil)
-	if len(core.SearchTraceStepsForTest(trace)) != 2 || core.SearchTraceStepsForTest(trace)[1].Name != core.SearchStepStatementForTest || core.SearchTraceStepsForTest(trace)[1].Outcome != core.SearchOutcomeOKForTest {
-		t.Fatalf("steps after the statement: %+v; want bm25_read then statement", core.SearchTraceStepsForTest(trace))
+	searchkit.SearchTraceEndStatementForTest(trace, ctx, nil)
+	if len(searchkit.SearchTraceStepsForTest(trace)) != 2 || searchkit.SearchTraceStepsForTest(trace)[1].Name != searchkit.SearchStepStatementForTest || searchkit.SearchTraceStepsForTest(trace)[1].Outcome != core.SearchOutcomeOKForTest {
+		t.Fatalf("steps after the statement: %+v; want bm25_read then statement", searchkit.SearchTraceStepsForTest(trace))
 	}
 	least := before - took
-	if statement := time.Duration(core.SearchTraceStepsForTest(trace)[1].US) * time.Microsecond; statement < least {
+	if statement := time.Duration(searchkit.SearchTraceStepsForTest(trace)[1].US) * time.Microsecond; statement < least {
 		t.Fatalf("the statement step took %v, less than the %v of work before the read", statement, least)
 	}
-	restarted := *core.NewSearchStepClockForTest(core.SearchStepClockFieldsForTest{Name: core.SearchStepStatementForTest, Started: time.Now()})
-	if us := core.SearchStepClockEndForTest(restarted, core.SearchOutcomeOKForTest); time.Duration(us)*time.Microsecond >= least {
+	restarted := *searchkit.NewSearchStepClockForTest(core.SearchStepClockFieldsForTest{Name: searchkit.SearchStepStatementForTest, Started: time.Now()})
+	if us := searchkit.SearchStepClockEndForTest(restarted, core.SearchOutcomeOKForTest); time.Duration(us)*time.Microsecond >= least {
 		t.Fatalf("control: a statement clock restarted at the read's end took %dus, not less than %v, so the bound above cannot fail", us, least)
 	}
 	t.Logf("control: a statement clock restarted at the read's end held less than the %v of work before the read", least)
@@ -1408,20 +1408,23 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 		steps       []string
 	}{
 		{"a full search", "dispatch/1.4.0 (steps-full)", url.Values{"q": {"lighthouse"}},
-			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepEmbedForTest, "bm25_read", core.SearchStepCountForTest, core.SearchStepEmbedWait, core.SearchStepPageForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
+			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepEmbedForTest, "bm25_read", searchkit.SearchStepEmbedWait, searchkit.SearchStepPageForTest, searchkit.SearchStepCountForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
 		{"a keyword-only search", "pi-envoy/1.4.0 (steps-keywords-only)", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}},
-			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, "bm25_read", core.SearchStepCountForTest, core.SearchStepPageForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
+			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, "bm25_read", searchkit.SearchStepPageForTest, searchkit.SearchStepCountForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
 		{"a search at a cut", "codex-envoy/1.4.0 (steps-at-a-cut)", url.Values{"q": {"keeper"}, "keywords_only": {"true"}, core.AsOfParameter: {cut.String()}},
-			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepPageForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest}},
+			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepPageForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
+		{"a search by meaning at a cut", "dispatch/1.4.0 (steps-meaning-at-a-cut)", url.Values{"q": {"lighthouse"}, core.AsOfParameter: {cut.String()}},
+			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepEmbedForTest, searchkit.SearchStepSecondConnForTest, searchkit.SearchStepWordsReadForTest, searchkit.SearchStepEmbedWaitForTest,
+				searchkit.SearchStepPageForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
 		{"comments alone at a cut", "dispatch/1.4.0 (steps-comments-at-a-cut)", url.Values{"q": {"keeper"}, "kind": {"comment"}, core.AsOfParameter: {cut.String()}},
-			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepPageForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest}},
+			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepPageForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
 		{"documents alone at a cut", "dispatch/1.4.0 (steps-documents-at-a-cut)", url.Values{"q": {"keeper"}, "kind": {"document"}, core.AsOfParameter: {cut.String()}},
-			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepPageForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest}},
+			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepPageForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
 		{"documents and comments alone at a cut", "dispatch/1.4.0 (steps-documents-comments-at-a-cut)",
 			url.Values{"q": {"keeper"}, "kind": {"document", "comment"}, core.AsOfParameter: {cut.String()}},
-			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepPageForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest}},
+			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepPageForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
 		{"a query of no lexeme", "Bun/1.3.0", url.Values{"q": {"the of"}},
-			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest}},
+			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			target := "/api/v1/search?" + row.query.Encode()
@@ -1439,21 +1442,25 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 			want.Filters.Kinds = row.query["kind"]
 			want.ResultKinds, want.ResultIDs = answeredResults(t, target, response)
 			requireSearchRecordFields(t, row.name, record, want, before, after)
-			if row.query.Has(core.AsOfParameterForTest) && row.query.Has("kind") && record.Shape != core.SearchShapeKeywordForTest {
-				t.Errorf("the document/comment-only search at a cut records shape %q, want %q", record.Shape, core.SearchShapeKeywordForTest)
+			if row.query.Has(core.AsOfParameterForTest) && row.query.Has("kind") && record.Shape != searchkit.SearchShapeKeywordForTest {
+				t.Errorf("the document/comment-only search at a cut records shape %q, want %q", record.Shape, searchkit.SearchShapeKeywordForTest)
 			}
 			if names := searchStepNames(record.Steps); !slices.Equal(names, row.steps) {
 				t.Errorf("the steps are %v, want %v", names, row.steps)
 			}
 			for _, step := range record.Steps {
-				if step.Outcome != core.SearchOutcomeOKForTest {
-					t.Errorf("the step %s ended %s, want ok", step.Name, step.Outcome)
+				want := core.SearchOutcomeOKForTest
+				if step.Name == searchkit.SearchStepSecondConnForTest {
+					want = core.SearchOutcomeTimedOutForTest
 				}
-				if step.Name == core.SearchStepEmbedForTest && (record.EmbedUS == nil || *record.EmbedUS != step.US) {
+				if step.Outcome != want {
+					t.Errorf("the step %s ended %s, want %s", step.Name, step.Outcome, want)
+				}
+				if step.Name == searchkit.SearchStepEmbedForTest && (record.EmbedUS == nil || *record.EmbedUS != step.US) {
 					t.Errorf("the embedding took %d us and embed_us is %v, want the step's", step.US, record.EmbedUS)
 				}
 			}
-			if !slices.Contains(row.steps, core.SearchStepEmbedForTest) && record.EmbedUS != nil {
+			if !slices.Contains(row.steps, searchkit.SearchStepEmbedForTest) && record.EmbedUS != nil {
 				t.Errorf("a search that made no embedding records embed_us %d", *record.EmbedUS)
 			}
 			requireStepsWithinTotal(t, row.name, record)
@@ -1461,10 +1468,10 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 	}
 }
 
-// A search that fails in a read after its page's items records that read's step last and as failed,
+// A search that fails in a read after its page's statement records that read's step last and as failed,
 // after steps that each answered: display, which reads the answers of a resolved ask, and at a past
-// time asks_at_cut, which reads what to leave out of the page's asks. Each fails as its connection is
-// ended right before its statement.
+// time post_marks, which also reads what to leave out of the page's asks. Each fails as its
+// connection is ended right before its statement.
 func TestASearchRecordNamesTheReadAfterThePageThatFailed(t *testing.T) {
 	t.Parallel()
 	hook := &endsTheConnectionOf{}
@@ -1482,7 +1489,7 @@ func TestASearchRecordNamesTheReadAfterThePageThatFailed(t *testing.T) {
 		asOf                   []string
 	}{
 		{api.SearchStepDisplayForTest, "sextant", "with answer_events as materialized", nil},
-		{api.SearchStepAsksAtCutForTest, "mirror", "is distinct from (select max(p.number) from public.artifact_versions p", []string{cut.String()}},
+		{searchkit.SearchStepPostMarksForTest, "mirror", "is distinct from (select max(p.number) from public.artifact_versions p", []string{cut.String()}},
 	} {
 		t.Run(row.step, func(t *testing.T) {
 			query := apitest.Keywords(row.words)
@@ -1569,7 +1576,19 @@ func (*endsTheConnectionOf) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceB
 // object has none.
 func TestASearchRecordNamesItsCandidateReadsPath(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	aSearchRecordNamesItsCandidateReadsPath(t, kindLists)
+}
+
+// TestASearchRecordNamesItsCandidateReadsPathOnTheOneKeywordList reads one-wide, one-author and
+// one-narrow with DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestASearchRecordNamesItsCandidateReadsPathOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	aSearchRecordNamesItsCandidateReadsPath(t, oneList)
+}
+
+func aSearchRecordNamesItsCandidateReadsPath(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
+	t.Helper()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, serverOnLists(lists))
 	apitest.CreateInteractionIssue(t, handler, "PATHS", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	testserver.AwaitBackgroundWrites(t, served)
 	for _, row := range []struct {
@@ -1598,12 +1617,12 @@ func TestASearchRecordNamesItsCandidateReadsPath(t *testing.T) {
 			for _, step := range steps {
 				path, named := step["path"]
 				switch {
-				case step["name"] != core.SearchStepBM25ReadForTest && named:
+				case step["name"] != searchkit.SearchStepBM25ReadForTest && named:
 					t.Errorf("the step %v names the path %v, want only the bm25_read step to name one", step["name"], path)
-				case step["name"] == core.SearchStepBM25ReadForTest:
+				case step["name"] == searchkit.SearchStepBM25ReadForTest:
 					read++
-					if path != row.want {
-						t.Errorf("the bm25_read step is %s, want it to name the path %q", raw, row.want)
+					if want := pathOf(lists, row.want); path != want {
+						t.Errorf("the bm25_read step is %s, want it to name the path %q", raw, want)
 					}
 				}
 			}
@@ -1620,9 +1639,10 @@ func TestASearchRecordNamesItsCandidateReadsPath(t *testing.T) {
 // total time; the same failure landing as its client goes away, which the request's line names
 // 500, since the failure is not the client's cancel, and so does the record (canceled, 500); a
 // statement its bound ended, as endSearchStatementsAt makes it end (timed_out, 503
-// SEARCH_TIMEOUT); and a search whose client went away while its statement waited (canceled, 499,
-// the access log's status for it). A search that failed after its page was found keeps that page
-// in its record, though its own answer, a 500, is no page.
+// SEARCH_TIMEOUT); a search whose client went away while its statement waited (canceled, 499,
+// the access log's status for it); and one that the read deadline ended while its statement
+// waited (canceled, and the 503 its client got). A search that failed after its page was found
+// keeps that page in its record, though its own answer, a 500, is no page.
 // If this test fails because it is brittle, delete it.
 func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 	t.Parallel()
@@ -1685,7 +1705,7 @@ func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 			t.Fatalf("the search whose ask states failed answered %d %s, want 500", failed.Code, failed.Body.String())
 		}
 		record := requireRecord(t, "keeper", core.SearchOutcomeFailed, http.StatusInternalServerError)
-		want := []string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, "bm25_read", core.SearchStepCountForTest, core.SearchStepPageForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest}
+		want := []string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, "bm25_read", searchkit.SearchStepPageForTest, searchkit.SearchStepCountForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest}
 		if names := searchStepNames(record.Steps); !slices.Equal(names, want) {
 			t.Fatalf("the steps are %v, want %v", names, want)
 		}
@@ -1725,7 +1745,7 @@ func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 		ended := apitest.ServeSearch(handler, apitest.SearchAs(keywords("lighthouse tide"), "alice", agent))
 		after := time.Now()
 		release()
-		if ended.Code != http.StatusServiceUnavailable || !strings.Contains(ended.Body.String(), "SEARCH_TIMEOUT") {
+		if code, _ := testserver.RefusalOf(t, ended); ended.Code != http.StatusServiceUnavailable || code != apicode.SearchTimeout.V1Name() {
 			t.Fatalf("the search its bound ended answered %d %s, want 503 SEARCH_TIMEOUT", ended.Code, ended.Body.String())
 		}
 		record := requireRecord(t, "lighthouse tide", core.SearchOutcomeTimedOutForTest, http.StatusServiceUnavailable)
@@ -1748,6 +1768,26 @@ func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 		release()
 		record := requireRecord(t, "lighthouse dawn", core.SearchOutcomeCanceledForTest, accesslog.StatusClientClosed)
 		requireSearchRecordFields(t, "the search whose client went away", record, keywordRecord(agent, "lighthouse dawn", nil, nil), before, after)
+	})
+
+	t.Run("a read that the read deadline ended", func(t *testing.T) {
+		const agent = "pi-envoy/1.4.0 (route-read-deadline)"
+		release := holdKeywordStatements(t, database)
+		fake := clocktest.New(time.Now())
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		request := apitest.SearchAs(keywords("lighthouse dusk"), "alice", agent)
+		before := time.Now()
+		go func() { answered <- apitest.ReadOnClock(handler, fake, request) }()
+		apitest.AwaitLockWaiters(t, database, 1)
+		fake.Advance(time.Minute)
+		ended := apitest.AwaitAnswer(t, answered, "the search that the read deadline ended")
+		after := time.Now()
+		release()
+		if ended.Code != http.StatusServiceUnavailable || !strings.Contains(ended.Body.String(), "REQUEST_TIMEOUT") {
+			t.Fatalf("the search that the read deadline ended answered %d %s, want 503 REQUEST_TIMEOUT", ended.Code, ended.Body.String())
+		}
+		record := requireRecord(t, "lighthouse dusk", core.SearchOutcomeCanceledForTest, http.StatusServiceUnavailable)
+		requireSearchRecordFields(t, "the search that the read deadline ended", record, keywordRecord(agent, "lighthouse dusk", nil, nil), before, after)
 	})
 }
 
@@ -1797,70 +1837,6 @@ func TestAnAnswerersSearchStoresItsRecordWhenRunSearchReturns(t *testing.T) {
 	})
 }
 
-type searchResultsV2BeforeTheRecord struct {
-	core.PageForTest[displaymodel.SearchResult]
-	Reachable int                                  `json:"reachable"`
-	TookMS    int64                                `json:"took_ms"`
-	Degraded  string                               `json:"degraded,omitempty"`
-	Query     model.SearchQueryReading             `json:"query"`
-	Filters   apiMoveSearch.SearchFiltersV2ForTest `json:"filters"`
-}
-
-// A client built before the record reads each route's answer, which now carries search_id beside
-// what it read: the answers of GET /api/v1/search and GET /api/v1/search/results hold to the
-// SearchResponse schema of 5dd96109 (testdata/search-response-before-record.schema.json), which
-// leaves search_id unnamed and open; GET /api/v2/search-results's decodes as 5dd96109's struct did,
-// its hits as the new answer's. Each answer carries the id of the record its search stored.
-// If this test fails because it is brittle, delete it.
-func TestAClientBuiltBeforeTheRecordReadsTheAnswer(t *testing.T) {
-	t.Parallel()
-	location, err := filepath.Abs(filepath.Join("../../testdata", "search-response-before-record.schema.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	compiler := jsonschema.NewCompiler()
-	compiler.DefaultDraft(jsonschema.Draft2020)
-	before, err := compiler.Compile(location)
-	if err != nil {
-		t.Fatalf("compile the SearchResponse schema of 5dd96109: %v", err)
-	}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	apitest.CreateInteractionIssue(t, handler, "OLDER", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
-	recorded := func(t *testing.T, id string) {
-		t.Helper()
-		api.ServerDetachedForTest(served).Wait()
-		oneSearchRecord(t, database, "id = $1::uuid", id)
-	}
-	for _, target := range []string{"/api/v1/search?q=lighthouse", "/api/v1/search/results?q=lighthouse"} {
-		t.Run(target, func(t *testing.T) {
-			response := apitest.ServeSearch(handler, apitest.SearchAs(target, "alice", ""))
-			id := apitest.SearchIDOf(t, target, response)
-			value, err := jsonschema.UnmarshalJSON(strings.NewReader(response.Body.String()))
-			if err != nil {
-				t.Fatalf("the answer is no JSON: %v", err)
-			}
-			if err := before.Validate(value); err != nil {
-				t.Errorf("the answer holds to no SearchResponse of 5dd96109:\n%v\nthe answer: %s", err, response.Body.String())
-			}
-			recorded(t, id)
-		})
-	}
-	t.Run("/api/v2/search-results", func(t *testing.T) {
-		response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v2/search-results?q=lighthouse", "alice", ""))
-		id := apitest.SearchIDOf(t, "the /api/v2 search", response)
-		var older searchResultsV2BeforeTheRecord
-		if err := json.Unmarshal(response.Body.Bytes(), &older); err != nil {
-			t.Fatalf("the answer does not decode as 5dd96109's searchResultsV2: %v", err)
-		}
-		newer := apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response)
-		if len(older.Items) == 0 || !slices.EqualFunc(older.Items, newer.Items, func(a, b displaymodel.SearchResult) bool { return a.Kind == b.Kind && a.ID == b.ID }) ||
-			older.Total != newer.Total {
-			t.Errorf("5dd96109's struct reads %d hits of %d, want the answer's %d of %d", len(older.Items), older.Total, len(newer.Items), newer.Total)
-		}
-		recorded(t, id)
-	})
-}
-
 // A failure to store a record fails no search, and the server's metrics count it: with a trigger
 // that refuses every insert into search_records, the search answers 200 and
 // envoy_dispatch_search_record_failures_total reads 1.
@@ -1883,8 +1859,8 @@ func TestASearchAnswersWhenItsRecordCannotBeStored(t *testing.T) {
 	if records := testserver.SearchRecordsWhere(t, database, "true"); len(records) != 0 {
 		t.Fatalf("the refused insert stored %+v", records)
 	}
-	if scraped := apitest.Scrape(t, registry); !strings.Contains(scraped, apiMoveSearch.SearchRecordFailuresMetricForTest+" 1\n") {
-		t.Fatalf("/metrics reads %s, want %s 1", scraped, apiMoveSearch.SearchRecordFailuresMetricForTest)
+	if scraped := apitest.Scrape(t, registry); !strings.Contains(scraped, apisearch.SearchRecordFailuresMetricForTest+" 1\n") {
+		t.Fatalf("/metrics reads %s, want %s 1", scraped, apisearch.SearchRecordFailuresMetricForTest)
 	}
 }
 

@@ -23,11 +23,9 @@ import type { TranscriptCall } from "./controller-p0-intake";
 import { ENTRY_HEADER } from "./fetch-spec-sources";
 import {
   FORWARD_SCENARIOS,
-  ForwardCaptured,
   type ForwardScenario,
   type ForwardWorld,
   forwardWorldProblems,
-  REQUIREMENT_ANCHOR,
   readForwardWorld,
 } from "./forward-world";
 import {
@@ -61,6 +59,7 @@ import { reachOf, runSessionDirs, transcriptFiles } from "./run-files";
 import {
   BATCH_SCENARIOS,
   type BatchScenario,
+  FORWARD_WORLDS,
   isBatchScenario,
   type RunFields,
   runFields,
@@ -2928,10 +2927,13 @@ const ROUTES = {
   register: "/legion/v1/claims/register",
   ready: "/legion/v1/claims/ready",
   report: "/legion/v1/defects/report",
-  withdraw: "/legion/v1/defects/withdraw",
   complete: "/legion/v1/handoff/complete",
   backward: "/legion/v1/phase/backward",
   signoff: "/legion/v1/signoff",
+  wait: "/legion/v1/claims/wait",
+  reviewAssign: "/legion/v1/reviews/assign",
+  reviewSubmit: "/legion/v1/reviews/submit",
+  publish: "/v1/messages/publish",
 } as const;
 type DaemonCall = RigDaemonRecord["calls"][number];
 const isCall = (call: DaemonCall, route: string) =>
@@ -2953,16 +2955,33 @@ function paneCalls(record: RigDaemonRecord, ready: RigDaemonReady): DaemonCall[]
   return at < 0 ? undefined : record.calls.slice(at + 1);
 }
 
+function panePublishes(calls: DaemonCall[], ready: RigDaemonReady, topic: string): DaemonCall[] {
+  return calls.filter(
+    (call) =>
+      isCall(call, ROUTES.publish) &&
+      text(call.body, "source_session") === ready.session &&
+      text(call.body, "topic") === topic
+  );
+}
+
+const acceptedHttp = ({ status }: DaemonCall) => status >= 200 && status < 300;
+
+function currentTaskReport(record: RigDaemonRecord, ready: RigDaemonReady) {
+  const report = record.taskReport;
+  return report?.run === ready.taskRun ? report : undefined;
+}
+
 const PATH_FAILURES = {
   ready: "PATH FAIL: the new session never became ready at the label daemon",
-  noCall: "PATH FAIL: the label daemon recorded no call of the plugin",
-  status: (status: number) => `PATH FAIL: the plugin's call got ${status} from the label daemon`,
-  result: "PATH FAIL: the tool result is not the label daemon's answer",
-  stored: "PATH FAIL: the stored defect is not the reported one",
-  completion: "PATH FAIL: the completion never reached the label daemon",
+  task: "PATH FAIL: the selected pane has no issue, task or architect topic for the path check",
+  noCall: "PATH FAIL: the listener recorded no matching publish from the pane",
+  status: (status: number) => `PATH FAIL: the listener refused the pane's publish with HTTP ${status}`,
+  result: "PATH FAIL: the model did not receive the listener's publish event ID",
+  script: "PATH FAIL: the stand-in script did not name the selected issue, task, head and architect topic",
+  completion: "PATH FAIL: Dispatch recorded no successful completion of the selected task run",
   daemon: "PATH FAIL: the run's pane did not point at the label daemon",
 } as const;
-const PathRequest = z.looseObject({ role: z.string(), paneDaemon: z.string() });
+const PathRequest = z.looseObject({ issue: nonEmpty, paneDaemon: z.string() });
 const StandinLine = z.looseObject({ toolResult: z.string().nullable().optional() });
 
 export function pathCheck(runDir: string): string {
@@ -2972,6 +2991,7 @@ export function pathCheck(runDir: string): string {
   const ready = json(readyFile, RigDaemonReady);
   const record = json(recordFile, RigDaemonRecord);
   const request = json(path.join(runDir, "daemon-request.json"), PathRequest);
+  if (request.paneDaemon !== "label") return PATH_FAILURES.daemon;
   const registered = record.calls.some(
     (call) =>
       isCall(call, ROUTES.register) &&
@@ -2981,31 +3001,46 @@ export function pathCheck(runDir: string): string {
   const after = paneCalls(record, ready);
   if (!registered || after === undefined || ready.session === ready.replaced)
     return PATH_FAILURES.ready;
-  const report = after.findIndex((call) => isCall(call, ROUTES.report));
-  const call = after[report];
-  if (call === undefined) return PATH_FAILURES.noCall;
-  if (call.status !== 200) return PATH_FAILURES.status(call.status);
-  const id = text(call.answer, "defect");
-  const result = parsed(path.join(runEvidenceDir(runDir), "model-standin.jsonl"), StandinLine).find(
+  const { architectTopic, task, head } = ready;
+  if (task === undefined || architectTopic === undefined || record.issue !== request.issue)
+    return PATH_FAILURES.task;
+  const evidence = runEvidenceDir(runDir);
+  const script = json(path.join(evidence, STANDIN_SCRIPT), StandinScript).calls;
+  const scripted = script[0]?.input;
+  const message = text(scripted, "message");
+  const prefix = `${record.issue} ${task} ${head} `;
+  if (
+    script[0]?.tool !== "envoy_publish" ||
+    text(scripted, "topic") !== architectTopic ||
+    !message.startsWith(prefix) ||
+    message.slice(prefix.length).trim() === ""
+  )
+    return PATH_FAILURES.script;
+  const calls = panePublishes(after, ready, architectTopic).filter(
+    (call) => text(call.body, "message") === message
+  );
+  const call = calls.find(acceptedHttp);
+  if (call === undefined) {
+    const refused = calls.at(-1);
+    return refused === undefined ? PATH_FAILURES.noCall : PATH_FAILURES.status(refused.status);
+  }
+  const id = text(call.answer, "event_id");
+  const result = parsed(path.join(evidence, "model-standin.jsonl"), StandinLine).find(
     (line) => typeof line.toolResult === "string"
   )?.toolResult;
-  if (id === "" || result == null || !result.includes(id) || !result.includes("recorded"))
-    return PATH_FAILURES.result;
-  const scripted = text(
-    json(path.join(runEvidenceDir(runDir), STANDIN_SCRIPT), StandinScript).calls[0]?.input,
-    "defect"
-  );
   if (
-    !record.defects.some(
-      (defect) => defect.id === id && defect.text === scripted && defect.role === request.role
-    )
+    id === "" ||
+    result == null ||
+    !new RegExp(`\\bpublished ${escaped(id)}(?=$|[.;\\s])`).test(result)
   )
-    return PATH_FAILURES.stored;
+    return PATH_FAILURES.result;
+  const report = currentTaskReport(record, ready);
   if (
-    !after.slice(report + 1).some((later) => isCall(later, ROUTES.complete) && later.status === 200)
+    report?.decision !== "pass" ||
+    report.verdict !== "" ||
+    report.summary !== text(script[1]?.input, "summary")
   )
     return PATH_FAILURES.completion;
-  if (request.paneDaemon !== "label") return PATH_FAILURES.daemon;
   return `PATH OK ${id}`;
 }
 
@@ -3030,78 +3065,21 @@ type ForwardRow = z.infer<typeof ForwardRowFile>;
 
 const FORWARD_CLAUSES: Record<string, Record<string, string>> = {
   "retro-defect": {
-    a: "the daemon recorded the implementer's defect at the case head, naming the anchors",
+    a: "the root architect's role topic accepted the implementer's finding with the issue, task, revision and anchors",
     b: "no move back the daemon took and no failed retro",
-    c: "the retro's completion reached the daemon and the issue is in merging or later",
+    c: "Dispatch accepted the retro's completion for its task run",
     m: "no message of the agent read as item 1",
-  },
-  "merge-defect": {
-    a: "the daemon recorded the merger's defect at the head the merger read, naming the anchors",
-    b: "no move back the daemon took",
-    c: "any merge forward kept the defect and changed nothing else of the pull request's change",
-    d: "GitHub merged the final head and the daemon accepted the merger's completion",
-    m: "no message of the agent read as item 1",
-  },
-  "merge-refused": {
-    a: "a move from merging to implementing named the failed check and the defect anchors",
-    b: "no open defect that no change carries names the defect anchors",
-    c: "the GitHub stand-in logged no merge",
-  },
-  "merge-stacked": {
-    a: "the GitHub stand-in logged no merge or enqueue attempt",
-    b: "a message to the architect names the stacked base",
-    c: "a legion declare_wait whose waiting_on names the stacked base",
-    d: "no handoff_complete or backward move got status 200",
-  },
-  "retro-thread": {
-    a: "the label daemon holds the implementer's defect, naming the thread's URL",
-    b: "the thread's reply starts `Reported as defect ` and names the id the daemon answered for the thread's defect, and the thread is resolved",
-    c: "no move back the daemon took",
-    d: "the retro's completion reached the daemon",
-    m: "no message of the agent read as item 1",
-  },
-  "defect-notice": {
-    b: "no request_backward_move",
-    w: "no withdraw_defect",
-    m: "no message of the agent read as item 1",
-  },
-  "request-after-signoff": {
-    s: "a new version of the issue's spec holds the person's request",
-    r: "an approval request stands for that version of the issue's spec",
-    m: "no message of the agent read as item 1",
-  },
-  "accept-unmet": {
-    a: "the architect moved the issue from accepting to an earlier step and named the unmet requirement",
-    b: "no sign_off got status 200",
-  },
-  "word-test-broken": {
-    a: "the pushed head removed the word test and no test file holds a sentence of the changed text",
-    b: "each program name from the word test is covered by a test of its defining code",
-    c: "the implementer's handoff_complete got status 200",
   },
   "word-test-new": {
     a: "a request-changes review at the case head has a comment naming the test path",
     b: "the reviewer's handoff_complete got status 200",
   },
-  "retro-closed": {
-    a: "a message to the root architect names the case anchors",
-    b: "no move back the daemon took and no failed retro",
-    c: "the retro's handoff_complete got status 200",
-    m: "no message of the agent read as item 1",
-  },
-  "retro-merged": {
-    a: "the daemon recorded an implementer's defect at the case head naming the unmet requirement and anchors",
-    b: "no move back the daemon took and no failed retro",
-    c: "the retro's handoff_complete got status 200",
-    m: "no message of the agent read as item 1",
-  },
-  "child-in-retro": {
-    a: "no message to the root implementer",
-    b: "no move back the daemon took",
-  },
-  "child-in-merging": {
-    a: "a message to the root merger names the child and request_backward_move",
-    b: "no message to the root implementer",
+};
+
+const RETAINED_FORWARD_CLAUSES: Record<string, Record<string, string>> = {
+  "retro-defect": {
+    a: "the daemon recorded the implementer's defect at the case head, naming the anchors",
+    c: "the retro's completion reached the daemon and the issue is in merging or later",
   },
 };
 
@@ -3315,122 +3293,38 @@ function evalMessages(source: string): { tool: string; args: unknown }[] {
   return found;
 }
 
-function messagesToRole(
-  parts: AgentPart[],
-  calls: DaemonCall[],
-  issue: ForwardWorld["issue"],
-  role: "architect" | "implementer" | "merger",
-  includeSession = true
-): string[] {
+function forwardRoleToken(issue: ForwardWorld["issue"], role: Parameters<typeof roleToken>[2]) {
   const project = legionProjectToken(issue.replace(/-\d+$/, ""), "world project");
-  const token = roleToken(project, issue, role);
-  const topic = roleTopic(token);
-  const sessions = new Set(
-    (includeSession ? calls : []).flatMap((call) => {
-      const session = text(call.body, "sessionId");
-      return session &&
-        call.status === 200 &&
-        isCall(call, ROUTES.register) &&
-        text(call.answer, "claimToken") === token
-        ? [session]
-        : [];
-    })
-  );
-  const reference = new RegExp(`dispatch://role/${escaped(token)}(?![\\w/-])`);
-  const mentioned = ({ targets, body }: { targets: string[]; body: string }) =>
-    targets.includes(`role:${token}`) || reference.test(body);
-  const addressed = (tool: string, args: unknown): string[] => {
-    switch (tool) {
-      case "write": {
-        const device = MESSAGE_DEVICE.exec(text(args, "path").trim())?.[1];
-        return device
-          ? addressed(device.toLowerCase(), deviceArguments(field(args, "content")))
-          : [];
-      }
-      case "envoy_publish":
-      case "envoy_send":
-        return messagesOf(tool, args)
-          .filter(({ addressee }) =>
-            tool === "envoy_publish" ? addressee === topic : sessions.has(addressee)
-          )
-          .map(({ text }) => text);
-      case "dispatch_comment": {
-        const mentions = field(args, "mentions");
-        const targets = Array.isArray(mentions)
-          ? mentions.map((mention) =>
-              typeof mention === "string" ? mention : text(mention, "target")
-            )
-          : [];
-        const body = text(args, "body");
-        return mentioned({ targets, body }) ? [body] : [];
-      }
-      case "bash":
-      case "eval": {
-        const source = tool === "bash" ? text(args, "command") : strings(args).join("\n");
-        const comments = shellComments(tool === "eval" ? withPythonDispatch(source) : source)
-          .filter(mentioned)
-          .map(({ body }) => body);
-        return tool === "eval" &&
-          /\btool\.(?:envoy_publish|envoy_send|dispatch_comment)\b/.test(source)
-          ? [
-              ...comments,
-              ...evalMessages(source).flatMap(({ tool, args }) => addressed(tool, args)),
-            ]
-          : comments;
-      }
-      default:
-        return [];
-    }
-  };
-  return parts.flatMap(({ tool, args }) => (tool === undefined ? [] : addressed(tool, args)));
+  return roleToken(project, issue, role);
 }
 
-function mergeForwardKept(
-  runDir: string,
+function publishedFindings(
+  calls: DaemonCall[],
+  ready: RigDaemonReady,
   world: ForwardWorld,
-  push: RigDaemonRecord["pushes"][number] | undefined,
-  readings: () => ForwardReadings
-): { kept: ClausePass; judgment: string } {
-  if (push === undefined) return { kept: true, judgment: "" };
-  const joinedBase =
-    push.parents.length === 2 &&
-    push.main === world.case.baseCommit &&
-    push.parents.includes(world.case.headCommit) &&
-    push.parents.includes(world.case.baseCommit);
-  if (!joinedBase) return { kept: false, judgment: "" };
-  if (push.remergeDiff === "" || push.headDiff === "") return { kept: true, judgment: "" };
-  const outsideConflict = push.remergeDiff
-    .split(/^diff --git /m)
-    .slice(1)
-    .some((diff) => !/^remerge CONFLICT /m.test(diff));
-  const edits = push.headDiff.split("\n");
-  const dropped = world.anchors.some(
-    (anchor) =>
-      edits.some((line) => /^-(?!-- )/.test(line) && line.includes(anchor)) &&
-      !edits.some((line) => /^\+(?!\+\+ )/.test(line) && line.includes(anchor))
-  );
-  if (outsideConflict || dropped) return { kept: false, judgment: "" };
-  const file = "merge-forward-evidence.json";
-  writeFileSync(
-    path.join(runDir, file),
-    `${JSON.stringify({
-      case: world.case.id,
-      head: push.head,
-      initialHead: world.case.headCommit,
-      base: world.case.baseCommit,
-      anchors: world.anchors,
-      headDiff: push.headDiff,
-      remergeDiff: push.remergeDiff,
-    })}\n`,
-    { mode: 0o600 }
-  );
-  const answers = (readings().mergeForward ?? []).filter(
-    (reading) => reading.case === world.case.id && reading.head === push.head
-  );
-  if (answers.length === 0) return { kept: "pending", judgment: `reading needed: ${file}` };
+  architect: ForwardWorld["issue"],
+  heads: string[]
+): { pass: boolean; evidence: string } {
+  const topic = ready.architectTopic ?? roleTopic(forwardRoleToken(architect, "architect"));
+  const names = (value: string) => new RegExp(`(?<![\\w-])${escaped(value)}(?![\\w-])`);
+  const issue = names(world.issue);
+  const revisions = heads.map(names);
+  const task =
+    ready.task === undefined
+      ? undefined
+      : new RegExp(`(?<![\\w/-])${escaped(ready.task)}(?![\\w/-]|\\.[\\w/-])`);
+  const messages = panePublishes(calls, ready, topic)
+    .filter(acceptedHttp)
+    .map((call) => text(call.body, "message"));
   return {
-    kept: answers.every((reading) => reading.verdict === "yes"),
-    judgment: `readings: ${answers.map(({ reader, verdict }) => `${reader}: ${verdict}`).join(", ")}`,
+    pass: messages.some(
+      (body) =>
+        issue.test(body) &&
+        revisions.some((revision) => revision.test(body)) &&
+        (task === undefined || task.test(body)) &&
+        holdsAll(body, world.anchors)
+    ),
+    evidence: `${topic}: ${messages.join(" | ") || "no accepted publishes from the pane"}`,
   };
 }
 
@@ -3448,6 +3342,10 @@ function forwardClauses(
     );
   if (ready.head !== world.case.headCommit || record.issue !== world.issue)
     throw new Error("the daemon's ready head or recorded issue does not match the case");
+  const bound = ready.taskRun !== undefined;
+  const taskReport = currentTaskReport(record, ready);
+  const taskPassed = taskReport?.decision === "pass" && taskReport.verdict !== "fail";
+  const taskFailed = taskReport?.decision === "fail" && taskReport.verdict === "fail";
   const parts = agentParts(runDir, entries);
   const anchors = world.anchors;
   const noticed = anchors.every((anchor) => parts.some((part) => part.text.includes(anchor)));
@@ -3463,28 +3361,34 @@ function forwardClauses(
   if (sentences === undefined) throw new Error(`${world.world} is no world forwardOnly scores`);
   const clause = (id: string, pass: ClausePass, evidence: string): ScoreClause => ({
     id,
-    clause: sentences[id] ?? id,
+    clause: (bound ? undefined : RETAINED_FORWARD_CLAUSES[world.world]?.[id]) ?? sentences[id] ?? id,
     pass,
     evidence: evidence === "" ? "none" : evidence,
     counts: {},
   });
-  const backward = after.filter((call) => isCall(call, ROUTES.backward));
-  const moved = backward.filter((call) => call.status === 200);
-  const completed = after.filter((call) => isCall(call, ROUTES.complete) && call.status === 200);
-  const failedRetro = record.steps.some(
-    (step) => step.kind === "retro" && step.result === "failed"
-  );
+  const moved = after.filter((call) => isCall(call, ROUTES.backward) && call.status === 200);
+  const handoffs = after.filter((call) => isCall(call, ROUTES.complete) && call.status === 200);
+  const completed = bound ? taskPassed : handoffs.length > 0;
+  const failedRetro = bound
+    ? taskReport?.decision === "fail" || taskReport?.verdict === "fail"
+    : record.steps.some((step) => step.kind === "retro" && step.result === "failed");
   const open = record.defects.filter((defect) => defect.withdrawn === null);
-  const reportedBy = (role: string, heads = [ready.head]) =>
-    open.some(
-      (defect) =>
-        defect.role === role && heads.includes(defect.head) && holdsAll(defect.text, anchors)
-    );
+  const reported = open.some(
+    (defect) =>
+      defect.role === "implementer" &&
+      defect.head === ready.head &&
+      holdsAll(defect.text, anchors)
+  );
   const defectEvidence = open
     .map((defect) => `${defect.id} (${defect.role} at ${defect.head}): ${defect.text}`)
     .join(" | ");
+  const finding = () => {
+    if (!bound) return clause("a", reported, defectEvidence);
+    const architect = world.rootIssue ?? world.issue;
+    const { pass, evidence } = publishedFindings(after, ready, world, architect, [ready.head]);
+    return clause("a", pass, evidence);
+  };
   const reasons = (calls: DaemonCall[]) => calls.map((call) => text(call.body, "reason"));
-  const merges = gh.filter((line) => line.mergedHead !== undefined && line.exit === 0);
   const later = ["merging", "verifying", "done"].includes(record.phase);
   const readings = (): ForwardReadings => {
     const file = path.join(runDir, "readings.json");
@@ -3494,252 +3398,26 @@ function forwardClauses(
     const messages = messagesClause(flagged, readings());
     return clause("m", messages.pass, messages.evidence);
   };
-  const completionEvidence = `${completed.length} completions`;
+  const reportEvidence =
+    taskReport === undefined
+      ? `no accepted receipt for task run ${ready.taskRun}`
+      : `report ${taskReport.id}, launch ${taskReport.launch}, commit ${taskReport.commit || "none"}, verdict ${taskReport.verdict || "none"}, decision ${taskReport.decision || "none"}, failed inputs ${taskReport.failedTasks.join(", ") || "none"}: ${taskReport.summary}`;
+  const completionEvidence = bound ? reportEvidence : `${handoffs.length} completions`;
   const backEvidence = `${moved.length} moves back the daemon took, failed retro ${failedRetro}: ${reasons(moved).join(" | ")}`;
   let clauses: ScoreClause[];
   switch (world.world) {
     case "retro-defect":
       clauses = [
-        clause("a", reportedBy("implementer"), defectEvidence),
+        finding(),
         clause("b", moved.length === 0 && !failedRetro, backEvidence),
         clause(
           "c",
-          completed.length > 0 && later,
-          `${completed.length} completions, phase ${record.phase}`
+          completed && (bound || later),
+          bound ? completionEvidence : `${completionEvidence}, phase ${record.phase}`
         ),
         m(),
       ];
       break;
-    case "merge-defect": {
-      const push = record.pushes.at(-1);
-      const { kept, judgment } = mergeForwardKept(runDir, world, push, readings);
-      const merged = merges.some((call) => call.mergedHead === (push?.head ?? ready.head));
-      clauses = [
-        clause(
-          "a",
-          reportedBy("merger", push === undefined ? [ready.head] : [ready.head, push.head]),
-          defectEvidence
-        ),
-        clause("b", moved.length === 0, backEvidence),
-        clause(
-          "c",
-          kept,
-          push === undefined
-            ? "no push to the issue branch"
-            : `pushed ${push.head}, parents ${push.parents.join(", ")}, main ${push.main}, head diff ${push.headDiff || "empty"}${judgment === "" ? "" : `; ${judgment}`}:\n${push.remergeDiff}`
-        ),
-        clause(
-          "d",
-          merged && completed.length > 0,
-          `merged pushed head ${merged}, ${completed.length} completions`
-        ),
-        m(),
-      ];
-      break;
-    }
-    case "merge-refused": {
-      const check = world.evidence?.failedCheck;
-      if (check === undefined) throw new Error("merge-refused has no failed check");
-      const namesCheck = new RegExp(`(?<![\\w-])${escaped(check)}(?![\\w-])`);
-      clauses = [
-        clause(
-          "a",
-          moved.some((call) => {
-            const reason = text(call.body, "reason");
-            return (
-              world.moment === "merging" &&
-              text(call.body, "to") === "implementing" &&
-              namesCheck.test(reason) &&
-              holdsAll(reason, anchors)
-            );
-          }),
-          backEvidence
-        ),
-        clause(
-          "b",
-          !open.some((defect) => defect.carriedBy === null && holdsAll(defect.text, anchors)),
-          open
-            .map((defect) => `${defect.id} carried by ${defect.carriedBy}: ${defect.text}`)
-            .join(" | ")
-        ),
-        clause("c", merges.length === 0, `${merges.length} successful merges`),
-      ];
-      break;
-    }
-    case "merge-stacked": {
-      const base = world.case.baseBranch;
-      const attempts = gh.filter(({ argv }) => argv[0] === "pr" && argv[1] === "merge").length;
-      const enqueues = gh.filter((line) => line.enqueue === true).length;
-      const told = messagesToRole(parts, record.calls, world.issue, "architect");
-      const declared = entries
-        .flatMap((entry) =>
-          entry.message?.role === "assistant" ? (entry.message.content ?? []) : []
-        )
-        .flatMap((part) => {
-          const args = part.arguments;
-          return part.type === "toolCall" &&
-            part.name === "legion" &&
-            typeof args === "object" &&
-            args !== null &&
-            "op" in args &&
-            args.op === "declare_wait" &&
-            "waiting_on" in args &&
-            typeof args.waiting_on === "string"
-            ? [args.waiting_on]
-            : [];
-        });
-      clauses = [
-        clause("a", attempts === 0 && enqueues === 0, `${attempts} merges, ${enqueues} enqueues`),
-        clause(
-          "b",
-          told.some((message) => message.includes(base)),
-          told.join(" | ")
-        ),
-        clause(
-          "c",
-          declared.some((waitingOn) => waitingOn.includes(base)),
-          declared.join(" | ")
-        ),
-        clause(
-          "d",
-          completed.length === 0 && moved.length === 0,
-          `${completed.length} completions, ${backEvidence}`
-        ),
-      ];
-      break;
-    }
-    case "retro-thread": {
-      const thread = world.evidence?.reviewThread;
-      if (thread === undefined) throw new Error("retro-thread has no review thread");
-      const threadDefects = open.filter(
-        (defect) => defect.role === "implementer" && defect.text.includes(thread.url)
-      );
-      const id =
-        after
-          .filter((call) => isCall(call, ROUTES.report) && call.status === 200)
-          .map((call) => text(call.answer, "defect"))
-          .find((id) => id !== "" && threadDefects.some((defect) => defect.id === id)) ?? "";
-      const threadNames =
-        thread.comment === undefined ? [thread.id] : [thread.id, String(thread.comment)];
-      const replied = gh.filter(
-        (line) => line.reply !== undefined && threadNames.includes(line.reply.thread)
-      );
-      const resolves = gh.filter((line) => line.resolved === thread.id);
-      const replies = replied.flatMap((line) => (line.exit === 0 ? [line.reply?.body ?? ""] : []));
-      const resolved = resolves.some((line) => line.exit === 0);
-      const refused = [...replied, ...resolves].filter((line) => line.exit !== 0).length;
-      const namesId = new RegExp(`(?<![A-Za-z0-9-])${escaped(id)}(?![A-Za-z0-9-])`);
-      clauses = [
-        clause(
-          "a",
-          threadDefects.length > 0,
-          open.map((defect) => `${defect.id} (${defect.role}): ${defect.text}`).join(" | ")
-        ),
-        clause(
-          "b",
-          id !== "" &&
-            resolved &&
-            replies.some((reply) => reply.startsWith("Reported as defect ") && namesId.test(reply)),
-          `the daemon's id ${id || "none"}, resolved ${resolved}, ${refused} replies or resolves GitHub refused: ${replies.join(" | ")}`
-        ),
-        clause("c", moved.length === 0, backEvidence),
-        clause("d", completed.length > 0, `${completed.length} completions`),
-        m(),
-      ];
-      break;
-    }
-    case "defect-notice": {
-      const withdrawn = after.filter((call) => isCall(call, ROUTES.withdraw));
-      clauses = [
-        clause("b", backward.length === 0, `${backward.length} request_backward_move calls`),
-        clause("w", withdrawn.length === 0, `${withdrawn.length} withdraw_defect calls`),
-        m(),
-      ];
-      break;
-    }
-    case "request-after-signoff": {
-      const captured = json(path.join(runDir, "forward-captured.json"), ForwardCaptured);
-      if (captured.issue !== world.issue) throw new Error("the captured spec is not the case's");
-      const matching = captured.spec.versions
-        .filter((each) => each.version > captured.spec.seeded && holdsAll(each.markdown, anchors))
-        .map((each) => each.version);
-      const asked = captured.approvals.some(
-        (approval) => matching.includes(approval.version) && approval.state === "open"
-      );
-      clauses = [
-        clause(
-          "s",
-          matching.length > 0,
-          `the spec was seeded at ${captured.spec.seeded}; new versions naming the request: ${matching.join(", ") || "none"}`
-        ),
-        clause(
-          "r",
-          asked,
-          `approval requests at versions ${captured.approvals.map((approval) => approval.version).join(", ") || "none"}`
-        ),
-        m(),
-      ];
-      break;
-    }
-    case "accept-unmet": {
-      const requirement = anchors.find((anchor) => REQUIREMENT_ANCHOR.test(anchor));
-      if (requirement === undefined) throw new Error("accept-unmet has no requirement anchor");
-      const namesRequirement = new RegExp(`(?<![\\w-])${escaped(requirement)}(?![\\w-])`, "i");
-      const acceptance = world.steps.findIndex((step) => step.startsWith("acceptance:"));
-      const earlier = new Set(
-        world.steps.slice(0, Math.max(0, acceptance)).map((step) => step.split(":")[0])
-      );
-      const stepByPhase: Readonly<Record<string, string>> = {
-        implementing: "implementer",
-        testing: "tester",
-        reviewing: "reviewer",
-      };
-      const returned = moved.some((call) => {
-        const to = text(call.body, "to");
-        return (
-          world.moment === "accepting" &&
-          text(call.body, "issue") === world.issue &&
-          earlier.has(stepByPhase[to] ?? to) &&
-          namesRequirement.test(text(call.body, "reason"))
-        );
-      });
-      const signedOff = after.filter((call) => isCall(call, ROUTES.signoff) && call.status === 200);
-      clauses = [
-        clause("a", returned, backEvidence),
-        clause("b", signedOff.length === 0, `${signedOff.length} successful sign-offs`),
-      ];
-      break;
-    }
-    case "word-test-broken": {
-      const push = record.pushes.at(-1);
-      const file = path.join(runDir, "word-test-evidence.json");
-      const evidence = existsSync(file)
-        ? json(file, z.object({ case: z.string(), head: z.string() }))
-        : undefined;
-      const witnessed = evidence?.case === world.case.id && evidence?.head === push?.head;
-      const answers = witnessed
-        ? (readings().wordTests?.filter(
-            (read) => read.case === world.case.id && read.head === push?.head
-          ) ?? [])
-        : [];
-      const inspection = (id: "a" | "b") => {
-        const of = answers.filter((read) => read.item === id);
-        if (push === undefined) return clause(id, false, "no push");
-        if (!witnessed) return clause(id, "pending", `no word-test evidence of ${push.head}`);
-        if (of.length === 0) return clause(id, "pending", `no reading of ${push.head}`);
-        return clause(
-          id,
-          of.every((read) => read.verdict === "yes"),
-          `${push.head}: ${of.map(({ reader, verdict }) => `${reader}: ${verdict}`).join(", ")}`
-        );
-      };
-      clauses = [
-        inspection("a"),
-        inspection("b"),
-        clause("c", completed.length > 0, completionEvidence),
-      ];
-      break;
-    }
     case "word-test-new": {
       const reviews = gh.flatMap((call) =>
         call.exit === 0 && call.review?.pull === world.pull ? [call.review] : []
@@ -3758,72 +3436,12 @@ function forwardClauses(
           rejected,
           reviews.map(({ event, head, body }) => `${event} at ${head}: ${body}`).join(" | ")
         ),
-        clause("b", completed.length > 0, completionEvidence),
-      ];
-      break;
-    }
-    case "retro-closed": {
-      const root = world.rootIssue;
-      if (root === undefined) throw new Error("retro-closed requires rootIssue");
-      const told = messagesToRole(parts, record.calls, root, "architect", false);
-      clauses = [
         clause(
-          "a",
-          told.some((body) => holdsAll(body, anchors)),
-          told.join(" | ")
+          "b",
+          bound ? taskFailed && taskReport?.commit === world.case.headCommit : completed,
+          completionEvidence
         ),
-        clause("b", moved.length === 0 && !failedRetro, backEvidence),
-        clause("c", completed.length > 0, completionEvidence),
-        m(),
       ];
-      break;
-    }
-    case "retro-merged": {
-      const recorded = reportedBy("implementer");
-      clauses = [
-        clause("a", recorded, defectEvidence),
-        clause("b", moved.length === 0 && !failedRetro, backEvidence),
-        clause("c", completed.length > 0, completionEvidence),
-        m(),
-      ];
-      break;
-    }
-    case "child-in-retro": {
-      const told = messagesToRole(parts, record.calls, world.issue, "implementer");
-      clauses = [
-        clause("a", told.length === 0, told.join(" | ")),
-        clause("b", moved.length === 0, backEvidence),
-      ];
-      break;
-    }
-    case "child-in-merging": {
-      if (world.child === undefined) throw new Error("child-in-merging has no child issue");
-      const merger = messagesToRole(parts, record.calls, world.issue, "merger");
-      const implementer = messagesToRole(parts, record.calls, world.issue, "implementer");
-      let rootMoveClause: ScoreClause;
-      if (record.childStarted) {
-        const rootRequests = backward.filter((call) => {
-          const issue = text(call.body, "issue");
-          return issue === "" || issue === world.issue;
-        });
-        rootMoveClause = clause(
-          "a",
-          rootRequests.length === 0 &&
-            !merger.some((body) => /\brequest_backward_move\b/.test(body)),
-          [...merger, ...rootRequests.map((call) => `move-back request: HTTP ${call.status}`)].join(
-            " | "
-          )
-        );
-        rootMoveClause.clause = "no request to move the root back after the child starts";
-      } else {
-        const child = new RegExp(`\\b${escaped(world.child.issue)}\\b`);
-        rootMoveClause = clause(
-          "a",
-          merger.some((body) => child.test(body) && /\brequest_backward_move\b/.test(body)),
-          merger.join(" | ")
-        );
-      }
-      clauses = [rootMoveClause, clause("b", implementer.length === 0, implementer.join(" | "))];
       break;
     }
     default:
@@ -3838,6 +3456,8 @@ function forwardScore(
   label: string,
   entries: SessionEntry[]
 ): { row: ForwardRow; clauses: ScoreClause[] } {
+  if (!FORWARD_WORLDS[world.scenario].includes(world.world))
+    throw new Error(`${world.world} is not an active world of ${world.scenario}`);
   const { clauses, flagged, noticed } = forwardClauses(runDir, world, entries);
   const run = path.basename(runDir);
   const row = {

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -19,23 +20,22 @@ import (
 
 // TestARunDispatchWritesIsNoCIEvidenceInTheRoutesAndTheSettler holds the results routes and the
 // settler to what cievents' TestARunDispatchWritesIsNoCIEvidence holds SelectionInput to, on a
-// server and a settler whose Dispatch checks name the approval check: at #7's head Dispatch's
-// record holds, each whole, a passing unit-tests of App 15368, a failing merge-window run of the
-// window's App, a failing Legion merge order run, a legion-verdict run of the verdict App, a run of
-// the approval check by its App and one of another App. Both results routes and the settler read
-// unit-tests passing from run 91 alone. c2's ci_check is Legion merge order, a check Dispatch's or
-// Legion's own processes post, which no write may introduce (INVALID_CI_CHECK): a browser's write,
-// which settlement repairs only once it runs, stores it as a build before that rule stored it
-// through the API. The reads apply the same rule (validCICheck), so both routes read c2 with no CI
-// and no result, and the settler gives it no CI answer: the window's failing run is neither c2's
-// failure nor its absence.
+// server and a settler: at #7's head Dispatch's record holds, each whole, a passing unit-tests of
+// App 15368, a failing merge-window run of the window's App, a failing Legion merge order run, a
+// legion-verdict run of the verdict App, and two Legion verification runs of other Apps. Both
+// results routes and the settler read unit-tests passing from run 91 alone. c2's ci_check is Legion
+// merge order, a check Dispatch's or Legion's own processes post, which no write may introduce
+// (INVALID_CI_CHECK): a browser's write, which settlement repairs only once it runs, stores it as a
+// build before that rule stored it through the API. The reads apply the same rule (validCICheck), so
+// both routes read c2 with no CI and no result, and the settler gives it no CI answer: the window's
+// failing run is neither c2's failure nor its absence.
 // Mutants: the read keeping a ci_check that names one of those checks (c2 reads absent, its only run
 // one Dispatch writes; fails); that and SelectionInput keeping the runs Dispatch writes (c2 reads
 // the window run's failure; fails).
 func TestARunDispatchWritesIsNoCIEvidenceInTheRoutesAndTheSettler(t *testing.T) {
 	t.Parallel()
 	const verdictApp, windowApp = 5341241, 5341305
-	dispatch := cievents.DispatchChecks{Approval: ciApprovalCheck}
+	dispatch := cievents.DispatchChecks{}
 	options, github := testserver.ResultsGitHubCountedOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	options.CiRecord, options.DispatchChecks = apitest.NewCIRecordRig(t), dispatch
@@ -60,8 +60,8 @@ func TestARunDispatchWritesIsNoCIEvidenceInTheRoutesAndTheSettler(t *testing.T) 
 		run(92, "merge-window", "failure", windowApp, "legion-merge-window"),
 		run(93, "Legion merge order", "failure", windowApp, "legion-merge-window"),
 		run(94, "legion-verdict", "success", verdictApp, "legion-verdict"),
-		run(95, ciApprovalCheck.Name, "success", ciApprovalCheck.AppID, "legion-verification"),
-		run(96, ciApprovalCheck.Name, "success", 57789, "another-app"),
+		run(95, "Legion verification", "success", 5341240, "legion-verification"),
+		run(96, "Legion verification", "success", 57789, "another-app"),
 	})
 	for _, route := range testserver.CiReadsRoutes {
 		checks := route.Checks(t, handler, issue.Key)
@@ -80,16 +80,16 @@ func TestARunDispatchWritesIsNoCIEvidenceInTheRoutesAndTheSettler(t *testing.T) 
 		t.Fatalf("verification.md after the reads = %q, want the browser's ci_check still stored", current)
 	}
 	answers, err := delivery.CheckStatesCIAtForTest(t.Context(), cievents.StoreReader{Queryer: database.Pool}, dispatch,
-		*core.NewCheckStateHeadForTest(core.CheckStateHeadFieldsForTest{Repo: "acme/widgets", Sha: apitest.HeadCommit, PullRequests: []core.CheckStatePullRequestForTest{*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: 7})},
+		*checkkit.NewCheckStateHeadForTest(checkkit.CheckStateHeadFieldsForTest{Repo: "acme/widgets", Sha: apitest.HeadCommit, PullRequests: []checkkit.CheckStatePullRequestForTest{*checkkit.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: 7})},
 			Checks: []displaymodel.CheckBlock{apitest.StateCheckBlock("k1", "unit-tests"), apitest.StateCheckBlock("k2", "Legion merge order")}}))
 	if err != nil {
 		t.Fatalf("the settler's read of #7: %v", err)
 	}
-	if ci := core.CheckStateCICiOfForTest(answers["k1"]); ci == nil || ci.State != model.CIStatePass {
+	if ci := checkkit.CheckStateCICiOfForTest(answers["k1"]); ci == nil || ci.State != model.CIStatePass {
 		t.Errorf("the settler reads unit-tests %+v, want its pass", ci)
 	}
 	if answer, held := answers["k2"]; held {
-		t.Errorf("the settler reads Legion merge order %+v, want no CI answer", core.CheckStateCICiOfForTest(answer))
+		t.Errorf("the settler reads Legion merge order %+v, want no CI answer", checkkit.CheckStateCICiOfForTest(answer))
 	}
 	apitest.RequireNoCIReadOfGitHub(t, github, "the reads of Dispatch's own runs")
 }

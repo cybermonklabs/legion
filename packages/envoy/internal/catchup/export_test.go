@@ -3,12 +3,167 @@ package catchup
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/calls"
+	"github.com/sjawhar/envoy/internal/catchup/chains"
+	"github.com/sjawhar/envoy/internal/catchup/duties"
+	"github.com/sjawhar/envoy/internal/catchup/lists"
+	"github.com/sjawhar/envoy/internal/catchup/mailrules"
+	"github.com/sjawhar/envoy/internal/visible"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
 )
+
+// SessionCalls is what the service asks of calls.Calls.
+type SessionCalls = sessionCalls
+
+// NewFollowing is New for programs that may follow only what the patterns of mayFollow match.
+func NewFollowing(settings Values, logger *slog.Logger, c clock.Clock, mayFollow []string) *Service {
+	return newService(settings, logger, c, mayFollow)
+}
+
+// AnswerBy has c answer what sessions ask about their mail. It is for before Run, as EndsBy and KeepDutiesBy.
+func (s *Service) AnswerBy(c SessionCalls) { s.calls = c }
+
+// ReadOldBy has old answer for the copies that the service does not give out by itself, for programs that may follow what
+// the patterns of mayFollow match. It is for before Run.
+func (s *Service) ReadOldBy(old chains.Old, mayFollow []string) {
+	s.calls = calls.New(calls.Settings{
+		Clock: s.clock, Places: s.requestPlaces, Keeper: s.keeper, Private: s.private, MayFollow: mayFollow, Found: s.found,
+		Walker: &chains.Walker{Clock: s.clock, Old: old}, Copies: func(what calls.Fate, n int) { s.series.copies.Add(int64(n), string(what)) },
+		Seen: s.seenOf, Heard: s.heardOf,
+	})
+}
+
+// ListPrivateBy has the list of private projects asked for by c in place of the service's clock. It is for before Run, as
+// AnswerBy.
+func (s *Service) ListPrivateBy(c clock.Clock) { s.listClock = c }
+
+// PrivateList is the list of private projects by which a call goes now.
+func (s *Service) PrivateList(ctx context.Context) visible.PrivateList {
+	return s.private.List(ctx, s.standing().conns())
+}
+
+// EndsBy has left tell how long the answering connection has still to live, in place of the NATS server.
+func (s *Service) EndsBy(left func() (time.Duration, error)) {
+	s.askEnd = func(*login) (time.Duration, error) { return left() }
+}
+
+// GateNow has g decide for the standing login from now on. No call may be under way.
+func (s *Service) GateNow(g *bus.HubGate) { s.standing().gate = g }
+
+// KeepDutiesBy has keep do the duties in place of duties.Keep.
+func (s *Service) KeepDutiesBy(keep func(ctx context.Context, settings duties.Settings, name string, work duties.Work)) {
+	s.keepDuty = keep
+}
+
+func (s *Service) Seen(ctx context.Context, sid string) (lists.Attendance, error) {
+	return s.seen(ctx, sid)
+}
+
+func (s *Service) SeenOf(ctx context.Context, sid string) (mailrules.PresenceFacts, time.Time) {
+	return s.seenOf(ctx, sid)
+}
+
+var (
+	PresenceFacts = presenceFacts
+	ProgramsOf    = programsOf
+)
+
+func (s *Service) Found(c lists.Case, session string) { s.found(c, session) }
+
+// FillMailParts takes each place of a mail part until release.
+func (s *Service) FillMailParts() (release func()) { return fill(s.mailPlaces) }
+
+// ListRoom is what a replica takes of one kind of the call list: how many are carried out at a time, and how many are held
+// with how many bytes, those that wait among them.
+type ListRoom struct{ AtOnce, Calls, Bytes int }
+
+// LimitSignIns gives the sign-ins this room. It is for before Run, as LimitChanges.
+func (s *Service) LimitSignIns(room ListRoom) {
+	s.signIns = newSignIns(room.AtOnce, room.Calls, room.Bytes)
+}
+
+// LimitChanges gives the changes and the ends this room.
+func (s *Service) LimitChanges(room ListRoom) {
+	s.changes = newChanges(room.AtOnce, room.Calls, room.Bytes)
+}
+
+// FillSignIns takes each place of the sign-ins until release.
+func (s *Service) FillSignIns() (release func()) { return fill(s.signIns.places) }
+
+// FillChanges takes each place of the changes and the ends until release.
+func (s *Service) FillChanges() (release func()) { return fill(s.changes.places) }
+
+// ListPlaces is how many places of the sign-ins and of the changes and ends are taken.
+func (s *Service) ListPlaces() (signIns, changes int) {
+	return len(s.signIns.places), len(s.changes.places)
+}
+
+// ListsHeld is how many calls of list the replica holds, those that wait among them, and their bytes.
+func (s *Service) ListsHeld() (calls, bytes int) {
+	for _, p := range []*pool{s.signIns, s.changes} {
+		p.mu.Lock()
+		calls, bytes = calls+p.held, bytes+p.heldBytes
+		p.mu.Unlock()
+	}
+	return calls, bytes
+}
+
+// Looks is how many looks at waiting mail are under way.
+func (s *Service) Looks() (looks int) {
+	s.owed.mu.Lock()
+	defer s.owed.mu.Unlock()
+	for _, at := range s.owed.sessions {
+		if at.underWay {
+			looks++
+		}
+	}
+	return looks
+}
+
+// FillCalls takes each place of the calls of verb until release.
+func (s *Service) FillCalls(verb string) (release func()) {
+	return fill(s.served[s.servedAt(verb)].places)
+}
+
+func (s *Service) servedAt(verb string) int {
+	return slices.IndexFunc(s.served, func(call servedCall) bool { return call.verb == verb })
+}
+
+func fill(places chan struct{}) (release func()) {
+	for range cap(places) {
+		places <- struct{}{}
+	}
+	return func() {
+		for range cap(places) {
+			<-places
+		}
+	}
+}
+
+// LeaveQueues has the replica take no further call and no further heartbeat. What it has taken goes on.
+func (s *Service) LeaveQueues() (err error) {
+	p := s.standing()
+	for _, sub := range slices.Concat(p.subscriptions(), p.calls) {
+		err = errors.Join(err, sub.Unsubscribe())
+	}
+	return errors.Join(err, p.answer.Flush())
+}
+
+// CallsPending limits how many calls of verb the NATS client of the standing login keeps, and tells how many it has
+// dropped.
+func (s *Service) CallsPending(verb string, limit int) (dropped func() int, err error) {
+	sub := s.standing().calls[s.servedAt(verb)]
+	return func() int { n, _ := sub.Dropped(); return n }, sub.SetPendingLimits(limit, -1)
+}
 
 var (
 	Unavailable = unavailable
@@ -16,7 +171,7 @@ var (
 )
 
 func (s *Service) WriteRecordOn(ctx context.Context, last presence.ServiceRecord) error {
-	_, err := presence.WriteServiceRecord(ctx, s.standing().store.Conn, last)
+	_, err := presence.WriteServiceRecord(ctx, s.standing().store.Conn, native.ReadServiceKey, last)
 	return err
 }
 
@@ -102,7 +257,7 @@ func (s *Service) BreakNow() {
 	s.apartUntil = s.clock.Now().Add(ApartFor)
 }
 
-func (s *Service) Stopping() bool { return s.stopping.Load() }
+func (s *Service) Stopping() bool { return s.running.Err() != nil }
 
 func (s *Service) Attending() bool {
 	s.attendance.mu.Lock()
@@ -204,6 +359,8 @@ func (s *Service) CloseAnsweringLogin() { s.standing().answer.Close() }
 func (s *Service) AnsweringLogin() *nats.Conn { return s.standing().answer.Conn }
 
 func (s *Service) StorageLogin() *nats.Conn { return s.standing().store.Conn }
+
+func (s *Service) NativeStorageLogin() *nats.Conn { return s.standing().nativeStore.Conn }
 
 func (s *Service) HoldRequests() (release func()) {
 	for range cap(s.inside) {

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -80,6 +81,36 @@ func CreateStreamOn(t testing.TB, conn *natsgo.Conn, config natsgo.StreamConfig)
 	}
 	if err != nil {
 		t.Fatalf("create stream %s: %v", config.Name, err)
+	}
+}
+
+// CreateConsumerOn makes a named consumer of stream as config says, also one that no client library asks for,
+// such as a direct one.
+func CreateConsumerOn(t testing.TB, conn *natsgo.Conn, stream string, config natsserver.ConsumerConfig) {
+	t.Helper()
+	request, err := json.Marshal(natsserver.CreateConsumerRequest{Stream: stream, Config: config})
+	if err != nil {
+		t.Fatalf("encode the consumer %s: %v", config.Name, err)
+	}
+	what := "create consumer " + config.Name
+	err = AwaitReply(t, what, func(wait time.Duration) error {
+		reply, err := conn.Request("$JS.API.CONSUMER.CREATE."+stream+"."+config.Name, request, wait)
+		if err != nil {
+			return err
+		}
+		var answer struct {
+			Error *natsgo.APIError `json:"error"`
+		}
+		if err := json.Unmarshal(reply.Data, &answer); err != nil {
+			return err
+		}
+		if answer.Error != nil {
+			return answer.Error
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("%s: %v", what, err)
 	}
 }
 

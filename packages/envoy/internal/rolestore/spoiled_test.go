@@ -28,9 +28,6 @@ import (
 
 const role = "ACME.reviewer"
 
-// The answers of the hub that somebody can have stored under a key: two that copy nothing, and the others
-// with a record or a removal that he wrote elsewhere. He names the revision that the key has, as the service
-// does. Bytes after an empty line of the header hide from nats.go what the hub adds to it.
 const (
 	planted     = "PLANTED"
 	hiddenBytes = "After: the empty line\r\n\r\n"
@@ -113,6 +110,7 @@ func roleKeepsItsHolder(t *testing.T, r *rig, client *nats.Conn) {
 	for answer := range answers {
 		t.Run("under "+answer, func(t *testing.T) {
 			r.empty(t, leasesStream, linksStream)
+			r.serve(t, roleservice.Groups{Small: roleservice.Group{Side: roleservice.SideService}, Rest: roleservice.Group{Side: roleservice.SideService}})
 			log, registry := new(logtest.Buffer), metrics.New()
 			signals := roleservice.NewSignals(registry)
 			engine := func() *roleservice.Engine {
@@ -127,7 +125,7 @@ func roleKeepsItsHolder(t *testing.T, r *rig, client *nats.Conn) {
 			r.spoil(t, groupsStream, bus.RoleGroupRest, answer)
 			after := engine()
 			holders := testwait.Until(t, "the holders to be known", func() (native.RoleHoldersAnswer, bool) {
-				got := after.Holders(t.Context(), native.RoleHoldersRequest{})
+				got := after.Holders(t.Context(), rolelease.Caller{Kind: rolelease.CallerDispatch, SeesAll: true}, native.RoleHoldersRequest{})
 				return got, got.Result == native.RoleHoldersResultPage
 			})
 			if len(holders.Holders) != 1 || holders.Holders[0].Session != "ses_1" {
@@ -149,14 +147,13 @@ func roleKeepsItsHolder(t *testing.T, r *rig, client *nats.Conn) {
 				t.Errorf("the log has a value: %s", text)
 			}
 			const replaced = "envoy_role_service_foreign_messages_total"
-			if text := string(registry.Text(replaced)); !strings.Contains(text, replaced+" 3\n") {
-				t.Errorf("the signal says %q, want the 3 replaced values", text)
+			if text := string(registry.Text(replaced)); !strings.Contains(text, replaced+" 1\n") {
+				t.Errorf("the signal says %q, want the lease alone replaced", text)
 			}
 		})
 	}
 }
 
-// leaseFor is the lease of the role with another holder and the next epoch.
 func (r *rig) leaseFor(t *testing.T, session string) []byte {
 	t.Helper()
 	stored, err := r.js.GetLastMsg(leasesStream, "$KV."+bus.RoleLeasesBucket+"."+role)
@@ -223,8 +220,6 @@ func deletionStands(t *testing.T, r *rig, client *nats.Conn) {
 	}
 }
 
-// A roll-up, and a message with a life of its own, delete other values before anybody can judge them. So the
-// stores take none, open or hidden.
 func rollUpDeletesNothing(t *testing.T, r *rig, client *nats.Conn) {
 	r.empty(t, leasesStream, linksStream)
 	engine := engineOn(r.open(t, client), nil)
@@ -258,7 +253,6 @@ func rollUpDeletesNothing(t *testing.T, r *rig, client *nats.Conn) {
 	}
 }
 
-// stored is how many values each key of a bucket has.
 func (r *rig) stored(t *testing.T, stream string) map[string]uint64 {
 	t.Helper()
 	prefix := "$KV." + strings.TrimPrefix(stream, "KV_") + "."
@@ -274,7 +268,6 @@ func (r *rig) stored(t *testing.T, stream string) map[string]uint64 {
 }
 
 func nothingIsWritten(t *testing.T, r *rig, client *nats.Conn) {
-	const unreadable = "envoy_role_service_unreadable_records_total"
 	spoiled := func(t *testing.T) { r.spoil(t, leasesStream, role, "an error") }
 	for name, over := range map[string][]func(t *testing.T){
 		"three spoiled values": {spoiled, spoiled, spoiled},
@@ -300,8 +293,11 @@ func nothingIsWritten(t *testing.T, r *rig, client *nats.Conn) {
 			if after := r.last(t, leasesStream); after != last {
 				t.Errorf("the claim wrote: the stream went from %d to %d", last, after)
 			}
-			if text := string(registry.Text(unreadable)); strings.Contains(text, unreadable+" 0\n") {
+			if text := string(registry.Text(unreadableRecords)); strings.Contains(text, unreadableRecords+" 0\n") {
 				t.Errorf("the signal says %q, want that it counted", text)
+			}
+			if _, err := stores.Leases.Read(t.Context(), role); name == "three spoiled values" && !errors.Is(err, rolelease.ErrUnreadable) {
+				t.Errorf("a read of the key = %v, want an error that is rolelease.ErrUnreadable", err)
 			}
 		})
 	}
@@ -315,7 +311,7 @@ func copyHasTheLastGood(t *testing.T, r *rig, client *nats.Conn) {
 	for key, value := range want {
 		r.put(t, bus.RoleLeasesBucket, key, []byte(value))
 	}
-	seen := &rolestore.SeenLeases{}
+	seen := &rolestore.Seen{}
 	follow := func() roleservice.HeldLeases {
 		stores, end, err := rolestore.Open(testwait.Context(t), client, seen, nil, slog.New(slog.DiscardHandler))
 		if err != nil {
@@ -412,7 +408,11 @@ func privateStaysPrivate(t *testing.T, r *rig, client *nats.Conn) {
 		t.Run(name, func(t *testing.T) {
 			r.empty(t, projectsStream)
 			rolestoretest.Private(t, r.conn, "ACME")
-			r.store(t, projectsStream, c.key, c.answer, []byte("private"))
+			value := "private"
+			if c.key == synced {
+				value = time.Now().UTC().Format(time.RFC3339Nano)
+			}
+			r.store(t, projectsStream, c.key, c.answer, []byte(value))
 			if got := r.open(t, client).Projects.Public(t.Context(), "ACME"); got != c.want {
 				t.Errorf("a private project is public: %v, want %v", got, c.want)
 			}
@@ -436,7 +436,7 @@ func readerWritesNothing(t *testing.T, r *rig) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hasVersion := func(value []byte) bool { return bytes.Contains(value, []byte(`"v":`)) }
+	hasVersion := func(e bus.LeaderEntry) bool { return bytes.Contains(e.Value, []byte(`"v":`)) }
 	got, newest, err := kv.LastGood(testwait.Context(t), bus.RoleGroupSmall, hasVersion)
 	if err != nil || !bytes.Equal(got.Value, good) || newest != last {
 		t.Errorf("the reader has %+v at %d (%v), want %q at %d", got, newest, err, good, last)
@@ -493,8 +493,6 @@ func (r *rig) store(t *testing.T, stream, key string, asked answer, record []byt
 	})
 }
 
-// plant stores a record in a stream of its own, over a message of that revision. So the record can name the
-// revision, which the server checks where the record is stored first and where it is copied to.
 func (r *rig) plant(t *testing.T, subject string, asked answer, revision uint64, record []byte) {
 	t.Helper()
 	if err := r.js.DeleteStream(planted); err != nil && !errors.Is(err, nats.ErrStreamNotFound) {

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -144,18 +145,6 @@ type verifiedMark struct {
 	err      error
 }
 
-func holdMarkWaits(service *Service) (arms <-chan armedMarkWait, misses <-chan struct{}) {
-	armed := make(chan armedMarkWait, 1)
-	service.markTimer = func(d time.Duration) (<-chan time.Time, func() bool) {
-		fire := make(chan time.Time)
-		armed <- armedMarkWait{d: d, fire: fire}
-		return fire, func() bool { return true }
-	}
-	missed := make(chan struct{}, 1)
-	service.afterMarkMiss = func(string) { signal(missed) }
-	return armed, missed
-}
-
 func startVerifyMark(service *Service, artifactID, id string) <-chan verifiedMark {
 	found := make(chan verifiedMark, 1)
 	go func() {
@@ -163,140 +152,6 @@ func startVerifyMark(service *Service, artifactID, id string) <-chan verifiedMar
 		found <- verifiedMark{anchored, err}
 	}()
 	return found
-}
-
-func TestVerifyMarkWaitsForTheBrowserUpdate(t *testing.T) {
-	t.Parallel()
-	waits := testwait.Context(t)
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "")
-	service := New(Deps{
-		Store:    database,
-		Events:   events.NewBroker(),
-		Settle:   time.Hour,
-		MarkWait: 300 * time.Millisecond,
-	})
-	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
-		_ = service.Shutdown(context.Background())
-	})
-	seedServiceText(t, service, artifactID, "The quick brown fox")
-
-	arms, misses := holdMarkWaits(service)
-	var armed []armedMarkWait
-	testcleanup.Add(t, func() {
-		for _, wait := range armed {
-			close(wait.fire)
-		}
-	})
-	awaitArm := func(call string) armedMarkWait {
-		t.Helper()
-		arm := testwait.Receive(t, "VerifyMark of "+call+" to arm its wait", arms)
-		armed = append(armed, arm)
-		if arm.d != 300*time.Millisecond {
-			t.Errorf("VerifyMark of %s armed its wait for %v, want MarkWait, 300ms", call, arm.d)
-		}
-		return arm
-	}
-
-	found := startVerifyMark(service, artifactID, "b1")
-	awaitArm("the mark the browser writes")
-	select {
-	case <-misses:
-	case got := <-found:
-		t.Fatalf("VerifyMark of the mark the browser writes answered %q, %v before it had looked and missed it", got.anchored.Quote, got.err)
-	case <-waits.Done():
-		t.Fatal("VerifyMark of the mark the browser writes never looked and missed it")
-	}
-	browserMark(t, service, artifactID, "proofComment", "b1", "brown")
-	got := testwait.Receive(t, "VerifyMark to answer the mark the browser wrote while it waited", found)
-	if got.err != nil || got.anchored.Quote != "brown" {
-		t.Fatalf("VerifyMark = %q, %v", got.anchored.Quote, got.err)
-	}
-
-	missing := make(chan error, 1)
-	go func() {
-		_, err := service.VerifyMark(context.Background(), artifactID, MarkComment, "never")
-		missing <- err
-	}()
-	wait := awaitArm("a mark the document never takes")
-	select {
-	case wait.fire <- time.Now():
-	case err := <-missing:
-		t.Fatalf("VerifyMark of a mark the document never takes answered %v before its wait fired", err)
-	case <-waits.Done():
-		t.Fatal("VerifyMark of a mark the document never takes neither waited on its wait nor answered")
-	}
-	err := testwait.Receive(t, "VerifyMark to answer once its wait fired", missing)
-	if !errors.Is(err, ErrAnchorMissing) {
-		t.Fatalf("VerifyMark of a mark the document never takes = %v, want ErrAnchorMissing once its wait fired", err)
-	}
-}
-
-func TestVerifyMarkReadsTheDocumentAgainWhenItsWaitEnds(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "")
-	service := New(Deps{
-		Store:    database,
-		Events:   events.NewBroker(),
-		Settle:   time.Hour,
-		MarkWait: 300 * time.Millisecond,
-	})
-	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
-		_ = service.Shutdown(context.Background())
-	})
-	seedServiceText(t, service, artifactID, "The quick brown fox")
-
-	arms, misses := holdMarkWaits(service)
-	var arm armedMarkWait
-	testcleanup.Add(t, func() {
-		if arm.fire != nil {
-			close(arm.fire)
-		}
-	})
-	var replaced atomic.Int32
-	service.afterReadWarm = func(room string) {
-		if room != artifactID || !replaced.CompareAndSwap(0, 1) {
-			return
-		}
-		if err := service.Evict(context.Background(), room); err != nil {
-			t.Errorf("evict the warm room: %v", err)
-		}
-	}
-
-	found := startVerifyMark(service, artifactID, "b1")
-	waits := testwait.Context(t)
-	select {
-	case arm = <-arms:
-		if arm.d != 300*time.Millisecond {
-			t.Errorf("VerifyMark armed its wait for %v, want MarkWait, 300ms", arm.d)
-		}
-	case got := <-found:
-		t.Fatalf("VerifyMark answered %q, %v before it armed its wait", got.anchored.Quote, got.err)
-	case <-waits.Done():
-		t.Fatal("VerifyMark armed no wait")
-	}
-	select {
-	case <-misses:
-	case got := <-found:
-		t.Fatalf("VerifyMark answered %q, %v before it had looked and missed the mark", got.anchored.Quote, got.err)
-	case <-waits.Done():
-		t.Fatal("VerifyMark never looked and missed the mark")
-	}
-	browserMark(t, service, artifactID, "proofComment", "b1", "brown")
-	select {
-	case arm.fire <- time.Now():
-	case got := <-found:
-		t.Fatalf("VerifyMark answered %q, %v before its wait fired: the mark reached the instance it subscribed to, so this run proves nothing", got.anchored.Quote, got.err)
-	case <-waits.Done():
-		t.Fatal("VerifyMark neither waited on its wait nor answered")
-	}
-	got := testwait.Receive(t, "VerifyMark to answer once its wait fired", found)
-	if got.err != nil || got.anchored.Quote != "brown" {
-		t.Fatalf("VerifyMark of a mark written into the room that replaced the subscribed one = %q, %v, want brown", got.anchored.Quote, got.err)
-	}
 }
 
 func TestVerifyMarkFindsEachOfTwoCommentsOverOneWord(t *testing.T) {
@@ -608,6 +463,11 @@ func TestSuggestionKindRefusesNonStringBrowserValues(t *testing.T) {
 
 func browserMarkWithAttrs(t *testing.T, service *Service, artifactID, markType, quote string, attrs pmdoc.MarkAttrs) {
 	t.Helper()
+	browserMarkOnOccurrence(t, service, artifactID, markType, quote, nil, attrs)
+}
+
+func browserMarkOnOccurrence(t *testing.T, service *Service, artifactID, markType, quote string, occurrence *int, attrs pmdoc.MarkAttrs) {
+	t.Helper()
 	err := service.srv.Apply(context.Background(), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		fragment := doc.GetXmlFragment(fragmentName)
 		tree, err := treeOf(doc)
@@ -615,7 +475,7 @@ func browserMarkWithAttrs(t *testing.T, service *Service, artifactID, markType, 
 			t.Errorf("read browser tree: %v", err)
 			return
 		}
-		range_, err := pmdoc.FindQuote(tree, quote, nil, nil)
+		range_, err := pmdoc.FindQuote(tree, quote, occurrence)
 		if err != nil {
 			t.Errorf("find browser quote: %v", err)
 			return
@@ -862,6 +722,170 @@ func TestAnUnrecordedMarkWithNoAuthorIsSweptAtItsTTL(t *testing.T) {
 	}
 }
 
+func (d *onePlaceDocument) decide(t *testing.T, accepted bool) {
+	t.Helper()
+	bob, decide := model.Actor{Kind: "user", ID: "bob"}, d.reject
+	if accepted {
+		decide = d.accept
+	}
+	if err := decide(bob); err != nil {
+		t.Fatalf("decide %s, accepted %t: %v", d.anchors[0].name, accepted, err)
+	}
+	if _, err := d.service.store.Pool.Exec(context.Background(), `
+		update comments set resolved = true, resolved_by = '{"kind":"user","id":"bob"}', resolved_at = now(),
+			suggestion = suggestion || jsonb_build_object('accepted', $2::boolean)
+		where id = $1
+	`, d.anchors[0].id, accepted); err != nil {
+		t.Fatalf("store the decision on %s: %v", d.anchors[0].name, err)
+	}
+}
+
+func (d *onePlaceDocument) wholeRow(t *testing.T, id string) string {
+	t.Helper()
+	var row string
+	if err := d.service.store.Pool.QueryRow(context.Background(), `select to_jsonb(comments)::text from comments where id = $1`, id).Scan(&row); err != nil {
+		t.Fatalf("read the row of %s: %v", id, err)
+	}
+	return row
+}
+
+func TestTheSweepTakesTheMarkOfADecidedSuggestionOffTheWordsItComesBackOn(t *testing.T) {
+	t.Parallel()
+	const text = "Intro.\n\nA blue sky.\n\nTail.\n"
+	type others struct {
+		kind  onePlaceKind
+		quote string
+	}
+	for _, test := range []struct {
+		name, quote   string
+		beside        []others
+		before, after func(held *[]pmdoc.Mark) onePlaceEdit
+		accepted      bool
+		back, swept   string
+		besideDrawn   string
+	}{
+		{name: "pasted after an accept", quote: "blue", accepted: true,
+			after: func(held *[]pmdoc.Mark) onePlaceEdit { return typeMarked(2, "Tail.", "blue", held) },
+			back:  "Intro. | A green sky. | Tail.[blue]", swept: "Intro. | A green sky. | Tail.blue"},
+		{name: "pasted after a reject", quote: "blue",
+			after: func(held *[]pmdoc.Mark) onePlaceEdit { return typeMarked(2, "Tail.", "blue", held) },
+			back:  "Intro. | A blue sky. | Tail.[blue]", swept: "Intro. | A blue sky. | Tail.blue"},
+		{name: "a deletion undone after an accept", quote: "blue sky", accepted: true,
+			before: func(*[]pmdoc.Mark) onePlaceEdit { return deleteWords(1, " sky") },
+			after:  func(held *[]pmdoc.Mark) onePlaceEdit { return typeMarked(1, "A green", " sky", held) },
+			back:   "Intro. | A green[ sky]. | Tail.", swept: "Intro. | A green sky. | Tail."},
+		{name: "pasted beside an open suggestion", quote: "blue", accepted: true, beside: []others{{onePlaceReplace, "sky"}},
+			after: func(held *[]pmdoc.Mark) onePlaceEdit { return typeMarked(1, "A ", "blue", held) },
+			back:  "Intro. | A [blue]green sky. | Tail.", swept: "Intro. | A bluegreen sky. | Tail.",
+			besideDrawn: "Intro. | A bluegreen [sky]. | Tail."},
+		{name: "on the words of an open comment", quote: "blue", beside: []others{{onePlaceOpenComment, "blue"}},
+			after: func(held *[]pmdoc.Mark) onePlaceEdit { return putMark(1, "blue", held) },
+			back:  "Intro. | A [blue] sky. | Tail.", swept: "Intro. | A blue sky. | Tail.",
+			besideDrawn: "Intro. | A [blue] sky. | Tail."},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			service := newOnePlaceService(t)
+			service.unrecordedMarkTTL = markSweepTTL
+			started, aged := time.Now(), new(atomic.Int64)
+			service.now = func() time.Time { return started.Add(time.Duration(aged.Load())) }
+			d := newOnePlaceDocument(t, service, text, test.quote, onePlaceReplace)
+			for _, other := range test.beside {
+				d.anchorOn(t, other.quote, other.kind)
+			}
+			drawn := func(anchor onePlaceAnchor) string {
+				return drawPlaces(liveTree(t, service, d.artifactID), anchor.mark, anchor.id)
+			}
+			decided := d.anchors[0]
+			var held []pmdoc.Mark
+			d.peerEdits(t, keepMarksOf(1, test.quote, &held))
+			if test.before != nil {
+				d.peerEdits(t, test.before(&held))
+			}
+			d.decide(t, test.accepted)
+			settleCurrentGeneration(t, service, d.artifactID)
+			row := d.wholeRow(t, decided.id)
+			d.peerEdits(t, test.after(&held))
+			settleCurrentGeneration(t, service, d.artifactID)
+			if got := drawn(decided); got != test.back {
+				t.Fatalf("the mark came back on\n\t%s\nwant\n\t%s", got, test.back)
+			}
+			aged.Store(int64(markSweepTTL))
+			settleCurrentGeneration(t, service, d.artifactID)
+			if got := drawn(decided); got != test.swept {
+				t.Errorf("a sweep after its usual time leaves\n\t%s\nwant\n\t%s", got, test.swept)
+			}
+			d.settle(t)
+			if after := d.wholeRow(t, decided.id); after != row {
+				t.Errorf("the row of the decided suggestion reads\n\t%s\nwant it as the decision left it\n\t%s", after, row)
+			}
+			for _, other := range d.anchors[1:] {
+				if got := drawn(other); got != test.besideDrawn {
+					t.Errorf("%s stands on\n\t%s\nwant\n\t%s", other.name, got, test.besideDrawn)
+				}
+				if d.row(t, other).orphaned {
+					t.Errorf("%s is an orphan after the sweep", other.name)
+				}
+			}
+		})
+	}
+}
+
+func TestTheRowOfADecidedSuggestionLosesTheIDOfABlockThatIsGone(t *testing.T) {
+	t.Parallel()
+	for _, accepted := range []bool{true, false} {
+		for _, test := range []struct {
+			name   string
+			remove func(t *testing.T, d *onePlaceDocument, id string)
+		}{
+			{"a page", func(t *testing.T, d *onePlaceDocument, _ string) {
+				var held *pmdoc.Node
+				d.peerEdits(t, cutBlock(1, &held))
+			}},
+			{"an agent's edit", func(t *testing.T, d *onePlaceDocument, id string) {
+				if _, err := joinedApplyOps(d.service, d.artifactID, []model.EditOp{{Op: "delete", Block: id}}, editingSession, nil); err != nil {
+					t.Fatalf("delete the block: %v", err)
+				}
+			}},
+			{"an upload", func(t *testing.T, d *onePlaceDocument, _ string) {
+				words := map[bool]string{true: "A green sky.", false: "A blue sky."}[accepted]
+				d.upload(t, words+"\n\n", "")
+			}},
+		} {
+			t.Run(fmt.Sprintf("accepted %t, the block deleted by %s", accepted, test.name), func(t *testing.T) {
+				t.Parallel()
+				d := newOnePlaceDocument(t, newOnePlaceService(t), "Intro.\n\nA blue sky.\n\nTail.\n", "blue", onePlaceReplace)
+				suggestion := d.anchors[0]
+				d.decide(t, accepted)
+				d.settle(t)
+				decided := d.row(t, suggestion)
+				if decided.block != suggestion.block || decided.cleared != "" {
+					t.Fatalf("while its block stands, the decided row reads %s, want the block %q", decided.raw, suggestion.block)
+				}
+				requireCleared := func(when string) {
+					t.Helper()
+					row := d.row(t, suggestion)
+					if row.block != "" || row.cleared != suggestion.block {
+						t.Errorf("%s the row names the block %q and records the clear of %q, want no block and the clear of %q", when, row.block, row.cleared, suggestion.block)
+					}
+					if row.quote != decided.quote || row.orphaned != decided.orphaned {
+						t.Errorf("%s the row reads %s, want the quote and the state of %s", when, row.raw, decided.raw)
+					}
+				}
+				test.remove(t, d, suggestion.block)
+				d.settle(t)
+				requireCleared("after the block is gone")
+				d.peerEdits(t, putBlockOf(1, ":::check{#"+suggestion.block+" run=\"Press the button.\"}\nIt works.\n:::\n"))
+				d.settle(t)
+				if tree := liveTree(t, d.service, d.artifactID); tree.Children[1].ID() != suggestion.block {
+					t.Fatalf("the check stands under the id %q, want the old id %q", tree.Children[1].ID(), suggestion.block)
+				}
+				requireCleared("after a check took the old id")
+			})
+		}
+	}
+}
+
 func TestSettleKeepsTheAnchoredMarkOfAnAskThatAlsoNamesABlock(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -884,9 +908,7 @@ func TestSettleKeepsTheAnchoredMarkOfAnAskThatAlsoNamesABlock(t *testing.T) {
 	seedServiceText(t, service, documentA, "The quick brown fox")
 	seedServiceText(t, service, documentB, "The quick brown fox")
 	askID := insertAnchoredAsk(t, service, documentA, "brown")
-	if _, err := database.Pool.Exec(context.Background(), `update asks set block_artifact_id = $1 where id = $2`, documentB, askID); err != nil {
-		t.Fatalf("name the ask's block document: %v", err)
-	}
+	facts.ExecItems(t, database.Pool, `update asks set block_artifact_id = $1 where id = $2`, documentB, askID)
 	browserMark(t, service, documentA, "proofComment", "dangling", "quick")
 
 	settleCurrentGeneration(t, service, documentA)
@@ -1465,27 +1487,6 @@ func TestRefuseBrokenAsksJudgesEachAskByItsID(t *testing.T) {
 	}
 }
 
-func repeatLiveBlockID(t *testing.T, service *Service, artifactID string) {
-	t.Helper()
-	err := service.srv.Apply(context.Background(), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
-		fragment := doc.GetXmlFragment(fragmentName)
-		tree, err := treeOf(doc)
-		if err != nil {
-			t.Errorf("read live tree: %v", err)
-			return
-		}
-		tree.Children[1].Attrs.BlockID = tree.Children[0].Attrs.BlockID
-		transact(func(txn *crdt.Transaction) {
-			if err := pmdoc.Update(txn, fragment, tree); err != nil {
-				t.Errorf("repeat a live block id: %v", err)
-			}
-		})
-	})
-	if err != nil {
-		t.Fatalf("apply the repeated id: %v", err)
-	}
-}
-
 func TestAcceptSuggestionBesideABlockTheParserAlreadyRefuses(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -1690,69 +1691,6 @@ func TestAcceptSuggestionRefusesCodeWithAPipeAfterABackslashInATableCell(t *test
 	}
 }
 
-//nolint:paralleltest // it sets pmdoc's block ID generator, which every parse in the process draws from (pmdoc.SetBlockIDGenerator in installCounterIDs).
-func TestWritesBesideALiveRepeatedBlockIDAreTaken(t *testing.T) {
-	const seed = ":::callout{#note}\nOriginal.\n:::\n\n:::callout{kind=\"warning\"}\nCopy.\n:::\n\nThe quick brown fox\n"
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	accept := func(quote, replacement string) func(*testing.T, *Service, string) error {
-		return func(t *testing.T, service *Service, artifactID string) error {
-			if _, err := joinedMarkQuote(service, artifactID, MarkSpec{
-				Kind: MarkSuggestion, ID: "rep", By: model.Actor{Kind: "session", ID: "s1"},
-			}, quote, nil); err != nil {
-				return err
-			}
-			return joinedAcceptSuggestion(service, artifactID, "rep", replacement, alice)
-		}
-	}
-	upload, uploaded := ownTextUpload("{#note ")
-	for _, test := range []struct {
-		name string
-		act  func(*testing.T, *Service, string) error
-		want func(before string) string
-	}{
-		{name: "an inline accept", act: accept("brown", "red"),
-			want: func(before string) string { return strings.Replace(before, "quick brown", "quick red", 1) }},
-		{name: "an accept writing a typed block with an id of its own",
-			act: accept("The quick brown fox", ":::callout{#fresh}\nA note.\n:::\n"),
-			want: func(before string) string {
-				return strings.Replace(before, "The quick brown fox\n", ":::callout{#fresh kind=\"note\" title=\"\"}\nA note.\n:::\n", 1)
-			}},
-		{name: "the reject of a browser insert", act: func(t *testing.T, service *Service, artifactID string) error {
-			browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", "quick ", testInsertMarkAttrs("ins", "user:bob"))
-			return joinedRejectSuggestion(service, artifactID, "ins", alice)
-		}, want: func(before string) string { return strings.Replace(before, "quick brown", "brown", 1) }},
-		{name: "an upload of the document's own text", act: upload, want: uploaded},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			service, artifactID := newTestService(t)
-			service.settle = time.Hour
-			seedServiceText(t, service, artifactID, seed)
-			repeatLiveBlockID(t, service, artifactID)
-			before, err := service.Text(context.Background(), artifactID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if strings.Count(before, "{#note ") != 2 {
-				t.Fatalf("the live document does not repeat the id: %q", before)
-			}
-			if err := test.act(t, service, artifactID); err != nil {
-				t.Fatalf("%s beside a live repeated id: %v", test.name, err)
-			}
-			waitForDocumentText(t, service, artifactID, test.want(before))
-		})
-	}
-}
-
-func installCounterIDs(t *testing.T, prefix string) {
-	t.Helper()
-	n := 0
-	pmdoc.SetBlockIDGenerator(func() string {
-		n++
-		return fmt.Sprintf("%s-%d", prefix, n)
-	})
-	testcleanup.Add(t, func() { pmdoc.SetBlockIDGenerator(nil) })
-}
-
 func insertAnchorRow(t *testing.T, service *Service, artifactID, kind, id, markID, quote string) {
 	t.Helper()
 	ctx := context.Background()
@@ -1813,7 +1751,7 @@ func refreshLiveAnchors(t *testing.T, service *Service, artifactID string) ([]an
 	if err != nil {
 		t.Fatalf("list open anchors: %v", err)
 	}
-	if err := service.refreshAnchors(joined, tx, artifactID, tree, model.Actor{Kind: "user", ID: "alice"}, ""); err != nil {
+	if err := service.refreshAnchorsOf(joined, tx, artifactID, tree, model.Actor{Kind: "user", ID: "alice"}, anchorRefreshing{}); err != nil {
 		t.Fatalf("refresh anchors: %v", err)
 	}
 	if err := ledger.Commit(ctx); err != nil {
@@ -2124,10 +2062,7 @@ func TestRefreshAnchorsAnnouncesEveryKindInRowOrder(t *testing.T) {
 		{"00000000-0000-4000-8000-0000000000d4", 0},
 	} {
 		for _, table := range []string{"asks", "comments"} {
-			if _, err := service.store.Pool.Exec(context.Background(),
-				"update "+table+" set created_at = $2 where id = $1::uuid", row.id, created.Add(row.offset)); err != nil {
-				t.Fatalf("set %s %s created_at: %v", table, row.id, err)
-			}
+			facts.ExecItems(t, service.store.Pool, "update "+table+" set created_at = $2 where id = $1::uuid", row.id, created.Add(row.offset))
 		}
 	}
 	want := []string{

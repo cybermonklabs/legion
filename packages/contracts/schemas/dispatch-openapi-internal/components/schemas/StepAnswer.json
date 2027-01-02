@@ -1,0 +1,17 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "calls": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "model": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "model",
+    "calls"
+  ],
+  "type": "object"
+}

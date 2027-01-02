@@ -13,6 +13,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
+import { LoadingLine } from "../../components/LoadingLine";
 import { ScrollingText } from "../../components/ScrollingText";
 import { useNamedScrollers } from "../../components/scroll-box-names";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
@@ -162,16 +163,16 @@ function HandoffFields({
   }
   if (body === undefined) {
     return (
-      <span
-        className={`mt-1 block text-xs outline-none ${pageQuietText}`}
+      <LoadingLine
+        className="mt-1 text-xs outline-none"
         id={id}
         ref={loadingLeft}
-        role="status"
         tabIndex={-1}
+        tone="quiet"
         {...pageChrome}
       >
         {ANSWER_LINES.loading_handoff}
-      </span>
+      </LoadingLine>
     );
   }
   const trees = body.field_trees;

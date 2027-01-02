@@ -1,10 +1,8 @@
 import {
   AGENT_TOPIC_PREFIX,
-  dispatchRecordSubjectParts,
   LEGION_NOTICE_TOPIC_PREFIX,
   legacyTwin,
   normalizeSubscriptionTopic,
-  publicForm,
   ROLE_TOPIC_PREFIX,
   uncapturedTopicWarning,
 } from "@legion/contracts";
@@ -61,7 +59,7 @@ export function namedShortRegistryRemovals(
   return exact;
 }
 
-function isInboxOrRoleTopic(topic: string): boolean {
+export function isInboxOrRoleTopic(topic: string): boolean {
   return topic.startsWith(AGENT_TOPIC_PREFIX) || topic.startsWith(ROLE_TOPIC_PREFIX);
 }
 
@@ -86,6 +84,7 @@ const PRIVATE_STREAM_SUBJECTS = [
   "notifications.envoy.takeover.>",
   "envoy.private.direct_send.>",
   "notifications.envoy.list.>",
+  "notifications.envoy.deadletter.>",
 ];
 
 const CONTROLLER_NOTICE_SUFFIX = ".controller";
@@ -179,8 +178,4 @@ export function replayFollowedSubjects(
 
 export function rememberedTopics(topics: readonly string[] | undefined): string[] {
   return (topics ?? []).filter((topic) => !isInboxOrRoleTopic(normalizeSubscriptionTopic(topic)));
-}
-
-export function interestSubject(subject: string): string {
-  return dispatchRecordSubjectParts(subject) === undefined ? subject : publicForm(subject);
 }

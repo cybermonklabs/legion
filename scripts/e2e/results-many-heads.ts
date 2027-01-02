@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { withDatabase } from "@legion/dispatch-e2e/pg-url";
 import type { NatsConnection } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
-import { dispatchRequestLine, requestNumber } from "./lib/dispatch-request-line";
+import { wholeNumber } from "./lib/dispatch-log-line";
+import { dispatchRequestLine } from "./lib/dispatch-request-line";
 import {
   awaitDeliveryIntake,
   type DispatchRun,
@@ -33,6 +34,7 @@ import {
   type FailedDiscoveryRule,
   failedDiscoveryProblems,
   headReadFailedWords,
+  inHeadOrder,
   type JsonObject,
   type JsonValue,
   jsonDiff,
@@ -54,6 +56,7 @@ import {
   type SelectedResponse,
   standsOf,
   textDiff,
+  textInHeadOrder,
   textOf,
   unreadAttributionProblems,
   withoutKnownAdditions,
@@ -607,7 +610,7 @@ async function seed(stack: Stack): Promise<void> {
       throw new Error(`initial GitHub repo ${repo} has ID ${seeded.id}, want ${repositoryID}`);
     }
   }
-  await asPerson("POST", "/api/v1/projects", {
+  await asPerson("POST", "/api/v2/projects", {
     key: project,
     name: "Ten heads in three repositories",
   });
@@ -619,7 +622,7 @@ async function seed(stack: Stack): Promise<void> {
     "Ten open pull requests in three repositories",
     "Merged pull requests only",
   ]) {
-    const issue = await asPerson("POST", "/api/v1/issues", {
+    const issue = await asPerson("POST", "/api/v2/issues", {
       force: true,
       project,
       spec: `${title}.\n\n:::requirement{#r1}\nThe default results read compares every head.\n:::\n`,
@@ -640,7 +643,7 @@ async function seed(stack: Stack): Promise<void> {
     });
     await publishRoleHolders(base, agentToken, issue, { tester: session });
   }
-  await asPerson("PATCH", issuePath(key), {
+  await asPerson("PATCH", `/api/v2/issues/${key}`, {
     external_links: pulls
       .filter((pull) => pull.repo !== own)
       .map((pull) => ({ url: `https://github.com/${pull.repo}/pull/${pull.number}` })),
@@ -728,7 +731,6 @@ async function seed(stack: Stack): Promise<void> {
         commit: result.commit,
         negative_control: "The same check failed with the change taken out.",
         observed: `synthetic reading ${index + 1} for ${result.check} at ${result.commit.slice(0, 12)}`,
-        role: "tester",
         run: "bash scripts/e2e/results-many-heads.sh",
         surface: "cli",
         verdict: result.verdict,
@@ -816,15 +818,15 @@ function accessLinesOf(log: string, from: number): AccessLine[] {
     if (typeof request?.route !== "string" || !results.test(request.route)) return [];
     return [
       {
-        bytes: requestNumber(request.bytes) ?? null,
-        db_calls: requestNumber(request.db_calls) ?? null,
+        bytes: wholeNumber(request.bytes) ?? null,
+        db_calls: wholeNumber(request.db_calls) ?? null,
         exchange:
           Number(
             /(?:^| )results-exchange\/(\d+)(?: |$)/.exec(String(request.user_agent ?? ""))?.[1]
           ) || null,
-        elapsed_ms: requestNumber(request.elapsed_ms) ?? null,
+        elapsed_ms: wholeNumber(request.elapsed_ms) ?? null,
         line,
-        status: requestNumber(request.status) ?? null,
+        status: wholeNumber(request.status) ?? null,
       },
     ];
   });
@@ -887,9 +889,7 @@ function loadRead(cellDir: string, record: ReadRecord): LoadedRead {
     if (!answer.complete || answer.status !== 200) continue;
     try {
       bodies.set(answer.exchange, readFileSync(join(cellDir, answer.body_file), "utf8"));
-    } catch {
-      continue;
-    }
+    } catch {}
   }
   const stdout = readFileSync(join(cellDir, record.stdout_file), "utf8");
   return {
@@ -1184,7 +1184,11 @@ const credentialWants: readonly CredentialWant[] = [
   { code: "UNAUTHORIZED", credential: "a DPoP presentation with no broker", status: 401 },
 ];
 
-async function credentialRows(stack: Stack, manifest: Manifest): Promise<CredentialRow[]> {
+async function credentialRows(
+  stack: Stack,
+  manifest: Manifest,
+  server: ServerLabel
+): Promise<CredentialRow[]> {
   const base = stack.dispatch_url;
   const origin = new URL(base).origin;
   const cookie = await devSignIn(base, person);
@@ -1197,7 +1201,8 @@ async function credentialRows(stack: Stack, manifest: Manifest): Promise<Credent
   const writer = await mint("results-many-heads-person", ["person"]);
   const reader = await mint("results-many-heads-read", ["read"]);
   const revoked = await mint("results-many-heads-revoked", ["person"]);
-  await asPerson("DELETE", `/api/v2/me/agent-tokens/${encodeURIComponent(revoked.id)}`);
+  const tokens = server === "base" ? "/api/v2/me/agent-tokens" : "/api/v2/tokens";
+  await asPerson("DELETE", `${tokens}/${encodeURIComponent(revoked.id)}`);
   const counts = async () => {
     const [heads = 0, branches = 0, events = 0] = (
       await psql(
@@ -1364,11 +1369,20 @@ function answerDiff(
   origins = githubOrigins(),
   accept = true
 ): string[] {
+  const [ordered, wanted] = [inHeadOrder(got), inHeadOrder(want)];
   return jsonDiff(
-    normalizeAnswer(accept ? withoutKnownAdditions(got, want, knownAdditions()) : got, origins)
-      .value,
-    normalizeAnswer(want, origins).value
+    normalizeAnswer(
+      accept ? withoutKnownAdditions(ordered, wanted, knownAdditions()) : ordered,
+      origins
+    ).value,
+    normalizeAnswer(wanted, origins).value
   );
+}
+
+function printedDiff(got: string, want: string): string[] {
+  const origins = githubOrigins();
+  const compared = (text: string) => normalizeText(textInHeadOrder(text), origins).value;
+  return textDiff(compared(got), compared(want));
 }
 
 function printedPair(read: LoadedRead, want: LoadedRead): readonly [string, string] {
@@ -1387,9 +1401,10 @@ function printedPair(read: LoadedRead, want: LoadedRead): readonly [string, stri
   ) {
     return [read.stdout, want.stdout];
   }
+  const ordered = inHeadOrder(wanted);
   return [
-    `${JSON.stringify(withoutKnownAdditions(got, wanted, knownAdditions()), null, 2)}\n`,
-    want.stdout,
+    `${JSON.stringify(withoutKnownAdditions(inHeadOrder(got), ordered, knownAdditions()), null, 2)}\n`,
+    `${JSON.stringify(ordered, null, 2)}\n`,
   ];
 }
 
@@ -1410,12 +1425,7 @@ function equalityProblems(
     lines.push(...diff.map((line) => `answer ${line}`));
   }
   if (read.record.form !== "v2") {
-    const origins = githubOrigins();
-    const [printed, wanted] = printedPair(read, want);
-    const diff = textDiff(
-      normalizeText(printed, origins).value,
-      normalizeText(wanted, origins).value
-    );
+    const diff = printedDiff(...printedPair(read, want));
     if (diff.length > 0)
       problems.push(`the printed text differs from ${wantId}'s: ${diff.slice(0, 2).join("; ")}`);
     lines.push(...diff.map((line) => `text ${line}`));
@@ -1771,11 +1781,7 @@ function judge(
         ...boundProblems(read, {}, false).map((problem) => `read ${index + 1}: ${problem}`)
       );
       if (want !== undefined) {
-        const origins = githubOrigins();
-        const diff = textDiff(
-          normalizeText(read.stdout, origins).value,
-          normalizeText(want.stdout, origins).value
-        );
+        const diff = printedDiff(read.stdout, want.stdout);
         lines.push(...diff.map((line) => `read ${index + 1} text ${line}`));
         if (diff.length > 0) {
           problems.push(
@@ -1845,7 +1851,7 @@ async function runCell(id: string, stack: Stack): Promise<void> {
   const reads: ReadRecord[] = [];
   let rows: CredentialRow[] = [];
   if (cell.credentials === true) {
-    rows = await credentialRows(stack, manifest);
+    rows = await credentialRows(stack, manifest, cell.server);
   } else if (cell.concurrent === true) {
     reads.push(...(await runReads(stack, manifest, provenance, cell.reads, "read")));
   } else {
@@ -2029,7 +2035,7 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
   let otherLink: JsonValue | undefined;
   let otherLinkLine = "";
   if (c2Answer !== undefined && oracle !== undefined) {
-    otherLink = structuredClone(c2Answer);
+    otherLink = structuredClone(inHeadOrder(c2Answer));
     const checks = checksOfAnswer(otherLink);
     const index = checks.findIndex((check) => check.block_id === "c-ci");
     const [first, second] = objectsOf(objectOf(checks[index]?.pass_stands).subjects);
@@ -2089,7 +2095,7 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
   let extraSubject: JsonValue | undefined;
   let extraSubjectPath = "";
   if (c2Answer !== undefined && oracle !== undefined) {
-    extraSubject = structuredClone(c2Answer);
+    extraSubject = structuredClone(inHeadOrder(c2Answer));
     const checks = checksOfAnswer(extraSubject);
     const index = checks.findIndex((check) => check.block_id === "c-ci");
     const subjects = objectOf(checks[index]?.pass_stands).subjects;
@@ -2097,7 +2103,7 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
     if (!Array.isArray(subjects) || first === undefined) extraSubject = undefined;
     else {
       const added = structuredClone(first);
-      added.basis = { ...objectOf(added.basis), commit: addedCommit };
+      added.basis = { ...objectOf(added.basis), commit: addedCommit, pull_request: 999_999 };
       subjects.push(added);
       extraSubjectPath = `$.checks[${index}].pass_stands.subjects[${subjects.length - 1}]: `;
     }
@@ -2114,6 +2120,52 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
       problem.includes('"ci":{') &&
       problem.includes('"url":')
   );
+  let missingHead: JsonValue | undefined;
+  let missingHeadLine = "";
+  let otherAnswer: JsonValue | undefined;
+  let otherAnswerPath = "";
+  if (c2Answer !== undefined && oracle !== undefined) {
+    missingHead = structuredClone(c2Answer);
+    otherAnswer = structuredClone(inHeadOrder(c2Answer));
+    const checks = checksOfAnswer(missingHead);
+    const index = checks.findIndex((check) => check.block_id === "c-ci");
+    const bases = objectOf(checks[index]).compared_with;
+    const [subject] = objectsOf(objectOf(checksOfAnswer(otherAnswer)[index]?.pass_stands).subjects);
+    if (!Array.isArray(bases) || bases.length === 0) missingHead = undefined;
+    else {
+      missingHeadLine = `$.checks[${index}].compared_with: ${bases.length - 1} items, want ${bases.length}`;
+      bases.shift();
+    }
+    if (subject === undefined) otherAnswer = undefined;
+    else {
+      subject.answer = "not_known";
+      otherAnswerPath = `$.checks[${index}].pass_stands.subjects[0].answer: `;
+    }
+  }
+  plant(
+    "c2-json's answer with c-ci compared with one pull request less",
+    missingHead,
+    (value) => answerDiff(value, oracle ?? null),
+    (problem) => missingHeadLine !== "" && problem === missingHeadLine
+  );
+  plant(
+    "c2-json's answer with c-ci's answer at one pull request changed",
+    otherAnswer,
+    (value) => answerDiff(value, oracle ?? null),
+    (problem) => otherAnswerPath !== "" && problem.startsWith(otherAnswerPath)
+  );
+  const printedFull = firstReadOf("c2-full")?.stdout;
+  const wantedFull = firstReadOf("c1-full")?.stdout;
+  const holdsNone = "): no, as it holds no result.";
+  plant(
+    "c2-full's printed text with the answer at one pull request changed",
+    printedFull?.includes(holdsNone) && wantedFull !== undefined
+      ? printedFull.replace(holdsNone, "): yes, from tester.")
+      : undefined,
+    (value) =>
+      typeof value === "string" && wantedFull !== undefined ? printedDiff(value, wantedFull) : [],
+    (problem) => problem.startsWith("line ") && problem.includes("yes, from tester.")
+  );
   const c2Read = firstReadOf("c2-json");
   const c1Read = firstReadOf("c1-json");
   let reindented: string | undefined;
@@ -2129,9 +2181,7 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
     reindented,
     (value) => {
       if (c2Read === undefined || c1Read === undefined || typeof value !== "string") return [];
-      const origins = githubOrigins();
-      const [printed, wanted] = printedPair({ ...c2Read, stdout: value }, c1Read);
-      return textDiff(normalizeText(printed, origins).value, normalizeText(wanted, origins).value);
+      return printedDiff(...printedPair({ ...c2Read, stdout: value }, c1Read));
     },
     (problem) => problem.startsWith("line ")
   );

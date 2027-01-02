@@ -1,7 +1,11 @@
 import { createAsk, createIssue, createProject } from "./api";
+import { pressFaults } from "./design-audits";
 import { nextFrames } from "./frames";
 import { contentsPane, gotoIssue, outlineControl, outlineSheet, phase } from "./issue-page";
+import { withIssuePage } from "./issue-page-option";
 import { expect, test } from "./test";
+import { assertNoSidewaysScroll } from "./unclipped";
+import { asUser } from "./users";
 
 // SLOW(>=2s): seed an issue whose Contents tree scrolls, then drive all three viewport sizes.
 test("Contents stays within the visible body and reaches its last entry", async ({
@@ -88,4 +92,61 @@ test("Contents stays within the visible body and reaches its last entry", async 
       }
     }
   );
+});
+
+// SLOW(>=2s): one seeded issue, then the sheet opened at four sizes by touch.
+// If this test fails because it is brittle, delete it.
+test("by touch a press above the Outline sheet closes it, and its Close is whole and has a press area of its own", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Window allocation" });
+  await createAsk(issue.key, { question: "Which mirror verifies the rollout window?" });
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    await withIssuePage(context, "alice");
+    const page = await context.newPage();
+    for (const { font, height, width } of [
+      { font: 16, height: 768, width: 1023 },
+      { font: 16, height: 1180, width: 820 },
+      { font: 16, height: 844, width: 390 },
+      { font: 32, height: 844, width: 280 },
+    ]) {
+      await test.step(`${width} px, ${font} px font`, async () => {
+        await page.setViewportSize({ height, width });
+        await gotoIssue(page, `/issues/${issue.key}/conversation`);
+        await page.addStyleTag({ content: `html { font-size: ${font}px !important; }` });
+        const outline = outlineControl(page);
+        await outline.tap();
+        const sheet = outlineSheet(page);
+        const close = sheet.getByRole("button", { exact: true, name: "Close" });
+        await expect(close).toBeFocused();
+        const entry = sheet.getByRole("treeitem").first();
+        await expect(entry).toBeVisible();
+        await expect(close, "Close is cut").toBeInViewport({ ratio: 1 });
+        await assertNoSidewaysScroll(sheet, "the sheet");
+        if (font === 16) {
+          expect
+            .soft(
+              await pressFaults(
+                close,
+                '[data-testid="issue-outline-sheet"] :is(button, a, [role="treeitem"])'
+              ),
+              "the press area of Close"
+            )
+            .toEqual([]);
+        } else {
+          const face = await close.boundingBox();
+          expect.soft(face?.height, "the height of Close").toBeGreaterThanOrEqual(44);
+          expect.soft(face?.width, "the width of Close").toBeGreaterThanOrEqual(44);
+        }
+        const top = (await sheet.boundingBox())?.y ?? 0;
+        await page.touchscreen.tap(width / 2, top / 2);
+        await expect(sheet, "a press above the sheet left it open").toHaveCount(0);
+        await expect(outline, "the closed sheet left the focus off Outline").toBeFocused();
+      });
+    }
+  } finally {
+    await context.close();
+  }
 });

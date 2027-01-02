@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -222,7 +223,8 @@ func TestAKeyInABlockTheLeaderCannotOpenIsOneItDoesNotReturn(t *testing.T) {
 
 func TestTheFirstMessageFromARevisionIsTheLeaders(t *testing.T) {
 	t.Parallel()
-	_, kv := listedKeys(t, testnats.URL(t))
+	url := testnats.URL(t)
+	_, kv := listedKeys(t, url)
 	ctx := testwait.Context(t)
 	first, err := kv.Put("asked.a", []byte("written"))
 	if err != nil {
@@ -253,6 +255,28 @@ func TestTheFirstMessageFromARevisionIsTheLeaders(t *testing.T) {
 	}
 	if entry, err := kv.NextFromLeader(ctx, "asked.*", first+3); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("the first message past the newest = %v (%v), want nats.ErrKeyNotFound", entry, err)
+	}
+	conn, servers := testnats.Connect(t, url), 0
+	for _, form := range testnats.ServerWrites() {
+		revision := form.Write(t, conn, listedBucket, "asked.c", "written")
+		entry, err := kv.NextFromLeader(ctx, "asked.*", revision)
+		if err != nil {
+			t.Fatalf("%s, read from its revision %d: %v", form.Name, revision, err)
+		}
+		newest, err := kv.NewestFromLeader(ctx, "asked.c")
+		if err != nil {
+			t.Fatalf("%s, read as the key's newest: %v", form.Name, err)
+		}
+		read, want := bus.LeaderEntryOf(entry), bus.LeaderEntryOf(newest)
+		if !reflect.DeepEqual(read, want) {
+			t.Fatalf("%s, read from its revision, is %+v, want %+v, as the read of the key's newest", form.Name, read, want)
+		}
+		if read.Kind == bus.LeaderServerWritten {
+			servers++
+		}
+	}
+	if servers == 0 {
+		t.Fatal("no form was read as an entry that the server wrote")
 	}
 }
 
@@ -850,7 +874,7 @@ func TestAKeyThatTheLeaderListedIsUnreadWhereTheLastListFails(t *testing.T) {
 	unread := bustest.StartUnreadableKeys(t, url, listedBucket)
 	unread.Fail(bustest.LastRead, testnats.KVSubject(listedBucket, "value"), -1)
 	lists := testnats.StartUnansweredSubjectInfoRelayOn(t, unread.URL(), "KV_"+listedBucket, testnats.KVSubject(listedBucket, "value"))
-	testnats.RespondOn(t, testnats.Connect(t, url), "test.failed-list", testnats.Unavailable)
+	testnats.RespondOn(t, testnats.Connect(t, url), "test.failed-list", `{"type":"io.nats.jetstream.api.v1.stream_info_response",`+testnats.Unavailable[1:])
 	_, kv := listedKeys(t, lists.URL())
 	lists.Misdirect(1, math.MaxInt, "test.failed-list")
 	entry, err := kv.GetListedFromLeader(testwait.Context(t), "value")

@@ -221,7 +221,7 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 		})
 	}
 
-	t.Run("a pause's stop", func(t *testing.T) {
+	t.Run("a pending legacy Pause stop is cancelled", func(t *testing.T) {
 		p := newPauseRig(t)
 		sup, rt := p.supervisor()
 		p.pauses.supervisor = sup
@@ -233,12 +233,15 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 		held := p.pauseLegion()
 		runner := podPauseRunner(p, sup)
 
-		if err := runsPromptly(t, runner, "the pause's stop", testerPauseStopRow(t, held.ID)); err != nil {
-			t.Fatalf("the pause's stop: %v", err)
+		if err := runsPromptly(t, runner, "cancel the pending legacy Pause stop", testerPauseStopRow(t, held.ID)); err != nil {
+			t.Fatalf("cancel the pending legacy Pause stop: %v", err)
 		}
-		pair.wantStopped(t, rt, logs, supervise.StateQueued)
-		if got := p.stops(held.ID, claim.RoleTester); len(got) != 1 || got[0].end != store.PauseStopStopped {
-			t.Fatalf("the tester's stops = %+v, want one stopped", got)
+		pair.wantNeverStarted(t, rt, supervise.StateLaunching)
+		if cut := pair.testerLines(t, logs, cutShortLine); cut != 0 {
+			t.Fatalf("the tester's launch was cut short %d times, want zero", cut)
+		}
+		if got := p.stops(held.ID, claim.RoleTester); len(got) != 1 || got[0].end != store.PauseStopCancelled {
+			t.Fatalf("the tester's stops = %+v, want one cancelled", got)
 		}
 	})
 

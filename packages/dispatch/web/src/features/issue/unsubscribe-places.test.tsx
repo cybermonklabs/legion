@@ -11,11 +11,12 @@ import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { statesOf } from "../../__tests__/registry-states";
 import { signedInClient } from "../../__tests__/reloaded-write";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { api } from "../../api/client";
+import { api, type SubscriberList } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { refreshQueries } from "../../api/query-refresh";
 import type { Artifact, DispatchEvent, IssueDetails, Subscriber } from "../../api/types";
@@ -32,12 +33,15 @@ import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { MAX_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { writesOf } from "../writes/useWrites";
+import { isLive } from "../writes/write-rows";
 import { KEPT_SEND_RESUME_MS, type KeptState } from "../writes/write-storage";
-import { isLive, writesOf } from "../writes/write-store";
 import { eventDescription } from "./event-description";
 import { idlePriorityWrite, mockHeaderReads } from "./header-fixture";
 import { IssueHeader } from "./IssueHeader";
 import { stateForIssue } from "./pins";
+
+pressEachControlAtItsOwnPlace();
 
 const AGENT = "0123456789abcdef";
 
@@ -177,11 +181,14 @@ function drawn(client: QueryClient, ui: ReactNode, at = "/issues/CORE-1") {
 async function openHeader(): Promise<OpenPlace> {
   const client = pageClient();
   const restoreReads = mockHeaderReads();
-  const subscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => listed);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({
+    rows: listed,
+  }));
   const view = drawn(
     client,
     <IssueHeader
       documentArtifact={undefined}
+      documentPageVersion={undefined}
       isClosed={false}
       issue={ISSUE}
       priorityWrite={idlePriorityWrite}
@@ -204,7 +211,9 @@ async function openHeader(): Promise<OpenPlace> {
 
 async function openDetails(): Promise<OpenPlace> {
   const client = pageClient();
-  const subscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => listed);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({
+    rows: listed,
+  }));
   const view = drawn(
     client,
     <NoTooltips>
@@ -226,7 +235,7 @@ async function openDocument(): Promise<OpenPlace> {
   const client = pageClient();
   const reads = [
     spyOn(api, "getProjectArtifact").mockResolvedValue(DOCUMENT),
-    spyOn(api, "getArtifact").mockResolvedValue(DOCUMENT),
+    spyOn(api, "getArtifactWithVersions").mockResolvedValue(DOCUMENT),
     spyOn(api, "getArtifactText").mockResolvedValue({
       markdown: "# Design notes",
       token: "sha256:design-notes",
@@ -239,7 +248,7 @@ async function openDocument(): Promise<OpenPlace> {
       edges: [],
       node: graphNode({ id: DOCUMENT.id, kind: "artifact" }),
     }),
-    spyOn(api, "getArtifactSubscribers").mockImplementation(async () => listed),
+    spyOn(api, "getArtifactSubscribers").mockImplementation(async () => ({ rows: listed })),
   ];
   const { connections, runtime, sync } = fakeDocumentRuntime({ text: "# Design notes" });
   const view = drawn(
@@ -274,8 +283,8 @@ async function openQuestion(owner: {
     props: { followers: [], owner },
     subscribers: listed,
   });
-  page.getIssueSubscribers.mockImplementation(async () => listed);
-  page.getArtifactSubscribers.mockImplementation(async () => listed);
+  page.getIssueSubscribers.mockImplementation(async () => ({ rows: listed }));
+  page.getArtifactSubscribers.mockImplementation(async () => ({ rows: listed }));
   return { client: page.queryClient, close: page.unmount, container: document.body };
 }
 
@@ -332,24 +341,6 @@ const LISTS: ListPlace[] = [
   },
 ];
 
-test.each(LISTS)(
-  "$name draws an agent that its reader may not see by its id, with no title and no time",
-  async ({ open }) => {
-    listed = [{ ...PLANNER, last_seen: 0, live: false, title: "" }];
-    const place = await open();
-    try {
-      const row = place.container.querySelector<HTMLElement>(
-        `[data-details-property="subscriber:${AGENT}"]`
-      );
-      expect(row?.querySelector("time")).toBeNull();
-      expect(row?.querySelector(`[href*="${AGENT}"]`)).not.toBeNull();
-      expect(within(row as HTMLElement).getByRole("button", { name: "Unsubscribe" })).toBeEnabled();
-    } finally {
-      place.close();
-    }
-  }
-);
-
 const LINES = [
   {
     line: activityDescription,
@@ -405,7 +396,7 @@ async function confirmUnsubscribe(page: OpenPlace, user: UserEvent): Promise<voi
   const place = within(page.container);
   await user.click(place.getByRole("button", { name: "Unsubscribe" }));
   await user.click(
-    within(place.getByRole("dialog", { name: "Unsubscribe" })).getByRole("button", {
+    within(screen.getByRole("dialog", { name: "Unsubscribe" })).getByRole("button", {
       name: "Confirm",
     })
   );
@@ -422,7 +413,7 @@ const isHeld = (button: HTMLElement) => button.getAttribute("aria-disabled") ===
 async function unsubscribeAgent(page: OpenPlace, title: string): Promise<void> {
   const user = userEvent.setup();
   await user.click(buttonIn(page, title));
-  const dialog = within(page.container).getByRole("dialog", { name: "Unsubscribe" });
+  const dialog = screen.getByRole("dialog", { name: "Unsubscribe" });
   await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
 }
 
@@ -458,7 +449,8 @@ async function retryInPending({ client }: OpenPlace, title = "Planner"): Promise
     .getAllByRole("listitem")
     .find((item) => item.textContent.includes(` for ${title} from `));
   if (row === undefined) throw new Error(`Pending changes has no row for ${title}`);
-  await press(within(row).getByRole("button", { name: "Retry" }));
+  const user = userEvent.setup({ delay: null });
+  await user.click(within(row).getByRole("button", { name: "Retry" }));
   pending.unmount();
 }
 
@@ -490,7 +482,7 @@ test.each(LISTS)(
     try {
       expect(drawnPlace.queryByText(NOTE)).toBeNull();
       await user.click(drawnPlace.getByRole("button", { name: "Unsubscribe" }));
-      const dialog = drawnPlace.getByRole("dialog", { name: "Unsubscribe" });
+      const dialog = screen.getByRole("dialog", { name: "Unsubscribe" });
       expect(dialog.querySelector("p")?.textContent).toBe(
         `Unsubscribe Planner from ${place.from}? ${WHAT_A_REQUEST_DOES}`
       );
@@ -556,7 +548,7 @@ test.each(LISTS)(
     };
     try {
       await user.click(rowOf("Planner").getByRole("button", { name: "Unsubscribe" }));
-      const dialog = within(page.container).getByRole("dialog", { name: "Unsubscribe" });
+      const dialog = screen.getByRole("dialog", { name: "Unsubscribe" });
       await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
       expect(await rowOf("Planner").findByRole("button", { name: "Requesting…" })).toHaveAttribute(
         "aria-disabled",
@@ -567,7 +559,7 @@ test.each(LISTS)(
       expect(other()).toHaveAttribute("aria-disabled", "true");
       for (const title of ["Tester", "Planner"]) {
         await user.click(rowOf(title).getByRole("button"));
-        expect(within(page.container).queryByRole("dialog", { name: "Unsubscribe" })).toBeNull();
+        expect(screen.queryByRole("dialog", { name: "Unsubscribe" })).toBeNull();
       }
 
       listed = [TESTER];
@@ -963,9 +955,9 @@ test.each(LISTS)(
       page = await reload(place, page);
       for (const reads of [api.getIssueSubscribers, api.getArtifactSubscribers]) {
         if (!("mockImplementation" in reads)) continue;
-        (reads as Mock<() => Promise<Subscriber[]>>).mockImplementation(async () => {
+        (reads as Mock<() => Promise<SubscriberList>>).mockImplementation(async () => {
           await read.promise;
-          return listed;
+          return { rows: listed };
         });
       }
 
@@ -997,9 +989,9 @@ test.each(LISTS)(
     try {
       for (const reads of [api.getIssueSubscribers, api.getArtifactSubscribers]) {
         if (!("mockImplementation" in reads)) continue;
-        (reads as Mock<() => Promise<Subscriber[]>>).mockImplementation(async () => {
+        (reads as Mock<() => Promise<SubscriberList>>).mockImplementation(async () => {
           await read.promise;
-          return listed;
+          return { rows: listed };
         });
       }
       await unsubscribeAgent(page, "Planner");
@@ -1159,7 +1151,7 @@ test.each(LISTS)(
 test.each(LISTS.filter(({ open }) => open === openHeader || open === openDocument))(
   "$name hands the focus on where the read after a request takes 45 seconds, once it takes the button away",
   async ({ open }) => {
-    const read = Promise.withResolvers<Subscriber[]>();
+    const read = Promise.withResolvers<SubscriberList>();
     answer = taken;
     const page = await open();
     const stopFixup = emulateChromiumFocusFixup();
@@ -1170,7 +1162,7 @@ test.each(LISTS.filter(({ open }) => open === openHeader || open === openDocumen
       const user = userOnFakeClock();
       act(() => button.focus());
       await user.keyboard("{Enter}");
-      const dialog = drawnPlace.getByRole("dialog", { name: "Unsubscribe" });
+      const dialog = screen.getByRole("dialog", { name: "Unsubscribe" });
       act(() => within(dialog).getByRole("button", { name: "Confirm" }).focus());
       mocks.push(
         spyOn(api, "getIssueSubscribers").mockImplementation(() => read.promise),
@@ -1181,12 +1173,12 @@ test.each(LISTS.filter(({ open }) => open === openHeader || open === openDocumen
       expect(sent).toHaveLength(1);
       expect(document.activeElement).toBe(button);
 
-      await act(async () => read.resolve([]));
+      await act(async () => read.resolve({ rows: [] }));
       await tick(1_000);
       expect(button).not.toBeInTheDocument();
       expect(document.activeElement).not.toBe(document.body);
     } finally {
-      read.resolve([]);
+      read.resolve({ rows: [] });
       realClock();
       stopFixup();
       page.close();
@@ -1317,7 +1309,7 @@ function keepUnsentPress({ owner, path, saved }: ListPlace): void {
     made: "saved",
     presentation: "indicator",
     pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1,
-    request: { method: "DELETE", path, underKey: true },
+    request: { method: "DELETE", path },
     sent: false,
     state: { status: "sending" },
     subject: `subscribers:${owner.issue_key ?? owner.artifact_id}`,

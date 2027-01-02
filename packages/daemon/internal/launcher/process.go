@@ -58,62 +58,6 @@ func procPIDs(root string) ([]int, error) {
 	return pids, nil
 }
 
-type namespaceProcesses struct {
-	pids   []int
-	spared map[int]bool
-	others []int
-}
-
-func listNamespace(root string, held []int, around func(read func() ([]int, error)) ([]int, error)) (namespaceProcesses, error) {
-	var pids []int
-	var err error
-	if around == nil {
-		pids, err = procPIDs(root)
-	} else {
-		pids, err = around(func() ([]int, error) { return procPIDs(root) })
-	}
-	if err != nil {
-		return namespaceProcesses{}, err
-	}
-	listed := namespaceProcesses{pids: pids, spared: make(map[int]bool, len(held))}
-	for _, pid := range held {
-		listed.spared[pid] = true
-	}
-	if len(held) == 0 {
-		for _, pid := range pids {
-			if pid > 1 {
-				listed.others = append(listed.others, pid)
-			}
-		}
-		return listed, nil
-	}
-	parent := make(map[int]int, len(pids))
-	for _, pid := range pids {
-		_, ppid, pgid, ok := statStateParentAndGroup(root, pid)
-		if !ok {
-			continue
-		}
-		parent[pid] = ppid
-		if listed.spared[pgid] {
-			listed.spared[pid] = true
-		}
-	}
-	for _, pid := range pids {
-		for ancestor, steps := parent[pid], 0; ancestor > 1 && steps < len(pids); ancestor, steps = parent[ancestor], steps+1 {
-			if listed.spared[ancestor] {
-				listed.spared[pid] = true
-				break
-			}
-		}
-	}
-	for _, pid := range pids {
-		if _, read := parent[pid]; read && pid > 1 && !listed.spared[pid] {
-			listed.others = append(listed.others, pid)
-		}
-	}
-	return listed, nil
-}
-
 func statStateParentAndGroup(root string, pid int) (state string, ppid, pgid int, ok bool) {
 	state, ppid, pgid, _, ok, _ = readStat(root, pid)
 	return state, ppid, pgid, ok
@@ -181,10 +125,9 @@ func readLiveTask(root string, pid int, leader string) (int, error) {
 }
 
 type pidGuard struct {
-	mu            sync.Mutex
-	pids          map[int]bool
-	server        map[int]bool
-	aroundListing func(read func() ([]int, error)) ([]int, error)
+	mu     sync.Mutex
+	pids   map[int]bool
+	server map[int]bool
 	// run are the commands of the run. The rest the launcher has started for itself.
 	run map[int]bool
 	// began is the start time of each process.
@@ -276,17 +219,6 @@ func (g *pidGuard) servers() []int {
 	return pids
 }
 
-func (g *pidGuard) reap() (bool, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	held := g.held()
-	listed, err := listNamespace("/proc", held, g.aroundListing)
-	if err != nil {
-		return false, fmt.Errorf("list role namespace processes: %w", err)
-	}
-	return reapListed(listed.pids, held, listed.spared)
-}
-
 func (g *pidGuard) reapOrphans(skip ...int) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -294,41 +226,11 @@ func (g *pidGuard) reapOrphans(skip ...int) error {
 	return err
 }
 
-func (g *pidGuard) signalNamespace(sig syscall.Signal) error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	held := g.held()
-	if len(held) == 0 {
-		if os.Getpid() != 1 {
-			return nil
-		}
-		return signalEverything(sig)
-	}
-	listed, err := listNamespace("/proc", held, g.aroundListing)
-	if err != nil {
-		return fmt.Errorf("list role namespace processes: %w", err)
-	}
-	return signalEach(listed.others, sig, syscall.Kill)
-}
-
-func signalEach(pids []int, sig syscall.Signal, kill func(int, syscall.Signal) error) error {
-	for _, pid := range pids {
-		if f := fault.ProcSignalEachError(kill(pid, sig)); f != nil && f.Class != fault.Gone {
-			return fmt.Errorf("signal role process %d: %w", pid, f.Err)
-		}
-	}
-	return nil
-}
-
 func reapNamespace(skip ...int) (bool, error) {
 	pids, err := procPIDs("/proc")
 	if err != nil {
 		return false, fmt.Errorf("list role namespace processes: %w", err)
 	}
-	return reapListed(pids, skip, nil)
-}
-
-func reapListed(pids, skip []int, uncounted map[int]bool) (bool, error) {
 	remaining := false
 	for _, pid := range pids {
 		if pid <= 1 || slices.Contains(skip, pid) {
@@ -338,7 +240,7 @@ func reapListed(pids, skip []int, uncounted map[int]bool) (bool, error) {
 		if f := fault.ProcWaitError(err); f != nil && f.Class != fault.Gone {
 			return false, fmt.Errorf("reap role process %d: %w", pid, f.Err)
 		}
-		remaining = remaining || (reaped != pid && !uncounted[pid])
+		remaining = remaining || reaped != pid
 	}
 	return remaining, nil
 }
@@ -375,8 +277,6 @@ func reapOrphans(ctx context.Context, signals <-chan os.Signal, managers []*mana
 		case again != nil: // The first error of the row is in the log.
 		case managers[0].namespaced:
 			managers[0].log.linef("launcher: %v", err)
-		case os.Getpid() == 1:
-			panic(err)
 		default:
 			managers[0].logf("launcher: %v", err)
 		}
@@ -385,31 +285,6 @@ func reapOrphans(ctx context.Context, signals <-chan os.Signal, managers []*mana
 }
 
 const namespaceReapPoll = 10 * time.Millisecond
-
-func (m *manager) cleanExitedGeneration() {
-	if os.Getpid() != 1 {
-		return
-	}
-	if err := m.guard.signalNamespace(syscall.SIGTERM); err != nil {
-		panic(err)
-	}
-	deadline := time.Now().Add(m.cfg.StopGrace)
-	for {
-		remaining, err := m.guard.reap()
-		if err != nil {
-			panic(err)
-		}
-		if !remaining {
-			return
-		}
-		if !time.Now().Before(deadline) {
-			if err := m.guard.signalNamespace(syscall.SIGKILL); err != nil {
-				panic(err)
-			}
-		}
-		time.Sleep(namespaceReapPoll)
-	}
-}
 
 func (m *manager) signalling() func(int, syscall.Signal) error {
 	if m.signal != nil {
@@ -438,7 +313,7 @@ func (m *manager) endGeneration(active *child, grace time.Duration) error {
 	if active.stopBy.IsZero() {
 		active.stopBy = time.Now().Add(grace)
 	}
-	endRun := active.endRun
+	endRun, ends := active.endRun, active.ends
 	m.mu.Unlock()
 	if endRun == nil {
 		m.endRoleCommands(active.generation)
@@ -447,9 +322,9 @@ func (m *manager) endGeneration(active *child, grace time.Duration) error {
 		}
 	} else {
 		// The end of the run also ends the program, its login and its commands. A slow disk can hold each
-		// of them up, so the kill below waits for none.
+		// of them up, so the kill below waits only for a program that needs the time.
 		endRun()
-		grace = 0
+		grace = min(grace, ends)
 	}
 	select {
 	case <-active.done:

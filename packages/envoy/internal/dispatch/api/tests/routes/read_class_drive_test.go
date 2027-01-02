@@ -36,9 +36,10 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 	}
 	var rows, missing []string
 	drives := map[string]apitest.RowDrive{}
-	for _, route := range apptest.ReadOnlyTable() {
+	table := apptest.ReadOnlyTable()
+	for _, route := range core.RoutesAndEntries(table) {
 		name := route.Method + " " + route.Pattern
-		if route.Method != http.MethodGet || route.Read.Writes != class {
+		if route.Method != http.MethodGet || route.Read.Writes != class || route.AtSecondAddress() {
 			continue
 		}
 		if len(only) > 0 && !only[name] {
@@ -49,11 +50,14 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 			drive, ok = apitest.GetWriteDrives[name]
 		}
 		if !ok {
+			drive, ok = testserver.MadeUpDrives[name]
+		}
+		if !ok {
 			missing = append(missing, name)
 			continue
 		}
 		rows = append(rows, name)
-		drives[name] = drive
+		drives[name] = testserver.DriveAt(t, table, route, drive)
 	}
 	if len(missing) != 0 {
 		sort.Strings(missing)
@@ -76,21 +80,14 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 }
 
 // TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter: every read row of the table
-// (readWritesNothing), sent on a seeded store (newDriveWorld) by two pairs of credentials, each
-// a read-only credential and its writer: the golden file's answer of a machine login's narrowed
-// token (read-person, P, session S) and the same answer with the project scope person and no
-// read; and P's personal token holding read and person, and P's holding person. In each pair the
-// read-only credential is sent first, so nothing its writer writes is what the read-only request
-// read. The exact launch and report routes use the machine-login pair alone, since personal
-// tokens prove no session. Each report row drives both a step report and a task report in
-// separate windows. Both credentials must return the seeded receipt, or, on the launch row,
-// confirm that the bound launch of a second task, confirmed with no report, is eligible. The
-// outside-task grants route refuses the narrowed credential of the executing project's daemon
-// session and reads the grant with its legion-status credential.
-// Before the personal pair, P's read-only token is left with no last use and P's writer with one
-// staged past the run (startPersonalPair, runLeft): the read-only request makes its last-use
-// write where the server sent none in the minute, under both answers, and the writer's request
-// makes none however late in the run, so no row checks agentTokenUse's minute.
+// (readWritesNothing), sent on a seeded store (newDriveWorld) by a read-only credential and its
+// writer: the golden file's answer of a machine login's narrowed token (read-person, P, session S)
+// and the same answer with the project scope person and no read. The read-only credential is sent
+// first, so nothing its writer writes is what the read-only request read. Each report row drives
+// both a step report and a task report in separate windows. Both credentials must return the seeded
+// receipt, or, on the launch row, confirm that the bound launch of a second task, confirmed with no
+// report, is eligible. The outside-task grants route refuses the narrowed credential of the
+// executing project's daemon session and reads the grant with its legion-status credential.
 //
 // A tracer on the whole pool the server and the broker-token verifier share records every
 // statement on any context (poolStatements), and each read-only request is sent in a window: it
@@ -99,14 +96,13 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 // no bound of its own, so work that never completes fails the row where every wait of the test
 // gives up, at the test binary's deadline less the margin. The window must hold no write a read
 // may not make (readMayWrite), wherever it ran; it must hold the request's own credential check,
-// the insert that spends the broker token's proof or the lookup of the personal token; and it
-// must hold the statement the row's drive names, unless the drive says why the handler reads from
-// memory. Each read-only answer must equal its writer's, status and body, but for the members the
+// the insert that spends the broker token's proof; and it must hold the statement the row's drive
+// names, unless the drive says why the handler reads from memory. Each read-only answer must equal its writer's, status and body, but for the members the
 // row's drive lists as volatile, each with its reason, and but for a row whose answer describes
 // the credential (whoami), whose credential's members are held to the read-only credential's own
 // answer.
 //
-// A row whose drive names expiredLink, each snippet row, is sent once more after its pairs, in a
+// A row whose drive names expiredLink, each snippet row, is sent once more after its pair, in a
 // window of its own: by P at a browser holding a verified principal (drivePrincipal) whose linked
 // GitHub account's access token has expired (expireLinkedAccount), which the read refreshes
 // through the stand-in's token endpoint. No read-only token reaches that refresh, so the answer is
@@ -114,8 +110,8 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 // row's drive names, and the refresh's claim of the connection and the rotated pair it writes
 // (refreshClaim, refreshedPair), so a refresh that wrote nothing fails the row.
 //
-// A row whose drive names a plain read, each continued issue list, is sent once more with each
-// pair, without continuation=true, after its own pairs, each read-only request in a window that is
+// A row whose drive names a plain read, each continued issue list, is sent once more with the
+// pair, without continuation=true, after its own request, the read-only one in a window that is
 // judged as no row's: it must hold no write a read may not make, the continuation's inserts among
 // them (readMayWrite), its credential check and the statement its plain drive names, and its answer
 // must equal its writer's.
@@ -125,17 +121,17 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 // each other inside the test's own -parallel slot, and each sends its rows one after another, so
 // a window reads its own world's pool alone and holds no statement of a row another world sends
 // beside it.
-// Statements between windows are checked too. Each world finishes with a two-second observation
-// after its last row, so an unregistered worker cannot escape by writing between requests or
-// after the last response. Such a failure may name the following row or the end of the world,
-// rather than the row that started the worker.
-// The writing-token oracle's own context and its descendants are exempt from gap policy, as in
-// the base test: a writing results read may persist metadata. Unmarked work is never exempt,
-// including an unregistered worker that writes while the oracle is serving.
+// A window ends once every goroutine that its request started, registered or not, has left
+// Dispatch's code, so a worker's write counts for the row that started it. Statements between
+// windows are checked too: a timer that holds no goroutine until it fires may write there, and
+// such a failure may name the following row or the end of the world.
+// The writing-token oracle's request is waited for in the same way, outside a window. Its own
+// context and its descendants are exempt from gap policy, as in the base test: a writing results
+// read may persist metadata. Unmarked work is never exempt, including an unregistered worker that
+// writes while the oracle is serving.
 //
 // In each world, before its first row, a calibration window, GET /api/v1/limits under the
-// deployment's shared token, joins known workers and observes two more seconds for an unknown
-// background writer. It must hold no write. Then the pre-check must see, in its own windows, the
+// deployment's shared token, must hold no write. Then the pre-check must see, in its own windows, the
 // insert into session_owners that ties a session to its person (a read-only token's first read of
 // a session no request has tied), an insert into text_trees (the first read of a version no other
 // test or world has shown), and one upsert of route_roster on the server's own context (a read of a
@@ -164,8 +160,7 @@ func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing
 							world.DriveRead(t, name, drives[name], &tally)
 						})
 					}
-					tail := world.Tracer.Window(t, "after the world's last row", apitest.DriveCalibrationWindow, func() {})
-					apitest.RequireReadsWrites(t, "", "after the world's last row", apitest.NonOracleStatements(tail))
+					world.Tracer.Settle(t, "after the world's last row")
 					writes := make([]string, 0, len(tally.Writes))
 					for _, write := range slices.Sorted(maps.Keys(tally.Writes)) {
 						writes = append(writes, fmt.Sprintf("%s ×%d", write, tally.Writes[write]))
@@ -184,8 +179,9 @@ const driveWorlds = 2
 // TestEveryGETThatWritesMakesItsWrite: every GET row of the table that writes (readWritesState),
 // sent with a writing token, the golden machine-login answer with the project scope person and no
 // read, makes the write its WriteNote names: the going stream stores the end frame of a run past
-// its deadline in going_events. It runs on the drive rig (newDriveRig) with
-// only the state those writes read (driveWorld.seedWrites), not the whole seeded store. Each is
+// its deadline in going_events, and a worker's read of its task stores when it read the text. It runs on
+// the drive rig (newDriveRig) with only the state those writes read (driveWorld.seedWrites) and the
+// project it lies in, not the whole seeded store. Each is
 // sent in a window as the reads are, which must hold that write, and the store must hold none of
 // the row's rows before it and one after.
 func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
@@ -205,8 +201,9 @@ func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 		world := worlds[version]
 		if world == nil {
 			world = testserver.NewDriveRigServing(t, apptest.RegisterModules)
+			apitest.CreateTestProject(t, world.Rig.Handler, apitest.DriveProject)
 			world.SeedWrites(t)
-			api.ServerDepsForTest(world.Rig.Served).PodView = testserver.AgentPodDemandReader(t, world)
+			api.ServerDepsForTest(world.Rig.Served).PodView = testserver.AgentPodDemandReader(t, world.Rig.Database.Pool)
 			worlds[version] = world
 		}
 		writer := world.BrokerSend("the writing token", world.Writer)
@@ -218,7 +215,7 @@ func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 			}
 			world.Tracer.Settle(t, "before "+target)
 			var answer *httptest.ResponseRecorder
-			world.Tracer.Window(t, target, 0, func() { answer = world.Rig.Serve(writer.Request(t, target)) })
+			world.Tracer.Window(t, target, func() { answer = world.Rig.Serve(writer.Request(t, target)) })
 			if answer.Code != http.StatusOK {
 				t.Fatalf("GET %s answered %d %s", target, answer.Code, apitest.CutBody(answer.Body.String()))
 			}

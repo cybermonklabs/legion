@@ -20,13 +20,27 @@ export const MOD_ROUTE_REQUESTS = "/requests"
 
 export const MOD_ROUTE_ROW_ATTRIBUTION = "/row-attribution"
 
+export const MOD_ROUTE_LEAVE = "/leave"
+
 export const MOD_POST_CHARS_MAX = 4_194_304
 
 export const MOD_SOCKET_PATH_MAX_BYTES = 100
 
 export const MOD_STATUS_TAKEN = 409
 
+export const MOD_STATUS_UNNAMED = 428
+
 export const MOD_INSTANCE_HEADER = "x-claude-envoy-mod"
+
+export const MOD_NUMBER_HEADER = "x-claude-envoy-number"
+
+export const MOD_ANSWER_MS = 10_000
+
+export const MOD_POLL_ANSWER_MS = MOD_POLL_HOLD_MS + MOD_ANSWER_MS
+
+export const MOD_EVENT_QUEUE_MAX = 2_048
+
+export const MOD_EVENT_BUFFER = 2 * MOD_EVENT_QUEUE_MAX
 
 const MOD_SOCKET_RUNTIME_VARIABLE = "XDG_RUNTIME_DIR"
 const MOD_SOCKET_CONFIG_VARIABLE = "CLAUDE_CONFIG_DIR"
@@ -266,11 +280,16 @@ export type ModEvent =
       readonly stop?: ModWithdrawal
     }
   | { readonly kind: "command-complete"; readonly token: string }
-  | { readonly kind: "rows-read" | "rows-let-go"; readonly uuids: readonly string[] }
+  | {
+      readonly kind: "rows-read" | "rows-let-go" | "rows-waiting"
+      readonly uuids: readonly string[]
+    }
   | {
       readonly kind: "rows-given-back"
       readonly uuids: readonly string[]
       readonly messageIds: readonly string[]
+      readonly tokens?: readonly string[]
+      readonly mayBeSeen?: true
     }
   | {
       readonly kind: "append"
@@ -281,6 +300,7 @@ export type ModEvent =
       readonly message: ModAppendMessage
       readonly wrote?: "message" | "pointer"
       readonly dispatchMessageId?: string
+      readonly isCard?: true
       readonly submitted?: true
     }
   | { readonly kind: "model"; readonly model: string }
@@ -469,6 +489,13 @@ export interface ModCallArguments {
     readonly waiting: readonly string[]
   }
   "session.withdraw-cancel": { readonly token: string }
+  "session.take-back": {
+    readonly eventId: string
+    readonly messageId?: string
+    readonly recordName?: string
+    readonly sessionId?: string
+    readonly forRepeat?: true
+  }
   "composer.prepare": {
     readonly token: string
     readonly deadline: number
@@ -501,6 +528,7 @@ export interface ModCallResults {
     | {
         readonly as: "prompt"
         readonly waits?: true
+        readonly mayBeSeen?: true
         readonly uuid?: undefined
         readonly deny?: undefined
       }
@@ -514,6 +542,7 @@ export interface ModCallResults {
   "session.state": ModSessionState
   "session.withdraw": { readonly armed: boolean }
   "session.withdraw-cancel": { readonly cancelled: boolean; readonly stop?: ModWithdrawal }
+  "session.take-back": { readonly end: "withdrawn" | "seen" | "not-known" }
   "composer.prepare": { readonly deny?: string }
   "composer.ready": { readonly ready: boolean }
   "composer.finish": ComposerAdmissionResult
@@ -553,6 +582,7 @@ export type ModResult =
 
 export interface ModHealthBody {
   readonly link: string
+  readonly sessionId?: string | undefined
 }
 
 export interface ModEventsBody {
@@ -581,10 +611,16 @@ export type ModRowAttribution = ModHookedRow | ModNote
 export interface ModRowAttributionAnswer {
   readonly saved: boolean
   readonly ended?: true
+  readonly stopped?: true
 }
 
 export interface ModRequestsBody {
   readonly requests: readonly ModRequest[]
+  readonly socketPath?: string
+}
+
+export interface ModLeaveBody {
+  readonly sessionId: string
 }
 
 export interface ModAckBody {

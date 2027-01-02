@@ -37,7 +37,7 @@ func readMergeBotSight(ctx context.Context, q store.Queryer, viewer model.Viewer
 	for number, sight := range sights {
 		hidden[number] = sight.Hidden
 	}
-	return MergeBotSightOf(viewer, hidden, ranked), nil
+	return mergeBotSightOf(viewer, hidden, ranked), nil
 }
 
 func readMergeBotBatchSight(ctx context.Context, q store.Queryer, viewer model.Viewer, repo string, ranked []mergebot.Member, numbers []int) (mergeBotSight, error) {
@@ -73,24 +73,13 @@ func readMergeBotStagingMembers(ctx context.Context, reads core.MergeBotJournalR
 	return reads.StagingMembers(ctx, repo, stagings)
 }
 
-func MergeBotSightOf(viewer model.Viewer, hidden map[int]bool, ranked []mergebot.Member) mergeBotSight {
+func mergeBotSightOf(viewer model.Viewer, hidden map[int]bool, ranked []mergebot.Member) mergeBotSight {
 	for _, pull := range ranked {
 		if !mergeBotSees(viewer, pull.Rank) {
 			hidden[pull.Number] = true
 		}
 	}
 	return mergeBotSight{viewer: viewer, hidden: hidden}
-}
-
-func (s mergeBotSight) hidesInBatch(number int) bool {
-	return s.hidden[number] || number <= 0 && s.missesProject
-}
-
-func (s mergeBotSight) hidesTests(named []int, batch []mergeBotShadowMemberV2) bool {
-	if len(batch) == 0 {
-		return s.missesProject
-	}
-	return slices.ContainsFunc(named, s.hidesInBatch) || slices.ContainsFunc(batch, func(member mergeBotShadowMemberV2) bool { return s.hidesInBatch(member.Number) })
 }
 
 func (s mergeBotSight) hidesBranch(branch string) bool {
@@ -105,7 +94,9 @@ func (s mergeBotSight) refusal(merge mergebot.MergeAction) string {
 }
 
 func (s mergeBotSight) blankStaging(staging *mergeBotStagingV2) {
-	batchHidden := slices.ContainsFunc(staging.Members, func(member mergeBotMemberV2) bool { return s.hidesInBatch(member.Number) })
+	batchHidden := slices.ContainsFunc(staging.Members, func(member mergeBotMemberV2) bool {
+		return s.hidden[member.Number] || member.Number <= 0 && s.missesProject
+	})
 	if batchHidden {
 		staging.Retried = []string{}
 		for _, push := range staging.Pushes {
@@ -115,6 +106,12 @@ func (s mergeBotSight) blankStaging(staging *mergeBotStagingV2) {
 		}
 		for i := range staging.Cancels {
 			staging.Cancels[i].Work = ""
+		}
+		for i := range staging.Pushes {
+			blankMergeBotBuildRun(staging.Pushes[i].Build)
+		}
+		for i := range staging.MainRuns {
+			blankMergeBotBuildRun(&staging.MainRuns[i].Build)
 		}
 	}
 	for i := range staging.Left {
@@ -128,11 +125,42 @@ func (s mergeBotSight) blankStaging(staging *mergeBotStagingV2) {
 	}
 }
 
+// blankMergeBotBuildRun empties what can name a test in a build run of a batch that holds a hidden
+// pull request: its result's reason, its Jobs' lost reasons, its stored objects' names and its
+// containers' end messages, which can hold the end of a container's log. The outcome, the run ids,
+// the container names, their exit codes and the states stay.
+func blankMergeBotBuildRun(run *mergeBotBuildRunV2) {
+	if run == nil {
+		return
+	}
+	if run.Result != nil {
+		result := *run.Result
+		result.Reason = ""
+		run.Result = &result
+	}
+	for i := range run.Jobs {
+		job := &run.Jobs[i]
+		job.LostReason = ""
+		job.Objects = slices.Clone(job.Objects)
+		for j := range job.Objects {
+			job.Objects[j].Name = ""
+		}
+		for p := range job.Pods {
+			pod := &job.Pods[p]
+			pod.Ended = slices.Clone(pod.Ended)
+			for e := range pod.Ended {
+				pod.Ended[e].Message = ""
+			}
+		}
+	}
+}
+
 func (s mergeBotSight) hidesDeparture(reason string, batchHidden bool) bool {
 	switch reason {
 	case mergebot.LeftOwnFailure, mergebot.LeftConflict, mergebot.LeftLayerBelow:
 		return false
-	case mergebot.LeftNotReady:
+	case mergebot.LeftNotReady, mergebot.LeftCheckNotProven:
+		// A readiness fact and an issue's check ID come from project issues.
 		return s.missesProject
 	}
 	return batchHidden
@@ -145,7 +173,7 @@ func mergeBotSees(viewer model.Viewer, rank mergewindow.DeliveryRank) bool {
 	return viewer.All || slices.Contains(viewer.Sees, rank.Project)
 }
 
-func MergeBotGroupPulls(groups []mergebot.Group) []mergebot.Member {
+func mergeBotGroupPulls(groups []mergebot.Group) []mergebot.Member {
 	var pulls []mergebot.Member
 	for _, group := range groups {
 		pulls = append(pulls, group.Members...)

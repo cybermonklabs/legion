@@ -24,13 +24,11 @@
 ["TestADeleteRestoresTheConsumerWithTheTopicItsCacheHasNotHeardOf"]	270
 ["TestADeleteThatRacesARegistrationLeavesTheConsumerWithTheTopicItAnswered"]	270
 ["TestADeletedSessionsConsumerIsNotBroughtBackByTheRelaysRetry"]	270
-["TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce"]	270
 ["TestADeniedPublishIsRefusedPermanentlyAndNotRecordedAsBusUnavailable"]	270
 ["TestADeregistrationAnswersWhileItsConsumerDeleteWaits"]	270
 ["TestADeregistrationOnARoleClaimViewThatCannotBeServedCostsOneScanAndNotAReadPerClaim"]	270
 ["TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages"]	270
 ["TestADirectMessageSentAfterTheClaimsHourIsHandedOver"]	270
-["TestADirectMessagesKeysAreTheOnesDispatchWrites"]	270
 ["TestADispatchRoleRoutedEventToAnUnheldRoleReachesTheNextHolder"]	270
 ["TestADrainStopsWhenTheRoleChangesHolderUnderIt"]	270
 ["TestADrainThatFailedAForwardLeavesThatCopyAndTheRestToTheNextDrain"]	270
@@ -206,12 +204,10 @@
 ["TestARoleSendWhoseForwardCouldNotBeRelayedWholeIs413"]	270
 ["TestARoleViewWhoseFirstScanTimedOutIsTheBusNotAnsweringOnTheSessionRoutes"]	270
 ["TestARunOfGiveBacksEndsWhenAFreshAnswerRelaysTheEvent"]	270
-["TestASIGTERMWhileAnotherTaskHoldsTheDurableIsAnOrderedShutdown"]	270
 ["TestASecondProcessOfOneSessionIdIsRefusedTheRoleWhileTheRoleClaimViewCannotAnswer"]	270
 ["TestASecondRegistrationWithoutATmuxPlaceClearsTheStoredTmuxPlace"]	270
 ["TestASendAnsweredNotFoundAndDispatchsQueuedCopyStoreOneWake"]	270
 ["TestASendAnswersConnectedWhenTheListenerMayNotProbe"]	270
-["TestASendReadsASessionWhoseConnectionClosedAsStopped"]	270
 ["TestASendToAnEntryWithoutConsumerDeliveryIsNotProbed"]	270
 ["TestASendWhileTheDeployedStreamLacksTheAgentSubjectAnswers503AndStoresNothing"]	270
 ["TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored"]	270
@@ -300,8 +296,6 @@
 ["TestAnUnsubscribeNamesEveryFormItRemoved"]	270
 ["TestAnUnsubscribePreservesTheLossOfItsInterruptedFilterRead"]	270
 ["TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt"]	270
-["TestAwaitDurableBoundEndsAtTheGrantsRefusal"]	270
-["TestBindListenerDurableGivesUpAtTheDeadline"]	270
 ["TestBrokerTokensRefuseABusWithNoJetStream"]	270
 ["TestCIVerifySettingIsOnOrOffAndRefusesAnythingElse"]	270
 ["TestCheckSelfHealth_ClosedConnReturnsError"]	270
@@ -474,7 +468,6 @@
 ["TestSessionsHandler_NoInterestsData"]	270
 ["TestSessionsListRowForASessionWithNoInterestRecordMatchesTheFixture"]	270
 ["TestSlackURLVerificationIsAnsweredOnlyOnceItsSignatureChecks"]	270
-["TestStartListenerSubscriptionMigratesLegacyDurableConsumer"]	270
 ["TestStartingGateLogsEachRefusedRequest"]	270
 ["TestStartingGate_Closed_Returns503"]	270
 ["TestSubjectIndexAcksADurableMessageNoSessionNeedsBeforeDecodingIt"]	270
@@ -491,7 +484,6 @@
 ["TestTheDefaultSessionReapIntervalMeetsTheTwoMinuteAdoption"]	270
 ["TestTheDispatchPrincipalIsReadAtStartAndOneNoCredentialCouldProveRefusesIt"]	270
 ["TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt"]	270
-["TestTheEdgeRefusesToStartWithoutTheStream"]	270
 ["TestTheFanoutRecordsARecipientItCannotReachBeforeItsException"]	270
 ["TestTheFanoutSkipsAMessageOnAFollowedTopicAsAnEchoOfTheSessionThatPublishedIt"]	270
 ["TestTheGrantGuardRefusesARelaunchedProcessOnlyUntilItsPredecessorsLastFailureAges"]	270
@@ -555,6 +547,7 @@
 ["TestThermoOpsListenerConfigAllowsExplicitWidening"]	270
 ["TestThermoOpsListenerConfigDefaultsToLoopback"]	270
 ["TestTopicPrefix"]	270
+["TestTwoDistinctDeliveryExceptionsAreBothStoredAndAnOversizedOneLogsOneError"]	270
 ["TestTwoReMarksOfOneSessionDoNotRunAtOnce"]	270
 ["TestUnplaceableDeferralsStopAtTheirCap"]	270
 ["TestUnplaceableRetryWindowFitsTheBoundsItDependsOn"]	270

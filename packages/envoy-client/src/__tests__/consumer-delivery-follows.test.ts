@@ -127,6 +127,17 @@ describe("adopted follows", () => {
     expect(seqs(handed)).toEqual([2, 3]);
   });
 
+  test("a topic adopted from a known time delivers what was stored since then, and nothing older", () => {
+    const { delivery, handed, answersTo } = setup(END);
+    delivery.adoptFollows([ROLE_TOPIC], T0);
+    delivery.setFollowed([ROLE_TOPIC]);
+    delivery.receive(relay(1, ROLE_POST, T0 - MINUTE));
+    delivery.receive(relay(2, ROLE_POST, T0));
+
+    expect(answersTo(1)).toEqual(["done"]);
+    expect(seqs(handed)).toEqual([2]);
+  });
+
   test("an adopted topic's backlog is still owed after a restart", () => {
     const original = setup(END);
     original.delivery.adoptFollows([ROLE_TOPIC]);
@@ -141,6 +152,21 @@ describe("adopted follows", () => {
 });
 
 describe("ended follows", () => {
+  test("a new time for a follow leaves a message that was put off, and the end of its topic, as they are", () => {
+    const { delivery, handed } = setup(END);
+    delivery.adoptFollows([ROLE_TOPIC], T0 + MINUTE);
+    delivery.receive(relay(5, ROLE_POST, END - MINUTE));
+    handed.at(-1)?.nak("busy");
+    delivery.endFollowsAt([ROLE_TOPIC], END);
+    delivery.dateFollow(ROLE_TOPIC, T0);
+    const { resume, follows, ended } = delivery.snapshot();
+    expect({ resume, follows, ended }).toEqual({
+      resume: { stream_id: STREAM, seq: 4 },
+      follows: { [ROLE_TOPIC]: T0 },
+      ended: { [ROLE_TOPIC]: END },
+    });
+  });
+
   test("an ended role follow brings its older frames, also where the next registration leaves it out", () => {
     const { delivery, handed, clock, answersTo } = setup();
     delivery.setFollowed([ROLE_TOPIC, OTHER_TOPIC]);

@@ -71,13 +71,9 @@
       }
     ],
     "references_changed_truncated": true,
-    "references_changed_truncated_kinds": [
-      "block"
-    ],
+    "references_changed_truncated_kinds": ["block"],
     "thread_root_id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
-    "thread_logins": [
-      "alice@example.com"
-    ],
+    "thread_logins": ["alice@example.com"],
     "ask_question": "Which rollout should we use?",
     "ask_state": "open",
     "ask_waiting_on": "agent"

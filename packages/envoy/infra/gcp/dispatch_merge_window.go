@@ -12,6 +12,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/verification"
 )
@@ -195,6 +196,32 @@ func refuseDispatchRepositoryList(input string, names, repos []string) error {
 
 func dispatchRepositoryList(names []string) string {
 	return strings.Join(slices.Sorted(slices.Values(names)), ",")
+}
+
+func refuseDispatchMergeBotProfiles(profiles map[string]string, repos []string) error {
+	named := map[string]bool{}
+	for _, repo := range slices.Sorted(maps.Keys(profiles)) {
+		lower := strings.ToLower(repo)
+		switch {
+		case !slices.ContainsFunc(repos, func(r string) bool { return strings.ToLower(r) == lower }):
+			return core.InputErrorf("mergeBotProfiles", "mergeBotProfiles[%q]: %s is not a repository mergeWindowRepos names", repo, repo)
+		case !dispatchMergeBotProfilePrefix(profiles[repo]):
+			return core.InputErrorf("mergeBotProfiles", "mergeBotProfiles[%q] must be capital letters and digits in words joined by single underscores, from a letter", repo)
+		case named[lower]:
+			return core.InputErrorf("mergeBotProfiles", "mergeBotProfiles names %s twice", lower)
+		}
+		named[lower] = true
+	}
+	return nil
+}
+
+func dispatchMergeBotProfilePrefix(prefix string) bool {
+	_, err := policy.NameToSlug(prefix + "_STAGE")
+	return err == nil
+}
+
+func dispatchMergeBotProfiles(profiles map[string]string) string {
+	return dispatchMergeBotModes(profiles)
 }
 
 func dispatchMergeWindowPod(image string) corev1.PodSpecArgs {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -51,7 +52,7 @@ func (r *docsWriterRig) settledAskTies() docsWriter {
 			r.docsEventAppendStep(),
 			docsCausedTuplesStep("the follows' tuple append", "", holdDocsTableWrites(r, "graph_tuples")),
 			docsCausedPlainTuplesStep("the ties' tuples", "", gatedDocsWrites(r, "insert", "graph_tuples", func() string {
-				return "new.from_kind = 'ask' and new.kind = " + docsLiteral(refs.TupleShaped)
+				return "new.from_kind = 'ask' and new.kind = " + docsLiteral(graphstore.TupleShaped)
 			})),
 		},
 		ready: func(t *testing.T, ctx context.Context) docsRun {
@@ -84,7 +85,7 @@ func (r *docsWriterRig) tiesCaused(ctx context.Context, document, block string) 
 		join graph_tuples t on t.from_kind = $3 and t.from_id = a.id::text and t.kind = $4
 		join events e on e.id = t.source_event and e.type = 'ask.opened'
 		where a.block_artifact_id = $1 and a.block_id = $2
-	`, document, block, graphstore.KindAsk, refs.TupleShaped).Scan(&ties); err != nil {
+	`, document, block, graphstore.KindAsk, graphstore.TupleShaped).Scan(&ties); err != nil {
 		return fmt.Errorf("read the ties of the ask of block %s: %w", block, err)
 	}
 	if ties == 0 {
@@ -202,7 +203,7 @@ func (r *docsWriterRig) settledInvalidAsk() docsWriter {
 				if err := r.settle(ctx, document); err != nil {
 					return err
 				}
-				if _, held, err := graphstore.CurrentValue(ctx, r.database.Pool, graphstore.KindAsk, flagged, "invalid"); err != nil || !held {
+				if _, held, err := graphstoretest.CurrentValue(ctx, r.database.Pool, graphstore.KindAsk, flagged, "invalid"); err != nil || !held {
 					return fmt.Errorf("the node of ask %s holds no invalid value (%v): PlanInvalidReasons stated none", flagged, err)
 				}
 				return nil
@@ -283,7 +284,7 @@ func (r *docsWriterRig) settledCarry() docsWriter {
 				return "new.id = " + docsLiteral(request) + "::uuid and new.state = 'answered'"
 			})),
 			docsGatedEventStep(r, "the answer's event", "ask.answered"),
-			docsCausedTuplesStep("the answer's facts", "the answer's event", gatedDocsWrites(r, "insert", "graph_tuples", func() string {
+			docsCausedPlainTuplesStep("the answer's facts", "the answer's event", gatedDocsWrites(r, "insert", "graph_tuples", func() string {
 				return docsAnswerStateTuples(request)
 			})),
 			docsGatedEventStep(r, "the approval's event", "artifact.approved"),

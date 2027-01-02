@@ -4,61 +4,52 @@ package api
 
 import (
 	"context"
-	apiMoveContext "context"
 
 	"time"
 
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	apiMoveModel "github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 )
 
 // What the tests of delivery alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-type CapabilityCheckRequestForTest = capabilityCheckRequest
-
-func MergeBotGroupV2OfForTest(group mergebot.Group, viewer model.Viewer) apidelivery.MergeBotGroupV2 {
-	return apidelivery.MergeBotGroupV2Of(group, apidelivery.MergeBotSightOf(viewer, map[int]bool{}, apidelivery.MergeBotGroupPulls([]mergebot.Group{group})))
-}
-
 func ServerBroadcastResolveBudgetForTest(v *server) *time.Duration { return &v.BroadcastResolveBudget }
 
-var ServerFetchHolderLivenessForTest = (*server).FetchHolderLiveness
-
-var ServerQueueUndeliveredForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 pgx.Tx, arg2 rolesend.End) (apiMoveModel.CommitComment, error) {
-	return (&conversations.Server{Server: apiMoveServer.Server}).QueueUndelivered(arg0, arg1, arg2)
+var ServerFetchHolderLivenessForTest = func(s *server, ctx context.Context, q core.Queryer, holder model.IssueClaim, viewer model.Viewer) (issuekit.HolderLiveness, error) {
+	return issuekit.Of(s.Server).FetchHolderLiveness(ctx, q, holder, viewer)
 }
 
-var ServerReadDeliveryPopulationForTest = (*server).ReadDeliveryPopulation
-
-var ServerReadPipelinePopulationForTest = (*server).ReadPipelinePopulation
+var ServerQueueUndeliveredForTest = func(s *server, arg0 context.Context, arg1 pgx.Tx, arg2 rolesend.End) (model.CommitComment, error) {
+	return (&conversations.Server{Server: s.Server}).QueueUndelivered(arg0, arg1, arg2)
+}
 
 func ServerSettleOwedDeliveriesFuncForTest(v *server) func(ctx context.Context) error {
 	return (&conversations.Server{Server: v.Server}).SettleOwedDeliveries
 }
 
-var ServerSettleSupersededMentionsForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context) error {
-	return (&conversations.Server{Server: apiMoveServer.Server}).SettleSupersededMentions(arg0)
+var ServerSettleSupersededMentionsForTest = func(s *server, arg0 context.Context) error {
+	return (&conversations.Server{Server: s.Server}).SettleSupersededMentions(arg0)
 }
 
-var ServerSettleUndeliverableForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context) error {
-	return (&conversations.Server{Server: apiMoveServer.Server}).SettleUndeliverable(arg0)
+var ServerSettleUndeliverableForTest = func(s *server, arg0 context.Context) error {
+	return (&conversations.Server{Server: s.Server}).SettleUndeliverable(arg0)
 }
 
-var ServerSettleUndeliverableMentionForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 conversations.UndeliverableAttempt) (bool, error) {
-	return (&conversations.Server{Server: apiMoveServer.Server}).SettleUndeliverableMention(arg0, arg1)
+var ServerSettleUndeliverableMentionForTest = func(s *server, arg0 context.Context, arg1 conversations.UndeliverableAttempt) (bool, error) {
+	return (&conversations.Server{Server: s.Server}).SettleUndeliverableMention(arg0, arg1)
 }
 
 func ServerSweepBatchForTest(v *server) *int { return &v.SweepBatch }
 
-var ServerSweepBatchSizeForTest = (*server).SweepBatchSize
+var ServerSweepBatchSizeForTest = func(s *server) int { return conversationkit.Of(s.Server).SweepBatchSize() }
 
-var ServerUndeliverableDeliveriesForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context) ([]conversations.UndeliverableAttempt, bool, error) {
-	return (&conversations.Server{Server: apiMoveServer.Server}).UndeliverableDeliveries(arg0)
+var ServerUndeliverableDeliveriesForTest = func(s *server, arg0 context.Context) ([]conversations.UndeliverableAttempt, bool, error) {
+	return (&conversations.Server{Server: s.Server}).UndeliverableDeliveries(arg0)
 }

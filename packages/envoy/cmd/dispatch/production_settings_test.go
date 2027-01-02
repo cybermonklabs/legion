@@ -8,17 +8,15 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 const productionGitHubLoopsFile = "testdata/production-github-loops.env"
-
-const approvalCheckFile = "testdata/infra-4843-approval-check.env"
 
 var gitHubLoopGroupAnchors = []string{"DISPATCH_APP_ID", "DISPATCH_APP_SLUG", "DISPATCH_GITHUB_API_BASE", "DISPATCH_REDELIVERY_HOOK", "DISPATCH_VERDICT_APP_ID", "DISPATCH_CANCEL_APP_ID", "DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_BROKER_URL"}
 
@@ -27,6 +25,7 @@ var notGitHubLoopSettings = map[string]string{
 	"DISPATCH_GITHUB_LINK_CALLBACK_URL":  "the GitHub account link's callback: a person's link request reads it, no loop",
 	"DISPATCH_GITHUB_LINK_CLIENT_SECRET": "the GitHub account link's client secret: a person's link request reads it, no loop",
 	"DISPATCH_DEV_SIGNIN":                "a loopback dev server's sign-in, refused beside production's sign-in",
+	"DISPATCH_DEPLOY_RECORDER_ORIGIN":    "the repository whose Apply receipts a deploy recorder's post may carry: that post reads it, no loop",
 	gitHubReadProfileSetting:             "the broker reader's profile, which the server refuses beside an App; production's loops run with one",
 	gitHubReadRepositorySetting:          "the broker reader's repository, which the server refuses beside an App; production's loops run with one",
 	gitHubReadServiceSetting:             "the broker reader's service identity, which the server refuses beside an App; production's loops run with one",
@@ -40,10 +39,10 @@ var testSuppliedSettings = map[string]string{
 	"DISPATCH_MERGE_WINDOW_WORKER_URL": "the URL of the conflict worker, a private in-cluster host in production",
 }
 
-// TestTheProductionSettingsNameEveryGitHubLoopSetting holds productionGitHubLoopsFile and
-// approvalCheckFile to the server's settings table, so a test that boots the server with them runs
-// each GitHub loop as production does: the delivery reconcile with its CI-results repair and CI
-// repair step, the webhook redelivery sweep, the merge window and its bot, the merge-group cancel,
+// TestTheProductionSettingsNameEveryGitHubLoopSetting holds productionGitHubLoopsFile to
+// the server's settings table, so a test that boots with that file runs
+// each GitHub loop as production does: the delivery reconcile with its CI repair step,
+// the webhook redelivery sweep, the merge window and its bot, the merge-group cancel,
 // the architecture import and the rate reading.
 //
 // The table marks no row as a GitHub loop's, so the test derives the loops' settings from how the
@@ -59,13 +58,12 @@ var testSuppliedSettings = map[string]string{
 // derivation does not count fails the test, so neither list outlives its row.
 //
 // The test fails naming the setting when productionGitHubLoopsFile leaves out a counted setting or
-// names a test-supplied one, when either file names a variable the table does not declare or a
-// test-only one, and when the server's own reader refuses the files: resolveBootConfig and
+// names a test-supplied one, names an undeclared or test-only variable,
+// or the server's own reader refuses the file: resolveBootConfig and
 // loadAppCredentials, as prepareStartup calls them, and the merge bot's check of the App's key.
 func TestTheProductionSettingsNameEveryGitHubLoopSetting(t *testing.T) {
 	t.Parallel()
 	production := readSettingsFile(t, productionGitHubLoopsFile)
-	approval := readSettingsFile(t, approvalCheckFile)
 
 	counted := gitHubLoopSettings(t)
 	for _, excluded := range []map[string]string{notGitHubLoopSettings, testSuppliedSettings} {
@@ -103,54 +101,37 @@ func TestTheProductionSettingsNameEveryGitHubLoopSetting(t *testing.T) {
 			declared[row.fileVariable()] = true
 		}
 	}
-	for _, file := range []settingsFile{production, approval} {
-		for _, line := range file.lines {
-			at := file.path + ":" + strconv.Itoa(line.number)
-			switch {
-			case !declared[line.name]:
-				t.Errorf("%s: %s is no setting the server declares (cmd/dispatch/settings_*.go)", at, line.name)
-			case strings.HasPrefix(line.name, "DISPATCH_TEST_"):
-				t.Errorf("%s: %s is a test-only setting, which the server refuses in production", at, line.name)
-			}
-			if _, supplied := testSuppliedSettings[line.name]; supplied && file.path == production.path {
-				t.Errorf("%s: %s is left to the test that boots with the file (%s)", at, line.name, testSuppliedSettings[line.name])
-			}
+	for _, line := range production.lines {
+		at := production.path + ":" + strconv.Itoa(line.number)
+		switch {
+		case !declared[line.name]:
+			t.Errorf("%s: %s is no setting the server declares (cmd/dispatch/settings_*.go)", at, line.name)
+		case strings.HasPrefix(line.name, "DISPATCH_TEST_"):
+			t.Errorf("%s: %s is a test-only setting, which the server refuses in production", at, line.name)
+		}
+		if _, supplied := testSuppliedSettings[line.name]; supplied {
+			t.Errorf("%s: %s is left to the test that boots with the file (%s)", at, line.name, testSuppliedSettings[line.name])
 		}
 	}
 
-	supplied := suppliedValues(t)
-	for _, row := range []struct {
-		name  string
-		files []settingsFile
-	}{
-		{"production", []settingsFile{production}},
-		{"production with the approval check", []settingsFile{production, approval}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			values := settingsFileValues(row.files...)
-			for name, value := range supplied {
-				values[name] = value
-			}
-			env := bootEnvironment(values)
-			boot, err := resolveBootConfig(env)
-			if err != nil {
-				t.Fatalf("the server refuses %s: %v", row.name, err)
-			}
-			app, _, err := loadAppCredentials(env, t.TempDir())
-			if err != nil {
-				t.Fatalf("the server refuses the App of %s: %v", row.name, err)
-			}
-			if err := mergeBotNeedsAppKey(boot, app); err != nil {
-				t.Fatalf("the merge bot refuses %s: %v", row.name, err)
-			}
-			if app == nil || strconv.FormatInt(app.ID, 10) != values["DISPATCH_APP_ID"] {
-				t.Errorf("the App read from %s is %+v, want DISPATCH_APP_ID %q", row.name, app, values["DISPATCH_APP_ID"])
-			}
-			if got, want := boot.MergeWindowApprovalCheck.Name, values["DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"]; got != want {
-				t.Errorf("the approval check read from %s is %q, want %q", row.name, got, want)
-			}
-		})
+	values := settingsFileValues(production)
+	for name, value := range suppliedValues(t) {
+		values[name] = value
+	}
+	env := bootEnvironment(values)
+	boot, err := resolveBootConfig(env)
+	if err != nil {
+		t.Fatalf("the server refuses production: %v", err)
+	}
+	app, _, err := loadAppCredentials(env, t.TempDir())
+	if err != nil {
+		t.Fatalf("the server refuses the production App: %v", err)
+	}
+	if err := mergeBotNeedsAppKey(boot, app); err != nil {
+		t.Fatalf("the merge bot refuses production: %v", err)
+	}
+	if app == nil || strconv.FormatInt(app.ID, 10) != values["DISPATCH_APP_ID"] {
+		t.Errorf("the App read from production is %+v, want DISPATCH_APP_ID %q", app, values["DISPATCH_APP_ID"])
 	}
 }
 
@@ -166,123 +147,75 @@ func suppliedValues(t *testing.T) map[string]string {
 }
 
 // The check runs Dispatch writes itself, which no read counts as CI evidence (dispatchChecks), as
-// production's settings build them with the approval check's two settings added. The approval
-// check the fixture names, `Legion verification` (DISPATCH_MERGE_WINDOW_APPROVAL_CHECK) by App
-// 5341240 (DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID), is one of the checks Dispatch's or Legion's own
-// processes post (checknames.DispatchWritten), so a run of that name is left out whichever App
-// posted it: by App 5341240, and by App 5341305, Dispatch's own App (DISPATCH_APP_ID, which posts
-// the merge window's runs), and the results routes' SelectionInput keeps neither; legion-verdict
-// and merge-window are left out by name too. An approval check whose name is on no such list is
-// keyed on both settings: with the name team-approval in its place, a run of that name by App
-// 5341240 is left out and one by App 5341305 is not, and SelectionInput keeps the second alone.
-// Production alone sets neither approval setting, so no approval run is on its list: a
-// team-approval run of App 5341240 counts there. Mutants: the approval entry keyed on
-// DISPATCH_APP_ID (the 5341240 team-approval run counts; fails); the approval entry keyed on the
-// name alone (the 5341305 team-approval run is left out; fails); the list of names left out of
-// Written (the 5341305 Legion verification run counts; fails).
-func TestTheProductionSettingsListTheLegionVerificationRunAsDispatchs(t *testing.T) {
+// production's settings build them: a run of a check that Dispatch's or Legion's own processes post
+// (checknames.DispatchWritten) is left out whichever App posted it, Dispatch's own App
+// (DISPATCH_APP_ID) and the verdict App (DISPATCH_VERDICT_APP_ID) alike, and the results routes'
+// SelectionInput keeps neither legion-verdict run; a run of any other name is not left out.
+// Mutant: legion-verdict keyed on the verdict App (the legion-verdict run of Dispatch's App counts;
+// fails).
+func TestTheProductionSettingsExcludeDispatchsOwnRunsFromCIEvidence(t *testing.T) {
 	t.Parallel()
-	production := readSettingsFile(t, productionGitHubLoopsFile)
-	const otherApproval = "team-approval"
-	checksOf := func(approvalName string, files ...settingsFile) (cievents.DispatchChecks, map[string]string) {
-		t.Helper()
-		values := settingsFileValues(files...)
-		for name, value := range suppliedValues(t) {
-			values[name] = value
-		}
-		if approvalName != "" {
-			values["DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"] = approvalName
-		}
-		boot, err := resolveBootConfig(bootEnvironment(values))
-		if err != nil {
-			t.Fatalf("the server refuses %s: %v", files[len(files)-1].path, err)
-		}
-		return dispatchChecks(boot), values
-	}
-	checks, values := checksOf("", production, readSettingsFile(t, approvalCheckFile))
-	approval := values["DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"]
-	approvalApp, err := strconv.ParseInt(values["DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"], 10, 64)
-	if err != nil || approval != "Legion verification" {
-		t.Fatalf("the approval check fixture gives check %q and App %q, want Legion verification: %v", approval, values["DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"], err)
-	}
-	dispatchApp, err := strconv.ParseInt(values["DISPATCH_APP_ID"], 10, 64)
-	if err != nil || dispatchApp == approvalApp {
-		t.Fatalf("DISPATCH_APP_ID=%q, the approval App %d: want two Apps", values["DISPATCH_APP_ID"], approvalApp)
-	}
-	verdictApp, err := strconv.ParseInt(values["DISPATCH_VERDICT_APP_ID"], 10, 64)
-	if err != nil {
-		t.Fatalf("DISPATCH_VERDICT_APP_ID=%q: %v", values["DISPATCH_VERDICT_APP_ID"], err)
-	}
-	other, _ := checksOf(otherApproval, production, readSettingsFile(t, approvalCheckFile))
-	alone, _ := checksOf("", production)
-	for _, row := range []struct {
-		settings string
-		checks   cievents.DispatchChecks
-		name     string
-		app      int64
-		holds    bool
-	}{
-		{"the fixture", checks, approval, approvalApp, true},
-		{"the fixture", checks, approval, dispatchApp, true},
-		{"the fixture", checks, "legion-verdict", verdictApp, true},
-		{"the fixture", checks, "merge-window", dispatchApp, true},
-		{"the fixture", checks, "ci-ok", 15368, false},
-		{"team-approval", other, otherApproval, approvalApp, true},
-		{"team-approval", other, otherApproval, dispatchApp, false},
-		{"team-approval", other, approval, dispatchApp, true},
-		{"production alone", alone, otherApproval, approvalApp, false},
-		{"production alone", alone, approval, dispatchApp, true},
-	} {
-		if got := row.checks.Written(cievidence.CheckRun{Name: row.name, AppID: row.app}); got != row.holds {
-			t.Errorf("%s: Dispatch's own checks %+v write a run %q of App %d: %t, want %t", row.settings, row.checks, row.name, row.app, got, row.holds)
-		}
-	}
-	if alone.Approval != (mergewindow.ApprovalCheck{}) {
-		t.Errorf("production's settings alone give the approval check %+v, want none", alone.Approval)
-	}
-	runs := func(name string) []cievidence.CheckRun {
-		return []cievidence.CheckRun{
-			{ID: 1, Name: name, AppID: approvalApp, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess},
-			{ID: 2, Name: name, AppID: dispatchApp, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess},
-		}
-	}
-	if input, _ := cievents.SelectionInput(cievents.Head{Known: true, Runs: runs(approval)}, checks); len(input.Runs) != 0 {
-		t.Errorf("SelectionInput keeps %+v of the %q runs; want none", input.Runs, approval)
-	}
-	if input, _ := cievents.SelectionInput(cievents.Head{Known: true, Runs: runs(otherApproval)}, other); len(input.Runs) != 1 || input.Runs[0].ID != 2 {
-		t.Errorf("SelectionInput keeps %+v; want only run 2, the %q run of App %d", input.Runs, otherApproval, dispatchApp)
-	}
-}
-
-// The approval-check fixture names App 5341240, the one Legion App that writes `Legion
-// verification`, and the merge window takes approval from that App's success at the head and none
-// from a success of App 5341305, the merge window's own App. Mutant: the fixture at 5341305 (fails).
-func TestTheApprovalCheckFixtureNamesTheLegionApp(t *testing.T) {
-	t.Parallel()
-	values := settingsFileValues(readSettingsFile(t, productionGitHubLoopsFile), readSettingsFile(t, approvalCheckFile))
+	values := settingsFileValues(readSettingsFile(t, productionGitHubLoopsFile))
 	for name, value := range suppliedValues(t) {
 		values[name] = value
 	}
 	boot, err := resolveBootConfig(bootEnvironment(values))
 	if err != nil {
-		t.Fatalf("the server refuses production with the approval check: %v", err)
+		t.Fatalf("the server refuses production: %v", err)
 	}
-	approval := boot.MergeWindowApprovalCheck
-	if approval.Name != "Legion verification" || approval.AppID != 5341240 {
-		t.Fatalf("the approval check fixture gives %+v; want Legion verification by App 5341240", approval)
+	checks := dispatchChecks(boot)
+	dispatchApp, err := strconv.ParseInt(values["DISPATCH_APP_ID"], 10, 64)
+	if err != nil {
+		t.Fatalf("DISPATCH_APP_ID=%q: %v", values["DISPATCH_APP_ID"], err)
 	}
+	verdictApp, err := strconv.ParseInt(values["DISPATCH_VERDICT_APP_ID"], 10, 64)
+	if err != nil || dispatchApp == verdictApp {
+		t.Fatalf("DISPATCH_VERDICT_APP_ID=%q, the Dispatch App %d: want two Apps (%v)", values["DISPATCH_VERDICT_APP_ID"], dispatchApp, err)
+	}
+	const verification = "Legion verification"
+	for _, row := range []struct {
+		name  string
+		app   int64
+		holds bool
+	}{
+		{verification, verdictApp, true},
+		{verification, dispatchApp, true},
+		{"legion-verdict", dispatchApp, true},
+		{"legion-verdict", verdictApp, true},
+		{"merge-window", dispatchApp, true},
+		{"ci-ok", 15368, false},
+	} {
+		if got := checks.Written(cievidence.CheckRun{Name: row.name, AppID: row.app}); got != row.holds {
+			t.Errorf("Dispatch's own checks %+v write a run %q of App %d: %t, want %t", checks, row.name, row.app, got, row.holds)
+		}
+	}
+	input, _ := cievents.SelectionInput(cievents.Head{Known: true, Runs: []cievidence.CheckRun{
+		{ID: 1, Name: "legion-verdict", AppID: verdictApp, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess},
+		{ID: 2, Name: "legion-verdict", AppID: dispatchApp, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess},
+	}}, checks)
+	if len(input.Runs) != 0 {
+		t.Errorf("SelectionInput keeps %+v; want no legion-verdict run, whichever App posted it", input.Runs)
+	}
+}
+
+func TestTheWindowReadsLegionVerificationFromTheRulesPinnedApp(t *testing.T) {
+	t.Parallel()
 	const head = "1111111111111111111111111111111111111111"
-	apps := map[string][]int64{approval.Name: {5341240}}
+	const check = "Legion verification"
 	readiness := func(app int64) mergewindow.Readiness {
-		pr := mergewindow.PullRequest{Number: 7, Head: head, FactsHead: head, ChecksHead: head,
-			ApprovalCheck: &mergewindow.ApprovalCheckRun{Head: head, AppID: app, ID: 9, Conclusion: "success", CompletedAt: time.Now()}}
-		return mergewindow.ApprovalReadiness(pr, []string{approval.Name}, apps, approval)
+		pr := mergewindow.PullRequest{Number: 7, Head: head, BaseRef: "main"}
+		mergewindowtest.SetGitHubInputs(&pr, "base")
+		o := pr.GitHubReadiness
+		o.Rules.Required = []string{check}
+		o.Rules.Checks.CheckApps = map[string][]int64{check: {5341240}}
+		o.HeadChecks.Contexts = []mergewindow.GitHubCheckEvidence{{Name: check, App: app, Run: 9, State: "COMPLETED", Conclusion: "SUCCESS"}}
+		return mergewindow.GitHubAdmission(pr, "base", mergewindow.AdmissionProducer{}, mergewindow.BranchRulesAdmission)
 	}
 	if got := readiness(5341240); !got.Ready {
 		t.Errorf("a Legion verification success of App 5341240 gives %+v; want ready", got)
 	}
 	if got := readiness(5341305); got.Ready {
-		t.Errorf("a Legion verification success of App 5341305 gives %+v; want no approval", got)
+		t.Errorf("a Legion verification success of App 5341305 gives %+v; want the required check to fail", got)
 	}
 }
 

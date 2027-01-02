@@ -27,17 +27,18 @@ type roomRendering struct {
 	instance  *roomInstance
 	sizeHolds *heldSizes
 
-	rendering   *layoutRendering
-	fragment    *crdt.YXmlFragment
-	blocks      []roomBlock
-	asks        map[string]struct{}
-	loadedUnder pmdoc.Schema
-	seq         uint64
-	lastTaken   takenRendering
-	scratch     noteScratch
-	notes       commitNotes
-	resident    residentRendering
-	verdict     atomic.Uint64
+	rendering  *layoutRendering
+	fragment   *crdt.YXmlFragment
+	blocks     []roomBlock
+	chargeKept func(kept int64)
+	asks       map[string]struct{}
+	seq        uint64
+	lastTaken  takenRendering
+	scratch    noteScratch
+	notes      commitNotes
+	followers  []*commitFollower
+	resident   residentRendering
+	verdict    atomic.Uint64
 
 	paths  *renderPathCounts
 	hooks  *commitHooks
@@ -260,7 +261,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 			logTo(r.logger).Error("dispatch: the room's commit note failed; the commit counts as a content change", "room", r.room, "panic", recovered)
 		}
 		r.scratch.clear()
-		r.noted(note)
+		r.notes.keep(r, note)
 		value = note
 	}()
 	root := crdt.SharedType(fragment)
@@ -324,6 +325,7 @@ func (r *roomRendering) moveGeneration() {
 	cache.mu.Lock()
 	cache.generation++
 	cache.entry, cache.rendering, cache.flight = nil, nil, nil
+	r.chargeKeptLocked()
 	cache.mu.Unlock()
 }
 
@@ -640,12 +642,25 @@ func (r *roomRendering) finish(blocks []roomBlock, replaced bool) {
 		clear(old)
 		r.scratch.spare = old[:0]
 	}
-	if r.rendering == nil {
-		return
-	}
 	r.resident.mu.Lock()
-	r.resident.rendering = r.rendering
-	r.resident.mu.Unlock()
+	defer r.resident.mu.Unlock()
+	if r.rendering != nil {
+		r.resident.rendering = r.rendering
+	}
+	r.resident.blocks = len(r.blocks)
+	r.chargeKeptLocked()
+}
+
+func (r *roomRendering) chargeKeptLocked() {
+	cache := &r.resident
+	kept := int64(cache.blocks) * roomHeapPerBlock
+	if cache.entry != nil {
+		kept += cache.entry.weight - int64(len(cache.entry.markdown))
+	}
+	if kept != cache.charged {
+		cache.charged = kept
+		r.chargeKept(kept)
+	}
 }
 
 type drainedOutcome struct {
@@ -712,6 +727,9 @@ func (r *roomRendering) takeEntries(entries []crdt.LoggedUpdate, split uint64) (
 			r.delivered = seq
 		}
 		r.hooks.classDelivered(r.room, r.cursor, seq, entry, note)
+		for _, follower := range r.followers {
+			follower.take(entry, seq, note != nil)
+		}
 		if r.classify != nil && (seq != 0 || len(entry.Parked) > 0) {
 			settled, credited, made := r.classify(entry, seq, contentChanged, asks)
 			target := &through
@@ -734,9 +752,10 @@ type pointRead struct {
 	rendering *layoutRendering
 }
 
-func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog, loaded *layoutRendering, blocks []roomBlock, renderErr error, schema pmdoc.Schema) *roomRendering {
+func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog, load *residentLoad, loaded *layoutRendering, blocks []roomBlock, renderErr error, schema pmdoc.Schema) *roomRendering {
 	fragment := live.GetXmlFragment(fragmentName)
-	rendering := &roomRendering{room: room, log: log, fragment: fragment, loadedUnder: schema, paths: &s.renderPaths, hooks: &s.commitHooks, logger: s.logger}
+	rendering := &roomRendering{room: room, log: log, fragment: fragment, paths: &s.renderPaths, hooks: &s.commitHooks, logger: s.logger}
+	rendering.chargeKept = func(kept int64) { s.chargeKept(load, kept) }
 	rendering.rendering, rendering.resident.rendering = loaded, loaded
 	switch {
 	case loaded != nil:
@@ -747,7 +766,7 @@ func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog
 	if blocks == nil {
 		live.View(func(view *crdt.ApplyView) { blocks = appendChildBlocks(nil, view, fragment) })
 	}
-	rendering.blocks = blocks
+	rendering.finish(blocks, true)
 	if loaded != nil {
 		rendering.asks = askUnion(blocks)
 	}

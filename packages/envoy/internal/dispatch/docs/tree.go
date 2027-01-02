@@ -93,6 +93,11 @@ func documentSchemaError(err error) error {
 	return err
 }
 
+// StoredTextError is err, which a read of a version's stored text met, as the refusal that a read of
+// the document answers: ErrDocNewerContent for an element this build does not know, and
+// ErrDocOutsideSchema for a text outside the schema. Any other error it gives back as it is.
+func StoredTextError(err error) error { return documentSchemaError(err) }
+
 func producedSchemaError(err error) error {
 	var outside *OutsideSchemaError
 	if errors.As(err, &outside) {
@@ -214,14 +219,14 @@ func parseFragmentIntoInputReferring(markdown, parent string, footnotes []string
 	return uploadedInput(pmdoc.ParseFragmentIntoReferring(markdown, parent, footnotes, budget, live))
 }
 
-func opensDocument(tree *pmdoc.Node, position int) bool {
+func opensDocument(valid pmdoc.ValidDocument, position int) bool {
 	if position == 0 {
 		return true
 	}
 	if position != 1 {
 		return false
 	}
-	at, ok := pmdoc.ContainingTextblock(tree, position)
+	at, ok := valid.ContainingTextblock(position)
 	return ok && len(at.Ancestors) == 1
 }
 
@@ -249,8 +254,14 @@ func readUpload(parse uploadParser, live *pmdoc.Node, markdown string) (uploadRe
 	if stored.markdown, stored.offsets, stored.layout, err = renderTreeWithLayout(stored.tree); err != nil {
 		return uploadReading{}, &textRefusalError{err}
 	}
-	stored.stagedLinks = upload.read.DroppedImageLinks
+	upload.read = stored.readAs(upload.read)
 	return upload, nil
+}
+
+func (r *renderedTree) readAs(written pmdoc.WrittenReadBack) pmdoc.WrittenReadBack {
+	read, reading := written.AsStored(&pmdoc.RenderedDocument{Tree: r.tree, Markdown: r.markdown, Offsets: r.offsets, Layout: r.layout})
+	r.layout = r.layout.WithReading(reading)
+	return read
 }
 
 func parseWrittenReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, *pmdoc.StandIns, pmdoc.WrittenReadBack, error) {
@@ -267,10 +278,32 @@ func parseUploadWith(parse uploadParser, live *pmdoc.Node, markdown string) (*pm
 }
 
 func writtenInput(markdown string, parsed *pmdoc.Node, parseErr error) (*pmdoc.Node, error) {
-	if ask := askRefusalInstead(markdown, parseErr); ask != parseErr {
-		return nil, ask
+	if err := writtenRefusal(markdown, parseErr); err != nil {
+		return nil, err
 	}
-	return uploadedInput(parsed, parseErr)
+	return asUploaded(parsed), nil
+}
+
+func checkedInput(markdown string, parsed *pmdoc.Node, read pmdoc.WrittenReadBack, parseErr error) (checked renderedTree, size rendering, err error) {
+	if err := writtenRefusal(markdown, parseErr); err != nil {
+		return renderedTree{}, rendering{}, err
+	}
+	if !pmdoc.UploadTakesOut(parsed) {
+		checked.tree, checked.markdown = parsed, read.Markdown
+		size = renderingOf(read.Markdown)
+		size.measured = func() pmdoc.DocumentSize { return pmdoc.MeasureRendering(parsed, read.Markdown, &read) }
+		return checked, size, nil
+	}
+	checked.tree = asUploaded(parsed)
+	checked.markdown, err = renderTree(checked.tree)
+	return checked, renderingOf(checked.markdown), err
+}
+
+func writtenRefusal(markdown string, err error) error {
+	if ask := askRefusalInstead(markdown, err); ask != err {
+		return ask
+	}
+	return uploadRefusal(err)
 }
 
 func askRefusalInstead(markdown string, err error) error {
@@ -289,12 +322,16 @@ func askRefusalInstead(markdown string, err error) error {
 
 func uploadedInput(tree *pmdoc.Node, err error) (*pmdoc.Node, error) {
 	if err != nil {
-		if errors.Is(err, pmdoc.ErrSchema) {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidMarkdown, err)
-		}
-		return nil, err
+		return nil, uploadRefusal(err)
 	}
 	return asUploaded(tree), nil
+}
+
+func uploadRefusal(err error) error {
+	if errors.Is(err, pmdoc.ErrSchema) {
+		return fmt.Errorf("%w: %v", ErrInvalidMarkdown, err)
+	}
+	return err
 }
 
 func asUploaded(tree *pmdoc.Node) *pmdoc.Node {
@@ -373,9 +410,9 @@ func rewriteLive(doc *crdt.Doc, edit func(live *pmdoc.Node) bool) (*pmdoc.Node, 
 	})
 }
 
-func (s *Service) rewriteLiveWithinItemLimit(ctx context.Context, doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool) error {
-	_, err := rewriteLiveWith(doc, edit, pmdoc.Update, func(rewrite liveRewrite) error {
-		return s.transactWithinItemLimit(ctx, doc, rewrite, origin)
+func (s *Service) rewriteLiveWithinItemLimit(ctx context.Context, doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) (bool, error), changes func() error) error {
+	_, err := rewriteLiveUnlessRefused(doc, edit, pmdoc.Update, func(rewrite liveRewrite) error {
+		return s.transactWithinItemLimit(ctx, doc, rewrite, origin, changes)
 	})
 	return err
 }
@@ -389,6 +426,10 @@ func (rewrite liveRewrite) uncounted(transaction *crdt.Transaction) error {
 }
 
 func rewriteLiveWith(doc *crdt.Doc, edit func(live *pmdoc.Node) bool, write treeWrite, transact func(rewrite liveRewrite) error) (*pmdoc.Node, error) {
+	return rewriteLiveUnlessRefused(doc, func(live *pmdoc.Node) (bool, error) { return edit(live), nil }, write, transact)
+}
+
+func rewriteLiveUnlessRefused(doc *crdt.Doc, edit func(live *pmdoc.Node) (bool, error), write treeWrite, transact func(rewrite liveRewrite) error) (*pmdoc.Node, error) {
 	fragment := doc.GetXmlFragment(fragmentName)
 	var live *pmdoc.Node
 	err := transact(func(transaction *crdt.Transaction, mayWrite func() error) error {
@@ -396,8 +437,8 @@ func rewriteLiveWith(doc *crdt.Doc, edit func(live *pmdoc.Node) bool, write tree
 		if live, readErr = treeOfTransaction(transaction, fragment); readErr != nil {
 			return readErr
 		}
-		if !edit(live) {
-			return nil
+		if changed, err := edit(live); err != nil || !changed {
+			return err
 		}
 		if err := mayWrite(); err != nil {
 			return err
@@ -492,14 +533,6 @@ func documentMarkdownValidWithOffsets(tree pmdoc.ValidDocument) (string, []pmdoc
 	markdown, offsets, err := tree.RenderWithBlockOffsets()
 	countDocumentRender(markdown)
 	return markdown, offsets, documentSchemaError(err)
-}
-
-func renderDocument(doc *crdt.Doc) (string, error) {
-	tree, err := treeOf(doc)
-	if err != nil {
-		return "", err
-	}
-	return documentMarkdown(tree)
 }
 
 func readFragmentForRendering(fragment *crdt.YXmlFragment) (*pmdoc.Node, error) {

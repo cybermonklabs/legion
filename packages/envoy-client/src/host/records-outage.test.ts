@@ -136,6 +136,37 @@ test("a session that is taken up again is told again of an outage that goes on, 
   expect(isOver.told).toEqual([UNAVAILABLE, RESTORED]);
 });
 
+test("each line names its outage by the time at which it began, also when it is told again after a return, and so does the end", () => {
+  let clock = 0;
+  const lines: { readonly isOver: boolean; readonly outage: number }[] = [];
+  const outage = recordsOutage({
+    show: (_, isOver, number) => lines.push({ isOver, outage: number }),
+    stopping: () => false,
+    now: () => clock,
+  });
+  const failAt = (ms: number, answer: Unavailable = DOWN): void => {
+    clock = ms;
+    outage.openRefused(answer, PLACE);
+  };
+  failAt(0);
+  failAt(2 * MINUTE);
+  failAt(3 * MINUTE, DAMAGED);
+  outage.sessionChanged();
+  failAt(4 * MINUTE, DAMAGED);
+  outage.answered();
+  failAt(5 * MINUTE);
+  failAt(7 * MINUTE);
+  outage.answered();
+  expect(lines).toEqual([
+    { isOver: false, outage: 0 },
+    { isOver: false, outage: 0 },
+    { isOver: false, outage: 0 },
+    { isOver: true, outage: 0 },
+    { isOver: false, outage: 5 * MINUTE },
+    { isOver: true, outage: 5 * MINUTE },
+  ]);
+});
+
 test("a start that fails for more than a minute is told without a message", () => {
   const teller = tellerOnClock();
   expect(teller.openRefusedAt(0)).toBe(0);

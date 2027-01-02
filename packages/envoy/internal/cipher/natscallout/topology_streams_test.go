@@ -74,6 +74,7 @@ func TestTheTopologyJobMakesAndUpdatesADeclaredStoreWhenStreamsAreOperatorMade(t
 	job.refused(t, "$JS.API.STREAM.DELETE."+store, nil)
 	job.refused(t, "$JS.API.STREAM.RESTORE."+store, nil)
 	job.refused(t, "$JS.API.STREAM.CREATE."+undeclared, other)
-	job.refused(t, "$JS.API.STREAM.UPDATE."+bus.Stream, nats.StreamConfig{Name: bus.Stream})
+	job.refused(t, "$JS.API.STREAM.UPDATE."+undeclared, other)
+	job.refused(t, "$JS.API.STREAM.CREATE."+bus.Stream, nats.StreamConfig{Name: bus.Stream})
 	require.Equal(t, float64(raised.MaxAge), streamConfig(t, job.Conn, store)["max_age"], "%s after the Job's update", store)
 }

@@ -1,7 +1,4 @@
-import {
-  DASHBOARD_ENTRY_CHUNK_PATTERN,
-  DISPATCH_WEB_BUILD_HEADER,
-} from "@legion/contracts/dispatch-api-limits";
+import { DASHBOARD_ENTRY_CHUNK_PATTERN } from "@legion/contracts/dispatch-api-limits";
 import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import { utf8Bytes } from "@legion/contracts/dispatch-text-rules";
 import { Button, innermostModal, NOTICE_LAYER } from "@legion/design/ui";
@@ -9,7 +6,9 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { runningBuild } from "../../api/build";
 import { REQUEST_DEADLINE_MS } from "../../api/client";
-import { subscribeReload } from "../../api/event-compatibility";
+import { subscribeEndedRoute, subscribeReload } from "../../api/event-compatibility";
+import { backgroundRead, waitForStart } from "../../api/read-purpose";
+import { webRequestHeaders } from "../../api/request-context";
 import { focusOwnStop } from "../../components/focus-place";
 import { useFootInset } from "../../hooks/useFootInset";
 import { beginRead, endRead } from "../../lib/read-observation";
@@ -22,6 +21,7 @@ const CHUNK_RELOADS_STORAGE_KEY = "dispatch.chunk-reloads";
 const CHUNK_RELOAD_BUDGET = 3;
 const CHUNK_RELOAD_WINDOW_MS = 5 * 60_000;
 const VERSION_CHECK_INTERVAL_MS = 60_000;
+const CHECKS_WHILE_ROLLING = 10;
 const DASHBOARD_BUILDS_PATH = "/api/v2/dashboard-builds";
 
 interface NavigateEvent extends Event {
@@ -34,28 +34,48 @@ interface Navigation {
   removeEventListener(type: "navigate", listener: (event: NavigateEvent) => void): void;
 }
 
-export async function deploymentChanged(): Promise<boolean> {
+type Deployment = "changed" | "rolling" | "same" | "unknown";
+
+let deploymentWaits: Promise<Deployment> | undefined;
+
+export function readDeployment(): Promise<Deployment> {
+  if (deploymentWaits !== undefined) return deploymentWaits;
+  const start = waitForStart(backgroundRead());
+  if (start === undefined) return askDeployment();
+  deploymentWaits = start
+    .finally(() => {
+      deploymentWaits = undefined;
+    })
+    .then(askDeployment);
+  return deploymentWaits;
+}
+
+async function askDeployment(): Promise<Deployment> {
   const running = runningBuild();
   const read = beginRead(DASHBOARD_BUILDS_PATH);
   let body = "";
   try {
     const response = await fetch(DASHBOARD_BUILDS_PATH, {
       cache: "no-store",
-      ...(running === "" ? {} : { headers: { [DISPATCH_WEB_BUILD_HEADER]: running } }),
+      headers: webRequestHeaders("background"),
       signal: AbortSignal.timeout(REQUEST_DEADLINE_MS),
     });
     if (response.status !== 200) {
-      return false;
+      return "unknown";
     }
     body = await response.text();
   } finally {
     endRead(read, utf8Bytes(body));
   }
   const { items, total } = JSON.parse(body) as Partial<PageOfDashboardBuildV2>;
+  if (typeof total === "number" && total > 1) {
+    return "rolling";
+  }
   const newest = total === 1 ? items?.[0]?.entry : undefined;
-  return (
-    typeof newest === "string" && DASHBOARD_ENTRY_CHUNK_PATTERN.test(running) && newest !== running
-  );
+  if (typeof newest !== "string") {
+    return "unknown";
+  }
+  return DASHBOARD_ENTRY_CHUNK_PATTERN.test(running) && newest !== running ? "changed" : "same";
 }
 
 let leavingPage = false;
@@ -251,7 +271,7 @@ const TEXT_INPUT_TYPES: Readonly<Record<string, true>> = {
 
 const EDITABLE_REGION = '[contenteditable]:not([contenteditable="false"])';
 
-const OPEN_DIALOG = 'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]';
+const OPEN_DIALOG = '[role="dialog"], [role="alertdialog"], [aria-modal="true"]';
 
 function holdsUnkeptInput(): boolean {
   if (document.querySelector(OPEN_DIALOG) !== null) {
@@ -277,9 +297,14 @@ export function DeploymentResilience(): ReactNode {
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const reload = usePersonReload();
   const dismissed = useRef(false);
+  const noticed = useRef(false);
   const lastVersionCheckAt = useRef(0);
   const bannerRef = useRef<HTMLElement>(null);
   useFootInset(bannerRef, updateAvailable, "banner");
+
+  useEffect(() => {
+    if (updateAvailable) noticed.current = true;
+  }, [updateAvailable]);
 
   useEffect(
     () =>
@@ -301,23 +326,55 @@ export function DeploymentResilience(): ReactNode {
   );
 
   useEffect(() => {
+    let row: { checksLeft: number } | undefined;
+    let nextCheck: ReturnType<typeof setTimeout> | undefined;
+    const untilNextCheck = () => {
+      const sinceLast = Date.now() - lastVersionCheckAt.current;
+      return sinceLast < 0 ? 0 : VERSION_CHECK_INTERVAL_MS - sinceLast;
+    };
     const checkForUpdate = () => {
-      const now = Date.now();
-      if (now - lastVersionCheckAt.current < VERSION_CHECK_INTERVAL_MS) {
+      if (untilNextCheck() > 0) {
         return;
       }
-      lastVersionCheckAt.current = now;
-      void deploymentChanged()
-        .then((changed) => {
-          if (changed && !dismissed.current) {
+      clearTimeout(nextCheck);
+      lastVersionCheckAt.current = Date.now();
+      const checkedFor = row;
+      void readDeployment()
+        .catch(() => "unknown" as const)
+        .then((deployment) => {
+          if (deployment === "changed" && !dismissed.current) {
             setUpdateAvailable(true);
           }
-        })
-        .catch(() => undefined);
+          if (checkedFor === undefined || checkedFor !== row) return;
+          const told = deployment === "changed" || deployment === "same";
+          if (told || checkedFor.checksLeft === 0) {
+            row = undefined;
+            return;
+          }
+          checkedFor.checksLeft -= 1;
+          checkInTurn();
+        });
     };
+    const checkInTurn = () => {
+      clearTimeout(nextCheck);
+      if (noticed.current) return;
+      const wait = untilNextCheck();
+      if (wait > 0) nextCheck = setTimeout(checkInTurn, wait);
+      else checkForUpdate();
+    };
+    const unsubscribe = subscribeEndedRoute(() => {
+      if (row !== undefined) return;
+      row = { checksLeft: CHECKS_WHILE_ROLLING };
+      checkInTurn();
+    });
 
     window.addEventListener("focus", checkForUpdate);
-    return () => window.removeEventListener("focus", checkForUpdate);
+    return () => {
+      window.removeEventListener("focus", checkForUpdate);
+      unsubscribe();
+      clearTimeout(nextCheck);
+      row = undefined;
+    };
   }, []);
 
   return (

@@ -1,0 +1,509 @@
+import {
+  AGENT_TOPIC_PREFIX,
+  normalizeSubscriptionTopic,
+  topicForms,
+  uncapturedTopicWarning,
+} from "@legion/contracts";
+import type { SessionTopicGap } from "@legion/contracts/envoy-native";
+import type { LedgerState } from "../delivery-ledger";
+import type { ListAt, SessionGap, TopicChange } from "../native/session-news";
+import { taskSubagentOwner } from "../task-subagent-address";
+import { isOwnSubject } from "./follows";
+import type { FollowPayload, HostRecordPayloads, RecordView } from "./records";
+import {
+  missingSince,
+  type NativeList,
+  type NativeSession,
+  type NativeSessionPayload,
+  type Notice,
+} from "./records-native";
+import { followChange, type SavedFollows, savedFollows } from "./saved-follows";
+import type { SessionMailOptions, SessionNews, SessionWord } from "./session-mail";
+import {
+  addedBackWords,
+  FOLLOWS_GONE,
+  keptBackWords,
+  leavesOutWords,
+  leftOutWords,
+  movedWords,
+  refusedWords,
+  replacedWords,
+  sessionWords,
+  takenOnWords,
+} from "./session-mail-words";
+
+export type NativeStep =
+  | { readonly kind: "follow-change"; readonly payload: HostRecordPayloads["follow-change"] }
+  | { readonly kind: "native-session"; readonly payload: NativeSessionPayload };
+
+interface NewsWriter {
+  readonly newId: () => string;
+  readonly wordsOfGap: (gap: SessionGap) => string;
+}
+
+const listGapNotice = (gapId: string, at?: ListAt): string =>
+  ["list-gap", gapId, at?.listSeq, at?.write].join(":");
+
+const oldPathNotice = (session: string): string => `old-path:${session}`;
+
+const missingMailNotice = (recordLostAt: number): string => `mail-may-be-missing:${recordLostAt}`;
+
+const lostProjectsLine = (recordLostAt: number): string =>
+  `${missingMailNotice(recordLostAt)}:host`;
+
+export function lostProjectsNotice(
+  { noticeIds }: NativeSession,
+  recordLostAt: number
+): readonly Notice[] {
+  const id = lostProjectsLine(recordLostAt);
+  if (noticeIds.has(id) || noticeIds.has(missingMailNotice(recordLostAt))) return [];
+  return [{ id, text: sessionWords({ kind: "mail-may-be-missing" }, false) }];
+}
+
+const mayBeginEarlier = (
+  { connectedAt, connectedAtUnsure, recordLostAt }: NativeSession,
+  since: number | undefined
+): boolean =>
+  since !== undefined &&
+  (since === recordLostAt || (connectedAtUnsure === true && since === connectedAt));
+
+export function topicOrder(sessionId: string, topics: Iterable<string>): readonly string[] {
+  const all = [...new Set(topics)].sort();
+  return [
+    ...all.filter((topic) => isOwnSubject(sessionId, topic)),
+    ...all.filter((topic) => !isOwnSubject(sessionId, topic)),
+  ];
+}
+
+const isOwnSubagent = (sessionId: string, topic: string): boolean =>
+  topicForms(topic).some(
+    (form) =>
+      form.startsWith(AGENT_TOPIC_PREFIX) &&
+      taskSubagentOwner(form.slice(AGENT_TOPIC_PREFIX.length)) === sessionId
+  );
+
+const newestChanges = ({ native }: RecordView): Map<string, TopicChange> =>
+  new Map([...native.changes.values()].map((change) => [change.topic, change]));
+
+function followed(topics: Iterable<string>, changes: Iterable<TopicChange>): ReadonlySet<string> {
+  const next = new Set(topics);
+  for (const { topic, kind } of changes) {
+    if (kind === "follow") next.add(topic);
+    else next.delete(topic);
+  }
+  return next;
+}
+
+function followStep(
+  sessionId: string,
+  { state: saved, asked }: SavedFollows,
+  next: ReadonlySet<string>
+): FollowPayload | undefined {
+  const unfollowed = new Set(saved?.unfollowed);
+  for (const topic of saved?.topics ?? [])
+    if (!next.has(topic) && !isOwnSubject(sessionId, topic))
+      unfollowed.add(normalizeSubscriptionTopic(topic));
+  for (const topic of next) unfollowed.delete(normalizeSubscriptionTopic(topic));
+  const state: LedgerState = { ...saved, topics: [...next], unfollowed: [...unfollowed] };
+  if (saved !== undefined) return followChange(saved, state);
+  const names = asked.filter((topic) => next.has(topic));
+  return { operation: "replace", ...state, ...(names.length === 0 ? {} : { asked: names }) };
+}
+
+export function changeOfNames(
+  view: RecordView,
+  asked: readonly string[],
+  askedBefore: readonly string[]
+): FollowPayload | undefined {
+  const saved = savedFollows(view);
+  const isKept = (topic: string) => !askedBefore.includes(topic);
+  const names = [...new Set([...saved.asked.filter(isKept), ...asked])];
+  const topics = new Set(saved.state?.topics ?? unlistedWishes(view).follow);
+  return followChange(
+    { topics: [], asked: [...saved.asked] },
+    { topics: [], asked: names.filter((topic) => topics.has(topic)) }
+  );
+}
+
+function step(native: NativeSessionPayload, follows: FollowPayload | undefined): NativeStep {
+  return follows === undefined
+    ? { kind: "native-session", payload: native }
+    : { kind: "follow-change", payload: { ...follows, native } };
+}
+
+const NOT_STORED = "not_stored";
+const gapOfTopic = (sessionId: string, gap: SessionTopicGap): string =>
+  gap.what.includes(NOT_STORED)
+    ? uncapturedTopicWarning(gap.topic, sessionId)
+    : leavesOutWords(gap);
+
+const saysTheSame = (left: SessionTopicGap, right: SessionTopicGap): boolean =>
+  left.topic === right.topic &&
+  left.what.length === right.what.length &&
+  left.what.every((word) => right.what.includes(word));
+
+function wordNotice(
+  { native }: RecordView,
+  word: SessionWord,
+  hasProjectRecord: boolean,
+  newId: () => string
+): Notice {
+  const text = sessionWords(word, mayBeginEarlier(native, word.since));
+  switch (word.kind) {
+    case "project-lost":
+      return { id: `project-lost:${word.project}:${word.since}`, text };
+    case "project-back": {
+      const about = `project-back:${word.project}:`;
+      const replaces = [...native.notices.keys()].find(
+        (id) => id.startsWith(about) && Number(id.slice(about.length).split(":")[0]) > word.since
+      );
+      return {
+        id: `${about}${word.since}:${word.until}`,
+        text,
+        ...(replaces === undefined ? {} : { replaces }),
+      };
+    }
+    case "mail-may-be-missing": {
+      const { since, until } = word;
+      if (until !== undefined) return { id: `mail-may-be-missing:${since}:${until}`, text };
+      const { noticeIds, recordLostAt } = native;
+      if (recordLostAt === undefined) return { id: newId(), text };
+      const toldByHost = lostProjectsLine(recordLostAt);
+      if (noticeIds.has(toldByHost)) return { id: toldByHost, text };
+      const onLoss = missingMailNotice(recordLostAt);
+      return { id: hasProjectRecord && !noticeIds.has(onLoss) ? onLoss : newId(), text };
+    }
+    default:
+      return { id: newId(), text };
+  }
+}
+
+function noticesOf(
+  view: RecordView,
+  saved: LedgerState | undefined,
+  next: ReadonlySet<string> | undefined,
+  staysFollowed: (topic: string) => boolean,
+  news: SessionNews,
+  { newId, wordsOfGap }: NewsWriter
+): readonly Notice[] {
+  const { native } = view;
+  const notices: Notice[] = [];
+  const add = (text: string, id = newId()): void => {
+    notices.push({ id, text });
+  };
+  if (news.gap !== undefined) {
+    const { gap_id: gapId } = news.gap;
+    notices.push({ id: listGapNotice(gapId, news.list?.at), text: wordsOfGap(news.gap), gapId });
+  }
+  if (news.followsGone === true) add(FOLLOWS_GONE);
+  const move = JSON.stringify(news.pathChangeSaved ?? native.pathChangeSaved ?? "");
+  const aboutTopic = (topic: string): string => `not-followed:${JSON.stringify(topic)}:${move}:`;
+  const answered = new Map(
+    [...native.changes.values()]
+      .filter(({ id }) => news.answered.includes(id))
+      .map(({ id, topic }) => [topic, id])
+  );
+  for (const refusal of news.refused) {
+    const { topic } = refusal;
+    if (staysFollowed(topic)) continue;
+    const about = aboutTopic(topic);
+    const change = answered.get(topic);
+    const wasFollowed = saved?.topics.includes(topic);
+    if (change !== undefined) {
+      if (wasFollowed !== false) add(refusedWords(refusal), about + change);
+    } else if (wasFollowed === true) add(refusedWords(refusal), about + newId());
+    else if (![...native.noticeIds].some((id) => id.startsWith(about)))
+      add(refusedWords(refusal), about);
+  }
+  const newest = newestChanges(view);
+  for (const removal of news.takenOff) {
+    const { topic, reason } = removal;
+    const isOwnEnd = newest.get(topic)?.kind === "unfollow";
+    if (!isOwnEnd && (reason === "changed_elsewhere" || !staysFollowed(topic)))
+      add(refusedWords(removal), aboutTopic(topic) + newId());
+  }
+  for (const left of news.list?.leavesOut ?? [])
+    if (native.list?.leavesOut?.some((known) => saysTheSame(known, left)) !== true)
+      add(gapOfTopic(view.binding.sessionId, left));
+  const takenOn = news.takenOn.filter(({ topic }) => next?.has(topic) === true);
+  const known = new Set(saved?.topics);
+  for (const topic of native.list?.at.untold ?? []) known.delete(topic);
+  const moved = takenOn
+    .filter(({ topic, reason }) => reason === "move" && !known.has(topic))
+    .map(({ topic }) => topic);
+  if (moved.length > 0) add(movedWords(moved));
+  const followedBefore = new Set(native.list?.topics);
+  for (const { topic, wasFollowed } of native.changes.values())
+    if (wasFollowed === true) followedBefore.add(topic);
+  for (const { topic, reason } of takenOn) {
+    if (reason === "move") continue;
+    add(followedBefore.has(topic) ? addedBackWords(topic) : takenOnWords(topic));
+  }
+  for (const answer of news.replaced ?? []) {
+    const replaced = native.replaced.find(({ session }) => session === answer.session);
+    if (replaced?.answer?.answer === answer.answer && replaced.answer.by === answer.by) continue;
+    const text = replacedWords(
+      answer,
+      replaced === undefined ? "not-known" : missingSince(replaced)
+    );
+    if (text === undefined) continue;
+    if (answer.answer === "went-back") add(text, oldPathNotice(answer.session));
+    else add(text);
+  }
+  if (news.leftOut !== undefined)
+    add(leftOutWords(news.leftOut), `left-out:${news.leftOut.count}:${news.leftOut.since}`);
+  for (const word of news.notices ?? [])
+    notices.push(wordNotice(view, word, news.projectRecord !== undefined, newId));
+  const { recordLostAt } = native;
+  if (news.projectRecord !== undefined && recordLostAt !== undefined) {
+    const onLoss = missingMailNotice(recordLostAt);
+    if (!notices.some(({ id }) => id === onLoss))
+      notices.push(...lostProjectsNotice(native, recordLostAt));
+  }
+  return notices;
+}
+
+export function savedListOf({
+  at: { listSeq, cameBy, ...at },
+  topics,
+}: NativeList): NonNullable<SessionMailOptions["savedList"]> {
+  return {
+    topics,
+    at: {
+      ...at,
+      listSeq: BigInt(listSeq),
+      ...(cameBy === undefined ? {} : { cameBy: BigInt(cameBy) }),
+    },
+  };
+}
+
+function recordOf({
+  at: { listSeq, cameBy, ...at },
+  topics,
+  leavesOut,
+}: NonNullable<SessionNews["list"]>): NativeList {
+  return {
+    topics,
+    leavesOut,
+    at: {
+      ...at,
+      listSeq: String(listSeq),
+      ...(cameBy === undefined ? {} : { cameBy: String(cameBy) }),
+    },
+  };
+}
+
+function listWithout(
+  list: NativeList | undefined,
+  isGone: (topic: string) => boolean
+): NativeList | undefined {
+  if (list?.topics.some(isGone) !== true) return undefined;
+  return {
+    ...list,
+    topics: list.topics.filter((topic) => !isGone(topic)),
+    leavesOut: list.leavesOut?.filter(({ topic }) => !isGone(topic)),
+  };
+}
+
+export function stepOfNews(
+  view: RecordView,
+  news: SessionNews,
+  writer: NewsWriter
+): NativeStep | undefined {
+  const { native } = view;
+  const savedBefore = savedFollows(view);
+  const saved = savedBefore.state;
+  const { list } = news;
+  const closed = new Set(
+    news.takenOff.flatMap(({ topic, reason }) => (reason === "changed_elsewhere" ? [] : [topic]))
+  );
+  const answered = new Set(news.answered);
+  for (const { id, topic, wasFollowed } of native.changes.values())
+    if (wasFollowed === true && closed.has(topic)) answered.add(id);
+  const made = news.changes ?? [];
+  const unanswered = [...made, ...native.changes.values()].filter(({ id }) => !answered.has(id));
+  const takenOff = new Set(news.takenOff.map(({ topic }) => topic));
+  const ended = new Set([...news.refused.map(({ topic }) => topic), ...takenOff]);
+  const listed = new Set(list?.topics);
+  const isEnded = (topic: string) =>
+    ended.has(topic) ||
+    (!listed.has(topic) &&
+      topicForms(normalizeSubscriptionTopic(topic)).some((form) => takenOff.has(form)));
+  for (const { topic } of unanswered) {
+    ended.delete(topic);
+    takenOff.delete(topic);
+  }
+  const base =
+    list === undefined
+      ? news.followsGone === true
+        ? []
+        : saved?.topics
+      : [...list.topics, ...notAtEnvoy(view, view.native.list ?? list)];
+  const next =
+    base === undefined
+      ? undefined
+      : followed(
+          base.filter((topic) => !isEnded(topic)),
+          unanswered
+        );
+  const waiting = new Map(unanswered.map(({ topic, kind }) => [topic, kind]));
+  const staysFollowed = (topic: string): boolean =>
+    next === undefined ? waiting.get(topic) === "follow" : next.has(topic);
+  const notices = noticesOf(view, saved, next, staysFollowed, news, writer);
+  const told = new Set(news.takenOn.map(({ topic }) => topic));
+  const changes = unanswered
+    .filter(({ topic, wasFollowed }) => wasFollowed === true && told.has(topic))
+    .map(({ wasFollowed: _, ...change }) => change);
+  const isGone = (topic: string): boolean => news.followsGone === true || closed.has(topic);
+  const given = list && recordOf(list);
+  const listToSave = listWithout(given ?? native.list, isGone) ?? given;
+  const payload: NativeSessionPayload = {
+    ...(made.length === 0 ? {} : { libraryChanges: made }),
+    ...(changes.length === 0 ? {} : { changes }),
+    ...(answered.size === 0 ? {} : { answered: [...answered] }),
+    ...(listToSave === undefined ? {} : { list: listToSave }),
+    ...(news.pathChangeSaved === undefined ? {} : { pathChangeSaved: news.pathChangeSaved }),
+    ...(news.listWasAsked === true ? { wholeList: "asked" as const } : {}),
+    ...(news.listAskIsOver === true || news.gap?.followsSlept === true
+      ? { wholeList: "over" as const }
+      : {}),
+    ...(news.replaced === undefined ? {} : { replaced: news.replaced }),
+    ...(news.projectRecord === undefined ? {} : { projectRecord: news.projectRecord }),
+    ...(notices.length === 0 ? {} : { notices }),
+  };
+  const follows =
+    next === undefined ? undefined : followStep(view.binding.sessionId, savedBefore, next);
+  return follows === undefined && Object.keys(payload).length === 0
+    ? undefined
+    : step(payload, follows);
+}
+
+export function stepOfWishes(
+  view: RecordView,
+  wanted: readonly Pick<TopicChange, "topic" | "kind">[],
+  newId: () => string
+): { readonly step: NativeStep; readonly changes: readonly TopicChange[] } {
+  const savedBefore = savedFollows(view);
+  const saved = savedBefore.state;
+  const newest = newestChanges(view);
+  const changes = wanted.map(({ topic, kind }) => {
+    const waiting = newest.get(topic);
+    const wasFollowed =
+      waiting === undefined
+        ? saved?.topics.includes(topic) === true && !isOwnSubagent(view.binding.sessionId, topic)
+        : waiting.wasFollowed === true;
+    const change: TopicChange = {
+      id: newId(),
+      topic,
+      kind,
+      ...(kind === "follow" && wasFollowed ? { wasFollowed: true as const } : {}),
+    };
+    newest.set(topic, change);
+    return change;
+  });
+  return {
+    step: step(
+      { changes },
+      saved === undefined
+        ? undefined
+        : followStep(view.binding.sessionId, savedBefore, followed(saved.topics, changes))
+    ),
+    changes,
+  };
+}
+
+const normalized = (topics: Iterable<string>): ReadonlySet<string> =>
+  new Set([...topics].map(normalizeSubscriptionTopic));
+
+export function notAtEnvoy(
+  view: RecordView,
+  list: Pick<NativeList, "topics"> | undefined = view.native.list
+): readonly string[] {
+  if (list === undefined) return [];
+  const { sessionId } = view.binding;
+  const known = normalized([...list.topics, ...newestChanges(view).keys()]);
+  return (savedFollows(view).state?.topics ?? []).filter(
+    (topic) =>
+      !known.has(normalizeSubscriptionTopic(topic)) &&
+      !isOwnSubject(sessionId, topic) &&
+      !isOwnSubagent(sessionId, topic)
+  );
+}
+
+export function answeredByListener(
+  { native }: RecordView,
+  topics: Iterable<string>
+): NativeSessionPayload | undefined {
+  const settled = normalized(topics);
+  const answered = [...native.changes.values()].flatMap(({ id, topic }) =>
+    settled.has(normalizeSubscriptionTopic(topic)) ? [id] : []
+  );
+  return answered.length === 0 ? undefined : { answered };
+}
+
+export function unlistedWishes(
+  view: RecordView
+): Readonly<Record<TopicChange["kind"], readonly string[]>> {
+  const wishes: Record<TopicChange["kind"], string[]> = { follow: [], unfollow: [] };
+  if (savedFollows(view).state !== undefined) return wishes;
+  for (const { topic, kind } of newestChanges(view).values()) wishes[kind].push(topic);
+  return wishes;
+}
+
+export function wishesOnRelay(
+  topics: readonly string[],
+  isKeptBack: (topic: string) => boolean,
+  warnings: readonly string[] = []
+): { readonly keptBack: readonly string[]; readonly lines: readonly string[] } {
+  const keptBack = topics.filter(isKeptBack);
+  const about = warnings.filter((warning) =>
+    topics.some((topic) => warning.startsWith(`${topic} `) || warning.startsWith(`${topic}: `))
+  );
+  return { keptBack, lines: [...keptBack.map(keptBackWords), ...about] };
+}
+
+export function changedOnRelay(
+  view: RecordView,
+  newId: () => string
+): NativeSessionPayload | undefined {
+  const saved = savedFollows(view).state;
+  if (saved === undefined) return undefined;
+  const isFollowed = normalized(saved.topics);
+  const wanted = [...newestChanges(view).values()].flatMap(({ topic, kind }) => {
+    const now = isFollowed.has(normalizeSubscriptionTopic(topic)) ? "follow" : "unfollow";
+    return kind === now ? [] : [{ topic, kind: now } as const];
+  });
+  if (wanted.length === 0) return undefined;
+  const overtaken = new Set(wanted.map(({ topic }) => topic));
+  const answered = [...view.native.changes.values()].flatMap(({ id, topic }) =>
+    overtaken.has(topic) ? [id] : []
+  );
+  return { changes: stepOfWishes(view, wanted, newId).changes, answered };
+}
+
+export function wholeListStep(
+  view: RecordView,
+  newId: () => string
+): {
+  readonly step: NativeStep | undefined;
+  readonly answer: readonly TopicChange[] | "not-known";
+} {
+  const { sessionId } = view.binding;
+  const saved = savedFollows(view).state;
+  const newest = newestChanges(view);
+  const answer = topicOrder(sessionId, saved?.topics ?? []).map((topic): TopicChange => {
+    const waiting = newest.get(topic);
+    if (waiting?.kind === "follow") return waiting;
+    return {
+      id: newId(),
+      topic,
+      kind: "follow",
+      ...(isOwnSubagent(sessionId, topic) ? {} : { wasFollowed: true as const }),
+    };
+  });
+  const changes = answer.filter(({ id }) => !view.native.changes.has(id));
+  return {
+    step: changes.length === 0 ? undefined : { kind: "native-session", payload: { changes } },
+    answer: saved === undefined ? "not-known" : answer,
+  };
+}

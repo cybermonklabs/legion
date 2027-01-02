@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "projectaccess",
     srcs = [
+        "counts.go",
         "kept.go",
         "mail.go",
         "member.go",
@@ -13,6 +14,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/internal/cipher/accesscount",
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/store",
@@ -29,6 +31,7 @@ go_test(
     name = "projectaccess_test",
     size = "small",
     srcs = [
+        "counts_test.go",
         "export_test.go",
         "hand_out_test.go",
         "kept_project_test.go",
@@ -37,6 +40,7 @@ go_test(
         "member_test.go",
         "person_test.go",
         "projectaccess_test.go",
+        "recorded_dispatch_test.go",
         "slack_channels_test.go",
     ],
     data = glob(["testdata/**"]),
@@ -44,13 +48,25 @@ go_test(
     services = ["postgres"],
     deps = [
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/cipher/accesscount",
         "//packages/envoy/internal/cipher/dispatchread",
+        "//packages/envoy/internal/cipher/dispatchread/dispatchreadtest",
+        "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/login/people/rights",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/roundtrip",
+        "@com_github_google_uuid//:uuid",
     ],
+)
+
+# keep
+exports_files(
+    ["testdata/dispatch-answers.json"],
+    visibility = ["//packages/envoy/internal/dispatch/api/tests/writes:__pkg__"],
 )

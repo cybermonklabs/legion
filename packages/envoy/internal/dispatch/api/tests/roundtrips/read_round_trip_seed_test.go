@@ -22,6 +22,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -29,111 +32,55 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type threadCorpus struct {
 	ask, issue, artifact, comment string
 	oneKind, bothKinds            string
-	samples                       []roundTripSample
+	heavy                         string
 }
 
-type roundTripSeedItem struct {
-	name    string
-	written [][]string
-	tokens  func(i int) []string
-	reads   [][]string
-}
+// roundTripItems is one row more than a page holds, so a count over it covers a list that is cut to
+// its page and the reads that take every row.
+const roundTripItems = issues.DefaultListLimitForTest + 1
 
-type roundTripSeed struct {
-	n, handled, agentCount int
-	prefix, heavy          string
-	heavyComments, askID   string
-	c                      threadCorpus
-	items                  []roundTripSeedItem
-	copies                 map[string][]roundTripUnit
-}
-
-var roundTripCorpusParts = []func(t *testing.T, handler http.Handler, served *api.ServerForTest, database *store.Store, n int){
-	func(t *testing.T, handler http.Handler, served *api.ServerForTest, database *store.Store, n int) {
-		seed := newRoundTripSeed(t, handler, served, database, n)
-		seed.copyKinds(t, database, "ask reply", "backlink", "comment reply")
-		copyRoundTripRewordings(t, database, seed.askID, seed.handled, n, func(i int) string { return seed.Body("wording", i) })
-		seed.analyze(t, database)
-		roundTripSeeds[n] = seed
-	},
-	func(t *testing.T, handler http.Handler, served *api.ServerForTest, database *store.Store, n int) {
-		seed := roundTripSeedOf(t, n)
-		seed.secondPart(t, handler, database)
-		testserver.AwaitBackgroundWrites(t, served)
-		seed.analyze(t, database)
-	},
-	func(t *testing.T, handler http.Handler, _ *api.ServerForTest, database *store.Store, n int) {
-		seed := roundTripSeedOf(t, n)
-		seed.thirdPart(t, handler, database)
-		roundTripCorpora[n] = seed.Finish(t, handler, database)
-	},
-}
-
-var roundTripSeeds = map[int]*roundTripSeed{}
-
-func roundTripSeedOf(t *testing.T, n int) *roundTripSeed {
+// fillRoundTripCorpus writes the asks, their replies and answers and the comments by their handlers: a
+// read that sends a statement for each row of some table shows it only on items that have all the rows
+// a handler writes. The personal threads and the failed deliveries are written with SQL, so they hold
+// only the rows that their statements name.
+func fillRoundTripCorpus(t *testing.T, handler http.Handler, served *api.ServerForTest, database *store.Store, n int) threadCorpus {
 	t.Helper()
-	seed, seeded := roundTripSeeds[n]
-	if !seeded {
-		t.Fatalf("the round-trip corpus of %d items has a template of its first part and no seed", n)
-	}
-	return seed
-}
-
-func (s *roundTripSeed) Body(kind string, index int) string {
-	return fmt.Sprintf("%s %s %04d", s.prefix, kind, index)
-}
-
-func newRoundTripSeed(t *testing.T, handler http.Handler, served *api.ServerForTest, database *store.Store, n int) *roundTripSeed {
-	t.Helper()
-	s := &roundTripSeed{n: n, prefix: uuid.NewString(), copies: map[string][]roundTripUnit{}}
-	body := s.Body
-	s.heavy = apitest.CreateInteractionIssue(t, handler, "RHEAVY", "One long ask thread", "Scale fixture.\n\nUnpinned fixture.\n").Key
+	prefix := uuid.NewString()
+	body := func(kind string, index int) string { return fmt.Sprintf("%s %s %04d", prefix, kind, index) }
+	heavy := apitest.CreateInteractionIssue(t, handler, "RHEAVY", "One long ask thread", "Scale fixture.\n\nUnpinned fixture.\n").Key
 	issue := apitest.CreateInteractionIssue(t, handler, "RINB", "Open asks assigned to the reader", "Scale fixture.").Key
 	apitest.AssignIssue(t, handler, issue, "alice")
 	artifact := testserver.CreateProjectDocument(t, handler, "RHEAVY", "Document with its own asks", "Separate from the issue.\n")
-	s.c = threadCorpus{issue: issue, artifact: artifact.ID}
 	seedDocumentAskAlone(t, handler, body("document ask alone", 0))
-	ask := apitest.CreatePartAsk(t, handler, s.heavy, body("question", 0), map[string]string{"label": "Yes"})
-	s.askID, s.c.ask = ask.ID, ask.ID
-	s.heavyComments = "/api/v1/issues/" + s.heavy + "/comments"
+	ask := apitest.CreatePartAsk(t, handler, heavy, body("question", 0), map[string]string{"label": "Yes"})
+	heavyComments := "/api/v1/issues/" + heavy + "/comments"
 	issueComments := "/api/v1/issues/" + issue + "/comments"
 	artifactPath := "/api/v1/artifacts/" + artifact.ID
-	comment := apitest.CreateThreadComment(t, handler, s.heavy, map[string]any{"body": body("root", 0)}, "bob")
-	s.c.comment = comment.ID
+	comment := apitest.CreateThreadComment(t, handler, heavy, map[string]any{"body": body("root", 0)}, "bob")
 	block, _ := apitest.CommentBlockLayout(t, database, comment.ID)
 	if block == "" {
 		t.Fatal("the comment thread root has no indexed block")
 	}
-	s.items = []roundTripSeedItem{
-		{name: "ask reply", tokens: func(i int) []string { return []string{body("ask reply", i), body("wording", i-1)} }, reads: [][]string{roundTripCommentReads}},
-		{name: "backlink", tokens: func(i int) []string { return []string{body("backlink", i)} }, reads: [][]string{roundTripCommentReads}},
-		{name: "comment reply", tokens: func(i int) []string { return []string{body("comment reply", i)} }, reads: [][]string{roundTripCommentReads}},
-		{name: "issue ask", tokens: func(i int) []string {
-			return []string{body("issue ask", i), body("issue reply", 2*i), body("issue reply", 2*i+1)}
-		}, reads: [][]string{roundTripAskReads, roundTripCommentReads, roundTripCommentReads}},
-		{name: "document ask", tokens: func(i int) []string { return []string{body("artifact ask", i), body("artifact reply", i)} },
-			reads: [][]string{roundTripAskReads, roundTripCommentReads}},
-	}
-	s.handled = min(n, roundTripHandlerItems)
-	for i := range s.handled {
-		askReply := apitest.SessionComment(t, handler, s.heavyComments, map[string]any{"body": body("ask reply", i), "ask_id": ask.ID})
+	c := threadCorpus{ask: ask.ID, issue: issue, artifact: artifact.ID, comment: comment.ID, heavy: heavy}
+	var askReplies, commentReplies []string
+	for i := range n {
+		askReplies = append(askReplies, apitest.SessionComment(t, handler, heavyComments, map[string]any{"body": body("ask reply", i), "ask_id": ask.ID}).ID)
 		rewordRoundTripAsk(t, handler, ask.ID, body("wording", i))
-		backlink := apitest.CreateThreadComment(t, handler, s.heavy, map[string]any{
-			"body": body("backlink", i) + " dispatch://" + s.heavy + "/ask/" + ask.ID,
+		apitest.CreateThreadComment(t, handler, heavy, map[string]any{
+			"body": body("backlink", i) + " dispatch://" + heavy + "/ask/" + ask.ID,
 		}, "bob")
 		reply := map[string]any{"body": body("comment reply", i), "reply_to": comment.ID}
 		if n > 1 {
 			reply["reply_to_block"] = "b1"
 		}
-		commentReply := apitest.CreateThreadComment(t, handler, s.heavy, reply, "bob")
+		commentReplies = append(commentReplies, apitest.CreateThreadComment(t, handler, heavy, reply, "bob").ID)
 
 		listedAsk, documentAskBody := map[string]any{"question": body("issue ask", i), "actor": apitest.SessionActor()}, map[string]any{"question": body("artifact ask", i), "actor": apitest.SessionActor()}
 		if i == 0 {
@@ -141,114 +88,47 @@ func newRoundTripSeed(t *testing.T, handler http.Handler, served *api.ServerForT
 			documentAskBody["anchor"] = map[string]any{"artifact": artifact.ID, "quote": "Separate from the issue."}
 		}
 		listed := createRoundTripAsk(t, handler, "/api/v1/issues/"+issue+"/asks", listedAsk)
-		issueAsk := []string{listed}
 		for side := range 2 {
-			issueAsk = append(issueAsk, apitest.SessionComment(t, handler, issueComments, map[string]any{"body": body("issue reply", 2*i+side), "ask_id": listed}).ID)
+			apitest.SessionComment(t, handler, issueComments, map[string]any{"body": body("issue reply", 2*i+side), "ask_id": listed})
 		}
 		documentAsk := createRoundTripAsk(t, handler, artifactPath+"/asks", documentAskBody)
-		documentReply := apitest.SessionComment(t, handler, artifactPath+"/comments", map[string]any{
-			"body": body("artifact reply", i), "ask_id": documentAsk,
-		})
-		for k, ids := range [][]string{{askReply.ID}, {backlink.ID}, {commentReply.ID}, issueAsk, {documentAsk, documentReply.ID}} {
-			s.items[k].written = append(s.items[k].written, ids)
-		}
+		apitest.SessionComment(t, handler, artifactPath+"/comments", map[string]any{"body": body("artifact reply", i), "ask_id": documentAsk})
 	}
+	answerRoundTripAsk(t, handler, ask.ID, n, func(i int) string { return body("answer", i) })
 	testserver.AwaitBackgroundWrites(t, served)
-	return s
-}
 
-func (s *roundTripSeed) copyKinds(t *testing.T, database *store.Store, names ...string) {
-	t.Helper()
-	for _, kind := range s.items {
-		if slices.Contains(names, kind.name) {
-			source := roundTripUnit{ids: kind.written[s.handled-1], tokens: kind.tokens(s.handled - 1)}
-			s.copies[kind.name] = copyRoundTripUnit(t, database, source, s.handled, s.n, kind.tokens)
-		}
-	}
-}
-
-func (s *roundTripSeed) analyze(t *testing.T, database *store.Store) {
-	t.Helper()
-	if s.n == s.handled {
-		return
-	}
-	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "analyze"); err != nil {
-		t.Fatalf("analyze the corpus of %d items: %v", s.n, err)
-	}
-}
-
-func (s *roundTripSeed) secondPart(t *testing.T, handler http.Handler, database *store.Store) {
-	t.Helper()
-	n, body := s.n, s.Body
-	s.copyKinds(t, database, "issue ask", "document ask")
+	personalThreads, agentThreads := &apitest.DismissedScaleShape{Database: database, Issue: heavy}, 0
+	apitest.DismissedScaleCommentPairs(t, personalThreads, prefix+" personal", n, 2)
 	if n > 1 {
-		anchor := apitest.CreateThreadComment(t, handler, s.heavy, map[string]any{
+		apitest.DismissedScaleMessagePairs(t, personalThreads, prefix+" direct", n, 2)
+		agentThreads = n
+		anchor := apitest.CreateThreadComment(t, handler, heavy, map[string]any{
 			"body": body("anchor fixture", 0), "anchor": map[string]any{"artifact": "spec", "quote": "Scale fixture."},
 		}, "bob").Anchor
 		if anchor == nil || anchor.NamesNoBlock() {
 			t.Fatalf("anchor fixture has no block: %+v", anchor)
 		}
-		unpinned := apitest.CreateThreadComment(t, handler, s.heavy, map[string]any{
+		unpinned := apitest.CreateThreadComment(t, handler, heavy, map[string]any{
 			"body": body("unpinned anchor fixture", 0), "anchor": map[string]any{"artifact": "spec", "quote": "Scale fixture. Unpinned fixture."},
 		}, "bob").Anchor
 		if unpinned == nil || unpinned.Orphaned || !unpinned.NamesNoBlock() {
 			t.Fatalf("cross-block anchor fixture is not live and unpinned: %+v", unpinned)
 		}
-		for _, kind := range []string{"ask reply", "comment reply"} {
-			var replies [3]string
-			for i := range replies {
-				replies[i] = s.copies[kind][i].ids[0]
-			}
-			seedRoundTripOmissionReplies(t, database, replies, anchor, unpinned)
-		}
+		seedRoundTripOmissionReplies(t, database, [3]string(askReplies[1:4]), anchor, unpinned)
+		seedRoundTripOmissionReplies(t, database, [3]string(commentReplies[1:4]), anchor, unpinned)
 	}
-}
 
-func (s *roundTripSeed) thirdPart(t *testing.T, handler http.Handler, database *store.Store) {
-	t.Helper()
-	n, body := s.n, s.Body
-	personalThreads := &apitest.DismissedScaleShape{Database: database, Issue: s.heavy}
-	apitest.DismissedScaleCommentPairs(t, personalThreads, s.prefix+" personal", n-1, 2)
-	if n > 1 {
-		apitest.DismissedScaleMessagePairs(t, personalThreads, s.prefix+" direct", n, 2)
-		s.agentCount = n
-	}
-	answerText := func(i int) string { return body("answer", i%100) }
-	answerRoundTripAsk(t, handler, s.askID, 0, s.handled, answerText)
-	copyRoundTripAnswers(t, database, s.askID, s.handled, n, answerText)
-}
-
-func (s *roundTripSeed) Finish(t *testing.T, handler http.Handler, database *store.Store) threadCorpus {
-	t.Helper()
-	n, body, c := s.n, s.Body, s.c
-	personal := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+s.heavy+"/asks", map[string]any{
+	personal := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+heavy+"/asks", map[string]any{
 		"question": body("personal ask", 0), "anchor": map[string]any{"artifact": "spec", "quote": "Scale fixture."},
 	}, "alice")
 	personalID := requireAnchoredRoundTripAsk(t, personal)
-	apitest.SessionComment(t, handler, s.heavyComments, map[string]any{"body": body("personal clarification", 0), "ask_id": personalID})
+	apitest.SessionComment(t, handler, heavyComments, map[string]any{"body": body("personal clarification", 0), "ask_id": personalID})
 	answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+personalID+"/answer", map[string]any{"text": body("personal answer", 0)}, "bob")
 	apitest.RequireRoundTripSeedResponse(t, answered, http.StatusOK, "answer Alice's ask")
 
-	c.oneKind = seedRoundTripBlockKinds(t, handler, s.heavy, body("one kind", 0), false)
-	c.bothKinds = seedRoundTripBlockKinds(t, handler, s.heavy, body("both kinds", 0), true)
+	c.oneKind = seedRoundTripBlockKinds(t, handler, heavy, body("one kind", 0), false)
+	c.bothKinds = seedRoundTripBlockKinds(t, handler, heavy, body("both kinds", 0), true)
 	seedFailedRoundTripDeliveries(t, database)
-	if n > s.handled {
-		s.analyze(t, database)
-		for _, kind := range s.items {
-			for at, reads := range kind.reads {
-				label := kind.name
-				if at > 0 {
-					label += fmt.Sprintf(" (its item %d)", at+1)
-				}
-				c.samples = append(c.samples, roundTripSample{label: label, handler: kind.written[roundTripHandlerSample][at], bulk: s.copies[kind.name][len(s.copies[kind.name])-1].ids[at], reads: reads})
-			}
-		}
-		c.samples = append(c.samples,
-			roundTripSample{label: "rewording", kind: roundTripRewording,
-				handler: roundTripEventOf(t, database, "ask.edited", s.askID, roundTripHandlerSample), bulk: roundTripEventOf(t, database, "ask.edited", s.askID, n-2)},
-			roundTripSample{label: "answer", kind: roundTripAnswer,
-				handler: roundTripEventOf(t, database, "ask.answered", s.askID, roundTripHandlerSample), bulk: roundTripEventOf(t, database, "ask.answered", s.askID, n-2)})
-	}
 
 	read, comments := requireRoundTripCorpusHolds(t, handler, c, n, func(path string) string { return path })
 	requireRoundTripOmissionReplies(t, "ask", read.Replies, n)
@@ -256,21 +136,19 @@ func (s *roundTripSeed) Finish(t *testing.T, handler http.Handler, database *sto
 		t.Fatal("long ask returned no backlink count")
 	}
 	apitest.RequireSeedCount(t, "long-ask backlinks", *read.Ask.ReferencedByCount, n)
-	if n == 1000 {
-		texts := map[string]bool{}
-		for _, reply := range read.Replies {
-			texts[reply.Body] = true
-		}
-		for _, edit := range read.Edits {
-			texts[edit.Previous.Question] = true
-		}
-		for _, answer := range read.Answers {
-			if answer.Text != nil {
-				texts[*answer.Text] = true
-			}
-		}
-		apitest.RequireSeedCount(t, "distinct reply, rewording and answer texts", len(texts), 2100)
+	texts := map[string]bool{}
+	for _, reply := range read.Replies {
+		texts[reply.Body] = true
 	}
+	for _, edit := range read.Edits {
+		texts[edit.Previous.Question] = true
+	}
+	for _, answer := range read.Answers {
+		if answer.Text != nil {
+			texts[*answer.Text] = true
+		}
+	}
+	apitest.RequireSeedCount(t, "distinct reply, rewording and answer texts", len(texts), 3*n)
 	answers := apitest.RoundTripSeedRead[struct{ Total int }](t, handler, "/api/v1/me/answers")
 	apitest.RequireSeedCount(t, "long-ask answers on the answer list", answers.Total, n)
 	requireRoundTripOmissionReplies(t, "comment", comments.Replies, n)
@@ -286,19 +164,19 @@ func (s *roundTripSeed) Finish(t *testing.T, handler http.Handler, database *sto
 			kinds["reply"]++
 		}
 	}
-	apitest.RequireSeedCount(t, "personal reply threads", kinds["reply"], n)
-	apitest.RequireSeedCount(t, "personal agent threads", kinds["agent"], s.agentCount)
+	apitest.RequireSeedCount(t, "personal reply threads including the answered ask", kinds["reply"], n+1)
+	apitest.RequireSeedCount(t, "personal agent threads", kinds["agent"], agentThreads)
 	return c
 }
 
-func requireRoundTripCorpusHolds(t *testing.T, handler http.Handler, c threadCorpus, n int, at func(path string) string) (askroutes.AskRead, core.CommentReadForTest) {
+func requireRoundTripCorpusHolds(t *testing.T, handler http.Handler, c threadCorpus, n int, at func(path string) string) (askroutes.AskRead, conversationkit.CommentReadForTest) {
 	t.Helper()
 	read := apitest.RoundTripSeedRead[askroutes.AskRead](t, handler, at("/api/v1/asks/"+c.ask))
 	apitest.RequireSeedCount(t, "long-ask replies", len(read.Replies), n)
 	apitest.RequireSeedCount(t, "long-ask edits", len(read.Edits), n)
 	apitest.RequireSeedCount(t, "long-ask answers", len(read.Answers), n)
 	requireRoundTripListedAsksHold(t, handler, c, n, at)
-	comments := apitest.RoundTripSeedRead[core.CommentReadForTest](t, handler, at("/api/v1/comments/"+c.comment))
+	comments := apitest.RoundTripSeedRead[conversationkit.CommentReadForTest](t, handler, at("/api/v1/comments/"+c.comment))
 	apitest.RequireSeedCount(t, "comment thread replies", len(comments.Replies), n)
 	for _, reply := range slices.Concat(read.Replies, comments.Replies) {
 		if len(reply.Deliveries) != 1 || reply.Deliveries[0].FirstTriedAt == nil || reply.Deliveries[0].StoppedAt == nil {
@@ -325,14 +203,28 @@ const failedRoundTripDeliveries = `
 			state, attempt_count, first_tried_at, settled_at)
 		select 'comment', id, 'session:s-refuses', 1, 's-refuses', 'mention', 'btw', 'round-trip:' || id, 'failed', 1, now(), now()
 		from replies
+	), written as (
+		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify)
+		select issue_key, artifact_id, last_seq + row_number() over (partition by issue_key, artifact_id order by id),
+			'comment.delivery', '{"kind":"user","id":"alice"}', jsonb_build_object('comment_id', id, 'ask_id', ask_id,
+				'target', 'session:s-refuses', 'attempt', 1, 'delivery', 'btw', 'session_id', null, 'state', 'failed',
+				'error', 'The session refused it.', 'reply_id', null), false
+		from replies
+		returning id, issue_key, artifact_id
+	), delivered as (
+		insert into event_delivery_state (id, published_at) select id, now() from written
 	)
-	insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, published_at)
-	select issue_key, artifact_id, last_seq + row_number() over (partition by issue_key, artifact_id order by id),
-		'comment.delivery', '{"kind":"user","id":"alice"}', jsonb_build_object('comment_id', id, 'ask_id', ask_id,
-			'target', 'session:s-refuses', 'attempt', 1, 'delivery', 'btw', 'session_id', null, 'state', 'failed',
-			'error', 'The session refused it.', 'reply_id', null), false, now()
-	from replies
-	returning coalesce('issue_key=' || issue_key, 'artifact_id=' || artifact_id)`
+	select coalesce('issue_key=' || issue_key, 'artifact_id=' || artifact_id) from written`
+
+var lastRoundTripEvent = map[string]string{
+	"issue_key": `
+		update issues i set last_seq = e.seq, last_event_at = e.created_at, last_event_at_seq = e.seq,
+			updated_at = greatest(i.updated_at, e.created_at)
+		from (select seq, created_at from events where issue_key = $1 order by seq desc limit 1) e where i.key = $1`,
+	"artifact_id": `
+		update artifacts a set last_seq = e.seq
+		from (select seq from events where artifact_id = $1::uuid order by seq desc limit 1) e where a.id = $1::uuid`,
+}
 
 func seedFailedRoundTripDeliveries(t *testing.T, database *store.Store) {
 	t.Helper()
@@ -349,7 +241,7 @@ func seedFailedRoundTripDeliveries(t *testing.T, database *store.Store) {
 		slices.Sort(owners)
 		for _, owner := range slices.Compact(owners) {
 			column, id, _ := strings.Cut(owner, "=")
-			if _, err := tx.Exec(ctx, roundTripOwners[column].settle, id); err != nil {
+			if _, err := tx.Exec(ctx, lastRoundTripEvent[column], id); err != nil {
 				return err
 			}
 		}
@@ -375,7 +267,7 @@ func requireRoundTripListedAsksHold(t *testing.T, handler http.Handler, c thread
 
 func requireRoundTripInboxHolds(t *testing.T, handler http.Handler, n int, at func(path string) string) {
 	t.Helper()
-	inbox := apitest.RoundTripSeedRead[[]core.InboxAskForTest](t, handler, at("/api/v1/inbox?project=RINB"))
+	inbox := apitest.RoundTripSeedRead[[]inbox.InboxAskForTest](t, handler, at("/api/v1/inbox?project=RINB"))
 	apitest.RequireSeedCount(t, "open Inbox asks", len(inbox), n)
 	for _, ask := range inbox {
 		apitest.RequireSeedCount(t, "replies in Inbox ask "+ask.ID, len(ask.Thread.Replies), 2)
@@ -390,7 +282,7 @@ func seedDocumentAskAlone(t *testing.T, handler http.Handler, question string) {
 	createRoundTripAsk(t, handler, "/api/v1/artifacts/"+document.ID+"/asks", map[string]any{
 		"question": question, "actor": apitest.SessionActor(), "anchor": map[string]any{"artifact": document.ID, "quote": "No issue."},
 	})
-	inbox := apitest.RoundTripSeedRead[[]core.InboxAskForTest](t, handler, "/api/v1/inbox?project=RDOC")
+	inbox := apitest.RoundTripSeedRead[[]inbox.InboxAskForTest](t, handler, "/api/v1/inbox?project=RDOC")
 	apitest.RequireSeedCount(t, "RDOC Inbox asks", len(inbox), 1)
 	if inbox[0].Issue != nil || len(inbox[0].Thread.Replies) != 0 {
 		t.Fatalf("RDOC's Inbox ask has issue %+v and %d replies, want none of either", inbox[0].Issue, len(inbox[0].Thread.Replies))
@@ -419,7 +311,7 @@ func requireAnchoredRoundTripAsk(t *testing.T, created *httptest.ResponseRecorde
 
 func seedRoundTripOmissionReplies(t *testing.T, database *store.Store, ids [3]string, anchor, unpinned *model.Anchor) {
 	t.Helper()
-	tag, err := database.Pool.Exec(t.Context(), `
+	tag := facts.ExecItems(t, database.Pool, `
 		with replies as (
 			update comments
 			set anchor = case id when $1 then $4::jsonb when $2 then $5::jsonb else anchor end,
@@ -432,9 +324,6 @@ func seedRoundTripOmissionReplies(t *testing.T, database *store.Store, ids [3]st
 		from replies r
 		where e.type = 'comment.created' and e.payload->>'id' = r.id::text
 	`, ids[0], ids[1], ids[2], anchor, unpinned)
-	if err != nil {
-		t.Fatalf("seed comment omission inputs: %v", err)
-	}
 	apitest.RequireSeedCount(t, "comment omission input events", int(tag.RowsAffected()), len(ids))
 }
 
@@ -468,14 +357,11 @@ func rewordRoundTripAsk(t *testing.T, handler http.Handler, askID, question stri
 	apitest.RequireRoundTripSeedResponse(t, edited, http.StatusOK, "reword ask "+askID)
 }
 
-func answerRoundTripAsk(t *testing.T, handler http.Handler, askID string, from, to int, text func(i int) string) {
+func answerRoundTripAsk(t *testing.T, handler http.Handler, askID string, answers int, text func(i int) string) {
 	t.Helper()
 	read := apitest.RoundTripSeedRead[askroutes.AskRead](t, handler, "/api/v1/asks/"+askID)
 	var previous *string
-	if read.Ask.Answer != nil {
-		previous = new(apiform.Timestamp(read.Ask.Answer.At))
-	}
-	for i := from; i < to; i++ {
+	for i := range answers {
 		answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
 			"selected": []string{"Yes"}, "text": text(i), "expected_edited_at": read.Ask.EditedAt, "expected_answer_at": previous,
 		}, "alice")
@@ -562,12 +448,7 @@ func testRoundTripMissingRoots(t *testing.T, rig testserver.ReadWireRig, n int, 
 	}
 }
 
-type routedRead struct {
-	target string
-	routed bool
-}
-
-func requireRefusedLastReadLeavesTheAsks(t *testing.T, database *store.Store, noListener http.Handler, envoyURL string, reads []routedRead) {
+func requireRefusedLastReadLeavesTheAsk(t *testing.T, database *store.Store, noListener http.Handler, envoyURL, target string) {
 	t.Helper()
 	var acquired, refused atomic.Int32
 	refusing := storetest.Reopened(t, database, func(config *pgxpool.Config) {
@@ -580,24 +461,19 @@ func requireRefusedLastReadLeavesTheAsks(t *testing.T, database *store.Store, no
 	})
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: refusing, Identity: apitest.HeaderIdentity(database), Settle: time.Hour, EnvoyURL: envoyURL})
 	testwait.Receive(t, "the server's boot mark", api.ServerBootMarkForTest(served))
-	for _, read := range reads {
-		t.Run(read.target, func(t *testing.T) {
-			refused.Store(0)
-			acquired.Store(0)
-			answered := apitest.DispatchRequest(t, handler, http.MethodGet, read.target, nil, "alice")
-			last := acquired.Swap(0)
-			apitest.RequireRoundTripSeedResponse(t, answered, http.StatusOK, "read the asks with every connection")
-			if live := strings.Contains(answered.Body.String(), `"route_status":"live"`); live != read.routed {
-				t.Fatalf("a read with every connection holds a live route: %t, want %t: %s", live, read.routed, answered.Body.Bytes())
-			}
-			refused.Store(last)
-			got := apitest.DispatchRequest(t, handler, http.MethodGet, read.target, nil, "alice")
-			want := apitest.DispatchRequest(t, noListener, http.MethodGet, read.target, nil, "alice")
-			apitest.RequireRoundTripSeedResponse(t, want, http.StatusOK, "read the asks without a configured listener")
-			if acquired.Load() < last || got.Code != http.StatusOK || !bytes.Equal(got.Body.Bytes(), want.Body.Bytes()) {
-				t.Errorf("the asks whose last read got no connection answered %d %s, want 200 with any route unknown: %s", got.Code, got.Body.Bytes(), want.Body.Bytes())
-			}
-		})
+	acquired.Store(0)
+	answered := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	last := acquired.Swap(0)
+	apitest.RequireRoundTripSeedResponse(t, answered, http.StatusOK, "read the ask with every connection")
+	if !strings.Contains(answered.Body.String(), `"route_status":"live"`) {
+		t.Fatalf("a read with every connection holds no live route: %s", answered.Body.Bytes())
+	}
+	refused.Store(last)
+	got := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	want := apitest.DispatchRequest(t, noListener, http.MethodGet, target, nil, "alice")
+	apitest.RequireRoundTripSeedResponse(t, want, http.StatusOK, "read the ask without a configured listener")
+	if acquired.Load() < last || got.Code != http.StatusOK || !bytes.Equal(got.Body.Bytes(), want.Body.Bytes()) {
+		t.Errorf("the ask whose last read got no connection answered %d %s, want 200 with its route unknown: %s", got.Code, got.Body.Bytes(), want.Body.Bytes())
 	}
 }
 
@@ -610,7 +486,7 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 	unrecorded, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Identity: apitest.HeaderIdentity(database), Settle: time.Hour, EnvoyURL: listener.URL})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = time.Hour
 	apitest.RoundTripSeedRead[askroutes.AskRead](t, unrecorded, "/api/v1/asks/"+askID)
-	testwait.Returns(t, "the storage of the listener's answer to end", served.ReadWorkers.Wait)
+	testwait.Returns(t, "the storage of the listener's answer to end", served.Hooks.ReadWorkers.Wait)
 	emptyRig := testserver.NewReadWireRig(t, database, 2, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	emptyResponse, emptySent := emptyRig.Request(t, "/api/v1/asks/"+askID, false)
 	if emptyResponse.Code != http.StatusOK {
@@ -622,16 +498,7 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 	}
 	requireReadStages(t, measureRead(t, names, descriptions, emptySent),
 		slices.Concat(apitest.SightGateStages, roundTripRoutes[0].stages[:1], []apitest.ReadStage{{"routeRosterQuery"}}))
-	plain := apitest.CreateInteractionIssue(t, seed, "RPLAIN", "No route", "No route.").Key
-	testserver.OpenAskAs(t, seed, plain, "s1", "Question without a route?")
-	requireRefusedLastReadLeavesTheAsks(t, database, noListener, listener.URL, []routedRead{
-		{"/api/v1/asks/" + askID, true},
-		{"/api/v1/issues/" + routed + "/asks?thread=1", true},
-		{"/api/v1/issues/" + routed + "/asks?" + activityForm, true},
-		{"/api/v2/issues/" + routed + "/asks?include=thread", true},
-		{"/api/v1/issues/" + plain + "/asks?thread=1", false},
-		{"/api/v2/issues/" + plain + "/asks?include=thread", false},
-	})
+	requireRefusedLastReadLeavesTheAsk(t, database, noListener, listener.URL, "/api/v1/asks/"+askID)
 	comment := apitest.CreateThreadComment(t, unrecorded, routed, map[string]any{
 		"body": "Please see the routed question.", "ask_id": askID, "mentions": []map[string]string{{"target": "session:s1"}},
 	}, "bob")

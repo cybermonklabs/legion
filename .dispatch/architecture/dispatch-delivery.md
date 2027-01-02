@@ -8,7 +8,6 @@ depends_on:
   dispatch-api: build
   dispatch-architecture: build
   dispatch-auth: build
-  dispatch-checks: build
   dispatch-docs: build
   dispatch-duty: build
   dispatch-events: build
@@ -49,9 +48,9 @@ paths:
   - packages/envoy/cmd/dispatch/settings_broker.go
   - packages/envoy/cmd/dispatch/settings_merge_window_test.go
   - packages/envoy/cmd/dispatch/settings_broker_test.go
-  - packages/envoy/internal/dispatch/api/deps_delivery.go
+  - packages/envoy/internal/dispatch/api/delivery/deps_delivery.go
   - packages/envoy/internal/dispatch/api/core/deps_delivery.go
-  - packages/envoy/internal/dispatch/api/server_delivery_state.go
+  - packages/envoy/internal/dispatch/api/delivery/server_delivery_state.go
   - packages/envoy/internal/dispatch/api/core/server_delivery_state.go
   - packages/envoy/internal/dispatch/api/apitest/testserver_delivery.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_delivery.go
@@ -62,4 +61,9 @@ paths:
   - packages/envoy/cmd/dispatch/merge_group_cancel_settings_test.go
   - packages/envoy/cmd/dispatch/settings_delivery.go
   - packages/envoy/cmd/dispatch/settings_delivery_test.go
+  - packages/envoy/internal/dispatch/api/apitest/testserver/module_delivery.go
+  - packages/envoy/internal/dispatch/api/testdata/issue_key_census/delivery.txt
+  - packages/envoy/internal/dispatch/api/tests/sight/module_delivery_test.go
+  - packages/envoy/internal/dispatch/api/tests/routes/module_delivery_test.go
+  - packages/envoy/internal/dispatch/apptest/callerfixture/module_delivery.go
 ---

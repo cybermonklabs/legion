@@ -1,0 +1,4 @@
+BROADCAST_EMPTY broadcast reaches no session
+BROADCAST_INPUT broadcast input invalid
+DECISION_BLOCK_IN_BODY decision block in a body
+INVALID_MESSAGE message input invalid

@@ -100,7 +100,7 @@ export async function deregisterKilledProcess(target: DispatchProcess): Promise<
 function registeredInstance(target: DispatchProcess): string {
   const instance = processLogLines(target)
     .flatMap((line) => {
-      const fields = processLogFields(line);
+      const fields = logFields(line);
       return fields?.message === "dispatch: registered this server process" &&
         typeof fields.instance === "string" &&
         /^[0-9a-f-]{36}$/u.test(fields.instance)
@@ -151,10 +151,12 @@ export function processLogLines(
   }
 }
 
-export function processLogFields(line: string): Readonly<Record<string, unknown>> | undefined {
-  return logFields(line);
-}
-
 export async function restoreProcesses(): Promise<void> {
   await postControl("/restore");
+}
+
+// For the last case on a stack (DISPATCH_E2E_TERMINAL_CASE=1): restores the stack as
+// restoreProcesses does but leaves `stopped` stopped if the case stopped it, and ends the stack.
+export async function restoreAfterTerminalCase(stopped: DispatchProcess): Promise<void> {
+  await postControl(`/restore-terminal/${stopped}`);
 }

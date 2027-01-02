@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -53,12 +52,12 @@ func TestEachWriteOfAnotherDaemonEndsTheHoldOfTheMessageBeforeIt(t *testing.T) {
 
 	hold := func(name string, named *fakeDaemon, run, store string) uint64 {
 		t.Helper()
-		rig.waitFor(time.Minute, func() bool { return named.served() >= 1 && cursorOf(t, rig.database, "INFRA").readOwed }, func() string {
+		rig.waitFor(func() bool { return named.served() >= 1 && cursorOf(t, rig.database, "INFRA").readOwed }, func() string {
 			return fmt.Sprintf("the starting read of %s has not failed: INFRA's cursor is %s", name, cursorOf(t, rig.database, "INFRA"))
 		})
 		rig.publishIn("INFRA", run, store, time.Now().UTC().Truncate(time.Microsecond), false, change(1, "INFRA-1", moved("phase", "merging")))
 		held := rig.lastStreamSeq()
-		rig.waitFor(time.Minute, func() bool { return rig.handBacksOf()[held] >= 1 }, func() string {
+		rig.waitFor(func() bool { return rig.handBacksOf()[held] >= 1 }, func() string {
 			return fmt.Sprintf("%s's message never went back to the stream holding INFRA's read: %v", name, rig.logRecords(heldLine))
 		})
 		return held
@@ -71,8 +70,8 @@ func TestEachWriteOfAnotherDaemonEndsTheHoldOfTheMessageBeforeIt(t *testing.T) {
 			t.Fatalf("point INFRA at %s: %v", name, err)
 		}
 		rig.wakeUp()
-		rig.waitFor(time.Minute, rig.finishedThrough(held), func() string {
-			return fmt.Sprintf("the held message at %d is not finished a minute after the write naming %s: %+v", held, name, rig.consumerInfo())
+		rig.waitFor(rig.finishedThrough(held), func() string {
+			return fmt.Sprintf("the held message at %d is not finished after the write naming %s: %+v", held, name, rig.consumerInfo())
 		})
 		if took := time.Since(wroteAt); took >= readWindow+time.Second {
 			t.Errorf("the held message at %d was finished %s after the write naming %s, want less than %s, the write's starting read of %s and a second",
@@ -135,7 +134,7 @@ func TestAHeldMessageOfTheStoreASettingNamedBeforeWritesNothingWhenTheNewURLServ
 	daemon.stalls(func() { rig.clock.advance(RequestTimeout) })
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "merging")))
 	holder := rig.lastStreamSeq()
-	rig.waitFor(time.Minute, func() bool { return rig.handBacksOf()[holder] >= 1 }, func() string {
+	rig.waitFor(func() bool { return rig.handBacksOf()[holder] >= 1 }, func() string {
 		return fmt.Sprintf("the gap's message never went back to the stream holding INFRA's read: %v", rig.logRecords(heldLine))
 	})
 
@@ -144,11 +143,11 @@ func TestAHeldMessageOfTheStoreASettingNamedBeforeWritesNothingWhenTheNewURLServ
 		t.Fatalf("point INFRA at the URL its daemon moved to: %v", err)
 	}
 	rig.wakeUp()
-	if !rig.runUntil(rig.finishedThrough(holder), holdAtLeast, time.Minute) {
-		t.Fatalf("the held message is not finished a minute after the write, with the rig's clock moved on to the end of its hand-back of %s at the most: %+v",
+	if !rig.runUntil(rig.finishedThrough(holder), holdAtLeast) {
+		t.Fatalf("the held message is not finished after the write, with the rig's clock moved on to the end of its hand-back of %s at the most: %+v",
 			holdAtLeast, rig.consumerInfo())
 	}
-	rig.waitFor(20*time.Second, func() bool {
+	rig.waitFor(func() bool {
 		c := cursorOf(t, rig.database, "INFRA")
 		return c.lastSeq != nil && *c.lastSeq == 13
 	}, func() string {
@@ -190,7 +189,7 @@ func TestASecondWriteOfAnotherDaemonKeepsTheReleaseOfAMessageStillOut(t *testing
 		out := rig.withholdOf(rig.lastStreamSeq() + 1)
 		rig.publishIn("INFRA", run, store, time.Now().UTC().Truncate(time.Microsecond), false, change(1, "INFRA-1", moved("phase", "merging")))
 		held := rig.lastStreamSeq()
-		rig.waitFor(time.Minute, func() bool { return rig.handBacksOf()[held] >= 1 }, func() string {
+		rig.waitFor(func() bool { return rig.handBacksOf()[held] >= 1 }, func() string {
 			return fmt.Sprintf("%s's message never went back to the stream holding INFRA's read: %v", name, rig.logRecords(heldLine))
 		})
 		if _, back := out.await(); back.Before(due) {
@@ -232,10 +231,12 @@ func TestASecondWriteOfAnotherDaemonKeepsTheReleaseOfAMessageStillOut(t *testing
 	}
 	rig.clock.advance(left)
 
-	rig.waitFor(time.Minute, func() bool { return len(cursorOf(t, rig.database, "INFRA").releasedHolders) == 0 }, func() string {
-		return fmt.Sprintf("INFRA's cursor still records released messages a minute after the write naming C: %s", cursorOf(t, rig.database, "INFRA"))
+	rig.waitFor(func() bool { return len(cursorOf(t, rig.database, "INFRA").releasedHolders) == 0 }, func() string {
+		return fmt.Sprintf("INFRA's cursor still records released messages after the write naming C: %s", cursorOf(t, rig.database, "INFRA"))
 	})
-	testwait.Holds(5*time.Second, 25*time.Millisecond, func() bool { return len(rig.logRecords(writeReleasedLine)) >= 2 })
+	rig.waitFor(func() bool { return len(rig.logRecords(writeReleasedLine)) >= 2 }, func() string {
+		return fmt.Sprintf("the releases logged are %v, want A's message's and B's", rig.logRecords(writeReleasedLine))
+	})
 	var released []string
 	for _, line := range rig.logRecords(writeReleasedLine) {
 		released = append(released, fmt.Sprintf("%v %v %v", line["streamSeq"], line["stateId"], line["level"]))
@@ -251,10 +252,10 @@ func TestASecondWriteOfAnotherDaemonKeepsTheReleaseOfAMessageStillOut(t *testing
 			t.Errorf("%s's message at %d went back to the stream %d times, want once, before the write that ended its hold", name, held, handBacks)
 		}
 	}
-	rig.waitFor(time.Minute, rig.finishedThrough(h2), func() string {
-		return fmt.Sprintf("the released messages are not finished a minute after the write naming C: %+v", rig.consumerInfo())
+	rig.waitFor(rig.finishedThrough(h2), func() string {
+		return fmt.Sprintf("the released messages are not finished after the write naming C: %+v", rig.consumerInfo())
 	})
-	rig.waitFor(20*time.Second, func() bool {
+	rig.waitFor(func() bool {
 		cur := cursorOf(t, rig.database, "INFRA")
 		return cur.stateID != nil && *cur.stateID == cStore
 	}, func() string {

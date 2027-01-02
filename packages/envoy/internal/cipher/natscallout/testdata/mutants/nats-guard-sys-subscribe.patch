@@ -3,7 +3,15 @@
 # must fail: TestTheGuardAdmitsOnlyTheHoldCensusException/sys-subscribe
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -499,7 +499,9 @@
+@@ -9,6 +9,7 @@
+ 	"log/slog"
+ 	"math/rand/v2"
+ 	"slices"
++	"strings"
+ 	"time"
+ 
+ 	"github.com/nats-io/jwt/v2"
+@@ -499,7 +500,9 @@
  }
  
  func guard(account string, d Decision) *Refusal {

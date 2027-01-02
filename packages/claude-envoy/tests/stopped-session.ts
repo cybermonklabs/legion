@@ -18,11 +18,15 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { until } from "@legion/test-fixtures/wait"
 import {
   MOD_MIN_CLAUDE_VERSION,
+  MOD_PLUGIN_NAME,
   type ModCallArguments,
   type ModRowAttribution,
+  type ModRowAttributionAnswer,
+  type ModTurnReason,
 } from "../hooks/mod-protocol"
 import { createMessageWriter, type WriterHost } from "../hooks/mod-writer"
 import { createClaudeHostRecords } from "../src/claude-host-records"
+import { claudeMailHarness } from "../src/claude-mail-harness"
 import {
   type ClaudeRecordRuntime,
   createClaudeRecordRuntime,
@@ -39,11 +43,17 @@ import {
   terminalNotifier,
   userTurnDispatchClient,
 } from "../src/envoy-channel-server"
+import { withHostFileLock } from "../src/host-file-records"
 import { createInboxNotifier } from "../src/legion-inbox"
-import { modSession } from "../src/mod-session"
+import { createModSeat } from "../src/mod-holder"
+import { ModRequestLateError } from "../src/mod-link"
+import { type ModSession, modSession } from "../src/mod-session"
+import type { NativeSessionOptions } from "../src/native-channel"
+import { NO_CONNECTION } from "../src/native-stream"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { createUserTurnRouter, type TellSession } from "../src/user-turn-router"
 import {
+  type FakeClient,
   FakeNats,
   noInterest,
   optionsWithoutRecords,
@@ -53,14 +63,15 @@ import {
 } from "./channel-session-harness"
 import { personPostFrame, personSendFrame } from "./dispatch-frames"
 import { NO_TRANSCRIPT } from "./no-transcript"
+import { wholeLines } from "./whole-lines"
 
 export const SESSION = "33333333-3333-4333-8333-333333333333"
 export const MESSAGE = "44444444-4444-4444-8444-444444444444"
-const ELSEWHERE = "55555555-5555-4555-8555-555555555555"
+export const ELSEWHERE = "55555555-5555-4555-8555-555555555555"
 export const WORDS = "ship the release and tell me when it is out"
 export const sideAnswer = (question: string): string => `the side answer to: ${question}`
 const HANDOFF_PID = 797
-const PEOPLE = { sessionId: SESSION, journalId: SESSION }
+export const PEOPLE = { sessionId: SESSION, journalId: SESSION }
 const REFUSED_TAKE_MS = 1_000
 const STOP_NOTE = "The person withdrew "
 
@@ -72,11 +83,17 @@ export type Harness =
   | "has not written it"
   | "wrote it and has not named its row"
   | "took it and lost its row"
+  | "left its row out"
+  | "refuses its row"
+  | "wrote it as a step began"
+  | "wrote it as a step began and has not named its row"
   | "wrote it behind a busy reply"
+  | "answers its write late"
+  | "fails its write"
 
-const running = new Set<{ readonly kill: () => Promise<void> }>()
+const running = new Map<{ readonly kill: () => Promise<void> }, ReturnType<typeof storeCalls>>()
 afterEach(async () => {
-  for (const process of running) await process.kill()
+  for (const process of [...running.keys()].reverse()) await process.kill()
 })
 
 const directories = temporaryDirectories("stopped-session")
@@ -89,6 +106,7 @@ const sockets = temporaryDirectories(socketPrefix, {
 
 export const personMail = (
   mail: {
+    readonly id?: string
     readonly attempt?: number
     readonly body?: string
     readonly issuedAt?: number
@@ -97,9 +115,10 @@ export const personMail = (
     readonly editedAt?: string
   } = {},
 ): string => {
+  const { id = MESSAGE } = mail
   const frame = {
     session: SESSION,
-    eventId: `event-${mail.attempt ?? 1}`,
+    eventId: `event-${id === MESSAGE ? "" : `${id}-`}${mail.attempt ?? 1}`,
     body: mail.body ?? WORDS,
     ...(mail.attempt === undefined ? {} : { attempt: mail.attempt }),
     ...(mail.mode === undefined ? {} : { mode: mail.mode }),
@@ -108,13 +127,15 @@ export const personMail = (
   const correction =
     editedAt === undefined ? {} : { eventId: "event-edited", dedupeKey: "edited", editedAt }
   return mail.post === true
-    ? personPostFrame({ ...frame, postId: MESSAGE, ...correction })
-    : personSendFrame({ ...frame, messageId: MESSAGE, issuedAt: mail.issuedAt ?? Date.now() })
+    ? personPostFrame({ ...frame, postId: id, ...correction })
+    : personSendFrame({ ...frame, messageId: id, issuedAt: mail.issuedAt ?? Date.now() })
 }
 
 export class Machine {
   readonly configDir = directories()
   readonly stateDirectory = directories()
+  readonly asked: string[] = []
+  answersWaitFor: Promise<void> | undefined
   dispatch = new RecordedDispatch()
   takenMsAgo = 0
   startedBy: ProcessIdentity | undefined
@@ -135,23 +156,22 @@ export class Machine {
 
   async row(session: string, uuid: string, content: unknown): Promise<void> {
     const path = this.transcript(session)
-    const last = (await readFile(path, "utf8")).trimEnd().split("\n").at(-1) ?? ""
-    const parentUuid = last === "" ? null : (JSON.parse(last) as { readonly uuid: string }).uuid
+    const last = (await wholeLines(path)).at(-1)
+    const parentUuid =
+      last === undefined ? null : (JSON.parse(last) as { readonly uuid: string }).uuid
     const message = { role: "user", content }
     const row = { type: "user", sessionId: session, uuid, parentUuid, message }
     await appendFile(path, `${JSON.stringify(row)}\n`)
   }
 
-  async texts(): Promise<readonly string[]> {
-    return (await readFile(this.transcript(SESSION), "utf8"))
-      .split("\n")
-      .filter((line) => line !== "")
+  async texts(session = SESSION): Promise<readonly string[]> {
+    return (await wholeLines(this.transcript(session)))
       .map((line) => JSON.parse(line) as { readonly message: { readonly content: unknown } })
       .map(({ message }) => claudeRowText(message.content))
   }
 
-  async shown(words = WORDS): Promise<number> {
-    return (await this.texts()).filter(
+  async shown(words = WORDS, session = SESSION): Promise<number> {
+    return (await this.texts(session)).filter(
       (text) => text.includes(words) && !text.startsWith(STOP_NOTE),
     ).length
   }
@@ -170,10 +190,27 @@ export class Machine {
       .at(-1)?.outcome.kind
   }
 
-  async completions() {
+  async #view() {
     const read = await this.#records().read(PEOPLE)
     if (read.kind === "unavailable") throw new Error(read.reason)
-    return read.kind === "found" ? read.value.completions : []
+    return read.kind === "found" ? read.value : undefined
+  }
+
+  async queueOutcomes() {
+    const attributions = (await this.#view())?.personAttributions.values() ?? []
+    return Array.from(attributions, ({ queueOutcome }) => queueOutcome)
+  }
+
+  async completions() {
+    return (await this.#view())?.completions ?? []
+  }
+
+  async owed() {
+    return (await this.#view())?.owed ?? []
+  }
+
+  async notices(): Promise<readonly string[]> {
+    return [...((await this.#view())?.native.noticeIds ?? [])]
   }
 
   async begun(raw: string, ...steps: readonly ("queued" | "started" | "withdrawn")[]) {
@@ -212,8 +249,11 @@ export class Machine {
   }
 }
 
+type SavedBatch = Parameters<DeliveryRecords["append"]>[1]
+
 interface Opening {
   refuses: "nothing" | "saves" | "everything"
+  beforeSave?: (batch: SavedBatch) => Promise<void>
 }
 
 function throughOutages(records: DeliveryRecords, opening: Opening): DeliveryRecords {
@@ -238,7 +278,11 @@ function throughOutages(records: DeliveryRecords, opening: Opening): DeliveryRec
     prepareCard: unless(reads, records.prepareCard),
     findChangedRow: unless(reads, records.findChangedRow),
     findNamedRow: unless(reads, records.findNamedRow),
-    append: unless(saves, records.append),
+    isEmpty: unless(reads, records.isEmpty),
+    append: unless(saves, async (...[binding, batch]: Parameters<DeliveryRecords["append"]>) => {
+      await opening.beforeSave?.(batch)
+      return await records.append(binding, batch)
+    }),
     appendIf: unless(saves, records.appendIf),
     recordPersonAttempt: unless(saves, records.recordPersonAttempt),
     refusePersonAttempt: unless(saves, records.refusePersonAttempt),
@@ -258,17 +302,29 @@ interface BridgeLink {
   readonly copies: () => number
 }
 
+type Entered = "written" | "refused" | "failed" | "nothing" | "a prompt that waits"
+
 interface Claude {
   readonly options: Pick<ChannelSessionOptions, "claudeStop" | "notifier"> & {
     readonly router: ReturnType<typeof routing>
   }
   readonly holds: () => boolean
   readonly link?: BridgeLink
+  readonly mod?: ModSession
   readonly startTurn: () => string
-  readonly endTurn: () => Promise<void>
+  readonly endTurn: (reason?: ModTurnReason) => Promise<void>
+  readonly escapeAsAStepBegins?: () => Promise<void>
+  readonly changeMod?: () => void
+  readonly passModTime?: () => void
+  readonly reachLimit?: () => void
+  readonly reachOpenLimits?: () => void
+  readonly answersLate?: () => void
   readonly writeLostRow: () => Promise<void>
   readonly nextPlugin?: (around: Around) => Claude
   readonly refreshStopState?: () => void
+  readonly given?: () => ModCallArguments["session.message"]["message"]["kind"] | undefined
+  readonly entered?: () => Promise<Entered>
+  readonly asksToWrite?: (door: "before-write" | "before-next") => Promise<ModRowAttributionAnswer>
   readonly end: (part: Part) => void
 }
 
@@ -277,9 +333,17 @@ interface Around {
   readonly identity: SessionIdentity
   readonly harness: () => Harness
   readonly refusesStopNote: () => boolean
+  readonly atStop: () => Promise<void>
+  readonly handOver: () => Promise<void> | undefined
+  readonly lineHeld: (text: string) => Promise<void>
+  readonly losesTakeBack: () => boolean
+  readonly savesPrompts: () => boolean
+  readonly claudeVersion: string
+  readonly lateRowMs: number | undefined
   readonly dispatch: NonNullable<ChannelSessionOptions["dispatch"]>
   readonly ran: string[]
   readonly prompts: string[]
+  readonly writtenFor: (string | undefined)[]
   readonly command: () => Promise<string>
 }
 
@@ -305,13 +369,16 @@ const routing =
       tell,
       ...(records === undefined ? {} : { records }),
       ...(inbox === undefined ? {} : { inbox }),
+      ...(around.lateRowMs === undefined ? {} : { lateRowMs: around.lateRowMs }),
       refreshSettings: () => undefined,
       effortPicked: () => undefined,
       warn: () => undefined,
     })
 
-function forkAnswer(args: unknown) {
+async function forkAnswer({ asked, answersWaitFor }: Machine, args: unknown) {
   const { prompt } = args as ModCallArguments["model.fork"]
+  asked.push(prompt)
+  await answersWaitFor
   return { isAnswered: true, text: sideAnswer(prompt) }
 }
 
@@ -427,7 +494,7 @@ async function bridge(first: Around): Promise<Claude> {
       connected: () => true,
       async request(call, args) {
         if (call !== "model.fork") throw new Error("the bridge must deliver a person's message")
-        return forkAnswer(args) as never
+        return (await forkAnswer(machine, args)) as never
       },
     },
     warn: () => undefined,
@@ -501,30 +568,77 @@ function terminal(around: Around): Claude {
   let turn: string | undefined
   let lost: { readonly uuid: string; readonly content: unknown } | undefined
   let waiting: PromiseWithResolvers<void> | undefined
-  let isTaken = false
+  let takenAs: Harness | undefined
+  let token: string | undefined
+  let given: ModCallArguments["session.message"]["message"]["kind"] | undefined
+  let entering: Promise<Entered> = Promise.resolve("nothing")
+  const prompted = Promise.withResolvers<Entered>()
+  let isOnItsWay = false
+  const sleeping: (() => void)[] = []
+  const limits = new Set<() => Promise<void>>()
+  const late = Promise.withResolvers<void>()
+  const savePrompt = async (text: string): Promise<void> => {
+    const content = [{ type: "text", text }]
+    const claim = writer.claimRow(content)
+    if (claim === undefined) throw new Error("the mod waits for no row with these words")
+    const uuid = crypto.randomUUID()
+    const row = { uuid, door: "prompt" } as const
+    const named = claim.name?.token
+    if (named !== undefined) {
+      await session.attributeRow({ ...row, token: named, submitted: true, phase: "before-next" })
+    }
+    await machine.row(identity.id, uuid, content)
+    writer.rowStored(claim, uuid)
+    session.observe({
+      ...row,
+      kind: "append",
+      at: Date.now(),
+      origin: { kind: "plugin", name: MOD_PLUGIN_NAME, asUser: true },
+      message: { type: "user", role: "user", content },
+      ...claim.stamp,
+    })
+  }
   const engine: WriterHost = {
     async append({ message }) {
       if (around.refusesStopNote() && claudeRowText(message.content).startsWith(STOP_NOTE)) {
         return { deny: "Claude Code refused the note" }
       }
+      await around.lineHeld(claudeRowText(message.content))
+      const harness = around.harness()
+      if (harness === "refuses its row") return { deny: "Claude Code refused the row" }
+      if (harness === "fails its write") throw new Error("the session is busy")
+      if (harness === "answers its write late") {
+        takenAs = harness
+        await late.promise
+      }
       const uuid = crypto.randomUUID()
-      if (around.harness() === "took it and lost its row") lost = { uuid, content: message.content }
+      if (harness === "left its row out") takenAs = harness
+      else if (harness === "took it and lost its row") lost = { uuid, content: message.content }
       else await machine.row(identity.id, uuid, message.content)
       return { uuid, message: { ...message, isMeta: true, role: "user" } }
     },
     async submit({ text }) {
       around.prompts.push(text)
+      prompted.resolve("a prompt that waits")
+      const isLate = around.harness() === "answers its write late"
+      if (isLate) {
+        takenAs = around.harness()
+        await late.promise
+      }
+      if (isLate || around.savesPrompts()) await savePrompt(text)
       return { text }
     },
     rowStands: async (uuid) =>
       (await readFile(machine.transcript(identity.id), "utf8")).includes(uuid),
+    placeOf: async () => undefined,
     storeGet: async () => undefined,
     storeSet: async () => undefined,
     storeDelete: async () => undefined,
     storeKeys: async () => [],
   }
   const attribute = async (row: ModRowAttribution) => {
-    if (row.phase === "after-write" && around.harness() === "wrote it and has not named its row") {
+    if (row.phase === "after-write" && around.harness().endsWith("has not named its row")) {
+      if (around.harness() !== "wrote it and has not named its row") writer.stepBegins()
       waiting = Promise.withResolvers()
       await waiting.promise
     }
@@ -534,23 +648,31 @@ function terminal(around: Around): Claude {
       await waiting.promise
     } else if (row.phase === "after-write" && around.harness() === "took it and lost its row") {
       writer.stepBegins()()
-      isTaken = true
+      takenAs = around.harness()
+    } else if (row.phase === "after-write" && around.harness() === "wrote it as a step began") {
+      writer.stepBegins()
+      takenAs = around.harness()
     }
     return answer
   }
-  const writer = createMessageWriter({
-    claudeVersion: () => MOD_MIN_CLAUDE_VERSION,
-    engine: () => engine,
-    send: (event) => session.observe(event),
-    sleep: () => Promise.withResolvers<void>().promise,
+  const newWriter = () =>
+    createMessageWriter({
+      claudeVersion: () => around.claudeVersion,
+      engine: () => engine,
+      send: (event) => session.observe(event),
+      sleep: () => new Promise((resolve) => sleeping.push(resolve)),
+      sessionId: () => identity.id,
+      isSessionOver: async () => false,
+      attribute,
+    })
+  let writer = newWriter()
+  const seat = createModSeat(() => session.modGivenUp())
+  const session: ModSession = modSession({
     sessionId: () => identity.id,
-    isSessionOver: async () => false,
-    attribute,
-  })
-  const session = modSession({
     link: {
       connected: () => true,
-      async request(call, args) {
+      async request(call, args, options) {
+        options?.takenBy?.(seat.holder)
         const answer = async (): Promise<unknown> => {
           switch (call) {
             case "session.recorded":
@@ -568,18 +690,43 @@ function terminal(around: Around): Claude {
               const { token } = args as ModCallArguments["session.withdraw-cancel"]
               return await writer.cancelWithdrawal(token)
             }
+            case "session.take-back":
+              if (around.losesTakeBack()) throw new Error("the answer to a take-back was lost")
+              return { end: writer.takeBack(args as ModCallArguments["session.take-back"]) }
             case "session.message": {
               const input = args as ModCallArguments["session.message"]
+              around.writtenFor.push(input.sessionId)
               const name = input.eventId ?? input.recordName
-              return await (name === undefined
-                ? writer.writeMessage(engine, input)
-                : writer.writeOnce(engine, name, input))
+              const onItsWay = around.handOver()
+              isOnItsWay = onItsWay !== undefined
+              await onItsWay
+              isOnItsWay = false
+              token = input.attributionToken
+              if (token !== undefined) given = input.message.kind
+              const answered =
+                name === undefined
+                  ? writer.writeMessage(engine, input)
+                  : writer.writeOnce(engine, name, input)
+              entering = answered.then(
+                ({ deny }) => (deny === undefined ? "written" : "refused"),
+                () => "failed",
+              )
+              const limit = Promise.withResolvers<never>()
+              const reach = async (): Promise<void> => {
+                if ((await options?.isStillAtWork?.()) === true) return
+                limit.reject(new ModRequestLateError("the mod did not answer in time"))
+              }
+              limits.add(reach)
+              return await Promise.race([answered, limit.promise]).finally(() =>
+                limits.delete(reach),
+              )
             }
             case "model.fork":
-              return forkAnswer(args)
+              return await forkAnswer(machine, args)
             case "command.run": {
               const { command } = args as ModCallArguments["command.run"]
               around.ran.push(command)
+              await machine.answersWaitFor
               return { text: await around.command() }
             }
             default:
@@ -606,6 +753,7 @@ function terminal(around: Around): Claude {
             verify: async () => undefined,
             async key(_, { ready, current, beforeWrite }) {
               if (!(await ready()) || !current() || turn === undefined) return false
+              await around.atStop()
               beforeWrite()
               const turnId = turn
               void writer.turnEnded(turnId, "aborted").then((stop) => {
@@ -616,6 +764,7 @@ function terminal(around: Around): Claude {
                   ...(stop === undefined ? {} : { stop }),
                 })
                 waiting?.resolve()
+                waiting = undefined
               })
               return true
             },
@@ -624,7 +773,21 @@ function terminal(around: Around): Claude {
       },
       router: routing(around, session),
     },
-    holds: () => isTaken || waiting !== undefined,
+    holds: () => takenAs === around.harness() || waiting !== undefined || isOnItsWay,
+    mod: session,
+    given: () => given,
+    async entered() {
+      await nextTurn()
+      return await Promise.race([entering, prompted.promise])
+    },
+    async asksToWrite(door) {
+      if (token === undefined) throw new Error("the mod got no message with a token")
+      return await session.attributeRow(
+        door === "before-write"
+          ? { token, door: "note", phase: door }
+          : { token, uuid: crypto.randomUUID(), door: "prompt", submitted: true, phase: door },
+      )
+    },
     startTurn() {
       turn = `terminal-turn-${++turns}`
       writer.turnStarted(turn)
@@ -639,14 +802,38 @@ function terminal(around: Around): Claude {
       session.observe({ kind: "turn-start", turnId: turn })
       return turn
     },
-    async endTurn() {
+    async endTurn(reason: ModTurnReason = "answer") {
       if (turn === undefined) throw new Error("the terminal runs no turn")
       const turnId = turn
       turn = undefined
-      await writer.turnEnded(turnId, "answer")
-      session.observe({ kind: "turn-complete", turnId, stopReason: "answer" })
+      await writer.turnEnded(turnId, reason)
+      session.observe({ kind: "turn-complete", turnId, stopReason: reason })
       writer.pointAtTurnEnd(turnId)
     },
+    async escapeAsAStepBegins() {
+      if (turn === undefined) throw new Error("the terminal runs no turn")
+      const turnId = turn
+      turn = undefined
+      writer.stepBegins()
+      await writer.turnEnded(turnId, "aborted")
+      session.observe({ kind: "turn-complete", turnId, stopReason: "aborted" })
+    },
+    changeMod() {
+      writer = newWriter()
+      seat.givesUp()
+    },
+    passModTime() {
+      for (const wake of sleeping.splice(0)) wake()
+    },
+    reachLimit() {
+      const [oldest] = limits
+      if (oldest === undefined) throw new Error("the mod has no open message request")
+      void oldest()
+    },
+    reachOpenLimits() {
+      for (const reach of limits) void reach()
+    },
+    answersLate: () => late.resolve(),
     async writeLostRow() {
       if (lost === undefined) throw new Error("the terminal lost no row")
       await machine.row(identity.id, lost.uuid, lost.content)
@@ -662,13 +849,22 @@ export async function claudeProcess(
   options: {
     readonly heartbeatMs?: number
     readonly command?: () => Promise<string>
+    readonly claudeVersion?: string
+    readonly lateRowMs?: number
     readonly clockOffset?: () => number
     readonly keepsRecords?: boolean
     readonly plugin?: Claude["nextPlugin"]
+    readonly native?: (harness: NativeSessionOptions["harness"]) => NativeSessionOptions
+    readonly client?: Partial<FakeClient>
   } = {},
 ) {
   let harness: Harness = "writes its row"
   let refusesStopNote = false
+  let atStop: () => Promise<void> = async () => undefined
+  let handOver: PromiseWithResolvers<void> | undefined
+  let losesTakeBack = false
+  let savesPrompts = false
+  let lineHeld: (text: string) => Promise<void> = async () => undefined
   const { dispatch } = machine
   const token = fixtureSecret("dsp")
   const service = Bun.serve({
@@ -692,11 +888,19 @@ export async function claudeProcess(
   const identity = new SessionIdentity(SESSION, "/tmp")
   const ran: string[] = []
   const prompts: string[] = []
+  const writtenFor: (string | undefined)[] = []
   const around: Around = {
     machine,
     identity,
     harness: () => harness,
     refusesStopNote: () => refusesStopNote,
+    atStop: () => atStop(),
+    handOver: () => handOver?.promise,
+    lineHeld: (text) => lineHeld(text),
+    losesTakeBack: () => losesTakeBack,
+    savesPrompts: () => savesPrompts,
+    claudeVersion: options.claudeVersion ?? MOD_MIN_CLAUDE_VERSION,
+    lateRowMs: options.lateRowMs,
     dispatch: (ms) =>
       userTurnDispatchClient(
         identity,
@@ -705,6 +909,7 @@ export async function claudeProcess(
       ),
     ran,
     prompts,
+    writtenFor,
     command: options.command ?? (async () => "it ran"),
   }
   const claude =
@@ -718,6 +923,10 @@ export async function claudeProcess(
   let refusesRegistrations = false
   let refusesOpening = false
   let refusedOpenings = 0
+  let refusedRegistrations = 0
+  let acceptedAfterRefusal = 0
+  let openingHeld: () => Promise<void> = async () => undefined
+  let lockTried: () => void = () => undefined
   const shared = {
     ...claude.options,
     connection: nats,
@@ -729,7 +938,11 @@ export async function claudeProcess(
     heartbeatMs: options.heartbeatMs ?? 60_000,
     client: recordingClient([], {
       async subscribe({ sessionID }) {
-        if (!refusesRegistrations) return noInterest(sessionID)
+        if (!refusesRegistrations) {
+          if (refusedRegistrations > 0) acceptedAfterRefusal += 1
+          return noInterest(sessionID)
+        }
+        refusedRegistrations += 1
         throw new EnvoyApiError({
           method: "POST",
           url: "http://listener/v1/interests/subscribe",
@@ -737,7 +950,11 @@ export async function claudeProcess(
           responseBody: JSON.stringify({ error: "the listener takes no session" }),
         })
       },
+      ...options.client,
     }),
+    ...(options.native === undefined || claude.mod === undefined
+      ? {}
+      : { native: options.native(claudeMailHarness(claude.mod)), connection: NO_CONNECTION }),
   }
   const session = await startChannelSession(
     options.keepsRecords === false
@@ -747,12 +964,23 @@ export async function claudeProcess(
           hostRecords: {
             file: (sessionId) => claudeHostRecordsFile(machine.configDir, sessionId),
             async open({ binding, listenerTopics, steps }) {
+              await openingHeld()
               if (refusesOpening) {
                 refusedOpenings += 1
                 return { kind: "unavailable", reason: "the records' store did not open" }
               }
               const { configDir } = machine
-              const records = createClaudeHostRecords({ binding, configDir, steps })
+              const records = createClaudeHostRecords({
+                binding,
+                configDir,
+                steps: {
+                  ...steps,
+                  check() {
+                    steps.check()
+                    lockTried()
+                  },
+                },
+              })
               const view = await takeOverClaudeRecords({
                 binding,
                 records,
@@ -781,8 +1009,42 @@ export async function claudeProcess(
   const live = {
     ran,
     prompts,
+    writtenFor,
     dispatch,
+    session,
+    identity,
+    async change(next: string, reason: "clear" | "resume"): Promise<void> {
+      session.observe({ kind: "session-end", reason })
+      await writeSessionHandoff(handoff, next)
+      await until(`the session to be ${next}`, () => identity.id === next)
+    },
     holds: claude.holds,
+    async escapeAsAStepBegins(): Promise<void> {
+      if (claude.escapeAsAStepBegins === undefined) throw new Error("only a terminal has an Escape")
+      await claude.escapeAsAStepBegins()
+    },
+    changeMod(): void {
+      if (claude.changeMod === undefined) throw new Error("only a terminal has a mod")
+      claude.changeMod()
+    },
+    passModTime(): void {
+      if (claude.passModTime === undefined) throw new Error("only a terminal has a mod")
+      claude.passModTime()
+    },
+    reachLimit(): void {
+      if (claude.reachLimit === undefined) throw new Error("only a terminal has a mod")
+      claude.reachLimit()
+    },
+    reachOpenLimits(): void {
+      claude.reachOpenLimits?.()
+    },
+    answersLate(): void {
+      if (claude.answersLate === undefined) throw new Error("only a terminal has a mod")
+      claude.answersLate()
+    },
+    savePrompts(): void {
+      savesPrompts = true
+    },
     writeLostRow: claude.writeLostRow,
     get link(): BridgeLink {
       if (claude.link === undefined) throw new Error("a terminal has no link to a bridge")
@@ -793,6 +1055,79 @@ export async function claudeProcess(
     },
     refuseStopNote() {
       refusesStopNote = true
+    },
+    atStop(run: () => Promise<void>) {
+      atStop = run
+    },
+    holdHandOver() {
+      handOver = Promise.withResolvers()
+    },
+    given: () => claude.given?.(),
+    entered: async (): Promise<Entered | undefined> => await claude.entered?.(),
+    loseTakeBack() {
+      losesTakeBack = true
+    },
+    holdLine(words: string) {
+      const reached = Promise.withResolvers<void>()
+      const letIn = Promise.withResolvers<void>()
+      lineHeld = async (text) => {
+        if (!text.includes(words)) return
+        reached.resolve()
+        await letIn.promise
+      }
+      return { reached: reached.promise, letIn: letIn.resolve }
+    },
+    async letHandOverIn(): Promise<Entered | undefined> {
+      handOver?.resolve()
+      handOver = undefined
+      return await claude.entered?.()
+    },
+    async asksToWrite(door: "before-write" | "before-next") {
+      return await claude.asksToWrite?.(door)
+    },
+    holdOpening() {
+      const reached = Promise.withResolvers<void>()
+      const letIn = Promise.withResolvers<void>()
+      openingHeld = async () => {
+        reached.resolve()
+        await letIn.promise
+      }
+      return { reached: reached.promise, letIn: letIn.resolve }
+    },
+    async lockRecords() {
+      const taken = Promise.withResolvers<void>()
+      const held = Promise.withResolvers<void>()
+      const tries = { onRealClock: 0, onFakeClock: 0 }
+      const lock = withHostFileLock(
+        claudeHostRecordsFile(machine.configDir, identity.id),
+        async () => {
+          taken.resolve()
+          await held.promise
+        },
+      )
+      await Promise.race([taken.promise, lock])
+      lockTried = () => {
+        tries[jest.isFakeTimers() ? "onFakeClock" : "onRealClock"] += 1
+      }
+      return {
+        tries,
+        async free(): Promise<void> {
+          held.resolve()
+          await lock
+        },
+      }
+    },
+    holdHandOverSave() {
+      const opening = openings.at(-1)
+      if (opening === undefined) throw new Error("the session has no records open")
+      const reached = Promise.withResolvers<void>()
+      const letIn = Promise.withResolvers<void>()
+      opening.beforeSave = async (batch) => {
+        if (!batch.some(({ kind }) => kind === "hand-over")) return
+        reached.resolve()
+        await letIn.promise
+      }
+      return { reached: reached.promise, letIn: letIn.resolve }
     },
     refuses(what: Opening["refuses"]) {
       const opening = openings.at(-1)
@@ -827,6 +1162,12 @@ export async function claudeProcess(
     refuseRegistrations(refused: boolean) {
       refusesRegistrations = refused
     },
+    get registrationRefusals() {
+      return refusedRegistrations
+    },
+    get registrationRecoveries() {
+      return acceptedAfterRefusal
+    },
     startTurn() {
       turn = claude.startTurn()
     },
@@ -848,6 +1189,7 @@ export async function claudeProcess(
     },
     nextPlugin: claude.nextPlugin,
     async kill(part: Part = "the process"): Promise<void> {
+      const stores = [...running.values()]
       if (!running.delete(live)) return
       for (const opening of openings) opening.refuses = "everything"
       claude.end(part)
@@ -858,18 +1200,18 @@ export async function claudeProcess(
         const ending = session.shutdown().finally(() => {
           hasEnded = true
         })
-        await turnsUntil("the killed process to end", () => hasEnded, {
-          each: () => {
-            if (store.areOver()) jest.advanceTimersByTime(100)
-          },
-        })
+        await turnsUntil(
+          "the killed process to end, with no call of a store left on the fake clock",
+          () => hasEnded && stores.every(({ areOver }) => areOver()),
+          { each: store.passTime(100) },
+        )
         await ending
       } finally {
         jest.useRealTimers()
       }
     },
   }
-  running.add(live)
+  running.set(live, store)
   return live
 }
 

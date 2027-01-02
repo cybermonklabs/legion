@@ -18,18 +18,57 @@ import (
 
 const KeptRoleWindowMax = 3 * time.Hour
 
+// KeptCopyMargin is how much of its hour an event's old kept copy must have left to serve for the copy
+// that Dispatch's outbox keeps again. The notice of the copy's end is passed over while the event has no
+// record, so the copy must outlive the batch that writes the record: every send of a chain as long as a
+// batch, each answered at the end of its wait, and then the record.
+const KeptCopyMargin = 46 * time.Minute
+
+// KeptCopyStoreWait is the longest that one keep of Dispatch's outbox waits for the stream when it meets
+// one ended copy: the answer that names the copy, the read of it, and the answer to the next store.
+const KeptCopyStoreWait = 3 * publishAcknowledgementTimeout
+
+// KeptCopyStart is when the message of a kept copy was first kept, which a takeover's copy carries.
+func KeptCopyStart(stored StoredMessage) time.Time {
+	if !stored.Keep.Since.IsZero() {
+		return stored.Keep.Since
+	}
+	return stored.Time
+}
+
+// KeptCopyWindow is how long a copy is kept: the keep time that its sender asked for, else usual.
+func KeptCopyWindow(stored StoredMessage, usual time.Duration) time.Duration {
+	if stored.Keep.For > 0 {
+		return stored.Keep.For
+	}
+	return usual
+}
+
+// KeptCopyDeadline is the end of a copy's keep.
+func KeptCopyDeadline(stored StoredMessage, usual time.Duration) time.Time {
+	return KeptCopyStart(stored).Add(KeptCopyWindow(stored, usual))
+}
+
+// KeptCopyExpired reports whether a copy's keep has ended at now.
+func KeptCopyExpired(now time.Time, stored StoredMessage, usual time.Duration) bool {
+	return now.After(KeptCopyDeadline(stored, usual))
+}
+
 const KeptKeepForHeader = "Envoy-Keep-For"
 
 const KeptKeepKeyHeader = "Envoy-Keep-Key"
 
 type Keep struct {
-	For      time.Duration
-	Key      string
-	Since    time.Time
-	Receipts bool
-	Keyed    bool
-	Receipt  KeptReceipt
-	Origin   string
+	For         time.Duration
+	Key         string
+	Since       time.Time
+	Receipts    bool
+	Keyed       bool
+	Receipt     KeptReceipt
+	Origin      string
+	Copy        *KeptCopyIdentity
+	CopyInvalid bool
+	WriterCopy  *KeptCopyIdentity
 	// OriginDropped runs before each send of a copy that goes out without Origin, since only that
 	// header took it past the server's max payload, and is given that copy. No header carries it.
 	OriginDropped func(contracts.Envelope)
@@ -65,6 +104,9 @@ func ForwardKeep(origin string, keep Keep) Keep {
 }
 
 func KeepOf(subject string, header nats.Header) Keep {
+	if !keepHeadersTrusted(subject) {
+		return Keep{Origin: subject}
+	}
 	keep := Keep{Receipts: header.Get(KeptReceiptsHeader) == "true", Origin: subject}
 	if _, _, kept := ParseKeptRoleSubject(subject); kept {
 		keep.Keyed = header.Get(KeptKeyedHeader) == "true"
@@ -82,7 +124,13 @@ func KeepOf(subject string, header nats.Header) Keep {
 	if origin := header.Get(native.HeaderOriginSubject); ConcreteSubject(origin) && OriginHeaderTrusted(subject) {
 		keep.Origin = origin
 	}
+	keep.Copy, keep.CopyInvalid = keptIdentityOf(subject, header)
 	return keep
+}
+
+func keepHeadersTrusted(subject string) bool {
+	form, ok := contracts.PerSessionFormOf(subject)
+	return ok && form.Kind == contracts.PerSessionFormDispatch || OriginHeaderTrusted(subject)
 }
 
 // OriginHeaderTrusted reports whether KeepOf takes the origin of a message stored on subject from
@@ -151,6 +199,10 @@ func KeptExpiredSubject(role string) string {
 
 const PublishDedupePrefix = "publish."
 
+// DispatchTakeoverKeyPrefix opens the dedupe key of a takeover's copy of a Dispatch message that went out
+// under a PublishDedupePrefix key.
+const DispatchTakeoverKeyPrefix = PublishDedupePrefix + "takeover."
+
 type KeptCopyKind uint8
 
 const (
@@ -192,8 +244,16 @@ func dispatchCopyKind(dedupeKey, sourceEventID string) KeptCopyKind {
 		return KeptCopyDispatchDelivery
 	case !routeKey && !delivers:
 		return KeptCopyOutbox
+	case strings.HasPrefix(dedupeKey, DispatchTakeoverKeyPrefix) && NamesDispatchEvent(sourceEventID):
+		return KeptCopyOutbox
 	}
 	return KeptCopyUnanswered
+}
+
+// NamesDispatchEvent reports whether a source event id is the number of an event in Dispatch's store.
+func NamesDispatchEvent(sourceEventID string) bool {
+	_, err := strconv.ParseUint(sourceEventID, 10, 63)
+	return err == nil
 }
 
 const dispatchPostEventIDPrefix = "dispatch-post:"
@@ -299,6 +359,7 @@ func (c *Client) PublishKeptCopyExpiry(ctx context.Context, notice KeptCopyExpir
 		return fmt.Errorf("encode the expiry notice of role %s's copy %d: %w", notice.Role, notice.Sequence, err)
 	}
 	msgID := KeptExpiryMsgID(notice.Role, notice.Sequence)
-	_, err = c.publishStoredRaw(ctx, KeptExpiredSubject(notice.Role), data, msgIDHeader(msgID))
+	subject := KeptExpiredSubject(notice.Role)
+	_, err = c.publishStoredRaw(ctx, subject, data, msgIDHeader(c.storageID("kept-expiry", msgID)))
 	return err
 }
