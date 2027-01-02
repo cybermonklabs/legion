@@ -31,7 +31,9 @@ const (
 	// KeyReplay in agentCapabilities._meta says how session/load replays: ReplayFromCheckpoint.
 	KeyReplay = Namespace + "/replay"
 
-	// KeyDeliveryID, KeyWake and KeySource are read from session/prompt and _session/steering.
+	// KeyDeliveryID, KeyWake and KeySource are read from session/prompt and _session/steering. On a
+	// user_message_chunk, KeyDeliveryID is the ID that the message came with. Two messages that went to the
+	// agent program together can have one messageId, and then this ID or KeyActingFor tells them apart.
 	KeyDeliveryID = Namespace + "/deliveryId"
 	KeyWake       = Namespace + "/wake"
 	KeySource     = Namespace + "/source"

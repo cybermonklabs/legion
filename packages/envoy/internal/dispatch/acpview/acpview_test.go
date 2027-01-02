@@ -218,37 +218,36 @@ user (system Unknown writer)
 
 func TestANoteAndTheMessageThatItWentWithAreTwoRows(t *testing.T) {
 	t.Parallel()
-	sent := func(message int, words, writer, delivery string) string {
-		return fmt.Sprintf(`{"sessionUpdate":"user_message_chunk","messageId":"own-%d","content":{"type":"text","text":%q},"_meta":{"dev.theorem.legion/actingFor":%q,"dev.theorem.legion/deliveryId":%q}}`,
-			message, words, writer, delivery)
-	}
 	const ana = "person:ana@example.com"
-	for name, tc := range map[string]struct{ writer, delivery, want string }{
-		"a note of Legion":     {"legion", "n", "user (message n0) (system Legion)"},
-		"a note of no writer":  {"", "", "user (system Unknown writer)"},
-		"a note of the writer": {ana, "n", "user (message n0) (user ana@example.com)"},
+	for name, tc := range map[string]struct{ writer, note, message, wantNote, wantMessage string }{
+		"a note of Legion":     {"legion", "n#", "d#@2", "(message n0) (system Legion)", "(message d0)"},
+		"a note of no writer":  {"", "", "d#@2", "(system Unknown writer)", "(message d0)"},
+		"a note of the writer": {ana, "n#", "d#@2", "(message n0) (user ana@example.com)", "(message d0)"},
+		"neither has an ID":    {"legion", "", "", "(message own-0) (system Legion)", "(message own-0)"},
 	} {
-		t.Run(name, func(t *testing.T) {
-			l := startLauncher(t)
-			both := func(i int) {
-				delivery := tc.delivery
-				if delivery != "" {
-					delivery += fmt.Sprint(i)
+		for times, load := range map[string]func(*launcher, ...string){"without times": (*launcher).load, "with times": (*launcher).loadTimed} {
+			t.Run(name+", "+times, func(t *testing.T) {
+				l := startLauncher(t)
+				both := func(i int) {
+					sent := func(words, writer, delivery string) string {
+						return fmt.Sprintf(`{"sessionUpdate":"user_message_chunk","messageId":"own-%d","content":{"type":"text","text":%q},"_meta":{"dev.theorem.legion/actingFor":%q,"dev.theorem.legion/deliveryId":%q}}`,
+							i, words, writer, strings.ReplaceAll(delivery, "#", fmt.Sprint(i)))
+					}
+					load(l, sent("Your job ended.", tc.writer, tc.note), sent("Go on.", ana, tc.message), sent("Do it all.", ana, tc.message))
 				}
-				l.load(sent(i, "Your job ended.", tc.writer, delivery), sent(i, "Go on.", ana, fmt.Sprint("d", i, "@2")), sent(i, "Do it all.", ana, fmt.Sprint("d", i, "@2")))
-			}
-			both(0)
-			newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
-` + tc.want + `
+				both(0)
+				newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
+user ` + tc.wantNote + `
   text: Your job ended.
-user (message d0) (user ana@example.com)
+user ` + tc.wantMessage + ` (user ana@example.com)
   text: Go on.
   text: Do it all.`)
-			for i := range 9 {
-				both(i + 1)
-			}
-			partsOfSizesGiveTheWhole(t, l, partSize{2, 400}, partSize{3, 900})
-		})
+				for i := range 9 {
+					both(i + 1)
+				}
+				partsOfSizesGiveTheWhole(t, l, partSize{2, 400}, partSize{3, 900})
+			})
+		}
 	}
 }
 

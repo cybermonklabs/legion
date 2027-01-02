@@ -91,6 +91,9 @@ func (r *runner) sends(id string, note, blocks []acp.ContentBlock) {
 	}
 }
 
+// Between stands between two texts of a request in the one text that Joined makes of them.
+const Between = "\n\n"
+
 // Joined gives the one text that a program whose Joins is true makes of the texts of a request.
 func Joined(blocks []acp.ContentBlock) string {
 	var texts []string
@@ -102,7 +105,7 @@ func Joined(blocks []acp.ContentBlock) string {
 			texts = append(texts, block.Resource.Resource.TextResourceContents.Text)
 		}
 	}
-	return strings.TrimSpace(strings.Join(texts, "\n\n"))
+	return strings.TrimSpace(strings.Join(texts, Between))
 }
 
 func digest(text string) string {
@@ -215,7 +218,7 @@ func (r *runner) playAgain(update acpclient.Update, behind string) bool {
 		return r.play(update.Raw)
 	}
 	r.playText(*update.Typed, text[:sent.Ahead])
-	if message := strings.TrimPrefix(text[sent.Ahead:], "\n\n"); message != "" {
+	if message := strings.TrimPrefix(text[sent.Ahead:], Between); message != "" {
 		r.played.Block++
 		r.playText(*update.Typed, message)
 	}
