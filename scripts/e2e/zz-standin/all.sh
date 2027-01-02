@@ -1,0 +1,9 @@
+#!/bin/bash
+d=scripts/e2e/zz-standin; chmod +x $d/fake/*.sh; cp $d/fake/old-stop.sh scripts/e2e/zz-old-stop.sh
+bash scripts/e2e/agent-stop.sh --self-test; echo SELF-TEST $?
+bun test scripts/e2e/lib/start-settings.test.ts 2>&1 | tail -n 25; echo START-SETTINGS ${PIPESTATUS[0]}
+command -v shellcheck && shellcheck -x scripts/e2e/agent-stop.sh scripts/e2e/lib/agent-target.sh; echo SHELLCHECK $?
+echo NEW-CASES; echo pod-cut:flash one-task:flash event-lost:dies back-while-down:uneven back-while-down:fresh backlog:flaky one-task:flaky one-task:named backlog:dying backlog:gone backlog:revived back-while-down:revived control:finds control:ignores back-while-down:overlap backlog:overlap | tr ' :' '\n ' | xargs -P 8 -L 1 bash $d/fake/run.sh scripts/e2e/agent-stop.sh
+echo NEW-CASES-OLD-SCRIPT; echo pod-cut:flash one-task:flash event-lost:dies back-while-down:uneven back-while-down:fresh backlog:flaky one-task:flaky one-task:named backlog:dying backlog:gone backlog:revived back-while-down:revived control:finds control:ignores back-while-down:overlap backlog:overlap | tr ' :' '\n ' | xargs -P 8 -L 1 bash $d/fake/run.sh scripts/e2e/zz-old-stop.sh
+echo MUTANTS; python3 -I $d/mutants_stop.py
+echo ALL-CASES; echo event-lost:never pod-cut:unreached backlog backlog:twice backlog:deaf daemon-down daemon-down:deaf daemon-down:slow daemon-down:ended daemon-down:restarts back-while-down back-while-down:early back-while-down:twice pod-cut pod-cut:slow pod-cut:meets-nothing envoy-cut envoy-cut:deaf event-lost event-lost:slow event-lost:meets-nothing event-lost:around control control:around control:finds event-lost:finds late-stop late-stop:kills late-stop:meets-nothing one-task one-task:moves one-task-control backlog:garbled backlog:long back-while-down:garbled back-while-down:long event-lost:ignores | tr ' :' '\n ' | xargs -P 8 -L 1 bash $d/fake/run.sh scripts/e2e/agent-stop.sh; echo ALL-RUN
