@@ -365,7 +365,7 @@ func TestTheWriterRequiresAManualResultAtARealMergeOfMain(t *testing.T) {
 	if run, _ := w.run(merge); run.Conclusion != "failure" || !strings.Contains(run.Summary, "missing check: k1 ") {
 		t.Fatalf("at the merge, with k1 recorded at %s alone, #70's run is %+v; want a failure that names k1", parent, run)
 	}
-	r.Pass(t, "k1", merge)
+	resultID := r.Pass(t, "k1", merge)
 	verificationCheckStates(t, r)()
 	w.pass()
 	if run, _ := w.run(merge); run.Conclusion != "success" {
@@ -374,7 +374,8 @@ func TestTheWriterRequiresAManualResultAtARealMergeOfMain(t *testing.T) {
 	answer := readVerification(t, r.handler, "alice", r.repo, 70)
 	if answer.Revision <= 0 || answer.Head != merge || !answer.Pass || answer.LegionPR || len(answer.Missing) != 0 ||
 		len(answer.Counted) != 2 || answer.Counted[0].Kind != "check" ||
-		answer.Counted[0].ID != "k1" || answer.Counted[0].Commit != merge || answer.Counted[0].Carried != nil {
+		(answer.Counted[0].ID != "k1" && answer.Counted[0].ID != "k1/"+resultID) ||
+		answer.Counted[0].Commit != merge || answer.Counted[0].Carried != nil {
 		t.Fatalf("stored decision at the merge = %+v; want success with the manual result counted at %s", answer, merge)
 	}
 }
