@@ -200,6 +200,7 @@ Repeat such a run.
   Without that fault the daemon ends the program within a second or two.
   The daemon can also interrupt the turn at once, and then the agent hears no refusal and the run exits 2.
   The time of the cancellation is that of the request with the new plan, so a start in the two seconds after it can still give the old task.
+  When Dispatch needs more than about a second to store that plan, a later start can rightly give the old task too, and the run exits 1.
   When Dispatch gets two plans between two looks of the run, about 5 seconds apart, nobody knows which one cancelled the task, and the run exits 2.
   The run shows a cancelled launch.
   It shows no launch that a second launch in another session replaced, and no launch that the daemon ended by itself.
