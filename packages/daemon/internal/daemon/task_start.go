@@ -762,7 +762,12 @@ func (s *taskStart) attach(ctx context.Context, step taskgraph.StartStep) error 
 	if allowed, err := s.mayLaunch(ctx); !allowed || err != nil {
 		return err
 	}
-	if err := w.taskTreeHold(ctx, s.issue, m.View().Claim); err != nil {
+	if s.facts.Worker.State == taskgraph.WorkerInTurn {
+		err = w.taskTreeHold(ctx, s.issue, m.View().Claim)
+	} else if err = s.orderInTree(ctx); err == nil {
+		err = m.KeepTaskStart(ctx)
+	}
+	if err != nil {
 		return err
 	}
 	switch {
@@ -773,6 +778,9 @@ func (s *taskStart) attach(ctx context.Context, step taskgraph.StartStep) error 
 	}
 	if err := m.Handle(ctx, delivery); err != nil || s.outside {
 		return err
+	}
+	if m.View().Claim.RunsNothing() {
+		w.readTaskIssueAgain(s.snapshot.Issue)
 	}
 	return w.giveEntryOfTaskLaunch(ctx, m)
 }
@@ -911,7 +919,19 @@ func (s *taskStart) launchHold(ctx context.Context) error {
 	if err := s.w.taskLaunchHold(ctx, s.issue); err != nil {
 		return err
 	}
-	return s.w.taskTreeHold(ctx, s.issue, s.m.View().Claim)
+	return s.orderInTree(ctx)
+}
+
+func (s *taskStart) orderInTree(ctx context.Context) error {
+	place, err := s.w.bootStore.PlaceTaskStart(ctx, s.w.projectID, s.issue)
+	if err != nil {
+		return err
+	}
+	if err := heldOutsideTree(s.issue, place.Tree, place.CleanupBegun, s.m.View().Claim); err != nil {
+		return err
+	}
+	s.m.OrderTaskStart(place.Row)
+	return nil
 }
 
 // confirmAgain asks Dispatch for the same launch right before its process starts, now with the type of the
