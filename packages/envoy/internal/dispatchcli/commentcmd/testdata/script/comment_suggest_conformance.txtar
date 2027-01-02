@@ -1,0 +1,135 @@
+env DISPATCH_STATE_DIR=$WORK/dispatch-state
+env DISPATCH_TOKEN=script-fixture
+fake-start dispatch DISPATCH_URL
+fake-route dispatch GET /api/v2/openapi schema.route
+fake-route dispatch GET /api/v2/issues/DSP-1/artifacts listed.route
+fake-route dispatch POST /api/v2/issues/DSP-1/comments created.route
+
+# leaf: comment suggest help,completion,unknown-flag
+fake-mark dispatch
+dispatch-exit 0 comment suggest --help
+stdout 'comment suggest'
+stdout '--replace-with-file'
+dispatch-exit 0 __complete comment suggest --replace
+stdout '--replace-with'
+dispatch-exit 2 comment suggest --artifact DSP-1/artifact/plan-md --quote a --replace-with b --servez x
+! stdout .
+stderr '(?i)unknown flag'
+dispatch-exit 2 comment suggest --issue DSP-1 --artifact spec --quote a --replace-with b
+! stdout .
+stderr '(?i)unknown flag: --issue'
+dispatch-exit 2 comemnt suggest
+! stdout .
+stderr 'Did you mean this\?'
+stderr 'comment'
+dispatch-exit 2 comment suggest --artifact DSP-1/artifact/plan-md --quote /dev/stdin --replace-with b
+! stdout .
+stderr '--quote-file -'
+dispatch-exit 2 comment suggest --artifact DSP-1/artifact/plan-md --quote /dev/stdin --replace-with b --dry-run
+! stdout .
+stderr '--quote-file -'
+fake-idle dispatch
+
+# leaf: comment suggest old-forms
+fake-mark dispatch
+dispatch-exit 2 suggest --issue DSP-1 --artifact spec --quote a --replace-with b
+! stdout .
+stderr 'comment suggest'
+dispatch-exit 2 suggest --ref dispatch://DSP-1/artifact/spec --quote a --replace-with b
+! stdout .
+stderr 'comment suggest'
+fake-idle dispatch
+
+# leaf: comment suggest output,whole
+dispatch-exit 0 comment suggest --artifact DSP-1/artifact/plan-md --quote 'all replicas' --replace-with 'each production replica'
+cmp stdout written.txt
+fake-fed dispatch stdout GET /api/v2/openapi GET /api/v2/issues/DSP-1/artifacts
+fake-field dispatch POST /api/v2/issues/DSP-1/comments /anchor/artifact 1 '^01a2d63d-0000-7000-8000-00000000000a$'
+fake-field dispatch POST /api/v2/issues/DSP-1/comments /anchor/quote 1 '^all replicas$'
+fake-field dispatch POST /api/v2/issues/DSP-1/comments /suggestion/replace_with 1 '^each production replica$'
+! fake-field dispatch POST /api/v2/issues/DSP-1/comments /body 1
+! fake-field dispatch POST /api/v2/issues/DSP-1/comments /anchor/occurrence 1
+
+# leaf: comment suggest json
+dispatch-exit 0 comment suggest --artifact DSP-1/artifact/plan-md --quote 'all replicas' --replace-with 'each production replica' --json
+cmp stdout created.json
+fake-fed dispatch stdout GET /api/v2/openapi GET /api/v2/issues/DSP-1/artifacts
+
+# leaf: comment suggest fields
+dispatch-exit 0 comment suggest --artifact DSP-1/artifact/plan-md --quote 'all replicas' --replace-with 'each production replica' --fields id
+stdout 'b0b0b0b0-5b3c-4e3a-98d2-2c78443dd282'
+! stdout 'Posted suggestion'
+fake-fed dispatch stdout GET /api/v2/openapi GET /api/v2/issues/DSP-1/artifacts
+
+# leaf: comment suggest refused-field
+fake-mark dispatch
+dispatch-exit 2 comment suggest --artifact DSP-1/artifact/plan-md --quote 'all replicas' --replace-with 'each production replica' --fields nonexistent
+! stdout .
+stderr 'nonexistent|--fields'
+fake-idle dispatch
+
+# leaf: comment suggest dry-run
+fake-mark dispatch
+dispatch-exit 0 comment suggest --artifact DSP-1/artifact/plan-md --quote 'all replicas' --replace-with 'each production replica' --occurrence 0 --dry-run
+cmp stdout dry.txt
+fake-idle dispatch
+
+# leaf: comment suggest dry-run,stderr
+fake-mark dispatch
+env DISPATCH_HOST=bogus
+dispatch-exit 1 comment suggest --artifact DSP-1/artifact/plan-md --quote 'all replicas' --replace-with 'each production replica' --dry-run
+! stdout .
+stderr 'UNKNOWN_DISPATCH_HOST'
+env DISPATCH_HOST=
+fake-idle dispatch
+
+# leaf: comment suggest stderr
+fake-mark dispatch
+dispatch-exit 2 comment suggest --artifact dispatch://DSP-1/artifact/spec@v2 --quote 'old wording' --replace-with 'new wording'
+! stdout .
+stderr 'acts on the live document, so the version ref dispatch://DSP-1/artifact/spec@v2 names would be dropped: drop its @v2'
+dispatch-exit 2 comment suggest --artifact spec --quote a --replace-with b
+! stdout .
+stderr 'spec'
+dispatch-exit 2 comment suggest --quote a --replace-with b
+! stdout .
+stderr 'artifact'
+dispatch-exit 2 comment suggest --artifact DSP-1/artifact/plan-md --quote a --replace-with b --occurrence -1
+! stdout .
+stderr '--occurrence'
+fake-idle dispatch
+
+# leaf: comment suggest stderr
+fake-route dispatch POST /api/v2/issues/DSP-1/comments refused.route
+dispatch-exit 1 comment suggest --artifact DSP-1/artifact/plan-md --quote 'no such text' --replace-with b
+! stdout .
+stderr 'INVALID_COMMENT'
+stderr 'quote is not in the document'
+fake-fed dispatch stderr GET /api/v2/openapi GET /api/v2/issues/DSP-1/artifacts
+
+-- schema.route --
+[{"body_file": "schema.json"}]
+-- schema.json --
+{"openapi": "3.1.0", "paths": {"/api/v2/issues": {"get": {"parameters": [{"in": "query", "name": "ref"}]}}, "/api/v2/issues/{key}": {"get": {}}, "/api/v2/artifacts/{id}": {"get": {}}, "/api/v2/issues/{key}/artifacts": {"get": {"parameters": [{"in": "query", "name": "slug"}, {"in": "query", "name": "include_deleted"}, {"in": "query", "name": "limit"}, {"in": "query", "name": "offset"}]}}, "/api/v2/projects/{key}/artifacts": {"get": {"parameters": [{"in": "query", "name": "issue"}, {"in": "query", "name": "reference"}, {"in": "query", "name": "limit"}, {"in": "query", "name": "offset"}]}}, "/api/v2/issues/{key}/comments": {"post": {"requestBody": {"content": {"application/json": {"schema": {"properties": {"body": {}, "anchor": {}, "suggestion": {}, "actor": {}}}}}}}}, "/api/v2/artifacts/{id}/comments": {"post": {"requestBody": {"content": {"application/json": {"schema": {"properties": {"body": {}, "anchor": {}, "suggestion": {}, "actor": {}}}}}}}}}}
+-- listed.route --
+[{"body_file": "listed.json"}]
+-- listed.json --
+{"items": [{"id": "01a2d63d-0000-7000-8000-00000000000a", "slug": "plan-md", "name": "plan.md", "primary": false, "issue_key": "DSP-1", "project": "DSP", "session_id": null, "kind": "markdown", "latest_version": 3}], "total": 1}
+-- created.route --
+[{"status": 201, "body_file": "created.json"}]
+-- created.json --
+{"id": "b0b0b0b0-5b3c-4e3a-98d2-2c78443dd282", "issue_key": "DSP-1", "artifact_id": null, "anchor": {"artifact_id": "01a2d63d-0000-7000-8000-00000000000a"}, "body": "", "suggestion": {"replace_with": "each production replica"}, "write_recipients": {"known": true, "items": [], "event_ids": []}}
+-- written.txt --
+Posted suggestion b0b0b0b0-5b3c-4e3a-98d2-2c78443dd282
+Recipients: nobody.
+-- dry.txt --
+{
+  "artifact": "DSP-1/artifact/plan-md",
+  "quote": "all replicas",
+  "replace_with": "each production replica",
+  "occurrence": 0
+}
+-- refused.route --
+[{"status": 400, "body_file": "refused.json", "headers": {"Content-Type": ["application/problem+json"]}}]
+-- refused.json --
+{"type": "about:blank", "status": 400, "title": "Bad Request", "code": "INVALID_COMMENT", "detail": "The quote is not in the document."}
