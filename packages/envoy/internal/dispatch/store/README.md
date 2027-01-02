@@ -787,7 +787,7 @@ These rules hold in the generator (`row_security_*.go`), and a change of it has 
   An edge of these four tables that is not `Late`, also one of `Changes`, needs a foreign key or a reason in `judgedEdges`
   (`TestALateParentsInsertReachesItsRowsAlone`).
 
-- An update that only completes a row's keys passes nothing on, and takes no stronger lock on the row, while no fill of the tables below has begun: a row below that reads those keys waits for them itself, and its fill reads them. Such an update gives a row its first home or owner, or its first list of second projects while its home, its owner, its parties and the columns by which other rows find it stay as they are. Every other change of keys passes on at once (`firstKeys`).
+- An update that only completes a row's keys passes nothing on, and takes no stronger lock on the row, while no fill of the tables below has begun: the fill of a row below reads those keys. Until then such a row has no keys, or its owner alone where it finds its parent by one of the parent's keys. Such an update gives a row its first home or owner, or its first list of second projects while its home, its owner, its parties and the columns by which other rows find it stay as they are. Every other change of keys passes on at once (`firstKeys`).
 - From the start of a table's fill on, such an update passes the keys on at once, because the fill may have walked past the rows below. So while the fill of `messages` has not reached a message, the deletion of that message and the relay of its delivery can meet in a deadlock. The delete is a write like any other, so it runs again as a new attempt, at most three times in all. If PostgreSQL ends the relay, the relay tries again by itself. The tables below `messages` are filled after it, and not while it is unfinished (`holdDependents`), so they bring no such case of their own.
 - While `dispatch.key_fill` is set and `JudgedTriggers` names a trigger of the table, the propagation also counts the rows in which more than the keys changed. It reads each row as it stood before with a query in `returning` (`storedRow`): PostgreSQL 17 has no `old` there.
 - While the key fill works, it locks those rows in a separate statement before comparing them, so a change that another writer commits during the wait is not counted as the fill's own.
@@ -1083,6 +1083,9 @@ It also lists the narrow Inbox indexes `user_threads_unread` and `user_threads_d
 It lists `issues_rank_order` too, which a marked build makes and no migration drops, and the retirement drops it under the same conditions on its replacement, `issues_rank_list_order`.
 The replacement has the same keys and also includes `project_key` and `status`, so since commit `e86cf48847`, which added it, no read needs the old index.
 This index does not need the proof below that every earlier process has ended: without `issues_rank_order`, a process of an earlier build gives the same answers, only more slowly.
+It lists `comments_artifact_id` in the same way, which no marked build makes: its replacement `comments_artifact_created` (`20270101040900`) has the same first column and the same condition, so each read of a document's comments uses it, also in a process of an earlier build.
+It lists `user_threads_login_thread_project` as it lists `issues_rank_order`: a marked build makes it (`20270101011039`) and no migration drops it.
+Its replacement `user_threads_login_thread_part` (`20270101060329`) has the same keys in the same order and also includes `read_through`, so it can serve each read of the old index, also in a process of an earlier build.
 The two older repeat keys of `graph_tuples` wait in the same way for `graph_tuples_repeat_key`, which a marked build makes, so they stand while that build is owed ([Retire the two older repeat keys of graph_tuples](#retire-the-two-older-repeat-keys-of-graph_tuples)).
 During the roll of a release that retires an owed index, and after a rollback to the release before, that release still owes it: its job builds the index again, and each of its processes can write the overdue line at its start and every hour, until it stops.
 Where the retiring release also drops the index's column or table, that build fails, and the job of the release before writes `dispatch: an index build failed` in place of the build.
@@ -1391,6 +1394,8 @@ The row of `direct_posts` says that every direct post, and every row that takes 
 
 A row takes no keys from a row that has none yet.
 So the key fill walks over a table after the tables in `takesKeysFrom`, and leaves it out of a round that could not finish one of them.
+Where a table finds a parent by one of the parent's keys, as `agreements` finds a question, a row written before the parent had that key has its owner and no project.
+So the walk over such a table also reads each row without a project, and writes the row if its keys differ (`fillRows`).
 When a change gives a table a new source, a fill that is under way can have passed the table already.
 The change's migration then begins that step again unless the step of the source has ended, or where a stored row still lacks the keys of the new source, as `20270101140100_direct_posts_fill` does.
 
@@ -1855,6 +1860,7 @@ The outbox adds a late copy's session to an event that is published already, so 
 
 A build from before `legion-envoy-v102.0.0` does not run on this schema, because it reads or writes delivery columns of `events` that migration `20270101230812` dropped, and going back to one needs a backup from before that migration.
 Migration `20270101185000` refuses a database that holds an event without a state row, with SQLSTATE `55000`: [Running Dispatch](../../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations) says how to finish the copy first.
+Its `.down.sql` cannot run on this schema, because it reads the columns and the table that `20270101230812` and `20270101230813` drop: going back past `legion-envoy-v102.0.0` needs a backup.
 
 The physical-write harness in `outbox/delivery_write_cost_test.go` runs the actual product entry points with 1,000 and 10,000 completed history events, twenty owners and forty foreground events.
 Compare the logged workload digests of two runs before comparing their costs.

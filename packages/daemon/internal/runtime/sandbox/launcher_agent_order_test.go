@@ -110,6 +110,93 @@ func TestTheStartOfARunOfTheNewWayOrdersTheAdapterAndNamesItsProgram(t *testing.
 	}
 }
 
+func ownEnvoyLogin(opts *Options) {
+	opts.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour, ExchangeAudience: testExchangeAudience}
+	opts.EnvoyURL, opts.NATSURLs = "http://envoy.internal.example", []string{"nats://hub.internal.example:4222"}
+	opts.Pod.Env = map[string]string{"NATS_AUTH": "broker"}
+}
+
+func TestEnvoysProgramRunsBesideAnOhMyPiAgentThatHasItsOwnLoginInAPodThatCanRunIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		able   bool
+		spec   func(*testing.T) runtime.SpawnSpec
+		change func(*Options)
+		runs   bool
+	}{
+		{name: "all that it needs", able: true, runs: true},
+		{name: "a launcher that cannot run it"},
+		{name: "no servers of Envoy", able: true, change: func(o *Options) { o.EnvoyURL, o.NATSURLs = "", nil }},
+		{name: "no login of its own", able: true, change: func(o *Options) { o.AgentSecrets = nil }},
+		{name: "servers that do not ask the broker", able: true, change: func(o *Options) { o.Pod.Env = nil }},
+		{name: "servers of the native path, which the program does not know", able: true, change: func(o *Options) { o.NativeNATSURLs = []string{"wss://native.internal.example"} }},
+		{name: "Claude Code", able: true, spec: agentOrderSpec},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			opts := goldenOptions()
+			ownEnvoyLogin(&opts)
+			if tc.change != nil {
+				tc.change(&opts)
+			}
+			r, err := configure(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec := ohMyPiAgentSpec(t)
+			if tc.spec != nil {
+				spec = tc.spec(t)
+			}
+			slot, _ := spec.Claim.Slot()
+			l := launchOf(t, r, spec)
+			l.envoyProgram = tc.able
+			start := launcherCommand(l, r)
+			var beside [][]string
+			inbound, socket := "", ""
+			if tc.runs {
+				beside, inbound = [][]string{{launcher.EnvoyProgram, "-role", string(spec.Claim), "-title", spec.Issue + " " + string(spec.Role)}}, "off"
+				socket = launcher.RoleStateHome(string(slot)) + "/agent/beside/envoy.sock"
+			}
+			if got := start.Agent.Beside; !slices.EqualFunc(got, beside, slices.Equal) {
+				t.Errorf("beside the agent run %q, want %q", got, beside)
+			}
+			env := startEnv(start)
+			if got := env["ENVOY_INBOUND"]; got != inbound {
+				t.Errorf("the plugin is told ENVOY_INBOUND=%q, want %q: each message would come twice or never", got, inbound)
+			}
+			if got := env["ENVOY_AGENT_SOCKET"]; got != socket {
+				t.Errorf("the agent finds the program at %q, want %q", got, socket)
+			}
+		})
+	}
+}
+
+func TestTheHelloOfThePodsLauncherDecidesWhoReceivesTheMessagesOfAStart(t *testing.T) {
+	t.Parallel()
+	for name, able := range map[string]bool{"a launcher that runs Envoy's program": true, "a launcher of an older image": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, func(g *rig, opts *Options) {
+				g.agentPrograms, g.envoyProgram = []string{shimwire.AgentProgramOhMyPi}, able
+				ownEnvoyLogin(opts)
+			})
+			g.r.launchers.AgentRuns = orderedTaskAgentRuns{}
+			g.spawn(ohMyPiAgentSpec(t))
+			starts := startsSent(g, childToken, 0)
+			if len(starts) != 1 || starts[0].Agent == nil {
+				t.Fatalf("the spawn sent the starts %#v, want one with an agent order", starts)
+			}
+			if got := len(starts[0].Agent.Beside); (got == 1) != able || got > 1 {
+				t.Errorf("%d programs run beside the agent: %q", got, starts[0].Agent.Beside)
+			}
+			if silent := startEnv(starts[0])["ENVOY_INBOUND"] == "off"; silent != able {
+				t.Errorf("the plugin receives nothing: %t, want %t: each message would come twice or never", silent, able)
+			}
+		})
+	}
+}
+
 func TestTheStartOfARunOfTheNewWayRunsTheAdapterWithNoShimAndNoResume(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -126,8 +213,9 @@ func TestTheStartOfARunOfTheNewWayRunsTheAdapterWithNoShimAndNoResume(t *testing
 	if slices.Contains(start.Argv, "worker-shim") {
 		t.Errorf("the argv of a run of the new way starts a worker shim: %q", start.Argv)
 	}
-	if got := start.Argv[len(start.Argv)-len(agentAdapterArgv):]; !slices.Equal(got, agentAdapterArgv) {
-		t.Errorf("the argv ends with %q, want the adapter %q", got, agentAdapterArgv)
+	adapter := agentAdapters[shimwire.AgentProgramClaudeCode]
+	if got := start.Argv[len(start.Argv)-len(adapter):]; !slices.Equal(got, adapter) {
+		t.Errorf("the argv ends with %q, want the adapter %q", got, adapter)
 	}
 	for _, word := range start.Argv {
 		if strings.Contains(word, "--prompt-file") || strings.Contains(word, "--model") {
