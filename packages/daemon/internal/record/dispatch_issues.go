@@ -254,8 +254,8 @@ func (s *Postgres) ForgetDispatchIssue(ctx context.Context, tx pgx.Tx, project, 
 		return err
 	}
 	if err := write(`update step_starts set declared_wait = jsonb_set(declared_wait, '{waitingOn}',
-			to_jsonb(regexp_replace(declared_wait->>'waitingOn', '(?<![[:alnum:]])' || $2::text || '(?![[:alnum:]])', $3::text, 'g')))
-		where declared_wait->>'waitingOn' ~ ('(?<![[:alnum:]])' || $2::text || '(?![[:alnum:]])') and not (declared_wait ? 'endedAt')
+			to_jsonb(regexp_replace(declared_wait->>'waitingOn', '(?<![[:alnum:]])' || $2::text || '(?![[:alnum:]])', $3::text, 'gi')))
+		where declared_wait->>'waitingOn' ~* ('(?<![[:alnum:]])' || $2::text || '(?![[:alnum:]])') and not (declared_wait ? 'endedAt')
 		and issue in (select key from issues where project = $1)`, HiddenIssueWords); err != nil {
 		return err
 	}

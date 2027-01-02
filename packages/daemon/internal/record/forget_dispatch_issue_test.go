@@ -111,7 +111,7 @@ func TestForgetDispatchIssueTakesAnIssueOutOfTheWordsOfAStandingWait(t *testing.
 	t.Parallel()
 	const worker, ended, underscored, hidden = "LEGION-222", "LEGION-223", "LEGION-225", "OTHR-5"
 	const words = "the merge of OTHR-5, then OTHR-55"
-	const underscoredWords = "_OTHR-5_ and OTHR-5_notes.md, then _OTHR-55_"
+	const underscoredWords = "_OTHR-5_ and OTHR-5_notes.md on legion/othr-5, then _OTHR-55_"
 	ctx, st, records := context.Background(), migratedStore(t), NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
 		waits := make(map[string]StepRef)
@@ -124,7 +124,7 @@ func TestForgetDispatchIssueTakesAnIssueOutOfTheWordsOfAStandingWait(t *testing.
 
 		for key, want := range map[string]string{
 			worker:      "the merge of an issue that Dispatch does not show, then OTHR-55",
-			underscored: "_an issue that Dispatch does not show_ and an issue that Dispatch does not show_notes.md, then _OTHR-55_",
+			underscored: "_an issue that Dispatch does not show_ and an issue that Dispatch does not show_notes.md on legion/an issue that Dispatch does not show, then _OTHR-55_",
 			ended:       words,
 		} {
 			run, found, err := records.Run(ctx, tx, waits[key])
