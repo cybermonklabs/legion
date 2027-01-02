@@ -479,6 +479,7 @@ test("New document's form and a staged file stand under the bar, and the bar off
     await screen.findByText("No artifacts yet.");
     expectSameElements(within(bar()).getAllByRole("button"), [
       within(bar()).getByRole("button", { name: "New document" }),
+      within(bar()).getByRole("button", { name: "New folder" }),
       within(bar()).getByRole("button", { name: "Upload" }),
     ]);
 
@@ -640,6 +641,8 @@ test("New document by the keyboard: Enter puts the focus in Title, and Cancel gi
     await user.tab();
     await user.keyboard("{Enter}");
     expect(screen.getByRole("button", { name: "New document" })).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole("button", { name: "New folder" })).toHaveFocus();
     await user.tab();
     expect(screen.getByRole("button", { name: "Upload" })).toHaveFocus();
   } finally {
@@ -1043,7 +1046,9 @@ test("References lists the issue's links and Referenced by the nodes that link t
     expect(getIssueReferences).toHaveBeenCalledTimes(1);
     expect(getIssueReferences).toHaveBeenCalledWith("CORE-1", { counts: "only" });
     expect(
-      fetches.mock.calls.map(([input]) => (input instanceof Request ? input.url : String(input)))
+      fetches.mock.calls
+        .map(([input]) => (input instanceof Request ? input.url : String(input)))
+        .filter((url) => !url.startsWith("/api/v2/folders?"))
     ).toEqual([]);
   } finally {
     view.unmount();

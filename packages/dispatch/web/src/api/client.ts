@@ -2460,6 +2460,26 @@ export class DispatchApiClient {
     await this.remove("/api/v2/artifacts/{id}", { id }, bounds);
   }
 
+  listFolders(issue: string, page: { readonly limit: number; readonly offset: number }) {
+    return this.read("/api/v2/folders", {}, { issue, ...page });
+  }
+
+  createFolder(input: Body<"/api/v2/folders", "post">, bounds: WriteBounds) {
+    return this.post("/api/v2/folders", {}, input, bounds);
+  }
+
+  changeFolder(id: string, input: Body<"/api/v2/folders/{id}", "patch">, bounds: WriteBounds) {
+    return this.patch("/api/v2/folders/{id}", { id }, input, bounds);
+  }
+
+  deleteFolder(id: string, bounds: WriteBounds) {
+    return this.remove("/api/v2/folders/{id}", { id }, bounds);
+  }
+
+  placeArtifact(id: string, folder: string | null, bounds: WriteBounds) {
+    return this.put("/api/v2/artifacts/{id}/folder", { id }, { folder_id: folder }, bounds);
+  }
+
   getArtifact(id: string) {
     return this.read("/api/v2/artifacts/{id}", { id });
   }

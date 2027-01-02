@@ -13,7 +13,9 @@ import type {
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 import type {
   ArtifactV2,
+  FolderV2,
   PageOfArtifactV2,
+  PageOfFolderV2,
   PrioritiesV2,
   PriorityAct,
   PriorityRow,
@@ -308,6 +310,22 @@ export const issueArtifactsQuery = (key: string | undefined) =>
     queryFn: () => {
       if (key === undefined) throw new Error("An artifact list needs the issue's key.");
       return api.listArtifacts(key, { versions: "latest" });
+    },
+  });
+
+const wholeFolderList = wholeList<PageOfFolderV2, FolderV2>({
+  keptChanging: "The folders kept changing while they were read. Try again.",
+  keyOf: ({ id }) => id,
+  limit: 200,
+  rowsOf: ({ items }) => items,
+});
+
+export const foldersQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["folders", key],
+    queryFn: async (): Promise<readonly FolderV2[]> => {
+      const { rows } = await wholeFolderList((page) => api.listFolders(key, page));
+      return rows;
     },
   });
 

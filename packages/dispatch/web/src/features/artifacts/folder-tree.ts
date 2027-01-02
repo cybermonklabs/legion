@@ -1,4 +1,10 @@
-import type { Folder } from "./folder-shapes";
+import type { FolderV2 } from "@legion/contracts/dispatch-api-v2";
+
+export const DOCUMENTS_DRAG_TYPE = "application/x-dispatch-documents";
+
+export function carriesDocuments(event: { readonly dataTransfer: DataTransfer }): boolean {
+  return Array.from(event.dataTransfer.types ?? []).includes(DOCUMENTS_DRAG_TYPE);
+}
 
 export interface TreeDocument {
   readonly id: string;
@@ -9,7 +15,7 @@ export interface TreeDocument {
 export interface FolderNode<D extends TreeDocument> {
   readonly depth: number;
   readonly documents: readonly D[];
-  readonly folder: Folder;
+  readonly folder: FolderV2;
   readonly folders: readonly FolderNode<D>[];
   readonly id: string;
   readonly parent: FolderNode<D> | null;
@@ -42,20 +48,20 @@ export interface Move {
 interface BuiltNode<D extends TreeDocument> {
   depth: number;
   readonly documents: D[];
-  readonly folder: Folder;
+  readonly folder: FolderV2;
   readonly folders: BuiltNode<D>[];
   readonly id: string;
   parent: BuiltNode<D> | null;
 }
 
-function byName(left: { folder: Folder }, right: { folder: Folder }): number {
+function byName(left: { folder: FolderV2 }, right: { folder: FolderV2 }): number {
   return (
     left.folder.name.localeCompare(right.folder.name) ||
     left.folder.id.localeCompare(right.folder.id)
   );
 }
 
-function standingParent(folder: Folder, byId: ReadonlyMap<string, Folder>): string | null {
+function standingParent(folder: FolderV2, byId: ReadonlyMap<string, FolderV2>): string | null {
   const parentOf = (id: string | null) => (id !== null && byId.has(id) ? id : null);
   const seen = new Set([folder.id]);
   for (
@@ -70,7 +76,7 @@ function standingParent(folder: Folder, byId: ReadonlyMap<string, Folder>): stri
 }
 
 export function buildFolderTree<D extends TreeDocument>(
-  folders: readonly Folder[],
+  folders: readonly FolderV2[],
   documents: readonly D[]
 ): FolderTree<D> {
   const byId = new Map(folders.map((folder) => [folder.id, folder]));
@@ -102,7 +108,7 @@ export function buildFolderTree<D extends TreeDocument>(
   walk(top.folders, 1);
   const placed = new Map<string, BuiltNode<D>>();
   for (const node of order) {
-    for (const documentId of node.folder.documents ?? []) {
+    for (const documentId of node.folder.documents) {
       if (!placed.has(documentId)) placed.set(documentId, node);
     }
   }

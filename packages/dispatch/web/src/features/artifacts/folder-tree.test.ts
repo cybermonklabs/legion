@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { Folder } from "./folder-shapes";
+import type { FolderV2 as Folder } from "@legion/contracts/dispatch-api-v2";
 import {
   buildFolderTree,
   counted,

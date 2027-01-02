@@ -1,6 +1,7 @@
 export const FOLDER_WORDS = {
   cancel: "Cancel",
   chooserSearch: "Find a folder",
+  choose: "Choose where to move it.",
   clear: "Clear",
   create: "Create",
   creating: "Creating…",
