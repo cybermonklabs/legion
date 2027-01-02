@@ -117,6 +117,7 @@ This package has no `AGENTS.md`.
   `useListboxRows` holds the mark and the keys alone, for a list whose rows are found elsewhere, as in Search; there a marked row that leaves is forgotten.
   The `keys` of both answers true when the caller has to stop there: the hook used the key, or the key belongs to an input method.
   `setActive(null)` marks no row, and `setActive(undefined)` marks the first.
+  `useListbox` also builds the ids of the rows from the `id` of the list: a row takes `rowId(row)`, and the text box names the marked row by `activeId`.
 
 - A button in a row of 12 px words takes `size="compact"`, which makes its words 12 px and keeps the height and the press area of every button; `secondary-compact` and `secondary-small` have heights of their own for the pages that draw them today.
 

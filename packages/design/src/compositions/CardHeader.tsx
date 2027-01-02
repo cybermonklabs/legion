@@ -236,6 +236,7 @@ function PriorityList({
     if (picked !== undefined) onPick(picked);
   };
   const list = useListbox({
+    id,
     labelOf: itself,
     normalize: fold,
     onPick: pick,
@@ -246,7 +247,7 @@ function PriorityList({
     <>
       <ListboxHead htmlFor={`${id}-search`}>
         <ListboxSearch
-          aria-activedescendant={list.active === undefined ? undefined : `${id}-${list.active}`}
+          aria-activedescendant={list.activeId}
           aria-controls={`${id}-list`}
           aria-label="Search priorities"
           id={`${id}-search`}
@@ -260,7 +261,7 @@ function PriorityList({
         {list.visible.map((word) => (
           <ListboxOption
             active={word === list.active}
-            id={`${id}-${word}`}
+            id={list.rowId(word)}
             key={word}
             mark="check"
             onClick={() => pick(word)}

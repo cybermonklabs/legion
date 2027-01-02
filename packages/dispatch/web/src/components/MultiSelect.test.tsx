@@ -810,6 +810,27 @@ test("with onCreate, a search that matches no option offers a Create row that En
   }
 });
 
+function CreatingHost() {
+  const [options, setOptions] = useState<readonly string[]>(["docs", "later"]);
+  return <Host onCreate={(value) => setOptions((was) => [...was, value])} options={options} />;
+}
+
+test("a created option is the one marked once the host lists it among the others", async () => {
+  const user = userEvent.setup();
+  const view = render(<CreatingHost />);
+  try {
+    await user.click(screen.getByRole("button", { name: "Labels" }));
+    await user.keyboard("urgent{Enter}");
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+    expect(screen.getByRole("combobox", { name: "Search labels" })).toHaveAttribute(
+      "aria-activedescendant",
+      screen.getByRole("option", { name: "urgent" }).id
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
 test("an outside pointer press closes the popover", async () => {
   const user = userEvent.setup();
   const view = render(

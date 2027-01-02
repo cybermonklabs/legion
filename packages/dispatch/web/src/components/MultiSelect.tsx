@@ -54,7 +54,6 @@ function letGo(opening: { current: Opening | null }): void {
 }
 
 type Awaiting =
-  | { readonly query: string }
   | { readonly picked: boolean; readonly pointer: boolean; readonly value: string }
   | { readonly cleared: true };
 
@@ -229,7 +228,6 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   const nameId = `${id}-name`;
   const searchId = `${id}-search`;
   const shownId = `${id}-shown`;
-  const optionId = (value: string) => `${id}-option-${encodeURIComponent(value)}`;
   const ownTriggerRef = useRef<HTMLButtonElement>(null);
   const triggerRef = props.triggerRef ?? ownTriggerRef;
   const openerRef = useRef<HTMLElement>(null);
@@ -258,10 +256,12 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   };
   const {
     active: activeRow,
+    activeId,
     extra: createValue,
     keys,
     matches,
     query,
+    rowId,
     rows,
     search: searchFor,
     setActive: setActiveValue,
@@ -269,6 +269,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     visible: visibleOptions,
   } = useListbox({
     extraRow: createRow,
+    id,
     labelOf,
     normalize: normalizeValue,
     onMark: (row) => {
@@ -338,12 +339,13 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     );
   };
   const create = (value: string) => {
-    setActiveValue(value);
     if (props.mode !== "single") {
       props.onCreate?.(value);
-      setQuery("");
-      awaiting.current = { query: "" };
-    } else if (props.onCreate?.(value) === true) {
+      searchFor("", value);
+      return;
+    }
+    setActiveValue(value);
+    if (props.onCreate?.(value) === true) {
       onOpenChange(false, "pick");
       const opener = giveBack();
       armPick(opener);
@@ -442,7 +444,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     return { bottom, box, top };
   };
   const showOption = (value: string) => {
-    const option = document.getElementById(optionId(value));
+    const option = document.getElementById(rowId(value));
     if (option === null) return;
     const shown = rowsShown();
     if (shown !== null) scrollToShow(shown.box, option.getBoundingClientRect(), shown);
@@ -451,11 +453,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     const awaited = awaiting.current;
     if (awaited === null) return;
     const answered =
-      "query" in awaited
-        ? awaited.query === query
-        : "value" in awaited
-          ? isPicked(awaited.value) !== awaited.picked
-          : selected.length === 0;
+      "value" in awaited ? isPicked(awaited.value) !== awaited.picked : selected.length === 0;
     if (!answered) return;
     awaiting.current = null;
     if (activeRow === undefined) return;
@@ -466,7 +464,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     const shown = rowsShown();
     if (shown === null) return;
     const whole = (row: string) => {
-      const drawn = document.getElementById(optionId(row))?.getBoundingClientRect();
+      const drawn = document.getElementById(rowId(row))?.getBoundingClientRect();
       return drawn !== undefined && drawn.top >= shown.top && drawn.bottom <= shown.bottom;
     };
     if (!whole(activeRow)) setActiveValue(rows.find(whole) ?? null);
@@ -521,7 +519,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     const keyed = modified || inputMethodKey(event) ? undefined : optionOfKey(event.key);
     if (keyed !== undefined) {
       event.preventDefault();
-      const row = document.getElementById(optionId(keyed));
+      const row = document.getElementById(rowId(keyed));
       if (row === null || event.repeat) return;
       keepRepeatsAway(event.nativeEvent);
       row.click();
@@ -537,7 +535,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
 
   const searchBox: ListboxSearchProps = {
     id: searchId,
-    "aria-activedescendant": activeRow === undefined ? undefined : optionId(activeRow),
+    "aria-activedescendant": activeId,
     "aria-controls": listboxId,
     "aria-describedby": error === null ? undefined : errorId,
     "aria-invalid": searchInvalid || undefined,
@@ -662,7 +660,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
             note={note}
             onChoose={(option, event) => choose(option, event.detail > 0)}
             onChooseCapture={(option, event) => noteFocusedRow(event, option)}
-            optionId={optionId}
+            optionId={rowId}
             picked={isPicked}
             shortcutOf={optionShortcut}
             spokenDetailOf={optionDetailLabel}
@@ -673,7 +671,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
               <FieldChoice
                 active={activeRow === createValue}
                 disabled={disabled}
-                id={optionId(createValue)}
+                id={rowId(createValue)}
                 mark="plus"
                 onClick={() => create(createValue)}
                 onClickCapture={focusSearchFirst}

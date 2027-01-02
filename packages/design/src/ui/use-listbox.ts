@@ -83,6 +83,7 @@ export function useListboxRows({
 
 export interface UseListboxOptions {
   readonly extraRow?: (words: string) => string | undefined;
+  readonly id: string;
   readonly labelOf: (option: string) => string;
   readonly normalize: (words: string) => string;
   readonly onMark?: (row: string) => void;
@@ -93,17 +94,20 @@ export interface UseListboxOptions {
 }
 
 export interface ListboxState extends ListboxRowsState {
+  readonly activeId: string | undefined;
   readonly extra: string | undefined;
   readonly matches: (label: string) => boolean;
   readonly query: string;
+  readonly rowId: (row: string) => string;
   readonly rows: readonly string[];
-  readonly search: (text: string) => void;
+  readonly search: (text: string, mark?: string) => void;
   readonly setQuery: (text: string) => void;
   readonly visible: readonly string[];
 }
 
 export function useListbox({
   extraRow,
+  id,
   labelOf,
   normalize,
   onMark,
@@ -127,6 +131,7 @@ export function useListbox({
     startOn,
     waits: true,
   });
+  const rowId = (row: string) => `${id}-option-${encodeURIComponent(row)}`;
   const typed = useRef(false);
   useLayoutEffect(() => {
     if (!typed.current) return;
@@ -135,14 +140,16 @@ export function useListbox({
   });
   return {
     ...list,
+    activeId: list.active === undefined ? undefined : rowId(list.active),
     extra,
     matches,
     query,
+    rowId,
     rows,
-    search: (text) => {
+    search: (text, mark) => {
       typed.current = true;
       setQuery(text);
-      list.setActive(undefined);
+      list.setActive(mark);
     },
     setQuery,
     visible,

@@ -22,6 +22,7 @@ function Fruit({
   const [shown, setShown] = useState<readonly string[]>([]);
   const [left, setLeft] = useState<readonly string[]>([]);
   const list = useListbox({
+    id: "fruit",
     extraRow: (words) => (creates && words !== "" ? words : undefined),
     labelOf: (option) => option,
     normalize: (words) => words.toLowerCase(),
@@ -44,6 +45,10 @@ function Fruit({
       <button onClick={() => list.setActive(null)} type="button">
         Unmark
       </button>
+      <button onClick={() => list.search("", "Cherry")} type="button">
+        All, at Cherry
+      </button>
+      <output aria-label="Marked id">{list.activeId}</output>
       <output aria-label="Marked">{list.active}</output>
       <output aria-label="Rows">{list.rows.join()}</output>
       <output aria-label="Created">{list.extra}</output>
@@ -98,6 +103,22 @@ test("words show the row that they mark, and nothing where no row is left", () =
   expect(says("Shown")).toBe("Cherry,Apple");
   type("q");
   expect(says("Shown")).toBe("Cherry,Apple");
+});
+
+test("words set with a row to mark leave the mark on that row and show it", () => {
+  render(<Fruit />);
+  type("an");
+  fireEvent.click(screen.getByRole("button", { name: "All, at Cherry" }));
+  expect(says("Rows")).toBe("Apple,Banana,Cherry");
+  expect(says("Marked")).toBe("Cherry");
+  expect(says("Shown")).toBe("Banana,Cherry");
+});
+
+test("a row's id begins with the list's and holds the row in a form that an id can have", () => {
+  render(<Fruit options={["Blood orange", "Apple"]} />);
+  expect(says("Marked id")).toBe("fruit-option-Blood%20orange");
+  fireEvent.click(screen.getByRole("button", { name: "Unmark" }));
+  expect(says("Marked id")).toBe("");
 });
 
 test.each(["altKey", "ctrlKey", "metaKey"])(
