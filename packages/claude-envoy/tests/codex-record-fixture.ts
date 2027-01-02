@@ -43,13 +43,7 @@ import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity
 import { runStops, type Stop } from "./cleanup-sequence"
 import type { LibrarySeen, NativeSettings } from "./codex-native-build"
 import { NativeLink, type SentFrame } from "./codex-native-link"
-import {
-  clientIdOf,
-  holdFiles,
-  queueAppServer,
-  queuedCalls,
-  takeCall,
-} from "./codex-queue-standin"
+import { clientIdOf, holdFiles, queueAppServer, queuedCalls, takeCall } from "./codex-queue-standin"
 import { codexRecordOutage } from "./codex-record-outage"
 import {
   ISSUE_MESSAGE_TOPIC,
@@ -609,6 +603,10 @@ exit "$(cat "$call/exit")"
       }
       return [...followed]
     }
+    const wholeList = async (of: string = session()): Promise<readonly string[] | "not-known"> => {
+      const list = await native.call("wholeList", of)
+      return list === "not-known" ? list : list.map(({ topic }) => topic)
+    }
     const untilListed = (topics: readonly string[]): Promise<true> =>
       waitUntil(`Envoy's list to be ${JSON.stringify(topics)}`, async () =>
         Bun.deepEquals(await listed(), topics),
@@ -1111,6 +1109,7 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
       saveList,
       listed,
       untilListed,
+      wholeList,
       logs,
       timesLogged,
       takesNoMail,
@@ -1172,7 +1171,7 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
           mode = "steer",
           stored = words,
           editedAt,
-          issuedAt,
+          issuedAt = Date.now(),
         } = options
         const payload = (body: string, isCut: boolean): string => {
           const copy = attempt === 1 ? messageId : `${messageId}-${attempt}`
@@ -1184,7 +1183,7 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
             isCut,
             attempt,
             mode,
-            ...(issuedAt === undefined ? {} : { issuedAt }),
+            issuedAt,
           }
           return post
             ? personPostFrame({

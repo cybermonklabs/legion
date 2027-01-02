@@ -173,7 +173,13 @@ function createClaudeMailHarness(
         identity,
         cameFor: identity.sessionId,
         ...(eventId === undefined ? {} : { eventId }),
-        ...(messageId === undefined ? {} : { messageId, dispatchMessageId: messageId }),
+        ...(messageId === undefined
+          ? {}
+          : {
+              messageId,
+              dispatchMessageId: messageId,
+              attribute: (row: string) => runtime.attribute(identity, row),
+            }),
         ...(mayWrite === undefined ? {} : { mayWrite }),
       }
       return notifier.card === undefined

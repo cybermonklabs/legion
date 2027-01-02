@@ -175,14 +175,26 @@ async function startedAfterMark(rows: readonly RolloutRow[], torn = "") {
 const COPIES: readonly PersonOptions[] = [{}, { attempt: 2 }, { attempt: 2, mode: "aside" }]
 const TOLD = [SHOWN_BEFORE_UPDATE_REFUSAL]
 
-test.each<readonly [string, "shows" | "shows as a possible repeat", () => readonly RolloutRow[], torn: string]>([
+test.each<
+  readonly [
+    string,
+    "shows" | "shows as a possible repeat",
+    () => readonly RolloutRow[],
+    torn: string,
+  ]
+>([
   ["no line came", "shows", () => [], ""],
   ["only another message's label came", "shows", () => [hookRow(ACCEPTED)], ""],
   ["a start listed what people wrote", "shows", () => [hookContextRow(PEOPLE_WROTE)], ""],
   ["a prompt had begun the turn", "shows", realTurn, ""],
   ["a prompt was typed after it", "shows", () => typedRows("Go on."), ""],
   ["prompts stand on both sides", "shows", () => [...realTurn(), ...typedRows("Go on.")], ""],
-  ["an input holds its words", "shows as a possible repeat", () => [...realTurn(), ...inputRows(HOOKED)], ""],
+  [
+    "an input holds its words",
+    "shows as a possible repeat",
+    () => [...realTurn(), ...inputRows(HOOKED)],
+    "",
+  ],
   [
     "an input holds Dispatch's words",
     "shows as a possible repeat",
@@ -192,11 +204,11 @@ test.each<readonly [string, "shows" | "shows as a possible repeat", () => readon
   ["the last line is torn", "shows as a possible repeat", realTurn, '{"type":"response_item"'],
 ])(
   "where an earlier release's hook marked a message as taken and %s, a copy of it %s",
-  async (_, fate, rows, torn) => {
+  async (holds, fate, rows, torn) => {
     for (const copy of COPIES) {
       const run = await startedAfterMark(rows(), torn)
       const again = run.person(TAKEN, HOOKED, copy)
-      run.person(TAKEN, CORRECTED, copy)
+      if (holds !== "an input holds its words") run.person(TAKEN, CORRECTED, copy)
       const sent = run.send(again)
       const queued = await run.nextRun()
       expect(queued.message.includes(MAY_BE_A_REPEAT)).toBe(fate !== "shows")
@@ -248,8 +260,10 @@ test("a marked message waits while Dispatch does not say its present words, and 
 
 test("a marked command never reaches Codex again, whatever the rollout holds", async () => {
   for (const copy of COPIES) {
+    const issuedAt = Date.now()
     const run = await startedAfterMark(realTurn())
-    expect(await run.relay(run.person(TAKEN, "/model standin", copy))).toBe("done")
+    const command = run.person(TAKEN, "/model standin", { ...copy, issuedAt })
+    expect(await run.relay(command)).toBe("done")
     expect(run.dispatch.replies).toHaveLength(1)
     expect(run.dispatch.replies[0]?.body["body"]).toContain("It may have run before")
     await run.kill()
@@ -561,12 +575,12 @@ test.each(["is gone", "is damaged"] as const)(
       consumer: { follows: { [OLD_TOPIC]: 0 }, resume: RESUME },
     })
     await run.start(journal)
-    await run.untilListed([OLD_TOPIC])
+    expect(await run.wholeList()).toEqual([OLD_TOPIC])
     await run.kill()
 
     FILE_STATES[state](file)
     await run.start(journal)
-    await run.untilListed([OLD_TOPIC])
+    expect(await run.wholeList()).toEqual([OLD_TOPIC])
   },
 )
 
@@ -601,7 +615,7 @@ test("Codex imports an older writer's new card and replaced follows after a roll
   })
   await run.start(journal)
   expect(await run.relay(shown)).toBe("done")
-  await run.untilListed([ROLLBACK_TOPIC])
+  expect(await run.wholeList()).toEqual([ROLLBACK_TOPIC])
 })
 
 const OLDER_FILES = {
