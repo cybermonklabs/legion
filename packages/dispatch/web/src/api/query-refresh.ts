@@ -256,11 +256,9 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
       }
       // A refused refetch must not leave the answer from before the refusal on screen.
       if (
+        query.meta?.discardOnAccessRefusal === true &&
         isReadRefusal(action.error) &&
-        query.state.data !== undefined &&
-        [query.meta, ...query.observers.map(({ options }) => options.meta)].some(
-          (meta) => meta?.discardOnAccessRefusal === true
-        )
+        query.state.data !== undefined
       ) {
         query.setState({ data: undefined, dataUpdatedAt: 0 });
       }

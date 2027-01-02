@@ -219,17 +219,18 @@ export function useInboxThreadRows({
     paged,
     readsDone,
   ]);
+  const mergesCheckIns = readsCheckIns && !checkInsRead.replaced;
   const inboxRows = useMemo(
     () =>
       threadsRead.replaced ||
       threads.data === undefined ||
-      (readsCheckIns && (checkInsRead.replaced || checkInThreads.data === undefined))
+      (mergesCheckIns && checkInThreads.data === undefined)
         ? undefined
         : withCheckInRows(
             threads.data.rows ?? NO_THREADS,
-            readsCheckIns ? checkInThreads.data : undefined
+            mergesCheckIns ? checkInThreads.data : undefined
           ).map((thread): InboxListRow => ({ kind: "thread", thread })),
-    [checkInThreads.data, checkInsRead.replaced, readsCheckIns, threads.data, threadsRead.replaced]
+    [checkInThreads.data, mergesCheckIns, threads.data, threadsRead.replaced]
   );
   const read = done ? doneRead?.rows : inboxRows;
   const adoptedRows = useMotionHold(read, listRef, { of: motionScope });
@@ -260,11 +261,15 @@ export function useInboxThreadRows({
     committedOutcome.current = shownOutcome;
   }, [shownOutcome]);
   const inboxReads = readsCheckIns ? [threadsRead, checkInsRead] : [threadsRead];
+  const readsOf = (thread: MyReplyRow): readonly PageRead[] => {
+    if (thread.dismissed_at !== undefined) return [dismissedRead];
+    const own = threads.data?.rows?.some(({ thread_id }) => thread_id === thread.thread_id);
+    return own === true ? [threadsRead] : inboxReads;
+  };
   const readableRow = (row: InboxListRow): InboxListRow | undefined => {
     if (row.kind === "ask") return row;
     if (row.kind === "thread") {
-      const sources = row.thread.dismissed_at === undefined ? inboxReads : [dismissedRead];
-      return sources.some(({ kind }) => kind === "refused") ? undefined : row;
+      return readsOf(row.thread).some(({ kind }) => kind === "refused") ? undefined : row;
     }
     if (answersRead.kind === "refused") {
       return dismissedRead.kind === "refused" || row.answered.thread === undefined

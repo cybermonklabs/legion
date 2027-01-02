@@ -182,19 +182,11 @@ test("after the connection is lost, an event pin keeps its words and the focus o
 });
 
 test.each([
-  [
-    "that is refused takes its own pin's words away",
-    new ApiError(403, { code: "FORBIDDEN", error: "forbidden" }),
-    false,
-  ],
-  [
-    "that gets no answer keeps its own pin's words",
-    new Error("the batch of event 51 gets no answer"),
-    true,
-  ],
+  ["is refused", new ApiError(403, { code: "FORBIDDEN", error: "forbidden" })],
+  ["gets no answer", new Error("the batch of event 51 gets no answer")],
 ] as const)(
-  "after the connection is lost, one batch of event pins %s, leaves the other pins' words, and keeps its Unpin",
-  async (_name, failure, kept) => {
+  "after the connection is lost, one batch of event pins that %s leaves every pin its words",
+  async (_ending, failure) => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
     });
@@ -252,8 +244,8 @@ test.each([
       await user.click(within(pins).getByRole("button", { name: SHOW_MORE }));
       const last = pins.querySelector(`[data-pin="${eventItemId({ id: 51 })}"]`);
       if (!(last instanceof HTMLElement)) throw new Error("the pin of event 51 is not drawn");
-      expect(worded()).toBe(kept ? 51 : 50);
-      expect(last.querySelector("[data-node-words]") !== null).toBe(kept);
+      expect(worded()).toBe(51);
+      expect(last.querySelector("[data-node-words]")).not.toBeNull();
       expect(within(last).queryByText(ANSWER_LINES.pin_event_withheld)).toBeNull();
       expect(within(last).getByRole("button", { name: CONTROL_LABELS.unpin })).not.toBeNull();
     } finally {

@@ -167,7 +167,7 @@ type ChangeReading = number | "failed" | "reading";
 
 function useChangeReading(baseline: VersionTextRead, version: VersionTextRead): ChangeReading {
   const { engine, failed } = useLoadedEngine();
-  const before = baseline.replaced ? undefined : baseline.data;
+  const before = baseline.data;
   const after = version.replaced ? undefined : version.data;
   const counted = useMemo(
     () =>
@@ -343,10 +343,10 @@ function useApprovedMark(
   const mark = (): ApprovedMark => {
     if (lead) return { approved: approval.approved, read: "settled" };
     if (!named) return { approved: undefined, read: "settled" };
-    if (reviews.replaced) return { read: "failed", reviews };
-    return query.data === undefined
-      ? { read: "reading" }
-      : { approved: latestApproval(query.data), read: "settled" };
+    if (query.data !== undefined) {
+      return { approved: latestApproval(query.data), read: "settled" };
+    }
+    return reviews.replaced ? { read: "failed", reviews } : { read: "reading" };
   };
   return { mark: mark(), reviews };
 }
@@ -472,7 +472,7 @@ function ApprovalBody({
   const approvedVersion = shownMark.read === "settled" ? shownMark.approved?.version : undefined;
   const baselineRead = useVersionText(shownId, approvedVersion, { enabled: reads });
 
-  const baselineText = baselineRead.replaced ? undefined : baselineRead.data;
+  const baselineText = baselineRead.data;
   const changeBaseline =
     baselineText === undefined
       ? undefined

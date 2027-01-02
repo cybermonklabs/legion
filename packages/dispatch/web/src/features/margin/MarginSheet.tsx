@@ -69,7 +69,6 @@ export interface MarginSheetModel {
     answeredAsksPending: boolean;
     arriving: boolean;
     commentsFailure: PageRead | undefined;
-    decisionsFailure: PageRead | undefined;
     commentsPending: boolean;
     decisions: readonly DecisionMarginItem[];
     historicalAsks: Ask[];
@@ -155,7 +154,6 @@ export function MarginSheet({
       answeredAsksPending,
       arriving,
       commentsFailure,
-      decisionsFailure,
       commentsPending,
       decisions,
       historicalAsks,
@@ -478,7 +476,6 @@ export function MarginSheet({
               arriving={arriving}
               artifactSlug={visibleArtifact.slug}
               commentsFailure={commentsFailure}
-              decisionsFailure={decisionsFailure}
               commentsPending={commentsPending}
               decisions={decisions}
               expandedThreadKey={selection.expandedThreadKey}

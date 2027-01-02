@@ -16,6 +16,7 @@ import {
 } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
+import { useRowAnswers } from "../../../api/page-error";
 import {
   artifactBlocksQuery,
   issueAsksQuery,
@@ -163,12 +164,17 @@ export function SpecFilterBody({
   const checksQuery = artifactBlocksQuery(verification?.id ?? "");
   const decisionsQuery = issueDecisionsQuery(issue.key, true);
   const asksQuery = issueAsksQuery(issue.key);
-  const coverageRead = useQuery(treeRead(coverageQuery));
-  const specBlocksRead = useQuery(treeRead(specBlocksQuery));
-  const resultsRead = useQuery(treeRead(resultsQuery));
-  const checksRead = useQuery(treeRead(checksQuery));
-  const decisionsRead = useQuery(treeRead(decisionsQuery));
-  const asksRead = useQuery(treeRead(asksQuery));
+  const rowAnswer = useRowAnswers(
+    [coverageQuery, specBlocksQuery, resultsQuery, checksQuery, decisionsQuery, asksQuery].map(
+      ({ queryKey }) => queryKey
+    )
+  );
+  const coverageRead = rowAnswer(coverageQuery.queryKey, useQuery(treeRead(coverageQuery)));
+  const specBlocksRead = rowAnswer(specBlocksQuery.queryKey, useQuery(treeRead(specBlocksQuery)));
+  const resultsRead = rowAnswer(resultsQuery.queryKey, useQuery(treeRead(resultsQuery)));
+  const checksRead = rowAnswer(checksQuery.queryKey, useQuery(treeRead(checksQuery)));
+  const decisionsRead = rowAnswer(decisionsQuery.queryKey, useQuery(treeRead(decisionsQuery)));
+  const asksRead = rowAnswer(asksQuery.queryKey, useQuery(treeRead(asksQuery)));
   const coverageHeld = coverageRead.data !== undefined;
   const specBlocksHeld = spec === undefined || specBlocksRead.data !== undefined;
   const resultsHeld = resultsRead.data !== undefined;

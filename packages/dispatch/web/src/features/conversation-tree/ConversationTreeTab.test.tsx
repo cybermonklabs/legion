@@ -1562,35 +1562,30 @@ test("an open question that came after the questions were read says so where its
   });
 });
 
-test("an answer box that a refusal of the questions takes away after a save gives its focus to the question, and no focus moves with no save", async () => {
-  for (const saves of [false, true]) {
-    await withTree(server(), async ({ client, row }) => {
-      trackQueryFetches(client);
-      const question = row(`ask/${IDS.q2}`);
-      const field = await waitFor(() => {
-        const found = question.querySelector<HTMLElement>("[data-ask-answer]");
-        if (found === null) throw new Error("the open question drew no answer box");
-        return found;
-      });
-      const stopFocusFixup = emulateChromiumFocusFixup();
-      const refused = spyOn(api, "listIssueAsks").mockRejectedValue(refusal());
-      try {
-        if (saves) {
-          const lands = pressSaveStarts(pressOfSave());
-          act(() => lands(true));
-        }
-        act(() => field.focus());
-        await act(() => client.refetchQueries({ queryKey: issueAsksQuery(KEY).queryKey }));
-        await act(afterFrameAndTasks);
-        expect(field.isConnected, "the answer box stayed").toBe(false);
-        expect(within(question).getByText(TREE_WORDS.answerFailed)).toBeVisible();
-        expect(document.activeElement).toBe(saves ? question : document.body);
-      } finally {
-        refused.mockRestore();
-        stopFocusFixup();
-      }
+test("an open question keeps its answer box and the focus in it when Dispatch refuses the questions after a save", async () => {
+  await withTree(server(), async ({ client, row }) => {
+    trackQueryFetches(client);
+    const question = row(`ask/${IDS.q2}`);
+    const field = await waitFor(() => {
+      const found = question.querySelector<HTMLElement>("[data-ask-answer]");
+      if (found === null) throw new Error("the open question drew no answer box");
+      return found;
     });
-  }
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const refused = spyOn(api, "listIssueAsks").mockRejectedValue(refusal());
+    try {
+      const lands = pressSaveStarts(pressOfSave());
+      act(() => lands(true));
+      act(() => field.focus());
+      await act(() => client.refetchQueries({ queryKey: issueAsksQuery(KEY).queryKey }));
+      await act(afterFrameAndTasks);
+      expect(refused).toHaveBeenCalled();
+      expect(field).toHaveFocus();
+    } finally {
+      refused.mockRestore();
+      stopFocusFixup();
+    }
+  });
 });
 
 test("an answer box read before stays as it is when a later read of the questions fails", async () => {

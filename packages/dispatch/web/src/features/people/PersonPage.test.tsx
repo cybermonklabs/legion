@@ -7,7 +7,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressWithoutConnection } from "../../__tests__/held-press";
-import { expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
+import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -330,7 +330,7 @@ test("the page stays, under its line, when a later read gets no answer, and goes
   }
 });
 
-test("Show more that Dispatch refuses hands the focus to the place of the error that replaces the page", async () => {
+test("Show more that Dispatch refuses keeps the page and the focus on it, under an error, and the page goes once the whole list is refused", async () => {
   const user = userEvent.setup();
   const stopFocusFixup = emulateChromiumFocusFixup();
   const more = Promise.withResolvers<never>();
@@ -361,8 +361,16 @@ test("Show more that Dispatch refuses hands the focus to the place of the error 
     act(() => pressed.focus());
     await user.keyboard("{Enter}");
     await act(async () => more.reject(refusal()));
-    const error = await view.findByText(/^Could not load this page:/);
-    await waitFor(() => expectReplaced(error.textContent ?? ""));
+    await view.findByText("Could not refresh this page. Showing what was last loaded.");
+    expect(pressed).toHaveFocus();
+    expect(pressed).toHaveAccessibleName("Show more");
+    expect(view.getByText("Ask first.")).toBeVisible();
+    expect(view.queryByText(/^Could not load this page:/)).toBeNull();
+
+    listPersonNodes.mockRejectedValue(refusal());
+    await act(() => client.refetchQueries({ queryKey: ["people", "alice"] }));
+    await view.findByText(/^Could not load this page:/);
+    expect(view.queryByText("Ask first.")).toBeNull();
   } finally {
     stopFocusFixup();
     view.unmount();

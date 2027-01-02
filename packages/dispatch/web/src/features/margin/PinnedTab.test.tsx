@@ -698,36 +698,27 @@ test("the pinned cards are not made again when the margin redraws with nothing n
   }
 });
 
-test("a refused read takes the pinned items off the margin until a read succeeds, and a read with no answer keeps them", async () => {
-  const tab = openPinnedTab(
-    [`comment:${PINNED_COMMENT}`, `message:${PINNED_MESSAGE}`, `event:${messageEvent.id}`],
-    [messageEvent]
-  );
-  try {
-    await waitFor(() => expect(tab.cards()).toHaveLength(3));
-    expect(await tab.readAgain(noAnswer())).toBe(3);
-    expect(await tab.readAgain(new ApiError(404, { error: "Issue not found" }))).toBe(0);
-    expect(await tab.readAgain(noAnswer())).toBe(0);
-    expect(await tab.readAgain(undefined)).toBe(3);
-  } finally {
-    tab.restore();
+test.each([
+  ["gets no answer", noAnswer()],
+  ["is refused", refusal()],
+])(
+  "every pinned item keeps its words, with no line, when a later read of it %s",
+  async (_ending, error) => {
+    const tab = openPinnedTab(
+      [`comment:${PINNED_COMMENT}`, `message:${PINNED_MESSAGE}`, `event:${messageEvent.id}`],
+      [messageEvent]
+    );
+    try {
+      await waitFor(() => expect(tab.cards()).toHaveLength(3));
+      const before = tab.cards();
+      await tab.readAgain(error);
+      expect(tab.cards()).toEqual(before);
+      expect(screen.queryByRole("alert")).toBeNull();
+    } finally {
+      tab.restore();
+    }
   }
-});
-
-test("a pinned comment whose own read alone is refused leaves the margin until a read succeeds, and one with no answer stays", async () => {
-  const tab = openPinnedTab([`comment:${PINNED_COMMENT}`], []);
-  const own = ["comment", PINNED_COMMENT];
-  try {
-    await waitFor(() => expect(tab.cards()).toHaveLength(1));
-    expect(await tab.readAgain(refusal(), own)).toBe(0);
-    expect(await tab.readAgain(noAnswer(), own)).toBe(0);
-    expect(await tab.readAgain(undefined, own)).toBe(1);
-    expect(await tab.readAgain(noAnswer(), own)).toBe(1);
-    expect(await tab.readAgain(refusal(), own)).toBe(0);
-  } finally {
-    tab.restore();
-  }
-});
+);
 
 test("a pinned comment's and message's events whose refetch fails read as edited, then deleted", async () => {
   const commentCreated: Extract<DispatchEvent, { type: "comment.created" }> = {
@@ -879,20 +870,24 @@ test.each(PINNED_KINDS)(
 );
 
 test.each(PINNED_KINDS)(
-  "at a change of access, a pinned $kind is read again, goes once that read is refused, and comes back once a read succeeds",
-  async ({ family, newPage, pin, words }) => {
+  "at a change of access, a pinned $kind is read again, keeps its words while that read is refused, and shows what a later read brings",
+  async ({ family, kind, newPage, pin, words }) => {
     const tab = openPinnedTab([pin], [messageEvent], { newPage });
     try {
       await waitFor(() => expect(tab.cards()).toEqual([expect.stringContaining(words)]));
       tab.fail(refusal());
       await tab.deliver(accessChanged(1), [[family]]);
-      await waitFor(() => expect(tab.cards()).toEqual([]));
+      await afterFrameAndTasks();
+      expect(tab.cards()).toEqual([expect.stringContaining(words)]);
+      expect(screen.queryByText(/Could not load/u)).toBeNull();
 
       tab.answer();
+      tab.reads.release();
       readAgainLater();
       tab.receive(accessChanged(2));
-      await waitFor(() => expect(tab.cards()).toEqual([expect.stringContaining(words)]));
-      await waitFor(() => expect(screen.queryByText(/Could not load/u)).toBeNull());
+      const later = kind === "event" ? words : `${words} Read again.`;
+      await waitFor(() => expect(tab.cards()).toEqual([expect.stringContaining(later)]));
+      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     } finally {
       tab.restore();
     }
@@ -934,68 +929,6 @@ test("once the reader leaves the Pinned tab, a lost connection reads none of its
   } finally {
     tab.reads.release();
     setSystemTime();
-    tab.restore();
-  }
-});
-
-test("a pinned message whose read is refused leaves the margin with an error, and the one beside it stays and is read again", async () => {
-  const refused = "5f6a7b8c-9d0e-4f1a-8b2c-3d4e5f6a7b8c";
-  const refusedMessage: MessageWithTrees = { ...pinnedMessage, body: "Hold the tag.", id: refused };
-  let again = false;
-  const tab = openPinnedTab([`message:${PINNED_MESSAGE}`, `message:${refused}`], [], {
-    getMessage: async (_key, id) => {
-      const message = id === refused ? refusedMessage : pinnedMessage;
-      if (again && id === refused) throw refusal();
-      return {
-        message: { ...message, body: again ? `${message.body} Read again.` : message.body },
-        replies: [],
-      };
-    },
-  });
-  try {
-    await waitFor(() =>
-      expect(tab.cards()).toEqual([
-        expect.stringContaining(PINNED_WORDS.message),
-        expect.stringContaining(refusedMessage.body),
-      ])
-    );
-    again = true;
-    await tab.readAgain(undefined);
-    expect(tab.cards()).toEqual([expect.stringContaining(`${PINNED_WORDS.message} Read again.`)]);
-    expect(screen.getByText("Could not load the pinned items.")).toBeVisible();
-  } finally {
-    tab.restore();
-  }
-});
-
-test("pinned events whose batch of reads is refused leave the margin, and those of another batch stay and are read again", async () => {
-  const pins = Array.from({ length: 51 }, (_, index) => `event:${index + 1}`);
-  let again = false;
-  const tab = openPinnedTab(pins, async (_key, query) => {
-    const ids = String(query?.ids ?? "").split(",");
-    if (again && !ids.includes("1")) throw refusal();
-    return ids.map(
-      (id) =>
-        ({
-          ...messageEvent,
-          id: Number(id),
-          payload: {
-            ...messageEvent.payload,
-            body: again ? `Pinned event ${id} read again` : `Pinned event ${id}`,
-          },
-          seq: Number(id),
-        }) as DispatchEvent
-    );
-  });
-  try {
-    await waitFor(() => expect(tab.cards()).toHaveLength(51));
-    again = true;
-    expect(await tab.readAgain(undefined)).toBe(50);
-    expect(tab.cards()).toEqual(
-      Array.from({ length: 50 }, () => expect.stringMatching(/^Pinned event \d+ read again/u))
-    );
-    expect(screen.getByText("Could not load the pinned items.")).toBeVisible();
-  } finally {
     tab.restore();
   }
 });

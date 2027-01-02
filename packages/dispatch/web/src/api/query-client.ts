@@ -524,13 +524,10 @@ function noteRead(cache: QueryCache, event: QueryCacheNotifyEvent): void {
 
 function noteFailure(query: Query, failed: FailedRead): void {
   const standing = failedReads.get(query);
-  const nextPage = failed.nextPage && standing?.nextPage !== false;
-  if (standing?.refused === true && !(failed.refused && isNotOfferedYet(standing.error))) {
-    if (standing.nextPage && !nextPage) failedReads.set(query, { ...standing, nextPage });
-    return;
-  }
-  if (standing?.nextPage === false && failed.nextPage && !failed.refused) return;
-  failedReads.set(query, { ...failed, nextPage });
+  if (standing?.nextPage === false && failed.nextPage) return;
+  const outranks = standing?.refused === true && standing.nextPage === failed.nextPage;
+  if (outranks && !(failed.refused && isNotOfferedYet(standing.error))) return;
+  failedReads.set(query, failed);
 }
 
 export function failureOf(query: Query | undefined): FailedRead | undefined {

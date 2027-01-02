@@ -26,8 +26,18 @@ export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotPro
   const { hash, search } = useLocation();
   const specSlug = primarySpec(issue)?.slug;
   const address = issueAddress(route, search, hash, specSlug);
-  const { failed, names, namesHeld, published, readsHeld, readsSettled, root } =
-    useOutlineReads(issue);
+  const documents = [primarySpec(issue), roleDocument(issue, "verification")];
+  const own: readonly ReadKey[] = [
+    "coverage",
+    "results",
+    "issue-decisions",
+    "asks",
+    ...documents.flatMap((one) => (one === undefined ? [] : [blocksKey(one.id)])),
+  ];
+  const { failed, names, namesHeld, published, readsHeld, readsSettled, root } = useOutlineReads(
+    issue,
+    own
+  );
   useRowReads(treeReadKeys(issue));
   const counts = useMemo(
     () => briefCounts({ namesHeld, readsHeld, root }, address.filter),
@@ -40,14 +50,6 @@ export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotPro
     () => presetView(root, "spec", address.filter, named),
     [address.filter, named, root]
   );
-  const documents = [primarySpec(issue), roleDocument(issue, "verification")];
-  const own: readonly ReadKey[] = [
-    "coverage",
-    "results",
-    "issue-decisions",
-    "asks",
-    ...documents.flatMap((one) => (one === undefined ? [] : [blocksKey(one.id)])),
-  ];
   const tells = useTellsAddressDrawn(failed, readsSettled, own, onAddressDrawn);
   useLayoutEffect(() => {
     if (!tells) return;

@@ -271,7 +271,6 @@ export function useMarginSheet(
     answeredAsksReads,
     answeredAsksPending,
     commentsFailure,
-    decisionsFailure,
     commentsPending,
     decisions,
     editComment,
@@ -344,7 +343,10 @@ export function useMarginSheet(
     () => new Map([...threads, ...resolvedThreads].map((thread) => [thread.key, thread])),
     [resolvedThreads, threads]
   );
-  const phoneThread = sheetThreadKey === undefined ? undefined : threadsByKey.get(sheetThreadKey);
+  const phoneThread =
+    sheetThreadKey === undefined || commentsFailure?.kind === "refused"
+      ? undefined
+      : threadsByKey.get(sheetThreadKey);
   const phoneReply = useMarginReply(phoneThread, {
     expanded: phoneThread !== undefined,
     held: heldReplyKeys,
@@ -760,7 +762,6 @@ export function useMarginSheet(
       answeredAsksPending,
       arriving,
       commentsFailure,
-      decisionsFailure,
       commentsPending,
       decisions,
       historicalAsks,

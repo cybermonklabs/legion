@@ -14,10 +14,11 @@ import { isGitHubQuery, isLiveQuery, refreshQueries } from "./query-refresh";
 
 export { type PageQuery, type PageRead, type ReadState, readFailed } from "../lib/page-read";
 
-function stateOf(failed: FailedRead | undefined, drawable: boolean): ReadState {
+function stateOf(failed: FailedRead | undefined, drawable: boolean, keeps: boolean): ReadState {
   if (failed === undefined) return { kind: drawable ? "current" : "loading", replaced: false };
-  const { error, refused } = failed;
-  if (refused) return { error, kind: "refused", replaced: true };
+  const { error, nextPage, refused } = failed;
+  if (refused && !nextPage && !(keeps && drawable))
+    return { error, kind: "refused", replaced: true };
   return { error, kind: drawable ? "old" : "failed", replaced: !drawable };
 }
 
@@ -25,8 +26,9 @@ export function hasAnswer({ kind }: ReadState): boolean {
   return kind === "current" || kind === "old";
 }
 
-export function readState(client: QueryClient, queryKey: QueryKey): ReadState {
-  return stateOf(failedRead(client, queryKey), client.getQueryData(queryKey) !== undefined);
+export function readState(client: QueryClient, queryKey: QueryKey, keeps = false): ReadState {
+  const drawable = client.getQueryData(queryKey) !== undefined;
+  return stateOf(failedRead(client, queryKey), drawable, keeps);
 }
 
 export function keptUntilFailed(queryClient: QueryClient, queryKey: QueryKey) {
@@ -37,8 +39,7 @@ export function keptUntilFailed(queryClient: QueryClient, queryKey: QueryKey) {
 export function readUnansweredAgain(client: QueryClient): void {
   const unanswered = (query: Query) => {
     if (isGitHubQuery(query) || isLiveQuery(query)) return false;
-    const { kind } = readState(client, query.queryKey);
-    return kind === "old" || kind === "failed";
+    return failureOf(query)?.refused === false;
   };
   for (const query of client.getQueryCache().findAll({ predicate: unanswered })) {
     const again = () => refreshQueries(client, [{ exact: true, queryKey: query.queryKey }]);
@@ -66,20 +67,68 @@ export function usePageRead(queryKey: QueryKey, query: PageQuery): PageRead {
   return read as PageRead;
 }
 
-export function usePageReads(
+export function useKeptRead(queryKey: QueryKey, query: PageQuery): PageRead {
+  const [read] = useKeptReads([queryKey], [query]);
+  return read as PageRead;
+}
+
+export function useKeptReads(
   queryKeys: readonly QueryKey[],
   queries: readonly PageQuery[]
+): readonly PageRead[] {
+  return usePageReads(queryKeys, queries, true);
+}
+
+export function usePageReads(
+  queryKeys: readonly QueryKey[],
+  queries: readonly PageQuery[],
+  keeps = false
 ): readonly PageRead[] {
   const client = useQueryClient();
   useReadStates(queryKeys);
   return queries.map(({ data, error, fetchStatus, refetch }, at) => ({
-    ...stateOf(failedRead(client, queryKeys[at] ?? []), data !== undefined),
+    ...stateOf(failedRead(client, queryKeys[at] ?? []), data !== undefined, keeps),
     ended: { error },
     fetchStatus,
     hash: hashKey(queryKeys[at] ?? []),
     refetch,
-    stateNow: () => readState(client, queryKeys[at] ?? []),
+    stateNow: () => readState(client, queryKeys[at] ?? [], keeps),
   }));
+}
+
+interface RowRead {
+  readonly data: unknown;
+  readonly error: unknown;
+  readonly errorUpdateCount: number;
+}
+
+export type RowAnswer<Read extends RowRead> = Omit<Read, "data"> & {
+  readonly data: Read["data"] | undefined;
+};
+
+export function useRowAnswers(
+  queryKeys: readonly QueryKey[]
+): <Read extends RowRead>(queryKey: QueryKey, read: Read) => RowAnswer<Read> {
+  const client = useQueryClient();
+  useReadStates(queryKeys);
+  return (queryKey, read) => {
+    const { error, kind } = readState(client, queryKey);
+    if (kind !== "refused") return read;
+    return {
+      ...read,
+      data: undefined,
+      error: read.error ?? error,
+      errorUpdateCount: Math.max(1, read.errorUpdateCount),
+      ...("hasNextPage" in read ? { hasNextPage: false } : {}),
+    };
+  };
+}
+
+export function useRowAnswer<Read extends RowRead>(
+  queryKey: QueryKey,
+  read: Read
+): RowAnswer<Read> {
+  return useRowAnswers([queryKey])(queryKey, read);
 }
 
 export function useCachedReads(hashes: readonly string[]): readonly PageRead[] {
