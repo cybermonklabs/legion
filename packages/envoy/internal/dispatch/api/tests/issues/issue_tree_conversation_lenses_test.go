@@ -68,7 +68,8 @@ func TestALensStandsOnEachNodeTheConversationTreeDraws(t *testing.T) {
 	comment := c.comment(cvPerson, "One region holds the store.", cvAt(2), "")
 	constraint := c.constraint("RFC 3339", cvAt(3))
 	requirement := c.node(cvNode{kind: graphstore.KindRequirement, parentKind: graphstore.KindComment, parentID: comment, at: cvAt(4), text: cvLensRequirement, rank: "a0"})
-	check := c.node(cvNode{kind: graphstore.KindCheck, parentKind: graphstore.KindRequirement, parentID: requirement, at: cvAt(5), text: "Replay a write twice.", rank: "a0"})
+	check := c.node(cvNode{kind: graphstore.KindCheck, parentKind: graphstore.KindRequirement, parentID: requirement, at: cvAt(5), text: "Replay a write twice.", rank: "a0",
+		serves: []string{requirement}})
 	gone := c.node(cvNode{kind: graphstore.KindRequirement, parentKind: graphstore.KindComment, parentID: comment, at: cvAt(6), text: "Writes are retried.", rank: "a1",
 		state: graphstore.StateGone})
 	other := apitest.CreateInteractionIssue(t, rig.Handler, "RSN", "Other work", "Other words.")

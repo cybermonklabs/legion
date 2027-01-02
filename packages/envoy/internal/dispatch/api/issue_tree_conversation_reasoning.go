@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,7 +29,8 @@ var conversationReadingsSQL = `
 		reading_block.artifact_id::text, reading_block.block_id,
 		(select held.text from document_block_history held
 			where held.artifact_id = reading_block.artifact_id and held.block_id = reading_block.block_id
-			order by held.version desc limit 1)
+			order by held.version desc limit 1),
+		(select max(version.number) from artifact_versions version where version.artifact_id = reading_block.artifact_id)
 	from (
 		` + graphstore.CurrentTupleRead(`t.to_id, t.from_id`, `t.to_id, t.from_id, t.asserted`,
 	`t.to_kind = '`+graphstore.KindAsk+`' and t.to_id = any($1) and t.kind = '`+graphstore.TuplePartOf+`'
@@ -61,6 +64,7 @@ type heldReading struct {
 	state     string
 	author    *displaymodel.ReasoningAuthor
 	block     *refs.DocumentBlock
+	version   int
 	text      string
 }
 
@@ -95,7 +99,7 @@ func (s *server) addConversationReasoning(r *http.Request, tx pgx.Tx, key string
 	}
 	reasoning := conversationReasoning{issueLenses: lenses[issue]}
 	if texttrees.Wanted(r) {
-		if reasoning.drawn, err = s.drawnReadings(ctx, held); err != nil {
+		if reasoning.drawn, err = drawnReadings(ctx, tx, held); err != nil {
 			return conversationReasoning{}, err
 		}
 	}
@@ -135,16 +139,17 @@ func conversationReadings(ctx context.Context, tx pgx.Tx, who model.Actor, asks 
 	for rows.Next() {
 		var reading heldReading
 		var authorKind, authorID, artifactID, blockID, text *string
+		var version *int
 		if err := rows.Scan(&reading.ask, &reading.id, &reading.createdAt, &reading.state, &authorKind, &authorID,
-			&artifactID, &blockID, &text); err != nil {
+			&artifactID, &blockID, &text, &version); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("scan a reading of an answered ask: %w", err)
 		}
 		if authorKind != nil && authorID != nil {
 			reading.author = &displaymodel.ReasoningAuthor{Kind: *authorKind, ID: *authorID}
 		}
-		if artifactID != nil && blockID != nil && text != nil {
-			reading.block, reading.text = &refs.DocumentBlock{ArtifactID: *artifactID, BlockID: *blockID}, *text
+		if artifactID != nil && blockID != nil && text != nil && version != nil {
+			reading.block, reading.text, reading.version = &refs.DocumentBlock{ArtifactID: *artifactID, BlockID: *blockID}, *text, *version
 		}
 		reading.createdAt = reading.createdAt.UTC()
 		held = append(held, reading)
@@ -173,55 +178,82 @@ func conversationReadings(ctx context.Context, tx pgx.Tx, who model.Actor, asks 
 	return shown, nil
 }
 
-func (s *server) drawnReadings(ctx context.Context, held []heldReading) (map[string]drawnReading, error) {
-	var addresses []string
-	var blocks []refs.DocumentBlock
+func drawnReadings(ctx context.Context, tx pgx.Tx, held []heldReading) (map[string]drawnReading, error) {
+	var placing []heldReading
+	var blocks, multiline []refs.DocumentBlock
 	var wholes []string
 	for _, reading := range held {
 		if reading.block == nil {
 			continue
 		}
-		addresses = append(addresses, reading.id)
+		placing = append(placing, reading)
 		blocks = append(blocks, *reading.block)
 		wholes = append(wholes, reading.text)
+		if strings.Contains(reading.text, "\n") {
+			multiline = append(multiline, *reading.block)
+		}
 	}
-	if len(addresses) == 0 {
+	if len(placing) == 0 {
 		return nil, nil
 	}
-	placements, err := graphkit.Of(s.Server).DocumentBlockPlacements(ctx, blocks, wholes)
+	outermost, err := refs.OutermostContainers(ctx, tx, multiline)
 	if err != nil {
 		return nil, err
 	}
-	prefixes := make(map[string]string, len(addresses))
-	var calling []string
-	var texts map[string]graphkit.DrawnText
-	for at, address := range addresses {
+	left := graphkit.PlacementWorkMax
+	placements := graphkit.ContainerPlacements(outermost, blocks, wholes, &left)
+	prefixes := make(map[string]string, len(placing))
+	sources := map[string]core.BlockTreeSource{}
+	type storedVersion struct {
+		artifactID string
+		version    int
+	}
+	documents := map[storedVersion][]int{}
+	var order []storedVersion
+	for at, reading := range placing {
 		placement := placements[at]
-		prefixes[address] = placement.Prefix
-		if placement.Ambiguous || placement.Unplaced || strings.Contains(wholes[at], "[^") {
-			if texts == nil {
-				texts = map[string]graphkit.DrawnText{}
+		prefixes[reading.id] = placement.Prefix
+		if placement.Ambiguous || placement.Unplaced || strings.Contains(reading.text, "[^") {
+			document := storedVersion{artifactID: reading.block.ArtifactID, version: reading.version}
+			if _, seen := documents[document]; !seen {
+				order = append(order, document)
 			}
-			calling = append(calling, address)
-			texts[address] = graphkit.DrawnText{Block: blocks[at], Text: wholes[at], Ambiguous: placement.Ambiguous, Unplaced: placement.Unplaced}
+			documents[document] = append(documents[document], at)
 		}
 	}
-	var called map[string]core.BlockTreeSource
-	if len(calling) > 0 {
-		var budget graphkit.FootnoteDocuments
-		var placed map[string]string
-		called, placed, err = graphkit.CalledFootnotes(ctx, s.Server, calling, texts, 0, &budget)
-		budget.WarnUnread("GET /api/v2/issues/{key}/tree?view=conversation")
-		if err != nil {
-			return nil, err
+	for _, document := range order {
+		texts := map[string]graphkit.DrawnText{}
+		ranged := false
+		for _, at := range documents[document] {
+			placement := placements[at]
+			texts[placing[at].id] = graphkit.DrawnText{Block: blocks[at], Text: wholes[at], Ambiguous: placement.Ambiguous, Unplaced: placement.Unplaced}
+			ranged = ranged || placement.Ambiguous || placement.Unplaced
 		}
-		maps.Copy(prefixes, placed)
+		stored, err := core.DocumentVersionIn(ctx, tx, document.artifactID, document.version)
+		if err == nil {
+			var called map[string]core.BlockTreeSource
+			var placed map[string]string
+			if called, placed, err = graphkit.DocumentFootnoteContext(ctx, stored, texts, ranged); err == nil {
+				for address, source := range called {
+					if strings.Contains(texts[address].Text, "[^") {
+						sources[address] = source
+					}
+				}
+				maps.Copy(prefixes, placed)
+				continue
+			}
+		}
+		if ended := ctx.Err(); ended != nil {
+			return nil, ended
+		}
+		slog.Warn("dispatch: read a document's footnote definitions and nested blocks for its readings' trees",
+			"artifact", document.artifactID, "version", document.version, "error", docs.LoggedError(err))
 	}
-	drawn := make(map[string]drawnReading, len(addresses))
-	for at, address := range addresses {
-		source := called[address]
+	drawn := make(map[string]drawnReading, len(placing))
+	for at, reading := range placing {
+		source := sources[reading.id]
 		source.Piece = true
-		drawn[address] = drawnReading{markdown: core.WithoutPrefix(wholes[at], prefixes[address]), source: source}
+		drawn[reading.id] = drawnReading{markdown: core.WithoutPrefix(wholes[at], prefixes[reading.id]), source: source}
 	}
 	return drawn, nil
 }
