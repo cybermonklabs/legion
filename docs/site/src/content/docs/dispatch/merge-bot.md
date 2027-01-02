@@ -807,10 +807,12 @@ uses **30 database-time minutes** for the initial build/first-send budget from s
 each later push's send budget from its own intent time, and a concluded-run verdict budget from
 its first persisted completion observation. Completed jobs alone do not start the last budget.
 A staging tested on GitHub also has 30 minutes from its send until its run is found.
-At the end of a push's send budget with the push still unsent, the bot first reads the push's ref,
-and where the ref holds the staged commit it records the push as sent in place of ending the
-staging. Where GitHub refused that push without the workflows permission in the same step, the
-staging ends `workflows_refused` in place of `stalled` ("Exact groups and staging refs").
+At the end of a push's send budget with the push still unsent, unless the broker denied the
+`_WORKFLOWS` grant in that step, the bot first reads the push's ref, and where the ref holds the
+staged commit it records the push as sent in place of ending the staging. Where the bot knows the
+push reached its ref but cannot record it as sent, the staging does not end in that step. Where
+GitHub refused that push without the workflows permission in the same step, the staging ends
+`workflows_refused` in place of `stalled` ("Exact groups and staging refs").
 A staging tested on the build service also ends while every pass of its tester fails, such as
 where the bot has no build tester or the manager gives no answer: a build that has not started ends
 stalled 30 minutes after the send or the last good read (buildStallReason, below), and a build that
