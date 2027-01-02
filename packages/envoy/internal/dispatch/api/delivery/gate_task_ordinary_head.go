@@ -172,6 +172,7 @@ func (g *GateReader) ordinaryTaskHead(ctx context.Context, issue, repo, base, br
 		return false, false, err
 	}
 	tip, err := g.S.Deps.GitHub.Branch(ctx, token, owner, name, branch)
+	_, _ = g.S.Deps.GitHub.Branch(ctx, token, owner, name, branch)
 	if err != nil {
 		return false, false, err
 	}
