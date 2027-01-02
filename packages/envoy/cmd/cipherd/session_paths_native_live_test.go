@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -43,28 +44,38 @@ func (r hubReach) requireRefusal(t *testing.T, operation, subject string) {
 	}
 }
 
+// publishes says whether a message of the session's own arrives on the subject, where other programs can send too.
 func (r hubReach) publishes(t *testing.T, subject string) bool {
 	t.Helper()
+	own := id.New()
 	heard, err := r.service.SubscribeSync(subject)
 	if err != nil {
 		t.Fatal(err)
 	}
 	flushAll(t, r.service)
-	if err := r.session.Publish(subject, nil); err != nil {
+	if err := r.session.Publish(subject, []byte(own)); err != nil {
 		t.Fatal(err)
 	}
 	flushAll(t, r.session, r.service)
-	arrived, _, err := heard.Pending()
+	waiting, _, err := heard.Pending()
 	if err != nil {
 		t.Fatal(err)
+	}
+	arrived := false
+	for range waiting {
+		message, err := heard.NextMsgWithContext(testwait.Context(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		arrived = arrived || string(message.Data) == own
 	}
 	if err := heard.Unsubscribe(); err != nil {
 		t.Fatal(err)
 	}
-	if arrived == 0 {
+	if !arrived {
 		r.requireRefusal(t, "Publish", subject)
 	}
-	return arrived > 0
+	return arrived
 }
 
 func (r hubReach) hears(t *testing.T, subject, reply string) bool {

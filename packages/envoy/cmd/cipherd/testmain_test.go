@@ -2,10 +2,16 @@ package main
 
 import (
 	"context"
+	"embed"
 	"flag"
+	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
+	"regexp"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -28,6 +34,31 @@ func TestMain(m *testing.M) {
 	code := cmdtest.Run(func() int { return runCases(m) })
 	brokerTransport.CloseIdleConnections()
 	os.Exit(code)
+}
+
+// listed runs the tests of a binary only if CIPHERD_RUN_TESTS, where it is set, names each test of files. No other
+// binary has these files, so a test that is not named there runs nowhere.
+func listed(files embed.FS) func(*testing.M) int {
+	return func(m *testing.M) int {
+		if run := strings.Fields(os.Getenv("CIPHERD_RUN_TESTS")); len(run) > 0 {
+			if err := fs.WalkDir(files, ".", func(name string, entry fs.DirEntry, err error) error {
+				if err != nil || entry.IsDir() {
+					return err
+				}
+				text, err := files.ReadFile(name)
+				for _, test := range regexp.MustCompile(`(?m)^func ((?:Test|Fuzz|Example)\w*)\(`).FindAllSubmatch(text, -1) {
+					if !slices.Contains(run, string(test[1])) {
+						return fmt.Errorf("%s runs nowhere: no list of BUILD.bazel for %s names it", test[1], name)
+					}
+				}
+				return err
+			}); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 1
+			}
+		}
+		return testwait.Run(m)
+	}
 }
 
 func callContext(t testing.TB) (context.Context, context.CancelFunc) {

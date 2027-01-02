@@ -322,9 +322,7 @@ func TestASessionThatMovesSignsInOnTheOtherSet(t *testing.T) {
 func (s *setsStand) withSendersOfMail(t *testing.T) map[string]*nats.Conn {
 	t.Helper()
 	seed, key := testnats.User(t)
-	file := replaceOnce(t, s.native.file, "  MAILBOXES {\n", "  MAILBOXES {\n    users: [ { nkey: \""+key+"\" } ]\n")
-	file = replaceOnce(t, file, `auth_users: ["`, `auth_users: ["`+key+`", "`)
-	s.native.startOn(t, file)
+	s.native.startOn(t, withUsers(t, s.native.file, map[string]string{"MAILBOXES": key}))
 	mail := map[string]*nats.Conn{}
 	for path, at := range map[string]struct{ url, seed string }{"legacy": {s.hub, s.makerSeed}, "native": {s.native.url(), seed}} {
 		conn, err := testnats.ConnectSeed(t, at.url, at.seed)
@@ -335,4 +333,14 @@ func (s *setsStand) withSendersOfMail(t *testing.T) map[string]*nats.Conn {
 		mail[path] = conn
 	}
 	return mail
+}
+
+// withUsers is the file of the new servers with one more user in each of the accounts, by its key.
+func withUsers(t *testing.T, file string, users map[string]string) string {
+	t.Helper()
+	for account, key := range users {
+		file = replaceOnce(t, file, "  "+account+" {\n", "  "+account+" {\n    users: [ { nkey: \""+key+"\" } ]\n")
+		file = replaceOnce(t, file, `auth_users: ["`, `auth_users: ["`+key+`", "`)
+	}
+	return file
 }

@@ -4,6 +4,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_te
 # gazelle:build_tags cipher_test_time_unit
 # gazelle:build_tags multiprocess
 # gazelle:exclude loss_notes_live_test.go
+# gazelle:exclude session_reach_*_test.go
 
 go_library(
     name = "cipherd_lib",
@@ -255,6 +256,8 @@ _NATS_SETS_CUT_TESTS = [
     "TestASignInThatWasJudgedBeforeTheEndIsCutWithASecondSet",
     "TestTodaysServersAloneFinishNothing",
 ]
+
+_SESSION_REACH_LIVE_TESTS = ["TestASessionReachesItsOwnMailAlone"]
 
 _FROZEN_SERVER_LIVE_TESTS = [
     "TestAServerThatStandsStillKeepsTheEndOpenAndCutsOnceItGoesOn",
@@ -1300,11 +1303,52 @@ go_test_part(
     shared = True,
 )
 
-# The file refuses to run while a test of it is not in CIPHERD_LOSS_TESTS: such a test would run nowhere.
+# The embedded files refuse to run while a test of them is not in CIPHERD_RUN_TESTS: such a test would run nowhere.
+# keep
+go_test(
+    name = "cipherd_session_reach_test",
+    size = "small",
+    srcs = glob(
+        ["*_test.go"],
+        exclude = ["loss_notes_live_test.go"],
+    ),
+    args = [
+        "-test.run",
+        anchored(_SESSION_REACH_LIVE_TESTS),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    data = list(existing_rule("cipherd_test_inner")["data"]),
+    deadline = 60,
+    embed = [":cipherd_lib"],
+    embedsrcs = glob(["session_reach_*_test.go"]),
+    env = {
+        "CIPHERD_RELEASED_NATS_SERVER": "$(rlocationpath //bazel/tools:nats_server_2_15_4_published)",
+        "CIPHERD_RUN_TESTS": " ".join(_SESSION_REACH_LIVE_TESTS),
+        "ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES),
+    },
+    services = ["postgres"],
+    tags = ["cpu:2"],
+    deps = existing_rule("cipherd_test_inner")["deps"] + [
+        "//packages/envoy/internal/catchup",
+        "//packages/envoy/internal/catchup/stores",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/internal/fanout/service",
+        "//packages/envoy/internal/kvpublish",
+        "//packages/envoy/internal/roleservice/server",
+        "//packages/envoy/nativeclient",
+    ],
+)
+
+# The file refuses to run while a test of it is not in CIPHERD_RUN_TESTS: such a test would run nowhere.
 # keep
 go_test(
     name = "cipherd_loss_away_test",
     size = "small",
+    srcs = glob(
+        ["*_test.go"],
+        exclude = ["session_reach_*_test.go"],
+    ),
     args = [
         "-test.run",
         anchored(_LOSS_AWAY_LIVE_TESTS),
@@ -1316,7 +1360,7 @@ go_test(
     embed = [":cipherd_lib"],
     embedsrcs = ["loss_notes_live_test.go"],
     env = {
-        "CIPHERD_LOSS_TESTS": " ".join(_LOSS_AWAY_LIVE_TESTS + _LOSS_DOOR_LIVE_TESTS + _LOSS_NOTES_LIVE_TESTS),
+        "CIPHERD_RUN_TESTS": " ".join(_LOSS_AWAY_LIVE_TESTS + _LOSS_DOOR_LIVE_TESTS + _LOSS_NOTES_LIVE_TESTS),
         "ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES + [{
             "binaries": [{
                 "flags": [
@@ -1328,7 +1372,6 @@ go_test(
             "command": "dispatch-loss-test",
         }]),
     },
-    glob_test_srcs = True,
     services = ["postgres_dispatch"],
     shards = 1,  # keep
     shared_inner = True,
