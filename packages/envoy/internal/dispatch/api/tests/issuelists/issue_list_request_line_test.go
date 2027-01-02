@@ -13,10 +13,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 )
 
@@ -104,7 +103,7 @@ func TestAnIssueListsRequestLineNamesEachParameterItsRouteDeclares(t *testing.T)
 		"/api/v2/projects/{key}/issues": "/api/v2/projects/PA/issues",
 	}
 	read := 0
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+	for _, route := range apptest.Table(false) {
 		path, list := paths[route.Pattern]
 		if !list || route.Method != http.MethodGet {
 			continue
