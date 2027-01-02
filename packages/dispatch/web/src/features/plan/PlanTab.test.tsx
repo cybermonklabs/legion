@@ -12,6 +12,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useNavigate } from "react-router-dom";
 import { comeBackFromAnotherPage } from "../../__tests__/came-back";
+import { documentRow } from "../../__tests__/document-rows";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
 import { issueStepsQuery } from "../../api/queries";
@@ -437,7 +438,10 @@ const publishedPlan: Artifact = {
   ],
 };
 
-test("Plan puts reused task IDs with the document that ran them", async () => {
+test.each([
+  ["lists its versions", publishedPlan],
+  ["tells its newest version alone", { ...documentRow(publishedPlan), versions: null }],
+])("Plan puts reused task IDs with the document that ran them, which %s", async (_, document) => {
   const user = userEvent.setup();
   const listSteps = spyOn(api, "listSteps").mockResolvedValue({
     issue: "CORE-1",
@@ -493,7 +497,7 @@ test("Plan puts reused task IDs with the document that ran them", async () => {
     ],
   });
   try {
-    renderTab(publishedPlan);
+    renderTab(document);
     const card = within(await screen.findByTestId("plan-task"));
     await user.click(card.getByText("Steps and runs", { exact: true }));
     const cardRuns = within(await card.findByRole("table", { name: "Steps of task t1" }));

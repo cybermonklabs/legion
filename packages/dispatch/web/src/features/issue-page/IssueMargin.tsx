@@ -3,6 +3,7 @@ import { PersonAvatar } from "@legion/design/forms";
 import { type QueryClient, type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, type RefCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { versionCount } from "../../api/artifact-version";
 import { apiErrorMessage } from "../../api/client";
 import { type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/queries";
 import { PriorityDetails } from "../../components/list/priority";
@@ -676,8 +677,8 @@ export function IssueMarginPanel({
                         : artifact.kind === "image"
                           ? FILE_WORDS.image
                           : FILE_WORDS.file}
-                      {artifact.versions === null || artifact.versions.length === 0 ? null : (
-                        <span {...authorText}> v{artifact.versions.length}</span>
+                      {versionCount(artifact) === 0 ? null : (
+                        <span {...authorText}> v{versionCount(artifact)}</span>
                       )}
                     </span>
                   </Link>

@@ -33,7 +33,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { versionsNewestFirst } from "../../api/artifact-version";
+import { newestVersion, versionsNewestFirst } from "../../api/artifact-version";
 import {
   api,
   isArtifactDeleted,
@@ -676,7 +676,7 @@ export function ProofDocument({
     artifact,
     enabled: page && version === undefined && artifact.primary && owner.kind === "issue",
     issueKey: owner.kind === "issue" ? owner.key : "",
-    shownVersion: versions[0]?.number,
+    shownVersion: (versions[0] ?? newestVersion(artifact))?.number,
   });
   const blockMarksRef = useRef(specMarks.marks);
   blockMarksRef.current = specMarks.marks;

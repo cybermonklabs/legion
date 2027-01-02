@@ -28,6 +28,7 @@ import { createRoot } from "react-dom/client";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
+import { documentRow } from "../../__tests__/document-rows";
 import { realClock } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -2044,6 +2045,35 @@ const PAGED_LISTS: readonly (readonly [string, PagedList])[] = [
     },
   ],
 ];
+
+const twiceWritten = {
+  ...specArtifact,
+  versions: (specArtifact.versions ?? []).flatMap((first) => [first, { ...first, number: 2 }]),
+};
+const neverWritten = { ...specArtifact, id: "empty", primary: false, slug: "empty", versions: [] };
+
+test.each([
+  ["lists them", [twiceWritten, neverWritten]],
+  [
+    "tells how many",
+    [twiceWritten, neverWritten].map((document) => ({ ...documentRow(document), versions: null })),
+  ],
+])(
+  "Files and documents says how many versions a document has, where its row %s",
+  async (_, artifacts) => {
+    const { getIssue, restore } = stubIssueApi();
+    getIssue.mockResolvedValue({ ...issue, artifacts });
+    const { unmount } = renderDetails(undefined, OPEN_DRAWER);
+
+    try {
+      const files = within(await screen.findByTestId("issue-files")).getAllByRole("listitem");
+      expect(files.map((file) => file.textContent?.match(/v\d+$/)?.[0])).toEqual(["v2", undefined]);
+    } finally {
+      unmount();
+      restore();
+    }
+  }
+);
 
 test.each(PAGED_LISTS)(
   "%s: 20 entries at a time under Show more, which says how many are left, moves the focus to the first entry it drew and goes at the end",

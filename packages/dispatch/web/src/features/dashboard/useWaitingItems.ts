@@ -11,6 +11,7 @@ import type {
 } from "@legion/contracts";
 import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
+import { newestVersion } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import { issueCoverageQuery, issueOpenAsksQuery, issueQuery, whoAmIQuery } from "../../api/queries";
 import { compareTimestamps, isTimestamp, newestTimeFirst } from "../../lib/timestamps";
@@ -128,10 +129,14 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
     ) {
       return [];
     }
-    const latest = document.versions?.find((version) => version.number === approval.latest_version);
+    const latest = newestVersion(document);
     return [
       {
-        at: newest([latest?.created_at, approval.at, document.created_at]),
+        at: newest([
+          latest?.number === approval.latest_version ? latest?.created_at : undefined,
+          approval.at,
+          document.created_at,
+        ]),
         document,
         id: document.id,
         kind: "stale",

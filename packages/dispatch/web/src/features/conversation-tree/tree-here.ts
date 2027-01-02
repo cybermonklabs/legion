@@ -1,6 +1,7 @@
 import type { Artifact, AuthenticatedUser, IssueDetails } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
+import { newestVersion } from "../../api/artifact-version";
 import { primarySpec, roleDocument } from "../../api/issue-cache";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
 import { useUserPreference } from "../../hooks/userPreference";
@@ -45,10 +46,7 @@ export function treeDrawn(
 export type TreeViewsDrawn = "tree" | "today" | "both" | "wait";
 
 export function holdsSpecDocument(spec: Artifact | undefined): boolean {
-  let newest: NonNullable<Artifact["versions"]>[number] | undefined;
-  for (const version of spec?.versions ?? []) {
-    if (newest === undefined || version.number > newest.number) newest = version;
-  }
+  const newest = newestVersion(spec);
   return (
     newest !== undefined && (newest.number > 1 || newest.size === undefined || newest.size > 0)
   );

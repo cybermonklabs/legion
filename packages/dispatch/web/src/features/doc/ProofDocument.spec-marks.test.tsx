@@ -9,6 +9,7 @@ import type {
   Version,
 } from "@legion/contracts";
 import { act, cleanup, waitFor, within } from "@testing-library/react";
+import { documentRow } from "../../__tests__/document-rows";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import {
@@ -228,33 +229,39 @@ test("the Spec view marks stale and changed blocks through the editor, names the
   }
 });
 
-test("with no read version the Spec view shows no line and marks no changed block, and still records its read", async () => {
-  const reads = stubReads(null);
-  const { editors, sync, view } = renderProofDocument({
-    document: spec,
-    queryClient: createQueryClient(),
-  });
-  const screen = within(view.container);
+test.each([
+  ["lists its versions", spec],
+  ["tells its newest version alone", { ...documentRow(spec), versions: null }],
+])(
+  "with no read version the Spec view shows no line and marks no changed block, and still records its read, where the spec %s",
+  async (_, document) => {
+    const reads = stubReads(null);
+    const { editors, sync, view } = renderProofDocument({
+      document,
+      queryClient: createQueryClient(),
+    });
+    const screen = within(view.container);
 
-  try {
-    await sync();
-    await waitFor(() => expect(editors).toHaveLength(1));
-    const editor = editors[0];
-    if (editor === undefined) throw new Error("editor missing");
+    try {
+      await sync();
+      await waitFor(() => expect(editors).toHaveLength(1));
+      const editor = editors[0];
+      if (editor === undefined) throw new Error("editor missing");
 
-    await waitFor(() => expect(reads.putRead).toHaveBeenCalledTimes(1));
-    expect(reads.putRead.mock.calls[0]?.slice(0, 2)).toEqual(["artifact-1", { version: 4 }]);
-    await waitFor(() =>
-      expect(editor.blockMarks.at(-1)).toEqual([
-        { blockId: "p-plan", className: staleBlockMark, title: STALE_BLOCK_TITLE },
-      ])
-    );
-    expect(screen.queryByText(/Changed since you last read/)).not.toBeInTheDocument();
-  } finally {
-    cleanup();
-    reads.restore();
+      await waitFor(() => expect(reads.putRead).toHaveBeenCalledTimes(1));
+      expect(reads.putRead.mock.calls[0]?.slice(0, 2)).toEqual(["artifact-1", { version: 4 }]);
+      await waitFor(() =>
+        expect(editor.blockMarks.at(-1)).toEqual([
+          { blockId: "p-plan", className: staleBlockMark, title: STALE_BLOCK_TITLE },
+        ])
+      );
+      expect(screen.queryByText(/Changed since you last read/)).not.toBeInTheDocument();
+    } finally {
+      cleanup();
+      reads.restore();
+    }
   }
-});
+);
 
 test("a Decisions read of the release before, with no entries, still marks the stale block", async () => {
   const before: DecisionsRead = {

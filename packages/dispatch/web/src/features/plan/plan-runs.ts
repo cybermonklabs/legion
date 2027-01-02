@@ -1,4 +1,5 @@
 import type { Artifact, IssueSteps, StepRecord } from "@legion/contracts";
+import { newestVersion } from "../../api/artifact-version";
 import { newestTimeFirst } from "../../lib/timestamps";
 import { type StepTaskRows, stepTaskRows } from "../steps/steps-model";
 
@@ -11,7 +12,7 @@ export function planRuns(
 ): { cardRuns: ReadonlyMap<string, StepTaskRows>; otherTasks: readonly StepTaskRows[] } {
   const cardRuns = new Map<string, StepTaskRows>();
   const otherTasks: StepTaskRows[] = [];
-  const version = artifact?.versions?.at(-1)?.number;
+  const version = newestVersion(artifact)?.number;
   const conversations = new Set(steps?.conversation_sessions ?? []);
   const withVersions = (task: ReadTask): StepTaskRows => {
     const planVersions = new Map<string, string>();

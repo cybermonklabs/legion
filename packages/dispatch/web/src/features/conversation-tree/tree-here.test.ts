@@ -47,6 +47,18 @@ test("a document is written once one of its versions holds words, also when a pe
   ]).toEqual([false, false, false, true, true, true, true, true]);
 });
 
+test("a document whose row tells its newest version in place of a list is written by the same rule", () => {
+  const rowOf = (latest_version: number | null, latest_version_size: number | null) =>
+    ({ latest_version, latest_version_size, versions: null }) as unknown as Artifact;
+  expect([
+    holdsSpecDocument(rowOf(null, null)),
+    holdsSpecDocument(rowOf(1, 0)),
+    holdsSpecDocument(rowOf(1, 12)),
+    holdsSpecDocument(rowOf(2, 0)),
+    holdsSpecDocument(rowOf(1, null)),
+  ]).toEqual([false, false, true, true, true]);
+});
+
 test("the tree holds a requirement only when one of its nodes is a requirement", () => {
   const post = treeNode({ id: IDS.post, kind: "comment", text: "An invented post." });
   expect([

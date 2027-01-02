@@ -9,6 +9,7 @@ import type {
   MyRepliesResponse,
   MyReplyRow,
 } from "@legion/contracts";
+import { documentRow } from "../../__tests__/document-rows";
 import { compareTimestamps } from "../../lib/timestamps";
 import { decisionHeading } from "../issue/decision-heading";
 import asksOpenBody from "./fixtures/asks-open.json";
@@ -300,6 +301,21 @@ describe("the item table", () => {
       READER,
     ]);
     expect(drawn({ issue: ISSUE })).toEqual([`stale-${VERIFICATION_ID}`]);
+  });
+
+  test("S1: the stale item stands at the time of the newest version, which the document lists or its row tells", () => {
+    const told = {
+      ...ISSUE,
+      artifacts: (ISSUE.artifacts ?? []).map((artifact) => ({
+        ...documentRow(artifact),
+        versions: null,
+      })),
+    };
+    const newest = VERIFICATION?.versions?.at(-1)?.created_at;
+    expect(newest).toBeDefined();
+    expect(
+      [ISSUE, told].map((issue) => waitingItems({ ...NOTHING, issue }).map(({ at }) => at))
+    ).toEqual([[newest], [newest]]);
   });
 
   test("S2: it reads stale, by another person: none", () => {
