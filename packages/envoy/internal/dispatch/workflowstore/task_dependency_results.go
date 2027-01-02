@@ -461,7 +461,7 @@ func (r *dependencyResultsReader) issueDelivery(ctx context.Context, issue strin
 			}
 			attempt := workflow.TaskResultAttempt(workflow.Slot(task.TaskKey()))
 			if attempt == nil || attempt.Report == nil {
-				return nil, nil
+				continue
 			}
 			if attempt.PassStands && attempt.Report.Commit == "" &&
 				ResultPullRequest(attempt) == nil && task.PullRequest == 0 {
