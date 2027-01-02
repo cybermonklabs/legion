@@ -859,6 +859,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the session is stopped")
 				return
 			}
+			var reviewFence bus.HolderFence
 			if reviewAttempt {
 				if err := reviewSendWindow(ctx, d.client, reviewCreated); err != nil {
 					if errors.Is(err, errReviewHistoryUnavailable) {
@@ -868,20 +869,24 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 					record.refuseBusUnavailable(w, err)
 					return
 				}
-				var holder roles.Resolution
-				var err error
-				if d.sides.of(reviewRole).listener() {
-					holder, err = resolveRoleHolderFromLeaders(ctx, d, reviewRole)
-				} else {
-					holder, err = d.lookUpRole(ctx, r, reviewRole)
-				}
-				if err != nil {
-					refuseRoleClaimRead(w, record, reviewRole, err)
+				read := d.reviewHolderUnderFence(ctx, r, reviewRole)
+				switch {
+				case read.fenceErr != nil:
+					record.refuseBusUnavailable(w, read.fenceErr)
 					return
-				}
-				if holder.Holder != targetSession || holder.State != roles.Live {
+				case read.holderErr != nil:
+					refuseRoleClaimRead(w, record, reviewRole, read.holderErr)
+					return
+				case read.moved():
+					refuseReviewHolderMoved(w, record, reviewRole)
+					return
+				case read.holder.Holder != targetSession || read.holder.State != roles.Live:
 					refuseConnectedRoleMiss(w, record, reviewRole)
 					return
+				}
+				reviewFence = read.fence
+				if d.afterReviewHolderLookup != nil {
+					d.afterReviewHolderLookup(reviewRole)
 				}
 			}
 			var original bus.StoredAck
@@ -893,11 +898,14 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				}
 				if epoch != "" {
 					var err error
-					original, err = d.client.PublishEnrolledDirectSend(ctx, placed.subject, item, placed.msgID, *send, epoch)
+					original, err = d.client.PublishEnrolledDirectSendFenced(ctx, placed.subject, item, placed.msgID, *send, epoch, reviewFence)
 					return original, err
 				}
-				ack, err := d.client.PublishAckAsKeptFor(ctx, placed.subject, item, placed.msgID, keep)
-				if err == nil && reviewAttempt && ack.Duplicate {
+				if !reviewAttempt {
+					return d.client.PublishAckAsKeptFor(ctx, placed.subject, item, placed.msgID, keep)
+				}
+				ack, err := d.client.PublishFencedAsKeptFor(ctx, placed.subject, item, placed.msgID, keep, reviewFence)
+				if err == nil && ack.Duplicate {
 					var sealed bool
 					sealed, err = reviewMarkerAt(ctx, d.client, reviewMarkerSubject(targetSession, body.IdempotencyKey), placed.msgID, ack.Sequence)
 					if sealed {
@@ -927,6 +935,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			}
 			if errors.Is(err, errReviewRoutedToArchitect) {
 				record.refuse(w, http.StatusConflict, outcomeSessionStopped, errReviewRoutedToArchitect.Error())
+				return
+			}
+			if reviewAttempt && errors.Is(err, bus.ErrHolderMoved) {
+				refuseReviewHolderMoved(w, record, reviewRole)
 				return
 			}
 			if err != nil {
@@ -2109,6 +2121,9 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 				if mutation.mayHaveWritten.Load() && !storeAnswer(err) && removed != nil {
 					_ = removed(ctx, sessionID, true)
 				}
+				if writeHolderMarkerUnwritten(ctx, w, err) {
+					return
+				}
 				writeStoreError(ctx, w, err, listenerwire.FaultStatus)
 				return
 			}
@@ -2552,6 +2567,14 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			}
 			if away, ok := awayOf(d.roleRuleOf(r).FailedAtRow(err, body.Role)); ok {
 				writeRoleAway(w, away, roleActClaim)
+				return
+			}
+			if errors.Is(err, store.ErrHolderMarkerUnwritten) {
+				logger.Warn("listener role claim refused: the role's holder marker did not store, so the role stays with its holder",
+					slog.String("role", body.Role),
+					slog.String("session_id", body.SessionID),
+					slog.String("error", err.Error()))
+				writeHolderMarkerUnwritten(ctx, w, err)
 				return
 			}
 			if errors.Is(err, store.ErrRoleClaimContended) || errors.Is(err, errTakeoverUnrecorded) {
@@ -4370,6 +4393,9 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 			return
 		}
 		if err != nil {
+			if writeHolderMarkerUnwritten(ctx, w, err) {
+				return
+			}
 			writeStoreError(ctx, w, err, listenerwire.FaultStatus)
 			return
 		}

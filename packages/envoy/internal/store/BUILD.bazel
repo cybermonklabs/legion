@@ -7,6 +7,7 @@ go_library(
     srcs = [
         "bucket_wrap_testhooks.go",
         "diagnostic_names.go",
+        "holder_markers.go",
         "interest.go",
         "interest_cache.go",
         "interest_chunks.go",
@@ -64,6 +65,7 @@ go_test(
         "expect_empty_writes_test.go",
         "grace_test.go",
         "heartbeat_reap_test.go",
+        "holder_markers_test.go",
         "index_walk_work_test.go",
         "interest_chunks_test.go",
         "interest_chunks_untrusted_test.go",

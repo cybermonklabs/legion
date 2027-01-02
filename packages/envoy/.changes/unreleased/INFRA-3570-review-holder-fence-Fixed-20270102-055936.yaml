@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A review send (`/v1/messages/send-review`) no longer stores a copy for a session that lost the
+  branch role after the listener looked up its holder. Each listener write that changes a role's
+  holder first stores a holder marker, and the review copy stores only while the marker it read is
+  the last one. Otherwise the send answers `409` with `reason: "holder_moved"` and stores nothing.
+  A claim, release or delete whose marker does not store answers `503` with
+  `code: "role_claim_not_written"` and leaves the role to its holder.
+time: 2027-01-02T05:59:36Z
+custom:
+  Issue: INFRA-3570

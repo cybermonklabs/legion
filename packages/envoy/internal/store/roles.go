@@ -400,6 +400,7 @@ type roleClaimWrite struct {
 	writes   func(claim RoleClaim) bool
 	prepare  func(ctx context.Context, claim RoleClaim) (func() (uint64, error), error)
 	landed   func(claim RoleClaim, revision, epoch uint64)
+	next     func(claim RoleClaim) string
 }
 
 type roleClaimWriteOutcome uint8
@@ -414,9 +415,22 @@ const (
 )
 
 func (r *Registry) writeRoleClaim(ctx context.Context, claim RoleClaim, w roleClaimWrite) (roleClaimWriteOutcome, RoleClaim, error) {
+	marked := r.markers != nil && w.next != nil
 	for attempt := 1; ; attempt++ {
 		if claim.Revision == 0 {
 			return roleClaimWriteStood, claim, nil
+		}
+		var fence holderFenceRead
+		if marked {
+			fence = r.readHolderFence(ctx, w.role)
+			standing, err := r.RoleClaimFromLeader(ctx, w.role)
+			if err != nil {
+				return roleClaimWriteFailed, claim, err
+			}
+			if standing.Revision == 0 {
+				return r.refusedRoleClaimWrite(ctx, w, claim, roleClaimWriteMissing)
+			}
+			claim = standing
 		}
 		if w.stated.supersededBy(ctx, claim) {
 			return roleClaimWriteSuperseded, claim, nil
@@ -424,12 +438,31 @@ func (r *Registry) writeRoleClaim(ctx context.Context, claim RoleClaim, w roleCl
 		if !w.writes(claim) {
 			return roleClaimWriteStood, claim, nil
 		}
-		write, err := w.prepare(ctx, claim)
+		writes := ctx
+		var move *holderMove
+		if marked {
+			var err error
+			writes, move, err = r.markHolderMove(ctx, fence, w.role, claim.HolderSessionID, w.next(claim))
+			switch {
+			case errors.Is(err, bus.ErrHolderMoved) && attempt < w.attempts:
+				continue
+			case errors.Is(err, bus.ErrHolderMoved):
+				return r.refusedRoleClaimWrite(ctx, w, claim, roleClaimWriteRaced)
+			case err != nil:
+				return roleClaimWriteFailed, claim, err
+			}
+		}
+		write, err := w.prepare(writes, claim)
 		if err != nil {
+			move.done()
 			return roleClaimWriteFailed, claim, err
 		}
 		epoch := r.roleViewEpoch()
-		revision, answered, err := bus.BoundedOn(ctx, r.roles(), write)
+		revision, answered, err := bus.BoundedOn(writes, r.roles(), write)
+		move.done()
+		if err != nil {
+			r.settleHolderMove(ctx, move, answered, err)
+		}
 		switch {
 		case !answered:
 			return roleClaimWriteFailed, claim, err
@@ -442,6 +475,9 @@ func (r *Registry) writeRoleClaim(ctx context.Context, claim RoleClaim, w roleCl
 			return roleClaimWriteFailed, claim, err
 		case attempt == w.attempts:
 			return r.refusedRoleClaimWrite(ctx, w, claim, roleClaimWriteRaced)
+		}
+		if marked {
+			continue
 		}
 		if claim, err = w.stated.readClaim(ctx, r, w.role); err != nil {
 			return roleClaimWriteFailed, claim, err

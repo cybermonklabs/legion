@@ -3871,7 +3871,37 @@ fence and the budget, less one minute for the two clocks, after the forward's ow
 the role before it reads the forward, a pass copies it only where a takeover or handover record is
 written, and only within that record's reach, as the passages on the two records below say. A
 claim through an edge listener writes none, nor does a release or a reap followed by a claim that
-names no previous session. For a late forward the route reads the role's claim
+names no previous session.
+Each of those writes, and every other listener write that changes the session a role's claim names
+(a claim by another session, a release, a reap, and a claim given back after a failed renewal),
+first stores a holder marker on `notifications.envoy.holder.<role>` in `ENVOY_NOTIFICATIONS`
+(`store.WithHolderMarkers`, `bus.Client.WriteHolderMarker`).
+Each try reads the role's last marker, then the claim from the role bucket stream's leader,
+and stores its marker only while that marker is still the last one.
+A marker that meets a newer one starts the try again.
+A marker that does not store for another reason leaves the claim as it is,
+and the claim, the unsubscribe or the administrator's delete answers `503` with
+`code: "role_claim_not_written"`.
+The marker names the previous and the next holder, and a give-up time:
+the writer sends the claim's write only within 10 s of the marker,
+and the give-up time is 10 s later again, for the clocks.
+A claim write that loses its compare-and-swap stores a settling marker that names the holder that stands.
+A renewal, a hand-back, an epoch raise and a claim by the session that already holds the role
+store no marker.
+A review send (`ReviewSendPath`) reads the role's last marker before it looks up the holder,
+for a role the listener serves and for one the role service serves.
+When a marker exists and names another session than the holder the lookup found,
+the send answers `409` with `reason: "holder_moved"` and stores nothing.
+Past the marker's give-up time, the send first stores a settling marker that names the holder it found,
+and then reads the marker and the holder again.
+The send then publishes the copy with `Nats-Expected-Last-Subject-Sequence` set to the marker's sequence,
+0 where the role has no marker,
+and `Nats-Expected-Last-Subject-Sequence-Subject` set to the marker subject.
+When the holder changed after the lookup, the stream refuses the copy and stores nothing,
+and the send answers `409` with `reason: "holder_moved"`.
+A repeat of a review send the stream already stored answers as a duplicate,
+since the stream judges the message id before the marker sequence.
+For a late forward the route reads the role's claim
 from the role bucket stream's leader before it answers (`withdrawLateForward`), for the role the
 forward's topic names. When the claim still names the forward's holder, the holder reads the
 forward from its own subject, a pass can copy it in the same way should the holder lose the role
