@@ -3251,6 +3251,102 @@ func TestAFailedWriteBeforeTheLeasePassesKeepsTheOrderOfReads(t *testing.T) {
 	}
 }
 
+// A process whose write of validator.used before it lets the hook's lease pass fails does not put
+// the pages it held (heldGen) ahead of the pages another process's Save placed after that write
+// read the key: where the index is later than heldIndex, its next write leaves them out and its
+// next Save places none of them (writeUsed, recentPages.at), so they keep the places the last Save
+// before them gave them, behind the pages read after them, as main's LRU ordered them. Here
+// validator a saves p1, p2 and p3, of one charge each, with its byte bound then what the 3 pages
+// charge, so the index names p3, p2 and p1, and lets the lease pass (FlushListingValidator);
+// validator b loads p3 and writes it: validator.used must name p3. a loads p1, and its write before
+// the lease passes fails: in one row its read of the index's first key from the stream's leader
+// fails, in another its read of validator.used does; it must log 1 line at WARN and leave
+// validator.used naming p3. b then loads p2 and saves it again over the revision that Load
+// answered: the Save must consume validator.used, which then holds no value, and the index must
+// name p2 first. a loads p3 and, in the rows that say so, writes it: validator.used must then name
+// p3 alone (checkpoint written). a then saves p4: the index must name exactly p4, p3 and p2, in
+// that order, p1 evicted, as main's LRU, which read p3, p1, p2 and p3 in that order and then saved
+// p4, named them (checkpoint placed), and a validator started after it must load p2's answer, so
+// that p2's next read sends its ETag and GitHub answers 304, 0 charged and 1 request, as main's did
+// (checkpoint kept). Fails with the control whose failed write takes no later index as a Save's
+// (controls/round13/validator-held-after-another-save.patch): the write names p1 and then p3, the
+// index names p4, p3 and p1, p2 evicted, and the later validator loads no answer for p2, whose read
+// is then a full GET, 1 charged and 1 request, where main's was 0 and 1.
+func TestAHeldPageDoesNotGoAheadOfAnotherProcesssSave(t *testing.T) {
+	t.Parallel()
+	index := ListingValidator(nil, "").(*listingValidator).indexKeys(0, 0)
+	used := ListingValidator(nil, "").(*listingValidator).usedKey()
+	for _, row := range []struct {
+		name   string
+		failed string
+		write  bool
+	}{
+		{name: "its read of the index fails and it saves", failed: index},
+		{name: "its read of validator.used fails and it saves", failed: used},
+		{name: "its read of the index fails and it writes, then saves", failed: index, write: true},
+		{name: "its read of validator.used fails and it writes, then saves", failed: used, write: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			state, raw := validatorBucket(t)
+			logs := &validatorLog{}
+			fail := &atomic.Bool{}
+			failing := bus.NewKeyValue(failingUsedReads{KeyValue: state.Legacy(), leader: state, key: row.failed, fail: fail}, state.WatchHandle(), state.Streams())
+			a, b := recencyValidator(t, failing, logs), recencyValidator(t, state, logs)
+			a.maxBytes = savePagesOfOneCharge(t, a, 3)
+			FlushListingValidator(ctx, a)
+			p2, p3, p4 := readID(usedPageRead(2)), readID(usedPageRead(3)), readID(usedPageRead(4))
+			loadPage(t, b, 3)
+			FlushListingValidator(ctx, b)
+			if got := usedNames(t, raw, b, "after b's write"); !slices.Equal(got, []uint64{p3}) {
+				t.Fatalf("UNKNOWN: after b's write validator.used names %x, want %x, p3", got, []uint64{p3})
+			}
+
+			loadPage(t, a, 1)
+			fail.Store(true)
+			warned := len(logs.warnings())
+			FlushListingValidator(ctx, a)
+			fail.Store(false)
+			if warnings := logs.warnings()[warned:]; len(warnings) != 1 {
+				t.Fatalf("UNKNOWN: a's write before the lease passed logged %q at WARN, want exactly 1 line: it did not fail", warnings)
+			}
+			if got := usedNames(t, raw, a, "after a's failed write"); !slices.Equal(got, []uint64{p3}) {
+				t.Fatalf("UNKNOWN: after a's failed write validator.used names %x, want %x, p3: the write landed", got, []uint64{p3})
+			}
+			value, current, err := b.Load(ctx, usedPageRead(2))
+			if err != nil || string(value) != "page" {
+				t.Fatalf("UNKNOWN: b's Load of p2 answered %q (%v), want the page, which a Load that finds it notes", value, err)
+			}
+			if _, err := b.Save(ctx, usedPageRead(2), []byte("page"), current); err != nil {
+				t.Fatalf("UNKNOWN: b's Save of p2: %v", err)
+			}
+			if _, err := raw.Get(used); !errors.Is(err, nats.ErrKeyNotFound) {
+				t.Fatalf("UNKNOWN: after b's Save of p2 validator.used reads %v, want no value: the Save did not consume the key", err)
+			}
+			if got := indexPages(t, b); len(got) == 0 || got[0] != p2 {
+				t.Fatalf("UNKNOWN: after b's Save of p2 the index names %x, want p2 first", got)
+			}
+			loadPage(t, a, 3)
+			if row.write {
+				FlushListingValidator(ctx, a)
+				if got, want := usedNames(t, raw, a, "after a's write"), []uint64{p3}; !slices.Equal(got, want) {
+					t.Errorf("checkpoint written: after a's write validator.used names %x, want %x, p3 alone: p1, read before b's Save placed p2, would go ahead of p2 at the next Save", got, want)
+				}
+			}
+			if _, err := a.Save(ctx, usedPageRead(4), []byte("page"), 0); err != nil {
+				t.Fatalf("UNKNOWN: a's Save of p4: %v", err)
+			}
+			if got, want := indexPages(t, a), []uint64{p4, p3, p2}; !slices.Equal(got, want) {
+				t.Errorf("checkpoint placed: after a's Save of p4 the index names %x, want %x: p4, p3, then p2, which b read after a read p1; p1 evicted, as main's LRU evicted it", got, want)
+			}
+			if !keptOn(t, state, 2) {
+				t.Errorf("checkpoint kept: a validator started after a's Save of p4 loads no answer for p2: its next read is a full GET, 1 charged, where main's LRU answered 304")
+			}
+		})
+	}
+}
+
 // An index write that answers an error takes the index's revision as unknown (indexKnown), since
 // the write may have landed, so that a later write of validator.used reads the index's first key
 // from the stream's leader and keeps no page of a key older than the index (latestIndex,
