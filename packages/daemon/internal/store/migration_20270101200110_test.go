@@ -15,6 +15,8 @@ func TestAPauseKeepsItsTaskStartsThroughRepeatedReadsUntilWithdrawalOrResume(t *
 	ctx := t.Context()
 	st := emptyStore(t)
 	migrateThrough(t, st, version-1)
+	// The pause runs this build's Pause, which reads project_releases.cluster, a column a later migration adds.
+	applyVersion(t, st, projectReleaseClusterVersion)
 	held, _ := pauseLegion(t, st, pausedAt)
 	migrateThrough(t, st, version)
 
