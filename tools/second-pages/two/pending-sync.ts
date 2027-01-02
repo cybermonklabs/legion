@@ -379,7 +379,12 @@ function planRefusal<
   repairs: readonly KeptRepair[],
   units: readonly Unit[],
   restored: readonly Row[]
-): { recovery: Uint8Array; recoveryDrops: Row[]; recoveryParks: Row[]; tainted: ReadonlySet<Unit> } {
+): {
+  recovery: Uint8Array;
+  recoveryDrops: Row[];
+  recoveryParks: Row[];
+  tainted: ReadonlySet<Unit>;
+} {
   const from = new Map(seed);
   const excludes = (client: number, clock: number, length = 1): boolean => {
     const bound = from.get(client);
