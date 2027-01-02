@@ -359,7 +359,7 @@ const SCOPED_BODY = [
       ["detail", "the Legion daemon's own sentence about a failure; no agent writes to this route"],
       ["role", "agent, model and role selectors"],
       ["session", "attribution or recipients"],
-      ["task", "references to other records"]
+      ["task task_binding", "references to other records"]
     ),
   },
   {
