@@ -75,7 +75,7 @@ func TestAPlanAnotherTeamReleasedIsTakenBeforeDefaultOrUnheldWork(t *testing.T) 
 		{name: "a saved take granted before a plan", issue: Issue{Runnable: true, Admitted: true, TeamRun: "ours", PlanTakeSaved: true},
 			want: []Action{{Kind: TakePlan}, {Kind: SelectDefault}}},
 		{name: "a saved take while another team holds the plan", issue: Issue{Runnable: true, Admitted: true, Selected: true, TeamRun: "ours",
-			PlanTakeSaved: true}, want: []Action{{Kind: TakePlan}}},
+			PlanTakeSaved: true, PlanHeldByOther: true}, want: []Action{{Kind: TakePlan}}},
 		{name: "released before admission", issue: Issue{Runnable: true, TeamRun: "ours", PlanLeftByOther: true}},
 		{name: "released on a stopped issue", issue: Issue{Stopped: true, Admitted: true, TeamRun: "ours", PlanLeftByOther: true}},
 		{name: "held by another team's run with a plan", issue: Issue{Runnable: true, Admitted: true, Selected: true, TeamRun: "ours",
