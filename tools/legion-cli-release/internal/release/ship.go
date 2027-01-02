@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/agentsession"
 	"github.com/spf13/cobra"
 )
 
@@ -101,11 +102,6 @@ func (a *application) shipCheck(ctx context.Context, assets, version, wantedTarg
 	return err
 }
 
-var envoySessionVariables = []string{
-	"ENVOY_AGENT_SOCKET", "ENVOY_AGENT_SOCKET_KIND", "ENVOY_SESSION_ID", "OMP_SESSION_ID", "AGENT_SESSION_OMP_ID",
-	"CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "DISPATCH_SESSION_ID", "OMPCODE", "CLAUDECODE",
-}
-
 func checkEnvoySessions(ctx context.Context, work string) error {
 	shell, err := exec.LookPath("bash")
 	if err != nil {
@@ -115,9 +111,10 @@ func checkEnvoySessions(ctx context.Context, work string) error {
 	if err := copyFile(shell, host, 0o755); err != nil {
 		return err
 	}
+	variables := agentsession.Variables()
 	env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		name, _, _ := strings.Cut(entry, "=")
-		return slices.Contains(envoySessionVariables, name)
+		return slices.Contains(variables, name)
 	})
 	for _, label := range []string{"github/legion-cli/bin/envoy", "npm/package/bin/envoy"} {
 		for _, probe := range []struct{ shell, where, code string }{

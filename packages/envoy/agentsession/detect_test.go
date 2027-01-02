@@ -265,3 +265,26 @@ func TestSessionID(t *testing.T) {
 		}
 	}
 }
+
+func TestVariablesAreTheVariablesThePredicateReads(t *testing.T) {
+	t.Parallel()
+	read := map[string]bool{}
+	for _, c := range agentsessiontest.Cases() {
+		reads := &recordedLookup{env: c.Env}
+		agentsession.Detect(reads.lookup, c.Ancestry())
+		for _, name := range reads.read() {
+			read[name] = true
+		}
+	}
+	variables := agentsession.Variables()
+	for name := range read {
+		if !slices.Contains(variables, name) {
+			t.Errorf("Detect read %s, which Variables %q does not name", name, variables)
+		}
+	}
+	for _, name := range variables {
+		if !read[name] {
+			t.Errorf("Variables names %s, which Detect read in none of the cases", name)
+		}
+	}
+}

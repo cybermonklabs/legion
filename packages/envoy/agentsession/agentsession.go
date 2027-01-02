@@ -91,6 +91,13 @@ var unreadOrder = []string{EnvoySessionVar, OhMyPiSessionVar, ClaudeSessionVar, 
 
 var markers = []string{OhMyPiMarker, ClaudeMarker}
 
+// Variables are all the variables the predicate reads: the socket's two, the session variables
+// and the harness markers. A process started with none of them set is outside any agent session
+// unless a harness is its ancestor.
+func Variables() []string {
+	return append(append([]string{SocketVar, SocketKindVar}, unreadOrder...), markers...)
+}
+
 // Detection is what the predicate decided for one process.
 //
 // Agent is true when the process runs in an agent session: a socket is set, a harness is an
