@@ -189,16 +189,20 @@ func TestACloseWaitsNoLongerThanItsTimeForItsSettlement(t *testing.T) {
 			seedServiceText(t, service, further, "# Owed too\n\nText.\n")
 			release := hold(t, service, documents[:fourAtATime])
 			closed := documents[fourAtATime]
-			if err := service.SettleIssueDocuments(context.Background(), "DOC-5"); !errors.Is(err, store.ErrStepWaited) {
-				t.Fatalf("the settlement of a closing issue ended with %v, want %v", err, store.ErrStepWaited)
+			ctx, left := WithOneSettlementWait(context.Background()), deps.IssueSettleBudget
+			for try, most := range []time.Duration{2 * deps.IssueSettleBudget, deps.IssueSettleBudget} {
+				if err := service.SettleIssueDocuments(ctx, "DOC-5"); !errors.Is(err, store.ErrStepWaited) {
+					t.Fatalf("try %d of a close settled its documents with %v, want %v", try+1, err, store.ErrStepWaited)
+				}
+				waited := left - settlementWaitOf(ctx).left
+				left -= waited
+				if left > 0 || waited >= most {
+					t.Fatalf("try %d of a close waited %s for the two documents and left %s, want less than %s and no time left", try+1, waited, left, most)
+				}
 			}
-			wait := &settlementWait{left: deps.IssueSettleBudget}
 			for index, document := range []string{closed, further} {
 				if !settlementUnderway(service, document) {
 					t.Fatalf("no timer settles document %d of the issue later", index+1)
-				}
-				if err := service.settleOwedNow(context.Background(), document, wait); !errors.Is(err, store.ErrStepWaited) || wait.left > 0 {
-					t.Fatalf("document %d of the issue ended with %v and left %s for the others, want %v and no time", index+1, err, wait.left, store.ErrStepWaited)
 				}
 			}
 			release()
@@ -206,6 +210,29 @@ func TestACloseWaitsNoLongerThanItsTimeForItsSettlement(t *testing.T) {
 			armSettlement(service, further)
 			awaitSettled(t, service, "the documents that the close left", closed, further)
 		})
+	}
+}
+
+func TestASettlementThatWaitsForAPlaceKeepsItsTime(t *testing.T) {
+	t.Parallel()
+	l := newSettledDocument(t)
+	l.settlesOnlyWhenTold()
+	l.edit(t, replaceRun("start", "start edited"))
+	before, places := l.version(t), l.service.settleLines.places
+	for range settlementsAtOnce {
+		places <- struct{}{}
+	}
+	settled := make(chan settleOutcome, 1)
+	ctx := withSettlementWait(context.Background(), &settlementWait{left: time.Hour})
+	go func() { settled <- settleAtOnce(ctx, l.service, l.document) }()
+	l.fake.AwaitArmedAt(t, "the settlement to wait for a place", l.fake.Now().Add(time.Hour))
+	l.fake.Advance(2 * l.service.settlementLimits.deadline)
+	for range settlementsAtOnce {
+		<-places
+	}
+	outcome := testwait.Receive(t, "the settlement that got a place", settled)
+	if after := l.version(t); outcome.err != nil || after != before+1 {
+		t.Fatalf("after a wait of two minutes for a place the settlement ended with %v, and the document has version %d, want version %d", outcome.err, after, before+1)
 	}
 }
 

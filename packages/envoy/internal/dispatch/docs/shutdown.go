@@ -67,6 +67,7 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	s.stopAllSettleTimers()
 	drainCtx, cancelDrain := s.shutdownDrain.WithTimeout(drainClock, ctx, ShutdownDrainBudget)
 	defer cancelDrain()
+	context.AfterFunc(drainCtx, s.endSettling)
 	rooms := make([]string, 0, len(loaded))
 	for _, room := range loaded {
 		rooms = append(rooms, room.name)
@@ -85,7 +86,9 @@ func (s *Service) Shutdown(ctx context.Context) error {
 				room.state.retained--
 				s.unlockState(room.name, room.state)
 			}()
-			if err := s.waitForDurableAppends(drainCtx, room.name); err != nil {
+			err := s.waitForDurableAppends(drainCtx, room.name)
+			s.schemaAdmissions.closeForStop(room.name)
+			if err != nil {
 				s.log().Warn("dispatch: stop document settlement before durable append drain", "room", room.name, "error", err)
 				mu.Lock()
 				drainErr = err

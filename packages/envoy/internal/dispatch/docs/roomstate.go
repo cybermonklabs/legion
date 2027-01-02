@@ -720,3 +720,18 @@ func (s *Service) reserveConnection() bool {
 func (s *Service) releaseConnection() {
 	s.connections.Add(-1)
 }
+
+func (state *roomState) startsLocked(generation uint64) bool {
+	return state.roomGeneration == generation || !state.settleNext.IsZero() && state.onlyEditsSinceLocked(generation)
+}
+
+func (state *roomState) raiseByEditLocked(generation uint64) {
+	if state.roomGeneration != state.editsThrough {
+		state.editsFrom = state.roomGeneration
+	}
+	state.roomGeneration, state.editsThrough = generation, generation
+}
+
+func (state *roomState) onlyEditsSinceLocked(generation uint64) bool {
+	return state.roomGeneration == state.editsThrough && generation >= state.editsFrom
+}

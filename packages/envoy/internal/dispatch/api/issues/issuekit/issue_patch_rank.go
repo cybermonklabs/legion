@@ -24,6 +24,7 @@ func (s *Server) WriteIssue(ctx context.Context, call core.IssueWriteCall) (Issu
 	ctx, ended := core.CountTreesOfIssue(ctx, call.Key)
 	defer ended()
 	call.FirstRead = &core.FirstIssueRead{}
+	call.Outliving = docs.WithOneSettlementWait(call.Outliving)
 	var noConnection time.Time
 	for changed := 0; changed < CloseCheckAttempts && ctx.Err() == nil; {
 		written, err := s.writeIssueWithRank(ctx, call)

@@ -1,7 +1,6 @@
 package docs
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -274,7 +273,7 @@ func (st *settlement) run(ctx context.Context) (settleStep, settleOutcome) {
 			if step, outcome := st.awaitPlace(ctx); step != settleOn {
 				return step, outcome
 			}
-		case st.place.taken && errors.Is(err, store.ErrStepWaited) && settlementWaitOf(st.parent).lasts():
+		case st.place.taken && errors.Is(err, store.ErrStepWaited) && !settlementWaitOf(st.parent).over():
 			st.place.give()
 		default:
 			return settleDone, st.stoppedShort(err)
@@ -289,6 +288,9 @@ func (st *settlement) try(ctx context.Context) (step settleStep, outcome settleO
 	st.ledger, st.cursor = &Ledger{attempt: store.RoomAttemptFrom(st.parent)}, st.service.cursorOf(st.doc)
 	ctx = withWholeVersionBound(withRoomCursor(poolguard.WithTransactionTracking(ctx), st.cursor))
 	wait := settlementWaitOf(st.parent)
+	if wait.over() {
+		return settleDone, settleOutcome{}, store.ErrStepWaited
+	}
 	waited := st.service.countWait(wait)
 	defer waited()
 	background := store.BackgroundStep{
@@ -306,14 +308,9 @@ func (st *settlement) try(ctx context.Context) (step settleStep, outcome settleO
 		background.GiveWay = -1
 	}
 	if st.place.taken {
-		background.GiveWay, background.Wait = -1, settlePlaceTry
+		background.GiveWay, background.Wait = -1, min(st.limit.longer(settlePlaceTry), settlePlaceTryMax)
 	}
-	if wait != nil {
-		if wait.left <= 0 {
-			return settleDone, settleOutcome{}, store.ErrStepWaited
-		}
-		background.Wait = min(wait.left, cmp.Or(background.Wait, wait.left))
-	}
+	background.Wait = wait.within(background.Wait)
 	if err = st.service.store.Pool.InBackground(ctx, background); err != nil {
 		st.tx = nil
 	}
@@ -406,11 +403,7 @@ func (st *settlement) take(ctx context.Context, mayLoad bool) (settleStep, settl
 		if shuttingDown {
 			warmCtx = withShutdownLoad(warmCtx)
 		}
-		err := s.srv.Apply(warmCtx, room, func(_ *crdt.Doc, _ func(func(*crdt.Transaction))) {})
-		state.mu.Lock()
-		state.settleWarming--
-		s.unlockState(room, state)
-		if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
+		if err := st.load(ctx, warmCtx); err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 			return settleDone, st.stoppedShort(fmt.Errorf("warm document for settlement: %w", err))
 		}
 	}
@@ -427,6 +420,28 @@ func (st *settlement) take(ctx context.Context, mayLoad bool) (settleStep, settl
 		st.limit.allow(st.stops, rendering.blockCount(doc))
 	}
 	return settleOn, settleOutcome{}
+}
+
+func (st *settlement) load(ctx, warmCtx context.Context) error {
+	s, room, state := st.service, st.room, st.state
+	warmCtx, stop := context.WithCancel(context.WithoutCancel(warmCtx))
+	leave := context.AfterFunc(s.settling, stop)
+	loaded := make(chan error, 1)
+	go func() {
+		defer stop()
+		defer leave()
+		err := s.srv.Apply(warmCtx, room, func(_ *crdt.Doc, _ func(func(*crdt.Transaction))) {})
+		state.mu.Lock()
+		state.settleWarming--
+		s.unlockState(room, state)
+		loaded <- err
+	}()
+	select {
+	case err := <-loaded:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (st *settlement) keep(slot *suppressSlot, update []byte) {

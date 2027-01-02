@@ -11,6 +11,16 @@ func (s *Service) scheduleSettle(room string) {
 	s.scheduleSettleAfter(room, func(*roomState) {})
 }
 
+func (s *Service) scheduleSettleAfter(room string, prepareLocked func(state *roomState)) {
+	if s.stopping.Load() || s.quiesce.active() || s.shuttingDown(room) {
+		return
+	}
+	state := s.lockState(room)
+	defer s.unlockState(room, state)
+	prepareLocked(state)
+	s.scheduleSettleLocked(room, state)
+}
+
 func (s *Service) scheduleSettleLocked(room string, state *roomState) {
 	s.scheduleSettleAfterLocked(room, state, s.settlePauseLocked(room, state))
 }
@@ -67,6 +77,19 @@ func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay
 	})
 	state.settle = timer
 	s.attachSettleTimer(timerID, timer)
+}
+
+func (s *Service) settlePauseLocked(room string, state *roomState) time.Duration {
+	if state.settleNext.IsZero() || state.settling > 0 || s.settleLines.waits(room) {
+		return s.settle
+	}
+	return 0
+}
+
+func (s *Service) pauseOwedTryLocked(state *roomState) {
+	if next := s.clock.Now().Add(s.settle); !state.settleNext.IsZero() && state.settleNext.Before(next) {
+		state.settleNext = next
+	}
 }
 
 func (s *Service) registerSettleTimer(timerID uint64) {

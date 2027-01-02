@@ -57,7 +57,7 @@ func (s *Server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 	}
 	run := &StatusChangeRun{
 		Server: s.Server, Key: key, Change: change, Writer: writer, CallerName: StatusChangeCallerName(writer.Actor),
-		Outliving: core.OutlivingTheClient(r), point: point, Resumed: resumed, pointed: resumed != nil,
+		Outliving: docs.WithOneSettlementWait(core.OutlivingTheClient(r)), point: point, Resumed: resumed, pointed: resumed != nil,
 		AdviceRoute: core.RouteName(r.Context()),
 	}
 	plan, err := s.planStatusChange(ctx, key, change, writer, resumed)
