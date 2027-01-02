@@ -110,6 +110,8 @@ if [ -n "$tag" ]; then
   fi
   set -- -test.run "$pattern" "$@"
   export GO_TEST_TAG_SELECTOR="$pattern"
+else
+  unset GO_TEST_TAG_SELECTOR
 fi
 
 # The converter allows an empty report whenever -test.run, -test.skip or Bazel's --test_filter

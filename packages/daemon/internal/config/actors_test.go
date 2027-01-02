@@ -16,6 +16,7 @@ const actorsBlock = `runtime:
     worker_stream_host: stream.demo.legion.internal
     worker_stream_ca_file: /etc/legion/worker-stream-ca.pem
     session_dsn_file: /var/run/legion/session-store/dsn
+    daemon_session_dsn_file: /etc/legion/actor-store/dsn
     env:
       PI_CONFIG_FILES: /etc/legion/operator.json
       LEGION_MODEL_ROUTE: gateway
@@ -76,6 +77,7 @@ func TestTheActorsBlockReadsEveryKey(t *testing.T) {
 		WorkerStreamHost:   "stream.demo.legion.internal",
 		WorkerStreamCAFile: "/etc/legion/worker-stream-ca.pem",
 		SessionDSNFile:     "/var/run/legion/session-store/dsn",
+		DaemonDSNFile:      "/etc/legion/actor-store/dsn",
 		Env:                map[string]string{"PI_CONFIG_FILES": "/etc/legion/operator.json", "LEGION_MODEL_ROUTE": "gateway"},
 		ActorTokenIssuers: []ActorTokenIssuer{
 			{URL: "https://issuer.staging.example", CAFile: "/etc/legion/issuer-ca.pem"},
@@ -126,6 +128,20 @@ func TestTheActorsBlockReadsEveryKey(t *testing.T) {
 	}
 	if egress := withHosts.Runtime.Actors.Egress; egress.GitHub != (ActorEndpoint{"git.example", 443}) || egress.ModelGateway != (ActorEndpoint{"models.internal", 4443}) {
 		t.Errorf("Egress = %+v, want the GitHub and model gateway the block names", egress)
+	}
+}
+
+// Runtime actors refuses provider_keys: an actor's model calls go to the model gateway with its actor
+// token, and no provider key reaches an actor, so a key the file names would be dropped unread. The
+// control is the same actors file with no provider_keys, which loads.
+func TestTheActorsRuntimeRefusesProviderKeys(t *testing.T) {
+	t.Parallel()
+	if _, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "", "")), noEnv); err != nil {
+		t.Fatalf("control: the actors file with no provider_keys: %v", err)
+	}
+	keyed := actorsFile(t, "", "") + "provider_keys: {GEMINI_API_KEY: GEMINI_API_KEY_TESTS}\n"
+	if _, err := LoadForValidation(writeConfigFile(t, keyed), noEnv); err == nil || !strings.Contains(err.Error(), "provider_keys is not used when runtime is actors") {
+		t.Fatalf("LoadForValidation of an actors file with provider_keys = %v, want the refusal naming provider_keys", err)
 	}
 }
 
@@ -197,6 +213,10 @@ func TestTheActorsBlockRefusesEachMalformedKey(t *testing.T) {
 		{"a worker stream CA file that is not clean", "/etc/legion/worker-stream-ca.pem", "/etc/legion/../legion/worker-stream-ca.pem", "which is not a clean absolute path inside the actor"},
 		{"no session DSN file", "    session_dsn_file: /var/run/legion/session-store/dsn\n", "", "runtime.actors.session_dsn_file is required"},
 		{"a session DSN file that is relative", "/var/run/legion/session-store/dsn", "session-store/dsn", "session_dsn_file is \"session-store/dsn\", which is not a clean absolute path inside the actor"},
+		{"a session DSN file directly in the fixed root", "/var/run/legion/session-store/dsn", "/var/run/legion/dsn", "session_dsn_file is \"/var/run/legion/dsn\", which is not a file in a directory of its own directly under /var/run/legion"},
+		{"a session DSN file outside the fixed root", "/var/run/legion/session-store/dsn", "/work/session-store/dsn", "which is not a file in a directory of its own directly under /var/run/legion"},
+		{"no daemon session DSN file", "    daemon_session_dsn_file: /etc/legion/actor-store/dsn\n", "", "runtime.actors.daemon_session_dsn_file is required"},
+		{"a daemon session DSN file that is relative", "/etc/legion/actor-store/dsn", "actor-store/dsn", "daemon_session_dsn_file is \"actor-store/dsn\", which is not a clean absolute path in the daemon's pod"},
 		{"an env that is no mapping", "    env:\n      PI_CONFIG_FILES: /etc/legion/operator.json\n      LEGION_MODEL_ROUTE: gateway\n", "    env: [PI_CONFIG_FILES]\n", "runtime.actors.env must be a mapping of variable to value"},
 		{"an env that sets a credential", "      LEGION_MODEL_ROUTE: gateway", "      LEGION_MODEL_ROUTE: gateway\n      GITHUB_TOKEN: ghp_x", "runtime.actors.env entry 3 sets a credential-shaped variable: an actor's roles sign in with its actor token"},
 		{"an env that names a variable twice", "      LEGION_MODEL_ROUTE: gateway", "      LEGION_MODEL_ROUTE: gateway\n      PI_CONFIG_FILES: /etc/other.json", "runtime.actors.env entry 3 names a variable an earlier entry names"},
@@ -205,6 +225,7 @@ func TestTheActorsBlockRefusesEachMalformedKey(t *testing.T) {
 		{"an issuer with no url", "      - url: https://issuer.prod.example\n", "      - ca_file: /etc/ca.pem\n", "actor_token_issuers[1].url is required"},
 		{"an issuer CA file that is relative", "/etc/legion/issuer-ca.pem", "issuer-ca.pem", "ca_file must be a clean absolute path"},
 		{"two routes on one origin", "https://model-token.internal", "https://launcher-token.internal", "token_routes.model_gateway names https://launcher-token.internal, which runtime.actors.token_routes.launcher names too"},
+		{"two routes on one host and port", "https://model-token.internal", "https://launcher-token.internal:443", "token_routes.model_gateway names https://launcher-token.internal:443, which runtime.actors.token_routes.launcher names too"},
 		{"a route over http", "https://cipher-token.internal:8443", "http://cipher-token.internal:8443", "token_routes.cipher is \"http://cipher-token.internal:8443\", which is not an HTTPS origin"},
 		{"a route with its path", "https://launcher-token.internal", "https://launcher-token.internal/v1/actor-token", "not an HTTPS origin"},
 		{"a route with a trailing slash", "https://launcher-token.internal", "https://launcher-token.internal/", "token_routes.launcher is \"https://launcher-token.internal/\", which is not an HTTPS origin"},
@@ -217,6 +238,7 @@ func TestTheActorsBlockRefusesEachMalformedKey(t *testing.T) {
 		{"an egress host that is an address", "envoy-http.internal:8080", "10.1.2.3:8080", "whose host is not a DNS name"},
 		{"a Google host outside googleapis.com", "storage.googleapis.com", "storage.example.com", "google_apis[0] is \"storage.example.com\", which is no host under googleapis.com"},
 		{"an inspected host also passed through", "build.cluster.internal", "dispatch.internal", "runtime.actors.egress names dispatch.internal, which the egress gateway also passes through"},
+		{"an inspected endpoint a token route names", "build.cluster.internal", "launcher-token.internal", "runtime.actors.egress names launcher-token.internal:443, which runtime.actors.token_routes.launcher names too"},
 		{"a token route on a passed-through host", "https://model-token.internal", "https://envoy.internal", "token_routes.model_gateway names envoy.internal, which the egress gateway also passes through"},
 		{"a token route on the worker stream", "https://launcher-token.internal", "https://stream.demo.legion.internal", "token_routes.launcher names stream.demo.legion.internal, which the egress gateway also passes through"},
 		{"no egress", actorsBlock[strings.Index(actorsBlock, "    egress:\n"):], "", "runtime.actors.egress is required"},

@@ -79,3 +79,22 @@ func TestTheEgressPolicyNamesEachRuleOnce(t *testing.T) {
 		t.Fatalf("storage.googleapis.com has %d rules, want one", count)
 	}
 }
+
+func TestTheEgressPolicyRefusesTwoCredentialsForOneHostAndPort(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*config.Actors){
+		"two token routes whose origins name one host and port": func(cfg *config.Actors) {
+			cfg.TokenRoutes.ModelGateway = "https://launcher-token.legion.example:443"
+		},
+		"an inspected endpoint on a token route's host and port": func(cfg *config.Actors) {
+			cfg.Egress.BuildEndpoints = []config.ActorEndpoint{{Host: "cipher-token.legion.example", Port: 443}}
+		},
+	} {
+		cfg := testActorsConfig()
+		change(cfg)
+		rules, err := egressRules(cfg)
+		if err == nil || !strings.Contains(err.Error(), "put different credentials") {
+			t.Errorf("%s: egress rules = %d rules, %v; want a refusal naming the different credentials", name, len(rules), err)
+		}
+	}
+}

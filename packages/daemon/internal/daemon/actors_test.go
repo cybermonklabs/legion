@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	authn "k8s.io/api/authentication/v1"
@@ -43,7 +44,7 @@ func testActorsBlock() *config.Actors {
 	return &config.Actors{
 		APIAddress: "https://substrate.legion.example", APITokenFile: "/var/run/secrets/substrate-api/token",
 		IssueTemplate: "legion-issue", ControllerTemplate: "legion-controller", WorkerStreamHost: "stream.legion.example",
-		WorkerStreamCAFile: "/etc/legion/worker-stream-ca.pem", SessionDSNFile: "/var/run/legion/session-store/dsn",
+		WorkerStreamCAFile: "/etc/legion/worker-stream-ca.pem", SessionDSNFile: "/var/run/legion/session-store/dsn", DaemonDSNFile: "/etc/legion/actor-store/dsn",
 		Env:               map[string]string{"PI_CONFIG_FILES": "/etc/legion/operator.json", "LEGION_MODEL_ROUTE": "gateway"},
 		ActorTokenIssuers: []config.ActorTokenIssuer{{URL: "https://issuer.legion.example"}},
 		TokenRoutes: config.ActorTokenRoutes{
@@ -55,8 +56,14 @@ func testActorsBlock() *config.Actors {
 }
 
 // The daemon reads the actors block into the runtime's build: the verifier of each launcher's
-// actor token, and a start that dials the worker stream over WSS at the stream's DNS name. The
-// plan builds the runtime when the supervision opens, or takes an override.
+// actor token, and a start that dials the worker stream over WSS at the stream's DNS name. A Codex
+// start reads the Responses gateway's base URL and model from the block's env, as a pod's Codex
+// start reads them from the pod's env. The plan builds the runtime when the supervision opens, or
+// takes an override. The runtime reads the issue's plan agents, the slots of its claims that are
+// not over and name a role, and the Apps of its roles, which an actor's slots come from, and the
+// branches of its running tasks, which its workspace provision restores (sandbox initEnvironment).
+// It reads a claim's stored process, whose end is not recorded, to refresh a running role's gh
+// files after a restart (sandbox refreshGitHubCredentials reads the stored claims).
 func TestTheDaemonBuildsTheActorRuntimeFromItsActorsBlock(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{
@@ -98,6 +105,14 @@ func TestTheDaemonBuildsTheActorRuntimeFromItsActorsBlock(t *testing.T) {
 		t.Errorf("AgentSecretsURL, AgentSecretsKeyDir = %q, %q, want the origin of egress.cipher_api and a pod's broker key directory",
 			start.AgentSecretsURL, start.AgentSecretsKeyDir)
 	}
+	if start.Codex.BaseURL != "" || start.Codex.Model != "" {
+		t.Errorf("a block whose env names no Responses gateway gives the start Codex %+v, want none", start.Codex)
+	}
+	codex := *cfg.Runtime.Actors
+	codex.Env = map[string]string{runtime.CodexURLVariable: "https://models.legion.example/v1", runtime.CodexModelVariable: "codex-example"}
+	if got := actorStartInput(cfg, &codex).Codex; got.BaseURL != "https://models.legion.example/v1" || got.Model != "codex-example" {
+		t.Errorf("a block whose env names the Responses gateway gives the start Codex %+v, want its base URL and model", got)
+	}
 	p := &plan{project: "legion"}
 	prepareActors(cfg, overrides{}, reads, quietLogger(), p)
 	if p.newRuntime == nil || p.setAgentRuns == nil || p.stream != "tcp://127.0.0.1:13371" || p.probe != nil {
@@ -114,6 +129,42 @@ func TestTheDaemonBuildsTheActorRuntimeFromItsActorsBlock(t *testing.T) {
 	prepareActors(cfg, overrides{runtime: override}, reads, quietLogger(), overridden)
 	if _, _ = overridden.newRuntime(context.Background(), nil, "", nil, appauth.RoleApps{}, nil, nil, nil, nil); !called {
 		t.Fatal("the plan did not take the runtime override")
+	}
+	projectToken, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slotToken := func(slot claim.Agent) claim.Token {
+		token, err := claim.AgentToken(projectToken, "LEGION-7", slot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token
+	}
+	held := heldSlots([]supervise.Claim{
+		{Token: slotToken("reviewer-2"), Role: claim.RoleReviewer},
+		{Token: slotToken("auditor-1"), Role: "auditor", State: supervise.StateQueued, Over: true},
+		{Token: slotToken("tester-3")},
+	})
+	if len(held) != 1 || held["reviewer-2"] != claim.RoleReviewer {
+		t.Errorf("the held slots are %v, want only reviewer-2's: a claim that is over, or names no role, holds no slot", held)
+	}
+	repo := ghrepo.MustParse("sjawhar/legion")
+	loc := &runtime.Locator{Runtime: runtime.RuntimeActors, Claim: slotToken("tester-3"), Incarnation: "actor-1/2"}
+	running := supervise.Claim{Token: loc.Claim, Role: claim.RoleTester, Generation: 2, Locator: loc, WorkingRepository: &repo}
+	if process, found, err := storedProcess(running, true, nil); err != nil || !found || process.Locator != *loc || process.Role != claim.RoleTester || process.Repository != repo {
+		t.Errorf("the stored process of a running claim = %+v, %t, %v; want its locator, role and repository", process, found, err)
+	}
+	ended := running
+	ended.ProcessEnded = supervise.EndedProcess{At: time.Unix(1, 0), Generation: 2, Incarnation: loc.Incarnation}
+	if _, found, err := storedProcess(ended, true, nil); found || err != nil {
+		t.Errorf("the stored process of a claim whose process ended = found %t, %v; want none", found, err)
+	}
+	factory := prepareActors(cfg, overrides{}, reads, quietLogger(), &plan{project: "legion"})
+	factory.roleApps = appauth.RoleApps{Plan: func(context.Context, string, claim.Role) (appauth.Planned, error) { return appauth.Planned{}, nil }}
+	if opts := factory.options(substrate.New(nil), nil, nil); opts.PlanAgents == nil || opts.HeldSlots == nil || opts.RoleApps.Plan == nil || opts.TaskBranches == nil || opts.ClaimProcess == nil {
+		t.Errorf("the runtime reads plan agents %t, held slots %t, role Apps %t, running task branches %t, stored processes %t; want each",
+			opts.PlanAgents != nil, opts.HeldSlots != nil, opts.RoleApps.Plan != nil, opts.TaskBranches != nil, opts.ClaimProcess != nil)
 	}
 }
 
@@ -624,5 +675,50 @@ func TestATaskWaitsForWhatAnActorsFormerAgentLeft(t *testing.T) {
 	}
 	if err := w.formerPodScopeEnded(ctx, &scopeEnds{err: runtime.ErrPodGone}, actor); err != nil {
 		t.Fatalf("formerPodScopeEnded of a gone actor = %v, want nil", err)
+	}
+}
+
+type actorScopeRuntime struct {
+	runtime.Runtime
+	*scopeEnds
+}
+
+// A closed task grant waits for the native task scope of a task that ran in an issue's actor, as
+// for one in its pod: the check asks the actor runtime whether the generation drained and names the
+// claim while it has not, and passes once it has. The control is the check as it was, which read
+// Sandbox locators alone: it asks nothing for the actor's launch and the test fails there.
+func TestAClosedTaskGrantWaitsForAnActorsNativeTaskScope(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	token := claim.Token("legion-legion-legion-208-implementer")
+	issue, ok := token.Issue()
+	if !ok {
+		t.Fatalf("the claim %s names no issue", token)
+	}
+	actor := runtime.Locator{Runtime: runtime.RuntimeActors, Claim: token, Incarnation: runtime.ActorIncarnation("uid-a", 3),
+		Actor: &runtime.ActorLocator{Atespace: "legion-legion", Name: "legion-208-abcdefgh", UID: "uid-a", Role: claim.RoleImplementer, RoleGeneration: 3}}
+	launches := []store.SavedTaskLaunch{{Claim: token, Issue: issue, ProcessGeneration: 3, ProcessLocator: &actor}}
+	check := func(scopes *scopeEnds) (string, error) {
+		w := &workflowRuntime{bootStore: st, projectID: "legion",
+			outbox: &outbox{supervisor: &supervisor{deps: supervise.Deps{Runtime: actorScopeRuntime{scopeEnds: scopes}}}}}
+		return w.nativeTaskScopeWait(ctx, issue, launches)
+	}
+
+	running := &scopeEnds{}
+	waiting, err := check(running)
+	if err != nil || !strings.Contains(waiting, "the native task scope of claim "+string(token)+" generation 3 has not drained") {
+		t.Fatalf("the check while the actor's launcher has not said = %q, %v; want a wait naming the claim and generation", waiting, err)
+	}
+	if !slices.Equal(running.asked, []uint64{3}) {
+		t.Fatalf("the check asked for generations %v, want the actor role's generation 3", running.asked)
+	}
+	if waiting, err := check(&scopeEnds{end: true}); waiting != "" || err != nil {
+		t.Fatalf("the check once the launcher says the scope drained = %q, %v; want no wait", waiting, err)
 	}
 }

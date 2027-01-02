@@ -260,7 +260,7 @@ func takeOrphans(managers []*manager, guard *pidGuard) error {
 
 // reapOrphans takes orphans away at each signal that a child has died. After an error it tries again by
 // itself, because no other signal has to come.
-func reapOrphans(ctx context.Context, signals <-chan os.Signal, managers []*manager, guard *pidGuard) {
+func reapOrphans(ctx context.Context, signals <-chan os.Signal, roles *roster, guard *pidGuard) {
 	var again <-chan time.Time
 	for {
 		select {
@@ -269,6 +269,7 @@ func reapOrphans(ctx context.Context, signals <-chan os.Signal, managers []*mana
 		case <-signals:
 		case <-again:
 		}
+		managers := roles.all()
 		err := takeOrphans(managers, guard)
 		switch {
 		case err == nil:

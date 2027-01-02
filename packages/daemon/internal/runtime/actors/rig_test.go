@@ -12,11 +12,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -53,7 +55,15 @@ const (
 	streamHost         = "legion.legion.example"
 	testStopGrace      = 2 * time.Second
 	testHead           = "0123456789abcdef0123456789abcdef01234567"
+	testSessionLogin   = "postgres://legion_actor:rig-session-password@sessions.legion.example:6432/legion_sessions?sslmode=verify-full"
 )
+
+func (g *rig) setSessionLogin(login string) {
+	g.t.Helper()
+	if err := os.WriteFile(g.actors.DaemonDSNFile, []byte(login+"\n"), 0o600); err != nil {
+		g.t.Fatal(err)
+	}
+}
 
 func testActorsConfig() *config.Actors {
 	endpoint := func(host string) config.ActorEndpoint { return config.ActorEndpoint{Host: host, Port: 443} }
@@ -166,7 +176,40 @@ type rig struct {
 	loseDelete atomic.Bool
 	// rolesUp holds, for each actor since its last launch, a channel closed once each role of
 	// its first adoption has said hello.
-	rolesUp map[string]chan struct{}
+	rolesUp      map[string]chan struct{}
+	activation   string
+	adoptedRoles []string
+	options      Options
+	tokens       *fakeTokens
+	leakCheckTag string
+}
+
+type fakeTokens struct {
+	mu    sync.Mutex
+	asked []string
+	err   error
+}
+
+func (f *fakeTokens) Token(_ context.Context, repo ghrepo.Repository) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.asked = append(f.asked, repo.String())
+	if f.err != nil {
+		return "", f.err
+	}
+	return "ghs-provision-" + repo.String(), nil
+}
+
+func (f *fakeTokens) fail(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.err = err
+}
+
+func (f *fakeTokens) repositories() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.asked...)
 }
 
 type alertSpy struct {
@@ -269,7 +312,7 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 	g := &rig{
 		t: t, ctx: testwait.Context(t), ate: ate, client: testClient{Client: substrate.New(conn), Reader: substrate.NewReader(conn)},
 		issuer: newTestIssuer(t), actors: testActorsConfig(),
-		owners: newFakeOwners(testProject), alerts: &alertSpy{}, agent: "/opt/omp/bin/omp",
+		owners: newFakeOwners(testProject), alerts: &alertSpy{}, agent: "/opt/omp/bin/omp", tokens: &fakeTokens{},
 		launched: map[string]bool{}, adoptions: map[string][]shimwire.LauncherAdopt{}, commands: map[claim.Token][]shimwire.Frame{},
 		holds: map[string]shimwire.LauncherSavedListResult{}, workspace: map[string]shimwire.WorkspaceWorkResult{},
 		drains: map[string][]string{}, deleted: map[string]bool{}, rolesUp: map[string]chan struct{}{},
@@ -282,6 +325,8 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 	t.Cleanup(func() { _ = g.runtimeConn.Close() })
 	g.owners.addIssue(testIssue, testTree)
 	g.owners.addIssue(otherIssue, "LEGION-209")
+	g.actors.DaemonDSNFile = filepath.Join(t.TempDir(), "actor-store-dsn")
+	g.setSessionLogin(testSessionLogin)
 	verifier, err := actortoken.New([]actortoken.Issuer{{URL: g.issuer.url, CAFile: g.issuer.caFile}})
 	if err != nil {
 		t.Fatal(err)
@@ -295,7 +340,7 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 			DaemonURL: "https://" + streamHost, EnvoyURL: "https://envoy.legion.example", NATSURLs: []string{"wss://nats.legion.example:443"},
 			DispatchURL: "https://dispatch.legion.example",
 		},
-		StopGrace: testStopGrace, Alerts: g.alerts, ProbeInterval: 50 * time.Millisecond, ProvisionBound: time.Minute,
+		StopGrace: testStopGrace, Alerts: g.alerts, ProbeInterval: 50 * time.Millisecond, ProvisionBound: time.Minute, Tokens: g.tokens,
 		// No agent of the rig waits for its own job, so an operator's suspend is not held.
 		OwnJobWaits: func(string) bool { return false },
 		Log:         slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -303,6 +348,7 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 	for _, opt := range opts {
 		opt(&options)
 	}
+	g.options = options
 	g.r, err = New(options)
 	if err != nil {
 		t.Fatal(err)
@@ -314,10 +360,14 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 // hello runs a launcher hello through the runtime's resolver, as the worker stream does, and on
 // admission serves the connection; it returns the launcher's end, or the refusal.
 func (g *rig) hello(hello shimwire.LauncherHello) (net.Conn, string) {
+	return g.helloTo(g.resolve, hello)
+}
+
+func (g *rig) helloTo(resolve stream.LauncherResolver, hello shimwire.LauncherHello) (net.Conn, string) {
 	if err := hello.Validate(); err != nil {
 		return nil, "malformed: " + err.Error()
 	}
-	handler, _, refusal := g.resolve(hello)
+	handler, _, refusal := resolve(hello)
 	if refusal != "" {
 		return nil, refusal
 	}
@@ -340,14 +390,15 @@ func (g *rig) launch(actor substrate.Actor) {
 	g.rolesUp[actor.UID] = rolesUp
 	g.mu.Unlock()
 	token := g.issuer.actorToken(g.t, actor, g.actors.LauncherAudience())
-	conn, refusal := g.hello(shimwire.LauncherHello{Token: token, Sandbox: actor.Name, PodUID: actor.UID, LauncherID: "pid1-" + actor.UID, Actor: true})
+	conn, refusal := g.hello(shimwire.LauncherHello{Token: token, Sandbox: actor.Name, PodUID: actor.UID, LauncherID: "pid1-" + actor.UID, Actor: true,
+		ActivationUID: g.activation, AdoptedRoles: g.adoptedRoles})
 	if refusal != "" {
 		g.t.Errorf("the actor hello of %s was refused: %s", actor.Name, refusal)
 		return
 	}
 	go func() {
 		writer, reader := shimwire.NewWriter(conn), shimwire.NewReader(conn)
-		adopted := false
+		adopted, started := false, map[string]bool{}
 		for {
 			line, err := reader.ReadLine()
 			if err != nil {
@@ -363,11 +414,14 @@ func (g *rig) launch(actor substrate.Actor) {
 				g.adoptions[actor.UID] = append(g.adoptions[actor.UID], frame)
 				g.mu.Unlock()
 				_ = writer.WriteFrame(shimwire.LauncherAdoptResult{ID: frame.ID, Issue: frame.Issue, OK: true})
-				if !adopted {
-					adopted = true
-					for slot := range frame.Roles {
+				for _, slot := range slices.Sorted(maps.Keys(frame.Roles)) {
+					if !started[slot] {
+						started[slot] = true
 						g.role(actor, token, frame.Issue, claim.Agent(slot))
 					}
+				}
+				if !adopted {
+					adopted = true
 					close(rolesUp)
 				}
 			case shimwire.LauncherSavedList:
@@ -407,8 +461,11 @@ func (g *rig) rolesConnected(uid string) {
 // stop as a launcher does, and each workspace read with the rig's answer for the actor.
 func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent) {
 	claimToken := g.claimOf(issue, slot)
+	g.mu.Lock()
+	leakCheckTag := g.leakCheckTag
+	g.mu.Unlock()
 	conn, refusal := g.hello(shimwire.LauncherHello{Token: token, Sandbox: actor.Name, PodUID: actor.UID, Role: string(slot),
-		LauncherID: "role-" + string(slot) + "-" + actor.UID})
+		LauncherID: "role-" + string(slot) + "-" + actor.UID, ActivationUID: g.activation, LeakCheckTag: leakCheckTag, CredentialWait: true})
 	if refusal != "" {
 		g.t.Errorf("the role hello of %s in %s was refused: %s", slot, actor.Name, refusal)
 		return
@@ -435,6 +492,10 @@ func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent)
 				for _, answer := range answerGeneration(frame, &running) {
 					_ = writer.WriteFrame(answer)
 				}
+			case shimwire.LauncherLeakCheck:
+				_ = writer.WriteFrame(shimwire.LauncherLeakCheckResult{ID: frame.ID, Index: frame.Index, OK: true, Installed: frame.Index == frame.Count-1})
+			case shimwire.LauncherRefreshGitHub:
+				_ = writer.WriteFrame(shimwire.LauncherRefreshGitHubResult{ID: frame.ID, OK: true})
 			case shimwire.WorkspaceWork:
 				workspace.ID, workspace.OK, workspace.AllHeads = frame.ID, true, true
 				if workspace.Head == "" {
@@ -498,6 +559,20 @@ func (g *rig) launcherStart(token claim.Token, generation uint64) (shimwire.Laun
 		}
 	}
 	return shimwire.LauncherStart{}, false
+}
+
+func (g *rig) gitHubSent(token claim.Token) (refreshes []shimwire.LauncherRefreshGitHub, startedAfter bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, frame := range g.commands[token] {
+		switch frame := frame.(type) {
+		case shimwire.LauncherRefreshGitHub:
+			refreshes = append(refreshes, frame)
+		case shimwire.LauncherStart:
+			startedAfter = len(refreshes) != 0
+		}
+	}
+	return refreshes, startedAfter
 }
 
 // spec is a spawn spec of the issue's role at generation.
