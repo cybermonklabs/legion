@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration/calibration"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -263,7 +264,7 @@ func TestTheNextStepsOfACutFollowItsCalibration(t *testing.T) {
 
 const addItsFile = "Add its file also to the list in the test TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt."
 
-var testsTheChange = "\nTest your change. These tests need no server, and CI runs the others:\n     go -C packages/envoy test -tags testhooks -run '^(" + strings.Join([]string{
+var testsTheChange = "\nIf you changed a list, test that change. These tests need no server, and CI runs the others:\n     go -C packages/envoy test -tags testhooks -run '^(" + strings.Join([]string{
 	nameOf(TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt),
 	nameOf(TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold),
 	nameOf(TestAColumnTakesTheKindThatCoversEveryOtherKindItsSourcesCall),
@@ -274,7 +275,7 @@ func nameOf(test func(*testing.T)) string {
 	return name[strings.LastIndex(name, ".")+1:]
 }
 
-const leftObjectsLoseIt = "The entry in dumpedBlocks is enough only if each object that the REVOKE names is gone. An object is also left if a migration only gave it another name or another schema, or did that to the type of an argument. Each object that is left loses the REVOKE, and for a function no proof shows that. A new migration on main must repeat the REVOKE for each object that is left, with the name and the argument types that it has now."
+const leftObjectsLoseIt = losesRevoke + " " + repeatsRevoke
 
 const whereFresh = "if exists (select from schema_migrations where name = '" + nextName + "') then"
 
@@ -301,12 +302,74 @@ func failsItsProof(t *testing.T, ran, late crafted, says ...string) {
 
 func TestACutThatFailsItsProofChangesNoFile(t *testing.T) {
 	t.Parallel()
-	failsItsProof(t, nil, crafted{"20261130000001_late.up.sql": "do $$ begin " + whereFresh + " create table only_when_fresh (id integer); end if; end $$;\n"}, "schema: FAILED", "only_when_fresh", "In the history, the new baseline lacks the work of a statement that it covers. Add the start of the statement to the list guards in "+choicesPath+". No other statement of its file may begin in the same way. "+addItsFile+" Add it there also to the names after roles in the call of declaredForNothing, because the command does not ask for this entry.", testsTheChange, "Correct that migration on main", "Step 1 of the list that follows the cut commits it", "Run this command again")
+	failsItsProof(t, nil, crafted{"20261130000001_late.up.sql": "do $$ begin " + whereFresh + " create table only_when_fresh (id integer); end if; end $$;\n"}, "schema: FAILED", "only_when_fresh", testsTheChange)
 }
 
 func TestACutWhoseUpgradeFailsInItsProofChangesNoFile(t *testing.T) {
 	t.Parallel()
-	failsItsProof(t, nil, crafted{"20261130000001_late.up.sql": "do $$ begin " + whereFresh + " return; end if; raise exception 'only an empty database takes this'; end $$;\n"}, "the upgrade", "migration: FAILED", "only an empty database takes this", "20261130000001_late.up.sql", "Correct that migration on main", "Step 1 of the list that follows the cut commits it", "Run this command again")
+	failsItsProof(t, nil, crafted{"20261130000001_late.up.sql": "do $$ begin " + whereFresh + " return; end if; raise exception 'only an empty database takes this'; end $$;\n"}, "the upgrade", "migration: FAILED", "only an empty database takes this", "20261130000001_late.up.sql")
+}
+
+func TestTheStatementThatACutPrintsForAValueOfItsOwnRunLetsTheNextCutPass(t *testing.T) {
+	t.Parallel()
+	const older, newer = "20261202000001_moments.up.sql", "20261202000002_moments.up.sql"
+	_, printed, _ := strings.Cut(inNewDatabase, "<version>:\n")
+	printed, _, _ = strings.Cut(printed, "\n")
+	_, printedForASequence, _ := strings.Cut(ofASequence, "<version>:\n")
+	values := crafted{older: "create table moments (id integer primary key, due timestamptz, launch timestamptz, day date, note jsonb, here timestamp, there timestamp);\n" +
+		"insert into moments values (1, clock_timestamp() + interval '1 hour', '2027-01-31', current_date, to_jsonb(timestamptz '2027-01-31 09:00:00+00'), now() at time zone 'UTC', timestamptz '2027-01-31 09:00:00+00');\n" +
+		"create sequence numbers;\nselect setval('numbers', to_char(now(), 'YYYYMMDD')::bigint);\n" +
+		"create table keyed (id uuid primary key, name text);\ninsert into keyed values (gen_random_uuid(), 'one');\n"}
+	corrected := values.with(crafted{newer: strings.NewReplacer("<table>", "moments", "<key>", "id = 1", "<version>", "20261202000001",
+		"<column> = <value>", `due = clock_timestamp(), launch = '2027-01-31 09:00:00+00', day = '2027-01-31', note = '"2027-01-31T09:00:00+00:00"', here = '2027-01-31 09:00:00', there = '2027-01-31 09:00:00'`).Replace(printed) + "\n" +
+		strings.NewReplacer("<table>", "keyed", "<key>", "name = 'one'", "<version>", "20261202000001", "<column> = <value>", "id = '00000000-0000-4000-8000-000000000001'").Replace(printed) + "\n" +
+		strings.NewReplacer("<sequence>", "numbers", "<number>", "20270131", "<version>", "20261202000001").Replace(printedForASequence)})
+	c := newCutCheckout(t, corrected)
+	if code, _, _ := c.run("--database-url", c.server, "--recorded", "production="+c.recorded); code != exitDone {
+		t.Errorf("the run exited %d; want %d", code, exitDone)
+	}
+
+	deployed := migrated(t, c.server, values)
+	execOn(t, deployed.URL(), "update schema_migrations set applied_at = applied_at - interval '1 day'")
+	row := func() string {
+		t.Helper()
+		conn, err := testdb.Connect(t.Context(), urlFlag, deployed.URL())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close(t.Context()) }()
+		var held string
+		if err := conn.QueryRow(t.Context(), "select moments::text || (select last_value from numbers) || (select id from keyed) from moments").Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+	before := row()
+	if err := migrateWithTexts(t, deployed.URL(), corrected); err != nil {
+		t.Fatal(err)
+	}
+	if after := row(); after != before {
+		t.Errorf("the migration changes the row %s of a deployed database to %s", before, after)
+	}
+}
+
+func TestASetWithoutTheFormsThatACutStopsForGivesAProvenBaseline(t *testing.T) {
+	t.Parallel()
+	c := newCutCheckout(t, crafted{"20261202000001_plain.up.sql": "create table late (id integer primary key, at timestamptz);\ninsert into late values (1, clock_timestamp());\n" +
+		"create table dated (id integer primary key, day date, at timestamp);\ninsert into dated values (1, '2027-01-31', '2027-01-31 09:00:00');\n" +
+		"do $$ begin create domain moment as timestamptz; end $$;\ncreate table named (id integer primary key, at moment);\ninsert into named values (1, now());\n" +
+		"create table launches (id integer primary key, at timestamptz);\ninsert into launches values (1, '2027-01-31 00:00:00+00');\n" +
+		"create table child (id integer primary key references next_b (id));\n" +
+		"create function f() returns integer language sql as $$ select 1 $$;\ncreate function g() returns integer language sql as $$ select 1 $$;\n" +
+		"revoke execute on function f(), g() from public;\ncreate function hour_of(at timestamptz) returns timestamptz language sql as $$ select date_bin('1 hour', at, '2000-01-01') $$;\n",
+		"20261202000002_after.up.sql": "create table after_it (id integer primary key);\n"})
+	code, stdout, _ := c.run("--database-url", c.server, "--recorded", "production="+c.recorded)
+	if code != exitDone {
+		t.Errorf("the run exited %d; want %d", code, exitDone)
+	}
+	if lines := strings.Count(stdout, " rounds a time "); lines != 1 || !strings.Contains(stdout, "cut: 20261202000001_plain.up.sql:14 rounds a time ") {
+		t.Errorf("the run names %d roundings; want the one of line 14", lines)
+	}
 }
 
 func TestACutThatRepeatsARevokeOnAnObjectThatIsGoneNamesTheListForIt(t *testing.T) {
@@ -316,7 +379,7 @@ func TestACutThatRepeatsARevokeOnAnObjectThatIsGoneNamesTheListForIt(t *testing.
 		"20261202000002_revoke.up.sql":   "revoke all on next_part, next_left from public;\n",
 		"20261202000003_no_parts.up.sql": "drop table next_parts;\n",
 	}
-	failsItsProof(t, ran, nil, `relation "next_part" does not exist`, "Add the REVOKE to the list dumpedBlocks in the same file. "+addItsFile, leftObjectsLoseIt)
+	failsItsProof(t, ran, nil, `relation "next_part" does not exist`, "Add the file and the start of the REVOKE to the list dumpedBlocks in "+choicesPath+". "+addItsFile, leftObjectsLoseIt)
 }
 
 func TestTheCountOfTheStoresShardsIsReadOnce(t *testing.T) {
@@ -686,35 +749,25 @@ func TestACutThatRefusesStatementsNamesEachOne(t *testing.T) {
 	namesKinds := []string{
 		tables + ": alter default privileges revoke all on tables from public",
 		sequences + ": alter default privileges revoke all on sequences from public",
-		"The line gives only the start of each statement. Read the full statement in its file.",
-		"Ask one question for each statement: does pg_dump of a clean server show what the statement does?",
-		"If it does, add the kind of the statement to the list carried.",
-		"If it does, and the statement is a DO block, its kind is in the list already.",
-		"If pg_dump shows all that the block does, add the block to the list dumpedBlocks. " + addItsFile,
-		"If the statement makes a function or a procedure that holds a REVOKE, pg_dump shows it, but not a right that it takes away. If no migration calls it, add the statement to the list dumpedBlocks.",
-		"If the statement is a REVOKE, and an object that it names is gone under that name after all the migrations, for example because it went away with its table, add the statement to the list dumpedBlocks. " + addItsFile + " " + leftObjectsLoseIt,
-		"If it does not, add the statement to the list guards. The baseline then repeats the statement. " + addItsFile,
+		ofAStatement,
 		testsTheChange,
 	}
 	namesRevokes := []string{
 		firstTake + " takes a right on public.next_a with \"revoke all on next_a from public\", and a block of " + firstBlock + " can",
 		firstTake + " takes a right on public.next_a with \"revoke select on next_a from public\", and a block of " + firstBlock + " can",
 		nextTake + " takes a right on public.next_b with \"revoke all on next_b from public\", and a block of " + nextBlock + " can",
-		"If the line above says that a block can drop, rename or move an object, an earlier file takes a right on that object with REVOKE. Read the block:",
-		"If the object still has the same name after the block, add the REVOKE to the list guards.",
-		"If the block drops the object in an empty database, and the REVOKE names no other object, add the REVOKE to the list dumpedBlocks.",
-		"If the block gives the object another name or another schema, or if it drops the object and the REVOKE names more objects, no list can carry the REVOKE. A new migration on main must repeat it for each object that is left, with the name that the object has then.",
-		addItsFile + " Add the file of the block to that list too.",
+		ofABlock,
 		testsTheChange,
 	}
 	for _, row := range []struct {
 		name  string
 		files crafted
 		says  []string
+		not   string
 	}{
-		{"of a kind that no cut takes", kinds, namesKinds},
-		{"that take a right on an object which a block can rename", revokes, namesRevokes},
-		{"of both", kinds.with(revokes), slices.Concat(namesKinds, namesRevokes)},
+		{"of a kind that no cut takes", kinds, namesKinds, ofABlock},
+		{"that take a right on an object which a block can rename", revokes, namesRevokes, ofAStatement},
+		{"of both", kinds.with(revokes), slices.Concat(namesKinds, namesRevokes), ofTheSchemas},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -725,6 +778,7 @@ func TestACutThatRefusesStatementsNamesEachOne(t *testing.T) {
 				t.Errorf("the run exited %d; want %d", code, exitNoAnswer)
 			}
 			requireWords(t, stderr, row.says...)
+			requireNoWords(t, stderr, row.not)
 			c.findsFile(stderr, "create table next_b", nextB, c.set[nextB])
 			c.requireUnchanged()
 		})

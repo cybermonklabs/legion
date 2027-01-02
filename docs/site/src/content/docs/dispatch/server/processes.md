@@ -20,7 +20,8 @@ A process of a release before `legion-envoy-v102.0.0` can write no event beside 
 A process of a release before `legion-envoy-v102.3.0` reads from `comment_thread_follows` who follows a comment's thread, and this version stores no row there, so that process misses each follow and leave that this version takes.
 An open page shows a change made by the parent status repair in `migrate` within 15 seconds through the periodic reread.
 
-Do not roll Dispatch back past `legion-envoy-v102.3.0` (`42f3fd732fbc`), the deployment's rollback floor; fix forward instead.
+Do not roll Dispatch back past `legion-envoy-v107.0.0` (`856ecea9a76b`), the deployment's rollback floor; fix forward instead.
+An earlier build holds no file of some migrations that this version's newest baseline covers.
 A build without cybermonklabs/legion#20182 reads the follows of a comment's thread from `comment_thread_follows`, and this version stores them in `graph_tuples` alone.
 A build before `legion-envoy-v102.0.0` also reads or writes columns of `events` that this version has removed ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
 A build whose keyed layer lets an unresolved caller reach the handler can run a write without recording its key, so retrying a lost answer can write twice.

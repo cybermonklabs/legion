@@ -87,7 +87,7 @@ func TestTheCutPutsItsUpdatesBetweenTheIndexBuildersAndEveryOtherEntry(t *testin
 			"create table a (id integer primary key, at timestamptz not null default now());\n" +
 				"create index a_at on a (at);\n" +
 				"insert into a (id) values (1), (2);\n" +
-				"alter table a add constraint a_at_check check (at < '2001-01-01') not valid;\n" +
+				"alter table a add constraint a_at_check check (at < '2001-01-01 00:00:00+00') not valid;\n" +
 				"create function a_refuse() returns trigger language plpgsql as $$ begin raise exception 'a_refuse fired on %', tg_op; end $$;\n" +
 				"create trigger a_refuse before update on a for each row execute function a_refuse();\n" +
 				"do $do$ begin create rule a_keep as on delete to a do instead nothing; end $do$;\n" +

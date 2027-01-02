@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"path"
@@ -103,12 +104,25 @@ func wholeSet(ctx context.Context, repo string, set []pgmigrate.Migration, dir s
 	return whole, commits, nil
 }
 
-func lostMigrations(ctx context.Context, repo string, main *trunk) ([]string, error) {
+type lostMigration struct {
+	pgmigrate.Migration
+	rivals []pgmigrate.Migration
+}
+
+func (l lostMigration) moved() bool {
+	return slices.ContainsFunc(l.rivals, func(rival pgmigrate.Migration) bool { return rival.Version != l.Version })
+}
+
+func rowsDecide(lost []lostMigration) bool {
+	return slices.ContainsFunc(lost, func(gone lostMigration) bool { return len(gone.rivals) > 0 })
+}
+
+func lostMigrations(ctx context.Context, repo string, main *trunk) ([]lostMigration, error) {
 	deleted, err := gitLines(ctx, repo, "log", "--first-parent", "--no-renames", "--diff-filter=D", "--raw", "--no-abbrev", "--format=", main.newest.Baseline.From+".."+main.commit, "--", migrationsPath+"/*.up.sql")
 	if err != nil {
 		return nil, err
 	}
-	var lost []string
+	var lost []lostMigration
 	for _, change := range deleted {
 		change, file, _ := strings.Cut(change, "\t")
 		name := path.Base(file)
@@ -120,18 +134,113 @@ func lostMigrations(ctx context.Context, repo string, main *trunk) ([]string, er
 		if err != nil {
 			return nil, err
 		}
-		if !pgmigrate.IsBaselineText(text) {
-			lost = append(lost, file)
+		if pgmigrate.IsBaselineText(text) {
+			continue
 		}
+		beside, err := alwaysBesideAnother(ctx, repo, main, version, file)
+		if err != nil {
+			return nil, err
+		}
+		if beside {
+			continue
+		}
+		gone := lostMigration{Migration: pgmigrate.Migration{Version: version, Name: name}}
+		for _, m := range main.set {
+			if (m.Version == version) != sameWork(name, text, m) {
+				gone.rivals = append(gone.rivals, m)
+			}
+		}
+		lost = append(lost, gone)
 	}
-	slices.Sort(lost)
-	return slices.Compact(lost), nil
+	slices.SortStableFunc(lost, func(a, b lostMigration) int { return cmp.Compare(a.Name, b.Name) })
+	return slices.CompactFunc(lost, func(a, b lostMigration) bool { return a.Name == b.Name }), nil
 }
 
-func (c *nextCut) refuseLostMigrations(ctx context.Context, main *trunk) error {
-	lost, err := lostMigrations(ctx, c.repo, main)
-	if err != nil || len(lost) == 0 {
-		return err
-	}
-	return fmt.Errorf("main deleted these migrations, and its newest baseline %s does not name them:\n     %s\nA new baseline would lose their work, so main must get each of them back first, with the same name and the same text. If another file of main has the number of one of them, main cannot hold both. If it is the same migration under a new name, give it a `-- replaces:` line that names the deleted file. If it is another migration, it needs a number of its own", main.newest.Name, strings.Join(lost, "\n     "))
+func sameWork(name, text string, m pgmigrate.Migration) bool {
+	old, _, _ := strings.Cut(name, "_")
+	number, _, _ := strings.Cut(m.Name, "_")
+	return strings.ReplaceAll(text, old, number) == strings.ReplaceAll(m.SQL, old, number)
 }
+
+func alwaysBesideAnother(ctx context.Context, repo string, main *trunk, version int, file string) (bool, error) {
+	at := slices.IndexFunc(main.set, func(m pgmigrate.Migration) bool { return m.Version == version })
+	if at < 0 {
+		return false, nil
+	}
+	from, keeper := main.newest.Baseline.From, migrationsPath+"/"+main.set[at].Name
+	touched, err := gitLines(ctx, repo, "log", "--first-parent", "--no-renames", "--format=%H", from+".."+main.commit, "--", file, keeper)
+	if err != nil {
+		return false, err
+	}
+	stood := false
+	for _, commit := range append(touched, from) {
+		held, err := gitLines(ctx, repo, "ls-tree", "--name-only", commit, "--", file, keeper)
+		if err != nil {
+			return false, err
+		}
+		if !slices.Contains(held, file) {
+			continue
+		}
+		if commit == from || !slices.Contains(held, keeper) {
+			return false, nil
+		}
+		stood = true
+	}
+	return stood, nil
+}
+
+func recordedBy(databases []deployed, m pgmigrate.Migration) string {
+	var names []string
+	for _, database := range databases {
+		if slices.ContainsFunc(database.rows, func(row pgmigrate.Recorded) bool {
+			return row.Version == m.Version && row.Unnamed || keepsFile([]pgmigrate.Migration{m}, row.Version, row.Identity.Name)
+		}) {
+			names = append(names, database.name)
+		}
+	}
+	return strings.Join(names, " and ")
+}
+
+func refuseLost(lost []lostMigration, newest string, databases []deployed) error {
+	var back, pairs []string
+	for _, gone := range lost {
+		by, file := recordedBy(databases, gone.Migration), migrationsPath+"/"+gone.Name
+		if by == "" {
+			if !gone.moved() {
+				back = append(back, file)
+			}
+			continue
+		}
+		file += " (recorded by " + by + ")"
+		at := len(pairs)
+		for _, rival := range gone.rivals {
+			if by := recordedBy(databases, rival); by != "" {
+				pairs = append(pairs, fmt.Sprintf("%s, and %s (recorded by %s)", file, rival.Name, by))
+			}
+		}
+		if len(pairs) == at {
+			back = append(back, file)
+		}
+	}
+	if len(back)+len(pairs) == 0 {
+		return nil
+	}
+	text := "main deleted these migrations, and its newest baseline " + newest + " does not name them:\n     " + strings.Join(slices.Concat(back, pairs), "\n     ")
+	if len(back) > 0 {
+		text += "\n" + lostBack
+	}
+	if len(pairs) > 0 {
+		text += "\n" + lostPairs
+	}
+	return errors.New(text)
+}
+
+const lostBack = `A new baseline would lose their work, so main must get each of them back first, with the same name and the same text.
+If main holds the work of a deleted file under another number, delete that other file. A database recorded the migration under its old number, so it would run the work a second time.
+If a file of main has the number of a deleted one, read that file:
+  - If it is the same migration under a new name, do not bring the deleted file back. Give the file of main a ` + "`-- replaces:`" + ` line that names the deleted one.
+  - If it is another migration, two files cannot share a number. The one that the databases recorded under it keeps it, and the other one needs a number of its own. So where the list names a database beside the deleted file, move the file of main. Else bring the deleted file back under a new number.
+    Give the file that moves its new number in its name and wherever its text names it, and change nothing else.
+    The cut goes through once each deployed database ran that file under its new number. Until then, it can stop with the words "share version". The next deploy ends that.`
+
+const lostPairs = `Where the list names two files in one line, a database recorded each of them, so no number is right for both. This command has no step for that. A person must decide what main and the databases need.`

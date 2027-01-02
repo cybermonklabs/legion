@@ -98,6 +98,7 @@ func testServer(t *testing.T) string {
 	if server == "" {
 		testdb.SkipOutsideCI(t, "set %s to the server the cut's and the proof's databases are made on, as the target's postgres service does", databaseURLEnv)
 	}
+	execOn(t, server, `do $$ begin create role dispatch_reader nologin; exception when duplicate_object or unique_violation then null; end $$`)
 	return server
 }
 
@@ -304,7 +305,7 @@ func (l *testLog) Write(p []byte) (int, error) {
 func runCommand(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	code := run(args, &stdout, &stderr)
+	code := run(t.Context(), args, &stdout, &stderr)
 	t.Logf("baseline %s exited %d\nstdout:\n%sstderr:\n%s", args[0], code, stdout.String(), stderr.String())
 	return code, stdout.String(), stderr.String()
 }
