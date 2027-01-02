@@ -5,11 +5,13 @@ go_library(
     srcs = [
         "legion.go",
         "role_holders.go",
+        "task_take.go",
     ],
     importpath = "github.com/sjawhar/envoy/dispatchops/legion",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/dispatchwire/legion",
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/routing",

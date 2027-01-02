@@ -63,6 +63,7 @@ go_library(
         "server_embedding.go",
         "settings_legion.go",
         "task_take_authority.go",
+        "task_take_operations.go",
         "v2_projects.go",
         "v2_threads.go",
         "workflow_changes.go",
@@ -77,6 +78,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchops/legion",
         "//packages/envoy/dispatchsettings",
         "//packages/envoy/dispatchwire/legion",
         "//packages/envoy/dispatchwire/report",

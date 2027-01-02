@@ -2,8 +2,7 @@ package legion
 
 import (
 	"context"
-
-	"net/http"
+	"encoding/json"
 	"slices"
 	"strings"
 
@@ -13,9 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -75,12 +72,11 @@ func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, 
 	return workflowstore.TaskAuthority{TeamIssue: input.TeamIssue, TeamPlanAttempt: attempt, Capability: input.Capability}, nil
 }
 
-func (s *Server) requiresOutsideTaskArchitectSession(r *http.Request) bool {
+func (s *Server) requiresOutsideTaskArchitectSession(members map[string]json.RawMessage) bool {
 	if !s.Deps.AllowOmittedArchitectSession {
 		return true
 	}
-	decoded, _ := core.DecodedV2(r)
-	for key := range decoded.Members {
+	for key := range members {
 		if strings.EqualFold(key, "architect_session") {
 			return true
 		}
