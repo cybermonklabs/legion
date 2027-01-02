@@ -1235,7 +1235,7 @@ func TestScopedPodUpdateReplaysAfterTheClaimClearsItsOpeningTime(t *testing.T) {
 				t.Fatalf("the real opening time must distinguish old and new volume: %+v, newer=%t", byOpening, tc.newer)
 			}
 
-			rig.s.endPodUpdates(podUpdateIssue, claims, podUpdateRound)
+			rig.s.endPodUpdates(podUpdateIssue, podUpdateRound)
 			done := make(chan struct{})
 			rig.sup.drained(rig.tokens[role.role], done)
 			testwait.ReceiveWithin(t, 10*time.Second, "the stored claim to take the round end", "the replacement must outlive the claim's opening time", done)
