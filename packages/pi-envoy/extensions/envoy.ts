@@ -9932,7 +9932,15 @@ function installSessionWays(
       log: (level, text) => logger[level](`envoy: ${text}`),
       sending,
       startsFirst,
-      recordOf: (other) => recordBeside(manager.getSessionFile(), other),
+      recordOf: (other) =>
+        recordBeside(
+          {
+            sessionFile: manager.getSessionFile(),
+            storage: manager.getStorage?.(),
+            findSessionFiles: pi.pi?.findSessionFiles,
+          },
+          other
+        ),
       replacedBefore: async () => replacedSessionsIn(manager.getEntries(), sessionID),
       ...(takesPlaceOf === undefined
         ? {}
