@@ -498,6 +498,11 @@ describe("the explorer over Claude sessions in simulated processes", () => {
     expect(await playSteps(await opening(1), FOLLOWED_AGAIN_ELSEWHERE)).toEqual([])
   })
 
+  test("a topic that one process leaves after the clock was set back does not come back through the other one", async () => {
+    const steps = ["start", "advance:1000", "lag:p1:-1000", "lag:p2:-1000", "p2:unfollow:issue"]
+    expect(await playSteps(await opening(1), steps)).toEqual([])
+  })
+
   test("both heartbeats of a process with a handoff file reach the listener during the drain, after a message was shown", async () => {
     const run = await opening(1)
     for (const step of ["p1:stop", "start:handoff", "p2:mail"]) await run.play(step)

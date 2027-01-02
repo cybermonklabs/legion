@@ -571,6 +571,16 @@ describe("the explorer over Pi hosts in simulated processes", () => {
     }
   );
 
+  test("a topic that a killed process's late registration puts back, after the next process left it some time after its start, is taken off the row at a heartbeat", async () => {
+    const steps = ["p1:follow:team:hold", "kill:p1", "start", "p2:unfollow:issue"];
+    expect(await playSteps(await opening(1), steps)).toEqual([]);
+  });
+
+  test("a topic followed again after an unfollow keeps the time of the new follow where a second process that has not read of the unfollow saves its position", async () => {
+    const steps = ["advance:4000", "p1:mail", "start", "p1:unfollow:team", "p1:follow:team"];
+    expect(await playSteps(await opening(1), steps)).toEqual([]);
+  });
+
   test("both heartbeats of a process reach the listener during the drain, after a message was shown", async () => {
     const run = await opening(1);
     try {
