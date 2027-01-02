@@ -66,6 +66,10 @@ _STATE_EVENT_WIRE = [
     "TestAnAdmissionStateEventNamesNoIssue",
 ]
 
+_ATTESTATION_WIRE = [
+    "TestTheOutboxPublishesTheSavedPullAttestation",
+]
+
 _TASK_LAUNCH_ROLES = [
     "TestAPodPlacementTheRuntimeCannotGiveIsRefusedToTheArchitect",
     "TestATaskWhoseRoleCannotLaunchTellsTheArchitectWhileOtherTasksStart",
@@ -133,6 +137,7 @@ PART_TESTS = (
     + _PROJECT_MOVE
     + _WORKER_STREAM_TLS
     + _STATE_EVENT_WIRE
+    + _ATTESTATION_WIRE
     + _TASK_LAUNCH_ROLES
     + _HELD_CHILD_START
     + _STOPPED_HELPER_BOUND
@@ -337,6 +342,24 @@ def daemon_test_parts(daemon_test_env):
         shared = True,
         tags = ["x86_64"],
         tools = ["jj"],
+    )
+
+    go_test_part(
+        name = "daemon_attestation_wire_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_ATTESTATION_WIRE),
+            "-test.v",
+        ],
+        data = [],
+        deadline = 60,
+        env = {},
+        images = [],
+        services = [],
+        tags = ["x86_64"],
     )
 
     go_test_part(

@@ -122,6 +122,7 @@ type WorkflowSnapshot struct {
 	CIFailures             []WorkflowCIFailure             `json:"ci_failures"`
 	People                 *WorkflowPeople                 `json:"people,omitempty"`
 	Lifecycle              *report.TaskLifecycle           `json:"lifecycle,omitempty"`
+	PullAttestations       []report.TaskPullAttestation    `json:"pull_attestations,omitempty"`
 }
 
 type WorkflowOpeningGitHubReference struct {
@@ -303,6 +304,7 @@ type WorkflowAttempt struct {
 	PreparedPlacement *report.Placement      `json:"prepared_placement,omitempty"`
 	LegacyReviewID    int64                  `json:"legacy_review_id,omitempty"`
 	Report            *report.Receipt        `json:"report,omitempty"`
+	Step              *report.StepRecord     `json:"step,omitempty"`
 	Decision          string                 `json:"decision,omitempty"`
 	CheckSerial       int64                  `json:"check_serial,omitempty"`
 	TestedCommit      string                 `json:"tested_commit,omitempty"`

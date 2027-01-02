@@ -2541,7 +2541,18 @@ func (r *outbox) publishAttestationRecord(ctx context.Context, row record.Outbox
 		if payload.Report != "" {
 			write.Report = &payload.Report
 		}
-		err = r.dispatch.PutAttestation(ctx, row.Issue, key, write)
+		if payload.RequestKey != "" {
+			if payload.PullRequest == nil {
+				return fmt.Errorf("write the named attestation of task %s by %s of %s: no assigned pull request", payload.Task, payload.Attester, row.Issue)
+			}
+			pull := report.ResultPullRequest{Repository: payload.PullRequest.Repo, Number: payload.PullRequest.Number}
+			err = r.dispatch.PutPullRequestAttestation(ctx, row.Issue, key, pull, payload.RequestKey, write)
+			if dispatch.VerdictOf(err) == dispatch.Committed {
+				return nil
+			}
+		} else {
+			err = r.dispatch.PutAttestation(ctx, row.Issue, key, write)
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("write the attestation of task %s by %s step %d of %s: %w", payload.Task, payload.Attester, payload.Place, row.Issue, err)

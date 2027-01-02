@@ -139,6 +139,74 @@ func TestAnAttestationOfAHiddenProjectNamesDispatchAsItsWriter(t *testing.T) {
 	}
 }
 
+func TestAnAttestationRetryCannotReplayAWriterThatBecamePrivate(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	issue := rig.Issue(t, apitest.BrokerTestProject, "Work with a revoked pass", nil)
+	const ownToken = "source-attestation-daemon"
+	rig.Broker.Says(ownToken, testserver.LiveDaemonTokenOf(rig.Caller.Jkt, apitest.BrokerTestProject))
+
+	prefix := "/api/v2/issues/" + issue + "/pull-request-attestations/1/a/check/1/example-org/source/"
+	storeHistoricalForeignAttestation(t, rig, issue, "check", "read", &workflowstore.StepPullRequest{Repo: "example-org/source", Number: 2})
+	own := apitest.AttestationBody(apitest.DaemonSessionOf(apitest.BrokerTestProject), uuid.NewString(), "pass")
+	send := func(key string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := rig.Caller.Presenting(t, http.MethodPut, prefix+"1", ownToken, own)
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		return rig.Serve(request)
+	}
+
+	key := uuid.NewString()
+	before := apitest.WantStatus(t, "record the pass while the other writer is visible", send(key), http.StatusOK)
+	original := apitest.DecodeBody[model.AttestationRecord](t, before)
+	writer := "legion-daemon:" + apitest.PrivateTestProject
+	if original.Writer.ID != writer || original.Verdict != "read" {
+		t.Fatalf("the initial named reply did not show the foreign revocation: %+v", original)
+	}
+	replay := apitest.WantStatus(t, "replay the visible committed reply", send(key), http.StatusOK)
+	if replay.Body.String() != before.Body.String() || replay.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+		t.Fatal("the exact reply was not replayed while its writer was visible")
+	}
+
+	rig.MakePrivate(t)
+	replay = send(key)
+	if replay.Code != http.StatusConflict {
+		t.Errorf("the cached reply after writer privacy changed returned %d, want 409 KEY_COMMITTED", replay.Code)
+	} else {
+		apitest.WantCode(t, replay, "KEY_COMMITTED")
+		if replay.Header().Get(contracts.IdempotencyKeyHeader) != key {
+			t.Error("the refusal did not acknowledge the original committed key")
+		}
+	}
+	masked := apitest.DecodeBody[model.AttestationRecord](t,
+		apitest.WantStatus(t, "reply to a new keyed write with the writer masked", send(uuid.NewString()), http.StatusOK))
+	if masked.Writer.ID != contracts.DispatchHiddenWorkflowActorID || masked.Verdict != "read" {
+		t.Errorf("the named PUT lost the revocation or revealed the private writer: %+v", masked)
+	}
+}
+
+func storeHistoricalForeignAttestation(t *testing.T, rig *testserver.PrivateProjectRig, issue, attester, verdict string, pull *workflowstore.StepPullRequest) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := rig.Database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	project := apitest.PrivateTestProject
+	actor := model.Actor{Kind: "session", ID: "legion-daemon:" + project, Project: &project, Proven: true}
+	if _, err := workflowstore.PutAttestation(ctx, tx, workflowstore.AttestationWrite{
+		Issue: issue, Project: apitest.BrokerTestProject, Generation: 1, Task: "a", Attester: attester, Place: 1,
+		Step: uuid.NewString(), Entry: 1, Attempt: 1, SourceHead: apitest.HexOf("a"), ReadHead: apitest.HexOf("c"),
+		Verdict: verdict, PullRequest: pull,
+	}, actor, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAttestationReadFollowsTheRegisteredPlanTaskIncarnations(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)

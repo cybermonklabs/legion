@@ -260,6 +260,82 @@ func TestTaskCutoverImportRecoversAnExactReplayAndRefusesChangedEvidence(t *test
 	}
 }
 
+func TestAnImportedPositionalAttestationKeepsItsOriginalAttemptNumber(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	importID, planID, attemptID, teamID := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	const place = "/attestations/1/check/check/1"
+	write := map[string]any{
+		"step": attemptID, "entry": 0, "attempt": 7, "verdict": "pass",
+		"source_head": apitest.TaskWorkflowHead, "read_head": apitest.TaskWorkflowHead,
+	}
+	initial := apitest.DecodeBody[model.AttestationRecord](t, apitest.WantStatus(t, "record a positional attestation before cutover",
+		rig.Call(t, http.MethodPut, place, rig.Daemon, write), http.StatusOK))
+	if initial.Attempt != 7 {
+		t.Fatalf("the original attestation did not retain its positional ordinal: %+v", initial)
+	}
+	imported := rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
+		"import_id": importID,
+		"plan": map[string]any{
+			"id": planID, "source": "default", "generation": 1,
+			"tasks": []map[string]any{{"id": "check", "role": "tester", "merges": false}},
+		},
+		"attempts": []map[string]any{{"id": attemptID, "task": "check", "team_run": teamID,
+			"current": true, "legacy_task": "check", "legacy_place": 1}},
+	})
+	apitest.CheckImportReceipt(t, imported, importID, planID, 1)
+	read := func() []model.AttestationRecord {
+		t.Helper()
+		return apitest.DecodeBody[model.IssueAttestations](t, apitest.WantStatus(t, "read the positional attestation after cutover",
+			rig.Call(t, http.MethodGet, "/attestations", testserver.TourPerson("alice"), nil), http.StatusOK)).Attestations
+	}
+	if rows := read(); len(rows) != 1 || rows[0].Attempt != 7 || rows[0].Step != attemptID {
+		t.Errorf("cutover renumbered the existing positional attestation: %+v", rows)
+	}
+	replayed := apitest.DecodeBody[model.AttestationRecord](t, apitest.WantStatus(t, "deliver the positional request as saved before cutover",
+		rig.Call(t, http.MethodPut, place, rig.Daemon, write), http.StatusOK))
+	if replayed.Attempt != 7 || replayed.Step != attemptID || !replayed.WrittenAt.Equal(initial.WrittenAt) {
+		t.Errorf("the saved positional request changed its record after cutover: %+v", replayed)
+	}
+	var runs int
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from workflow_nodes
+		where kind = $1 and attributes->>'issue' = $2 and attributes->>'run' = $3`,
+		workflowstore.KindAttestationRun, rig.Issue.Key, attemptID).Scan(&runs); err != nil || runs != 1 {
+		t.Errorf("the saved positional request created a different per-run key after cutover: %d runs, err %v", runs, err)
+	}
+}
+
+func TestNativeAttestationAfterAnImportWithoutPriorAttempts(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	importID, planID, team := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
+		"import_id": importID,
+		"plan": map[string]any{
+			"id": planID, "source": "default", "generation": 1,
+			"tasks": []map[string]any{{"id": "check", "role": "tester", "merges": false}},
+		},
+		"attempts": nil,
+	}), importID, planID, 1)
+	step := rig.Take(t, "check", team)
+	rig.Confirm(t, step, team, rig.Worker(t, "session-after-empty-attestation-import"))
+	const path = "/pull-request-attestations/1/check/check/1/acme/widgets/42"
+	body := map[string]any{
+		"step": step, "entry": 0, "attempt": 1, "verdict": "pass",
+		"source_head": apitest.TaskWorkflowHead, "read_head": apitest.TaskWorkflowHead,
+	}
+	written := apitest.DecodeBody[model.AttestationRecord](t, apitest.WantStatus(t, "record the first native attestation after cutover",
+		rig.Call(t, http.MethodPut, path, rig.Daemon, body), http.StatusOK))
+	if written.Attempt != 1 || written.Step != step || written.PullRequest == nil || *written.PullRequest != 42 {
+		t.Fatalf("the native attestation did not retain the launched Step and its pull: %+v", written)
+	}
+	read := apitest.DecodeBody[model.IssueAttestations](t, apitest.WantStatus(t, "read the first native attestation after cutover",
+		rig.Call(t, http.MethodGet, "/attestations", rig.Daemon, nil), http.StatusOK))
+	if len(read.Attestations) != 1 || !reflect.DeepEqual(read.Attestations[0], written) {
+		t.Fatalf("the list did not answer the same native attestation: %+v", read)
+	}
+}
+
 func TestTaskCutoverImportKeepsAReportAcceptedDuringTheUpgrade(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	issue, attempt, binding := rig.Issue.Key, uuid.NewString(), uuid.NewString()

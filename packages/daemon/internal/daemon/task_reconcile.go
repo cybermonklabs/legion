@@ -3575,6 +3575,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		starts.examinedAll()
 		return errors.Join(outsideErr, w.scheduleTaskWaits(ctx, snapshot, ""))
 	}
+	outsideErr = errors.Join(outsideErr, w.queueNativePullAttestations(ctx, snapshot))
 	if err := w.closeDelivered(ctx, snapshot); err != nil {
 		return err
 	}
