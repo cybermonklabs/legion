@@ -131,16 +131,19 @@ export function useDoneIssues(
   const { refetch } = source;
   const recount = failedCount?.refetch;
   const readProjects = projects.failed ? projects.refetch : undefined;
+  const retrying = isError && (source.isFetching || failedCount?.isFetching === true);
   const issues = useMemo(
     (): ListingRead => ({
       allIn: settled && whole,
       data: settled ? rows : undefined,
+      error,
       isError,
       isPending: !settled && !isError,
       refetch: () => Promise.all([refetch(), recount?.(), readProjects?.()]),
+      retrying,
       total: answer?.total,
     }),
-    [answer, isError, readProjects, recount, refetch, rows, settled, whole]
+    [answer, error, isError, readProjects, recount, refetch, retrying, rows, settled, whole]
   );
   const rowCount = whole || !known ? undefined : answer.total;
   return {
@@ -158,7 +161,13 @@ export function usePlanFacts(
   facts: FactsByKey,
   keys: readonly string[],
   onNotReadable: (() => void) | undefined
-): { readonly facts: FactsByKey; readonly failed: boolean; readonly refetch: () => unknown } {
+): {
+  readonly error: Error | null;
+  readonly facts: FactsByKey;
+  readonly failed: boolean;
+  readonly refetch: () => unknown;
+  readonly retrying: boolean;
+} {
   const asked = keys.filter((key) => facts[key] === undefined).sort();
   const { read, shown } = useLastShown(
     { ...planFactsQuery(project, asked), enabled: asked.length > 0 },
@@ -166,8 +175,10 @@ export function usePlanFacts(
   );
   useNotReadable(read.error, onNotReadable);
   return {
+    error: read.error,
     facts: useMemo(() => ({ ...shown, ...facts }), [facts, shown]),
     failed: read.isError,
     refetch: read.refetch,
+    retrying: read.isFetching,
   };
 }
