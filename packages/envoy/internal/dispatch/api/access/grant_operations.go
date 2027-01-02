@@ -23,7 +23,11 @@ func GrantOperations(server func() *core.Server) []routing.Binding {
 	handle := grantHandlers{server}
 	return []routing.Binding{
 		routing.Bind(grants.List, handle.list, routing.Hooks{}),
-		routing.Bind(grants.End, handle.end, routing.Hooks{}),
+		routing.Bind(grants.End, handle.end, routing.Hooks{
+			AuthorizeRequestKey: func(ctx context.Context, request *routing.Request) error {
+				return refuseRestrictedEnd(ctx, request.Callers, request.PathValue("id"))
+			},
+		}),
 	}
 }
 
@@ -48,18 +52,25 @@ func (h grantHandlers) list(ctx context.Context, in *grants.ListInput) (*grants.
 	return &grants.ListAnswer{Body: dispatchwire.List[grants.Grant]{Items: items, Total: len(all), Next: next}}, nil
 }
 
+// refuseRestrictedEnd runs before the request's key is taken, as the sight gate does at
+// DELETE /credential-grants/{id}, and in the handler for a request without a key.
+func refuseRestrictedEnd(ctx context.Context, callers routing.Callers, grant string) error {
+	if kind, _ := brokerGrant(grant); kind != grants.KindCredential {
+		return nil
+	}
+	viewer, err := callers.Viewer(ctx)
+	if err != nil {
+		return err
+	}
+	return core.FullMemberRefusal("a restricted member ends no grant of a secret", viewer.(model.Viewer))
+}
+
 func (h grantHandlers) end(ctx context.Context, in *grants.EndInput) (*grants.EndAnswer, error) {
 	s := h.server()
-	kind, id := brokerGrant(in.ID)
-	if kind == grants.KindCredential {
-		viewer, err := in.Callers().Viewer(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if err := core.FullMemberRefusal("a restricted member ends no grant of a secret", viewer.(model.Viewer)); err != nil {
-			return nil, err
-		}
+	if err := refuseRestrictedEnd(ctx, in.Callers(), in.ID); err != nil {
+		return nil, err
 	}
+	kind, id := brokerGrant(in.ID)
 	login, client, err := brokerPerson(s, in.Callers())
 	if err != nil {
 		return nil, err

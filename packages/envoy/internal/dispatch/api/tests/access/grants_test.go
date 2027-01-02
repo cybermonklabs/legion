@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchops/grants"
 	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -259,6 +260,12 @@ func TestARestrictedMemberEndsNoGrantOfASecret(t *testing.T) {
 		asked := len(rig.RelaysSince(before))
 		if strings.HasPrefix(end.id, "credential.") {
 			apitest.RequireRefused(t, response, http.StatusForbidden, apicode.RestrictedMember.Name())
+			keyed := apitest.KeyedRequest(t, handler, http.MethodDelete, "/api/v2/me/grants/"+end.id, nil, "restricted@example.com", "end-a-secret")
+			apitest.RequireRefused(t, keyed, http.StatusForbidden, apicode.RestrictedMember.Name())
+			if named := keyed.Header().Get(contracts.IdempotencyKeyHeader); named != "" {
+				t.Errorf("the refused DELETE of %s names the key %s, which it has not taken", end.id, named)
+			}
+			asked = len(rig.RelaysSince(before))
 			if asked != 0 {
 				t.Errorf("the refused DELETE of %s asked the broker %d times", end.id, asked)
 			}
@@ -266,6 +273,25 @@ func TestARestrictedMemberEndsNoGrantOfASecret(t *testing.T) {
 		}
 		if response.Code != http.StatusNoContent || asked != 1 {
 			t.Errorf("DELETE %s = %d %s after %d calls of the broker, want 204 after one", end.id, response.Code, response.Body, asked)
+		}
+	}
+}
+
+func TestTheEndOfAGrantSentAgainWithItsKeyAsksTheBrokerOnce(t *testing.T) {
+	t.Parallel()
+	rig := newGrantsBroker(t, "")
+	handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
+	for _, end := range grantEnds {
+		before := len(rig.RelaysSince(0))
+		first := apitest.KeyedRequest(t, handler, http.MethodDelete, "/api/v2/me/grants/"+end.id, nil, "alice", "end-"+end.id)
+		rig.StatusByRoute[end.relay], rig.BodyByRoute[end.relay] = http.StatusNotFound, `{"code":"NOT_FOUND","error":"no such id"}`
+		again := apitest.KeyedRequest(t, handler, http.MethodDelete, "/api/v2/me/grants/"+end.id, nil, "alice", "end-"+end.id)
+		if first.Code != http.StatusNoContent || again.Code != http.StatusNoContent || again.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+			t.Errorf("DELETE %s = %d %s, and again with its key = %d %s (%s %q), want 204 and the same answer replayed", end.id,
+				first.Code, first.Body, again.Code, again.Body, contracts.IdempotencyReplayedHeader, again.Header().Get(contracts.IdempotencyReplayedHeader))
+		}
+		if asked := len(rig.RelaysSince(before)); asked != 1 {
+			t.Errorf("DELETE %s sent twice with one key asked the broker %d times, want once", end.id, asked)
 		}
 	}
 }
