@@ -237,6 +237,7 @@ func migrateBackupStore(t *testing.T, s *server, password string) []int {
 func restoreFixture(t *testing.T, s *server, fixture string) {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(fixture, "startup.json"))
+	data = append(data, " {}"...)
 	require.NoError(t, err)
 	var boot struct {
 		Roles, Grants, Refresh    []string
