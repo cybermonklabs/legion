@@ -1,7 +1,8 @@
 kind: Fixed
 body: |-
   A session that comes back after more than three days gets the direct mail that waited for it.
-  Fan-out took its start for done, so that mail stayed in the log. A new session also gets its new
+  Fan-out took its start for done, so that mail stayed in the log. A session that older mail still
+  waits for also gets what came on its topics until it was back. A new session also gets its new
   mail at once, where direct mail from long before waits for it. Fan-out read the whole log from the
   first waiting message on, and new mail came up to a minute late. Now it finds and reads only the
   messages on the session's own names up to its first list, while everything else goes on. Mail on
