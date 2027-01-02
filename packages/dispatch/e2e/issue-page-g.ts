@@ -126,10 +126,6 @@ export function rowMore(row: Locator): Locator {
   return row.locator("[data-node-more]");
 }
 
-export function rowAct(row: Locator, act: "answer" | "change-answer" | "reply"): Locator {
-  return row.locator(`[data-row-act="${act}"]`);
-}
-
 export async function focusRow(page: Page, id: string): Promise<Locator> {
   const row = nodeRow(page, id).first();
   await row.focus();
