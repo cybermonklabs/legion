@@ -709,6 +709,13 @@ var documentedCalls = map[string]documentedCall{
 		},
 		routes: []string{"PUT /api/v2/issues/{key}/workflow/import"},
 	},
+	"ReadTaskImportSteps": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.ReadTaskImportSteps(ctx, callIssue))
+		},
+		refusals: []string{dispatch.IssueNotFound},
+		routes:   []string{"GET /api/v2/issues/{key}/steps"},
+	},
 	"ContinueTaskWorkflow": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
 			body, err := json.Marshal(sampled[dispatch.TaskImportContinuation](d, "TaskImportContinuation"))

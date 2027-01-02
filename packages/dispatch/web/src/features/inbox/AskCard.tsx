@@ -225,7 +225,7 @@ export const AskCard = memo(function AskCard({
   const answerFirst = composerFirst(threadOrder);
   const referencedByNode =
     reference === undefined || referencedByCount === 0 ? null : (
-      <div className="mt-3">
+      <div className={completed !== null && head !== undefined ? "mt-8" : "mt-3"}>
         <ReferencedByToggle
           controls={referencesPanelId}
           count={referencedByCount}

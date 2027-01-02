@@ -334,9 +334,8 @@ func filled(t reflect.Type) reflect.Value {
 }
 
 var pathsOutsideTheClient = map[string]string{
-	"cmd/legion/rank_readers.go /api/v2/legion/admission-blocks":                "legion rank-readers reads the admission blocks with an HTTP client of its own",
-	"internal/daemon/daemon_credentials.go /api/v2/me":                          "the text of a fault names the route of Whoami",
-	"internal/daemon/task_launch_brief.go /api/v2/issues/{}/runs/{}/reports/{}": "an agent reads the receipt that its brief names",
+	"cmd/legion/rank_readers.go /api/v2/legion/admission-blocks": "legion rank-readers reads the admission blocks with an HTTP client of its own",
+	"internal/daemon/daemon_credentials.go /api/v2/me":           "the text of a fault names the route of Whoami",
 }
 
 var dispatchPath = regexp.MustCompile("/api/v[12]/[^\\s\"'`?,;)]*")

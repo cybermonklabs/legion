@@ -198,10 +198,6 @@ func (o *OhMyPi) Busy() bool { return false }
 // Nested is false: the launcher does not ask Oh My Pi for the updates of subagents.
 func (o *OhMyPi) Nested(acpclient.Update) bool { return false }
 
-// Call says nothing of a call: the launcher reads no tool name, time limit or wait from Oh My Pi's updates yet,
-// so each call of Oh My Pi is overdue after the limit of a tool call.
-func (o *OhMyPi) Call(acpclient.Update) agentrun.ToolCall { return agentrun.ToolCall{} }
-
 // Ending reads how a turn ended. Oh My Pi 19 answers with an error when the model failed. Oh My Pi 18 answers
 // end_turn: only its conversation has the error. The launcher takes the model and the cost from there with both. When Settle failed, some rows of the
 // turn can be missing, and then Ending does not read them. Without the rows, the turn ended as the answer says, and
