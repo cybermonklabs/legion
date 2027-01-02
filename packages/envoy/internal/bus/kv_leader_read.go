@@ -356,6 +356,13 @@ func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint6
 		return nil, err
 	}
 	conn, stream := kv.streams.Conn(), "KV_"+kv.Bucket()
+	stored := func(answer *nats.Msg) (*storedAnswer, error) {
+		message, err := readStoredMessage[storedAnswer](stream, answer.Data)
+		if err == nil && revision != 0 && message.Sequence != revision {
+			return nil, otherSequence(stream, revision, message.Sequence)
+		}
+		return message, err
+	}
 	return leaderGet(kv.owner, ctx, kv.owner.ownBucketReadTimeout(), conn, stream, func(ctx context.Context) (*storedAnswer, error) {
 		message, err := watchedOn(ctx, kv.owner, conn, func() (*storedAnswer, error) {
 			return namedRead(namedRequests{conn: conn, unwatched: true}, []nats.JSOpt{nats.Context(ctx)}, func(...nats.JSOpt) (*storedAnswer, error) {
@@ -363,11 +370,7 @@ func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint6
 				if err != nil {
 					return nil, err
 				}
-				message, err := readStoredMessage[storedAnswer](stream, answer.Data)
-				if err == nil && revision != 0 && message.Sequence != revision {
-					return nil, otherSequence(stream, revision, message.Sequence)
-				}
-				return message, err
+				return stored(answer)
 			})
 		})
 		if err == nil && revision == 0 {
@@ -379,7 +382,7 @@ func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint6
 		if err != nil {
 			return nil, err
 		}
-		message, err := readStoredMessage[storedAnswer](stream, answer.Data)
+		message, err := stored(answer)
 		if err == nil && revision == 0 {
 			err = RefuseOutside(subject, message.Subject)
 		}
@@ -397,7 +400,7 @@ func leaderGet[T any](owner *Client, ctx context.Context, wait time.Duration, co
 		armOpenPublish(ctx)
 		return AskTwice(func() (T, error) { return get(ctx) })
 	})
-	return answeredDefinitely(ctx, owner, value, err, repeat)
+	return answeredDefinitely(ctx, definiteOwner(owner, conn), value, err, repeat)
 }
 
 func (kv KeyValue) entryOf(key string, message *storedAnswer) leaderEntry {

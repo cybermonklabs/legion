@@ -140,7 +140,7 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 			return watchedOn(context.Background(), owner, conn, func() (jetstream.KeyValue, error) { return js.KeyValue(ctx, kv.Bucket()) })
 		}
 		watch, err := refusedByMatch(owner, conn, subjectIn(subjects), send, nil, subjects...)
-		_, err = answeredDefinitely(ctx, owner, struct{}{}, err, func(ctx context.Context, nc *nats.Conn) (struct{}, error) {
+		_, err = answeredDefinitely(ctx, definiteOwner(owner, conn), struct{}{}, err, func(ctx context.Context, nc *nats.Conn) (struct{}, error) {
 			other, err := jetstream.New(nc, append(owner.jetStreamOptions(), opts...)...)
 			if err != nil {
 				return struct{}{}, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)

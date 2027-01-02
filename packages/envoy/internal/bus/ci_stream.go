@@ -52,7 +52,7 @@ func StreamEpochFromLeader(ctx context.Context, conn *nats.Conn, stream string) 
 			})
 		}, func(sent error) (*nats.Msg, bool, error) {
 			var again time.Time
-			reply, definite, verdict := definiteRepeat(ctx, reads.owner, sent, func(ctx context.Context, nc *nats.Conn) (*nats.Msg, error) {
+			reply, definite, verdict := definiteRepeat(ctx, definiteOwner(reads.owner, conn), sent, func(ctx context.Context, nc *nats.Conn) (*nats.Msg, error) {
 				again = time.Now()
 				return askDefinitely(ctx, nc, &nats.Msg{Subject: subject}, nil)
 			})

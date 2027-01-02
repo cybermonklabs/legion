@@ -47,7 +47,7 @@ func refusedReadOn[T any](kv KeyValue, subjects func() []string, call func() (T,
 }
 
 func readDefinitely[T any](ctx context.Context, kv KeyValue, value T, err error, read func(ctx context.Context, nc *nats.Conn) (T, error)) (T, error) {
-	return answeredDefinitely(ctx, kv.owner, value, err, read)
+	return answeredDefinitely(ctx, definiteOwner(kv.owner, kv.Conn()), value, err, read)
 }
 
 func (kv KeyValue) readOn(ctx context.Context, nc *nats.Conn, key string, revision uint64) (nats.KeyValueEntry, error) {
