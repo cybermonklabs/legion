@@ -281,8 +281,6 @@ func connectStream(t *testing.T, server *listenerservertest.Server) nats.JetStre
 	return stream
 }
 
-// storedFor counts what the stream holds on each subject that ends with the id of the session: its copies,
-// and the hand-offs to its Legion daemon.
 func storedFor(t *testing.T, stream nats.JetStreamContext, id string) map[string]uint64 {
 	t.Helper()
 	info, err := stream.StreamInfo(bus.Stream, &nats.StreamInfoRequest{SubjectsFilter: ">"})
@@ -323,7 +321,6 @@ func TestASendAtEitherValueIsStoredOnce(t *testing.T) {
 	}
 }
 
-// losesFirstAcknowledgement stores each message, and does not tell that it stored the first one.
 type losesFirstAcknowledgement struct {
 	PublisherClient
 	lost bool

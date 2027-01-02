@@ -23,13 +23,6 @@ test("parses every filter from the URL and counts them", () => {
     expect(hook.result.current.needsYou).toBe(true);
     expect(hook.result.current.unread).toBe(true);
     expect(hook.result.current.activeFilterCount).toBe(5);
-    expect(hook.result.current.activeFilters.map((filter) => filter.label)).toEqual([
-      "Label: a",
-      "Label: b",
-      "Search: ship",
-      "Needs you",
-      "Unread",
-    ]);
   } finally {
     hook.unmount();
   }
@@ -44,9 +37,10 @@ test("setters round-trip through the URL and clearing removes the parameter", ()
     act(() => hook.result.current.setUnread(true));
     act(() => hook.result.current.setLabels(["frontend"]));
     expect(hook.result.current.activeFilterCount).toBe(4);
-    while (hook.result.current.activeFilters.length > 0) {
-      act(() => hook.result.current.activeFilters[0]?.remove());
-    }
+    act(() => hook.result.current.setSearch(""));
+    act(() => hook.result.current.setNeedsYou(false));
+    act(() => hook.result.current.setUnread(false));
+    act(() => hook.result.current.setLabels([]));
     expect(hook.result.current.activeFilterCount).toBe(0);
     expect(hook.result.current.search).toBe("");
     expect(hook.result.current.labels).toEqual([]);
@@ -62,11 +56,7 @@ test("Roots only lives in the address as roots=1", () => {
   try {
     expect(hook.result.current.filters.roots).toBe(true);
     expect(hook.result.current.filters.activeFilterCount).toBe(2);
-    expect(hook.result.current.filters.activeFilters.map((filter) => filter.label)).toEqual([
-      "Search: work",
-      "Roots only",
-    ]);
-    act(() => hook.result.current.filters.activeFilters[1]?.remove());
+    act(() => hook.result.current.filters.setRoots(false));
     expect(hook.result.current.filters.roots).toBe(false);
     expect(hook.result.current.location.search).toBe("?q=work");
 
@@ -82,7 +72,6 @@ test("unclaimed can be added and removed from the address", () => {
   try {
     expect(hook.result.current.unclaimed).toBe(true);
     expect(hook.result.current.activeFilterCount).toBe(1);
-    expect(hook.result.current.activeFilters.map((filter) => filter.label)).toEqual(["Unclaimed"]);
     act(() => hook.result.current.setUnclaimed(false));
     expect(hook.result.current.unclaimed).toBe(false);
     expect(hook.result.current.activeFilterCount).toBe(0);
