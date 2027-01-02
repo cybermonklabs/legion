@@ -361,6 +361,7 @@ func threadsTourSteps() []TourStep {
 					Body: map[string]any{"cursor": "before:1", "seq": 1}, As: alice,
 				}
 			},
+			RefusesUndeclared: true, UndeclaredCode: apicode.InvalidInput,
 		},
 		{
 			Method: http.MethodPost, Pattern: "/agents/{session_id}/rewinds", Name: "a take back that withdraws a message", Status: http.StatusOK,
@@ -374,6 +375,7 @@ func threadsTourSteps() []TourStep {
 					Body: map[string]any{"cursor": "before:1", "seq": 1}, As: alice,
 				}
 			},
+			RefusesUndeclared: true, UndeclaredCode: apicode.InvalidInput,
 		},
 		{
 			Method: http.MethodPatch, Pattern: "/agents/{session_id}/settings", Status: http.StatusOK,
