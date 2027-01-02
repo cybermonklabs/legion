@@ -170,7 +170,7 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 		}
 		for name, schema := range before.Components.Schemas {
 			shared := name == "ErrorBody" || name == "ErrorBodyWithInvocationSteps" || name == "InvocationStep" || name == "QueryKeyUnknownBody" || strings.HasPrefix(name, "WriteRecipient") ||
-				name == "PlanRecord" || name == "PlanTask"
+				name == "PlanRecord" || name == "PlanTask" || name == "StepRecord"
 			if now := after.Components.Schemas[name]; !shared && !sameJSON(t, schema, now) {
 				t.Errorf("the schema %s of the rows changed in the joined document: %s, was %s", name, now, schema)
 			}
