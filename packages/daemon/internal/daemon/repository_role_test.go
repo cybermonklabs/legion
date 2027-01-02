@@ -1029,8 +1029,8 @@ func TestTheControllerIsGivenItsDefaultRepositorysSkills(t *testing.T) {
 		t.Fatalf("GitHub was asked the trees %q and the blobs %q; want first the tree of %s, the commit controller.md was read at, and one blob for each file of a skill",
 			trees, blobsRead, trunkHead)
 	}
-	if skills := files.controllerSkills(); !reflect.DeepEqual(skills, want) {
-		t.Fatalf("controllerSkills = %+v, want the skills of the last read", skills)
+	if skills := files.keptFile(controllerRoleKey).skills; !reflect.DeepEqual(skills, want) {
+		t.Fatalf("the kept skills = %+v, want the skills of the last read", skills)
 	}
 	if role, err := files.controller(ctx); err != nil || role != (prompts.RepositoryRole{Mode: prompts.Replace, Text: "# Controller\n"}) {
 		t.Fatalf("controller = %+v, %v; want the file's mode and its text after the front matter", role, err)

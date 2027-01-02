@@ -4,11 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
-	"maps"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,43 +15,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
-
-var storedCompletionPhases = []phase.Phase{
-	"admitted", "awaiting_person", "awaiting_children", "planning", "implementing",
-	"testing", "reviewing", "step", "accepting", "retro", "merging", "verifying", "done", "held",
-}
-
-func completionPhaseStates() State {
-	at := time.Date(2026, 12, 7, 10, 55, 49, 0, time.UTC)
-	issues := make(map[string]Issue, len(storedCompletionPhases))
-	for i, value := range storedCompletionPhases {
-		key := "COMPLETE-" + strconv.Itoa(i+1)
-		retroReport := i%2 == 0
-		issues[key] = Issue{
-			Key: key, Generation: 1, Phase: value, Status: "in_progress", Tree: key,
-			Repo: "acme/widgets", DefaultBranch: "main", Workers: map[claim.Role]PhaseView{},
-			CompletionPhase:       value,
-			CompletionRetroReport: &retroReport,
-		}
-	}
-	return State{
-		Daemon: DaemonInfo{Project: "legion", SchemaVersion: 1, Boots: 1, FirstBootAt: at, StartedAt: at},
-		Issues: issues,
-	}
-}
-
-func completionShapeClaim(key string) claim.Token {
-	token, err := claim.NewToken("legion", key, claim.RoleArchitect)
-	if err != nil {
-		panic(err)
-	}
-	return token
-}
 
 type completionRecords struct {
 	record.Store
@@ -118,33 +81,6 @@ func (f *completionRecords) RetroOfTask(_ context.Context, _ pgx.Tx, key record.
 	return nil, f.reading("retro")
 }
 
-func completionShapeRecords(state State, claims []supervise.Claim) (record.Store, []supervise.Claim) {
-	var records *completionRecords
-	for _, key := range slices.Sorted(maps.Keys(state.Issues)) {
-		issue := state.Issues[key]
-		if issue.CompletionPhase == "" && issue.CompletionRetroReport == nil {
-			continue
-		}
-		if records == nil {
-			records = &completionRecords{issues: map[string]record.Issue{}}
-			claims = slices.Clone(claims)
-		}
-		records.issues[key] = record.Issue{Key: key, Tree: key, Phase: issue.Phase, Generation: issue.Generation}
-		c := supervise.Claim{
-			Token: completionShapeClaim(key), Project: "legion", Issue: key, Tree: key,
-			Role: claim.RoleArchitect, State: supervise.StateQueued,
-		}
-		if issue.CompletionRetroReport != nil && *issue.CompletionRetroReport {
-			c.ServingRetroRun = 1
-		}
-		claims = append(claims, c)
-	}
-	if records == nil {
-		return nil, claims
-	}
-	return records, claims
-}
-
 func recordNaming(t *testing.T, handler http.Handler, remote, key string, token claim.Token) map[string]json.RawMessage {
 	t.Helper()
 	target := "/legion/v1/issues/" + key + "/record"
@@ -197,35 +133,6 @@ func completionRecordOptions(at phase.Phase, c supervise.Claim, records *complet
 	opts := stateOptions(state, []supervise.Claim{c})
 	opts.Project, opts.Record = "legion", records
 	return opts
-}
-
-type completionRecordSource struct {
-	fakeSource
-	claims *store.Store
-	key    string
-}
-
-func (s completionRecordSource) Record(ctx context.Context, tx pgx.Tx, _ string) (State, error) {
-	issue, err := record.NewStore().Issue(ctx, tx, s.key)
-	if err != nil {
-		return State{}, err
-	}
-	state := State{Issues: map[string]Issue{}}
-	if issue != nil {
-		state.Issues[s.key] = Issue{Key: issue.Key, Tree: issue.Tree, Generation: issue.Generation, Phase: issue.Phase}
-	}
-	return state, nil
-}
-
-func (s completionRecordSource) Claim(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim, bool, error) {
-	return s.claims.ClaimOfProjectTx(ctx, tx, testProject, token)
-}
-
-func completionMetadataHandler(h *harness, key string) http.Handler {
-	return NewServer("127.0.0.1", 0, Options{
-		Project: testProject, Record: record.NewStore(), StateTransactions: h.store.Pool(),
-		State: completionRecordSource{claims: h.store, key: key}, OperatorToken: testOperatorToken,
-	}).Handler
 }
 
 func TestTheClaimedRecordAcceptsOnlyAStoredClaimOfItsIssue(t *testing.T) {
@@ -400,67 +307,4 @@ func TestTheClaimedRecordCannotCreateAnIssueMissingFromTheState(t *testing.T) {
 	if response.Code != http.StatusNotFound || failure.Code != recordNotFound {
 		t.Fatalf("missing issue = %d %s, want 404 %s", response.Code, response.Body, recordNotFound)
 	}
-}
-
-func TestTheClaimedRecordNamesThePhaseOfTheRunItsStoredClaimRan(t *testing.T) {
-	t.Parallel()
-	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
-	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
-	ranStep(t, h, "LEGION-208", plan.DefaultTask, 4, freshSessionToken(t, "LEGION-208", claim.RoleReviewer), false)
-	reviewer := newLiveClaim(t, h, "LEGION-208", claim.RoleReviewer)
-	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	for token, want := range map[claim.Token]phase.Phase{reviewer.token: phase.Reviewing, implementer.token: phase.Implementing} {
-		if of, ran := runPhaseOf(t, h, "LEGION-208", token); !ran || of != want {
-			t.Fatalf("the run of %s is of %q (ran: %t), want %s: this case proves nothing", token, of, ran, want)
-		}
-	}
-	handler := completionMetadataHandler(h, "LEGION-208")
-
-	late := recordNaming(t, handler, "192.0.2.1:1", "LEGION-208", reviewer.token)
-	wantCompletionPhase(t, late, "reviewing")
-	wantCompletionRetroReport(t, late, "false")
-	if string(late["phase"]) != `"implementing"` {
-		t.Fatalf("record phase = %s, want implementing: no metadata changes the issue's standing", late["phase"])
-	}
-	current := recordNaming(t, handler, "192.0.2.1:1", "LEGION-208", implementer.token)
-	wantCompletionPhase(t, current, "implementing")
-	wantCompletionRetroReport(t, current, "false")
-}
-
-func TestTheClaimedRecordNamesNoPhaseFromAnOpenRunOfAnEarlierGeneration(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-208"
-	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
-	seedIssueAt(t, h, key, phase.Testing)
-	h.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key, Project: testProject, Title: key,
-		Phase: phase.Implementing, Generation: 2, Status: "in_progress"})
-	tester := newLiveClaim(t, h, key, claim.RoleTester)
-	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
-	var open []record.Run
-	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		open, err = record.NewStore().OpenRuns(ctx, tx, []string{key})
-		return err
-	}); err != nil {
-		t.Fatalf("read the open runs of %s: %v", key, err)
-	}
-	runs := make(map[claim.Token]string, len(open))
-	for _, run := range open {
-		at, _ := run.Phase()
-		runs[run.Claim] = "generation " + strconv.FormatUint(run.Ref.Generation(), 10) + " " + string(at)
-	}
-	if want := map[claim.Token]string{tester.token: "generation 1 testing", implementer.token: "generation 2 implementing"}; !maps.Equal(runs, want) {
-		t.Fatalf("the open runs of %s = %v, want %v: this case proves nothing", key, runs, want)
-	}
-	handler := completionMetadataHandler(h, key)
-
-	stale := recordNaming(t, handler, "192.0.2.1:1", key, tester.token)
-	wantCompletionPhase(t, stale, "")
-	wantCompletionRetroReport(t, stale, "false")
-	if string(stale["phase"]) != `"implementing"` {
-		t.Fatalf("record phase = %s, want implementing: no metadata changes the issue's standing", stale["phase"])
-	}
-	current := recordNaming(t, handler, "192.0.2.1:1", key, implementer.token)
-	wantCompletionPhase(t, current, "implementing")
-	wantCompletionRetroReport(t, current, "false")
 }

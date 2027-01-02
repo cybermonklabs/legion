@@ -370,7 +370,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.prepareReview = workflow.ensureReviewObjects
 		plan.roleFile, plan.controllerRoleFile = workflow.roleFiles.read, workflow.roleFiles.controller
 		plan.repositoryRoles = workflow.roleFiles.definedRoles
-		plan.controllerRepository, _ = workflow.roleFiles.controllerRepository, workflow.roleFiles.controllerSkills
+		plan.controllerRepository = workflow.roleFiles.controllerRepository
 		plan.owner = workflow.owningArchitect
 		plan.stepStands, plan.rootHears, plan.treeClosable = workflow.stepStands, workflow.rootHears, workflow.treeClosable
 		plan.waitHolds, plan.waitTaskCurrent = workflow.waitHolds, workflow.waitTaskCurrent

@@ -1396,7 +1396,6 @@ export const LegionControllerRegisterResponse = /* @__PURE__ */ lazySchema(
       generation: z.number().int().positive(),
       secret: nonEmptyString,
       replaces: nonEmptyString.optional(),
-      repositorySkills: z.array(legionRepositorySkillFile).optional(),
     })
 );
 

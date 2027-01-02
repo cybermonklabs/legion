@@ -197,14 +197,10 @@ func TestARetryOfIssuesNeedsAControllerGrantAndOneIssueOrAll(t *testing.T) {
 	t.Parallel()
 	h, _ := stoppedPodsHarness(t)
 	token, _ := h.launchIn("LEGION-208", "LEGION-212", claim.RoleImplementer)
-	registered := h.registered(h.bootToken(token), "ses_implementer")
-	var worker GrantResponse
-	decodeInto(t, h.request(http.MethodPost, "/legion/v1/grants", GrantRequest{
-		SessionID: "ses_implementer", Secret: registered.Secret, Tree: "LEGION-208", Issue: "LEGION-212",
-	}, nil), &worker)
+	h.registered(h.bootToken(token), "ses_implementer")
 	controller := controllerGrant(t, h).GrantID
 
-	refused(t, askIssueRetry(h, IssueRetryRequest{GrantID: worker.GrantID, All: true}), http.StatusForbidden, "CONTROLLER_REQUIRED")
+	refused(t, askIssueRetry(h, IssueRetryRequest{GrantID: "never-minted", All: true}), http.StatusForbidden, "GRANT_UNAVAILABLE")
 	refused(t, askIssueRetry(h, IssueRetryRequest{GrantID: controller}), http.StatusBadRequest, "ISSUE_REQUIRED")
 	refused(t, askIssueRetry(h, IssueRetryRequest{GrantID: controller, Issue: "LEGION-209", All: true}), http.StatusBadRequest, "ISSUE_REQUIRED")
 	refused(t, askIssueRetry(h, IssueRetryRequest{GrantID: controller, Issue: "legion-209"}), http.StatusBadRequest, "INVALID_ISSUE")

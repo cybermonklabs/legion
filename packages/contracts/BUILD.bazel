@@ -819,7 +819,6 @@ exports_files(
     [
         "fixtures/daemon-api/observed-state.json",
         "fixtures/daemon-api/state-events.json",
-        "fixtures/daemon-api/state-narrowed-repositories.json",
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/legion:__pkg__",

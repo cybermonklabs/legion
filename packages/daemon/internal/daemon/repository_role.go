@@ -479,10 +479,6 @@ func (r *repositoryRoles) controllerRepository(ctx context.Context) (api.Control
 	return api.ControllerRepository{Role: file.text, Skills: file.skills}, err
 }
 
-func (r *repositoryRoles) controllerSkills() []api.RepositorySkillFile {
-	return r.keptFile(controllerRoleKey).skills
-}
-
 func (r *repositoryRoles) controllerFile(ctx context.Context) (roleFile, error) {
 	repo, branch, err := r.projectRepository(ctx)
 	switch {

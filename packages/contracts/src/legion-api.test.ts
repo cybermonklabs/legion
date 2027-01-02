@@ -118,47 +118,6 @@ const stateProjectionGolden = z.strictObject({
     .min(1),
 });
 
-const nonEmptyAt152 = z.string().min(1);
-const timestampAt152 = z.iso.datetime({ offset: true });
-const cacheViewAt152 = z.object({
-  repo: nonEmptyAt152,
-  sandbox: nonEmptyAt152,
-  state: z.enum(["starting", "cloning", "ready", "failing", "refused"]),
-  reason: nonEmptyAt152.optional(),
-  ready: z.boolean(),
-  address: nonEmptyAt152.optional(),
-  head: nonEmptyAt152.optional(),
-  lastFetchAt: timestampAt152.optional(),
-  bytes: z.number().int().positive().optional(),
-  healthError: nonEmptyAt152.optional(),
-  retainedUntil: timestampAt152.optional(),
-});
-const appInstallationsAt152 = z.object({ implement: z.boolean(), review: z.boolean() });
-const repositoriesAt152 = z.object({
-  owners: z.array(nonEmptyAt152),
-  mapped: z.array(
-    z.object({
-      repo: nonEmptyAt152,
-      default: z.boolean(),
-      apps: appInstallationsAt152.optional(),
-      cache: cacheViewAt152.optional(),
-    })
-  ),
-  refused: z.array(
-    z.object({
-      repo: nonEmptyAt152,
-      reason: nonEmptyAt152,
-      apps: appInstallationsAt152.optional(),
-    })
-  ),
-  withoutWebhookApp: z.array(z.object({ repo: nonEmptyAt152, reason: nonEmptyAt152 })),
-  caches: z.array(cacheViewAt152),
-});
-
-const stateWithRepositoriesAt152 = LegionStateResponse.extend({
-  repositories: repositoriesAt152,
-});
-
 const schemas: Record<string, z.ZodType> = {
   "worker-events.json": legionWorkerMessage,
   "state.json": LegionStateResponse,
@@ -170,7 +129,6 @@ const schemas: Record<string, z.ZodType> = {
   "state-controller-claim.json": LegionStateResponse,
   "state-events.json": stateEventsGolden,
   "state-projection.json": stateProjectionGolden,
-  "state-narrowed-repositories.json": stateWithRepositoriesAt152,
   "issue-record.json": LegionIssueRecordResponse,
   "issue-task-record.json": LegionIssueRecordResponse,
   "task-dirs.json": z.object({

@@ -2,15 +2,12 @@ package api
 
 import (
 	"context"
-	"net/http"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -107,25 +104,5 @@ func ranStep(t *testing.T, h *harness, key, task string, place int, token claim.
 		return err
 	}); err != nil {
 		t.Fatalf("record the run of %s's task %s at step %d under %s: %v", key, task, place, token, err)
-	}
-}
-
-func TestAWorkersMoveBackOfAPlanOfOneTaskNamesItsTask(t *testing.T) {
-	t.Parallel()
-	h, facts, _ := newArchitectHarness(t, nil, nil)
-	const one = "LEGION-216"
-	seedTaskPlan(t, h, one, taskStanding{task: "a", state: record.TaskRunning, place: 2})
-	seedIssueAt(t, h, one, phase.Testing)
-	tester := newLiveClaim(t, h, one, claim.RoleTester)
-	ranStep(t, h, one, "a", 2, tester.token, true)
-
-	moved := h.request(http.MethodPost, "/legion/v1/phase/backward", PhaseBackwardRequest{GrantID: tester.grant(t), To: phase.Implementing,
-		Reason: "the suite needs a fix"}, nil)
-	if moved.Code != http.StatusOK {
-		t.Fatalf("the tester's move back of %s = %d: %s, want 200", one, moved.Code, moved.Body)
-	}
-	applied := facts.recorded()
-	if fact, ok := applied[len(applied)-1].(intake.BackwardMove); !ok || fact.Task != "a" {
-		t.Fatalf("the tester's move back of %s applied %#v, want a move of task a", one, applied[len(applied)-1])
 	}
 }

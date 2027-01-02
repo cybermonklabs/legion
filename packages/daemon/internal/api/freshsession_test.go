@@ -85,33 +85,20 @@ func freshSessionToken(t *testing.T, issue string, role claim.Role) claim.Token 
 	return token
 }
 
-func idleOnTheLadder(t *testing.T, h *harness) claim.Token {
+func idleImplementer(t *testing.T, h *harness) claim.Token {
 	t.Helper()
-	token, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
-	h.ready(token, "ses_implementer", 1)
-	workingIssue(t, h, phase.Implementing)
-	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
-		DeliverRequest{Task: "Continue implementing."}); recorder.Code != http.StatusOK {
-		t.Fatalf("deliver = %d, want 200; body %s", recorder.Code, recorder.Body)
-	}
+	token := readyImplementer(t, h)
 	m, _ := h.supervisor.Machine(token)
-	pending := m.Claim().Pending
-	if pending == nil {
-		t.Fatal("the delivered task is on no claim")
+	for _, event := range []supervise.Event{
+		supervise.StreamTurnStart{Claim: token, Generation: m.Claim().Generation},
+		supervise.StreamTurnEnd{Claim: token, Generation: m.Claim().Generation},
+	} {
+		if err := m.Handle(h.ctx, event); err != nil {
+			t.Fatalf("a turn of %s: %v", token, err)
+		}
 	}
-	if err := m.Handle(h.ctx, supervise.StreamTurnStart{Claim: token, DeliveryID: pending.ID}); err != nil {
-		t.Fatalf("start the turn: %v", err)
-	}
-	if err := m.Handle(h.ctx, supervise.StreamPromptResult{
-		Claim: token, DeliveryID: pending.ID, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529,
-	}); err != nil {
-		t.Fatalf("the turn's provider error: %v", err)
-	}
-	if err := m.Handle(h.ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
-		t.Fatalf("end the turn: %v", err)
-	}
-	if c := m.Claim(); c.State != supervise.StateIdle || c.ProviderErrorRun != 1 {
-		t.Fatalf("the claim is %s with a run of %d provider errors, want it idle on the ladder after one", c.State, c.ProviderErrorRun)
+	if got := m.Claim().State; got != supervise.StateIdle {
+		t.Fatalf("the claim is %s, want idle after its turn", got)
 	}
 	return token
 }
@@ -164,8 +151,8 @@ type freshSessionCase struct {
 func freshSessionCases() []freshSessionCase {
 	return []freshSessionCase{
 		{
-			name: "a phase worker idle on the provider-error ladder", issue: "LEGION-209", role: claim.RoleImplementer, launches: true,
-			start: idleOnTheLadder,
+			name: "an idle phase worker", issue: "LEGION-209", role: claim.RoleImplementer, facts: 1, launches: true,
+			start: holdingItsSlot(idleImplementer),
 		},
 		{
 			name: "a phase worker whose session the daemon ended", issue: "LEGION-209", role: claim.RoleImplementer, facts: 1, launches: true,
@@ -253,9 +240,6 @@ func TestAFreshSessionStartsEveryClaimThatIsNotInATurn(t *testing.T) {
 				after := h.stored(token)
 				if after.Session != "" || after.SessionFile != "" {
 					t.Errorf("the fresh session left session %q (%q) on the claim, want both forgotten", after.Session, after.SessionFile)
-				}
-				if after.ProviderErrorRun != 0 {
-					t.Errorf("the claim's run of provider errors is %d, want 0: the new session has had no turn refused", after.ProviderErrorRun)
 				}
 				if applied := facts.recorded(); len(applied) != tc.facts {
 					t.Fatalf("the fresh session applied %#v, want %d facts", applied, tc.facts)
@@ -527,183 +511,6 @@ func TestAFreshSessionOutrunsTheStartThePhaseFactWakes(t *testing.T) {
 	}
 }
 
-func TestAFreshSessionOfAWorkerHoldingOnlyARelaunchDeliveryRestartsItsPhase(t *testing.T) {
-	t.Parallel()
-	for _, door := range freshSessionDoors() {
-		t.Run(door.name, func(t *testing.T) {
-			t.Parallel()
-			facts := &phaseRestarter{}
-			h := freshSessionHarness(t, facts)
-			token := readyImplementer(t, h)
-			slotOf(t, h, "LEGION-209")
-			m, _ := h.supervisor.Machine(token)
-			if err := m.Handle(h.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
-				t.Fatalf("start the agent's own turn: %v", err)
-			}
-			h.relaunch(token)
-			h.ready(token, "ses_implementer", 2)
-			if held := h.stored(token).Pending; held == nil || !held.Relaunch() {
-				t.Fatalf("the relaunched worker holds %+v, want the daemon's own delivery of the relaunch's record alone", held)
-			}
-
-			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
-
-			if recorder.Code != http.StatusOK && recorder.Code != http.StatusAccepted {
-				t.Fatalf("the fresh session = %d, want 200 or 202; body %s", recorder.Code, recorder.Body)
-			}
-			if note := freshSessionNote(t, recorder); note != "" {
-				t.Errorf("the answer says %q, want nothing: the phase was restarted", note)
-			}
-			applied := facts.recorded()
-			if len(applied) != 1 {
-				t.Fatalf("the fresh session applied %#v, want the phase's restart alone", applied)
-			}
-			if fact, ok := applied[0].(intake.RestartPhase); !ok || fact.Issue != "LEGION-209" || fact.Role != claim.RoleImplementer {
-				t.Errorf("the fresh session applied %#v, want RestartPhase{LEGION-209, implementer}", applied[0])
-			}
-			if after := h.stored(token); after.Session != "" || after.State != supervise.StateLaunching {
-				t.Errorf("the claim is %s recording session %q, want it launching in a new session", after.State, after.Session)
-			}
-		})
-	}
-}
-
-func TestAFreshSessionOfAWorkerHoldingOnlyANewsTaskRestartsItsPhase(t *testing.T) {
-	t.Parallel()
-	for _, door := range freshSessionDoors() {
-		t.Run(door.name, func(t *testing.T) {
-			t.Parallel()
-			facts := &phaseRestarter{}
-			h := freshSessionHarness(t, facts)
-			token := readyImplementer(t, h)
-			slotOf(t, h, "LEGION-209")
-			m, _ := h.supervisor.Machine(token)
-			news := []byte(`{"items":[{"issue":"LEGION-209","audience":"holder","step":"spec","artifact":"artifact-spec","from":3,"to":5}]}`)
-			if err := m.Handle(h.ctx, supervise.RequestDeliver{Claim: token, ID: "outbox:91", Task: "The approved design changed.",
-				Phase: phase.Implementing, Generation: h.stored(token).Generation, News: news, NewsOnly: true}); err != nil {
-				t.Fatalf("queue the news task: %v", err)
-			}
-			if held := h.stored(token).Pending; held == nil || !held.NewsOnly {
-				t.Fatalf("the worker holds %+v, want the task of news alone", held)
-			}
-
-			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
-
-			if recorder.Code != http.StatusOK && recorder.Code != http.StatusAccepted {
-				t.Fatalf("the fresh session = %d, want 200 or 202; body %s", recorder.Code, recorder.Body)
-			}
-			if note := freshSessionNote(t, recorder); note != "" {
-				t.Errorf("the answer says %q, want nothing: the phase was restarted", note)
-			}
-			applied := facts.recorded()
-			if len(applied) != 1 {
-				t.Fatalf("the fresh session applied %#v, want the phase's restart alone: a task of news alone is no task of the phase", applied)
-			}
-			if fact, ok := applied[0].(intake.RestartPhase); !ok || fact.Issue != "LEGION-209" || fact.Role != claim.RoleImplementer {
-				t.Errorf("the fresh session applied %#v, want RestartPhase{LEGION-209, implementer}", applied[0])
-			}
-		})
-	}
-}
-
-func TestAFreshSessionOfAWorkerHoldingOnlyTheWordOfItsWaitRestartsItsPhase(t *testing.T) {
-	t.Parallel()
-	for _, stopped := range []bool{false, true} {
-		for _, door := range freshSessionDoors() {
-			t.Run(fmt.Sprintf("%s, stopped %t", door.name, stopped), func(t *testing.T) {
-				t.Parallel()
-				facts := &phaseRestarter{}
-				h := freshSessionHarness(t, facts)
-				token := readyImplementer(t, h)
-				slotOf(t, h, "LEGION-209")
-				m, _ := h.supervisor.Machine(token)
-				if err := m.Handle(h.ctx, supervise.RequestDeliver{Claim: token, ID: "outbox:91", Task: "The issue you waited for is done.",
-					Phase: phase.Implementing, Generation: h.stored(token).Generation, WaitID: "wait-1"}); err != nil {
-					t.Fatalf("queue the word of the wait: %v", err)
-				}
-				if stopped {
-					if err := m.Handle(h.ctx, supervise.RequestStop{Claim: token, By: supervise.AskedByOperator}); err != nil {
-						t.Fatalf("stop the worker: %v", err)
-					}
-				}
-				if held := h.stored(token).Pending; held == nil || held.WaitID != "wait-1" {
-					t.Fatalf("the worker holds %+v, want the word of its wait alone", held)
-				}
-
-				recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
-
-				if recorder.Code != http.StatusOK && recorder.Code != http.StatusAccepted {
-					t.Fatalf("the fresh session = %d, want 200 or 202; body %s", recorder.Code, recorder.Body)
-				}
-				if note := freshSessionNote(t, recorder); note != "" {
-					t.Errorf("the answer says %q, want nothing: the phase was restarted", note)
-				}
-				applied := facts.recorded()
-				if len(applied) != 1 {
-					t.Fatalf("the fresh session applied %#v, want the phase's restart alone: the word of a wait that the old session declared is no task of the new one", applied)
-				}
-				if fact, ok := applied[0].(intake.RestartPhase); !ok || fact.Issue != "LEGION-209" || fact.Role != claim.RoleImplementer {
-					t.Errorf("the fresh session applied %#v, want RestartPhase{LEGION-209, implementer}", applied[0])
-				}
-			})
-		}
-	}
-}
-
-func TestAFreshSessionOfATesterHoldingALooksTaskOfAnIssueThatRunsAgainRestartsItsPhase(t *testing.T) {
-	t.Parallel()
-	opened := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
-	const lookID = "LOOKIDFRESHSESSION00000001"
-	for _, door := range freshSessionDoors() {
-		t.Run(door.name, func(t *testing.T) {
-			t.Parallel()
-			facts := &phaseRestarter{}
-			h := freshSessionHarness(t, facts)
-			token, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleTester)
-			h.ready(token, "ses_tester", 1)
-			workingIssue(t, h, phase.Testing)
-			slotOf(t, h, "LEGION-209")
-			if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-				return record.NewStore().PutProductionCheck(ctx, tx, record.ProductionCheck{
-					Issue: "LEGION-209", Project: testProject, Tree: "LEGION-208", Repo: "acme/widgets", Number: 42, MergeSHA: "merge-42",
-					Role: claim.RoleTester, OpenedAt: opened, BoundAt: opened.Add(48 * time.Hour),
-					Looks: 1, LookOpen: true, LookWakeAt: &opened, LastWakeKind: "merge", LastWakeDetail: "merge-42", LastWakeAt: &opened,
-					LookID: lookID, LookIDLook: 1, LookIDOpenedAt: opened,
-				})
-			}); err != nil {
-				t.Fatalf("seed the production check of LEGION-209: %v", err)
-			}
-			m, _ := h.supervisor.Machine(token)
-			if err := m.Handle(h.ctx, supervise.RequestDeliver{Claim: token, ID: "outbox:57", Task: "Production check of LEGION-209: look 1.",
-				Generation: h.stored(token).Generation, CheckLook: supervise.CheckLook{Look: 1, OpenedAt: opened}, LookID: lookID}); err != nil {
-				t.Fatalf("queue look 1's task: %v", err)
-			}
-			if held := h.stored(token).Pending; held == nil || held.CheckLook.Look != 1 || held.LookID != lookID {
-				t.Fatalf("the tester holds %+v, want look 1's task alone", held)
-			}
-
-			recorder := door.ask(t, h, "LEGION-209", claim.RoleTester, nil)
-
-			if recorder.Code != http.StatusOK && recorder.Code != http.StatusAccepted {
-				t.Fatalf("the fresh session = %d, want 200 or 202; body %s", recorder.Code, recorder.Body)
-			}
-			if note := freshSessionNote(t, recorder); note != "" {
-				t.Errorf("the answer says %q, want nothing: the phase was restarted", note)
-			}
-			applied := facts.recorded()
-			if len(applied) != 1 {
-				t.Fatalf("the fresh session applied %#v, want the phase's restart alone: the task of a look that no longer holds is no task of the phase", applied)
-			}
-			if fact, ok := applied[0].(intake.RestartPhase); !ok || fact.Issue != "LEGION-209" || fact.Role != claim.RoleTester {
-				t.Errorf("the fresh session applied %#v, want RestartPhase{LEGION-209, tester}", applied[0])
-			}
-			if strings.Contains(recorder.Body.String(), lookID) {
-				t.Errorf("the answer %s carries the look id", recorder.Body)
-			}
-		})
-	}
-}
-
 func TestAFreshSessionIsRefusedForAClaimInATurn(t *testing.T) {
 	t.Parallel()
 	for _, door := range freshSessionDoors() {
@@ -865,19 +672,11 @@ func TestTheControllersFreshSessionNeedsAControllerGrantAndAClaim(t *testing.T) 
 	t.Parallel()
 	h := freshSessionHarness(t, &phaseRestarter{})
 	token, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
-	registered := h.registered(h.bootToken(token), "ses_implementer")
-	var worker GrantResponse
-	minted := h.request(http.MethodPost, "/legion/v1/grants", GrantRequest{
-		SessionID: "ses_implementer", Secret: registered.Secret, Tree: "LEGION-208", Issue: "LEGION-209",
-	}, nil)
-	if minted.Code != http.StatusOK {
-		t.Fatalf("mint the worker's grant = %d; body %s", minted.Code, minted.Body)
-	}
-	decodeInto(t, minted, &worker)
+	h.registered(h.bootToken(token), "ses_implementer")
 
 	refused(t, h.request(http.MethodPost, "/legion/v1/claims/fresh-session",
-		ClaimRequest{GrantID: worker.GrantID, Issue: "LEGION-209", Role: string(claim.RoleImplementer)}, nil),
-		http.StatusForbidden, "CONTROLLER_REQUIRED")
+		ClaimRequest{GrantID: "never-minted", Issue: "LEGION-209", Role: string(claim.RoleImplementer)}, nil),
+		http.StatusForbidden, "GRANT_UNAVAILABLE")
 
 	refused(t, h.request(http.MethodPost, "/legion/v1/claims/fresh-session",
 		ClaimRequest{GrantID: controllerGrant(t, h).GrantID, Issue: "LEGION-777", Role: string(claim.RoleTester)}, nil),

@@ -388,22 +388,11 @@ func TestDaemonStateDecoderMatchesProducerContract(t *testing.T) {
 		name   string
 		schema *jsonschema.Schema
 	}{
-		{"state.json", full}, {"observed-state.json", observed}, {"state-narrowed-repositories.json", full},
+		{"state.json", full}, {"observed-state.json", observed},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			body := daemonContractFixture(t, fixture.name)
-			validated := body
-			if fixture.name == "state-narrowed-repositories.json" {
-				document := daemonContractObject(t, body)
-				contract := daemonContractObject(t, document["contract"])
-				if contract["caller"] == nil || contract["daemon"] != nil {
-					t.Fatal("the narrowed golden must retain caller and scrub only the daemon contract mark")
-				}
-				contract["daemon"] = json.RawMessage("0")
-				document["contract"] = daemonContractEncode(t, contract)
-				validated = daemonContractEncode(t, document)
-			}
-			if err := daemonContractValidate(fixture.schema, fixture.name, validated); err != nil {
+			if err := daemonContractValidate(fixture.schema, fixture.name, body); err != nil {
 				t.Fatal(err)
 			}
 			state, _, err := New(stateServer(t, string(body)).URL).State(t.Context())

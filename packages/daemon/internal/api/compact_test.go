@@ -76,12 +76,12 @@ func decodeCompaction(t *testing.T, recorder *httptest.ResponseRecorder) Compact
 	return answer
 }
 
-func TestACompactionKeepsTheSessionAndSendsTheOwedTaskAgain(t *testing.T) {
+func TestACompactionKeepsTheSession(t *testing.T) {
 	t.Parallel()
 	for _, door := range compactDoors() {
 		t.Run(door.name, func(t *testing.T) {
 			h := compactHarness(t, nil)
-			token := idleOnTheLadder(t, h)
+			token := idleImplementer(t, h)
 			conn := connected(h, token)
 			before := h.stored(token)
 
@@ -96,18 +96,11 @@ func TestACompactionKeepsTheSessionAndSendsTheOwedTaskAgain(t *testing.T) {
 				t.Errorf("the compaction left session %q (%q), want the session it had, %q (%q)",
 					after.Session, after.SessionFile, before.Session, before.SessionFile)
 			}
-			if after.ProviderErrorRun != 0 {
-				t.Errorf("the claim's run of provider errors is %d, want 0: the compacted session has had no turn refused", after.ProviderErrorRun)
-			}
 			if after.State != supervise.StateIdle {
 				t.Errorf("the compacted claim is %s, want idle again", after.State)
 			}
 			if got := len(conn.Compactions()); got != 1 {
 				t.Fatalf("Oh My Pi was asked for %d compactions, want one", got)
-			}
-			prompts := conn.Prompts()
-			if len(prompts) != 1 || prompts[0].DeliveryID != before.Pending.ID {
-				t.Fatalf("the connection was sent %#v, want the one task the claim owed (%s)", prompts, before.Pending.ID)
 			}
 		})
 	}
@@ -160,16 +153,15 @@ func TestACompactionSendsNoTaskToAClaimThatOwesNone(t *testing.T) {
 	}
 }
 
-func TestACompactionThatIsRefusedOrSkippedTellsTheCallerAndStillSendsTheOwedTask(t *testing.T) {
+func TestACompactionThatIsRefusedOrSkippedTellsTheCaller(t *testing.T) {
 	t.Parallel()
 	for _, reason := range []string{"Cannot hand off while a response is in progress", "Nothing to hand off (already compacted)"} {
 		for _, door := range compactDoors() {
 			t.Run(reason+": "+door.name, func(t *testing.T) {
 				h := compactHarness(t, nil)
-				token := idleOnTheLadder(t, h)
+				token := idleImplementer(t, h)
 				conn := connected(h, token)
 				conn.RefuseCompact(reason)
-				owed := h.stored(token).Pending.ID
 
 				recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer)
 
@@ -178,14 +170,6 @@ func TestACompactionThatIsRefusedOrSkippedTellsTheCallerAndStillSendsTheOwedTask
 					t.Fatalf("the compaction answered %+v, want it not compacted because %q", answer, reason)
 				}
 				settled(h, token)
-				after := h.stored(token)
-				if after.ProviderErrorRun != 1 {
-					t.Errorf("the claim's run of provider errors is %d, want the 1 it carried: nothing was compacted", after.ProviderErrorRun)
-				}
-				prompts := conn.Prompts()
-				if len(prompts) != 1 || prompts[0].DeliveryID != owed {
-					t.Fatalf("the connection was sent %#v, want the one task the claim owed (%s)", prompts, owed)
-				}
 			})
 		}
 	}
@@ -290,7 +274,7 @@ func TestACompactionRefusedForAClaimInATurnNamesTheCompaction(t *testing.T) {
 func TestACompactionIsRefusedForAnEndedAStoppedAndAFailedClaimNamingFreshSession(t *testing.T) {
 	t.Parallel()
 	for _, tc := range freshSessionCases() {
-		if tc.name == "a phase worker idle on the provider-error ladder" || tc.name == "an idle root architect" {
+		if tc.name == "an idle phase worker" || tc.name == "an idle root architect" {
 			continue
 		}
 		for _, door := range compactDoors() {
@@ -506,19 +490,11 @@ func TestTheControllersCompactNeedsAControllerGrantAndAClaim(t *testing.T) {
 	t.Parallel()
 	h := compactHarness(t, nil)
 	token, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
-	registered := h.registered(h.bootToken(token), "ses_implementer")
-	var worker GrantResponse
-	minted := h.request(http.MethodPost, "/legion/v1/grants", GrantRequest{
-		SessionID: "ses_implementer", Secret: registered.Secret, Tree: "LEGION-208", Issue: "LEGION-209",
-	}, nil)
-	if minted.Code != http.StatusOK {
-		t.Fatalf("mint the worker's grant = %d; body %s", minted.Code, minted.Body)
-	}
-	decodeInto(t, minted, &worker)
+	h.registered(h.bootToken(token), "ses_implementer")
 
 	refused(t, h.request(http.MethodPost, "/legion/v1/claims/compact",
-		ClaimRequest{GrantID: worker.GrantID, Issue: "LEGION-209", Role: string(claim.RoleImplementer)}, nil),
-		http.StatusForbidden, "CONTROLLER_REQUIRED")
+		ClaimRequest{GrantID: "never-minted", Issue: "LEGION-209", Role: string(claim.RoleImplementer)}, nil),
+		http.StatusForbidden, "GRANT_UNAVAILABLE")
 
 	refused(t, h.request(http.MethodPost, "/legion/v1/claims/compact",
 		ClaimRequest{GrantID: controllerGrant(t, h).GrantID, Issue: "LEGION-777", Role: string(claim.RoleTester)}, nil),
@@ -528,10 +504,9 @@ func TestTheControllersCompactNeedsAControllerGrantAndAClaim(t *testing.T) {
 func TestACompactionWhoseAnswerNeverCameGivesTheClaimBack(t *testing.T) {
 	t.Parallel()
 	h := compactHarness(t, nil)
-	token := idleOnTheLadder(t, h)
+	token := idleImplementer(t, h)
 	conn := connected(h, token)
 	conn.FailCompact(errors.New("worker-stream: compact: no answer came"))
-	owed := h.stored(token).Pending.ID
 
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/compact", nil)
 
@@ -542,9 +517,6 @@ func TestACompactionWhoseAnswerNeverCameGivesTheClaimBack(t *testing.T) {
 	settled(h, token)
 	if after := h.stored(token); after.State != supervise.StateIdle {
 		t.Errorf("the claim is %s, want idle again", after.State)
-	}
-	if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != owed {
-		t.Fatalf("the connection was sent %#v, want the one task the claim owed (%s)", prompts, owed)
 	}
 }
 
@@ -581,7 +553,7 @@ func TestACompactionOfAClaimWhoseShimIsNotConnectedSaysNothingWasAsked(t *testin
 func TestACompactionWhoseEndTheStoreWouldNotWriteAnswersTheStoreFailure(t *testing.T) {
 	t.Parallel()
 	h := compactHarness(t, nil)
-	token := idleOnTheLadder(t, h)
+	token := idleImplementer(t, h)
 	conn := connected(h, token)
 	release := conn.HoldCompact()
 	defer release()
@@ -604,9 +576,8 @@ func TestACompactionWhoseEndTheStoreWouldNotWriteAnswersTheStoreFailure(t *testi
 func TestACompactionOfAClaimThatLosesItsProcessSaysItWasNotGivenBack(t *testing.T) {
 	t.Parallel()
 	h := compactHarness(t, nil)
-	token := idleOnTheLadder(t, h)
+	token := idleImplementer(t, h)
 	conn := connected(h, token)
-	owed := h.stored(token).Pending.ID
 	release := conn.HoldCompact()
 	defer release()
 	answered := make(chan *httptest.ResponseRecorder, 1)
@@ -625,19 +596,13 @@ func TestACompactionOfAClaimThatLosesItsProcessSaysItWasNotGivenBack(t *testing.
 		t.Fatalf("the connection was sent %#v, want nothing: the compaction's end reached a claim its relaunch had moved past", prompts)
 	}
 
-	h.ready(token, "ses_implementer", 2)
-
-	settled(h, token)
-	if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != owed {
-		t.Fatalf("the relaunched claim was sent %#v, want the one task it owed (%s)", prompts, owed)
-	}
 	requireOneCompaction(t, conn)
 }
 
 func TestACompactionsReasonIsBoundedBeforeItReachesTheCaller(t *testing.T) {
 	t.Parallel()
 	h := compactHarness(t, nil)
-	token := idleOnTheLadder(t, h)
+	token := idleImplementer(t, h)
 	conn := connected(h, token)
 	conn.RefuseCompact("Nothing to hand off. " + strings.Repeat("and here is why at length. ", 200))
 

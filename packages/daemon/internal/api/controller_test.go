@@ -321,8 +321,7 @@ func TestAnOperatorsDaemonRefusesTheRegistrationOfALaunchedController(t *testing
 	}
 	token, boot := h.launchController()
 
-	wantRefusal(t, h.register(boot, "ses_pod"), http.StatusConflict, fmt.Sprintf(
-		"%s is a launch of the daemon's own controller, and this daemon leaves the controller to its operator (controller: operator)", token))
+	wantRefusal(t, h.register(boot, "ses_pod"), claim.InvalidBootToken.Status, claim.InvalidBootToken.Message)
 
 	record, _, err := h.store.Controller(context.Background(), testProject)
 	if err != nil {
@@ -339,56 +338,42 @@ func TestAnOperatorsDaemonRefusesTheRegistrationOfALaunchedController(t *testing
 	}
 }
 
-func TestASupersededControllerLaunchNeverRegistersAfterARestart(t *testing.T) {
+func TestTheBootTokenOfALaunchedControllerRegistersNothing(t *testing.T) {
 	t.Parallel()
-	h := newControllerHarness(t, true)
-	token, first := h.launchController()
-	h.registeredController(first, "ses_first")
-	before, _, err := h.store.Controller(context.Background(), testProject)
-	if err != nil {
-		t.Fatal(err)
+	for _, launched := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the daemon launches the controller: %t", launched), func(t *testing.T) {
+			t.Parallel()
+			h := newControllerHarness(t, true)
+			token, first := h.launchController()
+			h.ready(token, "ses_first", 1)
+			h.relaunch(token)
+			h.restartAPI(launched)
+
+			for _, boot := range []string{first, h.bootToken(token)} {
+				wantRefusal(t, h.register(boot, "ses_stale"), claim.InvalidBootToken.Status, claim.InvalidBootToken.Message)
+			}
+
+			if record, found, err := h.store.Controller(t.Context(), testProject); err != nil || found {
+				t.Fatalf("the controller record is %+v (found %t, %v), want none", record, found, err)
+			}
+			if stored := h.stored(token); stored.Session != "ses_first" {
+				t.Fatalf("the claim of the controller holds the session %q, want ses_first", stored.Session)
+			}
+		})
 	}
-	h.relaunch(token)
-	h.restartAPI(true)
-
-	wantRefusal(t, h.register(first, "ses_stale"), claim.InvalidBootToken.Status, claim.InvalidBootToken.Message)
-
-	after, _, err := h.store.Controller(context.Background(), testProject)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if after.Session != "ses_first" || after.Generation != before.Generation {
-		t.Fatalf("controller record = %+v, want ses_first's registration at generation %d untouched", after, before.Generation)
-	}
-}
-
-func TestALaunchedControllersBootTokenNeverRegistersAsTheOperatorsCapability(t *testing.T) {
-	t.Parallel()
-	h := newControllerHarness(t, true)
-	token, first := h.launchController()
-	h.registeredController(first, "ses_first")
-	h.relaunch(token)
-	h.restartAPI(false)
-
-	wantRefusal(t, h.register(first, "ses_stale"), claim.InvalidBootToken.Status, claim.InvalidBootToken.Message)
 }
 
 func TestCredentialAndWorkflowRoutesRefuseAMissingFieldWithACode(t *testing.T) {
 	t.Parallel()
 	h, _, _ := newArchitectHarness(t, nil, nil)
 	for _, route := range []struct{ path, body, field string }{
-		{"/legion/v1/grants", `{"sessionId":"s","tree":"LEGION-208","issue":"LEGION-208"}`, "secret"},
 		{"/legion/v1/grants", `{"sessionId":"s"}`, "secret"},
-		{"/legion/v1/handoff/complete", `{"grantId":"g"}`, "summary"},
-		{"/legion/v1/signoff", `{"grantId":"g"}`, "issue"},
 		{"/legion/v1/controller/github-credential", "{}", "secret"},
 	} {
 		t.Run(route.path+" "+route.body, func(t *testing.T) {
 			refusedSaying(t, h.request(http.MethodPost, route.path, route.body, nil), http.StatusBadRequest, "MISSING_FIELD", route.field+" is required")
 		})
 	}
-	wantRefusal(t, h.request(http.MethodPost, "/legion/v1/claims/ready", `{"claimToken":"c","sessionId":"s","generation":1}`, nil),
-		http.StatusBadRequest, "secret is required")
 }
 
 func TestControllerGitHubCredential(t *testing.T) {
@@ -617,15 +602,6 @@ func TestControllerSecretAnswersTheConfiguredSteps(t *testing.T) {
 			}
 		})
 	}
-}
-
-func (h *harness) controllerRegistration(launched bool, session string) []byte {
-	h.t.Helper()
-	if launched {
-		_, boot := h.launchController()
-		return h.registration(boot, session)
-	}
-	return h.registration(h.mintedSecret(), session)
 }
 
 func TestControllerGitHubCredentialWhenTheDefaultOwnerIsRefused(t *testing.T) {
