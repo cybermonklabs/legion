@@ -5528,7 +5528,7 @@ Six more open when they are first needed, so that requests that hold the whole p
 
 - one for the ended rights whose connections at the Envoy hub are to be cut;
 
-- two for short reads: what a sign-in at the Envoy hub reads of its token and its person, and the ping of `GET /healthz`.
+- two for short reads: what a sign-in at the Envoy hub reads of its token and its person, the ping of `GET /healthz`, and the policy's age in `GET /metrics`.
 
 Count eight extra connections per pod against the database's connection limit.
 A broker with
