@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `dispatch --help` now says the job of `issues` and `parent-approve` too. What the commands do is the same.
+time: 2027-01-02T10:47:17Z
+custom:
+    Issue: INFRA-10502
