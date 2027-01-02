@@ -320,6 +320,66 @@ func TestAProcessThatAsksForMoreThanTheFileHoldsRunsAgain(t *testing.T) {
 	}
 }
 
+// TestAProcessThatStartsItsOwnProgramWithOtherVariablesIsHeard has a test that starts its own program with variables that say nothing of
+// where to write: by its name, by a link, as /proc/self/exe and by a name from another directory. That program writes there all the same, and
+// sees only the variables that it was given, as another program does.
+func TestAProcessThatStartsItsOwnProgramWithOtherVariablesIsHeard(t *testing.T) {
+	h := newHost(t, map[string]string{
+		"go.mod":         "module example.com/m\n\ngo 1.26\n",
+		"testdata/child": "one",
+		"m_test.go": `package m
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+	if os.Getenv("CHILD") == "1" {
+		if _, err := os.ReadFile(os.Args[1]); err != nil {
+			os.Exit(3)
+		}
+		os.Stdout.WriteString(strings.Join(os.Environ(), "\n") + "\n")
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+func TestStarts(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := filepath.Abs("testdata/child")
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(self, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, start := range []struct{ name, dir string }{{self, ""}, {link, ""}, {"/proc/self/exe", ""}, {"./link", filepath.Dir(link)}, {"/usr/bin/env", ""}} {
+		cmd := exec.Command(start.name, file)
+		if start.name == "/usr/bin/env" {
+			cmd = exec.Command(start.name)
+		}
+		cmd.Dir, cmd.Env = start.dir, []string{"CHILD=1"}
+		if out, err := cmd.Output(); err != nil || string(out) != "CHILD=1\n" {
+			t.Errorf("%s in %q: %v, %q", start.name, start.dir, err, out)
+		}
+	}
+}
+`,
+	})
+	h.expect("nothing was there", "program m", "m TestStarts")
+	h.expect("no edit")
+	h.write("testdata/child", "two")
+	h.expect("a file that only the children read", "m TestStarts")
+}
+
 func TestAProgramThatEndsBeforeItsFirstTest(t *testing.T) {
 	h := newHost(t, project)
 	h.run()
