@@ -125,10 +125,6 @@ func TestAnUnpromptedPhaseWorkerIsAWorkerUpBetweenTurnsHoldingNoTaskOfItsPhase(t
 		{
 			name: "the claim holds a task of this run and phase it still works",
 			change: func(s *silentRun) {
-				s.run.Claim.Pending = &supervise.Delivery{
-					ID: "delivery-1", Task: "implement the plan",
-					Generation: s.issue.Generation, Phase: s.issue.Phase, QueuedAt: silentNow.Add(-3 * time.Hour),
-				}
 			},
 		},
 		{

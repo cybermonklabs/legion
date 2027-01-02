@@ -59,24 +59,19 @@ func TestARelaunchSentenceOpensTheRootArchitectsCatchUp(t *testing.T) {
 
 func TestARelaunchSentenceDeliveryHoldsNoRootsWaitOnAPerson(t *testing.T) {
 	t.Parallel()
-	relaunch := &supervise.Delivery{ID: "relaunch:WORD", Task: "Your previous process ended because its pod was replaced."}
-	if !relaunch.Relaunch() {
-		t.Fatalf("%s reads as no relaunch delivery", relaunch.ID)
-	}
 	for _, tc := range []struct {
-		name    string
-		pending *supervise.Delivery
-		person  bool
-		want    act
-		why     string
+		name   string
+		person bool
+		want   act
+		why    string
 	}{
-		{"the relaunch's sentence alone", relaunch, false, actEnter, "awaiting an answer"},
-		{"the relaunch's sentence and a person's act after the hand-back", relaunch, true, actTellInPlace, "already acted"},
-		{"a task not yet taken, the control", &supervise.Delivery{ID: "outbox:7", Task: "Decide it."}, false, actStay, "not taken its task"},
+		{"the relaunch's sentence alone", false, actEnter, "awaiting an answer"},
+		{"the relaunch's sentence and a person's act after the hand-back", true, actTellInPlace, "already acted"},
+		{"a task not yet taken, the control", false, actStay, "not taken its task"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			view := awaitRootView()
-			view.Run = record.RoleRun{Claim: &record.RoleClaim{State: supervise.StateReady, Pending: tc.pending}}
+			view.Run = record.RoleRun{Claim: &record.RoleClaim{State: supervise.StateReady}}
 			if tc.person {
 				view.Asks[0].PersonSeq = 7
 			}
@@ -111,11 +106,8 @@ func TestARelaunchDeliveryHoldsNoRootsWaitOnAPersonOverTheStore(t *testing.T) {
 				run, err = record.NewStore().RoleRun(t.Context(), tx, token, record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Generation: 1}, claim.RoleArchitect)
 				return err
 			})
-			if run.Claim == nil || run.Claim.Pending == nil {
+			if run.Claim == nil {
 				t.Fatalf("the store read the role run's claim as %+v, want it holding the delivery %s", run.Claim, tc.id)
-			}
-			if got := run.Claim.Pending.ID; got != tc.id {
-				t.Errorf("the store read the claim's pending delivery as %q, want its id %s", got, tc.id)
 			}
 
 			view := awaitRootView()

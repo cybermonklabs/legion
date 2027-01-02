@@ -85,18 +85,9 @@ func TestAPlanStoredByTheReleaseBeforeComparesAsItWasGiven(t *testing.T) {
 			t.Fatalf("the default task of the release before after its gate opened = %+v in %s, want default running in planning", task, before.issue.Phase)
 		}
 
-		const document = "dispatch://ACME-1/artifact/plan-md"
-		blocks := []plan.Block{{ID: plan.DefaultTask, Type: plan.TaskBlockType, Text: "Plan the widget, then build it."}}
+		given := plan.Plan{ArtifactID: planArtifact, Version: 1, Tasks: []plan.Task{{ID: plan.DefaultTask, Text: "Plan the widget, then build it."}}}
 		for _, id := range []string{"t1", "t2", "t3"} {
-			blocks = append(blocks, plan.Block{ID: id, Type: plan.TaskBlockType, Text: "The planner's " + id + ".",
-				Attributes: map[string]string{"parent": document + "#b-default", "serves": requirementOne}})
-		}
-		given, err := plan.FromBlocks(planArtifact, document, 1, blocks)
-		if err != nil {
-			t.Fatalf("read version 1 from its blocks: %v", err)
-		}
-		if len(given.Tasks) != 1 || given.Tasks[0].ID != plan.DefaultTask || len(given.Elements) != 3 {
-			t.Fatalf("version 1 holds the tasks %+v and the elements %+v, want default alone and its three elements", given.Tasks, given.Elements)
+			given.Elements = append(given.Elements, plan.Element{ID: id, Of: plan.DefaultTask, Under: plan.DefaultTask})
 		}
 		fact := ownersPlan(t, key, gen, 1)
 		fact.Plan = given

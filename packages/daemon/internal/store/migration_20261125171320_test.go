@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 const launchTotalsVersion = 20261125171320
@@ -129,8 +128,6 @@ func TestTheLaunchTotalsWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	if _, err := store.PutClaim(ctx, agent); err != nil {
 		t.Fatalf("record the tester's launch: %v", err)
 	}
-	read := record.LaunchRead{Totals: shimwire.Totals{Read: 3, SetModel: "anthropic/claude-opus-5",
-		Counts: []shimwire.ModelCount{{Model: "anthropic/claude-opus-5", Calls: 4}}}, At: started}
 	session, model, result := "ses-tester", "anthropic/claude-opus-5", "passed"
 	end := record.StepRecord{ID: "0b9e5c2a-7f43-5d1e-9a6b-3c4d5e6f7a8b", Task: "default", Step: 3, Kind: "step", Role: "tester",
 		Type: "testing", Agent: string(agent.Token), Generation: 1, Session: &session, Model: &model, EndedAt: &ended, Result: &result,
@@ -150,10 +147,7 @@ func TestTheLaunchTotalsWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 			return err
 		}
 		if err := records.KeepStartLaunch(ctx, tx, run.Ref,
-			record.StartLaunch{Generation: agent.Generation, Live: true, Read: &read, FromZero: agent.Generation + 1}); err != nil {
-			return err
-		}
-		if err := records.KeepRead(ctx, tx, record.LaunchKey{Claim: agent.Token, Generation: agent.Generation}, read); err != nil {
+			record.StartLaunch{Generation: agent.Generation, Live: true, FromZero: agent.Generation + 1}); err != nil {
 			return err
 		}
 		row, err := record.NewOutboxRow("LEGION-208", end, ended)

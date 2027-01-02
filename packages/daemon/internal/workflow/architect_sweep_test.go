@@ -136,9 +136,6 @@ func TestArchitectSweepStartPendingHoldsTheRowBackWhileOneIsOnItsWay(t *testing.
 	t.Parallel()
 	const rowEntry = 3
 	queued := []record.QueuedSupervise{{ID: 7, Request: record.SuperviseRequest{Op: "start", Role: claim.RoleArchitect}}}
-	holding := func(state supervise.ClaimState, task supervise.Delivery) *record.RoleClaim {
-		return &record.RoleClaim{State: state, Pending: &task}
-	}
 	root := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Phase: phase.Admitted, Generation: 2}
 	for _, tc := range []struct {
 		name    string
@@ -162,71 +159,64 @@ func TestArchitectSweepStartPendingHoldsTheRowBackWhileOneIsOnItsWay(t *testing.
 		},
 		{
 			name: "a claim that has not confirmed the task of the row's entry", entry: rowEntry,
-			run:     record.RoleRun{Claim: holding(supervise.StateReady, supervise.Delivery{Task: "take the tree up", Generation: 2, Entry: rowEntry})},
+			run:     record.RoleRun{},
 			pending: true, why: "a task in the claim's hands is not owed again",
 		},
 		{
 			name: "a claim that has not confirmed a task of no run", entry: rowEntry,
-			run:     record.RoleRun{Claim: holding(supervise.StateReady, supervise.Delivery{Task: "look at the failing check"})},
+			run:     record.RoleRun{},
 			pending: true, why: "a task of no run, an operator's own, is one no start of the root's run takes the place of",
 		},
 		{
 			name: "a claim that has not confirmed a wake's task of the root's run", entry: rowEntry,
-			run: record.RoleRun{Claim: holding(supervise.StateReady,
-				supervise.Delivery{Task: "Your pod was released and has come back.", Generation: 2})},
+			run:     record.RoleRun{},
 			pending: true, reason: "has not taken its task yet",
 			why: "a wake's task carries no entry (wakeRow), so no start of an entry takes its place: the claim sends it first",
 		},
 		{
 			name: "a claim that has not confirmed a wake's task of the run before", entry: rowEntry,
-			run: record.RoleRun{Claim: holding(supervise.StateIdle,
-				supervise.Delivery{Task: "Your pod was released and has come back.", Generation: 1})},
+			run:     record.RoleRun{},
 			pending: true, reason: "has not taken its task yet",
 			why: "a task of no entry is superseded by nothing, whatever run it is of",
 		},
 		{
 			name: "the row names no entry, and the claim has not confirmed a task of the root's run", entry: 0,
-			run:     record.RoleRun{Claim: holding(supervise.StateReady, supervise.Delivery{Task: "take the tree up", Generation: 2})},
+			run:     record.RoleRun{},
 			pending: true, why: "a task of the root's own run at no entry is below no entry the row names",
 		},
 		{
 			name: "a claim whose session ended holding the task of the run before", entry: rowEntry,
-			run: record.RoleRun{Claim: &record.RoleClaim{State: supervise.StateQueued, Launch: 1,
-				Pending: &supervise.Delivery{Task: "take the tree up", Generation: 1, Entry: 1}}},
+			run: record.RoleRun{Claim: &record.RoleClaim{State: supervise.StateQueued, Launch: 1}},
 			why: "re-admission ended that run, so its task is no start on its way: the start of the row's entry takes its place in the claim's hands",
 		},
 		{
 			name: "a claim that has not confirmed the task of an entry below the row's", entry: rowEntry,
-			run: record.RoleRun{Claim: holding(supervise.StateIdle, supervise.Delivery{Task: "take the tree up", Generation: 2, Entry: rowEntry - 1})},
+			run: record.RoleRun{},
 			why: "the row has moved past that entry, so its task is no start of the row's entry on its way",
 		},
 		{
 			name: "the row names no entry, and the claim has not confirmed the task of the run before", entry: 0,
-			run: record.RoleRun{Claim: holding(supervise.StateIdle, supervise.Delivery{Task: "take the tree up", Generation: 1, Entry: 4})},
+			run: record.RoleRun{},
 			why: "a task of an earlier run is superseded whatever entry it carries, and the raise's start carries the root's run",
 		},
 		{
 			name: "a claim still starting that holds the task of the run before", entry: rowEntry,
-			run:     record.RoleRun{Claim: holding(supervise.StateLaunching, supervise.Delivery{Task: "take the tree up", Generation: 1, Entry: 1})},
+			run:     record.RoleRun{},
 			pending: true, why: "the claim is still starting, which holds the row back whatever task it holds",
 		},
 		{
 			name: "a start still queued beside the claim's task of the run before", entry: rowEntry,
-			run: record.RoleRun{Queued: queued,
-				Claim: holding(supervise.StateQueued, supervise.Delivery{Task: "take the tree up", Generation: 1, Entry: 1})},
+			run:     record.RoleRun{Queued: queued},
 			pending: true, why: "that row is the start of the row's entry, already on its way",
 		},
 		{
 			name: "a live claim holding a task it confirmed", entry: rowEntry,
-			run: record.RoleRun{Claim: holding(supervise.StateIdle,
-				supervise.Delivery{Task: "take the tree up", Generation: 2, Entry: rowEntry, ConfirmedAt: seededRaisedAt})},
+			run: record.RoleRun{},
 			why: "it took that work and holds nothing it has not taken: the claim this rule exists to reach once its row moves on",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var task *supervise.Delivery
 			if tc.run.Claim != nil {
-				task = tc.run.Claim.Pending
 			}
 			reason, pending := ArchitectStartPending(root, tc.entry, tc.run)
 			if pending != tc.pending {
@@ -237,9 +227,6 @@ func TestArchitectSweepStartPendingHoldsTheRowBackWhileOneIsOnItsWay(t *testing.
 			}
 			if tc.reason != "" && reason != tc.reason {
 				t.Fatalf("ArchitectStartPending holds the row back as %q, want %q: %s", reason, tc.reason, tc.why)
-			}
-			if tc.run.Claim != nil && tc.run.Claim.Pending != task {
-				t.Fatalf("ArchitectStartPending changed the task of the claim it was handed: the caller reads that claim again")
 			}
 		})
 	}

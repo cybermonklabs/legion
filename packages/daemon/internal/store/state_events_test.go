@@ -16,8 +16,6 @@ const (
 	stateRun     = "0b9f5c2e-4f1d-4c8a-9d57-2f3a6e8b1c40"
 )
 
-var stateTask = supervise.Delivery{ID: "delivery-1", Task: "test it", QueuedAt: at(1), DeliveredAt: at(2), ConfirmedAt: at(3), Generation: 1}
-
 func stateClaim(t *testing.T, issue string, role claim.Role, state supervise.ClaimState) supervise.Claim {
 	t.Helper()
 	token, err := claim.NewToken("legion", issue, role)

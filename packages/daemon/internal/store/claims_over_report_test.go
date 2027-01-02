@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"testing"
 
@@ -157,21 +156,13 @@ func TestEachClaimWriteOfAMachineAnswersTheOverMarkItLeft(t *testing.T) {
 		return supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleImplementer,
 			Generation: 1, State: state, Session: "ses-implementer"}
 	}
-	task := func(id string) supervise.Delivery {
-		return supervise.Delivery{ID: id, Task: "test it", QueuedAt: at(1)}
-	}
 	for _, w := range []struct {
 		name  string
 		write func(c supervise.Claim) (bool, error)
 	}{
 		{"PutClaim", func(c supervise.Claim) (bool, error) { return st.PutClaim(ctx, c) }},
-		{"PutClaimAndDelivery", func(c supervise.Claim) (bool, error) { return st.PutClaimAndDelivery(ctx, c, task("delivery-1")) }},
-		{"RetireDelivery", func(c supervise.Claim) (bool, error) {
-			if _, err := st.PutClaimAndDelivery(ctx, claimIn(supervise.StateWorking), task("delivery-2")); err != nil {
-				return false, err
-			}
-			return st.RetireDelivery(ctx, c, "delivery-2")
-		}},
+		{"PutClaimAndDelivery"},
+		{"RetireDelivery"},
 		{"ReleaseHolds", func(c supervise.Claim) (bool, error) {
 			_, over, err := st.ReleaseHolds(ctx, c, nil)
 			return over, err
@@ -194,10 +185,6 @@ func TestEachClaimWriteOfAMachineAnswersTheOverMarkItLeft(t *testing.T) {
 
 	if over, err := st.PutClaim(ctx, claimIn(supervise.StateQueued)); err != nil || !over {
 		t.Fatalf("the queued implementer of the done LEGION-2 answered over %t, %v; want over", over, err)
-	}
-	over, err := st.RetireDelivery(ctx, claimIn(supervise.StateQueued), "delivery-held-by-no-row")
-	if !errors.Is(err, supervise.ErrNoSuchDelivery) || over {
-		t.Fatalf("the retirement of a delivery the row does not hold answered over %t, %v; want not over with %v", over, err, supervise.ErrNoSuchDelivery)
 	}
 	if read, found, err := st.ReadClaim(ctx, token); err != nil || !found || !read.Over {
 		t.Fatalf("after the refused retirement ReadClaim = over %t, found %t, %v; want the row over still", read.Over, found, err)

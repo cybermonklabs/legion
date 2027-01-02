@@ -6,7 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func TestNewsAloneHoldsNoRootArchitectStartBack(t *testing.T) {
@@ -17,12 +16,6 @@ func TestNewsAloneHoldsNoRootArchitectStartBack(t *testing.T) {
 		Generation: root.Generation, News: true}}
 	wakeStart := record.QueuedSupervise{ID: 7, Request: record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleArchitect,
 		Generation: root.Generation, Task: "Your pod was released and has come back."}}
-	newsTask := supervise.Delivery{ID: "outbox:6", Task: "The approved design of LEGION-208 changed.", Generation: root.Generation,
-		News: []byte(`{"task":""}`), NewsOnly: true}
-	wakeTask := supervise.Delivery{ID: "outbox:6", Task: "Your pod was released and has come back.", Generation: root.Generation}
-	holding := func(task supervise.Delivery) *record.RoleClaim {
-		return &record.RoleClaim{State: supervise.StateIdle, Tree: root.Key, GivenEntry: rowEntry - 1, Pending: &task}
-	}
 
 	for _, tc := range []struct {
 		name    string
@@ -35,12 +28,12 @@ func TestNewsAloneHoldsNoRootArchitectStartBack(t *testing.T) {
 			why: "a start of news alone reaches no claim that does not exist, and hands no entry's work to one that does",
 		},
 		{
-			name: "a claim holding an untaken task of news alone", run: record.RoleRun{Claim: holding(newsTask)},
+			name: "a claim holding an untaken task of news alone", run: record.RoleRun{},
 			why: "the task holds no entry's work, and the entry's task takes its place while no turn has taken it",
 		},
 		{
 			name: "a claim holding an untaken task of news alone, and a start of news alone queued",
-			run:  record.RoleRun{Queued: []record.QueuedSupervise{newsStart}, Claim: holding(newsTask)},
+			run:  record.RoleRun{Queued: []record.QueuedSupervise{newsStart}},
 			why:  "neither brings the architect the work its row names",
 		},
 		{
@@ -48,7 +41,7 @@ func TestNewsAloneHoldsNoRootArchitectStartBack(t *testing.T) {
 			pending: true, why: "that start creates the claim, and a second would start two architects of one tree",
 		},
 		{
-			name: "control: a claim holding an untaken wake's task", run: record.RoleRun{Claim: holding(wakeTask)},
+			name: "control: a claim holding an untaken wake's task", run: record.RoleRun{},
 			pending: true, why: "a wake's task is superseded by nothing, so the claim sends it first and the start would wait behind it",
 		},
 	} {

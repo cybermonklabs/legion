@@ -131,17 +131,16 @@ func TestProjectShowsARootsArchitectHandshake(t *testing.T) {
 			"LEGION-100": {architectRow("LEGION-100", 1)},
 		},
 	}
-	architect := func(key string, given int64, handshake supervise.EntryHandshake, pending *supervise.Delivery) supervise.Claim {
+	architect := func(key string, given int64, handshake supervise.EntryHandshake) supervise.Claim {
 		return supervise.Claim{Token: realToken(key, claim.RoleArchitect), Issue: key, Tree: key, Role: claim.RoleArchitect,
-			State: supervise.StateIdle, Session: "ses_architect_" + key, GivenEntry: given, Handshake: handshake, Pending: pending}
+			State: supervise.StateIdle, Session: "ses_architect_" + key, GivenEntry: given, Handshake: handshake}
 	}
 	taken := supervise.EntryHandshake{Entry: 1, Generation: 2, QueuedAt: queued, ConfirmedAt: confirmed}
 	claims := []supervise.Claim{
-		architect("LEGION-70", 1, taken, nil),
-		architect("LEGION-80", 1, supervise.EntryHandshake{Entry: 1, Generation: 2, QueuedAt: queued},
-			&supervise.Delivery{ID: "d-80", Entry: 1, Generation: 2, QueuedAt: queued}),
-		architect("LEGION-90", 1, taken, &supervise.Delivery{ID: "d-90", Generation: 2, QueuedAt: confirmed}),
-		architect("LEGION-100", 1, supervise.EntryHandshake{}, nil),
+		architect("LEGION-70", 1, taken),
+		architect("LEGION-80", 1, supervise.EntryHandshake{Entry: 1, Generation: 2, QueuedAt: queued}),
+		architect("LEGION-90", 1, taken),
+		architect("LEGION-100", 1, supervise.EntryHandshake{}),
 	}
 
 	got, err := Project(context.Background(), Inputs{Store: store, Project: project, Claims: claims, Now: projectedAt})

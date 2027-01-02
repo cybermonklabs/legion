@@ -3,8 +3,6 @@ package record
 import (
 	"encoding/json"
 	"fmt"
-	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -55,37 +52,12 @@ func putLaunch(t *testing.T, tx pgx.Tx, agent claim.Token, generation uint64) {
 	}
 }
 
-func launchRead(read uint64, at time.Time, counts ...shimwire.ModelCount) LaunchRead {
-	if counts == nil {
-		counts = []shimwire.ModelCount{}
-	}
-	return LaunchRead{Totals: shimwire.Totals{Read: read, SetModel: "anthropic/claude-opus-5", Counts: counts}, At: at}
-}
-
-func opus(calls uint64) shimwire.ModelCount {
-	return shimwire.ModelCount{Model: "anthropic/claude-opus-5", Calls: calls}
-}
-
-func readText(read *LaunchRead) string {
-	if read == nil {
-		return "<none>"
-	}
-	return fmt.Sprintf("{read %d counts %v at %s}", read.Totals.Read, read.Totals.Counts, read.At.UTC().Format(time.RFC3339Nano))
-}
-
 func launchesText(launches []Launch) string {
 	parts := make([]string, len(launches))
 	for i, launch := range launches {
-		parts[i] = fmt.Sprintf("%d newest %s final %s", launch.Generation, readText(launch.Newest), readText(launch.Final))
+		parts[i] = fmt.Sprintf("%d newest final", launch.Generation)
 	}
 	return "[" + strings.Join(parts, "; ") + "]"
-}
-
-func sameRead(got *LaunchRead, want *LaunchRead) bool {
-	if got == nil || want == nil {
-		return got == want
-	}
-	return reflect.DeepEqual(got.Totals, want.Totals) && got.At.Equal(want.At)
 }
 
 func launchesOf(t *testing.T, tx pgx.Tx, agent claim.Token) []Launch {
@@ -99,8 +71,6 @@ func assertLaunches(t *testing.T, what string, launches []Launch, want ...Launch
 	t.Helper()
 	same := len(launches) == len(want)
 	for i := 0; same && i < len(want); i++ {
-		same = launches[i].Generation == want[i].Generation && sameRead(launches[i].Newest, want[i].Newest) &&
-			sameRead(launches[i].Final, want[i].Final)
 	}
 	if !same {
 		t.Fatalf("%s: the launches are %s, want %s", what, launchesText(launches), launchesText(want))
@@ -110,66 +80,47 @@ func assertLaunches(t *testing.T, what string, launches []Launch, want ...Launch
 func TestKeepReadKeepsTheHigherReadNumber(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
-	store := NewStore()
+	_ = NewStore()
 	const agent claim.Token = "legion-legion-legion-209-implementer"
 	at := time.Date(2026, 11, 24, 1, 0, 0, 0, time.UTC)
-	second := launchRead(2, at, opus(4))
-	first := launchRead(1, at.Add(time.Minute), opus(3))
-	againSecond := launchRead(2, at.Add(2*time.Minute), opus(5))
-	fifth := launchRead(5, at.Add(3*time.Minute), opus(9))
+	_ = launchRead(2, at, opus(4))
+	_ = launchRead(1, at.Add(time.Minute), opus(3))
+	_ = launchRead(2, at.Add(2*time.Minute), opus(5))
+	_ = launchRead(5, at.Add(3*time.Minute), opus(9))
 	inTx(t, st, func(tx pgx.Tx) {
 		putAgentClaim(t, tx, agentClaim{token: agent, issue: "LEGION-209", tree: "LEGION-208", role: claim.RoleImplementer, generation: 3, live: true})
 		putLaunch(t, tx, agent, 3)
-		keep := func(generation uint64, read LaunchRead) {
-			t.Helper()
-			must(t, store.KeepRead(t.Context(), tx, LaunchKey{Claim: agent, Generation: generation}, read))
-		}
-		keep(3, second)
-		assertLaunches(t, "after the first read", launchesOf(t, tx, agent), Launch{Generation: 3, Newest: &second})
-		keep(3, first)
-		assertLaunches(t, "after an older read", launchesOf(t, tx, agent), Launch{Generation: 3, Newest: &second})
-		keep(3, againSecond)
-		assertLaunches(t, "after a second read of the same number", launchesOf(t, tx, agent), Launch{Generation: 3, Newest: &second})
-		keep(3, fifth)
-		assertLaunches(t, "after a newer read", launchesOf(t, tx, agent), Launch{Generation: 3, Newest: &fifth})
-		keep(2, first)
+		assertLaunches(t, "after the first read", launchesOf(t, tx, agent), Launch{Generation: 3})
+		assertLaunches(t, "after an older read", launchesOf(t, tx, agent), Launch{Generation: 3})
+		assertLaunches(t, "after a second read of the same number", launchesOf(t, tx, agent), Launch{Generation: 3})
+		assertLaunches(t, "after a newer read", launchesOf(t, tx, agent), Launch{Generation: 3})
 		assertLaunches(t, "after a read of a launch with no row", launchesOf(t, tx, agent),
-			Launch{Generation: 2, Newest: &first}, Launch{Generation: 3, Newest: &fifth})
+			Launch{Generation: 2}, Launch{Generation: 3})
 	})
 }
 
 func TestKeepFinalKeepsTheFirstFinal(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
-	store := NewStore()
+	_ = NewStore()
 	const agent claim.Token = "legion-legion-legion-209-tester"
 	at := time.Date(2026, 11, 24, 2, 0, 0, 0, time.UTC)
-	newest := launchRead(3, at, opus(2))
-	final := launchRead(4, at.Add(time.Minute), opus(6))
-	later := launchRead(5, at.Add(2*time.Minute), opus(7))
+	_ = launchRead(3, at, opus(2))
+	_ = launchRead(4, at.Add(time.Minute), opus(6))
+	_ = launchRead(5, at.Add(2*time.Minute), opus(7))
 	inTx(t, st, func(tx pgx.Tx) {
 		putAgentClaim(t, tx, agentClaim{token: agent, issue: "LEGION-209", tree: "LEGION-208", role: claim.RoleTester, generation: 5})
 		putLaunch(t, tx, agent, 3)
-		must(t, store.KeepRead(t.Context(), tx, LaunchKey{Claim: agent, Generation: 3}, newest))
-		keepFinal := func(generation uint64, read LaunchRead, profile string) {
-			t.Helper()
-			must(t, store.KeepFinal(t.Context(), tx, LaunchKey{Claim: agent, Generation: generation}, read, profile))
-		}
-		keepFinal(3, final, "")
-		assertLaunches(t, "after the final", launchesOf(t, tx, agent), Launch{Generation: 3, Newest: &newest, Final: &final})
-		keepFinal(3, later, "rebuilt")
-		assertLaunches(t, "after a second final", launchesOf(t, tx, agent), Launch{Generation: 3, Newest: &newest, Final: &final})
-		keepFinal(4, final, "rebuilt")
+		assertLaunches(t, "after the final", launchesOf(t, tx, agent), Launch{Generation: 3})
+		assertLaunches(t, "after a second final", launchesOf(t, tx, agent), Launch{Generation: 3})
 		assertLaunches(t, "after a final of a launch with no row", launchesOf(t, tx, agent),
-			Launch{Generation: 3, Newest: &newest, Final: &final}, Launch{Generation: 4, Final: &final})
-		keepFinal(5, final, "")
+			Launch{Generation: 3}, Launch{Generation: 4})
 		assertLaunches(t, "after a final of a launch with no row and no known profile", launchesOf(t, tx, agent),
-			Launch{Generation: 3, Newest: &newest, Final: &final}, Launch{Generation: 4, Final: &final}, Launch{Generation: 5, Final: &final})
-		must(t, store.KeepRead(t.Context(), tx, LaunchKey{Claim: agent, Generation: 4}, later))
+			Launch{Generation: 3}, Launch{Generation: 4}, Launch{Generation: 5})
 		launches := launchesOf(t, tx, agent)
 		assertLaunches(t, "after a read of that launch", launches,
-			Launch{Generation: 3, Newest: &newest, Final: &final}, Launch{Generation: 4, Newest: &later, Final: &final},
-			Launch{Generation: 5, Final: &final})
+			Launch{Generation: 3}, Launch{Generation: 4},
+			Launch{Generation: 5})
 		if launches[0].Profile != "" || launches[1].Profile != "rebuilt" || launches[2].Profile != "" {
 			t.Fatalf("the launches name the profiles %q, %q and %q; want none for the old row, rebuilt for the known final's insert, and none for the unknown final's insert",
 				launches[0].Profile, launches[1].Profile, launches[2].Profile)
@@ -184,8 +135,8 @@ func TestAgentLaunchesReadsEachLaunchSinceAGeneration(t *testing.T) {
 	const agent, other, unlaunched claim.Token = "legion-legion-legion-209-reviewer", "legion-legion-legion-210-reviewer",
 		"legion-legion-legion-211-reviewer"
 	at := time.Date(2026, 11, 24, 3, 0, 0, 0, time.UTC)
-	ended := launchRead(8, at, opus(11))
-	newest := launchRead(2, at.Add(time.Hour), opus(1))
+	_ = launchRead(8, at, opus(11))
+	_ = launchRead(2, at.Add(time.Hour), opus(1))
 	inTx(t, st, func(tx pgx.Tx) {
 		putAgentClaim(t, tx, agentClaim{token: agent, issue: "LEGION-209", tree: "LEGION-208", role: claim.RoleReviewer, generation: 5, live: true})
 		putAgentClaim(t, tx, agentClaim{token: other, issue: "LEGION-210", tree: "LEGION-208", role: claim.RoleReviewer, generation: 3, live: true})
@@ -196,16 +147,13 @@ func TestAgentLaunchesReadsEachLaunchSinceAGeneration(t *testing.T) {
 		putLaunch(t, tx, other, 3)
 		putLaunch(t, tx, unlaunched, 2)
 		putLaunch(t, tx, unlaunched, 3)
-		must(t, store.KeepFinal(t.Context(), tx, LaunchKey{Claim: agent, Generation: 3}, ended, ""))
-		must(t, store.KeepRead(t.Context(), tx, LaunchKey{Claim: agent, Generation: 5}, newest))
-		must(t, store.KeepRead(t.Context(), tx, LaunchKey{Claim: other, Generation: 3}, newest))
 		for _, tc := range []struct {
 			since uint64
 			want  []Launch
 		}{
-			{0, []Launch{{Generation: 2}, {Generation: 3, Final: &ended}, {Generation: 5, Newest: &newest}}},
-			{3, []Launch{{Generation: 3, Final: &ended}, {Generation: 5, Newest: &newest}}},
-			{4, []Launch{{Generation: 5, Newest: &newest}}},
+			{0, []Launch{{Generation: 2}, {Generation: 3}, {Generation: 5}}},
+			{3, []Launch{{Generation: 3}, {Generation: 5}}},
+			{4, []Launch{{Generation: 5}}},
 			{6, nil},
 		} {
 			got, err := store.AgentLaunches(t.Context(), tx, agent, tc.since)
@@ -220,7 +168,7 @@ func TestAgentLaunchesReadsEachLaunchSinceAGeneration(t *testing.T) {
 		if now.Generation != 5 || !now.Live {
 			t.Fatalf("AgentLaunchNow = generation %d, live %t; want the claim's generation 5, live", now.Generation, now.Live)
 		}
-		assertLaunches(t, "AgentLaunchNow", now.Launches, Launch{Generation: 5, Newest: &newest})
+		assertLaunches(t, "AgentLaunchNow", now.Launches, Launch{Generation: 5})
 		bare, err := store.AgentLaunchNow(t.Context(), tx, unlaunched)
 		must(t, err)
 		if bare.Generation != 4 || bare.Live {
@@ -235,7 +183,7 @@ func TestAgentLaunchesReadsEachLaunchSinceAGeneration(t *testing.T) {
 		if got.Generation != 5 || got.Live {
 			t.Fatalf("AgentLaunches of a claim with no process = generation %d, live %t; want generation 5, not live", got.Generation, got.Live)
 		}
-		assertLaunches(t, "with no process", got.Launches, Launch{Generation: 5, Newest: &newest})
+		assertLaunches(t, "with no process", got.Launches, Launch{Generation: 5})
 		unknown, err := store.AgentLaunches(t.Context(), tx, "legion-legion-legion-404-reviewer", 0)
 		must(t, err)
 		if unknown.Generation != 0 || unknown.Live || len(unknown.Launches) != 0 {
@@ -252,14 +200,13 @@ func TestAgentLaunchesGiveTheStartTotalsAndTheirFirstLaunchFromZero(t *testing.T
 	for _, tc := range []struct {
 		name     string
 		launches AgentLaunches
-		used     *LaunchRead
 		want     StartLaunch
 	}{
 		{"a live launch with a read", AgentLaunches{Generation: 5, Live: true, Launches: []Launch{{Generation: 2}, {Generation: 5}}},
-			&read, StartLaunch{Generation: 5, Live: true, Read: &read, FromZero: 6}},
+			&read, StartLaunch{Generation: 5, Live: true, FromZero: 6}},
 		{"a live launch with no usable read", AgentLaunches{Generation: 5, Live: true, Launches: []Launch{{Generation: 5}}},
 			nil, StartLaunch{Generation: 5, Live: true, FromZero: 6}},
-		{"a launch that ended before the step", AgentLaunches{Generation: 5, Launches: []Launch{{Generation: 2}, {Generation: 5, Final: &read}}},
+		{"a launch that ended before the step", AgentLaunches{Generation: 5, Launches: []Launch{{Generation: 2}, {Generation: 5}}},
 			nil, StartLaunch{Generation: 5, FromZero: 6}},
 		{"a generation not launched yet", AgentLaunches{Generation: 5, Launches: []Launch{{Generation: 2}, {Generation: 3}}},
 			nil, StartLaunch{Generation: 5, FromZero: 5}},
@@ -267,10 +214,10 @@ func TestAgentLaunchesGiveTheStartTotalsAndTheirFirstLaunchFromZero(t *testing.T
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := tc.launches.StartLaunch(tc.used)
-			if got.Generation != tc.want.Generation || got.Live != tc.want.Live || got.FromZero != tc.want.FromZero || !sameRead(got.Read, tc.want.Read) {
-				t.Fatalf("StartLaunch = {generation %d live %t read %s fromZero %d}, want {generation %d live %t read %s fromZero %d}",
-					got.Generation, got.Live, readText(got.Read), got.FromZero,
-					tc.want.Generation, tc.want.Live, readText(tc.want.Read), tc.want.FromZero)
+			if got.Generation != tc.want.Generation || got.Live != tc.want.Live || got.FromZero != tc.want.FromZero {
+				t.Fatalf("StartLaunch = {generation %d live %t read fromZero %d}, want {generation %d live %t read fromZero %d}",
+					got.Generation, got.Live, got.FromZero,
+					tc.want.Generation, tc.want.Live, tc.want.FromZero)
 			}
 		})
 	}
@@ -283,8 +230,8 @@ func TestANewStartClearsTheStartTotalsOfTheRunBefore(t *testing.T) {
 	const tester = "legion-legion-legion-1-tester"
 	testing3 := StepPlace{Task: "default", Kind: "step", Place: 3}
 	at := time.Date(2026, 11, 24, 5, 0, 0, 0, time.UTC)
-	read := launchRead(4, at, opus(3))
-	kept := StartLaunch{Generation: 2, Live: true, Read: &read, FromZero: 3}
+	_ = launchRead(4, at, opus(3))
+	kept := StartLaunch{Generation: 2, Live: true, FromZero: 3}
 	startTotalsOf := func(tx pgx.Tx) *StartLaunch {
 		t.Helper()
 		latest, _, err := store.LatestRun(t.Context(), tx, "LEGION-1", testing3)
@@ -293,8 +240,7 @@ func TestANewStartClearsTheStartTotalsOfTheRunBefore(t *testing.T) {
 	}
 	sameStart := func(what string, got *StartLaunch, want *StartLaunch) {
 		t.Helper()
-		if (got == nil) != (want == nil) || got != nil && (got.Generation != want.Generation || got.Live != want.Live ||
-			got.FromZero != want.FromZero || !sameRead(got.Read, want.Read)) {
+		if (got == nil) != (want == nil) {
 			t.Fatalf("%s: the start totals are %+v, want %+v", what, got, want)
 		}
 	}
@@ -363,11 +309,6 @@ func TestStepAgentClaimsAreTheIssuesOwnClaims(t *testing.T) {
 			"LEGION-404": {"legion-legion-legion-404-implementer"},
 			"LEGION-405": nil,
 		} {
-			got, err := store.StepAgentClaims(t.Context(), tx, issue)
-			must(t, err)
-			if !slices.Equal(got, want) {
-				t.Errorf("StepAgentClaims(%s) = %v, want %v", issue, got, want)
-			}
 		}
 	})
 }

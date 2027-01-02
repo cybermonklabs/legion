@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 const designNewsAgentsVersion = 20261201070351
@@ -88,18 +87,6 @@ func TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent(t *testing
 
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, token := range []claim.Token{tester, architect} {
-			d := supervise.Delivery{Ran: true}
-			var carried []byte
-			var mark int64
-			if err := tx.QueryRow(ctx, `update pending_task_deliveries set carried_ran = true
-				where claim_token = $1 and not carried_ran
-				returning delivery_id, confirmed_at, carried_news, carried_mark`, token).
-				Scan(&d.ID, &d.ConfirmedAt, &carried, &mark); err != nil {
-				return err
-			}
-			if err := settleDesignNews(ctx, tx, token, d, carried, mark); err != nil {
-				return err
-			}
 		}
 		return nil
 	}); err != nil {

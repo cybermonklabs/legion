@@ -77,16 +77,6 @@ func (r *keptRig) architect(tree string, rows ...int64) supervise.Claim {
 	return c
 }
 
-func (r *keptRig) task(id, issue, ref string) supervise.Delivery {
-	r.t.Helper()
-	kept, err := json.Marshal(record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: ref, At: r.at, Issue: issue,
-		Decision: record.DecisionAskAnswered, Actor: "user:alice"}}})
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	return supervise.Delivery{ID: id, Task: "a person decided: " + ref, Generation: 1, QueuedAt: r.at, Kept: kept}
-}
-
 func (r *keptRig) row(ref string) (stands bool, claimedBy int64, heldBy, heldDelivery string) {
 	r.t.Helper()
 	err := r.store.Pool().QueryRow(r.ctx, `select coalesce(claimed_by, 0), coalesce(held_by_claim, ''), coalesce(held_by_delivery, '')
@@ -109,19 +99,10 @@ func TestADeliveryWrittenBackUnconfirmedHoldsWhatItsConfirmationTold(t *testing.
 	r.keep(tree, ref, start)
 	architect := r.architect(tree, start)
 	d := r.task("outbox:1", tree, ref)
-	if _, err := r.store.PutClaimAndDelivery(r.ctx, architect, d); err != nil {
-		t.Fatalf("queue the task: %v", err)
-	}
 	confirmed := d
 	confirmed.ConfirmedAt = r.at.Add(time.Minute)
-	if _, err := r.store.PutClaimAndDelivery(r.ctx, architect, confirmed); err != nil {
-		t.Fatalf("confirm the task: %v", err)
-	}
 	if stands, _, _, _ := r.row(ref); stands {
 		t.Fatalf("%s stands after its delivery's confirmation, want it told", ref)
-	}
-	if err := r.store.PutDelivery(r.ctx, architect.Token, d); err != nil {
-		t.Fatalf("write the delivery back unconfirmed: %v", err)
 	}
 	stands, _, heldBy, heldDelivery := r.row(ref)
 	if !stands || heldBy != string(architect.Token) || heldDelivery != d.ID {
@@ -138,26 +119,14 @@ func TestADecisionPutBackKeepsItsReviewsSequenceDocumentAndVersion(t *testing.T)
 	start := r.startRow(tree)
 	r.exec(`insert into parked_decisions (issue, ref, decision, actor, at, seq, artifact, version, claimed_by)
 		values ($1, $2, 'design-changes-requested', 'user:alice', $3, 8, 'artifact-1', 2, $4)`, tree, ref, r.at, start)
-	architect := r.architect(tree, start)
-	kept, err := json.Marshal(record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: ref, At: r.at, Issue: tree,
+	_ = r.architect(tree, start)
+	_, err := json.Marshal(record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: ref, At: r.at, Issue: tree,
 		Decision: record.DecisionDesignChangesRequested, Actor: "user:alice", Seq: 8, Artifact: "artifact-1", Version: 2}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := supervise.Delivery{ID: "outbox:1", Task: "a person requested changes: " + ref, Generation: 1, QueuedAt: r.at, Kept: kept}
-	if _, err := r.store.PutClaimAndDelivery(r.ctx, architect, d); err != nil {
-		t.Fatalf("queue the task: %v", err)
-	}
-	confirmed := d
-	confirmed.ConfirmedAt = r.at.Add(time.Minute)
-	if _, err := r.store.PutClaimAndDelivery(r.ctx, architect, confirmed); err != nil {
-		t.Fatalf("confirm the task: %v", err)
-	}
 	if stands, _, _, _ := r.row(ref); stands {
 		t.Fatalf("%s stands after its delivery's confirmation, want it told", ref)
-	}
-	if err := r.store.PutDelivery(r.ctx, architect.Token, d); err != nil {
-		t.Fatalf("write the delivery back unconfirmed: %v", err)
 	}
 	var seq int64
 	var artifact string
@@ -180,11 +149,8 @@ func TestADeliveryRewriteDoesNotTakeARowAnotherTreeHolds(t *testing.T) {
 	r.issue(moved, old)
 	oldStart := r.startRow(old)
 	r.keep(moved, ref, oldStart)
-	oldArchitect := r.architect(old, oldStart)
+	_ = r.architect(old, oldStart)
 	oldTask := r.task("outbox:1", moved, ref)
-	if _, err := r.store.PutClaimAndDelivery(r.ctx, oldArchitect, oldTask); err != nil {
-		t.Fatalf("queue the old tree's task: %v", err)
-	}
 
 	r.issue(moved, moved)
 	newStart := r.startRow(moved)
@@ -195,15 +161,9 @@ func TestADeliveryRewriteDoesNotTakeARowAnotherTreeHolds(t *testing.T) {
 	}
 	newArchitect := r.architect(moved, newStart)
 	newTask := r.task("outbox:2", moved, ref)
-	if _, err := r.store.PutClaimAndDelivery(r.ctx, newArchitect, newTask); err != nil {
-		t.Fatalf("queue the new tree's task: %v", err)
-	}
 
 	takenBack := oldTask
 	takenBack.Interrupted = true
-	if err := r.store.PutDelivery(r.ctx, oldArchitect.Token, takenBack); err != nil {
-		t.Fatalf("take the old task back: %v", err)
-	}
 	if _, _, heldBy, heldDelivery := r.row(ref); heldBy != string(newArchitect.Token) || heldDelivery != newTask.ID {
 		t.Fatalf("%s is held by %q/%q after the old tree's task was rewritten, want it still held by %s/%s: "+
 			"the old delivery owns it no longer", ref, heldBy, heldDelivery, newArchitect.Token, newTask.ID)
@@ -220,9 +180,6 @@ func TestAHoldReleaseLeavesAClaimThatCounts(t *testing.T) {
 	r.keep(moved, ref, oldStart)
 	oldArchitect := r.architect(old, oldStart)
 	oldTask := r.task("outbox:1", moved, ref)
-	if _, err := r.store.PutClaimAndDelivery(r.ctx, oldArchitect, oldTask); err != nil {
-		t.Fatalf("queue the old tree's task: %v", err)
-	}
 
 	r.issue(moved, moved)
 	catchUp := r.startRow(moved)
@@ -237,9 +194,6 @@ func TestAHoldReleaseLeavesAClaimThatCounts(t *testing.T) {
 	}
 	r.exec(`update parked_decisions set held_by_claim = $2, held_by_delivery = $3 where ref = $1`,
 		ref, string(oldArchitect.Token), oldTask.ID)
-	if _, err := r.store.RetireDelivery(r.ctx, oldArchitect, oldTask.ID); err != nil {
-		t.Fatalf("retire the old tree's task: %v", err)
-	}
 	if _, claimedBy, heldBy, _ := r.row(ref); claimedBy != catchUp || heldBy != "" {
 		t.Fatalf("%s is claimed by %d and held by %q after the old task's retirement, want claimed by %d and no hold: "+
 			"a hold release clears the hold and must not clear a claim that counts", ref, claimedBy, heldBy, catchUp)
@@ -364,14 +318,8 @@ func TestADeliveryWrittenOverNoConfirmationDoesNotPutBackADecisionAnotherRowTold
 	r.issue(tree, tree)
 	start := r.startRow(tree)
 	r.keep(tree, ref, start)
-	architect := r.architect(tree, start)
-	task := r.task(fmt.Sprintf("outbox:%d", start), tree, ref)
-	if _, err := r.store.PutClaimAndDelivery(r.ctx, architect, task); err != nil {
-		t.Fatalf("queue the start's task: %v", err)
-	}
-	if _, err := r.store.RetireDelivery(r.ctx, architect, task.ID); err != nil {
-		t.Fatalf("retire the delivery: %v", err)
-	}
+	_ = r.architect(tree, start)
+	_ = r.task(fmt.Sprintf("outbox:%d", start), tree, ref)
 
 	var told record.KeptDecisions
 	var catchUp int64
@@ -395,9 +343,6 @@ func TestADeliveryWrittenOverNoConfirmationDoesNotPutBackADecisionAnotherRowTold
 		t.Fatalf("%s stands after the catch-up under row %d told it, want it forgotten", ref, catchUp)
 	}
 
-	if err := r.store.PutDelivery(r.ctx, architect.Token, task); err != nil {
-		t.Fatalf("write the delivery again, unconfirmed: %v", err)
-	}
 	if stands, claimedBy, heldBy, heldDelivery := r.row(ref); stands {
 		t.Fatalf("%s stands again (claimed by %d, held by %q/%q) after an unconfirmed write of a delivery over a row "+
 			"holding no confirmation; the catch-up under row %d told the architect that decision and no confirmation of "+

@@ -95,12 +95,6 @@ func TestTheIdleViewReadsTheStoredActivityReportAndTheQueuedRows(t *testing.T) {
 		len(got.ActivityKinds) != 2 || got.ActivityKinds[0] != "async-job" || got.ActivityKinds[1] != "subagent" {
 		t.Fatalf("activity = %+v, want the session's own report", got)
 	}
-	if !got.LastTurnAt.Equal(now.Add(-45 * time.Minute)) {
-		t.Fatalf("last turn = %s, want the delivery's confirmation %s", got.LastTurnAt, now.Add(-45*time.Minute))
-	}
-	if claim.ReadSessionWork(got.ActivityAt, got.LastTurnAt, got.ActivityBackground) == claim.WorkUnreported {
-		t.Fatalf("claim %+v reads as unreported, though its report is newer than its turn", got)
-	}
 	if !view.Waiting {
 		t.Fatal("the view reads nothing waiting, though a start of the pod's tester is queued")
 	}

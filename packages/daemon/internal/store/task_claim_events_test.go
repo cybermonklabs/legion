@@ -145,15 +145,11 @@ func TestAClaimATaskLaunchHoldsQueuesWhatEveryOtherClaimQueues(t *testing.T) {
 			}
 			admit := func(c supervise.Claim) error { return held.admit(t, s, c) }
 			put := func(c supervise.Claim) error { return claimWritten(s.PutClaim(ctx, c)) }
-			confirm := func(c supervise.Claim) error { return claimWritten(s.PutClaimAndDelivery(ctx, c, stateTask)) }
-			retire := func(c supervise.Claim) error { return claimWritten(s.RetireDelivery(ctx, c, stateTask.ID)) }
 
 			step("the first admission", inState(last, supervise.StateQueued), admit, false, "")
 			step("the launch", launched(last, 1), put, false, "")
 			step("the registration", registered(last, "ses-1"), put, true, "", "launch implementer ses-1 fresh")
 			step("the ready", inState(last, supervise.StateReady), put, false, "")
-			step("the turn's start", inState(last, supervise.StateWorking), confirm, false, "")
-			step("the turn's end", inState(last, supervise.StateIdle), retire, false, "")
 			step("the end that leaves its session behind", forgotten(ended(last, supervise.StateQueued)), put, true, "ses-1", "end implementer ses-1 ")
 			step("the second launch", launched(last, 2), put, false, "")
 			step("the registration of a fresh session", registered(last, "ses-2"), put, true, "", "launch implementer ses-2 fresh")

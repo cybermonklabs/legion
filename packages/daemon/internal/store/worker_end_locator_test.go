@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
 type stillClock struct{}
@@ -44,11 +43,10 @@ func machineOn(t *testing.T, s *Store, c supervise.Claim, processes *fake.Runtim
 	m, err := supervise.NewMachine(t.Context(), supervise.Deps{
 		Runtime: processes, Conns: conns, Store: s, Specs: bareSpecs{}, Clock: stillClock{},
 		Log:    slog.New(slog.DiscardHandler),
-		Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2},
+		Limits: supervise.Limits{LaunchFailures: 3},
 		Timeouts: supervise.Timeouts{Boot: time.Minute, RegistrationIntervals: 3, RPC: 5 * time.Second,
 			Probe: 30 * time.Second, Stop: 10 * time.Second, LaunchBackoff: time.Millisecond},
 		WorkerRelease: "v1",
-		WorkerEvent:   func(context.Context, workerevent.Event) error { return nil },
 	}, c)
 	if err != nil {
 		t.Fatalf("new machine: %v", err)

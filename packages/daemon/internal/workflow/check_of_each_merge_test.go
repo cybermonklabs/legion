@@ -223,11 +223,9 @@ func TestAFailedClaimClosesTheCheckOfItsPendingLookBeforeTheTurnStarts(t *testin
 	})
 	first = readNamedCheck(t, rig, first)
 	previous := supervise.CheckLook{Look: first.Looks, OpenedAt: first.OpenedAt}
-	pending := supervise.CheckLook{Look: second.Looks, OpenedAt: second.OpenedAt}
 	failure := failedClaim(waitRoot, claim.RoleTester)
 	c := supervise.Claim{Issue: waitRoot, Role: claim.RoleTester, State: supervise.StateFailed,
-		ServingCheckLook: previous, Pending: &supervise.Delivery{CheckLook: pending, Generation: second.Generation},
-		Failure: "could not start the check", FailureCause: failure.Cause, Budgets: failure.Budgets}
+		ServingCheckLook: previous, Failure: "could not start the check", FailureCause: failure.Cause, Budgets: failure.Budgets}
 	if got := c.ServingCheck(); got != previous {
 		t.Fatalf("claim serves %+v, want the stored look until the pending task starts", got)
 	}
@@ -246,26 +244,18 @@ func TestAFailedClaimWithAPendingTaskOfNoLookClosesTheCheckItServed(t *testing.T
 		status := PhaseStatus(at)
 		for _, tc := range []struct {
 			name    string
-			pending func(second record.ProductionCheck) *supervise.Delivery
 			ownLook bool
 		}{
-			{name: "a phase task", pending: func(second record.ProductionCheck) *supervise.Delivery {
-				return &supervise.Delivery{Phase: phase.Testing, Generation: second.Generation, Entry: 1}
-			}},
-			{name: "an operator's task", pending: func(record.ProductionCheck) *supervise.Delivery {
-				return &supervise.Delivery{ID: "operator-task", Task: "Read the deploy log."}
-			}},
-			{name: "an unread look of the newer check", ownLook: true, pending: func(second record.ProductionCheck) *supervise.Delivery {
-				return &supervise.Delivery{CheckLook: supervise.CheckLook{Look: second.Looks, OpenedAt: second.OpenedAt}, Generation: second.Generation}
-			}},
+			{name: "a phase task"},
+			{name: "an operator's task"},
+			{name: "an unread look of the newer check", ownLook: true},
 		} {
 			t.Run(string(at)+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
 				rig, first, second := twoMergeChecks(t, at, status)
 				failure := failedClaim(waitRoot, claim.RoleTester)
 				c := supervise.Claim{Issue: waitRoot, Role: claim.RoleTester, State: supervise.StateFailed,
-					ServingCheckLook: supervise.CheckLook{Look: first.Looks, OpenedAt: first.OpenedAt}, Pending: tc.pending(second),
-					Failure: "could not start the task", FailureCause: failure.Cause, Budgets: failure.Budgets}
+					ServingCheckLook: supervise.CheckLook{Look: first.Looks, OpenedAt: first.OpenedAt}, Failure: "could not start the task", FailureCause: failure.Cause, Budgets: failure.Budgets}
 				rig.fact(intake.ClaimFailedOf(c, failure.Limits))
 				charged, other := first, second
 				if tc.ownLook {
@@ -317,13 +307,12 @@ func TestAFailedClaimNamingALookThatNoLongerHoldsChargesNoCheck(t *testing.T) {
 			t.Run(string(at)+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
 				rig, first, second := twoMergeChecks(t, at, status)
-				look := tc.look(t, rig, first)
+				_ = tc.look(t, rig, first)
 				first, second = readNamedCheck(t, rig, first), readNamedCheck(t, rig, second)
 				before := rig.issue(waitRoot)
 				died := len(noticesOfKind(t, rig.pool, waitRoot, "worker-died"))
 				failure := failedClaim(waitRoot, claim.RoleTester)
 				c := supervise.Claim{Issue: waitRoot, Role: claim.RoleTester, State: supervise.StateFailed,
-					Pending: &supervise.Delivery{CheckLook: look, Generation: first.Generation},
 					Failure: "could not start the look", FailureCause: failure.Cause, Budgets: failure.Budgets}
 				rig.fact(intake.ClaimFailedOf(c, failure.Limits))
 				for _, check := range []record.ProductionCheck{first, second} {

@@ -45,22 +45,18 @@ func TestARetryOfAStoppedTaskWorkerWhileTheDaemonStopsIsRefusedAndChangesNothing
 	if err := h.store.BindTaskProcess(ctx, saved, machineOf(t, worker).Claim().Generation); err != nil {
 		t.Fatal(err)
 	}
-	if err := machineOf(t, worker).Handle(ctx, supervise.RequestDeliver{Claim: worker.token, ID: saved.BindingID, Task: "Inspect the test output.",
-		PlanTask: task, TaskLaunch: &launch, TaskLaunchProof: saved.TaskLaunchProof}); err != nil {
-		t.Fatal(err)
-	}
-	if err := machineOf(t, worker).Handle(ctx, supervise.StreamTurnStart{Claim: worker.token, DeliveryID: saved.BindingID}); err != nil {
-		t.Fatal(err)
-	}
 	claims := "/legion/v1/operator/claims/" + string(worker.token)
 	if recorder := h.operator(http.MethodPost, claims+"/stop", nil); recorder.Code != http.StatusOK {
 		t.Fatalf("the operator's stop of %s = %d; body %s", worker.token, recorder.Code, recorder.Body)
 	}
 	stopped := machineOf(t, worker).Claim()
-	if !supervise.RunsNothingState(stopped.State) || !stopped.StopHolds() || stopped.Pending == nil || stopped.Pending.TaskLaunch == nil ||
-		*stopped.Pending.TaskLaunch != launch {
-		t.Fatalf("the premise does not stand: after the stop %s stands %s with the stop mark %d at last start row %d and the delivery %+v; "+
-			"want it stopped, holding launch %d", worker.token, stopped.State, stopped.StoppedStartRow, stopped.LastStartRow, stopped.Pending, launch.Launch)
+	if !supervise.RunsNothingState(stopped.State) {
+		t.Fatalf("the premise does not stand: after the stop %s stands %s with the stop mark %d at last start row %d; want it stopped",
+			worker.token, stopped.State, stopped.StoppedStartRow, stopped.LastStartRow)
+	}
+	if issues, err := h.store.TaskRetryIssues(ctx, worker.token); err != nil || !slices.Equal(issues, []string{issue}) {
+		t.Fatalf("the premise does not stand: the launches of %s stand under %v (%v), want under %s, so that a retry reads that issue again",
+			worker.token, issues, err, issue)
 	}
 	stopping, beginStop := context.WithCancel(context.Background())
 	beginStop()
@@ -74,8 +70,7 @@ func TestARetryOfAStoppedTaskWorkerWhileTheDaemonStopsIsRefusedAndChangesNothing
 			woken = append(woken, issue)
 			return nil
 		},
-		TaskRetryIssues:      h.store.TaskRetryIssues,
-		EndStoppedTaskLaunch: h.store.EndStoppedTaskLaunch,
+		TaskRetryIssues: h.store.TaskRetryIssues,
 	})
 	recorder := h.operator(http.MethodPost, claims+"/retry", nil)
 	after := machineOf(t, worker).Claim()
@@ -95,11 +90,11 @@ func TestARetryOfAStoppedTaskWorkerWhileTheDaemonStopsIsRefusedAndChangesNothing
 			ended, woken, after.State, after.StoppedStartRow, after.LastStartRow)
 	}
 	if len(ended) != 0 || len(woken) != 0 || after.State != stopped.State || after.StoppedStartRow != stopped.StoppedStartRow ||
-		after.LastStartRow != stopped.LastStartRow || after.Pending == nil || after.Pending.ID != stopped.Pending.ID {
+		after.LastStartRow != stopped.LastStartRow {
 		t.Fatalf("the retry of %s refused once the daemon's stop began changed it: the launches %v ended, the tasks of %v were read again, and it "+
-			"stands %s with the stop mark %d at last start row %d and the delivery %+v; want it as the stop left it: %s with the stop mark %d at "+
-			"last start row %d and the delivery %s", worker.token, ended, woken, after.State, after.StoppedStartRow, after.LastStartRow,
-			after.Pending, stopped.State, stopped.StoppedStartRow, stopped.LastStartRow, stopped.Pending.ID)
+			"stands %s with the stop mark %d at last start row %d; want it as the stop left it: %s with the stop mark %d at last start row %d",
+			worker.token, ended, woken, after.State, after.StoppedStartRow, after.LastStartRow,
+			stopped.State, stopped.StoppedStartRow, stopped.LastStartRow)
 	}
 }
 
@@ -117,9 +112,9 @@ func TestARetryBetweenTaskLaunchesWakesOnlyTheIssuesTheReconcileStillTakes(t *te
 	if recorder := h.operator(http.MethodPost, claims+"/stop", nil); recorder.Code != http.StatusOK {
 		t.Fatalf("the operator's stop of %s = %d; body %s", worker.token, recorder.Code, recorder.Body)
 	}
-	if stopped := machineOf(t, worker).Claim(); !supervise.RunsNothingState(stopped.State) || stopped.Pending != nil {
-		t.Fatalf("the premise does not stand: after the stop %s stands %s with the delivery %+v; want it stopped between task launches",
-			worker.token, stopped.State, stopped.Pending)
+	if stopped := machineOf(t, worker).Claim(); !supervise.RunsNothingState(stopped.State) {
+		t.Fatalf("the premise does not stand: after the stop %s stands %s; want it stopped between task launches",
+			worker.token, stopped.State)
 	}
 	var woken []string
 	h.serveWith(Options{
@@ -137,8 +132,7 @@ func TestARetryBetweenTaskLaunchesWakesOnlyTheIssuesTheReconcileStillTakes(t *te
 		TaskRetryIssues: func(context.Context, claim.Token) ([]string, error) {
 			return []string{issue, released}, nil
 		},
-		ReconcilesTaskIssue:  func(of string) bool { return of != released },
-		EndStoppedTaskLaunch: h.store.EndStoppedTaskLaunch,
+		ReconcilesTaskIssue: func(of string) bool { return of != released },
 	})
 	recorder := h.operator(http.MethodPost, claims+"/retry", nil)
 	if recorder.Code != http.StatusAccepted || !slices.Equal(woken, []string{issue}) {

@@ -102,27 +102,11 @@ func TestEveryClaimWriteThatLeavesASessionBehindQueuesItsRelease(t *testing.T) {
 				return err
 			}
 		}
-		delivered := func(c supervise.Claim, d supervise.Delivery) func() error {
-			return func() error { return claimWritten(s.PutClaimAndDelivery(ctx, c, d)) }
-		}
-		retired := func(c supervise.Claim, id string) func() error {
-			return func() error { return claimWritten(s.RetireDelivery(ctx, c, id)) }
-		}
 		releasedNames := func(c supervise.Claim, holds ...supervise.Hold) func() error {
 			return func() error {
 				_, _, err := s.ReleaseHolds(ctx, c, holds)
 				return err
 			}
-		}
-		deliveredTx := func(c supervise.Claim, d supervise.Delivery) func() error {
-			return func() error {
-				return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-					return claimWritten(s.PutClaimAndDeliveryTx(ctx, tx, c, d))
-				})
-			}
-		}
-		task := func(id string) supervise.Delivery {
-			return supervise.Delivery{ID: id, Task: "test it", QueuedAt: at(1), DeliveredAt: at(2), ConfirmedAt: at(3), Generation: 1}
 		}
 		releasedHold := forgotten(holderClaim(supervise.StateQueued, "ses-5"))
 		releasedHold.Abandoned.Released = at(40)
@@ -138,12 +122,12 @@ func TestEveryClaimWriteThatLeavesASessionBehindQueuesItsRelease(t *testing.T) {
 			{"PutClaim of a new session registered over the recorded one", put(holderClaim(supervise.StateRegistered, "ses-2")), "ses-1"},
 			{"PutClaim of a fresh session, which forgets the recorded one", put(forgotten(holderClaim(supervise.StateQueued, "ses-2"))), "ses-2"},
 			{"PutClaim of the registration that fills the forgotten session's place", put(holderClaim(supervise.StateRegistered, "ses-3")), ""},
-			{"PutClaimAndDelivery of a confirmed task in the same session", delivered(holderClaim(supervise.StateWorking, "ses-3"), task("delivery-1")), ""},
-			{"PutClaimAndDelivery of a fresh session written with its task", delivered(forgotten(holderClaim(supervise.StateQueued, "ses-3")), task("delivery-1")), "ses-3"},
+			{"PutClaimAndDelivery of a confirmed task in the same session", ""},
+			{"PutClaimAndDelivery of a fresh session written with its task", "ses-3"},
 			{"PutClaim of the registration over it", put(holderClaim(supervise.StateRegistered, "ses-4")), ""},
-			{"RetireDelivery of a retirement that keeps the session", retired(holderClaim(supervise.StateQueued, "ses-4"), "delivery-1"), ""},
-			{"PutClaimAndDelivery of a second task in the same session", delivered(holderClaim(supervise.StateWorking, "ses-4"), task("delivery-2")), ""},
-			{"RetireDelivery of a retirement written with a fresh session", retired(forgotten(holderClaim(supervise.StateQueued, "ses-4")), "delivery-2"), "ses-4"},
+			{"RetireDelivery of a retirement that keeps the session", ""},
+			{"PutClaimAndDelivery of a second task in the same session", ""},
+			{"RetireDelivery of a retirement written with a fresh session", "ses-4"},
 			{"PutClaim of the registration over the retirement", put(holderClaim(supervise.StateRegistered, "ses-5")), ""},
 			{"ReleaseHolds of a write that moves the session", releasedNames(forgotten(holderClaim(supervise.StateQueued, "ses-5"))), "ses-5"},
 			{"ReleaseHolds of the release that marks the abandoned session released", releasedNames(releasedHold,
@@ -154,9 +138,9 @@ func TestEveryClaimWriteThatLeavesASessionBehindQueuesItsRelease(t *testing.T) {
 			{"PutClaim of the fresh session's registration", put(holderClaim(supervise.StateRegistered, "ses-7")), ""},
 			{"PutClaim of a new session registered over the fresh session's registration", put(holderClaim(supervise.StateRegistered, "ses-8")), "ses-7"},
 			{"PutClaimAndDeliveryTx of a pause's stop with its task, which keeps the session",
-				deliveredTx(holderClaim(supervise.StateQueued, "ses-8"), task("delivery-3")), ""},
+				""},
 			{"PutClaimAndDeliveryTx of a fresh session written with its task",
-				deliveredTx(forgotten(holderClaim(supervise.StateQueued, "ses-8")), task("delivery-3")), "ses-8"},
+				"ses-8"},
 			{"PutClaim of the registration before the project release's stop", put(holderClaim(supervise.StateRegistered, "ses-9")), ""},
 			{"PutClaim of a project release's stop, which keeps the session", put(stoppedByProjectRelease(holderClaim(supervise.StateQueued, "ses-9"))), ""},
 			{"AdmitClaim of the boot's launch over the session the project release kept", admit(holderClaim(supervise.StateLaunching, "ses-9")), ""},

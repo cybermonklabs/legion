@@ -58,10 +58,11 @@ func TestAFactsPassStartsAMissingAgentAndSendsALiveAgentNothingAgain(t *testing.
 
 func TestTheRepairRunsOnThePassANamedFactOrTheListingCauses(t *testing.T) {
 	t.Parallel()
-	named := intake.TaskConfirmed{Issue: "LEGION-9", Role: claim.RoleTester, Generation: 1}
+	named := intake.ClaimReady{Issue: "LEGION-9", Role: claim.RoleTester}
 	owesItsPass := func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 		t.Helper()
-		applyUnsettled(t, pool, "supervisor", "task-confirmed", named, engineStub{}, admission)
+		seedRewritten(t, pool)
+		applyUnsettled(t, pool, "supervisor", "claim-ready", named, rewriteIssue{rewritten}, admission)
 		if owed, paid, _ := admission.OwedPasses(); owed <= paid {
 			t.Fatalf("the fact owes no pass (owed %d, paid %d), want the one a later pass pays, or this case proves nothing", owed, paid)
 		}

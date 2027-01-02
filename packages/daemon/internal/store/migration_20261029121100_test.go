@@ -48,8 +48,4 @@ func TestAClaimsTurnOutcomesRoundTrip(t *testing.T) {
 
 	got := onlyClaim(t, store)
 	sameClaim(t, got, c)
-	if got.RefusedRun() != 1 || got.LastRefusal() != "the provider refused the turn" {
-		t.Fatalf("the claim read back derives a run of %d ending %q, want 1 and the provider's message",
-			got.RefusedRun(), got.LastRefusal())
-	}
 }

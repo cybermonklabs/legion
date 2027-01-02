@@ -26,7 +26,6 @@ func idleChild() pods.IdleView {
 			{
 				Token: "legion-legion-legion-209-implementer", Role: claim.RoleImplementer,
 				State:      supervise.StateIdle,
-				LastTurnAt: idleNow.Add(-20 * time.Minute),
 				ActivityAt: idleNow.Add(-15 * time.Minute),
 			},
 			{

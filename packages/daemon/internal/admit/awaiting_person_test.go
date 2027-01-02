@@ -306,38 +306,6 @@ func TestAHeldRootIsNotDecidedBeforeTheConsumerCatchesUp(t *testing.T) {
 	}
 }
 
-func TestAWaitHeldByUntakenWorkStartsOnTheOwedPass(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedSlotted(t, pool, "LEGION-208", "U")
-	seedArchitectClaim(t, pool, "LEGION-208", false)
-	seedHandBack(t, pool, "LEGION-208", "ask-q", 5)
-	admission := newAdmission(t, 1, nil)
-	tick(t, pool, admission, "tick-1")
-	if got := issue(t, pool, "LEGION-208").Phase; got != phase.Admitted {
-		t.Fatalf("phase = %s, want the root to keep its slot while its task is untaken", got)
-	}
-
-	confirmed := fixedNow
-	if _, err := pool.Exec(context.Background(), `update pending_task_deliveries set confirmed_at = $1`, confirmed); err != nil {
-		t.Fatalf("confirm the architect's task: %v", err)
-	}
-	fact := intake.TaskConfirmed{Issue: "LEGION-208", Role: claim.RoleArchitect, Generation: 1}
-	applyUnsettled(t, pool, "supervise", "task-confirmed-1", fact, admission)
-	if got := issue(t, pool, "LEGION-208").Phase; got != phase.Admitted {
-		t.Fatalf("phase = %s, want no pass in the task confirmation", got)
-	}
-	if owed, paid := owedCounts(admission); owed != paid+1 {
-		t.Fatalf("owed = %d, paid = %d, want one pass owed by the confirmation", owed, paid)
-	}
-	if got := settleOwedPasses(t, pool, admission); got != 1 {
-		t.Fatalf("settled %d passes, want one owed by the confirmation", got)
-	}
-	if got := issue(t, pool, "LEGION-208").Phase; got != phase.AwaitingPerson {
-		t.Fatalf("phase = %s, want the wait to start once the task was taken", got)
-	}
-}
-
 func TestAnAwaitingRootAnOutsiderClaimedLeavesTheWorkflow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

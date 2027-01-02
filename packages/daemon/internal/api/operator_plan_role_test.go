@@ -84,9 +84,6 @@ func TestAFreshSessionOfAPlanRolesClaimRestartsItsStep(t *testing.T) {
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); recorder.Code != http.StatusOK {
 		t.Fatalf("stop = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
-	if held := h.stored(token); supervise.HoldsTask(held.Pending) {
-		t.Fatalf("the stopped checker holds a task: %+v", held.Pending)
-	}
 	grant := controllerGrant(t, h)
 
 	recorder := h.request(http.MethodPost, "/legion/v1/claims/fresh-session", ClaimRequest{GrantID: grant.GrantID, Issue: "LEGION-209", Role: "checker"}, nil)

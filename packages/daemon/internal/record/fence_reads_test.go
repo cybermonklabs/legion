@@ -273,11 +273,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		"store Store.BindTaskProcessBeforeBrief": func(ctx context.Context, _ pgx.Tx) error {
 			return st.BindTaskProcessBeforeBrief(ctx, launch, locator)
 		},
-		"store Store.MarkTaskRecoveryNotice": func(ctx context.Context, _ pgx.Tx) error {
-			replacement := launch
-			replacement.Launch++
-			return st.MarkTaskRecoveryNotice(ctx, replacement, "relaunch:scope-test")
-		},
 		"store Store.RecordObservedTaskExit": func(ctx context.Context, _ pgx.Tx) error {
 			return st.RecordObservedTaskExit(ctx, launch, runtime.Observation{Kind: runtime.Gone, Locator: locator, At: time.Now()})
 		},
@@ -330,7 +325,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := ResetGatesAfterEarlierRelease(ctx, tx, records, "TEST", nil, time.Now())
 			return err
 		},
-		"record RunsAStep": func(ctx context.Context, tx pgx.Tx) error { _, err := RunsAStep(ctx, tx, "agent"); return err },
 		"record Postgres.tellGiveUp": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.tellGiveUp(ctx, tx, "TEST-1", 1, time.Now())
 			return err
