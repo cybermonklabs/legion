@@ -1,0 +1,124 @@
+// Package main times the editor's Markdown code in V8 beside pmdoc, in one process, in turns.
+package main
+
+import (
+	"flag"
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"runtime"
+	"strconv"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
+)
+
+func main() {
+	mode := flag.String("mode", "paragraph", "paragraph, pieces")
+	sizes := flag.String("sizes", "2000,10000,27000,50000,100000,640000", "paragraph sizes in bytes")
+	around := flag.Int("document", 1<<20, "document size in bytes")
+	count := flag.Int("n", 200, "changes for each case")
+	raw := flag.String("raw", "", "file of every time taken")
+	flag.Parse()
+	if *raw != "" {
+		var err error
+		rawFile, err = os.Create(*raw)
+		check(err)
+		defer rawFile.Close()
+	}
+	engine := newEngine(mdengine.Config{Instances: 1, HeapLimit: 2 << 30, Clock: true})
+	defer engine.Close()
+	switch *mode {
+	case "paragraph":
+		for _, plan := range []bool{false, true} {
+			for _, size := range strings.Split(*sizes, ",") {
+				bytes, err := strconv.Atoi(size)
+				check(err)
+				measureParagraph(engine, plan, bytes, *around, *count)
+			}
+		}
+	case "pieces":
+		comparePieces(engine, *count)
+	default:
+		panic("no such mode " + *mode)
+	}
+}
+
+func phrasesOf(text string) []string {
+	var phrases []string
+	words := strings.Split(text, " ")
+	for index, word := range words[:len(words)-1] {
+		if strings.HasPrefix(word, "mark") && len(word) == 9 {
+			phrases = append(phrases, word+" "+words[index+1])
+		}
+	}
+	return phrases
+}
+
+func measureParagraph(engine *mdengine.Engine, plan bool, size, around, count int) {
+	w := &writer{random: rand.New(rand.NewPCG(10564, uint64(size))), plan: plan}
+	long := w.paragraph(size)
+	markdown, _ := documentAround(long, around, w)
+	s := newSubject(markdown)
+	block := 0
+	for index := range s.tops {
+		if len(s.text(index)) > len(s.text(block)) || index == 0 {
+			if s.tree.Children[index].Type == "paragraph" && strings.HasPrefix(s.text(index), long[:14]) {
+				block = index
+			}
+		}
+	}
+	name := fmt.Sprintf("%s %d", map[bool]string{false: "prose", true: "plan"}[plan], size)
+	fmt.Printf("DOCUMENT %s: bytes=%d blocks=%d paragraph=%d\n", name, len(s.rendered.Markdown), len(s.tops), len(s.text(block)))
+	phrases := phrasesOf(s.text(block))
+	samples := map[string][]sample{}
+	differ, uncovered := map[string]int{}, map[string]int{}
+	const warm = 10
+	if size > 200_000 {
+		count = min(count, 60)
+	}
+	for turn := range count + warm {
+		phrase := strings.TrimRight(phrases[w.random.IntN(len(phrases))], ".")
+		ch := change{block: block, find: phrase, with: phrase[:10] + w.word() + "s"}
+		results := map[string]edited{}
+		arms := []string{"engine, whole paragraph", "go 1", "engine, a piece", "go 2"}
+		for index := range arms {
+			arm := arms[(index+turn)%len(arms)]
+			runtime.GC()
+			why := ""
+			took := timed(func(c *clock) {
+				switch arm {
+				case "engine, whole paragraph":
+					results[arm] = s.engineEdit(engine, ch, c)
+				case "engine, a piece":
+					results[arm], why = s.pieceEdit(engine, ch, c)
+				default:
+					results[arm] = s.goEdit(ch, c)
+				}
+			})
+			if why != "" {
+				uncovered[why]++
+				continue
+			}
+			if turn >= warm {
+				samples[arm] = append(samples[arm], took)
+			}
+		}
+		for arm, got := range results {
+			want := results["go 1"]
+			if got.markdown == "" {
+				continue
+			}
+			if got.markdown != want.markdown {
+				differ[arm+": text"]++
+			}
+			if !got.block.Equal(want.block) {
+				differ[arm+": tree"]++
+			}
+		}
+	}
+	for _, arm := range []string{"engine, whole paragraph", "go 1", "go 2", "engine, a piece"} {
+		report(name, arm, samples[arm])
+	}
+	fmt.Printf("ANSWERS %s: of %d changes, other than the Go copy: %v; no piece: %v\n", name, count+warm, differ, uncovered)
+}

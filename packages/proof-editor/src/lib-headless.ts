@@ -31,6 +31,7 @@ export interface HeadlessProofOptions {
   blockSchema?: BlockSchema;
   renderBlock?: HostBlockRenderer;
   readOnly?: boolean;
+  writing?: RemarkStringifyOptions;
 }
 
 let markOpens = 0;
@@ -118,11 +119,13 @@ export async function createHeadlessProof(
 
   const serializeProcessor = applySerializerRemarkPlugins(unified())
     .use(remarkStringify, {
+      ...options.writing,
       handlers: {
         proofMark: proofMarkHandler,
         dispatchMark: dispatchMarkHandler,
         ...hardBreakHandlers,
         ...autolinkHandlers,
+        ...options.writing?.handlers,
       },
       join: [nonInterruptingSublistJoin],
     } as RemarkStringifyOptions)
