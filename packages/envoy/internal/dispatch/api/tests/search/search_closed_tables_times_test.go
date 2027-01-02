@@ -21,6 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -76,8 +77,13 @@ func TestClosedSearchTablesTimes(t *testing.T) {
 	recorder := &closedTablesRecorder{settings: map[*pgx.Conn][]string{}}
 	traced := storetest.TracedStore(t, database, recorder)
 	broker := events.NewBroker()
-	handler, deps := newClosedTablesHandler(t, traced, corpusQueryEmbedder(t, database), broker)
+	tokens := ciphertokentest.NewStubBroker(t)
+	handler, deps := newClosedTablesHandler(t, traced, corpusQueryEmbedder(t, database), broker, tokens)
 	bench.prepareReaders(deps)
+	bench.caller = testserver.NewBrokerCaller(t)
+	agentToken := apitest.PersonScopedTokenAnswer(bench.caller.Jkt)
+	agentToken.Person, agentToken.Session = closedBenchFull, closedBenchSession
+	tokens.Says(closedBenchToken, agentToken)
 	if response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/search?q=reads&keywords_only=true", nil, closedBenchFull); response.Code != http.StatusOK {
 		t.Fatalf("the search that drains the queue: status=%d", response.Code)
 	}
@@ -88,13 +94,16 @@ func TestClosedSearchTablesTimes(t *testing.T) {
 
 	queries := corpusReadsQueries(t, database)
 	var captured []closedRequest
-	for _, reader := range []closedReader{bench.full, bench.limited} {
+	for _, reader := range []closedReader{bench.full, bench.limited, bench.agent} {
 		for _, form := range bench.forms(queries) {
-			if form.fullOnly && reader.login != closedBenchFull {
+			if form.fullOnly && reader.name == "limited" {
 				continue
 			}
 			recorder.reset()
 			request := apitest.NewDispatchRequest(t, http.MethodGet, form.target, nil, reader.login)
+			if reader.name == "agent" {
+				request = bench.caller.Presenting(t, http.MethodGet, form.target, closedBenchToken, nil)
+			}
 			for name, value := range form.headers {
 				request.Header.Set(name, value)
 			}
@@ -116,6 +125,7 @@ func TestClosedSearchTablesTimes(t *testing.T) {
 			t.Logf("REQUEST reader=%s form=%s status=%d route_ms=%.1f results=%d total=%d degraded=%q statements=%d search_table_statements=%d",
 				reader.name, form.name, response.Code, ms(took), len(body.Results), body.Total, body.Degraded, len(statements), len(kept))
 			if response.Code != http.StatusOK {
+				t.Logf("MISSING reader=%s form=%s status=%d body=%.300s", reader.name, form.name, response.Code, response.Body.String())
 				continue
 			}
 			hits := make([]closedHit, 0, len(body.Results))
@@ -155,7 +165,7 @@ func TestClosedSearchTablesTimes(t *testing.T) {
 		for index, statement := range request.statements {
 			key := request.key(index)
 			results[key]["app-policy"] = bench.measure(key, statement, closedApp(request.reader), false)
-			if request.reader.login == closedBenchFull {
+			if request.reader.name == "full" {
 				results[key]["open-policy"] = bench.measure(key, statement, closedOpen(request.reader), false)
 			}
 		}
@@ -169,6 +179,8 @@ const (
 	closedBenchFull    = "bench-full@example.com"
 	closedBenchLimited = "bench-limited@example.com"
 	closedBenchOwner   = "bench-owner@example.com"
+	closedBenchSession = "ses_closedbench0001"
+	closedBenchToken   = "closed-bench-agent-token"
 )
 
 func closedBenchRuns() int {
@@ -187,6 +199,8 @@ type closedBench struct {
 	small, quiet string
 	full         closedReader
 	limited      closedReader
+	agent        closedReader
+	caller       *testserver.BrokerCaller
 	author       string
 	asOf         string
 	tables       []string
@@ -331,6 +345,7 @@ func (b *closedBench) prepareReaders(deps core.Deps) {
 	}
 	b.full = closedReader{name: "full", login: closedBenchFull, viewer: store.Viewer{Sees: visible, Person: closedBenchFull, Open: true}}
 	b.limited = closedReader{name: "limited", login: closedBenchLimited, viewer: store.Viewer{Sees: []string{b.small}, Person: closedBenchLimited}}
+	b.agent = closedReader{name: "agent", login: closedBenchFull, viewer: store.Viewer{Sees: visible, Person: closedBenchFull, Session: closedBenchSession, Open: true}}
 }
 
 type closedForm struct {
@@ -860,10 +875,10 @@ func (b *closedBench) indexControl(queries []corpusReadsQuery) {
 // read again from their own tables on the request pool.
 func (b *closedBench) secondRead(captured []closedRequest) {
 	t, ctx := b.t, context.Background()
-	for _, reader := range []closedReader{b.full, b.limited} {
+	for _, reader := range []closedReader{b.full, b.limited, b.agent} {
 		var page []closedHit
 		for _, request := range captured {
-			if request.reader.login == reader.login && request.form == "keyword-common" {
+			if request.reader.name == reader.name && request.form == "keyword-common" {
 				page = request.hits
 			}
 		}
@@ -904,6 +919,25 @@ func (b *closedBench) secondRead(captured []closedRequest) {
 func (b *closedBench) summary(captured []closedRequest, results map[string]map[string]closedTiming) {
 	t := b.t
 	arms := []string{"owner", "app-open", "ruled-owner", "app-policy", "open-policy"}
+	missing := 0
+	for _, request := range captured {
+		for _, arm := range arms {
+			if arm == "open-policy" && request.reader.name != "full" {
+				continue
+			}
+			for index := range request.statements {
+				if timing, ok := results[request.key(index)][arm]; !ok || timing.err != "" || len(timing.runs) == 0 {
+					missing++
+					t.Logf("MISSING reader=%s form=%s statement=%d arm=%s", request.reader.name, request.form, index, arm)
+				}
+			}
+		}
+		if len(request.statements) == 0 {
+			missing++
+			t.Logf("MISSING reader=%s form=%s statements=0", request.reader.name, request.form)
+		}
+	}
+	t.Logf("COVERAGE requests=%d missing=%d", len(captured), missing)
 	for _, request := range captured {
 		line := fmt.Sprintf("SUMMARY reader=%s form=%s statements=%d", request.reader.name, request.form, len(request.statements))
 		for _, arm := range arms {
@@ -990,7 +1024,7 @@ func (r *closedTablesRecorder) take() []closedStatement {
 	return taken
 }
 
-func newClosedTablesHandler(t *testing.T, database *store.Store, embedder embed.Embedder, broker *events.Broker) (http.Handler, core.Deps) {
+func newClosedTablesHandler(t *testing.T, database *store.Store, embedder embed.Embedder, broker *events.Broker, tokens *ciphertokentest.StubBroker) (http.Handler, core.Deps) {
 	t.Helper()
 	documentService := docs.New(docs.Deps{
 		Store: database, Events: broker, Origins: apitest.TestOrigins, Settle: time.Hour,
@@ -1004,6 +1038,7 @@ func newClosedTablesHandler(t *testing.T, database *store.Store, embedder embed.
 		Docs:        documentService,
 		Events:      broker,
 	}
+	input.BrokerTokens = apitest.StubBrokerTokens(t, tokens)(database)
 	input.Embedder = embedder
 	input.SearchOneKeywordList = true
 	input.SearchLiveMean = os.Getenv("CLOSED_BENCH_LIVE_MEAN") != ""
