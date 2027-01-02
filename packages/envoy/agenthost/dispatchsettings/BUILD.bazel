@@ -7,7 +7,9 @@ go_library(
         "broker_client.go",
         "broker_client_request.go",
         "broker_credential.go",
-        "broker_devicelogin_stub.go",
+        "broker_devicelogin.go",
+        "broker_devicelogin_file.go",
+        "broker_devicelogin_lock.go",
         "broker_dpop.go",
         "broker_errors.go",
         "broker_filetoken_stub.go",
@@ -43,6 +45,8 @@ go_library(
 go_test(
     name = "dispatchsettings_test",
     srcs = [
+        "broker_devicelogin_lock_test.go",
+        "broker_devicelogin_test.go",
         "broker_refusal_patterns_test.go",
         "codexrole_test.go",
         "command_test.go",
@@ -52,5 +56,8 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":dispatchsettings"],
-    deps = ["//packages/envoy/agenthost/hookkit"],
+    deps = [
+        "//packages/envoy/agenthost/hookkit",
+        "@org_golang_x_sys//unix",
+    ],
 )
