@@ -153,6 +153,8 @@ type Runtime struct {
 	// activations holds, by actor UID, a chan struct{} of one slot: one resume at a time sent again for the
 	// activation of an actor whose record holds none (activationFor).
 	activations sync.Map
+	// policies holds, by actor UID, the actors whose egress policy this runtime wrote (writePolicy).
+	policies sync.Map
 
 	mu       sync.Mutex
 	watch    map[claim.Token]runtime.Locator

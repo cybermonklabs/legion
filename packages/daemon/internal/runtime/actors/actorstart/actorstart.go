@@ -193,6 +193,16 @@ var runtimeOwned = func() map[string]bool {
 	return owned
 }()
 
+// OperatorMaySet reports whether the operator's variables (Input.Operator, an actors block's env)
+// may set name. A variable that the start sets itself may not: the start lists the operator's
+// variables after its own, and the launcher keeps a name's last value, so the operator's would
+// replace the start's, as a server in ENVOY_NATIVE_NATS_URL that the actor's egress policy does
+// not pass. PI_CONFIG_FILES and OTEL_RESOURCE_ATTRIBUTES are the operator's to set: the start
+// composes each from the operator's value.
+func OperatorMaySet(name string) bool {
+	return !runtimeOwned[name] || name == settingsOverlays || name == runtime.SpendAttributesVariable
+}
+
 // Frame builds the role's launcher start frame, as a pod's is built. The worker shim runs with
 // --pod-safety, which puts Oh My Pi's sessions on the baseline and makes on the actor's fresh volume
 // the scratch, the state home and the gh extensions directory that the role's environment names. An

@@ -459,7 +459,7 @@ func TestAnActorsRoleIsToldTheSecretsBrokerItEnrollsWith(t *testing.T) {
 // A role in an actor is told the native path's NATS servers that its input names as
 // ENVOY_NATIVE_NATS_URL, joined with commas as ENVOY_NATS_URL is, for every backend, the controller
 // and an agent program, and the relay's servers stay as they were. A start whose input names none
-// sets no such variable, so the role's session stays on the relay.
+// sets no such variable.
 func TestAnActorsRoleIsToldTheNativeNATSServersItsInputNames(t *testing.T) {
 	t.Parallel()
 	const native = "ENVOY_NATIVE_NATS_URL"
@@ -481,6 +481,30 @@ func TestAnActorsRoleIsToldTheNativeNATSServersItsInputNames(t *testing.T) {
 		}
 		if got := shimwire.EnvValue(env, "ENVOY_NATS_URL"); got != "wss://nats.legion.example:443" {
 			t.Errorf("%s: ENVOY_NATS_URL=%q, want the relay's servers the input names, wss://nats.legion.example:443", name, got)
+		}
+	}
+}
+
+// The operator's variables may set no variable that the start sets itself, the native path's
+// servers among them: the start lists the operator's after its own, and the launcher keeps a name's
+// last value. The names an actor's start adds to a role start's own (the worker stream's CA file,
+// the CodeGraph warm-up, CODEX_HOME) are the start's too. The controls: PI_CONFIG_FILES and
+// OTEL_RESOURCE_ATTRIBUTES, which the start composes from the operator's value, and a variable of
+// the operator's own.
+func TestTheOperatorMaySetNoVariableTheStartSetsItself(t *testing.T) {
+	t.Parallel()
+	owned := slices.Sorted(maps.Keys(rolestart.RuntimeOwned()))
+	for _, name := range append(owned, transport.CAFileEnv, shimwire.WarmCodegraphEnv, runtime.CodexHomeVariable) {
+		if actorstart.OperatorMaySet(name) {
+			t.Errorf("OperatorMaySet(%s) = true, want false: the start sets it itself", name)
+		}
+	}
+	if !slices.Contains(owned, "ENVOY_NATIVE_NATS_URL") {
+		t.Errorf("the start's own variables %q hold no ENVOY_NATIVE_NATS_URL", owned)
+	}
+	for _, name := range []string{rolestart.SettingsOverlaysVariable, runtime.SpendAttributesVariable, "LEGION_MODEL_ROUTE"} {
+		if !actorstart.OperatorMaySet(name) {
+			t.Errorf("OperatorMaySet(%s) = false, want true", name)
 		}
 	}
 }

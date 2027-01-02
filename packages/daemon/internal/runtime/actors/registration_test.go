@@ -1287,6 +1287,58 @@ func TestAnEnrolledActorAgentIsReachedAgainAfterADaemonRestart(t *testing.T) {
 	}
 }
 
+// A daemon that restarts with another config writes its egress policy for a running actor at the
+// actor's first start there, before the start: the actor holds the policy of the config it resumed
+// under, which does not pass the native NATS door that each new role is told, and a config that
+// no longer names the door leaves the actor no rule for it. The control is the policy before the
+// restart, which passes no native door.
+func TestARestartedDaemonWritesItsEgressPolicyForARunningActor(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	g.activation = "act-1"
+	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1)); err != nil {
+		t.Fatal(err)
+	}
+	owner := g.owner(testIssue)
+	native := config.ActorEndpoint{Host: "native-nats.legion.example", Port: 443}
+	passesNative := func() bool {
+		t.Helper()
+		rules, ok, err := g.client.EgressPolicy(g.ctx, substrate.Ref{Atespace: owner.Atespace, Name: owner.Name, UID: owner.UID})
+		if err != nil || !ok {
+			t.Fatalf("the actor's egress policy: held %t, %v", ok, err)
+		}
+		return slices.ContainsFunc(rules, func(rule substrate.Rule) bool {
+			return rule.Kind == substrate.RuleTLSPassthrough && slices.Equal(rule.Hostnames, []string{native.Host}) && slices.Equal(rule.Ports, []int32{443})
+		})
+	}
+	if passesNative() {
+		t.Fatal("control: the policy of the rig's config, which names no native NATS door, passes one")
+	}
+	for i, door := range []config.ActorEndpoint{native, {}} {
+		actors := *g.actors
+		actors.Egress.EnvoyNativeWSS = door
+		options := g.options
+		options.Actors = &actors
+		restarted, err := New(options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		token := g.issuer.mint(t, g.issuer.actorClaims(owner.Atespace, owner.Name, owner.UID, g.actors.LauncherAudience()))
+		conn, refusal := g.helloTo(restarted.LauncherResolver(), shimwire.LauncherHello{Token: token, Sandbox: owner.Name, PodUID: owner.UID,
+			LauncherID: fmt.Sprintf("pid1-restart-%d", i), Actor: true, ActivationUID: "act-1", AdoptedIssue: testIssue})
+		if refusal != "" {
+			t.Fatalf("the restarted daemon refused the running actor's link: %s", refusal)
+		}
+		go func() { _, _ = io.Copy(io.Discard, conn) }()
+		if _, err := restarted.ensureRunning(g.ctx, g.owner(testIssue)); err != nil {
+			t.Fatalf("the restarted daemon's start in the running actor: %v", err)
+		}
+		if got, want := passesNative(), door.Host != ""; got != want {
+			t.Errorf("after a restart whose config names the native NATS door %q, the actor's policy passes it: %t, want %t", door.Host, got, want)
+		}
+	}
+}
+
 // The review's restart gap in the M6 GitHub credential refresh, ported from the Agent Sandbox
 // runtime, whose refresh reads the stored claims at each round: a daemon that restarts sends each
 // role still running in its actor fresh gh files with no new start, from the store's record of the

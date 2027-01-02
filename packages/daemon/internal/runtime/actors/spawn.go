@@ -400,8 +400,11 @@ func (r *Runtime) createRecorded(ctx context.Context, owner Owner) (Owner, error
 // ensureRunning returns the actor's launcher link that its connection serves. It first finishes a
 // transition that the owner's record holds (settle); a rescue holds the actor until its pod's
 // removal is confirmed. An actor that its record holds running and whose launcher has a link needs
-// nothing more once its connection serves the link. Any other is resumed: the record takes the
-// resume before the call, and says the actor runs only once its launcher serves the link.
+// nothing more once its connection serves the link, save its egress policy, which this runtime
+// writes once: an actor that ran before the daemon's restart holds the policy of the config it
+// last resumed under, which may not pass an address that a role is now told, as the native NATS
+// door, or may pass one that the config no longer names. Any other is resumed: the record takes
+// the resume before the call, and says the actor runs only once its launcher serves the link.
 func (r *Runtime) ensureRunning(ctx context.Context, owner Owner) (*launcherconn.Link, error) {
 	records, err := r.sleepRecords()
 	if err != nil {
@@ -416,11 +419,27 @@ func (r *Runtime) ensureRunning(ctx context.Context, owner Owner) (*launcherconn
 		link, err := r.links.Await(serving, owner.UID, owner.UID)
 		cancel()
 		if err == nil {
+			if _, written := r.policies.Load(owner.UID); !written {
+				if err := r.writePolicy(ctx, owner); err != nil {
+					return nil, err
+				}
+			}
 			return link, nil
 		}
 	}
 	link, _, err := r.resume(ctx, records, owner, sleep)
 	return link, err
+}
+
+// writePolicy writes the config's egress policy (r.rules) for the owner's actor, all of its rules,
+// and notes that this runtime wrote it.
+func (r *Runtime) writePolicy(ctx context.Context, owner Owner) error {
+	ref := substrate.Ref{Atespace: owner.Atespace, Name: owner.Name, UID: owner.UID}
+	if err := r.substrate.PutEgressPolicy(ctx, ref, r.rules); err != nil {
+		return fmt.Errorf("write the egress policy of actor %s: %w", owner.Name, err)
+	}
+	r.policies.Store(owner.UID, struct{}{})
+	return nil
 }
 
 // adoption is the launcher_adopt of the owner's actor for spec: each of slots, no launcher token

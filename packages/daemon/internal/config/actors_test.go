@@ -133,8 +133,7 @@ func TestTheActorsBlockReadsEveryKey(t *testing.T) {
 
 // egress.envoy_native_wss names the native path's NATS door: the block reads it, 443 where it names
 // no port, also where it is the relay's own door (egress.envoy_wss), as when one set of servers
-// carries both paths. A block without it names none, so its roles are told no native servers and
-// their sessions stay on the relay.
+// carries both paths. A block without it names none, so its roles are told no native servers.
 func TestTheActorsBlockReadsTheNativeNATSDoor(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -271,6 +270,10 @@ func TestTheActorsBlockRefusesEachMalformedKey(t *testing.T) {
 		{"a native NATS door that is an address", "      envoy_wss: envoy.internal\n", "      envoy_wss: envoy.internal\n      envoy_native_wss: 10.1.2.4:443\n", "egress.envoy_native_wss is \"10.1.2.4:443\", whose host is not a DNS name"},
 		{"a native NATS door named as a wss URL", "      envoy_wss: envoy.internal\n", "      envoy_wss: envoy.internal\n      envoy_native_wss: wss://native-nats.internal\n", "egress.envoy_native_wss is \"wss://native-nats.internal\", which names a scheme"},
 		{"a native NATS door whose port is out of range", "      envoy_wss: envoy.internal\n", "      envoy_wss: envoy.internal\n      envoy_native_wss: native-nats.internal:70000\n", "egress.envoy_native_wss is \"native-nats.internal:70000\", whose port is not a number from 1 to 65535"},
+		{"a native NATS door whose host ends in a number", "      envoy_wss: envoy.internal\n", "      envoy_wss: envoy.internal\n      envoy_native_wss: test.42:443\n", "egress.envoy_native_wss is \"test.42:443\", whose host is not a DNS name in lowercase whose last label is no number"},
+		{"a native NATS door whose host ends in a hex number", "      envoy_wss: envoy.internal\n", "      envoy_wss: envoy.internal\n      envoy_native_wss: native-nats.0xbeef\n", "egress.envoy_native_wss is \"native-nats.0xbeef\", whose host is not a DNS name"},
+		{"a worker stream host that ends in a number", "stream.demo.legion.internal", "stream.demo.legion.4", "which is not a DNS name"},
+		{"a token route whose host ends in a number", "https://model-token.internal", "https://model-token.7", "token_routes.model_gateway is \"https://model-token.7\", which is not an HTTPS origin"},
 		{"a native NATS door on an inspected host", "      envoy_wss: envoy.internal\n", "      envoy_wss: envoy.internal\n      envoy_native_wss: build.cluster.internal\n", "runtime.actors.egress names build.cluster.internal, which the egress gateway also passes through"},
 		{"a native NATS door on a token route's host", "      envoy_wss: envoy.internal\n", "      envoy_wss: envoy.internal\n      envoy_native_wss: model-token.internal\n", "token_routes.model_gateway names model-token.internal, which the egress gateway also passes through"},
 		{"no egress", actorsBlock[strings.Index(actorsBlock, "    egress:\n"):], "", "runtime.actors.egress is required"},
