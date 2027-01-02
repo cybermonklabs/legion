@@ -1156,15 +1156,13 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	if err := m.beginScope(command.Generation); err != nil {
 		return uncertain(err.Error())
 	}
-	if command.Agent != nil {
-		if err := m.agentFilesOfTheImage(*command.Agent, command.Argv); err != nil {
-			return refuse(err)
-		}
-		var missing []string
-		if command, missing = withoutMissingPlugins(command, imageFiles); len(missing) > 0 {
-			m.logf("launcher: generation %d of role %s: the image of this pod does not have %s, so the agent starts without it",
-				command.Generation, m.role, strings.Join(missing, ", "))
-		}
+	if err := m.agentFilesOfTheImage(*command.Agent, command.Argv); err != nil {
+		return refuse(err)
+	}
+	var missing []string
+	if command, missing = withoutMissingPlugins(command, imageFiles); len(missing) > 0 {
+		m.logf("launcher: generation %d of role %s: the image of this pod does not have %s, so the agent starts without it",
+			command.Generation, m.role, strings.Join(missing, ", "))
 	}
 	if err := CheckLaunchRules(command, m.roleGenerationDir(command.Generation)); err != nil {
 		err = fmt.Errorf("%w; the launcher wrote no file of generation %d and started no process", err, command.Generation)
@@ -1176,7 +1174,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		return refuse(err)
 	}
 	if shimwire.EnvValue(command.Env, runtime.CodexThreadFileVariable) != "" {
-		if command.ResumeFile != "" || command.ResumeSession != "" || command.AgentExecutable != "" {
+		if command.AgentExecutable != "" {
 			return refuse(errors.New("a Codex start cannot use Oh My Pi resume or session-writer fields"))
 		}
 		if err := runtime.CodexInstallFromEnv(command.Env).Validate(); err != nil {
@@ -1229,18 +1227,6 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	if err != nil {
 		return abandon(err)
 	}
-	command.ResumeFile = claudeResumeInWorkspace(command, env)
-	if command.ResumeSession != "" {
-		file, err := sessionByID(ctx, env, command.ResumeSession, clientURL, m.cfg.resumeLookup, m.stderr)
-		if err != nil {
-			return abandon(err)
-		}
-		command.Argv = resumeArgv(command.Argv, command.ResumeSession, file)
-		command.ResumeFile = file
-	}
-	if resumed := cmp.Or(command.ResumeSession, command.ResumeSessionID); resumed != "" {
-		command.Argv = shimFlagged(command.Argv, "--"+shimwire.ResumedSessionFlag+"="+resumed)
-	}
 	if keeper, err = agentKeeper(command, env, clientURL, m.stderr); err != nil {
 		return abandon(err)
 	}
@@ -1251,13 +1237,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 			return abandon(err)
 		}
 	}
-	recreated := false
 	var sessions *ompsessions.Conn
-	if command.ResumeFile != "" {
-		if recreated, sessions, err = resumable(ctx, env, command.ResumeFile, clientURL, m.cfg.resumeLookup, m.stderr); err != nil {
-			return abandon(err)
-		}
-	}
 	if !keeper.fenced() {
 		if err := keeper.open(ctx, sessions); err != nil {
 			return abandon(err)
@@ -1277,7 +1257,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		return abandon(err)
 	}
 	m.gitLocks.learn(ctx, shimwire.EnvValue(env, "LEGION_WORKSPACE"))
-	env = mergeEnv(env, []string{WorkspaceRecreatedVariable + "=" + strconv.FormatBool(recreated)})
+	env = mergeEnv(env, []string{WorkspaceRecreatedVariable + "=" + strconv.FormatBool(false)})
 	env = testPGEnv(env, m.cfg.TestPostgres, m.cfg.fixedRoot())
 	if command.GitHubCredential != nil {
 		if err := m.awaitGitHubCredential(ctx, env, command.Generation, *command.GitHubCredential, mark); err != nil {
@@ -1288,7 +1268,8 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	env = watchmanEnv(env, m.watchmanSock)
 	env = bytecodeCheckerEnv(env, m.check.bytecodeChecker())
 	env = agentPreloadEnv(env, m.namespaced && m.cfg.MicroVM)
-	if command.Agent != nil {
+	{
+
 		agent, err := resolveAgentExecutable(command, env)
 		if err != nil {
 			return abandon(err)
@@ -1329,57 +1310,8 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		go m.wait(active.cmd, active)
 		_ = m.state()
 		return result
+
 	}
-	process, err := m.command(command, env, false)
-	if err != nil {
-		return abandon(err)
-	}
-	agent, _ := resolveAgentExecutable(command, env)
-	if m.childStarting != nil {
-		m.childStarting(mark)
-	}
-	m.mu.Lock()
-	var refusal error
-	if ctx.Err() != nil {
-		refusal = errors.New("the launcher's container is stopping; no generation starts")
-	} else if command.Generation <= m.lastStop {
-		refusal = fmt.Errorf("generation %d was stopped", command.Generation)
-	} else if command.GitHubCredential != nil {
-		refusal = m.credentialEnded(command.Generation, *command.GitHubCredential, mark)
-	}
-	if refusal != nil {
-		m.mu.Unlock()
-		if process.status != nil {
-			_ = process.status.Close()
-			_ = process.write.Close()
-		}
-		return abandon(refusal)
-	}
-	startedBefore := m.startMayHaveRun
-	m.startMayHaveRun = max(m.startMayHaveRun, command.Generation)
-	if err := process.start(); err != nil {
-		m.startMayHaveRun = startedBefore
-		m.mu.Unlock()
-		return abandon(fmt.Errorf("start child: %w", err))
-	}
-	active := &child{generation: command.Generation, pid: process.cmd.Process.Pid, agent: agent, process: process.cmd.Process, dir: dir, status: process.status, output: process.output, proxy: proxy, keeper: keeper,
-		unproven: make(chan struct{}), done: make(chan struct{}), taskScope: command.TaskScope}
-	if m.namespaced && m.cfg.MicroVM {
-		if active.space, err = m.holdLocked(active.pid); err != nil {
-			active.cmd, active.unheld = process.cmd, true
-			m.child = active
-			m.mu.Unlock()
-			return refuseUnheld(active, err)
-		}
-	}
-	m.child = active
-	result := shimwire.LauncherStartResult{ID: command.ID, OK: true, RunningGeneration: command.Generation}
-	m.requests[command.ID] = request{body: body, result: result}
-	m.mu.Unlock()
-	go keeper.run()
-	go m.wait(process.cmd, active)
-	_ = m.state()
-	return result
 }
 
 var holdRoleNamespace = func(roleInit int) (*os.File, error) {

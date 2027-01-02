@@ -87,7 +87,7 @@ func (b BackendInfo) Runs(role claim.Role) bool {
 
 // RunsOrdered says that b runs role where the pod's launcher starts its program.
 func (b BackendInfo) RunsOrdered(role claim.Role) bool {
-	return b.Runs(role) || b.AgentProgram != "" && claim.ByCommand(role)
+	return b.Runs(role) || claim.ByCommand(role)
 }
 
 func (b BackendInfo) RunsWhat() string {

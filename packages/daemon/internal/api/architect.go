@@ -154,7 +154,6 @@ func requestFactID(route string) string {
 }
 
 func (s *server) applyFact(w http.ResponseWriter, r *http.Request, eventID string, fact intake.Fact, response any) {
-	s.waitForRequester(r.Context(), fact)
 	s.applyWaitedFact(w, r, eventID, fact, response)
 }
 
@@ -367,7 +366,6 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	move := intake.BackwardMove{Issue: grant.Issue, To: req.To, Reason: req.Reason, ReturnTo: returnTo, By: grant.Claim}
-	s.waitForRequester(r.Context(), move)
 	task, role, planned, err := s.taskOfAgent(r.Context(), grant.Issue, grant.Claim)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")

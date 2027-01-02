@@ -534,7 +534,7 @@ func sandboxRuntime(rc *rest.Config, configured *sandbox.Options, served func(gh
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository,
 		held func() bool) (runtime.Runtime, error) {
 		opts := *configured
-		opts.Conns, opts.StreamURL, opts.Store, opts.CacheRepositories, opts.RepositoryRenames = listener, address, st, cached, renames
+		opts.StreamURL, opts.Store, opts.CacheRepositories, opts.RepositoryRenames = address, st, cached, renames
 		opts.LaunchersClosed = listener.Closed()
 		opts.ProjectReleaseHolds = held
 		opts.RoleApps = roleApps

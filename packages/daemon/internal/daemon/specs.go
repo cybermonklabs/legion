@@ -44,7 +44,6 @@ type specs struct {
 	secrets                 map[string]string
 	modelKeyCommand         string
 	prompts                 *prompts.Composer
-	commandPrompts          *prompts.Composer
 	gitBase                 string
 	models                  []string
 	planRole                planRoleReader
@@ -62,11 +61,7 @@ type specs struct {
 	runtimeName             string
 	plugins                 *runtime.PluginInstall
 	backendFor              func(claim.Role) runtime.Backend
-	agentRole               func(claim.Role) bool
-	agentRun                func(claim.Token, uint64) bool
 	runtime                 runtime.Runtime
-	way                     agentWay
-	oldPods                 *sync.Map
 	codexIssues             *codexIssuePolicy
 	hostWorkspaces          bool
 	ensureWorkspace         func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
@@ -105,7 +100,6 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 		}
 	}
 	s.copies.refresh(ctx)
-	s.way = s.wayOfStart(ctx, c)
 	var spec runtime.SpawnSpec
 	if c.Role == claim.RoleController {
 		spec, err = s.controllerSpawnSpec(ctx, c)
@@ -116,8 +110,7 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 		return runtime.SpawnSpec{}, appauth.LaunchFailure(err)
 	}
 	spec.KeepIssueVolume = kept
-	runsProgram := s.runsAgentProgram(c, spec.Backend)
-	if s.modelKeyCommand != "" && (spec.Backend == runtime.BackendClaude || spec.Backend == runtime.BackendCodex && runsProgram) {
+	if s.modelKeyCommand != "" && (spec.Backend == runtime.BackendClaude || spec.Backend == runtime.BackendCodex) {
 		if spec.Secrets == nil {
 			spec.Secrets = make(map[string]string)
 		}
@@ -136,9 +129,7 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 		spec.Prompt.RolePromptPaths = append(spec.Prompt.RolePromptPaths, part)
 	}
 	spec.Plugins = s.stalePluginInstall(c, spec.Backend)
-	if runsProgram {
-		spec.AgentProgram = runtime.Backends[runtime.Of(spec.Backend)].AgentProgram
-	}
+	spec.AgentProgram = runtime.Backends[runtime.Of(spec.Backend)].AgentProgram
 	return spec, nil
 }
 
@@ -157,38 +148,11 @@ func (s specs) repositoryRole(ctx context.Context, c supervise.Claim, repo ghrep
 	return role, nil
 }
 
-func (s specs) wayOfStart(ctx context.Context, c supervise.Claim) agentWay {
-	programOf := agentPrograms(s.agentRole, s.backendFor)
-	var way agentWay
-	if task, exact := taskLaunchFrom(ctx); exact && task.Way != nil {
-		way = *task.Way
-	} else {
-		way = nextAgentWay(programOf, s.runtime, c.Token, c.ServedRole())
-	}
-	if way.oldPod != "" && s.oldPods != nil {
-		if told, _ := s.oldPods.Swap(c.Token, way.oldPod); told != way.oldPod {
-			s.log.Info("taskway: the launcher of this pod is too old to run the role's program; this start goes the old way, and the role moves with its next start in a new pod",
-				"claim", c.Token, "issue", c.Issue, "pod", way.oldPod, "program", programOf(c.ServedRole()))
-		}
-	}
-	return way
-}
-
-func (s specs) runsAgentProgram(c supervise.Claim, backend runtime.Backend) bool {
-	configured := s.way.program != "" && s.way.program == runtime.Backends[runtime.Of(backend)].AgentProgram
-	ordered := s.agentRun != nil && s.agentRun(c.Token, c.Generation)
-	return supervise.TaskByCommand(c, configured, ordered)
-}
-
-func (s specs) roleComposer(c supervise.Claim, backend runtime.Backend) (*prompts.Composer, error) {
-	composer := s.prompts
-	if s.runsAgentProgram(c, backend) {
-		composer = s.commandPrompts
-	}
-	if composer == nil {
+func (s specs) roleComposer() (*prompts.Composer, error) {
+	if s.prompts == nil {
 		return nil, errors.New("the daemon prompt bundle was not constructed at boot")
 	}
-	return composer, nil
+	return s.prompts, nil
 }
 
 func (s specs) backendPart(c supervise.Claim, backend runtime.Backend) (string, error) {
@@ -199,7 +163,7 @@ func (s specs) backendPart(c supervise.Claim, backend runtime.Backend) (string, 
 	if info.PromptPart == "" {
 		return "", nil
 	}
-	composer, err := s.roleComposer(c, backend)
+	composer, err := s.roleComposer()
 	if err != nil {
 		return "", err
 	}
@@ -212,7 +176,7 @@ func (s specs) resolveRole(ctx context.Context, c supervise.Claim) (claimRole, e
 		return claimRole{}, fmt.Errorf("the role of %s: %w", c.Token, err)
 	}
 	// A start that carries no task keeps the program that the last start of this role had.
-	s.serveByCommand(c, c.SessionRun.ServesAs, &resolved)
+	s.serveByType(c.SessionRun.ServesAs, &resolved)
 	return resolved, nil
 }
 
@@ -371,11 +335,6 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	addressing := addressingFragment(s.project, c, architect, retro, spec.Repository, spec.DefaultBranch, reach, corrected)
 	if attestingProducerRole {
 		addressing += " Check the assigned work at the revision in your task. Report the full revision and a pass or fail verdict."
-		if !attestsWithImplementationRole(task.Definition, task.Definition.Type) &&
-			attestsWithImplementationRole(task.Definition, string(resolved.def.Type)) &&
-			task.Definition.Merges != nil && *task.Definition.Merges && !s.runsAgentProgram(c, spec.Backend) {
-			addressing += " " + nativeResultPullInstruction
-		}
 	}
 	if attests {
 		addressing += " Run the applicable manual checks at the assigned revision. Do not pass work you wrote. For text-only cleanup that leaves behavior unchanged, get an independent subagent review of the edit before approval. If you rerun a check solely for cleanup, keep the tested revision. Return behavior changes or uncertain or disputed edits to the implementer."
@@ -599,7 +558,7 @@ func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runt
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
-	composer, err := s.roleComposer(c, runtime.Backend(resolved.def.Backend))
+	composer, err := s.roleComposer()
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
@@ -633,7 +592,7 @@ func ControllerPromptPaths(composer *prompts.Composer, headless bool, mode promp
 }
 
 func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole, mode prompts.RepositoryRoleMode, attestingProducerRole bool) ([]string, error) {
-	composer, err := s.roleComposer(c, runtime.Backend(resolved.def.Backend))
+	composer, err := s.roleComposer()
 	if err != nil {
 		return nil, err
 	}

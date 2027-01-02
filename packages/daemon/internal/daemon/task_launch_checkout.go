@@ -67,26 +67,15 @@ func (w *workflowRuntime) endTaskLaunch(ctx context.Context, launch store.SavedT
 // reportWait keys, in formerWaits, the time since which nobody knows if a launch left a report.
 type reportWait struct{ claim.TaskLaunch }
 
-// ranByCommand says whether the ended process of a launch can have saved a report for its launcher to send. It
-// reads the record of the runs, because the settings do not name a role that a plan or a repository defines.
-func (w *workflowRuntime) ranByCommand(ctx context.Context, launch store.SavedTaskLaunch) (bool, error) {
-	runs, err := w.bootStore.TaskwayRuns(ctx, []claim.Token{launch.Claim})
-	if err != nil {
-		return false, err
-	}
-	run, recorded := runs[launch.Claim]
-	return recorded && run.Generation >= launch.ProcessGeneration, nil
-}
-
 // awaitsReport says why an ended launch must stay open in Dispatch, or gives "". A report does not count after
 // Dispatch has the end of its launch, and the launcher may still send one.
-func (w *workflowRuntime) awaitsReport(launch store.SavedTaskLaunch, byCommand bool) (why string) {
+func (w *workflowRuntime) awaitsReport(launch store.SavedTaskLaunch) (why string) {
 	reader, ok := w.outbox.supervisor.deps.Runtime.(runtime.UnansweredReportReader)
 	if !ok || launch.ProcessLocator == nil {
 		return ""
 	}
 	count, known := reader.UnansweredReports(*launch.ProcessLocator)
-	if count == 0 && !known && byCommand {
+	if count == 0 && !known {
 		now := w.clockNow()
 		since, _ := w.formerWaits.LoadOrStore(reportWait{launch.TaskLaunch}, now)
 		if now.Sub(since.(time.Time)) < runtime.UnknownReportsBound {

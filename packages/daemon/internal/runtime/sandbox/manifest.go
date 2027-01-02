@@ -395,29 +395,22 @@ type ompInputs struct {
 	resume  bool
 }
 
-func ompSessionOf(spec runtime.SpawnSpec) (ompInputs, error) {
+func ompSessionOf(spec runtime.SpawnSpec) ompInputs {
 	if spec.ResumeSession != "" {
-		return ompInputs{session: spec.ResumeSession}, nil
-	}
-	if spec.ResumeSessionFile == "" && spec.AgentProgram != "" {
-		return ompInputs{}, nil
+		return ompInputs{session: spec.ResumeSession}
 	}
 	if spec.ResumeSessionFile == "" {
-		id, err := uuid.NewV7()
-		if err != nil {
-			return ompInputs{}, fmt.Errorf("choose its Oh My Pi session id: %w", err)
-		}
-		return ompInputs{session: id.String()}, nil
+		return ompInputs{}
 	}
 	if spec.ResumeSessionID != "" {
-		return ompInputs{session: spec.ResumeSessionID, resume: true}, nil
+		return ompInputs{session: spec.ResumeSessionID, resume: true}
 	}
 	for _, hold := range supervise.RecordedHolds("", spec.ResumeSessionFile) {
 		if hold.Kind == supervise.HoldFileID {
-			return ompInputs{session: hold.Name, resume: true}, nil
+			return ompInputs{session: hold.Name, resume: true}
 		}
 	}
-	return ompInputs{resume: true}, nil
+	return ompInputs{resume: true}
 }
 
 func (l launch) ompResumeRefusal() error {
@@ -455,8 +448,6 @@ func (l launch) runsClaude() bool { return runtime.Of(l.spec.Backend) == runtime
 
 func (l launch) runsOMP() bool { return runtime.Of(l.spec.Backend) == runtime.BackendOmp }
 
-func (l launch) runsOMPBridge() bool { return l.runsOMP() && l.spec.AgentProgram == "" }
-
 func (l launch) resumesOMP() bool {
 	return l.runsOMP() && (l.spec.ResumeSessionFile != "" || l.spec.ResumeSession != "")
 }
@@ -479,7 +470,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	if !spec.PhaseCommits.Known {
 		return launch{}, refuse("the spec does not say whether %s commits in its phase (PhaseCommits), so the runtime cannot tell whether it is a review role", spec.Role)
 	}
-	if spec.AgentProgram != "" && !claim.ByCommand(cmp.Or(spec.ServesAs, spec.Role)) {
+	if !claim.ByCommand(cmp.Or(spec.ServesAs, spec.Role)) {
 		return launch{}, refuse("the %s reads no task of its own from Dispatch, and the launcher runs only the program of these roles: %s. Order the %s without an agent program",
 			spec.Role, runtime.JoinRoles(claim.RolesByCommand), spec.Role)
 	}
@@ -518,9 +509,6 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		l.codexArms = rolestart.StartOverlays(spec, r.roleConfigFiles)
 	}
 	if l.runsClaude() {
-		if spec.ResumeByAgent && spec.AgentProgram == "" {
-			return launch{}, refuse("a Claude Code claim resumes its session from its transcript, whose path the daemon works out, never by the agent's own lookup of the session id %s", spec.ResumeSession)
-		}
 		mcp, err := claudelaunch.MCPConfig(claudeBun, claudePluginDir, rolestart.ClaudeConfigDir(slot))
 		if err != nil {
 			return launch{}, refuse("its Claude Code MCP configuration: %v", err)
@@ -538,18 +526,11 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 			l.claude.session, l.claude.resume = spec.ResumeSession, true
 		}
 	}
-	if l.runsOMP() && (l.trades(r) || !l.runsOMPBridge()) {
-		omp, err := ompSessionOf(spec)
-		if err != nil {
+	if l.runsOMP() {
+		l.omp = ompSessionOf(spec)
+		if err := l.ompResumeRefusal(); err != nil {
 			return launch{}, refuse("%v", err)
 		}
-		l.omp = omp
-		if err := l.ompResumeRefusal(); err != nil && !l.runsOMPBridge() {
-			return launch{}, refuse("%v", err)
-		}
-	}
-	if r.captureSessionEvidence && l.runsOMPBridge() && l.omp.session == "" {
-		return launch{}, refuse("session evidence requires a named Oh My Pi session")
 	}
 	if err := l.kind.prepare(&l); err != nil {
 		return launch{}, refuse("%v", err)
@@ -611,63 +592,14 @@ func SessionFromVolume(file, root string) (string, error) {
 }
 
 func (l launch) agentArgv(agent []string) []string {
-	if l.runsClaude() {
-		return l.claudeArgv()
+	if adapter := agentAdapters[l.spec.AgentProgram]; adapter != nil {
+		return slices.Clone(adapter)
 	}
-	if l.runsCodex() {
-		return codexInstall.Argv(l.codex.legion, l.codex.base, l.codex.model, systemPromptPath(l.spec.Generation), runtime.CodexPodTokenFile, l.codex.writableRoots...)
-	}
-	envoy, legion := envoyPlugin, legionPlugin
-	if l.spec.Plugins != nil {
-		slot := l.slot()
-		envoy, legion = pluginRoots(rolestart.PluginGenDir(launcher.RoleStateHome(string(slot)), l.spec.Generation))
-	}
-	extensions := []string{"--extension", envoy, "--extension", legion}
+	argv := slices.Concat(agent, []string{"acp"})
 	if l.ompRules {
-		extensions = append(extensions, "--extension", generationDir(l.spec.Generation)+"/"+omprules.Dir)
+		argv = append(argv, "--extension", generationDir(l.spec.Generation)+"/"+omprules.Dir)
 	}
-	if !l.runsOMPBridge() {
-		return slices.Concat(agent, []string{"acp"}, extensions)
-	}
-	argv := append(slices.Concat(agent, extensions), "--model", l.spec.OhMyPiModel())
-	resumed := true
-	switch {
-	case l.spec.ResumeSession != "":
-		argv = append(argv, "--resume="+l.spec.ResumeSession)
-	case l.omp.resume:
-		argv = append(argv, "--resume", l.omp.session)
-	case l.omp.session != "":
-		argv = append(argv, "--session-id", l.omp.session)
-		resumed = false
-	case l.spec.ResumeSessionFile != "":
-		argv = append(argv, "--resume="+l.spec.ResumeSessionFile)
-	default:
-		resumed = false
-	}
-	if resumed {
-		argv = append(argv, "--resume-in-cwd")
-	}
-	return append(argv, "--mode", "rpc", "--append-system-prompt", systemPromptPath(l.spec.Generation))
-}
-
-func (l launch) claudeArgv() []string {
-	slot := l.slot()
-	claude := rolestart.ClaudeCodeBinary(launcher.RoleStateHome(string(slot)), l.spec.Generation)
-	paths := claudelaunch.Paths{Legion: l.claude.legion, Claude: claude, PluginDir: claudePluginDir}
-	args := claudelaunch.Args{
-		Role:       l.spec.Role,
-		MCPConfig:  generationDir(l.spec.Generation) + "/" + claudeMCPFile,
-		Session:    l.claude.session,
-		Resume:     l.claude.resume,
-		PromptFile: systemPromptPath(l.spec.Generation),
-		Model:      l.spec.Model,
-	}
-	current, legacy := claudelaunch.Layouts(paths, args)
-	argv := make([]string, 0, 8+len(current.Argv)+len(legacy.Argv))
-	argv = append(argv, "/bin/sh", "-c", claudePluginSelector, "legion-claude-plugins",
-		claudePluginDir, current.Manifest, legacy.Manifest, strconv.Itoa(len(current.Argv)))
-	argv = append(argv, current.Argv...)
-	return append(argv, legacy.Argv...)
+	return argv
 }
 
 func (r *Runtime) labels(l launch) map[string]string { return l.kind.labels(r.project, l) }
@@ -1271,7 +1203,7 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 		}
 		add(runtime.CodexWorkDirectoryVariable, l.codex.work)
 	}
-	if l.runsOMP() && (l.spec.AgentProgram != "" || l.resumesOMP() || l.omp.session != "") {
+	if l.runsOMP() {
 		add(runtime.SessionExclusiveVariable, runtime.SessionExclusiveValue)
 	}
 	return env

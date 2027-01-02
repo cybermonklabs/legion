@@ -33,7 +33,6 @@ type completionWork struct {
 	serving          func(ghrepo.Repository) ghrepo.Repository
 	githubAPI        string
 	workingCopyArg   func(record.Issue, string) string
-	waitForRequester func(context.Context, intake.Fact)
 	handoffCompleted func(string, string)
 	now              func() time.Time
 	log              *slog.Logger
@@ -96,9 +95,6 @@ func phaseReportFact(position completionPosition, grant credential.Grant, req Ha
 }
 
 func (p *completionWork) apply(ctx context.Context, source, key string, fact intake.Fact, ahead ...intake.Handler) (intake.Result, error) {
-	if p.waitForRequester != nil {
-		p.waitForRequester(ctx, fact)
-	}
 	return applyCompletionFact(ctx, p.pool, p.handlers, source, key, fact, ahead...)
 }
 

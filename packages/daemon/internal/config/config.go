@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 	"github.com/sjawhar/legion/daemon/internal/yamlerr"
@@ -1159,13 +1158,15 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 			return Config{}, err
 		}
 	}
-	if (cfg.Runtime.Name == "kubernetes" || cfg.Runtime.Name == RuntimeActors) && cfg.WorkerStopTimeout < shim.MinStopGrace {
-		return Config{}, fmt.Errorf("worker_stop_timeout_seconds must be at least %d when runtime is %s: a role's stop gives its agent %s to exit, drains its output for %s and waits %s for the CodeGraph warm-up to release its lease (%s + %s + %s = %s)",
-			int(shim.MinStopGrace/time.Second), cfg.Runtime.Name, shim.DefaultGrace, shim.DrainTimeout, shim.MinWarmUpDrain,
-			shim.DefaultGrace, shim.DrainTimeout, shim.MinWarmUpDrain, shim.MinStopGrace)
+	if (cfg.Runtime.Name == "kubernetes" || cfg.Runtime.Name == RuntimeActors) && cfg.WorkerStopTimeout < minStopGrace {
+		return Config{}, fmt.Errorf("worker_stop_timeout_seconds must be at least %d when runtime is %s: a role's stop gives its agent this time to exit, to hand over its output and to release the lease of its CodeGraph warm-up",
+			int(minStopGrace/time.Second), cfg.Runtime.Name)
 	}
 	return cfg, nil
 }
+
+// minStopGrace is the least time in which a launcher ends an agent and what the agent started.
+const minStopGrace = 16 * time.Second
 
 func resolveControllerLaunch(file fileConfig, cfg *Config) error {
 	cfg.ControllerLaunch = ControllerLaunchOperator

@@ -17,8 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -406,8 +406,6 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token, 
 					if notify != nil {
 						notify()
 					}
-				case launch.totals.Covers(observed.boundary) && finalsFollow(launch.err):
-					observed.observe(key, nil)()
 				}
 			})
 		}
@@ -431,35 +429,17 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token, 
 				}
 				reason := totalsFailure(launch.err)
 				w.logNoTotals(launch.token, generation, reason, launch.at.Sub(started))
-				if launch.authenticated && errors.Is(launch.err, stream.ErrNoModelTotals) {
+				if launch.authenticated && errors.Is(launch.err, taskway.ErrNoModelTotals) {
 					key := record.LaunchKey{Claim: launch.token, Generation: launch.generation}
 					unavailable := record.LaunchRead{Totals: shimwire.Totals{Unavailable: true}, At: launch.at}
 					w.keepObservedTotals(ctx, key, unavailable, sup.dispatchProject, nil, true)
 				}
-				if finalsFollow(launch.err) {
-					key := record.LaunchKey{Claim: launch.token, Generation: generation}
-					if !pending[key] {
-						follow = append(follow, sup.finals.expect(key))
-					}
-					pending[key] = true
-				} else if reason == "no connection" {
+				if reason == "no connection" {
 					gone = append(gone, record.LaunchKey{Claim: launch.token, Generation: generation})
 				}
 			default:
 				key := record.LaunchKey{Claim: launch.token, Generation: launch.totals.Generation}
 				reads[key] = record.LaunchRead{Totals: launch.totals.Totals, At: launch.at}
-			}
-		}
-		if len(gone) > 0 && sup.streamPassed != nil && sup.pumping.Load() {
-			select {
-			case <-sup.streamPassed():
-			case <-bounded.Done():
-			}
-			for _, key := range gone {
-				if write, known := sup.finals.startedWrite(key); known && !pending[key] {
-					follow = append(follow, write)
-					noteFinal(key)
-				}
 			}
 		}
 		if len(pending) == 0 {
@@ -478,11 +458,6 @@ func (w *workflowRuntime) readClock() supervise.Clock {
 		return supervise.RealClock{}
 	}
 	return w.totalsClock
-}
-
-func finalsFollow(err error) bool {
-	var refused *stream.RefusedError
-	return errors.As(err, &refused) && refused.Command == shimwire.TypeModelTotals && refused.Reason == shimwire.ModelTotalsExited
 }
 
 const finalsWaitLine = "workflow: a fact goes on before a launch's final totals were kept, so a step it ends may not know that launch's calls yet"
@@ -515,15 +490,12 @@ func (w *workflowRuntime) awaitKept(ctx context.Context, writes []keptWrite, clo
 }
 
 func totalsFailure(err error) string {
-	var refused *stream.RefusedError
 	switch {
-	case errors.Is(err, stream.ErrNoModelTotals):
+	case errors.Is(err, taskway.ErrNoModelTotals):
 		return "the shim does not count"
-	case errors.As(err, &refused):
-		return "refused: " + refused.Reason
 	case errors.Is(err, errTotalsBound), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return "no answer within the bound"
-	case errors.Is(err, stream.ErrClosed):
+	case errors.Is(err, taskway.ErrClosed):
 		return "no connection"
 	}
 	return "refused: " + err.Error()

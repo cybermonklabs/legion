@@ -27,7 +27,7 @@ type codexInputs struct {
 
 func (l launch) runsCodex() bool { return runtime.Of(l.spec.Backend) == runtime.BackendCodex }
 
-func (l launch) runsCodexBridge() bool { return l.runsCodex() && l.spec.AgentProgram == "" }
+func (l launch) runsCodexBridge() bool { return false }
 
 var errCodexMessages = errors.New("only Envoy's own program brings Codex its messages, and it cannot run here: it needs " +
 	"/opt/legion/bin/envoy-agent in the worker image, the role's own login at Envoy (NATS_AUTH=broker) and no ENVOY_NATIVE_NATS_URL")

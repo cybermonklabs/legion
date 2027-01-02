@@ -72,9 +72,7 @@ func resolveClaude(cfg config.Config, lookupEnv func(string) (string, bool), _ f
 	var adapter string
 	var missing []string
 	tools := map[string]*string{"claude": &launch.Binary, "bun": &launch.Bun}
-	if len(cfg.ACPRoles) > 0 {
-		tools["claude-agent-acp"], tools["activate-role"] = &adapter, &launch.SkillInstaller
-	}
+	tools["claude-agent-acp"], tools["activate-role"] = &adapter, &launch.SkillInstaller
 	for tool, into := range tools {
 		found, err := resolveTool(lookupEnv, cfg.StateDir, tool)
 		if err != nil {

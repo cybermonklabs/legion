@@ -73,17 +73,10 @@ type Conn interface {
 	GetState(ctx context.Context) (ConnState, error)
 	Shutdown(ctx context.Context) error
 	Compact(ctx context.Context, customInstructions string, bound time.Duration) error
-	WorkspaceWork(ctx context.Context, issue string, timeout time.Duration, mergedHeads []string) (WorkspaceWork, error)
-	ReadUnpushed(ctx context.Context, read UnpushedRead, timeout time.Duration) (UnpushedWork, error)
 	AgentSecretsEnrollment(ctx context.Context, enrollmentID string) error
 	AgentSecretsToken(ctx context.Context) (string, error)
 	ModelTotals(ctx context.Context) (LaunchTotals, error)
 	Sequence() uint64
-}
-
-type TaskScopeConn interface {
-	TaskScopePeer() (pid int, generation uint64, err error)
-	TaskScopeEnded(context.Context) bool
 }
 
 type Conns interface {

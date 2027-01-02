@@ -399,7 +399,7 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 	if err := (runtime.Known{Claim: spec.Claim, Locator: prev}).Validate(); err != nil {
 		return runtime.Locator{}, fmt.Errorf("resume: %w", err)
 	}
-	if prev != nil && prev.Tmux != nil && spec.AgentProgram != "" && r.knewNoConversation(*prev) {
+	if prev != nil && prev.Tmux != nil && r.knewNoConversation(*prev) {
 		if runtime.Of(spec.Backend) == runtime.BackendOmp {
 			return runtime.Locator{}, fmt.Errorf("resume %s: Oh My Pi does not have its conversation %s, and Legion opens no other one in its place; `legion claims retry --claim %s --fresh-session` starts a new one",
 				spec.Claim, cmp.Or(spec.ResumeSession, spec.ResumeSessionID, spec.ResumeSessionFile), spec.Claim)
@@ -442,7 +442,7 @@ func (r *Runtime) awaitGone(ctx context.Context, loc runtime.Locator) error {
 func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	var start shimwire.LauncherStart
 	loc, err := r.launchPane(ctx, spec, &start)
-	if err != nil || start.Agent == nil {
+	if err != nil {
 		return loc, err
 	}
 	if err := r.startInPane(ctx, loc, start); err != nil {
@@ -500,7 +500,7 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 		if _, err := runtime.CodexHome(root, spec); err != nil {
 			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 		}
-	} else if spec.ResumeSessionFile != "" || spec.AgentProgram == "" && spec.ResumeSession != "" {
+	} else if spec.ResumeSessionFile != "" {
 		if backend == runtime.BackendClaude {
 			spec.ResumeSessionFile = claudelaunch.RecordedTranscript(spec.ResumeSessionFile, spec.ResumeSessionID)
 		}
@@ -516,13 +516,6 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 		spec.ResumeSessionFile, spec.ResumeSession = found, ""
 	}
 	var identity *paneIdentity
-	if r.paneBroker != nil && backend == runtime.BackendOmp && spec.AgentProgram == "" {
-		made, err := newPaneIdentity(spec, resumedByID)
-		if err != nil {
-			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
-		}
-		identity = &made
-	}
 	credential, mintErr := r.mintGitHubCredential(ctx, spec)
 	r.launchMu.Lock()
 	defer r.launchMu.Unlock()
@@ -570,9 +563,7 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 	path := r.paneLaunchPath()
 	var inner string
 	var backendPairs []string
-	if spec.AgentProgram == "" {
-		inner, backendPairs, err = launcher.Launch(spec, host, promptFile)
-	} else if runner, ok := launcher.(agentRunner); ok {
+	if runner, ok := launcher.(agentRunner); ok {
 		*start, err = runner.agentRun(spec, host, paneRun{promptFile: promptFile, workDir: workDir, providerEnvDir: r.providerEnvDir,
 			stateHome: r.paneEnvironment()["XDG_STATE_HOME"], sessionDatabase: r.sessionInDatabase(backend)})
 	} else {
@@ -601,10 +592,8 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 		sudo: r.pane.Sudo(), paneUser: r.pane.Account().Name, inner: inner, taskScope: spec.TaskScope,
 	}
 	command, own := shimShellCommand(shim), runtime.TmuxLocator{}
-	if start.Agent != nil {
-		own.Generation = spec.Generation
-		command = launcherShellCommand(shim, runtime.Locator{Claim: spec.Claim, Tmux: &own}, spec.Role, r.stopGrace)
-	}
+	own.Generation = spec.Generation
+	command = launcherShellCommand(shim, runtime.Locator{Claim: spec.Claim, Tmux: &own}, spec.Role, r.stopGrace)
 	command = "export LEGION_GENERATION=" + strconv.FormatUint(spec.Generation, 10) + " && " + command
 	if backend == runtime.BackendCodex {
 		command = "unset " + strings.Join(r.codexPaneUnsets(broker), " ") + " && " + command

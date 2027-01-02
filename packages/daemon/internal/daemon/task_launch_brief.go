@@ -54,7 +54,6 @@ func taskLaunchDefinition(snapshot dispatch.WorkflowSnapshot, attempt dispatch.W
 
 type taskTextOptions struct {
 	CommentReviews bool
-	TaskByCommand  bool
 	// ServesAs is the built-in role that a role of the plan or the repository serves as.
 	ServesAs claim.Role
 	RoleType string
@@ -78,7 +77,7 @@ func (w *workflowRuntime) taskLaunchBranch(ctx context.Context, snapshot dispatc
 func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, launch store.SavedTaskLaunch, confirmed report.Confirmation, options taskTextOptions) (string, error) {
 	p, reviewBase := *confirmed.Placement, confirmed.ReviewBase
 	definition := taskLaunchDefinition(snapshot, attempt)
-	if options.TaskByCommand && !claim.ByCommand(cmp.Or(options.ServesAs, options.Runs, taskRuntimeRole(definition.Role))) {
+	if !claim.ByCommand(cmp.Or(options.ServesAs, options.Runs, taskRuntimeRole(definition.Role))) {
 		return "", fmt.Errorf("the text of task %s of %s: the text of the role %q is not ready for an agent that gets its task with a command", launch.Task, launch.Issue, definition.Role)
 	}
 	var text strings.Builder
@@ -149,52 +148,13 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 		}
 	}
 	writePrecedingTaskReview(&text, snapshot, attempt, confirmed)
-	if options.TaskByCommand {
-		work := text.String()
-		if supervise.MergerRulesApply(taskRuntimeRole(definition.Role), "") {
-			work = supervise.MergingTaskByCommand(work, launch.Issue, options.CommentReviews)
-		}
-		task := reportedTask(snapshot, attempt, definition, options.RoleType, p)
-		return work + "\n\n" + task.ReportSection(), nil
+	work := text.String()
+	if supervise.MergerRulesApply(taskRuntimeRole(definition.Role), "") {
+		work = supervise.MergingTaskByCommand(work, launch.Issue, options.CommentReviews)
 	}
+	task := reportedTask(snapshot, attempt, definition, options.RoleType, p)
+	return work + "\n\n" + task.ReportSection(), nil
 
-	if attestsWithImplementationRole(definition, cmp.Or(definition.Type, options.RoleType)) &&
-		definition.Merges != nil && *definition.Merges {
-		text.WriteString("\n\n" + nativeResultPullInstruction)
-	}
-
-	at := phase.Phase("step")
-	switch claim.Role(definition.Role) {
-	case claim.RolePlanner:
-		at = phase.Phase("planning")
-	case claim.RoleImplementer, "joiner":
-		at = phase.Implementing
-	case claim.RoleTester:
-		at = phase.Testing
-	case claim.RoleReviewer:
-		at = phase.Reviewing
-	}
-	if at == phase.Implementing && len(definition.Attests) != 0 {
-		at = phase.Reviewing
-	}
-	if head, asks := checkReportHead(snapshot, attempt, definition, p, at, options.Branch != nil); asks {
-		if head == "" {
-			head = "the commit you checked"
-		}
-		fmt.Fprintf(&text, "\n\nIn `handoff_complete`, give `report` as JSON text with `head` set to %s. "+
-			"Without `report`, the tool names the commit your working copy stands on, and the merge of a pull request waits until each of its checks names the pull request's head.", head)
-	}
-	identity := reportTaskIdentity{Run: launch.Attempt, Launch: launch.Launch, BindingID: launch.BindingID,
-		reportTaskContext: reportTaskContext{Phase: at, ReportWriteRoute: confirmed.ReportWriteRoute}}
-	if b := options.Branch; b != nil && b.OwnCopy(p) {
-		identity.Branch = b.Branch
-	}
-	if attempt.TeamIssue != "" && attempt.TeamIssue != launch.Issue {
-		identity.Issue = launch.Issue
-	}
-	encoded, _ := json.Marshal(identity)
-	fmt.Fprintf(&text, "\n\nTask report identity: %s", encoded)
-	return text.String(), nil
 }
 
 // checkReportHead tells a check that writes no branch of its own, such as an acceptance in its

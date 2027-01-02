@@ -414,7 +414,7 @@ func pendingID(p *Delivery) string {
 }
 
 func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
-	if request.TaskLaunch == nil && m.deps.TaskByCommand != nil && m.deps.TaskByCommand(m.claim) {
+	if request.TaskLaunch == nil {
 		return &RefusedError{State: m.claim.State, Request: "deliver", Err: ErrTaskByCommand}
 	}
 	id := request.ID
@@ -1114,7 +1114,8 @@ func (m *Machine) AskExactTask(asker Claim, id string, launch claim.TaskLaunch, 
 	return AskedTask{Task: p.Task, DeliveryID: id}
 }
 
-func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, request RequestDeliver, byCommand bool) error {
+// RetireQueuedTaskDelivery ends a message that an earlier release queued for the task of this launch.
+func (m *Machine) RetireQueuedTaskDelivery(ctx context.Context, id string, request RequestDeliver) error {
 	m.mu.Lock()
 	defer m.unlock()
 	pending := m.claim.Pending
@@ -1132,18 +1133,7 @@ func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, reques
 	if sent {
 		return ErrDeliveryPending
 	}
-	if byCommand {
-		return m.retirePending(ctx)
-	}
-	launch := *request.TaskLaunch
-	next := Delivery{ID: id, Role: pending.Role, QueuedAt: pending.QueuedAt,
-		Task: request.Task, PlanTask: request.PlanTask, Kept: pending.Kept, News: pending.News,
-		TaskLaunch: &launch, TaskLaunchProof: request.TaskLaunchProof}
-	if err := m.putDelivery(ctx, next); err != nil {
-		return err
-	}
-	m.claim.Pending = &next
-	return nil
+	return m.retirePending(ctx)
 }
 
 func (m *Machine) DropTaskDelivery(ctx context.Context, launch claim.TaskLaunch) error {

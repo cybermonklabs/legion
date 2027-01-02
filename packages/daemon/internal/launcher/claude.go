@@ -287,9 +287,6 @@ var keptPrograms = map[string]keptProgram{
 
 func agentKeeper(command shimwire.LauncherStart, env []string, clientURL string, log io.Writer) (*claudeKeeper, error) {
 	order := command.Agent
-	if order == nil {
-		return newClaudeKeeper(env, command.ResumeFile, clientURL, log)
-	}
 	program, keeps := keptPrograms[order.Program]
 	if !keeps {
 		return nil, nil // The program keeps its own conversations.
@@ -319,15 +316,6 @@ func agentKeeper(command shimwire.LauncherStart, env []string, clientURL string,
 	}
 	k.ordered = true
 	return k, nil
-}
-
-func claudeResumeInWorkspace(command shimwire.LauncherStart, env []string) string {
-	session, configDir, dir := shimwire.EnvValue(env, claudelaunch.SessionVariable), shimwire.EnvValue(env, "CLAUDE_CONFIG_DIR"), shimwire.EnvValue(env, "LEGION_WORKSPACE")
-	if command.Agent != nil || command.ResumeFile == "" || session == "" || configDir == "" || dir == "" ||
-		command.ResumeFile != claudelaunch.TranscriptPath(configDir, dir, session) {
-		return command.ResumeFile
-	}
-	return claudelaunch.TranscriptPath(configDir, claudelaunch.Resolved(dir), session)
 }
 
 func (k *claudeKeeper) keep(session string) {

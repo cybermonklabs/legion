@@ -46,16 +46,6 @@ const (
 	PlaceDiffers
 )
 
-// Predecessor says if the process that a relaunch sentence speaks of is the one whose end is recorded.
-type Predecessor uint8
-
-const (
-	PredecessorUnread Predecessor = iota
-	PredecessorMatches
-	PredecessorDiffers
-	PredecessorUnknown
-)
-
 // Answer is a fact that is read only when a decision asks for it.
 type Answer uint8
 
@@ -75,8 +65,6 @@ type StartLaunch struct {
 	// Process says that the launch names a process, Prepared that it names a pod made ready for one.
 	Process  bool
 	Prepared bool
-	// NoticeDiffers says that the launch was reserved for another relaunch sentence than the one held now.
-	NoticeDiffers bool
 }
 
 // StartWorker is the worker that the launch names.
@@ -141,16 +129,6 @@ const (
 type StartFacts struct {
 	// Outside says that the worker's team belongs to another issue than the task does.
 	Outside bool
-	// RunsByCommand says that the living process reads its tasks from Dispatch, StartsByCommand that the
-	// next one would.
-	RunsByCommand   bool
-	StartsByCommand bool
-	// RunsWithKey says that Dispatch knows the living process by a key that the daemon registers for its pod,
-	// StartsWithKey that it would know the next one so.
-	RunsWithKey   bool
-	StartsWithKey bool
-	// StartsForMessage says that a worker of this role starts for a message that belongs to no launch.
-	StartsForMessage bool
 	// AwaitsPod says that the issue's present pod already refused this start for want of its slot.
 	AwaitsPod bool
 	// PodPlaceOnly says that the task is bound to a pod of its own, which this runtime cannot provide.
@@ -159,13 +137,12 @@ type StartFacts struct {
 	// Left is what has to be settled first. The facts below are read after that.
 	Left StartLeft
 
-	Launch      StartLaunch
-	Worker      StartWorker
-	Dispatch    DispatchLaunch
-	Message     Message
-	Predecessor Predecessor
-	Place       Place
-	Fit         SessionFit
+	Launch   StartLaunch
+	Worker   StartWorker
+	Dispatch DispatchLaunch
+	Message  Message
+	Place    Place
+	Fit      SessionFit
 
 	// Unbound says that no commit or pull request can be named for the task.
 	Unbound bool
@@ -226,15 +203,10 @@ const (
 	HoldWorker
 
 	ReadPlace
-	ReadPredecessor
 	ReadImportedPull
 	ReadSessionFit
 	// DropMessage retires a message that the agent does not need, because it reads its task from Dispatch.
 	DropMessage
-	// SendMessage lets the held message of this launch go on.
-	SendMessage
-	// StartForMessage starts the worker for the message it holds, with no task bound.
-	StartForMessage
 	RefusePlacement
 	RefuseRevision
 	RefusePodPlace
@@ -303,14 +275,6 @@ type StartStep struct {
 	Way StartAction
 	// Reason says why a session is replaced, or why a held message blocks a task that is read by command.
 	Reason string
-	// ByCommand says that the process of this step reads its task from Dispatch.
-	ByCommand bool
-	// Adopt says that the held message becomes the message of this launch.
-	Adopt bool
-	// Notice says that the start tells the agent what the relaunch ended, NoticeOnly that the live process
-	// already has that sentence and only its session is recorded.
-	Notice     bool
-	NoticeOnly bool
 	// Unbound says that Dispatch holds a session for a launch whose process is not recorded.
 	Unbound bool
 	// Keyed says that the launch is confirmed for the key of the live process, SessionUntold that the session
@@ -332,13 +296,9 @@ func NextStart(f StartFacts) StartStep {
 	}
 	w, l := f.Worker, f.Launch
 	runs := w.Process == ProcessRuns
-	byCommand := f.StartsByCommand
-	if runs {
-		byCommand = f.RunsByCommand
-	}
 	free := runs && w.State == WorkerFree
 	switch {
-	case byCommand && f.Message == MessageRelaunch:
+	case f.Message == MessageRelaunch:
 		return StartStep{Do: DropMessage}
 	case w.State == WorkerInTurn:
 		return inTurn(f)
@@ -349,7 +309,7 @@ func NextStart(f StartFacts) StartStep {
 	case free && f.Place == PlaceUnread:
 		return StartStep{Do: ReadPlace}
 	}
-	step, decided := heldMessage(f, free, byCommand)
+	step, decided := heldMessage(f)
 	if decided {
 		return step
 	}
@@ -376,13 +336,13 @@ func NextStart(f StartFacts) StartStep {
 	return way
 }
 
-// inTurn is the step for a worker in its turn. A worker that reads its tasks by command takes a launch of its own
+// inTurn is the step for a worker in its turn. A worker takes a launch of its own
 // issue that is bound to nothing yet as a free worker does, where its process and its session can stay as they
 // are. Every other step waits for the end of the turn.
 func inTurn(f StartFacts) StartStep {
 	l := f.Launch
 	unbound := l.Session == "" && l.Generation == 0 && !l.Process && !l.Prepared
-	if f.Worker.Process == ProcessRuns && f.RunsByCommand && !f.Outside && f.Message == MessageNone && unbound {
+	if f.Worker.Process == ProcessRuns && !f.Outside && f.Message == MessageNone && unbound {
 		f.Worker.State = WorkerFree
 		step := NextStart(f)
 		switch {
@@ -425,57 +385,24 @@ func afterFailure(f StartFacts) StartStep {
 }
 
 const (
-	messageOfOther      = "the held message is not the recovery notice of this unbound launch"
-	messageOfOtherStart = "the recovery notice does not match the recorded predecessor process"
-	otherWorkspace      = "the live session is not in this task's bound workspace"
+	messageOfOther = "the held message is not the recovery notice of this unbound launch"
+	otherWorkspace = "the live session is not in this task's bound workspace"
 )
 
-// heldMessage decides what becomes of the message that the worker holds. It answers false when the start
-// goes on, with what the start does with the message.
-func heldMessage(f StartFacts, free, byCommand bool) (step StartStep, decided bool) {
+// heldMessage decides what becomes of the message that the worker holds. It answers false when the start goes on.
+func heldMessage(f StartFacts) (step StartStep, decided bool) {
 	w, l := f.Worker, f.Launch
-	runs := w.Process == ProcessRuns
-	sessionOwed := free && l.Session == ""
-	waits := func(reason string) (StartStep, bool) {
-		step := startWaits(MissingMessageEnd)
-		if byCommand {
-			step.Reason = reason
-		}
-		return step, true
-	}
 	resumesImport := l.Session != "" && l.Generation == 0 && w.Session == l.Session &&
 		w.State == WorkerQueued && w.Process == ProcessNone
-	switch message := f.Message; {
-	case message == MessageNone:
+	switch {
+	case f.Message == MessageNone || f.Message == MessageImported || resumesImport && f.Message == MessageOther:
 		return StartStep{}, false
-	case message == MessageImported:
-		return StartStep{Adopt: true}, false
-	case resumesImport && (message == MessageOther || message == MessageRelaunch):
-		return StartStep{}, false
-	case message == MessageOfLaunch && byCommand:
+	case f.Message == MessageOfLaunch:
 		return StartStep{Do: DropMessage}, true
-	case message == MessageOfLaunch && !sessionOwed && (runs || l.Generation != 0):
-		return StartStep{Do: SendMessage}, true
-	case message == MessageOfLaunch:
-		return StartStep{Adopt: true}, false
-	case message == MessageOther && !byCommand && !runs && f.StartsForMessage:
-		return StartStep{Do: StartForMessage}, true
-	case f.Outside || l.Outside || message != MessageRelaunch || l.Number <= 1 || l.Ended:
-		return waits(messageOfOther)
-	case sessionOwed && w.Session != "" && w.OwnsLaunch:
-		return StartStep{NoticeOnly: true}, false
-	case l.Generation != 0 || l.Process || l.Session != "" || l.NoticeDiffers:
-		return waits(messageOfOther)
 	}
-	switch f.Predecessor {
-	case PredecessorUnread:
-		return StartStep{Do: ReadPredecessor}, true
-	case PredecessorUnknown:
-		return startWaits(MissingMessageEnd), true
-	case PredecessorDiffers:
-		return waits(messageOfOtherStart)
-	}
-	return StartStep{Notice: true}, false
+	step = startWaits(MissingMessageEnd)
+	step.Reason = messageOfOther
+	return step, true
 }
 
 // servingWay decides which process and which session serve the task. Its answer is a wait, a read or a
@@ -525,9 +452,6 @@ func servingWay(f StartFacts, step StartStep, free bool) StartStep {
 	if attach && unbound && w.InPodRound {
 		return startWaits(MissingPodRound)
 	}
-	if (step.Notice || step.NoticeOnly) && replace != "" {
-		return startWaits(MissingMessageEnd)
-	}
 	boundSession := f.Dispatch.ReportRoute && f.Dispatch.Session == w.Session
 	keyed := attach && (f.Dispatch.KeyBound || f.RunsWithKey && !boundSession)
 	switch {
@@ -540,12 +464,11 @@ func servingWay(f StartFacts, step StartStep, free bool) StartStep {
 	if !attach && !resume && awaits && f.Dispatch.ReportRoute {
 		return startWaits(MissingRegistration)
 	}
-	step.ByCommand = f.StartsByCommand
 	switch {
 	case attach:
-		step.Do, step.ByCommand, step.Keyed = AttachProcess, f.RunsByCommand, keyed
+		step.Do, step.Keyed = AttachProcess, keyed
 	case awaits:
-		step.Do, step.ByCommand = AwaitSession, f.RunsByCommand
+		step.Do = AwaitSession
 	case resume:
 		step.Do, step.SessionUntold = ResumeSession, f.StartsWithKey && f.Dispatch.Session == ""
 	case replace != "":
