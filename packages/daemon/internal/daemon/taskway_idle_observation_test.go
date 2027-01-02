@@ -118,7 +118,7 @@ func newIdleTaskRig(t *testing.T, previous bool) *idleTaskRig {
 	runs := newTaskwayRuns()
 	runs.serve(taskway.NewAgents(), registry, r.sup.post, st, time.Now, quietLogger())
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, life: ctx, dispatch: client, dispatchProject: "LEGION", projectID: r.project,
-		outbox: &outbox{supervisor: r.sup}, agentRuns: runs, agentProgramRole: func(claim.Role) bool { return true }, log: quietLogger(), now: time.Now}
+		outbox: &outbox{supervisor: r.sup}, agentRuns: runs, agentProgramOf: everyRoleOnClaudeCode, log: quietLogger(), now: time.Now}
 	passes := make(chan error, 8)
 	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		err := w.launchSelectedTask(ctx, snapshot, snapshot.Tasks[0])
@@ -136,6 +136,13 @@ func newIdleTaskRig(t *testing.T, previous bool) *idleTaskRig {
 
 func (r *idleTaskRig) passWhileWorking(delivery string) {
 	r.t.Helper()
+	if row := r.passInTurn(delivery); row.Session != "" || row.ProcessGeneration != 0 {
+		r.t.Fatalf("working pass bound the launch: %+v", row)
+	}
+}
+
+func (r *idleTaskRig) passInTurn(delivery string) store.SavedTaskLaunch {
+	r.t.Helper()
 	if err := r.machine.Handle(r.t.Context(), supervise.StreamTurnStart{Claim: r.worker, DeliveryID: delivery}); err != nil {
 		r.t.Fatal(err)
 	}
@@ -146,9 +153,10 @@ func (r *idleTaskRig) passWhileWorking(delivery string) {
 		r.t.Fatal(err)
 	}
 	row, err := r.st.ReadTaskLaunch(r.t.Context(), r.launch.TaskLaunch, r.launch.TeamRun)
-	if err != nil || row.Session != "" || row.ProcessGeneration != 0 {
-		r.t.Fatalf("working pass bound the launch: %+v, %v", row, err)
+	if err != nil {
+		r.t.Fatalf("read the launch after the pass during the turn: %v", err)
 	}
+	return row
 }
 
 func (r *idleTaskRig) report(launch store.SavedTaskLaunch) {
@@ -256,10 +264,13 @@ func TestATaskMadeCurrentDuringTheTurnOfTheTaskBeforeItBindsOnceThatOneEnded(t *
 	}
 }
 
-func TestANewAgentTurnBeforeTheTaskPassBindsAtItsIdleObservation(t *testing.T) {
+func TestANewAgentTurnBeforeTheTaskPassBindsInThatTurnAndStaysBoundAfterIt(t *testing.T) {
 	t.Parallel()
 	r := newIdleTaskRig(t, false)
-	r.passWhileWorking("")
+	row, c := r.passInTurn(""), r.machine.Claim()
+	if c.State != supervise.StateWorking || row.Session != c.Session || row.ProcessGeneration != c.Generation || c.Pending != nil {
+		t.Fatalf("the pass in the turn left launch %+v and claim %+v, want the launch bound to the agent that is in its turn", row, c)
+	}
 	if err := r.machine.Handle(t.Context(), supervise.StreamTurnEnd{Claim: r.worker}); err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +279,7 @@ func TestANewAgentTurnBeforeTheTaskPassBindsAtItsIdleObservation(t *testing.T) {
 
 func TestARestartThatFindsTheAgentTurnEndedBindsAtTheIdleObservation(t *testing.T) {
 	t.Parallel()
-	r := newIdleTaskRig(t, false)
+	r := newIdleTaskRig(t, true)
 	r.passWhileWorking("")
 	r.r.sup.stop()
 	restarted := newIssueRig(t)

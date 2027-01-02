@@ -1,7 +1,8 @@
 import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
 import type { Artifact, ArtifactBlock, IssueDetails, IssueSteps } from "@legion/contracts";
+import { SegmentedControl } from "@legion/design/ui";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, type RenderResult, render, waitFor } from "@testing-library/react";
+import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, type RefObject, Suspense } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
@@ -35,6 +36,7 @@ import { conversationPath } from "../decisions-filter/decisions-parts";
 import { firstLineOf } from "../first-line";
 import { FocusedNodeProvider, useFocusedNode } from "../focused-node";
 import type { IssueTreeReads, NodeChip, ParentLine, TreeNode } from "../issue-tree";
+import { NoTooltips } from "../NoTooltips";
 import { FirstLine } from "../node-line";
 import {
   ANSWER_LINES,
@@ -45,6 +47,7 @@ import {
   type NodeType,
   nodeFactLabel,
   PLAN_WORDS,
+  PRESET_NAMES,
   STATE_LINES,
 } from "../page-words";
 import {
@@ -359,7 +362,7 @@ function renderBody(
   };
   const view = render(
     drawn(root, reads, published ?? publishedFor(root), beside),
-    container === undefined ? {} : { container }
+    container === undefined ? { wrapper: NoTooltips } : { container, wrapper: NoTooltips }
   );
   return {
     ...view,
@@ -560,6 +563,40 @@ test("the plan opens on the chart: one bar per step, each after every step it ne
     ).toEqual([cut("t2"), "Task t3"]);
   } finally {
     cutView.unmount();
+  }
+});
+
+test("Chart or Tasks is the package's SegmentedControl, named Plan, in the page's colours", () => {
+  setViewport(1440);
+  const probe = render(
+    <SegmentedControl
+      label="Probe"
+      onChange={() => {}}
+      parts={[
+        { label: "Chart", value: "chart" },
+        { label: "Tasks", value: "steps" },
+      ]}
+      size="page"
+      value="chart"
+    />
+  );
+  const look = [probe.getByRole("group"), ...probe.getAllByRole("button")].map(
+    (part) => part.className
+  );
+  probe.unmount();
+  const view = renderBody(issue([task("t1", { parentLine: serves("r1", "The page draws") })]));
+  try {
+    const plan = view.getByRole("group", { name: PRESET_NAMES.plan });
+    expect(
+      [plan, ...within(plan).getAllByRole("button")].map((part) => part.className),
+      "the switch and its two parts draw as the package's SegmentedControl"
+    ).toEqual(look);
+    expect(
+      [plan, ...within(plan).getAllByRole("button")].map((part) => part.dataset.palette),
+      "the switch and its two parts draw in the page's palette"
+    ).toEqual(["page", "page", "page"]);
+  } finally {
+    view.unmount();
   }
 });
 

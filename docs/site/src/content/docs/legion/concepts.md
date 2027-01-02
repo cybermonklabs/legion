@@ -271,6 +271,8 @@ For unmerged implementation, publish an archival tag and record the repository, 
 Keep the tag. Dispatch identifies obsolete pull requests for the architect to close.
 Cancellation and manual close create neither delivery nor a check pass. An all-cancelled plan does not run the default.
 
+The daemon sends the architect of the plan a `task-finished` notice when a task of the plan ends `done`, `cancelled` or `stopped`: the issue's own architect while it runs, else the nearest running architect above it, else the root's. The notice names the task and how it ended. Intermediate work within a task sends no `task-finished` notice.
+
 ## Admission and the `legion` label
 
 Legion works only the issues handed to it with the Dispatch label **`legion`** (in any case), so it
@@ -843,7 +845,11 @@ The architect plans new work from the defects and requests Dispatch records.
 ## The goal
 
 A root architect's goal is to deliver the approved spec as fast as possible without compromising its goals.
-The goal opens when the root's [design gate](#the-design-gate) first opens on a person's approval of the spec, the moment its architect is told it now owns the work.
+The goal opens once the root's work has started and a person has approved a version of its spec.
+Admission starts the work when it gives the root a slot, moves it out of `todo` and starts its architect's first turn.
+A person who moves a waiting root to `in_progress` does not start its work: the status write grants no slot, so the goal stays closed until admission starts the root.
+A spec that a person approves while the root works opens the goal when the root's [design gate](#the-design-gate) first opens, the moment its architect is told that the person approved the spec.
+A root whose spec already has an approved version opens its goal when admission starts its work.
 With `gates.design: off` no person approves the spec, so the root has no goal and no goal check.
 Approving a new version changes the goal's spec; writing a draft does not close the goal.
 
@@ -853,7 +859,8 @@ The notice links to the spec, the plan Legion runs and `goal-check.md`, where th
 
 Closing the root ends the timer.
 Parking the root in triage, icebox or backlog, removing its `legion` label, or pausing the project pauses the timer and discards any waiting goal check.
-When the root is eligible again, the next check is one full interval away; a root that returns to `todo` from backlog waits until its design gate opens again.
+When the root is eligible again, the next check is one full interval away.
+A root that returns to `todo` from backlog keeps its approved spec, and its next check is one full interval after admission starts its work again.
 A next change that starts before the root closes leaves its existing check time in place.
 
 ## Checks that read a deployment

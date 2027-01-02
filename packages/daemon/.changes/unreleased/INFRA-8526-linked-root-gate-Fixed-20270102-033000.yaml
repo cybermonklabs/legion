@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  An issue with a parent that runs as a root of its own starts again after it closed and was set back
+  to `todo`. Before, the daemon recorded the new run and gave it a slot, but refused to launch its
+  architect for as long as the issue had a parent. The launch still waits where a task of the parent
+  binds the issue, and where Dispatch's log shows a later stop, close or removed label.
+time: 2027-01-02T03:30:00Z
+custom:
+  Issue: INFRA-8526

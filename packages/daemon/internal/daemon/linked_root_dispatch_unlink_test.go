@@ -100,24 +100,24 @@ func TestScratchDispatchLinkedRootAfterReopenAndUnlink(t *testing.T) {
 			}
 			todo := movedByPerson(t, board.base, issue, "todo")
 			hint := scratchLinkedRootEvent(t, board.base, issue, todo.LastSeq, "issue.updated", "todo", "status")
-			checkTodo := func(stage string) {
+			checkTodo := func(stage, status string) {
 				t.Helper()
 				got := recordOf(t, w.pool, w.records, issue)
-				t.Logf("%s at Todo %d: generation=%d readmission=%d cursor=%d phase=%s parent=%q hold=%q verified close=%v",
-					stage, todo.LastSeq, got.Generation, got.ReadmittedSeq, got.LastDispatchSeq, got.Phase,
+				t.Logf("%s at Todo %d: status=%s generation=%d readmission=%d cursor=%d phase=%s parent=%q hold=%q verified close=%v",
+					stage, todo.LastSeq, got.Status, got.Generation, got.ReadmittedSeq, got.LastDispatchSeq, got.Phase,
 					intake.ParentKey(got.Parent), got.StoppedBy, got.ClosedOnChecksAt)
 				if got.Tree != issue || got.Parent != nil || got.Generation != 2 || got.ReadmittedSeq != todo.LastSeq ||
 					got.LastDispatchSeq != todo.LastSeq || got.StoppedBy != "" || got.Phase != phase.Admitted ||
-					got.Status != "todo" || got.DispatchStatus != "todo" ||
+					got.Status != status || got.DispatchStatus != "todo" ||
 					got.ClosedOnChecksAt == nil || !got.ClosedOnChecksAt.Equal(*closed.ClosedOnChecksAt) {
-					t.Fatalf("%s: want generation 2 admitted at Todo with the verified close retained: %+v", stage, got)
+					t.Fatalf("%s: want generation 2 admitted at Todo, with status %s and the verified close retained: %+v", stage, status, got)
 				}
 			}
-			listings := 1
+			listings, listedStatus := 1, "todo"
 			if delivery == "direct" {
 				deliver(hint)
-				checkTodo("after direct delivery")
-				listings = 2
+				checkTodo("after direct delivery", "todo")
+				listings, listedStatus = 2, "in_progress"
 			}
 			for listing := range listings {
 				listed, err := client.ListIssues(ctx, before.Project, []string{"todo"})
@@ -133,7 +133,7 @@ func TestScratchDispatchLinkedRootAfterReopenAndUnlink(t *testing.T) {
 					t.Fatal(err)
 				}
 				(&gcRig{t: t, queue: queue}).settle()
-				checkTodo(fmt.Sprintf("after listing %d", listing+1))
+				checkTodo(fmt.Sprintf("after listing %d, which starts only an issue that was in the line before it", listing+1), listedStatus)
 			}
 		})
 	}
