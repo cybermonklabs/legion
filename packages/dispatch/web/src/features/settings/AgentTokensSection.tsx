@@ -307,7 +307,7 @@ export function AgentTokensSection(): ReactNode {
       setEditing(token.id);
     },
     make: () => setNewTokenOpen(true),
-    revoke: setAsked,
+    revoke: (token) => revokeToken.mutate(token.id),
     revoking: revokeToken.isPending,
   };
   const edited = tokens.data?.find((token) => token.id === editing);

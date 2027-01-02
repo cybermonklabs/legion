@@ -40,7 +40,6 @@ function endOf({ now, person, token }: TokenLine, among: "cells" | "facts"): Rea
     return (
       <span title={`Revoked ${at.toLocaleString()}${by.words}`}>
         {word("Revoked")} <FixedTimestamp at={token.revoked_at}>{fullDate(at)}</FixedTimestamp>
-        {by.another ? by.words : null}
       </span>
     );
   }
@@ -50,7 +49,6 @@ function endOf({ now, person, token }: TokenLine, among: "cells" | "facts"): Rea
   const time = (words: string) => (
     <FixedTimestamp
       at={token.expires_at}
-      className={state === "soon" ? inlineWarningText : undefined}
       title={at.toLocaleString()}
     >
       {words}
@@ -70,7 +68,7 @@ function endOf({ now, person, token }: TokenLine, among: "cells" | "facts"): Rea
 function tokenTable(end: "Ended" | "Expires"): ListTableKind<TokenLine> {
   return listTable<TokenLine>({
     acts: 128,
-    address: { prefix: "tokens", sorting: [{ desc: true, id: "used" }] },
+    address: { pageSize: 100, prefix: "tokens", sorting: [{ desc: true, id: "used" }] },
     columns: [
       {
         by: ({ token }) => token.name.toLowerCase(),
@@ -109,10 +107,8 @@ function tokenTable(end: "Ended" | "Expires"): ListTableKind<TokenLine> {
         cell: (line) => <FactCell>{permissionsOf(line).join(", ")}</FactCell>,
         header: "Permissions",
         id: "permissions",
-        leaves: 180,
         min: 136,
         size: 400,
-        values: permissionsOf,
         wrap: true,
       },
       {

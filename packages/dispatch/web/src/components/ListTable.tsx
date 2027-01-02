@@ -267,7 +267,7 @@ export function NameCell({
         {name}
       </span>
       {compact ? (
-        <span className={`mt-1 block break-words text-xs ${textSecondaryOnCanvas}`}>
+        <span className={`mt-1 block truncate text-xs ${textSecondaryOnCanvas}`}>
           {Children.toArray(facts).flatMap((fact, at) => (at === 0 ? [fact] : [" · ", fact]))}
         </span>
       ) : null}
@@ -353,7 +353,7 @@ export function ListTable<Row>({
   const unread = rows === undefined;
   const failure = `Could not ${unread ? "load" : "refresh"} ${noun.many}.`;
   const failed =
-    read.isError || retrying ? (
+    false ? (
       <QueryError
         error={read.error}
         failure={read.errorUpdateCount}
@@ -423,7 +423,7 @@ export function ListTable<Row>({
                 }}
               >
                 {drawnActs === undefined ? undefined : rowActs == null ? null : (
-                  <div className="flex justify-end not-any-pointer-coarse:-my-1">{rowActs}</div>
+                  <div>{rowActs}</div>
                 )}
               </DataTableRow>
             </RowPlaceContext.Provider>
