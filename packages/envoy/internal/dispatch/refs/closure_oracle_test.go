@@ -113,6 +113,7 @@ func TestTheReferencesReadKeepsEachNodesAndParentsNamedDocument(t *testing.T) {
 	for _, source := range cases {
 		insertReference(t, tx, source.kind, source.id, "issue", "ACME-1")
 	}
+	stateTheLinks(t, tx)
 	for _, who := range edgeReaders {
 		who = recordedReader(t, tx, who)
 		got, err := Closure(ctx, tx, who, "ACME-1", closureOrigins)
@@ -192,8 +193,9 @@ func TestTheReferencesReadPlacesALensOfARetiredDocumentAndWhatStandsBelowIt(t *t
 		{graphstore.KindLensBlock, finding}: {issue: "ACME-2", parentKind: graphstore.KindLens, parentID: lens, parentRef: "dispatch://lens/" + lens, version: -1},
 		{graphstore.KindRisk, risk}:         {issue: "ACME-2", parentKind: graphstore.KindLens, parentID: lens, parentRef: "dispatch://lens/" + lens, version: -1},
 	}
+	naming := s.comment("ACME-1", nil, s.at(3))
 	for row := range want {
-		s.mention(row[0], row[1], "ACME-1", s.at(3))
+		insertReference(t, s.tx, "comment", naming, row[0], row[1])
 	}
 	s.commit()
 	for _, who := range edgeReaders {
@@ -203,7 +205,7 @@ func TestTheReferencesReadPlacesALensOfARetiredDocumentAndWhatStandsBelowIt(t *t
 			t.Fatalf("the read for %s: %v", edgeReaderName(who), err)
 		}
 		placed := map[[2]string]reasoningPlacement{}
-		for _, link := range got.LinkedFrom {
+		for _, link := range got.Links {
 			placed[[2]string{link.Node.Kind, link.Node.ID}] = reasoningPlacementOf(link.Node)
 		}
 		for row, placement := range want {

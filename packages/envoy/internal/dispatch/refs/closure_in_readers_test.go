@@ -178,6 +178,7 @@ func TestTheReferencesReadListsALinkIntoAnOwnBlockToEachReaderWhoMayReadIt(t *te
 		expect("the issue's own former message's mention of "+target.name, "comment", ownMoved, target.via, seenByNobody)
 	}
 
+	stateTheLinks(t, tx)
 	for at, reader := range readers {
 		var got []string
 		for _, row := range referencesOf(t, tx, reader.who).LinkedFrom {
