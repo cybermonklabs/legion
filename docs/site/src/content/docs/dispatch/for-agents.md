@@ -459,9 +459,8 @@ any comment of the thread or its `dispatch://` reference. Its later replies, the
 deletes, the edit and delete of its first comment, and, where you wrote that first comment, its
 resolution and reopening stop reaching you, whether you wrote in the thread, wrote the document it
 is on, or wrote the issue's spec on an issue nobody routes or claims; a reply that mentions you
-still reaches you, as the mention. While you hold the issue's claim, every reply still reaches you
-until you release the claim (`dispatch claim --release`), and while the issue's route names you,
-every reply reaches you that way. Writing in the thread again rejoins it,
+still reaches you, as the mention. Every reply written while you hold the issue's claim, or while
+the issue's route names you, still reaches you that way. Writing in the thread again rejoins it,
 and so does `dispatch follow --comment <id>`, which also lets you hear a thread you never wrote in.
 For an ask's thread use `--ask <id>` instead.
 
@@ -492,9 +491,10 @@ While you hold an issue's claim, a person's answers, comments and messages on th
 directly too: their answer, hand-back or resolution of an ask, their new, edited, resolved or
 reopened comment, and their message. A new comment that mentions you arrives once, as the mention,
 when the mention reached you; when the mention's send fails, the comment still reaches you
-directly. A message a person sends to one session reaches only that session. By default Dispatch
-reads the claim when it sends the event, so whoever holds the claim then receives it. On a server
-with `DISPATCH_RECIPIENTS_AT_COMMIT` on, it is whoever held the claim when the event was written.
+directly. A message a person sends to one session reaches only that session. The
+session that held the claim when the event was written receives it. On a server with
+`DISPATCH_RECIPIENTS_AT_COMMIT` off, it is the session that holds the claim when Dispatch sends the
+event.
 An event that also reaches you as a follower, an author or the issue's route arrives once.
 
 When an issue has no route and no session holds its claim, a person's comment on it, and its edit,
@@ -561,9 +561,9 @@ A person can also message you from the Agents page:
 ## Claiming and status
 
 Before you implement an issue, claim it with `dispatch claim`, and release the claim when you
-stop. While you hold it, a person's answers, comments and messages on the issue reach you
-([What reaches you](#what-reaches-you)). A refusal that names another holder means someone else is
-working on it; do not work it in parallel. Move the issue's status as the work moves, with
+stop. A person's answers, comments and messages on the issue reach you where you hold the claim at
+the moment they are written ([What reaches you](#what-reaches-you)). A refusal that names another
+holder means someone else is working on it; do not work it in parallel. Move the issue's status as the work moves, with
 `dispatch issue-update`. When an issue, or an issue above it, carries the `legion` label, Legion
 moves its status, and an agent never writes it. The one exception is an architect's close of work
 that ended without delivery, below.
