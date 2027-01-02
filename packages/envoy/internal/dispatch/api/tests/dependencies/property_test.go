@@ -277,6 +277,7 @@ func TestConcurrentGraphWritesKeepItsInvariants(t *testing.T) {
 //nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.
 func TestAGraphWriteWithAWeakTreeClosesARing(t *testing.T) {
 	rig := newDependencyRig(t)
+	commitOnTheMarkAlone(t, rig.Database)
 	random := rand.New(rand.NewPCG(crossingSeed, 0))
 	roles := forest(random)(t, rig, "WEAK")
 	writes := roles.draws(random)

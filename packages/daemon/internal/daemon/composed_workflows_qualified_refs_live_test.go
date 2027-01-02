@@ -276,9 +276,6 @@ func (q *qrefsRun) oldProcess() *scratchDispatch {
 	return q.newProcess(qrefsOldBuild, q.oldBinary, q.oldRoot, env, "")
 }
 
-// startOld starts the earlier build as a process that registered before the reader floor refused each
-// process below block schema 25. The floor stays off, for the renewals of its heartbeat, until the
-// deployment fences older starts (fenceOldProcess).
 func (q *qrefsRun) startOld(extra map[string]any) {
 	q.t.Helper()
 	q.setReaderFloor("disable")

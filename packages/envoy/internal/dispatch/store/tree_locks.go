@@ -44,8 +44,9 @@ func lockTimed(ctx context.Context, tx pgx.Tx, locks []turnLock, waits, tries []
 }
 
 // LockDependencyTrees takes the lock of each of trees, which stand in the order of their numbers. It
-// waits in Postgres, and only tries while BeginInTurn opens the transaction. A write that waits for trees takes all that it knows by then in
-// the order of their numbers, so two writes that share trees never wait for each other.
+// waits in Postgres, and only tries while BeginInTurn opens the transaction. A write that waits for
+// trees takes all that it knows by then in the order of their numbers, so two writes that share trees
+// never wait for each other.
 func LockDependencyTrees(ctx context.Context, tx pgx.Tx, trees []DependencyTree) error {
 	if len(trees) == 0 {
 		return nil

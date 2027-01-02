@@ -94,6 +94,12 @@ func holdRecompute(t *testing.T, database *store.Store, issue string) holder {
 	return hold(t, database, statement(`select pg_advisory_xact_lock(hashtext('stop-recompute'), hashtext($1))`, issue))
 }
 
+func commitOnTheMarkAlone(t *testing.T, database *store.Store) {
+	t.Helper()
+	apitest.SeedExec(t, database, "commits that try no tree lock", `
+		create or replace function dependency_trees_hold(p_issue_keys text[], p_former_root text default null) returns void language sql as 'select'`)
+}
+
 //nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.
 func TestACreateUnderAParentCommitsWhileAReparentInAnotherTreeIsHeldInItsRecompute(t *testing.T) {
 	rig := newDependencyRig(t)

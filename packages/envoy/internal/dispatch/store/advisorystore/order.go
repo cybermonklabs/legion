@@ -35,8 +35,8 @@ package advisorystore
 // members' lock comes after every lock a transaction takes before its commit, since the deferred
 // triggers of priority_members and issue_resolved take it at the commit and each boot fill's batch
 // takes no other, and a marked graph write only tries its issue trees' locks after it
-// (dependency_trees_hold); and the locks of the sessions and then of the people of person_nodes come after
-// that one and after the lock of a command bar item, which its guards take at the commit
+// (dependency_trees_hold); and the locks of the sessions and then of the people of person_nodes
+// come after that one and after the lock of a command bar item, which its guards take at the commit
 // (going_copies_lock), since the deferred trigger that takes them runs behind every other deferred
 // trigger (person_nodes_settle) and each batch of their fill takes one person's lock with no other.
 // A duty lease comes first: a pass

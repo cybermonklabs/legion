@@ -9,10 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// projectionLockOrderFaults reads the functions of the migrated database for what would let a marked
-// recompute of priority_members deadlock: another function that locks rows for share, or a deferred
-// trigger that updates issues, itself or through a function that it calls, after the recompute locked
-// its targets' rows.
 func projectionLockOrderFaults(t *testing.T, database *Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `

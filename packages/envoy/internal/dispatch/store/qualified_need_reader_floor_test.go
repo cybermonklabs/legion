@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// earlierRegistration is the registration statement of Dispatch d8e9c87e2c6ca5d54643a1ab2a618ea4155d249a
-// (block schema 22), word for word: processes.admit, packages/envoy/internal/dispatch/processes/processes.go:580-607
-// at that commit. Its fresh registration and the return of its lapsed row (renew) both run it, an
-// insert that does an update on conflict, under the registry's lock (earlierRegistryLock).
 const earlierRegistration = `
 		with registered as (
 			insert into server_processes (instance, commit, dashboard_build, signing_keys,
@@ -48,13 +44,10 @@ const earlierRegistration = `
 		select instance, $13::timestamptz from registered where $13::timestamptz is not null
 		on conflict (instance) do update set read_since = excluded.read_since`
 
-// earlierRegistryLock is processes.registryLock, which d8e9c87e's registration takes first in its
-// transaction (processes.LockRegistry).
 const earlierRegistryLock int64 = 0x4450524F43524547
 
 const earlierCommit = "d8e9c87e2c6ca5d54643a1ab2a618ea4155d249a"
 
-// floorRefusal is the reader floor's refusal of a process at block schema version.
 func floorRefusal(version int) string {
 	return fmt.Sprintf("server_processes refuses a process at block schema %d, below the qualified-need floor 25: "+
 		"a build below block schema 25 does not read what a plan needs of another issue; "+
@@ -65,11 +58,6 @@ type beginner interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
-// registerAsEarlierBuild registers instance at schemaVersion as d8e9c87e's tryRegister does: one
-// transaction that takes the registry's lock, runs earlierRegistration with that build's constants
-// (owner-lock protocol 1, Legion state intake 1, keyword spec vectors 1, version forms 2, rank lock
-// order 1) and commits. A build at block schema 24 (e5b76074) registers in the same transaction;
-// the floor reads only the row's schema_version.
 func registerAsEarlierBuild(ctx context.Context, db beginner, instance string, schemaVersion int) error {
 	tx, err := db.Begin(ctx)
 	if err != nil {
@@ -82,8 +70,6 @@ func registerAsEarlierBuild(ctx context.Context, db beginner, instance string, s
 	return tx.Commit(ctx)
 }
 
-// registerIn takes the registry's lock and runs earlierRegistration in tx, as d8e9c87e's
-// tryRegister does before it commits.
 func registerIn(ctx context.Context, tx pgx.Tx, instance string, schemaVersion int) error {
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, earlierRegistryLock); err != nil {
 		return fmt.Errorf("lock the registry: %w", err)
@@ -95,8 +81,6 @@ func registerIn(ctx context.Context, tx pgx.Tx, instance string, schemaVersion i
 	return err
 }
 
-// setReaderFloor turns the reader floor off, for the processes below block schema 25 that registered
-// before it refused each of them, or on again.
 func setReaderFloor(t *testing.T, pool *store.Pool, to string) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `alter table public.server_processes `+to+` trigger server_processes_qualified_need_reader_floor`); err != nil {
@@ -131,8 +115,6 @@ func requireRegisters(t *testing.T, pool *store.Pool, schemaVersion int) {
 	}
 }
 
-// requireFloorRefusal requires err to be the floor's refusal at schemaVersion: SQLSTATE 23514 and
-// its message, word for word.
 func requireFloorRefusal(t *testing.T, err error, schemaVersion int) {
 	t.Helper()
 	requirePgError(t, fmt.Sprintf("the registration at block schema %d", schemaVersion), err, pgerrcode.CheckViolation, floorRefusal(schemaVersion))
@@ -175,8 +157,6 @@ func TestTheReaderFloorRefusesEachProcessBelowBlockSchema25(t *testing.T) {
 		}
 	})
 	t.Run("schema_0_predates_fleet_columns", func(t *testing.T) {
-		// A build before migration 20261101030537 names no schema_version. It names protocol 1 here
-		// so the owner-lock refusal of protocol 0, which fires first, does not stand in for this one.
 		instance := uuid.NewString()
 		_, err := pool.Exec(ctx, `insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol)
 			values ($1, $2, '', $3, 1)`, instance, earlierCommit, []string{"K0"})
@@ -195,8 +175,6 @@ type rowQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// fleetRead is public.qualified_need_fleet_shares_graph(window) on q: the fleet read the writers of
-// a need into another issue make, who pass processes.PruneAge.
 func fleetRead(ctx context.Context, q rowQuerier, window any) (bool, error) {
 	var shares bool
 	err := q.QueryRow(ctx, `select public.qualified_need_fleet_shares_graph($1)`, window).Scan(&shares)
@@ -260,8 +238,6 @@ func TestTheFleetReadCountsEveryProcessBelowBlockSchema25InThePruneWindow(t *tes
 	require("a process at block schema 24 that heartbeated "+lapsed.String()+" ago", window, false)
 	heartbeatAgo(mainSide, gone)
 	require("a process at block schema 24 that heartbeated "+gone.String()+" ago", window, true)
-	// A build before migration 20261101030537 names no schema_version. It names protocol 1 here
-	// so the owner-lock refusal of protocol 0 does not refuse the row.
 	if _, err := pool.Exec(ctx, `insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol)
 		values ($1, $2, '', $3, 1)`, uuid.NewString(), earlierCommit, []string{"K0"}); err != nil {
 		t.Fatalf("a process that names no schema_version did not register: %v", err)
@@ -269,21 +245,15 @@ func TestTheFleetReadCountsEveryProcessBelowBlockSchema25InThePruneWindow(t *tes
 	require("a live process that names no schema_version", window, false)
 }
 
-// sealRefusal is the refusal of migration 20261228190652_qualified_need_activation, once the
-// deployment fenced the rollout, of a process at block schema version.
 func sealRefusal(version int) string {
 	return fmt.Sprintf("server_processes refuses a process at block schema %d, below the qualified-need floor 25: "+
 		"the qualified-need rollout is fenced; use a build at block schema 25 or later", version)
 }
 
-// refreshSchema is the schema refresh of a registered process, word for word in d8e9c87e
-// (processes.go:755) and in this build (processes.go:770).
 const refreshSchema = `update server_processes set schema_version = $2, schema_creatable = $3 where instance = $1`
 
-// earlierHeartbeat is d8e9c87e's heartbeat (processes.go:692).
 const earlierHeartbeat = `update server_processes set heartbeat_at = now() where instance = $1`
 
-// requirePgError requires err to be a Postgres error with SQLSTATE code and message, word for word.
 func requirePgError(t *testing.T, what string, err error, code, message string) {
 	t.Helper()
 	if refusal := store.ReadSQLState(err); !refusal.Is(code) || refusal.PgError().Message != message {
@@ -291,7 +261,6 @@ func requirePgError(t *testing.T, what string, err error, code, message string) 
 	}
 }
 
-// registerLive registers a new process at schemaVersion as d8e9c87e does and returns its instance.
 func registerLive(t *testing.T, pool *store.Pool, schemaVersion int) string {
 	t.Helper()
 	instance := uuid.NewString()
@@ -301,7 +270,6 @@ func registerLive(t *testing.T, pool *store.Pool, schemaVersion int) string {
 	return instance
 }
 
-// moveHeartbeatBack sets the heartbeat of instance to ago before now.
 func moveHeartbeatBack(t *testing.T, pool *store.Pool, instance string, ago time.Duration) {
 	t.Helper()
 	tag, err := pool.Exec(context.Background(), `update server_processes set heartbeat_at = now() - make_interval(secs => $2) where instance = $1`,
@@ -311,8 +279,6 @@ func moveHeartbeatBack(t *testing.T, pool *store.Pool, instance string, ago time
 	}
 }
 
-// unregister deletes the registry row of instance, as the registry's prune does, and requires it
-// gone.
 func unregister(t *testing.T, pool *store.Pool, instance string) {
 	t.Helper()
 	tag, err := pool.Exec(context.Background(), `delete from server_processes where instance = $1`, instance)
@@ -324,13 +290,10 @@ func unregister(t *testing.T, pool *store.Pool, instance string) {
 	}
 }
 
-// sortedIDs is ids in the order of the uuid type, which for lowercase uuid text is the text's order.
 func sortedIDs(ids ...string) []string {
 	return slices.Sorted(slices.Values(ids))
 }
 
-// openActivatedWithoutSeal returns a store with an empty registry whose rollout is activated, and
-// whose seal and reader floor are off.
 func openActivatedWithoutSeal(t *testing.T) *store.Store {
 	t.Helper()
 	db := store.OpenLatestMigratedTestStore(t)
@@ -349,8 +312,6 @@ func openActivatedWithoutSeal(t *testing.T) *store.Store {
 	return db
 }
 
-// beginActivation is public.begin_qualified_need_activation(token): whether it fenced, and the
-// tracked identities it returned, in its order. A null answer is no fence.
 func beginActivation(t *testing.T, pool *store.Pool, token any) (bool, []string) {
 	t.Helper()
 	var refused bool
@@ -363,8 +324,6 @@ func beginActivation(t *testing.T, pool *store.Pool, token any) (bool, []string)
 	return !refused, known
 }
 
-// finishActivation is public.finish_qualified_need_activation(token, departed). An untyped nil
-// token or departed is null.
 func finishActivation(t *testing.T, pool *store.Pool, token, departed any) bool {
 	t.Helper()
 	var finished bool
@@ -375,7 +334,6 @@ func finishActivation(t *testing.T, pool *store.Pool, token, departed any) bool 
 	return finished
 }
 
-// cancelActivation is public.cancel_qualified_need_activation(token).
 func cancelActivation(t *testing.T, pool *store.Pool, token any) bool {
 	t.Helper()
 	var cancelled bool
@@ -385,8 +343,6 @@ func cancelActivation(t *testing.T, pool *store.Pool, token any) bool {
 	return cancelled
 }
 
-// requireActivation requires public.qualified_need_activation to hold one row, with fence (""
-// for null) and an activation time when activated, and returns that time.
 func requireActivation(t *testing.T, pool *store.Pool, step, fence string, activated bool) *time.Time {
 	t.Helper()
 	var rows int
@@ -407,7 +363,6 @@ func requireActivation(t *testing.T, pool *store.Pool, step, fence string, activ
 	return at
 }
 
-// trackedInstances is public.qualified_need_legacy_instances, in the order of the uuid type.
 func trackedInstances(t *testing.T, pool *store.Pool) []string {
 	t.Helper()
 	var tracked []string
@@ -678,7 +633,6 @@ func TestTheFenceRefusesEveryRegistrationAndSchemaChangeBelowBlockSchema25(t *te
 		})
 	}
 	t.Run("schema_0_predates_fleet_columns", func(t *testing.T) {
-		// It names protocol 1 so the owner-lock refusal of protocol 0 does not stand in for this one.
 		instance := uuid.NewString()
 		_, err := pool.Exec(ctx, `insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol)
 			values ($1, $2, '', $3, 1)`, instance, earlierCommit, []string{"K0"})
