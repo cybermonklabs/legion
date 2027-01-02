@@ -2346,6 +2346,13 @@ account as a VM service. The remaining fleet settings are optional, subject to t
   `BROKER_VM_EXCHANGE_ACCOUNTS` both name, an account `BROKER_VM_SERVICES` does not list, and
   projects of any other spelling. The boot line counts these entries as `job_machines`.
 
+To upgrade a broker from a release that compared instance names, change the settings in this order.
+First, add each account's verified `uniqueId` to `BROKER_VM_UNIQUE_IDS` while the older broker still runs: that release ignores the setting.
+Then change the broker image and `BROKER_VM_INSTANCES` in one rollout, with each instance name pattern replaced by the numeric instance ID.
+Do not change `BROKER_VM_INSTANCES` before the image: the older broker compares an ID to the instance name, so the pin stops matching its machine.
+Do not change the image before `BROKER_VM_INSTANCES`: this release refuses to start on an instance name pattern.
+To roll back, put the older image and the name patterns back together; `BROKER_VM_UNIQUE_IDS` can stay.
+
 An entry for `example-fleet`, pinned to instance `1234567890` in `example-project`, that writes
 for one person:
 
