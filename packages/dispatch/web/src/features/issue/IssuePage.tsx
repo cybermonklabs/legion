@@ -14,6 +14,7 @@ import {
 import {
   Navigate,
   NavigationType,
+  parsePath,
   useLocation,
   useNavigate,
   useNavigationType,
@@ -76,13 +77,20 @@ import { useDocumentsDrawn } from "./documents-drawn";
 import { IssueHeader, STATUS_TRIGGER_SELECTOR } from "./IssueHeader";
 import { IssueTabs } from "./IssueTabs";
 import { ItemMatchList } from "./ItemMatchList";
+import { issueDocuments } from "./issue-documents";
 import { issuePriority } from "./issue-priority";
-import { useItemTabLanding } from "./item-tab-landing";
+import { type ItemTabLanding, useItemTabLanding } from "./item-tab-landing";
 import { stateForIssue } from "./pins";
 import { SpecToolbar } from "./SpecToolbar";
 import { useIssueDetail } from "./useIssueDetail";
 import { useIssuePriority } from "./useIssuePriority";
-import { type ItemLanding, type ItemRoute, isItemRoute, useItemLanding } from "./useItemLanding";
+import {
+  type ItemLanding,
+  type ItemRoute,
+  isItemRoute,
+  queriedItem,
+  useItemLanding,
+} from "./useItemLanding";
 
 const ActivityTab = React.lazy(() =>
   import("../activity/ActivityTab").then((module) => ({ default: module.ActivityTab }))
@@ -164,6 +172,38 @@ function ItemLandingFailure({
   );
 }
 
+const DOCUMENT_FIRST = { inDocument: true } as const;
+
+function drawsItsDocument(route: IssueRoute, to: string, issue: IssueDetails): boolean {
+  const { pathname = "", search = "" } = parsePath(to);
+  const there = parseIssuePath(pathname, search);
+  if (there === undefined) return false;
+  const here = issueDocuments(route, issue);
+  const landed = issueDocuments(there, issue);
+  return (
+    here.activeTab === landed.activeTab && here.drawn.artifacts?.id === landed.drawn.artifacts?.id
+  );
+}
+
+function queriedLanding(
+  route: IssueRoute,
+  queried: ItemRoute,
+  landing: ItemLanding | undefined,
+  itemTab: ItemTabLanding | undefined,
+  issue: IssueDetails
+): string | undefined {
+  const to =
+    itemTab?.kind === "opens"
+      ? itemTab.to
+      : landing?.kind === "redirect" || landing?.kind === "rewrite"
+        ? landing.to
+        : undefined;
+  if (to === undefined) {
+    return landing?.kind === "turn" && itemTab === undefined ? buildIssuePath(queried) : undefined;
+  }
+  return landing?.kind === "redirect" && drawsItsDocument(route, to, issue) ? undefined : to;
+}
+
 const HEADER = "[data-issue-header]";
 const LABELS_TRIGGER = 'button[aria-label="Edit labels"]';
 const PIN_TOGGLE = 'button[aria-label="Pin issue"], button[aria-label="Unpin issue"]';
@@ -198,8 +238,6 @@ const tabChords: readonly { keys: KeyBinding["keys"]; label: string; tab: IssueT
 ];
 
 const PANEL_CONTENT = "issue-panel-content";
-// The panels of the four documents drawn from the conversation: their first line stands 8 px
-// below the tab row, the room the row's second line gave before the row became one.
 const DOCUMENT_PANEL = "space-y-6 pt-2";
 const PAGE_ERROR = "issue-page-error";
 
@@ -334,14 +372,22 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     issue,
     state,
   } = useIssueDetail(route);
-  const landing = useItemLanding(route, issue.data);
   const { hash, search } = useLocation();
+  const queried = queriedItem(route, search);
+  const landing = useItemLanding(queried ?? route, issue.data);
   const conversationPage = useConversationPage(route.key, issue.data, drawn, search);
   const navigation = useNavigationState();
-  const itemTab = useItemTabLanding(route, landing, conversationPage, {
+  const itemTab = useItemTabLanding(queried ?? route, landing, conversationPage, {
     search,
-    state: navigation,
+    state: queried === undefined ? navigation : DOCUMENT_FIRST,
   });
+  const waitsOnThreads =
+    queried === undefined
+      ? itemTab?.kind === "waits"
+      : conversationPage.threads === undefined &&
+        (route.kind === "threads" || route.kind === "handoff");
+  const queriedSettles =
+    queried !== undefined && itemTab?.kind !== "waits" && conversationPage.threads !== undefined;
   const { pathname } = usePageAddress();
   const conversationTree =
     route.kind === "conversation" && opensIssueDocumentQuote(navigation)
@@ -418,7 +464,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     issuePriority(issue.data ?? { priority: null })
   );
   useKeymapScope("issue");
-  useKeymapScope(activeTab === "threads" ? "threads" : null);
   useSelectionBarKeys("issue");
   useKeymap("issue", [
     {
@@ -548,8 +593,8 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   if (
     issue.isPending ||
     state.isPending ||
-    landing?.kind === "pending" ||
-    itemTab?.kind === "waits"
+    (queried === undefined && landing?.kind === "pending") ||
+    waitsOnThreads
   ) {
     return <LoadingLine>Loading issue…</LoadingLine>;
   }
@@ -564,12 +609,22 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   if (landing?.kind === "redirect" && landing.owner !== undefined) {
     return <ContinuedRedirect to={landing.to} />;
   }
-  if (itemTab?.kind === "opens") {
+  if (queried === undefined && itemTab?.kind === "opens") {
     return <Navigate replace to={itemTab.to} />;
   }
-  if (landing?.kind === "redirect" || landing?.kind === "rewrite") {
+  if (queried === undefined && (landing?.kind === "redirect" || landing?.kind === "rewrite")) {
     return <Navigate replace to={landing.to} />;
   }
+  const queriedGoes =
+    queried !== undefined && queriedSettles
+      ? queriedLanding(route, queried, landing, itemTab, issue.data)
+      : undefined;
+  const queriedAbsent =
+    queried !== undefined &&
+    queriedSettles &&
+    (landing?.kind === "missing" || landing?.kind === "unavailable")
+      ? landing
+      : undefined;
   if (
     route.kind === "issue" &&
     conversationTree === true &&
@@ -635,17 +690,21 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     ) : null;
 
   const footShown = activeTab !== "threads" && activeTab !== "artifacts";
-  const views = (
-    <section
-      className={
-        activeTab === "threads"
-          ? "flex min-h-0 flex-1 flex-col"
-          : footShown
-            ? "min-h-dvh"
-            : undefined
-      }
-      ref={page}
-    >
+  const sectionClass =
+    activeTab === "threads" ? "flex min-h-0 flex-1 flex-col" : footShown ? "min-h-dvh" : undefined;
+  const composerDocked =
+    queriedAbsent === undefined && activeTab === "conversation" && conversationTree === false;
+  const foot = (
+    <div className={composerDocked ? `${dockedRoom} pb-(--docked-room)` : undefined}>
+      <IssueFootReferences
+        handTo={() => document.getElementById(tabButtonId("issue", activeTab))}
+        issueKey={issueKey}
+        shown={footShown}
+      />
+    </div>
+  );
+  const head = (
+    <>
       <IssueHeader
         documentArtifact={spec}
         documentPageVersion={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
@@ -662,6 +721,30 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         onSelect={showTab}
         threads={conversationPage.threads === true}
       />
+    </>
+  );
+  if (queried !== undefined && queriedAbsent !== undefined) {
+    return (
+      <>
+        <section className={sectionClass} ref={page}>
+          {head}
+          <KeptPanel
+            aria-labelledby={tabButtonId("issue", activeTab)}
+            id={`issue-${activeTab}-panel`}
+            key="absent"
+            shown
+          >
+            <ItemLandingFailure landing={queriedAbsent} route={queried} />
+          </KeptPanel>
+        </section>
+        {foot}
+      </>
+    );
+  }
+
+  const views = (
+    <section className={sectionClass} ref={page}>
+      {head}
       <KeptPanel
         aria-labelledby="issue-dashboard-tab"
         id="issue-dashboard-panel"
@@ -890,19 +973,13 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       >
         {activatedTabs.collaborators ? <CollaboratorsTab issueKey={issueKey} /> : null}
       </KeptPanel>
+      {queriedGoes === undefined ? null : <Navigate replace to={queriedGoes} />}
     </section>
   );
-  const composerDocked = activeTab === "conversation" && conversationTree === false;
   return (
     <>
       {views}
-      <div className={composerDocked ? `${dockedRoom} pb-(--docked-room)` : undefined}>
-        <IssueFootReferences
-          handTo={() => document.getElementById(tabButtonId("issue", activeTab))}
-          issueKey={issueKey}
-          shown={footShown}
-        />
-      </div>
+      {foot}
     </>
   );
 }
