@@ -10,10 +10,12 @@ import (
 
 // Step3Form is how the search at a cut reads the words of a document that changed after the cut: empty is today's way.
 // With Fold, each Fold old versions that have come together stand in a section of packed word rows, written once, and
-// the newest old ones stay whole. Without it, the pieces of proof.piece_<Cut> are put together.
+// the newest old ones stay whole, and so does each document with fewer than FoldOver old versions. Without it, the pieces
+// of proof.piece_<Cut> are put together.
 type Step3Form struct {
 	Cut        int
 	Fold       int
+	FoldOver   int
 	PiecesFrom int
 	RowsFrom   int
 	Control    string
@@ -52,6 +54,9 @@ const step3Packed = ` from unnest(@LEX@) x(word)
 const step3PackedSpan = `
                       where (o.number - 1) % @FOLD@ between p.spans[f.i] >> 7 and p.spans[f.i] & 127`
 
+// step3SectionHeld tests which words of the query the version holds, in any place. The places of a version that fails are never read.
+const step3SectionHeld = `coalesce(coalesce((select array_to_tsvector(array_agg(x.word))` + step3Packed + step3PackedSpan + `), '') @@ @LOOSE@, true)`
+
 const step3SectionRead = `(select coalesce(string_agg('''' || replace(replace(x.word, '\', '\\'), '''', '''''') || ''':' || t.at, ' '), '')::tsvector` + step3Packed + `
                        cross join lateral (select string_agg(least((e.at & 16383) + u.start, 16383)::text || (array['D', 'C', 'B', 'A'])[1 + ((e.at >> 14) & 3)], ',') as at
                                              from unnest(p.at[p.starts[f.i] + 1 : coalesce(p.starts[f.i + 1], cardinality(p.at))]) e(at)
@@ -77,7 +82,7 @@ func step3ChangedVersion() string {
                   when d.number > %[4]d and not %[2]s then null
                   else %[5]s end`, form.PiecesFrom, filled(step3Held), filled(step3Read), form.RowsFrom, step3Stored)
 	if form.Fold > 0 {
-		search = fmt.Sprintf(`case when o.number <= (d.number - 1) / %[1]d * %[1]d and o.stored is not null then %[2]s else %[3]s end`, form.Fold, filled(step3SectionRead), step3Stored)
+		search = fmt.Sprintf(`case when d.number > %[4]d and o.number <= (d.number - 1) / %[1]d * %[1]d and o.stored is not null then case when %[5]s then %[2]s end else %[3]s end`, form.Fold, filled(step3SectionRead), step3Stored, form.FoldOver, filled(step3SectionHeld))
 	}
 	return fmt.Sprintf(`(
       select o.number, o.created_at, %s as search
@@ -88,7 +93,7 @@ func step3ChangedVersion() string {
 }
 
 // Step3OpenedSQL counts for the words $1, the projects $2 (none: all) and the moment $3: the documents that a search at that moment
-// reads from an old version, how many of these versions stand in sections of $4, how many hold the query's words in any place, and
+// reads from an old version, how many of these versions stand in sections of $4 in documents with $5 old versions or more, how many hold the query's words in any place, and
 // how many match; and the matching documents that didn't change after the moment. It leaves out who may read what, and the
 // filters by status, author and time.
 func Step3OpenedSQL() string {
@@ -97,7 +102,7 @@ func Step3OpenedSQL() string {
 	document as materialized (select d.artifact_id, d.number, d.created_at from public.document_search d join public.artifacts a on a.id = d.artifact_id
 		where a.kind = 'doc' and (cardinality($2::text[]) = 0 or a.project_key = any($2::text[]))
 		  and not exists (select 1 from public.artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)),
-	opened as materialized (select v.number <= (d.number - 1) / $4::int * $4::int as folded, v.search @@ q.tsq as matches,
+	opened as materialized (select d.number > $5::int and v.number <= (d.number - 1) / $4::int * $4::int as folded, v.search @@ q.tsq as matches,
 			case when querytree(q.tsq) in ('T', '') then true else v.search @@ ` + searchAsOfQueryWords + ` end as holds
 		from q cross join document d cross join lateral (select n.number, ` + words + ` as search from public.artifact_versions n
 			where n.artifact_id = d.artifact_id and ` + versions.IsDocument("n") + ` and n.created_at <= $3::timestamptz order by n.number desc limit 1) v

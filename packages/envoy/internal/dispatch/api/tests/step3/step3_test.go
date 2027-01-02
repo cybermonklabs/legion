@@ -61,11 +61,11 @@ var step3Every = []step3Form{
 var step3Forms []step3Form
 
 // step3Chosen keeps today's form and the named ones, or every form for "all", and plans the rows that they read.
-func step3Chosen(names string, fold int) (plan step3Plan) {
+func step3Chosen(names string, fold, over int) (plan step3Plan) {
 	step3Forms = slices.DeleteFunc(slices.Clone(step3Every), func(f step3Form) bool {
 		return f.name != "today" && !slices.Contains(strings.Split(names, ","), f.name) && (names != "all" || f.form == nil)
 	})
-	plan.fold, plan.into = fold, "proof."
+	plan.fold, plan.over, plan.into = fold, over, "proof."
 	if fold > 127 {
 		panic("a span holds 7 bits for each version")
 	}
@@ -75,7 +75,7 @@ func step3Chosen(names string, fold int) (plan step3Plan) {
 		case one.form.PiecesFrom > 0:
 			plan.pieces = append(plan.pieces, one.form.Cut)
 		default:
-			one.form.Fold = fold
+			one.form.Fold, one.form.FoldOver = fold, over
 			plan.folded = append(plan.folded, one.form.Cut)
 		}
 	}
@@ -793,7 +793,7 @@ func (b *step3Bench) opened(searches []step3Search, checked int, strict bool) {
 	count := func(search step3Search, moment string, projects []string) (one step3Opened, err error) {
 		ctx, cancel := context.WithTimeout(b.t.Context(), 2*time.Minute)
 		defer cancel()
-		err = b.pool.QueryRow(ctx, searchkit.Step3OpenedSQL(), search.words, projects, moment, b.plan.fold).Scan(&one.Opened, &one.Folded, &one.Hold, &one.Match, &one.Unchanged)
+		err = b.pool.QueryRow(ctx, searchkit.Step3OpenedSQL(), search.words, projects, moment, b.plan.fold, b.plan.over).Scan(&one.Opened, &one.Folded, &one.Hold, &one.Match, &one.Unchanged)
 		return one, err
 	}
 	for at, search := range searches {
@@ -1563,6 +1563,10 @@ func step3Moments(searches []step3Search) (moments []string) {
 // TestStep3 measures the database that STEP3_DSN names. Without one it makes a database up, and then measures that one again
 // the way it would measure a given one, with the searches that it recorded itself.
 func TestStep3(t *testing.T) {
+	if os.Getenv("STEP3_DSN") == "" && os.Getenv("STEP3_FOLD_OVER") == "" {
+		// Of the made-up documents, the one with 40 versions stays whole, and those with 45 and 130 fold.
+		t.Setenv("STEP3_FOLD_OVER", "41")
+	}
 	address, named := step3Measure(t), ""
 	if os.Getenv("STEP3_DSN") != "" || t.Failed() {
 		return
@@ -1837,7 +1841,7 @@ func (b *step3Bench) explain(database *store.Store, searches []step3Search) {
 		if names := asked.Get("project"); names != "" {
 			projects = strings.Split(names, ",")
 		}
-		if err := b.pool.QueryRow(b.t.Context(), searchkit.Step3OpenedSQL(), search.words, projects, asked.Get("as_of"), b.plan.fold).Scan(&one.Opened, &one.Folded, &one.Hold, &one.Match, &one.Unchanged); err != nil {
+		if err := b.pool.QueryRow(b.t.Context(), searchkit.Step3OpenedSQL(), search.words, projects, asked.Get("as_of"), b.plan.fold, b.plan.over).Scan(&one.Opened, &one.Folded, &one.Hold, &one.Match, &one.Unchanged); err != nil {
 			b.t.Fatalf("count what %d opens: %v", search.n, err)
 		}
 		if search.n == searches[0].n {
@@ -1935,7 +1939,7 @@ func step3Measure(t *testing.T) (address string) {
 		t.Fatal(step3Told(err))
 	}
 	workers := setting("STEP3_WORKERS", 2)
-	b.plan = step3Chosen(cmp.Or(os.Getenv("STEP3_FORMS"), "folded 2 kB"), setting("STEP3_FOLD", 20))
+	b.plan = step3Chosen(cmp.Or(os.Getenv("STEP3_FORMS"), "folded 2 kB"), setting("STEP3_FOLD", 20), setting("STEP3_FOLD_OVER", 100))
 	config.MaxConns = int32(2*workers + 2)
 	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
 		_, err := conn.Exec(ctx, `create temp table dropped (line text)`)

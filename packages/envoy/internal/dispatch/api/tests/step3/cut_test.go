@@ -216,10 +216,10 @@ func step3Texts(values []string) []byte {
 type step3Count struct{ documents, versions, uncut, pieces, listed, sections, packed, words int }
 
 // step3Plan is what the cutter writes: P's pieces, lists and word rows of whole histories for some cuts, and the folded
-// form's sections for some cuts, into the tables whose names begin with into.
+// form's sections for some cuts, of documents with over old versions or more, into the tables whose names begin with into.
 type step3Plan struct {
 	pieces, folded []int
-	fold           int
+	fold, over     int
 	into           string
 }
 
@@ -228,7 +228,7 @@ const step3PiecesFrom, step3RowsFrom = 20, 3
 
 // foldedTo is the last version of a document, by its newest one, that stands in a section.
 func (p step3Plan) foldedTo(newest int) int {
-	if len(p.folded) == 0 {
+	if len(p.folded) == 0 || newest <= p.over {
 		return 0
 	}
 	return (newest - 1) / p.fold * p.fold
