@@ -167,10 +167,7 @@ function pairsOutside({ was, line, texts, everyEscape }: Words, { signs, marks }
   const outside = (sign: string) => signs.filter((one) => one[1] === sign);
   const holds = (sign: string) => texts.some((text) => text.includes(sign));
   if (outside("`").length > 0 && holds("`")) return true;
-  if (
-    outside("<").some((sign) => /[a.]$/.test(sign)) &&
-    (holds(">") || outside(">").length > 0)
-  ) {
+  if (outside("<").some((sign) => /[a.]$/.test(sign)) && (holds(">") || outside(">").length > 0)) {
     return true;
   }
   if (outside("[").length > 0 && [was, line].some((one) => hasMark(one, "link"))) return true;

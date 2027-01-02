@@ -39,7 +39,12 @@ const lineOf = (words: string): DocumentJSON => ({
   content: [{ type: "text", text: words }],
 });
 
-function upload(sent: string, given: Partial<Inside> = {}, markdown = " one ", line = lineOf(" one ")) {
+function upload(
+  sent: string,
+  given: Partial<Inside> = {},
+  markdown = " one ",
+  line = lineOf(" one ")
+) {
   const { paragraphs } = uploadStretches(text, {
     op: "upload stretches",
     paragraphs: [[{ line, markdown, inside: inside(given), sent }]],
@@ -154,8 +159,12 @@ const WORDS = ["gate", "road", "the", "a", "who", "river", "early", "2", "and,",
 
 const SIGNS = [
   ..."*_~`<>[]()|&\\#-+=!:.",
-  ..."*a _a ~a `a <a [a (a !a a* a_ a~ a` a> a] a) a*b a_b a~b a`b ~~a a~~ **a a** __a a__".split(" "),
-  ..."](u) b](u) b](u)c ![a <!-- --> </a <a> [^a [^a] [x] [ ] <https://a https://a.b a@b.c &amp; 1. a| |a".split(" "),
+  ..."*a _a ~a `a <a [a (a !a a* a_ a~ a` a> a] a) a*b a_b a~b a`b ~~a a~~ **a a** __a a__".split(
+    " "
+  ),
+  ..."](u) b](u) b](u)c ![a <!-- --> </a <a> [^a [^a] [x] [ ] <https://a https://a.b a@b.c &amp; 1. a| |a".split(
+    " "
+  ),
 ];
 
 const MARKED: readonly ((words: string) => string)[] = [

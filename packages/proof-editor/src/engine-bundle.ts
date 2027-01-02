@@ -16,7 +16,9 @@ async function engineHostOps(blockSchema: BlockSchema): Promise<Ops> {
 
 async function uploadOps(blockSchema: BlockSchema): Promise<Ops> {
   const text = await createServerText(blockSchema);
-  return { "upload stretches": (request: UploadStretchesRequest) => uploadStretches(text, request) };
+  return {
+    "upload stretches": (request: UploadStretchesRequest) => uploadStretches(text, request),
+  };
 }
 
 const MODULES: readonly ((blockSchema: BlockSchema) => Promise<Ops>)[] = [engineHostOps, uploadOps];
