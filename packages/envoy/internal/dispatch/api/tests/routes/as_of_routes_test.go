@@ -112,11 +112,12 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 // url.ParseQuery drops: such a row refuses every as_of, whatever its value. A row whose query the
 // decoder reads (apiRoute.decoded) and that answers no past time declares no as_of: it answers as_of
 // 400 QUERY_KEY_UNKNOWN, as it answers every key it does not declare, and a query that does not
-// decode 400 INVALID_QUERY, and its handler never runs. Huma reads an operation's query inside the
-// handler that a recorder would replace (apiRoute.HumaReads), so such a row's requests go to the
-// server as it is mounted, and its refusal alone says that the operation did not run. Every row of
-// kind answers runs its handler once, with the cut on its context, rounded down to the microsecond;
-// sent again with no as_of, it runs its handler with no cut. The test identity records the person it resolves, a write, and the
+// decode 400 INVALID_QUERY, and its handler never runs. A module's operation whose request Huma reads
+// (ApiRoute.HumaReads) reads it in the handler that the recorder would take the place of, so its
+// requests go to the server as it is mounted: it gives the same answer for the key, and 400
+// INVALID_INPUT for a query that does not decode. Every row of kind answers runs its handler
+// once, with the cut on its context, rounded down to the microsecond; sent again with no as_of, it
+// runs its handler with no cut. The test identity records the person it resolves, a write, and the
 // cut decorator refuses every write under a cut, so a row whose caller rule implies a scope
 // (GET /api/v1/inbox) runs its handler only when the caller gate resolved the caller before the
 // as_of gate put the cut on the context. Each row is counted once its assertions have run, and the
@@ -128,7 +129,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	const daemonToken = "notice-daemon"
 	broker, daemon := ciphertokentest.NewStubBroker(t), testserver.NewBrokerCaller(t)
 	broker.Says(daemonToken, testserver.LiveDaemonTokenOf(daemon.Jkt, "TEST"))
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+	server, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Register:  apptest.RegisterModules,
 		TestHooks: true, Oidc: issuer.Verifier(t), ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
 		ExclusionRosterReaders: map[string]string{"x": apitest.ExclusionRosterService},
@@ -161,15 +162,16 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 		recorder := &apitest.CutRecorder{}
 		route.Handler = recorder.Handler
 		var chain http.Handler = api.ServerRouteHandlerForTest(served, route)
+		undecodable := apicode.InvalidQuery
 		if route.HumaReads {
-			chain = handler
+			chain, undecodable = server, apicode.InvalidInput
 		}
 
 		response := httptest.NewRecorder()
 		chain.ServeHTTP(response, probeOf(route, query))
 		if core.ApiRouteDecodedForTest(route) && !testserver.RowAnswersAsOf(route) {
 			unknownKey, _, _, _ := apirefusal.RenderCode(core.ApiRouteRefusalFormForTest(route), apicode.QueryKeyUnknown, 0)
-			invalidQuery, _, _, _ := apirefusal.RenderCode(core.ApiRouteRefusalFormForTest(route), apicode.InvalidQuery, 0)
+			wantUndecodable, _, _, _ := apirefusal.RenderCode(core.ApiRouteRefusalFormForTest(route), undecodable, 0)
 			if refusal := apitest.GateRefusalOf(response); len(recorder.Runs) != 0 || response.Code != http.StatusBadRequest || refusal.Code != unknownKey {
 				t.Errorf("%s declares no as_of, and a request with as_of answered %d %s with %d handler runs, want 400 %s and none",
 					name, response.Code, strings.TrimSpace(response.Body.String()), len(recorder.Runs), unknownKey)
@@ -177,9 +179,9 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 			for _, raw := range malformed {
 				refusedRaw := httptest.NewRecorder()
 				chain.ServeHTTP(refusedRaw, probeOf(route, raw))
-				if refusal := apitest.GateRefusalOf(refusedRaw); len(recorder.Runs) != 0 || refusedRaw.Code != http.StatusBadRequest || refusal.Code != invalidQuery {
+				if refusal := apitest.GateRefusalOf(refusedRaw); len(recorder.Runs) != 0 || refusedRaw.Code != http.StatusBadRequest || refusal.Code != wantUndecodable {
 					t.Errorf("%s declares no as_of, and the query %q answered %d %s with %d handler runs, want 400 %s and none",
-						name, raw, refusedRaw.Code, strings.TrimSpace(refusedRaw.Body.String()), len(recorder.Runs), invalidQuery)
+						name, raw, refusedRaw.Code, strings.TrimSpace(refusedRaw.Body.String()), len(recorder.Runs), wantUndecodable)
 				}
 			}
 			undeclared++
