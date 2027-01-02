@@ -25,7 +25,7 @@ var keptMembers = map[string]string{
 	"status": "status", "title": "title", "labels": "labels", "labels_add": "labels", "priority": "priority",
 	"assignee": "assignee", "route": "route", "parent": "parent", "components": "components", "repo": "repo",
 	"due_date": "due_date", "external_links": "external_links", "advances": "advances", "rank": "rank",
-	"needs": "blocked_by", "blocked_by": "blocked_by", "needs_add": "blocked_by", "needs_remove": "blocked_by",
+	"needs": "blocked_by", "blocked_by": "blocked_by", "needs_add": "blocked_by", "needs_remove": "blocked_by", "check_in": "check_in",
 }
 
 var keptMadeMembers = []string{"title", "spec", "parent", "blocked_by", "advances", "labels", "priority", "assignee", "components", "repo", "due_date"}
