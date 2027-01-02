@@ -1476,6 +1476,7 @@ func TestASearchRecordNamesTheReadAfterThePageThatFailed(t *testing.T) {
 	t.Parallel()
 	hook := &endsTheConnectionOf{}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: hook})
+	*api.ServerSearchBesideWaitForTest(served) = apitest.PastTheRun
 	issue := apitest.CreateInteractionIssue(t, handler, "STEPS", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	id := apitest.CreateSearchAsk(t, handler, issue.Key, "Which sextant mirror?", "Silver")
 	apitest.AnswerSearchAsk(t, handler, id, map[string]any{"text": "Keep the silver."})
