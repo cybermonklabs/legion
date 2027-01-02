@@ -155,7 +155,8 @@ The agent host entries describe calls from the TypeScript plugins.
 - The `legion-cli-v<version>` release ships self-contained Go commands for Linux and macOS on amd64 and arm64.
   A credential-free build packs each platform's archive and npm package, and the ship check runs both copies on a native runner.
   The build lists the shipped commands in the release notes and passes that text to the publisher.
-  The worker publisher attests the assets, publishes the platform packages through npm trusted publishing, then creates the GitHub release with their `SHA256SUMS`.
+  The worker publisher attests the assets and creates the GitHub release with their `SHA256SUMS`.
+  If `legion_cli.npm` lists the platform packages, the publisher uses npm trusted publishing before it creates that release.
   An empty `binaries` object in `.github/legion-cli.json` skips the release family and leaves the worker image and plugins on their own build paths.
   A listed command with `plugins: []` ships in the release with no plugin launcher.
   A command with `image: true` is on the worker image's `PATH`; with `image: false` the image holds it only in its platform package.

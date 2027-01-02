@@ -169,7 +169,7 @@ COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 COPY scripts/bundled-dependencies.ts scripts/bundled-dependencies.ts
 COPY scripts/daemon-contract.sh scripts/daemon-contract.sh
 COPY scripts/codex-skill-transform.ts scripts/codex-skill-transform.ts
-COPY .github/legion-cli.json /repo/.github/legion-cli.json
+COPY .github/legion-cli.json .github/release-version-args.json /repo/.github/
 COPY packages/legion-cli/launcher.js /repo/packages/legion-cli/
 COPY --from=legion-cli-release-build /out/legion-cli-release /usr/local/bin/
 RUN bun build --target=bun scripts/codex-skill-transform.ts --outfile /out/codex-skill-transform.js
