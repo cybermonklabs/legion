@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -167,7 +168,7 @@ func TestAStopRunsBesideEachWriteOfAnIntentWithNoDeadlock(t *testing.T) {
 
 func stopSession(ctx context.Context, served *api.ServerForTest, session string, posts ...string) error {
 	_, _, err := conversations.WriteWithdrawalsForTest(&conversations.Server{Server: served.Server}, ctx,
-		model.Actor{Kind: "user", ID: "alice"}, session, "turn", posts, time.Now(), false)
+		core.InterruptRecovery{Actor: model.Actor{Kind: "user", ID: "alice"}, SessionID: session, TurnID: "turn", Withdrawn: posts, PressedAt: time.Now()}, false)
 	return err
 }
 
