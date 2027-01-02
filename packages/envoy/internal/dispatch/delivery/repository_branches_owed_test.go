@@ -540,6 +540,7 @@ type branchPath struct {
 	run     func(step int) string
 	merge   func(step int) bool
 	close   bool
+	repeats int
 	learned int
 	quieter bool
 }
@@ -625,8 +626,10 @@ func TestRepositoryBranchReadsStayWithinMains(t *testing.T) {
 }
 
 // On a close path, a verified close follows each merge on this schedule and reads the branch while
-// the merge waits (ReadBranchForClose); main's close reads nothing. The walks and their bounds are
-// those of TestRepositoryBranchReadsStayWithinMains, so a close that reads every hour again fails it.
+// the merge waits (ReadBranchForClose); main's close reads nothing. A repeat of a refused close reads
+// as a first close does, so a path with repeats sends each close again while the merge still waits.
+// The walks and their bounds are those of TestRepositoryBranchReadsStayWithinMains, so a close that
+// reads every hour again fails it.
 func TestRepositoryBranchReadsOfClosesStayWithinMains(t *testing.T) {
 	t.Parallel()
 	walkBranchPaths(t, []branchPath{
@@ -642,6 +645,11 @@ func TestRepositoryBranchReadsOfClosesStayWithinMains(t *testing.T) {
 		{
 			name:   "a new default branch at step 50 and a merge into the old one and its close before each pass",
 			answer: answeringAfter(50, answering("main"), answering("trunk")), merge: mergesFrom(0), close: true, learned: 60, quieter: true,
+		},
+		{name: "a merge, its close and a repeat of the close before each pass", answer: answering("main"), merge: mergesFrom(0), close: true, repeats: 1, learned: -1},
+		{
+			name: "a merge, its close and a repeat of the close before each pass while reads fail after the first answer", merge: mergesFrom(0),
+			close: true, repeats: 1, answer: answeringAfter(1, answering("main"), refusing(http.StatusInternalServerError)), learned: -1, quieter: true,
 		},
 	})
 }
@@ -734,14 +742,16 @@ func walkBranchPath(t *testing.T, path branchPath, schedule repositoryBranchSche
 			}); err != nil {
 				t.Fatalf("step %d: %v", at, err)
 			}
-			waits, err := MergesAwaitingBranchRead(ctx, pool, []PullRequestKey{{Repo: repo, Number: 1000 + at}})
-			if err != nil {
-				t.Fatalf("step %d: %v", at, err)
-			}
-			if closes && len(waits) == 1 && !waits[0].Ended {
-				if _, err := ReadBranchForClose(ctx, pool, broker, client, repo, waits[0].MergedAt); err != nil {
-					if status, _ := path.answer(at); status == http.StatusOK {
-						t.Fatalf("step %d: %v", at, err)
+			for range 1 + path.repeats {
+				waits, err := MergesAwaitingBranchRead(ctx, pool, []PullRequestKey{{Repo: repo, Number: 1000 + at}})
+				if err != nil {
+					t.Fatalf("step %d: %v", at, err)
+				}
+				if closes && len(waits) == 1 && !waits[0].Ended {
+					if _, err := ReadBranchForClose(ctx, pool, broker, client, repo, waits[0].MergedAt); err != nil {
+						if status, _ := path.answer(at); status == http.StatusOK {
+							t.Fatalf("step %d: %v", at, err)
+						}
 					}
 				}
 			}

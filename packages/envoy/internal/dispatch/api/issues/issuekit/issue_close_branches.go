@@ -178,6 +178,16 @@ func (read closeBranchWaitRead) judge(key string, branches *core.CloseBranchRead
 		askAfter.UTC().Format(time.RFC3339), countedAt.UTC().Format(time.RFC3339))
 }
 
+// closeBranchReadsOf is where a close without a reason keeps its own reads of default branches. Such a
+// close reads the branch that a needed merge waits for (closeBranchWaitRead.judge), at its first
+// request and at a repeat that judges its refusal again; a close with a reason reads none.
+func closeBranchReadsOf(c *core.IssueCloseRequest) *core.CloseBranchReads {
+	if c.Reason != "" {
+		return nil
+	}
+	return &c.Branches
+}
+
 func (s *Server) readCloseBranches(ctx context.Context, c *core.IssueCloseRequest, waits []delivery.BranchWait) {
 	c.Branches.Read = true
 	merged := map[string]time.Time{}

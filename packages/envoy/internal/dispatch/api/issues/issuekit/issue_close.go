@@ -86,11 +86,7 @@ func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model
 	case c.Expected != record.Revision:
 		record.Refuse(apicode.CloseRevisionStale, core.CloseRevisionStaleReason(before, c.Expected))
 	default:
-		var branches *core.CloseBranchReads
-		if c.Reason == "" {
-			branches = &c.Branches
-		}
-		blockers, err := s.verifiedCloseBlockers(ctx, tx, before, read, c.Sees, c.Inclusions, nil, branches, &c.Branches.Note)
+		blockers, err := s.verifiedCloseBlockers(ctx, tx, before, read, c.Sees, c.Inclusions, nil, closeBranchReadsOf(c), &c.Branches.Note)
 		if err != nil {
 			return false, err
 		}
@@ -124,7 +120,7 @@ func (s *Server) judgeRefusalAgain(ctx context.Context, tx pgx.Tx, before model.
 	read *verifiedCloseCheckRead, held core.IssueCloseRecord,
 ) (bool, error) {
 	if before.Status != "done" && c.Expected == int64(before.LastSeq) {
-		blockers, err := s.verifiedCloseBlockers(ctx, tx, before, read, c.Sees, c.Inclusions, nil, nil, &c.Branches.Note)
+		blockers, err := s.verifiedCloseBlockers(ctx, tx, before, read, c.Sees, c.Inclusions, nil, closeBranchReadsOf(c), &c.Branches.Note)
 		if err != nil {
 			return false, err
 		}
