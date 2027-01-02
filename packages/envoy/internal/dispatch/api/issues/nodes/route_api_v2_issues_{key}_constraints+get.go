@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Read:  routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 		Description: "The constraints under the issue that the caller may see, in the order they were written: each with " +
 			"its address dispatch://constraint/<uuid>, id, standard, reference, measurement, value and taken_where (null " +
-			"where it holds none), author (the person or session that wrote it, null where the write named only a " +
+			"where it holds none), author (the person or agent that wrote it, null where the write named only a " +
 			"workload), created_at, state and visibility. A constraint reserved for its author is in its author's list " +
 			"alone, and total counts it for no other caller; a constraint that is gone is in no list. " +
 			"Dispatch-Trees: 1 adds standard_tree, reference_tree, measurement_tree, value_tree and taken_where_tree " +
