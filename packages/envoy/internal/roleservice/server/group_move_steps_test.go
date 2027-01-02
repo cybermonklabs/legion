@@ -13,8 +13,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolemove"
+	"github.com/sjawhar/envoy/internal/rolemove/listenerside"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/rolelease"
@@ -42,7 +45,7 @@ func TestAGroupMovesAndComesBack(t *testing.T) {
 		b.helper.awaitNothingUnconfirmed(t)
 		b.traffic.goesOn(t, b.here)
 		b.away = []*agent{b.there}
-		b.finishes(t, b.newMover(goal))
+		b.finishes(t, b.newMover(t, goal))
 		require.Equal(t, heard, b.holderAsHeard(t, hidden.role), "what each session hears of a holder on a private project, after the move to the %s", goal)
 		if goal == rolelease.SideService {
 			held := b.leaseOf(t, starts.role)
@@ -75,7 +78,7 @@ func killsAMover(t *testing.T, goal rolelease.Side) {
 			b := startMoveBench(t)
 			b.goesOn(t)
 			if goal == rolelease.SideListener {
-				b.finishes(t, b.newMover(rolelease.SideService))
+				b.finishes(t, b.newMover(t, rolelease.SideService))
 				b.goesOn(t)
 			}
 			t.Logf("on the way to the %s, movers died at %d kinds of write", goal, b.diesAtEachWrite(t, goal, late))
@@ -113,7 +116,10 @@ func startMoveBench(t *testing.T) *moveBench {
 	b.traffic.watches(t, b.here, p, b.second)
 	b.traffic.watches(t, b.there, p, b.second)
 	agents := []*agent{b.here, b.there}
-	b.stores = &moveStores{t: t, p: p, agents: agents}
+	listeners, err := bus.Connect([]string{p.hub}, bus.WithCredential(testnats.SeedOption(t, p.adminSeed), nil))
+	require.NoError(t, err)
+	t.Cleanup(listeners.Close)
+	b.stores = &moveStores{t: t, p: p, agents: agents, listeners: listeners}
 	b.helper = &groupMover{
 		p: p, listeners: []*programs{p, b.second}, agents: agents, roles: []string{b.here.role, b.there.role, b.free}, inFlight: b.traffic.open.Load,
 	}
@@ -191,9 +197,20 @@ func (b *moveBench) requireNothingLost(t *testing.T) {
 	require.Zero(t, b.traffic.again.Load(), "the calls that were refused because of a move")
 }
 
-func (b *moveBench) newMover(goal rolelease.Side) *rolemove.Mover {
+func (b *moveBench) newMover(t *testing.T, goal rolelease.Side) *rolemove.Mover {
+	t.Helper()
+	listeners, err := listenerside.New(testwait.Context(t), b.stores.listeners, rolemove.SideOptions{
+		Group: contracts.CutoffRest, Dispatch: dispatchIdentity, Now: time.Now,
+		Public: func(project string) rolelease.Answer {
+			if project == privateProject {
+				return rolelease.No
+			}
+			return rolelease.Yes
+		},
+	})
+	require.NoError(t, err)
 	return &rolemove.Mover{
-		Notes: moveNotes{b.stores}, Listener: listenerSide{b.stores}, Service: serviceSide{b.stores},
+		Notes: moveNotes{b.stores}, Listener: listeners, Service: serviceSide{b.stores},
 		State: rolemove.State{Group: bus.RoleGroupRest, Goal: goal, Key: bytes.Repeat([]byte{7}, 32)},
 	}
 }
@@ -284,7 +301,7 @@ func (b *moveBench) diesAtEachWrite(t *testing.T, goal rolelease.Side, late bool
 		}
 	}
 	for {
-		m, where, writes := b.newMover(goal), "", 0
+		m, where, writes := b.newMover(t, goal), "", 0
 		last := b.runs(t, m, func(d rolemove.Decision) bool {
 			if len(d.Actions) == 0 {
 				return false

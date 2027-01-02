@@ -139,6 +139,7 @@ go_test(
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/rolemailbox",
         "//packages/envoy/internal/rolemove",
+        "//packages/envoy/internal/rolemove/listenerside",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/roleservice",
         "//packages/envoy/internal/roleservice/storetest",

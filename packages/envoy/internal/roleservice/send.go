@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/rolemailbox"
+	"github.com/sjawhar/envoy/internal/rolerecord"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -172,7 +173,7 @@ func (e *Engine) store(ctx context.Context, in *rolelease.SendInput, role rolele
 
 func finds(in *rolelease.SendInput, role rolelease.Role, there rolemailbox.Copy) {
 	in.Found, in.There, in.Sent = true, wordsOf(role, there.Body), nil
-	if item, err := storedText(there.Body); err == nil {
+	if item, err := rolerecord.Text(there.Body); err == nil {
 		in.ThereEventID = item.EventID
 	}
 	if record, err := copyRecord(there); err == nil {
@@ -181,7 +182,7 @@ func finds(in *rolelease.SendInput, role rolelease.Role, there rolemailbox.Copy)
 }
 
 func sentOf(record rolelease.CopyRecord, body []byte) *rolelease.Sent {
-	item, err := storedText(body)
+	item, err := rolerecord.Text(body)
 	if err != nil || item.DedupeKey == "" {
 		return nil
 	}

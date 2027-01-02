@@ -22,6 +22,7 @@ go_library(
         "role_claim_repair.go",
         "role_epoch.go",
         "role_epoch_raise.go",
+        "role_moved.go",
         "role_reads.go",
         "role_release.go",
         "role_renewal.go",

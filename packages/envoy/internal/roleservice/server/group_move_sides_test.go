@@ -1,7 +1,6 @@
 package server_test
 
 import (
-	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -11,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -24,8 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/rolemove"
 	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/roleservice"
-	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/topology"
@@ -37,14 +33,12 @@ type moveStores struct {
 	p      *programs
 	agents []*agent
 
-	mu  sync.Mutex
-	log []readMessage
+	listeners *bus.Client
 }
 
 type (
-	moveNotes    struct{ *moveStores }
-	listenerSide struct{ *moveStores }
-	serviceSide  struct{ *moveStores }
+	moveNotes   struct{ *moveStores }
+	serviceSide struct{ *moveStores }
 )
 
 func (s *moveStores) write(ctx context.Context, message *nats.Msg) rolemove.WriteResult {
@@ -151,141 +145,6 @@ func mailStoreOf(kind rolemove.StoreKind, role rolelease.Role) rolemove.Store {
 	return rolemove.Store{Kind: kind, Number: uint8(topology.RoleMailStreamOf(role.Project, role.Name))}
 }
 
-func (s listenerSide) Read(ctx context.Context, request rolemove.ReadRequest) rolemove.SideRead {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	info, err := s.p.stream.StreamInfo(bus.Stream, nats.Context(ctx))
-	if err != nil {
-		return rolemove.SideRead{Cause: err.Error()}
-	}
-	from, last := uint64(1), info.State.LastSeq
-	if len(s.log) > 0 {
-		from = s.log[len(s.log)-1].at + 1
-	}
-	if from <= last {
-		s.log = append(s.log, s.p.read(s.t, bus.Stream, "notifications.>", from, func(_ *nats.Msg, at, behind uint64) bool { return at >= last || behind == 0 })...)
-	}
-	read := rolemove.SideRead{State: rolemove.ReadFound}
-	for number := range uint8(topology.RoleMailStreams) {
-		cutoff := rolemove.CutoffRead{Store: rolemove.Store{Kind: rolemove.StoreLog, Number: number}, Keeps: 1}
-		for _, stored := range s.log {
-			if stored.Subject == contracts.KeptCutoffSubject(contracts.CutoffRest, uint64(number)) {
-				cutoff.Values = []rolemove.CutoffValue{cutoffOf(stored)}
-			}
-		}
-		read.Cutoffs = append(read.Cutoffs, cutoff)
-	}
-	claims, holders := s.holders(bus.RoleClaimBucket, 1, request.Small, s.claimed)
-	read.Cutoffs, read.Holders = append(read.Cutoffs, claims), holders
-	read.Messages, read.Lanes = s.mail(ctx, request.Small)
-	newest := s.log[len(s.log)-1]
-	read.Positions = []rolemove.Position{{
-		Store: rolemove.Store{Kind: rolemove.StoreLog}, Sequence: newest.at, At: newest.time, Listed: len(read.Messages), Read: len(read.Messages),
-	}}
-	return read
-}
-
-func (s listenerSide) claimed(role rolelease.Role, stored readMessage) rolemove.Holder {
-	if stored.Header.Get("KV-Operation") != "" {
-		epoch, _ := strconv.ParseUint(stored.Header.Get("Envoy-Holder-Epoch"), 10, 64)
-		return rolemove.Holder{Lease: rolelease.Lease{Role: role, Epoch: epoch, ReleasedAt: stored.time}}
-	}
-	claim, err := store.DecodeRoleClaim(stored.Data)
-	require.NoError(s.t, err)
-	holder := rolemove.Holder{
-		Lease: rolelease.Lease{Role: role, Epoch: claim.HolderEpoch(), Holder: &rolelease.Holder{
-			Session: claim.HolderSessionID, Process: claim.ClientInstanceID, ClaimedAt: time.UnixMilli(claim.ClaimedAt),
-		}},
-		HandedBack: claim.HandedBack, RenewedAt: time.UnixMilli(claim.LastAnsweredAt()), NoProcess: claim.RenewedWithoutProcess,
-	}
-	for _, a := range s.agents {
-		if a.identity == claim.HolderSessionID {
-			holder.Lease.Holder.Principal = roleservice.PrincipalOf(a.scope)
-		}
-	}
-	return holder
-}
-
-func (s listenerSide) mail(ctx context.Context, small []string) (mail []rolemove.Message, lanes []rolemove.Lane) {
-	marks, floors, byLane := map[string]bus.KeptRoleCursor{}, map[string]uint64{}, map[string]rolemove.Lane{}
-	for _, stored := range s.log {
-		if lane, is := strings.CutPrefix(stored.Subject, bus.KeptCursorPrefix); is {
-			var mark bus.KeptRoleCursor
-			require.NoError(s.t, json.Unmarshal(stored.Data, &mark), "%s", stored.Data)
-			marks[lane] = mark
-			known := byLane[lane]
-			known.Revision, known.Through, known.Open = stored.at, mark.Kept, mark.Claiming != 0 || len(mark.Gaps) > 0
-			byLane[lane] = known
-		}
-	}
-	first := map[string]int{}
-	for _, stored := range s.log {
-		session, direct := strings.CutPrefix(stored.Subject, contracts.AgentTopicPrefix)
-		lane, kept := strings.CutPrefix(stored.Subject, bus.KeptRoleSubjectPrefix)
-		if !direct && !kept || stored.Header.Get(bus.RoleCopyHeader) != "" {
-			continue
-		}
-		var item contracts.Envelope
-		require.NoError(s.t, json.Unmarshal(stored.Data, &item), "%s: %s", stored.Subject, stored.Data)
-		name, ofRole := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix)
-		if !ofRole {
-			continue
-		}
-		claim, err := contracts.RoleClaimOf(name)
-		require.NoError(s.t, err)
-		if slices.Contains(small, claim.Key) {
-			continue
-		}
-		role := rolelease.Role{Project: claim.Project, Name: claim.Role}
-		if kept {
-			known := byLane[lane]
-			known.Role, known.Subject = role, bus.KeptRoleCursorSubject(lane)
-			byLane[lane] = known
-		}
-		item.DedupeKey = strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix)
-		name = role.Key() + " " + item.DedupeKey
-		if _, known := first[name]; !known {
-			first[name] = len(first)
-		}
-		if direct {
-			if _, known := floors[session]; !known {
-				floors[session] = s.confirmed(ctx, session)
-			}
-		}
-		if kept && marks[lane].Standing(stored.at) == bus.KeptDone || direct && stored.at <= floors[session] {
-			continue
-		}
-		record := s.recordOf(role, item)
-		record.Move, _ = strconv.ParseUint(stored.Header.Get(native.RoleMoveHeader), 10, 64)
-		frame, err := json.Marshal(item)
-		require.NoError(s.t, err)
-		mail = append(mail, rolemove.Message{
-			Role: role, ID: item.DedupeKey, First: stored.time, Record: record, Store: mailStoreOf(rolemove.StoreLog, role),
-			StoredID: stored.Header.Get(nats.MsgIdHdr), Subject: stored.Subject, Sequence: stored.at, At: stored.time, Frame: frame,
-		})
-	}
-	slices.SortStableFunc(mail, func(a, b rolemove.Message) int {
-		return cmp.Compare(first[a.Role.Key()+" "+a.ID], first[b.Role.Key()+" "+b.ID])
-	})
-	for _, lane := range slices.Sorted(maps.Keys(byLane)) {
-		if byLane[lane].Subject != "" {
-			lanes = append(lanes, byLane[lane])
-		}
-	}
-	return mail, lanes
-}
-
-func (s *moveStores) confirmed(ctx context.Context, session string) uint64 {
-	consumer, ok := bus.SessionConsumerName(session)
-	require.True(s.t, ok)
-	info, err := s.p.stream.ConsumerInfo(bus.Stream, consumer, nats.Context(ctx))
-	if errors.Is(err, nats.ErrConsumerNotFound) {
-		return 0
-	}
-	require.NoError(s.t, err)
-	return info.AckFloor.Stream
-}
-
 func (s *moveStores) recordOf(role rolelease.Role, item contracts.Envelope) rolelease.CopyRecord {
 	record, err := rolelease.NewCopy(rolelease.Message{
 		To: role, Public: func(string) rolelease.Answer { return rolelease.No }, ID: item.DedupeKey, Origin: item.Topic,
@@ -296,64 +155,8 @@ func (s *moveStores) recordOf(role rolelease.Role, item contracts.Envelope) role
 	return record
 }
 
-func (s listenerSide) WriteCutoff(ctx context.Context, w rolemove.CutoffWrite) rolemove.WriteResult {
-	subject := contracts.KeptCutoffSubject(contracts.CutoffRest, uint64(w.Store.Number))
-	if w.Store.Kind == rolemove.StoreClaims {
-		subject = keyed(bus.RoleClaimBucket, contracts.CutoffKey(contracts.CutoffRest))
-	}
-	return s.write(ctx, &nats.Msg{Subject: subject, Data: cutoffText(w.Number), Header: over(w.Over)})
-}
-
-func (s listenerSide) WriteCopy(ctx context.Context, w rolemove.CopyWrite) rolemove.WriteResult {
-	header := under(contracts.KeptCutoffSubject(contracts.CutoffRest, uint64(w.Cutoff.Store.Number)), w.Cutoff)
-	for name, value := range map[string]string{
-		nats.MsgIdHdr: w.Message.StoredID, native.RoleMoveHeader: strconv.FormatUint(w.Message.Record.Move, 10), native.HeaderOriginSubject: w.Message.Record.Origin,
-		bus.KeptSinceHeader: strconv.FormatInt(w.Message.First.UnixMilli(), 10),
-	} {
-		header.Set(name, value)
-	}
-	return s.write(ctx, &nats.Msg{Subject: bus.KeptRoleSubject(w.Message.Role.Key()), Data: w.Message.Frame, Header: header})
-}
-
-func (s listenerSide) WriteHolder(ctx context.Context, w rolemove.HolderWrite) rolemove.WriteResult {
-	header := under(keyed(bus.RoleClaimBucket, contracts.CutoffKey(contracts.CutoffRest)), w.Cutoff)
-	lease := w.Holder.Lease
-	message := &nats.Msg{Subject: keyed(bus.RoleClaimBucket, lease.Role.Key()), Header: header}
-	if lease.Holder == nil {
-		header.Set("KV-Operation", "DEL")
-		header.Set("Envoy-Holder-Epoch", strconv.FormatUint(lease.Epoch, 10))
-		return s.write(ctx, message)
-	}
-	var err error
-	message.Data, err = json.Marshal(store.RoleClaim{
-		HolderSessionID: lease.Holder.Session, ClaimedAt: lease.Holder.ClaimedAt.UnixMilli(), ClientInstanceID: lease.Holder.Process,
-		GrantID: strconv.FormatUint(lease.Epoch, 10) + "-" + id.New(), RenewedAt: w.Holder.RenewedAt.UnixMilli(),
-		RenewedWithoutProcess: w.Holder.NoProcess, HandedBack: w.Holder.HandedBack,
-	})
-	require.NoError(s.t, err)
-	return s.write(ctx, message)
-}
-
-func (s listenerSide) MarkLane(ctx context.Context, w rolemove.LaneWrite) rolemove.WriteResult {
-	mark, err := json.Marshal(bus.KeptRoleCursor{Kept: w.Through})
-	require.NoError(s.t, err)
-	return s.write(ctx, &nats.Msg{Subject: w.Subject, Data: mark, Header: over(w.Revision)})
-}
-
-func (s listenerSide) WriteNotice(context.Context, rolemove.NoticeWrite) rolemove.WriteResult {
-	s.t.Error("the mover sends a notice, though no message has ended")
-	return rolemove.WriteResult{State: rolemove.WriteRefused}
-}
-
 func wrongSide() rolemove.WriteResult {
 	return rolemove.WriteResult{State: rolemove.WriteRefused, Failure: rolemove.FailureWrongSide}
-}
-
-func (listenerSide) Delete(context.Context, rolemove.MailDelete) rolemove.WriteResult {
-	return wrongSide()
-}
-func (listenerSide) EndUnread(context.Context, rolemove.Unreadable) rolemove.WriteResult {
-	return wrongSide()
 }
 
 func (s serviceSide) Read(_ context.Context, request rolemove.ReadRequest) rolemove.SideRead {

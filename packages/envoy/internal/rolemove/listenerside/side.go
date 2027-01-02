@@ -1,0 +1,242 @@
+// Package listenerside is the listeners' side of a move: their log of messages, and the records of who holds a role.
+//
+// It asks the leader of each stream and keeps no consumer. A reading goes on from where the last one ended. "No message
+// found" ends it only once it has seen each cutoff of the request, since a former leader can still answer for a moment
+// after an election, and then shows a store without them. After that it compares the leader's count of messages with its
+// own: a message that a server holds and cannot read is passed over in silence.
+package listenerside
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"golang.org/x/sync/errgroup"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/rolemove"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/rolelease"
+)
+
+type listeners interface {
+	SessionReadFloorAsItStands(ctx context.Context, sessionID string) (uint64, bool, error)
+	TakeoverRecords(ctx context.Context, role string) ([]bus.StoredTakeoverRecord, error)
+	KeptExpiryStorageID(role string, seq uint64) string
+	EnvelopeStorageID(logical string) string
+}
+
+// Side is the listeners' side for one group. Its writes may run at once, and its readings run one after the other.
+type Side struct {
+	group    contracts.CutoffGroup
+	request  request
+	bus      listeners
+	sessions registrations
+	public   rolelease.Public
+	dispatch string
+	now      func() time.Time
+
+	mu         sync.Mutex
+	log        *logRead
+	claims     *claimsRead
+	takeovers  []bus.StoredTakeoverRecord
+	registered map[string]registered
+}
+
+var _ rolemove.Side = (*Side)(nil)
+
+// New is the listeners' side over the connection of listeners, which signs in with the rights of the mover. It asks the
+// servers for the store of the registrations and nothing else. The caller closes the client, and the side itself has
+// nothing to close. Without a name for Dispatch, a reading that finds an unread message of Dispatch's is an error.
+func New(ctx context.Context, listeners *bus.Client, options rolemove.SideOptions) (*Side, error) {
+	conn := listeners.Connection()
+	js, err := bus.JetStreamOn(conn)
+	if err != nil {
+		return nil, fmt.Errorf("listenerside: %w", err)
+	}
+	sessions, err := bus.OpenKeyValue(ctx, conn, js, bus.KnownSessionBucket)
+	if err != nil {
+		return nil, fmt.Errorf("listenerside: open the registrations of the sessions: %w", err)
+	}
+	return newSide(listeners, func(ctx context.Context, message *nats.Msg) (*nats.Msg, error) {
+		return bus.RequestConfirmedMsgOnConn(ctx, listeners.Connection(), message)
+	}, func(ctx context.Context, sessionID string) (session.KnownSession, error) {
+		return session.ReadKnownSession(ctx, sessions, sessionID)
+	}, options)
+}
+
+func newSide(of listeners, ask request, sessions registrations, options rolemove.SideOptions) (*Side, error) {
+	switch {
+	case options.Group != contracts.CutoffSmall && options.Group != contracts.CutoffRest:
+		return nil, fmt.Errorf("listenerside: %q is no group of roles", options.Group)
+	case options.Public == nil || options.Now == nil:
+		return nil, errors.New("listenerside: the public projects and a clock are needed")
+	}
+	return &Side{
+		group: options.Group, request: ask, bus: of, sessions: sessions, public: options.Public, dispatch: options.Dispatch, now: options.Now,
+		log:    newLogRead(leader{request: ask, stream: bus.Stream}, options.Group),
+		claims: newClaimsRead(leader{request: ask, stream: "KV_" + bus.RoleClaimBucket}), registered: map[string]registered{},
+	}, nil
+}
+
+// Read says what the log and the holder records hold of the group. The first reading reads the whole log, and one that
+// its time cuts off goes on in the next. A mark of a lane counts only if it lies before the cutoff that the request
+// names for it. The registrations of the holders are read again where the request names no cutoff, as before a stop, and
+// else only those of new holders.
+func (s *Side) Read(ctx context.Context, request rolemove.ReadRequest) rolemove.SideRead {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	read, err := s.read(ctx, request)
+	if err == nil {
+		read.State = rolemove.ReadFound
+		return read
+	}
+	read = rolemove.SideRead{State: rolemove.ReadUnknown, Cause: err.Error()}
+	if refusedAs(err, nats.JSErrCodeStreamNotFound) {
+		read.State = rolemove.ReadMissing
+	}
+	return read
+}
+
+func (s *Side) read(ctx context.Context, request rolemove.ReadRequest) (read rolemove.SideRead, err error) {
+	q := question{group: s.group, small: map[string]bool{}, place: request.Place, cutoffs: map[uint8]uint64{}}
+	for _, key := range request.Small {
+		q.small[key] = true
+	}
+	for _, own := range request.After {
+		if _, known := s.cutoffSubject(own.Store); !known {
+			return read, fmt.Errorf("the request names a cutoff that the listeners' side does not have: %+v", own.Store)
+		}
+		if own.Store.Kind == rolemove.StoreLog {
+			q.cutoffs[own.Store.Number] = own.Revision
+		}
+	}
+	claimsCutoff, _ := s.cutoffSubject(rolemove.Store{Kind: rolemove.StoreClaims})
+	both, reading := errgroup.WithContext(ctx)
+	both.Go(func() (err error) {
+		q.over, err = s.log.catchUp(reading, request.After)
+		return err
+	})
+	both.Go(func() (err error) {
+		if err = s.claims.catchUp(reading, claimsCutoff, request.After); err != nil {
+			return err
+		}
+		if read.Holders, err = s.claims.holders(q); err != nil {
+			return err
+		}
+		return s.register(reading, read.Holders, len(request.After) == 0)
+	})
+	if err := both.Wait(); err != nil {
+		return read, err
+	}
+	if s.log.takeovers {
+		if s.takeovers, err = s.bus.TakeoverRecords(ctx, ""); err != nil {
+			return read, fmt.Errorf("read the records of takeovers: %w", err)
+		}
+		s.log.takeovers = false
+	}
+	q.takeovers = s.takeovers
+	waiting := s.log.waiting(q)
+	if err := s.confirmations(ctx, waiting); err != nil {
+		return read, err
+	}
+	for number := range logStores() {
+		at := rolemove.Store{Kind: rolemove.StoreLog, Number: number}
+		subject, _ := s.cutoffSubject(at)
+		read.Cutoffs = append(read.Cutoffs, cutoffRead(at, s.log.cutoffs[subject]))
+		read.Positions = append(read.Positions, rolemove.Position{Store: at, Sequence: s.log.last, At: s.log.lastAt})
+	}
+	holders := rolemove.CutoffValue{}
+	if f, written := s.claims.held[claimsCutoff]; written {
+		holders = cutoffValue(f)
+	}
+	read.Cutoffs = append(read.Cutoffs, cutoffRead(rolemove.Store{Kind: rolemove.StoreClaims}, holders))
+	read.Lanes, read.Gaps = s.log.lanes(q)
+	owed, unknown := s.log.unread(q, waiting)
+	if err := s.log.hold(ctx, owed); err != nil {
+		return read, err
+	}
+	for _, m := range owed {
+		if fromDispatch(m.mail) && s.dispatch == "" {
+			return read, fmt.Errorf("message %d on %s is from Dispatch, and the options say that this stack has none", m.seq, m.subject)
+		}
+		read.Messages = append(read.Messages, s.message(m))
+		read.Positions[numberOf(m.role)].Read++
+	}
+	for i := range read.Positions {
+		read.Positions[i].Listed = read.Positions[i].Read
+	}
+	for _, subject := range slices.Compact(slices.Sorted(slices.Values(unknown))) {
+		name, _, _ := bus.ParseKeptRoleSubject(subject)
+		role, _ := roleNamed(name)
+		read.Positions[numberOf(role)].Listed++
+	}
+	gaps, err := s.passedOver(ctx, q, read.Positions)
+	read.Gaps = append(read.Gaps, gaps...)
+	return read, err
+}
+
+func cutoffRead(at rolemove.Store, value rolemove.CutoffValue) rolemove.CutoffRead {
+	read := rolemove.CutoffRead{Store: at, Keeps: 1}
+	if value.Revision > 0 {
+		read.Values = []rolemove.CutoffValue{value}
+	}
+	return read
+}
+
+func (s *Side) passedOver(ctx context.Context, q question, positions []rolemove.Position) (gaps []rolemove.Gap, err error) {
+	for _, subject := range slices.Sorted(maps.Keys(q.over.counts)) {
+		count := q.over.counts[subject]
+		broken := fmt.Errorf("the leader of %s holds %d messages on %s that it cannot read: %s", bus.Stream, count, subject, q.over.numbers())
+		name, _, lane := bus.ParseKeptRoleSubject(subject)
+		role, nameless := roleNamed(name)
+		session := contracts.SubjectSession(subject)
+		switch {
+		case lane && nameless == nil && !q.asks(role), isMark(subject) && !q.asks(roleOfMark(subject)), strings.HasPrefix(subject, bus.KeptExpiredSubjectPrefix):
+		case lane && nameless == nil:
+			gaps = append(gaps, s.log.unreadable(q, role, subject, positions)...)
+		case session != "":
+			floor, known, err := s.bus.SessionReadFloorAsItStands(ctx, session)
+			if err != nil {
+				return nil, fmt.Errorf("read how far session %s has read: %w", session, err)
+			}
+			if !known || len(q.over.among) == 0 || slices.Max(q.over.among) > floor {
+				return nil, broken
+			}
+		case lane, isMark(subject), strings.HasPrefix(subject, bus.TakeoverSubjectPrefix), s.log.cutoffSubject(subject) != "":
+			return nil, broken
+		}
+	}
+	return gaps, nil
+}
+
+func (s *Side) confirmations(ctx context.Context, waiting []*mail) error {
+	sessions := map[string][]*mail{}
+	for _, m := range waiting {
+		if m.session != "" && !m.read {
+			sessions[m.session] = append(sessions[m.session], m)
+		}
+	}
+	reads, ctx := errgroup.WithContext(ctx)
+	reads.SetLimit(atOnce)
+	for name, unread := range sessions {
+		reads.Go(func() error {
+			floor, known, err := s.bus.SessionReadFloorAsItStands(ctx, name)
+			if err != nil {
+				return fmt.Errorf("read how far session %s has read: %w", name, err)
+			}
+			for _, m := range unread {
+				m.read = known && m.seq <= floor
+			}
+			return nil
+		})
+	}
+	return reads.Wait()
+}
