@@ -1,6 +1,6 @@
-import type { IssueSummary, IssueSummaryPage } from "@legion/contracts";
 import { MAX_ISSUE_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
 import { type PageRequest, pageSlots, wholeList } from "./whole-list";
+import type { IssueSummary, IssueSummaryPage } from "./types";
 
 export const ISSUE_PAGE_ROWS = 200;
 

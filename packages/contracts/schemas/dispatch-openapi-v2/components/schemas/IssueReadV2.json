@@ -32,15 +32,6 @@
         "string"
       ]
     },
-    "blocked_by": {
-      "items": {
-        "type": "string"
-      },
-      "type": [
-        "array",
-        "null"
-      ]
-    },
     "blocker_evidence": {
       "$ref": "#/components/schemas/IssueBlockerEvidence"
     },
@@ -340,7 +331,6 @@
     "rank",
     "labels",
     "parent",
-    "blocked_by",
     "needs",
     "advances",
     "advances_revision",

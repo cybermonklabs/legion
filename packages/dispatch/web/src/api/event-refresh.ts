@@ -12,7 +12,6 @@ import type {
   IssueDetails,
   IssueReferenceSummary,
   IssueReferencesAnswer,
-  IssueSummary,
   MessageRead,
   MyRepliesResponse,
   MyReplyRow,
@@ -56,6 +55,7 @@ import {
 } from "./queries";
 import { answeredNotFound, type RefreshCheck, type RefreshTarget } from "./query-refresh";
 import type { ShownArtifact } from "./read-shapes";
+import type { IssueSummary } from "./types";
 import { isViewer } from "./write-events";
 
 const projectsKey = projectsQuery().queryKey;

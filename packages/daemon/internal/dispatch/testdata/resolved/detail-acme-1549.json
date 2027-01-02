@@ -7,7 +7,7 @@
   "rank": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzh",
   "labels": [],
   "parent": "ACME-1547",
-  "blocked_by": [],
+  "needs": [],
   "claim": null,
   "resolved_repo": "acme/widgets",
   "last_seq": 4

@@ -1,5 +1,4 @@
 import { useSortable } from "@dnd-kit/sortable";
-import type { IssueSummary } from "@legion/contracts";
 import { Count } from "@legion/design/ui";
 import { type CSSProperties, type ReactNode, useCallback } from "react";
 import { Link } from "react-router-dom";
@@ -14,6 +13,7 @@ import { ClaimChip } from "./holder";
 import { LabelsGroup } from "./labels";
 import { PriorityControl } from "./priority";
 import { UnreadDot } from "./UnreadDot";
+import type { IssueSummary } from "../../api/types";
 
 export function IssueCard({
   firstScreen,

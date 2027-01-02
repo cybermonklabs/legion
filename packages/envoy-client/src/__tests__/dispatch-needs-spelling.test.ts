@@ -16,7 +16,6 @@ const base = {
   status: "triage",
   labels: [],
   parent: null,
-  blocked_by: [],
   repo: null,
   due_date: null,
   external_links: [],

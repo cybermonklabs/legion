@@ -1,4 +1,3 @@
-import type { IssueSummary } from "@legion/contracts";
 import { createContext, type ReactNode, useContext } from "react";
 import { pageLabelChip, surfaceMutedStrongBg } from "../../theme/classes";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
@@ -6,6 +5,7 @@ import { CappedGroup, type CappedGroupOpenState, type OpenedGroups } from "../Ca
 import { LabelPill } from "../Pill";
 import { TruncatedText } from "../TruncatedText";
 import { type PageWords, usePageWords } from "../tooltips";
+import type { IssueSummary } from "../../api/types";
 
 export const OpenedLabelsContext = createContext<OpenedGroups | undefined>(undefined);
 

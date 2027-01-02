@@ -1,4 +1,3 @@
-import type { IssueSummary } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import type { Row } from "@tanstack/react-table";
 import type { ReactNode } from "react";
@@ -6,6 +5,7 @@ import { selectedCardBg } from "../../theme/classes";
 import { listFocusRing } from "../../theme/shell-classes";
 import { DataTableCells } from "../DataTable";
 import { heldPress } from "../held-press";
+import type { IssueSummary } from "../../api/types";
 
 export interface IssueRowItem {
   readonly issue: IssueSummary;

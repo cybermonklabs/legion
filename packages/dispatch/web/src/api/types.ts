@@ -1,3 +1,8 @@
+import type {
+  IssueSummary as IssueSummaryV1,
+  IssueSummaryPage as IssueSummaryPageV1,
+} from "@legion/contracts";
+
 export type {
   Actor,
   ActorAct,
@@ -153,8 +158,6 @@ export type {
   IssueReferences,
   IssueReferencesAnswer,
   IssueSteps,
-  IssueSummary,
-  IssueSummaryPage,
   ItemBlock,
   ItemBlocks,
   KnownSession,
@@ -287,3 +290,8 @@ export type {
   ProjectDefaultAssignee,
   ShownArtifact,
 } from "./read-shapes";
+
+export type IssueSummary = Omit<IssueSummaryV1, "blocked_by">;
+export type IssueSummaryPage = Omit<IssueSummaryPageV1, "issues"> & {
+  issues: IssueSummary[] | null;
+};

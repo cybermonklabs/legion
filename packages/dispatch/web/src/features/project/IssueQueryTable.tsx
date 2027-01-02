@@ -1,4 +1,3 @@
-import type { IssueSummary } from "@legion/contracts";
 import { Button, SortButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ColumnDef, flexRender } from "@tanstack/react-table";
@@ -36,6 +35,7 @@ import {
   SERVER_ORDER,
 } from "./issues-table-model";
 import { useTableView } from "./issues-table-view";
+import type { IssueSummary } from "../../api/types";
 
 const layoutSpec: LayoutColumns = {
   ids: ISSUE_QUERY_COLUMNS,

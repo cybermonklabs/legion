@@ -21,7 +21,6 @@ const done = (key: string, given: Partial<Row>): Row => ({
   advances: [],
   advances_revision: 0,
   assignee: null,
-  blocked_by: [],
   claim: null,
   closed_at: AT,
   components: { ids: [], inherited_from: null, mode: "inherit", reason: null, unknown: [] },

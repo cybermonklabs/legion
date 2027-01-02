@@ -40,10 +40,10 @@ let answer: unknown;
 let status: number;
 let afterListPage: (() => void) | undefined;
 
-type ListedIssue = Pick<IssueListItemV2, "key" | "eligible" | "blocked_by" | "open_asks">;
+type ListedIssue = Pick<IssueListItemV2, "key" | "eligible" | "needs" | "open_asks">;
 
 function listed(key: string, held: Partial<ListedIssue> = {}): ListedIssue {
-  return { key, eligible: true, blocked_by: [], open_asks: 0, ...held };
+  return { key, eligible: true, needs: [], open_asks: 0, ...held };
 }
 
 function openAsk(key: string): OpenAsk {
@@ -187,9 +187,9 @@ describe("dispatch next-issue through the real CLI", () => {
     issues = [
       listed("CORE-1"),
       listed("CORE-2", { open_asks: 9 }),
-      listed("CORE-3", { eligible: false, blocked_by: ["OTHER-1"] }),
+      listed("CORE-3", { eligible: false, needs: ["OTHER-1"] }),
       listed("CORE-4"),
-      listed("CORE-5", { blocked_by: ["OTHER-2"] }),
+      listed("CORE-5", { needs: ["OTHER-2"] }),
       listed("CORE-6", { eligible: false }),
     ];
     asks = [

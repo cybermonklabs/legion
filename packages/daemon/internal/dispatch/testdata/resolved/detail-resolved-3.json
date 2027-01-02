@@ -9,7 +9,7 @@
   "rank": "f",
   "labels": [],
   "parent": "ACME-7",
-  "blocked_by": [],
+  "needs": [],
   "claim": null,
   "resolved_repo": "acme/widgets",
   "last_seq": 2

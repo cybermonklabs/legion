@@ -26,15 +26,6 @@
         "string"
       ]
     },
-    "blocked_by": {
-      "items": {
-        "type": "string"
-      },
-      "type": [
-        "array",
-        "null"
-      ]
-    },
     "cancelled_close_seq": {
       "format": "int64",
       "type": "integer"
@@ -270,7 +261,6 @@
     "rank",
     "labels",
     "parent",
-    "blocked_by",
     "needs",
     "advances",
     "advances_revision",

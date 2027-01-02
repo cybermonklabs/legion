@@ -22,12 +22,13 @@ key (packages/envoy, `go build ./cmd/dispatch`), run on a database of its own wi
 DISPATCH_IDENTITY=header:X-Dispatch-User and DISPATCH_IDENTITY_HEADER_TRUSTED=1. The writes,
 each through /api/v1 as X-Dispatch-User: alice: project ACME; ACME-1 with the label `backend`,
 the repository acme/widgets and a spec; ACME-2 with priority 2; ACME-3; ACME-1's parent set to
-ACME-2 and its blocked_by to [ACME-3]; verification.md, decisions.md and two versions of
+ACME-2 and its needs to [ACME-3]; verification.md, decisions.md and two versions of
 notes.md uploaded to ACME-1; ACME-1 claimed. So every field the client decodes is set, but
 `priority`, which ACME-1 takes from ACME-2. The read, with
 curl -sS -H 'X-Dispatch-User: alice' -H 'Accept: application/json':
 
-  row.json        200  GET /api/v2/issues/ACME-1?exclude=artifacts
+  row.json        200  GET /api/v2/issues/ACME-1?exclude=artifacts, with its `blocked_by`
+                       renamed to `needs`, which that build did not answer
 
 Captured on 2026-12-21 at 17:27Z from a Dispatch built from commit
 2e1b75179f6fa6cc299e2c0589c8bc9837ad69b2 on #11667's branch (packages/envoy,

@@ -184,7 +184,6 @@ describe("against a Dispatch older than the blocker commands", () => {
     "%s exits 1, says the server is older and the links did not change",
     async (verb, argv, member) => {
       older = true;
-      answer = { blocked_by: ["ACME-2"] };
 
       const { code, stdout } = await run(argv);
 
