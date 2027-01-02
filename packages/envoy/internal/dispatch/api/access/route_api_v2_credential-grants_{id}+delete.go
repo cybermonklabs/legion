@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/brokercall"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -36,13 +37,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"(a service's pod, a person's pod the broker no longer maps, or a machine's own session) is ended " +
 			"through the broker, until Dispatch answers, only by its named approver and, where its approver is anyone " +
 			"or a group that lists them, by a person the broker kept as a full member. Needs the person and " +
-			"approve scopes; a credential scoped to one project is refused. " + BrokerRelayText + ".",
+			"approve scopes; a credential scoped to one project is refused. " + brokercall.RelayText + ".",
 		Handler:  (&Server{Server: s}).revokeCredentialGrantV2,
 		Resource: "credential-grants", Kind: routing.KindItem, Key: "{id}",
-		Shape:       core.RouteShape{Status: http.StatusNoContent, Refusals: BrokerRefusalAnswers(brokerRevokeGrantCall)},
+		Shape:       core.RouteShape{Status: http.StatusNoContent, Refusals: brokercall.RefusalAnswers(brokercall.RevokeGrant)},
 		ApproveOnly: true,
 		Scope:       routing.ScopeDeployment,
 		IDs:         &routing.IDRoute{Reason: "a credential grant id"},
-		Refusals:    BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerRevokeGrantCall),
+		Refusals:    brokercall.Refusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokercall.RevokeGrant),
 	}
 })

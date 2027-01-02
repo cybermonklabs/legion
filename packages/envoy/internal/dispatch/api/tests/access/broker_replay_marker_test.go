@@ -8,13 +8,13 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/brokercall"
 )
 
 func TestOwnRefusalMarksOnlyProblemFormAndBrokerRoutes(t *testing.T) {
@@ -35,7 +35,7 @@ func TestOwnRefusalMarksOnlyProblemFormAndBrokerRoutes(t *testing.T) {
 			route := api.V1RouteForTest(served, testserver.KeyedRigRoute(pattern))
 			route.Version, route.Columns = core.ApiV2ForTest, row.problem
 			if row.broker {
-				route.Refusals = []apicode.Refusal{access.BrokerUnconfiguredRefusalForTest}
+				route.Refusals = []apicode.Refusal{brokercall.UnconfiguredRefusal}
 			}
 			routes := []core.ApiRouteForTest{route}
 			(*api.ServerBrokerRoutesForTest(served)) = api.ServerMountBrokerReplaysForTest(served, routes)
@@ -83,7 +83,7 @@ func TestV1BrokerReplayFollowsItsMountedV2Successor(t *testing.T) {
 	modern := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{
 		RouteRow: core.RouteRowForTest{
 			Method: http.MethodPost, Pattern: "/api/v2/new-broker-entry",
-			Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Refusals: []apicode.Refusal{access.BrokerUnconfiguredRefusalForTest},
+			Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Refusals: []apicode.Refusal{brokercall.UnconfiguredRefusal},
 		},
 		Version: core.ApiV2ForTest,
 	})
@@ -128,7 +128,7 @@ func TestV1BrokerReplayFollowsItsMountedV2Successor(t *testing.T) {
 		[]byte(`{"code":"GRANT_MOVING","error":"`+canary+`","answer_id":"answer-new-route"}`),
 		`{"Content-Type":["application/json"]}`)
 	repeat := apitest.KeyedRequest(t, mux, http.MethodPost, legacy.Pattern, nil, "alice", key)
-	body := apitest.DecodeBody[access.BrokerRefusalV2ForTest](t, repeat)
+	body := apitest.DecodeBody[brokercall.BrokerRefusalV2](t, repeat)
 	if repeat.Code != http.StatusConflict || !apitest.Replayed(repeat) || body.Code != "GRANT_MOVING" ||
 		body.Error != "the grant moved to another box each time the revoke read it, so nothing was revoked: run the same revoke again" ||
 		body.AnswerID != "answer-new-route" || strings.Contains(repeat.Body.String(), canary) || runs != 1 {
