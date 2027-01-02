@@ -152,7 +152,7 @@ func lastInRollout[T any](path string, read func(line string) (T, bool)) (T, boo
 			stop = max(bytes.LastIndexByte(joined, '\n'), 0)
 		}
 		dropping = false
-		whole := strings.Split(string(bytes.ToValidUTF8(joined[firstNewline+1:max(stop, firstNewline+1)], []byte("\uFFFD"))), "\n")
+		whole := strings.Split(hookkit.DecodeUTF8(joined[firstNewline+1:max(stop, firstNewline+1)]), "\n")
 		if firstNewline < 0 {
 			carry = []byte{}
 		} else {
@@ -206,7 +206,7 @@ func eachRolloutLine(path string, visit func(line string) bool) error {
 	line := []byte{}
 	afterCR := false
 	emit := func() bool {
-		return visit(string(bytes.ToValidUTF8(line, []byte("\uFFFD"))))
+		return visit(hookkit.DecodeUTF8(line))
 	}
 	for {
 		b, err := reader.ReadByte()
@@ -499,7 +499,7 @@ func readRolloutHead(path string) (*string, error) {
 }
 
 func rolloutHeadThread(line []byte) *string {
-	value, err := hookkit.DecodeJS(bytes.ToValidUTF8(line, []byte("\uFFFD")))
+	value, err := hookkit.DecodeJS([]byte(hookkit.DecodeUTF8(line)))
 	if err != nil {
 		return nil
 	}
