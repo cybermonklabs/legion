@@ -8,28 +8,31 @@ Usage: checks.sh <new records directory> [isolated] [single-node]
 Run the person sign-in checks on a new issuer and new Dispatch stores, and print one line of JSON
 for each observation. With no stack named, run both.
 
-isolated: Dispatch started by packages/dispatch/e2e/run-server.sh with DISPATCH_E2E_SIGNIN=issuer.
+Stacks:
+  isolated     Dispatch started by packages/dispatch/e2e/run-server.sh with DISPATCH_E2E_SIGNIN=issuer
+  single-node  packages/envoy/scripts/dev-stack.sh --person-signin, with the same issuer
+
+Observations, each run on every stack named and written <stack>/<id>:
   1   the enrolled person signs in with the right password in a real browser
   2   a wrong password is refused by the issuer, and Dispatch sets no session cookie
   3a  an account that is not enrolled is refused by the issuer
   3b  an account outside the group is refused by Dispatch
   4a  a name in login_hint, the query and the X-Dispatch-User header does not change who signs in
   4b  the X-Dispatch-User header with no session is refused
+  6   the person's moves to Backlog and to Todo are events of the person in the feed the daemon
+      reads, and rows of the stack's Dispatch store
+  7a  an agent session's move fails that event test, for its actor only
+  7b  the person's event of another issue fails it, for its issue only
+  7c  an event at or below the head read before the move fails it, for its order only
+Then, on the isolated stack only:
   5   (through token-relay.py, a second Dispatch) the same relay in pass mode signs in; a token of
       another issuer and a token for another audience, signed by the key the trusted issuer
       publishes, are refused by Dispatch
-  6   the person's moves to Backlog and to Todo are events of the person in the feed the daemon reads
-  7a  an agent session's move fails that event test
-  7b  an event of another issue fails it
-  7c  an event at or below the head read before the move fails it
-single-node: packages/envoy/scripts/dev-stack.sh --person-signin, with the same issuer.
-  s1  the person signs in
-  s6  the person's two moves are events of the person in the feed the daemon reads, and rows of
-      the stack's one Dispatch database
-  last: the records directory holds no secret of the run
+And last: the records directory holds no secret of the run.
 
-The records directory gets every driver line (driver-*.json), every event test line (check-*.json),
-every raw answer of GET /api/v2/events with its read time (events-*.json), the relay's token
+The records directory gets the commit (commit.txt), every driver line (driver-*.json), every event
+test line (check-*.json), every raw answer of GET /api/v2/events (events-*.json) and every other
+read (answer-*.json, store-*.jsonl), each with its read time (*.read-at), the relay's token
 records, the seeding answers, the issuer's and each Dispatch's log, and observations.jsonl. The
 passwords, client secrets, keys and tokens stay in a directory under TMPDIR that the run removes.
 
@@ -206,7 +209,8 @@ check() {
     TEST_PERSON_RAW_ANSWER="$records/events-$label.json" \
     "$here/check-event.sh" "$@" >"$records/check-$label.json" 2>"$records/check-$label.err" || status=$?
   [[ -s $records/check-$label.json ]] || printf '{"check":"event","pass":false,"failed":["no answer"]}\n' >"$records/check-$label.json"
-  jq -c --argjson exit "$status" '. + {exit: $exit}' "$records/check-$label.json"
+  jq -c --argjson exit "$status" --arg read_at "$(awk '{ print $NF }' "$records/events-$label.json.read-at" 2>/dev/null)" \
+    '. + {exit: $exit, read_at: $read_at}' "$records/check-$label.json"
 }
 
 agent_call() {
@@ -255,12 +259,131 @@ start_issuer() {
   issuer_dir="$(jq -r .dir "$records/issuer.json")"
   "$here/enrol-person.sh" "$records/issuer.json" "$email" >"$records/person.json"
   person="$records/person.json"
-  mask "$issuer_dir/client-secret" "$issuer_dir/other-client-secret" "$issuer_dir/admin-password" "$issuer_dir"/people/*.password
+  "$here/enrol-person.sh" "$records/issuer.json" outsider@example.com --outside-group >"$records/outsider.json"
+  (umask 077 && od -An -N24 -tx1 /dev/urandom | tr -d ' \n' >"$work/wrong-password")
+  mask "$issuer_dir/client-secret" "$issuer_dir/other-client-secret" "$issuer_dir/admin-password" "$issuer_dir"/people/*.password "$work/wrong-password"
   jq -c --arg started_at "$started_at" '{issuer, client_id, group, provider, keycloak, started_at: $started_at}' "$records/issuer.json"
 }
 
+count_in() { awk -v pattern="$2" '$0 ~ pattern { n++ } END { print n + 0 }' "$1" 2>/dev/null || echo 0; }
+
+read_answer() {
+  local label=$1 url=$2 token_file=$3 path=$4 auth="$work/read-auth"
+  printf 'Authorization: Bearer %s\n' "$(tr -d '\n' <"$token_file")" >"$auth"
+  printf 'GET %s read at %s\n' "$path" "$(stamp)" >"$records/answer-$label.json.read-at"
+  curl -fsS --max-time 30 -H "@$auth" -o "$records/answer-$label.json" "$url$path" || true
+  rm -f -- "$auth"
+}
+
+person_checks() {
+  local stack=$1 url=$2 token_file=$3 dispatch_log=$4 database=$5 line before after detail
+  local invalid
+  invalid="LOGIN_ERROR.*userId=\"$(jq -r .subject "$person")\".*error=\"invalid_user_credentials\""
+  local unknown='LOGIN_ERROR.*error="user_not_found".*username="stranger@example.com"'
+  local not_member='"message":"dispatch: sign-in refused".*"email":"outsider@example.com","reason":"not-member"'
+
+  line="$(drive "$stack-sign-in" "$person" "$url" sign-in)"
+  if signed_in "$line"; then observe "$stack/1" "the enrolled person signs in" true "$line"; else observe "$stack/1" "the enrolled person signs in" false "$line"; fi
+  seed "$stack" "$url" "$token_file" || observe "$stack/seed" "seed project TP and issues TP-1, TP-2" false '{}'
+
+  before="$(count_in "$issuer_dir/keycloak.log" "$invalid")"
+  line="$(drive "$stack-wrong-password" "$person" "$url" sign-in --password-file "$work/wrong-password")"
+  after="$(count_in "$issuer_dir/keycloak.log" "$invalid")"
+  detail="$(jq -c --argjson before "$before" --argjson after "$after" \
+    '{refused_by: (if .outcome == "refused-by-issuer" then "issuer" elif .outcome == "refused-by-dispatch" then "dispatch" else null end), driver: ., issuer_events_invalid_user_credentials: {before: $before, after: $after}}' <<<"$line")"
+  if jq -e '.refused_by == "issuer" and (.driver.issuer_message | test("invalid username or password"; "i")) and .driver.reached_callback == false and .driver.session_cookie == false and .driver.whoami == null and .issuer_events_invalid_user_credentials.after > .issuer_events_invalid_user_credentials.before' >/dev/null <<<"$detail"; then
+    observe "$stack/2" "a wrong password is refused by the issuer; Dispatch sets no session cookie" true "$detail"
+  else
+    observe "$stack/2" "a wrong password is refused by the issuer; Dispatch sets no session cookie" false "$detail"
+  fi
+
+  before="$(count_in "$issuer_dir/keycloak.log" "$unknown")"
+  line="$(drive "$stack-not-enrolled" "$person" "$url" sign-in --login stranger@example.com --password-file "$work/wrong-password")"
+  after="$(count_in "$issuer_dir/keycloak.log" "$unknown")"
+  detail="$(jq -c --argjson before "$before" --argjson after "$after" \
+    '{refused_by: (if .outcome == "refused-by-issuer" then "issuer" elif .outcome == "refused-by-dispatch" then "dispatch" else null end), driver: ., issuer_events_user_not_found: {before: $before, after: $after}}' <<<"$line")"
+  if jq -e '.refused_by == "issuer" and .driver.reached_callback == false and .driver.session_cookie == false and .issuer_events_user_not_found.after > .issuer_events_user_not_found.before' >/dev/null <<<"$detail"; then
+    observe "$stack/3a" "an account that is not enrolled is refused by the issuer" true "$detail"
+  else
+    observe "$stack/3a" "an account that is not enrolled is refused by the issuer" false "$detail"
+  fi
+
+  before="$(count_in "$dispatch_log" "$not_member")"
+  line="$(drive "$stack-outside-group" "$records/outsider.json" "$url" sign-in)"
+  after="$(count_in "$dispatch_log" "$not_member")"
+  detail="$(jq -c --argjson before "$before" --argjson after "$after" \
+    '{refused_by: (if .outcome == "refused-by-issuer" then "issuer" elif .outcome == "refused-by-dispatch" then "dispatch" else null end), driver: ., dispatch_logged_not_member: {before: $before, after: $after}}' <<<"$line")"
+  if jq -e '.refused_by == "dispatch" and .driver.callback_status == 403 and .driver.session_cookie == false and .driver.whoami == null and .dispatch_logged_not_member.after > .dispatch_logged_not_member.before' >/dev/null <<<"$detail"; then
+    observe "$stack/3b" "an account outside the group is refused by Dispatch" true "$detail"
+  else
+    observe "$stack/3b" "an account outside the group is refused by Dispatch" false "$detail"
+  fi
+
+  line="$(drive "$stack-hint" "$person" "$url" sign-in --hint intruder@example.com)"
+  if signed_in "$line"; then
+    observe "$stack/4a" "intruder@example.com in login_hint, the query and X-Dispatch-User changes nobody: whoami is the person" true "$line"
+  else
+    observe "$stack/4a" "intruder@example.com in login_hint, the query and X-Dispatch-User changes nobody: whoami is the person" false "$line"
+  fi
+  printf 'GET /auth/whoami with X-Dispatch-User and no cookie, read at %s\n' "$(stamp)" >"$records/answer-$stack-header-only.json.read-at"
+  line="$(curl -sS --max-time 30 -o "$records/answer-$stack-header-only.json" -w '%{http_code}' -H "X-Dispatch-User: $email" "$url/auth/whoami")"
+  detail="$(jq -cn --arg status "$line" --rawfile answer "$records/answer-$stack-header-only.json" '{status: $status, answer: $answer}')"
+  if [[ $line == 401 ]]; then
+    observe "$stack/4b" "X-Dispatch-User naming the person, with no session, is refused" true "$detail"
+  else
+    observe "$stack/4b" "X-Dispatch-User naming the person, with no session, is refused" false "$detail"
+  fi
+
+  local backlog todo other agent_event earlier head ids
+  backlog="$(move_and_check "$stack-move-backlog" "$url" "$token_file" "$person" TP-1 backlog)"
+  todo="$(move_and_check "$stack-move-todo" "$url" "$token_file" "$person" TP-1 todo)"
+  ids="$(jq -sr '[.[].moved.event.id // 0] | join(",")' <<<"$backlog$todo")"
+  printf 'SELECT on events where id in (%s), read at %s\n' "$ids" "$(stamp)" >"$records/store-$stack-rows.jsonl.read-at"
+  psql "$(database_url "$database")" -XAtc "select json_build_object('id', id, 'seq', seq, 'issue_key', issue_key, 'type', type, 'actor', actor)
+    from events where id in ($ids) order by id" >"$records/store-$stack-rows.jsonl" 2>"$records/store-$stack-rows.err" || true
+  detail="$(jq -sc --slurpfile rows "$records/store-$stack-rows.jsonl" --arg database "$database" \
+    '{backlog: .[0], todo: .[1], store: {database: $database, rows: $rows}}' <<<"$backlog$todo")"
+  if jq -e --arg email "$email" '
+      (.backlog.moved.answered_status == 200 and .todo.moved.answered_status == 200)
+      and (.backlog.check.exit == 0 and .backlog.check.pass == true and .todo.check.exit == 0 and .todo.check.pass == true)
+      and (.store.rows | length == 2)
+      and (.store.rows | all(.type == "issue.updated" and .issue_key == "TP-1" and .actor.kind == "user" and .actor.id == $email and .actor.proven == true))' >/dev/null <<<"$detail"; then
+    observe "$stack/6" "the person's moves to Backlog and Todo are the person's events in the daemon's feed and rows of the stack's store" true "$detail"
+  else
+    observe "$stack/6" "the person's moves to Backlog and Todo are the person's events in the daemon's feed and rows of the stack's store" false "$detail"
+  fi
+
+  line="$(agent_call "$stack-control-agent-patch" "$url" "$token_file" PATCH /api/v2/issues/TP-1 '{"status":"backlog","actor":{"kind":"session","id":"control-session"}}')"
+  read_answer "$stack-control-agent-events" "$url" "$token_file" "/api/v2/issues/TP-1/events?after=$(jq -r '.moved.event.seq // 0' <<<"$todo")&limit=50"
+  agent_event="$(jq -r '[.items[]? | select(.type == "issue.updated")][0].id // 0' "$records/answer-$stack-control-agent-events.json" 2>/dev/null || echo 0)"
+  line="$(check "$stack-control-agent" "$url" "$token_file" "$agent_event" TP-1 "$(jq -r '.moved.event.id // 0' <<<"$todo")" "$email" backlog)"
+  if control_fails_only "$line" "$(jq -cn --arg email "$email" '["actor kind is session, not user", "actor id is control-session, not \($email)", "actor proven is null, not true"]')"; then
+    observe "$stack/7a" "control: an agent session's move fails the event test, for its actor only" true "$line"
+  else
+    observe "$stack/7a" "control: an agent session's move fails the event test, for its actor only" false "$line"
+  fi
+
+  other="$(drive "$stack-move-other" "$person" "$url" move TP-2 status backlog)"
+  line="$(check "$stack-control-other-issue" "$url" "$token_file" "$(jq -r '.event.id // 0' <<<"$other")" TP-1 "$(jq -r '.head_before // 0' <<<"$other")" "$email" backlog)"
+  detail="$(jq -c --argjson moved "$other" '{moved: $moved, check: .}' <<<"$line")"
+  if control_fails_only "$line" '["issue is TP-2, not TP-1"]'; then
+    observe "$stack/7b" "control: the person's event of another issue fails the event test, for its issue only" true "$detail"
+  else
+    observe "$stack/7b" "control: the person's event of another issue fails the event test, for its issue only" false "$detail"
+  fi
+
+  earlier="$(jq -r '.moved.event.id // 0' <<<"$backlog")"
+  head="$(jq -r '.moved.head_before // 0' <<<"$todo")"
+  line="$(check "$stack-control-earlier" "$url" "$token_file" "$earlier" TP-1 "$head" "$email" backlog)"
+  if control_fails_only "$line" "$(jq -cn --arg id "$earlier" --arg head "$head" '["id \($id) is not above the head \($head) read before the move"]')"; then
+    observe "$stack/7c" "control: an older event (the backlog move, tested against the head read before the todo move) fails the event test, for its order only" true "$line"
+  else
+    observe "$stack/7c" "control: an older event (the backlog move, tested against the head read before the todo move) fails the event test, for its order only" false "$line"
+  fi
+}
+
 isolated() {
-  local database port url token_file="$work/agent-token" line seen kid relay relay_issuer database_b port_b url_b mode
+  local database port url token_file="$work/agent-token" line kid relay relay_issuer database_b port_b url_b mode
   local envoy_port github_port
   printf '%s' "$agent_token" >"$token_file"
   new_database isolated
@@ -287,90 +410,8 @@ isolated() {
   port="$(free_port)"
   url="http://127.0.0.1:$port"
   boot_dispatch "$records/logs/dispatch-isolated.log" "$database" "$port" "$(jq -r .issuer "$records/issuer.json")"
-
-  line="$(drive sign-in "$person" "$url" sign-in)"
-  if signed_in "$line"; then observe 1 "the enrolled person signs in" true "$line"; else observe 1 "the enrolled person signs in" false "$line"; fi
-  seed isolated "$url" "$token_file" || observe seed "seed project TP and issues TP-1, TP-2" false '{}'
-
-  (umask 077 && od -An -N24 -tx1 /dev/urandom | tr -d ' \n' >"$work/wrong-password")
-  mask "$work/wrong-password"
-  line="$(drive wrong-password "$person" "$url" sign-in --password-file "$work/wrong-password")"
-  seen=false
-  line_in "$issuer_dir/keycloak.log" "LOGIN_ERROR.*userId=\"$(jq -r .subject "$person")\".*error=\"invalid_user_credentials\"" && seen=true
-  if jq -e '.outcome == "refused-by-issuer" and (.issuer_message | test("invalid username or password"; "i")) and .reached_callback == false and .session_cookie == false and .whoami == null' >/dev/null <<<"$line" && [[ $seen == true ]]; then
-    observe 2 "a wrong password is refused by the issuer; no session cookie" true "$(jq -c --argjson event "$seen" '{driver: ., issuer_event_invalid_user_credentials: $event}' <<<"$line")"
-  else
-    observe 2 "a wrong password is refused by the issuer; no session cookie" false "$(jq -c --argjson event "$seen" '{driver: ., issuer_event_invalid_user_credentials: $event}' <<<"$line")"
-  fi
-
-  line="$(drive not-enrolled "$person" "$url" sign-in --login stranger@example.com --password-file "$work/wrong-password")"
-  seen=false
-  line_in "$issuer_dir/keycloak.log" 'LOGIN_ERROR.*error="user_not_found".*username="stranger@example.com"' && seen=true
-  if jq -e '.outcome == "refused-by-issuer" and .reached_callback == false and .session_cookie == false' >/dev/null <<<"$line" && [[ $seen == true ]]; then
-    observe 3a "an account that is not enrolled is refused by the issuer" true "$(jq -c --argjson event "$seen" '{driver: ., issuer_event_user_not_found: $event}' <<<"$line")"
-  else
-    observe 3a "an account that is not enrolled is refused by the issuer" false "$(jq -c --argjson event "$seen" '{driver: ., issuer_event_user_not_found: $event}' <<<"$line")"
-  fi
-
-  "$here/enrol-person.sh" "$records/issuer.json" outsider@example.com --outside-group >"$records/outsider.json"
-  mask "$issuer_dir"/people/*.password
-  line="$(drive outside-group "$records/outsider.json" "$url" sign-in)"
-  seen=false
-  line_in "$records/logs/dispatch-isolated.log" '"message":"dispatch: sign-in refused".*"email":"outsider@example.com","reason":"not-member"' && seen=true
-  if jq -e '.outcome == "refused-by-dispatch" and .callback_status == 403 and .session_cookie == false and .whoami == null' >/dev/null <<<"$line" && [[ $seen == true ]]; then
-    observe 3b "an account outside the group is refused by Dispatch" true "$(jq -c --argjson logged "$seen" '{driver: ., dispatch_logged_not_member: $logged}' <<<"$line")"
-  else
-    observe 3b "an account outside the group is refused by Dispatch" false "$(jq -c --argjson logged "$seen" '{driver: ., dispatch_logged_not_member: $logged}' <<<"$line")"
-  fi
-
-  line="$(drive hint "$person" "$url" sign-in --hint intruder@example.com)"
-  if signed_in "$line"; then observe 4a "a name in login_hint, query and header does not change who signs in" true "$line"; else observe 4a "a name in login_hint, query and header does not change who signs in" false "$line"; fi
-  line="$(curl -sS --max-time 30 -o "$records/answer-header-only.json" -w '%{http_code}' -H "X-Dispatch-User: $email" "$url/auth/whoami")"
-  if [[ $line == 401 ]]; then
-    observe 4b "X-Dispatch-User with no session is refused" true "$(jq -cn --arg status "$line" --rawfile answer "$records/answer-header-only.json" '{status: ($status | tonumber), answer: $answer}')"
-  else
-    observe 4b "X-Dispatch-User with no session is refused" false "$(jq -cn --arg status "$line" --rawfile answer "$records/answer-header-only.json" '{status: $status, answer: $answer}')"
-  fi
-
-  local backlog todo other agent_event
-  backlog="$(move_and_check move-backlog "$url" "$token_file" "$person" TP-1 backlog)"
-  todo="$(move_and_check move-todo "$url" "$token_file" "$person" TP-1 todo)"
-  if jq -se 'all(.[]; .check.exit == 0 and .check.pass == true and .moved.answered_status == 200)' >/dev/null <<<"$backlog$todo"; then
-    observe 6 "the person's moves to Backlog and Todo are the person's events in the daemon's feed" true "$(jq -sc '{backlog: .[0], todo: .[1]}' <<<"$backlog$todo")"
-  else
-    observe 6 "the person's moves to Backlog and Todo are the person's events in the daemon's feed" false "$(jq -sc '{backlog: .[0], todo: .[1]}' <<<"$backlog$todo")"
-  fi
-
-  line="$(agent_call control-agent-patch "$url" "$token_file" PATCH /api/v2/issues/TP-1 '{"status":"backlog","actor":{"kind":"session","id":"control-session"}}')"
-  printf 'Authorization: Bearer %s\n' "$agent_token" >"$work/agent-auth"
-  curl -fsS --max-time 30 -H "@$work/agent-auth" -o "$records/answer-control-agent-events.json" \
-    "$url/api/v2/issues/TP-1/events?after=$(jq -r '.moved.event.seq // 0' <<<"$todo")&limit=50" || true
-  rm -f -- "$work/agent-auth"
-  agent_event="$(jq -r '[.items[]? | select(.type == "issue.updated")][0].id // 0' "$records/answer-control-agent-events.json" 2>/dev/null || echo 0)"
-  line="$(check control-agent "$url" "$token_file" "$agent_event" TP-1 "$(jq -r '.moved.event.id // 0' <<<"$todo")" "$email" backlog)"
-  if control_fails_only "$line" "$(jq -cn --arg email "$email" '["actor kind is session, not user", "actor id is control-session, not \($email)", "actor proven is null, not true"]')"; then
-    observe 7a "an agent session's move fails the event test, for its actor only" true "$line"
-  else
-    observe 7a "an agent session's move fails the event test, for its actor only" false "$line"
-  fi
-
-  other="$(drive move-other "$person" "$url" move TP-2 status backlog)"
-  line="$(check control-other-issue "$url" "$token_file" "$(jq -r '.event.id // 0' <<<"$other")" TP-1 "$(jq -r '.head_before // 0' <<<"$other")" "$email" backlog)"
-  if control_fails_only "$line" '["issue is TP-2, not TP-1"]'; then
-    observe 7b "an event of another issue fails the event test, for its issue only" true "$(jq -c --argjson moved "$other" '{moved: $moved, check: .}' <<<"$line")"
-  else
-    observe 7b "an event of another issue fails the event test, for its issue only" false "$(jq -c --argjson moved "$other" '{moved: $moved, check: .}' <<<"$line")"
-  fi
-
-  local earlier head
-  earlier="$(jq -r '.moved.event.id // 0' <<<"$backlog")"
-  head="$(jq -r '.moved.head_before // 0' <<<"$todo")"
-  line="$(check control-earlier "$url" "$token_file" "$earlier" TP-1 "$head" "$email" backlog)"
-  if control_fails_only "$line" "$(jq -cn --arg id "$earlier" --arg head "$head" '["id \($id) is not above the head \($head) read before the move"]')"; then
-    observe 7c "an event at or below the head read before fails the event test, for its order only" true "$line"
-  else
-    observe 7c "an event at or below the head read before fails the event test, for its order only" false "$line"
-  fi
+  printf 'isolated: run-server.sh with DISPATCH_E2E_SIGNIN=issuer at %s, store %s\n' "$url" "tp_${run_id}_isolated" >>"$records/stacks.txt"
+  person_checks isolated "$url" "$token_file" "$records/logs/dispatch-isolated.log" "tp_${run_id}_isolated"
 
   printf 'pass\n' >"$work/relay-mode"
   start_group "$records/logs/relay.log" python3 -I -u "$here/token-relay.py" "$records/issuer.json" "$work/relay-mode"
@@ -390,9 +431,9 @@ isolated() {
   for mode in pass issuer audience; do
     printf '%s\n' "$mode" >"$work/relay-mode"
     if [[ $mode == issuer ]]; then
-      line="$(drive "relay-$mode" "$records/person-elsewhere.json" "$url_b" sign-in)"
+      line="$(drive "isolated-relay-$mode" "$records/person-elsewhere.json" "$url_b" sign-in)"
     else
-      line="$(drive "relay-$mode" "$person" "$url_b" sign-in)"
+      line="$(drive "isolated-relay-$mode" "$person" "$url_b" sign-in)"
     fi
     printf -v "${mode}_line" '%s' "$line"
   done
@@ -400,7 +441,7 @@ isolated() {
   issuer_token="$(token_of issuer)"
   audience_token="$(token_of audience)"
   kid="$(jq -r '.kid // empty' <<<"${pass_token:-null}")"
-  refusals="$(awk '/"message":"dispatch: sign-in code exchange failed"/ { n++ } END { print n + 0 }' "$records/logs/dispatch-relay.log")"
+  refusals="$(count_in "$records/logs/dispatch-relay.log" '"message":"dispatch: sign-in code exchange failed"')"
   local refused='.outcome == "refused-by-dispatch" and .callback_status == 502 and .session_cookie == false and .whoami == null'
   local detail
   detail="$(jq -cn --argjson pass "$pass_line" --argjson issuer "$issuer_line" --argjson audience "$audience_line" \
@@ -417,14 +458,14 @@ isolated() {
       and (.audience.driver | $refused)
       and (.audience.token.token_status == 200 and .audience.token.iss == \$relay_issuer and .audience.token.aud == \$other_client and .audience.token.kid == \$kid)
       and .dispatch_logged_code_exchange_failed == 2" >/dev/null <<<"$detail"; then
-    observe 5 "tokens of another issuer and for another audience, signed by the trusted key, are refused by Dispatch" true "$detail"
+    observe isolated/5 "tokens of another issuer and for another audience, signed by the trusted key, are refused by Dispatch" true "$detail"
   else
-    observe 5 "tokens of another issuer and for another audience, signed by the trusted key, are refused by Dispatch" false "$detail"
+    observe isolated/5 "tokens of another issuer and for another audience, signed by the trusted key, are refused by Dispatch" false "$detail"
   fi
 }
 
 single_node() {
-  local out="$work/dev-stack.out" url token_file="$work/stack-token" line moves database
+  local out="$work/dev-stack.out" url token_file="$work/stack-token" database
   setsid env LEGION_TEST_PG_DSN="$TEST_PERSON_PG_DSN" DEV_STACK_LOG_DIR="$work/dev-stack-logs" \
     bash "$repo_root/packages/envoy/scripts/dev-stack.sh" --binaries "$TEST_PERSON_STACK_BIN" \
     --person-signin "$records/issuer.json" </dev/null >"$out" 2>&1 &
@@ -435,26 +476,18 @@ single_node() {
   mask "$token_file"
   database="$(awk 'match($0, /created databases [a-z0-9_]+ and [a-z0-9_]+/) { split(substr($0, RSTART, RLENGTH), w, " "); print w[5]; exit }' "$out")"
   awk '/^dev-stack: (created databases|dispatch |starting|ready)/' "$out" >"$records/logs/dev-stack-progress.log"
-
-  line="$(drive stack-sign-in "$person" "$url" sign-in)"
-  if signed_in "$line"; then observe s1 "single-node: the enrolled person signs in" true "$line"; else observe s1 "single-node: the enrolled person signs in" false "$line"; fi
-  seed stack "$url" "$token_file" || observe s-seed "single-node: seed project TP and issues TP-1, TP-2" false '{}'
-  moves="$(move_and_check stack-move-backlog "$url" "$token_file" "$person" TP-1 backlog)$(move_and_check stack-move-todo "$url" "$token_file" "$person" TP-1 todo)"
-  psql "$(database_url "$database")" -XAtc "select json_build_object('id', id, 'issue_key', issue_key, 'type', type, 'actor', actor)
-    from events where id in ($(jq -sr '[.[].moved.event.id // 0] | join(",")' <<<"$moves")) order by id" >"$records/stack-store-rows.jsonl" 2>"$records/stack-store-rows.err" || true
-  local detail
-  detail="$(jq -sc --slurpfile rows "$records/stack-store-rows.jsonl" --arg database "$database" '{backlog: .[0], todo: .[1], store: {database: $database, rows: $rows}}' <<<"$moves")"
-  if jq -e --arg email "$email" '
-      (.backlog.check.exit == 0 and .backlog.check.pass == true and .todo.check.exit == 0 and .todo.check.pass == true)
-      and (.store.rows | length == 2)
-      and (.store.rows | all(.type == "issue.updated" and .issue_key == "TP-1" and .actor.kind == "user" and .actor.id == $email and .actor.proven == true))' >/dev/null <<<"$detail"; then
-    observe s6 "single-node: the person's two moves are the person's events in the daemon's feed and in the stack's one store" true "$detail"
-  else
-    observe s6 "single-node: the person's two moves are the person's events in the daemon's feed and in the stack's one store" false "$detail"
-  fi
+  printf 'single-node: dev-stack.sh --person-signin at %s, store %s\n' "$url" "$database" >>"$records/stacks.txt"
+  printf 'dev sign-in route GET /auth/_dev/signin answered %s at %s\n' \
+    "$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' "$url/auth/_dev/signin?login=$email")" "$(stamp)" >>"$records/stacks.txt"
+  person_checks single-node "$url" "$token_file" "$work/dev-stack-logs/dispatch.log" "$database"
   cp "$work/dev-stack-logs/dispatch.log" "$records/logs/dispatch-single-node.log" 2>/dev/null || true
 }
 
+{
+  printf 'commit %s\n' "$(git -C "$repo_root" rev-parse HEAD 2>/dev/null || echo unknown)"
+  printf 'tracked files changed against that commit: %s\n' "$(git -C "$repo_root" status --porcelain --untracked-files=no 2>/dev/null | wc -l | tr -d ' ')"
+  printf 'run started %s\n' "$(stamp)"
+} >"$records/commit.txt"
 start_issuer
 for stack in "${stacks[@]}"; do
   case "$stack" in
