@@ -53,7 +53,14 @@ create index verification_group_decisions_group on public.verification_group_dec
 create function public.verification_owe_group(p_repo text, p_heads text[]) returns void
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
-  return;
+  insert into public.verification_owed_groups as owed (repo, head_sha)
+  select g.repo, g.head_sha from public.merge_window_merge_groups g
+   where g.repo = p_repo and g.destroyed_at is null and (p_heads is null or g.head_sha = any(p_heads))
+  on conflict (repo, head_sha) do update
+    set mark = nextval('public.verification_owed_groups_marks'), due_at = now(), failures = 0;
+  if found then
+    perform pg_notify('dispatch_verification_owed', '');
+  end if;
 end
 $$;
 revoke all on function public.verification_owe_group(text, text[]) from public;
@@ -66,7 +73,28 @@ revoke all on function public.verification_owe_group(text, text[]) from public;
 create function public.verification_bind_groups(p_repo text, p_entries jsonb) returns void
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
-  return;
+  if p_entries is null or jsonb_typeof(p_entries) <> 'array' then
+    return;
+  end if;
+  with entries_read as (
+    select e.entry, e.ord from jsonb_array_elements(p_entries) with ordinality as e(entry, ord)
+  ), listed as (
+    select coalesce(r.entry->>'group', '') as group_sha,
+           coalesce((r.entry->>'number')::integer, 0) as number,
+           coalesce(r.entry->>'head', '') as head,
+           (row_number() over (order by nullif(coalesce((r.entry->>'position')::integer, 0), 0) nulls last, r.ord))::integer as ord
+      from entries_read r
+  ), ends as (
+    select l.group_sha, max(l.ord) as last from listed l where l.group_sha <> '' group by l.group_sha
+  ), bindable as (
+    select ends.group_sha, ends.last from ends
+      join public.merge_window_merge_groups g on g.repo = p_repo and g.head_sha = ends.group_sha and g.destroyed_at is null
+     where not exists (select from public.verification_group_members b where b.repo = p_repo and b.head_sha = ends.group_sha)
+       and not exists (select from listed m where m.ord <= ends.last and (m.number <= 0 or m.head = ''))
+  )
+  insert into public.verification_group_members (repo, head_sha, number, member_head, position)
+  select p_repo, b.group_sha, m.number, m.head, m.ord from bindable b join listed m on m.ord <= b.last
+  on conflict do nothing;
 end
 $$;
 revoke all on function public.verification_bind_groups(text, jsonb) from public;

@@ -14,6 +14,8 @@ set local lock_timeout = '3s';
 create function public.verification_owe_group_on_merge_window_queues() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
+  perform public.verification_bind_groups(new.repo, new.entries);
+  perform public.verification_owe_group(new.repo, null);
   return null;
 end
 $$;

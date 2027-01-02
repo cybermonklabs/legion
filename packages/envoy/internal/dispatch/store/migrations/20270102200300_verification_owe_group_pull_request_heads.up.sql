@@ -12,7 +12,17 @@ set local lock_timeout = '3s';
 
 create function public.verification_owe_group_on_pull_request_heads() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  grouped record;
 begin
+  for grouped in
+    select b.repo, array_agg(b.head_sha) as heads from public.verification_group_members b
+      join public.merge_window_merge_groups g on g.repo = b.repo and g.head_sha = b.head_sha and g.destroyed_at is null
+     where lower(b.repo) = lower(new.repo) and b.number = new.number
+     group by b.repo
+  loop
+    perform public.verification_owe_group(grouped.repo, grouped.heads);
+  end loop;
   return null;
 end
 $$;
