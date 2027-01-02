@@ -98,6 +98,33 @@ func TestCommandBarRecordsTheAcceptanceOfTheIssuesAssignee(t *testing.T) {
 	}
 }
 
+// TestCommandBarRecordsTheCommitsOfTheAssigneesAcceptance: the assignee asks the bar to record the
+// commit its acceptance accepts; the bar finds the run in the issue's list of step runs, and after
+// approval the run holds that commit.
+func TestCommandBarRecordsTheCommitsOfTheAssigneesAcceptance(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
+	apitest.SeedExec(t, w.Db, "make alice the assignee", `update issues set assignee = $1 where key = $2`, apitest.CommandWitnessAlice, issue)
+	const run, commit = "5b0e3c1d-2f4a-4b6c-8d9e-0a1b2c3d4e5f", "9f2e1c0a9f2e1c0a9f2e1c0a9f2e1c0a9f2e1c0a"
+	apitest.RequireCommandStatus(t, "record an acceptance", apitest.DispatchRequest(t, w.Alice, http.MethodPut, "/api/v2/issues/"+issue+"/steps/"+run,
+		map[string]any{"task": "assignee-acceptance", "step": 1, "kind": "step", "role": "acceptance", "generation": 1, "result": "passed"}, ""), http.StatusOK)
+	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{
+		Yes:   []string{"instructs", "touch:end_commit"},
+		Picks: map[string]string{"group": "issues", "route": goingStepCommits, "path:key": issue, "path:id": run},
+	}, `{"end_commit":"`+commit+`"}`)
+	path := w.Ask(t, going.GoingRunInputForTest{Words: "my acceptance of " + issue + " accepts commit " + commit, Line: "do"})
+	if plan := w.Reaches(t, path, "waiting").Plan; len(plan.Rows) != 1 || !strings.HasPrefix(plan.Rows[0].Says, "Record the commits of your acceptance") {
+		t.Fatalf("plan = %+v and reply %q; want the one row of the acceptance's commits", plan, w.Replies(t, path))
+	}
+	w.Approve(t, path)
+	w.RequireRowsDone(t, w.Reaches(t, path, "done"), 1)
+	made := goingAcceptances(t, w, issue)
+	if len(made) != 1 || made[0].ID != run || made[0].EndCommit == nil || *made[0].EndCommit != commit {
+		t.Fatalf("the issue holds the acceptances %+v, want run %s with the end commit %s", made, run, commit)
+	}
+}
+
 // TestCommandBarRecordsNoAcceptanceOfAnotherPersonsIssue: the gate of a step's write admits only
 // the issue's assignee, so the row of a person who is not the assignee is refused with the gate's
 // code and the issue holds no acceptance.
