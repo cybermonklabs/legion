@@ -22,19 +22,21 @@ NAME is claude, codex, omp or the name of another ACP program. CASE is one of th
                       pod, then a provider and an adapter refuse a turn
   model-and-cost      the daemon's record has the model and the cost of each turn, as the gateway's has
   missing-capability  a program whose file lacks an entry does not start, and the error names the entry
-  role-mail           the role of an agent stays with its newest session while another session claims it each
-                      second, the messages of a role keep their order, and a new conversation after a pod that
-                      ended from outside gets the messages of its role in its first turn
+  role-mail           the role of an agent moves to its newest session, the messages of a role keep their order,
+                      and a new conversation gets the messages to its role, also those from the time between two
+                      conversations and those after a pod that ended from outside
   fourth-program      a program without code of ours does a task with one new file, and a person watches it,
                       writes to it and stops its turn
 
 Without --case, claude, codex and omp run each case but fourth-program, and another program runs that one.
 Each case keeps what it read in DIR/CASE/evidence.json, and only that file is judged. DIR must not exist.
 
-Without --run, role-mail does each RUN. moved gives the implementer a new conversation by an order of Legion, because
-no agent program opens a new session at a typed /clear. dead ends the implementer's pod from outside, so that nobody
+Without --run, role-mail does each RUN but moved. alone gives the implementer a new conversation by an order of Legion,
+because no agent program opens a new session at a typed /clear, and writes to its role while no session has it. moved
+gives it a new conversation too, while another session claims its role each second. That session gets the role, because
+nobody has it for some seconds, so moved runs only when --run names it. dead ends the implementer's pod from outside, so that nobody
 stops its session at Envoy, has Legion give it a new conversation, and writes to its role before the first turn of
-that conversation ends. moved and dead share one issue when both run. replaced, deferred, refused, window and later
+that conversation ends. alone and dead share one issue when both run. replaced, deferred, refused, window and later
 are the runs of TestRoleMail in packages/envoy/internal/beside: envoy-agent, Envoy's listener and the NATS server are
 real there, and the launcher is a stand-in. They need Go, and no program and none of the settings below.
 
@@ -245,9 +247,21 @@ judge_missing_capability() {
 judge_role_mail() {
   judged "$1" '
     need(.runs | some; "nobody asked for a run"),
-    (select(any(.runs[]?; IN("moved", "dead"))) | one_agent),
+    (select(any(.runs[]?; IN("alone", "moved", "dead"))) | one_agent),
     (.runs[]? as $run |
-      if $run == "moved" then
+      if $run == "alone" then
+        (.alone // {}) as $alone | ($alone.sessions // []) as $sessions |
+        first(
+          need($sessions | two and .[0] != .[1]; "nobody saw a new conversation of the agent"),
+          need($alone.ended | type == "number"; "nobody saw the old session end"),
+          need($alone.sent | type == "number"; "nobody sent a message to the role"),
+          need($alone.before | type == "string" and . != $sessions[1]; "the message was not sent before the new session had the role"),
+          rule($alone.at != null or ($alone.until // $alone.opened) - $alone.opened > 120000; $alone.at != null;
+            "nobody looked long enough for the message in the new conversation";
+            "the new conversation did not get the message that came to its role while the agent moved"),
+          rule($alone.holder | type == "string"; $alone.holder == $sessions[1]; "nobody read who has the role at the end";
+            "at the end the role is with \($alone.holder | if . == "" then "nobody" else . end), not with the newest session of the agent"))
+      elif $run == "moved" then
         (.moved.sessions // []) as $sessions | (.moved.claims // []) as $claims |
         need($sessions | two and .[0] != .[1]; "nobody saw a new conversation of the agent"),
         need($claims | some and all(.[]; .status == 200 or .status == 409); "a claim of the other session had no answer"),
@@ -562,10 +576,21 @@ records_missing_capability() {
 }
 
 records_role_mail() {
-  good='{"program": "claude", "runs_on": "@agentclientprotocol/claude-agent-acp", "plugins": {"looked": 9, "found": []}, "runs": ["moved", "dead", "deferred"], "tests": {"deferred": "pass"}, "go": 0,
+  good='{"program": "claude", "runs_on": "@agentclientprotocol/claude-agent-acp", "plugins": {"looked": 9, "found": []}, "runs": ["alone", "moved", "dead", "deferred"], "tests": {"deferred": "pass"}, "go": 0,
+    "alone": {"sessions": ["a", "b"], "ended": 1500, "before": "", "sent": 1600, "opened": 9000, "at": 9500, "until": 9900, "holder": "b"},
     "moved": {"sessions": ["a", "b"], "ended": 1500, "claims": [{"at": 1000, "status": 409, "holder": "a"}, {"at": 2100, "status": 409, "holder": "a"}, {"at": 3200, "status": 409, "holder": "b"}]},
     "dead": {"sessions": ["c", "d"], "pods": ["p1", "p2"], "outside": true, "sent": 5000, "registered": "live", "holder": "d", "at": 5800, "until": 6000}}'
   expect 0 '' .
+  expect 0 '' '.alone.before = "a"'
+  expect 1 'the new conversation did not get the message that came to its role while the agent moved' '.alone.at = null | .alone.until = 205000'
+  expect 2 'UNKNOWN nobody looked long enough for the message in the new conversation' '.alone.at = null | .alone.until = null'
+  expect 1 'at the end the role is with a, not with the newest session of the agent' '.alone.holder = "a"'
+  expect 1 'at the end the role is with nobody, not with the newest session of the agent' '.alone.holder = ""'
+  expect 2 'UNKNOWN nobody read who has the role at the end' '.alone.holder = null'
+  expect 2 'UNKNOWN the message was not sent before the new session had the role' '.alone.before = "b"'
+  expect 2 'UNKNOWN nobody saw the old session end' '.alone.ended = null'
+  expect 2 'UNKNOWN nobody saw a new conversation of the agent' '.alone.sessions = ["a", "a"]'
+  expect 2 'UNKNOWN nobody sent a message to the role' 'del(.alone.sent)'
   expect 1 $'the other session got the role while the agent moved\nat the end the role is with other, not with the newest session of the agent' '.moved.claims[1:][] |= (.status = 200 | .holder = "other")'
   expect 1 'the other session got the role while the agent moved' '.moved.claims[1] |= (.status = 200 | .holder = "other")'
   expect 2 'UNKNOWN nobody saw the old session end' '.moved.ended = null'
@@ -1705,7 +1730,7 @@ role_is_with() { [ "$(role_holder)" = "\"$1\"" ]; }
 claim_each_second() {
   local n began status
   for ((n = 0; ; n++)); do
-    ((n % 60)) || listener POST /v1/interests/subscribe "$(jq -nc --arg id "$other" '{session_id: $id, dir: "/", topics: [], capabilities: ["aside", "steer"], self_subscribed: true, delivery: {consumer: true, epoch: "1"}}')" >/dev/null || true
+    ((n % 60)) || other_session
     began=$(now)
     status=$(listener POST /v1/roles/set "$(jq -nc --arg id "$other" --arg role "$role" '{session_id: $id, role: $role, soft: true}')") || status=0
     jq -nc --argjson at "$began" --arg status "$status" --argjson holder "$(role_holder)" '{$at, status: ($status | tonumber), $holder}' >>"$at/claims.jsonl"
@@ -1724,15 +1749,29 @@ fresh_conversation() { operator claims retry --claim "$1" --fresh-session >>"$at
 outlived() { cluster exec -i "$1" -c roles -- timeout 240 sh -c 'while [ -d "/proc/$1" ]; do sleep 0.2; done' sh "$2" </dev/null; }
 has_new_conversation() { read_of implementer && [ "$(of implementer .session)" != "$1" ]; }
 last_claim() { tail -n 1 "$at/claims.jsonl" | jq -e --arg session "$1" '.holder | . != null and . != $session' >/dev/null; }
+# Sets role, session, where and old, which the caller declares.
+has_role() {
+  [ -n "${AGENT_ROLES_ENVOY_URL:-}" ] || lack "AGENT_ROLES_ENVOY_URL is not set" || return 1
+  [ -r "${AGENT_ROLES_ENVOY_TOKEN_FILE:-}" ] || lack "AGENT_ROLES_ENVOY_TOKEN_FILE names no file that this script can read" || return 1
+  agent_ready || return 1
+  role=$(token_of implementer) && session=$(of implementer .session) || lack "nobody can read the role and the session of the implementer" || return 1
+  where=$(pod_of implementer) && within 300 "envoy-agent runs beside the implementer" beside "$where" || lack "no envoy-agent runs beside the implementer" || return 1
+  within 600 "the implementer has its role in Envoy" role_is_with "$session" || lack "Envoy does not have the role $role with the implementer" || return 1
+}
+other_session() {
+  listener POST /v1/interests/subscribe "$(jq -nc --arg id "$other" '{session_id: $id, dir: "/", topics: [], capabilities: ["aside", "steer"], self_subscribed: true, delivery: {consumer: true, epoch: "1"}}')" >/dev/null || true
+}
+write_to_role() {
+  local status
+  status=$(listener POST /v1/messages/publish "$(jq -nc --arg topic "notifications.role.$role" --arg from "$other" \
+    --arg text "This message to the role of this agent checks that it comes. It asks for nothing. Its word is $1." \
+    '{topic: $topic, source: "agent", source_session: $from, message: $text}')") || status=0
+  [[ $status == 2?? ]] || lack "the listener did not take the message to the role: $status $(head -c 300 "$at/listener.json")"
+}
 agent_ready() { [ -n "${issue:-}" ] || { begin open-task && join_agent; }; }
 move_role() {
   local role session where old ended other=role-mail-$RANDOM$RANDOM
-  [ -n "${AGENT_ROLES_ENVOY_URL:-}" ] || lack "AGENT_ROLES_ENVOY_URL is not set" || return 0
-  [ -r "${AGENT_ROLES_ENVOY_TOKEN_FILE:-}" ] || lack "AGENT_ROLES_ENVOY_TOKEN_FILE names no file that this script can read" || return 0
-  agent_ready || return 0
-  role=$(token_of implementer) && session=$(of implementer .session) || lack "nobody can read the role and the session of the implementer" || return 0
-  where=$(pod_of implementer) && within 300 "envoy-agent runs beside the implementer" beside "$where" || lack "no envoy-agent runs beside the implementer" || return 0
-  within 600 "the implementer has its role in Envoy" role_is_with "$session" || lack "Envoy does not have the role $role with the implementer" || return 0
+  has_role || return 0
   claim_each_second 2>>"$at/errors" &
   claimer=$!
   undo+=(no_more_claims)
@@ -1770,21 +1809,34 @@ registration() {
 uid_of() { cluster get pod "$1" --output jsonpath='{.metadata.uid}' </dev/null; }
 told_at='[.lines[] | select(.kind == "user" and (.text | contains($word)))][0] | .at'
 told() { read_of implementer && of implementer -e --arg word "$1" "$told_at" >/dev/null; }
+move_alone() {
+  local role session where old new before ended sent opened holder until=null other=role-mail-$RANDOM$RANDOM word=alone-role-$RANDOM$RANDOM
+  has_role || return 0
+  other_session
+  within 1800 "the operator gives the implementer a new conversation" fresh_conversation "$role" || lack "the operator cannot give the implementer a new conversation" || return 0
+  soon 900 "the envoy-agent of the old session ended" outlived "$where" "$old" || lack "the envoy-agent of the old session did not end" || return 0
+  ended=$(now) before=$(role_holder) sent=$(now)
+  write_to_role "$word" || return 0
+  soon 1800 "the implementer has a new conversation" has_new_conversation "$session" || lack "the implementer got no new conversation" || return 0
+  new=$(of implementer .session) opened=$(now)
+  soon 200 "the new conversation has the message" told "$word" || true
+  soon 60 "the new conversation has the role" role_is_with "$new" || true
+  holder=$(role_holder)
+  if read_of implementer; then until=$(now); fi
+  [ "$(of implementer .session)" = "$new" ] || lack "the implementer left its new conversation" || return 0
+  keep .alone "$(of implementer -c --arg word "$word" --arg old "$session" --arg new "$new" --argjson ended "$ended" --argjson before "$before" --argjson sent "$sent" \
+    --argjson opened "$opened" --argjson until "$until" --argjson holder "$holder" "{sessions: [\$old, \$new], \$ended, \$before, \$sent, \$opened, \$until, \$holder, at: ($told_at)}")"
+}
 end_from_outside() {
-  local role session where uid old new holder registered sent status until=null other=role-mail-$RANDOM$RANDOM word=dead-role-$RANDOM$RANDOM
-  [ -n "${AGENT_ROLES_ENVOY_URL:-}" ] || lack "AGENT_ROLES_ENVOY_URL is not set" || return 0
-  [ -r "${AGENT_ROLES_ENVOY_TOKEN_FILE:-}" ] || lack "AGENT_ROLES_ENVOY_TOKEN_FILE names no file that this script can read" || return 0
-  agent_ready || return 0
-  role=$(token_of implementer) && session=$(of implementer .session) || lack "nobody can read the role and the session of the implementer" || return 0
-  where=$(pod_of implementer) && uid=$(uid_of "$where") || lack "nobody can read the pod of the implementer" || return 0
-  within 300 "envoy-agent runs beside the implementer" beside "$where" || lack "no envoy-agent runs beside the implementer" || return 0
-  within 600 "the implementer has its role in Envoy" role_is_with "$session" || lack "Envoy does not have the role $role with the implementer" || return 0
+  local role session where uid old new holder registered sent until=null other=role-mail-$RANDOM$RANDOM word=dead-role-$RANDOM$RANDOM
+  has_role || return 0
+  uid=$(uid_of "$where") || lack "nobody can read the pod of the implementer" || return 0
   keep .dead "$(jq -nc --arg session "$session" --arg uid "$uid" '{sessions: [$session], pods: [$uid], outside: false}')"
   cluster delete pod "$where" --grace-period=0 --force --wait=false </dev/null >>"$at/runner" 2>&1 || lack "nobody can end the pod of the implementer" || return 0
   soon 300 "the daemon saw the pod end from outside" ended_outside "$role" || return 0
   keep .dead.outside true
   soon 300 "the operator gives the implementer a new conversation" fresh_conversation "$role" || lack "the operator cannot give the implementer a new conversation" || return 0
-  listener POST /v1/interests/subscribe "$(jq -nc --arg id "$other" '{session_id: $id, dir: "/", topics: [], capabilities: ["aside", "steer"], self_subscribed: true, delivery: {consumer: true, epoch: "1"}}')" >/dev/null || true
+  other_session
   soon 1800 "the implementer has a new conversation" has_new_conversation "$session" || lack "the implementer got no new conversation" || return 0
   new=$(of implementer .session)
   keep .dead.sessions "$(jq -nc --arg old "$session" --arg new "$new" '[$old, $new]')"
@@ -1793,10 +1845,7 @@ end_from_outside() {
   holder=$(role_holder) registered=$(registration "$session")
   read_of implementer && [ "$(of implementer .session)" = "$new" ] || lack "the implementer left its new conversation" || return 0
   sent=$(now)
-  status=$(listener POST /v1/messages/publish "$(jq -nc --arg topic "notifications.role.$role" --arg from "$other" \
-    --arg text "This message to the role of this agent checks that it comes. It asks for nothing. Its word is $word." \
-    '{topic: $topic, source: "agent", source_session: $from, message: $text}')") || status=0
-  [[ $status == 2?? ]] || lack "the listener did not take the message to the role: $status $(head -c 300 "$at/listener.json")" || return 0
+  write_to_role "$word" || return 0
   keep .dead "$(jq -c --argjson holder "$holder" --argjson registered "$registered" --argjson sent "$sent" '.dead + {$holder, $registered, $sent}' "$at/evidence.json")"
   soon 200 "the new conversation has the message" told "$word" || true
   if read_of implementer; then until=$(now); fi
@@ -1815,8 +1864,9 @@ run_tests() {
 drive_role_mail() {
   local each tests=()
   keep .runs "$(jq -nc '$ARGS.positional' --args "${role_runs[@]}")"
-  for each in "${role_runs[@]}"; do [[ $each = moved || $each = dead ]] || tests+=("$each"); done
+  for each in "${role_runs[@]}"; do [[ $each =~ ^(alone|moved|dead)$ ]] || tests+=("$each"); done
   [ "${#tests[@]}" = 0 ] || run_tests "${tests[@]}"
+  [[ " ${role_runs[*]} " != *" alone "* ]] || move_alone
   [[ " ${role_runs[*]} " != *" moved "* ]] || move_role
   [[ " ${role_runs[*]} " != *" dead "* ]] || end_from_outside
 }
@@ -1937,7 +1987,7 @@ new_dir() {
   dir=$(cd "$dir" && pwd)
 }
 
-program='' only='' dir='' one='' role_runs=(moved dead replaced deferred refused window later)
+program='' only='' dir='' one='' role_runs=(alone dead replaced deferred refused window later)
 while [ $# -gt 0 ]; do
   case $1 in
     --self-test)
@@ -1958,10 +2008,10 @@ while [ $# -gt 0 ]; do
 done
 
 if [ -n "$one" ]; then
-  [ "$only" = role-mail ] && [[ " ${role_runs[*]} " == *" $one "* ]] || unknown "run '$one' of case '$only'"
+  [ "$only" = role-mail ] && [[ " ${role_runs[*]} moved " == *" $one "* ]] || unknown "run '$one' of case '$only'"
   role_runs=("$one")
 fi
-if [ -n "$one" ] && [ "$one" != moved ] && [ "$one" != dead ]; then
+if [ -n "$one" ] && ! [[ $one =~ ^(alone|moved|dead)$ ]]; then
   cases=(role-mail) program=${program:-any}
   new_dir
   printf 'the launcher is a stand-in here, so no agent program takes part\n'

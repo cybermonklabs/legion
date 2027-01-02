@@ -1,6 +1,6 @@
-agent-roles.sh --program omp --case role-mail --run moved
-agent-roles.sh --program claude --case role-mail --run moved
-agent-roles.sh --program codex --case role-mail --run moved
+agent-roles.sh --program omp --case role-mail --run alone
+agent-roles.sh --program claude --case role-mail --run alone
+agent-roles.sh --program codex --case role-mail --run alone
 agent-roles.sh --program omp --case role-mail --run dead
 agent-roles.sh --program claude --case role-mail --run dead
 agent-roles.sh --program codex --case role-mail --run dead
