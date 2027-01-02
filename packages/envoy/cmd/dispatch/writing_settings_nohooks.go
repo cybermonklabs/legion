@@ -20,11 +20,12 @@ func (modelGroupTestSettings) effort(effort string) string { return effort }
 
 func (modelGroupTestSettings) standInToken() func(context.Context) (string, error) { return nil }
 
-func (standInModel) takesEndpoint() bool { return false }
+func (standInModel) afterNeeded(needed []string) []string { return needed }
 
 func (standInModel) unknown() bool { return false }
 
-func (standInModel) giveEndpoint(*modelGroup, string, func(string) string, func(string) error, *settingProblems) {
+func (standInModel) aroundEndpoint(_ *modelGroup, _ string, _ func(string) string, _ func(string) error, _ *settingProblems, read func()) func() {
+	return read
 }
 
 func testModelsReadSignIn(settingValues, bool) bool { return false }

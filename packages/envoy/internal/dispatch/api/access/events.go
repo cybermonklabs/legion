@@ -23,14 +23,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-const workflowRecordTypesSQL = `('` + model.StepRecordedEventType + `', '` + model.PlanRecordedEventType + `')`
+const workflowRecordTypesSQL = `('` + model.StepRecordedEventType + `', '` + model.PlanRecordedEventType + `', '` + model.CheckInReminded + `')`
 
 func workflowRecordVisibilitySQL(parameter string) string {
 	return `with record_visibility as materialized (select ` + access.ResolveArgumentSQL(parameter) + ` as arg) `
 }
 
 var workflowRecordVisibleSQL = `(e.type not in ` + workflowRecordTypesSQL + ` or ` +
-	access.IssueProjectClause(`coalesce(e.issue_key, e.payload->>'issue')`, liveEventReaderSQL) + ` and ` + stepWriterVisibleSQL + `)`
+	`(select ` + access.IssueProjectClause(`recorded_on.issue_key`, liveEventReaderSQL) + `
+		from (select coalesce(e.issue_key, e.payload->>'issue') as issue_key offset 0) recorded_on) and ` + stepWriterVisibleSQL + `)`
 
 var stepWriterVisibleSQL = `(e.type <> '` + model.StepRecordedEventType + `' or ` + access.SeesEveryRowClause(liveEventReaderSQL) + `
 	or ` + access.WorkflowWriterClause(`e.actor`, liveEventReaderSQL) + ` and exists (
@@ -87,7 +88,7 @@ func (s *Server) listEventLog(w http.ResponseWriter, r *http.Request) {
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	core.AttachEventTrees(events, reader)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, events)
+	core.WriteTreesJSON(w, r, events)
 }
 
 func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments []any) (prefix, condition string, args []any, err error) {

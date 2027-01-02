@@ -111,6 +111,69 @@ func inexactNodesOf(t *testing.T, name string, doc *crdt.Doc) (inexact int, read
 	return len(valid.inexact.nodes), true
 }
 
+func TestAReadAfterAChangeTakesEachUntouchedBlockFromTheReadBefore(t *testing.T) {
+	t.Parallel()
+	for _, change := range []struct {
+		name    string
+		touched int
+		make    func(txn *crdt.Transaction, fragment *crdt.YXmlFragment)
+	}{
+		{"nothing", -1, func(*crdt.Transaction, *crdt.YXmlFragment) {}},
+		{"a second text in the first block", 0, func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) {
+			second := crdt.NewYXmlText()
+			second.Insert(nil, 0, "second", nil)
+			fragment.Children()[0].(*crdt.YXmlElement).InsertText(txn, 1, second)
+		}},
+		{"words in the last block", 1, func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) {
+			children := fragment.Children()
+			children[len(children)-1].(*crdt.YXmlElement).Children()[0].(*crdt.YXmlText).Insert(txn, 0, "New words. ", nil)
+		}},
+		{"a block put in front", -1, func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) {
+			fragment.InsertElement(txn, 0, storedParagraph("new", "New."))
+		}},
+		{"the first block deleted", -1, func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) { fragment.Delete(txn, 0, 1) }},
+	} {
+		read := 0
+		for _, document := range oddDocuments(t) {
+			name := change.name + ", beside " + document.name
+			fragment := document.doc.GetXmlFragment("prosemirror")
+			before, err := ReadUnshared(fragment)
+			if err != nil {
+				t.Fatalf("%s: read the document: %v", name, err)
+			}
+			kept := map[*crdt.YXmlElement]*Node{}
+			children := fragment.Children()
+			for index, child := range children {
+				if touched := change.touched; index != touched && (touched != 1 || index != len(children)-1) {
+					kept[child.(*crdt.YXmlElement)] = before.Node().Children[index]
+				}
+			}
+			document.doc.Transact(func(txn *crdt.Transaction) { change.make(txn, fragment) })
+			after, err := ReadUnsharedAfter(before, fragment, func(block *crdt.YXmlElement) *Node { return kept[block] })
+			want, wantErr := ReadUnshared(fragment)
+			if fmt.Sprint(err) != fmt.Sprint(wantErr) {
+				t.Fatalf("%s: the read answers the error %v, and one of the whole document %v", name, err, wantErr)
+			}
+			if err != nil {
+				continue
+			}
+			read++
+			if !after.Node().EqualWithBlockIDs(want.Node()) {
+				t.Errorf("%s: the read differs from one of the whole document", name)
+			}
+			assertInexactNodesAreTheUnequalOnes(t, name, fragment, after.Node(), after.inexact.nodes)
+			for index, child := range fragment.Children() {
+				if block := kept[child.(*crdt.YXmlElement)]; block != nil && after.Node().Children[index] != block {
+					t.Errorf("%s: block %d was read again", name, index)
+				}
+			}
+		}
+		if read == 0 {
+			t.Errorf("no document holds %s", change.name)
+		}
+	}
+}
+
 func TestAReadCallsInexactEachNodeThatDiffersFromItsElement(t *testing.T) {
 	t.Parallel()
 	written, exact := 0, 0
@@ -248,8 +311,10 @@ func (d TwinDocuments) Write(name string, edit func(stored *Node) *Node) (want *
 	wholeErr := d.whole.TransactE(func(txn *crdt.Transaction) error {
 		return UpdateDocument(txn, wholeFragment, valid, before.Node())
 	})
-	skippingErr := d.skipping.TransactE(func(txn *crdt.Transaction) error {
-		return UpdateEditedDocument(txn, fragment, before, runs, valid, before.Node())
+	var written ValidDocument
+	skippingErr := d.skipping.TransactE(func(txn *crdt.Transaction) (err error) {
+		written, err = UpdateEditedDocument(txn, fragment, before, runs, valid, before.Node())
+		return err
 	})
 	if fmt.Sprint(wholeErr) != fmt.Sprint(skippingErr) {
 		d.t.Errorf("%s: the write that skips ends with %v, the whole compare with %v", name, skippingErr, wholeErr)
@@ -257,7 +322,37 @@ func (d TwinDocuments) Write(name string, edit func(stored *Node) *Node) (want *
 	if !bytes.Equal(crdt.EncodeStateAsUpdateV1(d.whole, nil), crdt.EncodeStateAsUpdateV1(d.skipping, nil)) {
 		d.t.Errorf("%s: the write that skips stores another update than the whole compare", name)
 	}
+	if skippingErr == nil {
+		d.compareRead(name, fragment, written)
+	}
 	return want, unchanged
+}
+
+func (d TwinDocuments) compareRead(name string, fragment *crdt.YXmlFragment, written ValidDocument) {
+	d.t.Helper()
+	whole, err := ReadUnshared(fragment)
+	if err != nil || written.Node() == nil {
+		if err == nil || written.Node() != nil {
+			d.t.Errorf("%s: the whole read ends with %v, and the write answers a document: %t", name, err, written.Node() != nil)
+		}
+		return
+	}
+	if !written.Node().EqualWithBlockIDs(whole.Node()) {
+		d.t.Errorf("%s: the write answers another document than a whole read", name)
+	}
+	var compareInexact func(got, want *Node)
+	compareInexact = func(got, want *Node) {
+		if written.inexact.nodes[got] != whole.inexact.nodes[want] {
+			d.t.Errorf("%s: the write calls %s %q inexact: %t, a whole read: %t",
+				name, got.Type, got.ID(), written.inexact.nodes[got], whole.inexact.nodes[want])
+		}
+		for index, child := range want.Children {
+			compareInexact(got.Children[index], child)
+		}
+	}
+	if !d.t.Failed() {
+		compareInexact(written.Node(), whole.Node())
+	}
 }
 
 func TestAWriteSkipsWhatTheEditLeftAlone(t *testing.T) {

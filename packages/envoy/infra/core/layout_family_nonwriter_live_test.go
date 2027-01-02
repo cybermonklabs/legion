@@ -44,6 +44,7 @@ var calloutIdentities = map[string][]string{
 	natsgrant.KindDispatchListener: {reviewed.IdentityDispatchListener},
 	natsgrant.KindEdgeListener:     {reviewed.IdentityEdgeListener},
 	natsgrant.KindDaemon:           {reviewed.IdentityDaemon},
+	natsgrant.KindOperator:         {reviewed.IdentityOperator},
 }
 
 func calloutGrant(t *testing.T, kind string) natsgrant.Permissions {
@@ -94,6 +95,8 @@ func calloutGrant(t *testing.T, kind string) natsgrant.Permissions {
 		grant = natsgrant.ConsumerDrill()
 	case natsgrant.KindCaptureRead:
 		grant = natsgrant.CaptureRead()
+	case natsgrant.KindSessionWatch:
+		grant = natsgrant.SessionWatch()
 	case natsgrant.KindRoleService:
 		grant = natsgrant.RoleService()
 	case natsgrant.KindFanoutAnswer:

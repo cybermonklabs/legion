@@ -16,6 +16,9 @@ type StagingSelection struct {
 	Drops       []StagingDrop
 }
 
+// SelectStagingCandidates selects which candidates a staging of group takes. A candidate the group
+// does not hold stays one where the group leaves it out beyond its size or as cooling down, as a
+// half of a split may hold: holds then keep one that waits out, naming its deadline (holdCause).
 func SelectStagingCandidates(candidates []Member, group Group, excluded map[int][]string, holds []StagingMemberHold) StagingSelection {
 	var out StagingSelection
 	for _, m := range candidates {
@@ -26,9 +29,15 @@ func SelectStagingCandidates(candidates []Member, group Group, excluded map[int]
 				continue
 			}
 			m = current
-		} else if !slices.ContainsFunc(group.LeftOut, func(l LeftOut) bool { return l.Number == m.Number && l.Reason == LeftOutBeyondSize }) {
-			out.Drops = append(out.Drops, omittedDrop(group, m))
-			continue
+		} else {
+			i := slices.IndexFunc(group.LeftOut, func(l LeftOut) bool { return l.Number == m.Number })
+			if i >= 0 && claimMatchesStagedHead(m, group.LeftOut[i].Head, group.LeftOut[i].Rank) {
+				m.Rank = group.LeftOut[i].Rank
+			}
+			if i < 0 || group.LeftOut[i].Reason != LeftOutBeyondSize && group.LeftOut[i].Reason != LeftOutCoolingDown {
+				out.Drops = append(out.Drops, omittedDrop(group, m))
+				continue
+			}
 		}
 		out.Matched = true
 		if slices.Contains(excluded[m.Number], m.Head) {
@@ -67,10 +76,23 @@ func SelectStagingCandidates(candidates []Member, group Group, excluded map[int]
 type StagingSelectionReader interface {
 	StagingHoldReader
 	ExcludedHeads(context.Context, string, []Member) (map[int][]string, error)
+	LandedHeads(context.Context, string, []Member) (map[int][]string, error)
 }
 
+// ReadStagingSelection selects what a staging of group takes from candidates (SelectStagingCandidates),
+// after it leaves out each candidate head that the bot landed (LandedHeads) with no drop: such a pull
+// request is merged, so it leaves no staging and is told nothing. Where every candidate landed, the
+// selection matches and holds no members, so a half of them is consumed.
 func ReadStagingSelection(ctx context.Context, source StagingSelectionReader, repo string, candidates []Member, group Group) (StagingSelection, error) {
-	preview := SelectStagingCandidates(candidates, group, nil, nil)
+	landed, err := source.LandedHeads(ctx, repo, candidates)
+	if err != nil {
+		return StagingSelection{}, err
+	}
+	open := slices.DeleteFunc(slices.Clone(candidates), func(m Member) bool { return slices.Contains(landed[m.Number], m.Head) })
+	if len(open) == 0 && len(candidates) > 0 {
+		return StagingSelection{Matched: true}, nil
+	}
+	preview := SelectStagingCandidates(open, group, nil, nil)
 	if len(preview.Members) == 0 {
 		return preview, nil
 	}

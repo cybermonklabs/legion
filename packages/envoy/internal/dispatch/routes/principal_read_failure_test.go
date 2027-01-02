@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -22,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 var principalReads = []struct{ method, path string }{
@@ -83,20 +83,6 @@ func (e stepEnd) fail(ctx context.Context) error {
 	e.leave()
 	return ctx.Err()
 }
-
-type leavingAtPendingLinks struct {
-	leave context.CancelFunc
-	armed atomic.Bool
-}
-
-func (at *leavingAtPendingLinks) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
-	if at.armed.Load() && strings.Contains(query.SQL, "github_pending_links") {
-		at.leave()
-	}
-	return ctx
-}
-
-func (*leavingAtPendingLinks) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 type failingAt struct {
 	step string
@@ -187,12 +173,13 @@ func TestAFailedStepOfASignInIsLoggedAsAFaultUnlessItsClientLeft(t *testing.T) {
 	}
 	pendingLinksFailing := func(t *testing.T, end stepEnd) (rig linkCompletionRig, failNow func()) {
 		t.Helper()
-		at := &leavingAtPendingLinks{leave: end.leave}
-		rig = newLinkCompletionRigOn(t, &linkGitHub{}, func(config *pgxpool.Config) { config.ConnConfig.Tracer = at }, nil)
+		gate := storetest.NewStatementGate()
+		rig = newLinkCompletionRigOn(t, &linkGitHub{}, func(config *pgxpool.Config) { config.ConnConfig.Tracer = gate }, nil)
 		return rig, func() {
 			t.Helper()
 			if end.leave != nil {
-				at.armed.Store(true)
+				gate.Arm(func(query pgx.TraceQueryStartData) bool { return strings.Contains(query.SQL, "github_pending_links") },
+					func(context.Context, *pgx.Conn) { end.leave() })
 				return
 			}
 			if _, err := rig.database.Pool.Exec(t.Context(), `alter table github_pending_links rename to unreadable_pending_links`); err != nil {

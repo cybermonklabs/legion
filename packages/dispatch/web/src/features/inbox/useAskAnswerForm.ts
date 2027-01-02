@@ -1,8 +1,16 @@
+import type {
+  AnswerAskInput,
+  Ask,
+  AskAnswer,
+  AskAnswerWithTrees,
+  AskEditWithTrees,
+  AskRead,
+  AskWithTrees,
+} from "@legion/contracts";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type Dispatch,
   type FormEvent,
-  type ReactNode,
   type RefObject,
   type SetStateAction,
   useCallback,
@@ -13,25 +21,23 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-
 import { ApiError, answerAskRequest, api, isSpecFormRefusal } from "../../api/client";
 import { inboxThreadsKey, whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import { holdReadThrough, readWithinBound } from "../../api/read-bound";
-import type {
-  AnswerAskInput,
-  Ask,
-  AskAnswer,
-  AskAnswerWithTrees,
-  AskEditWithTrees,
-  AskRead,
-  AskWithTrees,
-} from "../../api/types";
 import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
+import {
+  askSendReadKey,
+  useInboxAskForm,
+  useInboxSendHold,
+} from "../../components/list-pane/own-send-landing";
 import { useFocusGrant } from "../../components/reader-acts";
 import { useTooltips } from "../../components/tooltips";
+import { resetTextareaHistory } from "../../hooks/textarea-history";
 import { beginNamedPress, type NamedPress, registerNamedWrite } from "../../lib/browser-timings";
+import { ownWords } from "../../lib/own-words";
+import { appendToDraft, appendUploadText } from "../../lib/textarea-edit";
 import { TIMING_MARK } from "../../lib/timing-contract";
 import { type DraftUpload, useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
 import { mayChangeAnswer } from "../ask-body/answer-change";
@@ -42,8 +48,6 @@ import {
   type SharedDraft,
   sharedDraftKey,
 } from "../conversation/MentionField";
-import { appendToDraft, appendUploadText } from "../conversation/textarea-edit";
-import { resetTextareaHistory } from "../conversation/textarea-history";
 import {
   type FormRefusalPress,
   keptOfVersions,
@@ -62,11 +66,19 @@ import {
   useFormRefusalFocusOwed,
   useRefusalSurface,
 } from "../doc/form-refusals";
+import type { PlainHeadlineReads } from "../refs/plain-text";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
-import { ownWords } from "../threads/quote-reply";
+import { DRAFT_KEPT_UNITS, emptyDraftRefusal } from "../writes/draft-store";
 import type { WriteFailure } from "../writes/keyed-write";
+import { useReadWait } from "../writes/read-hold";
+import {
+  type AskSubmitGuard,
+  readAfterRefusal,
+  useAskSubmitGuard,
+  useRefusedVersion,
+} from "../writes/second-press";
 import { takeAwayRefused } from "../writes/useKeyedWrite";
-import { useWrites } from "../writes/write-store";
+import { useWrites } from "../writes/useWrites";
 import {
   answerAskInput,
   answersThisQuestion,
@@ -102,7 +114,6 @@ import { formPlaceAtPress } from "./answer-form-press";
 import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
 import { clarificationSubject, keptClarificationText } from "./clarification-write";
-import { DRAFT_KEPT_UNITS, emptyDraftRefusal } from "./draft-store";
 import { settleDraftUpload, startDraftUploads, useDraftUploads } from "./draft-uploads";
 import { drawnVersions } from "./held-press-words";
 import { readInboxAfterSend } from "./inbox-read-back";
@@ -112,17 +123,10 @@ import {
   type OutstandingAnswerWrite,
   useOutstandingAnswerWrite,
 } from "./outstanding-answers";
-import { askSendReadKey, useInboxAskForm, useInboxSendHold } from "./own-send-landing";
 import { invalidateOwnerReads, ownerListKeys } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
 import { clearReplyDraft, useReplyDraftSelected } from "./reply-drafts";
-import {
-  type AskSubmitGuard,
-  readAfterRefusal,
-  useAskSubmitGuard,
-  useRefusedVersion,
-} from "./second-press";
 import { useAskThreadRead } from "./useAskThreadRead";
 import { editedAfter, heldForVersion, type VersionsRead } from "./version-hold";
 
@@ -132,6 +136,7 @@ interface UseAskAnswerFormOptions {
   getAskThread: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
   initialThreadUpdatedAt?: number;
+  listedThread?: AskRead;
   onAnswered?: AskAnswered;
   initiallyChanging?: boolean;
   takeInitialChangeFocus?: () => boolean;
@@ -213,7 +218,7 @@ export interface AskAnswerForm {
   readonly approveRefusal: string | null;
   readonly questionBackOut: boolean;
   readonly questionLabel: () => string;
-  readonly questionReads: ReactNode;
+  readonly questionReads: PlainHeadlineReads;
   readonly reasonFieldShownBefore: { current: boolean };
   readonly reasonRequired: boolean;
   readonly requiresReason: (label: string) => boolean;
@@ -287,6 +292,7 @@ export function useAskAnswerForm({
   initialThread,
   initialThreadUpdatedAt,
   initiallyChanging = false,
+  listedThread,
   onAnswered,
   onChangeEnd,
   readThread = true,
@@ -367,6 +373,7 @@ export function useAskAnswerForm({
     getAskThread,
     initialThread,
     initialThreadUpdatedAt,
+    listedThread,
   });
   const threadAsk = threadQuery.data?.ask;
   const displayedAsk =
@@ -629,8 +636,10 @@ export function useAskAnswerForm({
   }, [formRefusal, formRefusalKey, pick, queryClient, setAnswerText, setPick, words]);
   const offeredOptions = displayedAsk.options;
   const takesSeveral = displayedAsk.multiple;
-  const clarificationRefusal = useWordsFact(words, emptyDraftRefusal);
-  const boxHoldsWords = clarificationRefusal === null;
+  const readWait = useReadWait();
+  const emptyRefusal = useWordsFact(words, emptyDraftRefusal);
+  const boxHoldsWords = emptyRefusal === null;
+  const clarificationRefusal = emptyRefusal ?? readWait;
   useLayoutEffect(() => {
     if (offeredOptions == null || offeredOptions.length === 0) return;
     const offered = new Set(offeredOptions.map((option) => option.label));
@@ -793,7 +802,8 @@ export function useAskAnswerForm({
     versionHold ??
     questionBackRefusal ??
     submitHint ??
-    (canAnswer ? null : ASK_FORM_WORDS.refused.answer);
+    (canAnswer ? null : ASK_FORM_WORDS.refused.answer) ??
+    readWait;
   const answerPlaceholder = reasonRequired
     ? ASK_FORM_WORDS.placeholder.why
     : isApproval && selected.includes("Approve")

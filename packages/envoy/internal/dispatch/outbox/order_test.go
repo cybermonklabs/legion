@@ -173,7 +173,7 @@ func holdsBackASessionRouteTheStreamRefuses(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	capturing := envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := envoybustest.Connect([]string{url})
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
@@ -203,7 +203,7 @@ func holdsBackASessionRouteTheStreamRefuses(t *testing.T) {
 	defer stop()
 	envoybustest.SetStreamSubjects(t, js, capturing.Subjects)
 	second, third := write("second"), write("third")
-	topic := "notifications.dispatch.issue.T-1.message.created"
+	topic := "notifications.dispatch.issue.TT.T-1.message.created"
 	waitFor(t, "the later events on the topic family while the session route is backed off", func() bool {
 		bySubject, _ := streamOrder(t, reader)
 		return slices.Contains(bySubject[topic], second.ID) && slices.Contains(bySubject[topic], third.ID)
@@ -236,10 +236,8 @@ func holdsBackASessionRouteTheStreamRefuses(t *testing.T) {
 		sequence[fmt.Sprintf("%s %d", message.Subject, id)] = seq
 	}
 	want := []int64{first.ID, second.ID, third.ID}
-	for _, subject := range []string{topic, contracts.DispatchIssueSubject("TT", "T-1", first.Type)} {
-		if !slices.Equal(order[subject], want) {
-			t.Fatalf("%s holds %v, want %v", subject, order[subject], want)
-		}
+	if !slices.Equal(order[topic], want) {
+		t.Fatalf("%s holds %v, want %v", topic, order[topic], want)
 	}
 	if !slices.Equal(order[session], want) {
 		t.Fatalf("S's subject holds %v, want %v: each event only after the one before it", order[session], want)
@@ -295,29 +293,28 @@ func holdsBackARoleHolderWhoseForwardIsNotAcknowledged(t *testing.T) {
 			Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: body}},
 		})
 	}
-	topic := contracts.LegacyDispatchIssueSubject("T-1", first.Type)
-	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", first.Type)
+	topic := contracts.DispatchIssueSubject("TT", "T-1", first.Type)
 	topicAck := make(chan topicAnswer, 1)
 	publisher := reportTopicAck{Publisher: rig.client, result: topicAck}
 	outbox := wiredOutboxJudgedBy(t, rig.database, rig.client, publisher, rig.broker, roleresolution.Windows{Now: roleRigNow})
 	stop, retryNow := stageBlockedRetry(t, outbox, first.ID, func() {
-		awaitTopicAck(t, topicAck, projectTopic)
+		awaitTopicAck(t, topicAck, topic)
 		expireForwardAck(t, ack)
 	})
 	defer stop()
-	// A first event left owing the project subject holds the later events behind it on the topic
+	// A first event left owing the issue's subject holds the later events behind it on the topic
 	// family (reportTopicAck), so the wait below would read stream snapshots until the binary's
 	// give-up moment and fail inside a snapshot read; this check names that state at once.
-	if destinations, _ := publishedDestinations(t, rig.database, first.ID); !slices.Equal(destinations, []string{topic, projectTopic}) {
-		t.Fatalf("the first event reached %v, want both issue subjects acknowledged before its forward timed out: %s, %s",
-			destinations, topic, projectTopic)
+	if destinations, _ := publishedDestinations(t, rig.database, first.ID); !slices.Equal(destinations, []string{topic}) {
+		t.Fatalf("the first event reached %v, want the issue's subject acknowledged before its forward timed out: %s",
+			destinations, topic)
 	}
 	second, third := write("second"), write("third")
 	want := []int64{first.ID, second.ID, third.ID}
 
-	waitFor(t, "all three events in order on both issue subjects while the role forward is backed off", func() bool {
+	waitFor(t, "all three events in order on the issue's subject while the role forward is backed off", func() bool {
 		bySubject, _ := streamOrder(t, rig.conn)
-		return slices.Equal(bySubject[topic], want) && slices.Equal(bySubject[projectTopic], want)
+		return slices.Equal(bySubject[topic], want)
 	})
 	for _, got := range taken() {
 		if got != first.ID {
@@ -424,7 +421,7 @@ func newSessionOrderRig(t *testing.T) sessionOrderRig {
 	t.Helper()
 	_, url := testnats.Start(t)
 	capturing := envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := envoybustest.Connect([]string{url})
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
@@ -472,21 +469,20 @@ func (r sessionOrderRig) settled(t *testing.T, id int64) bool {
 	t.Helper()
 	var settled bool
 	if err := r.database.Pool.QueryRow(context.Background(),
-		`select next_attempt_at is not null or published_at is not null from events where id = $1`, id).Scan(&settled); err != nil {
+		`select next_attempt_at is not null or published_at is not null from event_delivery where id = $1`, id).Scan(&settled); err != nil {
 		t.Fatalf("read event %d: %v", id, err)
 	}
 	return settled
 }
 
-// views reads the session's own subject and both issue forms in stream order. The combined view
+// views reads the session's own subject and the issue's in stream order. The combined view
 // drops a repeated source ID, as the host does with its logical event ID.
 func (r sessionOrderRig) views(t *testing.T, session string) (bySubject map[string][]int64, view []int64) {
 	t.Helper()
 	bySubject = map[string][]int64{}
 	seen := map[int64]bool{}
 	for _, message := range streamMessages(t, r.reader) {
-		if !strings.HasPrefix(message.Subject, "notifications.dispatch.issue.T-1.") &&
-			!strings.HasPrefix(message.Subject, "notifications.dispatch.issue.TT.T-1.") && message.Subject != session {
+		if !strings.HasPrefix(message.Subject, "notifications.dispatch.issue.TT.T-1.") && message.Subject != session {
 			continue
 		}
 		id := envelopeEventID(t, message.Data)
@@ -526,7 +522,7 @@ func takesTheOwnersEventsInOrderThroughATopicFailure(t *testing.T, oneBatch bool
 		})
 		stop()
 		if _, err := rig.database.Pool.Exec(context.Background(),
-			`update events set next_attempt_at = now() + interval '1 hour' where id = $1`, first.ID); err != nil {
+			`update event_delivery_state set next_attempt_at = now() + interval '1 hour' where id = $1`, first.ID); err != nil {
 			t.Fatalf("hold the first event not due: %v", err)
 		}
 		second = rig.write(t, person, "second, by a person")
@@ -537,7 +533,7 @@ func takesTheOwnersEventsInOrderThroughATopicFailure(t *testing.T, oneBatch bool
 	})
 	stop()
 	if _, err := rig.database.Pool.Exec(context.Background(),
-		`update events set next_attempt_at = null where id = any($1)`, []int64{first.ID, second.ID}); err != nil {
+		`update event_delivery_state set next_attempt_at = null where id = any($1)`, []int64{first.ID, second.ID}); err != nil {
 		t.Fatalf("make both events due: %v", err)
 	}
 	rig.captureAgain(t)
@@ -546,8 +542,7 @@ func takesTheOwnersEventsInOrderThroughATopicFailure(t *testing.T, oneBatch bool
 		return publishedAt(t, rig.database, first.ID) != nil && publishedAt(t, rig.database, second.ID) != nil
 	})
 
-	topic := "notifications.dispatch.issue.T-1.message.created"
-	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", first.Type)
+	topic := "notifications.dispatch.issue.TT.T-1.message.created"
 	session := contracts.LegacyAgentSubject("S")
 	firstTo, firstAttempts := publishedDestinations(t, rig.database, first.ID)
 	secondTo, secondAttempts := publishedDestinations(t, rig.database, second.ID)
@@ -555,16 +550,14 @@ func takesTheOwnersEventsInOrderThroughATopicFailure(t *testing.T, oneBatch bool
 	want := []int64{first.ID, second.ID}
 	t.Logf("event %d went to %v after %d attempts; event %d went to %v after %d attempts", first.ID, firstTo, firstAttempts, second.ID, secondTo, secondAttempts)
 	t.Logf("the stream by subject: %v; S takes T-1's events as %v, want %v", bySubject, view, want)
-	if want := []string{topic, projectTopic}; !slices.Equal(firstTo, want) {
+	if want := []string{topic}; !slices.Equal(firstTo, want) {
 		t.Fatalf("the first event went to %v, want only %v", firstTo, want)
 	}
-	if want := []string{topic, projectTopic, session}; !slices.Equal(secondTo, want) {
+	if want := []string{topic, session}; !slices.Equal(secondTo, want) {
 		t.Fatalf("the second event went to %v, want %v", secondTo, want)
 	}
-	for _, subject := range []string{topic, projectTopic} {
-		if !slices.Equal(bySubject[subject], want) {
-			t.Errorf("%s holds %v, want %v", subject, bySubject[subject], want)
-		}
+	if !slices.Equal(bySubject[topic], want) {
+		t.Errorf("%s holds %v, want %v", topic, bySubject[topic], want)
 	}
 	if !slices.Equal(bySubject[session], []int64{second.ID}) {
 		t.Errorf("S's subject holds %v, want only the second event %d", bySubject[session], second.ID)
@@ -626,8 +619,7 @@ func keepsTheOrderOnTheSessionsOwnSubject(t *testing.T) {
 // first's failure held back and which was never made.
 func TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch(t *testing.T) {
 	t.Parallel()
-	const topic = "notifications.dispatch.issue.T-1.message.created"
-	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
+	const topic = "notifications.dispatch.issue.TT.T-1.message.created"
 	agent, person := model.Actor{Kind: "session", ID: "agent-other"}, model.Actor{Kind: "user", ID: "alice"}
 	for _, tc := range []struct {
 		name  string
@@ -688,22 +680,22 @@ func TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch(t *testing.T)
 			}
 
 			publisher.setFailTopic("")
-			if _, err := database.Pool.Exec(ctx, `update events set next_attempt_at = null where id = any($1)`, ids); err != nil {
+			if _, err := database.Pool.Exec(ctx, `update event_delivery_state set next_attempt_at = null where id = any($1)`, ids); err != nil {
 				t.Fatalf("make the retry due: %v", err)
 			}
 			outbox.scan(ctx, unfenced{})
-			// All earlier events reach both issue subjects before the last event's session copy.
-			// The session copy of the last event may come before, between, or after its topic sends.
+			// All earlier events reach the issue's subject before the last event's session copy.
+			// The session copy of the last event may come before or after its topic send.
 			sent := publisher.all()
-			prefix := slices.Repeat([]string{topic, projectTopic}, len(written)-1)
-			if len(sent) != len(prefix)+3 || !slices.Equal(topicsOf(sent[:len(prefix)]), prefix) {
-				t.Fatalf("the retry sent %v, want %v before the last event's three copies", topicsOf(sent), prefix)
+			prefix := slices.Repeat([]string{topic}, len(written)-1)
+			if len(sent) != len(prefix)+2 || !slices.Equal(topicsOf(sent[:len(prefix)]), prefix) {
+				t.Fatalf("the retry sent %v, want %v before the last event's two copies", topicsOf(sent), prefix)
 			}
 			last := sent[len(prefix):]
 			lastTopics := topicsOf(last)
 			ownerTopics := slices.DeleteFunc(slices.Clone(lastTopics), func(subject string) bool { return subject == tc.copyTopic })
-			if !slices.Equal(ownerTopics, []string{topic, projectTopic}) {
-				t.Fatalf("the last event went to %v, want both issue subjects in order and one copy to %s", lastTopics, tc.copyTopic)
+			if !slices.Equal(ownerTopics, []string{topic}) {
+				t.Fatalf("the last event went to %v, want the issue's subject once and one copy to %s", lastTopics, tc.copyTopic)
 			}
 			for _, copied := range last {
 				if want := fmt.Sprintf("dispatch-%d", written[len(written)-1].ID); copied.EventID != want {
@@ -735,12 +727,11 @@ func TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch(t *testing.T)
 // session after the later event. The earlier events are agents' messages, which go to the topic
 // family alone. The last is a person's message, which goes to the topic family and to S's own
 // subject. All of them are due in one scan's batch, and NATS refuses every envelope to the
-// legacy issue subject. That one scan sends the project copies and the last event to S. Each event
-// records the legacy subject in its refused_destinations and not in its published_destinations.
+// issue's subject. That one scan sends the last event to S. Each event records the issue's subject
+// in its refused_destinations and not in its published_destinations.
 // With two earlier events, the session send waits for both earlier events' issue sends to settle.
 func TestASendToASessionGoesOnPastARefusedTopicSendOfItsBatch(t *testing.T) {
-	const topic = "notifications.dispatch.issue.T-1.message.created"
-	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
+	const topic = "notifications.dispatch.issue.TT.T-1.message.created"
 	agent, person := model.Actor{Kind: "session", ID: "agent-other"}, model.Actor{Kind: "user", ID: "alice"}
 	session := contracts.LegacyAgentSubject("S")
 	for _, earlier := range []int{1, 2} {
@@ -769,10 +760,8 @@ func TestASendToASessionGoesOnPastARefusedTopicSendOfItsBatch(t *testing.T) {
 				t.Errorf("the topic family was attempted %d times, want %d: each event's envelope, then its stand-in",
 					attempts[topic], 2*len(written))
 			}
-			ownerTopics := slices.DeleteFunc(slices.Clone(sent), func(subject string) bool { return subject == session })
-			if !slices.Equal(ownerTopics, slices.Repeat([]string{projectTopic}, len(written))) ||
-				len(sent) != len(written)+1 || !slices.Contains(sent[len(written)-1:], session) {
-				t.Fatalf("NATS took %v, want the project subject for each event and the last event's session copy after the earlier events", sent)
+			if !slices.Equal(sent, []string{session}) {
+				t.Fatalf("NATS took %v, want the last event's session copy alone", sent)
 			}
 			for _, event := range written {
 				row := readRefusedRow(t, database, event.ID)
@@ -784,7 +773,7 @@ func TestASendToASessionGoesOnPastARefusedTopicSendOfItsBatch(t *testing.T) {
 				if !stored || len(row.refused) != 1 || !strings.Contains(reason, envoybustest.ErrTooLarge.Error()) {
 					t.Errorf("event %d has refused_destinations %v, want %s alone, with the refusal", event.ID, row.refused, topic)
 				}
-				want := []string{projectTopic}
+				want := []string{}
 				if event.ID == last.ID {
 					want = append(want, session)
 				}
@@ -797,7 +786,7 @@ func TestASendToASessionGoesOnPastARefusedTopicSendOfItsBatch(t *testing.T) {
 }
 
 // In one batch, an owner's send to a session waits for the answers to the owner's earlier topic
-// sends (chainSend.after), there the fast batch that carries both events' topic sends.
+// sends (chainSend.after), there the fast batch that carries the three events' topic sends.
 func TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -810,33 +799,35 @@ func TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch(t *testi
 			Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: body}},
 		})
 	}
-	first := write(model.Actor{Kind: "session", ID: "agent-other"}, "first, by an agent")
-	second := write(model.Actor{Kind: "user", ID: "alice"}, "second, by a person")
+	written := []model.Event{
+		write(model.Actor{Kind: "session", ID: "agent-other"}, "first, by an agent"),
+		write(model.Actor{Kind: "session", ID: "agent-other"}, "second, by an agent"),
+		write(model.Actor{Kind: "user", ID: "alice"}, "third, by a person"),
+	}
 	publisher := &heldPublisher{}
 	stop := scanOn(t, database, outboxOn(database, publisher, broker))
 	defer stop()
 
-	topic := "notifications.dispatch.issue.T-1.message.created"
-	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
+	topic := "notifications.dispatch.issue.TT.T-1.message.created"
 	session := contracts.LegacyAgentSubject("S")
 	publisher.waitFor(t, "the topic family's batch", func() bool { return len(publisher.batched()) == 1 })
-	if got, want := publisher.batched()[0], []string{topic, projectTopic, topic, projectTopic}; !slices.Equal(got, want) {
-		t.Fatalf("the batch holds %v, want both events' topic sends in order %v", got, want)
+	if got, want := publisher.batched()[0], []string{topic, topic, topic}; !slices.Equal(got, want) {
+		t.Fatalf("the batch holds %v, want the three events' topic sends %v", got, want)
 	}
 	publisher.coverThrough(0, 1)
 	publisher.waitFor(t, "the first event's topic answer read", func() bool { return publisher.batchRead(0) == 1 })
 	if got := publisher.sent(); len(got) != 0 {
-		t.Fatalf("sent %v before the first event's project subject was answered, want nothing beside the batch", got)
+		t.Fatalf("sent %v before the second event's topic send was answered, want nothing beside the batch", got)
 	}
 	publisher.coverThrough(0, 2)
-	publisher.waitFor(t, "the second event's session send", func() bool { return len(publisher.sent()) >= 1 })
+	publisher.waitFor(t, "the third event's session send", func() bool { return len(publisher.sent()) >= 1 })
 	if got, after := publisher.sent(), publisher.sentAfterBatchAnswers(); !slices.Equal(got, []string{session}) || after[0] != 2 {
-		t.Fatalf("sent %v after %v answers of the batch were read, want the second event's session send after both of the first event's topic answers", got, after)
+		t.Fatalf("sent %v after %v answers of the batch were read, want the third event's session send after the topic answers of both events before it", got, after)
 	}
 	publisher.cover(0)
 	publisher.accept(0, 1)
-	waitFor(t, "both events marked published", func() bool {
-		return publishedAt(t, database, first.ID) != nil && publishedAt(t, database, second.ID) != nil
+	waitFor(t, "the three events marked published", func() bool {
+		return !slices.ContainsFunc(written, func(event model.Event) bool { return publishedAt(t, database, event.ID) == nil })
 	})
 	if got := publisher.sent(); len(got) != 1 {
 		t.Fatalf("sent %v beside the batch, want the session send once", got)
@@ -924,7 +915,7 @@ func TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded(t *testing.T) {
 		var attempts int
 		var failure *string
 		if err := database.Pool.QueryRow(context.Background(),
-			`select attempt_count, publish_error from events where id = $1`, event.ID).Scan(&attempts, &failure); err != nil {
+			`select attempt_count, publish_error from event_delivery where id = $1`, event.ID).Scan(&attempts, &failure); err != nil {
 			t.Fatalf("read the event: %v", err)
 		}
 		if attempts != 1 || failure == nil || !strings.Contains(*failure, cause) || publishedAt(t, database, event.ID) != nil {
@@ -938,7 +929,7 @@ func TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded(t *testing.T) {
 		t.Parallel()
 		_, url := testnats.Start(t)
 		// A client that owns no stream, on a server that has none: no stream captures the subject.
-		client, err := envoybustest.Connect([]string{url})
+		client, err := envoybustest.Connect([]string{url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}
@@ -954,7 +945,7 @@ func TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded(t *testing.T) {
 		backedOff(t, database, event, "no responders")
 		var nextAttempt time.Time
 		if err := shifted.Pool.QueryRow(context.Background(),
-			`select next_attempt_at from events where id = $1`, event.ID).Scan(&nextAttempt); err != nil {
+			`select next_attempt_at from event_delivery where id = $1`, event.ID).Scan(&nextAttempt); err != nil {
 			t.Fatalf("read the event's next attempt: %v", err)
 		}
 		if want := frozen.Add(retry.Delay(1)); !nextAttempt.Equal(want) {
@@ -972,7 +963,7 @@ func TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded(t *testing.T) {
 		server, url := testnats.Start(t)
 		envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 		ack := clocktest.New(time.Time{})
-		client, err := envoybustest.Connect([]string{url}, envoybustest.WithPublishAcknowledgementClock(ack))
+		client, err := envoybustest.Connect([]string{url}, envoybustest.WithPublishAcknowledgementClock(ack), envoybustest.WithLogger(envoybustest.Logger(t)))
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}
@@ -1003,7 +994,7 @@ func TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded(t *testing.T) {
 		envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 		proxy := testnats.StartProxy(t, url)
 		windows := clocktest.New(time.Time{})
-		client, err := envoybustest.Connect([]string{proxy.URL()}, envoybustest.WithPromptReconnect(), envoybustest.WithWindowClock(windows))
+		client, err := envoybustest.Connect([]string{proxy.URL()}, envoybustest.WithPromptReconnect(), envoybustest.WithWindowClock(windows), envoybustest.WithLogger(envoybustest.Logger(t)))
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}
@@ -1026,7 +1017,7 @@ func TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded(t *testing.T) {
 		var nextAttempt *time.Time
 		var failure *string
 		if err := database.Pool.QueryRow(context.Background(),
-			`select attempt_count, next_attempt_at, publish_error from events where id = $1`, event.ID).Scan(&attempts, &nextAttempt, &failure); err != nil {
+			`select attempt_count, next_attempt_at, publish_error from event_delivery where id = $1`, event.ID).Scan(&attempts, &nextAttempt, &failure); err != nil {
 			t.Fatalf("read the event: %v", err)
 		}
 		if attempts != 0 || nextAttempt != nil || failure != nil || publishedAt(t, database, event.ID) != nil {
@@ -1064,8 +1055,8 @@ func (c *countingQueryer) Query(ctx context.Context, sql string, args ...any) (p
 // claim of, and comments on an issue nobody routes or claims, whose primary document a session
 // wrote, with the edit of one that mentions a session - runs nine lookup statements, one per kind,
 // and publishes every one of them. The statements are the ask followers, the thread root authors a
-// resolution reads, the message authors, the document authors, the sessions whose mention failed,
-// which an edit reads (loadFailedMentionSessions), the sessions of the threads the replies are in
+// resolution reads, the message authors, the document authors, the outcomes of the mentions,
+// which an edit reads (loadMentionOutcomes), the sessions of the threads the replies are in
 // (loadCommentRecipients), the sessions of the unclaimed issues' primary documents
 // (loadPrimaryDocumentAuthors), the leaves of the threads the replies, resolutions and the edit are
 // in (loadThreadLeaves), and the delivery intents of the events that can carry one - a comment with
@@ -1309,11 +1300,11 @@ func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t
 	t.Logf("the batch ran %d document credit reads for %d documents, one broken", reads, n)
 }
 
-// eventUpdates is how many rows of events the test's database has updated, as its statistics count
-// them. A backend's pending counters are local to that connection, so it has each idle connection
-// flush its own first. A caller reads it once the writes it counts have returned, so every
-// connection that could have written is idle.
-func eventUpdates(t *testing.T, database *store.Store) int64 {
+// deliveryUpdates is how many rows of event_delivery_state, and how many of events, the test's
+// database has updated, as its statistics count them. A backend's pending counters are local to that
+// connection, so it has each idle connection flush its own first. A caller reads it once the writes
+// it counts have returned, so every connection that could have written is idle.
+func deliveryUpdates(t *testing.T, database *store.Store) (states, eventRows int64) {
 	t.Helper()
 	ctx := context.Background()
 	func() {
@@ -1325,17 +1316,17 @@ func eventUpdates(t *testing.T, database *store.Store) int64 {
 			}
 		}
 	}()
-	var count int64
-	if err := database.Pool.QueryRow(ctx,
-		`select n_tup_upd from pg_stat_user_tables where relid = 'events'::regclass`).Scan(&count); err != nil {
-		t.Fatalf("read the events table's updates: %v", err)
+	if err := database.Pool.QueryRow(ctx, `
+		select s.n_tup_upd, e.n_tup_upd from pg_stat_user_tables s, pg_stat_user_tables e
+		where s.relid = 'event_delivery_state'::regclass and e.relid = 'events'::regclass`).Scan(&states, &eventRows); err != nil {
+		t.Fatalf("read the updates of event_delivery_state and of events: %v", err)
 	}
-	return count
+	return states, eventRows
 }
 
-// An event is written once, when its batch records it: reading the batch writes nothing, so however
-// many destinations it has, a published event costs its row exactly one update. Each event goes to
-// both of T-1's issue subjects first, then to its routes.
+// An event is recorded once, when its batch ends: reading the batch writes nothing, so however many
+// destinations it has, a published event costs its row of event_delivery_state exactly one update,
+// and its own row none. Each event goes to T-1's issue subject first, then to its routes.
 func TestAPublishedEventIsWrittenOnce(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -1343,13 +1334,13 @@ func TestAPublishedEventIsWrittenOnce(t *testing.T) {
 		destinations int
 		seed         func(t *testing.T, database *store.Store, broker *events.Broker) model.Event
 	}{
-		{2, func(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
+		{1, func(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
 			return appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-1"), Type: "message.created", Actor: alice,
 				Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "no route"}},
 			})
 		}},
-		{4, func(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
+		{3, func(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
 			root := seedComment(t, database, "T-1", model.Actor{Kind: "session", ID: "writer"}, "Draft", nil)
 			return appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
@@ -1358,7 +1349,7 @@ func TestAPublishedEventIsWrittenOnce(t *testing.T) {
 				}},
 			})
 		}},
-		{8, func(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
+		{7, func(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
 			askID := seedAsk(t, database, "T-1", model.Actor{Kind: "session", ID: "asker"}, "Ship it?")
 			for index := range 4 {
 				seedFollower(t, database, askID, fmt.Sprintf("follower-%d", index))
@@ -1376,7 +1367,7 @@ func TestAPublishedEventIsWrittenOnce(t *testing.T) {
 			broker := events.NewBroker()
 			route := "role:reviewer"
 			seedIssue(t, database, "T-1", &route)
-			if tc.destinations == 2 {
+			if tc.destinations == 1 {
 				if _, err := database.Pool.Exec(ctx, `update issues set route = null where key = 'T-1'`); err != nil {
 					t.Fatalf("clear the route: %v", err)
 				}
@@ -1386,20 +1377,21 @@ func TestAPublishedEventIsWrittenOnce(t *testing.T) {
 			for range published {
 				seeded = append(seeded, tc.seed(t, database, broker))
 			}
-			before := eventUpdates(t, database)
+			statesBefore, eventRowsBefore := deliveryUpdates(t, database)
 			holding(t, withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{}})).scan(ctx, unfenced{})
 			for _, event := range seeded {
 				if publishedAt(t, database, event.ID) == nil {
 					t.Fatalf("event %d was not published", event.ID)
 				}
-				issue := []string{contracts.LegacyDispatchIssueSubject("T-1", event.Type), contracts.DispatchIssueSubject("TT", "T-1", event.Type)}
-				if destinations, _ := publishedDestinations(t, database, event.ID); len(destinations) != tc.destinations || !slices.Equal(destinations[:len(issue)], issue) {
-					t.Fatalf("event %d reached %v, want %d destinations, T-1's issue subjects %v first", event.ID, destinations, tc.destinations, issue)
+				issue := contracts.DispatchIssueSubject("TT", "T-1", event.Type)
+				if destinations, _ := publishedDestinations(t, database, event.ID); len(destinations) != tc.destinations || destinations[0] != issue {
+					t.Fatalf("event %d reached %v, want %d destinations, T-1's issue subject %s first", event.ID, destinations, tc.destinations, issue)
 				}
 			}
-			if written := eventUpdates(t, database) - before; written != published {
-				t.Fatalf("publishing %d events of %d destinations each updated events %d times, want %d: one write per event",
-					published, tc.destinations, written, published)
+			states, eventRows := deliveryUpdates(t, database)
+			if recorded, rewritten := states-statesBefore, eventRows-eventRowsBefore; recorded != published || rewritten != 0 {
+				t.Fatalf("publishing %d events of %d destinations each updated event_delivery_state %d times and events %d times, want %d and 0: one record per event, and no write of the event itself",
+					published, tc.destinations, recorded, rewritten, published)
 			}
 		})
 	}
@@ -1410,6 +1402,7 @@ type planNode struct {
 	NodeType         string     `json:"Node Type"`
 	Relation         string     `json:"Relation Name"`
 	Index            string     `json:"Index Name"`
+	ActualLoops      float64    `json:"Actual Loops"`
 	RemovedByFilter  float64    `json:"Rows Removed by Filter"`
 	RemovedByRecheck float64    `json:"Rows Removed by Index Recheck"`
 	SharedHit        int64      `json:"Shared Hit Blocks"`
@@ -1418,7 +1411,9 @@ type planNode struct {
 }
 
 func (n planNode) walk(visit func(planNode)) {
-	visit(n)
+	if n.ActualLoops > 0 {
+		visit(n)
+	}
 	for _, child := range n.Plans {
 		child.walk(visit)
 	}
@@ -1427,7 +1422,7 @@ func (n planNode) walk(visit func(planNode)) {
 // eventsBlocks sums the shared blocks, hit and read, of each node under n that scans events. A
 // node's count holds its children's, so the sum takes such a node and nothing below it.
 func (n planNode) eventsBlocks() int64 {
-	if n.Relation == "events" {
+	if n.Relation == "events" || n.Relation == "event_delivery_state" || n.Relation == "event_delivery_queue" {
 		return n.SharedHit + n.SharedRead
 	}
 	var blocks int64
@@ -1560,7 +1555,7 @@ func readEventsRows(t *testing.T, tx pgx.Tx) (counted eventsRows) {
 	t.Helper()
 	if err := tx.QueryRow(context.Background(), `
 		select coalesce(sum(seq_tup_read), 0), coalesce(sum(idx_tup_fetch), 0)
-		from pg_stat_xact_user_tables where relname = 'events'`,
+		from pg_stat_xact_user_tables where relname in ('events', 'event_delivery_state', 'event_delivery_queue')`,
 	).Scan(&counted.seq, &counted.fetched); err != nil {
 		t.Fatalf("read what Postgres counted of events: %v", err)
 	}
@@ -1598,6 +1593,47 @@ const claimLocksSQL = `
 	end
 	$$`
 
+func vacuumUntilAllVisible(t *testing.T, database *store.Store, tables ...string) {
+	t.Helper()
+	ctx := testwait.ReadingContext(t)
+	flush, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the synchronous commit: %v", err)
+	}
+	defer flush.Rollback(ctx)
+	for _, statement := range []string{`set local synchronous_commit = on`, `create temporary table log_flush () on commit drop`} {
+		if _, err := flush.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	var commits, defaultCommits string
+	if err := flush.QueryRow(ctx, `select setting, reset_val from pg_settings where name = 'synchronous_commit'`).Scan(&commits, &defaultCommits); err != nil {
+		t.Fatalf("read the transaction's synchronous_commit: %v", err)
+	}
+	if err := flush.Commit(ctx); err != nil {
+		t.Fatalf("commit synchronously: %v", err)
+	}
+	named := strings.Join(tables, ", ")
+	visible := testwait.Until(t, "every page of "+named+" all-visible", func() (string, bool) {
+		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum (index_cleanup on) "+named); err != nil {
+			t.Fatalf("vacuum %s: %v", named, err)
+		}
+		var pages string
+		var every bool
+		if err := database.Pool.QueryRow(ctx, `
+			select string_agg(format('%s %s of %s pages', relname, relallvisible, relpages), ', ' order by relname),
+			       bool_and(relpages > 0 and relallvisible = relpages)
+			from pg_class
+			where oid in (select name::regclass from unnest($1::text[]) as name)`, tables,
+		).Scan(&pages, &every); err != nil {
+			t.Fatalf("read the visibility of %s: %v", named, err)
+		}
+		return pages, every
+	})
+	t.Logf("the fixture committed once with synchronous_commit %s, where the session's default is %s, and its vacuum left all-visible: %s",
+		commits, defaultCommits, visible)
+}
+
 // measureClaim seeds a database of its own with backlog backed-off events and backlog pending
 // commands, ten events the publisher has sent and ten it has not, and reports what the statement
 // choosing a batch costs there. Each size needs its own database: events.id is a sequence, so rows
@@ -1609,23 +1645,24 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
 	// Postgres takes several statements in one round trip only over the simple protocol, so the
-	// backlog's size goes into the SQL pgx writes rather than into a bound parameter.
-	seed, err := store.WithLiterals(`
+	// backlog's size goes into the text rather than into a bound parameter.
+	seed := strings.ReplaceAll(`
 		insert into issues (key, project_key, number, title, created_by, rank)
 		select 'O-' || n, 'TT', 100 + n, 'Waiting', '{"kind":"user","id":"alice"}', 'W'
 		from generate_series(1, 50) as n;
-		insert into events (issue_key, seq, type, actor, payload, notify, attempt_count, next_attempt_at)
-		select 'O-' || (n % 50 + 1), n, 'message.created', '{"kind":"user","id":"alice"}', '{"body":"backed off"}', true,
-		       1, now() + interval '1 hour'
-		from generate_series(1, $1) as n;
+		with written as (
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			select 'O-' || (n % 50 + 1), n, 'message.created', '{"kind":"user","id":"alice"}', '{"body":"backed off"}', true
+			from generate_series(1, $1) as n
+			returning id
+		)
+		insert into event_delivery_state (id, attempt_count, next_attempt_at)
+		select id, 1, now() + interval '1 hour' from written;
 		insert into events (issue_key, seq, type, actor, payload, notify)
 		select 'T-1', 100000 + n, 'subscription.remove_requested', '{"kind":"user","id":"alice"}',
 		       '{"session_id":"gone","pending":true}', true
 		from generate_series(1, $1) as n;
-	`, backlog)
-	if err != nil {
-		t.Fatal(err)
-	}
+	`, "$1", strconv.Itoa(backlog))
 	seeding := testwait.Context(t)
 	if err := storetest.WithoutStatementTimeout(seeding, database.Pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(seeding, seed)
@@ -1649,13 +1686,13 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 		return ids
 	}
 	fresh()
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze events`); err != nil {
-		t.Fatalf("analyze events: %v", err)
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze events, event_delivery_state, event_delivery_queue`); err != nil {
+		t.Fatalf("analyze events and delivery state: %v", err)
 	}
 
 	tracer := &statementTracer{}
 	holding(t, Deps{Store: tracedStore(t, database, tracer), Publisher: &recordingPublisher{}}).scan(ctx, unfenced{})
-	claims := tracer.matching("published_at is null", "limit")
+	claims := tracer.matching("from event_delivery_outstanding", "limit")
 	if len(claims) == 0 {
 		t.Fatal("the scan ran no statement choosing a batch")
 	}
@@ -1671,9 +1708,7 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 	// measured run pays for the marking instead. A vacuum removes the dead rows and their index
 	// entries outright, judging by this database's own transactions, so the runs below measure
 	// the claim and none of that cleanup.
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum (index_cleanup on) events`); err != nil {
-		t.Fatalf("vacuum events: %v", err)
-	}
+	vacuumUntilAllVisible(t, database, "events", "event_delivery_state", "event_delivery_queue")
 
 	// The fastest of several runs: the box is small and shared, and a run another test's work
 	// delayed says nothing about the statement.
@@ -1754,19 +1789,18 @@ func someIDs(ids []int64) string {
 
 // The statement that chooses a batch reads neither the pending subscription commands, which are
 // never published, nor the backed-off events of owners that have nothing due: with 1,000 of each
-// in the table it reads three rows of events for each event it returns and nothing else, no node
-// of its plan that reads events removes a row by filter or recheck, none scans events in full,
-// and with 16,000 of each it reads the same number of rows and fetches about as many blocks from
-// events and its indexes as it runs. Three a row is what it reads today, and the row allows up to
-// eight, so a plan that reads one more of each event still passes.
+// in the table it reads at most eight rows of events and its delivery tables for each event it
+// returns, no node of its plan that reads them removes a row by filter or recheck, none scans them
+// in full, and with 16,000 of each it reads the same number of rows and fetches about as many
+// blocks from those tables and their indexes as it runs.
 //
 // The row counts two things, because each is blind to work the other sees.
 //
 // seq_tup_read + idx_tup_fetch of pg_stat_xact_user_tables counts the heap tuples the claim read,
-// taken inside the claim's own transaction, as api/suggestion_outcomes_test.go's
+// taken inside the claim's own transaction, as api/tests/artifacts/suggestion_outcomes_test.go's
 // TestOldPendingSuggestionsOnOtherIssuesCostAPassNothing counts them. It misses a scan that walks
 // a btree and fetches no heap row, which is what an index whose leading column is not the one the
-// claim's predicate names gives: rebuild events_outbox_retry as (id, next_attempt_at) and the
+// claim's predicate names gives: rebuild event_delivery_queue_retry as (id, next_attempt_at) and the
 // claim's retry node becomes an index scan of it with next_attempt_at <= now() as its index
 // condition, which walks every entry of the index, returns none of them and touches no heap row.
 // On 2026-12-19 in this pod that claim read the same 30 rows at both sizes, removed no row by
@@ -1831,7 +1865,7 @@ func TestTheClaimSkipsPendingCommandsAndBackedOffRows(t *testing.T) {
 			big.rowsRead, big.backlog, small.rowsRead, small.backlog)
 	}
 	if bound := 8 * int64(len(small.kept)); small.rowsRead > bound {
-		t.Errorf("the claim read %d rows of events to return %d events, want at most %d: it reads three of each event it returns, and the row allows eight",
+		t.Errorf("the claim read %d rows of events to return %d events, want at most %d: eight for each event it returns",
 			small.rowsRead, len(small.kept), bound)
 	}
 	// The blocks the claim's run fetches from events and its indexes must not grow with the
@@ -1849,12 +1883,12 @@ func TestTheClaimSkipsPendingCommandsAndBackedOffRows(t *testing.T) {
 	for _, cost := range costs {
 		for _, explained := range cost.plans {
 			explained.root.walk(func(node planNode) {
-				if node.Relation != "events" {
+				if node.Relation != "events" && node.Relation != "event_delivery_state" && node.Relation != "event_delivery_queue" {
 					return
 				}
 				if node.NodeType == "Seq Scan" || node.RemovedByFilter != 0 || node.RemovedByRecheck != 0 {
-					t.Fatalf("the claim's %s of events (%s) removed %.0f rows by filter and %.0f by recheck, want none:\n%s",
-						node.NodeType, node.Index, node.RemovedByFilter, node.RemovedByRecheck, explained.body)
+					t.Fatalf("the claim's %s of %s (%s) removed %.0f rows by filter and %.0f by recheck, want none:\n%s",
+						node.NodeType, node.Relation, node.Index, node.RemovedByFilter, node.RemovedByRecheck, explained.body)
 				}
 			})
 		}
@@ -1913,7 +1947,7 @@ func TestARecordFromAProcessThatLostTheHoldWritesNoBackOff(t *testing.T) {
 		var failure *string
 		var destinations []string
 		if err := database.Pool.QueryRow(ctx,
-			`select attempt_count, next_attempt_at, publish_error, published_destinations from events where id = $1`, event.ID,
+			`select attempt_count, next_attempt_at, publish_error, published_destinations from event_delivery where id = $1`, event.ID,
 		).Scan(&attempts, &nextAttempt, &failure, &destinations); err != nil {
 			t.Fatalf("read event %d: %v", event.ID, err)
 		}
@@ -1921,7 +1955,7 @@ func TestARecordFromAProcessThatLostTheHoldWritesNoBackOff(t *testing.T) {
 			t.Fatalf("event %d: attempt_count %d, next_attempt_at %v, publish_error %v, want nothing scheduled by a process without the hold",
 				event.ID, attempts, nextAttempt, failure)
 		}
-		want := []string{"notifications.dispatch.issue.T-2.message.created", "notifications.dispatch.issue.TT.T-2.message.created"}
+		want := []string{"notifications.dispatch.issue.TT.T-2.message.created"}
 		if !slices.Equal(destinations, want) {
 			t.Fatalf("event %d recorded %v, want %v", event.ID, destinations, want)
 		}

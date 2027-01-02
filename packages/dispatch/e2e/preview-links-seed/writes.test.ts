@@ -131,8 +131,8 @@ describe("the seeder's writes to a stand-in preview", () => {
     });
     expect(seen.map(({ method, path }) => `${method} ${path}`)).toEqual([
       "GET /api/v2/lens-kinds",
-      "POST /api/v1/issues/ACME-12/lenses",
-      "POST /api/v1/issues/ACME-12/lenses",
+      "POST /api/v2/issues/ACME-12/lenses",
+      "POST /api/v2/issues/ACME-12/lenses",
     ]);
     expect(seen[1]?.body).toEqual({
       kind: "best-practice",

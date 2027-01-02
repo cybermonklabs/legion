@@ -65,6 +65,34 @@ func RefusedPublishSubject(err error) (string, bool) {
 	return subject, true
 }
 
+// RefusedSubscriptionSubject returns the subject of the subscription that the NATS server refuses with err.
+func RefusedSubscriptionSubject(err error) (string, bool) {
+	refusal, refused := readSubscriptionRefusal(err)
+	return refusal.subject, refused
+}
+
+type notificationInboxKey struct {
+	conn  *nats.Conn
+	inbox string
+}
+
+func (c *Client) watchNotificationInbox(ctx context.Context, conn *nats.Conn, inbox string) (context.Context, func()) {
+	watched, cancel := context.WithCancelCause(ctx)
+	key := notificationInboxKey{conn: conn, inbox: inbox}
+	c.mu.Lock()
+	if c.notificationInboxes == nil {
+		c.notificationInboxes = make(map[notificationInboxKey]context.CancelCauseFunc)
+	}
+	c.notificationInboxes[key] = cancel
+	c.mu.Unlock()
+	return watched, func() {
+		c.mu.Lock()
+		delete(c.notificationInboxes, key)
+		c.mu.Unlock()
+		cancel(nil)
+	}
+}
+
 const publishDenialRetention = time.Minute
 
 const publishDenialDepth = 256

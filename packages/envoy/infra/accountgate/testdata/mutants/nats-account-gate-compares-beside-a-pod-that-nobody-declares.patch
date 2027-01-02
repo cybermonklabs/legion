@@ -3,9 +3,9 @@
 # must fail: TestAccountGateCompareWaitsForAServerThatADeployTookAway
 --- a/packages/envoy/infra/accountgate/compare.go
 +++ b/packages/envoy/infra/accountgate/compare.go
-@@ -88,7 +88,7 @@
- 				return nil, err
+@@ -98,7 +98,7 @@
  			}
+ 			declared = servers[:len(names)]
  			read, err := natscensus.ReadMonitoredAccounts(ctx, servers, 0)
 -			if gap != "" {
 +			if false {

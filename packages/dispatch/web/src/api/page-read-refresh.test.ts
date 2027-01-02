@@ -1,10 +1,9 @@
 import { expect, test } from "bun:test";
+import type { DispatchEvent } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
-
 import { eventRefreshTargets } from "./event-refresh";
 import { checkHistoryQuery, issueResultsQuery, standingResultsQuery } from "./queries";
 import { refreshQueries } from "./query-refresh";
-import type { DispatchEvent } from "./types";
 
 test("a result.recorded event refreshes the standing and per-check reads", () => {
   const client = new QueryClient();

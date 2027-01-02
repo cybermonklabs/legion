@@ -44,7 +44,9 @@ func (silentRoles) Holder(context.Context, string) (roleresolution.SessionEntry,
 	return roleresolution.SessionEntry{}, context.DeadlineExceeded
 }
 
-func (silentRoles) LastSeen(context.Context, string) int64 { return 0 }
+func (silentRoles) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
+	return roleresolution.SessionEntry{}
+}
 
 type recipientDeadline struct {
 	mu       sync.Mutex
@@ -222,8 +224,6 @@ func TestWriteRecipientsAskForTheirSubjectsTogether(t *testing.T) {
 		t.Errorf("the write resolved %d asks, want two events sharing each ask.resolved subject", resolved)
 	}
 	wantSubjects := []string{
-		"notifications.dispatch.issue." + f.issue + ".ask.resolved",
-		"notifications.dispatch.issue." + f.issue + ".issue.closed",
 		"notifications.dispatch.issue.RECIP." + f.issue + ".ask.resolved",
 		"notifications.dispatch.issue.RECIP." + f.issue + ".issue.closed",
 	}

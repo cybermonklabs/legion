@@ -41,6 +41,14 @@ func TestALiftLowersOnlyAStopNoNewerThanTheOneItRead(t *testing.T) {
 		}
 		return got.StoppedStartRow
 	}
+	looks := 0
+	st.QueueNewsLooks(func(context.Context, pgx.Tx, string) error { looks++; return nil })
+	wantLooks := func(after string, want int) {
+		t.Helper()
+		if looks != want {
+			t.Fatalf("%d looks at the news after %s, want %d: each lift that lowers the mark queues one", looks, after, want)
+		}
+	}
 	if got := mark(); got != read {
 		t.Fatalf("the admitted claim stores stop mark %d, want %d", got, read)
 	}
@@ -58,6 +66,7 @@ func TestALiftLowersOnlyAStopNoNewerThanTheOneItRead(t *testing.T) {
 	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
+	wantLooks("a lift under a newer stop", 0)
 	if got := mark(); got != newer {
 		t.Fatalf("a save from the snapshot at mark %d over the workflow's newer stop %d left mark %d, want %d", read, newer, got, newer)
 	}
@@ -72,6 +81,7 @@ func TestALiftLowersOnlyAStopNoNewerThanTheOneItRead(t *testing.T) {
 	if got := mark(); got != 0 {
 		t.Fatalf("a lift of the stored mark %d left mark %d, want 0", newer, got)
 	}
+	wantLooks("a lift of the stored mark", 1)
 	if err := st.CheckLaunch(ctx, c); err != nil {
 		t.Fatalf("launch check of start row %d after the lift: %v", c.LastStartRow, err)
 	}
@@ -97,6 +107,7 @@ func TestALiftLowersOnlyAStopNoNewerThanTheOneItRead(t *testing.T) {
 	if got := mark(); got != 0 {
 		t.Fatalf("a lift of mark -1 left mark %d, want 0", got)
 	}
+	wantLooks("a lift of mark -1", 2)
 	if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return RecordClaimStartStop(ctx, tx, c.Token, newer+1)
 	}); err != nil {
@@ -107,5 +118,59 @@ func TestALiftLowersOnlyAStopNoNewerThanTheOneItRead(t *testing.T) {
 	}
 	if got := mark(); got != newer+1 {
 		t.Fatalf("a lift of mark -1 over the workflow's stop %d left mark %d, want %d", newer+1, got, newer+1)
+	}
+	wantLooks("a lift of mark -1 under a newer stop", 2)
+}
+
+// A lift of an architect's stop queues again the step that the stop cancelled, once, with the lift. A lift that lowers no
+// mark queues nothing, and nor does a lift of another role's stop: its task brings that role back.
+func TestALiftOfAnArchitectsStopQueuesItsStepAgain(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := migratedStore(t)
+	if _, err := st.OpenTreeLifecycle(ctx, "legion", rootIssue, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatal(err)
+	}
+	type step struct {
+		issue string
+		token claim.Token
+	}
+	var steps []step
+	st.QueueStoppedSteps(func(_ context.Context, _ pgx.Tx, issue string, token claim.Token) error {
+		steps = append(steps, step{issue, token})
+		return nil
+	})
+	const mark = 58
+	for _, tc := range []struct {
+		role  claim.Role
+		steps int
+	}{{claim.RoleArchitect, 1}, {claim.RoleImplementer, 0}} {
+		steps = nil
+		token, err := claim.NewToken("legion", rootIssue, tc.role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := st.AdmitClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+			Role: tc.role, State: supervise.StateQueued, Generation: 2, ServingGeneration: 2, LastStartRow: mark - 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.pool.Exec(ctx, `update claims set stopped_start_row = $2 where token = $1`, c.Token, mark); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.LiftClaimStop(ctx, c.Token, mark-1); err != nil {
+			t.Fatal(err)
+		}
+		if len(steps) != 0 {
+			t.Fatalf("a lift of an older mark than the stored stop of the %s queued %+v, want nothing", tc.role, steps)
+		}
+		for range 2 {
+			if err := st.LiftClaimStop(ctx, c.Token, mark); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(steps) != tc.steps || tc.steps == 1 && steps[0] != (step{rootIssue, c.Token}) {
+			t.Fatalf("the lift of the stop of the %s, and one more, queued %+v, want %d step of its claim", tc.role, steps, tc.steps)
+		}
 	}
 }

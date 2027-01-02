@@ -88,7 +88,7 @@ func aLensesTextsCarryTheirTreesOnlyUnderTheHeaderOn(t *testing.T, routes apites
 	linked := "dispatch://" + rig.Issue
 	verdict := "Keep **one** region, as [the spec](" + linked + "/spec) says."
 	findings := []string{"A second region *doubles* the cost.", "Failover takes minutes, as " + linked + " found."}
-	lensRoute := "/api/v1/issues/" + rig.Issue + "/lenses"
+	lensRoute := "/api/v2/issues/" + rig.Issue + "/lenses"
 
 	invoked := apitest.PostTrees(t, rig.Handler, lensRoute, map[string]any{
 		"on": rig.Spec, "kind": "trade-off", "verdict": verdict, "findings": findings,

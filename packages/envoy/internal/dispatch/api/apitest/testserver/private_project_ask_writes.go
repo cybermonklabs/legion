@@ -57,17 +57,16 @@ func (rig *PrivateProjectRig) FileAsk(t *testing.T, id string) string {
 	var ask string
 	if err := rig.Database.Pool.QueryRow(context.Background(), `
 		with file as (
-			insert into artifacts (session_id, slug, name, kind, created_by, last_seq)
-			values ($1, 'walk-' || gen_random_uuid()::text, 'walk.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text), 1)
-			returning id, created_by
-		), opened as (
+			insert into artifacts (session_id, slug, name, kind, created_by)
+			values ($1, 'walk-' || gen_random_uuid()::text, 'walk.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
+			returning id),
+		ask as (
 			insert into asks (id, artifact_id, author, question)
-			select coalesce(nullif($2, '')::uuid, gen_random_uuid()), id, created_by, 'Which photo goes on the cover?' from file
-			returning id, artifact_id, author, question, state, created_at
-		)
-		insert into events (artifact_id, seq, type, actor, payload, notify, created_at)
-		select artifact_id, 1, 'ask.opened', author, to_jsonb(opened), false, created_at
-		from opened returning payload->>'id'`, apitest.ConversationSession, id).Scan(&ask); err != nil {
+			select coalesce(nullif($2, '')::uuid, gen_random_uuid()), id, jsonb_build_object('kind', 'session', 'id', $1::text), 'Which photo goes on the cover?' from file
+			returning id, artifact_id, author)
+		insert into events (artifact_id, seq, type, actor, payload, notify)
+		select artifact_id, 1, 'ask.opened', author, jsonb_build_object('id', id), false from ask
+		returning payload->>'id'`, apitest.ConversationSession, id).Scan(&ask); err != nil {
 		t.Fatalf("store an ask on a conversation's file: %v", err)
 	}
 	return ask
@@ -141,6 +140,9 @@ func (rig *PrivateProjectRig) SendWrite(write apitest.AskWrite, issue, ask strin
 	fill := strings.NewReplacer("{id}", ask, "{ask}", ask, "{key}", issue, "{event}", fmt.Sprint(event), "{soon}", soon)
 	request := httptest.NewRequest(method, fill.Replace(write.Path), strings.NewReader(fill.Replace(write.Body)))
 	request.Header.Set("Content-Type", "application/json")
+	if write.Accept != "" {
+		request.Header.Set("Accept", write.Accept)
+	}
 	present(request)
 	if key != "" {
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)

@@ -1,3 +1,4 @@
+import type { Ask } from "@legion/contracts";
 import {
   type Context,
   createContext,
@@ -8,8 +9,6 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-
-import type { Ask } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import {
   type HeldRetry,
@@ -24,12 +23,9 @@ import {
   useKeyedWrite,
   useSubjectWrites,
 } from "../writes/useKeyedWrite";
-import {
-  useWriteSelection,
-  useWrites,
-  type WriteOutcome,
-  type Writes,
-} from "../writes/write-store";
+import { useWriteSelection, useWrites } from "../writes/useWrites";
+import type { WriteOutcome } from "../writes/write-rows";
+import type { Writes } from "../writes/write-store";
 
 export interface AskPress {
   readonly ask: Ask;

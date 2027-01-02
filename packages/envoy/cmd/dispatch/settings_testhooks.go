@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -33,7 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-const testSettingsTaken = true
+func refusedTestSettings([]string) []string { return nil }
 
 type bootTestSettings struct {
 	BlockIndexTestWake        bool
@@ -41,6 +41,8 @@ type bootTestSettings struct {
 	ExtraLeaseCaller          string
 	MigrateTestRetryBudget    time.Duration
 	DeliveryShortHolds        bool
+	IntakeTakeDeadline        clock.Deadline
+	CIRepairPassLimit         time.Duration
 	DeliveryStandbyReports    bool
 	CIOverdueAfter            time.Duration
 	SafeDeleteHooks           *safedeletehooks.Switches
@@ -63,7 +65,8 @@ type bootTestSettings struct {
 	SearchFillShortHold       bool
 	ListenerRosterUncached    bool
 	IndexBuildJobOff          bool
-	RoomOutageRenewalOff      bool
+	OpenAPIOnFirstRequest     bool
+	RoomOutageRenewalPeriod   time.Duration
 	LargeTableBytes           int64
 	SmallIndexBuildBudget     time.Duration
 	ExtraMigrations           string
@@ -93,9 +96,11 @@ var testSettingRows = []setting{
 	{Name: "DISPATCH_TEST_ROOM_QUERY_DEADLINE", Default: "the room queries' `500ms` budget from each query's start", Required: "no",
 		Description: "When each document room query a test process asks ends, instead of 500 ms after its start. The check of a published write for a lost edit keeps its own deadline. Accepts an RFC 3339 moment or `none` for no end. A test that checks what an answer holds sets its own give-up moment, so a loaded machine does not run out the latency budget a deployment keeps. For an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_ROOM_REREAD", Default: "`on`", Required: "no",
-		Description: "`off` stops a test process's periodic check of its live document rooms against the store, so an edit whose room message is lost stays unread and a test can show what the check repairs. `on` or `off`; any other value refuses startup."},
+		Description: "`off` stops every check of a test process's live document rooms against the store, so an edit whose room message is lost stays unread and a test can show what the checks repair. `on` or `off`; any other value refuses startup."},
 	{Name: "DISPATCH_TEST_ROOM_OUTAGE_RENEWAL", Default: "`on`", Required: "no",
 		Description: "`off` stops periodic awareness outage marks in a test process. Initial disconnect announcements, direct awareness queries and reconnect announcements stay active. `on` or `off`; any other value refuses startup."},
+	{Name: "DISPATCH_TEST_ROOM_OUTAGE_RENEWAL_PERIOD", Default: "`15s`", Required: "no",
+		Description: "Time between two awareness outage marks of a test process whose room bus is down. How long the process answers the mark of another one changes in the same proportion, 25s at the default. A positive Go duration."},
 	{Name: "DISPATCH_TEST_ROOM_DROP_LEGACY", Required: "no",
 		Description: "Set to `dispatch_doc_awareness`, the one PostgreSQL channel of the document rooms, so a test process ignores its notifications from its start and a test can show what the room bus carries. It serves a process without the `api` role, which has no route to set this. Any other name refuses startup."},
 	{Name: "DISPATCH_TEST_STORE_DELIVERY_LIMIT", Default: "`10s`", Required: "no",
@@ -136,6 +141,8 @@ var testSettingRows = []setting{
 		Description: "Set to `1` so a test process runs the architecture import's first pass as it starts, rather than at a random moment within its first 5 minutes, for an end-to-end test that must see a pass inside its window."},
 	{Name: "DISPATCH_TEST_MERGE_BOT_FAST", Required: "no",
 		Description: "Set to `1` so a test process's merge bot ticks every second, claims its staging step every 2 seconds and cancels a staging whose run has not started after 10 seconds, in place of a deployment's minute, 2 minutes and 10 minutes, for an end-to-end test whose holds, verdicts and recoveries need repeated polls."},
+	{Name: "DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST", Required: "no",
+		Description: "Set to `1` so a test process renders each of its OpenAPI documents (`/api/v2` and `/api/internal`) on the first request for it, rather than during startup before it serves its application routes, for an end-to-end test that starts many processes and never reads them. Such a process starts when a render would fail, and the request answers the failure."},
 	{Name: "DISPATCH_TEST_CI_RECONCILE_INTERVAL", Default: "`5m`", Required: "no",
 		Description: "How often the legacy CI reconcile runs in a test process; a positive Go duration."},
 	{Name: "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", Default: "the CI reconcile interval after the pass starts", Required: "no",
@@ -160,6 +167,8 @@ var testSettingRows = []setting{
 		Description: "How often a test process's delivery reconcile pass runs, in place of the five minutes a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_CI_OVERDUE_AFTER", Default: "`10m` for the quiet wait, `2m` for each grace", Required: "no",
 		Description: "Shortens each wait of a test process's CI repair to this: the quiet a head keeps before its quiet-head read, the least wait between two reads of one object, and the grace after a proof and after a completed job before the owed object is read; a positive Go duration, for an end-to-end test only and never a real deployment."},
+	{Name: "DISPATCH_TEST_CI_REPAIR_PASS_LIMIT", Default: "the delivery reconcile interval", Required: "no",
+		Description: "How long one CI repair pass of a test process may take; a positive Go duration, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_LEASE_INTERVAL", Required: "no",
 		Description: "Paces leased background loops in a test process, including their first tick and lease retries, except loops with their own interval setting. A positive Go duration."},
 	{Name: "DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY", Default: "`1h`", Required: "no",
@@ -178,7 +187,7 @@ var testSettingRows = []setting{
 	{Name: "DISPATCH_TEST_PROCESS_HEARTBEAT", Default: "`" + processes.HeartbeatInterval.String() + "`", Required: "no",
 		Description: "How often a test process stamps its row in the registry of live server processes, in place of the heartbeat a deployment runs it at. The live window stays three heartbeat intervals long. A process refused at boot waits that window and one heartbeat for the process that refused it to stop counting as live. A positive Go duration, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT", Default: "`10s`", Required: "no",
-		Description: "The statement_timeout of a test process's `GET /api/v1/search/coverage` read, in place of the 10 seconds a deployment holds it to; a positive Go duration, for an end-to-end test only and never a real deployment."},
+		Description: "The statement_timeout of a test process's `GET /api/v2/search-coverage` read, in place of the 10 seconds a deployment holds it to; a positive Go duration, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT", Default: "`5s`", Required: "no",
 		Description: "The lock timeout of each read a test process booted with `DISPATCH_SEARCH_FILL=off` makes of the tables the keyword fill writes, in place of the five seconds a deployment waits; the statement timeout stays one second past it and the client's deadline four seconds past that, unless `DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT` sets the deadline, so a lock wait still ends with Postgres's lock timeout and a read that runs on with its statement timeout. A Go duration of at least `1ms`, since the reads send it to Postgres in whole milliseconds and Postgres reads `0ms` as no lock timeout, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT", Default: "`10s`, four seconds past the statement timeout", Required: "no",
@@ -203,7 +212,7 @@ var testSettingRows = []setting{
 	{Name: "DISPATCH_TEST_STOP_GRACE", Default: "`30s`", Required: "no",
 		Description: "The stop grace a test process's shutdown fits in, in place of the thirty seconds a deployment's runtime allows between SIGTERM and SIGKILL. It sets two things: the exit deadline, five seconds before the grace ends, that the shutdown work which takes one is given (the NATS exit, the lease exit, the events outbox wait and the access log drain), and, unless `DISPATCH_TEST_HTTP_DRAIN` is set, how long the process waits for the requests in flight: what the grace leaves after the document service's fourteen-second budget and that reserve. Nothing in the process stops it when the grace ends; that is the runtime's SIGKILL, which a test process does not get. A positive Go duration longer than `19s` and at most `30s`, so a longer one, or one that leaves the drain no time, is refused at boot; for an end-to-end test that holds a write through the shutdown, which waits the grace out."},
 	{Name: "DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT", Default: "`5s` for the keyword fill, `2s` for search upkeep and the embedding queue", Required: "no",
-		Description: "How long a test process's search holds may each take to be released as the process stops: the keyword fill's, in place of the five seconds (the hold's renewal interval) a deployment allows, and search upkeep's and the embedding queue's, in place of the two seconds a deployment allows each, a longer value being cut to two seconds for them; a positive Go duration of at most `5s`, the keyword fill's renewal interval, which bounds every release of its hold whatever the value, so a longer one is refused at boot; for an end-to-end test whose database stops answering at shutdown, which waits the releases out."},
+		Description: "How long a test process's search holds may each take to be released as the process stops: the keyword fill's, in place of the five seconds (the hold's renewal interval) a deployment allows, and search upkeep's and the embedding queue's, in place of the two seconds a deployment allows each, a longer value being cut to two seconds for them; a positive Go duration of at most `5s`, so a longer one is refused at boot. The renewal interval of the keyword fill's hold bounds each release of it whatever the value, and `DISPATCH_TEST_SEARCH_FILL_SHORT_HOLD` shortens that interval below five seconds; for an end-to-end test whose database stops answering at shutdown, which waits the releases out."},
 	{Name: "DISPATCH_TEST_CI_RECONCILE_AT_START", Required: "no",
 		Description: "Set to `1` to run the first legacy CI reconcile pass at startup."},
 	{Name: "DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY", Default: "`10s`", Required: "no",
@@ -286,6 +295,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_MARK_WAIT", &boot.MarkWait},
 		{"DISPATCH_TEST_UNRECORDED_MARK_TTL", &boot.UnrecordedMarkTTL},
 		{"DISPATCH_TEST_STORE_DELIVERY_LIMIT", &boot.StoreDeliveryLimit},
+		{"DISPATCH_TEST_ROOM_OUTAGE_RENEWAL_PERIOD", &boot.RoomOutageRenewalPeriod},
 		{"DISPATCH_TEST_ROUTE_ROSTER_TTL", &boot.RouteRosterTTL},
 		{"DISPATCH_TEST_CREDENTIAL_CHECK", &boot.CredentialCheck},
 		{"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW", &boot.ListenerTakeoverWindow},
@@ -302,6 +312,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", &boot.DeliveryReconcileInterval},
 		{"DISPATCH_TEST_CI_RECONCILE_INTERVAL", &boot.CIReconcileInterval},
 		{"DISPATCH_TEST_CI_OVERDUE_AFTER", &boot.CIOverdueAfter},
+		{"DISPATCH_TEST_CI_REPAIR_PASS_LIMIT", &boot.CIRepairPassLimit},
 		{"DISPATCH_TEST_LEASE_INTERVAL", &boot.LeaseInterval},
 		{"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY", &boot.ParentPullRequestReadEvery},
 		{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", &boot.MaintenanceSweepInterval},
@@ -352,7 +363,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	problems.invalid("DISPATCH_TEST_ROOM_QUERY_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_ROOM_QUERY_DEADLINE", &boot.RoomQueryDeadline))
 	boot.RoomFaults.RereadOff, err = fillOff(env, "DISPATCH_TEST_ROOM_REREAD")
 	problems.invalid("DISPATCH_TEST_ROOM_REREAD", err)
-	boot.RoomOutageRenewalOff, err = fillOff(env, "DISPATCH_TEST_ROOM_OUTAGE_RENEWAL")
+	boot.RoomFaults.OutageRenewalOff, err = fillOff(env, "DISPATCH_TEST_ROOM_OUTAGE_RENEWAL")
 	problems.invalid("DISPATCH_TEST_ROOM_OUTAGE_RENEWAL", err)
 	problems.invalid("DISPATCH_TEST_ROOM_DROP_LEGACY", testHookLegacyRoomChannels(env, &boot.RoomFaults.DropLegacy))
 	problems.invalid("DISPATCH_TEST_ENVOY_CALL_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_ENVOY_CALL_DEADLINE", &boot.EnvoyCallDeadline))
@@ -375,9 +386,9 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		problems.invalid("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY", fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY=%q (expected at most %s, a deployment's standby retry: a test shortens it, never lengthens it)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY")), textversions.StandbyRetryBound))
 	}
-	if boot.SearchIndexRetry > apiMoveSearch.SearchIndexBuildRetry {
+	if boot.SearchIndexRetry > apisearch.SearchIndexBuildRetry {
 		problems.invalid("DISPATCH_TEST_SEARCH_INDEX_RETRY", fmt.Errorf("DISPATCH_TEST_SEARCH_INDEX_RETRY=%q (expected at most %s, a deployment's retry of the background search index build: a test shortens it, never lengthens it)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_INDEX_RETRY")), apiMoveSearch.SearchIndexBuildRetry))
+			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_INDEX_RETRY")), apisearch.SearchIndexBuildRetry))
 	}
 	for _, bound := range []struct {
 		name        string
@@ -480,6 +491,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", &boot.ArchitectureImportAtStart},
 		{"DISPATCH_TEST_CI_RECONCILE_AT_START", &boot.CIReconcileAtStart},
 		{"DISPATCH_TEST_MERGE_BOT_FAST", &boot.MergeBotFast},
+		{"DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST", &boot.OpenAPIOnFirstRequest},
 		{"DISPATCH_TEST_DELIVERY_SHORT_HOLDS", &boot.DeliveryShortHolds},
 		{"DISPATCH_TEST_DELIVERY_STANDBY_REPORTS", &boot.DeliveryStandbyReports},
 		{"DISPATCH_TEST_SEARCH_FILL_SHORT_HOLD", &boot.SearchFillShortHold},
@@ -490,6 +502,17 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		testHookBool(env, setting.name, setting.target)
 	}
 	return boot
+}
+
+func aroundRUMConfig(env settingValues, localFixture bool, config *routes.RUMConfig) (*routes.RUMConfig, error) {
+	override, err := rumIntakeOverride(env, localFixture)
+	if err != nil {
+		return nil, err
+	}
+	if config != nil && override.Host != "" {
+		config.IntakeOrigin = override
+	}
+	return config, nil
 }
 
 func rumIntakeOverride(env settingValues, localFixture bool) (url.URL, error) {

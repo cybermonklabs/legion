@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -316,7 +317,8 @@ func TestAFaultHoldingADocumentsTextIsLoggedByItsTypesSiteAndRoute(t *testing.T)
 				case "keyed":
 					api.ServerRefuseKeyedForTest(served, w, r, core.KeyedRouteForTest{}, failure, nil)
 				case "keyed status":
-					api.ServerRefuseKeyedForTest(served, w, r, api.ServerStatusChangeKeyedRouteForTest(served), failure, nil)
+					statusChange := api.V1RouteForTest(served, core.PackageRegistriesForTest().Declaration(apiissues.RoutePostV1IssuesKeyStatusChange))
+					api.ServerRefuseKeyedForTest(served, w, r, core.ApiRouteKeyedForTest(statusChange), failure, nil)
 				}
 				_, _, lastLine, _ = runtime.Caller(0)
 			}
@@ -352,6 +354,9 @@ func TestAFaultHoldingADocumentsTextIsLoggedByItsTypesSiteAndRoute(t *testing.T)
 				failed++
 				if got := attributes["route"].String(); got != sent.pattern {
 					t.Errorf("the line's route is %q, want %q", got, sent.pattern)
+				}
+				if site, _, _ := strings.Cut(t.Name(), "/"); strings.HasPrefix(sent.forward, "keyed") && !strings.Contains(attributes["site"].String(), site) {
+					t.Errorf("the line's site is %q, want the handler in %s", attributes["site"], site)
 				}
 			}
 			if failed != 1 {

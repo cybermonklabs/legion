@@ -13,35 +13,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/issues"
 
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const relatedExcludeLimit = 50
-
-func (s *Server) getRelated(w http.ResponseWriter, r *http.Request) {
-	query := r.URL.Query()
-	keywordsOnly, present, valid := apiform.QueryBool(query, "keywords_only", false, true)
-	if present && !valid {
-		core.WriteError(w, r, apicode.InvalidQuery, "keywords_only must be true or false")
-		return
-	}
-	request := RelatedRequest{
-		Title:         query.Get("title"),
-		Text:          query.Get("text"),
-		ExcludeIssue:  query.Get("exclude_issue"),
-		ExcludeIssues: query["exclude_issues"],
-		KeywordsOnly:  keywordsOnly,
-	}
-	if length := text.Units16(request.CheckText()); length > contracts.SearchQueryMax {
-		tooLong := apiform.CapExceeded("title and text", length, contracts.SearchQueryMax)
-		core.WriteError(w, r, tooLong.Code, tooLong.Message+"; send a longer text with POST")
-		return
-	}
-	s.answerRelated(w, r, request, false)
-}
 
 func (s *Server) postRelated(w http.ResponseWriter, r *http.Request) {
 	var request RelatedRequest
@@ -99,16 +78,15 @@ func (s *Server) answerRelated(w http.ResponseWriter, r *http.Request, request R
 		Trees:         texttrees.Wanted(r),
 		Viewer:        fixedRelatedViewer(viewer),
 	})
-	core.WriteJSON(w, http.StatusOK, suggestions)
+	routing.WriteJSON(w, http.StatusOK, suggestions)
 }
 
 func (s *Server) requireProjectIssue(r *http.Request, project, key string) error {
 	if !text.IsIssueKey(key) {
 		return core.Errorf(apicode.ExcludeIssueInput, "exclude_issue %q is not an issue key", key)
 	}
-	var issueProject string
 	stop := core.AuthTimeOf(r.Context()).Span()
-	err := s.Deps.Store.Pool.QueryRow(r.Context(), `select project_key from issues where key = $1`, key).Scan(&issueProject)
+	issueProject, err := issues.ProjectOf(r.Context(), s.Deps.Store.Pool, key)
 	stop()
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && issueProject != project && !core.ProjectSeen(r.Context())(issueProject) {
 		return core.Errorf(apicode.ExcludeIssueInput, "exclude_issue issue %s not found", key)

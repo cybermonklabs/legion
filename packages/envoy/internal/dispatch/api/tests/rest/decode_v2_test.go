@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -23,21 +24,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type widgetQuery struct {
 	core.PageQueryForTest
-	Project []string                      `query:"project"`
-	Pinned  bool                          `query:"pinned"`
-	Issue   documents.QueryFilter[string] `query:"issue"`
-	Sort    core.QuerySort                `query:"sort" enum:"priority,updated_at" default:"-updated_at"`
-	Include []string                      `query:"include,comma" enum:"thread,mark"`
-	From    *time.Time                    `query:"from"`
-	Days    int                           `query:"days" default:"7" min:"1" max:"30"`
-	State   string                        `query:"state" enum:"open,closed" default:"open"`
+	Project []string                    `query:"project"`
+	Pinned  bool                        `query:"pinned"`
+	Issue   routing.QueryFilter[string] `query:"issue"`
+	Sort    routing.QuerySort           `query:"sort" enum:"priority,updated_at" default:"-updated_at"`
+	Include []string                    `query:"include,comma" enum:"thread,mark"`
+	From    *time.Time                  `query:"from"`
+	Days    int                         `query:"days" default:"7" min:"1" max:"30"`
+	State   string                      `query:"state" enum:"open,closed" default:"open"`
 }
 
 var widgetQueryDeclares = []string{"days", "from", "include", "issue", "limit", "offset", "pinned", "project", "session", "sort", "state"}
@@ -52,7 +54,7 @@ type widgetUpload struct {
 	Summary *string `json:"summary"`
 }
 
-func widgetListRoute(bounds core.ListBoundsForTest) core.ApiRouteForTest {
+func widgetListRoute(bounds routing.ListBounds) core.ApiRouteForTest {
 	row := testserver.MadeUpRow()
 	row.Query, row.List = widgetQuery{}, bounds
 	return testserver.MadeUpV2Route(row)
@@ -94,7 +96,7 @@ func assertQueryRefused(t *testing.T, route core.ApiRouteForTest, target string,
 
 func TestTheV2DecoderRefusesAnUndeclaredKey(t *testing.T) {
 	t.Parallel()
-	route := widgetListRoute(core.ListBoundsForTest{})
+	route := widgetListRoute(routing.ListBounds{})
 	_, err := decodeQuery(t, route, "/api/v2/widgets?project=A&zz_undeclared=1&pinned=perhaps")
 	var unknown *requestkit.QueryKeyUnknownErrorForTest
 	if !errors.As(err, &unknown) || requestkit.QueryKeyUnknownErrorKeyForTest(unknown) != "zz_undeclared" || !slices.Equal(requestkit.QueryKeyUnknownErrorDeclaredForTest(unknown), widgetQueryDeclares) {
@@ -106,14 +108,14 @@ func TestTheV2DecoderRefusesAnUndeclaredKey(t *testing.T) {
 	})
 	response := httptest.NewRecorder()
 	request(response, httptest.NewRequest(http.MethodGet, "/api/v2/widgets?zz_undeclared=1", nil))
-	body := apitest.DecodeBody[core.QueryKeyUnknownBody](t, response)
+	body := apitest.DecodeBody[routing.QueryKeyUnknownBody](t, response)
 	if response.Code != http.StatusBadRequest || body.Code != "QUERY_KEY_UNKNOWN" || body.Key != "zz_undeclared" ||
 		!slices.Equal(body.Declared, widgetQueryDeclares) || body.Error == "" {
 		t.Fatalf("answered %d %s, want 400 {code: QUERY_KEY_UNKNOWN, error, key, declared}", response.Code, response.Body.String())
 	}
 
 	bare := testserver.MadeUpRow()
-	bare.List = core.ListBoundsForTest{}
+	bare.List = routing.ListBounds{}
 	_, err = decodeQuery(t, testserver.MadeUpV2Route(bare), "/api/v2/widgets?session=s-1&limit=5")
 	if !errors.As(err, &unknown) || requestkit.QueryKeyUnknownErrorKeyForTest(unknown) != "limit" || !slices.Equal(requestkit.QueryKeyUnknownErrorDeclaredForTest(unknown), []string{"session"}) {
 		t.Fatalf("a route with no query read limit: %#v, want it refused, naming session alone", err)
@@ -122,7 +124,7 @@ func TestTheV2DecoderRefusesAnUndeclaredKey(t *testing.T) {
 
 func TestTheV2DecoderReadsWhatTheRowDeclares(t *testing.T) {
 	t.Parallel()
-	route := widgetListRoute(core.ListBoundsForTest{Default: 20, Max: 100})
+	route := widgetListRoute(routing.ListBounds{Default: 20, Max: 100})
 	target := "/api/v2/widgets?project=A&project=B&pinned=true&issue=ACME-7&sort=priority&include=thread,mark" +
 		"&from=2026-11-17T09:00:00%2B01:00&days=30&state=closed&limit=10&offset=40&session=%20s-1%20"
 	request, err := api.DecodeV2RequestForTest(httptest.NewRequest(http.MethodGet, target, nil), route)
@@ -134,8 +136,8 @@ func TestTheV2DecoderReadsWhatTheRowDeclares(t *testing.T) {
 	want := widgetQuery{
 		PageQueryForTest: core.PageQueryForTest{Limit: 10, Offset: 40},
 		Project:          []string{"A", "B"}, Pinned: true,
-		Issue: documents.QueryFilter[string]{Set: true, Value: "ACME-7"},
-		Sort:  core.QuerySort{Field: "priority"}, Include: []string{"thread", "mark"},
+		Issue: routing.QueryFilter[string]{Set: true, Value: "ACME-7"},
+		Sort:  routing.QuerySort{Field: "priority"}, Include: []string{"thread", "mark"},
 		From: &from, Days: 30, State: "closed",
 	}
 	if got.From == nil || !got.From.Equal(from) {
@@ -158,7 +160,7 @@ func TestTheV2DecoderReadsWhatTheRowDeclares(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode an empty query: %v", err)
 	}
-	if empty.Limit != 20 || empty.Offset != 0 || empty.Sort != (core.QuerySort{Field: "updated_at", Descending: true}) ||
+	if empty.Limit != 20 || empty.Offset != 0 || empty.Sort != (routing.QuerySort{Field: "updated_at", Descending: true}) ||
 		empty.Days != 7 || empty.State != "open" || empty.Issue.Set || empty.From != nil || empty.Project != nil || empty.Pinned {
 		t.Fatalf("an empty query decoded as %+v, want every default", empty)
 	}
@@ -166,7 +168,7 @@ func TestTheV2DecoderReadsWhatTheRowDeclares(t *testing.T) {
 
 func TestTheV2DecoderRefusesARepeatedScalar(t *testing.T) {
 	t.Parallel()
-	route := widgetListRoute(core.ListBoundsForTest{})
+	route := widgetListRoute(routing.ListBounds{})
 	assertQueryRefused(t, route, "/api/v2/widgets?state=open&state=closed", apicode.InvalidQuery, "state", "one value")
 	assertQueryRefused(t, route, "/api/v2/widgets?session=a&session=b", apicode.InvalidQuery, "session")
 	assertQueryRefused(t, route, "/api/v2/widgets?sort=priority&sort=updated_at", apicode.InvalidQuery, "sort")
@@ -177,7 +179,7 @@ func TestTheV2DecoderRefusesARepeatedScalar(t *testing.T) {
 
 func TestTheV2DecoderRefusesABadBoolean(t *testing.T) {
 	t.Parallel()
-	route := widgetListRoute(core.ListBoundsForTest{})
+	route := widgetListRoute(routing.ListBounds{})
 	for _, value := range []string{"1", "TRUE", "yes", ""} {
 		assertQueryRefused(t, route, "/api/v2/widgets?pinned="+value, apicode.InvalidQuery, "pinned", "true or false")
 	}
@@ -188,8 +190,8 @@ func TestTheV2DecoderRefusesABadBoolean(t *testing.T) {
 
 func TestTheV2DecoderReadsNoneAsTheUnsetValue(t *testing.T) {
 	t.Parallel()
-	route := widgetListRoute(core.ListBoundsForTest{})
-	for target, want := range map[string]documents.QueryFilter[string]{
+	route := widgetListRoute(routing.ListBounds{})
+	for target, want := range map[string]routing.QueryFilter[string]{
 		"/api/v2/widgets":              {},
 		"/api/v2/widgets?issue=none":   {Set: true, None: true},
 		"/api/v2/widgets?issue=ACME-1": {Set: true, Value: "ACME-1"},
@@ -203,18 +205,18 @@ func TestTheV2DecoderReadsNoneAsTheUnsetValue(t *testing.T) {
 
 func TestTheV2DecoderRefusesABadSort(t *testing.T) {
 	t.Parallel()
-	route := widgetListRoute(core.ListBoundsForTest{})
+	route := widgetListRoute(routing.ListBounds{})
 	for _, value := range []string{"title", "--priority", "+priority", "priority,updated_at", ""} {
 		assertQueryRefused(t, route, "/api/v2/widgets?sort="+value, apicode.InvalidQuery, "sort", "priority", "updated_at")
 	}
-	if query, err := decodeQuery(t, route, "/api/v2/widgets?sort=-priority"); err != nil || query.Sort != (core.QuerySort{Field: "priority", Descending: true}) {
+	if query, err := decodeQuery(t, route, "/api/v2/widgets?sort=-priority"); err != nil || query.Sort != (routing.QuerySort{Field: "priority", Descending: true}) {
 		t.Fatalf("sort=-priority decoded %+v, %v", query.Sort, err)
 	}
 }
 
 func TestTheV2DecoderRefusesAnUnknownIncludeMember(t *testing.T) {
 	t.Parallel()
-	route := widgetListRoute(core.ListBoundsForTest{})
+	route := widgetListRoute(routing.ListBounds{})
 	for _, value := range []string{"thread,bogus", "bogus", "thread,", ""} {
 		assertQueryRefused(t, route, "/api/v2/widgets?include="+value, apicode.InvalidQuery, "include", "thread", "mark")
 	}
@@ -226,15 +228,82 @@ func TestTheV2DecoderRefusesAnUnknownIncludeMember(t *testing.T) {
 
 func TestTheV2DecoderRefusesABadTime(t *testing.T) {
 	t.Parallel()
-	route := widgetListRoute(core.ListBoundsForTest{})
+	route := widgetListRoute(routing.ListBounds{})
 	for _, value := range []string{"2026-11-17", "1763370000", "yesterday", "2026-11-17T09:00:00"} {
 		assertQueryRefused(t, route, "/api/v2/widgets?from="+value, apicode.InvalidQuery, "from", "RFC3339")
+	}
+	for _, edge := range []time.Time{time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)} {
+		query, err := decodeQuery(t, route, "/api/v2/widgets?from="+edge.Format(time.RFC3339))
+		if err != nil || query.From == nil || !query.From.Equal(edge) {
+			t.Errorf("from=%s decoded to %v (%v), want that time", edge.Format(time.RFC3339), query.From, err)
+		}
+	}
+}
+
+func timeKeysOf(query reflect.Type) []string {
+	var keys []string
+	for index := range query.NumField() {
+		field := query.Field(index)
+		name, _, _ := strings.Cut(field.Tag.Get("query"), ",")
+		switch {
+		case field.Anonymous:
+			keys = append(keys, timeKeysOf(field.Type)...)
+		case field.Type == reflect.TypeFor[time.Time](), field.Type == reflect.TypeFor[*time.Time]():
+			keys = append(keys, name)
+		}
+	}
+	return keys
+}
+
+// encoding/json writes no time whose year in UTC is outside 0 to 9999, so an answer that gives the
+// time of its request back would have no body.
+func TestEachListRefusesATimeThatNoJSONAnswerHolds(t *testing.T) {
+	t.Parallel()
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	apitest.CreateReferenceAPIProject(t, handler, "CORE")
+	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
+	hoursAgo := func(hours int) string {
+		return time.Now().UTC().Add(-time.Duration(hours) * time.Hour).Format(time.RFC3339)
+	}
+	lists := 0
+	for _, route := range requestkit.ServedAtForTest(core.ApiV2ForTest, testserver.ServedRoutes(served)) {
+		if route.Method != http.MethodGet || !route.Decoded() || route.Query == nil {
+			continue
+		}
+		keys := timeKeysOf(reflect.TypeOf(route.Query))
+		if len(keys) == 0 {
+			continue
+		}
+		lists++
+		target := strings.NewReplacer("/issues/{key}", "/issues/"+issue.Key, "/projects/{key}", "/projects/CORE", "{session_id}", "s-1").Replace(route.Pattern)
+		read := func(key, at string) *httptest.ResponseRecorder {
+			query := url.Values{}
+			for index, each := range keys {
+				query.Set(each, hoursAgo(len(keys)-index))
+			}
+			query.Set(key, at)
+			return apitest.DispatchRequest(t, handler, http.MethodGet, target+"?"+query.Encode(), nil, "alice")
+		}
+		for _, key := range keys {
+			t.Run(route.Pattern+" "+key, func(t *testing.T) {
+				for _, at := range []string{"9999-12-31T23:59:59-01:00", "0000-01-01T00:00:00+01:00"} {
+					response := read(key, at)
+					code, said := testserver.RefusalOf(t, response)
+					if response.Code != http.StatusBadRequest || code != apicode.InvalidQuery.Name() || !strings.HasPrefix(said, key+" ") || !strings.Contains(said, "9999") {
+						t.Errorf("%s=%s answered %d %q, want 400 INVALID_QUERY that names %s and the years", key, at, response.Code, response.Body, key)
+					}
+				}
+			})
+		}
+	}
+	if lists == 0 {
+		t.Fatal("no list of /api/v2 takes a time")
 	}
 }
 
 func TestTheV2DecoderRefusesALimitAboveTheMaximum(t *testing.T) {
 	t.Parallel()
-	bounded := widgetListRoute(core.ListBoundsForTest{Default: 20, Max: 100})
+	bounded := widgetListRoute(routing.ListBounds{Default: 20, Max: 100})
 	assertQueryRefused(t, bounded, "/api/v2/widgets?limit=101", apicode.InvalidLimit, "100")
 	for _, value := range []string{"0", "-1", "ten", "1.5", ""} {
 		assertQueryRefused(t, bounded, "/api/v2/widgets?limit="+value, apicode.InvalidLimit, "100")
@@ -244,13 +313,13 @@ func TestTheV2DecoderRefusesALimitAboveTheMaximum(t *testing.T) {
 		t.Fatalf("limit=100 decoded %d, %v", query.Limit, err)
 	}
 
-	unbounded := widgetListRoute(core.ListBoundsForTest{})
+	unbounded := widgetListRoute(routing.ListBounds{})
 	assertQueryRefused(t, unbounded, "/api/v2/widgets?limit=201", apicode.InvalidLimit, "200")
-	if query, err := decodeQuery(t, unbounded, "/api/v2/widgets"); err != nil || query.Limit != issues.DefaultListLimitForTest {
-		t.Fatalf("a row with no bounds answered limit %d, %v; want %d", query.Limit, err, issues.DefaultListLimitForTest)
+	if query, err := decodeQuery(t, unbounded, "/api/v2/widgets"); err != nil || query.Limit != routing.DefaultListLimit {
+		t.Fatalf("a row with no bounds answered limit %d, %v; want %d", query.Limit, err, routing.DefaultListLimit)
 	}
 
-	counting := widgetListRoute(core.ListBoundsForTest{Default: 20, Max: 100, Counts: true})
+	counting := widgetListRoute(routing.ListBounds{Default: 20, Max: 100, Counts: true})
 	for _, value := range []string{"-1", "101", "ten"} {
 		assertQueryRefused(t, counting, "/api/v2/widgets?limit="+value, apicode.InvalidLimit, "from 0 to 100")
 	}
@@ -260,7 +329,7 @@ func TestTheV2DecoderRefusesALimitAboveTheMaximum(t *testing.T) {
 		}
 	}
 
-	whole := widgetListRoute(core.ListBoundsForTest{Whole: true})
+	whole := widgetListRoute(routing.ListBounds{Whole: true})
 	assertQueryRefused(t, whole, "/api/v2/widgets?limit=0", apicode.InvalidLimit, "1 or more")
 	for target, want := range map[string]int{"/api/v2/widgets": 0, "/api/v2/widgets?limit=100000": 100000} {
 		if query, err := decodeQuery(t, whole, target); err != nil || query.Limit != want {
@@ -271,7 +340,7 @@ func TestTheV2DecoderRefusesALimitAboveTheMaximum(t *testing.T) {
 
 func TestTheV2DecoderRefusesANegativeOffset(t *testing.T) {
 	t.Parallel()
-	route := widgetListRoute(core.ListBoundsForTest{})
+	route := widgetListRoute(routing.ListBounds{})
 	for _, value := range []string{"-1", "first", ""} {
 		assertQueryRefused(t, route, "/api/v2/widgets?offset="+value, apicode.InvalidOffset, "offset", "0 or more")
 	}
@@ -282,9 +351,9 @@ func TestTheV2DecoderRefusesANegativeOffset(t *testing.T) {
 
 func madeUpStateRoute() core.ApiRouteForTest {
 	row := testserver.MadeUpRow()
-	row.Method, row.Pattern, row.Kind = http.MethodPut, "/widgets/{id}/state", core.KindStateForTest
-	row.Body = core.RequestBodyForTest{Kind: core.BodyStateUnionForTest, Arms: map[string]reflect.Type{"resolved": reflect.TypeFor[apitest.WidgetResolved](), "answered": reflect.TypeFor[widgetAnswered]()}}
-	row.Scope = core.ScopeDeploymentForTest
+	row.Method, row.Pattern, row.Kind = http.MethodPut, "/widgets/{id}/state", routing.KindState
+	row.Body = routing.RequestBody{Kind: routing.BodyStateUnion, Arms: map[string]reflect.Type{"resolved": reflect.TypeFor[apitest.WidgetResolved](), "answered": reflect.TypeFor[widgetAnswered]()}}
+	row.Scope = routing.ScopeDeployment
 	return testserver.MadeUpV2Route(row)
 }
 
@@ -310,8 +379,8 @@ func TestTheV2DecoderIgnoresAnUndeclaredUploadField(t *testing.T) {
 	t.Parallel()
 	row := testserver.MadeUpRow()
 	row.Method, row.Pattern = http.MethodPost, "/widgets/{id}/files"
-	row.Body = core.RequestBodyForTest{Kind: core.BodyUploadForTest, Type: widgetUpload{}}
-	row.Scope = core.ScopeDeploymentForTest
+	row.Body = routing.RequestBody{Kind: routing.BodyUpload, Type: widgetUpload{}}
+	row.Scope = routing.ScopeDeployment
 	route := testserver.MadeUpV2Route(row)
 	body, contentType, err := apitest.MultipartUpload(map[string]string{
 		"name": "notes.txt", "summary": "Two lines", "zz_undeclared": "ignored",
@@ -339,8 +408,8 @@ func TestTheV2DecoderIgnoresAnUndeclaredBodyMember(t *testing.T) {
 	t.Parallel()
 	row := testserver.MadeUpRow()
 	row.Method, row.Pattern = http.MethodPost, "/widgets"
-	row.Body = core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: apitest.WidgetBody{}}
-	row.Scope = core.ScopeDeploymentForTest
+	row.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: apitest.WidgetBody{}}
+	row.Scope = routing.ScopeDeployment
 	route := testserver.MadeUpV2Route(row)
 	const sent = `{"title":"A widget","zz_undeclared":{"deep":[1,2]}}`
 	request, err := api.DecodeV2RequestForTest(apitest.RawJSONRequest(http.MethodPost, "/api/v2/widgets", sent), route)
@@ -363,14 +432,14 @@ func TestTheV2DecoderIgnoresAnUndeclaredBodyMember(t *testing.T) {
 
 func TestARowTheV2DecoderCannotReadRefusesToMount(t *testing.T) {
 	t.Parallel()
-	if faults := usecases.UndecodableRoutesForTest(slices.Concat(requestkit.MountRowForTest(testserver.MadeUpRow()), []core.ApiRouteForTest{widgetListRoute(core.ListBoundsForTest{}), madeUpStateRoute()})); len(faults) > 0 {
+	if faults := usecases.UndecodableRoutesForTest(slices.Concat(requestkit.MountRowForTest(testserver.MadeUpRow()), []core.ApiRouteForTest{widgetListRoute(routing.ListBounds{}), madeUpStateRoute()})); len(faults) > 0 {
 		t.Fatalf("well-formed rows were refused: %q", faults)
 	}
 	type untagged struct {
 		Project string
 	}
 	type sortWithoutDefault struct {
-		Sort core.QuerySort `query:"sort" enum:"priority"`
+		Sort routing.QuerySort `query:"sort" enum:"priority"`
 	}
 	type enumOnABoolean struct {
 		Pinned bool `query:"pinned" enum:"true"`
@@ -396,7 +465,7 @@ func TestARowTheV2DecoderCannotReadRefusesToMount(t *testing.T) {
 	type closedSetWithAnEnum struct {
 		State string `query:"state" enum:"open" closedset:"ask_state"`
 	}
-	person := core.RouteScopeSetForTest{"person"}
+	person := routing.Scopes{"person"}
 	for name, broken := range map[string]struct {
 		change func(*core.RouteRowForTest)
 		names  string
@@ -412,31 +481,31 @@ func TestARowTheV2DecoderCannotReadRefusesToMount(t *testing.T) {
 		"a set that is not declared":       {func(row *core.RouteRowForTest) { row.Query = unknownClosedSet{} }, `its closedset tag names "ask_states"`},
 		"a closed set beside an enum":      {func(row *core.RouteRowForTest) { row.Query = closedSetWithAnEnum{} }, "and this one has both"},
 		"a query that is a pointer":        {func(row *core.RouteRowForTest) { row.Query = &widgetQuery{} }, "is no struct"},
-		"bounds with no default":           {func(row *core.RouteRowForTest) { row.Query, row.List = widgetQuery{}, core.ListBoundsForTest{Max: 10} }, "its List bounds"},
-		"a union with no arms":             {func(row *core.RouteRowForTest) { row.Body = core.RequestBodyForTest{Kind: core.BodyStateUnionForTest} }, "a union names its arms"},
+		"bounds with no default":           {func(row *core.RouteRowForTest) { row.Query, row.List = widgetQuery{}, routing.ListBounds{Max: 10} }, "its List bounds"},
+		"a union with no arms":             {func(row *core.RouteRowForTest) { row.Body = routing.RequestBody{Kind: routing.BodyStateUnion} }, "a union names its arms"},
 		"a body that is a pointer": {func(row *core.RouteRowForTest) {
-			row.Body = core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: &apitest.WidgetBody{}}
+			row.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: &apitest.WidgetBody{}}
 		}, "never nil and never a pointer"},
 		"a rule on an undeclared key": {func(row *core.RouteRowForTest) {
 			row.Query = widgetQuery{}
-			row.Authorities = []core.AuthorityRuleForTest{{Where: core.AuthorityWhereForTest{In: core.PartQueryForTest, Name: "waiting_on"}, Value: "me", Scopes: person}}
+			row.Authorities = []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartQuery, Name: "waiting_on"}, Value: "me", Scopes: person}}
 		}, "reads a query key the route's Query does not declare"},
 		"a rule on a value the enum does not list": {func(row *core.RouteRowForTest) {
 			row.Query = widgetQuery{}
-			row.Authorities = []core.AuthorityRuleForTest{{Where: core.AuthorityWhereForTest{In: core.PartQueryForTest, Name: "state"}, Value: "opne", Scopes: person}}
+			row.Authorities = []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartQuery, Name: "state"}, Value: "opne", Scopes: person}}
 		}, "names a value the key's enum does not list"},
 		"a rule on a member no type declares": {func(row *core.RouteRowForTest) {
-			row.Body = core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: apitest.WidgetBody{}}
-			row.Authorities = []core.AuthorityRuleForTest{{Where: core.AuthorityWhereForTest{In: core.PartBodyForTest, Name: "colour"}, Scopes: person}}
+			row.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: apitest.WidgetBody{}}
+			row.Authorities = []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "colour"}, Scopes: person}}
 		}, "reads a body member no type of the route's Body declares"},
 		"a rule on a state no arm is": {func(row *core.RouteRowForTest) {
-			row.Body = core.RequestBodyForTest{Kind: core.BodyStateUnionForTest, Arms: map[string]reflect.Type{"resolved": reflect.TypeFor[apitest.WidgetResolved]()}}
-			row.Authorities = []core.AuthorityRuleForTest{{Where: core.AuthorityWhereForTest{In: core.PartBodyForTest, Name: "state"}, Value: "accepted", Scopes: person}}
+			row.Body = routing.RequestBody{Kind: routing.BodyStateUnion, Arms: map[string]reflect.Type{"resolved": reflect.TypeFor[apitest.WidgetResolved]()}}
+			row.Authorities = []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "state"}, Value: "accepted", Scopes: person}}
 		}, "names a state no arm of the union is"},
 		"a rule with no scope": {func(row *core.RouteRowForTest) {
-			row.Body = core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: apitest.WidgetBody{}}
-			row.Authorities = []core.AuthorityRuleForTest{{Where: core.AuthorityWhereForTest{In: core.PartBodyForTest, Name: "owner"}}}
-		}, "names no member or key, or no scope"},
+			row.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: apitest.WidgetBody{}}
+			row.Authorities = []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "owner"}}}
+		}, "names no member or key, or not one of a scope and Anyone"},
 	} {
 		row := testserver.MadeUpRow()
 		broken.change(&row)
@@ -446,9 +515,9 @@ func TestARowTheV2DecoderCannotReadRefusesToMount(t *testing.T) {
 	}
 
 	infra979 := testserver.MadeUpRow()
-	infra979.OfINFRA979 = true
-	infra979.Body = core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: apitest.WidgetBody{}}
-	infra979.Authorities = []core.AuthorityRuleForTest{{Where: core.AuthorityWhereForTest{In: core.PartBodyForTest, Name: "owner"}, Scopes: person}}
+	infra979.Undecoded = true
+	infra979.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: apitest.WidgetBody{}}
+	infra979.Authorities = []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "owner"}, Scopes: person}}
 	faults := usecases.UndecodableRoutesForTest(requestkit.MountRowForTest(infra979))
 	if len(faults) != 2 || !strings.HasPrefix(faults[0], "GET /api/v1/widgets: declares Authorities") ||
 		!strings.HasPrefix(faults[1], "GET /api/v2/widgets: declares Authorities") {
@@ -468,20 +537,20 @@ func TestABothVersionRowIsDecodedAndGatedAtBothPaths(t *testing.T) {
 	t.Parallel()
 	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	row := testserver.MadeUpRow()
-	row.Method, row.Pattern, row.Kind = http.MethodPatch, "/widgets/{id}", core.KindItemForTest
-	row.Scope = core.ScopeDeploymentForTest
+	row.Method, row.Pattern, row.Kind = http.MethodPatch, "/widgets/{id}", routing.KindItem
+	row.Scope = routing.ScopeDeployment
 	row.Query = widgetQuery{}
-	row.Body = core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: apitest.WidgetBody{}}
-	row.Authorities = []core.AuthorityRuleForTest{{Where: core.AuthorityWhereForTest{In: core.PartBodyForTest, Name: "owner"}, Scopes: core.RouteScopeSetForTest{model.ScopePerson}}}
+	row.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: apitest.WidgetBody{}}
+	row.Authorities = append(routing.AnyoneChanges("title"), routing.AuthorityRule{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "owner"}, Scopes: routing.Scopes{model.ScopePerson}})
 	var runs atomic.Int32
 	row.Handler = func(w http.ResponseWriter, r *http.Request) {
 		runs.Add(1)
 		if decoded, read := core.DecodedV2ForTest(r); !read || !core.V2RequestBodyReadForTest(decoded) {
-			core.WriteJSON(w, http.StatusInternalServerError, map[string]string{"error": "the decoder read no query or no body of " + r.Pattern})
+			routing.WriteJSON(w, http.StatusInternalServerError, map[string]string{"error": "the decoder read no query or no body of " + r.Pattern})
 			return
 		}
 		query, body := core.V2QueryForTest[widgetQuery](r), core.V2BodyForTest[apitest.WidgetBody](r)
-		core.WriteJSON(w, http.StatusOK, widgetEcho{State: query.State, Days: query.Days, Include: query.Include, Title: body.Title, Owner: body.Owner})
+		routing.WriteJSON(w, http.StatusOK, widgetEcho{State: query.State, Days: query.Days, Include: query.Include, Title: body.Title, Owner: body.Owner})
 	}
 
 	mounts := requestkit.MountRowForTest(row)
@@ -518,7 +587,7 @@ func TestABothVersionRowIsDecodedAndGatedAtBothPaths(t *testing.T) {
 
 		before := runs.Load()
 		unknown := apitest.TokenRequest(t, mux, http.MethodPatch, path+"?zz_undeclared=1", map[string]any{"title": "Renamed"}, scopeless, "")
-		refusal := apitest.DecodeBody[core.QueryKeyUnknownBody](t, unknown)
+		refusal := apitest.DecodeBody[routing.QueryKeyUnknownBody](t, unknown)
 		if unknown.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" || refusal.Key != "zz_undeclared" ||
 			!slices.Equal(refusal.Declared, widgetQueryDeclares) {
 			t.Errorf("%s: a query key the row does not declare was answered %d %s, want 400 QUERY_KEY_UNKNOWN naming it and %v",
@@ -580,7 +649,7 @@ func TestTheRendersTagHoldsTheListsPage(t *testing.T) {
 		}
 	}
 
-	decode := func(t *testing.T, bounds core.ListBoundsForTest, target string) (renderedWidgetQuery, error) {
+	decode := func(t *testing.T, bounds routing.ListBounds, target string) (renderedWidgetQuery, error) {
 		t.Helper()
 		row := testserver.MadeUpRow()
 		row.Query, row.List = renderedWidgetQuery{}, bounds
@@ -591,24 +660,24 @@ func TestTheRendersTagHoldsTheListsPage(t *testing.T) {
 		return core.V2QueryForTest[renderedWidgetQuery](request), nil
 	}
 	for _, target := range []string{"/api/v2/widgets?include=mark&limit=21", "/api/v2/widgets?include=thread,mark&limit=200"} {
-		if _, err := decode(t, core.ListBoundsForTest{}, target); refusalCodeOf(err) != apicode.InvalidLimit.Name() ||
+		if _, err := decode(t, routing.ListBounds{}, target); refusalCodeOf(err) != apicode.InvalidLimit.Name() ||
 			!strings.Contains(err.Error(), "limit must be one integer from 1 to 20 with include=mark, which renders each listed row") {
 			t.Errorf("%s: decoded with %v, want 400 INVALID_LIMIT naming 1 to 20 and include=mark alone", target, err)
 		}
 	}
 	for _, read := range []struct {
-		bounds core.ListBoundsForTest
+		bounds routing.ListBounds
 		target string
 		limit  int
 	}{
-		{core.ListBoundsForTest{}, "/api/v2/widgets?include=mark", 20},
-		{core.ListBoundsForTest{}, "/api/v2/widgets?include=thread,mark", 20},
-		{core.ListBoundsForTest{}, "/api/v2/widgets?include=mark&limit=20", 20},
-		{core.ListBoundsForTest{}, "/api/v2/widgets?include=mark&limit=5", 5},
-		{core.ListBoundsForTest{}, "/api/v2/widgets?include=thread&limit=21", 21},
-		{core.ListBoundsForTest{}, "/api/v2/widgets?limit=21", 21},
-		{core.ListBoundsForTest{}, "/api/v2/widgets?include=thread", issues.DefaultListLimitForTest},
-		{core.ListBoundsForTest{Default: 10, Max: 100}, "/api/v2/widgets?include=mark", 10},
+		{routing.ListBounds{}, "/api/v2/widgets?include=mark", 20},
+		{routing.ListBounds{}, "/api/v2/widgets?include=thread,mark", 20},
+		{routing.ListBounds{}, "/api/v2/widgets?include=mark&limit=20", 20},
+		{routing.ListBounds{}, "/api/v2/widgets?include=mark&limit=5", 5},
+		{routing.ListBounds{}, "/api/v2/widgets?include=thread&limit=21", 21},
+		{routing.ListBounds{}, "/api/v2/widgets?limit=21", 21},
+		{routing.ListBounds{}, "/api/v2/widgets?include=thread", routing.DefaultListLimit},
+		{routing.ListBounds{Default: 10, Max: 100}, "/api/v2/widgets?include=mark", 10},
 	} {
 		if query, err := decode(t, read.bounds, read.target); err != nil || query.Limit != read.limit {
 			t.Errorf("%s on a list bounded %+v decoded limit %d, %v; want %d", read.target, read.bounds, query.Limit, err, read.limit)

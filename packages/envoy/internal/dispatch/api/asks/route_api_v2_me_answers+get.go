@@ -5,16 +5,18 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/me/answers", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:      core.SightOpenOnlyForAPI,
-		OwnerRules: []store.OwnerRule{store.OwnerReadsOwnAnswerTokenScopes},
-		Read:       core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+		Method: http.MethodGet, Pattern: "/me/answers", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
+		Sight:      routing.SightOpenOnly,
+		OwnerRules: []ownerrule.Rule{store.OwnerReadsOwnAnswerTokenScopes},
+		Read:       routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 		Description: "The caller's own answers and replies on asks across issues and project documents, newest " +
 			"first: each item is an answer (an ask.answered event's answer, and whether it is still the ask's current " +
 			"one) or a reply, with the ask's question, kind, state, owner and deep link. Needs the person scope. An answer " +
@@ -31,10 +33,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler: func(w http.ResponseWriter, r *http.Request) {
 			(&Server{Server: s}).AskRoutes().ListMyAnswersV2(w, r, core.V2Query[ownhistory.V2Query](r))
 		},
-		Resource: "answers", Kind: core.KindCollectionForAPI,
+		Resource: "answers", Kind: routing.KindCollection,
 		Query:    ownhistory.V2Query{},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.MyAnswerV2]{}},
-		List:     core.ListBoundsForAPI{Default: ownhistory.DefaultLimit, Max: ownhistory.MaxLimit},
+		List:     routing.ListBounds{Default: ownhistory.DefaultLimit, Max: ownhistory.MaxLimit},
 		Refusals: core.ListRefusals(ownhistory.V2FiltersRefusal),
 	}
 })

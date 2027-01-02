@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -35,7 +36,7 @@ var settlement = model.Actor{Kind: "system", ID: "document-settlement"}
 func afterReadFixture(t *testing.T) *answersFixture {
 	t.Helper()
 	f := newAnswersFixture(t)
-	f.exec(`update events set published_at = created_at where published_at is null`)
+	f.exec(`update event_delivery_state s set published_at = e.created_at from events e where e.id = s.id and s.published_at is null`)
 	f.send()
 	return f
 }
@@ -275,9 +276,7 @@ func TestAnAfterReadCarriesARowTheCatchUpPassWroteAfterTheCursor(t *testing.T) {
 					t.Fatalf("read the position before the catch-up pass: %v", err)
 				}
 				storetest.WaitPastTheCatchUpMargin(t, f.database, at)
-				if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
-					t.Fatalf("run the catch-up pass: %v", err)
-				}
+				catchUp(t, f)
 				if listed := f.rendered(t, session); len(listed) != 1 {
 					t.Fatalf("the session's list after the catch-up pass holds %v, want only %v", listed, ref)
 				} else if _, ok := listed[ref]; !ok {
@@ -352,9 +351,7 @@ func TestACommitTimeRowAboveTheCatchUpCursorIsNotReadAgain(t *testing.T) {
 	for _, when := range []string{"before the catch-up pass", "after the catch-up pass"} {
 		if when == "after the catch-up pass" {
 			storetest.WaitPastTheCatchUpMargin(t, f.database, at)
-			if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
-				t.Fatalf("run the catch-up pass: %v", err)
-			}
+			catchUp(t, f)
 		}
 		idle := f.changesSince(t, answersReader, cursor)
 		if len(idle.Changed) != 0 || len(idle.Removed) != 0 {
@@ -381,8 +378,12 @@ func TestPublishedEventsOutsideTheAfterWindowKeepNoPositionUnsettled(t *testing.
 				publishedAt: &publishedAt, destinations: []string{agentTopic(session)},
 			})
 			f.exec(`
-				insert into events (seq, type, actor, payload, notify, published_at)
-				values (0, 'test.unnamed', '{"kind": "system", "id": "test"}', '{}', false, now())
+				with written as (
+					insert into events (seq, type, actor, payload, notify)
+					values (0, 'test.unnamed', '{"kind": "system", "id": "test"}', '{}', false)
+					returning id
+				)
+				insert into event_delivery_state (id, published_at) select id, now() from written
 			`)
 			f.send()
 
@@ -406,13 +407,17 @@ func TestAnAfterReadReReadsLatePublicationsOnlyWithinTheWindow(t *testing.T) {
 	f := afterReadFixture(t)
 	stuck := f.comment(fixtureComment{issue: "AN-3", author: bob, body: "Shard 3 is stuck.", at: time.Now().Add(-Window - 8*time.Hour)})
 	f.commentCreated(stuck, roleTopic)
-	f.exec(`update events set published_at = null where type = 'comment.created' and payload->>'id' = $1`, stuck.ID)
+	f.exec(`update event_delivery_state set published_at = null where id in (select id from events where type = 'comment.created' and payload->>'id' = $1)`, stuck.ID)
 	older := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "Shard 2 is back.", at: time.Now().Add(-Window - 4*time.Hour)})
 	f.commentCreated(older, agentTopic(answersReader))
 	// The newest event, so the cursor's event is of now.
 	f.exec(`
-		insert into events (seq, type, actor, payload, notify, published_at)
-		values (0, 'test.unnamed', '{"kind": "system", "id": "test"}', '{}', false, now())
+		with written as (
+			insert into events (seq, type, actor, payload, notify)
+			values (0, 'test.unnamed', '{"kind": "system", "id": "test"}', '{}', false)
+			returning id
+		)
+		insert into event_delivery_state (id, published_at) select id, now() from written
 	`)
 	f.send()
 	cursor := f.position(t)
@@ -654,7 +659,7 @@ func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
-	defer connection.Release()
+	defer store.ReleaseAsNew(ctx, connection)
 	since := time.Now().Add(-7 * 24 * time.Hour)
 	comments := []string{f.items.onIssue.ID, f.items.mention.ID, f.items.inAnswersThread.ID}
 	messages := []string{f.items.onIssueMessage.ID, f.items.aimed.ID}
@@ -752,12 +757,14 @@ func TestAnAfterReadProbesTheTouchedEventsRecipientsByEvent(t *testing.T) {
 	ctx := context.Background()
 	f.exec(`
 		with old as (
-			insert into events (seq, type, actor, payload, notify, created_at, published_at)
+			insert into events (seq, type, actor, payload, notify, created_at)
 			select 0, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
-			       jsonb_build_object('id', gen_random_uuid()::text), false, at, at
+			       jsonb_build_object('id', gen_random_uuid()::text), false, at
 			from generate_series(1, 3000) n
 			cross join lateral (select now() - interval '20 days' - make_interval(mins => n * 19) as at) old
 			returning id, created_at
+		), old_delivery as (
+			insert into event_delivery_state (id, published_at) select id, created_at from old
 		)
 		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
 		select id, 'session', $1, 'route', 0, true, true, created_at from old
@@ -770,7 +777,7 @@ func TestAnAfterReadProbesTheTouchedEventsRecipientsByEvent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
-	defer connection.Release()
+	defer store.ReleaseAsNew(ctx, connection)
 	comments := []string{f.items.mention.ID}
 	newest := f.newest(t)
 	touched := func(start any, position int64) []any {
@@ -869,11 +876,15 @@ func TestAFullReadAsOfAPositionReadsTheMovedPostsByKey(t *testing.T) {
 	ctx := context.Background()
 	position := f.newest(t)
 	f.exec(`
-		insert into events (seq, type, actor, payload, notify, created_at, published_at)
-		values (0, 'comment.delivery', '{"kind":"system","id":"relay"}',
-		        jsonb_build_object('comment_id', $1::text, 'target', 'session:' || $2::text, 'attempt', 1,
-		                           'delivery', 'btw', 'session_id', $2::text, 'state', 'sent'),
-		        false, now(), now())
+		with written as (
+			insert into events (seq, type, actor, payload, notify, created_at)
+			values (0, 'comment.delivery', '{"kind":"system","id":"relay"}',
+			        jsonb_build_object('comment_id', $1::text, 'target', 'session:' || $2::text, 'attempt', 1,
+			                           'delivery', 'btw', 'session_id', $2::text, 'state', 'sent'),
+			        false, now())
+			returning id, created_at
+		)
+		insert into event_delivery_state (id, published_at) select id, created_at from written
 	`, f.items.mention.ID, answersReader)
 	f.send()
 	moved, err := movedAfter(ctx, f.database.Pool, position)
@@ -887,7 +898,7 @@ func TestAFullReadAsOfAPositionReadsTheMovedPostsByKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
-	defer connection.Release()
+	defer store.ReleaseAsNew(ctx, connection)
 	since := time.Now().Add(-Window)
 	asOf := []any{answersReader, since, serverVisibility, position, moved}
 	scansAfterItsPosition := strings.Replace(asOfQuery, movedAttempts(asOfFilter.movedPosts, "$4"), receiptsAfterThePosition("$4"), 1)
@@ -1037,13 +1048,17 @@ func TestAnAfterReadReadsTheFailedReceiptsOfTheMessagesItTouched(t *testing.T) {
 	f := afterReadFixture(t)
 	ctx := context.Background()
 	f.exec(`
-		insert into events (seq, type, actor, payload, notify, created_at, published_at)
-		select 0, 'message.delivery', $1::jsonb,
-		       jsonb_build_object('message_id', gen_random_uuid()::text, 'attempt', 1, 'delivery', 'steer',
-		                          'session_id', $2::text, 'state', 'failed', 'error', 'The listener could not be reached.'),
-		       false, at, at
-		from generate_series(1, 3000) n
-		cross join lateral (select now() - interval '30 days' - make_interval(hours => n) as at) old
+		with written as (
+			insert into events (seq, type, actor, payload, notify, created_at)
+			select 0, 'message.delivery', $1::jsonb,
+			       jsonb_build_object('message_id', gen_random_uuid()::text, 'attempt', 1, 'delivery', 'steer',
+			                          'session_id', $2::text, 'state', 'failed', 'error', 'The listener could not be reached.'),
+			       false, at
+			from generate_series(1, 3000) n
+			cross join lateral (select now() - interval '30 days' - make_interval(hours => n) as at) old
+			returning id, created_at
+		)
+		insert into event_delivery_state (id, published_at) select id, created_at from written
 	`, f.encode(reader), answersReader)
 	target := "session:" + answersReader
 	at := time.Now()
@@ -1059,7 +1074,7 @@ func TestAnAfterReadReadsTheFailedReceiptsOfTheMessagesItTouched(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
-	defer connection.Release()
+	defer store.ReleaseAsNew(ctx, connection)
 	messages := []string{command.ID}
 	newest := f.newest(t)
 	touched := func(start any) []any {
@@ -1147,7 +1162,7 @@ func TestTheListReadsTheSessionsIntentsThroughTheirIndex(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
-	defer connection.Release()
+	defer store.ReleaseAsNew(ctx, connection)
 	list := []any{answersReader, time.Now().Add(-Window), serverVisibility}
 	asOf := append(slices.Clone(list), f.newest(t), []string{})
 	const sessionsIntents = "where i.target = 'session:' || $1 and "
@@ -1189,9 +1204,9 @@ func TestTheListReadsTheSessionsIntentsThroughTheirIndex(t *testing.T) {
 
 func readsPublishedEventsThroughBoundedIndexes(t testing.TB, plan json.RawMessage, subject string, hasCursor bool, maxRows int) float64 {
 	t.Helper()
-	index, firstKey := "events_person_words_with_declines", "created_at"
+	index, firstKey := "event_delivery_publications_created", "created_at"
 	if hasCursor {
-		index, firstKey = "events_person_words_published", "published_at"
+		index, firstKey = "event_delivery_publications_time", "published_at"
 	}
 	reads := 0
 	for _, node := range explaintest.Nodes(t, plan) {
@@ -1216,7 +1231,7 @@ func readsPublishedEventsThroughBoundedIndexes(t testing.TB, plan json.RawMessag
 	}
 	var rowsRead float64
 	for _, read := range explaintest.ScanReads(t, plan) {
-		if read.Relation == "events" {
+		if read.Relation == "events" || read.Relation == "event_delivery_state" || read.Relation == "event_delivery_publications" {
 			rowsRead += read.RowsRead
 		}
 	}
@@ -1233,36 +1248,43 @@ func TestAnAfterReadReadsPublishedEventsThroughBoundedIndexes(t *testing.T) {
 	at := f.now.Add(30 * 24 * time.Hour)
 	f.exec(`
 		with noise as (
-			select case when n <= 512
+			select n, case when n <= 512
 			       then $1::timestamptz - interval '48 hours' - make_interval(mins => n)
 			       else $1::timestamptz - make_interval(mins => n - 512) end as at
 			from generate_series(1, 520) n
+		), written as (
+			insert into events (project_key, seq, type, actor, payload, notify, created_at)
+			select 'AN', n, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
+			       jsonb_build_object('id', gen_random_uuid()::text), false, at
+			from noise
+			returning id, created_at
 		)
-		insert into events (seq, type, actor, payload, notify, created_at, published_at)
-		select 0, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
-		       jsonb_build_object('id', gen_random_uuid()::text), false, at, at
-		from noise
+		insert into event_delivery_state (id, published_at) select id, created_at from written
 	`, at)
 	f.exec(`
-		insert into events (seq, type, actor, payload, notify, created_at, published_at)
-		values (0, 'test.unnamed', '{"kind":"system","id":"test"}', '{}', false, $1, $1)
+		with written as (
+			insert into events (seq, type, actor, payload, notify, created_at)
+			values (0, 'test.unnamed', '{"kind":"system","id":"test"}', '{}', false, $1)
+			returning id, created_at
+		)
+		insert into event_delivery_state (id, published_at) select id, created_at from written
 	`, at)
 	f.send()
-	if _, err := f.database.Pool.Exec(ctx, `analyze events`); err != nil {
-		t.Fatalf("analyze events: %v", err)
+	if _, err := f.database.Pool.Exec(ctx, `analyze events, event_delivery_state, event_delivery_queue, event_delivery_publications`); err != nil {
+		t.Fatalf("analyze events and delivery state: %v", err)
 	}
 	connection, err := f.database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
-	defer connection.Release()
+	defer store.ReleaseAsNew(ctx, connection)
 
 	withoutCursorBound := strings.Replace(positionQuery,
-		"(e.published_at, e.id) > (k.published_at, k.event_id)", "true", 1)
+		"(d.published_at, d.id) > (k.published_at, k.event_id)", "true", 1)
 	withoutWindowBounds := strings.Replace(positionQuery,
-		"and e.published_at >= f.event_from and e.created_at >= f.event_from", "", 1)
+		"and d.published_at >= f.event_from and e.created_at >= f.event_from", "", 1)
 	withoutUncursoredBound := strings.Replace(positionQuery,
-		"\n\t\t  and e.created_at >= f.event_from", "", 1)
+		"\n\t\t  and d.created_at >= f.event_from", "", 1)
 	for name, control := range map[string]string{
 		"the catch-up cursor":       withoutCursorBound,
 		"the cursored window floor": withoutWindowBounds,
@@ -1363,21 +1385,28 @@ func readsByIndexRanges(t testing.TB, plan json.RawMessage, subject string) {
 // walks, with the session's rows from the window's start, and the render and the reach with command
 // outcomes and without read every relation of rangedRelations under an index condition
 // (readsByIndexRanges), and the position reads the person's events past the catch-up cursor, the 8
-// the test writes, through events_person_words_published, a few rows in all, rather than every
+// the test writes, through event_delivery_publications_time, a few rows in all, rather than every
 // person's event of the window (readsPublishedEventsThroughBoundedIndexes). The controls must fail
 // their checks under both plans: the position that joins the cursor's table rather than read its
 // one row, and the walk that compares a touched thread's comments by an expression no index holds,
-// which Postgres can only read whole.
+// which Postgres can only read whole. A thousand threads hold one comment each: where a few threads
+// hold all comments, reading their index whole costs no more than reading a range of it.
 func TestAnAfterReadReadsEachArmByAnIndexRange(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
 	ctx := context.Background()
 	f.exec(`
-		insert into events (seq, type, actor, payload, notify, created_at, published_at)
-		select 0, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
-		       jsonb_build_object('id', gen_random_uuid()::text), false, now(), now()
-		from generate_series(1, 8)
+		with written as (
+			insert into events (project_key, seq, type, actor, payload, notify, created_at)
+			select 'AN', n, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
+			       jsonb_build_object('id', gen_random_uuid()::text), false, now()
+			from generate_series(1, 8) n
+			returning id, created_at
+		)
+		insert into event_delivery_state (id, published_at) select id, created_at from written
 	`)
+	f.exec(`insert into asks (issue_key, author, question) select $1, '{"kind":"user","id":"alice"}', 'A thread of its own?' from generate_series(1, 1000)`, f.items.onIssue.IssueKey)
+	f.exec(`insert into comments (issue_key, author, body, ask_id) select issue_key, author, 'Noted.', id from asks where question = 'A thread of its own?'`)
 	f.send()
 	if _, err := f.database.Pool.Exec(ctx, `select pg_clear_relation_stats('public', 'event_recipients_catch_up')`); err != nil {
 		t.Fatalf("clear the catch-up cursor's statistics: %v", err)
@@ -1389,7 +1418,7 @@ func TestAnAfterReadReadsEachArmByAnIndexRange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
-	defer connection.Release()
+	defer store.ReleaseAsNew(ctx, connection)
 	floor := time.Now().Add(-7 * 24 * time.Hour)
 	comments := []string{f.items.onIssue.ID, f.items.mention.ID, f.items.inAnswersThread.ID}
 	messages := []string{f.items.onIssueMessage.ID, f.items.aimed.ID}
@@ -1413,7 +1442,7 @@ func TestAnAfterReadReadsEachArmByAnIndexRange(t *testing.T) {
 	if readsEveryComment == touchedQuery {
 		t.Fatal("the walk names no read of a touched thread's comments by an array to replace")
 	}
-	walk := []any{after, newest, &floor, answersReader}
+	walk := []any{after, newest, &floor, answersReader, serverVisibility}
 	for number, text := range []struct {
 		name, statement string
 		arguments       []any
@@ -1495,9 +1524,13 @@ func TestAnAfterReadRefusesACursorTooFarBehindTheHorizon(t *testing.T) {
 	// touchedQuery reads, owned by nothing.
 	sparse := func(first, count int64) {
 		f.exec(`
-			insert into events (id, seq, type, actor, payload, notify, published_at)
-			select $1::bigint + i * 100, 0, 'test.unnamed', '{"kind": "system", "id": "test"}', '{}', false, now()
-			from generate_series(0, $2::bigint - 1) i
+			with written as (
+				insert into events (id, seq, type, actor, payload, notify)
+				select $1::bigint + i * 100, 0, 'test.unnamed', '{"kind": "system", "id": "test"}', '{}', false
+				from generate_series(0, $2::bigint - 1) i
+				returning id
+			)
+			insert into event_delivery_state (id, published_at) select id, now() from written
 		`, first, count)
 		f.exec(`select setval('events_id_seq', $1::bigint)`, first+(count-1)*100)
 		f.send()
@@ -1510,5 +1543,278 @@ func TestAnAfterReadRefusesACursorTooFarBehindTheHorizon(t *testing.T) {
 	_, err := Changes(ctx, f.database.Pool, *model.ServerViewer, answersReader, false, cursor, f.newest(t), since, false)
 	if !errors.Is(err, ErrCursorStale) {
 		t.Fatalf("an after read with %d events after its cursor answers %v, want ErrCursorStale", maxAfterEvents+1, err)
+	}
+}
+
+func TestAnAfterReadCarriesAMentionDeliveredAfterTheCursor(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	comment := f.comment(fixtureComment{issue: "AN-2", author: alice, body: "@session-reader, the pool is resized.", at: time.Now()})
+	f.commentCreated(comment, roleTopic)
+	f.send()
+	cursor := f.position(t)
+	at := time.Now()
+	f.commentDelivery(comment, answersReader, "sent", at)
+	reader := answersReader
+	f.event(comment.owner, "comment.delivery", alice, model.CommentDeliveryEventPayload{
+		CommentID: comment.ID, Target: "session:" + answersReader, Attempt: 1, Delivery: "steer", SessionID: &reader, State: "sent",
+	}, at)
+	f.send()
+
+	change := f.changesSince(t, answersReader, cursor)
+	f.requireChanged(t, answersReader, change.Changed, model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID})
+	if len(change.Changed) == 1 && change.Changed[0].Relation != model.SessionAnswerRelationMentionedYou {
+		t.Fatalf("the mentioned comment's relation is %q, want %q", change.Changed[0].Relation, model.SessionAnswerRelationMentionedYou)
+	}
+}
+
+func TestAnUncursoredPositionSkipsHistoryBeforeTheOldestVisiblePublication(t *testing.T) {
+	t.Parallel()
+	const lookup = `
+		from event_delivery_published d
+		cross join lateral (
+			select e.* from event_delivery e where e.id = d.id offset 0
+		) e`
+	const flattened = `
+		from event_delivery_published d
+		join event_delivery e on e.id = d.id`
+	control := strings.Replace(positionQuery, lookup, flattened, 1)
+	if strings.Count(positionQuery, lookup)+strings.Count(positionQuery, flattened) != 1 {
+		t.Fatal("the position names neither one keyed nor one flattened uncursored event lookup")
+	}
+	for _, history := range []int{512, 4096} {
+		t.Run(fmt.Sprintf("%d older events", history), func(t *testing.T) {
+			f := privateProjectFixture(t)
+			reader := f.openProject()
+			ctx := t.Context()
+			since := f.now.Add(-7 * 24 * time.Hour)
+			hiddenAt, visibleAt := f.now.Add(-20*time.Minute), f.now.Add(-10*time.Minute)
+			f.exec(`
+				with written as (
+					insert into events (project_key, seq, type, actor, payload, notify, created_at)
+					select 'OP', n, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
+					       jsonb_build_object('id', gen_random_uuid()::text), false, at
+					from generate_series(1, $2::int) n
+					cross join lateral (
+						select $1::timestamptz - interval '8 days' - make_interval(mins => n) as at
+					) old
+					returning id, created_at
+				)
+				insert into event_delivery_state (id, published_at) select id, created_at from written
+			`, f.now, history)
+			f.writeEvent(recipientsEvent{owner: issueOwner("AN-1"), eventType: "comment.created", actor: alice,
+				payload: map[string]any{"id": "hidden-comment"}, at: hiddenAt, publishedAt: &hiddenAt})
+			f.exec(`
+				with written as (
+					insert into events (project_key, seq, type, actor, payload, notify, created_at)
+					values ('OP', $3::int + 1, 'comment.created', '{"kind":"user","id":"alice"}', '{"id":"visible-comment"}', false, $1),
+					       ('OP', $3::int + 2, 'test.unnamed', '{"kind":"system","id":"test"}', '{}', false, $2)
+					returning id, created_at
+				)
+				insert into event_delivery_state (id, published_at) select id, created_at from written
+			`, visibleAt, f.now, history)
+			f.exec(`delete from event_recipients_catch_up`)
+			f.send()
+			if _, err := f.database.Pool.Exec(ctx, `analyze events, event_delivery_state, event_delivery_queue, event_delivery_publications, event_recipients_catch_up`); err != nil {
+				t.Fatalf("analyze the publication history: %v", err)
+			}
+			newest := f.newest(t)
+			position, err := PositionAt(ctx, f.database.Pool, reader, newest, since)
+			if err != nil {
+				t.Fatalf("read the nonmember's position with no catch-up cursor: %v", err)
+			}
+			if !position.Unsettled.Equal(visibleAt) {
+				t.Fatalf("the nonmember's unsettled time is %s, want the visible publication at %s after the hidden one at %s",
+					position.Unsettled, visibleAt, hiddenAt)
+			}
+			connection, err := f.database.Pool.Acquire(ctx)
+			if err != nil {
+				t.Fatalf("acquire a connection for the publication plans: %v", err)
+			}
+			defer connection.Release()
+			arguments := []any{newest, since, `{"person":"bob","open":true,"private":true,"sees":["OP"],"lists":[]}`}
+			for number, text := range []struct {
+				name, statement string
+				control         bool
+			}{
+				{"the uncursored position", positionQuery, false},
+				{"the uncursored position with a flattened event lookup", control, true},
+			} {
+				for _, plan := range afterReadPlans(t, ctx, connection, f.database.Pool,
+					fmt.Sprintf("uncursored_history_%d_%d", history, number), text.name, text.statement, arguments) {
+					subject := fmt.Sprintf("%s with %d older events under %s", text.name, history, plan.name)
+					if text.control {
+						var rowsRead float64
+						explaintest.RequireControlFails(t, subject, "the control", "a historical event scan from a publication-keyed lookup",
+							plan.plan, func(t testing.TB) {
+								rowsRead = readsPublishedEventsThroughBoundedIndexes(t, plan.plan, subject, false, 64)
+							})
+						if rowsRead < float64(history) {
+							t.Errorf("%s reads only %.0f event rows, want at least the %d older events to expose its historical scan:\n%s",
+								subject, rowsRead, history, plan.plan)
+						}
+						continue
+					}
+					readsByIndexRanges(t, plan.plan, subject)
+					readsPublishedEventsThroughBoundedIndexes(t, plan.plan, subject, false, 64)
+				}
+			}
+		})
+	}
+}
+
+func TestAnUnpublishedPositionReadsOnlyItsQueueAsHistoryGrows(t *testing.T) {
+	t.Parallel()
+	const keyed = `from event_delivery_outstanding q
+			cross join lateral (
+				select e.* from event_delivery e where e.id = q.id offset 0
+			) e
+			where `
+	// Only with the person's words as a test of the read, which implies the predicate of an index of
+	// the whole log, does each plan of the flattened lookup scan the history.
+	flattened := `from event_delivery_outstanding q join event_delivery e on e.id = q.id
+			where ` + personWords + ` and `
+	control := strings.Replace(positionQuery, keyed, flattened, 1)
+	if strings.Count(positionQuery, keyed)+strings.Count(positionQuery, flattened) != 1 {
+		t.Fatal("the position names neither one keyed nor one flattened unpublished event lookup")
+	}
+	check := func(t testing.TB, plan json.RawMessage, subject string, queued int) float64 {
+		t.Helper()
+		expected := map[string]struct {
+			key  string
+			rows int
+		}{
+			"events":               {"events_pkey", queued + 1},
+			"event_delivery_state": {"event_delivery_state_pkey", queued},
+		}
+		counted := map[string]float64{}
+		for _, read := range explaintest.ScanReads(t, plan) {
+			if read.Node.Loops == 0 {
+				continue
+			}
+			if read.Relation == "event_delivery_queue" && read.Node.Loops != 1 {
+				t.Errorf("%s runs %s %.0f times, want the queue read once:\n%s", subject, read, read.Node.Loops, plan)
+			}
+			want, relevant := expected[read.Relation]
+			if !relevant {
+				continue
+			}
+			counted[read.Relation] += read.RowsRead
+			if read.Node.Index != want.key || !explaintest.CondNamesFirstKey(read.Node.IndexCond, "id") {
+				t.Errorf("%s reads %s under `%s`, want its own ids through %s:\n%s",
+					subject, read, read.Node.IndexCond, want.key, plan)
+			}
+		}
+		for relation, want := range expected {
+			if counted[relation] != float64(want.rows) {
+				t.Errorf("%s reads %.0f rows of %s, want exactly %d from the queue and horizon:\n%s",
+					subject, counted[relation], relation, want.rows, plan)
+			}
+		}
+		return counted["events"]
+	}
+	for _, history := range []int{1000, 10000} {
+		for _, queued := range []int{0, 40} {
+			t.Run(fmt.Sprintf("%d published and %d queued", history, queued), func(t *testing.T) {
+				f := privateProjectFixture(t)
+				reader := f.openProject()
+				ctx := t.Context()
+				f.exec(`
+					with written as (
+						insert into events (project_key, seq, type, actor, payload, notify, created_at)
+						select 'OP', n, case when n % 10 = 0 then 'comment.created' else 'test.unnamed' end,
+						       '{"kind":"user","id":"alice"}'::jsonb, jsonb_build_object('id', gen_random_uuid()::text),
+						       false, at
+						from generate_series(1, $2::int) n
+						cross join lateral (
+							select $1::timestamptz - interval '8 days' - make_interval(secs => n) as at
+						) old
+						returning id, created_at
+					)
+					insert into event_delivery_state (id, published_at) select id, created_at from written
+				`, f.now, history)
+				f.exec(`insert into event_recipients_catch_up (published_at, event_id) values ($1, 0)`, f.now.Add(time.Hour))
+				if queued > 0 {
+					f.exec(`
+						insert into events (project_key, seq, type, actor, payload, notify, created_at)
+						select 'OP', $2::int + n, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
+						       jsonb_build_object('id', gen_random_uuid()::text), false,
+						       $1::timestamptz - make_interval(mins => n)
+						from generate_series(1, 37) n
+					`, f.now, history)
+					f.writeEvent(recipientsEvent{owner: issueOwner("AN-1"), eventType: "comment.created", actor: alice,
+						payload: map[string]any{"id": "hidden-unpublished"}, at: f.now.Add(-60 * time.Minute)})
+					f.exec(`
+						insert into events (project_key, seq, type, actor, payload, notify, created_at)
+						values ('OP', $3::int + 38, 'comment.created', '{"kind":"system","id":"test"}', '{}', false, $1),
+						       ('OP', $3::int + 39, 'test.unnamed', '{"kind":"user","id":"alice"}', '{}', false, $2)
+					`, f.now.Add(-70*time.Minute), f.now.Add(-75*time.Minute), history)
+				}
+				f.exec(`
+					with written as (
+						insert into events (project_key, seq, type, actor, payload, notify, created_at)
+						values ('OP', $3::int + 40, 'comment.created', '{"kind":"user","id":"alice"}', '{"pending":true}', false, $1),
+						       ('OP', $3::int + 41, 'test.unnamed', '{"kind":"system","id":"test"}', '{}', false, $2)
+						returning id, type, created_at
+					)
+					insert into event_delivery_state (id, published_at)
+					select id, created_at from written where type = 'test.unnamed'
+				`, f.now.Add(-80*time.Minute), f.now, history)
+				f.send()
+				horizon := f.newest(t)
+				if queued > 0 {
+					f.exec(`
+						insert into events (project_key, seq, type, actor, payload, notify, created_at)
+						values ('OP', $2::int + 42, 'comment.created', '{"kind":"user","id":"alice"}', '{"id":"above-horizon"}', false, $1)
+					`, f.now.Add(-90*time.Minute), history)
+					f.send()
+				}
+				if _, err := f.database.Pool.Exec(ctx, `analyze events, event_delivery_state, event_delivery_queue, event_delivery_publications, event_recipients_catch_up`); err != nil {
+					t.Fatalf("analyze the queue and publication history: %v", err)
+				}
+				var queueRows int
+				if err := f.database.Pool.QueryRow(ctx, `select count(*) from event_delivery_outstanding where id <= $1`, horizon).Scan(&queueRows); err != nil {
+					t.Fatalf("read the queue's size below the horizon: %v", err)
+				}
+				if queueRows != queued {
+					t.Fatalf("the fixture has %d queued rows below the horizon, want %d", queueRows, queued)
+				}
+				since := f.now.Add(-7 * 24 * time.Hour)
+				position, err := PositionAt(ctx, f.database.Pool, reader, horizon, since)
+				if err != nil {
+					t.Fatalf("read the unpublished position: %v", err)
+				}
+				if position.ID != horizon || !position.CreatedAt.Equal(f.now) {
+					t.Errorf("the position names event %d at %s, want horizon %d at %s",
+						position.ID, position.CreatedAt, horizon, f.now)
+				}
+				if queued == 0 {
+					if !position.Unsettled.IsZero() {
+						t.Errorf("the empty queue holds the position at %s, want no unsettled time", position.Unsettled)
+					}
+				} else if want := f.now.Add(-37 * time.Minute); !position.Unsettled.Equal(want) {
+					t.Errorf("the position is unsettled at %s, want oldest readable person's queued event at %s", position.Unsettled, want)
+				}
+				args := []any{horizon, since, `{"person":"bob","open":true,"private":true,"sees":["OP"],"lists":[]}`}
+				for _, mode := range explaintest.PlanCacheModes {
+					subject := fmt.Sprintf("the position with %d published and %d queued under %s", history, queued, mode)
+					plan := explaintest.ExplainBuffered(t, ctx, f.database.Pool,
+						explaintest.Statement{SQL: positionQuery, Args: args}, mode, "json")
+					check(t, plan, subject, queued)
+					if queued == 0 {
+						continue
+					}
+					controlPlan := explaintest.ExplainBuffered(t, ctx, f.database.Pool,
+						explaintest.Statement{SQL: control, Args: args}, mode, "json")
+					var eventsRead float64
+					explaintest.RequireControlFails(t, subject, "the flattened unpublished lookup", "a historical event scan from queue-keyed event lookups",
+						controlPlan, func(t testing.TB) { eventsRead = check(t, controlPlan, subject, queued) })
+					if eventsRead < float64(history/10) {
+						t.Errorf("%s control reads only %.0f events, want at least the %d published person events to expose its history scan:\n%s",
+							subject, eventsRead, history/10, controlPlan)
+					}
+				}
+			})
+		}
 	}
 }

@@ -5,6 +5,7 @@ load("//bazel/go:required_cases.bzl", "required_cases_check")
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")
 load(":agentsession_targets.bzl", "AGENTSESSION_PART_IDS", "agentsession_targets")
+load(":publish_order_selection.bzl", "publish_order_selection")
 load(":way_a_legs.bzl", "WAY_A_LEGS", "WAY_A_TLC_LEGS")
 
 ci_tools_excerpt(
@@ -18,6 +19,7 @@ _CATALOG_READS = [
     "//:bazel_pins",
     "//packages/envoy/internal/ciphertoken/ciphertokentest:all_files",
     "//packages/envoy/internal/ciphertoken:all_files",
+    "//packages/envoy/internal/dispatch/outbox:publish_order_model",
     "//packages/envoy/internal/fold:go_files",
     "//packages/envoy/scripts:airlock-lean-axioms.sh",
     "//tools/models/cmd/models",
@@ -85,6 +87,20 @@ filegroup(
     testonly = True,
     srcs = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
     visibility = ["//packages/envoy/modelreplay/roleservice:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "publish_order_model_reads",
+    testonly = True,
+    srcs = _CATALOG_VALIDATION_READS + [
+        "matrix-leg.sh",
+        "publish-order-ci-targets.txt",
+    ],
+    visibility = [
+        "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/internal/dispatch/outbox:__pkg__",
+    ],
 )
 
 # keep
@@ -439,6 +455,7 @@ filegroup(
     name = "nested_manifest_paths",
     srcs = ["manifest.json"] + glob([
         "agentsession/**",
+        "agentsession-liveness/**",
         "dispatch-intake/**",
         "notice-delivery/**",
         "role-epoch/**",
@@ -462,3 +479,6 @@ filegroup(
         "//tools/models/internal/runner:__pkg__",
     ],
 )
+
+# keep
+publish_order_selection()

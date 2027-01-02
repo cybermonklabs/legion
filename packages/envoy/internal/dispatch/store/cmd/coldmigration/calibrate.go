@@ -38,7 +38,7 @@ func calibrate(ctx context.Context, serverURL, file, commit, job, runner string,
 		fmt.Sprintf("its newest %d files, %d to %d: %s s, %d blocks", record.Newest.Files, tail[0].Version, tail[len(tail)-1].Version, seconds(record.Newest.Time), record.Newest.Blocks),
 		fmt.Sprintf("c = %s s a block", strconv.FormatFloat(record.Cost(), 'g', -1, 64)),
 		fmt.Sprintf("the figures count each time %.3f times, for a machine as slow as those of ci", record.LoadFactor()),
-		fmt.Sprintf("the 12 s figure is %d blocks; the 20 s figure is %d blocks", record.Figure(12), record.Figure(20)),
+		fmt.Sprintf("the %d s figure is %d blocks; the %d s figure is %d blocks", calibration.Mark, record.Figure(calibration.Mark), calibration.Limit, record.Figure(calibration.Limit)),
 	} {
 		_, _ = fmt.Fprintf(stdout, "calibration: %s\n", line)
 	}

@@ -189,7 +189,7 @@ func (b *batchSend) first(msg *nats.Msg) error {
 	ack, err := b.firstAnswer(msg)
 	if ack != nil {
 		b.store(int(ack.AckSequence))
-		b.w.client.observeAcknowledgedSend(time.Since(began))
+		b.w.client.observeAcknowledgedSend(AcknowledgedSend{Subject: msg.Subject, RoundTrip: time.Since(began)})
 	}
 	return err
 }
@@ -267,7 +267,7 @@ func (b *batchSend) commit(msg *nats.Msg) error {
 		return err
 	}
 	b.store(min(len(b.messages), int(ack.BatchSize)))
-	b.w.client.observeAcknowledgedSend(time.Since(began))
+	b.w.client.observeAcknowledgedSend(AcknowledgedSend{Subject: msg.Subject, RoundTrip: time.Since(began)})
 	if ack.BatchSize != whole {
 		return fmt.Errorf("commit covered %d of %d messages", ack.BatchSize, len(b.messages))
 	}
@@ -277,7 +277,7 @@ func (b *batchSend) commit(msg *nats.Msg) error {
 func (b *batchSend) store(stored int) {
 	b.outcome.Stored = max(b.outcome.Stored, stored)
 	if covered := min(b.outcome.Stored, len(b.answers)); covered > b.covered {
-		b.w.answers.cover(b.answers[b.covered:covered])
+		b.w.answers.cover(b.answers[b.covered:covered], b.w.client.windowClock.Now())
 		b.covered = covered
 	}
 }

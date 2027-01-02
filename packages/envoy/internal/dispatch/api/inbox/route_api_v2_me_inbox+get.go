@@ -7,13 +7,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/me/inbox", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
-		Read:  core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: meInboxAtACut},
+		Method: http.MethodGet, Pattern: "/me/inbox", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
+		Sight: routing.SightOpenOnly,
+		Read:  routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: meInboxAtACut},
 		Description: "The caller's whole Inbox (the person scope) in one read: each open ask that waits on them, with " +
 			"its thread, as GET /api/v1/inbox answers it (kind ask); each thread they take part in and each " +
 			"conversation of theirs with an agent, in the form of GET /api/v2/me/threads (kind thread); and the counts " +
@@ -25,7 +26,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"anyone. An entry of a project that the caller does not read, and a conversation with an agent of one, is " +
 			"left out, of the counts too. type keeps the entries of the types it names (question, decision, approval, thread), and " +
 			"issue=<key> or artifact=<document id> one owner's entries, an agent conversation then in no answer; both " +
-			"are 400 INVALID_QUERY. The answer is a report, not a list: it holds every entry the query keeps, with no " +
+			"are 400 INVALID_QUERY. check_ins=true is the Check-ins filter, which answers threads alone, each with a " +
+			"check-in that is not removed: the caller's rows of those threads, dismissed rows and rows with no reply " +
+			"included; state=unread keeps the unread rows. Every thread row with a check-in that " +
+			"is not removed carries check_in, with or without the filter: its id, state, " +
+			"next_due_at and mark, judged by Dispatch's check-in clock as GET /api/v2/issues/{key}?include=check_in judges it. " +
+			"The answer is a report, not a list: it holds every entry the query keeps, with no " +
 			"limit and no offset. shape is list (the default) or counts, which answers the counts alone, read by " +
 			"statements that build no entry. Each entry names its kind, its type (an ask's thread keeps the ask's " +
 			"type, every other thread is thread), at (the time it is ordered by), and priority_rank, the highest-ranked " +
@@ -33,7 +39,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"entry of no priority leaves out. Entries are newest first by at, ids breaking ties; total counts the " +
 			"entries the query keeps. Dispatch-As-Of gives the time of the answer.",
 		Handler:  (&Server{Server: s}).listMyInboxV2,
-		Resource: "inbox", Kind: core.KindReportForAPI,
+		Resource: "inbox", Kind: routing.KindReport,
 		Query: meInboxQuery{},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: MeInbox{},

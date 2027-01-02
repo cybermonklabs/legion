@@ -85,6 +85,12 @@ func (h *heldLeases) All(ctx context.Context) (map[string][]byte, error) {
 		return !there
 	})
 
+	for _, key := range stored {
+		if _, held := leases[key]; !held {
+			leases[key] = lease{}
+		}
+	}
+
 	good := h.seen.all(bucket)
 	for key := range good {
 		if _, held := leases[key]; !held {
@@ -101,7 +107,7 @@ func (h *heldLeases) All(ctx context.Context) (map[string][]byte, error) {
 	var reads errgroup.Group
 	reads.SetLimit(readsAtOnce)
 	for key, l := range leases {
-		if _, notRole := rolelease.ParseRole(key); notRole != nil || good[key] == l.revision {
+		if _, notRole := rolelease.ParseRole(key); notRole != nil || l.revision != 0 && good[key] == l.revision {
 			if l.value != nil {
 				add(key, l.value)
 			}

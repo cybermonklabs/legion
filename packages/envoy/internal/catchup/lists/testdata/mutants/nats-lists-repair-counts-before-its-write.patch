@@ -1,0 +1,21 @@
+# nats-lists-repair-counts-before-its-write: a repair counts also where another replica was first
+# package: ./internal/catchup/lists/
+# must fail: TestAWriteOfTheServiceCountsOnceAtTwoReplicas
+--- a/packages/envoy/internal/catchup/lists/write.go
++++ b/packages/envoy/internal/catchup/lists/write.go
+@@ -371,13 +371,8 @@
+ 	stored := r.Copy
+ 	stored.Writing, stored.WholeWanted = next, storedMark(r.Copy, r.Copy.LogID, mark)
+ 	r.firstChecked = d.LogBehind == 0
+-	if err := k.copy(ctx, c, r, stored); err != nil {
+-		return false, err
+-	}
+-	if c.wrote {
+-		k.settings.Done(Repaired)
+-	}
+-	return false, nil
++	k.settings.Done(Repaired)
++	return false, k.copy(ctx, c, r, stored)
+ }
+ 
+ func (k *Keeper) goesBack(ctx context.Context, c *call, r *reading, facts mailrules.LandingFacts) (mailrules.LandingDecision, error) {

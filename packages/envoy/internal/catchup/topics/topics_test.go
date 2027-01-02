@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/visible"
@@ -17,6 +18,7 @@ const own = "ses_a"
 var (
 	ofACME  = native.CanonicalScope{Scope: native.RoleScopePerson, Projects: []string{"ACME"}}
 	every   = []string{EveryTopic}
+	stored  = bus.StreamCapturableSubjects()
 	unread  = visible.PrivateList{State: visible.ListUnread}
 	partial = visible.PrivateList{State: visible.ListPartial}
 )
@@ -25,9 +27,14 @@ func whole(private ...string) visible.PrivateList {
 	return visible.PrivateList{State: visible.ListWhole, Projects: private}
 }
 
+func withWord(scope native.CanonicalScope, member string) native.CanonicalScope {
+	scope.Member = member
+	return scope
+}
+
 func judged(t *testing.T, allowed []string, private visible.PrivateList, topic string) mailrules.TopicVerdict {
 	t.Helper()
-	verdicts := Judge(own, ofACME, allowed, private, []string{topic})
+	verdicts := Judge(own, ofACME, allowed, stored, private, []string{topic})
 	require.Len(t, verdicts, 1)
 	return verdicts[0]
 }
@@ -109,6 +116,31 @@ func TestEachReasonOfATopic(t *testing.T) {
 	})
 }
 
+func TestALimitedSessionFollowsOnlyWhatIsItsOwn(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, topic, full string
+	}{
+		{"repository", "notifications.github.owner.repo.>", "followed"},
+		{"ci_of_a_repository", "notifications.github.owner.repo.ci.>", "ci_not_yet"},
+		{"own_merge_states", native.GithubMergeStatePrefix + own + ".>", "omitted"},
+		{"team", "notifications.team.standup", "followed"},
+		{"meeting", "notifications.ghostwispr.m1.*", "followed"},
+		{"slack_channel", "notifications.slack.t1.c1.>", "followed"},
+		{"every_slack_channel", "notifications.slack.>", "followed"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			for member, want := range map[string]string{"": "limited_member", native.TokenMemberLimited: "limited_member", native.TokenMemberFull: row.full} {
+				for _, private := range []visible.PrivateList{whole("ACME", "PRIV"), unread, partial} {
+					got := Judge(own, withWord(ofACME, member), every, stored, private, []string{row.topic})[0]
+					require.Equal(t, want, outcome(got), "member %q with the list %+v", member, private)
+				}
+			}
+		})
+	}
+}
+
 func TestATextThatIsNoTopicNeverWaits(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -160,7 +192,7 @@ func TestAnUnreadListHoldsUpOnlyTopicsThatNeedIt(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			got := make([]string, 0, len(named))
-			for _, verdict := range Judge(own, ofACME, every, row.private, named) {
+			for _, verdict := range Judge(own, ofACME, every, stored, row.private, named) {
 				got = append(got, outcome(verdict))
 			}
 			require.Equal(t, row.want, got)
@@ -191,12 +223,20 @@ func TestWhatAFollowedTopicLeavesOut(t *testing.T) {
 	}
 }
 
+func TestAMisspeltTopicIsFollowedAndSaysThatNothingComes(t *testing.T) {
+	t.Parallel()
+	got := Judge(own, withWord(ofACME, native.TokenMemberFull), every, stored, whole("PRIV"), []string{"notifications.tem.standup", "notifications.team.standup"})
+	require.Equal(t, []mailrules.TopicVerdict{
+		{Topic: "notifications.tem.standup", LeavesOut: []string{"not_stored"}},
+		{Topic: "notifications.team.standup", LeavesOut: []string{"private_projects"}},
+	}, got)
+}
+
 func TestAFullMemberHearsWhatTheRateLaneLeavesOut(t *testing.T) {
 	t.Parallel()
 	for _, topic := range []string{contracts.GithubRateTopicPrefix + ">", contracts.GithubRateTopicPrefix + "acme._"} {
-		facts := factsOf(topic, own, ofACME, every, whole("PRIV"))
-		facts.Member = "full"
-		require.Equal(t, mailrules.TopicVerdict{Topic: topic, LeavesOut: []string{"private_projects"}}, mailrules.JudgeTopic(topic, facts))
+		got := Judge(own, withWord(ofACME, native.TokenMemberFull), every, stored, whole("PRIV"), []string{topic})[0]
+		require.Equal(t, mailrules.TopicVerdict{Topic: topic, LeavesOut: []string{"private_projects"}}, got)
 	}
 }
 
@@ -213,12 +253,12 @@ func TestEachTopicHasAVerdict(t *testing.T) {
 	}
 	for _, private := range []visible.PrivateList{unread, partial, whole("PRIV")} {
 		got := make([]string, 0, len(named))
-		for _, verdict := range Judge(own, ofACME, every, private, named) {
+		for _, verdict := range Judge(own, ofACME, every, stored, private, named) {
 			got = append(got, verdict.Topic)
 		}
 		require.Equal(t, named, got, "with the list %+v", private)
 	}
-	require.Empty(t, Judge(own, ofACME, every, unread, nil))
+	require.Empty(t, Judge(own, ofACME, every, stored, unread, nil))
 }
 
 func TestRightsThatOpenNoMailHaveNoProjects(t *testing.T) {
@@ -251,11 +291,21 @@ func TestRightsThatOpenNoMailHaveNoProjects(t *testing.T) {
 	}
 }
 
+func TestTheRightsOfAListFollowTheWord(t *testing.T) {
+	t.Parallel()
+	for member, others := range map[string]uint8{"": 1, native.TokenMemberLimited: 1, native.TokenMemberFull: 2} {
+		scope := withWord(ofACME, member)
+		require.Equal(t, mailrules.ListRights{Projects: []string{"ACME"}, Others: others}, Rights(own, scope), "member %q", member)
+		scope.ReadOnly = true
+		require.Zero(t, Rights(own, scope), "member %q", member)
+	}
+}
+
 func TestATextLongerThanASubjectIsNotRead(t *testing.T) {
 	private := whole("PRIV")
 	allocations := func(start string) float64 {
 		named := []string{start + strings.Repeat("x", native.SubjectMaxBytes)}
-		return testing.AllocsPerRun(10, func() { Judge(own, ofACME, every, private, named) })
+		return testing.AllocsPerRun(10, func() { Judge(own, ofACME, every, stored, private, named) })
 	}
 	require.Equal(t, allocations("notifications."), allocations("notifications.dispatch.issue.PRIV."))
 }

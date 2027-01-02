@@ -35,7 +35,7 @@ var errFollowsAlready = errors.New("usecases: the session follows the ask alread
 
 // Follow changes whether a session follows an ask. It returns the event of the change, or none
 // where the session followed the ask already.
-func (a *Asks) Follow(ctx context.Context, follow Follow, who model.Actor, read ReadBack) ([]model.Event, error) {
+func (a *Asks) Follow(ctx context.Context, follow Follow, who model.Actor, read ReadBack) ([]model.Event, time.Time, error) {
 	readBack := func(ctx context.Context, tx store.Tx) error {
 		if read == nil {
 			return nil
@@ -45,7 +45,7 @@ func (a *Asks) Follow(ctx context.Context, follow Follow, who model.Actor, read 
 	undo, undoes := ctx.Value(undoKey{}).(Undo)
 	var appended []*model.Event
 	var lock store.OwnerLock
-	err := a.withoutDocuments(ctx, a.holding(follow.AskID, ToFollow, &lock), func(ctx context.Context, tx store.Tx) error {
+	committed, err := a.withoutDocuments(ctx, a.holding(follow.AskID, ToFollow, &lock), func(ctx context.Context, tx store.Tx) error {
 		if err := readBack(ctx, tx); err != nil || !undoes {
 			return err
 		}
@@ -79,12 +79,12 @@ func (a *Asks) Follow(ctx context.Context, follow Follow, who model.Actor, read 
 		return errFollowsAlready
 	})
 	if errors.Is(err, errFollowsAlready) {
-		return nil, nil
+		return nil, time.Time{}, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
-	return stored(appended), nil
+	return stored(appended), committed, nil
 }
 
 // RefuseUnfollowing refuses to end the follow of a session that does not follow the ask.
@@ -100,7 +100,7 @@ func (a *Asks) HandTo(ctx context.Context, askID, login string, who model.Actor,
 	var written Written
 	var event *model.Event
 	var lock store.OwnerLock
-	if err := a.withoutDocuments(ctx, a.holding(askID, ToHandOn, &lock), a.readingBack(read, &written.Ask.ID), func(_ store.Tx, writes *writequeue.Writes, unsent *asks.Unsent) error {
+	committed, err := a.withoutDocuments(ctx, a.holding(askID, ToHandOn, &lock), a.readingBack(read, &written.Ask.ID), func(_ store.Tx, writes *writequeue.Writes, unsent *asks.Unsent) error {
 		current, err := asks.Locked(ctx, unsent, lock, askID)
 		if err != nil {
 			return err
@@ -115,10 +115,11 @@ func (a *Asks) HandTo(ctx context.Context, askID, login string, who model.Actor,
 		written.Ask = handed
 		event, err = a.appendAskEvent(writes, handedOn)
 		return err
-	}); err != nil {
+	})
+	if err != nil {
 		return Written{}, err
 	}
-	written.Events = stored([]*model.Event{event})
+	written.Events, written.CommittedAt = stored([]*model.Event{event}), committed
 	return written, nil
 }
 

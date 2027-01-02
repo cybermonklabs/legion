@@ -164,7 +164,8 @@ class WorkflowFilesTest(unittest.TestCase):
             context = {"github": {"event_name": "pull_request", "job": name}, "matrix": matrix, "env": {}}
             self.assertTrue(workflow_value(base_check.get("if", "true"), context), name)
         self.assertEqual({"name": "build-service", "deployment": False}, prepare["environment"])
-        self.assertEqual({"contents": "read"}, prepare["permissions"])
+        # No OIDC token: the job runs the pull request's ci-merge.py. It reads whether a draft is ready now.
+        self.assertEqual({"contents": "read", "pull-requests": "read"}, prepare["permissions"])
         for job in (worker, ci):
             self.assertEqual("${{ needs.prepare-packages.outputs.build-service }}", job["env"]["LEGION_RUN_BUILD_SERVICE"])
         signs_in = []
@@ -176,6 +177,30 @@ class WorkflowFilesTest(unittest.TestCase):
                     self.assertIn("secrets.BUILD_SERVICE", step["env"]["BUILD_SERVICE"])
                     signs_in.append(step.get("id"))
         self.assertIn("tailnet", signs_in)
+
+    def test_a_workflow_that_calls_ci_grants_every_permission_ci_asks_for(self):
+        """A called workflow gets at most its caller's permissions, and GitHub refuses the whole run when
+        one of its jobs asks for more, even a job that would skip."""
+        level = {"none": 0, "read": 1, "write": 2}
+        called = yaml.safe_load((ROOT / ".github/workflows/ci.yaml").read_text())
+        asked = {}
+        for permissions in [called.get("permissions") or {}] + [job.get("permissions") or {} for job in called["jobs"].values()]:
+            for scope, value in permissions.items():
+                asked[scope] = max(asked.get(scope, "none"), value, key=level.__getitem__)
+        self.assertEqual("read", asked.get("pull-requests"))
+        callers = 0
+        for path in workflows(ROOT):
+            workflow = yaml.safe_load(path.read_text())
+            for name, job in workflow["jobs"].items():
+                if job.get("uses") != "./.github/workflows/ci.yaml":
+                    continue
+                callers += 1
+                granted = job.get("permissions", workflow.get("permissions"))
+                with self.subTest(workflow=path.name, job=name):
+                    self.assertIsInstance(granted, dict, "the caller must name its permissions")
+                    for scope, value in asked.items():
+                        self.assertGreaterEqual(level[granted.get(scope, "none")], level[value], scope)
+        self.assertGreater(callers, 0, "no workflow calls ci.yaml")
 
     def test_prepare_packages_checkouts_do_not_keep_credentials(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yaml").read_text())

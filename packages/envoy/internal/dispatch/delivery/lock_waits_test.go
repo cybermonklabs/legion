@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -23,7 +22,6 @@ import (
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	database := storetest.Open(t)
-	drains := recordDrainTransactions(t, t.Context(), database.Pool)
 	const repo = "example/wait"
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into pull_request_window_facts (repo, number, head_sha) values ('example/wait', 7, 'head-7')`); err != nil {
@@ -65,10 +63,7 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		return store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: repositoryBranchLockKey, Arg: repo})
 	}
 	parks := func(ctx context.Context, tx pgx.Tx) error {
-		return lockParkableLinkReadsOf(ctx, tx, "example/wait", []int64{7, 8})
-	}
-	mergedHeadCI := func(ctx context.Context, tx pgx.Tx) error {
-		return lockMergedHeadCI(ctx, tx, "example/wait", "0123456789abcdef0123456789abcdef01234567")
+		return store.LockPullRequestHeads(ctx, tx, "example/wait", []int64{7, 8})
 	}
 	storedHeads := func(ctx context.Context, tx pgx.Tx) error {
 		return lockStoredPullRequestHeads(ctx, tx, []string{"example/wait"}, []int{7})
@@ -81,12 +76,6 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	}
 	readinessChecks := func(ctx context.Context, tx pgx.Tx) error {
 		return lockReadinessChecks(ctx, tx, "example/wait", "head-7")
-	}
-	readinessPolicy := func(ctx context.Context, tx pgx.Tx) error {
-		return lockReadinessPolicy(ctx, tx, "example/wait")
-	}
-	readinessPolicyRead := func(ctx context.Context, tx pgx.Tx) error {
-		return lockReadinessPolicyShared(ctx, tx, "example/wait")
 	}
 	keptHead := func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := readKeptHead(ctx, tx, "example/wait", 7, "head-7", "main", keptRead{digest: "kept-inputs"})
@@ -107,69 +96,16 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a pull request's link read (lockHeadLinkReadOf)", Hold: headLinkRead, Wait: headLinkRead},
 		{Name: "a pull request's head upsert (upsertPullRequestHeadInTx)", Hold: exclusiveRepositoryLock, Wait: headUpsert},
 		{Name: "a repository's head writers (LockRepositoryHeadWrites)", Hold: exclusiveRepositoryLock, Wait: repositoryHeadWrites},
-		{Name: "the park's link reads behind a head write (lockParkableLinkReadsOf)", Hold: headUpsert, Wait: parks},
-		{Name: "a merged head's kept CI runs (lockMergedHeadCI)", Hold: mergedHeadCI, Wait: mergedHeadCI},
+		{Name: "the park's link reads behind a head write (store.LockPullRequestHeads)", Hold: headUpsert, Wait: parks},
 		{Name: "the stored pull requests' heads (lockStoredPullRequestHeads)", Hold: storedHeads, Wait: storedHeads},
 		{Name: "a pull request's facts row behind a settlement (lockWindowFacts)", Hold: facts, Wait: facts},
 		{Name: "a repository's merge-window base (lockWindowBase)", Hold: windowBase, Wait: windowBase},
 		{Name: "a commit's readiness check runs (lockReadinessChecks)", Hold: readinessChecks, Wait: readinessChecks},
-		{Name: "a repository's readiness policy (lockReadinessPolicy)", Hold: readinessPolicy, Wait: readinessPolicy},
-		{Name: "a readiness read behind a policy write (lockReadinessPolicyShared)", Hold: readinessPolicy, Wait: readinessPolicyRead},
 		{Name: "a pull request's kept attribution (readKeptHead)", Hold: keptHead, Wait: keptHead},
 	})
 	t.Run("a repository's default-branch write (writeRepositoryBranch)", func(t *testing.T) {
 		requireRepositoryBranchWriteWait(t, database.Pool, repo)
 	})
-	t.Run("the move of the pending changes (DrainPending)", func(t *testing.T) {
-		requireDrainWait(t, database.Pool, changes, drains)
-	})
-}
-
-func requireDrainWait(t *testing.T, pool *store.Pool, hold func(context.Context, pgx.Tx) error, drains func() []drainTransaction) {
-	t.Helper()
-	ctx := t.Context()
-	drainer, pid := oneConnectionPool(t, pool)
-	if before := storetest.StatementTimeoutIn(t, drainer, "before the drain"); before != storetest.LockWaitRoleDefault {
-		t.Fatalf("the drain starts at statement_timeout %s, want %s", before, storetest.LockWaitRoleDefault)
-	}
-	recordPending(t, ctx, pool, "WARMED", 1)
-	for {
-		_, err := DrainPending(ctx, drainer)
-		if err == nil {
-			break
-		}
-		if !store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
-			t.Fatalf("warm the drain's connection: %v", err)
-		}
-	}
-	drains()
-	recordPending(t, ctx, pool, "WAITED", 1)
-	holder, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rollbackOnItsOwnContext(ctx, holder)
-	if err := hold(ctx, holder); err != nil {
-		t.Fatalf("hold the change log's lock: %v", err)
-	}
-	drained := make(chan error, 1)
-	go func() {
-		_, err := DrainPending(ctx, drainer)
-		drained <- err
-	}()
-	if err, early := storetest.WaitForQueuedBehind(t, holder, pid, drained); early {
-		t.Fatalf("the drain answered %v before it queued behind the change log's lock", err)
-	}
-	storetest.HoldPastTheDefault(t)
-	if err := holder.Commit(ctx); err != nil {
-		t.Fatalf("release the change log's lock: %v", err)
-	}
-	if err := testwait.Receive(t, "the drain that waited past the role default", drained); err != nil {
-		t.Fatalf("the drain answered %v after the change log's lock was released, want nil", err)
-	}
-	if moves := drains(); len(moves) != 1 || moves[0].moved != 1 || moves[0].bound != storetest.LockWaitRoleDefault.String() {
-		t.Fatalf("the moves after the wait = %+v, want one of 1 change under the role default %s", moves, storetest.LockWaitRoleDefault)
-	}
 }
 
 func requireRepositoryBranchWriteWait(t *testing.T, pool *store.Pool, repo string) {
@@ -220,7 +156,12 @@ func TestKeptHeadReadsRestoreTheBoundAndRejectOtherInputs(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := t.Context()
-	seedIssues(t, ctx, database.Pool, "KEPT", []issueSeed{{key: "KEPT-1"}})
+	if _, err := database.Pool.Exec(ctx, `
+		with kept as (insert into projects (key, name, default_assignee) values ('KEPT', 'KEPT', 'alice') returning key)
+		insert into issues (key, project_key, number, title, status, created_by, rank)
+		select 'KEPT-1', key, 1, 'KEPT-1', 'todo', '{"kind":"system","id":"delivery-test"}', 'U' from kept`); err != nil {
+		t.Fatalf("seed issue KEPT-1: %v", err)
+	}
 	seedProjectRepository(t, ctx, database.Pool, "KEPT", "Kept attribution", "example/kept")
 	seedProjectRepositoryID(t, ctx, database.Pool, "KEPT", "example/kept", 31)
 	if _, err := database.Pool.Exec(ctx, `

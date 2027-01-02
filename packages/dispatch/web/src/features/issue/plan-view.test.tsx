@@ -138,14 +138,14 @@ beforeEach(() => {
   window.localStorage.removeItem("dispatch.conversation.page:alice");
   issue = ISSUE;
   blocks = [];
-  readBlocks = async () => Response.json(blocks);
+  readBlocks = async () => Response.json({ blocks });
   names = async () => undefined;
   tree = async () => viewNodes();
   treeReads = 0;
   answerIssuePageReads((id) => ISSUE.artifacts?.find((artifact) => artifact.id === id));
   answerRequests(
-    http.get("/api/v1/artifacts/:id/blocks", ({ params }) =>
-      params.id === PLAN.id ? readBlocks() : Response.json([])
+    http.get("/api/v2/artifacts/:id", ({ params }) =>
+      params.id === PLAN.id ? readBlocks() : Response.json({ blocks: [] })
     ),
     http.get("/api/v1/reference-targets", async ({ request }) => {
       const refused = await names();
@@ -180,7 +180,7 @@ beforeEach(() => {
       [KEY]: { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
     }),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([]),
@@ -361,9 +361,9 @@ test("no other view of the issue reads the plan's blocks, names or runs for it",
   blocks = [planStep("t1", [requirement(VIEW_IDS.r1)])];
   let planReads = 0;
   answerRequests(
-    http.get("/api/v1/artifacts/:id/blocks", ({ params }) => {
+    http.get("/api/v2/artifacts/:id", ({ params }) => {
       if (params.id === PLAN.id) planReads += 1;
-      return Response.json(params.id === PLAN.id ? blocks : []);
+      return Response.json({ blocks: params.id === PLAN.id ? blocks : [] });
     })
   );
   const page = openPlan(`/issues/${KEY}/spec`);
@@ -531,7 +531,7 @@ test("where the plan's blocks, the steps' names or the tree cannot be read, the 
     ["the tree", () => (tree = refused)],
   ];
   for (const [name, refuse] of cases) {
-    readBlocks = async () => Response.json(blocks);
+    readBlocks = async () => Response.json({ blocks });
     names = async () => undefined;
     tree = async () => viewNodes();
     refuse();
@@ -563,7 +563,7 @@ test("a later read of the plan's blocks that fails takes the steps away with the
   expect(within(written).queryAllByTestId("plan-task").length).toBe(0);
 
   blocks = [planStep("t2", [requirement(VIEW_IDS.r3)])];
-  readBlocks = async () => Response.json(blocks);
+  readBlocks = async () => Response.json({ blocks });
   await readAgain();
   await waitFor(() => expect(part()?.textContent).toContain(STEP_WORDS.t2));
   await afterFrameAndTasks();
@@ -583,7 +583,7 @@ test("a later read of the plan's blocks that fails takes the steps away with the
 test("a page that goes offline before the tree is read shows the written plan alone", async () => {
   readBlocks = async () => {
     onlineManager.setOnline(false);
-    return Response.json([planStep("t1", [requirement(VIEW_IDS.r1)])]);
+    return Response.json({ blocks: [planStep("t1", [requirement(VIEW_IDS.r1)])] });
   };
   try {
     const written = await planWords(openPlan());

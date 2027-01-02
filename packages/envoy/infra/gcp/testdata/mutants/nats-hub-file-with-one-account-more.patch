@@ -1,0 +1,16 @@
+# nats-hub-file-with-one-account-more: the ConfigMap holds the file with an account that the component did not render, and the file's entry does not show it.
+# package: ./infra/gcp/
+# must fail: TestHubFileAccounts
+--- a/packages/envoy/infra/gcp/clusteredhub_kube.go
++++ b/packages/envoy/infra/gcp/clusteredhub_kube.go
+@@ -200,7 +200,9 @@
+ 		if err != nil {
+ 			return err
+ 		}
+-		file, err := newClusteredHubFile(ctx, comp, kubeconfig, s)
++		more := s
++		more.authConf = strings.Replace(s.authConf, "\naccounts {\n", "\naccounts {\n  EXTRA {\n  }\n", 1)
++		file, err := newClusteredHubFile(ctx, comp, kubeconfig, more)
+ 		if err != nil {
+ 			return err
+ 		}

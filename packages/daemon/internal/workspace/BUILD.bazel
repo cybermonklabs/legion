@@ -80,6 +80,7 @@ go_test(
         "bookmark_test.go",
         "cache_packs_test.go",
         "cache_packs_tls_timeout_test.go",
+        "cache_tip_test.go",
         "checkout_test.go",
         "checkouttimeout_test.go",
         "childenv_test.go",

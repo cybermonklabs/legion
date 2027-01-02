@@ -114,6 +114,8 @@ func (p ImageProbe) startupBudgetDuration() time.Duration {
 	return probeStartupBudget
 }
 
+// ProbeImage: the daemon retries if it cannot finish reading the returned stream within 1 MiB. It
+// keeps a separate, redacted tail for diagnostics.
 func (r *Runtime) ProbeImage(ctx context.Context, p ImageProbe) (bootprobe.ImageReport, error) {
 	if p.Contract < 1 || p.Budget <= 0 || p.Retry.Initial <= 0 || p.Retry.Max < p.Retry.Initial {
 		return bootprobe.ImageReport{}, errors.New("image probe: a contract, a positive budget, and a positive retry wait are required")

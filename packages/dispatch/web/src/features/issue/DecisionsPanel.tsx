@@ -371,6 +371,7 @@ export function DecisionsPanel({
   if (view.isError) {
     return (
       <QueryError
+        error={view.error}
         message="Could not load the decisions."
         onRetry={() => view.refetch()}
         retrying={view.isFetching}

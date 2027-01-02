@@ -16,16 +16,18 @@ var (
 )
 
 var (
-	IssueMissing = Condition{"issue missing"}
+	IssueMissing = shared("issue missing", IssueNotFound)
 )
 
 var (
-	NearCopyCheckMissing = Condition{"near-copy check missing"}
+	NearCopyCheckMissing = shared("near-copy check missing", NearCopyCheckNotFound)
 )
 
 // The conditions of an issue's tree.
 var (
-	TreeQueryInvalid        = Condition{"invalid issue tree query or continuation"}
+	TreeQueryInvalid = Condition{"invalid issue tree query or continuation"}
+	// TreeBranchMissing is a branch named by its node's address, which an issue, an ask, a comment or
+	// a document's block can be.
 	TreeBranchMissing       = Condition{"no visible issue tree branch of that identity"}
 	TreeNodeTooLargeForPage = Condition{"first issue tree node exceeds the page bounds"}
 )
@@ -44,6 +46,14 @@ var (
 	// DeliveryRankBodyInvalid is a delivery rank read missing an array, naming a non-key or a key
 	// twice, or naming a waiting key that is not a key of its line.
 	DeliveryRankBodyInvalid = Condition{"delivery rank body invalid"}
+)
+
+var (
+	// IssuePartNotAlone is a write of a part of an issue, such as its check-in, with a member beside
+	// it other than actor.
+	IssuePartNotAlone = Condition{"a part of an issue written beside another member"}
+	// CheckInBesideChangedAfter is an issue list's check_in filter beside changed_after.
+	CheckInBesideChangedAfter = Condition{"a check_in filter beside changed_after"}
 )
 
 var (
@@ -80,11 +90,6 @@ var (
 	IssueRefInvalid          = Condition{"issue reference invalid"}
 	ExternalOfAnotherProject = Condition{"external reference linked to another project"}
 	TitleNearCopy            = Condition{"title a near copy of another issue's"}
-	// IssueProjectOutOfReach is the project a create names (POST /api/v2/issues) when the
-	// request's credential names one project and the named project is another: one that does not
-	// exist, or a private one the credential does not name, which is refused as a project that does
-	// not exist, 404 NOT_FOUND, as POST /api/v1/issues answers it (readIssueCreate, projectVisibility).
-	IssueProjectOutOfReach = Condition{"project of a new issue that the credential does not reach"}
 )
 
 var (
@@ -118,8 +123,9 @@ var (
 	// AdmissionCheckUnfenced is an issue patch that sends check_admission without expected_sequence.
 	AdmissionCheckUnfenced = Condition{"issue admission check without an expected sequence"}
 	// WriteIDCarried is a marked status write whose write_id an event already carries, on that
-	// issue or another: the unique key of event_write_ids, which the write's own transaction meets,
-	// refuses it, so the transaction writes no event.
+	// issue or another: the unique key of event_write_ids, or the unique index events_write_id where
+	// the database has it, which the write's own transaction meets, refuses it, so the transaction
+	// writes no event.
 	WriteIDCarried = Condition{"marked status write whose uuid an event already carries"}
 	// RankInvalid is a rank a write refuses: an issue's rank, or a priority's, naming no neighbour
 	// or one it cannot land beside.

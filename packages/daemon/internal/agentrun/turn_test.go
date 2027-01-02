@@ -1,6 +1,7 @@
 package agentrun_test
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 )
 
@@ -344,4 +346,30 @@ func TestMessageInTheConversationComesAsAPointerAfterAStop(t *testing.T) {
 			})
 		})
 	}
+}
+
+type settles struct {
+	agentrun.Program
+	settle func(context.Context) error
+}
+
+func (s settles) Settle(ctx context.Context) error { return s.settle(ctx) }
+
+func TestTheEndWaitsFiveSecondsAtMostForWhatTheProgramWrites(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.wrap = func(program agentrun.Program) agentrun.Program {
+			return settles{program, func(ctx context.Context) error {
+				<-ctx.Done()
+				return ctx.Err()
+			}}
+		}
+		r.launch()
+		r.turn("m1", "Do it.")
+		pass(4 * time.Second)
+		wantReasons(t, r)
+		pass(2 * time.Second)
+		wantReasons(t, r, launcherwire.EndReasonCompleted)
+	})
 }

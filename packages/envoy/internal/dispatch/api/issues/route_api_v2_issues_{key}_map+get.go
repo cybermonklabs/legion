@@ -6,12 +6,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/map", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/issues/{key}/map", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Internal: core.InternalAddress{Programs: []core.Program{core.WebPage}},
+		Sight:    routing.SightPath,
 		Description: "Read the map of one issue tree in one request: drawn cards in lanes, their arrows, and the outside issues the cards wait on. " +
 			"The cards are the issue's children and grandchildren, at most 200; more answer too_many.cards and empty lanes, arrows and outside lists. " +
 			"Each drawn issue carries its status, claim, own and resolved priority, the resolved priority's source issue " +
@@ -24,11 +26,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A missing issue is 404 ISSUE_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).getIssueMap,
 		Read:     core.ReadNoHistory,
-		Resource: "map", Kind: core.KindSingletonForAPI,
-		Shape: core.RouteShape{Status: http.StatusOK, Response: issueMapResponse{}, Refusals: []core.RouteAnswer{
+		Resource: "map", Kind: routing.KindSingleton,
+		Shape: core.RouteShape{Status: http.StatusOK, Response: issueMapResponse{}, Refusals: []routing.StatusBody{
 			{Status: http.StatusUnprocessableEntity, Body: issueMapTooLarge{}},
 		}},
 		Refusals:    []apicode.Refusal{documentkit.IssueMissingRefusal, {Condition: apicode.MapWalkTooLarge, Code: apicode.MapTooLarge}},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

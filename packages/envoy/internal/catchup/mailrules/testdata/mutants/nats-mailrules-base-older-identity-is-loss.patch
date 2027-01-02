@@ -1,6 +1,6 @@
 # nats-mailrules-base-older-identity-is-loss: an expired older base invents a lost entry.
 # package: ./internal/catchup/mailrules/
-# must fail: TestRecoveredBasesUseTheTailTimeOrAnOpenStart
+# must fail: TestALostRecoveredBaseAlwaysHasAnOpenStart
 --- a/packages/envoy/internal/catchup/mailrules/list_base_read.go
 +++ b/packages/envoy/internal/catchup/mailrules/list_base_read.go
 @@ -58,3 +58,3 @@

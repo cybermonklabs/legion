@@ -1,8 +1,8 @@
 """The groups of //packages/envoy/cmd/listener's top-level tests that its targets run apart.
 
 Each of the first four groups runs in parts that share the listener_test race
-binary. The primary target runs every other case across its own Bazel shards,
-except the cases that BUILD.bazel reserves for other targets.
+binary. listener_test runs every other case across its own shards, except
+the cases that BUILD.bazel reserves for other targets.
 
 The groups were dealt by measured run time. The parts subdivide each group by
 position, without maintaining another per-part list. The property walks take
@@ -15,10 +15,11 @@ own, where it neither starves nor is starved by the timed cases beside it.
 """
 
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test_part")
+load("//bazel/go:test_pipeline.bzl", "part_names", "parts_suite")
 
 def listener_test_parts(name, cases, parts, services = None, case_caps = None, **kwargs):
-    for index in range(parts):
-        label = name if index == 0 else "%s_shard_%d" % (name, index + 1)
+    parts_suite(name, parts)
+    for index, label in enumerate(part_names(name, parts)):
         go_test_part(
             name = label,
             case_caps = case_caps,
@@ -30,9 +31,10 @@ def listener_test_parts(name, cases, parts, services = None, case_caps = None, *
         )
 
 def listener_order_test_parts(name, cases):
-    for index, case in enumerate(cases):
+    parts_suite(name, len(cases))
+    for label, case in zip(part_names(name, len(cases)), cases):
         go_test_part(
-            name = name if index == 0 else "%s_shard_%d" % (name, index + 1),
+            name = label,
             size = "small",
             timeout = "short",
             tags = ["cpu:4", "resources:memory:5000"],
@@ -44,8 +46,10 @@ def listener_order_test_parts(name, cases):
         )
 
 def listener_order_norace_test_parts(name, cases):
+    parts_suite(name, len(cases))
+    labels = part_names(name, len(cases))
     go_test_part(
-        name = name,
+        name = labels[0],
         size = "small",
         timeout = "short",
         tags = ["cpu:4", "resources:memory:5000"],
@@ -59,11 +63,11 @@ def listener_order_norace_test_parts(name, cases):
     )
     for index in range(1, len(cases)):
         go_test_part(
-            name = "%s_shard_%d" % (name, index + 1),
+            name = labels[index],
             size = "small",
             timeout = "short",
             tags = ["cpu:4", "resources:memory:5000"],
-            of = name,
+            of = labels[0],
             args = ["-test.run", anchored([cases[index]])],
             deadline = 60,
             services = [],
@@ -222,7 +226,7 @@ GROUPS = [
         "TestADeleteRestoresTheConsumerWithTheTopicItsCacheHasNotHeardOf",
         "TestADeleteThatRacesARegistrationLeavesTheConsumerWithTheTopicItAnswered",
         "TestADeletedSessionsConsumerIsNotBroughtBackByTheRelaysRetry",
-        "TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce",
+        "TestTwoDistinctDeliveryExceptionsAreBothStoredAndAnOversizedOneLogsOneError",
         "TestADeniedPublishIsRefusedPermanentlyAndNotRecordedAsBusUnavailable",
         "TestADeregistrationAnswersWhileItsConsumerDeleteWaits",
         "TestADeregistrationOnARoleClaimViewThatCannotBeServedCostsOneScanAndNotAReadPerClaim",

@@ -5,10 +5,10 @@
 # must fail: TestTheIdentityOfTheSessionRecords/IsGivenBesideARecord
 --- a/packages/envoy/topology/topology.go
 +++ b/packages/envoy/topology/topology.go
-@@ -407,7 +407,6 @@
- func (s Store) CarriesStreamID() bool {
+@@ -412,7 +412,6 @@
  	switch s.Name() {
- 	case "KV_" + PrivateProjectsBucket,
+ 	case native.MailboxStream,
+ 		"KV_" + PrivateProjectsBucket,
 -		"KV_" + SessionRecordsBucket,
  		"KV_" + native.FanoutBucket:
  		return true

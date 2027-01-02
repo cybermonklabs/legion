@@ -5,13 +5,11 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 
 	"github.com/google/uuid"
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -87,7 +85,7 @@ func (s *Service) PrepareIssueClose(ctx context.Context, issueKey string, deferr
 	if err := ledger.writes.Refusal(); err != nil {
 		return err
 	}
-	ctx = withOwnerVerified(ctx)
+	ctx = context.WithValue(withOwnerVerified(ctx), openRoomWaitedKey{}, &openRoomWaited{})
 	mark := ledger.writes.Mark()
 	tx := ledger.tx
 	listed, err := listDocuments(ctx, tx, issueDocumentIDs, issueKey)
@@ -279,10 +277,7 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 	if err != nil {
 		return err
 	}
-	if err := ledger.flushThrough(ctx, tx, room, write.point); err != nil {
-		return err
-	}
-	if err := s.refuseFailedRoom(room, write.state); err != nil {
+	if err := s.storeRoomAhead(ctx, tx, write.artifactID, write.state, write.point, "a close"); err != nil {
 		return err
 	}
 	credit, err := s.settlementCredit(ctx, tx, write.state, room, settlementRead{point: write.point, through: write.forkSeq})
@@ -290,26 +285,18 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 		return err
 	}
 	write.state.mu.Lock()
+	credit.askSources = write.state.askSources()
 	if write.cold {
-		credit.askSources = askBlockSources{authors: maps.Clone(write.state.askAuthors)}
-		mergeInto(&credit.askSources.authors, write.state.pendingAskAuthors)
-	} else {
-		credit.askSources = write.state.askSources()
+		credit.askSources.observed = nil
 	}
 	generation := write.state.roomGeneration
 	write.state.mu.Unlock()
 	st := &settlement{service: s, room: room, state: write.state, tx: tx, ledger: ledger, owner: owner, latest: latest, credit: credit, read: stamp.read, reconciled: stamp.stamped, places: stamp.places}
 	st.readHead = latest.docUpdateVersion
-	carried := make(map[string]model.Actor, len(stamp.renamed))
-	for _, rename := range stamp.renamed {
-		if actor, found := st.credit.askSources.authors[rename.previous]; found && !rename.copied {
-			carried[rename.minted] = actor
-		}
-	}
-	st.credit.askSources = stagedCloseAskSources(st.credit.askSources, stamp.renamed)
-	if err := recordStampedAskAuthors(ctx, tx, room, stamp.renamed, carried); err != nil {
+	if err := recordStampedAskAuthors(ctx, tx, room, stamp.renamed, st.credit.askSources.authors); err != nil {
 		return err
 	}
+	st.credit.askSources = stagedCloseAskSources(st.credit.askSources, stamp.renamed)
 	st.reconciliation, err = s.reconcileIssueCloseBlocks(ctx, tx, room, owner, st.reconciled, st.latest, st.credit)
 	if err != nil {
 		return err
@@ -336,7 +323,7 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 	if len(op.updates) > 0 {
 		var rendering publishedRendering
 		if op.read.warm() {
-			rendering = publishedRendering{forkReadMark: op.read, rendered: made.rendering, forkVector: op.fork.StateVector()}
+			rendering = publishedRendering{forkReadMark: op.read, tree: rendered.Tree, rendered: made.rendering, forkVector: op.fork.StateVector()}
 		}
 		if err := s.recordLiveOperation(ctx, &op, st.credit.versionActor(), rendered, made.before != rendered.Markdown, rendering); err != nil {
 			return err

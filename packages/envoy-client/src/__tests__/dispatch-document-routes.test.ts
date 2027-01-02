@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { keyedLayer } from "../../test/keyed-layer";
-import { routeAnswer } from "../../test/route-answers";
+import { problemAnswer, routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
@@ -52,13 +52,6 @@ beforeEach(() => {
   answers = [];
   resetAdviceMemory();
 });
-
-function problem(status: number, code: string, error: string): Response {
-  return new Response(
-    JSON.stringify({ type: "about:blank", title: code, status, detail: error, code, error }),
-    { status, headers: { "Content-Type": "application/problem+json" } }
-  );
-}
 
 function reviewsPage(request: Request, reviews: readonly unknown[]): Response {
   const { searchParams } = new URL(request.url);
@@ -156,7 +149,10 @@ async function dispatchAnswer(request: Request): Promise<Response> {
         })
       );
   }
-  return problem(404, "NOT_FOUND", `no route for ${request.method} ${pathname}`);
+  return problemAnswer(404, {
+    code: "NOT_FOUND",
+    error: `no route for ${request.method} ${pathname}`,
+  });
 }
 
 const stubDispatch = keyedLayer(async (input: string | URL | Request, init?: RequestInit) => {
@@ -241,7 +237,7 @@ describe("a document command sends its call to /api/v2 and prints what it printe
       [
         "Asked ask-1 on DSP/runbook-md (urgency med): The runbook is ready. How should we publish it?",
         "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project DSP --query 'runbook ready should'",
-        "Before asking a person, run skill://dispatch-decision-support.",
+        "Before asking a person, run skill://dispatch-decision-support; post none of its list, nor a summary, in an ask, reply, comment, message or document.",
         "You follow this ask: its answer and replies reach you directly.",
         "Following ask ask-1 on DSP/runbook-md: its answer and replies reach you directly (dispatch unfollow --ask ask-1 to stop following it).",
         "",
@@ -458,7 +454,7 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
 
   test.each(refusals)("%s", async (_name, call, [status, code, error], printed) => {
     answers.push((request) =>
-      request.method === "GET" ? undefined : problem(status, code, error)
+      request.method === "GET" ? undefined : problemAnswer(status, { code, error })
     );
 
     expect(await refusalOf(call(client()))).toBe(printed);
@@ -503,7 +499,7 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
               status: 502,
               headers: { "Content-Type": "text/html" },
             })
-          : problem(status, code, error);
+          : problemAnswer(status, { code, error });
       });
 
       expect(await refusalOf(call(client()))).toBe(
