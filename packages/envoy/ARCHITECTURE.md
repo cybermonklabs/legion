@@ -3793,7 +3793,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A release that has no claim of the session to delete writes none.
   A record whose release then fails stays, and copies nothing while the former holder holds the role, and neither does the record of a holder that claims the role again.
 
-  The reaper first looks whether the holder left a message of the role unread, since each record costs the sweep passes until the record ends, and a holder that read everything needs none.
+- Before it frees a role, the role claim reaper looks whether the holder left a message of the role unread, since each record costs the sweep passes until the record ends, and a holder that read everything needs none.
   It lists the mail of all sessions once in a pass that frees a role, and reads the former holder's own subjects from that holder's read floor on.
   Where nothing says how far the holder had read, each message of the role on those subjects that is still inside its keep time counts as unread.
   A look that fails, or that does not end within 30 seconds, counts as an unread message too.
@@ -3802,11 +3802,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Else the server and the listener would each log an error for each role where the grant refuses the read, and the pass would wait for an answer at each role where none comes.
   After a list that failed, or a look that ran out of time, the pass looks no more and writes a record for each later role, so a bus that does not answer cannot hold the pass for 30 seconds at each role.
 
-  A session that moved to the native path can still hold a role that a listener serves.
+- A session that moved to the native path can still hold a role that a listener serves.
   No listener knows what that path brings the session, so each message of the role after the last place of the session's old consumer counts as unread.
   The next holder can then get a message that the session has read, as it also can after a claim that takes the role from that session.
 
-  Four kinds of message get no copy.
+- Four kinds of message of a role that a listener frees get no copy.
   The first is one of a role that an edge listener or a host's listener frees, since neither writes a takeover record: the grant of a host's listener is the one that the sessions of its host share, and it refuses the record.
   The second is one whose keep time is over.
   The third is one of a claim that the reaper cannot read and deletes, since such a claim names no holder.
