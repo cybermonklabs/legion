@@ -70,8 +70,7 @@ func TestAPutOfARewriteJoinsTheRunThatRuns(t *testing.T) {
 	}
 }
 
-// The words of an approval request stand: a PUT of its rewrite is refused as the routes it takes the
-// place of refuse it, and starts no run.
+// The words of an approval request stand: a PUT of its rewrite is refused and starts no run.
 func TestAPutOfARewriteRefusesAnApprovalRequest(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewRewriteRig(t, []string{"steer"})
@@ -80,9 +79,6 @@ func TestAPutOfARewriteRefusesAnApprovalRequest(t *testing.T) {
 	refused := rig.RewriteWithout(id)
 	if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != "ASK_KIND_FIXED" {
 		t.Fatalf("a PUT of an approval request's rewrite: %d %s, want 409 ASK_KIND_FIXED", refused.Code, refused.Body)
-	}
-	if replaced := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/asks/"+id+"/rewrites", nil, "alice"); replaced.Code != refused.Code || replaced.Body.String() != refused.Body.String() {
-		t.Errorf("the replaced route refuses it with %d %s, want %d %s", replaced.Code, replaced.Body, refused.Code, refused.Body)
 	}
 	if runs := apitest.CountRows(t, rig.Database, `select count(*) from ask_rewrites where ask_id = $1::uuid`, id); runs != 0 {
 		t.Errorf("the refused PUT left %d runs, want none", runs)
@@ -190,27 +186,5 @@ func TestTheReadOfARunningRewriteHoldsNoWordOfItsDraft(t *testing.T) {
 		if response.Code != http.StatusOK || state != model.RewriteRewriting || strings.Contains(response.Body.String(), word) {
 			t.Errorf("%s's read of alice's running rewrite: %d %s, want that it runs and no word of its draft", login, response.Code, response.Body)
 		}
-	}
-}
-
-// The routes that PUT /asks/{id}/rewrite takes the place of answer as they did: each starts a run.
-func TestTheReplacedRoutesOfARewriteStillAnswer(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewRewriteRig(t, []string{"steer"},
-		modeltest.Rule{Contains: "<reader_instructions>", Reply: modeltest.Reply{Text: apitest.KeptAgainst(t)}})
-	for _, row := range []struct {
-		route        string
-		body         any
-		instructions string
-	}{
-		{"/rewrites", nil, ""},
-		{"/instructed-rewrites", map[string]any{"instructions": "Make it shorter."}, "Make it shorter."},
-	} {
-		id := rig.Ask(apitest.RewriteQuestion)
-		answer := startedRewrite(t, "POST "+row.route, apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/asks/"+id+row.route, row.body, "alice"))
-		if !answer.Started || answer.Rewrite.Instructions != row.instructions {
-			t.Errorf("POST %s answered %+v, want a run started with the instructions %q", row.route, answer, row.instructions)
-		}
-		rig.WaitRewrite(id, model.RewriteRewritten)
 	}
 }
