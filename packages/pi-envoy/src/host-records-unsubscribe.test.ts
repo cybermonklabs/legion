@@ -1323,7 +1323,7 @@ describe("a person's unsubscribe on the native path", () => {
           expect(await asks.wholeList()).toBe("not-known");
           expect(
             given.changes.filter(({ kind }) => kind === "follow").map(({ topic }) => topic)
-          ).toEqual(row.forms);
+          ).toEqual([...row.forms]);
         })()
     );
 
