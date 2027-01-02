@@ -978,7 +978,8 @@ func TestTheVerificationRevisionHidesTheSessionOfACrossProjectResult(t *testing.
 		t.Fatal("the writer stored no decision for #70")
 	}
 	row := storedVerification{repo: r.repo, number: 70, head: apitest.HeadCommit, issue: r.issue, pass: true,
-		counted: []verificationCounted{{Kind: "check", ID: "k1", Commit: apitest.HeadCommit, Source: source, Detail: "pass"}}}
+		counted: []verificationCounted{{Kind: "check", ID: "k1", Commit: apitest.HeadCommit, Source: source, Detail: "pass"}},
+		missing: []verificationMissing{}}
 	legacy := storeVerification(t, r, row)
 	row.counted[0].ID += "/" + result.ID
 	referenced := storeVerification(t, r, row)
@@ -1011,6 +1012,7 @@ func TestTheVerificationRouteRedactsARevisionWrittenAfterAccessWasRevoked(t *tes
 		insert into project_access (project_key, principal_kind, principal, added_by)
 		values ('GATE', 'person', 'bob', '{"kind":"user","id":"alice"}')`)
 	row := storedVerification{repo: r.repo, number: 70, head: apitest.HeadCommit, issue: r.issue,
+		counted: []verificationCounted{},
 		missing: []verificationMissing{{Kind: "check", Detail: "initial private details"}}}
 	initial := storeVerification(t, r, row)
 	if before := readVerification(t, r.handler, "bob", r.repo, 70); before.Revision != initial || before.Issue == nil ||
