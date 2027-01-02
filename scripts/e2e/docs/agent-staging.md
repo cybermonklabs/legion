@@ -184,7 +184,7 @@ Times are in Unix seconds.
 
 - `starts`: each agent program that lives in the pod of the issue and in the pod of the project's controller, as `agent`, `role`, `generation`, `way`, `turn` and `conversation`.
   `agent` is the name of its claim, `generation` is the number of this start, and `turn` says whether the daemon has it in a turn.
-  `way` is `v2` for a program that the launcher runs, which is a child of Claude Code's ACP adapter, and `v1` for one below `legion worker-shim`.
+  `way` is `v2` for a program that the launcher runs, which is a child of Claude Code's ACP adapter or `omp acp` itself, and `v1` for one below `legion worker-shim`.
   `conversation` has the `id`, the `first` entry and the number of `entries` of the stored conversation, or is null.
   Claude Code's conversation is a file on the disk of the pod, and Oh My Pi's is in the database of the project's sessions, which the program reads from inside the pod.
   Where the door `store` stands before that database, this reading is a connection of the pod there: a fault counts it, and a `refuse` makes the reading fail.

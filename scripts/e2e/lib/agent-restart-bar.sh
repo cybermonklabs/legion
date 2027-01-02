@@ -35,7 +35,7 @@ bar_judge='
     elif $right == [] and $r.starts < $r.limit then "UNKNOWN only \($r.starts) starts were ended, want \($r.limit)"
     elif $right == [] then "the \($owner) was not told after \($r.starts) starts"
     elif $right[0].starts < $r.limit then "the \($owner) was told after \($right[0].starts) starts, want \($r.limit)"
-    elif ($right | length) > 1 and $owner != "parent" then "the \($owner) was told \($right | length) times"
+    elif ($right | length) > 1 and $owner == "controller" then "the \($owner) was told \($right | length) times"
     elif any(range($right | length); $right[.].starts < (. + 1) * $r.limit)
       then "the \($owner) was told \($right | length) times after \($right[-1].starts) starts, want once for each \($r.limit)"
     elif $right[0].role != $role then "the notice is about the \($right[0].role), not the \($role)"
@@ -63,8 +63,8 @@ self_test_bar() {
       says("does not name X-2"; .; .told[0].text |= sub("X-2"; "X-1")), says("the notice is about the tester"; .; .told[0].role = "tester")),
     (("architect-fails", "child-architect-fails") | says("UNKNOWN the daemon still started it after 5 starts"; .; .starts = 5 | .quiet = false), says(""; .; .starts = 7 | .quiet = false)),
     says("was told 2 times"; "architect-fails"; .starts = 6 | .told += [.told[0] | .starts = 6]),
-    says(""; "child-architect-fails"; .starts = 6 | .told += [.told[0] | .starts = 6]),
-    says("was told 2 times after 5 starts, want once for each 3"; "child-architect-fails"; .starts = 5 | .told += [.told[0] | .starts = 5]),
+    (("worker-fails", "child-architect-fails") | says(""; .; .starts = 6 | .told += [.told[0] | .starts = 6]),
+      says("was told 2 times after 5 starts, want once for each 3"; .; .starts = 5 | .told += [.told[0] | .starts = 5])),
     says("controller was told"; "worker-fails"; .told += [{who: "controller", text: "no"}]),
     says("controller was told"; "child-architect-fails"; .told[0].who = "controller"),
     says("parent was told"; "architect-fails"; .told += [{who: "parent", text: "no"}]),
@@ -96,7 +96,11 @@ self_test_bar() {
 
 # shellcheck disable=SC2016
 bars_agent() {
-  local end further=''
+  local end further='' owner=architect told='[.told[] | select(.who == $owner) | .at]'
+  case $what in
+    architect-fails) owner=controller ;;
+    child-architect-fails) owner=parent ;;
+  esac
   if [ "$what" = child-architect-fails ]; then
     parent=$issue place=$dir/child
     runner create --case "agent-restart-$program-$what" --spec-file "$spec" --parent "$parent" "${planned[@]}" || unknown "the child was not made"
@@ -115,8 +119,9 @@ bars_agent() {
   until [ "$SECONDS" -ge "$end" ]; do
     ! staging read pods >"$dir/pods.json" || jq -c --argjson at "$(date +%s)" '{at: $at, pods: .}' "$dir/pods.json" >>"$dir/looks.jsonl"
     if staging read barred "$role" >"$dir/barred.json" && staging read published >"$dir/published.json" && bar_reading "$dir" >"$dir/run.json"; then
-      ! jq -e --argjson now "$(date +%s)" '.told != [] and .quiet and $now - .told[0].at >= 150' "$dir/run.json" >/dev/null || break
-      if [ -z "$further" ] && jq -e '.told != [] and .starts >= 2 * .limit' "$dir/run.json" >/dev/null; then
+      [ -n "$further" ] || ! jq -e --arg owner "$owner" --argjson now "$(date +%s)" "$told"' as $told | $told != [] and .quiet and $now - $told[-1] >= 150' \
+        "$dir/run.json" >/dev/null || break
+      if [ -z "$further" ] && jq -e --arg owner "$owner" "$told"' != [] and .starts >= 2 * .limit' "$dir/run.json" >/dev/null; then
         further=yes
         end=$((SECONDS + 150))
       fi
