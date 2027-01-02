@@ -1,13 +1,15 @@
 // The f1/f2 instruments. count-full-builds reads CodeGraph's own record: a local full build re-indexes every file in
 // this pod, so min(files.indexed_at) is after it started; a base keeps the builder's indexed_at on every unchanged
-// file. An index it cannot read, and a run that enumerated no index at all, count UNKNOWN, never 0.
+// file. An index it cannot read, and a run that enumerated no index at all, count UNKNOWN, never 0, and the command
+// then exits 1.
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { indexDirName } from "./origin.mjs";
 
-// The checkout's index directories: CODEGRAPH_DIR's when it is set, else every directory .codegraph or .codegraph-*,
-// with or without a database (one without counts UNKNOWN: an index the instrument cannot read is not a zero).
+// The checkout's index directories: CODEGRAPH_DIR's when it is set, else every .codegraph or .codegraph-* that is a
+// directory or whose target the instrument cannot read (a link whose target is gone, say), with or without a database:
+// each that it cannot read counts UNKNOWN, since an index the instrument cannot read is not a zero.
 function indexDirs(checkout, env) {
   if (env.CODEGRAPH_DIR?.trim()) return [path.join(checkout, indexDirName(env))];
   let names = [];
@@ -22,21 +24,31 @@ function indexDirs(checkout, env) {
       try {
         return fs.statSync(dir).isDirectory();
       } catch {
-        return false;
+        return true;
       }
     });
 }
 
 function countIndex(dir, since) {
-  if (!fs.existsSync(path.join(dir, "codegraph.db")))
-    return { index: path.basename(dir), fullBuilds: "UNKNOWN", files: null };
+  const unknown = (reason, files = null) => ({
+    index: path.basename(dir),
+    fullBuilds: "UNKNOWN",
+    files,
+    reason,
+  });
+  try {
+    fs.statSync(dir);
+  } catch (error) {
+    return unknown(`cannot read the index directory (${error.code ?? "error"})`);
+  }
+  if (!fs.existsSync(path.join(dir, "codegraph.db"))) return unknown("no database");
   try {
     const handle = new DatabaseSync(path.join(dir, "codegraph.db"), { readOnly: true });
     try {
       const row = handle
         .prepare("SELECT MIN(indexed_at) AS first, COUNT(*) AS files FROM files")
         .get();
-      if (!row.files) return { index: path.basename(dir), fullBuilds: "UNKNOWN", files: 0 };
+      if (!row.files) return unknown("no files", 0);
       return {
         index: path.basename(dir),
         fullBuilds: row.first >= since ? 1 : 0,
@@ -47,7 +59,7 @@ function countIndex(dir, since) {
       handle.close();
     }
   } catch {
-    return { index: path.basename(dir), fullBuilds: "UNKNOWN", files: null };
+    return unknown("cannot read the database");
   }
 }
 
@@ -72,7 +84,7 @@ export function countFullBuilds(args, env = process.env) {
   });
   const unknown = checkouts.length === 0 || checkouts.some((c) => c.fullBuilds === "UNKNOWN");
   return {
-    code: 0,
+    code: unknown ? 1 : 0,
     result: {
       since: new Date(sinceMs).toISOString(),
       checkouts,
@@ -81,19 +93,21 @@ export function countFullBuilds(args, env = process.env) {
   };
 }
 
-// CodeGraph 1.6.4's program options, which commander takes out of the arguments wherever they stand before a "--".
+// CodeGraph 1.6.4's program options, which bin/codegraph.js:119 filters out of its whole command line before commander
+// parses it, wherever they stand (also after a "--").
 const PROGRAM_FLAGS = new Set(["--color", "--no-color"]);
 // install's options that take a value (bin/codegraph.js: -t/--target, -l/--location, --print-config).
 const INSTALL_VALUES = new Set(["--target", "--location", "--print-config"]);
 const INSTALL_VALUE_LETTERS = new Set(["t", "l"]);
 
 // Whether install's arguments run init, as commander parses them for 1.6.4: --init, or -i in a group before any t or
-// l (whose value is the rest of the group, else the next argument, whatever it is); --print-config and --refresh
-// return before init, and so does help. An option 1.6.4 does not know is passed over, so an unknown spelling errs
-// toward a recorded build; everything after a "--" is an operand.
+// l (whose value is the rest of the group, else the next argument, whatever it is); --refresh, a --print-config whose
+// last value is not "", and help return before init. An option 1.6.4 does not know is passed over, so an unknown
+// spelling errs toward a recorded build; everything after a "--" is an operand.
 function installRunsInit(args) {
   let init = false;
   let returns = false;
+  let printConfig = "";
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === "--") break;
@@ -101,8 +115,8 @@ function installRunsInit(args) {
       const eq = arg.indexOf("=");
       const name = eq < 0 ? arg : arg.slice(0, eq);
       if (INSTALL_VALUES.has(name)) {
-        if (eq < 0) i++;
-        if (name === "--print-config") returns = true;
+        const value = eq < 0 ? args[++i] : arg.slice(eq + 1);
+        if (name === "--print-config") printConfig = value ?? "";
       } else if (arg === "--init") init = true;
       else if (arg === "--refresh" || arg === "--help") returns = true;
       continue;
@@ -119,14 +133,13 @@ function installRunsInit(args) {
       else if (letter === "h") returns = true;
     }
   }
-  return init && !returns;
+  return init && !returns && printConfig === "";
 }
 
 // What the arguments after CodeGraph's bin/codegraph.js build in full: "init", "index", "install --init" (install
 // with its init flag runs init in the working directory), or null.
 export function fullBuildOf(args) {
-  const end = args.indexOf("--");
-  const rest = args.filter((arg, i) => !(PROGRAM_FLAGS.has(arg) && (end < 0 || i < end)));
+  const rest = args.filter((arg) => !PROGRAM_FLAGS.has(arg));
   const at = rest[0] === "--" ? 1 : 0;
   const command = rest[at];
   if (command === "init" || command === "index") return command;
@@ -135,8 +148,8 @@ export function fullBuildOf(args) {
 }
 
 // The live-demo instrument: once a second, every process running CodeGraph's CLI with a full build (init, index,
-// install with its init flag), by argv, printed once per process as a JSON line; at the end a summary. --duration 0
-// runs until killed.
+// install with its init flag), printed once per process as a JSON line of its action (fullBuildOf's) and its process
+// ID, never its arguments, which can name private checkouts; at the end a summary. --duration 0 runs until killed.
 export async function sampleFullBuilds(args) {
   let interval = 1;
   let duration = 0;
@@ -158,7 +171,8 @@ export async function sampleFullBuilds(args) {
         continue;
       }
       const at = argv.findIndex((a) => a.endsWith("/lib/dist/bin/codegraph.js"));
-      if (at < 0 || !fullBuildOf(argv.slice(at + 1))) continue;
+      const action = at < 0 ? null : fullBuildOf(argv.slice(at + 1));
+      if (!action) continue;
       let started;
       try {
         started = fs.readFileSync(`/proc/${name}/stat`, "utf8").split(") ")[1].split(" ")[19];
@@ -169,7 +183,7 @@ export async function sampleFullBuilds(args) {
       if (seen.has(key)) continue;
       seen.set(key, true);
       process.stdout.write(
-        `${JSON.stringify({ at: new Date().toISOString(), pid: Number(name), argv })}\n`
+        `${JSON.stringify({ at: new Date().toISOString(), pid: Number(name), action })}\n`
       );
     }
     await new Promise((resolve) => setTimeout(resolve, interval * 1000));

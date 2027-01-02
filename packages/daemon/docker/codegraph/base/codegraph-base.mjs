@@ -9,8 +9,9 @@
 //   intercept <codegraph command line>        the launcher's full builds, under the pod's build lock: none in a listed
 //                                             checkout, CodeGraph's CLI in any other
 //   build --repo ... --repository-id ... --branch ... (--production-buckets|--test-buckets) <west>,<central> [--backend file://<dir>]
-//   count-full-builds --since <RFC3339> <dir>...
-//   sample-full-builds [--interval <s>] [--duration <s>]
+//   count-full-builds --since <RFC3339> <dir>...  0 with a total, 1 UNKNOWN (an index it finds and cannot read, or
+//                                             none at all), 2 error
+//   sample-full-builds [--interval <s>] [--duration <s>]  each full build's action and process ID, one JSON line each
 //   gc                                        one gc pass over the pod store (R5); one JSON line
 //   gc-loop [--ensure]                        the pod store's gc loop: its state (0 running, 3 stopped), or start it
 //   store-state [--json]                      the pod store's census (c-r19): per repository its counted bytes, limit
