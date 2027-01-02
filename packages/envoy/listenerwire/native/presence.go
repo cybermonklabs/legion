@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -68,6 +69,13 @@ type presenceWire struct {
 	TmuxPlace        *TmuxPlace    `json:"tmux_place,omitempty"`
 	Mail             *PresenceMail `json:"mail,omitempty"`
 }
+
+var orderedInstanceID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
+// OrderedInstanceID says whether id is a UUID of version 7 as lowercase text. Such an id begins with the time
+// at which it was made. So of two processes that each make one as they start, the one with the greater text
+// started last, as far as the clocks of their machines agree.
+func OrderedInstanceID(id string) bool { return orderedInstanceID.MatchString(id) }
 
 func PresenceKey(sid, clientInstanceID string) (string, error) {
 	if err := checkNativeSessionID(sid); err != nil {
