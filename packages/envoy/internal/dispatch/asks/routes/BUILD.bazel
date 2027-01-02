@@ -47,8 +47,6 @@ go_library(
         "//packages/envoy/internal/dispatch/usecases/asking",
         "//packages/envoy/listenerwire/native",
         "@com_github_google_uuid//:uuid",
-        "@org_golang_x_text//language",
-        "@org_golang_x_text//message",
     ],
 )
 

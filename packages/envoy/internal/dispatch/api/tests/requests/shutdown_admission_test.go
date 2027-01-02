@@ -180,7 +180,7 @@ func TestAnAskRewriteReservesItsRunBeforeItsFirstCommit(t *testing.T) {
 		rig := testserver.NewRewriteRig(t, nil)
 		id := rig.Ask(apitest.RewriteQuestion)
 		api.ServerBackgroundForTest(rig.Served).Stop()
-		response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/asks/"+id+"/rewrites", nil, "alice")
+		response := apitest.DispatchRequest(t, rig.Handler, http.MethodPut, "/api/v2/asks/"+id+"/rewrite", nil, "alice")
 		requireShuttingDown(t, "a Rewrite once admission stopped", response)
 		if rows := apitest.CountRows(t, rig.Database, `select count(*) from ask_rewrites where ask_id = $1::uuid`, id); rows != 0 {
 			t.Fatalf("the refused Rewrite committed %d rewrite rows, want none", rows)
@@ -199,7 +199,7 @@ func TestAnAskRewriteReservesItsRunBeforeItsFirstCommit(t *testing.T) {
 		holder := apitest.LockedTable(t, rig.Database, "ask_rewrites")
 		answered := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
-			answered <- apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/asks/"+id+"/rewrites", nil, "alice")
+			answered <- apitest.DispatchRequest(t, rig.Handler, http.MethodPut, "/api/v2/asks/"+id+"/rewrite", nil, "alice")
 		}()
 		storetest.WaitForLockWaiters(t, holder, 1)
 		api.ServerBackgroundForTest(rig.Served).Stop()

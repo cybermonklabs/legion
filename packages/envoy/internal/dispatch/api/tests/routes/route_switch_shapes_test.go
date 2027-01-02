@@ -164,8 +164,8 @@ func switchedShapes(t *testing.T, rig *switchRig, plain http.Handler) []switched
 			final: shapedRequest{"/api/v2/me/marks", `{"items":[{"kind":"issue","id":"` + rig.issue + `","read":true}]}`}},
 		{method: http.MethodPatch, address: "/issues/{key}", cases: one("PATCH /issues/{key}"),
 			old: shapedRequest{issue, `{"title":"Another title"}`}, final: shapedRequest{issue, `{"title":"Another title"}`}, status: http.StatusOK},
-		{method: http.MethodPut, address: "/asks/{id}/rewrite", cases: one("POST /asks/{id}/rewrites"),
-			old: shapedRequest{target: "/api/v2/asks/" + ask + "/rewrites"}, final: shapedRequest{target: "/api/v2/asks/" + ask + "/rewrite"}},
+		{method: http.MethodPut, address: "/asks/{id}/rewrite", cases: one("PUT /asks/{id}/rewrite"),
+			old: shapedRequest{target: "/api/v2/asks/" + ask + "/rewrite"}, final: shapedRequest{target: "/api/v2/asks/" + ask + "/rewrite"}},
 		{method: http.MethodPut, address: "/follows/{follower}/{node}", cases: map[string]shapedCase{
 			"ask": {"PUT /asks/{id}/followers/{session_id}", map[string]string{"id": "node", "session_id": "follower"}},
 		}, old: shapedRequest{"/api/v2/asks/" + ask + "/followers/ses-1", `{}`}, final: shapedRequest{"/api/v2/follows/ses-1/" + followed, `{}`}},
