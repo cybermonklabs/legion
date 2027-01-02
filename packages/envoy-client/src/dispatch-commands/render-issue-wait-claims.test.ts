@@ -31,6 +31,7 @@ function nativeWait(id: string, { launch, session }: Launch): NativeWait {
       launch,
       session,
       waiting_on: REASON,
+      shown_waiting_on: REASON,
       declared_at: "2027-01-01T02:02:00Z",
       wake_at: "2027-01-01T05:00:00Z",
       current: true,

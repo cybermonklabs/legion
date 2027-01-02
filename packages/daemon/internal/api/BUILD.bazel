@@ -31,6 +31,11 @@ TASK_LAUNCH_CLAIM_TESTS = [
     "TestTheRetainedWaitsViewNamesTheClaimOfEachNativeLaunchFromTheDaemonAlone",
 ]
 
+# keep
+NATIVE_WAIT_REASON_TESTS = [
+    "TestANativeWaitReasonReachesOtherReadersOnlyAsDispatchLetsItsProjectSeeIt",
+]
+
 go_library(
     name = "api",
     srcs = glob(
@@ -96,7 +101,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(SETTINGS_TLS_TESTS + REVIEW_PUBLIC_WRITE_TESTS + RETAINED_WAIT_TESTS + TASK_LAUNCH_CLAIM_TESTS),
+        anchored(SETTINGS_TLS_TESTS + REVIEW_PUBLIC_WRITE_TESTS + RETAINED_WAIT_TESTS + TASK_LAUNCH_CLAIM_TESTS + NATIVE_WAIT_REASON_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/api/api_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -264,6 +269,23 @@ go_test_part(
     args = [
         "-test.run",
         anchored(RETAINED_WAIT_TESTS),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+    tags = ["x86_64"],
+    tools = ["jj"],
+)
+
+# The reason a native wait shows outside its own session runs in a small part, since PR ci runs no medium test.
+go_test_part(
+    name = "api_native_wait_reason_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(NATIVE_WAIT_REASON_TESTS),
     ],
     deadline = 60,
     services = ["postgres"],

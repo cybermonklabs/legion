@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The workflow read gives each native task wait a `shown_waiting_on`: its reason as the reader may
+  pass it on to anyone who reads its answers. For the daemon that runs the wait, it is the reason
+  held to what a limited member of that daemon's project may see, while `waiting_on` stays whole
+  for the deadline message to the worker. For every other reader, it is the reader's own held
+  `waiting_on`.
+time: 2027-01-02T12:23:30Z
+custom:
+  Issue: INFRA-3570

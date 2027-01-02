@@ -30,6 +30,11 @@ type nativeWaitSight struct {
 
 func newNativeWaitSight(t *testing.T) nativeWaitSight {
 	t.Helper()
+	return newNativeWaitSightNaming(t, func(f nativeWaitSight) string { return "Waiting on " + f.hidden + " to merge" })
+}
+
+func newNativeWaitSightNaming(t *testing.T, reason func(nativeWaitSight) string) nativeWaitSight {
+	t.Helper()
 	rig := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer"})
 	attempt := rig.Take(t, "work", rig.Team)
 	worker := rig.Worker(t, "session-waiting-worker")
@@ -38,7 +43,7 @@ func newNativeWaitSight(t *testing.T) nativeWaitSight {
 	deps := *api.ServerDepsForTest(rig.Served)
 	private := rig.Project(t)
 	f := nativeWaitSight{TaskSettlementFixture: rig, wait: uuid.NewString(), hidden: rig.IssueIn(t, private).Key}
-	f.reason = "Waiting on " + f.hidden + " to merge"
+	f.reason = reason(f)
 	testserver.MakeProjectPrivateFor(t, rig.Database, deps, private, "alice")
 	testserver.SeedMember(t, rig.Database, deps, apitest.SightControl, "full", private)
 	testserver.SeedMember(t, rig.Database, deps, apitest.SightOutsider, "full", "")
@@ -49,7 +54,12 @@ func newNativeWaitSight(t *testing.T) nativeWaitSight {
 	return f
 }
 
-func (f nativeWaitSight) nativeReason(t *testing.T, what string, caller testserver.TourCaller, trees bool) (string, *httptest.ResponseRecorder) {
+type nativeWaitReasons struct {
+	waitingOn string
+	shown     *string
+}
+
+func (f nativeWaitSight) nativeReason(t *testing.T, what string, caller testserver.TourCaller, trees bool) (nativeWaitReasons, *httptest.ResponseRecorder) {
 	t.Helper()
 	request := f.RequestFor(t, http.MethodGet, "/workflow", caller, nil)
 	if trees {
@@ -62,8 +72,9 @@ func (f nativeWaitSight) nativeReason(t *testing.T, what string, caller testserv
 				ID       string `json:"id"`
 				Current  bool   `json:"current"`
 				TaskWait *struct {
-					ID        string `json:"id"`
-					WaitingOn string `json:"waiting_on"`
+					ID             string  `json:"id"`
+					WaitingOn      string  `json:"waiting_on"`
+					ShownWaitingOn *string `json:"shown_waiting_on"`
 				} `json:"task_wait"`
 			} `json:"waits"`
 		} `json:"people"`
@@ -73,25 +84,36 @@ func (f nativeWaitSight) nativeReason(t *testing.T, what string, caller testserv
 			if !wait.Current || wait.TaskWait == nil || wait.TaskWait.ID != f.wait {
 				t.Fatalf("%s: the native wait %s is %+v, want the current wait with its task_wait", what, f.wait, wait)
 			}
-			return wait.TaskWait.WaitingOn, response
+			return nativeWaitReasons{waitingOn: wait.TaskWait.WaitingOn, shown: wait.TaskWait.ShownWaitingOn}, response
 		}
 	}
 	t.Fatalf("%s: the workflow read has no row of the native wait %s: %s", what, f.wait, response.Body)
-	return "", nil
+	return nativeWaitReasons{}, nil
+}
+
+func wantShown(t *testing.T, what string, got nativeWaitReasons, want string) {
+	t.Helper()
+	if got.shown == nil || *got.shown != want {
+		shown := "no shown_waiting_on"
+		if got.shown != nil {
+			shown = fmt.Sprintf("the shown_waiting_on %q", *got.shown)
+		}
+		t.Errorf("%s: the native wait has %s beside the waiting_on %q, want the shown_waiting_on %q", what, shown, got.waitingOn, want)
+	}
 }
 
 func TestANativeWaitReasonNamingAHiddenIssueIsWithheldFromWhoMayNotSeeIt(t *testing.T) {
 	t.Parallel()
 	f := newNativeWaitSight(t)
 	for _, reader := range []struct {
-		name   string
-		as     testserver.TourCaller
-		reason string
+		name          string
+		as            testserver.TourCaller
+		reason, shown string
 	}{
-		{"a member who sees the named issue", testserver.TourPerson(apitest.SightControl), f.reason},
-		{"the daemon that runs the wait", f.Daemon, f.reason},
-		{"a member who may not see the named issue", testserver.TourPerson(apitest.SightOutsider), waitReasonWithheld},
-		{"a limited member of the wait's own project", testserver.TourPerson(apitest.SightRestricted), waitReasonWithheld},
+		{"a member who sees the named issue", testserver.TourPerson(apitest.SightControl), f.reason, f.reason},
+		{"the daemon that runs the wait", f.Daemon, f.reason, waitReasonWithheld},
+		{"a member who may not see the named issue", testserver.TourPerson(apitest.SightOutsider), waitReasonWithheld, waitReasonWithheld},
+		{"a limited member of the wait's own project", testserver.TourPerson(apitest.SightRestricted), waitReasonWithheld, waitReasonWithheld},
 	} {
 		for _, form := range []struct {
 			name  string
@@ -99,13 +121,27 @@ func TestANativeWaitReasonNamingAHiddenIssueIsWithheldFromWhoMayNotSeeIt(t *test
 		}{{"JSON", false}, {"text trees", true}} {
 			what := reader.name + " reads the workflow as " + form.name
 			got, response := f.nativeReason(t, what, reader.as, form.trees)
-			if got != reader.reason {
-				t.Errorf("%s: the native wait's reason is %q, want %q", what, got, reader.reason)
+			if got.waitingOn != reader.reason {
+				t.Errorf("%s: the native wait's reason is %q, want %q", what, got.waitingOn, reader.reason)
 			}
+			wantShown(t, what, got, reader.shown)
 			if reader.reason == waitReasonWithheld && strings.Contains(response.Body.String(), f.hidden) {
 				t.Errorf("%s: the answer names the hidden issue %s: %s", what, f.hidden, response.Body)
 			}
 		}
+	}
+}
+
+func TestTheDaemonThatRunsAWaitIsShownAReasonNamingAnIssueOfItsOwnProjectWhole(t *testing.T) {
+	t.Parallel()
+	f := newNativeWaitSightNaming(t, func(f nativeWaitSight) string { return "Waiting on " + f.Issue.Key + " to merge" })
+	for _, trees := range []bool{false, true} {
+		what := fmt.Sprintf("the daemon that runs the wait reads the workflow (text trees %t)", trees)
+		got, _ := f.nativeReason(t, what, f.Daemon, trees)
+		if got.waitingOn != f.reason {
+			t.Errorf("%s: the native wait's reason is %q, want %q", what, got.waitingOn, f.reason)
+		}
+		wantShown(t, what, got, f.reason)
 	}
 }
 
@@ -157,9 +193,10 @@ func TestBothWaitRowsOfAnIssueStandForEachReaderWithTheirReasonsHeldToSight(t *t
 				reader.name, retained.Waits, reader.retained, publicReason)
 		}
 		native, workflow := f.nativeReason(t, reader.name+" reads the workflow", testserver.TourPerson(reader.login), false)
-		if native != reader.native {
-			t.Errorf("%s: the native wait's reason is %q, want %q", reader.name, native, reader.native)
+		if native.waitingOn != reader.native {
+			t.Errorf("%s: the native wait's reason is %q, want %q", reader.name, native.waitingOn, reader.native)
 		}
+		wantShown(t, reader.name+" reads the workflow", native, reader.native)
 		if reader.native == waitReasonWithheld {
 			for what, body := range map[string]string{"issue": issue.Body.String(), "workflow": workflow.Body.String()} {
 				if strings.Contains(body, f.hidden) {

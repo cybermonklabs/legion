@@ -11,7 +11,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/sightkit"
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -159,7 +161,7 @@ func (s *Server) ReadLegionIssue(ctx context.Context, content *store.Pool, key s
 }
 
 // WaitReasonWithheld stands in place of a wait's reason that names an issue its reader may not see.
-const WaitReasonWithheld = "Wait reason withheld"
+const WaitReasonWithheld = report.WaitReasonWithheld
 
 // HoldWaitReasonsToSight replaces each of reasons that names an issue the request's viewer may not see with
 // WaitReasonWithheld, and leaves every other reason whole. The wait that holds a reason stays in the answer.
@@ -167,6 +169,20 @@ func HoldWaitReasonsToSight(ctx context.Context, q store.Queryer, reasons []*str
 	if !ViewerHidesRows(ctx) {
 		return nil
 	}
+	return holdWaitReasons(ctx, q, reasons, func(owner store.Queryer, keys []string) (map[string]bool, error) {
+		return HiddenIssueKeys(ctx, owner, keys)
+	})
+}
+
+// HoldWaitReasonsTo is HoldWaitReasonsToSight of viewer in place of the request's viewer, for a reason that its
+// reader passes on to readers who may see less than it does.
+func HoldWaitReasonsTo(ctx context.Context, q store.Queryer, viewer model.Viewer, reasons []*string) error {
+	return holdWaitReasons(ctx, q, reasons, func(owner store.Queryer, keys []string) (map[string]bool, error) {
+		return sightkit.HiddenIssueKeysOf(ctx, owner, viewer, keys)
+	})
+}
+
+func holdWaitReasons(ctx context.Context, q store.Queryer, reasons []*string, hiddenOf func(store.Queryer, []string) (map[string]bool, error)) error {
 	var keys []string
 	for _, reason := range reasons {
 		keys = append(keys, IssueKeyInText.FindAllString(*reason, -1)...)
@@ -176,7 +192,7 @@ func HoldWaitReasonsToSight(ctx context.Context, q store.Queryer, reasons []*str
 	}
 	var hidden map[string]bool
 	if err := store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(owner store.Queryer) (err error) {
-		hidden, err = HiddenIssueKeys(ctx, owner, keys)
+		hidden, err = hiddenOf(owner, keys)
 		return err
 	}); err != nil {
 		return err

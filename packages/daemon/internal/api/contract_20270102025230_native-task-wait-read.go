@@ -7,6 +7,8 @@ import "slices"
 // without hiding the local record. The retained-waits view of an issue record lists, as
 // taskLaunchClaims, the claim of each launch of the issue's tasks that this daemon holds, read
 // from its own database alone. Older callers keep the previous list and get no new key.
+// A task wait's reason is the one Dispatch lets every reader of the project see, and
+// "Wait reason withheld" where Dispatch gives none.
 const nativeTaskWaitReadContract = 20270102025230
 
 func init() {
