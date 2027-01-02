@@ -73,20 +73,24 @@ body: |-
   puts them before the pages the key names where a writer changed the key since that write read it
   (heldRev), and after them otherwise, so that no page another process read after the lease passed
   goes behind them (TestAFailedWriteBeforeTheLeasePassesKeepsTheOrderOfReads); a held page a writer
-  since read again keeps that writer's later place in the key (readAgain). Named limit, held
-  pages: the pages the key named when that write read it go behind them too where a writer changed
-  the key since, though read before them; where its read failed, any change is taken as one; where
-  this process's Save fails and its clean-up writes no index, it notes them again as read after the
-  lease passed, or, where its index write may have landed, keeps them for its next Save, which
-  places them first where the index is unchanged; after more than one such failed write before a
-  write or Save takes them, the last one's read orders all of them; and where another process's
-  Save deletes the key after that write read it, this process's next write or Save puts them before
-  the pages that Save placed too, though read before them, so those pages go behind them. At most 1
-  charged full GET per page so put behind, at its next read, only where the byte bound or the count
-  evicts it before that read, on the listing's App JWT. A stop of this process before then leaves
-  them in those places. Each failure is logged at WARN, and a failed timed write runs again
-  validatorUsedEvery
-  less githubapp.DurableReadTimeout later while pages stay noted. At most 1 charged full GET per
+  since read again keeps that writer's later place in the key (readAgain); and where another
+  process's Save wrote the index after that write read the key, as an index later than heldIndex
+  shows, its next write or Save places none of them, so that no page that Save placed goes behind
+  them (TestAHeldPageDoesNotGoAheadOfAnotherProcesssSave). Named limit, held pages: the pages the
+  key named when that write read it go behind them too where a writer changed the key since,
+  though read before them; where its read failed, any change is taken as one; where this process's
+  Save fails and its clean-up writes no index, it notes them again as read after the lease passed,
+  or, where its index write may have landed, keeps them for its next Save, which places them first
+  where the index is unchanged; after more than one such failed write before a write or Save takes
+  them, the last one's read orders all of them; where another process's Save wrote the index
+  since, they keep the places the last Save before them gave them, behind the pages that Save
+  placed that were read before them; and where that write could not read the index, this process
+  had not seen its latest revision, and the key was not later than it or could not be read, they
+  keep those places too, though no Save wrote the index since. At most 1 charged full GET per page
+  so put behind, at its next read, only where the byte bound or the count evicts it before that
+  read, on the listing's App JWT. A stop of this process before then leaves them in those places.
+  Each failure is logged at WARN, and a failed timed write runs again validatorUsedEvery less
+  githubapp.DurableReadTimeout later while pages stay noted. At most 1 charged full GET per
   such page at its next read, only where the byte bound or the count evicts it before that read, on
   the listing's App JWT. Named limit, lapsed holder: a Save of a process whose lease lapsed that
   writes the index after indexSeen, the revision of the index the holder last wrote or read, and
