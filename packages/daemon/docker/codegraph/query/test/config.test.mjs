@@ -101,6 +101,15 @@ test("a queued explicit build leaves the queue when no request asked for it in C
   assert.throws(() => loadSettings({ CODEGRAPH_QUERY_EXPLICIT_ASK_TTL_S: "1h" }), /whole number/);
 });
 
+test("a default ask is answered within CODEGRAPH_QUERY_DEFAULT_ANSWER_S (5400)", () => {
+  assert.equal(loadSettings({}).defaultAnswerMs, 5_400_000);
+  assert.equal(
+    loadSettings({ CODEGRAPH_QUERY_DEFAULT_ANSWER_S: "3600" }).defaultAnswerMs,
+    3_600_000
+  );
+  assert.throws(() => loadSettings({ CODEGRAPH_QUERY_DEFAULT_ANSWER_S: "90m" }), /whole number/);
+});
+
 test("the code's tree and the code ConfigMap's mount: CODEGRAPH_QUERY_CODE_TREE and CODEGRAPH_QUERY_CODE_ARCHIVE", () => {
   const base = loadSettings({});
   assert.equal(base.codeTree, "");

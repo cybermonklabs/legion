@@ -214,8 +214,9 @@ export function createService(settings, deps = {}) {
   // kind: the ref kind of the request ("default", "branch", "pr", "commit"). A preparation that only default-branch
   // requests asked for is a catch-up build: a newer head replaces it in the queue. preparingDefault: a default-ref
   // request asked for the commit, whether it was told preparing or answered from an ancestor inside the bound, so while
-  // the commit is the default branch's head its build takes the next free slot (nextBuild). askedAt: the last time any
-  // request asked for the commit, which orders the explicit queue and drops an entry nobody asks for any more (pump).
+  // the commit is the default branch's head its build can go first (plan; with one build slot only once a request was
+  // told preparing, toldPreparing, which that reply sets). askedAt: the last time any request asked for the commit,
+  // which orders the explicit queue and drops an entry nobody asks for any more (pump).
   function prepare(info, commit, token, kind) {
     const key = `${info.repositoryId}/${commit}`;
     const previous = preps.get(key);
@@ -439,22 +440,30 @@ export function createService(settings, deps = {}) {
   const activeBuilds = () => [...builds.values()].length;
 
   // A repository's default build: one started for the default branch's head (build.default). At most one runs per
-  // repository: a newer head waits until it ends, and takes its slot first (nextBuild). A default build that has run
-  // longer than the repository's full build time (the longest recorded, else the initial estimate) has stalled or is
-  // the slowest yet: it holds back no newer head, which can then still be ready within one more build time, well
-  // before the Job's own deadline ends the stalled build.
-  const defaultRunning = (id) => {
-    const since = now() - fullBuildTime(id).ms;
+  // repository: a newer head waits while one that started less than holdMs ago runs (defaultRunning). holdMs is the
+  // repository's full build time B (the longest recorded, else the initial estimate), but at most D − B, where D is the
+  // time within which the service answers a default ask (defaultAnswerMs). An older build that has stalled, or is the
+  // slowest yet, so leaves a newer head one full build time to be ready within D of any default ask made after the older
+  // build started, well before the Job's own deadline ends a stalled build. With B ≥ D nothing holds a newer head back.
+  const holdMs = (id) => {
+    const full = fullBuildTime(id).ms;
+    return Math.max(0, Math.min(full, settings.defaultAnswerMs - full));
+  };
+  const defaultRunning = (id, t) => {
+    const since = t - holdMs(id);
     return [...builds.values()].some(
       (b) => b.default && b.prep.info.repositoryId === id && b.startedAt > since
     );
   };
-  const canStartDefault = (prep) =>
+  const canStartDefault = (prep, t) =>
     currentDefault(prep.info.repositoryId) === prep.commit &&
-    !defaultRunning(prep.info.repositoryId);
-  // The first class a free slot goes to: the default branch's head of a repository once a default-ref request asked for
-  // it (told preparing or answered from an ancestor; asked for explicitly too or not), where a default build can start.
-  const defaultFirst = (prep) => Boolean(prep.preparingDefault) && canStartDefault(prep);
+    !defaultRunning(prep.info.repositoryId, t);
+  // Whether a default-ref request asked for prep's commit (preparingDefault: told preparing or answered from an ancestor
+  // inside the bound) while it is the default branch's head. With one build slot only a request told preparing counts
+  // (toldPreparing): an ancestor still answers the others.
+  const defaultAsked = (prep) =>
+    currentDefault(prep.info.repositoryId) === prep.commit &&
+    Boolean(settings.maxBuilds >= 2 ? prep.preparingDefault : prep.toldPreparing);
 
   // The queued explicit builds (a pull request, a branch, a commit) in start order: the one asked for most recently
   // first (the earlier queued first among equal times).
@@ -465,16 +474,41 @@ export function createService(settings, deps = {}) {
       .sort((a, b) => b.p.askedAt - a.p.askedAt || a.i - b.i)
       .map(({ p }) => p);
 
-  // The next build a free slot goes to, with whether it is a default build: the first class (defaultFirst); else the
-  // explicit build asked for most recently; else another queued catch-up build. A default build only where its
-  // repository runs none (defaultRunning). The last step finds none today: only a default-ref request makes a catch-up
-  // build (prepare; a head poll makes none), so each one that can start is in the first class.
-  function nextBuild() {
-    const waited = queue.find(defaultFirst);
-    if (waited) return { prep: waited, asDefault: true };
-    const [explicit] = explicitQueue();
-    if (explicit) return { prep: explicit, asDefault: false };
-    const catchUp = queue.find((p) => !p.explicit && canStartDefault(p));
+  // The queued builds in the order free slots take them, decided at one clock reading t, so pump and /v1/status agree
+  // and each queued build is in exactly one class:
+  // - first: the default branch's head of a repository that a default-ref request asked for (defaultAsked), where a
+  //   default build of it can start (canStartDefault), while the default builds, running (however they started) and
+  //   first before it, hold fewer than maxBuilds − 1 slots; with one slot, any number. So from two slots up, at least
+  //   one slot always goes to the explicit queue while an explicit build waits.
+  // - explicit: the other explicit builds, a head asked for by its commit too among them, the one asked for most
+  //   recently first.
+  // - default: the other catch-up builds. One starts only while no explicit build waits, where its repository runs no
+  //   default build; it may take the last free slot.
+  function plan(t) {
+    let room =
+      settings.maxBuilds >= 2
+        ? settings.maxBuilds - 1 - [...builds.values()].filter((b) => b.default).length
+        : Number.POSITIVE_INFINITY;
+    const first = [];
+    for (const prep of queue)
+      if (room > 0 && defaultAsked(prep) && canStartDefault(prep, t)) {
+        first.push(prep);
+        room--;
+      }
+    const later = (p) => !first.includes(p);
+    return {
+      first,
+      explicit: explicitQueue().filter(later),
+      default: queue.filter((p) => !p.explicit && later(p)),
+    };
+  }
+
+  // The next build a free slot goes to at time t, with whether it is a default build (plan).
+  function nextBuild(t) {
+    const next = plan(t);
+    if (next.first.length) return { prep: next.first[0], asDefault: true };
+    if (next.explicit.length) return { prep: next.explicit[0], asDefault: false };
+    const catchUp = next.default.find((p) => canStartDefault(p, t));
     return catchUp ? { prep: catchUp, asDefault: true } : null;
   }
 
@@ -483,17 +517,22 @@ export function createService(settings, deps = {}) {
   // queues it again. The default branch's catch-up builds stay. So a free slot (a build that ended, failed or was never
   // created) never starts an expired build, and a preparation that outlasted the TTL (a slow fetch, or a bucket base
   // refused after its download) still gets its turn.
-  function dropUnasked() {
+  // The default branch's current head stays while a default-ref request asked for it, also when it was asked for by its
+  // commit too: its default demand keeps it, as it keeps a catch-up build.
+  function dropUnasked(t) {
     if (!settings.explicitAskTtlMs) return;
-    const oldest = now() - settings.explicitAskTtlMs;
+    const oldest = t - settings.explicitAskTtlMs;
+    const defaultHead = (p) =>
+      p.preparingDefault && currentDefault(p.info.repositoryId) === p.commit;
     for (const prep of [...queue])
-      if (prep.explicit && Math.max(prep.askedAt, prep.queuedAt) < oldest) drop(prep, "unasked");
+      if (prep.explicit && !defaultHead(prep) && Math.max(prep.askedAt, prep.queuedAt) < oldest)
+        drop(prep, "unasked");
   }
 
   function pump() {
-    dropUnasked();
+    dropUnasked(now());
     while (queue.length && activeBuilds() < settings.maxBuilds) {
-      const next = nextBuild();
+      const next = nextBuild(now());
       if (!next) return;
       queue.splice(queue.indexOf(next.prep), 1);
       startBuild(next.prep, next.asDefault).catch((error) =>
@@ -1059,6 +1098,10 @@ export function createService(settings, deps = {}) {
         }
         if (!commit) {
           const prep = preps.get(`${id}/${requested}`);
+          if (prep && checked.refKind === "default" && !prep.toldPreparing) {
+            prep.toldPreparing = true;
+            if (prep.state === "queued") pump();
+          }
           log({
             event: "query",
             repositoryId: id,
@@ -1421,6 +1464,7 @@ export function createService(settings, deps = {}) {
   function repositoriesStatus(ids) {
     const mine = (p) => ids.has(p.info.repositoryId);
     const queued = queue.filter(mine);
+    const order = plan(now()); // one clock reading: each queued build in exactly one list
     const queueEntry = (p) => ({
       repositoryId: p.info.repositoryId,
       commit: p.commit,
@@ -1463,16 +1507,16 @@ export function createService(settings, deps = {}) {
         running: [...builds.values()].filter((b) => mine(b.prep)).length,
         max: settings.maxBuilds,
         queued: queued.length,
-        // Each queue in start order, the classes of nextBuild: defaultFirst (the default branch's head that a default
-        // request asked for, asked for explicitly too or not, where a default build can start), then explicit (the one
-        // asked for most recently, lastAskedAt, first), then default (the other catch-up builds, each when its
-        // repository runs no default build).
+        // Each queue in start order, the classes of plan: defaultFirst (the default branch's head that a default request
+        // asked for, asked for explicitly too or not, where a default build can start, while the default builds hold
+        // fewer than max − 1 slots), then explicit (the one asked for most recently, lastAskedAt, first), then default
+        // (the other catch-up builds, each while no explicit build waits and its repository runs no default build).
         queues: {
-          defaultFirst: queued.filter(defaultFirst).map(queueEntry),
-          explicit: explicitQueue()
-            .filter((p) => mine(p) && !defaultFirst(p))
+          defaultFirst: order.first.filter(mine).map(queueEntry),
+          explicit: order.explicit
+            .filter(mine)
             .map((p) => ({ ...queueEntry(p), lastAskedAt: iso(p.askedAt) })),
-          default: queued.filter((p) => !p.explicit && !defaultFirst(p)).map(queueEntry),
+          default: order.default.filter(mine).map(queueEntry),
         },
       },
     };

@@ -1,5 +1,7 @@
 // A repository runs at most one default build: a newer head of its default branch waits until that build ends, and
 // then takes its slot before the explicit builds. Another repository's default head still goes before explicit builds.
+// Three slots: the default builds may hold two of them (CODEGRAPH_QUERY_MAX_BUILDS − 1) while explicit builds wait
+// (pump-default-share.test.mjs has two slots).
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { call, fakeGitHub, tmpdir, upstream } from "./helpers.mjs";
@@ -23,8 +25,8 @@ after(async () => {
 });
 
 test("a repository runs at most one default build; another repository's default head still goes before explicit builds", async (t) => {
-  const q = await pumpService(t, shared, 2);
-  const { c1, c2, c3, pr } = q.up.commits;
+  const q = await pumpService(t, shared, 3);
+  const { c1, c2, c3, feature, pr } = q.up.commits;
   const askInfra = async (ref) => {
     const res = await call(`${q.base}/v1/query`, {
       method: "POST",
@@ -49,7 +51,8 @@ test("a repository runs at most one default build; another repository's default 
   assert.ok(!started(q, c3), "a second default build of legion started");
   await waitFor("the pull request's build", () => started(q, pr));
 
-  // Both slots are busy. An explicit commit waits, and so does agent-infra's default head, told preparing.
+  // All three slots are busy. An explicit commit waits, and so does agent-infra's default head, told preparing.
+  await askStarted(q, feature, feature);
   await askQueued(q, c1, c1);
   const infra = await askInfra("");
   assert.equal(infra.status, 202, JSON.stringify(infra.body));

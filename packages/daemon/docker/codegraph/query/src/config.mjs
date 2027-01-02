@@ -23,6 +23,10 @@
 //   CODEGRAPH_QUERY_MAX_BUILDS (2), CODEGRAPH_QUERY_MAX_QUERIES (8), CODEGRAPH_QUERY_JOB_POLL_MS, CODEGRAPH_QUERY_PREFETCH_MS
 //   CODEGRAPH_QUERY_EXPLICIT_ASK_TTL_S (3600; 0: never): a queued pull request, branch or commit build that no request
 //     asked for this long leaves the queue (a new ask queues it again)
+//   CODEGRAPH_QUERY_DEFAULT_ANSWER_S (5400): the service's promise that a default-ref ask is answered within this time
+//     (c-r35 stops a default branch arm after 90 min). An older default build holds back a newer head of its
+//     repository for at most this time minus the full build time, so a stalled build leaves the newer head a full
+//     build time to answer within it
 //   CODEGRAPH_QUERY_GIT_BASE (https://github.com), CODEGRAPH_QUERY_ENGINE_ROOT (/opt/codegraph), CODEGRAPH_QUERY_CLI
 //   CODEGRAPH_QUERY_CODE_TREE (the git tree of the code the server runs; /v1/status names it with
 //     CODEGRAPH_QUERY_CODE_COMMIT), CODEGRAPH_QUERY_CODE_ARCHIVE (/code-archive: where the code ConfigMap is mounted;
@@ -168,6 +172,7 @@ export function loadSettings(env = process.env) {
     maxBuilds: int(env.CODEGRAPH_QUERY_MAX_BUILDS, 2),
     maxQueries: int(env.CODEGRAPH_QUERY_MAX_QUERIES, 8),
     explicitAskTtlMs: int(env.CODEGRAPH_QUERY_EXPLICIT_ASK_TTL_S, 3600) * 1000,
+    defaultAnswerMs: int(env.CODEGRAPH_QUERY_DEFAULT_ANSWER_S, 5400) * 1000,
     gitBase: env.CODEGRAPH_QUERY_GIT_BASE || "https://github.com",
     engineRoot,
     cli: env.CODEGRAPH_QUERY_CLI || codegraphCli(engineRoot),
