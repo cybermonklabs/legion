@@ -1,5 +1,4 @@
 {
-  "additionalProperties": false,
   "properties": {
     "anchor": {
       "anyOf": [
@@ -73,19 +72,12 @@
         "string"
       ]
     },
+    "comparison": {
+      "$ref": "#/components/schemas/Tied"
+    },
     "created_at": {
       "format": "date-time",
       "type": "string"
-    },
-    "document": {
-      "anyOf": [
-        {
-          "$ref": "#/components/schemas/InboxDocument"
-        },
-        {
-          "type": "null"
-        }
-      ]
     },
     "edited_at": {
       "type": [
@@ -96,16 +88,6 @@
     "id": {
       "type": "string"
     },
-    "issue": {
-      "anyOf": [
-        {
-          "$ref": "#/components/schemas/InboxIssue"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
     "issue_key": {
       "type": [
         "null",
@@ -115,21 +97,10 @@
     "kind": {
       "type": "string"
     },
-    "last_reply": {
-      "anyOf": [
-        {
-          "$ref": "#/components/schemas/AskLastReply"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
     "multiple": {
       "type": "boolean"
     },
     "opened_event_id": {
-      "format": "int64",
       "type": "integer"
     },
     "options": {
@@ -147,16 +118,7 @@
       },
       "type": "array"
     },
-    "priority": {
-      "type": [
-        "null",
-        "integer"
-      ]
-    },
     "question": {
-      "type": "string"
-    },
-    "question_block_id": {
       "type": "string"
     },
     "question_document": {
@@ -178,9 +140,6 @@
       ],
       "type": "object"
     },
-    "ref": {
-      "type": "string"
-    },
     "referenced_by_count": {
       "type": "integer"
     },
@@ -193,15 +152,7 @@
     "rewrite": {
       "$ref": "#/components/schemas/TextRewriteWithTrees"
     },
-    "scope_artifact_id": {
-      "type": "string"
-    },
     "state": {
-      "enum": [
-        "open",
-        "answered",
-        "resolved"
-      ],
       "type": "string"
     },
     "under": {
@@ -209,12 +160,6 @@
       "type": "string"
     },
     "urgency": {
-      "enum": [
-        "low",
-        "med",
-        "high",
-        "blocking"
-      ],
       "type": "string"
     },
     "waiting_on": {
@@ -222,6 +167,9 @@
     },
     "waiting_on_person": {
       "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [
@@ -242,13 +190,7 @@
     "edited_at",
     "asked_of",
     "asked_of_by",
-    "asked_of_at",
-    "opened_event_id",
-    "ref",
-    "issue",
-    "document",
-    "priority",
-    "last_reply"
+    "asked_of_at"
   ],
   "type": "object"
 }
