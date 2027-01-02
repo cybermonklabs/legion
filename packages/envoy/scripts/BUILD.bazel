@@ -37,6 +37,23 @@ harness_test(
 )
 
 tool_harness_test(
+    name = "card_questions_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/envoy/scripts",
+        "card_questions_test",
+    ],
+    data = [
+        "card_questions.py",
+        "card_questions_test.py",
+        "//scripts/e2e/lib:reads_envoy_scripts",
+    ],
+    services = ["postgres"],
+    tools = ["postgresql"],
+)
+
+tool_harness_test(
     name = "daemon_release_gate_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
@@ -105,6 +122,7 @@ with_tools_test(
     name = "e2e_local",
     size = "medium",
     args = ["$(rootpath :e2e_local_binaries)"],
+    command_case = True,
     data = [
         "e2e-local.sh",
         ":e2e_local_binaries",
@@ -375,6 +393,7 @@ with_tools_test(
     name = "legacy_subjects_gate_reader_test",
     size = "small",
     args = ["$(rootpath lib/legacy-subjects-gate-publishers.jq)"] + ["$(rootpath %s)" % golden for golden in _GATE_READER_GOLDENS],
+    command_case = True,
     data = [
         "lib/hub-file.sh",
         "lib/legacy-subjects-gate-publishers.jq",
@@ -811,6 +830,7 @@ lastseqfault_tests(
         name = "hooked_copy_path_%s_test" % group,
         size = "small",
         args = ["$(rootpath :%s_binaries)" % group],
+        command_case = True,
         data = [":%s_binaries" % group],
         test = ":hooked-copy-path.test.sh",
         tools = ["go_sdk"],
@@ -1231,6 +1251,11 @@ exports_files(
         "//packages/dispatch:__pkg__",
         "//scripts:__pkg__",
     ],
+)
+
+exports_files(
+    ["card_questions.py"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
 filegroup(

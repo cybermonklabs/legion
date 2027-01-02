@@ -273,7 +273,7 @@ func TestClosingAnIssueWithdrawsADecisionBlockNotYetSettled(t *testing.T) {
 				return documentService
 			})
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A late decision", "Context\n")
-			edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+			edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 				"actor": apitest.SessionActor(),
 				"ops": []map[string]string{{
 					"op": "insert", "after": "end",
@@ -545,7 +545,7 @@ func TestClosingAnIssueWithdrawsADecisionBlockWhoseRoomAnotherProcessLeftBehind(
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A decision on two processes", "Context\n")
 	insert := func(handler http.Handler, markdown string) {
 		t.Helper()
-		edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 			"actor": apitest.SessionActor(),
 			"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": markdown}},
 		})

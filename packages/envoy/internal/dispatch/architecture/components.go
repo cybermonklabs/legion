@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -70,31 +71,73 @@ func (i *Importer) project(
 	if err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("encode architecture snapshot: %w", err)
 	}
-	tx, err := i.store.Pool.Begin(ctx)
-	if err != nil {
-		return model.ArchitectureSource{}, fmt.Errorf("begin architecture import: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	if err := store.LockOwner(ctx, tx, store.ProjectOwner(source.Project)); err != nil {
-		return model.ArchitectureSource{}, fmt.Errorf("lock the project of an architecture import: %w", err)
-	}
-	locked, repos, moved, err := lockProjectSources(ctx, tx, source, claim)
+	var updated model.ArchitectureSource
+	var moved, changed, mapMoved, mapAdded bool
+	var event model.Event
+	err = i.store.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "architecture-sync", Subject: source.Project, Hold: -1,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			if err := store.LockOwner(ctx, tx, store.ProjectOwner(source.Project)); err != nil {
+				return fmt.Errorf("lock the project of an architecture import: %w", err)
+			}
+			var locked lockedSource
+			var repos map[int64]string
+			if locked, repos, moved, err = lockProjectSources(ctx, tx, source, claim); err != nil {
+				return err
+			}
+			i.runAfterSourcesLocked(tx)
+			if moved {
+				return nil
+			}
+			if locked.fenced {
+				return errFenced
+			}
+			if err := heldElsewhere(ctx, tx, source.ArchitectureSource, repos, parsed); err != nil {
+				return err
+			}
+			if changed = locked.lastCommit == nil || *locked.lastCommit != commit || locked.lastError != nil; !changed {
+				return nil
+			}
+			return events.LockProjectRows(ctx, tx, source.Project)
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			if moved {
+				return tx.Rollback(ctx)
+			}
+			if updated, err = storeProjection(ctx, tx, source, commit, treeSHA, encoded, parsed, claim); err != nil {
+				return err
+			}
+			if mapMoved, mapAdded, err = writeCIChecksMap(ctx, tx, mapWrite); err != nil || !changed {
+				return err
+			}
+			event, err = i.events.Append(ctx, tx, model.ArchitectureSynced.New(model.Event{ProjectKey: &source.Project}, SystemActor,
+				model.ArchitectureSyncedEventPayload{Repo: source.Repo, Branch: source.Branch, Commit: commit, Components: len(parsed.Components)}))
+			if err != nil {
+				return fmt.Errorf("append architecture.synced: %w", err)
+			}
+			return nil
+		},
+	})
 	if err != nil {
 		return model.ArchitectureSource{}, err
 	}
-	i.runAfterSourcesLocked(tx)
 	if moved {
-		return i.abortMoved(ctx, tx, source.ArchitectureSource)
+		return i.abortMoved(ctx, source.ArchitectureSource)
 	}
-	if locked.fenced {
-		return model.ArchitectureSource{}, errFenced
+	committed := i.events.CommitReturned()
+	claim.stored, claim.answered = true, true
+	logStoredCIChecksMap(mapWrite, mapMoved, mapAdded)
+	if changed {
+		i.events.PublishAt(committed, event)
+		flight.eventID = event.ID
 	}
-	if err := heldElsewhere(ctx, tx, source.ArchitectureSource, repos, parsed); err != nil {
-		return model.ArchitectureSource{}, err
-	}
+	i.storeComponentTrees(ctx, source.Project, parsed)
+	return updated, nil
+}
 
+func storeProjection(ctx context.Context, tx pgx.Tx, source loadedSource, commit, treeSHA string, encoded []byte, parsed notes.Model, claim *readClaim) (model.ArchitectureSource, error) {
 	var snapshotID int64
-	err = tx.QueryRow(ctx, `
+	err := tx.QueryRow(ctx, `
 		insert into architecture_snapshots (project_key, commit, files)
 		values ($1, $2, $3)
 		on conflict (project_key, commit) do nothing
@@ -188,31 +231,6 @@ func (i *Importer) project(
 	if err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("record architecture sync: %w", err)
 	}
-	mapMoved, mapAdded, err := writeCIChecksMap(ctx, tx, mapWrite)
-	if err != nil {
-		return model.ArchitectureSource{}, err
-	}
-
-	changed := locked.lastCommit == nil || *locked.lastCommit != commit || locked.lastError != nil
-	var event model.Event
-	if changed {
-		event, err = i.events.Append(ctx, tx, model.ArchitectureSynced.New(model.Event{ProjectKey: &source.Project}, SystemActor,
-			model.ArchitectureSyncedEventPayload{Repo: source.Repo, Branch: source.Branch, Commit: commit, Components: len(parsed.Components)}))
-		if err != nil {
-			return model.ArchitectureSource{}, fmt.Errorf("append architecture.synced: %w", err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return model.ArchitectureSource{}, fmt.Errorf("commit architecture import: %w", err)
-	}
-	committed := i.events.CommitReturned()
-	claim.stored, claim.answered = true, true
-	logStoredCIChecksMap(mapWrite, mapMoved, mapAdded)
-	if changed {
-		i.events.PublishAt(committed, event)
-		flight.eventID = event.ID
-	}
-	i.storeComponentTrees(ctx, source.Project, parsed)
 	return updated, nil
 }
 
