@@ -961,7 +961,10 @@ queues the issue comment and its deduplication marker in one transaction, keyed 
 pull request, head and staging. A failed transaction can be retried; a committed marker prevents
 a duplicate comment. A pull request without an issue gets the notice as a comment on the pull
 request, which ends with the hidden line `<!-- merge-bot-tell <staging> #<number> <head> -->`.
-The bot first reads the pull request's comments, and posts only when none holds that line. It
+The bot first reads the pull request's comments, and posts only when none that its App's bot user
+(`legion-implementer[bot]`) wrote holds that line: anyone who can read a public repository can
+comment on its pull requests, so a comment of anyone else that holds the line does not stop the
+tell. It
 records the departure as told, with the comment's URL, only after GitHub answers with the comment,
 so a failed post is tried again at the next step, and a post whose answer was lost is found by
 its line and not posted twice. An

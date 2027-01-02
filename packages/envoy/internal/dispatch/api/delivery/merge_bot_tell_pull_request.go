@@ -16,8 +16,10 @@ import (
 
 // MergeBotPullRequestComments reads and writes the comments of a pull request on GitHub, for the
 // merge bot's tell of a departure whose pull request has no Dispatch issue. ListPullRequestComments
-// answers every comment of the pull request number in repo (owner/name), and
-// CreatePullRequestComment posts body as a new comment there and answers the comment GitHub stored.
+// answers the comments of the pull request number in repo (owner/name) that the merge bot wrote,
+// and CreatePullRequestComment posts body as a new comment there and answers the comment GitHub
+// stored. The tell takes a listed comment that holds its marker as its own, so a list that holds a
+// comment of anyone else lets that person stop the tell.
 type MergeBotPullRequestComments interface {
 	ListPullRequestComments(ctx context.Context, repo string, number int) ([]githubapp.IssueComment, error)
 	CreatePullRequestComment(ctx context.Context, repo string, number int, body string) (githubapp.IssueComment, error)

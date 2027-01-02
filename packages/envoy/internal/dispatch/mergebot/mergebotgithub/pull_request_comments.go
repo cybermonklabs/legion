@@ -2,8 +2,11 @@ package mergebotgithub
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
@@ -17,7 +20,10 @@ func (w LandWrites) PullRequestComments() PullRequestComments {
 	return PullRequestComments{writes: w}
 }
 
-// ListPullRequestComments answers every comment of the pull request number in repo (owner/name).
+// ListPullRequestComments answers the comments of the pull request number in repo (owner/name) that
+// the bot user of the App whose token the land profile holds (brokertokens.WriterAppSlug) wrote.
+// Anyone who can read a public repository can comment on its pull requests, so no other comment
+// is the bot's.
 func (c PullRequestComments) ListPullRequestComments(ctx context.Context, repo string, number int) ([]githubapp.IssueComment, error) {
 	call, err := c.writes.write(ctx, repo, c.writes.landProfile(repo, false))
 	if err != nil {
@@ -27,7 +33,9 @@ func (c PullRequestComments) ListPullRequestComments(ctx context.Context, repo s
 	if err != nil {
 		return nil, call.failure(err)
 	}
-	return comments, nil
+	return slices.DeleteFunc(comments, func(comment githubapp.IssueComment) bool {
+		return !strings.EqualFold(comment.UserLogin, brokertokens.WriterAppSlug+"[bot]") || comment.AppID != 0 && comment.AppID != brokertokens.WriterAppID
+	}), nil
 }
 
 // CreatePullRequestComment posts body as a comment on the pull request number in repo (owner/name)
