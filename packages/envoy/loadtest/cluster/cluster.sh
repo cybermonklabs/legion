@@ -11,6 +11,7 @@
 #                 --production-repo OWNER/REPO [--pg-volume 100Gi | --source-size-gib G --claim-multiple M]
 #                 [--pg-cpu 32] [--pg-memory 208Gi] [--pg-compute-class dispatch-scratch-db|none]
 #                 [--runner-cpu 8] [--runner-memory 16Gi] [--runner-compute-class none]
+#                 [--listener-cpu 1] [--listener-memory 3Gi]
 #                 [--listener-image REF] [--nats-image REF] [--nats-volume 31Gi]
 #                 [--stored-order-source SHA | --stored-order-checker-commit SHA]
 #                 [--browsertype-commit SHA] [--dispatch-memory 32Gi] [--attribute-spend]
@@ -49,7 +50,8 @@
 #       208Gi, requests equal to limits, on a node of the ComputeClass --pg-compute-class, default
 #       dispatch-scratch-db, whose nodeSelector Autopilot answers with its toleration; each Dispatch
 #       server --dispatch-cpu 16 / --dispatch-memory, default 32Gi, which state.json keeps as
-#       dispatch_memory for every later render, listener 1 / 3Gi, dispatch-listener 500m / 1Gi, the token issuer 50m / 64Mi, NATS 3 × 5 / 32Gi, runner
+#       dispatch_memory for every later render, the listener's one pod --listener-cpu 1 / --listener-memory 3Gi, which
+#       each step's layout.json names, dispatch-listener 500m / 1Gi, the token issuer 50m / 64Mi, NATS 3 × 5 / 32Gi, runner
 #       --runner-cpu 8 / --runner-memory 16Gi), checks that the
 #       dispatch-listener admits Dispatch's token and takes a send's role mark from it, copies the
 #       loadgen and (with --browsertype-commit) the static browsertype of that commit for browser
@@ -57,6 +59,11 @@
 #       the sampler, whose store watch reads each hub pod's data volume from then on (The hub's
 #       data volumes, below), and prints each copy container's requests and limits and the size
 #       of the Postgres data volume.
+#       The listener's default is for a run without webhooks. With deliveries alone and no session, a
+#       listener of 2 CPUs takes 600 a second and fails at 1,080, and one of 4 takes 1,080 and uses
+#       3.9: a run with --webhook-rates needs --listener-cpu and --listener-memory for its rate. Its
+#       GOMEMLIMIT is five sixths of --listener-memory. Give at least 1Gi for each CPU: Autopilot's
+#       default class raises a pod's memory to that, and state.json and layout.json keep the flag's.
 #       The Postgres claim is --pg-volume (default 100Gi), or, for a run at a multiple, the copy
 #       at multiple M with 30% free: ceil(G × M / 0.7) Gi, G the source's size on disk in GiB
 #       (production's dispatch database, 642.6 GiB on 2026-12-18, until a restored dump's size is
@@ -654,12 +661,16 @@
 #       the window at --rate-multiple times the day's rate of each event, signed with the listener's
 #       secret (state.json secrets.github_webhook_secret, on the job's standard input), each delivery
 #       naming a seeded head, those that owe a merge-state read at the day's shares of the subscribed
-#       pull requests (-subscribed <step>/pr-subscribers.json), into <step>/webhooks.json. The sender
-#       is the only producer of what CI verify and the intakes work on, so a run of the pre-window
-#       phase on a copy with --github-fake needs --webhook-rates, or --webhook-no-record WHY, the
-#       words that state why the run sends none (its day holds no delivery, or shape, which refuses
-#       --webhook-rates, runs it), which the log gives as they are; a run without the phase, a
-#       control or a reduced one, may leave both out.
+#       pull requests (-subscribed <step>/pr-subscribers.json), into <step>/webhooks.json. It sends
+#       until the replay has ended, however its warm-up and its window end, and counts what it sent
+#       in the warm-up and in the window apart, beside its planned rate. loadgen
+#       ci-records then reads how late Dispatch's CI record watch is at the window's start and end,
+#       into <step>/ci-records.json, which no verdict reads. The sender
+#       is the only producer of what CI verify and the intakes work on, so a shape run, and a run of
+#       the pre-window phase on a copy, with --github-fake needs --webhook-rates, or
+#       --webhook-no-record WHY, the words that state why the run sends none, which the log gives as
+#       they are; a replay-mix run without the phase, a control or a reduced one, may leave both out.
+#       The listener needs a size for the rate of the deliveries (--listener-cpu, up's help).
 #       The named day: --embed-sample and --webhook-rates are of the mix's named day (its
 #       source.from to source.to), and so is each sample up kept the day of (state.json
 #       named_days, up's help); one of another day, or a state.json that records none, is refused
@@ -1491,8 +1502,11 @@
 #       What follows the window follows the one loadgen run opened, as its meta.json gives it once
 #       written: a timed arm of the measured replay at or past --warmup waits for the window and
 #       fires that far past --warmup into it, and pg-statements and the neighbour load stop when the
-#       run ends its window. --webhook-rates is refused because its planned duration cannot follow
-#       a warm-up ended by a file. The hub's claims hold the 2-hour bound on every shape.
+#       run ends its window. The hub's claims hold the 2-hour bound on every shape.
+#       With --github-fake, shape needs --webhook-rates or --webhook-no-record (replay-mix's help),
+#       and refuses a run with neither before the clone. Each replay step runs its own webhook
+#       sender. shape refuses --ci-lane and --ci-backfill-commit there too, whose switch of the CI
+#       lane works in the copy's Postgres pod alone.
 #       Before the
 #       measured replay's warm-up and each headroom step's, once Dispatch serves, the Dispatch pods'
 #       log lines holding --prewarm-log-pattern (default 'meaning vector', which the prewarm's lines
@@ -1506,7 +1520,7 @@
 #       meta.json and summary.json as judge-input-<step>.json, meta-<step>.json and
 #       summary-<step>.json, and its fleet.json, images.json, layout.json, stand-ins.json,
 #       hub-store.json, background-start.json, background-end.json, meaning-graphs.json,
-#       bus-stream.json and attribution-passes.json, where
+#       bus-stream.json, attribution-passes.json, ci-lane.json, webhooks.json and ci-records.json, where
 #       it has them, likewise as <name>-<step>.json) waits in the runner until the meaning graphs are walkable. Each -bound is a --graph-bound as
 #       given, a kind's exact-read bound in the server's build (replay-mix's), and shape needs one at
 #       least; graph-walkable refuses a catalog holding copies of a kind no bound names (exit 4,
@@ -1649,7 +1663,7 @@
 #       the hub's claims and replay-mix's check of them for that step's window, and is no cap; it is
 #       required without --hub-claim-bytes and sizes nothing with it.
 #       --prewarm-scope-bytes N is the copy's bytes in the restart's prewarm scope. Both are
-#       refused without --prewarm-past-60, it without --prewarm, and --webhook-rates with it. A shape
+#       refused without --prewarm-past-60, and it without --prewarm. A shape
 #       whose measured replay already misses the search limit (judge-input.json's
 #       request_line_p95.search above 1 s) skips the prewarm steps, which measure the time back
 #       within it; shape.json records that p95 and the skip, and the headroom steps still run.
@@ -2314,16 +2328,18 @@
 # Replay steps also keep replay-prepared.json, last-reset.json and envoy-dispatch.json; stored-order
 # and browser typing files are described above.
 # A replay-mix step also keeps layout.json: {layout, deployments: [{name, roles, replicas, cpu,
-# memory, pools}], pods: [{pod, deployment, roles}], version_pass: {flag, value, set}}, each Dispatch
-# Deployment with its pod size and the pool sizes the run set (by setting), each Dispatch pod the step
-# saw, and the DISPATCH_VERSION_PASS that the servers got: the flag that gave it, its value and whether
-# the build took it, with why where it did not; background-start.json
+# memory, pools}], listener: {cpu, memory}, pods: [{pod, deployment, roles}], version_pass: {flag,
+# value, set}}, each Dispatch Deployment with its pod size and the pool sizes the run set (by setting),
+# the size of the one listener pod, each Dispatch pod the step saw, and the DISPATCH_VERSION_PASS that
+# the servers got: the flag that gave it, its value and whether the build took it, with why where it did
+# not; background-start.json
 # and background-end.json, loadgen background's counts of each loop's owed work (see `loadgen
 # background -h`), and for a run of --background-multiple the pre-window phase's phase.json
 # ({multiple, duration, embed_pending, stub_embed, pods: [{pod, deployment, scaled_at,
 # gone_at}]}), background-before.json, background-drain.json and background-held.json, phase/ (step
 # 3's loadgen run directory, with loadgen webhooks' webhooks.json) and, given --background-base,
-# background-base.json; webhooks.json, the window's webhook sender's record (--webhook-rates);
+# background-base.json; webhooks.json, the window's webhook sender's record (--webhook-rates), and
+# ci-records.json, how late the CI record watch was at the window's edges (see `loadgen ci-records -h`);
 # pr-subscribers.json, loadgen pr-subscribers' record of the subscribed pull requests and their
 # sessions (see `loadgen pr-subscribers -h`), under --github-fake; on a copy of a seed,
 # attribution-passes.json, the window's attribution passes and the staging (see `loadgen
@@ -2627,6 +2643,8 @@ PG_MEMORY_DEFAULT=208Gi
 PG_COMPUTE_CLASS_DEFAULT=dispatch-scratch-db
 RUNNER_CPU_DEFAULT=8
 RUNNER_MEMORY_DEFAULT=16Gi
+LISTENER_CPU_DEFAULT=1
+LISTENER_MEMORY_DEFAULT=3Gi
 PG_CLAIM_FILL=0.7
 SOURCE_SIZE_GIB_DEFAULT=642.6
 TENFOLD_CLAIM_MULTIPLE=7
@@ -2712,6 +2730,7 @@ NEIGHBOUR_AFTER_SECONDS=120
 # A window on the full clock minute opens up to this long after its warm-up.
 FULL_MINUTE_SECONDS=60
 NEIGHBOUR_STOP_SECONDS=120
+WEBHOOKS_STOP_SECONDS=120
 AFTER_HOUR_POLL_SECONDS=30
 AFTER_HOUR_BEFORE_TRIES=200
 AFTER_HOUR_SLACK_SECONDS=900
@@ -3067,6 +3086,7 @@ valid() {
     jwt) re='^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$' ;;
     cpu) re='^[1-9][0-9]?$' ;;
     memory) re='^[1-9][0-9]{0,2}Gi$' ;;
+    gomemlimit) re='^[1-9][0-9]*MiB$' ;;
     volume) re='^[1-9][0-9]{0,3}Gi$' ;;
     tier) re='^db-custom-[1-9][0-9]*-[1-9][0-9]*$' ;;
     pg_setting) re='^[1-9][0-9]*(kB|MB|GB)?$' ;;
@@ -3361,6 +3381,7 @@ declare -A PLACEHOLDER_KIND=(
   [RUNNER_CPU]=cpu [RUNNER_MEMORY]=memory [RUNNER_COMPUTE_CLASS]=label_value
   [RESTORE_ROLE]=pod [RESTORE_SERVICE_ACCOUNT]=pod [RESTORE_DEADLINE]=restore_deadline [RUNNER_DEADLINE]=restore_deadline [DUMP_BUCKET]=bucket [DUMP_CLAIM]=pod [DUMP_PREFIX]=dump_prefix
   [GOOGLE_API_ADDRESS]=ip
+  [LISTENER_CPU]=dispatch_cpu [LISTENER_MEMORY]=memory [LISTENER_GOMEMLIMIT]=gomemlimit
   [RESTORE_WORK]=volume [RESTORE_EPHEMERAL]=volume
   [SCRATCH_SQL_JOB]=pod [SCRATCH_SQL_RUN]=label_value [SCRATCH_SQL_IMAGE]=image [SCRATCH_SQL_ARGS]=scratch_args
   [SCRATCH_SQL_DEADLINE]=restore_deadline [SCRATCH_SQL_WAIT]=restore_deadline [SCRATCH_SQL_CONFIGMAP]=pod [SCRATCH_SQL_KEY]=secret_key
@@ -3529,6 +3550,8 @@ manifest_values() {
     "PG_TIER=\(.postgres.tier)", "PG_CPU=\(.postgres.cpu)", "PG_MEMORY=\(.postgres.memory)",
     "PG_VOLUME=\(.postgres.volume)", "PG_COMPUTE_CLASS=\(.postgres.compute_class // "")",
     "RUNNER_CPU=\(.runner.cpu // $runner_cpu)", "RUNNER_MEMORY=\(.runner.memory // $runner_memory)", "RUNNER_COMPUTE_CLASS=\(.runner.compute_class // "")",
+    "LISTENER_CPU=\(.listener.cpu // $listener_cpu)", "LISTENER_MEMORY=\(.listener.memory // $listener_memory)",
+    "LISTENER_GOMEMLIMIT=\(.listener.memory // $listener_memory | rtrimstr("Gi") | tonumber * 5120 / 6 | floor)MiB",
     "NATS_CLAIM=\(.hub_claim_gi // $hub_claim_default)Gi", "RUNNER_DEADLINE=\(.runner_deadline_seconds // $runner_deadline)",
     "PG_MAX_CONNECTIONS=\(.postgres.settings.max_connections)",
     "PG_SHARED_BUFFERS=\(.postgres.settings.shared_buffers)",
@@ -3575,7 +3598,8 @@ manifest_values() {
        "STUB_EMBED_DEPLOYMENT=\(.stub_embed_deployment)", "STUB_EMBED_IP=\(.stub_embed_ip)" else empty end)' \
     --arg billing_key "$billing_key" --arg grace "$GRACE_SECONDS_DEFAULT" --arg prestop "$PRESTOP_SECONDS_DEFAULT" --arg stub_port "$STUB_MERGE_WINDOW_PORT" \
     --arg mw_sample "$STUB_MERGE_WINDOW_SAMPLE_PATH" --arg legion_port "$STUB_LEGION_PORT" --arg hub_claim_default "$HUB_CLAIM_DEFAULT_GI" --arg p "$P" \
-    --arg runner_deadline "$RUNNER_DEADLINE_SECONDS" --arg runner_cpu "$RUNNER_CPU_DEFAULT" --arg runner_memory "$RUNNER_MEMORY_DEFAULT"
+    --arg runner_deadline "$RUNNER_DEADLINE_SECONDS" --arg runner_cpu "$RUNNER_CPU_DEFAULT" --arg runner_memory "$RUNNER_MEMORY_DEFAULT" \
+    --arg listener_cpu "$LISTENER_CPU_DEFAULT" --arg listener_memory "$LISTENER_MEMORY_DEFAULT"
 }
 
 # The values that put the Auth Proxy beside the replay's servers or beside the driver ($1), none on a run
@@ -8814,7 +8838,7 @@ resolve_runner_pod() {
 
 UP_LAYOUT_FLAGS="layout dispatch-replicas dispatch-cpu api-replicas api-cpu api-memory api-pools worker-replicas worker-cpu worker-memory worker-pools"
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
-UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class runner-cpu runner-memory runner-compute-class dispatch-memory listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
+UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class runner-cpu runner-memory runner-compute-class dispatch-memory listener-cpu listener-memory listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched db-empty attribute-spend"
 REPLAY_MIX_VALUE_FLAGS="public-projects mix phase-mix share mix-top-up search-profile edit-documents rate-multiple session-multiple registered-session-multiple mix-hour create-project duration schedule schedule-start-minute warmup probe hot-set-relations graph-kinds fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency embed-query-delays production-answers production-tables phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record expect-search-read ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check"
 
@@ -8911,6 +8935,7 @@ up_run() {
   [ "$pg_class" != none ] || pg_class=""
   local runner_cpu=${OPT[runner-cpu]:-$RUNNER_CPU_DEFAULT} runner_memory=${OPT[runner-memory]:-$RUNNER_MEMORY_DEFAULT} runner_class=${OPT[runner-compute-class]:-none}
   [ "$runner_class" != none ] || runner_class=""
+  local listener_cpu=${OPT[listener-cpu]:-$LISTENER_CPU_DEFAULT} listener_memory=${OPT[listener-memory]:-$LISTENER_MEMORY_DEFAULT}
   PRODUCTION_REPO=${OPT[production-repo]:-}
   local tool tools=(kubectl jq curl gh go git setsid timeout sha256sum awk tar gzip base64)
   [ -z "$IN_CLUSTER" ] || tools=(kubectl jq curl setsid timeout sha256sum awk tar gzip base64)
@@ -8950,6 +8975,10 @@ up_run() {
   valid memory "$runner_memory" || die "up: --runner-memory '$runner_memory' is not a whole number of Gi (default $RUNNER_MEMORY_DEFAULT): the pod that drives the load"
   [ -z "$runner_class" ] || valid label_value "$runner_class" ||
     die "up: --runner-compute-class '$runner_class' is not a ComputeClass name, or none (default none)"
+  valid dispatch_cpu "$listener_cpu" ||
+    die "up: --listener-cpu '$listener_cpu' is not a whole number of CPUs from 1 to 99, or millicores (default $LISTENER_CPU_DEFAULT): the one pod that takes the sessions and the webhooks"
+  valid memory "$listener_memory" ||
+    die "up: --listener-memory '$listener_memory' is not a whole number of Gi (default $LISTENER_MEMORY_DEFAULT): the one pod that takes the sessions and the webhooks"
   valid dispatch_memory "$dispatch_memory" ||
     die "up: --dispatch-memory '$dispatch_memory' is not a whole number of Gi from 1 to 96 (for example 21Gi; default $DISPATCH_MEMORY_DEFAULT): Dispatch's memory request and limit"
   layout_opts "$dispatch_memory"
@@ -9139,9 +9168,9 @@ up_run() {
       secrets: {pg_password: $pgpw, dispatch_token: $dt, listener_token: $lt, signing_key: $sk, push_vapid_key: $pvk, stub_chat_token: $ct, stub_broker_token: $bt,
         sign_in_client_secret: $sic}}' >"$STATE")
   chmod 600 "$STATE"
-  # shellcheck disable=SC2016 # $c, $b, $d, $n, $rc, $rm, $rk and $sp are jq's variables
-  state_set '.runner = {cpu: $rc, memory: $rm, compute_class: (if $rk == "" then null else $rk end)} | .hub_claim_gi = $c | .hub_claim_bytes = (if $b == "" then null else ($b | tonumber) end) | .runner_deadline_seconds = $d | .named_days = $n | .sql_proxy = $sp' \
-    --argjson sp "$SQL_PROXY" \
+  # shellcheck disable=SC2016 # $c, $b, $d, $n, $lc, $lm, $rc, $rm, $rk and $sp are jq's variables
+  state_set '.runner = {cpu: $rc, memory: $rm, compute_class: (if $rk == "" then null else $rk end)} | .listener = {cpu: $lc, memory: $lm} | .hub_claim_gi = $c | .hub_claim_bytes = (if $b == "" then null else ($b | tonumber) end) | .runner_deadline_seconds = $d | .named_days = $n | .sql_proxy = $sp' \
+    --argjson sp "$SQL_PROXY" --arg lc "$listener_cpu" --arg lm "$listener_memory" \
     --arg rc "$runner_cpu" --arg rm "$runner_memory" --arg rk "$runner_class" --argjson c "$HUB_CLAIM_GI" --arg b "$HUB_CLAIM_BYTES" --argjson d "$(job_pod_deadline "$RUNNER_DEADLINE_SECONDS")" --argjson n "$named_days"
   local sample
   for sample in chat gateway broker merge-window identity file-store; do
@@ -10500,14 +10529,15 @@ replay_disturbed_pods() {
 
 replay_layout_json() {
   local name=$1 dir=$2 pod
-  # shellcheck disable=SC2016 # $seen, $p and $d are jq's variables
+  # shellcheck disable=SC2016 # $seen, $p, $d, $lc and $lm are jq's variables
   for pod in $REPLAY_LOG_SEEN; do printf '%s\t%s\n' "$pod" "${REPLAY_POD_DEPLOYMENT[$pod]:-}"; done |
     deployments_jq '{layout: (.layout // "all"), deployments: [deployments[] | {name, roles, replicas, cpu, memory, pools}],
+        listener: {cpu: (.listener.cpu // $lc), memory: (.listener.memory // $lm)},
         version_pass: ("DISPATCH_VERSION_PASS" as $n | (.production_env // {})[$n] as $p | (.dispatch_env // {})[$n] as $e
           | if $p != null then {flag: "--production-env"} + $p else {flag: "--dispatch-env", value: $e, set: true} end)}
       | .deployments as $d | . + {pods: [$seen | split("\n")[] | select(. != "") | split("\t") | {pod: .[0], deployment: .[1]} as $p
         | $p + {roles: ([$d[] | select(.name == $p.deployment) | .roles][0] // [])}]}' \
-      --rawfile seen /dev/stdin >"$dir/layout.json"
+      --arg lc "$LISTENER_CPU_DEFAULT" --arg lm "$LISTENER_MEMORY_DEFAULT" --rawfile seen /dev/stdin >"$dir/layout.json"
 }
 
 replay_listing() {
@@ -10552,7 +10582,7 @@ replay_collect() {
 }
 
 REPLAY_STEP_OWN_FILES=(route-answers.json fleet.json images.json layout.json stand-ins.json hub-store.json background-start.json background-end.json meaning-graphs.json bus-stream.json attribution-passes.json ci-lane.json "$FIXED_CALCULATION_FILE"
-  start-tables.json)
+  start-tables.json webhooks.json ci-records.json)
 replay_judge() {
   local name=$1 mix=$2 step=/work/steps/$1 args=() own=() f
   [ -z "${OPT[embed-query-delays]:-}" ] || args=(-embed-query-delays "/work/stub-embed/$name/query-delays")
@@ -10575,7 +10605,7 @@ replay_judge() {
     [ "$(step_file "$name" "$f")" != "$f" ] || own+=("$f")
   done
   # shellcheck disable=SC2016 # $1 to $8, $@, $f and $c are the runner's sh's
-  runner_exec -t "$STEP_FILES_SECONDS" sh -c 'cd "/work/steps/$1" || exit 1; [ "$3" = judge-input.json ] || cp -f judge-input.json "$3" || exit 1; [ "$4" = meta.json ] || cp -f meta.json "$4" || exit 1; [ "$5" = summary.json ] || cp -f summary.json "$5" || exit 1; run=$2 j=$3 m=$4 s=$5 log=$6 rate=$7 warm=$8; shift 8; for f in '"${REPLAY_STEP_OWN_FILES[*]}"'; do c=$1; shift; [ -e "$f" ] || continue; [ "$f" = "$c" ] || cp -f "$f" "$c" || exit 1; set -- "$@" "$c"; done; exec /work/loadgen job-files -step . -run "$run" "$j" "$m" "$s" $(ls copy.json census-*.md rank-*.json db-cpu.json rollout.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json replay-prepared.json pods-window-deleted.json effects-faults.json instance.json neighbour.json search-records.csv "$warm" "$log" "$rate" 2>/dev/null) "$@"' sh \
+  runner_exec -t "$STEP_FILES_SECONDS" sh -c 'cd "/work/steps/$1" || exit 1; [ "$3" = judge-input.json ] || cp -f judge-input.json "$3" || exit 1; [ "$4" = meta.json ] || cp -f meta.json "$4" || exit 1; [ "$5" = summary.json ] || cp -f summary.json "$5" || exit 1; run=$2 j=$3 m=$4 s=$5 log=$6 rate=$7 warm=$8; shift 8; for f in '"${REPLAY_STEP_OWN_FILES[*]}"'; do c=$1; shift; [ -e "$f" ] || continue; [ "$f" = "$c" ] || cp -f "$f" "$c" || exit 1; set -- "$@" "$c"; done; exec /work/loadgen job-files -step . -run "$run" "$j" "$m" "$s" $(ls copy.json census-*.md rank-*.json db-cpu.json rollout.json phase.json background-before.json background-drain.json background-held.json background-base.json replay-prepared.json pods-window-deleted.json effects-faults.json instance.json neighbour.json search-records.csv "$warm" "$log" "$rate" 2>/dev/null) "$@"' sh \
     "$name" "${RUN_NAME:-$RUN}" "$(step_file "$name" judge-input.json)" "$(step_file "$name" meta.json)" "$(step_file "$name" summary.json)" "$(prewarm_log_file "$name")" "$(prewarm_rate_file "$name")" \
     "$(step_file "$name" graphs-warm.json)" "${own[@]}" | job_log_keep ||
     die "replay-mix $name: loadgen job-files failed; the judge's input did not reach the Job's log"
@@ -10940,6 +10970,7 @@ replay_mix_run() {
   [ -n "${OPT[background-multiple]:-}" ] || replay_fixed_calculation "$name" "$dir" before window
   [ -n "${OPT[background-multiple]:-}" ] || replay_start_tables "$name"
   REPLAY_WARMUP_FROM=""
+  [ -z "${OPT[webhook-rates]:-}" ] || replay_ci_records_start "$name"
   endpoints "pg-$name"
   local pg_secrets=$JOB_SECRETS pg_args=() bound
   if [ -z "$REPLAY_BASE_BUILD" ] && ((${#GRAPH_BOUNDS[@]} > 0)); then
@@ -11018,7 +11049,7 @@ replay_mix_run() {
   if replay_lists_wait "$name" "$dir" "$name" "replay-mix-$name" ${neighbour[@]+"${neighbour[@]}"}; then
     replay_window_plan "$REPLAY_LOAD_S" "$warmup_s" "$(duration_seconds "$duration")"
     [ -z "${OPT[webhook-rates]:-}" ] ||
-      replay_webhooks_start "$name" "webhooks-$name" "/work/steps/$name/$WEBHOOKS_FILE" "/work/steps/$name/$base" "$hour" "$((warmup_s + full_minute_s + $(duration_seconds "$duration")))s" -rate-multiple "$rate" \
+      replay_webhooks_start "$name" "webhooks-$name" "/work/steps/$name/$WEBHOOKS_FILE" "/work/steps/$name/$base" "$hour" "${run_seconds}s" -meta "/work/steps/$name/meta.json" -rate-multiple "$rate" \
         ${OPT[share]:+-share "${OPT[share]}"}
     replay_mix_arms_fire "$name"
   elif [ "$name" = "$SWAP_STEP" ]; then
@@ -11029,11 +11060,9 @@ replay_mix_run() {
   local rc
   rc=$(runner_wait "replay-mix-$name" "$run_seconds" "$dir")
   REPLAY_RUNS=""
+  [ -z "${OPT[webhook-rates]:-}" ] || runner_stop "ci-records-$name" TERM || note "replay-mix $name: stopping loadgen ci-records returned non-zero"
   [ "$rc" = 0 ] || note "replay-mix $name: loadgen run ended with exit $rc (see $RUN_DIR/logs/replay-mix-$name.log)"
-  if [ -n "${OPT[webhook-rates]:-}" ] && ((REPLAY_LOAD_S > 0)); then
-    rc=$(runner_wait "webhooks-$name" "$run_seconds" "$dir")
-    [ "$rc" = 0 ] || note "replay-mix $name: the webhook sender ended with exit $rc, and its record says what it sent (see $dir/webhooks-$name.log)"
-  fi
+  [ -z "${OPT[webhook-rates]:-}" ] || ((REPLAY_LOAD_S == 0)) || replay_webhooks_stop "$name" "$dir"
   stand_in_served "$name" end
 
   note "replay-mix $name: stopping loadgen pg-statements at the window's end, before the drain"
@@ -11081,6 +11110,7 @@ replay_mix_run() {
     rc=$(runner_wait "pr-subscribers-$name" 60 "$dir")
     [ "$rc" = 0 ] || note "replay-mix $name: loadgen pr-subscribers ended with $rc; its record says what it held (see $dir/pr-subscribers-$name.log)"
   fi
+  [ -z "${OPT[webhook-rates]:-}" ] || replay_ci_records_ended "$name" "$dir"
   [ "$name" != "$CONNECTION_MEMORY_SPLIT_STEP" ] || connection_memory_split "$name" "$dir" stopped
 
   replay_collect "$name" "$dir"
@@ -11357,7 +11387,7 @@ cmd_hold() {
 
 cmd_all() {
   dispatch_env_split "$@"
-  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class runner-cpu runner-memory runner-compute-class dispatch-memory listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix grace-seconds prestop-seconds chat-sample chat-no-record gateway-sample gateway-no-record broker-sample broker-no-record identity-sample identity-no-record legion-sample file-store-sample file-store-no-record file-store-latency profile manifest upload-issue keep-for" "keep no-migrate-job attribute-spend" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
+  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class runner-cpu runner-memory runner-compute-class dispatch-memory listener-cpu listener-memory listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix grace-seconds prestop-seconds chat-sample chat-no-record gateway-sample gateway-no-record broker-sample broker-no-record identity-sample identity-no-record legion-sample file-store-sample file-store-no-record file-store-latency profile manifest upload-issue keep-for" "keep no-migrate-job attribute-spend" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
   local step_d hour_d replay_to refine collect_rc issue=${OPT[upload-issue]:-} manifest=${OPT[manifest]:-} why
   case ${OPT[profile]:-} in
@@ -11956,6 +11986,7 @@ scratch_delete_exit() {
   local rc=$?
   trap - EXIT
   checker_tmp_remove
+  isolated replay_writers_cancel
   replay_prewarm_stream_stop
   after_hour_streams_stop
   if [ -n "${RUN_TAKEN:-}" ]; then

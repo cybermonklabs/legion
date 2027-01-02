@@ -18,13 +18,17 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	dispatchroutes "github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
 const keptMixRoutesFile = "testdata/mix/mix-2026-11-30-routes.json"
@@ -267,6 +271,88 @@ func TestTheSeedClosesOneIssueInFiveAndWorksOneOpenIssueInFour(t *testing.T) {
 	}
 	if want := map[string]tally{"LGA": {issues: 10, closed: 2, worked: 2, holding: 2}, "LGB": {issues: 5, closed: 1, worked: 1, holding: 1}}; !maps.Equal(got, want) {
 		t.Errorf("the seed's issues by project (all, closed, worked, holding any worked item) are %+v, want %+v: one in five closed and one open issue in four worked", got, want)
+	}
+}
+
+// A read of an issue's results asks GitHub only what Dispatch does not hold. Production's server holds
+// its issues' repositories and the commits of their results, and so must the copy of a seed, or the
+// judge counts requests that the seed alone causes.
+func TestAReadOfASeedsResultsAsksGitHubNothingAboutTheirCommits(t *testing.T) {
+	t.Parallel()
+	database, seeded, _, _ := seedTestDatabase(t)
+	ctx := t.Context()
+	seeding := httptest.NewServer(seeded)
+	t.Cleanup(seeding.Close)
+	const ofMergedHead = "LGA-7"
+	if err := seedIssueTalk(ctx, newAPI(seeding.URL, mixAgentToken, 1), "ses-seed-0", ofMergedHead, rand.New(rand.NewPCG(5, 11))); err != nil {
+		t.Fatal(err)
+	}
+	dir, databaseURL := t.TempDir(), isolatedTestDatabaseURL(t, ctx, database)
+	pgFile := filepath.Join(dir, "pg")
+	writeTestFile(t, pgFile, []byte(databaseURL))
+	writeJudgeStepJSON(t, dir, copyRecordFile, copyRecord{Schema: copySchema, Multiple: 1, Source: copySource{Kind: copySourceSeed},
+		ProjectSpans: []copyProjectSpan{{Project: "LGA", Issues: 10}, {Project: "LGB", Issues: 5}}})
+	repos := []string{"acme/widgets", "acme/gears"}
+	if err := runPRHeads([]string{"-pg-file", pgFile, "-copy", filepath.Join(dir, copyRecordFile), "-out", filepath.Join(dir, "seeded-heads.json"),
+		"-seed-repos", strings.Join(repos, ",")}); err != nil {
+		t.Fatal(err)
+	}
+	heads, err := githubfake.ReadHeads(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake, err := githubfake.New(githubfake.Options{Repositories: repos, Latency: githubfake.LatencyNone, Heads: heads})
+	if err != nil {
+		t.Fatal(err)
+	}
+	github := httptest.NewServer(fake)
+	t.Cleanup(github.Close)
+	_, pemText := githubtest.Key(t)
+	tokens, err := auth.ParseSharedAgentTokens(mixAgentToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := newWholeTestServer(t, database, func(o *dispatchroutes.AppContextOptions) {
+		o.AgentTokens = tokens
+		o.App, o.GitHubAPIBase = &auth.AppConfig{ID: 4242, ClientID: "Iv1.seed", PEM: pemText}, github.URL
+	})
+	rows, err := database.Pool.Query(ctx, `select distinct r.check_issue_key, h.state, h.repo from check_results r
+		join pull_request_heads h on h.issue_key = r.check_issue_key order by 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The seed's workers race for the issues' numbers, so which of them hold results, and whose heads are in
+	// which repository, differs from run to run.
+	states, headRepos, merged := map[string]string{}, map[string]bool{}, 0
+	var key, state, repo string
+	if _, err := pgx.ForEachRow(rows, []any{&key, &state, &repo}, func() error {
+		states[key], headRepos[repo] = state, true
+		if state == "merged" {
+			merged++
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if states[ofMergedHead] != "merged" || merged == len(states) {
+		t.Fatalf("UNKNOWN: the issues with results have heads in the states %v, want %s's merged and an open one", states, ofMergedHead)
+	}
+	for _, key := range sortedKeys(states) {
+		if answer := sendAsTheReplay(t, ctx, handler, mixRequest{method: http.MethodGet, path: "/api/v1/issues/" + key + "/results"}); answer.Code != http.StatusOK {
+			t.Fatalf("read the results of %s: %d %s", key, answer.Code, answer.Body.String())
+		}
+	}
+	asked := map[string]int{}
+	for class, tokens := range fake.Counts().Requests {
+		for _, n := range tokens {
+			asked[class] += n
+		}
+	}
+	// A run's delivery reconcile reads each merged pull request before the load; here the first read of results does.
+	want := map[string]int{"GET /repos/{owner}/{repo}/installation": len(headRepos), "POST /app/installations/{installation}/access_tokens": 1,
+		"GET /repos/{owner}/{repo}": len(headRepos), "GET /repos/{owner}/{repo}/pulls/{number}": merged}
+	if !maps.Equal(asked, want) {
+		t.Errorf("the first read of the results of %v asked GitHub %v, want %v: the repositories themselves, and nothing about a commit of a result", states, asked, want)
 	}
 }
 

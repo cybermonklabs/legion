@@ -116,3 +116,155 @@ func writeShapeDiskReads(b *strings.Builder, shapes []shapeResult) {
 		}
 	}
 }
+
+const blocksRowsShown = 20
+
+// shapeBlocksRead is what each table, index and statement of a run read from outside shared_buffers, beside what the
+// whole instance read from its disk in the same window and the time that PostgreSQL waited for its reads.
+type shapeBlocksRead struct {
+	pgBlocksRead
+	InstanceDiskBytes *float64 `json:"instance_disk_bytes,omitempty"`
+	ReadWaitMs        *float64 `json:"read_wait_ms,omitempty"`
+}
+
+func shapeBlocksReadOf(rep report) *shapeBlocksRead {
+	b := &shapeBlocksRead{}
+	if rep.Readings == nil || rep.Readings.BlocksRead == nil {
+		b.Unread = reportFile + " holds no blocks read"
+		b.StatementsUnread = b.Unread
+	} else {
+		b.pgBlocksRead = *rep.Readings.BlocksRead
+	}
+	if rep.Readings != nil {
+		for _, s := range rep.Readings.Series {
+			if s.ID == measureDiskReadBytes {
+				b.InstanceDiskBytes = new(0.0)
+				for _, p := range s.Points {
+					*b.InstanceDiskBytes += p.Value * cloudsqlAlignment.Seconds()
+				}
+			}
+		}
+	}
+	for _, m := range rep.Measures {
+		if m.ID == measureDBIOReadTime {
+			b.ReadWaitMs = m.Value
+		}
+	}
+	return b
+}
+
+// blocksLine is one line of a run's table of blocks: one part of a table, or the same part of all its partitions.
+type blocksLine struct {
+	table, part      string
+	added            bool
+	n                int
+	read, hits, size int64
+	unread           int
+	why              string
+}
+
+func (l *blocksLine) add(r relationBlocks) {
+	l.n++
+	l.read, l.hits, l.size = l.read+r.ReadBytes, l.hits+r.Hits, l.size+r.SizeBytes
+	if r.Unread != "" {
+		l.unread, l.why = l.unread+1, r.Unread
+	}
+}
+
+func (l *blocksLine) write(b *strings.Builder) {
+	part, note := l.part, "-"
+	if l.added {
+		part = fmt.Sprintf("%d %s", l.n, l.part)
+	}
+	if l.unread > 0 {
+		note = fmt.Sprintf("%d not read: %s", l.unread, l.why)
+	}
+	fmt.Fprintf(b, "| %s | %s | %.1f | %d | %.0f | %s |\n", l.table, part, float64(l.read)/mibBytes, l.hits, float64(l.size)/mibBytes, note)
+}
+
+func blocksLineOf(r relationBlocks) *blocksLine {
+	l := &blocksLine{table: r.Table, part: r.Part}
+	if r.Part == blocksPartIndex {
+		l.part = fmt.Sprintf("index %s (%s)", r.Index, r.Method)
+	}
+	l.add(r)
+	return l
+}
+
+func writeBlocksOf(b *strings.Builder, table string, relations []relationBlocks) {
+	var lines []*blocksLine
+	byPart := map[string]*blocksLine{}
+	for _, r := range relations {
+		switch {
+		case r.root() != table:
+		case r.Of == "":
+			lines = append(lines, blocksLineOf(r))
+		default:
+			part := map[string]string{blocksPartTable: "partitions", blocksPartLongTexts: "partitions' long texts", blocksPartIndex: r.Method + " indexes"}[r.Part]
+			if byPart[part] == nil {
+				byPart[part] = &blocksLine{table: table, part: part, added: true}
+				lines = append(lines, byPart[part])
+			}
+			byPart[part].add(r)
+		}
+	}
+	for _, l := range lines {
+		l.write(b)
+	}
+	if len(lines) == 0 {
+		fmt.Fprintf(b, "| %s | - | - | - | - | the reading names no such table |\n", table)
+	}
+}
+
+func writeShapeBlocksRead(b *strings.Builder, sum shapesSummary) {
+	const head = "| Table | Part | MiB read | Blocks found in shared_buffers | Size, MiB | Note |\n| --- | --- | ---: | ---: | ---: | --- |\n"
+	b.WriteString("\n## Blocks that each table, index and statement read\n\n" +
+		"A block that was read came from outside PostgreSQL's own memory (shared_buffers). Linux's cache may have held it, so it is no proof of a read from the disk. " +
+		"The tables hold the Dispatch database alone, and the reads of every process in it, autovacuum's too. It changes no verdict.\n\n" +
+		"A block from Linux's cache takes some hundredths of a millisecond, and one from the disk several tenths or more, so the mean time of one block says which statements really went to the disk. " +
+		"PostgreSQL 18 asks for many blocks at once and counts only the time that it waited, so a low mean does not rule the disk out.\n")
+	for _, named := range sum.everyRun() {
+		r := named.run.BlocksRead
+		if r == nil {
+			continue
+		}
+		fmt.Fprintf(b, "\n### %s, %s: blocks read\n\n", named.name, named.run.Dir)
+		disk, wait := "Google's reading of the instance's disk is not there", "PostgreSQL's time for its reads is not there"
+		if r.InstanceDiskBytes != nil {
+			disk = fmt.Sprintf("By Google, the whole instance read %.0f MiB from its disk", *r.InstanceDiskBytes/mibBytes)
+		}
+		if r.ReadWaitMs != nil {
+			wait = fmt.Sprintf("by pg_stat_io, PostgreSQL waited %.0f s for its reads, all its processes added up", *r.ReadWaitMs/1000)
+		}
+		fmt.Fprintf(b, "In the same window: %s; %s.\n\n", disk, wait)
+		if r.Unread != "" {
+			fmt.Fprintf(b, "Tables and indexes not read: %s.\n", r.Unread)
+		} else {
+			fmt.Fprintf(b, "The %d that read the most:\n\n%s", blocksRowsShown, head)
+			for _, rel := range r.Relations[:min(len(r.Relations), blocksRowsShown)] {
+				if rel.ReadBytes > 0 {
+					blocksLineOf(rel).write(b)
+				}
+			}
+			fmt.Fprintf(b, "\nAlways shown, with a partitioned table's parts added up:\n\n%s", head)
+			for _, table := range blocksTables {
+				writeBlocksOf(b, table, r.Relations)
+			}
+		}
+		if r.StatementsUnread != "" {
+			fmt.Fprintf(b, "\nStatements not read: %s.\n", r.StatementsUnread)
+			continue
+		}
+		fmt.Fprintf(b, "\nThe %d statements that read the most blocks:\n\n| queryid | Statement | Calls | Blocks read | Mean time of one block, ms |\n| --- | --- | ---: | ---: | ---: |\n", pgTopBlocksStatements)
+		for _, s := range r.Statements {
+			each := "-"
+			if s.MsEachBlock != nil {
+				each = fmt.Sprintf("%.3f", *s.MsEachBlock)
+			}
+			fmt.Fprintf(b, "| %d | %s | %d | %d | %s |\n", s.QueryID, cmp.Or(s.Name, "-"), s.Calls, s.BlocksRead, each)
+		}
+		if r.StatementsPartial {
+			b.WriteString("\nPostgreSQL dropped statements from its list in the window, so one that read many blocks may be missing.\n")
+		}
+	}
+}

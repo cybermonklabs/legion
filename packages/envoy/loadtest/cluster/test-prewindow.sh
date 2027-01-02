@@ -293,6 +293,7 @@ steps=(
   "steps 5 and 6's raise and count|$(rline2 "secrets='/work/secrets/background-start-pw." 'sh -c name=')"
   "step 7's start of the worker|$(rline 'scale deployment dispatch-worker --replicas 1')"
   "step 7's Legion window|$(rline "/loadgen/publishing?mode=window")"
+  "the reader of the CI record watch|$(rline2 "secrets='/work/secrets/ci-records-pw." 'sh -c name=')"
   "the window's run|$(rline2 "secrets='/work/secrets/replay-mix-pw." 'sh -c name=')"
   "the window's webhook sender|$(rline2 "secrets='/work/secrets/webhooks-pw." 'sh -c name=')"
   "the read of the window's attribution passes|$(rline '/work/loadgen attribution-passes ')"
@@ -359,12 +360,17 @@ got=$(grep '^webhooks-phase-pw ' "$fake/runner-starts") || fail "step 3 started 
 [[ $got == *"/work/loadgen webhooks -listener http://listener.$ns.svc:9020/webhook/github -secret-file /work/secrets/webhooks-phase-pw."*"/github-webhook-secret -rates /work/steps/pw/webhook-rates.json -heads /work/copy/seeded-heads.json -copy /work/copy/copy.json -mix /work/steps/pw/mix-2026-11-30.json -subscribed /work/steps/pw/pr-subscribers.json -hour peak -duration 5m -phase-copies 10 -phase-probe /work/phase-webhooks.sock -out /work/steps/pw/phase/webhooks.json" ]] ||
   fail "step 3's webhook sender is not loadgen webhooks at the run's hour for T, each delivery 10 times, on the subscribed pull requests, into the phase's directory: $got"
 got=$(grep '^webhooks-pw ' "$fake/runner-starts") || fail "the window started no webhook sender"
-[[ $got == *" -subscribed /work/steps/pw/pr-subscribers.json -hour peak -duration 150s -rate-multiple 10 -out /work/steps/pw/webhooks.json" ]] ||
-  fail "the window's webhook sender does not send through the warm-up and the window at the run's multiple, on the subscribed pull requests: $got"
+[[ $got == *" -subscribed /work/steps/pw/pr-subscribers.json -hour peak -duration 2870s -meta /work/steps/pw/meta.json -rate-multiple 10 -out /work/steps/pw/webhooks.json" ]] ||
+  fail "the window's webhook sender does not send for as long as the step waits for its replay, which a stop ends, at the run's multiple, on the subscribed pull requests: $got"
 got=$(grep '^pr-subscribers-pw ' "$fake/runner-starts") || fail "replay-mix started no loadgen pr-subscribers"
 [[ $got == *"/work/loadgen pr-subscribers -listener http://listener.$ns.svc:9020 -listener-token-file /work/secrets/pr-subscribers-pw."*"/listener-token -nats nats://nats.$ns.svc:4222 -heads /work/copy/seeded-heads.json -copy /work/copy/copy.json -multiple 10 -out /work/steps/pw/pr-subscribers.json" ]] ||
   fail "the subscribers are not loadgen pr-subscribers at the run's multiple on the seeded heads with the listener's token by file: $got"
 grep -qx 'pr-subscribers-pw' "$fake/runner-stops" || fail "replay-mix did not stop loadgen pr-subscribers: $(cat "$fake/runner-stops" 2>/dev/null)"
+got=$(grep '^ci-records-pw ' "$fake/runner-starts") || fail "replay-mix started no loadgen ci-records"
+[[ $got == *"/work/loadgen ci-records -meta /work/steps/pw/meta.json -pg-file /work/secrets/ci-records-pw."*"/pg-url -nats nats://nats.$ns.svc:4222 -heads /work/copy/seeded-heads.json -out /work/steps/pw/ci-records.json" ]] ||
+  fail "the reader of the CI record watch does not read the run's window, the copy's database by file, its NATS and its heads into the step: $got"
+[ "$(grep -xE 'ci-records-pw|webhooks-pw|pg-pw' "$fake/runner-stops" | paste -sd' ')" = "ci-records-pw webhooks-pw pg-pw" ] ||
+  fail "replay-mix did not end the reader of the CI record watch and the webhook sender as the window ended, before pg-statements: $(cat "$fake/runner-stops" 2>/dev/null)"
 got=$(grep '^replay-mix-pw ' "$fake/runner-starts") || fail "the window ran no loadgen run"
 [[ $got == *" -step-parts pod_restarts,pg_statements,hub_store,layout,background,stand_ins,bus_stream,ci_lane,pr_subscribers,phase,webhooks,attribution "* ]] ||
   fail "the window's run does not declare each harness part, including the CI lane, the phase, webhook sender and, on a seed's copy, the attribution pass: $got"
@@ -395,8 +401,8 @@ jq -e '.clock == {source: "coordinator /proc/uptime CLOCK_BOOTTIME, fixed epoch 
   "$run_dir/steps/pw/phase.json" >/dev/null ||
   fail "phase.json lost a causal domain, common BOOTTIME clock or final watermark: $(cat "$run_dir/steps/pw/phase.json")"
 cmp -s "$run_dir/steps/pw/phase.json" "$fake/runner/work/steps/pw/phase.json" || fail "phase.json did not reach the runner's step directory"
-grep -qF 'rollout.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json' "$fake/kubectl.log" &&
-  grep -qE '^pw [^ ]+ .* background-start\.json background-end\.json( |$)' "$fake/job-files-runs" ||
+grep -qF 'rollout.json phase.json background-before.json background-drain.json background-held.json background-base.json replay-prepared.json' "$fake/kubectl.log" &&
+  grep -qE '^pw [^ ]+ .* background-start\.json background-end\.json .*webhooks\.json( |$)' "$fake/job-files-runs" ||
   fail "replay-mix does not ship the phase's files, the two background counts and the window sender's record with the step's files: $(cat "$fake/job-files-runs")"
 
 ! grep -qF -- ' server-log-read -dir /var/run/server-log -timestamps -since-time=' "$fake/kubectl.log" || fail "a pre-window phase that passed read the Dispatch pods' logs"
@@ -489,6 +495,14 @@ at=$(awk -v b="$mark" 'NR > b && index($0, "exec drive-x7k2p -c drive -- sh -c "
 { [ -n "$at" ] && [[ $(tail -n 1 "$fake/drive-job.log") =~ ^delete\ ([0-9]+)$ ]] && ((BASH_REMATCH[1] > at)) &&
   [ "$(grep -c '^create ' "$fake/drive-job.log")" = "$(grep -c '^delete ' "$fake/drive-job.log")" ]; } ||
   fail "the run stopped at the Legion stand-in's refusal did not stop and delete the phase's drive as it exited (its stop at kubectl.log line ${at:-none}): $(cat "$fake/drive-job.log")"
+FAKE_LIVE_JOB=webhooks-we FAKE_RC_FAIL_JOB=replay-mix-we run_cluster replay-mix --namespace "$ns" we --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 "${embed_args[@]}" \
+  --mix-hour peak --duration 2m --webhook-rates "$rates"
+grep -qF 'replay-mix we: loadgen run ended with exit 1' "$tmp/out" || fail "the window's replay did not fail: exit $RC: $(tail -n 3 "$tmp/out")"
+sender_gone we "a run whose replay failed early"
+FAKE_LIVE_JOB=webhooks-wt FAKE_TERM_ON='cat /work/logs/replay-mix-wt.rc' run_cluster replay-mix --namespace "$ns" wt --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 "${embed_args[@]}" \
+  --mix-hour peak --duration 2m --webhook-rates "$rates"
+((RC != 0)) || fail "a run that was sent a SIGTERM in its replay exited 0"
+sender_gone wt "a run that ended while its replay went on"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the pre-window phase's failure runs exited $RC: $(cat "$tmp/out")"
 pass "the pre-window phase stops the run naming why at a failed step 1 count (counting the check states settler's failures in the Dispatch pods' logs since the phase began, which it keeps in time order in a file that it names), a failed step 3 sender, a step 3 drive that never synced every socket, subscribers that registered no session and a Legion stand-in that refused the phase's copies (stopping the phase's replay, naming since when the copy holds its writes, and stopping and deleting the drive as it exits)"

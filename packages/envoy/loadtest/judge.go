@@ -81,6 +81,7 @@ type judgeInput struct {
 	BaseBuild               bool
 	Fleet                   *reportFleet
 	GitHubFake              *githubFakeWindow
+	ResultsGitHub           *resultsGitHubSplit
 	Measured                reportWindow
 	ResultsMix              bool
 	DeployMix               bool
@@ -126,6 +127,7 @@ type judgeInput struct {
 	QueueCount              *pgQueueCount
 	QueueCountStatements    []rankedStatement
 	RecountStatements       *recountStatements
+	BlocksRead              *pgBlocksRead
 	Writes                  *pgWritesWindow
 	StatementsWindowS       float64
 	LiveDeliveries          *liveDeliveries
@@ -1299,6 +1301,7 @@ type reportReadings struct {
 	DiskAtTenfold *diskAtTenfold   `json:"disk_at_tenfold,omitempty"`
 	Series        []readingSeries  `json:"series"`
 	Limiting      []limitingMinute `json:"limiting"`
+	BlocksRead    *pgBlocksRead    `json:"blocks_read,omitempty"`
 }
 
 type readingSeries struct {
@@ -1310,8 +1313,8 @@ type readingSeries struct {
 
 func reportReadingsOf(in judgeInput) *reportReadings {
 	r := &reportReadings{DiskLimits: in.DiskLimits, DiskAtTenfold: diskAtTenfoldOf(in.DatabaseBytes, in.ProjectionBytes, in.DiskType),
-		Series: readingsSeriesOf(in), Limiting: limitingMinutesOf(in)}
-	if r.DiskLimits == (diskLimits{}) && r.DiskAtTenfold == nil && len(r.Series) == 0 && len(r.Limiting) == 0 {
+		Series: readingsSeriesOf(in), Limiting: limitingMinutesOf(in), BlocksRead: in.BlocksRead}
+	if r.DiskLimits == (diskLimits{}) && r.DiskAtTenfold == nil && len(r.Series) == 0 && len(r.Limiting) == 0 && r.BlocksRead == nil {
 		return nil
 	}
 	return r
@@ -1791,6 +1794,8 @@ type requestLines struct {
 	searchMs         map[string][]int64
 	calls            callTallies
 	keywordIndex     keywordIndexLog
+	githubAttempts   map[string]time.Time
+	githubCalls      []resultsGitHubCall
 }
 
 type searchMinuteLines struct {
@@ -1839,6 +1844,9 @@ func (rl *requestLines) read(r io.Reader) error {
 		}
 		if batch, ok := outboxSentBatchOf(fields); ok {
 			rl.sentBatches = append(rl.sentBatches, batch)
+			continue
+		}
+		if rl.readGitHubReceipt(fields) {
 			continue
 		}
 		line, err := requestLineOf(time.Time{}, fields)
@@ -2307,6 +2315,7 @@ func renderReportMarkdown(r report) string {
 	renderArtifactsMarkdown(&b, r.Measures)
 	renderLayoutMarkdown(&b, r.Layout)
 	renderBackgroundMarkdown(&b, r.Background)
+	renderCIRecordsMarkdown(&b, r.Background)
 	renderMinutesMarkdown(&b, r.Minutes)
 	renderScheduleMarkdown(&b, r.Run.Schedule)
 	renderTopUpMarkdown(&b, r.Run.TopUp)
@@ -2359,6 +2368,7 @@ type judgeInputJSON struct {
 	SearchCosts             *searchCostsReading      `json:"search_costs,omitempty"`
 	Fleet                   *reportFleet             `json:"fleet,omitempty"`
 	GitHubFake              *githubFakeWindow        `json:"github_fake,omitempty"`
+	ResultsGitHub           *resultsGitHubSplit      `json:"results_github,omitempty"`
 	ResultsMix              bool                     `json:"results_mix,omitempty"`
 	DeployMix               bool                     `json:"deploy_mix,omitempty"`
 	DeployLock              *deployLockReading       `json:"deploy_lock,omitempty"`
@@ -2396,6 +2406,7 @@ type judgeInputJSON struct {
 	QueueCount              *pgQueueCount            `json:"queue_count,omitempty"`
 	QueueCountStatements    []rankedStatement        `json:"queue_count_statements"`
 	RecountStatements       *recountStatements       `json:"recount_statements,omitempty"`
+	BlocksRead              *pgBlocksRead            `json:"blocks_read,omitempty"`
 	Writes                  *pgWritesWindow          `json:"writes"`
 	StatementsWindowS       float64                  `json:"statements_window_s"`
 	LiveDeliveries          *liveDeliveries          `json:"live_deliveries,omitempty"`
@@ -2445,6 +2456,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		RequestLineP95:          j.RequestLineP95,
 		SearchCosts:             j.SearchCosts,
 		GitHubFake:              j.GitHubFake,
+		ResultsGitHub:           j.ResultsGitHub,
 		Measured:                j.Run.Window,
 		ResultsMix:              j.ResultsMix,
 		DeployMix:               j.DeployMix,
@@ -2483,6 +2495,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		QueueCount:              j.QueueCount,
 		QueueCountStatements:    j.QueueCountStatements,
 		RecountStatements:       j.RecountStatements,
+		BlocksRead:              j.BlocksRead,
 		Writes:                  j.Writes,
 		StatementsWindowS:       j.StatementsWindowS,
 		LiveDeliveries:          j.LiveDeliveries,

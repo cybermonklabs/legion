@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
 const (
@@ -267,7 +268,7 @@ func assembleJudgeInput(step, mixFlag, embedDelays string, sqlProxy bool) (judge
 		Copy:                  copyFacts,
 		Load:                  load,
 		Layout:                layout,
-		Background:            reportBackground{Start: bgStart, End: bgEnd, Prewindow: prewindow, Webhooks: windowWebhooks, CompactionSweep: logs.sweep, UpkeepRecount: logs.recounts, OneSourceSeed: oneSourceSeed, LateJobs: readStepLateJobs(step), KeywordIndex: logs.requests.keywordIndexIn(reportWindow{From: ws, To: we})},
+		Background:            reportBackground{Start: bgStart, End: bgEnd, Prewindow: prewindow, Webhooks: windowWebhooks, CIRecords: readStepCIRecords(step), CompactionSweep: logs.sweep, UpkeepRecount: logs.recounts, OneSourceSeed: oneSourceSeed, LateJobs: readStepLateJobs(step), KeywordIndex: logs.requests.keywordIndexIn(reportWindow{From: ws, To: we})},
 		Rollout:               rollout,
 		Minutes:               sum.Minutes,
 		StandIns:              standIns,
@@ -290,7 +291,7 @@ func assembleJudgeInput(step, mixFlag, embedDelays string, sqlProxy bool) (judge
 		j.IO, j.HotSet, j.MeaningGraphs = stmts.IO, stmts.HotSet, stmts.MeaningGraphs
 		j.DatabaseBytes, j.SharedBuffersBytes, j.Extensions = stmts.DatabaseBytes, stmts.SharedBuffersBytes, stmts.Extensions
 		j.Activity, j.SearchStatements, j.QueueCountStatements = stmts.Activity.oneAMinute(), stmts.SearchStatements, stmts.QueueCountStatements
-		j.RecountStatements = stmts.RecountStatements
+		j.RecountStatements, j.BlocksRead = stmts.RecountStatements, stmts.BlocksRead
 		if k := j.Background.KeywordIndex; k != nil {
 			k.JoinStatements = stmts.JoinStatements
 		}
@@ -317,7 +318,13 @@ func assembleJudgeInput(step, mixFlag, embedDelays string, sqlProxy bool) (judge
 	u := sum.UngrantedLocks
 	j.DeployLock = &deployLockReading{Samples: u.Samples, Errors: u.Errors, LongestS: u.DeployLockLongestWaitS, IntervalS: u.IntervalS}
 	if found {
-		j.GitHubFake = &githubFake
+		split := splitResultsGitHubCalls(logs, procs, githubFake.To)
+		for _, counts := range []*githubfake.Counts{githubFake.From, githubFake.To} {
+			if counts != nil {
+				counts.CommitAnswers = nil
+			}
+		}
+		j.GitHubFake, j.ResultsGitHub = &githubFake, &split
 		j.Run.GraphQLPricing, _ = graphQLPricingWindow(githubFake.From, githubFake.To)
 	}
 	if mergesFound {

@@ -393,12 +393,15 @@ go_library(
         "catalog_snapshot.go",
         "cgroup.go",
         "cgrouptables.go",
+        "ci_records.go",
+        "ci_records_report.go",
         "cilane_read.go",
         "cloudsqlcpu.go",
         "codepaths.go",
         "conditionalreads.go",
         "connection_memory.go",
         "connection_memory_states.go",
+        "consumer_backlog.go",
         "continuation.go",
         "continuation_checkpoints.go",
         "continuation_client.go",
@@ -745,6 +748,7 @@ go_library(
         "sessions.go",
         "sessions_listed.go",
         "shapeprice.go",
+        "shapes_background.go",
         "shapes_connection_memory.go",
         "shapes_disk_reads.go",
         "shapes_neighbour_hours.go",
@@ -840,6 +844,7 @@ go_library(
         "//packages/envoy/consumernames",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/live",
+        "//packages/envoy/githubrate",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cistore",
@@ -3692,6 +3697,7 @@ go_test(
     tags = ["cpu:4"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cmdtest",
@@ -4085,6 +4091,7 @@ go_test(
 # gazelle:exclude background_report_test.go
 # gazelle:exclude background_test.go
 # gazelle:exclude background_workflow_test.go
+# gazelle:exclude ci_records_test.go
 # gazelle:exclude cilane_read_test.go
 # gazelle:exclude embedding_queue_fixture_test.go
 # gazelle:exclude fleet_peers_test.go
@@ -4108,6 +4115,7 @@ go_test(
         "background_report_test.go",
         "background_test.go",
         "background_workflow_test.go",
+        "ci_records_test.go",
         "cilane_read_test.go",
         "copy_test_target_test.go",
         "credential_file_test.go",
@@ -5414,12 +5422,14 @@ go_test(
     ],
 )
 
+# gazelle:exclude ci_records_server_test.go
 # gazelle:exclude search_recounts_server_test.go
 # keep
 go_test(
     name = "loadtest_recount_statements_test",
     size = "small",
     srcs = [
+        "ci_records_server_test.go",
         "search_recounts_server_test.go",
         "testmain_test.go",
     ],
@@ -5428,13 +5438,18 @@ go_test(
     services = ["postgres_pg_stat"],
     deps = [
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/rank",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
     ],
 )

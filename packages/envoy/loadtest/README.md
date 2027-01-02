@@ -264,6 +264,11 @@ The cluster copy uses a runner pod for load and separate Postgres, listener, dis
 Dispatch calls `dispatch-listener`, which runs Dispatch's own image; sessions, webhooks and the driver use `listener`, which runs `--listener-image`.
 When `--registered-session-multiple` is below `--session-multiple`, Dispatch calls `session-list` instead: its `roster-front` forwards to `dispatch-listener` and adds only the unregistered sessions to the lists.
 The second listener requests and limits 500m CPU and 1Gi memory, matching the live production `dispatch-listener` Deployment.
+The first listener is one pod too, of 1 CPU and 3Gi unless `--listener-cpu` and `--listener-memory` give it more: a larger load takes a larger pod, not more pods, and `REPORT.md` and `SHAPES.md` name its size.
+That default is for a run without webhooks.
+With deliveries alone and no session, a listener of 2 CPUs takes 600 a second and uses 1.97; at 1,080 a second it answers 503 or not at all, loses its NATS connection and ends itself.
+One of 4 CPUs takes 1,080 a second and uses 3.9, so it has nothing left for sessions.
+Give a run with `--webhook-rates` a listener for its rate, with at least 1Gi for each CPU, to which Autopilot's default class raises a pod; the process's `GOMEMLIMIT` is five sixths of `--listener-memory`.
 `REPORT.md` names each listener's mean CPU, its CPU limit and its share of that limit; a full listener is reported without a new void rule.
 Postgres defaults to production's tier (`up --pg-cpu`, `--pg-memory`, `--pg-compute-class`), and Dispatch to one server of 16 CPUs and 32Gi (`--dispatch-replicas`, `--dispatch-cpu`, `--dispatch-memory`).
 The runner takes 8 CPU and 16 Gi, or `up --runner-cpu`, `--runner-memory` and `--runner-compute-class`: a neighbour load at ten times receives some 80 GB a minute, more than a shared node gives one pod with room to spare.
@@ -638,7 +643,7 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
 
    - `replay-mix` drives the mix and writes Postgres pod CPU to *db-cpu.json* (`loadgen pod-cpu`).
 
-   - Flags add merges (`--merges-per-day`, `--merge-views`, needing `--github-fake`), signed webhooks (`--webhook-rates`, refused unless of `-mix`'s day), access probes, faults and rolls.
+   - Flags add merges (`--merges-per-day`, `--merge-views`, needing `--github-fake`), signed webhooks (`--webhook-rates`, refused unless of `-mix`'s day; the sender is stopped once the replay has ended, and `webhooks.json` counts each minute), access probes, faults and rolls.
 
    - `--create-project KEY` (`loadgen run`: `-mix-create-project KEY`) moves only issue creates.
      Prepare the copy project and memberships before the window.
@@ -739,13 +744,15 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
      Issue changes set the fields a copied change set, then restore their initial values. No change closes an issue.
      Plans and *summary.json.mix.write_content* count each route's sampled rows and exclusions, explain safety omissions in `not_replayed`, and name missing-content fallbacks in `fallback`.
 
-   - Production `tenfold` needs `--github-fake`; with it, `tenfold` and the pre-window phase need `--webhook-rates` or `--webhook-no-record WHY`; `loadgen webhook-rates -split` needs `-split-why`.
+   - Production `tenfold` needs `--github-fake`; with it, `tenfold`, `shape` and the pre-window phase need `--webhook-rates` or `--webhook-no-record WHY`; `loadgen webhook-rates -split` needs `-split-why`.
 
    - Under `--layout split`, `--background-multiple M` (≤ copy multiple) adds the pre-window phase; a failed step, or an open-documents drive that does not stay open through step 4 and exit on SIGTERM with its report, stops the run naming its error.
 
    - Steps count covered background work at both window edges (`loadgen background`), giving reasons for excluded, inactive or unmeasured loops.
 
    - With `--github-fake`, `loadgen pr-subscribers` holds the day's peak PR subscriptions × multiple through teardown.
+
+   - With `--webhook-rates`, `loadgen ci-records` reads at both window edges how late Dispatch's CI record watch is, per head; no verdict reads it.
 
    - Stand-ins (`loadgen`) cover chat, model gateway, embedding, broker, merge window, file store, Legion and identity on a 04:00Z–04:00Z sample of the mix's day, or (all but Legion) `--<name>-no-record` plus a stated fallback.
 
@@ -1071,6 +1078,7 @@ An exact match does not qualify unmeasured populated subtrees or broader query s
 `loadgen pr-heads` replicates source heads at the fake's SHAs; *seeded-heads.json* lists heads and checks.
 Replicas remap typed commit keys and matching cached head identities, preserve parser versions and NULL debt, and replace reusable input digests with `''`.
 On a headless seed copy, `-seed-repos` first creates clone heads with that no-input sentinel.
+There it also gives each issue its head's repository, and stores GitHub's answers about the commits of the seed's results, as a copy of production holds them.
 The fake (`-pg-file`) reads open, closed and merged heads from the copy's database, lists open heads, answers closed heads closed, and finds merged heads in searches.
 
 `results-load.sh` runs the results check on one machine, with its own NATS, listener, token issuer, fake, a small project of heads and checks, and the judge.
@@ -1096,7 +1104,8 @@ A measure the run cannot read is *unmeasured*, never a pass.
 | `errors.all.5xx_rate` | At most 1 answer in 2,000 a 5xx over every request the server timed, gated. |
 | `live.<path>.p99` | At most 1 s from an event's commit to its delivery on each path the server times (`events.DeliveryPaths`: a live socket's fresh frame, `socket`, and Envoy's bus acknowledging its publish, `bus`), gated; unmeasured with no delivery in the window. Where the scrapes hold no such series, as from a build without the harness's own, the run times each path itself, from the event's `created_at`, never later than its commit: `socket` to the arrival at the driver's live sockets, `bus` to the event row's `published_at`, an event still unpublished at the run's end counting as over the limit. |
 | `results.p95`, `results.p99`, `results.5xx_rate` | At most 0.3 s, 1 s and 1 answer in 1,000 a 5xx over the results family (`GET /api/v1/issues/{key}/results` and `GET /api/v2/issues/{key}/checks` together), gated; unmeasured under 1,000 requests; each route's p95 and p99 are reported. |
-| `results.github_requests_per_read` | At most 0 GitHub calls a results read, from Dispatch's GitHub call counter under the caller kind `results`, gated, in a run that names the fake. |
+| `results.github_requests_per_read` | The GitHub calls a results read makes, from Dispatch's GitHub call counter under the caller kind `results`, reported with no limit in a run that names the fake. Production's server asks GitHub on a results read too: for a result of a commit that heads no stored pull request, and at an environment's first read after a deploy. So a count above 0 is no fault of the server under test. |
+| `results.github_requests.<cause>` | The same calls by cause, reported: `commit_without_pull_request` (the commit's pull requests), `after_deploy` (the comparison of two commits, which a read of a superseded result makes too), `other`, and `4xx`, each call that GitHub refused, from the counter. A receipt in a pod's log names the caller and the fake's answer names the route, so a call has a cause where the two stand within 50 ms at one pod; `cause_unread` is the rest of the counter, as where a pod's log is cut. |
 | `github.<installation>.<core\|graphql>.calls_per_hour`, `.busiest_hour`, `.f349`; `github.app.calls_per_hour` | At most 50% of the installation's hourly limit, gated; the busiest hour at most 80%, gated for a window of one hour and reported for any other; at most 40% (f349), reported; the App's own calls an hour, reported with no limit. |
 | `github.fake.unhandled` | At most 0 requests the counted fake process answered 501 since it started, not just in the window. Gated in a run that names the fake; unmeasured without its counts at both window ends. |
 | `copy.snapshot_to_build_hours`, `run.ready_to_start_hours` | At most 24 h from snapshot to build start and from copy ready to run start, gated under `-floors tenfold`. |

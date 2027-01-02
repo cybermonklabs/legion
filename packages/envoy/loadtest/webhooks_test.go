@@ -938,3 +938,59 @@ func TestTheSenderTakesRatesOfTheMixsDayAlone(t *testing.T) {
 		t.Error("the sender refused the rates and still wrote a record")
 	}
 }
+
+func TestAStoppedSenderStillTakesTheAnswerOfADeliveryInFlight(t *testing.T) {
+	t.Parallel()
+	arrived, answer := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		close(arrived)
+		<-answer
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	slept := 0
+	run := webhookRun{plan: webhookPlan{sent: []webhookPlanned{{"check_run", "completed", 1}}, total: 1}, replicas: [][]prHead{{testHead("acme/widgets", 1)}},
+		copies: 1, run: 1_700_000_000, seed: 7, inflight: 1 << 20, poster: webhookPoster{client: srv.Client(), listener: srv.URL, secret: "s"},
+		sleep: func(ctx context.Context, _ time.Time) bool {
+			if slept++; slept == 1 {
+				return true
+			}
+			<-ctx.Done()
+			return false
+		}}
+	rec := &webhooksRecord{Answered: map[string]int{}, statuses: map[string]*webhooksSent{}}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	ended := make(chan struct{})
+	from := time.Now().Add(time.Hour)
+	go func() {
+		defer close(ended)
+		run.send(ctx, from, from.Add(time.Minute), rec)
+	}()
+	testwait.Receive(t, "the first delivery at the listener", arrived)
+	stop()
+	time.AfterFunc(100*time.Millisecond, func() { close(answer) })
+	testwait.Receive(t, "the stopped sender to end", ended)
+	if rec.Deliveries != 1 || rec.Answered["200"] != 1 {
+		t.Errorf("the stopped sender records %d deliveries answered %v, want the one in flight answered 200", rec.Deliveries, rec.Answered)
+	}
+}
+
+func TestTheSenderCountsEachMinuteOfItsSchedule(t *testing.T) {
+	t.Parallel()
+	first := time.Date(2026, 12, 1, 12, 0, 30, 0, time.UTC)
+	rec := &webhooksRecord{Answered: map[string]int{}, statuses: map[string]*webhooksSent{}}
+	rec.due(first, 3)
+	rec.due(first.Add(time.Minute), 2)
+	rec.drop(first.Add(time.Minute), 1)
+	rec.add("push", "", "200", first)
+	rec.add("push", "", "200", first.Add(time.Minute))
+	rec.add("push", "", "error", time.Time{})
+	minute := first.Truncate(time.Minute)
+	want := []webhooksMinute{{Minute: minute, Due: 3, Sent: 1}, {Minute: minute.Add(time.Minute), Due: 2, Sent: 1, Dropped: 1}}
+	got := []webhooksMinute{*rec.minuteOf(first), *rec.minuteOf(first.Add(time.Minute))}
+	if !slices.Equal(got, want) || len(rec.byMinute) != 2 || rec.Dropped != 1 || rec.Deliveries != 3 {
+		t.Errorf("the record counts %+v in %d minutes, %d dropped of %d, want %+v: a delivery that never left counts as due and not as sent", got, len(rec.byMinute), rec.Dropped, rec.Deliveries, want)
+	}
+}

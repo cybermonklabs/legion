@@ -68,6 +68,7 @@ type sampler struct {
 	kick        chan struct{}
 	heapSamples bool
 	pulls       *pullSpy
+	backlogs    *backlogWatch
 	mu          sync.Mutex
 	samples     []sample
 	exits       map[string]stackExit
@@ -82,7 +83,7 @@ type stackExit struct {
 
 func newSampler(ep endpoints) *sampler {
 	s := &sampler{pids: maps.Clone(ep.pids), pprof: ep.pprof, metrics: ep.metrics, natsMon: ep.natsMon, pgURL: ep.pg,
-		stitch: map[string]*cpuStitch{}, kick: make(chan struct{}, 1), exits: map[string]stackExit{}}
+		stitch: map[string]*cpuStitch{}, kick: make(chan struct{}, 1), exits: map[string]stackExit{}, backlogs: newBacklogWatch()}
 	if len(ep.pids) > 0 {
 		s.stackPath = ep.stack
 	}
@@ -443,6 +444,7 @@ func (s *sampler) loop(ctx context.Context, window knownWindow, lg *log.Logger) 
 			sm.NATS["pull_requests"] = float64(s.pulls.total.Load())
 			sm.NATS["session_pull_requests"] = float64(s.pulls.sessions.Load())
 		}
+		s.backlogs.read(ctx, s.pulls, nil)
 		s.mu.Lock()
 		if ctx.Err() != nil {
 			s.mu.Unlock()

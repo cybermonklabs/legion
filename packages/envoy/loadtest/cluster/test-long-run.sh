@@ -209,11 +209,12 @@ agents_load() {
 
 part_shape_agents_order() {
 
-local public=$tmp/public-projects-agents.json load=$tmp/mix-agents-22890.json step_load=$tmp/mix-agents-27468.json args=() a prev="" step start want run_dir shape=$fake/runner/work/steps/shape states=/work/steps/memory/connection-memory-states-memory.json
+local public=$tmp/public-projects-agents.json load=$tmp/mix-agents-22890.json step_load=$tmp/mix-agents-27468.json args=() a prev="" step start want run_dir sender_s shape=$fake/runner/work/steps/shape states=/work/steps/memory/connection-memory-states-memory.json
 local -a order=(shape headroom-1.2 memory prewarm-stop prewarm-restart prewarm-restart-2 swap-index)
 [ -x "$long_loadgen" ] || fail "this part runs the real loadgen: name its binary in CLUSTER_TEST_LOADGEN"
 agents_load 22890 >"$load" && agents_load 27468 >"$step_load" || fail "the loads by agents could not be made from the fixture"
 swap_setup
+webhook_rates_setup
 jq --slurpfile full "$here/../testdata/mix/copy.json" '$full[0] + .' "$reuse" >"$reuse.full" && mv -- "$reuse.full" "$reuse"
 jq --slurpfile copy "$reuse" '.public_projects += [$copy[0].project_spans[].project] | del(.count, .created_at)' "$public_projects" >"$public"
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-agents-order FAKE_REAL_PLAN=$long_loadgen FAKE_FAST_SLEEP="1800 $FAKE_FAST_SLEEP"
@@ -227,7 +228,7 @@ done
 FAKE_KILL_REPLACES=dispatch-5d9c-r2 run_cluster_override "$one_look_to_arms" shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${args[@]}" --delete-after "$da" \
   --share 0.1 --schedule "$replay_schedule_file" --schedule-start-minute 39 \
   --github-fake sample --github-fake-image "ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})" --merges-per-day 1450 \
-  --merge-window-no-record "the test's merge window worker has no record of the day" \
+  --merge-window-no-record "the test's merge window worker has no record of the day" --webhook-rates "$wrates" \
   --headroom 1.2 --headroom-mix "1.2=$step_load" --headroom-duration 1m --connection-memory-split \
   --prewarm stop:DISPATCH_MEANING_PREWARM_SCOPE=rerank,DISPATCH_MEANING_PREWARM_SESSIONS=3,restart:DISPATCH_MEANING_PREWARM_SESSIONS=3,restart:DISPATCH_MEANING_PREWARM_SCOPE=graphs,DISPATCH_MEANING_PREWARM_SESSIONS=3 --prewarm-duration 4m --prewarm-at 33m --prewarm-past-60 stop --prewarm-scope-bytes 10000000000 \
   --swap-index swap --swap-index-bytes 1073741824 --hub-claim-bytes 64424509440
@@ -242,6 +243,23 @@ for step in "${order[@]}"; do
   [ "$step" != headroom-1.2 ] || want=" -mix /work/steps/$step/${step_load##*/} * -rate-multiple 12 -session-multiple 12 "
   # shellcheck disable=SC2053 # the pattern
   [[ $start == *$want* && $start == *" -share 0.1 "* ]] || fail "the step $step does not send its own load at its multiple and the run's share: $start"
+  want=10 && [ "$step" != headroom-1.2 ] || want=12
+  grep -qE "^webhooks-$step .* -rates /work/steps/$step/webhook-rates.json .* -rate-multiple $want -share 0.1 -out /work/steps/$step/webhooks.json$" "$fake/runner-starts" ||
+    fail "the step $step sends no webhook of the day at its own multiple and the run's share: $(grep '^webhooks-' "$fake/runner-starts")"
+  if [ "$step" = shape ]; then
+    sender_s=$(sed -nE "s/^webhooks-shape .* -duration ([0-9]+)s -meta .*/\\1/p" "$fake/runner-starts")
+    [[ $start == *" -duration 15m "*" -warmup 7200s "*" -warmup-end-file "* ]] && ((${sender_s:-0} >= 7200 + 900)) ||
+      fail "the measured step's sender does not last for the warm-up's limit of 2 hours and the window after it: it sends for ${sender_s:-no} s beside $start"
+  fi
+  replay_ended=$(grep -nF -- "cat /work/logs/replay-mix-$step.rc" "$fake/kubectl.log" | tail -n 1 | cut -d: -f1)
+  sender_stopped=$(grep -nE -- " sh webhooks-$step *$" "$fake/kubectl.log" | head -n 1 | cut -d: -f1)
+  { [ -n "$replay_ended" ] && [ -n "$sender_stopped" ] && ((replay_ended < sender_stopped)); } ||
+    fail "the step $step did not stop its webhook sender once its replay had ended: the replay's end is line ${replay_ended:-none} and the stop line ${sender_stopped:-none} of the calls"
+  grep -qE "^ci-records-$step .* -out /work/steps/$step/ci-records.json$" "$fake/runner-starts" ||
+    fail "the step $step does not read how late the CI record watch is: $(grep '^ci-records-' "$fake/runner-starts")"
+  want=webhooks-${step#prewarm-}.json && [ "$step" != shape ] || want=webhooks.json
+  [ "$step" = memory ] || grep -qE "^$step [^ ]+ (.* )?${want//./\\.}( |$)" "$fake/job-files-runs" ||
+    fail "the step $step does not ship its sender's record as $want, a name of its own: $(cat "$fake/job-files-runs")"
   want=" -merges-per-day 1450 " && [ "$step" != headroom-1.2 ] || want=" -merges-per-day 1740 "
   [[ $start == *"$want"* ]] || fail "the step $step does not publish the hour's merges, 1.2 times them in the step at 1.2: $start"
   if [ "$step" = shape ]; then
@@ -263,6 +281,14 @@ run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -ty
 jq -e --arg f "${load##*/}" --arg s "$(sha256sum <"$load" | cut -d' ' -f1)" --arg hf "${step_load##*/}" --arg hs "$(sha256sum <"$step_load" | cut -d' ' -f1)" \
   '.load == {mix: {file: $f, sha256: $s, schema: 2, multiple: 10, target: 22890}, share: 0.1, headroom: {"1.2": {file: $hf, sha256: $hs, schema: 2, multiple: 12, target: 27468}}}' "$run_dir/run.json" >/dev/null ||
   fail "run.json does not name both loads by their SHA-256, and the share: $(jq -c .load "$run_dir/run.json")"
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-agents-ended
+FAKE_LIVE_JOB=webhooks-shape FAKE_TERM_ON='cat /work/logs/replay-mix-shape.rc' run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${args[@]}" --delete-after "$da" \
+  --share 0.1 --schedule "$replay_schedule_file" --schedule-start-minute 39 \
+  --github-fake sample --github-fake-image "ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})" --merges-per-day 1450 \
+  --merge-window-no-record "the test's merge window worker has no record of the day" --webhook-rates "$wrates"
+((RC != 0)) || fail "a shape run that was sent a SIGTERM in its measured replay exited 0"
+sender_gone shape "a shape run that ended while its measured replay went on"
 pass "a shape run with a load by agents goes through every step in one run, each replay taken by the real loadgen's plan: the measured hour by its schedule, then at the hour's mean rate the step at 1.2 times with its own load and 1.2 times the merges, the connections' memory, the stop past 60 minutes, two restarts and the index swap, each at the run's share, and its record names both loads and the share"
 }
 

@@ -859,10 +859,14 @@ type shapeRun struct {
 	LateJobs           *lateJobsHour           `json:"late_jobs,omitempty"`
 	KeywordIndex       []string                `json:"keyword_index,omitempty"`
 	KeywordParts       []string                `json:"keyword_parts,omitempty"`
+	Listener           *layoutListener         `json:"listener,omitempty"`
+	Background         []owedLoop              `json:"background,omitempty"`
+	CIRecords          *ciRecordsRecord        `json:"ci_records,omitempty"`
 	ProductionFlags    *shapeProductionFlags   `json:"production_flags,omitempty"`
 	Readings           map[string]float64      `json:"readings"`
 	Neighbour          []shapeNeighbourReached `json:"neighbour,omitempty"`
 	DiskReads          *shapeDiskReads         `json:"disk_reads,omitempty"`
+	BlocksRead         *shapeBlocksRead        `json:"blocks_read,omitempty"`
 	NeighbourHours     *shapeNeighbourHours    `json:"neighbour_hours,omitempty"`
 	ConnectionMemory   *shapeConnectionMemory  `json:"connection_memory,omitempty"`
 	StartTables        []string                `json:"start_tables,omitempty"`
@@ -1458,9 +1462,14 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 	run.IndexUpkeep = upkeepInHour(settings.IndexUpkeep, rep.Run.Window)
 	run.LateJobs, run.KeywordIndex = rep.Background.LateJobs, rep.Background.KeywordIndex.lines(rep.Measures)
 	run.KeywordParts = keywordPartsText(arg.Dir)
+	run.Background, run.CIRecords = rep.Background.owedLoops(), rep.Background.CIRecords
+	if rep.Layout != nil {
+		run.Listener = rep.Layout.Listener
+	}
 	if run.neighbourCPU != nil {
 		run.DiskReads = shapeDiskReadsOf(rep.Readings, *run.neighbourCPU)
 	}
+	run.BlocksRead = shapeBlocksReadOf(rep)
 	load, neighbours, err := readWrittenFile[neighbourFile](filepath.Join(arg.Dir, shapeNeighbourFile), "a neighbour-drive output")
 	if err != nil {
 		return run, price, where(err)
@@ -3395,9 +3404,12 @@ func renderShapesMarkdown(sum shapesSummary) string {
 		}
 	}
 	writeShapeDiskReads(&b, sum.Shapes)
+	writeShapeBlocksRead(&b, sum)
 	writeShapeNeighbourHours(&b, sum.Shapes)
 	writeShapeConnectionMemory(&b, sum)
 	writeShapeStartTables(&b, sum)
+	writeShapeBackground(&b, sum)
+	writeShapeCIRecords(&b, sum)
 	b.WriteString("\n## Prewarm steps\n\n| Shape | Run | Step | Restart to first connection, s | Then back within the search limit, s | Graphs still cold | Starts of the database |\n| --- | --- | --- | ---: | ---: | ---: | ---: |\n")
 	twice := ""
 	for _, s := range sum.Shapes {
@@ -3746,7 +3758,8 @@ copies_stopped, copies_held_check, limits, taken, take_again, recall_missed, cam
 price_record, its first run's price.json as written, its cpu_p95, the highest of its counted
 runs, its state (pending, late, passed, failed, stopped or held), and each run's counted, its
 neighbour load reached against its targets, its disk's reads by minute with those the neighbours
-left out (disk_reads) and its database sessions' memory (connection_memory), which change no verdict,
+left out (disk_reads), what each table, index and statement read from outside shared_buffers
+(blocks_read) and its database sessions' memory (connection_memory), which change no verdict,
 a shared run's two readings of the hours of the other databases' load and its CPU with the busiest of them (neighbour_hours), its prewarm steps, its schedule, summary.json's
 mix.schedule as written (null where the replay wrote none), its mix_sha256, its index_upkeep and its
 production_flags, shape.json's reading of production's database flags and the admitted differences)

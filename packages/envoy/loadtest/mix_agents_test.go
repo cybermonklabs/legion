@@ -9,10 +9,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -929,9 +932,7 @@ func TestTheWebhookSenderFollowsTheMixByAgents(t *testing.T) {
 	const wholePerSecond = 1000
 	busy := writeTestJSON(t, "busy.json", webhookRates{From: mixTestFrom, To: mixTestFrom.Add(24 * time.Hour), Source: "the listener's identity lines",
 		Deliveries: []webhookRate{{Event: "check_run", Action: "completed", Count: 18_873, Hours: mixHours{22: wholePerSecond * 3600 / agentsTestMultiple}}}})
-	heads := writeTestJSON(t, "heads.json", seededHeads{Multiple: 2, Written: 2, Heads: []prHead{
-		{Repo: "acme/widgets", Number: 1, SHA: strings.Repeat("a", 40), State: "open", IssueKey: "FIXT-1"},
-		{Repo: "acme/widgets", Number: 2, SHA: strings.Repeat("b", 40), State: "open", IssueKey: "FIXT-401"}}})
+	heads := agentsTestHeads(t)
 	made := func(share string) (float64, float64) {
 		t.Helper()
 		out := filepath.Join(dir, "webhooks-"+share+".json")
@@ -945,6 +946,93 @@ func TestTheWebhookSenderFollowsTheMixByAgents(t *testing.T) {
 	half, halfShare := made("0.5")
 	if wholeShare != 1 || halfShare != 0.5 || math.Abs(half/whole-0.5) > 0.15 {
 		t.Errorf("the sender made %g deliveries at the share %g and %g at the share %g, want about half as many, each record with its share", whole, wholeShare, half, halfShare)
+	}
+}
+
+func agentsTestHeads(t *testing.T) string {
+	t.Helper()
+	return writeTestJSON(t, "heads.json", seededHeads{Multiple: 2, Written: 2, Heads: []prHead{
+		{Repo: "acme/widgets", Number: 1, SHA: strings.Repeat("a", 40), State: "open", IssueKey: "FIXT-1"},
+		{Repo: "acme/widgets", Number: 2, SHA: strings.Repeat("b", 40), State: "open", IssueKey: "FIXT-401"}}})
+}
+
+//nolint:paralleltest // it sends a SIGTERM to its own process
+func TestATermEndsTheSenderBeforeItsPlannedEndWithItsRecord(t *testing.T) {
+	held := make(chan os.Signal, 1)
+	signal.Notify(held, syscall.SIGTERM)
+	defer signal.Stop(held)
+	var once sync.Once
+	listener := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		once.Do(func() { _ = syscall.Kill(os.Getpid(), syscall.SIGTERM) })
+	}))
+	defer listener.Close()
+	const planned = 15 * time.Second
+	rates := writeTestJSON(t, "rates.json", webhookRates{From: mixTestFrom, To: mixTestFrom.Add(24 * time.Hour), Source: "the listener's identity lines",
+		Deliveries: []webhookRate{{Event: "check_run", Action: "completed", Count: 72_000, Hours: mixHours{22: 72_000}}}})
+	out := filepath.Join(t.TempDir(), webhooksFile)
+	if err := runWebhooks([]string{"-listener", listener.URL, "-secret-file", writeTestJSON(t, "secret", "s"), "-rates", rates, "-mix", mixFixtureFile,
+		"-heads", agentsTestHeads(t), "-copy", copyFixtureFile, "-duration", planned.String(), "-hour", "22", "-out", out}); err != nil {
+		t.Fatal(err)
+	}
+	rec := readTestJSON[webhooksSummary](t, out)
+	if rec.EndedBy != webhooksEndedByStop || !rec.PlannedEnd.Equal(rec.Started.Add(planned)) || !rec.Ended.Before(rec.PlannedEnd) || rec.PlannedRate != 20 {
+		t.Errorf("the sender ended at %s by its %q with the planned end %s at %g a second, want it ended by its stop before its planned end, %s after %s at 20 a second",
+			rec.Ended, rec.EndedBy, rec.PlannedEnd, rec.PlannedRate, planned, rec.Started)
+	}
+	sent := 0
+	for _, m := range rec.Minutes {
+		sent += m.Sent
+	}
+	if rec.Deliveries == 0 || rec.Answered["200"] != rec.Deliveries || sent != rec.Deliveries {
+		t.Errorf("the stopped sender records %d deliveries, %v answered and %d sent in its minutes, want the same number in each", rec.Deliveries, rec.Answered, sent)
+	}
+}
+
+//nolint:paralleltest // it sends a SIGTERM to its own process
+func TestTheSenderOutlivesAWarmUpThatEndsEarlyAndOneThatRunsToItsLimit(t *testing.T) {
+	held := make(chan os.Signal, 1)
+	signal.Notify(held, syscall.SIGTERM)
+	defer signal.Stop(held)
+	const limit, window, perSecond = 3 * time.Second, 2 * time.Second, 200
+	rates := writeTestJSON(t, "rates.json", webhookRates{From: mixTestFrom, To: mixTestFrom.Add(24 * time.Hour), Source: "the listener's identity lines",
+		Deliveries: []webhookRate{{Event: "check_run", Action: "completed", Count: perSecond * 3600, Hours: mixHours{22: perSecond * 3600}}}})
+	for name, warmup := range map[string]time.Duration{"it ends early": time.Second, "it runs to its limit": limit} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			meta, out := filepath.Join(dir, "meta.json"), filepath.Join(dir, webhooksFile)
+			var opened, closed time.Time
+			replay := sync.OnceFunc(func() {
+				go func() {
+					time.Sleep(warmup)
+					opened = time.Now().UTC()
+					closed = opened.Add(window)
+					if err := writeIndentedJSON(meta, metaFile{WindowStart: opened, WindowEnd: closed}); err != nil {
+						t.Error(err)
+					}
+					time.Sleep(window + 200*time.Millisecond)
+					_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+				}()
+			})
+			listener := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { replay() }))
+			defer listener.Close()
+			if err := runWebhooks([]string{"-listener", listener.URL, "-secret-file", writeTestJSON(t, "secret", "s"), "-rates", rates, "-mix", mixFixtureFile,
+				"-heads", agentsTestHeads(t), "-copy", copyFixtureFile, "-duration", (limit + window + 30*time.Second).String(), "-hour", "22", "-meta", meta, "-out", out}); err != nil {
+				t.Fatal(err)
+			}
+			rec := readTestJSON[webhooksSummary](t, out)
+			if rec.EndedBy != webhooksEndedByStop || rec.Warmup == nil || rec.Window == nil {
+				t.Fatalf("the sender ended by its %q with the warm-up %+v and the window %+v, want it stopped after the window with a count of each", rec.EndedBy, rec.Warmup, rec.Window)
+			}
+			edge, end := opened.Truncate(time.Second), closed.Truncate(time.Second)
+			if !rec.Warmup.To.Equal(edge) || !rec.Window.From.Equal(edge) || !rec.Window.To.Equal(end) || !rec.Ended.After(closed) {
+				t.Errorf("the warm-up is counted to %s and the window from %s to %s, and the sender ended at %s, want the run's window from %s to %s and the end after it",
+					rec.Warmup.To, rec.Window.From, rec.Window.To, rec.Ended, edge, end)
+			}
+			if rec.Warmup.Sent == 0 || math.Abs(rec.Window.SentPerSecond/rec.PlannedRate-1) > 0.5 {
+				t.Errorf("the sender sent %d in the warm-up and %g a second in the window, want some in the first and about its planned %g a second in the second",
+					rec.Warmup.Sent, rec.Window.SentPerSecond, rec.PlannedRate)
+			}
+		})
 	}
 }
 
