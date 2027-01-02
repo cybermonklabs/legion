@@ -104,15 +104,24 @@ func Check(path string, data []byte) error {
 	if err != nil {
 		return err
 	}
+	var stale []string
 	for name, expected := range want {
 		if !bytes.Equal(got[name], expected) {
-			return fmt.Errorf("%s is stale", filepath.Join(Directory(path), name))
+			entry := filepath.Join(Directory(path), name)
+			stale = append(stale, "STALE|"+entry)
+			for _, line := range strings.Split(strings.TrimSuffix(string(expected), "\n"), "\n") {
+				stale = append(stale, "E|"+line)
+			}
+			stale = append(stale, "END|"+entry)
 		}
 	}
 	for name := range got {
 		if _, ok := want[name]; !ok {
-			return fmt.Errorf("%s is no longer emitted", filepath.Join(Directory(path), name))
+			stale = append(stale, "GONE|"+filepath.Join(Directory(path), name))
 		}
+	}
+	if len(stale) > 0 {
+		return fmt.Errorf("stale entries:\n%s", strings.Join(stale, "\n"))
 	}
 	return nil
 }
