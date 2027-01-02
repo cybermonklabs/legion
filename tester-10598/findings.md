@@ -6,3 +6,19 @@
 2. The same, with one commit more that holds both before the end.
 
 The command of #21983 stops there. The package comment says that the cut passes over a file "that main only ever held beside another file of its number", which is not so here. The case is rare, but this rule is new, and its failure is a silent loss.
+
+Command: `TestZZStoodAlone` in `zz_extra_test.go` (run 20270102T111233Z-7b9197f78171-ed6d).
+
+## 2. A clock rounded to the minute passes in silence (requirement 2, form 1)
+
+`insert into late values (1, date_trunc('minute', clock_timestamp()))` cuts with exit 0, and the cut prints no line about `late.at`. The two zones of the replays (`<west>+12` and `<east>-14:30`) give the same minute, so the value varies only if the two replays write it in different minutes. In the real cut they wrote 5 s apart. The spec's list of what the cut cannot find has rounding in a fixed zone and rounding to a week, a month, a quarter or a year, and not this form. A zone with seconds is no fix: PostgreSQL 18 refuses `<east>-14:30:30` ("appears to use leap seconds").
+
+Commands: `TestZZClocks/the_minute_of_a_clock` (run 20270102T111127Z-7b9197f78171-eb88) and `TestZZRounded` in `zz_round_test.go`.
+
+## 3. Tests that do not see the break that they are for
+
+a. In `varying.go`, put `end` in place of `coalesce((select min(later.applied_at) ...), end)`, so that the next file no longer ends the run of a file. Every test of the package passes. In `TestAClockTimeLiesInTheRunOfAFileThatWroteIt`, the row "an offset that ends in the run of a file between its own and the last" puts the value 30 minutes into the future, so the end of the replay refuses it, and not the next file. With the times of that row moved one hour into the past, the break fails the test.
+b. Let the cut give `atTheCheck` in place of `endOfFirst`. Every test passes. The whole-cut row "a clock with an offset in the last file" uses 30 s, which the command of #21983 refuses too, so the row does not show the repair. No test of a whole cut has an offset in a file that is not the last.
+c. In `left.go`, do not compare the types of a function (`ofAnyTypes || true`). Every test passes, because no function of the test has a second one with its name. The break gives a line that is not true.
+
+Runs: 20270102T110845Z-7b9197f78171-a132, 20270102T112319Z-7b9197f78171-4071, 20270102T112428Z-7b9197f78171-55b4. `job/mutate.py` and `job/next.py` hold each break.
