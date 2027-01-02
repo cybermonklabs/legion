@@ -158,6 +158,142 @@ test("CORE-12 holds its own Conversation: its seeded question and the reply unde
   expect(running.fake.offContract).toEqual([]);
 });
 
+const LEASE = "CORE-12";
+const LEASE_QUESTION = "019a2c01-0000-7000-8000-000000000101";
+const LEASE_REPLY = "019a2c01-0000-7000-8000-000000000111";
+
+interface Reply {
+  readonly id: string;
+  readonly ask_id: string | null;
+  readonly author: { readonly id: string; readonly kind: string };
+  readonly body: string;
+  readonly created_at: string;
+}
+
+function as(
+  running: Running,
+  login: string,
+  path: string,
+  write?: { readonly body: unknown; readonly key?: string; readonly method?: string }
+): Promise<Response> {
+  const headers = new Headers({ cookie: `dispatch_fake_login=${login}`, origin: running.fake.url });
+  if (write !== undefined) {
+    headers.set("content-type", "application/json");
+    headers.set("idempotency-key", write.key ?? crypto.randomUUID());
+  }
+  return fetch(`${running.fake.url}${path}`, {
+    body: write === undefined ? undefined : JSON.stringify(write.body),
+    headers,
+    method: write === undefined ? "GET" : (write.method ?? "POST"),
+  });
+}
+
+async function replyReads(running: Running, login: string, key: string, question: string) {
+  const json = async (path: string) => {
+    const response = await as(running, login, path);
+    expect({ path, status: response.status }).toEqual({ path, status: 200 });
+    return response.json();
+  };
+  const detail = (await json(`/api/v1/asks/${question}`)) as { replies: Reply[] };
+  const lists = await Promise.all(
+    ["", "?state=answered"].map(async (query) => {
+      const rows = (await json(`/api/v1/issues/${key}/asks${query}`)) as {
+        id: string;
+        last_reply: { author: { id: string }; created_at: string } | null;
+      }[];
+      return rows.find((row) => row.id === question)?.last_reply;
+    })
+  );
+  const comments = (await json(`/api/v1/issues/${key}/comments`)) as Reply[];
+  const tree = (await json(`/api/v2/issues/${key}/tree?view=conversation`)) as { nodes: Node[] };
+  return {
+    comments: comments.filter((each) => each.ask_id === question).map((each) => each.id),
+    detail: detail.replies,
+    lists,
+    tree: tree.nodes.map((each) => each.id),
+  };
+}
+
+test("a reply to CORE-12's question reads the same in its detail, the asks list, the comment list and the tree, for each person, once", async () => {
+  const running = launch();
+  const before = await replyReads(running, "alice", LEASE, LEASE_QUESTION);
+  const seeded = before.detail.find((each) => each.id === LEASE_REPLY);
+  expect(before.detail.map((each) => each.id)).toEqual([LEASE_REPLY]);
+  expect(before.lists.map((last) => [last?.author.id, last?.created_at])).toEqual([
+    [seeded?.author.id, seeded?.created_at],
+    [seeded?.author.id, seeded?.created_at],
+  ]);
+
+  const key = crypto.randomUUID();
+  const body = { ask_id: LEASE_QUESTION, body: "Ship it once the canary is green." };
+  const path = `/api/v1/issues/${LEASE}/comments`;
+  const first = await as(running, "alice", path, { body, key });
+  const again = await as(running, "alice", path, { body, key });
+  expect([first.status, again.status, again.headers.get("idempotency-replayed")]).toEqual([
+    201,
+    201,
+    "?1",
+  ]);
+  const written = (await first.json()) as Reply;
+  expect(((await again.json()) as Reply).id).toBe(written.id);
+
+  for (const login of ["alice", "bob"]) {
+    const after = await replyReads(running, login, LEASE, LEASE_QUESTION);
+    expect({ login, detail: after.detail.map((each) => each.id) }).toEqual({
+      detail: [LEASE_REPLY, written.id],
+      login,
+    });
+    const shown = after.detail.find((each) => each.id === written.id);
+    expect([shown?.author.id, shown?.created_at, shown?.body]).toEqual([
+      "alice",
+      written.created_at,
+      body.body,
+    ]);
+    expect(after.lists.map((last) => [last?.author.id, last?.created_at])).toEqual([
+      ["alice", written.created_at],
+      ["alice", written.created_at],
+    ]);
+    expect(after.comments).toEqual([LEASE_REPLY, written.id]);
+    expect(after.tree).toEqual([LEASE_QUESTION, LEASE_REPLY, written.id]);
+  }
+  heldTheContract(running, 10);
+});
+
+test("a reply written in CORE-12's Conversation is the thread's reply in every read of every person", async () => {
+  const running = launch();
+  const post = await as(running, "alice", `/api/v2/issues/${LEASE}/comments`, {
+    body: {
+      body: "Hold it until the restart.",
+      under: `dispatch://${LEASE}/ask/${LEASE_QUESTION}`,
+    },
+  });
+  expect(post.status).toBe(201);
+  const written = (await post.json()) as Reply;
+
+  const after = await replyReads(running, "bob", LEASE, LEASE_QUESTION);
+  expect(after.detail.map((each) => each.id)).toEqual([LEASE_REPLY, written.id]);
+  expect(after.lists.map((last) => [last?.author.id, last?.created_at])).toEqual([
+    ["alice", written.created_at],
+    ["alice", written.created_at],
+  ]);
+  expect(after.comments).toEqual([LEASE_REPLY, written.id]);
+  expect(after.tree).toEqual([LEASE_QUESTION, LEASE_REPLY, written.id]);
+  heldTheContract(running, 5);
+});
+
+test("a write in CORE-40's Conversation shows in the next read of another person", async () => {
+  const running = launch();
+  const post = await as(running, "alice", `/api/v2/issues/${KEY}/comments`, {
+    body: { body: "The log needs a key.", under: `dispatch://${KEY}` },
+  });
+  expect(post.status).toBe(201);
+  const { id } = (await post.json()) as { id: string };
+  const tree = await as(running, "bob", `/api/v2/issues/${KEY}/tree?view=conversation`);
+  const seen = ((await tree.json()) as { nodes: Node[] }).nodes.map((each) => each.id);
+  expect(seen).toContain(id);
+  heldTheContract(running, 2);
+});
+
 test("each read the issue's tabs make holds the contract", async () => {
   const running = launch();
   const paths = [

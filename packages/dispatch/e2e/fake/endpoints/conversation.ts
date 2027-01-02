@@ -4,6 +4,7 @@ import type { IssueTreeNode, NodeOperation } from "@legion/contracts/dispatch-ap
 
 import type { Result } from "../../../web/src/api/paths";
 import type { Actor, CommentWithTrees, IssueAskRow } from "../../../web/src/api/types";
+import { compareTimestamps } from "../../../web/src/lib/timestamps";
 import {
   type Answer,
   type Ask,
@@ -17,8 +18,9 @@ import {
   UnmodelledRequest,
 } from "../endpoint";
 import { changeIssueState, isIssueClosed, issueState, scenarioIssue } from "../issue-state";
-import type { World } from "../world";
+import { replyStore, type World } from "../world";
 import { issueAsksRead } from "./issues";
+import { repliesOf } from "./threads";
 
 export type RowKind = "comment" | "ask" | "requirement" | "check";
 type Proposal = "proposed" | "settled";
@@ -175,7 +177,7 @@ export function conversationEndpoints(
 ): readonly Endpoint[] {
   const { key } = seed.issue;
   const root = `dispatch://${key}`;
-  const held = new WeakMap<World, Conversation>();
+  const held = new WeakMap<ReturnType<typeof replyStore>, Conversation>();
 
   function addressOf(row: Pick<Held, "id" | "kind">): string {
     return row.kind === "comment" || row.kind === "ask"
@@ -218,8 +220,31 @@ export function conversationEndpoints(
     }
   }
 
+  function adopt(world: World, given: Conversation): void {
+    for (const thread of world.threads) {
+      const ask = given.rows.find((row) => row.kind === "ask" && row.id === thread.id);
+      if (ask === undefined) continue;
+      for (const written of repliesOf(world, thread)) {
+        if (given.rows.some((row) => row.id === written.id)) continue;
+        const row = heldOf({
+          author: written.author,
+          id: written.id,
+          kind: "comment",
+          madeAt: written.at,
+          reply: true,
+          revision: 0,
+          text: written.body,
+          under: addressOf(ask),
+        });
+        bump(given, row);
+        placeAfter(given.rows, row, row.under, undefined);
+      }
+    }
+  }
+
   function conversation(world: World): Conversation {
-    let found = held.get(world);
+    const shared = replyStore(world);
+    let found = held.get(shared);
     if (found === undefined) {
       const rows = seed.rows.map((row, index) =>
         heldOf({
@@ -245,10 +270,20 @@ export function conversationEndpoints(
         row.reply = row.kind === "comment" && (above?.kind === "ask" || above?.kind === "comment");
       }
       found = { closedAt: null, revision: rows.length, rows };
-      held.set(world, found);
+      held.set(shared, found);
     }
     followClose(world, found);
+    adopt(world, found);
     return found;
+  }
+
+  function keepOnThread(world: World, rows: readonly Held[], row: Held): void {
+    const above = byAddress(rows, row.under);
+    if (!row.reply || above?.kind !== "ask") return;
+    if (!world.threads.some((thread) => thread.id === above.id)) return;
+    const written = replyStore(world);
+    const reply = { at: row.madeAt, author: row.author, body: row.text, id: row.id };
+    written.set(above.id, [...(written.get(above.id) ?? []), reply]);
   }
 
   function listed(rows: readonly Held[], row: Held): boolean {
@@ -345,6 +380,21 @@ export function conversationEndpoints(
     return row.answer === null ? "open" : "answered";
   }
 
+  function repliesUnder(rows: readonly Held[], row: Held): Held[] {
+    return childrenOf(rows, addressOf(row)).filter((child) => child.reply);
+  }
+
+  function lastReply(rows: readonly Held[], ask: Held): IssueAskRow["last_reply"] {
+    let newest: Held | undefined;
+    for (const row of repliesUnder(rows, ask)) {
+      const order = newest === undefined ? 1 : compareTimestamps(row.madeAt, newest.madeAt);
+      if (order > 0 || (order === 0 && newest !== undefined && row.id > newest.id)) newest = row;
+    }
+    return newest === undefined
+      ? null
+      : { author: actorOut(newest.author), created_at: newest.madeAt };
+  }
+
   function askRow(world: World, row: Held): IssueAskRow {
     return {
       anchor: null,
@@ -369,7 +419,7 @@ export function conversationEndpoints(
       id: row.id,
       issue_key: key,
       kind: "question",
-      last_reply: null,
+      last_reply: lastReply(conversation(world).rows, row),
       multiple: false,
       options: row.options.map((label, index) => ({
         id: `b${index + 2}`,
@@ -585,9 +635,7 @@ export function conversationEndpoints(
         claimant: null,
         edits: [],
         followers: [],
-        replies: childrenOf(rows, addressOf(row))
-          .filter((child) => child.reply)
-          .map((child) => commentOut(rows, child)),
+        replies: repliesUnder(rows, row).map((child) => commentOut(rows, child)),
         route: null,
         route_holder: null,
         route_status: null,
@@ -605,9 +653,7 @@ export function conversationEndpoints(
       const rows = conversation(world).rows;
       const body: Result<"/api/v1/comments/{id}", "get"> = {
         comment: commentOut(rows, row),
-        replies: childrenOf(rows, addressOf(row))
-          .filter((child) => child.reply)
-          .map((child) => commentOut(rows, child)),
+        replies: repliesUnder(rows, row).map((child) => commentOut(rows, child)),
       };
       return answers(body);
     },
@@ -1098,6 +1144,7 @@ export function conversationEndpoints(
       const text = words(body.body);
       if (text === "") problem("INVALID_COMMENT", "a comment needs a body", 400);
       const { row, rows } = placePost(world, body, "comment", text);
+      keepOnThread(world, rows, row);
       const written: Result<"/api/v2/issues/{key}/comments", "post"> = {
         ...commentOut(rows, row),
         advice: advice(world),
