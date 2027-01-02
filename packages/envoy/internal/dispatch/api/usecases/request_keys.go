@@ -99,8 +99,10 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			return
 		}
 		if route.Unkeyed {
-			if _, refused := r.Context().Value(requestkit.GoingRunRefusedKey{}).(requestkit.GoingRunRefused); refused {
-				apigoing.WriteGoingRequestNotFound(w, r)
+			if refused, ok := r.Context().Value(requestkit.GoingRunRefusedKey{}).(requestkit.GoingRunRefused); ok {
+				if route.ReplayBeforeClaim == nil || !route.ReplayBeforeClaim(w, r, refused.Login, refused.Key, "") {
+					apigoing.WriteGoingRequestNotFound(w, r)
+				}
 				return
 			}
 			handler(w, r)
@@ -233,7 +235,7 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 }
 
 func replaysDecision(route core.KeyedRoute, mounted core.ApiRoute, prepared *requestkit.PreparedKeyedRequest) bool {
-	return route.ReplayBeforeClaim != nil && !prepared.RunRefused && prepared.InspectErr == nil &&
+	return route.ReplayBeforeClaim != nil && prepared.InspectErr == nil &&
 		prepared.Err == nil && prepared.Digest != "" && prepared.Size <= mounted.BodyLimit.Bytes
 }
 

@@ -125,7 +125,7 @@ func TestAReadingKeepsNoMoreThanItsPageNeeds(t *testing.T) {
 	l.say(programSession, lines...)
 	source := newSource(t, l, agentstream.NewMemory())
 	source.rows = 10
-	c, err := source.join(t.Context(), dispatchSession, func(line) {})
+	c, err := source.join(t.Context(), dispatchSession, "", func(line) {})
 	if err != nil {
 		t.Fatal(err)
 	}
