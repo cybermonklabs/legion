@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  On the new issue page, each row of the Plan view's timeline again has the page's row marks
+  (`data-node-row` and `data-node-id`, and `data-node-type` for a plan task). #22343 removed them.
+  `t` then `p` and **Keys** find the Plan view's current row again, and a plan task's row again
+  gives its task's node to the page parts that read the focused row. A milestone row, a fold and a
+  row with no plan task behind it give their own row key.
+time: 2027-01-02T06:24:48Z
+custom:
+  Issue: INFRA-10248
