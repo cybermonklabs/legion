@@ -61,8 +61,8 @@ type ContentStore interface {
 }
 
 // ContentEntry is one entry of a session's transcript with its text: which session and batch it
-// came from, named by the host reference the views carry, where it stands in the session, when it was written, its role and kind, the call it
-// answers and the text itself.
+// came from, named by the host reference the views carry, where it stands in the session, when it
+// was written, its role and kind, the call it answers and the text itself.
 type ContentEntry struct {
 	HostRef      string
 	SessionID    string
