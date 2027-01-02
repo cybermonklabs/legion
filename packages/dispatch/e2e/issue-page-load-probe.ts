@@ -43,6 +43,7 @@ export interface LoadReading {
   readonly longestEvent: number;
   readonly words: readonly string[];
   readonly hiddenWords: readonly string[];
+  readonly frames: readonly { readonly at: number; readonly signature: string }[];
 }
 
 export type ActCondition =
@@ -84,10 +85,19 @@ export function installLoadProbe(): void {
   const longTasks: { start: number; duration: number }[] = [];
   const events: { start: number; duration: number }[] = [];
   const presses: number[] = [];
-  const firstBoxes = new Map<string, Box>();
+  const firstBoxes = new Map<string, { screen: Box; page: Box }>();
   let firstRows: Map<string, Box> | null = null;
   let focusInSight: boolean | null = null;
   let viewRowAt: number | null = null;
+  const FRAMES_MS = 4_000;
+  const FRAMED = [
+    "issue-loading-head",
+    "issue-loading-body",
+    "issue-header",
+    "issue-tabs",
+    "issue-body",
+  ];
+  const frames: { at: number; signature: string }[] = [];
   let watched: {
     condition: ActCondition;
     since: number;
@@ -99,11 +109,17 @@ export function installLoadProbe(): void {
     if (element === null || element === undefined) return "(gone)";
     const words = (element.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 60);
     const test = element.getAttribute("data-testid");
-    return `${element.tagName.toLowerCase()}${test === null ? "" : `[${test}]`} "${words}"`;
+    const marked = element.parentElement?.closest("[data-testid]")?.getAttribute("data-testid");
+    const classes = (element.getAttribute("class") ?? "").slice(0, 50);
+    return `${element.tagName.toLowerCase()}${test === null ? "" : `[${test}]`}${marked === undefined ? "" : ` in [${marked}]`}${classes === "" ? "" : ` .${classes}`} "${words}"`;
   };
   const boxOf = (element: Element): Box => {
     const rect = element.getBoundingClientRect();
     return { height: rect.height, width: rect.width, x: rect.x, y: rect.y };
+  };
+  const pageBoxOf = (element: Element): Box => {
+    const rect = element.getBoundingClientRect();
+    return { height: rect.height, width: rect.width, x: rect.x + scrollX, y: rect.y + scrollY };
   };
   const inSight = (element: Element): boolean => {
     const rect = element.getBoundingClientRect();
@@ -214,16 +230,18 @@ export function installLoadProbe(): void {
       cls = Math.max(cls, session.value);
     }
     const moved: string[] = [];
+    const same = (one: Box, other: Box) =>
+      Math.abs(one.x - other.x) <= 1 &&
+      Math.abs(one.y - other.y) <= 1 &&
+      Math.abs(one.width - other.width) <= 1 &&
+      Math.abs(one.height - other.height) <= 1;
     for (const [key, control] of controls()) {
       const first = firstBoxes.get(key);
-      const now = boxOf(control);
       if (first === undefined) continue;
-      const same =
-        Math.abs(first.x - now.x) <= 1 &&
-        Math.abs(first.y - now.y) <= 1 &&
-        Math.abs(first.width - now.width) <= 1 &&
-        Math.abs(first.height - now.height) <= 1;
-      if (!same) moved.push(`${key} ${round(first)} -> ${round(now)}`);
+      const now = boxOf(control);
+      if (!same(first.screen, now) && !same(first.page, pageBoxOf(control))) {
+        moved.push(`${key} ${round(first.screen)} -> ${round(now)}`);
+      }
     }
     const rowsMoved: string[] = [];
     for (const [id, first] of firstRows ?? []) {
@@ -250,6 +268,7 @@ export function installLoadProbe(): void {
       cls,
       firstScreen,
       focusInSight,
+      frames,
       hiddenWords: [...hidden].filter((word) => !found.has(word)),
       lastPainted,
       lcp: lcp?.time ?? null,
@@ -378,10 +397,21 @@ export function installLoadProbe(): void {
     );
   }
   const frame = (now: number) => {
+    if (now < FRAMES_MS) {
+      const signature = FRAMED.map((test) => {
+        const element = document.querySelector(`[data-testid="${test}"]`);
+        if (element === null || !element.checkVisibility()) return `${test}:-`;
+        const rect = element.getBoundingClientRect();
+        return `${test}:${Math.round(rect.top)}+${Math.round(rect.height)}`;
+      }).join(" ");
+      if (frames.at(-1)?.signature !== signature) frames.push({ at: Math.round(now), signature });
+    }
     const views = document.querySelector('[data-testid="issue-tabs"]');
     if (viewRowAt === null && views?.checkVisibility() === true) viewRowAt = now;
     for (const [key, control] of controls()) {
-      if (!firstBoxes.has(key)) firstBoxes.set(key, boxOf(control));
+      if (!firstBoxes.has(key)) {
+        firstBoxes.set(key, { page: pageBoxOf(control), screen: boxOf(control) });
+      }
     }
     if (firstRows === null) {
       const rows = [...document.querySelectorAll(rowSelector)].filter(inSight);
@@ -390,7 +420,11 @@ export function installLoadProbe(): void {
           rows.map((row) => [row.getAttribute("data-tree-row") ?? "", boxOf(row)])
         );
         const focus = document.querySelector(`${rowSelector}[tabindex="0"]`);
-        focusInSight = focus === null ? null : inSight(focus);
+        const box = focus?.getBoundingClientRect();
+        focusInSight =
+          box === undefined
+            ? null
+            : box.top >= 0 && box.top < innerHeight && box.bottom <= innerHeight + 1;
       }
     }
     if (watched !== null && watched.at === null) {
