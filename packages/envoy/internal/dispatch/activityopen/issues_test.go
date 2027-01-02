@@ -1,0 +1,492 @@
+package activityopen
+
+import (
+	"context"
+	"encoding/json"
+	"maps"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/activity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+const anHour = time.Hour
+
+type issueWorld struct {
+	seeded
+	project string
+	now     time.Time
+	viewer  model.Viewer
+}
+
+func newIssueWorld(t *testing.T) issueWorld {
+	t.Helper()
+	seed := openSeeded(t)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	project := seed.project("STK")
+	seed.exec("the project's age", `update projects set created_at = $2 where key = $1`,
+		project, now.Add(-90*24*anHour))
+	return issueWorld{seeded: seed, project: project, now: now,
+		viewer: model.Viewer{Person: "reader@example.test", Sees: []string{project}, Open: true}}
+}
+
+func (w issueWorld) body(key, status string, extra map[string]any) string {
+	w.t.Helper()
+	payload := map[string]any{"key": key, "title": "Synthetic " + key, "status": status}
+	maps.Copy(payload, extra)
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		w.t.Fatalf("build the payload of %s: %v", key, err)
+	}
+	return string(raw)
+}
+
+func (w issueWorld) open(key, status string, at time.Time, extra map[string]any) string {
+	w.t.Helper()
+	w.issue(w.project, key, status)
+	w.exec("the creation time of "+key, `update issues set created_at = $2, updated_at = $2 where key = $1`, key, at)
+	w.event(key, "issue.created", "user", "seed@example.test", w.body(key, status, extra), at)
+	return key
+}
+
+func (w issueWorld) moved(key, status string, at time.Time, extra map[string]any) {
+	w.t.Helper()
+	changed := map[string]any{"changed": []string{"status"}}
+	maps.Copy(changed, extra)
+	w.event(key, "issue.updated", "user", "seed@example.test", w.body(key, status, changed), at)
+}
+
+func (w issueWorld) closed(key string, at time.Time) {
+	w.t.Helper()
+	w.closedWith(key, at, nil)
+}
+
+// closedWith closes an issue with a state event that carries the fields the test gives, such as
+// the parent its earlier state named.
+func (w issueWorld) closedWith(key string, at time.Time, extra map[string]any) {
+	w.t.Helper()
+	fields := map[string]any{"changed": []string{"status", "closed_at"}, "closed_at": at.Format(time.RFC3339Nano)}
+	maps.Copy(fields, extra)
+	w.exec("the close of "+key, `update issues set status = 'done', closed_at = $2 where key = $1`, key, at)
+	w.event(key, "issue.closed", "user", "seed@example.test", w.body(key, "done", fields), at)
+}
+
+func (w issueWorld) claimed(key, status, kind, id string, at time.Time) {
+	w.t.Helper()
+	w.event(key, "issue.claimed", kind, id, w.body(key, status, map[string]any{
+		"claim": map[string]any{"actor": map[string]any{"kind": kind, "id": id}, "at": at.Format(time.RFC3339Nano)},
+	}), at)
+}
+
+func (w issueWorld) released(key, status, kind, id string, at time.Time) {
+	w.t.Helper()
+	w.event(key, "issue.released", kind, id, w.body(key, status, map[string]any{"claim": nil}), at)
+}
+
+func (w issueWorld) blocks(issue, target string, at time.Time) {
+	w.t.Helper()
+	w.exec("the link "+issue+" blocked_by "+target,
+		`insert into issue_links (issue_key, kind, target_key, created_at) values ($1, 'blocked_by', $2, $3)
+		 on conflict do nothing`, issue, target, at)
+}
+
+func (w issueWorld) asked(issue, id, askedOf string, at time.Time, turn string) {
+	w.t.Helper()
+	w.askedWith(issue, id, askedOf, at, turn, "Which way?")
+}
+
+func (w issueWorld) askedWith(issue, id, askedOf string, at time.Time, turn, question string) {
+	w.t.Helper()
+	recipient := any(askedOf)
+	if askedOf == "" {
+		recipient = nil
+	}
+	opening := any(turn)
+	if turn != "agent" {
+		opening = nil
+	}
+	w.exec("the ask "+id, `insert into asks (id, issue_key, author, question, state, created_at, asked_of, turn)
+		values ($1::uuid, $2, '{"kind":"session","id":"asker-session"}'::jsonb, $6, 'open', $3, $4, $5)`,
+		id, issue, at, recipient, opening, question)
+	payload := map[string]any{"id": id, "issue_key": issue, "state": "open", "asked_of": recipient, "question": question}
+	w.askEvent(issue, "ask.opened", id, payload, at)
+}
+
+func (w issueWorld) askEvent(issue, kind, id string, payload map[string]any, at time.Time) {
+	w.t.Helper()
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		w.t.Fatalf("build the payload of %s: %v", kind, err)
+	}
+	w.event(issue, kind, "session", "asker-session", string(raw), at)
+}
+
+func (w issueWorld) answered(issue, id string, at time.Time) {
+	w.t.Helper()
+	w.exec("the answer of "+id, `update asks set state = 'answered',
+		answer = jsonb_build_object('text', 'This way.', 'at', $2::text) where id = $1::uuid`, id, at.Format(time.RFC3339Nano))
+	w.askEvent(issue, "ask.answered", id, map[string]any{"id": id, "issue_key": issue, "state": "answered"}, at)
+}
+
+func (w issueWorld) session(id, project string) {
+	w.t.Helper()
+	w.exec("the session "+id, `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, $2, true)
+		on conflict (id) do nothing`, id, project)
+}
+
+func (w issueWorld) read(keys []string) activity.Read {
+	read := w.seeded.read(w.project, keys, w.now)
+	read.Scope.Viewer = w.viewer
+	scope := read.Scope
+	read.Recheck = func(context.Context) (activity.Scope, error) { return scope, nil }
+	return read
+}
+
+// board reads the page of the scope through the reader the route calls.
+func (w issueWorld) board(keys []string) activity.Page[activity.IssueRow] {
+	w.t.Helper()
+	read := w.read(keys)
+	read.Request.Limit = 200
+	page, err := Read(context.Background(), read)
+	if err != nil {
+		w.t.Fatalf("read the open-issues page: %v", err)
+	}
+	return page
+}
+
+// rowOf is the row of key on a page, or nil.
+func rowOf(page activity.Page[activity.IssueRow], key string) *activity.OpenRow {
+	for _, row := range page.Items {
+		if row.Key == key {
+			return row.Open
+		}
+	}
+	return nil
+}
+
+// requireRow fails the test unless key stands in group with words.
+func requireRow(t *testing.T, page activity.Page[activity.IssueRow], key, group, words string) *activity.OpenRow {
+	t.Helper()
+	row := rowOf(page, key)
+	if row == nil {
+		t.Fatalf("%s is no row of the page", key)
+	}
+	if row.Group != group || row.Words != words {
+		t.Errorf("%s stands in %q as %q, want %q as %q", key, row.Group, row.Words, group, words)
+	}
+	return row
+}
+
+func keysOf(page activity.Page[activity.IssueRow]) []string {
+	keys := make([]string, 0, len(page.Items))
+	for _, row := range page.Items {
+		keys = append(keys, row.Key)
+	}
+	return keys
+}
+
+// TestEachOpenIssueStandsInTheFirstGroupItFits gives each group one issue that also fits every
+// later group, so a reader that tests the groups in another order puts it elsewhere. Each
+// issue's words are the page's words for that group.
+func TestEachOpenIssueStandsInTheFirstGroupItFits(t *testing.T) {
+	t.Parallel()
+	w := newIssueWorld(t)
+	old := w.now.Add(-5 * 24 * anHour)
+	twoDaysAgo := w.now.Add(-3 * 24 * anHour).Format(time.DateOnly)
+
+	late := w.open("STK-1", "in_progress", old, map[string]any{"due_date": twoDaysAgo, "assignee": "dana@example.test"})
+	w.asked(late, "00000000-0000-4000-8000-000000000001", "", w.now.Add(-5*anHour), "")
+
+	asks := w.open("STK-2", "in_progress", old, map[string]any{"assignee": "tewaro@example.test", "blocked_by": []string{"STK-9"}})
+	w.asked(asks, "00000000-0000-4000-8000-000000000002", "", w.now.Add(-5*anHour), "")
+	w.asked(asks, "00000000-0000-4000-8000-000000000003", "", w.now.Add(-2*anHour), "")
+	blocker := w.open("STK-9", "backlog", old, nil)
+	w.blocks(asks, blocker, old)
+
+	blocked := w.open("STK-3", "in_progress", old, map[string]any{"blocked_by": []string{blocker}})
+	w.blocks(blocked, blocker, old)
+	w.event(blocked, "comment.created", "user", "writer@example.test", `{"id":"c-3"}`, w.now.Add(-10*time.Minute))
+
+	moving := w.open("STK-4", "in_progress", old, nil)
+	w.claimed(moving, "in_progress", "session", "agent-four", old)
+	w.moved(moving, "in_progress", w.now.Add(-time.Minute), nil)
+
+	review := w.open("STK-5", "needs_review", old, nil)
+	w.claimed(review, "needs_review", "session", "agent-five", old)
+	w.event(review, "comment.created", "user", "writer@example.test", `{"id":"c-5"}`, w.now.Add(-10*time.Minute))
+
+	still := w.open("STK-6", "in_progress", old, nil)
+
+	backlog := w.open("STK-7", "backlog", old, nil)
+	dated := w.open("STK-8", "todo", old, map[string]any{"due_date": w.now.Add(48 * anHour).Format(time.DateOnly)})
+
+	keys := []string{late, asks, blocked, moving, review, still, backlog, dated, blocker}
+	page := w.board(keys)
+	dueDay := func(date string) string {
+		at, _ := time.Parse(time.DateOnly, date)
+		return at.Format("2 Jan")
+	}
+	requireRow(t, page, late, activity.GroupLate, "late 2 d · due "+dueDay(twoDaysAgo))
+	requireRow(t, page, asks, activity.GroupPerson, "2 questions for tewaro · 5 h")
+	requireRow(t, page, blocked, activity.GroupBlocked, "waits for STK-9 (backlog)")
+	requireRow(t, page, moving, activity.GroupMoving, "status 1 min ago")
+	requireRow(t, page, review, activity.GroupClose, "waits for review")
+	requireRow(t, page, still, activity.GroupStill, "still 5 d · no one on it")
+	requireRow(t, page, backlog, activity.GroupNotStarted, "backlog · quiet 5 d")
+	requireRow(t, page, dated, activity.GroupNotStarted, "todo · quiet 5 d · due "+dueDay(w.now.Add(48*anHour).Format(time.DateOnly)))
+	if late := rowOf(page, late); late.Tone != activity.ToneBad || late.Due == nil || *late.Due != twoDaysAgo {
+		t.Errorf("the late row has tone %q and due %v, want bad and %s", late.Tone, late.Due, twoDaysAgo)
+	}
+	if row := rowOf(page, asks); len(row.Questions) != 2 || len(row.Blockers) != 1 || row.Blockers[0].Status != "backlog" {
+		t.Errorf("the row that waits for a person carries questions %v and blockers %v, want both asks and its blocker", row.Questions, row.Blockers)
+	}
+	want := []string{late, asks, blocked, moving, review, still, backlog, dated, blocker}
+	if got := keysOf(page); !slices.Equal(got, want) {
+		t.Errorf("the page's order is %v, want %v", got, want)
+	}
+	counts := page.Open.Counts
+	if counts.Open != 9 || counts.Dated != 2 || counts.Questions != 3 || counts.Late != 1 || counts.Person != 1 ||
+		counts.Blocked != 1 || counts.Moving != 1 || counts.Close != 1 || counts.Still != 1 || counts.NotStarted != 3 {
+		t.Errorf("the counts are %+v", counts)
+	}
+	wantStatuses := []activity.OpenStatusCount{{Status: "backlog", Count: 2}, {Status: "todo", Count: 1}}
+	if !slices.Equal(page.Open.NotStarted, wantStatuses) {
+		t.Errorf("the not-started issues by status are %v, want %v", page.Open.NotStarted, wantStatuses)
+	}
+	if page.Total == nil || *page.Total != 9 {
+		t.Errorf("the total is %v, want 9", page.Total)
+	}
+	requirePlainWords(t, page)
+}
+
+// TestAnAskWhoseTurnIsTheAgentsWaitsForNoPerson holds the person group to asks a person must
+// answer: an ask whose turn Dispatch records as the agent's leaves the issue where it would be
+// without it, and the same issue with an ask a person must answer is the control.
+func TestAnAskWhoseTurnIsTheAgentsWaitsForNoPerson(t *testing.T) {
+	t.Parallel()
+	w := newIssueWorld(t)
+	old := w.now.Add(-5 * 24 * anHour)
+	agentTurn := w.open("STK-1", "todo", old, nil)
+	w.asked(agentTurn, "00000000-0000-4000-8000-000000000011", "", old, "agent")
+	personTurn := w.open("STK-2", "todo", old, map[string]any{"assignee": "dana@example.test"})
+	w.asked(personTurn, "00000000-0000-4000-8000-000000000012", "lee@example.test", w.now.Add(-5*anHour), "")
+	page := w.board([]string{agentTurn, personTurn})
+	requireRow(t, page, agentTurn, activity.GroupNotStarted, "todo · quiet 5 d")
+	requireRow(t, page, personTurn, activity.GroupPerson, "1 question for lee · 5 h")
+	if page.Open.Counts.Questions != 1 {
+		t.Errorf("the page counts %d questions for a person, want 1", page.Open.Counts.Questions)
+	}
+	w.answered(personTurn, "00000000-0000-4000-8000-000000000012", w.now.Add(-4*anHour))
+	page = w.board([]string{agentTurn, personTurn})
+	requireRow(t, page, personTurn, activity.GroupNotStarted, "todo")
+}
+
+// TestABlockerCountsWhileItIsNotDoneAndTheViewerReadsItsProject holds the blocked group to
+// blockers that hold the issue: a done blocker and one in a project the viewer does not read block
+// nothing, and an open blocker in another project the viewer reads blocks from outside the scope.
+func TestABlockerCountsWhileItIsNotDoneAndTheViewerReadsItsProject(t *testing.T) {
+	t.Parallel()
+	w := newIssueWorld(t)
+	old := w.now.Add(-5 * 24 * anHour)
+	other := w.seeded.project("OTH")
+	hidden := w.seeded.project("HID")
+	w.viewer.Sees = []string{w.project, other}
+	issue := w.open("STK-1", "todo", old, map[string]any{"blocked_by": []string{"HID-1", "STK-2"}})
+	done := w.open("STK-2", "todo", old, nil)
+	w.closed(done, w.now.Add(-2*24*anHour))
+	w.issue(hidden, "HID-1", "in_progress")
+	w.event("HID-1", "issue.created", "user", "seed@example.test", w.body("HID-1", "in_progress", nil), old)
+	w.blocks(issue, done, old)
+	w.blocks(issue, "HID-1", old)
+	page := w.board([]string{issue})
+	requireRow(t, page, issue, activity.GroupNotStarted, "todo · quiet 5 d")
+	w.issue(other, "OTH-1", "in_progress")
+	w.event("OTH-1", "issue.created", "user", "seed@example.test", w.body("OTH-1", "in_progress", nil), old)
+	w.event(issue, "issue.updated", "user", "seed@example.test", w.body(issue, "todo", map[string]any{
+		"changed": []string{"blocked_by"}, "blocked_by": []string{"HID-1", "OTH-1", "STK-2"}}), old.Add(anHour))
+	w.blocks(issue, "OTH-1", old)
+	page = w.board([]string{issue})
+	row := requireRow(t, page, issue, activity.GroupBlocked, "waits for OTH-1 (in progress)")
+	if len(row.Blockers) != 1 || row.Blockers[0].Key != "OTH-1" {
+		t.Errorf("the blockers are %v, want OTH-1 alone", row.Blockers)
+	}
+}
+
+// TestTheClaimHoldersRecordsSayWhetherTheAgentMovesTheIssueOrStopped holds the agent half of the
+// groups: a record of the session that holds the claim within three hours moves the issue even
+// when the record is on another issue, the same session silent for five hours stopped, and an
+// issue in progress that no one holds says so.
+func TestTheClaimHoldersRecordsSayWhetherTheAgentMovesTheIssueOrStopped(t *testing.T) {
+	t.Parallel()
+	w := newIssueWorld(t)
+	old := w.now.Add(-5 * 24 * anHour)
+	held := w.open("STK-1", "in_progress", old, nil)
+	w.claimed(held, "in_progress", "session", "agent-one", old)
+	elsewhere := w.open("STK-2", "todo", old, nil)
+	w.event(elsewhere, "comment.created", "session", "agent-one", `{"id":"c-1"}`, w.now.Add(-20*time.Minute))
+	page := w.board([]string{held})
+	requireRow(t, page, held, activity.GroupMoving, "agent active 20 min ago")
+	if page.Open.Counts.AgentsAtWork != 1 {
+		t.Errorf("the page counts %d agents at work, want 1", page.Open.Counts.AgentsAtWork)
+	}
+	w.exec("the agent's record five hours back", `update events set created_at = $1 where issue_key = $2 and type = 'comment.created'`,
+		w.now.Add(-5*anHour), elsewhere)
+	page = w.board([]string{held})
+	requireRow(t, page, held, activity.GroupStill, "agent stopped · 5 h")
+	if page.Open.Counts.AgentsAtWork != 0 {
+		t.Errorf("the page counts %d agents at work, want 0", page.Open.Counts.AgentsAtWork)
+	}
+	w.released(held, "in_progress", "session", "agent-one", w.now.Add(-4*24*anHour))
+	page = w.board([]string{held})
+	requireRow(t, page, held, activity.GroupStill, "still 4 d · no one on it")
+}
+
+// TestMovingNowEndsThreeHoursAfterTheLastRecord is the boundary of the moving group: a record
+// one millisecond inside three hours moves the issue, and one exactly three hours before the cut
+// leaves it standing still.
+func TestMovingNowEndsThreeHoursAfterTheLastRecord(t *testing.T) {
+	t.Parallel()
+	w := newIssueWorld(t)
+	key := w.open("STK-1", "in_progress", w.now.Add(-5*24*anHour), nil)
+	w.claimed(key, "in_progress", "user", "dana@example.test", w.now.Add(-5*24*anHour))
+	w.event(key, "comment.created", "user", "writer@example.test", `{"id":"c-1"}`, w.now.Add(-activity.MovingWithin+time.Millisecond))
+	requireRow(t, w.board([]string{key}), key, activity.GroupMoving, "comment 3 h ago")
+	w.exec("the comment at three hours", `update events set created_at = $1 where type = 'comment.created'`,
+		w.now.Add(-activity.MovingWithin))
+	requireRow(t, w.board([]string{key}), key, activity.GroupStill, "still 3 h")
+}
+
+// TestCloseToDoneSaysWhatIsLeftClosestFirst holds the close group's words and order: every child
+// done and in review first, then every child done, then testing, then review, each quiet when
+// nothing moved for a day; a recent record leaves an issue close to done rather than moving.
+func TestCloseToDoneSaysWhatIsLeftClosestFirst(t *testing.T) {
+	t.Parallel()
+	w := newIssueWorld(t)
+	old := w.now.Add(-3 * 24 * anHour)
+	review := w.open("STK-1", "needs_review", old, nil)
+	reviewKids := w.open("STK-2", "needs_review", old, nil)
+	kid := w.open("STK-3", "todo", old, map[string]any{"parent": reviewKids})
+	w.closedWith(kid, old.Add(anHour), map[string]any{"parent": reviewKids})
+	kidsDone := w.open("STK-4", "in_progress", old, nil)
+	for i, key := range []string{"STK-5", "STK-6"} {
+		w.open(key, "todo", old, map[string]any{"parent": kidsDone})
+		w.closedWith(key, old.Add(time.Duration(i+1)*anHour), map[string]any{"parent": kidsDone})
+	}
+	testing := w.open("STK-7", "testing", old, nil)
+	w.event(testing, "comment.created", "user", "writer@example.test", `{"id":"c-7"}`, w.now.Add(-5*time.Minute))
+	keys := []string{review, reviewKids, kid, kidsDone, "STK-5", "STK-6", testing}
+	page := w.board(keys)
+	requireRow(t, page, reviewKids, activity.GroupClose, "waits for review · 1/1 done · quiet 3 d")
+	requireRow(t, page, kidsDone, activity.GroupClose, "2/2 child issues done · quiet 3 d")
+	requireRow(t, page, testing, activity.GroupClose, "in testing")
+	requireRow(t, page, review, activity.GroupClose, "waits for review · quiet 3 d")
+	want := []string{reviewKids, kidsDone, testing, review}
+	if got := keysOf(page)[:4]; !slices.Equal(got, want) {
+		t.Errorf("the close group's order is %v, want %v", got, want)
+	}
+}
+
+// TestTheFinishedIssuesAreThoseDoneInTheWindowAndTheRestOfTheTreeIsCounted holds the finished fold
+// and the figures of the tree below the root: an issue done in the window is a finished row, one
+// done before it is counted as earlier, and the root counts in neither.
+func TestTheFinishedIssuesAreThoseDoneInTheWindowAndTheRestOfTheTreeIsCounted(t *testing.T) {
+	t.Parallel()
+	w := newIssueWorld(t)
+	old := w.now.Add(-5 * 24 * anHour)
+	root := w.open("STK-1", "in_progress", old, nil)
+	recent := w.open("STK-2", "todo", old, map[string]any{"parent": root})
+	closedAt := w.now.Add(-2 * anHour)
+	w.closedWith(recent, closedAt, map[string]any{"parent": root})
+	earlier := w.open("STK-3", "todo", old, map[string]any{"parent": root})
+	w.closedWith(earlier, w.now.Add(-3*24*anHour), map[string]any{"parent": root})
+	open := w.open("STK-4", "todo", old, map[string]any{"parent": root})
+	read := w.read([]string{root, recent, earlier, open})
+	read.Scope.Selector.Root = root
+	read.Request.Limit = 200
+	page, err := Read(context.Background(), read)
+	if err != nil {
+		t.Fatalf("read the page of the tree: %v", err)
+	}
+	row := requireRow(t, page, recent, activity.GroupFinished, "done "+closedAt.Format("2 Jan 15:04"))
+	if row.ClosedAt == nil || !row.ClosedAt.Equal(closedAt) {
+		t.Errorf("the finished row closed at %v, want %s", row.ClosedAt, closedAt)
+	}
+	if rowOf(page, earlier) != nil {
+		t.Errorf("%s, done before the window, is a row", earlier)
+	}
+	if got := page.Open.Below; got != (activity.OpenProgress{Done: 2, Total: 3}) {
+		t.Errorf("the tree below the root is %+v, want 2 of 3 done", got)
+	}
+	if page.Open.Counts.Finished != 1 || page.Open.Counts.Earlier != 1 || page.Open.Counts.Open != 2 {
+		t.Errorf("the counts are %+v, want 1 finished, 1 earlier and 2 open", page.Open.Counts)
+	}
+	if page.Open.Root == nil || page.Open.Root.Key != root || page.Open.Root.Title != "Synthetic "+root {
+		t.Errorf("the root is %+v, want %s with its title", page.Open.Root, root)
+	}
+	if got := keysOf(page); got[len(got)-1] != recent {
+		t.Errorf("the page's order is %v, want the finished row last", got)
+	}
+}
+
+// TestARecordAfterTheCutIsNoPartOfThePage holds the cut as the only clock: a status change and a
+// comment after it neither move the issue nor change its group, and an issue created after it is
+// no row.
+func TestARecordAfterTheCutIsNoPartOfThePage(t *testing.T) {
+	t.Parallel()
+	w := newIssueWorld(t)
+	key := w.open("STK-1", "todo", w.now.Add(-30*anHour), nil)
+	w.event(key, "comment.created", "user", "writer@example.test", `{"id":"c-1"}`, w.now.Add(time.Minute))
+	w.moved(key, "needs_review", w.now.Add(2*time.Minute), nil)
+	later := w.open("STK-2", "todo", w.now.Add(time.Minute), nil)
+	page := w.board([]string{key, later})
+	requireRow(t, page, key, activity.GroupNotStarted, "todo · quiet 30 h")
+	if rowOf(page, later) != nil || page.Total == nil || *page.Total != 1 {
+		t.Errorf("an issue created after the cut gives rows %v and total %v, want one row", keysOf(page), page.Total)
+	}
+}
+
+// TestAnIssueWithNoRecordMakesTheTotalUnknown separates an issue that did not exist at the cut,
+// which is no gap, from one whose records give nothing at the cut, which makes the total unknown
+// with the reason.
+func TestAnIssueWithNoRecordMakesTheTotalUnknown(t *testing.T) {
+	t.Parallel()
+	w := newIssueWorld(t)
+	key := w.open("STK-1", "todo", w.now.Add(-30*anHour), nil)
+	w.issue(w.project, "STK-3", "todo")
+	w.exec("the age of the issue with no record", `update issues set created_at = $1 where key = 'STK-3'`,
+		w.now.Add(-30*anHour))
+	page := w.board([]string{key, "STK-3"})
+	if len(page.Items) != 1 {
+		t.Fatalf("an issue with no record answers %v, want the one recorded issue", keysOf(page))
+	}
+	if page.Total != nil || page.TotalUnknown == nil || page.TotalUnknown.Reason != activity.ReasonNotRecorded ||
+		page.TotalUnknown.Detail != "1 issue with no Dispatch record" {
+		t.Errorf("the total is %v beside %+v, want it unknown for the issue with no record", page.Total, page.TotalUnknown)
+	}
+}
+
+// TestTheReaderSelectsNothingOutsideTheScopeAndPagesInThePagesOrder holds the rules every reader
+// of the route shares: nothing outside Scope.Issues is selected, and limit and offset page the
+// ordered rows.
+func TestTheReaderSelectsNothingOutsideTheScopeAndPagesInThePagesOrder(t *testing.T) {
+	t.Parallel()
+	w := newIssueWorld(t)
+	old := w.now.Add(-5 * 24 * anHour)
+	first := w.open("STK-1", "in_progress", old, nil)
+	second := w.open("STK-2", "todo", old, nil)
+	outside := w.open("STK-3", "todo", old, nil)
+	read := w.read([]string{first, second})
+	read.Request.Limit, read.Request.Offset = 1, 1
+	page, err := Read(context.Background(), read)
+	if err != nil {
+		t.Fatalf("read the second page: %v", err)
+	}
+	if got := keysOf(page); !slices.Equal(got, []string{second}) || page.Total == nil || *page.Total != 2 {
+		t.Errorf("the second page of one row is %v of %v, want %s of 2", got, page.Total, second)
+	}
+	if rowOf(w.board([]string{first, second}), outside) != nil {
+		t.Errorf("%s is a row, and it is outside the scope", outside)
+	}
+}
