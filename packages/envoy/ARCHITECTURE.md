@@ -998,7 +998,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The line is not `store.Pool.BeginInTurn`: that serves writers in the order in which they came, so a write would wait for every settlement armed before it.
   A settlement learns its issue from one short read, and these reads run one at a time in the process too.
   Where that read fails or takes too long, the document is armed again, because a settlement outside its issue's line would bring the connections back.
-  Settlements that no timer starts run outside the line: those of a close that settles what is owed first, the one before an accept or a reject of a suggestion, the one after the last browser leaves a document, and those of a shutdown.
+  Settlements that no timer starts run outside the line: those of a close that settles what is owed first, the one before an accept or a reject of a suggestion, the one of a pre-mortem's conversion, the one after the last browser leaves a document, and those of a shutdown.
   A shutdown does not open a document that still waits in the line: it refuses the write into the room that most of them need, so opening them would only use up the time of the other documents, and the next process settles them.
 
 - A settlement that gets nowhere stops and runs again, so that it cannot keep its issue's lock (`docs/settlement_limit.go`).
@@ -1016,6 +1016,12 @@ The six share one module, which pins their dependency versions, and one image; t
   It tries once, because each attempt while somebody types can save one more version.
   Where it fails, the log says so and the decision goes on, so an edit that no settlement can store blocks no decision.
   An edit stored between this settlement and the decision stands in no version of its own.
+
+- A conversion of a pre-mortem that finds typing which no version holds yet rolls back, runs that settlement (`Service.SettleDocument`) and opens its transaction one more time.
+  It looks before it settles, because a settlement holds a connection while it waits for the lock of its issue, and a conversion waits for its turn in memory.
+  The look also counts an edit that the process received and has not stored yet, because it stores an edit a moment after it comes, and a room that closes can leave one on its way.
+  It holds the lock of the document's room from that look until it commits, so no typing comes between.
+  Where the document still owes a version then, it refuses, because it retires the document and nobody would look for the typing there.
 
 - A close, a reopen and the ask repair find the documents to open by those rows and that index, so a writer that leaves neither hides its document from them.
   Of the documents that only copy a question that it withdraws, a close opens those that its transaction changed.

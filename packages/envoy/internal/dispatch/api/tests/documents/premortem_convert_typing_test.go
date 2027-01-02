@@ -27,6 +27,7 @@ import (
 )
 
 const (
+	conversionKey    = "convert-the-pre-mortem"
 	savedRiskWords   = "no user sees anything"
 	typedRiskWords   = "no user sees anything useful"
 	retypedRiskWords = "no user sees anything useful this quarter"
@@ -56,7 +57,7 @@ type typedPremortem struct {
 
 func newTypedPremortem(t *testing.T, register testserver.RegisterServer) *typedPremortem {
 	t.Helper()
-	rig := testserver.NewPremortemRigOn(t, testserver.TestServerOptions{Settle: time.Hour, BrowserPeers: true, Register: register})
+	rig := testserver.NewPremortemRigOn(t, testserver.TestServerOptions{Settle: time.Hour, BrowserPeers: true, DocumentTestHooks: true, Register: register})
 	service := rig.Deps.Docs.(*docs.Service)
 	peer := apitest.ConnectBrowserPeer(t, service, rig.DocumentID)
 	testcleanup.Add(t, peer.Close)
@@ -95,8 +96,10 @@ func (p *typedPremortem) typeStored(t *testing.T, find, with string) {
 
 func (p *typedPremortem) conversion(t *testing.T, login string) *http.Request {
 	t.Helper()
-	return apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+p.Issue+"/artifacts/"+p.Slug+"/premortem-convert",
+	request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+p.Issue+"/artifacts/"+p.Slug+"/premortem-convert",
 		map[string]any{"prevented_by": p.PremortemMap(), "dry_run": false}, login)
+	request.Header.Set("Idempotency-Key", conversionKey)
+	return request
 }
 
 func (p *typedPremortem) convertAs(t *testing.T, login string) *httptest.ResponseRecorder {
@@ -148,8 +151,19 @@ func (p *typedPremortem) requireTypingRefused(t *testing.T, response *httptest.R
 
 func TestConvertPremortemTakesTheTypingThatNoVersionHolds(t *testing.T) {
 	t.Parallel()
-	rig := newTypedPremortem(t, nil)
-	rig.typeStored(t, savedRiskWords, typedRiskWords)
+	var rig *typedPremortem
+	rig = newTypedPremortem(t, registerSettling(func(ctx context.Context, documents docs.API, artifactID string) error {
+		return errors.Join(rig.service.ReleaseRoomPersistenceHold(artifactID), documents.SettleDocument(ctx, artifactID))
+	}))
+	if err := rig.service.HoldRoomPersistence(rig.DocumentID, time.Hour); err != nil {
+		t.Fatalf("hold the store of the document's edits: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = rig.service.ReleaseRoomPersistenceHold(rig.DocumentID) })
+	before := rig.send(t, savedRiskWords, typedRiskWords)
+	testwait.Until(t, "the server to hold the typing", func() (string, bool) {
+		text, err := rig.service.Text(t.Context(), rig.DocumentID)
+		return fmt.Sprint(err), err == nil && strings.Contains(text, typedRiskWords)
+	})
 
 	dry := rig.Convert(rig.PremortemMap(), true)
 	rig.requireConverted(t, dry, 1, savedRiskWords)
@@ -157,8 +171,14 @@ func TestConvertPremortemTakesTheTypingThatNoVersionHolds(t *testing.T) {
 		t.Fatalf("the document's newest version is %d after a dry run, want 1", newest.Number)
 	}
 
+	if newest := rig.newestUpdate(t); newest != before {
+		t.Fatalf("update %d was stored before the conversion, so this test shows nothing of an edit that is not stored", newest)
+	}
 	response := apitest.WantStatus(t, "convert the typed pre-mortem", rig.convertAs(t, "bob"), http.StatusOK)
 	rig.requireConverted(t, apitest.DecodeBody[documents.PremortemReport](t, response), 2, typedRiskWords)
+	if again := apitest.WantStatus(t, "send the conversion again", rig.convertAs(t, "bob"), http.StatusOK); again.Body.String() != response.Body.String() {
+		t.Errorf("the repeated conversion answers %s, want its first answer %s", again.Body, response.Body)
+	}
 	if text := apitest.LatestVersionText(t, rig.Database, rig.DocumentID); !strings.Contains(text, rig.headingWith(typedRiskWords)) {
 		t.Errorf("the retired document's newest version lacks the heading %q", rig.headingWith(typedRiskWords))
 	}

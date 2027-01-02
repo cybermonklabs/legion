@@ -364,8 +364,12 @@ func (s *Service) ClosedIssueVersions(ctx context.Context, issueKey string, rest
 }
 
 // OwesVersion is whether document artifactID has content that its newest version lacks and that still
-// waits for a version. tx holds the lock of the document's room, so the answer stands until tx ends.
-func OwesVersion(ctx context.Context, tx pgx.Tx, artifactID string) (bool, error) {
+// waits for a version, with an edit that this process received and has not stored. tx holds the lock
+// of the document's room, so no edit is stored until tx ends.
+func (s *Service) OwesVersion(ctx context.Context, tx pgx.Tx, artifactID string) (bool, error) {
+	if s.hasUnstoredEdits(artifactID) || s.hasDurableAppend(artifactID) {
+		return true, nil
+	}
 	latest, err := latestVersion(ctx, tx, artifactID)
 	if err != nil {
 		return false, fmt.Errorf("read the latest version of document %s: %w", artifactID, err)

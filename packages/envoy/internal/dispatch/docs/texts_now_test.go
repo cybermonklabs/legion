@@ -163,6 +163,33 @@ func TestTextsNowKeepsAFailureOfTheService(t *testing.T) {
 	}
 }
 
+func TestOwesVersionSeesAnEditThatIsNotStoredYet(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	service := newIssuePassService(t, nil)
+	document := createIssueDocuments(t, service, 1)[0]
+	seedSettled(t, service, "Context.\n", document)
+	requireOwesVersion := func(when string, want bool) {
+		t.Helper()
+		tx, err := service.store.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+		defer tx.Rollback(ctx)
+		if err := LockDocumentRoom(ctx, tx, document); err != nil {
+			t.Fatalf("lock the document's room: %v", err)
+		}
+		if owes, err := service.OwesVersion(ctx, tx, document); err != nil || owes != want {
+			t.Errorf("%s the document owes a version: %t, %v; want %t", when, owes, err, want)
+		}
+	}
+	requireOwesVersion("before the edit", false)
+	store := holdEdit(t, service, document, "Typed.")
+	requireOwesVersion("before the edit is stored", true)
+	store()
+	requireOwesVersion("once the edit is stored", true)
+}
+
 func TestTextsNowRefusesATransaction(t *testing.T) {
 	t.Parallel()
 	service := newIssuePassService(t, nil)
