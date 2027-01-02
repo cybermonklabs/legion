@@ -370,7 +370,7 @@ func TestBothDryRunHalvesCanUseOneCompletedCampaignReport(t *testing.T) {
 	if err := readJSONFile(shared, &other); err != nil {
 		t.Fatal(err)
 	}
-	sum.Shapes, sum.Recalls = append(sum.Shapes, other.Shapes...), append(sum.Recalls, other.Recalls...)
+	sum.Shapes = append(sum.Shapes, other.Shapes...)
 	if err := writeIndentedJSON(alone, sum); err != nil {
 		t.Fatal(err)
 	}
