@@ -1,2 +1,3 @@
+- 4: product gap: approval todo written in the approver's name resumes the root (packages/daemon/internal/daemon/outbox.go:1910, packages/daemon/internal/workflow/engine_dispatch.go:452); the planted case of the list has patch 4.patch.
 - Struck: none. Historical proofs: none. Added faults: none (the negative control names exactly the eight faults of the list).
 - Shared patches: none. Faults 4 and 5 change the same expression of TodoMoveClearsStop (packages/daemon/internal/workflow/engine_dispatch.go) in two different ways, so they are two patches with two failing assertions.
