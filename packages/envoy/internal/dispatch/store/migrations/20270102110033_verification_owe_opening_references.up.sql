@@ -12,7 +12,3 @@
 --
 -- The way back is an image rollback alone: the release before reads no owed mark of the writer.
 set local lock_timeout = '3s';
-
-create trigger verification_owe_opening_references after insert on events
-  for each row when (new.type = 'issue.updated' and new.payload ? 'opening_github_reference')
-  execute function verification_owe_on_issue_event();
