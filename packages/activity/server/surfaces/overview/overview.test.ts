@@ -53,8 +53,6 @@ test("Overview requires identity, binds event and receipt time independently, an
     expect(result.receipt.window.to).toBe("2026-12-23T21:00:00.000Z");
     expect(result.activity).toEqual({ issues: 1, linkedSessions: null });
     expect(result.claims.sessions.state).toBe("unknown");
-    expect(result.work.counts).toBeNull();
-    expect(result.work.claims.counts.state).toBe("unknown");
     params.set("since", "2026-12-23T21:00:00Z");
     expect((await ask(params, true, `${local}/checkin`)).status).toBe(400);
     params.set("since", "2026-12-23T20:45:00Z");
@@ -75,6 +73,39 @@ test("Overview requires identity, binds event and receipt time independently, an
     expect(checkin.claims.records.state).toBe("unknown");
     expect(checkin.claims.merged.state).toBe("unknown");
     expect(checkin.claims.checkpoint.state).toBe("unknown");
+  } finally {
+    model.close();
+  }
+});
+
+test("Overview serves no open-work route and no check-in page route", async () => {
+  const model = openModel(":memory:", [...pullsMigrations, ...timelineMigrations, ...migrations]);
+  try {
+    const from = Date.parse(window.from);
+    const to = Date.parse(window.to);
+    model.db
+      .query(
+        "UPDATE generation SET id='overview-test', start_at=?, end_at=?, observed_at=?, published_at=?"
+      )
+      .run(from, to, to, to);
+    model.db.run("INSERT INTO issues VALUES ('DEMO-1', 'DEMO', 'Selected root', 'todo')");
+    const handler = createHandler(routes({ model, store, sources: createSources({}, store) }));
+    const params = new URLSearchParams({ root: "DEMO-1", ...window });
+    const status = async (path: string) =>
+      (
+        await handler(
+          new Request(`${local}${path}?${params}`, {
+            headers: { "Tailscale-User-Login": "reader@example.com" },
+          })
+        )
+      ).status;
+    const paths = ["/work", "/work/page", "/work/should-move/page", "/checkin/page"];
+    const statuses = await Promise.all(paths.map(status));
+    expect(Object.fromEntries(paths.map((path, i) => [path, statuses[i]]))).toEqual(
+      Object.fromEntries(paths.map((path) => [path, 404]))
+    );
+    // The control: the check-in route beside them still answers.
+    expect(await status("/checkin")).toBe(200);
   } finally {
     model.close();
   }

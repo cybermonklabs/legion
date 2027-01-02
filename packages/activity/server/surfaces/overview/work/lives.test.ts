@@ -1,11 +1,9 @@
 import { expect, test } from "bun:test";
-import { openModel, type ReadModel } from "../../../model";
-import { withSelection } from "../../../selection";
+import { openModel } from "../../../model";
 import type { StoreReader } from "../../../sources/store";
 import { checkinMigrations } from "../checkin";
-import { workSchema } from "./contract";
-import { readWork, workMigrations, workRefresh } from "./index";
-import { openPrerequisites } from "./read";
+import { workMigrations, workRefresh } from "./index";
+import { openPrerequisites } from "./prerequisites";
 import {
   type Life,
   workCommentsSql,
@@ -18,7 +16,6 @@ const from = Date.parse("2026-12-23T15:00:00Z");
 const to = Date.parse("2026-12-23T21:00:24.364Z");
 const observedAt = to + 1000;
 const at = (time: string) => Date.parse(`2026-12-23T${time}Z`);
-const iso = (ms: number) => new Date(ms).toISOString();
 const owner = "owner@example.com";
 
 const snapshot = (key: string, event: number, happened: number, status: string) => ({
@@ -123,17 +120,6 @@ async function modelWith(
   }
 }
 
-function readAt(model: ReadModel, cut: number) {
-  return withSelection(
-    model,
-    {
-      scope: { kind: "roots" as const, roots: ["TEST-1"] },
-      window: { from: iso(from), to: iso(cut) },
-    },
-    (read) => workSchema.parse(readWork(model.db, read))
-  );
-}
-
 const root = snapshot("TEST-1", 1, at("12:00:00"), "todo");
 const prerequisite = life("TEST-3", [[at("14:00:00"), "todo"]]);
 const quiet = life(
@@ -155,28 +141,11 @@ const quiet = life(
   ]
 );
 
-test("an issue with only a life has the status, assignee and prerequisites of its histories at the cut", async () => {
+test("an issue with only a life holds the prerequisites of its blocked history at the cut", async () => {
   using model = await modelWith([root], [quiet, prerequisite], ["TEST-1", "TEST-2", "TEST-3"]);
-  const cut = at("18:00:00");
-  const before = readAt(model, cut);
-  expect(before.counts).toEqual({
-    total: 3,
-    open: 3,
-    done: 0,
-    closedOther: 0,
-    unknown: 0,
-    blocked: 1,
-    unresolved: 0,
-  });
-  expect(before.issues.rows.find((row) => row.key === "TEST-2")).toMatchObject({
-    title: "Life of TEST-2",
-    status: "todo",
-    owner: "first@example.com",
-    prerequisites: [
-      { key: "TEST-3", state: "open", recordedAt: iso(at("17:30:00")), eventId: "issue-life" },
-    ],
-  });
-  expect(Object.fromEntries(openPrerequisites(model.db, ["TEST-2"], cut, observedAt))).toEqual({
+  expect(
+    Object.fromEntries(openPrerequisites(model.db, ["TEST-2"], at("18:00:00"), observedAt))
+  ).toEqual({
     "TEST-2": {
       issueKey: "TEST-2",
       blocker: "TEST-3",
@@ -185,15 +154,8 @@ test("an issue with only a life has the status, assignee and prerequisites of it
       linkObservedAt: at("17:30:00"),
     },
   });
-  expect(before.history?.points.map(({ at, total }) => [at, total])).toEqual([
-    [iso(from), 2],
-    [iso(at("16:00:00")), 3],
-    [iso(at("17:00:00")), 3],
-    [iso(cut), 3],
-  ]);
-  const after = readAt(model, to);
-  expect(after.counts).toMatchObject({ open: 2, done: 1, unknown: 0, blocked: 0 });
-  expect(after.issues.rows.map(({ key }) => key)).toEqual(["TEST-1", "TEST-3"]);
+  // The control: the life drops the link at 18:30, so a later cut holds no prerequisite.
+  expect(openPrerequisites(model.db, ["TEST-2"], to, observedAt).size).toBe(0);
 });
 
 test("a life's rows have the source life, a receipt time equal to their event time and no ancestors", async () => {
@@ -230,54 +192,13 @@ test("an issue with stream records keeps only those and ignores its life", async
     [[at("11:00:00"), ["TEST-3"]]]
   );
   using model = await modelWith([root], [contrary, prerequisite], ["TEST-1", "TEST-3"]);
-  const work = readAt(model, to);
-  expect(work.counts).toMatchObject({ open: 2, done: 0, unknown: 0, blocked: 0 });
-  expect(work.issues.rows.find((row) => row.key === "TEST-1")).toMatchObject({
-    title: "Record of TEST-1",
-    status: "todo",
-    owner,
-    prerequisites: [],
-  });
-  expect(
+  expect<unknown[][]>(
     model.db
-      .query("SELECT count(*) FROM overview_work_snapshot WHERE issue_key = 'TEST-1'")
+      .query(
+        `SELECT at, source, status, owner FROM overview_work_snapshot
+        WHERE issue_key = 'TEST-1' ORDER BY at`
+      )
       .values()
-  ).toEqual([[1]]);
-});
-
-test("open work counts and lists an issue with only a life as open, where without it the issue is unknown", async () => {
-  const counted = async (lives: Life[]) => {
-    using model = await modelWith([root], lives, ["TEST-1", "TEST-3"]);
-    const work = readAt(model, to);
-    return {
-      open: work.counts?.open,
-      unknown: work.counts?.unknown,
-      rows: work.issues.rows.map(({ key, status }) => [key, status]),
-    };
-  };
-  expect(await counted([])).toEqual({ open: 1, unknown: 1, rows: [["TEST-1", "todo"]] });
-  expect(await counted([prerequisite])).toEqual({
-    open: 2,
-    unknown: 0,
-    rows: [
-      ["TEST-1", "todo"],
-      ["TEST-3", "todo"],
-    ],
-  });
-});
-
-test("an issue filed in its life after the cut is not yet created, while one first recorded by a later update stays unknown", async () => {
-  const updatedLater = snapshot("TEST-4", 2, at("17:00:00"), "todo");
-  using model = await modelWith([root, updatedLater], [quiet], ["TEST-1", "TEST-2", "TEST-4"]);
-  const read = (cut: number) => {
-    const work = readAt(model, cut);
-    return {
-      total: work.counts?.total,
-      open: work.counts?.open,
-      unknown: work.counts?.unknown,
-      series: work.history?.points.map(({ total }) => total),
-    };
-  };
-  expect(read(at("15:30:00"))).toEqual({ total: 2, open: 1, unknown: 1, series: [2, 2] });
-  expect(read(at("16:30:00"))).toEqual({ total: 3, open: 2, unknown: 1, series: [2, 3, 3] });
+  ).toEqual([[at("12:00:00"), "dispatch", "todo", owner]]);
+  expect(openPrerequisites(model.db, ["TEST-1"], to, observedAt).size).toBe(0);
 });

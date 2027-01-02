@@ -5,7 +5,7 @@ import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { pageSize } from "../../../../shared/contract";
 import { openModel, type SurfacePreparation } from "../../../model";
-import { type Checkin, checkinPageSchema, checkinSchema } from "./contract";
+import { type Checkin, checkinSchema } from "./contract";
 import {
   bounds,
   caller,
@@ -266,7 +266,7 @@ test("an explicit checkpoint replaces the reader's last comment, and every list 
   }
 });
 
-test("a change page continues once, and a continuation repeats the first page's checks and refuses another generation, selection, section or observation time", async () => {
+test("a change list holds its first page with the whole count, and the read refuses an observation time after the data or a checkpoint at the end of the window", async () => {
   const total = pageSize + 7;
   const f = await fixture(
     Array.from({ length: total }, (_, i) =>
@@ -288,45 +288,19 @@ test("a change page continues once, and a continuation repeats the first page's 
     const first = checkinSchema.parse(await response.json());
     expect(first.counts?.changes).toBe(total);
     expect(first.changes.rows).toHaveLength(pageSize);
-    const cursor = first.changes.next ?? expect.unreachable();
-    const next = (changes: Record<string, string | null> = {}) => {
-      const params = new URLSearchParams({ ...base, section: "changes", cursor });
-      for (const [name, value] of Object.entries(changes))
-        if (value === null) params.delete(name);
-        else params.set(name, value);
-      return f.get("/page", params);
-    };
-    const continued = await next();
-    expect(continued.status).toBe(200);
-    const second = checkinPageSchema.parse(await continued.json());
-    if (second.section !== "changes") expect.unreachable();
-    expect(second.claims).toEqual({ records: first.claims.records });
     expect(first.claims.records.state).toBe("complete");
-    expect(second.page.next).toBeNull();
-    expect(
-      new Set([...first.changes.rows, ...second.page.rows].map((row) => row.commentId)).size
-    ).toBe(total);
-    const invalidCursor = { status: 400, code: "invalid_cursor" };
-    expect(await failure(await next({ cursor: "not-a-cursor" }))).toEqual(invalidCursor);
-    expect(await failure(await next({ since: iso(11) }))).toEqual(invalidCursor);
-    expect(await failure(await next({ section: "decisions" }))).toEqual(invalidCursor);
-    expect(await failure(await next({ observedAt: iso(240) }))).toEqual(invalidCursor);
-    expect(await failure(await next({ observedAt: null }))).toEqual(invalidCursor);
-    expect(await failure(await next({ related: null }))).toEqual(invalidCursor);
-    expect(await failure(await next({ from: null, to: null, hours: "24" }))).toEqual(invalidCursor);
-    const notReady = { status: 409, code: "observation_not_ready" };
-    expect(await failure(await firstPage({ observedAt: iso(301) }))).toEqual(notReady);
-    expect(await failure(await next({ observedAt: iso(301) }))).toEqual(notReady);
-    const atEnd = { status: 400, code: "invalid_checkpoint" };
-    expect(await failure(await firstPage({ since: iso(200) }))).toEqual(atEnd);
-    expect(await failure(await next({ since: iso(200) }))).toEqual(atEnd);
+    expect(await failure(await firstPage({ observedAt: iso(301) }))).toEqual({
+      status: 409,
+      code: "observation_not_ready",
+    });
+    expect(await failure(await firstPage({ since: iso(200) }))).toEqual({
+      status: 400,
+      code: "invalid_checkpoint",
+    });
     f.db.run("DELETE FROM surface_preparations WHERE surface = 'overview'");
-    const unprepared = checkinPageSchema.parse(await (await next()).json());
-    if (unprepared.section !== "changes") expect.unreachable();
+    const unprepared = checkinSchema.parse(await (await firstPage()).json());
     expect(unprepared.claims.records.state).toBe("unknown");
-    expect(unprepared.page.rows).toEqual([]);
-    f.db.run("UPDATE generation SET id = 'second'");
-    expect(await failure(await next())).toEqual({ status: 409, code: "stale_generation" });
+    expect(unprepared.changes.rows).toEqual([]);
   } finally {
     f.close();
   }
@@ -355,12 +329,6 @@ test("an experiment selection has no issue-record figures, says why for each, an
     expect(checkin.coverage).toContainEqual(
       expect.objectContaining({ source: "transcripts", host: "farm-1", through: iso(150) })
     );
-    params.set("section", "changes");
-    params.set("cursor", "not-a-cursor");
-    expect(await failure(await f.get("/page", params))).toEqual({
-      status: 400,
-      code: "invalid_cursor",
-    });
   } finally {
     f.close();
   }

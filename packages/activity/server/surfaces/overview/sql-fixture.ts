@@ -10,7 +10,7 @@ import type { Sources } from "../../sources/types";
 import { registerSurfaces } from "../../surface-registry";
 import { checkinHistorySql, checkinWindowSql, windowSliceMs } from "./checkin/storage";
 import { migrations, refresh } from "./index";
-import { openPrerequisites } from "./work/read";
+import { openPrerequisites } from "./work/prerequisites";
 import {
   decodeLife,
   decodeSnapshot,
