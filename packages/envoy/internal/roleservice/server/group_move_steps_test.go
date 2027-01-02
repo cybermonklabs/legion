@@ -191,7 +191,7 @@ func startStillBench(t *testing.T, p *programs, group movedGroup) *moveBench {
 	b.here.takesRole(t, here)
 	b.there.takesRole(t, there)
 	b.remain = []*agent{b.here}
-	b.traffic = newTraffic(t)
+	b.traffic = newTraffic(t, sendPace*time.Duration(p.copies))
 	login, _ := natscred.RoleMove(tokenText(p.mint(t, roleMoveAccount, hubAudience, "")))
 	listeners, err := bus.Connect(strings.Split(p.hub, ","), bus.WithCredential(login, nil), bus.WithInboxPrefix(natsgrant.RoleMoveInbox))
 	require.NoError(t, err)

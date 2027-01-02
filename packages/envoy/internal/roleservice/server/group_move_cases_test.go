@@ -254,6 +254,7 @@ func (m *groupMover) awaitNothingUnconfirmed(t *testing.T) {
 }
 
 type traffic struct {
+	pace    time.Duration
 	lines   []*line
 	single  []*line
 	stop    chan struct{}
@@ -271,8 +272,8 @@ type line struct {
 	accepted   atomic.Int64
 }
 
-func newTraffic(t *testing.T) *traffic {
-	f := &traffic{stop: make(chan struct{})}
+func newTraffic(t *testing.T, pace time.Duration) *traffic {
+	f := &traffic{pace: pace, stop: make(chan struct{})}
 	t.Cleanup(f.ends)
 	return f
 }
@@ -281,7 +282,7 @@ func (l *line) words(n int64) string { return fmt.Sprintf("%s: %d", l.name, n) }
 
 func (f *traffic) repeats(act func() (goesOn bool)) {
 	f.done.Go(func() {
-		pace := time.NewTicker(sendPace)
+		pace := time.NewTicker(f.pace)
 		defer pace.Stop()
 		for act() {
 			select {
@@ -574,6 +575,42 @@ func (a *agent) reads(t *testing.T, want map[string]bool, openings []opening) re
 		}
 	}
 	return read
+}
+
+func TestALateMessageFailsWhereAMoveCanHaveAPartInIt(t *testing.T) {
+	t.Parallel()
+	at := func(seconds int) time.Time { return time.Date(2027, time.January, 1, 0, 0, seconds, 0, time.UTC) }
+	for name, c := range map[string]struct {
+		lostOn         uint64
+		stored, back   time.Time
+		stops          []stopOfARole
+		late, isCutOff bool
+	}{
+		"its agent's connection broke, and the log kept the order": {lostOn: 11, stored: at(5), back: at(7), isCutOff: true},
+		"no connection broke":                            {lostOn: 11, stored: at(5), late: true},
+		"it was stored once the connection was back":     {lostOn: 11, stored: at(8), back: at(7), late: true},
+		"the log has it behind the one that overtook it": {lostOn: 13, stored: at(5), back: at(7), late: true},
+		"its role was stopped as it was sent":            {lostOn: 11, stored: at(5), back: at(7), stops: []stopOfARole{{from: at(3), until: at(5)}}, late: true},
+		"its role is stopped still":                      {lostOn: 11, stored: at(5), back: at(7), stops: []stopOfARole{{from: at(3)}}, late: true},
+		"its role was stopped before it was sent":        {lostOn: 11, stored: at(5), back: at(7), stops: []stopOfARole{{from: at(1), until: at(3)}}, isCutOff: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := &agent{role: "ACME.reviewer", stops: c.stops}
+			gets := func(n int, sequence uint64, stored, back time.Time) {
+				a.kept = append(a.kept, relayed{
+					sequence: strconv.FormatUint(sequence, 10), storedAt: stored.Format(time.RFC3339Nano), back: back,
+					item: contracts.Envelope{Topic: contracts.RoleTopicPrefix + a.role, PayloadSummary: fmt.Sprintf("line 0: %d", n), IssuedAt: stored.Add(-time.Second).UnixMilli()},
+				})
+			}
+			gets(0, 10, at(4), time.Time{})
+			gets(2, 12, at(6), c.back)
+			gets(1, c.lostOn, c.stored, c.back)
+			read := a.reads(t, map[string]bool{"line 0: 0": true, "line 0: 1": true, "line 0: 2": true}, nil)
+			require.Equal(t, c.late, len(read.Late) == 1, "%q", read.Late)
+			require.Equal(t, c.isCutOff, len(read.CutOff) == 1, "%q", read.CutOff)
+		})
+	}
 }
 
 func requireOnceInOrder(t *testing.T, read map[string]reading) {
