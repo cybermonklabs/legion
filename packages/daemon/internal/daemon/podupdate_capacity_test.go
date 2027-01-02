@@ -780,3 +780,51 @@ func TestAPodsUpdateHoldEndsAfterThreeHours(t *testing.T) {
 		})
 	}
 }
+
+func TestTheUpdateRoundKeepsAPodWithAnUnconfirmedStopAfterRestart(t *testing.T) {
+	t.Parallel()
+	for _, route := range []string{"launch", "sweep"} {
+		t.Run(route, func(t *testing.T) {
+			member := func(role claim.Role) podUpdateRole {
+				c := readyWorker(role)
+				c.round, c.reasons, c.unasked = podUpdateRound, requestedPodUpdateReasons, true
+				c.state, c.inPod = supervise.StateQueued, false
+				return c
+			}
+			rig := newPodUpdateRig(t, member(claim.RoleImplementer), member(claim.RoleTester))
+			stopped := rig.claimOf(claim.RoleTester)
+			loc := podUpdateLocator(stopped.Token, podUpdateIssue, podUpdatePod)
+			receipt := map[string]any{
+				"id": "one-unconfirmed-stop", "stage": "stop", "boundary": "kubernetes", "class": "permanent",
+				"code": "Forbidden", "cause": "stop_refused", "at": podUpdateStart,
+				"pendingStop": map[string]any{"locator": loc},
+			}
+			if _, err := rig.pool.Exec(rig.ctx, `update claims set state = 'failed', infrastructure_failure = $2::jsonb where token = $1`, stopped.Token, receipt); err != nil {
+				t.Fatal(err)
+			}
+			rig = rig.restart()
+			rig.s.log = rig.log
+			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+			rig.ownsKeptVolume(roundPodMadeAt)
+			if got := rig.claimOf(claim.RoleTester); got.Locator != nil || podOf(got.UnconfirmedInfrastructureStop()) != podUpdatePod {
+				t.Fatalf("the restarted claim does not hold the old pod only through its refused stop: %+v", got)
+			}
+			if route == "launch" {
+				if replace, err := rig.s.roundPodEndsAtLaunch(rig.ctx, rig.claimOf(claim.RoleImplementer).Token, podUpdatePod, roundTestRepository); err != nil || replace {
+					t.Fatalf("the launcher can replace a pod whose stop was refused: replace=%t, %v", replace, err)
+				}
+			} else {
+				sweepCapacityRound(rig)
+			}
+			wantNoCapacityPodAction(t, rig)
+			rig.awaitRound(claim.RoleImplementer, podUpdateRound)
+			reason := "has not confirmed the stop"
+			if route == "sweep" {
+				reason = `"unconfirmedStop"`
+			}
+			if !strings.Contains(rig.logs.String(), reason) {
+				t.Fatalf("the %s did not identify the unconfirmed stop as the hold", route)
+			}
+		})
+	}
+}

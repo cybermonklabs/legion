@@ -832,6 +832,9 @@ func knownClaims(claims []supervise.Claim, unread map[claim.Token]bool) []runtim
 	for _, c := range claims {
 		if !unread[c.Token] {
 			entry := runtime.Known{Claim: c.Token, Locator: c.Locator}
+			if entry.Locator == nil {
+				entry.Locator = c.UnconfirmedInfrastructureStop()
+			}
 			if c.Locator != nil && c.Locator.Runtime == runtime.RuntimeTmux && c.SessionRun.Backend == runtime.BackendCodex {
 				entry.Backend, entry.Generation = c.SessionRun.Backend, c.Generation
 			}

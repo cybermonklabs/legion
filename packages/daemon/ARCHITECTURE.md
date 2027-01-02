@@ -1099,6 +1099,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The round asks no agent anything and reads no workspace.
   An agent holds the pod while it has begun a task that is unfinished, between turns and in a declared wait too, until Dispatch takes the task's report, another attempt replaces the task, the task leaves the plan or the agent's process ends; this is so for an agent that the launcher runs as for one that uses the plugin.
   A turn, a machine of the issue in a decision, and background work that an agent's last report names hold the pod as well; a report that has not come holds nothing.
+  An unconfirmed infrastructure stop keeps the exact process's pod, including after a restart, until the runtime confirms that stop.
   An agent that the launcher runs also holds the pod in a turn and until the launcher sends that turn's end, which it holds back until Dispatch has answered each report the turn saved.
   The daemon keeps that owed end in its process.
   After a restart, such an agent holds the pod as a turn does until its launcher says its state, which says whether the launcher still holds such an end.
@@ -1113,7 +1114,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   While a turn of the agent runs, and after a daemon restart until the launcher has told the agent's state, it is also each open launch bound to the agent's run, because the agent can have started it in that turn.
   The daemon reads the ends of these tasks from the issue's task attempts at each task reconcile (`taskEnds`), and until it has read the agent's issue, and the issue of each open launch that the store held for the agent at the daemon's start, the pod is held.
   A role that the launcher runs sends no activity report, so it gets no hold for background work.
-  Each sweep that finds the pod held logs `supervise: the pod of this update round is held; the replacement waits until nothing holds it`, which names each claim under the hold it makes: `unfinishedTask`, `deciding`, `working`, `turnUnread`, `reportOwed`, and `background` with the kinds of work each claim reports.
+  Each sweep that finds the pod held logs `supervise: the pod of this update round is held; the replacement waits until nothing holds it`, which names each claim under the hold it makes: `unfinishedTask`, `deciding`, `working`, `turnUnread`, `unconfirmedStop`, `reportOwed`, and `background` with the kinds of work each claim reports.
 
 - A pod with no role process in it has no process to replace it through, and a role launched into it would be launched a second time once the round replaces the pod.
   So the daemon replaces such a pod before any launch goes into it, wherever nothing holds the pod (`roundPodEnds`).

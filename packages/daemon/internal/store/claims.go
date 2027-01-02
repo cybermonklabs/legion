@@ -79,7 +79,7 @@ const claimColumnsTail = `, c.session,
 	c.answered_model, c.start_obligation, d.shim_record, d.plugin_contract_floor, d.owner_step, coalesce(d.prompt_reason, ''), c.over,
 	d.answered_failures, d.task_launch, coalesce(c.native_task_start_binding::text, '')`
 
-const claimColumns = claimColumnsHead + claimOperatorTree + claimColumnsTail + `, c.boot_relaunch_owed, c.exhausted_at, c.architect_exit_streak, c.architect_exit_step, c.end_cause`
+const claimColumns = claimColumnsHead + claimOperatorTree + claimColumnsTail + `, c.boot_relaunch_owed, c.exhausted_at, c.architect_exit_streak, c.architect_exit_step, c.end_cause, c.infrastructure_failure`
 const claimFrom = ` from claims c left join pending_task_deliveries d on d.claim_token = c.token`
 const claimSelect = claimColumns + claimFrom
 
@@ -250,7 +250,8 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim) (
 	worker := s.queuesWorker(c)
 	failure := s.architectFailureAtLimit(c)
 	news := s.newsLookOf(c)
-	if !holders && !left && worker == nil && failure == nil && news == nil && c.Locator != nil && c.ProcessEndedAt().IsZero() {
+	if !holders && !left && worker == nil && failure == nil && news == nil && !c.InfrastructureChanged &&
+		c.Locator != nil && c.ProcessEndedAt().IsZero() {
 		over, err := save(ctx, tx, c)
 		return over, false, err
 	}
@@ -264,6 +265,11 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim) (
 	over, err = save(ctx, tx, c)
 	if err != nil {
 		return false, false, err
+	}
+	if !over && c.InfrastructureChanged {
+		if err := recordInfrastructureOutcome(ctx, tx, c, stored); err != nil {
+			return false, false, fmt.Errorf("put claim %s: record its infrastructure outcome: %w", c.Token, err)
+		}
 	}
 	if failure != nil && stored.role == claim.RoleArchitect && !over {
 		if stored.launchFailures < c.Budgets.LaunchFailures && failure.atLimit(c.Budgets.LaunchFailures) {
@@ -862,6 +868,7 @@ func claimColumnsStored(stored []string) (columns string, missing bool) {
 	for _, column := range []struct{ name, absent string }{
 		{"boot_relaunch_owed", "false"}, {"exhausted_at", "null::timestamptz"},
 		{"architect_exit_streak", "0"}, {"architect_exit_step", "''"}, {"end_cause", "null::jsonb"},
+		{"infrastructure_failure", "null::jsonb"},
 	} {
 		if slices.Contains(stored, column.name) {
 			columns += ", c." + column.name
@@ -1057,7 +1064,7 @@ func (s *Store) ConfirmLaunch(ctx context.Context, token claim.Token, generation
 	return confirmed, nil
 }
 
-const claimMayRun = `(state not in ('queued', 'failed') or (locator is not null and (
+const claimMayRun = `(infrastructure_failure ? 'pendingStop' or state not in ('queued', 'failed') or (locator is not null and (
 	process_ended_at is null or process_ended_generation <> generation
 	or nullif(locator->>'incarnation', '') is distinct from process_ended_incarnation
 )))`
@@ -1714,7 +1721,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &deliveryRole, &waitID,
 		&assignmentID, &assignmentEntry, &assignmentRevision, &wakePlace, &answeredModel, &startObligation, &shimRecord, &pluginContractFloor,
 		&ownerStep, &promptReason, &c.Over, &answeredFailures, &taskLaunch, &c.NativeTaskStartBinding, &c.BootRelaunchOwed, &exhaustedAt,
-		&c.ArchitectExitStreak, &c.ArchitectExitStep, &endCause)
+		&c.ArchitectExitStreak, &c.ArchitectExitStep, &endCause, &c.InfrastructureFailure)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return supervise.Claim{}, err
 	}

@@ -149,6 +149,10 @@ func (m *Machine) stopRecorded(ctx context.Context, s processStop) {
 	}
 	if s.loc != nil {
 		m.stopUnconfirmed = true
+		debt := &infrastructureStop{Locator: *s.loc, Release: s.release, Session: s.session, SessionFile: s.sessionFile}
+		err = m.recordStopFailure(ctx, err, debt, true)
+	} else {
+		err = m.stopInfrastructureFailure(ctx, err)
 	}
 	m.log.Error(stopRefusedLine, "incarnation", s.incarnation(), "release", s.release, "state", m.claim.State, "error", err)
 }

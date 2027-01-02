@@ -2274,6 +2274,33 @@ func TestAGenerationThatMayStillRunHoldsTheNextStart(t *testing.T) {
 	launcher.start(t, 2)
 }
 
+func TestARetryOfASandboxStopDoesNotReuseTheRefusedRequest(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	spec := workerSpec(t)
+	loc := g.spawn(spec)
+	launcher := g.scriptedStartLauncher(spec.Claim, spec.Generation, func(shimwire.LauncherStart) *shimwire.LauncherStartResult {
+		return nil
+	})
+	launcher.stopRefusal.Store("the role's scope is not yet empty")
+	g.eventually("the launcher to report the recorded process", func() bool {
+		state, connected := g.r.launchers.State(spec.Claim, loc.Sandbox.PodUID)
+		return connected && state.Child != nil && state.Child.Generation == loc.Sandbox.Generation
+	})
+	if err := g.r.Stop(g.ctx, loc); err == nil {
+		t.Fatal("the launcher refused the stop while the scope still held work")
+	}
+	first := testwait.Receive(t, "the refused stop", launcher.stops)
+	launcher.stopRefusal.Store("")
+	if err := g.r.Stop(g.ctx, loc); err != nil {
+		t.Fatalf("stop after the scope recovered: %v", err)
+	}
+	second := testwait.Receive(t, "a new stop for the same scope", launcher.stops)
+	if first.ID == second.ID || first.Generation != loc.Sandbox.Generation || second.Generation != first.Generation {
+		t.Fatalf("stops %v and %v do not name distinct attempts on the same generation %d", first, second, loc.Sandbox.Generation)
+	}
+}
+
 func TestAReleaseEndsWithoutTheLaunchersProofOnlyOnceTheGenerationHasExited(t *testing.T) {
 	t.Parallel()
 	for name, exited := range map[string]bool{"exited": true, "running": false} {

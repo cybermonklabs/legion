@@ -921,7 +921,7 @@ func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
 	}
 	stopping, cancel := context.WithTimeout(ctx, r.bootTimeout+r.terminationGrace)
 	defer cancel()
-	if err := r.launchers.Stop(stopping, loc.Claim, loc.Sandbox.PodUID, r.stopFrame(loc.Sandbox.Generation)); err != nil {
+	if err := r.stopLauncher(stopping, loc.Claim, loc.Sandbox.PodUID, loc.Sandbox.Generation); err != nil {
 		return fmt.Errorf("suspend %s: %w", loc.Claim, err)
 	}
 	r.forgetIf(loc)
@@ -1083,6 +1083,16 @@ func (r *Runtime) stopFrame(generation uint64) shimwire.LauncherStop {
 		ID: "stop-" + strconv.FormatUint(generation, 10), Generation: generation,
 		GraceMs: int(math.Ceil(r.terminationGrace.Seconds() * 1000)),
 	}
+}
+
+func (r *Runtime) stopLauncher(ctx context.Context, token claim.Token, podUID string, generation uint64) error {
+	command := r.stopFrame(generation)
+	command.ID = rand.Text()
+	if err := r.launchers.Stop(ctx, token, podUID, command); err != nil {
+		return &fault.Error{Boundary: fault.WorkerRuntimeBoundary, Op: fault.StopWorker, Class: fault.Transient,
+			Code: "LauncherStopRefused", Err: err}
+	}
+	return nil
 }
 
 const daemonSuspendedAct = "the daemon suspended the pod's sandbox"

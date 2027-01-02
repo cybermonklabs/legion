@@ -124,19 +124,20 @@ type PromptRefused struct {
 type TimerKind string
 
 const (
-	TimerBoot           TimerKind = "boot"
-	TimerRegistration   TimerKind = "registration"
-	TimerTurn           TimerKind = "turn"
-	TimerProbe          TimerKind = "probe"
-	TimerRelaunch       TimerKind = "relaunch"
-	TimerWake           TimerKind = "wake"
-	TimerPromptRetry    TimerKind = "prompt_retry"
-	TimerPause          TimerKind = "pause"
-	TimerPodStart       TimerKind = "pod_start"
-	TimerReread         TimerKind = "reread"
-	TimerWindowEnd      TimerKind = "window_end"
-	TimerRestoredResult TimerKind = "restored_result"
-	TimerExitRead       TimerKind = "exit_read"
+	TimerBoot               TimerKind = "boot"
+	TimerRegistration       TimerKind = "registration"
+	TimerTurn               TimerKind = "turn"
+	TimerProbe              TimerKind = "probe"
+	TimerRelaunch           TimerKind = "relaunch"
+	TimerWake               TimerKind = "wake"
+	TimerPromptRetry        TimerKind = "prompt_retry"
+	TimerPause              TimerKind = "pause"
+	TimerPodStart           TimerKind = "pod_start"
+	TimerReread             TimerKind = "reread"
+	TimerWindowEnd          TimerKind = "window_end"
+	TimerRestoredResult     TimerKind = "restored_result"
+	TimerExitRead           TimerKind = "exit_read"
+	TimerInfrastructureStop TimerKind = "infrastructure_stop"
 )
 
 type Timer struct {
@@ -703,7 +704,7 @@ func init() { table = build(fillTable) }
 func fillTable(t *builder) {
 	t.row(onObservation, "judge the process; alive and ready or idle, send what is waiting; working after a hello from a shim that numbers no turn end, ask whether the turn of the working row is over", observe,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued, StateWorking, StateReady, StateIdle}, live...)
-	t.ignore(onObservation, noProcess, processless...)
+	t.row(onObservation, "settle an unresolved stop only for the process whose end was observed", observeInfrastructureStop, nil, processless...)
 
 	turnEnd := []ClaimState{StateIdle, StateWorking, StateLaunching, StateFailed, StateQueued}
 	t.row(onHello, "the shim connected", helloed, []ClaimState{StateShimConnected}, StateLaunching)
@@ -787,6 +788,9 @@ func fillTable(t *builder) {
 		[]ClaimState{StateFailed, StateQueued}, StateLaunching)
 	t.ignore(onRelaunchTimer, "no relaunch is waiting", StateQueued, StateShimConnected, StateRegistered,
 		StateReady, StateWorking, StateIdle, StateFailed)
+
+	t.row(timerPrefix+eventKind(TimerInfrastructureStop), "a deferred infrastructure stop tries the recorded process again", retryInfrastructureStop,
+		[]ClaimState{StateFailed}, slices.Concat(live, processless)...)
 
 	t.row(onExitReadTimer, "the read of what an architect's exit left open on its issue failed: read it again, and launch the architect again if nothing is open", exitReadAgain,
 		[]ClaimState{StateQueued, StateLaunching}, StateQueued)
@@ -998,6 +1002,9 @@ func withExhausted(states []ClaimState) []ClaimState {
 
 func observe(m *Machine, ctx context.Context, ev Event) error {
 	observation := ev.(RuntimeObservation).Observation
+	if m.claim.UnconfirmedInfrastructureStop() != nil {
+		return observeInfrastructureStop(m, ctx, ev)
+	}
 	alive := func(ctx context.Context) error {
 		if err := m.ensureEnrolled(ctx); err != nil {
 			return err
@@ -1913,7 +1920,9 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 			m.endCauseFailedStart(endNeverReady(never))
 		}
 		if err != nil {
-			m.arm(TimerRegistration, m.deps.Timeouts.Probe, "")
+			if m.claim.State != StateFailed {
+				m.arm(TimerRegistration, m.deps.Timeouts.Probe, "")
+			}
 			return fmt.Errorf("retire %s, whose agent %s: %w", m.claim.Token, never, err)
 		}
 		o := m.endOutcome(runtime.OutcomeNeverRegistered, "the registration deadline")
@@ -1932,7 +1941,9 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 		fails := m.relaunchSpends(o)
 		if !fails {
 			if err := m.stopProcess(ctx, endNeverReady(never)); err != nil {
-				m.arm(TimerRegistration, m.deps.Timeouts.Probe, "")
+				if m.claim.State != StateFailed {
+					m.arm(TimerRegistration, m.deps.Timeouts.Probe, "")
+				}
 				return fmt.Errorf("retire %s, whose agent %s: stop: %w", m.claim.Token, never, err)
 			}
 		}
@@ -2127,6 +2138,7 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 	m.claim.State = StateReady
 	m.lostCause = ""
 	m.claim.LastReady = m.deps.Clock.Now()
+	m.claim.InfrastructureFailure, m.claim.InfrastructureChanged = nil, true
 	if a := &m.claim.Abandoned; m.claim.Role == claim.RoleController && a.Tells() && !a.ReadyNamed {
 		a.ReadyNamed = true
 		m.log.Info(freshSessionReadyLine, "oldSession", a.Session, "newSession", m.claim.Session, "reason", a.Why)

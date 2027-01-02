@@ -28,6 +28,12 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			return intake.Result{}, err
 		}
 	}
+	if fact.Infrastructure != nil {
+		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{
+			Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Failure: noticeFailure(fact),
+			Reason: "The runtime refused this operation permanently. The agent spent no retries.",
+		})
+	}
 	if claim.IsTreeArchitect(fact.Role, issue.Key, issue.Tree) {
 		died := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Reason: deathReason(fact, false)}
 		if issue.Phase == phase.Done {
